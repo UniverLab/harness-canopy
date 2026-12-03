@@ -270,7 +270,7 @@ ensembles — a crew.
 
 | Tool | Description |
 |---|---|
-| `scheduled_prompts` | Schedule a prompt for future delivery to a session (own session by default), and list and cancel pending scheduled sends. Actions: `create` (`prompt`, exactly one of `at`/`in_seconds`, optional `target_session_id` or `target_session_name`; `target_session_id` may also carry a live session name when no live session has that UUID; if both are given they must resolve to the same session), `list` (a session's pending sends, soonest first; optional `session_id`), `cancel` (`id`) — pass `action` plus the params the refusal/table lists. Name resolution is deterministic: an ambiguous name is refused listing `name (id)` matches sorted by id, an unknown name is refused listing live interactive session names sorted alphabetically (or `none`). |
+| `scheduled_prompts` | Schedule a prompt for future delivery to a session (own session by default), and list and cancel pending scheduled sends. Actions: `create` (`prompt`, exactly one of `at`/`in_seconds`, optional `target_session_id` or `target_session_name`; `target_session_id` may also carry a live session name when no live session has that UUID; if both are given they must resolve to the same session), `list` (a session's pending sends, soonest first; optional `session_id`; a held send shows `| held:<Ns>` for how long it has waited), `cancel` (`id`) — pass `action` plus the params the refusal/table lists. Name resolution is deterministic: an ambiguous name is refused listing `name (id)` matches sorted by id, an unknown name is refused listing live interactive session names sorted alphabetically (or `none`). |
 
 ## Session shelf (3)
 

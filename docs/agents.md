@@ -74,8 +74,11 @@ target, a new fire replaces that message rather than piling up a second one.
 
 If the user is typing in the target session when the send fires, delivery
 waits until they submit or clear the line instead of cutting into what they
-typed; a held group stays unsplit and keeps collecting later sends until
-typing clears. A send held for
+typed; a held group stays unsplit and keeps collecting later sends. The
+hold is capped by `scheduler.max_hold_s` (default 600,
+`0` disables): once the session has gone that many seconds without a
+keystroke, the group is delivered anyway, even with unsubmitted text on the
+line, and a fresh keystroke restarts the count. A send held for
 over a minute raises one `Scheduled send held` notification naming the
 session.
 

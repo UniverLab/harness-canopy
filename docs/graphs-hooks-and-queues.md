@@ -125,8 +125,11 @@ received it, without that origin being buried in the prompt text.
 A message is delivered by the daemon within seconds of being enqueued, whether
 or not a TUI is attached — or, when another send for the same session falls
 due inside the delivery window, as part of one merged message (see
-[Settings reference](cli-reference.md#settings-reference)). A message whose
-target session is gone by
+[Settings reference](cli-reference.md#settings-reference)). A message aimed at
+a session the owner is typing in holds until the line is submitted or
+cleared, and a held group stays whole while it collects later sends;
+`scheduler.max_hold_s` caps that hold from the session's last keystroke
+(`0` disables the cap). A message whose target session is gone by
 then is not lost either — the prompt is preserved for recall and a
 notification reports that the session was not found.
 
