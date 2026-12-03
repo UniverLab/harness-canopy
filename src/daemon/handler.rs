@@ -57,73 +57,53 @@ pub(crate) use crate::daemon::handler_validate::{
 };
 
 #[cfg(test)]
-pub(crate) use crate::daemon::handler_copy::{node_copy_note, plan_ensemble_copy, plan_node_copy};
-#[cfg(test)]
-pub(crate) use crate::daemon::handler_edges::resolve_graph_target;
-#[cfg(test)]
-pub(crate) use crate::daemon::handler_ensemble_core::{
-    build_ensemble_unit, effective_member_prompt, member_node_config, validate_ensemble_members,
-    BuiltEnsembleUnit, EnsembleUnitSpec,
-};
-#[cfg(test)]
-pub(crate) use crate::daemon::handler_formatting::transport_details;
-#[cfg(test)]
-pub(crate) use crate::daemon::handler_formatting::{
-    append_temporal_agents_section, build_graph_update_response, build_id_result,
-    build_json_result, build_spec_update_response, format_duration_short, format_system_time,
-};
-#[cfg(test)]
-pub(crate) use crate::daemon::handler_graphs::build_graph_completion_hook;
-#[cfg(test)]
-pub(crate) use crate::daemon::handler_meta::{build_get_tools_response, rag_result_json};
-#[cfg(test)]
-pub(crate) use crate::daemon::handler_models_probes::{
-    clamp_max_recent_pairs, display_for_slug, format_recent_usage_section, model_result_footer,
-    prepend_recent_usage,
-};
-#[cfg(test)]
-pub(crate) use crate::daemon::handler_node_lib::resolve_node_kind_and_config;
-#[cfg(test)]
-pub(crate) use crate::daemon::handler_nodes::unknown_config_keys;
-#[cfg(test)]
-pub(crate) use crate::daemon::handler_preflight_review::{
-    build_preflight_reviewer_prompt, resolve_reviewer_skill_section,
-};
-#[cfg(test)]
-pub(crate) use crate::daemon::handler_queues::{
-    queue_details_json, validate_queue_exists, validate_queue_member_removable,
-    validate_queue_not_consumed, validate_queue_reorder, validate_queue_reorder_locking,
-};
-#[cfg(test)]
-pub(crate) use crate::daemon::handler_read::{
-    build_graph_summary_json, ensemble_details_json, graph_completion_hook_json,
-    graph_completion_hook_run_json, graph_details_json, graph_edge_json, graph_node_json,
-    graph_trigger_json,
-};
-#[cfg(test)]
-pub(crate) use crate::daemon::handler_run_exec::{
-    find_in_flight_run, graph_run_blocker, graph_run_json, graph_run_status_guard,
-    in_flight_run_error, node_name_for_error, queue_running_spec, resolve_reported_run,
-};
-#[cfg(test)]
-pub(crate) use crate::daemon::handler_run_history::{
-    graph_node_run_detail_json, graph_node_run_summary_json,
-};
-#[cfg(test)]
-pub(crate) use crate::daemon::handler_run_lifecycle::perform_graph_reset;
-#[cfg(test)]
-pub(crate) use crate::daemon::handler_specs_helpers::{
-    spec_summary_json, validate_at_least_one_bool,
-};
-#[cfg(test)]
-pub(crate) use crate::daemon::handler_sync::TaggedProjectKnowledge;
-#[cfg(test)]
-pub(crate) use crate::daemon::handler_validate::{
-    json_value_kind_name, validate_edge_condition, validate_edge_condition_with_route,
-    validate_node_kind, validate_node_not_ensemble_owned, validate_node_position_conflict,
-    validate_not_join_kind, validate_position_conflict, validate_route_edge_target,
-    validate_spec_deletable, validate_spec_exists, validate_spec_set_status_target,
-    validate_spec_status, validate_spec_workdir,
+pub(crate) use {
+    crate::daemon::handler_copy::{node_copy_note, plan_ensemble_copy, plan_node_copy},
+    crate::daemon::handler_edges::resolve_graph_target,
+    crate::daemon::handler_ensemble_core::{
+        build_ensemble_unit, effective_member_prompt, member_node_config,
+        validate_ensemble_members, BuiltEnsembleUnit, EnsembleUnitSpec,
+    },
+    crate::daemon::handler_formatting::transport_details,
+    crate::daemon::handler_formatting::{
+        append_temporal_agents_section, build_graph_update_response, build_id_result,
+        build_json_result, build_spec_update_response, format_duration_short, format_system_time,
+    },
+    crate::daemon::handler_graphs::build_graph_completion_hook,
+    crate::daemon::handler_meta::{build_get_tools_response, rag_result_json},
+    crate::daemon::handler_models_probes::{
+        clamp_max_recent_pairs, display_for_slug, format_recent_usage_section, model_result_footer,
+        prepend_recent_usage,
+    },
+    crate::daemon::handler_node_lib::resolve_node_kind_and_config,
+    crate::daemon::handler_nodes::unknown_config_keys,
+    crate::daemon::handler_preflight_review::{
+        build_preflight_reviewer_prompt, resolve_reviewer_skill_section,
+    },
+    crate::daemon::handler_queues::{
+        queue_details_json, validate_queue_exists, validate_queue_member_removable,
+        validate_queue_not_consumed, validate_queue_reorder, validate_queue_reorder_locking,
+    },
+    crate::daemon::handler_read::{
+        build_graph_summary_json, ensemble_details_json, graph_completion_hook_json,
+        graph_completion_hook_run_json, graph_details_json, graph_edge_json, graph_node_json,
+        graph_trigger_json,
+    },
+    crate::daemon::handler_run_exec::{
+        find_in_flight_run, graph_run_blocker, graph_run_json, graph_run_status_guard,
+        in_flight_run_error, node_name_for_error, queue_running_spec, resolve_reported_run,
+    },
+    crate::daemon::handler_run_history::{graph_node_run_detail_json, graph_node_run_summary_json},
+    crate::daemon::handler_run_lifecycle::perform_graph_reset,
+    crate::daemon::handler_specs_helpers::{spec_summary_json, validate_at_least_one_bool},
+    crate::daemon::handler_sync::TaggedProjectKnowledge,
+    crate::daemon::handler_validate::{
+        json_value_kind_name, validate_edge_condition, validate_edge_condition_with_route,
+        validate_node_kind, validate_node_not_ensemble_owned, validate_node_position_conflict,
+        validate_not_join_kind, validate_position_conflict, validate_route_edge_target,
+        validate_spec_deletable, validate_spec_exists, validate_spec_set_status_target,
+        validate_spec_status, validate_spec_workdir,
+    },
 };
 
 pub struct OptionalExtension<T>(pub Option<T>);
@@ -131,24 +111,22 @@ pub struct OptionalExtension<T>(pub Option<T>);
 // Test seams below construct per-tool parameter newtypes; production code
 // reaches them only through the `#[tool]` methods' own extractor.
 #[cfg(test)]
-use crate::daemon::handler_calendar::CalendarObject;
-#[cfg(test)]
-use crate::daemon::handler_graph_tools::{
-    GraphControlObject, GraphEdgeObject, GraphEditObject, GraphEnsembleObject, GraphNodeObject,
-    GraphObject,
+use {
+    crate::daemon::handler_calendar::CalendarObject,
+    crate::daemon::handler_graph_tools::{
+        GraphControlObject, GraphEdgeObject, GraphEditObject, GraphEnsembleObject, GraphNodeObject,
+        GraphObject,
+    },
+    crate::daemon::handler_resource_tools::{
+        AgentEditObject, AgentObject, ConfigObject, CrewObject, HarnessObject, QueueObject,
+        SpecEditObject, SpecObject,
+    },
+    crate::daemon::handler_resource_tools_final::{
+        CatalogueObject, IntelligenceAdminObject, NodeObject, ProjectObject, RagObject,
+        ScheduledPromptObject, SubagentObject,
+    },
+    crate::daemon::handler_sandbox::SandboxObject,
 };
-#[cfg(test)]
-use crate::daemon::handler_resource_tools::{
-    AgentEditObject, AgentObject, ConfigObject, CrewObject, HarnessObject, QueueObject,
-    SpecEditObject, SpecObject,
-};
-#[cfg(test)]
-use crate::daemon::handler_resource_tools_final::{
-    CatalogueObject, IntelligenceAdminObject, NodeObject, ProjectObject, RagObject,
-    ScheduledPromptObject, SubagentObject,
-};
-#[cfg(test)]
-use crate::daemon::handler_sandbox::SandboxObject;
 
 impl<C, T> rmcp::handler::server::common::FromContextPart<C> for OptionalExtension<T>
 where
@@ -248,6 +226,11 @@ pub struct TaskTriggerHandler {
     pub(crate) shelf: Arc<crate::sessions::shelf::ShelfStore>,
     /// Live session hub, when the daemon serves interactive sessions.
     pub hub: Option<Arc<crate::sessions::SessionHub>>,
+    /// Held-send tracker shared with the delivery loop, so
+    /// `scheduled_prompts list` can report how long a held send has
+    /// waited. `None` where no delivery loop runs (tests).
+    pub held_sends:
+        Option<Arc<std::sync::Mutex<crate::scheduler::cron_scheduler::held_sends::HeldTracker>>>,
     pub start_time: std::time::Instant,
     pub port: u16,
     #[allow(dead_code)]
@@ -268,6 +251,10 @@ pub struct HandlerDeps {
     pub shelf: Arc<crate::sessions::shelf::ShelfStore>,
     /// Live session hub, when the daemon serves interactive sessions.
     pub hub: Option<Arc<crate::sessions::SessionHub>>,
+    /// Held-send tracker shared with the delivery loop (`None` where no
+    /// delivery loop runs).
+    pub held_sends:
+        Option<Arc<std::sync::Mutex<crate::scheduler::cron_scheduler::held_sends::HeldTracker>>>,
     /// CB83: the daemon process start instant, captured once when the
     /// daemon starts (see `run_http_server` / `stdio_server_startup` in
     /// `server.rs`) and handed to every handler. `agent_status` `Uptime`
@@ -290,6 +277,7 @@ impl TaskTriggerHandler {
             dynamic_skills,
             shelf,
             hub,
+            held_sends,
             start_time,
             port,
         } = deps;
@@ -307,6 +295,7 @@ impl TaskTriggerHandler {
             dynamic_skills,
             shelf,
             hub,
+            held_sends,
             start_time,
             port,
             tool_router: Self::tool_router(),

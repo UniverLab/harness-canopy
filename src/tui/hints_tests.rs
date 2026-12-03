@@ -16,12 +16,16 @@ fn test_app() -> (App, tempfile::TempDir) {
     let path = crate::test_support::temp_db_path();
     let db = Arc::new(Database::new(&path).unwrap());
     let data_dir = tempfile::tempdir().unwrap();
-    let app = App::new(
+    let mut app = App::new(
         db,
         data_dir.path(),
         &crate::domain::canopy_config::CanopyConfig::default(),
     )
     .unwrap();
+    // `App::new` loads `cli_usage` (and so the dismissed-hint set) from the
+    // real `~/.canopy`, not `data_dir`; start from a clean slate so a
+    // developer who dismissed a hint in their own TUI does not fail these.
+    app.cli_usage = crate::domain::usage_stats::CliUsage::default();
     (app, data_dir)
 }
 

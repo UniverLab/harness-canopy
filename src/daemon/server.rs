@@ -108,6 +108,7 @@ pub(crate) async fn run_http_server(port_override: Option<u16>) -> Result<()> {
             dynamic_skills: Arc::clone(&core.dynamic_skills),
             shelf: sessions_state.shelf.clone(),
             hub: Some(std::sync::Arc::new(sessions_state.hub.clone())),
+            held_sends: Some(Arc::clone(&background.held_sends)),
             start_time: daemon_start,
             port,
         },
@@ -135,6 +136,7 @@ pub(crate) async fn run_http_server(port_override: Option<u16>) -> Result<()> {
 struct HttpBackgroundTasks {
     scheduler_notify: Arc<tokio::sync::Notify>,
     scheduled_prompt_notify: Arc<tokio::sync::Notify>,
+    held_sends: Arc<std::sync::Mutex<crate::scheduler::cron_scheduler::held_sends::HeldTracker>>,
     scheduler_cancel: tokio_util::sync::CancellationToken,
     health_routine_cancel: tokio_util::sync::CancellationToken,
     announcements_cancel: Option<tokio_util::sync::CancellationToken>,
@@ -169,6 +171,11 @@ fn start_background_tasks(inputs: &BackgroundTaskInputs<'_>) -> HttpBackgroundTa
                 .scheduler
                 .delivery_merge_window_s,
         )
+        .with_max_hold_s(
+            crate::domain::canopy_config::CanopyConfig::load(inputs.data_dir)
+                .scheduler
+                .max_hold_s,
+        )
         .with_calendar_feeds(
             crate::domain::canopy_config::CanopyConfig::load(inputs.data_dir)
                 .calendar
@@ -177,6 +184,7 @@ fn start_background_tasks(inputs: &BackgroundTaskInputs<'_>) -> HttpBackgroundTa
     );
     let scheduler_notify = cron_scheduler.notifier();
     let scheduled_prompt_notify = cron_scheduler.scheduled_prompt_notifier();
+    let held_sends = cron_scheduler.held_tracker();
     let scheduler_cancel = Arc::clone(&cron_scheduler).start();
 
     let health_routine = Arc::new(HealthRoutine::new(
@@ -204,6 +212,7 @@ fn start_background_tasks(inputs: &BackgroundTaskInputs<'_>) -> HttpBackgroundTa
     HttpBackgroundTasks {
         scheduler_notify,
         scheduled_prompt_notify,
+        held_sends,
         scheduler_cancel,
         health_routine_cancel,
         announcements_cancel,
@@ -237,6 +246,7 @@ fn build_mcp_router(
         dynamic_skills: handler_dynamic_skills,
         shelf: handler_shelf,
         hub: handler_hub,
+        held_sends: handler_held_sends,
         start_time,
         port,
     } = deps;
@@ -255,6 +265,7 @@ fn build_mcp_router(
                 dynamic_skills: Arc::clone(&handler_dynamic_skills),
                 shelf: Arc::clone(&handler_shelf),
                 hub: handler_hub.clone(),
+                held_sends: handler_held_sends.clone(),
                 start_time,
                 port,
             }))
@@ -515,6 +526,7 @@ fn build_stdio_handler(
         dynamic_skills: Arc::clone(&startup.dynamic_skills),
         shelf,
         hub: None,
+        held_sends: Some(startup.cron_scheduler.held_tracker()),
         start_time: startup.start_time,
         port: 0,
     }))
@@ -636,6 +648,7 @@ async fn stdio_server_startup(db: Arc<Database>, data_dir: &std::path::Path) -> 
             &canopy_config.scheduler,
         ))
         .with_delivery_merge_window_s(canopy_config.scheduler.delivery_merge_window_s)
+        .with_max_hold_s(canopy_config.scheduler.max_hold_s)
         .with_calendar_feeds(canopy_config.calendar.feeds.clone()),
     );
     let scheduler_notify = cron_scheduler.notifier();
@@ -819,6 +832,7 @@ mod hang_repro {
                     dynamic_skills: Arc::clone(&handler_dynamic_skills),
                     shelf: crate::sessions::shelf::ShelfStore::for_test(&handler_db),
                     hub: None,
+                    held_sends: None,
                     start_time: std::time::Instant::now(),
                     port: 0,
                 }))
@@ -971,6 +985,7 @@ mod hang_repro {
                     dynamic_skills: Arc::clone(&handler_dynamic_skills),
                     shelf: crate::sessions::shelf::ShelfStore::for_test(&handler_db),
                     hub: None,
+                    held_sends: None,
                     start_time: std::time::Instant::now(),
                     port: 0,
                 }))

@@ -230,6 +230,11 @@ pub struct SchedulerConfig {
     /// still overrides this when set.
     #[serde(default = "default_delivery_merge_window_s")]
     pub delivery_merge_window_s: u64,
+    /// Seconds a held send may wait from the session's last keystroke before
+    /// it is delivered anyway. `0` disables the cap. `CANOPY_MAX_HOLD_S`
+    /// still overrides this when set.
+    #[serde(default = "default_max_hold_s")]
+    pub max_hold_s: u64,
 }
 
 impl Default for SchedulerConfig {
@@ -239,6 +244,7 @@ impl Default for SchedulerConfig {
             retry_delay_minutes: default_retry_delay_minutes(),
             retry_max: default_retry_max(),
             delivery_merge_window_s: default_delivery_merge_window_s(),
+            max_hold_s: default_max_hold_s(),
         }
     }
 }
@@ -257,6 +263,10 @@ fn default_retry_max() -> u32 {
 
 fn default_delivery_merge_window_s() -> u64 {
     settings::default_int("scheduler.delivery_merge_window_s") as u64
+}
+
+fn default_max_hold_s() -> u64 {
+    settings::default_int("scheduler.max_hold_s") as u64
 }
 
 /// Settings for the graph engine. Read from the `[graphs]` table in

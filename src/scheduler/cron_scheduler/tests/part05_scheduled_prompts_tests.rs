@@ -11,9 +11,10 @@ use crate::db::scheduled_prompts::{ScheduledPrompt, ScheduledPromptProvenance};
 use crate::db::Database;
 use crate::scheduler::cron_scheduler::held_sends::{hold_sleep, HeldTracker};
 use crate::scheduler::cron_scheduler::scheduled_prompts::{
-    agent_trigger_delivery_body, deliver_due_scheduled_prompts, hook_delivery_body,
-    hook_graph_name, next_delivery_sleep, notify_hook_delivery, run_delivery_loop,
-    trigger_agent_name, MAX_DELIVERY_WAIT,
+    agent_trigger_delivery_body, deliver_due_scheduled_prompts,
+    deliver_due_scheduled_prompts_with_window, hook_delivery_body, hook_graph_name,
+    next_delivery_sleep, notify_hook_delivery, run_delivery_loop, trigger_agent_name,
+    MAX_DELIVERY_WAIT,
 };
 use crate::sessions::{SessionHub, SessionKind, SpawnRequest};
 
@@ -379,6 +380,8 @@ fn delivery_loop(
         notify,
         cancel.clone(),
         0,
+        600,
+        Arc::new(std::sync::Mutex::new(HeldTracker::new())),
     ));
     (cancel, task)
 }
@@ -720,6 +723,148 @@ fn two_held_sends_deliver_in_fire_at_order() {
         first < second,
         "sends deliver in fire_at order: {contents:?}"
     );
+    let _ = hub.kill(&session.id);
+}
+
+/// Backspace that empties the line leaves no unsubmitted text: once the
+/// keystroke recency window passes, the idle session gets its send with
+/// no further input.
+#[test]
+fn backspace_to_empty_then_idle_delivers() {
+    let (db, _dir) = test_db();
+    let hub = test_hub(&db);
+    let session = hub.spawn(&agent_spawn("cat")).expect("spawn cat session");
+    session.write_to_pty(b"abc").expect("type abc");
+    session
+        .write_to_pty(&[0x7f, 0x7f, 0x7f])
+        .expect("backspace to empty");
+    due_send(
+        &db,
+        "ss-bs-empty",
+        "backspace-emptied-prompt",
+        &session.id,
+        overdue(),
+    );
+
+    deliver_due_scheduled_prompts(&db, &hub, &mut HeldTracker::new());
+    assert_eq!(
+        due_ids(&db),
+        vec!["ss-bs-empty".to_string()],
+        "the recency window still holds the send"
+    );
+
+    std::thread::sleep(Duration::from_millis(2200));
+    deliver_due_scheduled_prompts(&db, &hub, &mut HeldTracker::new());
+    assert!(
+        due_ids(&db).is_empty(),
+        "an emptied line delivers once idle"
+    );
+    wait_for_output(&session, "backspace-emptied-prompt");
+    let _ = hub.kill(&session.id);
+}
+
+/// The newline key of each harness (Shift/Ctrl/Alt+Enter, sent as ESC CR)
+/// inserts a newline instead of submitting: the line stays dirty, so the
+/// send stays held even past the recency window.
+#[test]
+fn esc_cr_keeps_dirty_and_holds() {
+    let (db, _dir) = test_db();
+    let hub = test_hub(&db);
+    let session = hub.spawn(&agent_spawn("cat")).expect("spawn cat session");
+    session.write_to_pty(b"abc").expect("type abc");
+    session.write_to_pty(b"\x1b\r").expect("newline key");
+    due_send(
+        &db,
+        "ss-esc-cr",
+        "newline-key-prompt",
+        &session.id,
+        overdue(),
+    );
+
+    deliver_due_scheduled_prompts(&db, &hub, &mut HeldTracker::new());
+    assert_eq!(due_ids(&db), vec!["ss-esc-cr".to_string()]);
+
+    std::thread::sleep(Duration::from_millis(2200));
+    deliver_due_scheduled_prompts(&db, &hub, &mut HeldTracker::new());
+    assert_eq!(
+        due_ids(&db),
+        vec!["ss-esc-cr".to_string()],
+        "ESC CR keeps the line dirty past the recency window"
+    );
+    std::thread::sleep(Duration::from_millis(500));
+    assert!(
+        !session
+            .test_contents()
+            .unwrap_or_default()
+            .contains("newline-key-prompt"),
+        "a dirty line never receives the send"
+    );
+    let _ = hub.kill(&session.id);
+}
+
+/// Esc Esc (Claude Code's clear-input) empties the line: once the
+/// keystroke recency window passes, the idle session gets its send.
+#[test]
+fn esc_esc_then_idle_delivers() {
+    let (db, _dir) = test_db();
+    let hub = test_hub(&db);
+    let session = hub.spawn(&agent_spawn("cat")).expect("spawn cat session");
+    session.write_to_pty(b"abc").expect("type abc");
+    session.write_to_pty(b"\x1b\x1b").expect("esc esc clears");
+    due_send(&db, "ss-esc-esc", "esc-esc-prompt", &session.id, overdue());
+
+    deliver_due_scheduled_prompts(&db, &hub, &mut HeldTracker::new());
+    assert_eq!(
+        due_ids(&db),
+        vec!["ss-esc-esc".to_string()],
+        "the recency window still holds the send"
+    );
+
+    std::thread::sleep(Duration::from_millis(2200));
+    deliver_due_scheduled_prompts(&db, &hub, &mut HeldTracker::new());
+    assert!(due_ids(&db).is_empty(), "a cleared line delivers once idle");
+    wait_for_output(&session, "esc-esc-prompt");
+    let _ = hub.kill(&session.id);
+}
+
+/// `max_hold_s` caps a hold from the session's last keystroke: a dirty
+/// line with no keystroke past the cap is delivered anyway, and a fresh
+/// keystroke restarts the count.
+#[test]
+fn max_hold_s_bypasses_dirty_line() {
+    let (db, _dir) = test_db();
+    let hub = test_hub(&db);
+    let session = hub.spawn(&agent_spawn("cat")).expect("spawn cat session");
+    session.write_to_pty(b"abc").expect("type abc");
+    due_send(
+        &db,
+        "ss-max-hold",
+        "max-hold-prompt",
+        &session.id,
+        overdue(),
+    );
+    let mut held = HeldTracker::new();
+
+    deliver_due_scheduled_prompts_with_window(&db, &hub, &mut held, 60, 2);
+    assert_eq!(due_ids(&db), vec!["ss-max-hold".to_string()]);
+
+    // A fresh keystroke restarts the count: 1.2s after it, the 2s cap
+    // has not passed.
+    std::thread::sleep(Duration::from_millis(1200));
+    session.write_to_pty(b"d").expect("type more");
+    std::thread::sleep(Duration::from_millis(1200));
+    deliver_due_scheduled_prompts_with_window(&db, &hub, &mut held, 60, 2);
+    assert_eq!(
+        due_ids(&db),
+        vec!["ss-max-hold".to_string()],
+        "a keystroke before the cap restarts the count"
+    );
+
+    // Past the cap with no keystroke, the dirty line is delivered anyway.
+    std::thread::sleep(Duration::from_millis(2200));
+    deliver_due_scheduled_prompts_with_window(&db, &hub, &mut held, 60, 2);
+    assert!(due_ids(&db).is_empty(), "max_hold_s delivers a dirty line");
+    wait_for_output(&session, "max-hold-prompt");
     let _ = hub.kill(&session.id);
 }
 

@@ -1485,6 +1485,10 @@ async fn delivery_loop_delivers_due_send_while_fire_due_tasks_is_blocked() {
         Arc::clone(&notify),
         cancel.clone(),
         0,
+        600,
+        Arc::new(std::sync::Mutex::new(
+            crate::scheduler::cron_scheduler::held_sends::HeldTracker::new(),
+        )),
     ));
 
     db.insert_scheduled_prompt(

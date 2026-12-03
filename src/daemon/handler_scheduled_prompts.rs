@@ -157,13 +157,21 @@ impl TaskTriggerHandler {
                 ""
             };
             let origin = pending_send_origin(send.provenance.as_ref());
+            let held = self
+                .held_sends
+                .as_ref()
+                .and_then(|tracker| tracker.lock().ok())
+                .and_then(|tracker| tracker.held_duration(&send.id))
+                .map(|waited| format!(" | held:{}s", waited.as_secs()))
+                .unwrap_or_default();
             format!(
-                "- id: {} | fire_at: {}{} | prompt: {}{}",
+                "- id: {} | fire_at: {}{} | prompt: {}{}{}",
                 send.id,
                 send.fire_at.to_rfc3339(),
                 origin,
                 preview,
-                ellipsis
+                ellipsis,
+                held
             )
         }));
         Ok(CallToolResult::success(vec![ContentBlock::text(
@@ -255,6 +263,7 @@ mod tests {
             dynamic_skills,
             shelf: crate::sessions::shelf::ShelfStore::for_test(&db),
             hub: None,
+            held_sends: None,
             start_time: std::time::Instant::now(),
             port: 0,
         });

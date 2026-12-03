@@ -29,15 +29,23 @@ async fn spawn_error(
 }
 
 /// A configured harness that defines a `yolo_flag`, with the flag itself.
-/// `None` on a host with no registry to append from.
+/// `None` on a host with no registry to append from. Harnesses that set a
+/// `session_id_set_flag` are skipped: the hub appends `--session-id <uuid>`
+/// after the yolo args, so the "argv ends with the yolo args" assertion
+/// below only holds for a harness without a trailing session-id injection.
 fn registry_cli_with_yolo() -> Option<(String, String)> {
     let (available, configs) = available_clis_for_catalog();
     available
         .into_iter()
         .zip(configs)
         .find_map(|(cli, config)| {
-            let flag = config?.yolo_flag?;
-            if flag.is_empty() {
+            let config = config?;
+            let flag = config.yolo_flag?;
+            let injects_session_id = config
+                .session_id_set_flag
+                .as_deref()
+                .is_some_and(|flag| !flag.trim().is_empty());
+            if flag.is_empty() || injects_session_id {
                 None
             } else {
                 Some((cli.as_str().to_string(), flag))

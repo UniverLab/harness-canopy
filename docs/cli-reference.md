@@ -1029,6 +1029,7 @@ it came from. **Apply** says when a change takes effect: `applied` (at once),
 | `scheduler.retry_delay_minutes` | 60 | 1–1440 | next run | Wait before a scheduled run is retried |
 | `scheduler.retry_max` | 3 | 0–20 | next run | Retries of a failed scheduled run |
 | `scheduler.delivery_merge_window_s` | 60 | 0–300 s | next run | Seconds a due scheduled send waits for later sends to the same session so they arrive as one message (`0` disables merging) |
+| `scheduler.max_hold_s` | 600 | 0–86400 s | next run | Seconds a held send may wait from the session's last keystroke before it is delivered anyway; a fresh keystroke restarts the count (`0` disables the cap) |
 | `spec_attempt_limit` | 3 | 1–20 | restart the daemon | Separate graph executions a spec may fail with a verdict before it is blocked |
 | `spec_review.enabled` | `false` | bool | next run | Switch on the built-in adversarial spec review; while on, `spec_edit` requires a non-empty `intent` |
 | `spec_review.platform` | empty | — | next run | Platform the spec review uses; enabling the review requires a platform from the platform registry |
@@ -1065,7 +1066,11 @@ graph hook <graph> (<event>)`, `from: session <name>`, `from: background
 agent <agent> (<trigger>)`, `from: spec review (graph <graph>)`, `from:
 deliver (graph <graph>)`, or `from: you (scheduled <fire_at>)`). One merged
 message holds at most 20 parts and 64 KiB; the rest follows in consecutive
-messages, and a single part over 64 KiB goes alone, never split.
+messages, and a single part over 64 KiB goes alone, never split. A send
+whose target session is being typed in stays held until the line is
+submitted or cleared; `scheduler.max_hold_s` caps that hold from the
+session's last keystroke, and `scheduled_prompts list` shows a held send
+as `| held:<Ns>`.
 
 `spec_review.*` configures the built-in adversarial spec review, off by
 default. Enabling it is refused while `spec_review.platform` is empty, names

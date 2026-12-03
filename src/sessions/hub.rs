@@ -262,6 +262,14 @@ impl HubSession {
             .unwrap_or(false)
     }
 
+    /// Instant of the most recent keystroke seen on this session.
+    pub fn last_keystroke(&self) -> Option<std::time::Instant> {
+        self.compose
+            .lock()
+            .ok()
+            .and_then(|state| state.last_keystroke())
+    }
+
     /// Deliver `text` only while the user is idle (else [`Delivery::Held`]);
     /// explicit prompts stay on [`Self::prompt`].
     pub fn prompt_if_idle(&self, text: &str) -> anyhow::Result<Delivery> {

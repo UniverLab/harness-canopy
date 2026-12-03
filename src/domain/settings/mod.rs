@@ -271,6 +271,8 @@ pub const ENV_RETRY_DELAY_MINUTES: &str = "CANOPY_RETRY_DELAY_MINUTES";
 pub const ENV_RETRY_MAX: &str = "CANOPY_RETRY_MAX";
 /// Environment variable overriding `scheduler.delivery_merge_window_s`.
 pub const ENV_DELIVERY_MERGE_WINDOW_S: &str = "CANOPY_DELIVERY_MERGE_WINDOW_S";
+/// Environment variable overriding `scheduler.max_hold_s`.
+pub const ENV_MAX_HOLD_S: &str = "CANOPY_MAX_HOLD_S";
 /// Environment variable overriding `tui.perf_log` when set to `1`.
 pub const ENV_TUI_PERF: &str = "CANOPY_TUI_PERF";
 
@@ -281,6 +283,7 @@ pub fn env_name_for(key: &str) -> Option<&'static str> {
         "scheduler.retry_delay_minutes" => Some(ENV_RETRY_DELAY_MINUTES),
         "scheduler.retry_max" => Some(ENV_RETRY_MAX),
         "scheduler.delivery_merge_window_s" => Some(ENV_DELIVERY_MERGE_WINDOW_S),
+        "scheduler.max_hold_s" => Some(ENV_MAX_HOLD_S),
         "tui.perf_log" => Some(ENV_TUI_PERF),
         _ => None,
     }
@@ -304,6 +307,7 @@ pub fn env_override_applies(key: &str, env: &dyn Fn(&str) -> Option<String>) -> 
         "scheduler.retry_delay_minutes" => raw.parse::<u64>().is_ok(),
         "scheduler.retry_max" => raw.parse::<u32>().is_ok(),
         "scheduler.delivery_merge_window_s" => raw.parse::<u64>().is_ok(),
+        "scheduler.max_hold_s" => raw.parse::<u64>().is_ok(),
         "tui.perf_log" => raw == "1",
         _ => false,
     }
@@ -341,6 +345,12 @@ pub fn apply_env_overrides(config: &mut CanopyConfig, env: &dyn Fn(&str) -> Opti
         .and_then(|v| v.trim().parse::<u64>().ok())
     {
         config.scheduler.delivery_merge_window_s = raw;
+    }
+    if let Some(raw) = env(ENV_MAX_HOLD_S)
+        .as_deref()
+        .and_then(|v| v.trim().parse::<u64>().ok())
+    {
+        config.scheduler.max_hold_s = raw;
     }
     if env(ENV_TUI_PERF).as_deref().map(str::trim) == Some("1") {
         config.tui.perf_log = true;

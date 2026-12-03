@@ -277,6 +277,7 @@ fn test_deps(db: &Arc<Database>, scratch: &std::path::Path) -> HandlerDeps {
         dynamic_skills,
         shelf: crate::sessions::shelf::ShelfStore::for_test(db),
         hub: None,
+        held_sends: None,
         start_time: std::time::Instant::now(),
         port: 0,
     }

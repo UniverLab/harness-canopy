@@ -280,6 +280,7 @@ mod tests {
             dynamic_skills,
             shelf: crate::sessions::shelf::ShelfStore::for_test(&db),
             hub: None,
+            held_sends: None,
             start_time: std::time::Instant::now(),
             port: 0,
         };

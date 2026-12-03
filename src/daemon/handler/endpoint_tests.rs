@@ -39,11 +39,35 @@ impl Drop for HomeVar {
     }
 }
 
+/// Point the test process at a disposable `$HOME` when it is still the
+/// developer's real one. `data_dir()` reads `dirs::home_dir()` directly (not
+/// `CANOPY_HOME_OVERRIDE`), so without this a machine whose live
+/// `~/.canopy/config.toml` has `spec_review.enabled = true` turns every
+/// `spec_edit` `create` here into an "intent is required" refusal, and
+/// `make_log_path` writes into the developer's real logs. Tests that set
+/// their own temp `$HOME` first (the model-registry tests) are left alone:
+/// they already run under `temp_dir()`. Leaked on purpose — dropping the
+/// `TempDir` would restore the real `$HOME` before the test body runs. Safe
+/// under `cargo nextest` (one process per test), the runner the gate uses.
+fn isolate_home() {
+    use std::sync::OnceLock;
+    static HOME: OnceLock<tempfile::TempDir> = OnceLock::new();
+    let already_temp = std::env::var_os("HOME")
+        .map(|value| std::path::Path::new(&value).starts_with(std::env::temp_dir()))
+        .unwrap_or(false);
+    if already_temp {
+        return;
+    }
+    let dir = HOME.get_or_init(|| tempdir().expect("temp home"));
+    unsafe { std::env::set_var("HOME", dir.path()) };
+}
+
 fn endpoint_test_handler() -> (
     tempfile::TempDir,
     std::sync::Arc<Database>,
     TaskTriggerHandler,
 ) {
+    isolate_home();
     let dir = tempdir().unwrap();
     let db = Arc::new(Database::new(&dir.path().join("test.db")).unwrap());
     let notif: Arc<dyn NotificationService> = Arc::new(DefaultNotificationService);
@@ -75,6 +99,7 @@ fn endpoint_test_handler() -> (
         dynamic_skills,
         shelf: crate::sessions::shelf::ShelfStore::for_test(&db),
         hub: None,
+        held_sends: None,
         start_time: std::time::Instant::now(),
         port: 0,
     });

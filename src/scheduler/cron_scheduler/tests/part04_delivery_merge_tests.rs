@@ -144,7 +144,7 @@ fn two_sends_ten_seconds_apart_arrive_as_one_ordered_message() {
         None,
     );
 
-    deliver_due_scheduled_prompts_with_window(&db, &hub, &mut HeldTracker::new(), 60);
+    deliver_due_scheduled_prompts_with_window(&db, &hub, &mut HeldTracker::new(), 60, 600);
 
     assert!(due_ids(&db).is_empty(), "a merged group is consumed");
     let contents = wait_for_output(&session, "--- delivery 2 of 2 ---");
@@ -170,9 +170,9 @@ fn lone_send_waits_for_its_window_close() {
         .expect("whole-second timestamp");
     due_send(&db, "ss-lone", "lone-prompt", &session.id, fire_at, None);
 
-    deliver_due_scheduled_prompts_with_window(&db, &hub, &mut HeldTracker::new(), 4);
+    deliver_due_scheduled_prompts_with_window(&db, &hub, &mut HeldTracker::new(), 4, 600);
     std::thread::sleep(Duration::from_millis(2500));
-    deliver_due_scheduled_prompts_with_window(&db, &hub, &mut HeldTracker::new(), 4);
+    deliver_due_scheduled_prompts_with_window(&db, &hub, &mut HeldTracker::new(), 4, 600);
     assert_eq!(
         due_ids(&db),
         vec!["ss-lone".to_string()],
@@ -180,7 +180,7 @@ fn lone_send_waits_for_its_window_close() {
     );
 
     std::thread::sleep(Duration::from_millis(4500));
-    deliver_due_scheduled_prompts_with_window(&db, &hub, &mut HeldTracker::new(), 4);
+    deliver_due_scheduled_prompts_with_window(&db, &hub, &mut HeldTracker::new(), 4, 600);
     assert!(due_ids(&db).is_empty(), "the closed window delivers");
     wait_for_output(&session, "lone-prompt");
     let _ = hub.kill(&session.id);
@@ -209,7 +209,7 @@ fn zero_window_disables_merging() {
         None,
     );
 
-    deliver_due_scheduled_prompts_with_window(&db, &hub, &mut HeldTracker::new(), 0);
+    deliver_due_scheduled_prompts_with_window(&db, &hub, &mut HeldTracker::new(), 0, 600);
 
     assert!(due_ids(&db).is_empty(), "both sends are consumed");
     let contents = wait_for_output(&session, "zero-second");
@@ -247,7 +247,7 @@ fn held_group_collects_and_delivers_unsplit() {
     );
 
     let mut held = HeldTracker::new();
-    deliver_due_scheduled_prompts_with_window(&db, &hub, &mut held, 60);
+    deliver_due_scheduled_prompts_with_window(&db, &hub, &mut held, 60, 600);
     assert_eq!(due_ids(&db).len(), 2, "typing holds the whole group");
 
     due_send(
@@ -258,12 +258,12 @@ fn held_group_collects_and_delivers_unsplit() {
         chrono::Utc::now(),
         None,
     );
-    deliver_due_scheduled_prompts_with_window(&db, &hub, &mut held, 60);
+    deliver_due_scheduled_prompts_with_window(&db, &hub, &mut held, 60, 600);
     assert_eq!(due_ids(&db).len(), 3, "the open group keeps collecting");
 
     session.write_to_pty(b"\x15").expect("ctrl-u clears");
     std::thread::sleep(Duration::from_millis(2200));
-    deliver_due_scheduled_prompts_with_window(&db, &hub, &mut held, 60);
+    deliver_due_scheduled_prompts_with_window(&db, &hub, &mut held, 60, 600);
 
     assert!(due_ids(&db).is_empty(), "the released group is consumed");
     let contents = wait_for_output(&session, "--- delivery 3 of 3 ---");
@@ -292,7 +292,7 @@ fn twenty_five_parts_arrive_as_twenty_then_five() {
         );
     }
 
-    deliver_due_scheduled_prompts_with_window(&db, &hub, &mut HeldTracker::new(), 60);
+    deliver_due_scheduled_prompts_with_window(&db, &hub, &mut HeldTracker::new(), 60, 600);
 
     assert!(due_ids(&db).is_empty(), "both chunks are consumed");
     wait_for_output(&session, "--- delivery 25 of 25 ---");
@@ -344,7 +344,7 @@ fn oversize_part_goes_alone_and_intact() {
         None,
     );
 
-    deliver_due_scheduled_prompts_with_window(&db, &hub, &mut HeldTracker::new(), 60);
+    deliver_due_scheduled_prompts_with_window(&db, &hub, &mut HeldTracker::new(), 60, 600);
 
     assert!(due_ids(&db).is_empty(), "both messages are consumed");
     let contents = wait_for_output(&session, "tiny-part");
@@ -389,7 +389,7 @@ fn spec_review_and_deliver_origins_render() {
         Some(&ScheduledPromptProvenance::deliver("g-9", "n-1", "r-1")),
     );
 
-    deliver_due_scheduled_prompts_with_window(&db, &hub, &mut HeldTracker::new(), 60);
+    deliver_due_scheduled_prompts_with_window(&db, &hub, &mut HeldTracker::new(), 60, 600);
 
     assert!(due_ids(&db).is_empty(), "the group is consumed");
     let contents = wait_for_output(&session, "deliver-body");
@@ -421,7 +421,7 @@ fn builder_origin_carries_the_rows_fire_at() {
         None,
     );
 
-    deliver_due_scheduled_prompts_with_window(&db, &hub, &mut HeldTracker::new(), 60);
+    deliver_due_scheduled_prompts_with_window(&db, &hub, &mut HeldTracker::new(), 60, 600);
 
     assert!(due_ids(&db).is_empty(), "the group is consumed");
     let expected = fire_at.to_rfc3339_opts(chrono::SecondsFormat::Secs, true);
@@ -467,7 +467,7 @@ fn sessions_are_never_mixed() {
         None,
     );
 
-    deliver_due_scheduled_prompts_with_window(&db, &hub, &mut HeldTracker::new(), 60);
+    deliver_due_scheduled_prompts_with_window(&db, &hub, &mut HeldTracker::new(), 60, 600);
 
     assert!(due_ids(&db).is_empty(), "both groups are consumed");
     let a = wait_for_output(&first, "session-a-two");
@@ -501,7 +501,7 @@ fn dead_target_fails_each_row() {
         .expect("insert scheduled send");
     }
 
-    deliver_due_scheduled_prompts_with_window(&db, &hub, &mut HeldTracker::new(), 60);
+    deliver_due_scheduled_prompts_with_window(&db, &hub, &mut HeldTracker::new(), 60, 600);
 
     assert!(due_ids(&db).is_empty(), "dead rows are consumed");
     let failed = db

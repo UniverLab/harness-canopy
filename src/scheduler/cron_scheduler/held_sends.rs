@@ -84,6 +84,16 @@ impl HeldTracker {
             .or_insert((Instant::now(), false));
     }
 
+    /// True on the first hold for `id` (before or at first `record_held`).
+    pub(crate) fn is_new_hold(&mut self, id: &str) -> bool {
+        !self.since.contains_key(id)
+    }
+
+    /// How long `id` has been held, if it is currently held.
+    pub(crate) fn held_duration(&self, id: &str) -> Option<Duration> {
+        self.since.get(id).map(|(since, _)| since.elapsed())
+    }
+
     /// Forget a delivered send.
     pub(crate) fn record_delivered(&mut self, id: &str) {
         self.since.remove(id);

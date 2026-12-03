@@ -83,6 +83,12 @@ pub struct CronScheduler {
     /// Seconds a due scheduled send waits for later sends to the same
     /// session so they arrive as one message (`0` disables merging).
     delivery_merge_window_s: u64,
+    /// Seconds a held send may wait from the session's last keystroke before
+    /// it is delivered anyway (`0` disables the cap).
+    max_hold_s: u64,
+    /// Held-send tracker shared with `scheduled_prompt list`, so the handler
+    /// can report how long a send has waited.
+    held_tracker: Arc<std::sync::Mutex<held_sends::HeldTracker>>,
     /// Read-only `.ics` calendar feeds configured in `[[calendar.feeds]]`.
     calendar_feeds: Vec<crate::domain::canopy_config::CalendarFeedConfig>,
 }
@@ -106,6 +112,8 @@ impl CronScheduler {
             last_fired: Arc::new(Mutex::new(std::collections::HashMap::new())),
             retry: RetryPolicy::default(),
             delivery_merge_window_s: delivery_merge::default_merge_window_s(),
+            max_hold_s: crate::domain::settings::default_int("scheduler.max_hold_s") as u64,
+            held_tracker: Arc::new(std::sync::Mutex::new(held_sends::HeldTracker::new())),
             calendar_feeds: Vec::new(),
         }
     }
@@ -122,6 +130,13 @@ impl CronScheduler {
     /// `[scheduler]` table, the same snapshot pattern as [`Self::with_retry`].
     pub fn with_delivery_merge_window_s(mut self, window_s: u64) -> Self {
         self.delivery_merge_window_s = window_s;
+        self
+    }
+
+    /// Take the scheduled-send max hold from the loaded config's
+    /// `[scheduler]` table, the same snapshot pattern as [`Self::with_retry`].
+    pub fn with_max_hold_s(mut self, max_hold_s: u64) -> Self {
+        self.max_hold_s = max_hold_s;
         self
     }
 
@@ -180,6 +195,12 @@ impl CronScheduler {
         Arc::clone(&self.scheduled_prompt_notify)
     }
 
+    /// Held-send tracker, shared with the delivery loop and the
+    /// `scheduled_prompts list` handler.
+    pub fn held_tracker(&self) -> Arc<std::sync::Mutex<held_sends::HeldTracker>> {
+        Arc::clone(&self.held_tracker)
+    }
+
     /// Start the scheduler graph as a background tokio task.
     ///
     /// Returns a `CancellationToken` that can be used to stop the scheduler.
@@ -202,6 +223,8 @@ impl CronScheduler {
             let notify = Arc::clone(&self.scheduled_prompt_notify);
             let delivery_cancel = self.cancel.clone();
             let merge_window_s = self.delivery_merge_window_s;
+            let max_hold_s = self.max_hold_s;
+            let held_tracker = Arc::clone(&self.held_tracker);
             tokio::spawn(async move {
                 scheduled_prompts::run_delivery_loop(
                     db,
@@ -209,6 +232,8 @@ impl CronScheduler {
                     notify,
                     delivery_cancel,
                     merge_window_s,
+                    max_hold_s,
+                    held_tracker,
                 )
                 .await;
             });
