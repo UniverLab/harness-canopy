@@ -728,7 +728,7 @@ impl TaskTriggerHandler {
         `list` (required: none; optional: group) — list every setting with its group, kind, default, effective value, source, apply mode and status. \
         `set` (required: key, value; optional: none) — change one setting; validated against its type and range first, and nothing is written if it is refused. \
         `reset` (required: key; optional: none) — reset one setting to its registry default. \
-        The built-in adversarial spec review is configured here through spec_review.enabled (bool, default false), spec_review.platform, spec_review.model and spec_review.max_parallel (1-8, default 2); enabling it requires a platform from the platform registry whose platform/model pair is available in the roster."
+        The built-in adversarial spec review is configured here through spec_review.enabled (bool, default false), spec_review.platform, spec_review.model and spec_review.max_parallel (1-8, default 2), spec_review.timeout_seconds (30-1800, default 300); enabling it requires a platform from the platform registry whose platform/model pair is available in the roster."
     )]
     pub(crate) async fn config(
         &self,

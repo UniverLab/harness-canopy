@@ -218,6 +218,18 @@ fn apply_verdict(db: &Database, spec_id: &str, v: &ReviewVerdict) -> Result<()> 
     Ok(())
 }
 
+/// Seconds one spec review run may take. Clamped to at least 30 because the
+/// config cache parses `config.toml` without registry validation, so a
+/// hand-edited 0 must not mean "no timeout".
+pub(crate) fn review_timeout_secs(cfg: &CanopyConfig) -> u64 {
+    cfg.spec_review.timeout_seconds.max(30)
+}
+
+/// The error a timed-out review reports, naming the limit and the setting.
+pub(crate) fn timeout_error(secs: u64) -> String {
+    format!("spec review timed out after {secs} s; raise spec_review.timeout_seconds")
+}
+
 async fn invoke_headless(cfg: &CanopyConfig, prompt: &str) -> Result<String> {
     let platform = cfg.spec_review.platform.trim();
     let model = cfg.spec_review.model.trim();
@@ -230,12 +242,13 @@ async fn invoke_headless(cfg: &CanopyConfig, prompt: &str) -> Result<String> {
     cmd.stdout(std::process::Stdio::piped());
     cmd.stderr(std::process::Stdio::piped());
     let child = cmd.spawn()?;
+    let secs = review_timeout_secs(cfg);
     let output = tokio::time::timeout(
-        std::time::Duration::from_secs(cfg.agents.probe_timeout_seconds.max(30)),
+        std::time::Duration::from_secs(secs),
         child.wait_with_output(),
     )
     .await
-    .map_err(|_| anyhow!("spec review timed out"))??;
+    .map_err(|_| anyhow!(timeout_error(secs)))??;
     let stdout = String::from_utf8_lossy(&output.stdout).to_string();
     let stderr = String::from_utf8_lossy(&output.stderr).to_string();
     if !output.status.success() && stdout.trim().is_empty() {

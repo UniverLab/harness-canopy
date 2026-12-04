@@ -711,3 +711,35 @@ fn format_message_caps_at_6000_chars_dropping_low_first() {
         "capped message ends with the recall suffix:\n{msg}"
     );
 }
+
+/// The reviewer's timeout comes from `spec_review.timeout_seconds`, not from
+/// the probe timeout: raising the probe setting must not move it.
+#[test]
+fn review_timeout_uses_the_review_key() {
+    use crate::domain::canopy_config::CanopyConfig;
+
+    let cfg = CanopyConfig::default();
+    assert_eq!(
+        spec_review::review_timeout_secs(&cfg),
+        300,
+        "default review timeout is 300 s"
+    );
+
+    let mut cfg = CanopyConfig::default();
+    cfg.spec_review.timeout_seconds = 600;
+    cfg.agents.probe_timeout_seconds = 45;
+    assert_eq!(
+        spec_review::review_timeout_secs(&cfg),
+        600,
+        "the review key wins over the probe timeout"
+    );
+}
+
+/// A timed-out review names the limit it hit and the key to raise.
+#[test]
+fn timeout_error_names_the_limit_and_key() {
+    assert_eq!(
+        spec_review::timeout_error(300),
+        "spec review timed out after 300 s; raise spec_review.timeout_seconds"
+    );
+}

@@ -287,6 +287,7 @@ pub fn config_value(config: &CanopyConfig, key: &str) -> Value {
         "spec_review.platform" => Value::from(config.spec_review.platform.clone()),
         "spec_review.model" => Value::from(config.spec_review.model.clone()),
         "spec_review.max_parallel" => Value::from(config.spec_review.max_parallel as i64),
+        "spec_review.timeout_seconds" => Value::from(config.spec_review.timeout_seconds as i64),
         "clean.retention_days" => Value::from(config.clean.retention_days as i64),
         "retention.graph_runs_days" => Value::from(config.retention.graph_runs_days as i64),
         "graph_event_retention_days" => Value::from(config.graph_event_retention_days as i64),
@@ -527,6 +528,29 @@ mod tests {
         writer::write_keys(dir.path(), &[("theme", Some(value))]).unwrap();
         let after = std::fs::read_to_string(dir.path().join("config.toml")).unwrap();
         assert!(after.contains("projects_root = \"/x\""));
+    }
+
+    /// The spec review timeout is a `spec_review.*` setting like the rest:
+    /// listed under the graphs engine group with its default and effective
+    /// value.
+    #[test]
+    fn spec_review_timeout_is_listed_in_the_engine_group() {
+        let dir = TempDir::new().unwrap();
+        std::fs::write(
+            dir.path().join("config.toml"),
+            "[spec_review]\nenabled = true\n",
+        )
+        .unwrap();
+
+        let rows = list_with_snapshot(dir.path(), Some("Graphs & engine"), None);
+        let row = rows
+            .iter()
+            .find(|row| row.key == "spec_review.timeout_seconds")
+            .expect("spec_review.timeout_seconds is listed");
+
+        assert_eq!(row.default, "300");
+        assert_eq!(row.effective, "300");
+        assert_eq!(row.status, Status::Ok);
     }
 
     #[test]

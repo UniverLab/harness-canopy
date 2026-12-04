@@ -16,6 +16,8 @@ pub struct SpecReviewConfig {
     pub model: String,
     #[serde(default = "default_spec_review_max_parallel")]
     pub max_parallel: u32,
+    #[serde(default = "default_spec_review_timeout_seconds")]
+    pub timeout_seconds: u64,
 }
 
 impl Default for SpecReviewConfig {
@@ -25,6 +27,7 @@ impl Default for SpecReviewConfig {
             platform: default_spec_review_platform(),
             model: default_spec_review_model(),
             max_parallel: default_spec_review_max_parallel(),
+            timeout_seconds: default_spec_review_timeout_seconds(),
         }
     }
 }
@@ -43,4 +46,8 @@ fn default_spec_review_model() -> String {
 
 fn default_spec_review_max_parallel() -> u32 {
     settings::default_int("spec_review.max_parallel") as u32
+}
+
+fn default_spec_review_timeout_seconds() -> u64 {
+    settings::default_int("spec_review.timeout_seconds") as u64
 }

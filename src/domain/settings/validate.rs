@@ -363,6 +363,27 @@ mod tests {
         }
     }
 
+    /// The spec review timeout accepts 30..=1800 seconds and rejects
+    /// anything outside, naming the key in the error.
+    #[test]
+    fn spec_review_timeout_range_is_enforced() {
+        let def = find("spec_review.timeout_seconds").expect("timeout setting exists");
+
+        for valid in ["30", "1800", "300"] {
+            let parsed = parse_cli_value(def, valid).expect(valid);
+            assert_eq!(parsed.as_integer(), valid.parse::<i64>().ok());
+            assert!(validate_value(def, &parsed).is_ok(), "{valid} accepted");
+        }
+        for invalid in ["29", "1801"] {
+            let parsed = parse_cli_value(def, invalid).expect(invalid);
+            let error = validate_value(def, &parsed).unwrap_err();
+            assert!(
+                error.contains("spec_review.timeout_seconds"),
+                "error names the key for {invalid}: {error}"
+            );
+        }
+    }
+
     #[test]
     fn parse_cli_value_wraps_bare_text_only_for_string_and_enum_kinds() {
         assert_eq!(

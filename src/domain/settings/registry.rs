@@ -129,6 +129,18 @@ pub static REGISTRY: &[SettingDef] = &[
         wizard: false,
     },
     SettingDef {
+        key: "spec_review.timeout_seconds",
+        kind: Kind::Int {
+            min: 30,
+            max: 1_800,
+        },
+        default: DefaultValue::Literal("300"),
+        group: Group::GraphsEngine,
+        description: "Seconds a spec review run may take; bounds one review, not a probe.",
+        apply: Apply::NextRun,
+        wizard: false,
+    },
+    SettingDef {
         key: "clean.retention_days",
         kind: Kind::Duration {
             unit: DurationUnit::Days,
@@ -639,7 +651,7 @@ mod tests {
 
     #[test]
     fn registry_has_one_entry_per_setting_and_they_are_unique() {
-        assert_eq!(REGISTRY.len(), 65);
+        assert_eq!(REGISTRY.len(), 66);
         for def in REGISTRY {
             assert_eq!(find(def.key).map(|d| d.key), Some(def.key));
         }
