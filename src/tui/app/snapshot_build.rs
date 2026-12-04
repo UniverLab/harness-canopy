@@ -161,6 +161,8 @@ fn build_graphs(db: &Database, request: &SnapshotRequest, snapshot: &mut SlowSna
             )
         } else if lp.status == GraphStatus::Running {
             "running".to_string()
+        } else if lp.status == GraphStatus::AwaitingApproval {
+            "awaiting approval".to_string()
         } else {
             match last_run_at {
                 Some(at) => crate::tui::app::utils::relative_time_compact(&at),
@@ -174,8 +176,10 @@ fn build_graphs(db: &Database, request: &SnapshotRequest, snapshot: &mut SlowSna
             )
         });
         let (done, total, current_spec_code, current_spec_intent) =
-            if matches!(lp.status, GraphStatus::Running | GraphStatus::Pausing)
-                || request.selected_graph_id.as_deref() == Some(lp.id.as_str())
+            if matches!(
+                lp.status,
+                GraphStatus::Running | GraphStatus::Pausing | GraphStatus::AwaitingApproval
+            ) || request.selected_graph_id.as_deref() == Some(lp.id.as_str())
             {
                 crate::tui::app::graph_card_data::graph_card_fields(db, lp)
             } else {

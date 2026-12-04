@@ -109,7 +109,7 @@ pub static KEY_REFS: &[KeyRef] = &[
     KeyRef {
         key: "a",
         context: "Home and sidebar",
-        action: "archive the selected graph",
+        action: "approve / review awaiting graph",
         code: "Char('a')",
     },
     KeyRef {
@@ -223,8 +223,14 @@ pub static KEY_REFS: &[KeyRef] = &[
     KeyRef {
         key: "R",
         context: "Home and sidebar",
-        action: "restore archived graph",
+        action: "reject awaiting graph / restore archived graph",
         code: "Char('R')",
+    },
+    KeyRef {
+        key: "U",
+        context: "Home and sidebar",
+        action: "schedule graph autorun",
+        code: "Char('U')",
     },
     KeyRef {
         key: "[",

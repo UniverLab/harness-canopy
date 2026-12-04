@@ -144,6 +144,7 @@ fn navigate_child_through_ensemble_member_target() {
         watch_path: None,
         autorun_at: None,
         pause_waiting_for: Vec::new(),
+        pending_approval: None,
         spec_queue: Vec::new(),
         done_count: 0,
         total_count: 0,
@@ -585,6 +586,7 @@ fn dfs_order_collapses_ensemble_members_to_first_member() {
         watch_path: None,
         autorun_at: None,
         pause_waiting_for: Vec::new(),
+        pending_approval: None,
         spec_queue: vec![SpecQueueEntry {
             spec_id: "s1".into(),
             spec_name: "S1".into(),
@@ -713,6 +715,7 @@ fn collapse_nodes_skips_join_node_ids() {
         watch_path: None,
         autorun_at: None,
         pause_waiting_for: Vec::new(),
+        pending_approval: None,
         spec_queue: vec![],
         done_count: 0,
         total_count: 0,

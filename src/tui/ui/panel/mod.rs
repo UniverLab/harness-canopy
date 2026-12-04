@@ -1624,6 +1624,7 @@ mod tests {
             watch_path: None,
             autorun_at: None,
             pause_waiting_for: Vec::new(),
+            pending_approval: None,
             spec_queue: vec![],
             done_count: 0,
             total_count: 0,

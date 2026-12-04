@@ -4,6 +4,7 @@ mod app_methods;
 pub mod at_picker;
 pub(crate) mod background_action;
 pub mod datetime_picker;
+pub mod graph_approval;
 pub mod graph_control;
 pub mod graph_editor;
 pub mod graph_form;
@@ -17,6 +18,7 @@ pub mod prompt;
 pub mod quick_menu;
 
 pub use at_picker::*;
+pub(crate) use graph_approval::*;
 pub(crate) use graph_control::*;
 pub use graph_form::*;
 pub use knowledge::*;

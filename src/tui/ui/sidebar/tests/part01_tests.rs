@@ -393,6 +393,20 @@ fn blocked_indicator_still_renders_for_paused_graph_with_blocker() {
 }
 
 #[test]
+fn awaiting_approval_graph_shows_warning_question_icon_and_label() {
+    let text =
+        render_automation_text_for(&bare_graph("wait1", GraphStatus::AwaitingApproval), |_| {});
+    assert!(
+        text.contains('?'),
+        "awaiting approval graph must show '?' icon: {text}"
+    );
+    assert!(
+        text.contains("awaiting approval"),
+        "awaiting approval graph must show label: {text}"
+    );
+}
+
+#[test]
 fn inactive_tabs_bodies_are_not_rendered() {
     // The whole point of tabs over stacked layers: exactly one body is
     // visible at a time. A project ("only-in-knowledge") and the

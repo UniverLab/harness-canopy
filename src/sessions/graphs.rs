@@ -55,7 +55,7 @@ pub struct GraphSummary {
     pub id: String,
     pub name: String,
     /// The graph status string the DB stores (`running`, `pausing`,
-    /// `paused`, `failed`, `completed`, `draft`).
+    /// `paused`, `awaiting_approval`, `failed`, `completed`, `draft`).
     pub status: String,
     /// The workdir's last path component — never the absolute path.
     pub workdir: String,
@@ -70,6 +70,17 @@ pub struct GraphSummary {
     pub blocked: bool,
     /// RFC3339 `MAX(created_at, started_at, completed_at, last run)`.
     pub updated_at: String,
+}
+
+/// Pending human-approval gate payload attached to [`GraphState`] while
+/// the graph is in `awaiting_approval`.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub struct PendingApprovalSummary {
+    pub run_id: String,
+    pub node_name: String,
+    pub prompt: String,
+    pub artifacts: Vec<String>,
+    pub requested_at: String,
 }
 
 /// The `graph`/`graph_state` payload: the plate's live overlay.
@@ -87,6 +98,9 @@ pub struct GraphState {
     pub nodes: BTreeMap<String, String>,
     /// Queue order — or the graph's own spec order when it has no queue.
     pub specs: Vec<GraphSpecEntry>,
+    /// Pending approval details when `status` is `"awaiting_approval"`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pending_approval: Option<PendingApprovalSummary>,
     /// RFC3339, same stamp as [`GraphSummary::updated_at`].
     pub updated_at: String,
 }
@@ -315,6 +329,15 @@ fn control_args(action: &GraphControlAction, id: &str) -> serde_json::Value {
         GraphControlAction::Continue => serde_json::json!({
             "action": "continue", "graph_id": id, "mode": "retry_current_node",
         }),
+        GraphControlAction::Approve { comment } => approval_args("approve", id, comment.as_deref()),
+        GraphControlAction::Reject { comment } => approval_args("reject", id, comment.as_deref()),
+    }
+}
+
+fn approval_args(action: &str, id: &str, comment: Option<&str>) -> serde_json::Value {
+    match comment {
+        Some(c) => serde_json::json!({"action": action, "graph_id": id, "comment": c}),
+        None => serde_json::json!({"action": action, "graph_id": id}),
     }
 }
 
@@ -404,6 +427,18 @@ fn build_state(db: &Database, graph: &Graph) -> anyhow::Result<GraphState> {
         Some(spec) => current_spec_state(db, spec)?,
         None => CurrentSpecState::default(),
     };
+    let pending_approval = if graph.status == GraphStatus::AwaitingApproval {
+        db.pending_approval_for_graph(&graph.id)?
+            .map(|pending| PendingApprovalSummary {
+                run_id: pending.run_id,
+                node_name: pending.node_name,
+                prompt: pending.prompt,
+                artifacts: pending.artifacts,
+                requested_at: pending.requested_at.to_rfc3339(),
+            })
+    } else {
+        None
+    };
     Ok(GraphState {
         status: graph.status.as_str().to_string(),
         blocked: live.blocked,
@@ -412,6 +447,7 @@ fn build_state(db: &Database, graph: &Graph) -> anyhow::Result<GraphState> {
         current_node: live.node,
         nodes: live.nodes,
         specs: spec_entries(db, graph)?,
+        pending_approval,
         updated_at: graph_updated_at(db, graph)?.to_rfc3339(),
     })
 }

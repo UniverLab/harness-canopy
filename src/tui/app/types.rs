@@ -328,6 +328,10 @@ pub struct App {
     /// live view — `None` when not open. See
     /// [`crate::tui::app::dialog::GraphAutorunDialog`].
     pub(crate) graph_autorun_dialog: Option<crate::tui::app::dialog::GraphAutorunDialog>,
+    /// Open interactive Approval Review modal for a graph parked in
+    /// `awaiting_approval` — `None` when not open. See
+    /// [`crate::tui::app::dialog::GraphApprovalDialog`].
+    pub(crate) graph_approval_dialog: Option<crate::tui::app::dialog::GraphApprovalDialog>,
     /// CT3 live-tail viewer for a running check node. Diagnostic-only: all
     /// reads, so dismissing it can never affect execution. `Some` while
     /// open (including after the node finishes, showing the final banner).

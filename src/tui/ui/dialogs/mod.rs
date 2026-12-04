@@ -8,6 +8,7 @@ use ratatui::Frame;
 
 pub mod at_picker;
 pub mod context_transfer;
+pub mod graph_approval;
 pub mod graph_control;
 pub mod graph_editor;
 pub mod graph_form;
@@ -33,6 +34,7 @@ pub mod version_notice;
 
 // Re-export public drawing functions
 pub use context_transfer::draw_context_transfer_modal;
+pub use graph_approval::draw_graph_approval_dialog;
 pub use graph_control::{draw_graph_action_message, draw_graph_autorun_dialog};
 pub use graph_editor::draw_graph_editor_dialog;
 pub use graph_form::draw_graph_form_dialog;

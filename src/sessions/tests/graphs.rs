@@ -880,6 +880,7 @@ fn graph_frames_round_trip_through_both_parsers() {
         current_node: Some("check-plate".to_string()),
         nodes: BTreeMap::from([("check-plate".to_string(), "pass".to_string())]),
         specs: vec![],
+        pending_approval: None,
         updated_at: "2026-10-28T00:00:00+00:00".to_string(),
     };
     match parse_host_frame(&graph_frame("h2", "g1", &document, &state)) {
@@ -908,4 +909,91 @@ fn graph_frames_round_trip_through_both_parsers() {
         }
         other => panic!("expected a graph_state frame, got {other:?}"),
     }
+}
+
+#[tokio::test]
+async fn graphs_includes_awaiting_approval_and_ignores_completed_ttl() {
+    let (db, _dir) = test_db();
+    let now = Utc::now();
+    let mut awaiting = graph_row("g-wait", GraphStatus::AwaitingApproval, "/srv/work/wait");
+    // Older than COMPLETED_TTL (24h), yet still awaiting approval — must remain listed.
+    awaiting.created_at = now - ChronoDuration::hours(48);
+    awaiting.started_at = Some(now - ChronoDuration::hours(48));
+    db.insert_graph(&awaiting).unwrap();
+
+    let (mut client, server) = connected_client(&db).await;
+    send_json(&mut client, &json!({"t": "graphs", "req": "gr-wait"})).await;
+    let answer = recv_json(&mut client, "graphs").await;
+    let listed = answer["graphs"].as_array().expect("graphs array");
+    let found = listed
+        .iter()
+        .find(|g| g["id"] == "g-wait")
+        .expect("awaiting_approval graph listed");
+    assert_eq!(found["status"], "awaiting_approval");
+    server.abort();
+}
+
+#[tokio::test]
+async fn graph_watch_includes_pending_approval_when_awaiting_and_omits_otherwise() {
+    let (db, _dir) = test_db();
+    let now = Utc::now();
+    let awaiting = graph_row("g-wait", GraphStatus::AwaitingApproval, "/srv/work/wait");
+    db.insert_graph(&awaiting).unwrap();
+    db.insert_graph_spec(&spec_row(
+        "s-wait",
+        Some("g-wait"),
+        "wait spec",
+        0,
+        GraphSpecStatus::Running,
+    ))
+    .unwrap();
+    let mut gate = node_row("n-gate", Some("s-wait"), None, "Approval Gate");
+    gate.kind = GraphNodeKind::Approval;
+    db.insert_graph_node(&gate).unwrap();
+    let mut run = run_row(
+        "g-wait",
+        "s-wait",
+        "n-gate",
+        GraphRunStatus::Waiting,
+        now,
+        1,
+    );
+    run.output = Some(json!({
+        "prompt": "Ready to merge?",
+        "artifacts": ["summary.md"],
+        "requested_at": now.to_rfc3339(),
+    }));
+    db.insert_graph_run(&run).unwrap();
+
+    let running = graph_row("g-run-only", GraphStatus::Running, "/srv/work/run");
+    db.insert_graph(&running).unwrap();
+
+    let (mut client, server) = connected_client(&db).await;
+    send_json(
+        &mut client,
+        &json!({"t": "graph_watch", "req": "w-wait", "id": "g-wait"}),
+    )
+    .await;
+    let wait_frame = recv_json(&mut client, "graph").await;
+    assert_eq!(wait_frame["state"]["status"], "awaiting_approval");
+    let pending = &wait_frame["state"]["pending_approval"];
+    assert_eq!(pending["run_id"], run.id);
+    assert_eq!(pending["node_name"], "Approval Gate");
+    assert_eq!(pending["prompt"], "Ready to merge?");
+    assert_eq!(pending["artifacts"], json!(["summary.md"]));
+    assert!(pending["requested_at"].as_str().is_some());
+
+    send_json(
+        &mut client,
+        &json!({"t": "graph_watch", "req": "w-run", "id": "g-run-only"}),
+    )
+    .await;
+    let run_frame = recv_json(&mut client, "graph").await;
+    assert_eq!(run_frame["state"]["status"], "running");
+    assert!(
+        run_frame["state"].get("pending_approval").is_none(),
+        "pending_approval must be omitted when not awaiting approval: {}",
+        run_frame["state"]
+    );
+    server.abort();
 }

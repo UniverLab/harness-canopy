@@ -93,6 +93,7 @@ fn running_state() -> GraphLiveState {
         watch_path: None,
         autorun_at: None,
         pause_waiting_for: Vec::new(),
+        pending_approval: None,
         spec_queue: vec![
             SpecQueueEntry {
                 spec_id: "s1".to_string(),

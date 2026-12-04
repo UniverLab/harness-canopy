@@ -199,6 +199,10 @@ fn draw_modal_dialogs(frame: &mut Frame, app: &mut App, theme: &Theme) {
         dialogs::draw_graph_autorun_dialog(frame, app, theme);
     }
 
+    if app.graph_approval_dialog.is_some() {
+        dialogs::draw_graph_approval_dialog(frame, app, theme);
+    }
+
     if app.graph_action_message.is_some() {
         dialogs::draw_graph_action_message(frame, app, theme);
     }

@@ -314,6 +314,8 @@ impl App {
                 )
             } else if running {
                 "running".to_string()
+            } else if lp.status == GraphStatus::AwaitingApproval {
+                "awaiting approval".to_string()
             } else {
                 match last_run_at {
                     Some(at) => utils::relative_time_compact(&at),
@@ -332,8 +334,10 @@ impl App {
                 .autorun_at
                 .map(|at| format!("resumes {}", utils::relative_time_until_compact(&at)));
             let (done, total, current_spec_code, current_spec_intent) =
-                if matches!(lp.status, GraphStatus::Running | GraphStatus::Pausing)
-                    || self.selected_graph_id.as_deref() == Some(lp.id.as_str())
+                if matches!(
+                    lp.status,
+                    GraphStatus::Running | GraphStatus::Pausing | GraphStatus::AwaitingApproval
+                ) || self.selected_graph_id.as_deref() == Some(lp.id.as_str())
                 {
                     super::graph_card_data::graph_card_fields(&self.db, lp)
                 } else {

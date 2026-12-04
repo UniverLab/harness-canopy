@@ -623,16 +623,17 @@ fn graph_reset_confirm_n_cancels_without_dispatching() {
 }
 
 #[test]
-fn preview_a_opens_autorun_dialog_regardless_of_status() {
+fn preview_u_opens_autorun_dialog_regardless_of_status() {
     for status in [
         crate::domain::graphs::GraphStatus::Draft,
         crate::domain::graphs::GraphStatus::Running,
         crate::domain::graphs::GraphStatus::Paused,
+        crate::domain::graphs::GraphStatus::AwaitingApproval,
         crate::domain::graphs::GraphStatus::Completed,
         crate::domain::graphs::GraphStatus::Failed,
     ] {
         let mut app = app_on_graph(status);
-        handle_preview_key(&mut app, KeyCode::Char('a'), KeyModifiers::NONE).unwrap();
+        handle_preview_key(&mut app, KeyCode::Char('U'), KeyModifiers::SHIFT).unwrap();
         assert!(app.graph_autorun_dialog.is_some(), "status {status:?}");
     }
 }
@@ -640,7 +641,7 @@ fn preview_a_opens_autorun_dialog_regardless_of_status() {
 #[test]
 fn graph_autorun_dialog_quota_message_typing_backspace_and_submit() {
     let mut app = app_on_graph(crate::domain::graphs::GraphStatus::Failed);
-    handle_preview_key(&mut app, KeyCode::Char('a'), KeyModifiers::NONE).unwrap();
+    handle_preview_key(&mut app, KeyCode::Char('U'), KeyModifiers::SHIFT).unwrap();
     // Tab switches into the free-text quota-message mode (the picker is
     // the default mode on open).
     handle_preview_key(&mut app, KeyCode::Tab, KeyModifiers::NONE).unwrap();
@@ -662,7 +663,7 @@ fn graph_autorun_dialog_picker_mode_default_seed_is_rejected_on_submit() {
     // submit runs a moment later — the dialog must stay open with an
     // inline error rather than dispatch (requirement 7).
     let mut app = app_on_graph(crate::domain::graphs::GraphStatus::Failed);
-    handle_preview_key(&mut app, KeyCode::Char('a'), KeyModifiers::NONE).unwrap();
+    handle_preview_key(&mut app, KeyCode::Char('U'), KeyModifiers::SHIFT).unwrap();
     handle_preview_key(&mut app, KeyCode::Enter, KeyModifiers::NONE).unwrap();
     assert!(app.graph_autorun_dialog.is_some());
     assert!(!app.graph_action_pending);
@@ -672,7 +673,7 @@ fn graph_autorun_dialog_picker_mode_default_seed_is_rejected_on_submit() {
 #[test]
 fn graph_autorun_dialog_picker_mode_future_time_submits() {
     let mut app = app_on_graph(crate::domain::graphs::GraphStatus::Failed);
-    handle_preview_key(&mut app, KeyCode::Char('a'), KeyModifiers::NONE).unwrap();
+    handle_preview_key(&mut app, KeyCode::Char('U'), KeyModifiers::SHIFT).unwrap();
     // Field 0 (year) is focused on open; bump it a year forward so the
     // picked time is unambiguously in the future.
     handle_preview_key(&mut app, KeyCode::Up, KeyModifiers::NONE).unwrap();
@@ -684,7 +685,7 @@ fn graph_autorun_dialog_picker_mode_future_time_submits() {
 #[test]
 fn graph_autorun_dialog_esc_closes_without_dispatching() {
     let mut app = app_on_graph(crate::domain::graphs::GraphStatus::Failed);
-    handle_preview_key(&mut app, KeyCode::Char('a'), KeyModifiers::NONE).unwrap();
+    handle_preview_key(&mut app, KeyCode::Char('U'), KeyModifiers::SHIFT).unwrap();
     handle_preview_key(&mut app, KeyCode::Esc, KeyModifiers::NONE).unwrap();
     assert!(app.graph_autorun_dialog.is_none());
     assert!(!app.graph_action_pending);
@@ -694,7 +695,7 @@ fn graph_autorun_dialog_esc_closes_without_dispatching() {
 fn graph_autorun_dialog_picker_arrows_and_digit_keep_editing() {
     use crate::tui::app::dialog::GraphAutorunMode;
     let mut app = app_on_graph(crate::domain::graphs::GraphStatus::Failed);
-    handle_preview_key(&mut app, KeyCode::Char('a'), KeyModifiers::NONE).unwrap();
+    handle_preview_key(&mut app, KeyCode::Char('U'), KeyModifiers::SHIFT).unwrap();
     assert_eq!(
         app.graph_autorun_dialog.as_ref().unwrap().mode,
         GraphAutorunMode::Picker
@@ -731,6 +732,7 @@ fn entering_a_graph_lets_plain_arrows_navigate_it() {
         watch_path: None,
         autorun_at: None,
         pause_waiting_for: Vec::new(),
+        pending_approval: None,
         spec_queue: Vec::new(),
         done_count: 0,
         total_count: 0,
@@ -838,6 +840,7 @@ fn enter_on_completed_graph_seeds_manual_and_stays_manual() {
         watch_path: None,
         autorun_at: None,
         pause_waiting_for: Vec::new(),
+        pending_approval: None,
         spec_queue: Vec::new(),
         done_count: 0,
         total_count: 0,
@@ -924,6 +927,7 @@ fn enter_on_a_paused_graph_seeds_the_entry_node() {
         watch_path: None,
         autorun_at: None,
         pause_waiting_for: Vec::new(),
+        pending_approval: None,
         spec_queue: Vec::new(),
         done_count: 0,
         total_count: 0,
@@ -1090,4 +1094,177 @@ fn preview_enter_on_claimed_child_still_enters_focus() {
     assert_eq!(app.log_scroll, 0);
     app.interactive_agents[0].kill();
     app.interactive_agents[1].kill();
+}
+
+fn seed_awaiting_approval_run(app: &App) {
+    use crate::domain::graphs::{
+        GraphNode, GraphNodeKind, GraphNodeRun, GraphRunStatus, GraphSpec, GraphSpecStatus,
+    };
+    let lp = graph_with_status(crate::domain::graphs::GraphStatus::AwaitingApproval);
+    app.db.insert_graph(&lp).unwrap();
+    app.db
+        .insert_graph_spec(&GraphSpec {
+            intent: None,
+            id: "s1".to_string(),
+            graph_id: Some("lp1".to_string()),
+            name: "Spec 1".to_string(),
+            description: None,
+            position: 0,
+            parallelizable: false,
+            status: GraphSpecStatus::Running,
+            started_at: None,
+            completed_at: None,
+            spec_start_head: None,
+            spec_start_dirty: None,
+            spec_end_dirty: None,
+            spec_end_dirty_paths: None,
+            spec_committed_head: None,
+            workdir: None,
+            completed_via: None,
+            completed_via_reason: None,
+            completed_via_at: None,
+            spec_code: None,
+            spec_scope: None,
+            spec_type: None,
+            review_state: crate::domain::graphs::SpecReviewState::Approved,
+            review_tier: None,
+            review_findings: None,
+            created_by_session: None,
+        })
+        .unwrap();
+    app.db
+        .insert_graph_node(&GraphNode {
+            id: "n-gate".to_string(),
+            spec_id: Some("s1".to_string()),
+            graph_id: None,
+            name: "Deploy Gate".to_string(),
+            kind: GraphNodeKind::Approval,
+            config: serde_json::json!({}),
+            position: 0,
+            created_at: Utc::now(),
+        })
+        .unwrap();
+    app.db
+        .insert_graph_run(&GraphNodeRun {
+            id: "run-wait".to_string(),
+            graph_id: "lp1".to_string(),
+            spec_id: "s1".to_string(),
+            node_id: "n-gate".to_string(),
+            status: GraphRunStatus::Waiting,
+            input: None,
+            output: Some(serde_json::json!({
+                "prompt": "Ready to deploy?",
+                "artifacts": ["release.md"],
+            })),
+            started_at: Utc::now(),
+            completed_at: None,
+            iteration: 1,
+            pid: None,
+            boot_id: None,
+            session_id: None,
+            executed_platform: None,
+            executed_model: None,
+        })
+        .unwrap();
+}
+
+#[test]
+fn preview_a_and_shift_r_open_approval_dialog_with_matching_focus() {
+    use crate::tui::app::dialog::GraphApprovalDecision;
+    let mut app = app_on_graph(crate::domain::graphs::GraphStatus::AwaitingApproval);
+    seed_awaiting_approval_run(&app);
+
+    handle_preview_key(&mut app, KeyCode::Char('a'), KeyModifiers::NONE).unwrap();
+    let dialog = app.graph_approval_dialog.as_ref().expect("a opens dialog");
+    assert_eq!(dialog.decision, GraphApprovalDecision::Approve);
+    assert_eq!(dialog.node_name, "Deploy Gate");
+    assert_eq!(dialog.prompt, "Ready to deploy?");
+    assert_eq!(dialog.artifacts, vec!["release.md".to_string()]);
+
+    handle_preview_key(&mut app, KeyCode::Esc, KeyModifiers::NONE).unwrap();
+    assert!(app.graph_approval_dialog.is_none());
+
+    handle_preview_key(&mut app, KeyCode::Char('R'), KeyModifiers::SHIFT).unwrap();
+    let dialog = app.graph_approval_dialog.as_ref().expect("R opens dialog");
+    assert_eq!(dialog.decision, GraphApprovalDecision::Reject);
+}
+
+#[test]
+fn preview_a_and_shift_r_are_noops_outside_awaiting_approval() {
+    for status in [
+        crate::domain::graphs::GraphStatus::Draft,
+        crate::domain::graphs::GraphStatus::Running,
+        crate::domain::graphs::GraphStatus::Pausing,
+        crate::domain::graphs::GraphStatus::Paused,
+        crate::domain::graphs::GraphStatus::Completed,
+        crate::domain::graphs::GraphStatus::Failed,
+    ] {
+        let mut app = app_on_graph(status);
+        handle_preview_key(&mut app, KeyCode::Char('a'), KeyModifiers::NONE).unwrap();
+        assert!(app.graph_approval_dialog.is_none(), "a on {status:?}");
+        handle_preview_key(&mut app, KeyCode::Char('R'), KeyModifiers::SHIFT).unwrap();
+        assert!(app.graph_approval_dialog.is_none(), "R on {status:?}");
+    }
+}
+
+#[test]
+fn preview_shift_r_restores_archived_graph_when_viewing_archive() {
+    let mut app = app_on_graph(crate::domain::graphs::GraphStatus::Completed);
+    let mut archived = graph_with_status(crate::domain::graphs::GraphStatus::Completed);
+    archived.archived = true;
+    app.db.insert_graph(&archived).unwrap();
+    app.graph_view_archived = true;
+    app.archived_graphs = vec![archived];
+
+    handle_preview_key(&mut app, KeyCode::Char('R'), KeyModifiers::SHIFT).unwrap();
+    assert!(app.graph_approval_dialog.is_none());
+    let restored = app.db.get_graph("lp1").unwrap().unwrap();
+    assert!(!restored.archived);
+}
+
+#[test]
+fn preview_a_without_pending_approval_row_sets_error_banner() {
+    let mut app = app_on_graph(crate::domain::graphs::GraphStatus::AwaitingApproval);
+    app.db
+        .insert_graph(&graph_with_status(
+            crate::domain::graphs::GraphStatus::AwaitingApproval,
+        ))
+        .unwrap();
+
+    handle_preview_key(&mut app, KeyCode::Char('a'), KeyModifiers::NONE).unwrap();
+    assert!(app.graph_approval_dialog.is_none());
+    let msg = app
+        .graph_action_message
+        .as_ref()
+        .expect("missing row sets error banner");
+    assert!(msg.is_error);
+    assert!(msg.text.contains("no pending approval"));
+}
+
+#[test]
+fn approval_dialog_modal_keys_toggle_edit_scroll_cancel_and_submit() {
+    use crate::tui::app::dialog::GraphApprovalDecision;
+    let mut app = app_on_graph(crate::domain::graphs::GraphStatus::AwaitingApproval);
+    seed_awaiting_approval_run(&app);
+
+    handle_preview_key(&mut app, KeyCode::Char('a'), KeyModifiers::NONE).unwrap();
+    handle_preview_key(&mut app, KeyCode::Tab, KeyModifiers::NONE).unwrap();
+    assert_eq!(
+        app.graph_approval_dialog.as_ref().unwrap().decision,
+        GraphApprovalDecision::Reject
+    );
+
+    handle_preview_key(&mut app, KeyCode::Down, KeyModifiers::NONE).unwrap();
+    handle_preview_key(&mut app, KeyCode::PageDown, KeyModifiers::NONE).unwrap();
+    handle_preview_key(&mut app, KeyCode::Up, KeyModifiers::NONE).unwrap();
+    assert_eq!(app.graph_approval_dialog.as_ref().unwrap().scroll_offset, 5);
+
+    handle_preview_key(&mut app, KeyCode::Char('o'), KeyModifiers::NONE).unwrap();
+    handle_preview_key(&mut app, KeyCode::Char('k'), KeyModifiers::NONE).unwrap();
+    handle_preview_key(&mut app, KeyCode::Backspace, KeyModifiers::NONE).unwrap();
+    assert_eq!(app.graph_approval_dialog.as_ref().unwrap().comment, "o");
+
+    handle_preview_key(&mut app, KeyCode::Enter, KeyModifiers::NONE).unwrap();
+    assert!(app.graph_approval_dialog.is_none());
+    assert!(app.graph_action_pending);
 }

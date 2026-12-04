@@ -818,3 +818,46 @@ fn header_shows_single_width_glyph_for_autorun() {
 }
 // Breaks if: the autorun header regresses to the double-width alarm-clock
 // glyph or picks up a second space after the glyph.
+
+#[test]
+fn awaiting_approval_renders_warning_icon_prompt_and_artifacts() {
+    let mut state = running_state();
+    state.graph_status = crate::domain::graphs::GraphStatus::AwaitingApproval;
+    state.pending_approval = Some(crate::db::graphs::PendingApproval {
+        run_id: "r1".to_string(),
+        node_id: "n1".to_string(),
+        node_name: "Release Gate".to_string(),
+        spec_id: "s1".to_string(),
+        prompt: "Approve deployment to prod?".to_string(),
+        artifacts: vec!["target/report.md".to_string()],
+        requested_at: Utc::now(),
+    });
+    let node_info = NodeRunInfo::default();
+    let text = render_to_text(80, 40, |frame, area| {
+        render_graph_live_view(
+            frame,
+            area,
+            &LiveViewContext {
+                state: &state,
+                follow: true,
+                follow_anchor: None,
+                highlighted_node_id: Some("n1"),
+                node_info: &node_info,
+                blocked: false,
+                now: Utc::now(),
+                theme: &Theme::classic(),
+                time_format: "%H:%M",
+                selected_spec_id: None,
+                spec_scroll: 0,
+                scroll: 0,
+                running_node_id: None,
+                anim_tick: None,
+            },
+        );
+    });
+    assert!(text.contains("? "), "{text}");
+    assert!(text.contains("awaiting approval"), "{text}");
+    assert!(text.contains("Release Gate"), "{text}");
+    assert!(text.contains("Approve deployment to prod?"), "{text}");
+    assert!(text.contains("target/report.md"), "{text}");
+}

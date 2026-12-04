@@ -191,9 +191,9 @@ pub(super) fn graph_status_icon(
         GraphStatus::Draft => ("○", theme.dim_text),
         GraphStatus::Completed => ("✓", STATUS_OK),
         GraphStatus::Failed => ("✗", STATUS_FAIL),
-        // FEAT-98: parked on a human approval gate — magenta `?` flags it
-        // needs an operator decision (approve/reject via MCP or CLI).
-        GraphStatus::AwaitingApproval => ("?", Color::Magenta),
+        // Parked on a human approval gate — warning `?` flags it needs
+        // an operator decision (`a` review/approve, `R` reject).
+        GraphStatus::AwaitingApproval => ("?", theme.warning),
     }
 }
 
@@ -230,7 +230,10 @@ pub(super) fn draw_active_graph_card(
 
     let last_run_style = if lp.status == GraphStatus::Running {
         Style::default().fg(STATUS_RUNNING)
-    } else if lp.status == GraphStatus::Pausing {
+    } else if matches!(
+        lp.status,
+        GraphStatus::Pausing | GraphStatus::AwaitingApproval
+    ) {
         Style::default().fg(theme.warning)
     } else {
         meta_style

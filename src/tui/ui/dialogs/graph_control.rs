@@ -13,7 +13,7 @@ use crate::tui::app::dialog::{GraphAutorunDialog, GraphAutorunMode};
 use crate::tui::app::types::App;
 use crate::tui::ui::theme::Theme;
 
-/// The autorun-scheduling dialog (`a` on a focused graph): [`GraphAutorunMode::Picker`]
+/// The autorun-scheduling dialog (`U` on a focused graph): [`GraphAutorunMode::Picker`]
 /// (the default) reuses the same inline date-time picker as the prompt
 /// builder's scheduled-send control, shown alongside the local timezone and
 /// the resulting UTC instant so the conversion is visible before

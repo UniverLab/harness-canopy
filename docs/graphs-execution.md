@@ -20,18 +20,7 @@ So the engine enforces it. Mark the committer in its **node config**:
 commit_rights: true
 ```
 
-The engine records `git rev-parse HEAD` before and after every node it
-runs and compares the two. A node without `commit_rights` that moved
-HEAD is a deterministic **fail**, whatever the node itself reported —
-it routes through the `fail` edge like any other failure, and the
-reason (`Node 'X': HEAD moved from a1b2c3 to d4e5f6 while it ran`,
-plus the new commits in that range, capped at 5) lands in the run
-output, in `canopy graph info`, and in the next node's
-`{{previous_feedback}}`. The engine cannot know *who* moved HEAD, so
-the message never claims the node committed: the commit may come from
-this node, another session, a hook, or a human — the listing shows
-each new commit as `a1b2c3d subject line (2026-10-16)` so you can tell
-at a glance when it belongs to something else entirely.
+The engine records `git rev-parse HEAD` before and after every node it runs and compares the two. A node without `commit_rights` that moved HEAD is a deterministic **fail**, whatever the node itself reported — it routes through the `fail` edge like any other failure, and the reason (`Node 'X': HEAD moved from a1b2c3 to d4e5f6 while it ran`, plus the new commits in that range, capped at 5) lands in the run output, in `canopy graph info`, and in the next node's `{{previous_feedback}}`. The engine cannot know *who* moved HEAD, so the message never claims the node committed: the commit may come from this node, another session, a hook, or a human — the listing shows each new commit as `a1b2c3d subject line (2026-10-16)` so you can tell at a glance when it belongs to something else entirely.
 
 Three things are deliberate:
 
@@ -61,9 +50,9 @@ merely that HEAD differs from wherever the spec started — see
 
 **Editing the recommended check command text here does not retroactively
 touch any graph.** A node's `command` is whatever was written when the graph
-was authored — the engine reads it fresh but never rewrites it. A spec using
-the old `{{spec_start_head}}`-only comparison keeps it until someone runs
-`graph_node` `update`; only newer graphs get the stronger check.
+was authored — the engine reads it fresh but never rewrites it; a spec keeps
+the old `{{spec_start_head}}`-only comparison until someone runs
+`graph_node` `update`.
 
 ## Self-report requirement
 
@@ -87,7 +76,7 @@ budget; a second unreported exit fails the node as usual. An explicit
 self-report always wins, pass or fail; `require_report` only judges the
 case where none was ever made.
 
-Whether or not the flag is set, every agent run that finishes without calling `graph_complete_node` carries `"unreported": true` in its output — this is unconditional, so a resilience node downstream can always tell "the harness ran and chose not to report" apart from "the harness never ran," without needing `require_report` itself. Ensemble members are judged individually, exactly like a lone node.
+Whether or not the flag is set, every agent run that finishes without calling `graph_complete_node` carries `"unreported": true` in its output — unconditional, so a resilience node can always tell "ran but chose not to report" apart from "never ran" without `require_report`. Ensemble members are judged individually.
 
 An agent never retypes its run's ids to file a verdict: every agent
 process starts with `CANOPY_GRAPH_ID`, `CANOPY_NODE_ID` and

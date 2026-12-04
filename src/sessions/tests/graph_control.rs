@@ -265,3 +265,92 @@ async fn graph_control_unreachable_daemon_answers_internal() {
     }
     panic!("an unreachable daemon must answer internal within five fresh ports");
 }
+
+#[test]
+fn graph_control_frames_parse_approve_and_reject_with_optional_comment() {
+    assert!(matches!(
+        parse_client_frame(
+            r#"{"t": "graph_control", "req": "a1", "id": "g1", "action": "approve"}"#
+        ),
+        Ok(ClientFrame::GraphControl { req, id, action })
+            if req == "a1" && id == "g1" && action == GraphControlAction::Approve { comment: None }
+    ));
+    assert!(matches!(
+        parse_client_frame(
+            r#"{"t": "graph_control", "req": "a2", "id": "g1", "action": "approve", "comment": "  "}"#
+        ),
+        Ok(ClientFrame::GraphControl { action, .. })
+            if action == GraphControlAction::Approve { comment: None }
+    ));
+    assert!(matches!(
+        parse_client_frame(
+            r#"{"t": "graph_control", "req": "a3", "id": "g1", "action": "approve", "comment": "lgtm"}"#
+        ),
+        Ok(ClientFrame::GraphControl { action, .. })
+            if action == GraphControlAction::Approve { comment: Some("lgtm".to_string()) }
+    ));
+    assert!(matches!(
+        parse_client_frame(
+            r#"{"t": "graph_control", "req": "r1", "id": "g1", "action": "reject", "comment": null}"#
+        ),
+        Ok(ClientFrame::GraphControl { action, .. })
+            if action == GraphControlAction::Reject { comment: None }
+    ));
+    assert!(matches!(
+        parse_client_frame(
+            r#"{"t": "graph_control", "req": "r2", "id": "g1", "action": "reject", "comment": "needs tests"}"#
+        ),
+        Ok(ClientFrame::GraphControl { action, .. })
+            if action == GraphControlAction::Reject { comment: Some("needs tests".to_string()) }
+    ));
+}
+
+#[test]
+fn graph_control_rejects_non_string_comment_echoing_req() {
+    let error = parse_client_frame(
+        r#"{"t": "graph_control", "req": "bad-c", "id": "g1", "action": "approve", "comment": 42}"#,
+    )
+    .unwrap_err();
+    assert_eq!(error.req.as_deref(), Some("bad-c"));
+    assert!(error.message.contains("comment"), "{}", error.message);
+}
+
+#[tokio::test]
+async fn graph_control_approve_and_reject_call_daemon_tool() {
+    let fake = spawn_fake_daemon(json!({
+        "content": [{"type": "text", "text": "settled"}],
+        "isError": false,
+    }));
+    let port: u16 = fake.port.parse().expect("fake daemon port");
+
+    let ok_approve = run_once(
+        Some(port),
+        GraphControlAction::Approve {
+            comment: Some("ship it".to_string()),
+        },
+        "ap1",
+    )
+    .await;
+    assert_eq!(ok_approve["t"], "ok");
+    assert_eq!(ok_approve["req"], "ap1");
+
+    let ok_reject = run_once(
+        Some(port),
+        GraphControlAction::Reject { comment: None },
+        "rj1",
+    )
+    .await;
+    assert_eq!(ok_reject["t"], "ok");
+    assert_eq!(ok_reject["req"], "rj1");
+
+    let calls = fake.recorded_calls();
+    assert_eq!(calls.len(), 2);
+    assert_eq!(
+        calls[0]["arguments"],
+        json!({"action": "approve", "graph_id": "g1", "comment": "ship it"})
+    );
+    assert_eq!(
+        calls[1]["arguments"],
+        json!({"action": "reject", "graph_id": "g1"})
+    );
+}

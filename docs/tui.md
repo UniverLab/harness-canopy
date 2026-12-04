@@ -548,16 +548,24 @@ row: `/` filters, `n` creates, `e` edits and `F4` deletes.
 The graph editor allows inline editing of node config JSON with
 validation. See [Graphs](graphs.md) for the engine itself.
 
-The right (activity) panel's graph face shows one card per running or
-pausing graph — every running graph visible at once — ordered by most
-recent activity. Each card shows the graph name with its status icon
-(`▶` running, `‖` pausing), the last two segments of its workdir, a
-`done/total` spec counter with a progress bar, and the current spec's
-code and intent (`CODE intent`, the intent alone when the spec has no
-code). Clicking a card selects that graph and previews its live view.
-When no graph is running, the face shows the selected graph's card, or
-`no graphs yet` when there is none; when the cards do not all fit, the
-last row shows which ones are visible (`a-b of N`).
+The right (activity) panel's graph face shows one card per running, pausing,
+or awaiting-approval graph — every active graph visible at once — ordered by
+most recent activity. Each card shows the graph name with its status icon
+(`▶` running, `‖` pausing, `?` awaiting approval with an `awaiting approval`
+badge), the last two segments of its workdir, a `done/total` spec counter
+with a progress bar, and the current spec's code and intent (`CODE intent`,
+the intent alone when the spec has no code). Clicking a card selects that
+graph and previews its live view. When no graph is active, the face shows
+the selected graph's card, or `no graphs yet` when there is none; when the
+cards do not all fit, the last row shows which ones are visible (`a-b of N`).
+
+With an `awaiting_approval` graph selected in the **Automation → Graphs**
+list, `a` opens the **Approval Review** modal with **Approve** focused and
+`R` opens it with **Reject** focused (`x` still resets). Inside the modal,
+`↑`/`↓`/`PageUp`/`PageDown` scroll the rendered summary prompt, `Tab` switches
+between `[Approve]` and `[Reject]`, typing edits the optional comment, `Enter`
+submits via the daemon, and `Esc` cancels without changing graph state. `U`
+opens the autorun scheduler for any live graph.
 
 Wherever a spec is named — the live graph view and the node-tail waiting
 line — a spec with a type shows its code first

@@ -1,11 +1,10 @@
 use anyhow::Result;
 use ratatui::crossterm::event::{KeyCode, KeyModifiers};
 
+use crate::tui::app::dialog::GraphApprovalDecision::{Approve, Reject};
 use crate::tui::app::types::{AgentEntry, App, Focus, GraphLiveFocus, ProjectTab, SidebarLayer};
 
 use super::project_filter::preview_project_filter_key;
-
-// ── Home: screensaver — arrows enter Preview ────────────────────────
 
 // ── Home: screensaver — arrows enter Preview ────────────────────────
 
@@ -165,6 +164,10 @@ fn preview_modal_intercept(
     }
     if app.graph_autorun_dialog.is_some() {
         return Some(preview_graph_autorun_dialog_key(app, code, modifiers));
+    }
+    if app.graph_approval_dialog.is_some() {
+        app.handle_graph_approval_dialog_key(code, modifiers);
+        return Some(Ok(()));
     }
     None
 }
@@ -538,7 +541,9 @@ fn preview_graph_control_key(app: &mut App, code: KeyCode, on_graph: bool) -> bo
         KeyCode::Char('c') => app.continue_selected_graph_retry(),
         KeyCode::Char('C') => app.continue_selected_graph_skip(),
         KeyCode::Char('x') => app.open_graph_reset_confirm(),
-        KeyCode::Char('a') => app.open_graph_autorun_dialog(),
+        KeyCode::Char('U') => app.open_graph_autorun_dialog(),
+        KeyCode::Char('a') => app.open_graph_approval_dialog(Approve),
+        KeyCode::Char('R') if !app.graph_view_archived => app.open_graph_approval_dialog(Reject),
         _ => return false,
     }
     true

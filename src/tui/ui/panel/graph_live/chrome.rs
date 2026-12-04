@@ -36,7 +36,7 @@ pub(super) fn status_icon_and_label(
         GraphStatus::Completed => ("✓", "completed".to_string(), theme.status_ok),
         GraphStatus::Failed => ("✗", "failed".to_string(), theme.status_fail),
         GraphStatus::Draft => ("·", "draft".to_string(), theme.dim_text),
-        GraphStatus::AwaitingApproval => ("?", "awaiting_approval".to_string(), Color::Magenta),
+        GraphStatus::AwaitingApproval => ("?", "awaiting approval".to_string(), theme.warning),
     }
 }
 
@@ -105,6 +105,21 @@ pub(super) fn run_status_span(status: Option<GraphRunStatus>, theme: &Theme) -> 
 }
 
 pub(super) fn footer_lines(
+    state: &GraphLiveState,
+    highlighted_node_id: Option<&str>,
+    node_info: &NodeRunInfo,
+    follow: bool,
+    now: DateTime<Utc>,
+    theme: &Theme,
+) -> Vec<Line<'static>> {
+    let mut lines = node_detail_lines(state, highlighted_node_id, node_info, follow, now, theme);
+    if let Some(pending) = state.pending_approval.as_ref() {
+        push_pending_approval_lines(&mut lines, pending, theme);
+    }
+    lines
+}
+
+fn node_detail_lines(
     state: &GraphLiveState,
     highlighted_node_id: Option<&str>,
     node_info: &NodeRunInfo,
@@ -203,6 +218,44 @@ pub(super) fn footer_lines(
     }
 
     lines
+}
+
+fn push_pending_approval_lines(
+    lines: &mut Vec<Line<'static>>,
+    pending: &crate::db::graphs::PendingApproval,
+    theme: &Theme,
+) {
+    lines.push(Line::from(""));
+    lines.push(Line::from(vec![
+        Span::styled(
+            format!("? Awaiting approval: {}", pending.node_name),
+            Style::default()
+                .fg(theme.warning)
+                .add_modifier(Modifier::BOLD),
+        ),
+        Span::raw("  "),
+        Span::styled("(a review · R reject)", Style::default().fg(theme.dim_text)),
+    ]));
+    for prompt_line in pending.prompt.lines() {
+        lines.push(Line::from(Span::styled(
+            prompt_line.to_string(),
+            Style::default().fg(theme.text_primary),
+        )));
+    }
+    if !pending.artifacts.is_empty() {
+        lines.push(Line::from(Span::styled(
+            "Artifacts:",
+            Style::default()
+                .fg(theme.dim_text)
+                .add_modifier(Modifier::BOLD),
+        )));
+        for path in &pending.artifacts {
+            lines.push(Line::from(Span::styled(
+                format!("  • {path}"),
+                Style::default().fg(theme.text_primary),
+            )));
+        }
+    }
 }
 
 /// One-line holder summary for a mutex-waiting run: each resource with who

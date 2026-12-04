@@ -155,6 +155,7 @@ fn app_with_spec_queue(ids: &[&str]) -> App {
         watch_path: None,
         autorun_at: None,
         pause_waiting_for: Vec::new(),
+        pending_approval: None,
         spec_queue: ids
             .iter()
             .map(|id| spec_queue_entry(id, GraphSpecStatus::Pending))
@@ -459,6 +460,7 @@ fn graph_state(
         total_count: 0,
         current_spec_id: Some("s1".to_string()),
         pause_waiting_for: Vec::new(),
+        pending_approval: None,
         effective_nodes,
         effective_edges,
         ensembles: Vec::new(),

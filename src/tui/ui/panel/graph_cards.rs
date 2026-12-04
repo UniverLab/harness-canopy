@@ -15,8 +15,9 @@ use super::sync::{draw_panel_placeholder, graph_status_color};
 
 const CARD_HEIGHT: u16 = 6;
 
-/// Render one 6-row card per active (`Running` or `Pausing`) graph, or the
-/// selected graph when none are active, with scroll indicator and click map.
+/// Render one 6-row card per active (`Running`, `Pausing`, or
+/// `AwaitingApproval`) graph, or the selected graph when none are active,
+/// with scroll indicator and click map.
 pub(super) fn draw_graph_cards(frame: &mut Frame, area: Rect, app: &mut App, theme: &Theme) {
     app.last_graph_face_rect = Some(area);
     app.graph_card_click_map.clear();
@@ -71,7 +72,12 @@ fn ordered_card_graphs(app: &App) -> Vec<Graph> {
     let mut active: Vec<Graph> = app
         .graphs
         .iter()
-        .filter(|g| matches!(g.status, GraphStatus::Running | GraphStatus::Pausing))
+        .filter(|g| {
+            matches!(
+                g.status,
+                GraphStatus::Running | GraphStatus::Pausing | GraphStatus::AwaitingApproval
+            )
+        })
         .cloned()
         .collect();
     if active.is_empty() {
@@ -112,21 +118,45 @@ fn draw_one_card(
     }
 
     let w = inner.width as usize;
-    let icon = match graph.status {
-        GraphStatus::Running => "▶",
-        GraphStatus::Pausing => "‖",
-        _ => "○",
+    let (icon, icon_color) = match graph.status {
+        GraphStatus::Running => ("▶", graph_status_color(graph.status)),
+        GraphStatus::Pausing => ("‖", graph_status_color(graph.status)),
+        GraphStatus::AwaitingApproval => ("?", theme.warning),
+        _ => ("○", graph_status_color(graph.status)),
     };
-    let row1 = Line::from(vec![
-        Span::styled(icon, Style::default().fg(graph_status_color(graph.status))),
+    let mut row1_spans = vec![
+        Span::styled(icon, Style::default().fg(icon_color)),
         Span::raw(" "),
-        Span::styled(
+    ];
+    if graph.status == GraphStatus::AwaitingApproval {
+        let badge = "awaiting approval";
+        let badge_w = badge.chars().count();
+        if w > badge_w + 4 {
+            row1_spans.push(Span::styled(
+                truncate_str(&graph.name, w - badge_w - 3),
+                Style::default()
+                    .fg(Color::White)
+                    .add_modifier(Modifier::BOLD),
+            ));
+            row1_spans.push(Span::raw(" "));
+            row1_spans.push(Span::styled(badge, Style::default().fg(theme.warning)));
+        } else {
+            row1_spans.push(Span::styled(
+                truncate_str(&graph.name, w.saturating_sub(2)),
+                Style::default()
+                    .fg(Color::White)
+                    .add_modifier(Modifier::BOLD),
+            ));
+        }
+    } else {
+        row1_spans.push(Span::styled(
             truncate_str(&graph.name, w.saturating_sub(2)),
             Style::default()
                 .fg(Color::White)
                 .add_modifier(Modifier::BOLD),
-        ),
-    ]);
+        ));
+    }
+    let row1 = Line::from(row1_spans);
 
     let path = last_two_segments(&graph.workdir);
     let row2 = Line::from(Span::styled(
@@ -457,5 +487,63 @@ mod tests {
         assert_eq!(app.sidebar_layer, SidebarLayer::Automation);
         assert_eq!(app.automation_kind, AutomationKind::Graph);
         assert!(matches!(app.focus, Focus::Preview));
+    }
+
+    #[test]
+    fn card_renders_awaiting_approval_icon_badge_and_click_map() {
+        let mut app = test_app();
+        app.graphs = vec![make_graph(
+            "g-wait",
+            "Approval Gate",
+            "/tmp/proj/gate",
+            GraphStatus::AwaitingApproval,
+        )];
+        app.graph_sidebar_meta.insert(
+            "g-wait".into(),
+            GraphSidebarMeta {
+                done: 1,
+                total: 2,
+                current_spec_code: "FEAT-9".into(),
+                current_spec_intent: "ship gate".into(),
+                ..Default::default()
+            },
+        );
+
+        let sync_area = Rect::new(20, 0, 50, 12);
+        app.last_sync_area = Some(sync_area);
+        let theme = Theme::classic();
+        let backend = ratatui::backend::TestBackend::new(80, 24);
+        let mut terminal = ratatui::Terminal::new(backend).unwrap();
+        terminal
+            .draw(|frame| {
+                draw_graph_cards(frame, sync_area, &mut app, &theme);
+            })
+            .unwrap();
+
+        let buffer = terminal.backend().buffer().clone();
+        let mut text = String::new();
+        for y in 0..buffer.area.height {
+            for x in 0..buffer.area.width {
+                text.push_str(buffer[(x, y)].symbol());
+            }
+            text.push('\n');
+        }
+        assert!(text.contains("? Approval Gate"), "{text}");
+        assert!(text.contains("awaiting approval"), "{text}");
+        assert_eq!(app.graph_card_click_map.len(), 1);
+
+        let click_card = MouseEvent {
+            kind: MouseEventKind::Down(MouseButton::Left),
+            column: 25,
+            row: 2,
+            modifiers: KeyModifiers::empty(),
+        };
+        assert!(crate::tui::event::mouse::handle_panel_mouse(
+            &mut app,
+            &click_card
+        ));
+        assert_eq!(app.selected_graph_id.as_deref(), Some("g-wait"));
+        assert_eq!(app.sidebar_layer, SidebarLayer::Automation);
+        assert_eq!(app.automation_kind, AutomationKind::Graph);
     }
 }
