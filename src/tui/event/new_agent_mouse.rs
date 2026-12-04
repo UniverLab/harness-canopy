@@ -183,8 +183,10 @@ fn handle_step2_click(app: &mut App, rel_x: usize, rel_y: usize) {
                 .db
                 .get_resumable_sessions(RESUME_CANDIDATE_FETCH_LIMIT)
                 .unwrap_or_default();
+            let live_claimed = mode_step::live_claimed_conversation_ids(&app.db);
+            let agy_dir = crate::sessions::antigravity_conversation::default_antigravity_dir();
             if let Some(dialog) = app.new_agent_dialog.as_mut() {
-                mode_step::open_mode_step(dialog, sessions);
+                mode_step::open_mode_step_with(dialog, sessions, &live_claimed, agy_dir.as_deref());
             }
         }
     }

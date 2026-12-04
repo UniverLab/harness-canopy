@@ -87,6 +87,12 @@ pub(crate) fn resumable_candidates(hub: &SessionHub, config: &CanopyConfig) -> V
         if hub.get(&row.id).is_some() || !harness_can_resume(&row.cli, config) {
             continue;
         }
+        // `agy --continue` is global across working directories: an id-less
+        // antigravity row has no safe resume through this protocol — it can
+        // only come back by an explicit conversation UUID or fresh.
+        if antigravity_lacks_conversation(&row) {
+            continue;
+        }
         let conversation = non_blank(row.harness_conversation_id.as_deref());
         if let Some(conversation) = conversation {
             if !conversations.insert(conversation.to_string()) {
@@ -116,6 +122,19 @@ fn harness_can_resume(cli: &str, config: &CanopyConfig) -> bool {
             non_blank(entry.resume_args.as_deref()).is_some()
                 || non_blank(entry.session_resume_cmd.as_deref()).is_some()
         })
+}
+
+/// Whether `session` is an `antigravity` row with no recorded conversation
+/// id. `agy --continue` opens the globally newest conversation regardless of
+/// working directory, so `session_resume` must never fall back to it: the
+/// row can only come back by `--conversation <uuid>` or be relaunched fresh.
+fn antigravity_lacks_conversation(session: &InteractiveSession) -> bool {
+    Cli::from_str(&session.cli).as_str() == "antigravity"
+        && session
+            .harness_conversation_id
+            .as_deref()
+            .map(str::trim)
+            .is_none_or(|id| id.is_empty())
 }
 
 fn non_blank(value: Option<&str>) -> Option<&str> {
@@ -182,7 +201,19 @@ pub(crate) fn handle_session_resume(
         })
         .await;
         let session = match row {
-            Ok(Ok(Some(session))) if resume_eligible(&session) => session,
+            Ok(Ok(Some(session))) if resume_eligible(&session) => {
+                if antigravity_lacks_conversation(&session) {
+                    let _ = out_tx.send(error_frame(
+                        Some(&req),
+                        ERR_NOT_FOUND,
+                        &format!(
+                            "no resumable session '{id}': 'antigravity' has no per-workdir '--continue'; resume by conversation UUID or relaunch fresh"
+                        ),
+                    ));
+                    return;
+                }
+                session
+            }
             Ok(Ok(_)) => {
                 let _ = out_tx.send(error_frame(
                     Some(&req),
@@ -211,6 +242,21 @@ pub(crate) fn handle_session_resume(
         let resumed = tokio::task::spawn_blocking(move || -> anyhow::Result<()> {
             let data_dir = crate::ensure_data_dir()?;
             let config = CanopyConfig::load(&data_dir);
+            // `agy --continue` is global: an antigravity resume is only safe
+            // through `session_resume_cmd` (`--conversation <uuid>`). Without
+            // it the shared `resume_args` fallback would blindly reopen the
+            // globally newest conversation, possibly another session's.
+            if Cli::from_str(&session.cli).as_str() == "antigravity"
+                && config
+                    .get_cli("antigravity")
+                    .and_then(|entry| entry.session_resume_cmd.as_deref())
+                    .map(str::trim)
+                    .is_none_or(|cmd| cmd.is_empty())
+            {
+                anyhow::bail!(
+                    "'antigravity' has no session_resume_cmd configured; refusing a blind '--continue' resume"
+                );
+            }
             let boot_id = crate::system::boot_id();
             resume_recorded_session(&hub, &session, &config, boot_id.as_deref())
         })

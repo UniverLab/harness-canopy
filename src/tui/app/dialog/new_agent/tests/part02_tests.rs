@@ -209,3 +209,28 @@ fn new_with_usage_preselects_last_launch_prefs_and_respects_yolo_support() {
     // yolo_mode is true only when the top harness has yolo_flag configured
     assert_eq!(dialog.yolo_mode, dialog.selected_yolo_flag().is_some());
 }
+
+#[test]
+fn antigravity_selected_args_never_falls_back_to_continue() {
+    let mut dialog = NewAgentDialog::new(None);
+    dialog.task_mode = NewTaskMode::Resume;
+    dialog.available_clis = vec![Cli::new("antigravity")];
+    dialog.cli_configs = vec![Some(cli_config_with_session_list(None))];
+    dialog.cli_index = 0;
+
+    // Generic resume without a selected conversation must not emit --continue.
+    assert_eq!(dialog.selected_args(), None);
+
+    // Selected session without a conversation id must not emit --continue either.
+    dialog.apply_resume_choice(resumable_session("antigravity", "/proj", None));
+    assert_eq!(dialog.selected_args(), None);
+
+    // Selected session with a UUID emits `--conversation <uuid>`.
+    let mut picked = resumable_session("antigravity", "/proj", None);
+    picked.harness_conversation_id = Some("11111111-1111-4111-8111-111111111111".to_string());
+    dialog.apply_resume_choice(picked);
+    assert_eq!(
+        dialog.selected_args().as_deref(),
+        Some("--conversation 11111111-1111-4111-8111-111111111111")
+    );
+}

@@ -27,11 +27,30 @@ pub(crate) fn build_spawn_command(
     id: &str,
     name: &str,
 ) -> (CommandBuilder, Option<String>, Option<String>) {
+    build_spawn_command_impl(req, id, name, None)
+}
+
+#[cfg(test)]
+pub(crate) fn build_spawn_command_with_command(
+    req: &SpawnRequest,
+    id: &str,
+    name: &str,
+    command_override: Option<&str>,
+) -> (CommandBuilder, Option<String>, Option<String>) {
+    build_spawn_command_impl(req, id, name, command_override)
+}
+
+fn build_spawn_command_impl(
+    req: &SpawnRequest,
+    id: &str,
+    name: &str,
+    command_override: Option<&str>,
+) -> (CommandBuilder, Option<String>, Option<String>) {
     match req.kind {
-        SessionKind::Agent => build_agent(req, id, name),
+        SessionKind::Agent => build_agent(req, id, name, command_override),
         SessionKind::Terminal => {
             let cmd = build_terminal_cmd(&TerminalSpawnSpec {
-                shell: &req.cli,
+                shell: command_override.unwrap_or(&req.cli),
                 working_dir: &req.workdir,
                 id,
                 name,
@@ -47,23 +66,37 @@ fn build_agent(
     req: &SpawnRequest,
     id: &str,
     name: &str,
+    command_override: Option<&str>,
 ) -> (CommandBuilder, Option<String>, Option<String>) {
     let cli = Cli::new(req.cli.as_str());
     let registry = cli.registry_config();
-    build_agent_with_config(req, id, name, registry.as_ref())
+    build_agent_with_config_and_command(req, id, name, registry.as_ref(), command_override)
 }
 
 /// Testable agent command builder taking an explicit registry [`CliConfig`]
 /// so unit tests never touch `~/.canopy`. Returns `(cmd, persisted_args,
 /// generated_harness_conversation_id)`.
+#[cfg_attr(not(test), allow(dead_code))]
 pub(crate) fn build_agent_with_config(
     req: &SpawnRequest,
     id: &str,
     name: &str,
     registry: Option<&CliConfig>,
 ) -> (CommandBuilder, Option<String>, Option<String>) {
+    build_agent_with_config_and_command(req, id, name, registry, None)
+}
+
+fn build_agent_with_config_and_command(
+    req: &SpawnRequest,
+    id: &str,
+    name: &str,
+    registry: Option<&CliConfig>,
+    command_override: Option<&str>,
+) -> (CommandBuilder, Option<String>, Option<String>) {
     let cli = Cli::new(req.cli.as_str());
-    let command = cli.command_name();
+    let command = command_override
+        .map(str::to_string)
+        .unwrap_or_else(|| cli.command_name());
     let interactive_args = req
         .interactive_args
         .as_deref()

@@ -866,7 +866,10 @@ the host owner's devices only. `resumable_list{req}` answers
 id was recorded, so a resume lands on that conversation rather than the
 harness's newest). The list drops a session already live on the host, a
 harness with neither `resume_args` nor `session_resume_cmd` configured (it
-could only start fresh), and a conversation already listed by a newer row:
+could only start fresh), a conversation already listed by a newer row, and
+an `antigravity` row with no recorded conversation id (`agy --continue` is
+global across working directories, so it has no safe resume here — resume
+it by UUID from the TUI picker or relaunch it fresh):
 
 ```json
 {"t": "resumable_list", "req": "r1"}
@@ -877,7 +880,9 @@ and scheduled sends; success answers `spawned{req,id}` and the hub's
 `session_added` announces it. Resuming a session that is already live
 answers `spawned` and starts nothing, so a double tap is harmless; an id
 that is not a finished non-bridge session answers `error{code:"not_found"}`
-and a launch that starts no process answers `error{code:"spawn_failed"}`:
+(same for an id-less `antigravity` row, which cannot resume without a
+conversation UUID) and a launch that starts no process answers
+`error{code:"spawn_failed"}`:
 
 ```json
 {"t": "session_resume", "req": "r2", "id": "7c1e4b2a-9d3f-4a6e-8b5c-2f0d1e3a4b6c"}

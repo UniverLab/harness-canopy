@@ -118,6 +118,19 @@ fn move_mode_index(dialog: &mut NewAgentDialog, forward: bool) {
 pub(crate) fn open_resume_list(dialog: &mut NewAgentDialog) -> bool {
     dialog.reset_resume_choice();
 
+    if dialog.selected_cli().as_str() == "antigravity" {
+        if dialog.mode_candidates.is_empty() {
+            return false;
+        }
+        let sessions = dialog
+            .mode_candidates
+            .iter()
+            .map(crate::tui::app::session_resume::ResumableSession::from)
+            .collect();
+        dialog.session_resume_picker = Some(SessionResumePicker::new(sessions));
+        return false;
+    }
+
     if dialog.has_session_resume_cmd() {
         let sessions = dialog
             .mode_candidates
@@ -254,5 +267,50 @@ mod tests {
         assert!(list_key(&mut d, KeyCode::Enter));
         assert_eq!(d.task_mode, NewTaskMode::Resume);
         assert!(d.selected_resume_session.is_none());
+    }
+
+    #[test]
+    fn antigravity_resume_picker_has_no_other_and_emits_conversation_uuid() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let uuid = "11111111-1111-4111-8111-111111111111";
+        std::fs::write(
+            dir.path().join("history.jsonl"),
+            format!(
+                "{{\"timestamp\":2000,\"workspace\":\"/tmp/proj\",\"conversationId\":\"{uuid}\",\"display\":\"Fix resume\"}}"
+            ),
+        )
+        .expect("write history");
+
+        let mut d = NewAgentDialog::new(Some("/tmp/proj"));
+        d.available_clis = vec![crate::domain::models::Cli::new("antigravity")];
+        d.cli_configs = vec![Some(crate::domain::cli_config::CliConfig {
+            name: "antigravity".into(),
+            binary: "agy".into(),
+            resume_args: Some("--continue".into()),
+            session_resume_cmd: Some("--conversation".into()),
+            ..Default::default()
+        })];
+        d.cli_index = 0;
+        d.working_dir = "/tmp/proj".to_string();
+
+        crate::tui::app::dialog::new_agent::mode_step::open_mode_step_with(
+            &mut d,
+            vec![],
+            &std::collections::HashSet::new(),
+            Some(dir.path()),
+        );
+        d.mode_index = RESUME_ROW;
+        assert!(!choice_key(&mut d, KeyCode::Enter));
+
+        let picker = d.session_resume_picker.as_ref().expect("picker open");
+        assert!(!picker.allow_other, "antigravity must never offer 'other…'");
+        assert_eq!(picker.total_rows(), 1);
+
+        assert!(list_key(&mut d, KeyCode::Enter));
+        assert_eq!(d.task_mode, NewTaskMode::Resume);
+        assert_eq!(
+            d.selected_args().as_deref(),
+            Some("--conversation 11111111-1111-4111-8111-111111111111")
+        );
     }
 }

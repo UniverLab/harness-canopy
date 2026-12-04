@@ -116,8 +116,15 @@ fn handle_create_step_key(
                     .db
                     .get_resumable_sessions(RESUME_CANDIDATE_FETCH_LIMIT)
                     .unwrap_or_default();
+                let live_claimed = mode_step::live_claimed_conversation_ids(&app.db);
+                let agy_dir = crate::sessions::antigravity_conversation::default_antigravity_dir();
                 if let Some(dialog) = app.new_agent_dialog.as_mut() {
-                    mode_step::open_mode_step(dialog, sessions);
+                    mode_step::open_mode_step_with(
+                        dialog,
+                        sessions,
+                        &live_claimed,
+                        agy_dir.as_deref(),
+                    );
                 }
             }
             _ => {
@@ -404,8 +411,10 @@ fn handle_dialog_enter(app: &mut App) {
             .db
             .get_resumable_sessions(RESUME_CANDIDATE_FETCH_LIMIT)
             .unwrap_or_default();
+        let live_claimed = mode_step::live_claimed_conversation_ids(&app.db);
+        let agy_dir = crate::sessions::antigravity_conversation::default_antigravity_dir();
         if let Some(dialog) = app.new_agent_dialog.as_mut() {
-            mode_step::open_mode_step(dialog, sessions);
+            mode_step::open_mode_step_with(dialog, sessions, &live_claimed, agy_dir.as_deref());
         }
         return;
     }

@@ -73,7 +73,7 @@ fn resume_agent_sessions(
             continue;
         }
         let shares_fallback = uses_shared_last_resort(session, canopy_config);
-        let key = (session.cli.clone(), session.working_dir.clone());
+        let key = last_resort_scope_key(session);
         if shares_fallback && last_resort_used.contains(&key) {
             fail_idless_session(hub, session, canopy_config);
             continue;
@@ -114,31 +114,50 @@ pub(crate) fn uses_shared_last_resort(
         .is_some_and(|args| !args.trim().is_empty())
 }
 
+/// Scope key for the shared most-recent fallback guard.
+/// `antigravity` (`agy --continue`) opens the single most recent conversation
+/// globally regardless of working directory, so every `antigravity` session
+/// shares one global slot.
+fn last_resort_scope_key(session: &InteractiveSession) -> (String, String) {
+    if Cli::from_str(&session.cli).as_str() == "antigravity" {
+        ("antigravity".to_string(), String::new())
+    } else {
+        (session.cli.clone(), session.working_dir.clone())
+    }
+}
+
 /// Fail an id-less session that lost the `--last` fallback to another
-/// session of the same harness+directory: `error` status with an
-/// explanation on the row, never a silent second `--last` at the same
-/// conversation.
+/// session of the same scope: `error` status with an explanation on the row,
+/// never a silent second `--last` / `--continue` at the same conversation.
 fn fail_idless_session(
     hub: &SessionHub,
     session: &InteractiveSession,
     canopy_config: &CanopyConfig,
 ) {
     let cli = Cli::from_str(&session.cli);
-    let fallback = canopy_config
-        .get_cli(cli.as_str())
-        .and_then(|config| config.resume_args.as_deref())
-        .filter(|args| !args.trim().is_empty())
-        .unwrap_or("resume --last");
-    tracing::warn!(
-        "Not resuming session '{}': no recorded harness conversation id and another '{}' session in '{}' already took '{fallback}'",
-        session.name,
-        session.cli,
-        session.working_dir,
-    );
-    let detail = format!(
-        "not resumed: no recorded harness conversation id, and another '{}' session in '{}' was already resumed with '{fallback}'; relaunch it fresh instead",
-        session.cli, session.working_dir,
-    );
+    let detail = if cli.as_str() == "antigravity" {
+        tracing::warn!(
+            "Not resuming session '{}': no harness conversation id and another 'antigravity' session already used global '--continue'",
+            session.name,
+        );
+        "not resumed: no harness conversation id, and another 'antigravity' session used global '--continue'; resume by UUID or relaunch fresh".to_string()
+    } else {
+        let fallback = canopy_config
+            .get_cli(cli.as_str())
+            .and_then(|config| config.resume_args.as_deref())
+            .filter(|args| !args.trim().is_empty())
+            .unwrap_or("resume --last");
+        tracing::warn!(
+            "Not resuming session '{}': no recorded harness conversation id and another '{}' session in '{}' already took '{fallback}'",
+            session.name,
+            session.cli,
+            session.working_dir,
+        );
+        format!(
+            "not resumed: no recorded harness conversation id, and another '{}' session in '{}' was already resumed with '{fallback}'; relaunch it fresh instead",
+            session.cli, session.working_dir,
+        )
+    };
     // Status flip and explanation commit together: a reader polling the row
     // never observes `error` ahead of its detail.
     if let Err(e) = hub
@@ -232,7 +251,7 @@ pub(crate) fn resume_recorded_session(
     let resume_args = build_resumed_session_args(
         session.args.as_deref(),
         cli_config.and_then(|config| config.interactive_args.as_deref()),
-        cli_config.and_then(|config| config.resume_args.as_deref()),
+        last_resort_fallback(&cli, cli_config),
         cli_config.and_then(|config| config.session_resume_cmd.as_deref()),
         cli_config.and_then(|config| config.yolo_flag.as_deref()),
         session.harness_conversation_id.as_deref(),
@@ -336,6 +355,27 @@ fn record_fresh_harness_conversation(
         }
         _ => {}
     }
+}
+
+/// The `resume_args` fallback [`build_resumed_session_args`] may append.
+/// `antigravity` without `session_resume_cmd` gets none: `agy --continue`
+/// is global across working directories and would blindly reopen the newest
+/// conversation — possibly another session's. With `--conversation`
+/// configured the fallback stays available for the single id-less slot the
+/// guard in [`resume_agent_sessions`] rations.
+fn last_resort_fallback<'a>(
+    cli: &Cli,
+    cli_config: Option<&'a crate::domain::cli_config::CliConfig>,
+) -> Option<&'a str> {
+    if cli.as_str() == "antigravity"
+        && cli_config
+            .and_then(|config| config.session_resume_cmd.as_deref())
+            .map(str::trim)
+            .is_none_or(|cmd| cmd.is_empty())
+    {
+        return None;
+    }
+    cli_config.and_then(|config| config.resume_args.as_deref())
 }
 
 /// Persist the resumed session once its PTY is up.
@@ -642,5 +682,119 @@ mod guard_tests {
             args2.as_deref(),
             Some("--conversation 22222222-2222-4222-8222-222222222222")
         );
+    }
+
+    #[test]
+    fn antigravity_without_session_resume_cmd_never_falls_back_to_continue() {
+        let cli = Cli::from_str("antigravity");
+
+        // `resume_args` alone would append the global `--continue`: refused.
+        let (_dir, config) =
+            config_with("[[clis]]\nname = \"antigravity\"\nresume_args = \"--continue\"\n");
+        assert_eq!(
+            last_resort_fallback(&cli, config.get_cli("antigravity")),
+            None
+        );
+
+        // With `--conversation` configured the fallback stays for the single
+        // id-less slot.
+        let (_dir2, config2) = config_with(
+            "[[clis]]\nname = \"antigravity\"\nresume_args = \"--continue\"\nsession_resume_cmd = \"--conversation\"\n",
+        );
+        assert_eq!(
+            last_resort_fallback(&cli, config2.get_cli("antigravity")),
+            Some("--continue")
+        );
+
+        // Other harnesses keep their fallback untouched.
+        let (_dir3, config3) =
+            config_with("[[clis]]\nname = \"muse\"\nresume_args = \"resume --last\"\n");
+        assert_eq!(
+            last_resort_fallback(&Cli::from_str("muse"), config3.get_cli("muse")),
+            Some("resume --last")
+        );
+    }
+
+    #[test]
+    fn two_idless_antigravity_sessions_different_workdirs_do_not_share_continue() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let dir_a = dir.path().join("dir-a");
+        let dir_b = dir.path().join("dir-b");
+        std::fs::create_dir_all(&dir_a).expect("dir-a");
+        std::fs::create_dir_all(&dir_b).expect("dir-b");
+
+        let stub = dir.path().join("stub-agy");
+        std::fs::write(&stub, "#!/bin/sh\nsleep 30\n").expect("write stub");
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt as _;
+            let mut perms = std::fs::metadata(&stub).expect("metadata").permissions();
+            perms.set_mode(0o755);
+            std::fs::set_permissions(&stub, perms).expect("chmod stub");
+        }
+
+        let db = Arc::new(Database::new(&dir.path().join("test.db")).expect("db"));
+        std::fs::write(
+            dir.path().join("config.toml"),
+            "[[clis]]\nname = \"antigravity\"\nbinary = \"true\"\nresume_args = \"--continue\"\nsession_resume_cmd = \"--conversation\"\n",
+        )
+        .expect("write config");
+        let config = CanopyConfig::load(dir.path());
+
+        db.insert_interactive_session(
+            "agy-2",
+            "agy-two",
+            "antigravity",
+            &dir_b.to_string_lossy(),
+            None,
+            None,
+            "interactive",
+            None,
+        )
+        .expect("insert agy-2");
+        std::thread::sleep(std::time::Duration::from_millis(5));
+        db.insert_interactive_session(
+            "agy-1",
+            "agy-one",
+            "antigravity",
+            &dir_a.to_string_lossy(),
+            None,
+            None,
+            "interactive",
+            None,
+        )
+        .expect("insert agy-1");
+
+        let hub = SessionHub::new(Arc::clone(&db), "test-host".to_string());
+        hub.set_command_override(&stub.to_string_lossy());
+
+        resume_agent_sessions(&hub, &config, None);
+
+        assert!(hub.get("agy-1").is_some(), "first session should resume");
+        assert!(
+            hub.get("agy-2").is_none(),
+            "second id-less antigravity session must not launch global --continue"
+        );
+        assert_eq!(
+            db.get_interactive_session_status("agy-1")
+                .expect("status 1")
+                .as_deref(),
+            Some("active")
+        );
+        assert_eq!(
+            db.get_interactive_session_status("agy-2")
+                .expect("status 2")
+                .as_deref(),
+            Some("error")
+        );
+        let detail = db
+            .get_session_exit_detail("agy-2")
+            .expect("detail 2")
+            .unwrap_or_default();
+        assert!(
+            detail.contains("--continue"),
+            "expected --continue explanation, got: {detail}"
+        );
+        let _ = hub.kill("agy-1");
     }
 }

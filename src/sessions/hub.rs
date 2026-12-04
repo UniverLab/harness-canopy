@@ -451,6 +451,8 @@ struct HubInner {
     /// [`super::antigravity_conversation::default_history_path`]. Tests point
     /// it at a scratch file.
     antigravity_history_override: std::sync::OnceLock<std::path::PathBuf>,
+    #[cfg(test)]
+    command_override: std::sync::OnceLock<String>,
     /// Set when the daemon's stop signal arrives: child exits from then on
     /// keep their rows resumable instead of finishing them.
     shutdown: Arc<HubShutdown>,
@@ -477,6 +479,8 @@ impl SessionHub {
                 shelf: super::hub_shelf::ShelfLink::default(),
                 muse_store_override: std::sync::OnceLock::new(),
                 antigravity_history_override: std::sync::OnceLock::new(),
+                #[cfg(test)]
+                command_override: std::sync::OnceLock::new(),
                 shutdown: Arc::new(HubShutdown::new()),
             }),
         }
@@ -499,6 +503,13 @@ impl SessionHub {
 
     pub fn host_label(&self) -> &str {
         &self.inner.host_label
+    }
+
+    /// Override the spawned executable in unit tests so tests never invoke
+    /// external binaries from `~/.canopy/config.toml`.
+    #[cfg(test)]
+    pub(crate) fn set_command_override(&self, command: &str) {
+        let _ = self.inner.command_override.set(command.to_string());
     }
 
     /// The database the hub records its session rows in. Startup
@@ -554,7 +565,15 @@ impl SessionHub {
             }
         }
 
+        #[cfg(not(test))]
         let (cmd, args, generated_cid) = super::hub_command::build_spawn_command(req, &id, &name);
+        #[cfg(test)]
+        let (cmd, args, generated_cid) = super::hub_command::build_spawn_command_with_command(
+            req,
+            &id,
+            &name,
+            self.inner.command_override.get().map(String::as_str),
+        );
         // Sampled before the child exists: its conversation lock is newer.
         let spawn_since = std::time::SystemTime::now();
         let pty_system = native_pty_system();

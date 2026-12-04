@@ -321,6 +321,12 @@ impl NewAgentDialog {
             return inter;
         }
 
+        let is_antigravity =
+            self.selected_cli().as_str() == "antigravity" || config.name == "antigravity";
+        let fallback_resume_args = (!is_antigravity)
+            .then_some(config.resume_args.as_deref())
+            .flatten();
+
         // Session-specific resume: interactive_args + session_resume_cmd + id.
         // Takes precedence over the canopy-native picker below (decision 10):
         // it's a different, unrelated feature that keeps working as today.
@@ -340,7 +346,7 @@ impl NewAgentDialog {
             return crate::tui::app::session_resume::build_resumed_session_args(
                 session.args.as_deref(),
                 inter.as_deref(),
-                config.resume_args.as_deref(),
+                fallback_resume_args,
                 config.session_resume_cmd.as_deref(),
                 config.yolo_flag.as_deref(),
                 session.harness_conversation_id.as_deref(),
@@ -348,7 +354,8 @@ impl NewAgentDialog {
         }
 
         // Generic resume: interactive_args + resume_args (each optional).
-        match (inter, config.resume_args.clone()) {
+        // `antigravity` never falls back to blind global `--continue`.
+        match (inter, fallback_resume_args.map(str::to_string)) {
             (Some(i), Some(r)) => Some(format!("{i} {r}")),
             (Some(i), None) => Some(i),
             (None, Some(r)) => Some(r),

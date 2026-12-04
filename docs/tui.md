@@ -28,7 +28,10 @@ presses:
    up to 20 finished sessions for the selected harness *and* directory
    (newest first, deduplicated by harness conversation id, with a `●`
    marker where a conversation id is recorded), ending with `other…`
-   which opens the harness's own resume picker (`resume_args`).
+   which opens the harness's own resume picker (`resume_args`) — except
+   for `antigravity`, which is UUID-only (no `other…` row and no
+   `--continue` fallback) and populates the list with on-disk
+   conversations from `~/.gemini/antigravity-cli/`.
 
 `Esc` goes back one step (and closes on the first step), and every step
 works with keyboard and mouse. Background work stays available through
@@ -36,11 +39,17 @@ graphs and the CLI, but it is no longer offered in this dialog.
 
 - **Resume a session** — for a harness with `session_resume_cmd`, the
   finished sessions for the selected harness *and* directory from step 3
-  above; `Enter` on one relaunches it resumed. A harness with
-  `session_list_cmd` but no `session_resume_cmd` keeps today's behaviour
-  and shows the harness's own list instead. A harness with nothing to
-  resume shows `No sessions to resume for <harness> in <dir>` and
-  `New session` stays usable.
+  above; `Enter` on one relaunches it resumed. For `antigravity`,
+  Canopy reads `~/.gemini/antigravity-cli/` (`history.jsonl` and
+  `conversations/*.db`) together with finished Canopy sessions that have
+  a recorded conversation UUID, filters to the selected directory,
+  excludes any conversation UUID already attached to a live Canopy
+  session, and launches `agy --conversation <uuid>` without `other…` or
+  `--continue`. A harness with `session_list_cmd` but no
+  `session_resume_cmd` keeps today's behaviour and shows the harness's
+  own list instead. A harness with nothing to resume shows
+  `No sessions to resume for <harness> in <dir>` and `New session` stays
+  usable.
   - Picking a finished canopy session relaunches that same session: it keeps
     its id and its name — even when canopy never recorded the harness's own
     conversation id — so hooks and scheduled sends addressed to it still
@@ -60,9 +69,14 @@ graphs and the CLI, but it is no longer offered in this dialog.
     so multiple concurrent sessions of the same harness in one directory
     each resume their own conversation cleanly. Otherwise relaunch
     falls back to the harness's most-recent resume, and only one session
-    per harness and directory may take that fallback at a restart — the
-    rest fail with an explanation instead of colliding on one
-    conversation. A resume whose harness exits immediately keeps its
+    per harness and directory may take that fallback at a restart — except
+    for `antigravity`, where `agy --continue` is global across all
+    directories, so at most one id-less `antigravity` session globally may
+    use `--continue` at a restart. Any additional id-less session is kept
+    in `error` status with an actionable explanation (for `antigravity`,
+    noting that another session used global `--continue` and to resume by
+    UUID or relaunch fresh) instead of colliding on one conversation. A
+    resume whose harness exits immediately keeps its
     session row as an error card with the harness's failure detail attached
     (the first lines naming the error, the last lines of output) until
     dismissed, so the failure is never silent. A launch flag the session
