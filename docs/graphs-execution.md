@@ -169,7 +169,15 @@ Automatic re-runs (cron auto-continue, autorun) never reset the count.
 Create → run → (pause / continue) → complete. `graph_control` `continue`
 supports **retry** and **skip** strategies for stuck nodes, and
 `graph_report_blocker` escalates to a human when intervention is
-needed. Iteration limits prevent infinite retry graphs. `graph_control` `reset`
+needed. A graph reaching an `approval` node parks in `awaiting_approval`
+with a `waiting` run instead of dispatching work: the operator is
+notified, `on_approval_requested` hooks fire, and the decision arrives
+via `graph_control` `approve`/`reject` (optional `comment`, resumed along
+the matching `pass`/`fail` edge — a rejection with no fail edge fails the
+spec). While parked, `run`/`continue`/`pause` are refused naming the
+pending approval node — only `approve`, `reject`, or `reset` apply — and a
+daemon restart leaves the parked graph untouched, so the decision can
+arrive after the restart. Iteration limits prevent infinite retry graphs. `graph_control` `reset`
 returns a completed/failed graph to pending so `graph_control` `run` can restart
 it, and `graph_control` `schedule_autorun` sets a future time at which the graph
 auto-resumes (useful for quota-limited graphs that fail and need to
