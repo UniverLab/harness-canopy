@@ -315,8 +315,8 @@ the session, except when the hub is closed and a hint marker is showing: then
 `F1` opens that hint's tip (clicking the `[?]` marker does the same; in the
 hub header, click `[?]` since `F1` closes the hub), and `F1` or `Esc`
 closes the tip. Hints appear one at a time as a pulsing `[?]` marker under
-the empty start banner (`Ctrl+N`), beside the top-right prompt strip in an
-open session (`F5`), and in the hub header (`?`). Each tip's `Got it`
+the empty start banner (`Ctrl+N`), beside the top-right quick-prompt tiles in
+an open session (`F5`), and in the hub header (`?`). Each tip's `Got it`
 (`y`/`Enter` or click) and `Hide all hints` (`n` or click) actions persist
 in `~/.canopy/usage.toml` (`hints_dismissed` and `hints_hidden`); hints stay
 hidden on terminals under 80×20.
