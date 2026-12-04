@@ -305,7 +305,8 @@ agents have sent (see below), **Remote** is everything `canopy remote`
 does (see below), **Calendar** merges personal events, read-only `.ics`
 feeds, schedules, missed runs, and milestones (see below), and **Help**
 is the full shortcut reference — sessions and navigation, prompting, and
-hub and tools — explains graphs in one
+hub and tools — scrolling with `↑`/`↓` (or `j`/`k`) when it overflows,
+explains graphs in one
 line, and resets the first-run hints (`r` or click). `Shift+←`/`Shift+→`
 switch tabs, as everywhere else in Canopy; `Tab`/`Shift+Tab` and `1`–`7`
 also switch, so every tab (Help included) stays reachable on narrow
