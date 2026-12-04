@@ -9,12 +9,38 @@ fn test_app() -> App {
     let path = crate::test_support::temp_db_path();
     let db = Arc::new(Database::new(&path).unwrap());
     let data_dir = tempfile::tempdir().unwrap();
-    App::new(
+    let mut app = App::new(
         db,
         data_dir.path(),
         &crate::domain::canopy_config::CanopyConfig::default(),
     )
-    .unwrap()
+    .unwrap();
+    // Isolate hub tests from the developer's real `~/.canopy` hints AND from
+    // whether the test runner has a >=80x20 TTY (which would otherwise open
+    // the `start_session` tip alongside the hub on F1 and absorb the first Esc).
+    app.cli_usage = crate::domain::usage_stats::CliUsage {
+        hints_hidden: true,
+        ..Default::default()
+    };
+    app
+}
+
+fn draw_hub_text(app: &mut App, width: u16, height: u16) -> String {
+    let backend = ratatui::backend::TestBackend::new(width, height);
+    let mut terminal = ratatui::Terminal::new(backend).unwrap();
+    let theme = crate::tui::ui::theme::Theme::classic();
+    terminal
+        .draw(|frame| crate::tui::ui::dialogs::draw_hub(frame, app, &theme))
+        .unwrap();
+    let buffer = terminal.backend().buffer().clone();
+    let mut text = String::new();
+    for y in 0..buffer.area.height {
+        for x in 0..buffer.area.width {
+            text.push_str(buffer[(x, y)].symbol());
+        }
+        text.push('\n');
+    }
+    text
 }
 
 #[test]
@@ -551,5 +577,45 @@ fn calendar_arrows_switch_sub_views_not_tabs() {
         app.hub.tab,
         HubTab::Settings,
         "digit keys must change the Hub tab"
+    );
+}
+
+/// Under 80 columns the tab bar hides, so the title names the tab and its
+/// digit: Help stays reachable (and identifiable) via `7` and Tab cycling.
+#[test]
+fn narrow_help_reachable_via_digit_and_tab() {
+    let mut app = test_app();
+    app.term_width = 60;
+    app.term_height = 24;
+    app.open_hub();
+    assert_eq!(app.hub.tab, HubTab::Settings);
+
+    handle_hub_key(&mut app, KeyCode::Char('7'), KeyModifiers::NONE);
+    assert_eq!(app.hub.tab, HubTab::Help, "digit 7 opens Help");
+    let text = draw_hub_text(&mut app, 60, 24);
+    assert!(text.contains("Help"), "narrow title names the tab: {text}");
+    assert!(
+        text.contains("(1-7)"),
+        "narrow title teaches the digits: {text}"
+    );
+    assert!(
+        text.contains("Sessions & navigation"),
+        "Help content renders when narrow: {text}"
+    );
+    for _ in 0..4 {
+        handle_hub_key(&mut app, KeyCode::Down, KeyModifiers::NONE);
+    }
+    let scrolled = draw_hub_text(&mut app, 60, 24);
+    assert!(
+        scrolled.contains("F5"),
+        "Help Prompting section scrolls into view when narrow: {scrolled}"
+    );
+
+    handle_hub_key(&mut app, KeyCode::Tab, KeyModifiers::NONE);
+    assert_eq!(app.hub.tab, HubTab::Settings, "Tab wraps from Help");
+    let text = draw_hub_text(&mut app, 60, 24);
+    assert!(
+        text.contains("Settings"),
+        "narrow title follows the tab: {text}"
     );
 }

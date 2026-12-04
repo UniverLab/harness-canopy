@@ -8,8 +8,8 @@ use ratatui::widgets::{Block, Clear, Paragraph};
 use ratatui::Frame;
 
 use super::{
-    centered_rect, draw_dialog_left_wave, hub_calendar, hub_help, hub_keys, hub_legend, hub_remote,
-    hub_settings, hub_shelf,
+    draw_dialog_left_wave, hub_calendar, hub_help, hub_keys, hub_legend, hub_remote, hub_settings,
+    hub_shelf,
 };
 use crate::tui::app::hub::{HubTab, HUB_TABS};
 use crate::tui::app::hub_calendar::CalendarSubView;
@@ -19,15 +19,22 @@ use crate::tui::ui::effective_animation_tick;
 use crate::tui::ui::theme::Theme;
 
 /// Draw the hub as a centered dialog (requirement 1): 80% of the frame's
-/// width and height, cleared only within its own area.
+/// width and height, cleared only within its own area. The rect comes from
+/// the shared hub-and-tip geometry so an open hint tip stacks below the
+/// hub instead of under it. When the hub dialog is under 80 columns the
+/// tab bar hides, so the title names the tab and its digit shortcut instead.
 pub fn draw_hub(frame: &mut Frame, app: &mut App, theme: &Theme) {
     let frame_area = frame.area();
-    let height = frame_area.height * 4 / 5;
-    let area = centered_rect(80, height, frame_area);
+    let (area, _) = crate::tui::ui::hint_overlay::hub_and_tip_rects(frame_area, app);
     frame.render_widget(Clear, area);
 
+    let title = if area.width >= 80 {
+        " Canopy Hub ".to_string()
+    } else {
+        format!(" Canopy Hub — {} (1-7) ", app.hub.tab.label())
+    };
     let block = Block::default()
-        .title(" Canopy Hub ")
+        .title(title)
         .borders(crate::tui::ui::dialog_borders_for(theme))
         .border_style(Style::default().fg(theme.header_color))
         .style(Style::default().bg(theme.dialog_bg));
@@ -128,7 +135,7 @@ fn footer_hint(app: &App) -> &'static str {
                 "↑↓ select · ←/→ sub-view · m timeline · Space status · a add · Esc close"
             }
         },
-        HubTab::Help => "r reset hints · Shift+←→ tab · Esc close",
+        HubTab::Help => "↑↓ scroll · r reset hints · Shift+←→ tab · Esc close",
     }
 }
 

@@ -4,7 +4,7 @@ pub(crate) mod brand;
 pub(crate) mod dialogs;
 mod footer;
 mod header;
-mod hint_overlay;
+pub(super) mod hint_overlay;
 pub(crate) use header::{header_frame_id, HeaderFrameId};
 mod panel;
 mod sidebar;
@@ -75,6 +75,7 @@ pub(crate) fn draw_timed(frame: &mut Frame, app: &mut App, measure: bool) -> &'s
     app.hint_marker = None;
     app.hint_tip_got_it = None;
     app.hint_tip_hide_all = None;
+    app.hint_tip_close = None;
     app.hub.help_reset_rect = None;
     app.hub.calendar.timeline_rect = None;
     app.hub.calendar.milestones_rect = None;

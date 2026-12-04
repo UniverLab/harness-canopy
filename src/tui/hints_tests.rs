@@ -147,22 +147,29 @@ fn narrow_terminal_hides_hints() {
 }
 
 #[test]
-fn f1_opens_tip_when_hint_active() {
+fn f1_opens_hub_with_tip_alongside_when_hint_active() {
     let (mut app, _dir) = test_app();
     wide(&mut app);
     press(&mut app, KeyCode::F(1));
     assert_eq!(app.hint_tip_open, Some("start_session"));
-    assert!(!app.hub_open, "the hub stays closed when a hint is showing");
+    assert!(
+        app.hub_open,
+        "the hub opens beside the tip, never instead of it"
+    );
 }
 
 #[test]
-fn f1_closes_the_open_tip() {
+fn f1_with_open_tip_opens_hub_beside_it() {
     let (mut app, _dir) = test_app();
     wide(&mut app);
     app.hint_tip_open = Some("start_session");
     press(&mut app, KeyCode::F(1));
-    assert_eq!(app.hint_tip_open, None);
-    assert!(!app.hub_open);
+    assert_eq!(
+        app.hint_tip_open,
+        Some("start_session"),
+        "the tip stays open beside the hub"
+    );
+    assert!(app.hub_open, "F1 always opens the hub when it is closed");
 }
 
 #[test]
@@ -230,14 +237,14 @@ fn hub_tab_switch_drops_the_tip() {
 }
 
 #[test]
-fn f1_from_agent_focus_opens_tip_not_hub() {
+fn f1_from_agent_focus_opens_hub_with_tip_alongside() {
     let (mut app, _dir) = test_app();
     wide(&mut app);
     app.agents.push(AgentEntry::Interactive(0));
     app.focus = Focus::Agent;
     press(&mut app, KeyCode::F(1));
     assert_eq!(app.hint_tip_open, Some("prompt_menu"));
-    assert!(!app.hub_open);
+    assert!(app.hub_open, "the F5 hint coexists with the hub");
 }
 
 #[test]
@@ -367,15 +374,20 @@ fn open_tip_renders_text_key_and_actions() {
 }
 
 #[test]
-fn help_tab_shows_keys_graph_line_and_reset() {
+fn help_tab_shows_sections_core_keys_graph_line_and_reset() {
     let (mut app, _dir) = test_app();
     wide(&mut app);
     app.hub_open = true;
     app.hub.tab = HubTab::Help;
-    let text = draw_text(&mut app, 120, 30);
-    for key in ["Ctrl+N", "F1", "F5", "Enter", "Esc", "Ctrl+Q"] {
+    let text = draw_text(&mut app, 120, 40);
+    for section in ["Sessions & navigation", "Prompting", "Hub & tools"] {
+        assert!(text.contains(section), "Help tab shows {section}: {text}");
+    }
+    for key in ["Ctrl+N", "F1", "F5", "Enter", "Esc", "Ctrl+B"] {
         assert!(text.contains(key), "Help tab names {key}: {text}");
     }
+    assert!(text.contains("rename"), "rename session: {text}");
+    assert!(text.contains("Calendar"), "Calendar tab: {text}");
     assert!(
         text.contains("reusable workflow of agent, check, and gate nodes"),
         "graph one-liner: {text}"
@@ -406,7 +418,7 @@ fn help_reset_click_resets_hints() {
     app.cli_usage.hide_all_hints(&dir);
     app.hub_open = true;
     app.hub.tab = HubTab::Help;
-    draw_text(&mut app, 120, 30);
+    draw_text(&mut app, 120, 40);
     let reset = app.hub.help_reset_rect.expect("reset row drawn");
     assert!(click(&mut app, reset.x, reset.y), "reset click resets");
     assert!(!app.cli_usage.hints_hidden);
@@ -445,4 +457,129 @@ fn marker_pulse_alternates_when_animations_on() {
 fn hints_table_holds_the_three_spec_hints_in_order() {
     let ids: Vec<&str> = HINTS.iter().map(|hint| hint.id).collect();
     assert_eq!(ids, vec!["start_session", "prompt_menu", "hub_help"]);
+}
+
+#[test]
+fn f1_with_f5_hint_stacks_hub_above_tip() {
+    use crate::tui::ui::hint_overlay::hub_and_tip_rects;
+
+    let (mut app, _dir) = test_app();
+    wide(&mut app);
+    app.agents.push(AgentEntry::Interactive(0));
+    app.focus = Focus::Agent;
+    press(&mut app, KeyCode::F(1));
+    assert_eq!(app.hint_tip_open, Some("prompt_menu"));
+    assert!(app.hub_open, "F1 opens the hub beside the F5 tip");
+    let text = draw_text(&mut app, 120, 30);
+    assert!(text.contains("Canopy Hub"), "hub renders: {text}");
+    assert!(text.contains("F5"), "tip renders beside it: {text}");
+    assert!(
+        text.contains("Esc: close"),
+        "dismiss action stays visible: {text}"
+    );
+    let frame = ratatui::layout::Rect::new(0, 0, 120, 30);
+    let (hub, tip) = hub_and_tip_rects(frame, &app);
+    assert!(
+        hub.y + hub.height <= tip.y,
+        "no overlap: hub {hub:?} tip {tip:?}"
+    );
+    assert!(
+        tip.y + tip.height <= frame.height,
+        "tip stays on screen: {tip:?}"
+    );
+    app.hint_tip_close
+        .expect("Esc: close cell recorded for clicks");
+}
+
+#[test]
+fn esc_closes_tip_before_hub() {
+    let (mut app, _dir) = test_app();
+    wide(&mut app);
+    app.agents.push(AgentEntry::Interactive(0));
+    app.focus = Focus::Agent;
+    press(&mut app, KeyCode::F(1));
+    assert!(app.hub_open && app.hint_tip_open.is_some());
+
+    press(&mut app, KeyCode::Esc);
+    assert_eq!(app.hint_tip_open, None, "first Esc dismisses the tip");
+    assert!(app.hub_open, "the hub stays open");
+
+    press(&mut app, KeyCode::Esc);
+    assert!(!app.hub_open, "second Esc closes the hub");
+}
+
+#[test]
+fn tip_close_click_dismisses_tip_and_keeps_hub() {
+    let (mut app, _dir) = test_app();
+    wide(&mut app);
+    app.hub_open = true;
+    app.hint_tip_open = Some("prompt_menu");
+    draw_text(&mut app, 120, 30);
+    let close = app.hint_tip_close.expect("close cell drawn");
+    assert!(
+        click(&mut app, close.x, close.y),
+        "clicking Esc: close dismisses the tip"
+    );
+    assert_eq!(app.hint_tip_open, None);
+    assert!(app.hub_open, "the hub stays open");
+    assert!(app.cli_usage.hints_dismissed.is_empty());
+    assert!(!app.cli_usage.hints_hidden);
+}
+
+#[test]
+fn using_hinted_actions_dismisses_their_hints() {
+    let (mut app, _dir) = test_app();
+    wide(&mut app);
+    app.agents.push(AgentEntry::Interactive(0));
+    app.focus = Focus::Agent;
+    press(&mut app, KeyCode::F(5));
+    assert!(app.quick_menu.is_some(), "F5 opens the quick menu");
+    assert!(
+        app.cli_usage
+            .hints_dismissed
+            .contains(&"prompt_menu".to_string()),
+        "using F5 retires its hint"
+    );
+
+    let (mut app, _dir) = test_app();
+    wide(&mut app);
+    press(&mut app, KeyCode::Char('n'));
+    assert!(
+        app.cli_usage
+            .hints_dismissed
+            .contains(&"start_session".to_string()),
+        "opening the new-session dialog retires its hint"
+    );
+}
+
+#[test]
+fn enter_with_hub_open_keeps_tip_for_the_hub() {
+    let (mut app, _dir) = test_app();
+    wide(&mut app);
+    app.hub_open = true;
+    app.hub.tab = HubTab::Help;
+    app.hint_tip_open = Some("hub_help");
+    press(&mut app, KeyCode::Enter);
+    assert_eq!(
+        app.hint_tip_open,
+        Some("hub_help"),
+        "Enter belongs to the hub while it is open"
+    );
+    assert!(app.hub_open);
+}
+
+#[test]
+fn visiting_help_tab_dismisses_hub_hint() {
+    let (mut app, _dir) = test_app();
+    wide(&mut app);
+    app.open_hub();
+    app.hint_tip_open = Some("hub_help");
+    app.set_hub_tab(HubTab::Help);
+    assert_eq!(app.hint_tip_open, None, "the seen hint's tip closes");
+    assert!(
+        app.cli_usage
+            .hints_dismissed
+            .contains(&"hub_help".to_string()),
+        "visiting Help retires its hint"
+    );
 }

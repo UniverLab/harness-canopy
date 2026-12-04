@@ -42,7 +42,7 @@ pub static KEY_REFS: &[KeyRef] = &[
     KeyRef {
         key: "F1",
         context: "Global",
-        action: "open the hub — or the hint tip when one is showing",
+        action: "open the hub (the hint tip shows alongside when one is open)",
         code: "F1",
     },
     KeyRef {
@@ -91,7 +91,7 @@ pub static KEY_REFS: &[KeyRef] = &[
     KeyRef {
         key: "F1",
         context: "Home and sidebar",
-        action: "open the hub — or the hint tip when one is showing",
+        action: "open the hub (the hint tip shows alongside when one is open)",
         code: "F1",
     },
     KeyRef {
@@ -170,6 +170,12 @@ pub static KEY_REFS: &[KeyRef] = &[
         key: "r",
         context: "Home and sidebar",
         action: "run the selected graph",
+        code: "Char('r')",
+    },
+    KeyRef {
+        key: "r",
+        context: "Home and sidebar",
+        action: "rename the selected live interactive session card",
         code: "Char('r')",
     },
     KeyRef {
@@ -266,7 +272,7 @@ pub static KEY_REFS: &[KeyRef] = &[
     KeyRef {
         key: "F1",
         context: "Graph live",
-        action: "open the hub — or the hint tip when one is showing",
+        action: "open the hub (the hint tip shows alongside when one is open)",
         code: "F1",
     },
     KeyRef {
@@ -339,7 +345,7 @@ pub static KEY_REFS: &[KeyRef] = &[
     KeyRef {
         key: "F1",
         context: "Agent focus",
-        action: "open the hub — or the hint tip when one is showing",
+        action: "open the hub (the hint tip shows alongside when one is open)",
         code: "F1",
     },
     KeyRef {
@@ -351,7 +357,7 @@ pub static KEY_REFS: &[KeyRef] = &[
     KeyRef {
         key: "F10",
         context: "Agent focus",
-        action: "leave focus (reserved)",
+        action: "leave agent focus and return to the sidebar",
         code: "F10",
     },
     KeyRef {

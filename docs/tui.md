@@ -304,22 +304,29 @@ ones in full colour, locked ones dimmed — **Shelf** lists the files
 agents have sent (see below), **Remote** is everything `canopy remote`
 does (see below), **Calendar** merges personal events, read-only `.ics`
 feeds, schedules, missed runs, and milestones (see below), and **Help**
-lists the main keys, explains graphs in one
+is the full shortcut reference — sessions and navigation, prompting, and
+hub and tools — explains graphs in one
 line, and resets the first-run hints (`r` or click). `Shift+←`/`Shift+→`
 switch tabs, as everywhere else in Canopy; `Tab`/`Shift+Tab` and `1`–`7`
-also switch. `F1` closes the hub from any state; `Esc` closes it from the top
+also switch, so every tab (Help included) stays reachable on narrow
+terminals where the tab bar hides and the title names the tab instead.
+`F1` closes the hub from any state; `Esc` closes it from the top
 level of every tab. `F1` works everywhere — including inside a focused
 interactive session whose harness has claimed the keyboard (alternate screen
 or the Kitty protocol) — the key opens the hub instead of being forwarded to
-the session, except when the hub is closed and a hint marker is showing: then
-`F1` opens that hint's tip (clicking the `[?]` marker does the same; in the
-hub header, click `[?]` since `F1` closes the hub), and `F1` or `Esc`
-closes the tip. Hints appear one at a time as a pulsing `[?]` marker under
+the session, and when a hint is showing its tip opens alongside the hub in
+its own stacked popover (clicking the `[?]` marker does the same). The two
+dismiss independently: `Esc` (or clicking `Esc: close`) closes the tip
+first and a second `Esc` closes the hub, while `F1` closes both at once.
+Hints appear one at a time as a pulsing `[?]` marker under
 the empty start banner (`Ctrl+N`), beside the top-right quick-prompt tiles in
 an open session (`F5`), and in the hub header (`?`). Each tip's `Got it`
-(`y`/`Enter` or click) and `Hide all hints` (`n` or click) actions persist
+(`y`/`Enter` outside the hub, or click) and `Hide all hints` (`n` or click)
+actions persist
 in `~/.canopy/usage.toml` (`hints_dismissed` and `hints_hidden`); hints stay
-hidden on terminals under 80×20.
+hidden on terminals under 80×20. Using a hinted action retires its hint:
+opening the new-session dialog dismisses `Ctrl+N`, opening the `F5` menu
+dismisses `F5`, and visiting the Help tab dismisses the hub hint.
 
 In **Settings**, the `↑`/`↓` keys move within the focused column and `→` or
 `Enter` step from the category list into its properties (`←` goes back, keeping

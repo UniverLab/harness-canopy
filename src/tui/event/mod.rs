@@ -262,11 +262,14 @@ pub fn handle_key(app: &mut App, code: KeyCode, modifiers: KeyModifiers) -> Resu
     }
     // An open hint tip owns its action keys before anything behind it —
     // including the hub and the agent PTY — sees them. It never writes to
-    // the PTY. The one exception is F1 while the hub is open: F1 always
-    // closes the hub (and the tip with it), so the hub handler runs first.
+    // the PTY. Two exceptions run the hub first: F1 always closes the hub
+    // (and the tip with it), and a modal hub sub-state (editor, filter,
+    // confirmation, overlay, or form) owns every key while it is up.
     // Without this the modal hub swallows the tip's y/n/Esc keys and Esc
     // strands an open tip behind the closed hub.
-    let tip_first = app.hint_tip_open.is_some() && !(app.hub_open && code == KeyCode::F(1));
+    let tip_first = app.hint_tip_open.is_some()
+        && code != KeyCode::F(1)
+        && !(app.hub_open && hub::hub_modal_active(app));
     if tip_first && crate::tui::hints::handle_tip_key(app, code, modifiers) {
         return Ok(());
     }
@@ -277,7 +280,13 @@ pub fn handle_key(app: &mut App, code: KeyCode, modifiers: KeyModifiers) -> Resu
         return Ok(());
     }
 
-    if !tip_first && crate::tui::hints::handle_tip_key(app, code, modifiers) {
+    // F1 never lands here: with a tip open and the hub closed it must reach
+    // `handle_f1` (open hub + tip side by side), and with the hub open the
+    // hub handler above already closed both.
+    if !tip_first
+        && code != KeyCode::F(1)
+        && crate::tui::hints::handle_tip_key(app, code, modifiers)
+    {
         return Ok(());
     }
 

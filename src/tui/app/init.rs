@@ -115,6 +115,7 @@ macro_rules! app_new_fields {
             toast: crate::tui::toast::ToastQueue::default(),
             hint_tip_got_it: None,
             hint_tip_hide_all: None,
+            hint_tip_close: None,
             legend_selected: 0,
             show_copied: false,
             copied_at: std::time::Instant::now() - std::time::Duration::from_secs(10),

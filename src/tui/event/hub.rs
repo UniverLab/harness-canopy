@@ -12,6 +12,21 @@ use crate::tui::app::hub::HubTab;
 use crate::tui::app::hub_settings::{dir_picker_at, SettingsEditor, SettingsFocus};
 use crate::tui::app::types::App;
 
+/// Whether the hub is in a modal sub-state that owns every key: the open
+/// tip beside it must not steal `y`/`n`/`Esc` while an editor, filter,
+/// confirmation, pairing overlay, trust form, or calendar add form is up.
+pub(super) fn hub_modal_active(app: &App) -> bool {
+    app.hub.settings.dir_picker.is_some()
+        || app.hub.settings.editor.is_some()
+        || app.hub.settings.filter_mode
+        || (app.hub.tab == HubTab::Shelf && app.hub.shelf.delete_confirm)
+        || (app.hub.tab == HubTab::Remote && app.hub.remote.revoke_confirm.is_some())
+        || (app.hub.tab == HubTab::Remote && app.hub.remote.trust_remove_confirm.is_some())
+        || (app.hub.tab == HubTab::Remote && app.hub.remote.pair_open)
+        || (app.hub.tab == HubTab::Remote && app.hub.remote.trust.open)
+        || (app.hub.tab == HubTab::Calendar && app.hub.calendar.add_form.open)
+}
+
 /// Route one key to the open hub. Returns `false` when the hub is closed, so
 /// the caller falls through to the normal handler chain. Runs after an open
 /// hint tip's action keys (except F1, which always closes the hub first).
@@ -28,8 +43,8 @@ pub(super) fn handle_hub_key(app: &mut App, code: KeyCode, modifiers: KeyModifie
         app.hint_tip_open = None;
         return true;
     }
-    // A tab switch moves the HubHeader anchor off screen; drop the tip so
-    // it never points at a hint whose marker just disappeared.
+    // Remember the tab: a switch drops a `hub_help` tip below, whose
+    // HubHeader anchor just left the screen.
     let tab_before = app.hub.tab;
     // The dir picker and the open editor take every key first.
     if app.hub.settings.dir_picker.is_some() {
@@ -97,7 +112,10 @@ pub(super) fn handle_hub_key(app: &mut App, code: KeyCode, modifiers: KeyModifie
         _ if app.hub.tab == HubTab::Help => crate::tui::hints::handle_help_key(app, code),
         _ => hub_missions_key(app, code),
     }
-    if app.hub.tab != tab_before {
+    // A tab switch moves the HubHeader anchor off screen, so a `hub_help`
+    // tip would point at a marker that just disappeared — but every other
+    // hint's tip coexists with the hub and survives the switch.
+    if app.hub.tab != tab_before && app.hint_tip_open == Some("hub_help") {
         app.hint_tip_open = None;
     }
     true
@@ -339,6 +357,7 @@ pub(super) fn handle_hub_scroll(app: &mut App, dir: i32) {
         }
         HubTab::Shelf => app.move_shelf_selection(dir < 0),
         HubTab::Calendar => app.move_calendar_selection(dir < 0),
+        HubTab::Help => app.move_help_scroll(dir < 0),
         _ => {}
     }
 }

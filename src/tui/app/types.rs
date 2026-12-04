@@ -394,6 +394,8 @@ pub struct App {
     /// Last-rendered tip action rows, for click hit-testing.
     pub(crate) hint_tip_got_it: Option<ratatui::layout::Rect>,
     pub(crate) hint_tip_hide_all: Option<ratatui::layout::Rect>,
+    /// Last-rendered `Esc: close` cell of the open tip, for click hit-testing.
+    pub(crate) hint_tip_close: Option<ratatui::layout::Rect>,
     /// Cursor of the hub's `Missions & stats` tab.
     pub(crate) legend_selected: usize,
     pub(crate) show_copied: bool,

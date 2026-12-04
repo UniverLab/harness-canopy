@@ -96,41 +96,54 @@ fn is_dismissed(app: &App, id: &str) -> bool {
     app.cli_usage.hints_dismissed.iter().any(|done| done == id)
 }
 
-/// `F1` context rule: with the hub open it closes the hub (and any tip,
-/// whose anchor leaves the screen with it); with a tip open it closes
-/// the tip; with a hint on screen it opens that hint's tip; otherwise
-/// the hub opens as before. Never writes to the agent PTY.
+/// Persist-dismiss hint `id` and close its tip when that tip is open.
+/// The auto-dismiss call sites (opening the hinted action) share this so a
+/// used hint never pops its tip again.
+pub(crate) fn dismiss_hint(app: &mut App, id: &str) {
+    let dir = app.data_dir.clone();
+    app.cli_usage.dismiss_hint(&dir, id);
+    if app.hint_tip_open.is_some_and(|open| open == id) {
+        app.hint_tip_open = None;
+    }
+}
+
+/// `F1` context rule: with the hub open it closes the hub and any tip
+/// alongside it; with the hub closed it opens the hub, and opens the
+/// active hint's tip alongside it when one is showing and no tip is open
+/// yet. The tip never blocks the hub — both stay visible and dismissable.
+/// Never writes to the agent PTY.
 pub(crate) fn handle_f1(app: &mut App) -> bool {
     if app.hub_open {
         app.close_hub();
         app.hint_tip_open = None;
         return true;
     }
-    if app.hint_tip_open.is_some() {
-        app.hint_tip_open = None;
-        return true;
+    if app.hint_tip_open.is_none() {
+        if let Some(hint) = active_hint(app) {
+            app.hint_tip_open = Some(hint.id);
+        }
     }
-    if let Some(hint) = active_hint(app) {
-        app.hint_tip_open = Some(hint.id);
-    } else {
-        app.toggle_hub();
-    }
+    app.open_hub();
     true
 }
 
-/// While a tip is open it owns `y`/Enter ("Got it"), `n` ("Hide all
-/// hints"), Esc and F1 (close) — the `simple_modals.rs` y/Enter-n/Esc
-/// convention. Every action persists via [`CliUsage`]; nothing here
-/// touches the agent PTY. True when the key was consumed.
+/// While a tip is open it owns `y` ("Got it"), `n` ("Hide all hints"),
+/// Esc and F1 (close) — the `simple_modals.rs` y/Enter-n/Esc convention —
+/// plus Enter ("Got it") while the hub is closed. Enter with the hub open
+/// falls through to the hub instead, so the modal hub never loses its
+/// confirm key to the tip beside it. Every action persists via
+/// [`CliUsage`]; nothing here touches the agent PTY. True when consumed.
 pub(crate) fn handle_tip_key(app: &mut App, code: KeyCode, _modifiers: KeyModifiers) -> bool {
     let Some(id) = app.hint_tip_open else {
         return false;
     };
     match code {
-        KeyCode::Char('y') | KeyCode::Enter => {
-            let dir = app.data_dir.clone();
-            app.cli_usage.dismiss_hint(&dir, id);
-            app.hint_tip_open = None;
+        KeyCode::Char('y') => {
+            dismiss_hint(app, id);
+            true
+        }
+        KeyCode::Enter if !app.hub_open => {
+            dismiss_hint(app, id);
             true
         }
         KeyCode::Char('n') => {
@@ -147,11 +160,17 @@ pub(crate) fn handle_tip_key(app: &mut App, code: KeyCode, _modifiers: KeyModifi
     }
 }
 
-/// The Help tab's keys: `r` brings dismissed/hidden hints back.
+/// The Help tab's keys: `r` brings dismissed/hidden hints back, `↑`/`↓`
+/// (and `j`/`k`) scroll the tab.
 pub(crate) fn handle_help_key(app: &mut App, code: KeyCode) {
-    if code == KeyCode::Char('r') {
-        let dir = app.data_dir.clone();
-        app.cli_usage.reset_hints(&dir);
+    match code {
+        KeyCode::Char('r') => {
+            let dir = app.data_dir.clone();
+            app.cli_usage.reset_hints(&dir);
+        }
+        KeyCode::Up | KeyCode::Char('k') => app.move_help_scroll(false),
+        KeyCode::Down | KeyCode::Char('j') => app.move_help_scroll(true),
+        _ => {}
     }
 }
 
@@ -179,6 +198,10 @@ pub(crate) fn handle_hint_mouse(app: &mut App, mouse: &MouseEvent) -> bool {
         if contains(app.hint_tip_hide_all, mouse) {
             let dir = app.data_dir.clone();
             app.cli_usage.hide_all_hints(&dir);
+            app.hint_tip_open = None;
+            return true;
+        }
+        if contains(app.hint_tip_close, mouse) {
             app.hint_tip_open = None;
             return true;
         }

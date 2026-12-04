@@ -117,8 +117,10 @@ impl App {
     }
 
     /// Open the F5 menu over the focused session, loading the set fresh so
-    /// an external edit to `quick/*.md` shows up immediately.
+    /// an external edit to `quick/*.md` shows up immediately. Opening the
+    /// hinted action retires its hint.
     pub fn open_quick_menu(&mut self) {
+        crate::tui::hints::dismiss_hint(self, "prompt_menu");
         self.open_quick_menu_items();
         self.quick_menu_rect = None;
     }
@@ -128,6 +130,7 @@ impl App {
     /// The menu is closed either way. Loads the set on demand so a tab
     /// click works with no menu open.
     pub fn choose_quick_item(&mut self, index: usize) {
+        crate::tui::hints::dismiss_hint(self, "prompt_menu");
         if self.quick_menu.is_none() {
             self.open_quick_menu_items();
         }

@@ -41,6 +41,9 @@ impl App {
     }
 
     pub fn open_new_agent_dialog_with_mode(&mut self, initial_mode: Option<LaunchMode>) {
+        // Using the hinted action retires its hint: a started session needs
+        // no `Ctrl+N` tip beside it.
+        crate::tui::hints::dismiss_hint(self, "start_session");
         let prev_focus = self.focus;
 
         // Get working dir from current agent if available

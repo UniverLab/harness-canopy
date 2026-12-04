@@ -85,6 +85,10 @@ pub(crate) struct HubState {
     /// Last-rendered row of the Help tab's "Reset hints" action, for
     /// click hit-testing. Cleared at the start of every frame.
     pub help_reset_rect: Option<ratatui::layout::Rect>,
+    /// Help tab scroll offset, in rendered lines.
+    pub help_scroll: usize,
+    /// Help tab rendered line count, set by every draw for scroll clamping.
+    pub help_line_count: usize,
 }
 
 impl App {
@@ -108,18 +112,15 @@ impl App {
         self.hub_open = false;
     }
 
-    pub(crate) fn toggle_hub(&mut self) {
-        if self.hub_open {
-            self.close_hub();
-        } else {
-            self.open_hub();
-        }
-    }
-
     /// Switch to `tab`, fetching what that tab shows: the Settings rows,
     /// the shelf listings, the remote status, or the calendar timeline.
+    /// Landing on Help dismisses the `hub_help` hint — the tab itself is
+    /// the explanation the hint points at.
     pub(crate) fn set_hub_tab(&mut self, tab: HubTab) {
         self.hub.tab = tab;
+        if tab == HubTab::Help {
+            crate::tui::hints::dismiss_hint(self, "hub_help");
+        }
         if tab == HubTab::Settings {
             self.hub.settings.request_refresh();
         }
@@ -146,6 +147,18 @@ impl App {
             + crate::tui::keymap_reference::CONTEXTS.len();
         let current = self.hub.keys_scroll;
         self.hub.keys_scroll = if forward {
+            (current + 1).min(total.saturating_sub(1))
+        } else {
+            current.saturating_sub(1)
+        };
+    }
+
+    /// Scroll the Help tab, clamped to its last rendered line count (set by
+    /// the draw; zero before the first frame, where any move is a no-op).
+    pub(crate) fn move_help_scroll(&mut self, forward: bool) {
+        let total = self.hub.help_line_count;
+        let current = self.hub.help_scroll;
+        self.hub.help_scroll = if forward {
             (current + 1).min(total.saturating_sub(1))
         } else {
             current.saturating_sub(1)
