@@ -34,8 +34,11 @@ pub fn draw_calendar_tab(frame: &mut Frame, app: &mut App, theme: &Theme, area: 
 }
 
 fn draw_subview_bar(frame: &mut Frame, app: &mut App, theme: &Theme, area: Rect) {
-    let timeline_label = "[Timeline]";
-    let milestones_label = "[Milestones]";
+    // Same pill/tab visual language as the main Hub tab bar (hub.rs
+    // draw_tab_bar): padded label, `accent_fg` on `header_color` + bold when
+    // active, `dim_text` when inactive, single-space separator.
+    let timeline_label = " Timeline ";
+    let milestones_label = " Milestones ";
 
     let active_style = Style::default()
         .fg(theme.accent_fg)
@@ -51,13 +54,13 @@ fn draw_subview_bar(frame: &mut Frame, app: &mut App, theme: &Theme, area: Rect)
     let t_w = timeline_label.len() as u16;
     let m_w = milestones_label.len() as u16;
     app.hub.calendar.timeline_rect = Some(Rect::new(area.x, area.y, t_w.min(area.width), 1));
-    let m_x = area.x.saturating_add(t_w + 2);
+    let m_x = area.x.saturating_add(t_w + 1);
     app.hub.calendar.milestones_rect = (m_x < area.x + area.width)
         .then(|| Rect::new(m_x, area.y, m_w.min(area.x + area.width - m_x), 1));
 
     let mut spans = vec![
         Span::styled(timeline_label, t_style),
-        Span::raw("  "),
+        Span::raw(" "),
         Span::styled(milestones_label, m_style),
     ];
     if let Some(msg) = app.hub.calendar.status_message.as_deref() {
@@ -403,5 +406,79 @@ mod tests {
         assert!(rendered[3].contains("Alpha late"));
         assert!(rendered[4].contains("beta (/tmp/beta)"));
         assert!(rendered[5].contains("Beta mid"));
+    }
+
+    fn test_app() -> App {
+        let path = crate::test_support::temp_db_path();
+        let db = Arc::new(Database::new(&path).unwrap());
+        let data_dir = tempfile::tempdir().unwrap();
+        App::new(db, data_dir.path(), &CanopyConfig::default()).unwrap()
+    }
+
+    fn render_bar(app: &mut App, theme: &Theme) -> ratatui::buffer::Buffer {
+        let backend = TestBackend::new(80, 10);
+        let mut terminal = Terminal::new(backend).unwrap();
+        terminal
+            .draw(|frame| draw_calendar_tab(frame, app, theme, Rect::new(0, 0, 80, 10)))
+            .unwrap();
+        terminal.backend().buffer().clone()
+    }
+
+    fn row_text(buffer: &ratatui::buffer::Buffer, y: u16) -> String {
+        (0..buffer.area.width)
+            .map(|x| buffer[(x, y)].symbol())
+            .collect()
+    }
+
+    /// The sub-view pills use the same style language as the main Hub tab
+    /// bar: active = `accent_fg` on `header_color` + bold, inactive =
+    /// `dim_text`, with a plain (unpainted) separator cell between them.
+    #[test]
+    fn subview_bar_uses_hub_pill_styles() {
+        let theme = Theme::default();
+        let mut app = test_app();
+
+        for (sub_view, active_label, inactive_label) in [
+            (CalendarSubView::Timeline, "Timeline", "Milestones"),
+            (CalendarSubView::Milestones, "Milestones", "Timeline"),
+        ] {
+            app.hub.calendar.sub_view = sub_view;
+            let buffer = render_bar(&mut app, &theme);
+            let row = row_text(&buffer, 0);
+
+            let active_x = row.find(active_label).expect("active pill renders") as u16;
+            let inactive_x = row.find(inactive_label).expect("inactive pill renders") as u16;
+
+            for x in active_x..active_x + active_label.len() as u16 {
+                let cell = &buffer[(x, 0)];
+                assert_eq!(cell.fg, theme.accent_fg, "active pill fg at x={x}");
+                assert_eq!(cell.bg, theme.header_color, "active pill bg at x={x}");
+                assert!(
+                    cell.modifier.contains(Modifier::BOLD),
+                    "active pill must be bold at x={x}"
+                );
+            }
+            for x in inactive_x..inactive_x + inactive_label.len() as u16 {
+                assert_eq!(
+                    buffer[(x, 0)].fg,
+                    theme.dim_text,
+                    "inactive pill must be dim at x={x}"
+                );
+            }
+
+            // Exactly one unpainted separator cell sits between the pills:
+            // it is a space whose background is not the active pill colour.
+            // The Timeline pill always renders first.
+            let timeline_x = row.find("Timeline").expect("timeline pill renders") as u16;
+            let milestones_x = row.find("Milestones").expect("milestones pill renders") as u16;
+            let sep_x = timeline_x + "Timeline".len() as u16 + 1; // + trailing pad
+            assert_eq!(milestones_x, sep_x + 2, "one pad + one separator + one pad");
+            let sep = &buffer[(sep_x, 0)];
+            assert_eq!(sep.symbol(), " ");
+            assert_ne!(
+                sep.bg, theme.header_color,
+                "separator must not carry the active pill background"
+            );
+        }
     }
 }

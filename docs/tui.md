@@ -356,9 +356,10 @@ confirmation — removing or narrowing a grant kicks the login's live guest
 peers at once. While any device is
 live the sidebar header shows `⇄ n`.
 
-In **Calendar** (`F1`, then `6`), `m` (or clicking `[Timeline]` / `[Milestones]`)
-toggles between the unified 14-day **Timeline** and per-project
-**Milestones** grouped by project. `↑`/`↓` (or `j`/`k`, or a click) select a
+In **Calendar** (`F1`, then `6`), `←`/`→` (or `h`/`l`, `m`, or clicking the
+**Timeline** / **Milestones** pills) switches between the unified 14-day
+**Timeline** and per-project **Milestones** grouped by project — the footer
+names the `←/→` switch. `↑`/`↓` (or `j`/`k`, or a click) select a
 row. The Timeline merges personal events, cached `.ics` feed items, next
 `cron` graph runs, pending and missed one-shot `at` graph runs, and pending
 scheduled prompts — tagged `[event]`, `[ics:<feed>]`, `[cron]`, `[graph-at]`,

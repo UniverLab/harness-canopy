@@ -509,3 +509,47 @@ fn remote_tab_moves_the_cursor_with_arrows_and_jk() {
     handle_hub_key(&mut app, KeyCode::Up, KeyModifiers::NONE);
     assert_eq!(app.hub.remote.row_idx, 3);
 }
+
+/// On the Calendar tab unmodified ←/→ switch the Timeline/Milestones
+/// sub-view; only Shift+←/→ (and the digit keys) change the Hub tab.
+#[test]
+fn calendar_arrows_switch_sub_views_not_tabs() {
+    use crate::tui::app::hub_calendar::CalendarSubView;
+
+    let mut app = test_app();
+    app.open_hub();
+    app.set_hub_tab(HubTab::Calendar);
+    assert_eq!(app.hub.calendar.sub_view, CalendarSubView::Timeline);
+
+    handle_hub_key(&mut app, KeyCode::Right, KeyModifiers::NONE);
+    assert_eq!(app.hub.calendar.sub_view, CalendarSubView::Milestones);
+    assert_eq!(
+        app.hub.tab,
+        HubTab::Calendar,
+        "→ must not change the Hub tab"
+    );
+    handle_hub_key(&mut app, KeyCode::Left, KeyModifiers::NONE);
+    assert_eq!(app.hub.calendar.sub_view, CalendarSubView::Timeline);
+    assert_eq!(
+        app.hub.tab,
+        HubTab::Calendar,
+        "← must not change the Hub tab"
+    );
+
+    handle_hub_key(&mut app, KeyCode::Right, KeyModifiers::SHIFT);
+    assert_eq!(app.hub.tab, HubTab::Help, "Shift+→ must change the Hub tab");
+    app.set_hub_tab(HubTab::Calendar);
+    handle_hub_key(&mut app, KeyCode::Left, KeyModifiers::SHIFT);
+    assert_eq!(
+        app.hub.tab,
+        HubTab::Remote,
+        "Shift+← must change the Hub tab"
+    );
+    app.set_hub_tab(HubTab::Calendar);
+    handle_hub_key(&mut app, KeyCode::Char('1'), KeyModifiers::NONE);
+    assert_eq!(
+        app.hub.tab,
+        HubTab::Settings,
+        "digit keys must change the Hub tab"
+    );
+}

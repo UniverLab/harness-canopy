@@ -122,10 +122,10 @@ fn footer_hint(app: &App) -> &'static str {
         HubTab::Remote => "↑↓ move · Enter select · d disconnect · r revoke · t trust · Esc close",
         HubTab::Calendar => match app.hub.calendar.sub_view {
             CalendarSubView::Timeline => {
-                "↑↓ select · m milestones · d dismiss · s snooze 5m · r run missed · a add · Esc close"
+                "↑↓ select · ←/→ sub-view · m milestones · d dismiss · s snooze 5m · r run missed · a add · Esc close"
             }
             CalendarSubView::Milestones => {
-                "↑↓ select · m timeline · Space status · a add · Esc close"
+                "↑↓ select · ←/→ sub-view · m timeline · Space status · a add · Esc close"
             }
         },
         HubTab::Help => "r reset hints · Shift+←→ tab · Esc close",
@@ -345,6 +345,22 @@ mod tests {
         let text = draw(&mut app, 100, 24);
         assert!(text.contains("r reset"), "properties footer: {text}");
         assert!(text.contains("← back"), "properties footer: {text}");
+    }
+
+    /// Both Calendar sub-view footers name the ←/→ sub-view switch.
+    #[test]
+    fn calendar_footer_shows_sub_view_switch_hint() {
+        let mut app = test_app();
+        app.hub_open = true;
+        app.hub.tab = HubTab::Calendar;
+
+        app.hub.calendar.sub_view = CalendarSubView::Timeline;
+        let hint = footer_hint(&app);
+        assert!(hint.contains("←/→"), "timeline footer: {hint}");
+
+        app.hub.calendar.sub_view = CalendarSubView::Milestones;
+        let hint = footer_hint(&app);
+        assert!(hint.contains("←/→"), "milestones footer: {hint}");
     }
 
     /// The focused column's header and selected row carry header_color on
