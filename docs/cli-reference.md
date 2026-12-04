@@ -1105,7 +1105,10 @@ can run; a value router can read `spec_tier`. When the validation queue for
 a session drains — none of that session's specs still `unreviewed` or
 `in_review` — the session that created them receives exactly one message
 summarizing the verdict and findings of every spec reviewed since the last
-drain; specs with no recorded session produce no message.
+drain; specs with no recorded session produce no message. A review
+that runs longer than `spec_review.timeout_seconds` ends in `review_error`,
+and the error names the limit it hit so the operator knows which setting
+to raise.
 
 ## Spec queues
 
