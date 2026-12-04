@@ -92,7 +92,13 @@ then writes `~/.canopy/config.toml` (re-running `canopy setup` starts each
 prompt from the values already saved there). At the end of an
 interactive run, it asks `Open canopy now? [Y/n]` to launch the TUI
 directly (answering no or pressing `Esc` prints `Run 'canopy' to open
-the TUI.` and exits `0`). For installed harnesses with a vendor
+the TUI.` and exits `0`). The wizard runs as a full-screen interface
+with a step progress indicator and per-step key hints; `Esc` moves
+back one step (on the first step it cancels the run). Its
+MCP & Skills summary step lists the selected platforms and canonical
+servers, and when the registry provides a `filesystem` server, `b`
+opens a directory browser to change the root it exposes (saved as
+`mcp_filesystem_root`). For installed harnesses with a vendor
 login command, `l` opens the login flow in a PTY (Esc cancels) and `r`
 retries a failed check. On an install that still holds the
 previous STUN fallback, setup prints `STUN fallback is set to the
