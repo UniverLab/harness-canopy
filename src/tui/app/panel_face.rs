@@ -298,7 +298,7 @@ impl App {
     pub(crate) fn save_activity_panel_width(&mut self, width: u16) {
         self.save_config_setting(
             "activity_panel_width",
-            &serde_json::json!(width),
+            &serde_json::Value::String(width.to_string()),
             "activity panel width not saved: daemon unreachable",
         );
     }
@@ -318,7 +318,16 @@ impl App {
         match outcome {
             Ok(outcome) if !outcome.is_error => {}
             Ok(outcome) => self.set_status_message(true, outcome.text),
-            Err(_) => self.set_status_message(true, unreachable_msg),
+            Err(err) => {
+                if err
+                    .downcast_ref::<crate::tui::mcp_client::DaemonUnreachable>()
+                    .is_some()
+                {
+                    self.set_status_message(true, unreachable_msg);
+                } else {
+                    self.set_status_message(true, format!("{}: {err}", key.replace('_', " ")));
+                }
+            }
         }
     }
 

@@ -28,6 +28,29 @@ pub(crate) struct McpToolOutcome {
     pub text: String,
 }
 
+/// The TCP connect to the daemon failed: the daemon is unreachable. Only
+/// produced where [`http_request`] fails to connect; JSON-RPC errors, HTTP
+/// statuses >= 400 and malformed responses never carry this type so callers
+/// can tell "daemon down" apart from "daemon answered with an error" via
+/// `downcast_ref` instead of matching on message text.
+#[derive(Debug)]
+pub(crate) struct DaemonUnreachable {
+    addr: String,
+    source: std::io::Error,
+}
+
+impl std::fmt::Display for DaemonUnreachable {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "daemon not reachable at {}: {}", self.addr, self.source)
+    }
+}
+
+impl std::error::Error for DaemonUnreachable {
+    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+        Some(&self.source)
+    }
+}
+
 /// Cached MCP session ids, one per daemon port. The TUI talks to a single
 /// port, so this is one session per TUI process; the per-port map keeps
 /// parallel tests on distinct fake-daemon ports from evicting each other.
@@ -202,8 +225,15 @@ fn http_post_with_token(
 
 fn http_request(port: &str, request: &str) -> Result<HttpResponse> {
     let addr = format!("127.0.0.1:{port}");
-    let mut stream = TcpStream::connect_timeout(&addr.parse()?, CONNECT_TIMEOUT)
-        .with_context(|| format!("daemon not reachable at {addr}"))?;
+    let sock_addr: std::net::SocketAddr = addr
+        .parse()
+        .with_context(|| format!("bad daemon address {addr}"))?;
+    let mut stream = TcpStream::connect_timeout(&sock_addr, CONNECT_TIMEOUT).map_err(|source| {
+        anyhow::Error::new(DaemonUnreachable {
+            addr: addr.clone(),
+            source,
+        })
+    })?;
     stream.set_read_timeout(Some(READ_TIMEOUT))?;
     stream.write_all(request.as_bytes())?;
     let mut raw = Vec::new();
@@ -386,6 +416,20 @@ pub(crate) mod test_support {
     /// protocol for `call_daemon_tool`. Every `tools/call` gets `tool_result`
     /// as its JSON-RPC `result` value.
     pub(crate) fn spawn_fake_daemon(tool_result: serde_json::Value) -> FakeDaemon {
+        spawn_fake_daemon_inner(tool_result, None)
+    }
+
+    /// Spawn a fake daemon whose `initialize` handshake succeeds but every
+    /// `tools/call` answers a JSON-RPC `error` with `code`/`message`. Lets
+    /// callers prove an answered error is not mislabelled "unreachable".
+    pub(crate) fn spawn_fake_daemon_rpc_error(code: i64, message: &str) -> FakeDaemon {
+        spawn_fake_daemon_inner(serde_json::json!({}), Some((code, message.to_string())))
+    }
+
+    fn spawn_fake_daemon_inner(
+        tool_result: serde_json::Value,
+        rpc_error: Option<(i64, String)>,
+    ) -> FakeDaemon {
         let listener = TcpListener::bind("127.0.0.1:0").expect("bind fake daemon");
         let port = listener.local_addr().unwrap().port().to_string();
         let calls: CallLog = Arc::default();
@@ -406,6 +450,7 @@ pub(crate) mod test_support {
                     &initializes_bg,
                     &auth_bg,
                     &tool_result,
+                    &rpc_error,
                 );
             }
         });
@@ -431,6 +476,7 @@ pub(crate) mod test_support {
         initializes: &Arc<Mutex<usize>>,
         auth_headers: &Arc<Mutex<Vec<Option<String>>>>,
         tool_result: &serde_json::Value,
+        rpc_error: &Option<(i64, String)>,
     ) {
         let Some((request_line, head, body)) = read_request(stream) else {
             return;
@@ -457,7 +503,11 @@ pub(crate) mod test_support {
                 if let Some(params) = message.get("params") {
                     calls.lock().unwrap().push(params.clone());
                 }
-                respond_sse(stream, &message, tool_result, false);
+                if let Some((code, rpc_message)) = rpc_error {
+                    respond_sse_error(stream, &message, *code, rpc_message);
+                } else {
+                    respond_sse(stream, &message, tool_result, false);
+                }
             }
             _ => respond_accepted(stream),
         }
@@ -524,6 +574,28 @@ pub(crate) mod test_support {
             "HTTP/1.1 200 OK\r\n\
              content-type: text/event-stream\r\n\
              {session_header}transfer-encoding: chunked\r\n\
+             \r\n\
+             {:x}\r\n{payload}\r\n0\r\n\r\n",
+            payload.len()
+        );
+        let _ = stream.write_all(response.as_bytes());
+    }
+
+    fn respond_sse_error(
+        stream: &mut TcpStream,
+        request: &serde_json::Value,
+        code: i64,
+        message: &str,
+    ) {
+        let id = request.get("id").cloned().unwrap_or(serde_json::json!(0));
+        let payload = format!(
+            "data: {}\n\n",
+            serde_json::json!({"jsonrpc": "2.0", "id": id, "error": {"code": code, "message": message}})
+        );
+        let response = format!(
+            "HTTP/1.1 200 OK\r\n\
+             content-type: text/event-stream\r\n\
+             transfer-encoding: chunked\r\n\
              \r\n\
              {:x}\r\n{payload}\r\n0\r\n\r\n",
             payload.len()
@@ -618,12 +690,29 @@ mod tests {
             match call_daemon_tool(&port, "graph_create", &serde_json::json!({})) {
                 Err(err) => {
                     assert!(err.to_string().contains("not reachable"));
+                    assert!(
+                        err.downcast_ref::<DaemonUnreachable>().is_some(),
+                        "connection failure must carry DaemonUnreachable"
+                    );
                     return;
                 }
                 Ok(_) => continue,
             }
         }
         panic!("port kept getting claimed by another test after 5 attempts");
+    }
+
+    #[test]
+    fn call_daemon_tool_rpc_error_is_not_unreachable() {
+        use super::test_support::spawn_fake_daemon_rpc_error;
+        let fake = spawn_fake_daemon_rpc_error(-32602, "bad params");
+        let err = call_daemon_tool(&fake.port, "config", &serde_json::json!({}))
+            .expect_err("an answered RPC error must fail the call");
+        assert!(err.to_string().contains("bad params"));
+        assert!(
+            err.downcast_ref::<DaemonUnreachable>().is_none(),
+            "an answered RPC error must not carry DaemonUnreachable"
+        );
     }
 
     #[test]
