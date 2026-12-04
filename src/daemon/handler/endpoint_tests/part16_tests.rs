@@ -1327,3 +1327,55 @@ async fn spec_edit_note_write_run_id_succeeds_for_running_node_run_caller() {
     assert_eq!(notes[0].body, "my progress");
     assert_eq!(notes[0].owner_kind, "node");
 }
+
+/// The reported failure: a strict client fills every `spec_edit` schema
+/// property on every call, so `note_write` arrived with `reason`/`status`
+/// (declared only by `set_status`) as empty strings and was refused. Empty
+/// undeclared values are stripped; a non-empty one is still refused.
+#[tokio::test]
+async fn spec_edit_note_write_tolerates_empty_undeclared_strings() {
+    let (home, db, handler) = endpoint_test_handler();
+    let _home = HomeVar::set(home.path());
+
+    let created = create_spec(&handler, reviewed_spec("Strict client", Some("intent"))).await;
+    assert!(!is_err(&created), "{}", text(&created));
+    let spec_id = created_spec_id(&db, "Strict client");
+
+    let wrote = call_spec_edit_note_write(
+        &handler,
+        json!({
+            "spec_id": spec_id.clone(),
+            "body": "strict client note",
+            "reason": "",
+            "status": "",
+        }),
+        None,
+    )
+    .await;
+    assert!(!is_err(&wrote), "{}", text(&wrote));
+    let notes = db.spec_notes_get(&spec_id).unwrap();
+    assert_eq!(notes.len(), 1);
+    assert_eq!(notes[0].body, "strict client note");
+    assert_eq!(notes[0].owner_kind, "operator");
+
+    let refused = call_resource_action_value(
+        &handler,
+        "spec_edit",
+        "note_write",
+        json!({
+            "spec_id": spec_id.clone(),
+            "body": "x",
+            "status": "completed",
+        }),
+    )
+    .await
+    .expect_err("a non-empty undeclared value must be refused");
+    assert_eq!(refused.code, rmcp::model::ErrorCode::INVALID_PARAMS);
+    assert!(
+        refused
+            .message
+            .contains("does not declare parameter(s): status"),
+        "the refusal text is unchanged: {}",
+        refused.message
+    );
+}

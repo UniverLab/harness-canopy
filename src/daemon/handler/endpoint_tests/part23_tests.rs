@@ -613,9 +613,18 @@ fn four_surfaces_refuse_empty_and_multiline_subjects() {
                 spec_type: Some(SpecType::Fix),
                 spec_scope: None,
             }),
-        ))
-        .unwrap();
-        assert!(is_err(&created), "name {name:?}: {}", text(&created));
+        ));
+        if name.is_empty() {
+            let err = created.expect_err("empty required name must be missing");
+            assert!(
+                err.message.contains("missing required parameter(s): name"),
+                "name {name:?}: {}",
+                err.message
+            );
+        } else {
+            let created = created.unwrap();
+            assert!(is_err(&created), "name {name:?}: {}", text(&created));
+        }
 
         let updated = update_name(&handler, &spec_id, name).unwrap();
         assert!(is_err(&updated), "name {name:?}: {}", text(&updated));
@@ -633,9 +642,18 @@ fn four_surfaces_refuse_empty_and_multiline_subjects() {
                 spec_type: Some(SpecType::Fix),
                 spec_scope: None,
             }),
-        ))
-        .unwrap();
-        assert!(is_err(&attached), "name {name:?}: {}", text(&attached));
+        ));
+        if name.is_empty() {
+            let err = attached.expect_err("empty required name must be missing");
+            assert!(
+                err.message.contains("missing required parameter(s): name"),
+                "name {name:?}: {}",
+                err.message
+            );
+        } else {
+            let attached = attached.unwrap();
+            assert!(is_err(&attached), "name {name:?}: {}", text(&attached));
+        }
 
         let renamed = run(call_graph_action(
             &handler,

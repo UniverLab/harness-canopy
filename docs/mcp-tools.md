@@ -43,8 +43,11 @@ and is listed in the tool description (and in every refusal message). As a
 tolerance for clients that stringify arguments, a string that parses to a
 declared object, array, integer, number or boolean (e.g. `"5"` for a
 `limit`) is coerced back to that type before validation; anything else is
-refused with the usual per-field error. A null value for a parameter an
-action does not declare is ignored.
+refused with the usual per-field error. A parameter an action does not
+declare is ignored when its value is an empty placeholder — `null`, `""`,
+`[]` or `{}`; any other undeclared value is refused. In the published
+schema, a parameter that only some actions declare also accepts `null`, so
+a strict client can send every property on every call.
 
 Graph-node sessions (agent and ensemble nodes launched by the graph engine) get
 a fixed node profile of 10 tools in `tools/list` (`CANOPY_MCP_PROFILE=node`), so

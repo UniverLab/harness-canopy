@@ -899,6 +899,73 @@ fn schema_covers_every_action_param_of_every_resource_tool() {
     }
 }
 
+/// A parameter only some actions declare is action-specific: strict clients
+/// send every schema property on every call and null out the ones the action
+/// does not use, so its published shape must accept `null`.
+#[test]
+fn action_specific_params_accept_null_in_every_resource_tool_schema() {
+    let tools = TaskTriggerHandler::tool_router().list_all();
+    for (name, spec) in RESOURCE_TOOL_SPECS {
+        let tool = tools
+            .iter()
+            .find(|tool| tool.name.as_ref() == *name)
+            .unwrap_or_else(|| panic!("resource tool `{name}` missing from tools/list"));
+        let schema = tool.input_schema.as_ref();
+        let properties = schema
+            .get("properties")
+            .and_then(serde_json::Value::as_object)
+            .unwrap_or_else(|| panic!("`{name}` schema must declare properties"));
+        for action_spec in spec.actions {
+            for param in action_spec.required.iter().chain(action_spec.optional) {
+                let declared_by_all = spec
+                    .actions
+                    .iter()
+                    .all(|other| other.required.contains(param) || other.optional.contains(param));
+                if declared_by_all {
+                    continue;
+                }
+                let shape = properties.get(*param).unwrap_or_else(|| {
+                    panic!("`{name}` parameter `{param}` missing from properties")
+                });
+                assert!(
+                    declared_type_names(shape).iter().any(|ty| ty == "null"),
+                    "`{name}` action-specific parameter `{param}` must accept null: {shape}"
+                );
+            }
+        }
+    }
+}
+
+/// The reported failure: `spec_edit` `note_write` was refused because a
+/// strict client sent `reason`/`status` (declared only by `set_status`) as
+/// empty strings. Their published shapes — like every action-specific
+/// `spec_edit` property — must accept `null`.
+#[test]
+fn spec_edit_schema_marks_action_specific_params_nullable() {
+    let tools = TaskTriggerHandler::tool_router().list_all();
+    let tool = tools
+        .iter()
+        .find(|tool| tool.name.as_ref() == "spec_edit")
+        .expect("spec_edit in tools/list");
+    let properties = tool
+        .input_schema
+        .as_ref()
+        .get("properties")
+        .and_then(serde_json::Value::as_object)
+        .expect("spec_edit properties");
+    for param in [
+        "reason", "status", "body", "name", "spec_id", "run_id", "workdir",
+    ] {
+        let shape = properties
+            .get(param)
+            .unwrap_or_else(|| panic!("spec_edit parameter `{param}` missing"));
+        assert!(
+            declared_type_names(shape).iter().any(|ty| ty == "null"),
+            "spec_edit `{param}` is action-specific and must accept null: {shape}"
+        );
+    }
+}
+
 // ── FR5: typed calls through the resource-tool dispatch ────────────
 
 #[tokio::test]
