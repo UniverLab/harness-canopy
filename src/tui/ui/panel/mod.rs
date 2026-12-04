@@ -412,6 +412,7 @@ fn draw_corrupt_agent_panel(
 }
 
 pub(super) fn draw_log_panel(frame: &mut Frame, area: Rect, app: &mut App, theme: &Theme) {
+    app.quick_tab_click_map.clear();
     if area.width == 0 || area.height == 0 {
         return;
     }

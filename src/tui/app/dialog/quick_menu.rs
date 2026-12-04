@@ -2,12 +2,13 @@
 //!
 //! The set comes from `domain::quick_prompts`: the prompt builder (a special
 //! action item) followed by canopy's built-in prompts and the user's
-//! `quick/*.md` files. The work window shows a passive single-row strip of
-//! small numbered tabs at its top right; `F5` opens a menu dialog listing
+//! `quick/*.md` files. The work window shows a passive vertical column of
+//! single-character numbered tiles on the top-right edge of the focus
+//! border; `F5` opens a menu dialog listing
 //! every item by name, number (1–9) and one-line preview. Choosing a prompt
 //! inserts its text into the focused agent's PTY input via bracketed paste
 //! as-is — never submitting — while choosing the builder opens the prompt
-//! builder dialog. The tab row never takes focus.
+//! builder dialog. The tile column never takes focus.
 
 use anyhow::Result;
 use ratatui::crossterm::event::{KeyCode, MouseButton, MouseEvent, MouseEventKind};
@@ -27,8 +28,8 @@ pub struct QuickMenu {
     pub selected: usize,
 }
 
-/// One tab-strip hit box from the last frame: `index` is the set index, or
-/// `None` for the `+N` overflow badge (which opens the F5 menu).
+/// One tile hit box from the last frame: `index` is the set index, or
+/// `None` for the `+N` overflow tile (which opens the F5 menu).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct QuickTabHit {
     pub index: Option<usize>,
@@ -37,75 +38,49 @@ pub struct QuickTabHit {
     pub x1: u16,
 }
 
-/// Label of tab `index`: `[1 Builder]`, `[2 onboarding]`, …
-pub fn tab_label(index: usize, item: &QuickItem) -> String {
-    format!("[{} {}]", index + 1, item.name())
-}
+const MAX_NUMBERED_TILES: usize = 9;
 
-/// Right-aligned single-row layout of the tab strip, relative to the
-/// strip's left edge. Tabs are taken from item 1 rightward while the next
-/// tab fits; when any do not fit a trailing `+N` badge claims the rest.
+/// Vertical tile layout for the quick-prompt column: one 1-cell tile per
+/// row, numbered `1`–`9` from the top. When the items exceed `rows` or 9,
+/// the last row becomes a `+` overflow tile covering the remainder.
 #[derive(Debug, PartialEq, Eq)]
-pub struct TabLayout {
-    /// `(set index, relative x0, cell width)` for every shown tab.
-    pub cells: Vec<(usize, u16, u16)>,
-    /// `(relative x0, width, hidden count)` of the trailing `+N` badge.
-    pub overflow: Option<(u16, u16, usize)>,
+pub struct TileLayout {
+    /// `(set index, row offset from the column top)` per numbered tile.
+    pub tiles: Vec<(usize, u16)>,
+    /// Items hidden behind the trailing `+` tile; 0 when nothing overflows.
+    pub hidden: usize,
 }
 
-pub fn layout_tabs(items: &[QuickItem], available_width: u16) -> TabLayout {
-    if available_width < 6 || items.is_empty() {
-        return TabLayout {
-            cells: Vec::new(),
-            overflow: None,
+pub fn layout_tiles(items: &[QuickItem], rows: u16) -> TileLayout {
+    let capacity = rows as usize;
+    if capacity == 0 || items.is_empty() {
+        return TileLayout {
+            tiles: Vec::new(),
+            hidden: 0,
         };
     }
-    let widths: Vec<usize> = items
-        .iter()
-        .enumerate()
-        .map(|(index, item)| tab_label(index, item).chars().count())
-        .collect();
-    let shown = (0..=items.len())
-        .rev()
-        .find(|&count| row_width(&widths, count) <= available_width as usize)
-        .unwrap_or(0);
-    let mut cells = Vec::new();
-    let mut x = available_width as usize - row_width(&widths, shown);
-    for (index, width) in widths.iter().enumerate().take(shown) {
-        cells.push((index, x as u16, *width as u16));
-        x += width + 1;
-    }
-    let overflow = if shown < items.len() {
-        let hidden = items.len() - shown;
-        let badge_width = format!("+{hidden}").chars().count();
-        let x0 = if shown == 0 {
-            available_width as usize - badge_width
-        } else {
-            x
+    if items.len() <= capacity && items.len() <= MAX_NUMBERED_TILES {
+        return TileLayout {
+            tiles: (0..items.len())
+                .map(|index| (index, index as u16))
+                .collect(),
+            hidden: 0,
         };
-        Some((x0 as u16, badge_width as u16, hidden))
-    } else {
-        None
-    };
-    TabLayout { cells, overflow }
+    }
+    let shown = (capacity - 1).min(MAX_NUMBERED_TILES);
+    TileLayout {
+        tiles: (0..shown).map(|index| (index, index as u16)).collect(),
+        hidden: items.len() - shown,
+    }
 }
 
-fn row_width(widths: &[usize], shown: usize) -> usize {
-    if shown == 0 {
-        return format!("+{}", widths.len()).chars().count();
+/// Single-glyph label for set index `index`: `1`–`9`, `+` past that.
+fn tile_glyph(index: usize) -> char {
+    if index < MAX_NUMBERED_TILES {
+        (b'1' + index as u8) as char
+    } else {
+        '+'
     }
-    let labels: usize = widths.iter().take(shown).sum();
-    let gaps = if shown < widths.len() {
-        shown
-    } else {
-        shown - 1
-    };
-    let badge = if shown < widths.len() {
-        format!("+{}", widths.len() - shown).chars().count()
-    } else {
-        0
-    };
-    labels + gaps + badge
 }
 
 /// What choosing set index `index` does: insert text as-is, or open the
@@ -269,45 +244,49 @@ fn menu_row_at(app: &App, row: u16) -> Option<usize> {
     (index < menu.items.len()).then_some(index)
 }
 
-/// Passive single-row strip of numbered tabs at the top right of the work
-/// window. Never takes focus: it only renders and records hit boxes.
-/// Hidden cleanly when the area is under 6 columns wide.
-pub fn draw_quick_tabs(frame: &mut Frame, area: Rect, app: &mut App, theme: &Theme) {
+/// Vertical column of single-character tiles flush against the right edge
+/// of `outer_area` — the focus panel's inner rect, whose right edge is the
+/// border column, so the tiles sit on the top-right border outside the
+/// focus content. Never takes focus: it only renders and records hit
+/// boxes. Skipped cleanly when no column exists right of the focus content
+/// (or when the column would intrude on the right panel face).
+pub fn draw_quick_tiles(frame: &mut Frame, outer_area: Rect, app: &mut App, theme: &Theme) {
+    let x = outer_area.right();
+    let right_limit = app.last_sync_area.map_or(frame.area().right(), |sync| {
+        sync.x.min(frame.area().right())
+    });
+    let visible_rows = outer_area
+        .height
+        .min(frame.area().bottom().saturating_sub(outer_area.y));
     let items = quick_prompts::load(&app.data_dir);
-    let layout = layout_tabs(&items, area.width);
-    if layout.cells.is_empty() && layout.overflow.is_none() {
+    let layout = layout_tiles(&items, visible_rows);
+    if x >= right_limit || (layout.tiles.is_empty() && layout.hidden == 0) {
         app.quick_tab_click_map.clear();
         return;
     }
-    let row = area.y;
+    let style = Style::default().fg(theme.accent_fg).bg(theme.header_color);
     let mut hits = Vec::new();
-    for (index, rel_x0, width) in &layout.cells {
-        let absolute = area.x + rel_x0;
-        let label = tab_label(*index, &items[*index]);
+    for (index, row_offset) in &layout.tiles {
+        let y = outer_area.y + row_offset;
         frame.render_widget(
-            Paragraph::new(label).style(Style::default().fg(theme.header_color).bg(Color::Black)),
-            Rect::new(absolute, row, *width, 1),
+            Paragraph::new(tile_glyph(*index).to_string()).style(style),
+            Rect::new(x, y, 1, 1),
         );
         hits.push(QuickTabHit {
             index: Some(*index),
-            row,
-            x0: absolute,
-            x1: absolute + width,
+            row: y,
+            x0: x,
+            x1: x + 1,
         });
     }
-    if let Some((rel_x0, width, _)) = layout.overflow {
-        let absolute = area.x + rel_x0;
-        let hidden = items.len() - layout.cells.len();
-        frame.render_widget(
-            Paragraph::new(format!("+{hidden}"))
-                .style(Style::default().fg(Color::Black).bg(theme.header_color)),
-            Rect::new(absolute, row, width, 1),
-        );
+    if layout.hidden > 0 {
+        let y = outer_area.y + layout.tiles.len() as u16;
+        frame.render_widget(Paragraph::new("+").style(style), Rect::new(x, y, 1, 1));
         hits.push(QuickTabHit {
             index: None,
-            row,
-            x0: absolute,
-            x1: absolute + width,
+            row: y,
+            x0: x,
+            x1: x + 1,
         });
     }
     app.quick_tab_click_map = hits;
@@ -442,59 +421,209 @@ mod tests {
         text
     }
 
-    #[test]
-    fn layout_shows_everything_when_it_fits() {
-        let items = vec![
-            QuickItem::Builder,
-            QuickItem::Prompt {
-                name: "onboarding".to_string(),
-                body: "b".to_string(),
-            },
-        ];
-        let layout = layout_tabs(&items, 60);
-        assert_eq!(layout.cells.len(), 2);
-        assert!(layout.overflow.is_none());
-        assert_eq!(tab_label(0, &items[0]), "[1 Builder]");
-        assert_eq!(tab_label(1, &items[1]), "[2 onboarding]");
+    fn prompt_item(name: &str) -> QuickItem {
+        QuickItem::Prompt {
+            name: name.to_string(),
+            body: "b".to_string(),
+        }
+    }
+
+    fn draw_tiles(app: &mut App, outer: Rect, width: u16, height: u16) -> ratatui::buffer::Buffer {
+        let backend = TestBackend::new(width, height);
+        let mut terminal = Terminal::new(backend).unwrap();
+        let theme = Theme::classic();
+        terminal
+            .draw(|frame| draw_quick_tiles(frame, outer, app, &theme))
+            .unwrap();
+        terminal.backend().buffer().clone()
     }
 
     #[test]
-    fn layout_truncates_from_the_end_with_a_plus_n_badge() {
-        let items = vec![
-            QuickItem::Builder,
-            QuickItem::Prompt {
-                name: "onboarding".to_string(),
-                body: "b".to_string(),
-            },
-            QuickItem::Prompt {
-                name: "protocol".to_string(),
-                body: "b".to_string(),
-            },
-        ];
-        // "[1 Builder]" is 12 wide; "[2 onboarding]" is 15; "[3 protocol]"
-        // is 13. Width 31 fits the first two (12 + 1 + 15) plus the gap and
-        // the "+1" badge (2 + 2); the third tab does not fit.
-        let layout = layout_tabs(&items, 31);
-        assert_eq!(layout.cells.len(), 2);
-        assert_eq!(layout.overflow, Some((29, 2, 1)));
+    fn layout_tiles_one_per_row_when_they_fit() {
+        let items = vec![QuickItem::Builder, prompt_item("onboarding")];
+        let layout = layout_tiles(&items, 5);
+        assert_eq!(layout.tiles, vec![(0, 0), (1, 1)]);
+        assert_eq!(layout.hidden, 0);
     }
 
     #[test]
-    fn layout_hides_cleanly_below_six_columns() {
+    fn layout_tiles_overflow_takes_the_last_row() {
+        let items = vec![
+            QuickItem::Builder,
+            prompt_item("onboarding"),
+            prompt_item("protocol"),
+            prompt_item("tutor"),
+        ];
+        // Three rows for four items: rows 0-1 are numbered tiles, the last
+        // row is the "+2" overflow tile.
+        let layout = layout_tiles(&items, 3);
+        assert_eq!(layout.tiles, vec![(0, 0), (1, 1)]);
+        assert_eq!(layout.hidden, 2);
+    }
+
+    #[test]
+    fn layout_tiles_empty_without_rows_or_items() {
         let items = vec![QuickItem::Builder];
         assert_eq!(
-            layout_tabs(&items, 5),
-            TabLayout {
-                cells: Vec::new(),
-                overflow: None,
+            layout_tiles(&items, 0),
+            TileLayout {
+                tiles: Vec::new(),
+                hidden: 0,
             }
         );
         assert_eq!(
-            layout_tabs(&items, 0),
-            TabLayout {
-                cells: Vec::new(),
-                overflow: None,
+            layout_tiles(&[], 5),
+            TileLayout {
+                tiles: Vec::new(),
+                hidden: 0,
             }
+        );
+    }
+
+    #[test]
+    fn layout_tiles_caps_single_digit_tiles_at_nine() {
+        let items: Vec<QuickItem> = std::iter::once(QuickItem::Builder)
+            .chain((1..=10).map(|n| prompt_item(&format!("p{n}"))))
+            .collect();
+        let layout = layout_tiles(&items, 20);
+        let expected: Vec<(usize, u16)> = (0..9).map(|i| (i, i as u16)).collect();
+        assert_eq!(layout.tiles, expected);
+        assert_eq!(layout.hidden, 2);
+    }
+
+    #[test]
+    fn tiles_sit_outside_focus_rect() {
+        let (mut app, _data) = test_app();
+        let outer = Rect::new(0, 1, 20, 5);
+        draw_tiles(&mut app, outer, 40, 10);
+        assert_eq!(app.quick_tab_click_map.len(), 5);
+        for (i, hit) in app.quick_tab_click_map.iter().enumerate() {
+            assert_eq!(hit.x0, 20, "tile must sit right of the focus rect");
+            assert_eq!(hit.x1, 21);
+            assert_eq!(hit.row, outer.y + i as u16);
+        }
+    }
+
+    #[test]
+    fn each_tile_is_single_char_with_background_fill() {
+        let (mut app, _data) = test_app();
+        let outer = Rect::new(0, 0, 20, 5);
+        let buffer = draw_tiles(&mut app, outer, 40, 10);
+        let theme = Theme::classic();
+        assert_eq!(app.quick_tab_click_map.len(), 5);
+        let expected = ["1", "2", "3", "4", "+"];
+        for (hit, want) in app.quick_tab_click_map.iter().zip(expected) {
+            assert_eq!(hit.x1 - hit.x0, 1, "every tile is one cell wide");
+            let cell = &buffer[(hit.x0, hit.row)];
+            assert_eq!(cell.symbol(), want);
+            assert_eq!(cell.fg, theme.accent_fg, "tile uses accent foreground");
+            assert_eq!(cell.bg, theme.header_color, "tile has a solid fill");
+        }
+    }
+
+    #[test]
+    fn narrow_viewport_hides_tiles_without_panic() {
+        let (mut app, _data) = test_app();
+        app.quick_tab_click_map.push(QuickTabHit {
+            index: Some(0),
+            row: 0,
+            x0: 0,
+            x1: 1,
+        });
+        // outer.right() == frame width: no column exists beside the border.
+        let outer = Rect::new(10, 0, 20, 5);
+        let buffer = draw_tiles(&mut app, outer, 30, 10);
+        assert!(app.quick_tab_click_map.is_empty());
+        for y in outer.y..outer.bottom() {
+            for x in outer.x..outer.right() {
+                assert_eq!(buffer[(x, y)].symbol(), " ");
+            }
+        }
+    }
+
+    #[test]
+    fn clicking_overflow_and_numbered_tiles_dispatches_actions() {
+        use ratatui::crossterm::event::KeyModifiers;
+        let (mut app, _data) = test_app();
+        attach_cat_session(&mut app);
+        let outer = Rect::new(0, 0, 20, 5);
+        draw_tiles(&mut app, outer, 40, 10);
+        let overflow = *app.quick_tab_click_map.last().unwrap();
+        assert_eq!(overflow.index, None);
+        let click_at = |column, row| MouseEvent {
+            kind: MouseEventKind::Down(MouseButton::Left),
+            column,
+            row,
+            modifiers: KeyModifiers::empty(),
+        };
+        assert!(handle_quick_menu_mouse(
+            &mut app,
+            &click_at(overflow.x0, overflow.row)
+        ));
+        assert!(app.quick_menu.is_some());
+
+        // Close menu and click tile 2 (index 1) to paste its prompt.
+        app.quick_menu = None;
+        let second = app.quick_tab_click_map[1];
+        assert_eq!(second.index, Some(1));
+        assert!(handle_quick_menu_mouse(
+            &mut app,
+            &click_at(second.x0, second.row)
+        ));
+        let sink = app.interactive_agents[0]
+            .test_sink
+            .as_ref()
+            .unwrap()
+            .lock()
+            .unwrap()
+            .clone();
+        assert!(!sink.is_empty());
+        assert!(!sink.contains(&b'\r'));
+    }
+
+    #[test]
+    fn focus_mode_ui_renders_tiles_on_right_border_and_clears_on_preview() {
+        let (mut app, _data) = test_app();
+        attach_cat_session(&mut app);
+        app.focus = crate::tui::app::types::Focus::Agent;
+        app.theme = Theme::classic();
+
+        let backend = TestBackend::new(120, 40);
+        let mut terminal = Terminal::new(backend).unwrap();
+        terminal
+            .draw(|frame| crate::tui::ui::draw(frame, &mut app))
+            .unwrap();
+
+        let buffer = terminal.backend().buffer().clone();
+        assert!(!app.quick_tab_click_map.is_empty());
+        let pty_right = app.last_panel_x + app.last_panel_inner.0;
+        for (i, hit) in app.quick_tab_click_map.iter().enumerate() {
+            assert!(
+                hit.x0 >= pty_right,
+                "tile x0={} must sit outside PTY inner right={pty_right}",
+                hit.x0
+            );
+            assert_eq!(hit.row, app.last_panel_y + i as u16);
+            assert_eq!(buffer[(hit.x0, hit.row)].bg, app.theme.header_color);
+        }
+
+        // Switching to Preview must clear quick_tab_click_map.
+        app.focus = crate::tui::app::types::Focus::Preview;
+        terminal
+            .draw(|frame| crate::tui::ui::draw(frame, &mut app))
+            .unwrap();
+        assert!(app.quick_tab_click_map.is_empty());
+    }
+
+    #[test]
+    fn tiles_skip_when_right_panel_abuts_outer_area() {
+        let (mut app, _data) = test_app();
+        app.last_sync_area = Some(Rect::new(20, 0, 15, 10));
+        let outer = Rect::new(0, 0, 20, 5);
+        draw_tiles(&mut app, outer, 40, 10);
+        assert!(
+            app.quick_tab_click_map.is_empty(),
+            "tiles must not overwrite the right activity/sync panel"
         );
     }
 
