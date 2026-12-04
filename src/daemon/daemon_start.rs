@@ -52,8 +52,8 @@ pub(crate) struct StartDeps<'a> {
     /// One wait between polls (real: `std::thread::sleep(250ms)`;
     /// tests: no-op so the timeout path is instant).
     pub(crate) tick: &'a dyn Fn(),
-    /// FR3: read the unit's state. Called only when the manager start never
-    /// opened the port, never on the happy path.
+    /// FR3: read the unit's state and the daemon's real log tail. Called only
+    /// when the manager start never opened the port, never on the happy path.
     /// (real: `service_reconcile::read_start_failure_info_live`)
     pub(crate) diagnose: &'a dyn Fn() -> StartFailureInfo,
 }
@@ -225,7 +225,7 @@ pub(crate) fn start_daemon_live(
         manager_start_args,
         polls: 40,
         tick: &|| std::thread::sleep(std::time::Duration::from_millis(250)),
-        diagnose: &|| service_reconcile::read_start_failure_info_live(),
+        diagnose: &|| service_reconcile::read_start_failure_info_live(data_dir),
     };
     start_daemon(port, intent, &deps)
 }
@@ -280,14 +280,16 @@ pub(crate) struct RestartDeps<'a> {
     pub(crate) tick: &'a dyn Fn(),
 }
 
-/// FR2: the production entry point `cli.rs` uses.
-pub(crate) fn restart_daemon_live(port: u16) -> anyhow::Result<bool> {
+/// FR2: the production entry point `cli.rs` uses. `data_dir` is where a
+/// failed start's detached log would live, so the diagnosis reads the same
+/// source `canopy daemon logs` would.
+pub(crate) fn restart_daemon_live(port: u16, data_dir: &std::path::Path) -> anyhow::Result<bool> {
     let deps = RestartDeps {
         runner: &RealRunner,
         unit_installed: super::process::service_unit_installed(),
         manager_available: manager_available(),
         port_open: &|p| super::process::resolve_port_pid(p).is_some(),
-        diagnose: &|| service_reconcile::read_start_failure_info_live(),
+        diagnose: &|| service_reconcile::read_start_failure_info_live(data_dir),
         polls: 40,
         tick: &|| std::thread::sleep(std::time::Duration::from_millis(250)),
     };
@@ -580,6 +582,8 @@ mod tests {
                     .to_string(),
             ),
             unit_binary: Some(PathBuf::from("/gone/canopy")),
+            log_source: Some(crate::daemon::log_source::LogSource::Journal),
+            ..StartFailureInfo::default()
         };
         let deps = StartDeps {
             runner: &runner,
@@ -603,6 +607,45 @@ mod tests {
         assert!(
             msg.contains("journalctl --user -u canopy.service"),
             "unexpected error: {msg}"
+        );
+        assert!(!spawned.get(), "a failed unit start must never spawn");
+    }
+
+    /// FR3: a manager start that times out quotes the lines the diagnosis read
+    /// from the daemon's real log — the journal under systemd, never the file.
+    #[test]
+    fn manager_start_timeout_quotes_the_journal_lines() {
+        let runner = FakeRunner::new(true);
+        let spawned = Cell::new(false);
+        let never_opens = |_: u16| false;
+        let spawn = spawn_probe(&spawned);
+        let diagnose = || StartFailureInfo {
+            show: Some(
+                "ActiveState=failed\nSubState=exited\nExecMainStatus=1\nResult=exit-code\n"
+                    .to_string(),
+            ),
+            unit_binary: Some(PathBuf::from("/ok/canopy")),
+            log_source: Some(crate::daemon::log_source::LogSource::Journal),
+            log_lines: vec!["ERROR could not bind port 7755".to_string()],
+        };
+        let deps = StartDeps {
+            runner: &runner,
+            unit_installed: true,
+            manager_available: true,
+            port_open: &never_opens,
+            spawn_direct: &spawn,
+            manager_start_prog: LINUX_UNIT_START.0.to_string(),
+            manager_start_args: LINUX_UNIT_START.1.iter().map(|s| s.to_string()).collect(),
+            polls: 2,
+            tick: &noop_tick,
+            diagnose: &diagnose,
+        };
+        let err = start_daemon(7755, StartIntent::Explicit, &deps)
+            .expect_err("a unit start that never opens the port must error");
+        let msg = err.to_string();
+        assert!(
+            msg.contains("\n  ERROR could not bind port 7755"),
+            "the journal tail must be quoted: {msg}"
         );
         assert!(!spawned.get(), "a failed unit start must never spawn");
     }
@@ -685,6 +728,8 @@ mod tests {
                     .to_string(),
             ),
             unit_binary: Some(PathBuf::from("/gone/canopy")),
+            log_source: Some(crate::daemon::log_source::LogSource::Journal),
+            ..StartFailureInfo::default()
         };
         let deps = RestartDeps {
             runner: &runner,

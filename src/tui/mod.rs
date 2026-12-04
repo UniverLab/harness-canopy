@@ -90,8 +90,9 @@ pub fn run_tui() -> Result<()> {
         }
         if !db_path.exists() {
             anyhow::bail!(
-                "Daemon started but database not found at {}.\nCheck logs: canopy daemon logs",
-                db_path.display()
+                "Daemon started but database not found at {}.\nCheck logs: {}",
+                db_path.display(),
+                crate::daemon::log_source::resolve_log_source_live(&data_dir).hint()
             );
         }
     }

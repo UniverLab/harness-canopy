@@ -320,7 +320,7 @@ existing non-symlink entries without altering the process umask):
 | Agent logs | `~/.canopy/logs/<id>.log` | Text (5 MB rotation) |
 | TUI log | `~/.canopy/logs/tui.log` | Text (append-only) |
 | TUI panic log | `~/.canopy/logs/tui-panic.log` | Text (append-only) |
-| Daemon log | `~/.canopy/daemon.log` | Text |
+| Daemon log (detached spawn / launchd) | `~/.canopy/daemon.log` | Text; the systemd unit logs to the user journal instead (`journalctl --user -u canopy.service`) |
 
 Each `[[clis]]` entry in `~/.canopy/config.toml` may also carry the
 infra-retry budget for every agent node/member dispatched on that

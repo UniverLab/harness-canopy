@@ -22,7 +22,7 @@ to install)).
 | `canopy daemon stop` | Stop the daemon |
 | `canopy daemon status` | Show daemon status and version; warns when the running daemon is not this CLI's version |
 | `canopy daemon restart` | Restart the daemon |
-| `canopy daemon logs` | Show the daemon log |
+| `canopy daemon logs` | Show the last 50 lines of the running daemon's own log — the systemd journal (`journalctl --user -u canopy.service`) under the installed unit, the log file under launchd or a detached spawn |
 | `canopy daemon install-service` | Register as a system service |
 | `canopy daemon uninstall-service` | Remove the system service |
 | `canopy daemon health-check` | Run the daily database integrity check and backup now, instead of waiting for the daemon to find an idle moment (see [Installation](installation.md#health-check)) |
@@ -36,8 +36,8 @@ and by a `stop` that finds nothing to signal (`Daemon is not running
 An `INCONSISTENT` `daemon status` adds a `Stale pid file` line naming the
 fix. `daemon start` prints `Daemon started on port N` only once something
 listens on the port: a directly spawned daemon that dies during start fails
-with `daemon exited during start: <line>` plus the tail of
-`~/.canopy/daemon.log`, and one that never listens within 20 s fails with
+with `daemon exited during start: <line>` plus the lines it wrote since the
+spawn, and one that never listens within 20 s fails with
 `daemon did not become ready in 20 s`. When the port is held by a process
 this daemon did not start, `daemon start` (and a managed `daemon restart`)
 fails without signalling it: `port N is held by pid P (...), which this
@@ -46,6 +46,17 @@ another port with `--port`. If the database is damaged, `daemon start`
 fails before any spawn or pid-file handling, names the backup (or that none
 exists) and the restore command, and leaves the damaged file untouched; see
 [Health check](installation.md#health-check).
+
+`daemon logs`, the `Logs:` line after `daemon start`, the TUI's failed-start
+"Check logs" hint and failed-start diagnostics all name the log the running
+daemon actually writes. Under the installed systemd user unit that is the
+journal (`journalctl --user -u canopy.service`, read with `-n 50 --no-pager`);
+under launchd or a detached spawn it is `~/.canopy/daemon.log`. The choice
+comes from the service-manager state, never from a file's age. When
+`~/.canopy/daemon.log` exists but is not the running daemon's log,
+`daemon logs` prints a `Note:` naming it as an old log with its last-modified
+time and shows none of its contents; if the journal cannot be read it reports
+that error and does not fall back to the old file.
 
 ## Updates
 

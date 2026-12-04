@@ -281,7 +281,7 @@ On Unix, `~/.canopy/` is private to the user: `~/.canopy/` and `~/.canopy/logs/`
 | TUI log | `~/.canopy/logs/tui.log` | Text (append-only) |
 | TUI panic log | `~/.canopy/logs/tui-panic.log` | Text (append-only) |
 | TUI perf log | `~/.canopy/logs/tui-perf.log` | Text (5 MB rotation, only while `tui.perf_log` is on) |
-| Daemon log | `~/.canopy/daemon.log` | Text |
+| Daemon log (detached spawn / launchd) | `~/.canopy/daemon.log` | Text; the systemd unit logs to the user journal instead (`journalctl --user -u canopy.service`) |
 | RAG indexed files | `~/.canopy/rag/` | Markdown, PDF |
 
 ---

@@ -27,7 +27,7 @@ pub(crate) fn handle_version_notice_key(app: &mut App, code: KeyCode) -> Result<
 /// clears itself when both sides match again.
 fn restart_daemon_and_recheck(app: &mut App) {
     let port = app.hub_port();
-    match crate::daemon::daemon_start::restart_daemon_live(port) {
+    match crate::daemon::daemon_start::restart_daemon_live(port, &app.data_dir) {
         Ok(_) => {
             let db = std::sync::Arc::clone(&app.db);
             app.version_notice = check_daemon_version(&db);

@@ -4,13 +4,14 @@ use clap::Subcommand;
 
 use crate::application::ports::{AgentRepository, StateRepository};
 use crate::daemon::daemon_start::{restart_daemon_live, start_daemon_live, StartIntent};
+use crate::daemon::log_source::{self, LogSource};
 use crate::daemon::port_holder::{
     holder_command, holder_message, port_in_use, start_decision, StartDecision,
 };
 use crate::daemon::process::{
-    diagnose_daemon, is_process_running, print_last_n_lines, read_pid, remove_pid_file,
-    resolve_port_pid, send_signal, service_manager_facts, service_manager_stop,
-    service_unit_installed, should_stop_via_manager, DaemonState,
+    diagnose_daemon, is_process_running, read_pid, remove_pid_file, resolve_port_pid, send_signal,
+    service_manager_facts, service_manager_stop, service_unit_installed, should_stop_via_manager,
+    CommandRunner, DaemonState, RealRunner,
 };
 
 #[cfg(target_os = "linux")]
@@ -33,7 +34,8 @@ pub(crate) enum DaemonAction {
     Status,
     /// Restart the daemon (stop then start).
     Restart,
-    /// Print the last 50 lines of daemon logs.
+    /// Print the last 50 lines of the running daemon's own log (the systemd
+    /// journal under the unit, the log file otherwise).
     Logs,
     /// Install the daemon as a system service.
     InstallService,
@@ -54,7 +56,7 @@ pub(crate) async fn handle_daemon_action(
         DaemonAction::Start => handle_start(&data_dir, port_override).await,
         DaemonAction::Stop => handle_stop(&data_dir).await,
         DaemonAction::Status => handle_status(&data_dir),
-        DaemonAction::Restart => handle_restart(port_override).await,
+        DaemonAction::Restart => handle_restart(&data_dir, port_override).await,
         DaemonAction::Logs => handle_logs(&data_dir),
         DaemonAction::InstallService => handle_install_service(port_override),
         DaemonAction::UninstallService => handle_uninstall_service(),
@@ -175,7 +177,10 @@ async fn handle_start(data_dir: &std::path::Path, port_override: Option<u16>) ->
     println!(
         "Daemon started on port {port} (managed by systemd/launchd when a unit is installed, detached otherwise)"
     );
-    println!("Logs: {}", data_dir.join("daemon.log").display());
+    println!(
+        "Logs: {}",
+        log_source::resolve_log_source_live(data_dir).hint()
+    );
     Ok(())
 }
 
@@ -398,7 +403,7 @@ fn version_mismatch_warning(daemon: &str, cli: &str) -> Option<String> {
     ))
 }
 
-async fn handle_restart(port_override: Option<u16>) -> Result<()> {
+async fn handle_restart(data_dir: &std::path::Path, port_override: Option<u16>) -> Result<()> {
     let exe = std::env::current_exe()?;
     let port = crate::resolve_port(port_override);
 
@@ -431,7 +436,7 @@ async fn handle_restart(port_override: Option<u16>) -> Result<()> {
     // CB75 FR2: with an installed unit this is one daemon-reload + restart
     // and a wait for the port, not the stop-then-start pair below — a failed
     // unit never recovers from being stopped and started again.
-    if restart_daemon_live(port)? {
+    if restart_daemon_live(port, data_dir)? {
         println!("Daemon restarted on port {port} (managed by systemd/launchd)");
         return Ok(());
     }
@@ -444,13 +449,47 @@ async fn handle_restart(port_override: Option<u16>) -> Result<()> {
     Box::pin(handle_daemon_action(DaemonAction::Start, port_override)).await
 }
 
+/// `canopy daemon logs`: the last lines of the running daemon's own log.
+///
+/// The source is the same one the start path resolves (journal under the
+/// systemd unit, the file for launchd and detached spawns). A `daemon.log`
+/// that is not the daemon's log is noted with its last-modified time and
+/// never printed as current.
 fn handle_logs(data_dir: &std::path::Path) -> Result<()> {
-    let log_path = data_dir.join("daemon.log");
-    if !log_path.exists() {
-        println!("No daemon logs found at {}", log_path.display());
-        return Ok(());
+    let source = log_source::resolve_log_source_live(data_dir);
+    for line in rendered_logs(data_dir, &source, &RealRunner, log_source::LOG_LINES)? {
+        println!("{line}");
     }
-    print_last_n_lines(&log_path, 50)
+    Ok(())
+}
+
+/// The exact lines `canopy daemon logs` prints for `source`: the source
+/// label, the stale-file note (journal source only), then the tail. Separate
+/// from printing so the output is testable without capturing stdout.
+pub(crate) fn rendered_logs(
+    data_dir: &std::path::Path,
+    source: &LogSource,
+    runner: &dyn CommandRunner,
+    lines: usize,
+) -> Result<Vec<String>> {
+    let mut out = vec![format!("Source: {}", source.label())];
+    let stale_note = match source {
+        LogSource::Journal => {
+            log_source::stale_file_note(&data_dir.join(log_source::DAEMON_LOG_NAME))
+        }
+        LogSource::File(_) => None,
+    };
+    if let Some(note) = stale_note {
+        out.push(note);
+    }
+    if let LogSource::File(path) = source {
+        if !path.exists() {
+            out.push(format!("No daemon logs found at {}", path.display()));
+            return Ok(out);
+        }
+    }
+    out.extend(log_source::read_lines(source, runner, lines)?);
+    Ok(out)
 }
 
 fn handle_install_service(port_override: Option<u16>) -> Result<()> {
@@ -558,6 +597,42 @@ fn handle_uninstall_service() -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::cell::RefCell;
+
+    /// Fake journal: records argv, returns the configured stdout.
+    struct FakeJournal {
+        calls: RefCell<Vec<(String, Vec<String>)>>,
+        output: Option<String>,
+    }
+
+    impl FakeJournal {
+        fn new(output: Option<String>) -> Self {
+            Self {
+                calls: RefCell::new(Vec::new()),
+                output,
+            }
+        }
+
+        fn calls(&self) -> Vec<(String, Vec<String>)> {
+            self.calls.borrow().clone()
+        }
+    }
+
+    impl CommandRunner for FakeJournal {
+        fn run(&self, _prog: &str, _args: &[&str]) -> bool {
+            false
+        }
+
+        fn run_capture(&self, prog: &str, args: &[&str]) -> Option<String> {
+            self.calls.borrow_mut().push((
+                prog.to_string(),
+                args.iter().map(|s| (*s).to_string()).collect(),
+            ));
+            self.output.clone()
+        }
+    }
+
+    const FIFTY: usize = 50;
 
     #[test]
     fn status_warns_only_when_the_daemon_version_differs() {
@@ -568,5 +643,96 @@ mod tests {
         assert!(warning.contains("3.1.0"), "{warning}");
         assert!(warning.contains("3.2.0"), "{warning}");
         assert!(warning.contains("canopy daemon restart"), "{warning}");
+    }
+
+    #[test]
+    fn logs_from_a_file_source_label_it_and_keep_fifty_lines() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("daemon.log");
+        let content: String = (1..=60).map(|n| format!("file line {n}\n")).collect();
+        std::fs::write(&path, content).unwrap();
+        let runner = FakeJournal::new(None);
+
+        let out =
+            rendered_logs(dir.path(), &LogSource::File(path.clone()), &runner, FIFTY).unwrap();
+
+        assert_eq!(out[0], format!("Source: file {}", path.display()));
+        assert_eq!(out.len(), 1 + FIFTY, "the source label plus 50 lines");
+        assert_eq!(out[1], "file line 11");
+        assert_eq!(out[FIFTY], "file line 60");
+        assert!(runner.calls().is_empty(), "a file read runs no command");
+    }
+
+    #[test]
+    fn logs_from_the_journal_note_the_stale_file_without_printing_it() {
+        let dir = tempfile::tempdir().unwrap();
+        let stale = dir.path().join("daemon.log");
+        std::fs::write(&stale, "STALE line from 2026-11-08\n").unwrap();
+        let runner = FakeJournal::new(Some(
+            "Dec 04 10:00:01 canopy[7]: INFO serving\nDec 04 10:00:02 canopy[7]: INFO ready\n"
+                .to_string(),
+        ));
+
+        let out = rendered_logs(dir.path(), &LogSource::Journal, &runner, FIFTY).unwrap();
+
+        assert!(
+            out[0].contains("systemd journal")
+                && out[0].contains("journalctl --user -u canopy.service"),
+            "the source label must name the journal: {}",
+            out[0]
+        );
+        let note = out
+            .iter()
+            .find(|line| line.contains("not the running daemon's log"))
+            .unwrap_or_else(|| panic!("no stale-file note in {out:?}"));
+        assert!(note.contains(&stale.display().to_string()), "{note}");
+        assert!(note.contains("last modified"), "{note}");
+        assert!(
+            !out.iter().any(|line| line.contains("STALE line")),
+            "the stale file's contents must never be printed as current: {out:?}"
+        );
+        assert_eq!(out.last().unwrap(), "Dec 04 10:00:02 canopy[7]: INFO ready");
+        assert_eq!(
+            runner.calls(),
+            vec![(
+                "journalctl".to_string(),
+                vec![
+                    "--user".to_string(),
+                    "-u".to_string(),
+                    "canopy.service".to_string(),
+                    "-n".to_string(),
+                    "50".to_string(),
+                    "--no-pager".to_string(),
+                ]
+            )]
+        );
+    }
+
+    #[test]
+    fn logs_from_the_journal_never_fall_back_to_the_stale_file() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(dir.path().join("daemon.log"), "STALE line\n").unwrap();
+        let runner = FakeJournal::new(None);
+        let err = rendered_logs(dir.path(), &LogSource::Journal, &runner, FIFTY)
+            .expect_err("an unreadable journal must be an error");
+        assert!(
+            err.to_string()
+                .contains("could not read the systemd journal"),
+            "{err}"
+        );
+    }
+
+    #[test]
+    fn logs_from_a_missing_file_say_where_they_looked() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("daemon.log");
+        let runner = FakeJournal::new(None);
+        let out =
+            rendered_logs(dir.path(), &LogSource::File(path.clone()), &runner, FIFTY).unwrap();
+        assert_eq!(out.len(), 2);
+        assert_eq!(
+            out[1],
+            format!("No daemon logs found at {}", path.display())
+        );
     }
 }

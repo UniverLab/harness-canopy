@@ -177,6 +177,43 @@ fn wait_falls_back_to_last_non_empty_line() {
 }
 
 #[test]
+fn wait_quotes_only_the_lines_appended_after_the_spawn() {
+    let dir = tempfile::tempdir().unwrap();
+    let log = dir.path().join("daemon.log");
+    std::fs::write(&log, "STALE line from three weeks ago\n").unwrap();
+    let base = std::fs::metadata(&log).unwrap().len();
+    let mut handle = std::fs::OpenOptions::new().append(true).open(&log).unwrap();
+    use std::io::Write;
+    handle
+        .write_all(b"INFO starting\nFATAL could not bind port 7755\n")
+        .unwrap();
+    let err = wait_until_ready(
+        7755,
+        4242,
+        &log,
+        base,
+        &alive_map(&[]),
+        &|_| false,
+        &|| {},
+        &Instant::now,
+    )
+    .expect_err("dead child must fail the wait");
+    let text = err.to_string();
+    assert!(
+        text.contains("daemon exited during start: FATAL could not bind port 7755"),
+        "unexpected message: {text}"
+    );
+    assert!(
+        text.contains("\n  INFO starting"),
+        "appended tail line missing: {text}"
+    );
+    assert!(
+        !text.contains("STALE line from three weeks ago"),
+        "a detached start must never quote lines from before the spawn: {text}"
+    );
+}
+
+#[test]
 fn wait_reports_no_output_when_nothing_appended() {
     let dir = tempfile::tempdir().unwrap();
     let log = dir.path().join("daemon.log");

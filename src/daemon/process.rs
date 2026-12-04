@@ -703,20 +703,6 @@ pub(crate) fn diagnose_daemon(
     })
 }
 
-pub(crate) fn print_last_n_lines(path: &std::path::Path, n: usize) -> Result<()> {
-    use std::io::{BufRead, BufReader};
-
-    let file = std::fs::File::open(path)?;
-    let reader = BufReader::new(file);
-    let lines: Vec<String> = reader.lines().collect::<std::io::Result<Vec<_>>>()?;
-
-    let start = lines.len().saturating_sub(n);
-    for line in &lines[start..] {
-        println!("{line}");
-    }
-    Ok(())
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -884,23 +870,6 @@ LISTEN  0       128     0.0.0.0:8080        0.0.0.0:*
     fn remove_pid_file_succeeds_when_no_file() {
         let dir = tempfile::tempdir().expect("tempdir");
         remove_pid_file(dir.path()); // Should not panic
-    }
-
-    #[test]
-    fn print_last_n_lines_handles_missing_file() {
-        let dir = tempfile::tempdir().expect("tempdir");
-        let path = dir.path().join("nonexistent.log");
-        let result = print_last_n_lines(&path, 10);
-        assert!(result.is_err());
-    }
-
-    #[test]
-    fn print_last_n_lines_reads_file() {
-        let dir = tempfile::tempdir().expect("tempdir");
-        let path = dir.path().join("test.log");
-        std::fs::write(&path, "line1\nline2\nline3\nline4\nline5\n").expect("should write log");
-        let result = print_last_n_lines(&path, 3);
-        assert!(result.is_ok());
     }
 
     #[cfg(target_os = "linux")]

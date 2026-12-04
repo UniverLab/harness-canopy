@@ -103,13 +103,14 @@ pub(crate) fn wait_until_ready(
 /// Build the `daemon exited during start: ...` message: `<line>` is the
 /// first appended line containing `ERROR`, `FATAL` or `panicked`, else the
 /// last non-empty appended line, else `no output`; followed by the last 20
-/// lines of the log, each indented by two spaces.
+/// appended lines, each indented by two spaces. Lines from before the spawn
+/// never appear — a stale `daemon.log` must not be read as this run's output.
 fn child_died_message(log_path: &std::path::Path, log_base_len: u64) -> String {
     let whole = std::fs::read_to_string(log_path).unwrap_or_default();
     let appended = append_since(&whole, log_base_len);
     let headline = pick_headline(&appended);
     let mut message = format!("daemon exited during start: {headline}");
-    for line in tail_lines(&whole) {
+    for line in tail_lines(&appended) {
         message.push_str(&format!("\n  {line}"));
     }
     message

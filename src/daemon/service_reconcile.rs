@@ -11,6 +11,7 @@
 use anyhow::Result;
 use std::path::{Path, PathBuf};
 
+use super::log_source::LogSource;
 use super::process::{CommandRunner, RealRunner, SYSTEMD_UNIT_NAME};
 use super::service_install;
 
@@ -148,8 +149,9 @@ fn live_unit_path() -> Option<PathBuf> {
     None
 }
 
-/// What a failed start is diagnosed from. Both fields are `None` when the
-/// facts could not be gathered — the message then says so instead of guessing.
+/// What a failed start is diagnosed from. The fields are `None`/empty when
+/// the facts could not be gathered — the message then says so instead of
+/// guessing.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub(crate) struct StartFailureInfo {
     /// Raw stdout of `systemctl --user show canopy.service -p
@@ -157,6 +159,10 @@ pub(crate) struct StartFailureInfo {
     pub(crate) show: Option<String>,
     /// The binary the unit's `ExecStart=` names, read from the unit file.
     pub(crate) unit_binary: Option<PathBuf>,
+    /// The log the running daemon actually writes (journal under systemd),
+    /// and its last lines. Empty when the read failed or nothing was written.
+    pub(crate) log_source: Option<LogSource>,
+    pub(crate) log_lines: Vec<String>,
 }
 
 /// The four properties FR3 names. `None` per field when absent, so the
@@ -216,21 +222,35 @@ pub(crate) fn describe_start_failure(show: Option<&str>, unit_binary: Option<&Pa
 }
 
 /// CB75 FR3: the full error text for a start that never opened the port —
-/// the named cause, then the journalctl hint that used to be all there was.
+/// the named cause, the command that shows the daemon's real log, and that
+/// log's last lines when the read produced any.
 pub(crate) fn start_failure_message(port: u16, info: &StartFailureInfo) -> String {
-    format!(
-        "service manager start did not open port {port} within 10s — {}; \
-         check logs: journalctl --user -u {SYSTEMD_UNIT_NAME} (or ~/Library logs on macOS)",
+    let hint = info
+        .log_source
+        .as_ref()
+        .map(LogSource::hint)
+        .unwrap_or_else(|| "canopy daemon logs".to_string());
+    let mut message = format!(
+        "service manager start did not open port {port} within 10s — {}; check logs: {hint}",
         describe_start_failure(info.show.as_deref(), info.unit_binary.as_deref())
-    )
+    );
+    if !info.log_lines.is_empty() {
+        message.push_str(" — last log lines:");
+        for line in &info.log_lines {
+            message.push_str(&format!("\n  {line}"));
+        }
+    }
+    message
 }
 
-/// CB75 FR3 (I/O): read the unit's state for a failed start. `runner` and
-/// `unit_path` are injected so tests never touch a real `systemctl` or the
-/// developer's real unit file.
+/// CB75 FR3 (I/O): read the unit's state and the tail of the daemon's real
+/// log for a failed start. `runner` and `unit_path` are injected so tests
+/// never touch a real `systemctl` or the developer's real unit file; a failed
+/// start under the systemd unit therefore reports journal lines.
 pub(crate) fn read_start_failure_info(
     runner: &dyn CommandRunner,
     unit_path: Option<&Path>,
+    source: &LogSource,
 ) -> StartFailureInfo {
     let show = runner.run_capture(
         "systemctl",
@@ -246,12 +266,16 @@ pub(crate) fn read_start_failure_info(
     StartFailureInfo {
         show,
         unit_binary: unit_content.as_deref().and_then(unit_exec_start_binary),
+        log_source: Some(source.clone()),
+        log_lines: super::log_source::read_lines(source, runner, super::log_source::LOG_LINES)
+            .unwrap_or_default(),
     }
 }
 
 /// CB75 FR3: the production reader behind `StartDeps::diagnose`.
-pub(crate) fn read_start_failure_info_live() -> StartFailureInfo {
-    read_start_failure_info(&RealRunner, live_unit_path().as_deref())
+pub(crate) fn read_start_failure_info_live(data_dir: &Path) -> StartFailureInfo {
+    let source = super::log_source::resolve_log_source_live(data_dir);
+    read_start_failure_info(&RealRunner, live_unit_path().as_deref(), &source)
 }
 
 #[cfg(test)]
@@ -262,13 +286,20 @@ mod tests {
     struct RecordingRunner {
         calls: RefCell<Vec<(String, Vec<String>)>>,
         show: Option<String>,
+        journal: Option<String>,
     }
     impl RecordingRunner {
         fn new(show: Option<String>) -> Self {
             Self {
                 calls: RefCell::new(Vec::new()),
                 show,
+                journal: None,
             }
+        }
+        /// What a `journalctl` capture returns (default: failure).
+        fn with_journal(mut self, journal: &str) -> Self {
+            self.journal = Some(journal.to_string());
+            self
         }
         fn calls(&self) -> Vec<(String, Vec<String>)> {
             self.calls.borrow().clone()
@@ -287,7 +318,11 @@ mod tests {
         }
         fn run_capture(&self, prog: &str, args: &[&str]) -> Option<String> {
             self.record(prog, args);
-            self.show.clone()
+            if prog == "journalctl" {
+                self.journal.clone()
+            } else {
+                self.show.clone()
+            }
         }
     }
 
@@ -523,7 +558,7 @@ mod tests {
     }
 
     #[test]
-    fn read_start_failure_info_reads_show_and_the_unit_binary() {
+    fn read_start_failure_info_reads_show_the_unit_binary_and_the_journal() {
         let tmp = tempfile::tempdir().unwrap();
         let unit_path = tmp.path().join("canopy.service");
         std::fs::write(
@@ -534,22 +569,45 @@ mod tests {
         let runner = RecordingRunner::new(Some(
             "ActiveState=failed\nSubState=exited\nExecMainStatus=203\nResult=exit-code\n"
                 .to_string(),
-        ));
-        let info = read_start_failure_info(&runner, Some(&unit_path));
+        ))
+        .with_journal("canopy.service: Started Canopy\ncanopy.service: Main process exited\n");
+        let info = read_start_failure_info(&runner, Some(&unit_path), &LogSource::Journal);
         assert_eq!(
             runner.calls(),
-            vec![(
-                "systemctl".to_string(),
-                vec![
-                    "--user".to_string(),
-                    "show".to_string(),
-                    "canopy.service".to_string(),
-                    "-p".to_string(),
-                    "ActiveState,SubState,ExecMainStatus,Result".to_string(),
-                ]
-            )]
+            vec![
+                (
+                    "systemctl".to_string(),
+                    vec![
+                        "--user".to_string(),
+                        "show".to_string(),
+                        "canopy.service".to_string(),
+                        "-p".to_string(),
+                        "ActiveState,SubState,ExecMainStatus,Result".to_string(),
+                    ]
+                ),
+                (
+                    "journalctl".to_string(),
+                    vec![
+                        "--user".to_string(),
+                        "-u".to_string(),
+                        "canopy.service".to_string(),
+                        "-n".to_string(),
+                        "50".to_string(),
+                        "--no-pager".to_string(),
+                    ]
+                ),
+            ]
         );
         assert_eq!(info.unit_binary, Some(PathBuf::from("/gone/canopy")));
+        assert_eq!(info.log_source, Some(LogSource::Journal));
+        assert_eq!(
+            info.log_lines,
+            vec![
+                "canopy.service: Started Canopy".to_string(),
+                "canopy.service: Main process exited".to_string(),
+            ],
+            "a start failure under systemd must report the journal lines"
+        );
         assert_eq!(
             describe_start_failure(info.show.as_deref(), info.unit_binary.as_deref()),
             "ExecStart binary not executable or missing: /gone/canopy"
@@ -564,11 +622,23 @@ mod tests {
                     .to_string(),
             ),
             unit_binary: Some(PathBuf::from("/gone/canopy")),
+            log_source: Some(LogSource::Journal),
+            log_lines: vec!["ERROR failed to bind port 7755".to_string()],
         };
         let msg = start_failure_message(7755, &info);
         assert!(msg.contains("did not open port 7755 within 10s"));
         assert!(msg.contains("not executable or missing: /gone/canopy"));
         assert!(msg.contains("journalctl --user -u canopy.service"));
+        assert!(
+            msg.contains("\n  ERROR failed to bind port 7755"),
+            "the journal tail must be quoted: {msg}"
+        );
+    }
+
+    #[test]
+    fn start_failure_message_without_a_source_names_the_log_command() {
+        let msg = start_failure_message(7755, &StartFailureInfo::default());
+        assert!(msg.contains("check logs: canopy daemon logs"), "{msg}");
     }
 
     /// A unit whose `ExecStart` is already right but lacks `KillMode=mixed`
