@@ -194,6 +194,7 @@ pub(super) fn status_icon(status: GraphStatus) -> &'static str {
         GraphStatus::Paused => "\x1b[33m‖\x1b[0m",
         GraphStatus::Completed => "\x1b[32m✓\x1b[0m",
         GraphStatus::Failed => "\x1b[31m✗\x1b[0m",
+        GraphStatus::AwaitingApproval => "\x1b[35m?\x1b[0m",
         GraphStatus::Draft => "\x1b[90m●\x1b[0m",
     }
 }
@@ -427,4 +428,26 @@ pub(super) fn format_graph_crew_summary_table(summaries: &[GraphCrewSummary]) ->
         })
         .collect();
     render_table(&headers, &body)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn awaiting_approval_status_icon_is_question_mark_and_distinct() {
+        let icon = status_icon(GraphStatus::AwaitingApproval);
+        assert!(icon.contains('?'), "got {icon:?}");
+        assert_eq!(GraphStatus::AwaitingApproval.as_str(), "awaiting_approval");
+        for other in [
+            GraphStatus::Draft,
+            GraphStatus::Running,
+            GraphStatus::Pausing,
+            GraphStatus::Paused,
+            GraphStatus::Completed,
+            GraphStatus::Failed,
+        ] {
+            assert_ne!(icon, status_icon(other));
+        }
+    }
 }

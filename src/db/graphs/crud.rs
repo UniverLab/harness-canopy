@@ -163,9 +163,11 @@ impl Database {
         let Some((status, archived)) = row else {
             return Ok(ArchiveGraphOutcome::NotFound);
         };
-        if GraphStatus::from_str(&status) == GraphStatus::Running
-            || GraphStatus::from_str(&status) == GraphStatus::Pausing
-        {
+        let status = GraphStatus::from_str(&status);
+        if matches!(
+            status,
+            GraphStatus::Running | GraphStatus::Pausing | GraphStatus::AwaitingApproval
+        ) {
             return Ok(ArchiveGraphOutcome::Running);
         }
         if archived != 0 {

@@ -23,7 +23,7 @@ whole graph, then added to any graph by name:
 }
 ```
 
-`kind` is `agent`, `check`, `gate`, `router`, `deliver`, or `ensemble`. An `ensemble`
+`kind` is `agent`, `check`, `gate`, `router`, `deliver`, `approval`, or `ensemble`. An `ensemble`
 document carries the ensemble shape in `config`: `prompt_template`,
 `members` (each **without** `platform`/`model`), `min_pass`, and the same
 fields `graph_ensemble` `add` accepts (`kind`, timeouts, infra budgets,
@@ -36,7 +36,17 @@ back to a name lookup)
 and a non-empty `prompt_template` rendered with the router decision
 markers (`previous_feedback`, `previous_output`, `spec_content`,
 `spec_name`). A deliver node holds no platform, model or crew, counts for
-no quota, and must have exactly one outgoing edge. A document never carries a harness — who runs a
+no quota, and must have exactly one outgoing edge. An `approval` document
+is a human gate: its config is an optional `prompt_template` (rendered with
+the router decision markers — `previous_feedback`, `previous_output`,
+`spec_content`, `spec_name` — plus `{{output:<Name>}}` references) and an
+optional `artifacts` array of path templates rendered the same way. When
+execution reaches it the graph parks in `awaiting_approval` with a
+`waiting` run, notifies the operator and fires `on_approval_requested`
+hooks; `graph_control approve`/`reject` (or `canopy graph approve`/`reject`)
+settles the run and routes the verdict down the `pass`/`fail` edge — a
+missing edge terminates the spec on the verdict. It holds no platform,
+model, cli or crew and counts for no quota. A document never carries a harness — who runs a
 node is the installer's decision, not the author's. `canopy graph validate
 <path>` checks a node document exactly as it checks a graph document
 (`ok` with `node_kind`, or every problem with its JSON path).

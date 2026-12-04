@@ -10,14 +10,13 @@ impl GraphEngine {
         previous_output: Option<&Value>,
         iteration_value: usize,
     ) -> Result<SpecStepFlow> {
-        // CM48: a single agent node whose pair is declared unavailable blocks
-        // here, before any run row is inserted or attempt counted — the
-        // existing `block_graph` path (via `SpecExecutionOutcome::Blocked`)
-        // pauses the graph and fires the `on_blocked` hooks.
-        if let Some(node) = self.db.get_graph_node(node_id)? {
-            if let Some(blocker) = self.node_availability_blocker(&node) {
-                return Ok(SpecStepFlow::Done(SpecExecutionOutcome::Blocked(blocker)));
-            }
+        // CM48 availability blocker and the FEAT-98 approval intercept run
+        // before any run row exists or an attempt is counted.
+        if let Some(flow) = self
+            .pre_step_gate(ctx, state, node_id, previous_output, iteration_value)
+            .await?
+        {
+            return Ok(flow);
         }
         let attempt_setup = self
             .prepare_node_attempt(
@@ -162,5 +161,38 @@ impl GraphEngine {
             run_id: Some(run_id),
             had_infra_crash,
         }))
+    }
+
+    /// The pre-attempt gates of one cursor step. CM48: a single agent node
+    /// whose pair is declared unavailable blocks here, before any run row is
+    /// inserted or attempt counted — the existing `block_graph` path (via
+    /// `SpecExecutionOutcome::Blocked`) pauses the graph and fires the
+    /// `on_blocked` hooks. FEAT-98: an approval node parks the run for a
+    /// human decision — it never reaches `prepare_node_attempt` (no
+    /// process, no commit/read-only watches); `run_approval_gate` owns the
+    /// whole step including the clean dispatch exit.
+    async fn pre_step_gate(
+        &self,
+        ctx: &SpecStepCtx<'_>,
+        state: &SpecRunState,
+        node_id: &str,
+        previous_output: Option<&Value>,
+        iteration_value: usize,
+    ) -> Result<Option<SpecStepFlow>> {
+        let Some(node) = self.db.get_graph_node(node_id)? else {
+            return Ok(None);
+        };
+        if let Some(blocker) = self.node_availability_blocker(&node) {
+            return Ok(Some(SpecStepFlow::Done(SpecExecutionOutcome::Blocked(
+                blocker,
+            ))));
+        }
+        if node.kind == GraphNodeKind::Approval {
+            return self
+                .run_approval_gate(ctx, state, node_id, previous_output, iteration_value)
+                .await
+                .map(Some);
+        }
+        Ok(None)
     }
 }

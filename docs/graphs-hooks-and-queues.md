@@ -8,8 +8,8 @@ order: 12
 
 ## Event-keyed hooks
 
-A graph carries hooks keyed by event, over four events: `on_completed`,
-`on_failed`, `on_blocked`, `on_spec_completed`. More than one hook may be
+A graph carries hooks keyed by event, over five events: `on_completed`,
+`on_failed`, `on_blocked`, `on_spec_completed`, `on_approval_requested`. More than one hook may be
 registered for a single event, via `graph_edit` `update`'s `hooks` map (each key is
 an event name, each value is an ordered array of hook configs). Hooks
 registered for one event run in declaration order. There are three hook
@@ -32,6 +32,11 @@ modes — exactly one per hook:
   `paused` with blocker data).
 - `on_spec_completed` fires once per spec reaching `completed`, whether the
   specs come from the graph's own bound specs or from a queue.
+- `on_approval_requested` fires when execution reaches an `approval` node
+  and the graph parks in `awaiting_approval`. Its prompt placeholders are
+  `{{graph_name}}`, `{{workdir}}`, `{{node}}`, `{{spec_name}}`, `{{spec_id}}`
+  and `{{blocker}}` (the rendered approval prompt's first line) — the hook
+  is the operator's immediate "a human decision is needed" signal.
 
 **Hooks are not retroactive** — a hook registered after its event has
 already happened does not fire. A hook that fails is recorded and never

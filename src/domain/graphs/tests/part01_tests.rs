@@ -9,6 +9,7 @@ fn graph_status_as_str_roundtrip() {
     assert_eq!(GraphStatus::Paused.as_str(), "paused");
     assert_eq!(GraphStatus::Completed.as_str(), "completed");
     assert_eq!(GraphStatus::Failed.as_str(), "failed");
+    assert_eq!(GraphStatus::AwaitingApproval.as_str(), "awaiting_approval");
 }
 
 #[test]
@@ -18,6 +19,10 @@ fn graph_status_from_str() {
     assert_eq!(GraphStatus::from_str("paused"), GraphStatus::Paused);
     assert_eq!(GraphStatus::from_str("completed"), GraphStatus::Completed);
     assert_eq!(GraphStatus::from_str("failed"), GraphStatus::Failed);
+    assert_eq!(
+        GraphStatus::from_str("awaiting_approval"),
+        GraphStatus::AwaitingApproval
+    );
     assert_eq!(GraphStatus::from_str("invalid"), GraphStatus::Draft);
 }
 
@@ -65,6 +70,7 @@ fn graph_node_kind_as_str() {
     assert_eq!(GraphNodeKind::Check.as_str(), "check");
     assert_eq!(GraphNodeKind::Gate.as_str(), "gate");
     assert_eq!(GraphNodeKind::Join.as_str(), "join");
+    assert_eq!(GraphNodeKind::Approval.as_str(), "approval");
 }
 
 #[test]
@@ -73,6 +79,10 @@ fn graph_node_kind_from_str() {
     assert_eq!(GraphNodeKind::from_str("check"), Some(GraphNodeKind::Check));
     assert_eq!(GraphNodeKind::from_str("gate"), Some(GraphNodeKind::Gate));
     assert_eq!(GraphNodeKind::from_str("join"), Some(GraphNodeKind::Join));
+    assert_eq!(
+        GraphNodeKind::from_str("approval"),
+        Some(GraphNodeKind::Approval)
+    );
     assert!(GraphNodeKind::from_str("invalid").is_none());
 }
 
@@ -82,6 +92,7 @@ fn graph_node_kind_display_str() {
     assert_eq!(GraphNodeKind::Check.display_str(), "check");
     assert_eq!(GraphNodeKind::Gate.display_str(), "gate");
     assert_eq!(GraphNodeKind::Join.display_str(), "quorum");
+    assert_eq!(GraphNodeKind::Approval.display_str(), "approval");
 }
 
 #[test]
@@ -363,6 +374,7 @@ fn graph_status_as_str_from_str_roundtrip() {
         GraphStatus::Paused,
         GraphStatus::Completed,
         GraphStatus::Failed,
+        GraphStatus::AwaitingApproval,
     ];
     for s in statuses {
         let s_str = s.as_str();
@@ -394,6 +406,7 @@ fn graph_status_as_str_returns_lowercase() {
         GraphStatus::Paused,
         GraphStatus::Completed,
         GraphStatus::Failed,
+        GraphStatus::AwaitingApproval,
     ] {
         assert_eq!(s.as_str(), s.as_str().to_lowercase());
     }
@@ -464,6 +477,7 @@ fn graph_node_kind_as_str_from_str_roundtrip() {
         GraphNodeKind::Check,
         GraphNodeKind::Gate,
         GraphNodeKind::Join,
+        GraphNodeKind::Approval,
     ];
     for k in kinds {
         let k_str = k.as_str();
@@ -493,6 +507,7 @@ fn graph_node_kind_display_str_matches_as_str_except_join() {
         GraphNodeKind::Agent,
         GraphNodeKind::Check,
         GraphNodeKind::Gate,
+        GraphNodeKind::Approval,
     ] {
         assert_eq!(k.display_str(), k.as_str());
     }

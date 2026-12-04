@@ -194,6 +194,26 @@ pub struct GraphResetParams {
 }
 
 #[derive(Debug, Serialize, Deserialize, schemars::JsonSchema)]
+pub struct GraphApproveParams {
+    /// Graph ID parked in `awaiting_approval`.
+    pub graph_id: String,
+    /// Optional human note recorded on the approval decision and passed to
+    /// downstream nodes as `{{previous_output}}`/`{{previous_feedback}}`.
+    #[serde(default)]
+    pub comment: Option<String>,
+}
+
+#[derive(Debug, Serialize, Deserialize, schemars::JsonSchema)]
+pub struct GraphRejectParams {
+    /// Graph ID parked in `awaiting_approval`.
+    pub graph_id: String,
+    /// Optional human note recorded on the rejection and routed to `fail`
+    /// edges as `{{previous_feedback}}`.
+    #[serde(default)]
+    pub comment: Option<String>,
+}
+
+#[derive(Debug, Serialize, Deserialize, schemars::JsonSchema)]
 pub struct GraphContinueParams {
     /// Graph ID.
     pub graph_id: String,

@@ -231,7 +231,7 @@ pub(crate) fn parse_graph_hooks_param(
             for (event_name, hooks) in map {
                 let Some(event) = GraphHookEvent::from_str(event_name) else {
                     return Err(error_result(&format!(
-                        "Invalid hook event '{event_name}'. Must be one of: on_completed, on_failed, on_blocked, on_spec_completed."
+                        "Invalid hook event '{event_name}'. Must be one of: on_completed, on_failed, on_blocked, on_spec_completed, on_approval_requested."
                     )));
                 };
                 let mut hook_list = Vec::new();

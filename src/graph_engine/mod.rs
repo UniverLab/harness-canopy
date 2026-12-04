@@ -25,6 +25,7 @@ use crate::domain::spec_type::{commit_message, SpecType};
 mod agent_exec;
 mod agent_legacy;
 mod agent_spawn;
+mod approval;
 mod check;
 mod check_command;
 mod check_quote;
@@ -83,6 +84,7 @@ mod verdict_shutdown;
 pub(crate) use agent_exec::*;
 pub(crate) use agent_legacy::*;
 pub(crate) use agent_spawn::*;
+// `approval` items are reached through the `approval::` path only.
 pub(crate) use check::*;
 pub(crate) use check_quote::*;
 pub(crate) use check_render::*;
@@ -344,6 +346,13 @@ pub(crate) enum SpecExecutionOutcome {
     /// the blocker text, and the graph is paused with exactly one `on_blocked`
     /// firing per transition.
     Blocked(String),
+    /// An `approval` node parked the run: the graph sits in
+    /// `awaiting_approval` with a `waiting` run row until a human settles
+    /// it via `graph_control approve`/`reject`. The dispatch exits cleanly
+    /// without finalizing the graph — `handle_spec_outcome` maps this to
+    /// `SpecOutcomeAction::Pause` so no `Completed`/`Failed`/`Paused`
+    /// transition or sandbox teardown runs.
+    AwaitingApproval,
 }
 
 pub(crate) struct NodeExecution {

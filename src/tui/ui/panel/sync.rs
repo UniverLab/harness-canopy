@@ -227,6 +227,7 @@ pub(super) fn graph_status_color(status: crate::domain::graphs::GraphStatus) -> 
         crate::domain::graphs::GraphStatus::Failed => ERROR_COLOR,
         crate::domain::graphs::GraphStatus::Pausing => Color::Yellow,
         crate::domain::graphs::GraphStatus::Paused => Color::Yellow,
+        crate::domain::graphs::GraphStatus::AwaitingApproval => Color::Magenta,
         _ => Color::White,
     }
 }

@@ -719,6 +719,7 @@ impl Database {
         Self::migrate_graph_events_mutex_kinds(&conn)?;
         Self::migrate_graph_events_pause_kinds(&conn)?;
         Self::migrate_graph_events_ensemble_changed_kind(&conn)?;
+        Self::migrate_graph_events_approval_kinds(&conn)?;
         Self::migrate_drop_blueprint_tables(&conn)?;
         Self::migrate_sandbox_intelligence_attribution(&conn)?;
         Self::migrate_shelf_files(&conn)?;

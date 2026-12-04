@@ -12,8 +12,13 @@
 
 use anyhow::{Context, Result};
 
+use super::format::{
+    current_spec_name, format_autorun_compact, graph_progress, short_id, status_icon,
+};
 use super::GraphAction;
 use crate::daemon::cli_daemon::call_tool;
+use crate::db::Database;
+use crate::domain::graphs::GraphStatus;
 
 /// Line printed on stderr when the daemon cannot be reached. Scripts match
 /// on this line, so keep it byte-stable.
@@ -126,4 +131,41 @@ fn project_graph_list(text: &str, running: bool) -> Result<Vec<serde_json::Value
             })
         })
         .collect())
+}
+
+pub(super) fn handle_graph_list(db: &Database, workdir: Option<&str>) -> Result<()> {
+    let graphs = db.list_graphs(workdir, false)?;
+
+    if graphs.is_empty() {
+        println!("No graphs found.");
+        return Ok(());
+    }
+
+    println!("\n\x1b[1m── Canopy Graphs ───────────────────────────────────────────────\x1b[0m\n");
+    for lp in &graphs {
+        let specs = db.list_graph_specs(&lp.id)?;
+        let (done, total) = graph_progress(db, lp, &specs)?;
+
+        let mut line = format!(
+            " {} {}  \x1b[90m{}\x1b[0m  {:<9} {done}/{total}",
+            status_icon(lp.status),
+            lp.name,
+            short_id(&lp.id),
+            lp.status.as_str(),
+        );
+
+        if lp.status == GraphStatus::Running {
+            if let Some(name) = current_spec_name(db, lp, &specs)? {
+                line.push_str(&format!("  → {name}"));
+            }
+        }
+
+        if let Some(at) = lp.autorun_at {
+            line.push_str(&format!("  \x1b[36m{}\x1b[0m", format_autorun_compact(at)));
+        }
+
+        println!("{line}");
+    }
+    println!();
+    Ok(())
 }

@@ -9,7 +9,7 @@ use crate::daemon::handler_run_prepare::{
     validate_launch_guards, validate_launch_inputs, DirectedStartOutcome, LaunchInputs,
 };
 use crate::daemon::handler_validate::resolve_prefix_or_error;
-use crate::daemon::helpers::{error_result, success_result};
+use crate::daemon::helpers::{error_result, success_result, EarlyReturn};
 use crate::daemon::params::*;
 use crate::db::Database;
 use crate::domain::activity;
@@ -41,17 +41,16 @@ impl TaskTriggerHandler {
             Ok(None) => return Ok(error_result(&format!("Graph '{}' not found.", graph_id))),
             Err(e) => return Err(internal_error(e.to_string())),
         };
-        // A run while a pause is pending cancels it, same as continue: with
-        // a node still in flight the graph keeps running (no new dispatch —
-        // one is already live); with nothing in flight the pause completes
-        // and the launch proceeds normally.
-        if lp.status == GraphStatus::Pausing {
-            if cancel_pending_pause(&self.db, &lp).map_err(internal_error)? {
-                return Ok(success_result(&format!(
-                    "Graph '{graph_id}' pending pause cancelled; keeps running."
-                )));
-            }
-            lp.status = GraphStatus::Paused;
+        // FEAT-98: a graph parked on a human approval gate refuses every
+        // run/continue/pause verb — only approve/reject/reset apply.
+        if let Some(result) = or_early_return!(
+            crate::daemon::handler_approval::awaiting_approval_call_error(&self.db, &graph_id)
+        ) {
+            return Ok(result);
+        }
+        // A run while a pause is pending cancels it, same as continue.
+        if let Some(result) = or_early_return!(pausing_run_guard(&self.db, &mut lp, &graph_id)) {
+            return Ok(result);
         }
 
         let start_node_id = params
@@ -195,6 +194,10 @@ pub(crate) fn graph_run_status_guard(graph_id: &str, status: GraphStatus) -> Res
              auto-reset and resume once its schedule fires."
                 .to_string(),
         ),
+        GraphStatus::AwaitingApproval => Err(format!(
+            "Graph '{graph_id}' is awaiting approval — decide it with graph_control approve or \
+             reject (or graph_control reset), not run."
+        )),
         GraphStatus::Draft | GraphStatus::Paused => Ok(()),
     }
 }
@@ -220,6 +223,32 @@ pub(crate) fn find_in_flight_run(
         .map_err(|e| e.to_string())?
         .into_iter()
         .next())
+}
+
+/// A `graph_control run` arriving while a pause is pending cancels it, same as
+/// `continue`: with a node still in flight the graph keeps running (no new
+/// dispatch — one is already live) and this returns the "pause cancelled"
+/// early-exit result; with nothing in flight the pause completes,
+/// `lp.status` flips to `Paused`, and the launch proceeds normally.
+/// `Ok(None)` means proceed.
+fn pausing_run_guard(
+    db: &Database,
+    lp: &mut Graph,
+    graph_id: &str,
+) -> Result<Option<CallToolResult>, EarlyReturn> {
+    if lp.status != GraphStatus::Pausing {
+        return Ok(None);
+    }
+    match cancel_pending_pause(db, lp) {
+        Ok(true) => Ok(Some(success_result(&format!(
+            "Graph '{graph_id}' pending pause cancelled; keeps running."
+        )))),
+        Ok(false) => {
+            lp.status = GraphStatus::Paused;
+            Ok(None)
+        }
+        Err(e) => Err(EarlyReturn(Err(internal_error(e)))),
+    }
 }
 
 /// Resolve a `Pausing` graph's pending pause from a resume call (`graph_control`

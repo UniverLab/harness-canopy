@@ -52,6 +52,7 @@ pub(super) fn handle_graph_info(db: &Database, id_or_name: &str) -> Result<()> {
     let lp = resolve_graph(&graphs, id_or_name)?;
 
     print_graph_info_header(lp);
+    print_graph_info_pending_approval(db, lp)?;
     print_graph_info_legacy_completion_hook(lp);
     print_graph_info_event_hooks(lp);
 
@@ -91,6 +92,28 @@ pub(super) fn print_graph_info_header(lp: &Graph) {
             format_relative_duration(at - Utc::now())
         );
     }
+}
+
+/// Section: the pending human approval gate (FEAT-98). Shown only while the
+/// graph is `awaiting_approval`; prints the rendered prompt, artifacts, and
+/// the exact approve/reject commands.
+pub(super) fn print_graph_info_pending_approval(db: &Database, lp: &Graph) -> Result<()> {
+    let Some(pending) = db.pending_approval_for_graph(&lp.id)? else {
+        return Ok(());
+    };
+    println!("\n\x1b[1m── Pending approval ───────────────────────────────────────────\x1b[0m");
+    println!(" node:    {} ({})", pending.node_name, pending.node_id);
+    println!(" prompt:");
+    for line in pending.prompt.lines() {
+        println!("   {line}");
+    }
+    for artifact in &pending.artifacts {
+        println!(" artifact: {artifact}");
+    }
+    let short_id = &lp.id[..lp.id.len().min(8)];
+    println!(" decide:  canopy graph approve {short_id}");
+    println!("          canopy graph reject {short_id} --comment \"...\"");
+    Ok(())
 }
 
 /// Section: the legacy singular `on_completed:` line. Event-keyed hooks are
@@ -372,5 +395,131 @@ pub(super) fn print_graph_info_hook_runs(
             run.hook_index,
             format_dt(run.started_at)
         );
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::super::tests::{make_graph, StdoutCapture};
+    use super::*;
+    use crate::daemon::test_stdout::lock_test_stdout;
+    use crate::domain::graphs::{
+        GraphNode, GraphNodeKind, GraphRunStatus, GraphSpec, GraphSpecStatus, SpecReviewState,
+    };
+
+    fn seed_pending_approval_graph() -> (tempfile::TempDir, Database, Graph) {
+        let dir = tempfile::tempdir().unwrap();
+        let db = Database::new(&dir.path().join("t.db")).unwrap();
+        let lp = make_graph("abcdef123456", "deploy-gate", GraphStatus::AwaitingApproval);
+        db.insert_graph(&lp).unwrap();
+        db.insert_graph_spec(&GraphSpec {
+            intent: None,
+            id: "spec-1".to_string(),
+            graph_id: Some(lp.id.clone()),
+            name: "Publish".to_string(),
+            description: None,
+            position: 1,
+            parallelizable: false,
+            status: GraphSpecStatus::Running,
+            started_at: None,
+            completed_at: None,
+            spec_start_head: None,
+            spec_start_dirty: None,
+            spec_end_dirty: None,
+            spec_end_dirty_paths: None,
+            spec_committed_head: None,
+            workdir: None,
+            completed_via: None,
+            completed_via_reason: None,
+            completed_via_at: None,
+            spec_code: None,
+            spec_scope: None,
+            spec_type: None,
+            review_state: SpecReviewState::Approved,
+            review_tier: None,
+            review_findings: None,
+            created_by_session: None,
+        })
+        .unwrap();
+        db.insert_graph_node(&GraphNode {
+            id: "node-appr".to_string(),
+            spec_id: Some("spec-1".to_string()),
+            graph_id: None,
+            name: "Manual Check".to_string(),
+            kind: GraphNodeKind::Approval,
+            config: serde_json::json!({}),
+            position: 1,
+            created_at: Utc::now(),
+        })
+        .unwrap();
+        db.insert_graph_run(&GraphNodeRun {
+            id: "run-appr".to_string(),
+            graph_id: lp.id.clone(),
+            spec_id: "spec-1".to_string(),
+            node_id: "node-appr".to_string(),
+            status: GraphRunStatus::Waiting,
+            input: None,
+            output: Some(serde_json::json!({
+                "kind": "approval",
+                "state": "pending",
+                "prompt": "Review dry-run before publish\nsecond line",
+                "artifacts": ["dry-run.log", "plan.md"],
+                "requested_at": Utc::now().to_rfc3339(),
+            })),
+            started_at: Utc::now(),
+            completed_at: None,
+            iteration: 1,
+            pid: None,
+            boot_id: None,
+            session_id: None,
+            executed_platform: None,
+            executed_model: None,
+        })
+        .unwrap();
+        (dir, db, lp)
+    }
+
+    #[test]
+    fn handle_graph_info_renders_pending_approval_section_and_commands() {
+        let _stdout_guard = lock_test_stdout();
+        let (_dir, db, lp) = seed_pending_approval_graph();
+
+        let cap = StdoutCapture::start();
+        handle_graph_info(&db, "deploy-gate").expect("info must print");
+        let out = cap.stop();
+
+        assert!(out.contains("awaiting_approval"), "{out}");
+        assert!(out.contains("Pending approval"), "{out}");
+        assert!(out.contains("Manual Check (node-appr)"), "{out}");
+        assert!(out.contains("Review dry-run before publish"), "{out}");
+        assert!(out.contains("   second line"), "{out}");
+        assert!(out.contains("artifact: dry-run.log"), "{out}");
+        assert!(out.contains("artifact: plan.md"), "{out}");
+        assert!(
+            out.contains(&format!("canopy graph approve {}", &lp.id[..8])),
+            "{out}"
+        );
+        assert!(
+            out.contains(&format!(
+                "canopy graph reject {} --comment \"...\"",
+                &lp.id[..8]
+            )),
+            "{out}"
+        );
+    }
+
+    #[test]
+    fn handle_graph_info_omits_pending_approval_when_not_awaiting() {
+        let _stdout_guard = lock_test_stdout();
+        let dir = tempfile::tempdir().unwrap();
+        let db = Database::new(&dir.path().join("t.db")).unwrap();
+        let lp = make_graph("draft-1234", "draft-graph", GraphStatus::Draft);
+        db.insert_graph(&lp).unwrap();
+
+        let cap = StdoutCapture::start();
+        handle_graph_info(&db, "draft-graph").expect("info must print");
+        let out = cap.stop();
+
+        assert!(!out.contains("Pending approval"), "{out}");
     }
 }

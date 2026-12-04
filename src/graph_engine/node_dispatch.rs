@@ -90,6 +90,14 @@ impl GraphEngine {
                 };
                 self.execute_deliver_node(lp, spec, node, &input)
             }
+            // An approval node never reaches the process-spawn path:
+            // `run_spec_node_step` diverts it to `run_approval_gate`
+            // before `prepare_node_attempt`. This arm exists only so the
+            // match stays exhaustive — like `Join`, a direct call is a bug.
+            GraphNodeKind::Approval => bail!(
+                "Approval node '{}' cannot execute directly; it only runs as a human gate.",
+                node.name
+            ),
         }
     }
 

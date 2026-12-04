@@ -132,7 +132,12 @@ const EXPECTED_TOOL_NAMES: &[&str] = &[
 /// documented `unbound_to_crew`/`unbound_to_crew_total`. The `calendar` row was
 /// re-pinned when it gained the `export_ics` action and `include_milestones`
 /// parameter. The `config` row was re-pinned when its description began listing
-/// `spec_review.timeout_seconds`. The resource-tool rows were re-pinned
+/// `spec_review.timeout_seconds`. The `graph_control` row was re-pinned when it
+/// gained the `approve`/`reject` actions for `awaiting_approval` graphs
+/// (description + action specs changed); the `graph_node` and `graph_edit`
+/// rows were re-pinned when their `kind`/`hooks` field docs began listing
+/// `approval` and `on_approval_requested` (field docs are part of the input
+/// schema). The resource-tool rows were re-pinned
 /// when a parameter only some actions declare gained a `null` alternative
 /// in the flat input schema, so strict clients can send every property.
 const EXPECTED_TOOL_ROWS: &[&str] = &[
@@ -146,11 +151,11 @@ const EXPECTED_TOOL_ROWS: &[&str] = &[
     "get_tools|1e7a235797cc4043ef72fbe9821989c7fdf78c19dfb4afa2f97dec22b28ad2b9|8d1085667f9f7b280bc979a52911ce87934bee573c8dd9a35175afad22365c8f",
     "graph|ad0b2e5cbc3eb995542607f6b88869d1657d93ee5cb42388396a548de46ce7b5|edd8ed3137be64e817b020387964a1f1200f546860d17a0d527d2e914718832b",
     "graph_complete_node|cd65852e0bb702902c8fc61858fb514f0f75d749de39d9014f2ae037d39a5a24|174f4383731a376d4ffd07080c26cbc61bd66839093939ea3f6defaebd64cd5e",
-    "graph_control|003fa1574e9d4ab268fbd008e8044e235bb1806783478f461d733d6353ec846c|9c679261763fd390aeae3ac226973109d0643eaac4f286bd4151abb644802f86",
+    "graph_control|53df0725e3d26427a0b25e22470332b7075b2202d29d2b703d3f46491975f56d|108c04db86376a0e407a14530bd3f658f93e24f5ffb170b02b8895c5841ee8aa",
     "graph_edge|dc837b1ca327d911a1f60b27d4546747dcb70411b35c7a51d4954256e73987de|726bec72fa10dbb9173f180202cec84965c94b85c54639f21fafa66457beef1f",
-    "graph_edit|8249beac55595850ee6e3331bfe612da04fcd03e6b367a2e0606e3ce5d416ee9|7132051a5bd61d237267ed5569671beab64779c38e274963ae0a4920b8eac715",
+    "graph_edit|8249beac55595850ee6e3331bfe612da04fcd03e6b367a2e0606e3ce5d416ee9|c98db2f65dc7ef28996ace2087e10fe46aa5ffbf11acd9e8599ffe9d976abb63",
     "graph_ensemble|1c9c84765b0a409ab2783c1e12cdb3ebb182fd644235385f71590a8e236ffa0f|8d5ba6c62d1cbd7d710a4cbcf20e4db0bc4d63011e71870e4eb821ebb923677e",
-    "graph_node|7fce2b505b0d7e9dc1256d68c5ded89516a89bbbbcd5ea128cc35d360793141c|7bff0626179921b008adad437fdb7618889c8ae061e452a079e115e6a270b543",
+    "graph_node|7fce2b505b0d7e9dc1256d68c5ded89516a89bbbbcd5ea128cc35d360793141c|fea060e7a94ec76e6d74b30d4d7dd3e81139149544063bc7fd76d32133251e85",
     "graph_report_blocker|0af53e5791486ff4aacdfd49ff7e2a12171ff71ba4825fe03147683c8bea8d95|55366b14da2aae0cf6af2fb6f92900d8db343c7051e7d01dc025f8196b8bf599",
     "harness|059ab2d487f4740c696909f05886053ef5816f6c49458ce59f8d0362fff7e278|a2875ead8e8040dad93a198a2d145c6fc2da1797e5f1574c0ace7d46f0923c02",
     "intelligence_admin|530a0447f22ba50dc5945f1c5db22db37ec16b2377b3fccf2ec6da346b8dfd0e|e6e03cf941053844a43a87c8d0ef6d41375c7c1846914ad9c710fa43ffed4120",

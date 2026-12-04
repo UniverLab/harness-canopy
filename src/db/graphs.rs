@@ -14,6 +14,7 @@ use crate::domain::graphs::{
 };
 use crate::domain::models::Trigger;
 
+mod approval;
 mod crud;
 pub mod events;
 mod hooks;
@@ -22,6 +23,7 @@ pub mod notes;
 mod queue;
 mod reconcile;
 mod runs;
+pub use approval::{ApprovalSettleOutcome, PendingApproval};
 pub use metrics::GraphMetricsRunRow;
 pub use runs::GraphSpecQueueState;
 mod spec_codes;

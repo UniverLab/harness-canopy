@@ -20,26 +20,29 @@ use clap::Subcommand;
 use crate::daemon::cli_daemon::call_tool;
 use crate::db::Database;
 use crate::domain::db_paths::database_path;
-use crate::domain::graphs::GraphStatus;
 
 use crew::handle_graph_crew;
-use format::{current_spec_name, format_autorun_compact, graph_progress, short_id, status_icon};
 use info::handle_graph_info;
 use install::{handle_graph_install, InstallArgs};
+use list::handle_graph_list;
+use log::handle_graph_log;
 use resolve::resolve_graph;
 use validate::handle_graph_validate;
 
 #[cfg(test)]
 use crate::daemon::handler::{active_graph_spec_context, ActiveGraphSpec};
 #[cfg(test)]
-use crate::domain::graphs::{Graph, GraphNodeRun, GraphRunStatus, GraphSpec, GraphSpecStatus};
+use crate::domain::graphs::{
+    Graph, GraphNodeRun, GraphRunStatus, GraphSpec, GraphSpecStatus, GraphStatus,
+};
 #[cfg(test)]
 use chrono::{DateTime, Utc};
 #[cfg(test)]
 use format::{
-    commit_rights_note, current_running_run, current_spec, distinct_spec_ids_in_order, format_dt,
-    format_elapsed, format_relative_duration, interrupted_note, is_interrupted, no_verdict_note,
-    run_status_icon, spec_progress, spec_status_icon,
+    commit_rights_note, current_running_run, current_spec, current_spec_name,
+    distinct_spec_ids_in_order, format_autorun_compact, format_dt, format_elapsed,
+    format_relative_duration, graph_progress, interrupted_note, is_interrupted, no_verdict_note,
+    run_status_icon, short_id, spec_progress, spec_status_icon, status_icon,
 };
 #[cfg(test)]
 use info::{
@@ -48,11 +51,13 @@ use info::{
 #[cfg(test)]
 use resolve::{ambiguous_error, candidate_list, not_found_error};
 
+mod approval;
 mod crew;
 pub(crate) mod format;
 mod info;
 mod install;
 mod list;
+mod log;
 mod resolve;
 mod validate;
 
@@ -136,6 +141,25 @@ pub(crate) enum GraphAction {
         /// node name, or ensemble name) instead of Start.
         #[arg(long = "from")]
         from: Option<String>,
+    },
+    /// Approve the pending human approval gate of an `awaiting_approval`
+    /// graph, resuming execution along the `pass` edge.
+    Approve {
+        /// Full graph id, an unambiguous id prefix, or the exact graph name.
+        id_or_name: String,
+        /// Optional reviewer comment recorded on the approval run.
+        #[arg(long)]
+        comment: Option<String>,
+    },
+    /// Reject the pending human approval gate of an `awaiting_approval`
+    /// graph, resuming execution along the `fail` edge (or failing the spec
+    /// when no fail edge exists).
+    Reject {
+        /// Full graph id, an unambiguous id prefix, or the exact graph name.
+        id_or_name: String,
+        /// Optional reviewer comment recorded on the approval run.
+        #[arg(long)]
+        comment: Option<String>,
     },
     /// Pause a running graph after the current node finishes.
     Pause {
@@ -261,6 +285,10 @@ pub(crate) async fn handle_graph_action(
     let data_dir = crate::ensure_data_dir()?;
     let db = Database::new_safe(&database_path(&data_dir), &data_dir)?;
 
+    if handle_graph_lifecycle_action(&db, port_override, &action)? {
+        return Ok(());
+    }
+
     match action {
         GraphAction::Validate { .. } => unreachable!("handled above"),
         GraphAction::List {
@@ -288,22 +316,10 @@ pub(crate) async fn handle_graph_action(
             idea,
             from,
         } => handle_graph_run(&db, port_override, &id_or_name, queue, workdir, idea, from),
-        GraphAction::Pause { id_or_name } => handle_graph_pause(&db, port_override, &id_or_name),
-        GraphAction::Continue {
-            id_or_name,
-            retry_current_node,
-            skip_next_spec,
-            from,
-            spec,
-        } => handle_graph_continue(
-            &db,
-            port_override,
-            &id_or_name,
-            retry_current_node,
-            skip_next_spec,
-            from,
-            spec,
-        ),
+        GraphAction::Approve { .. }
+        | GraphAction::Reject { .. }
+        | GraphAction::Pause { .. }
+        | GraphAction::Continue { .. } => unreachable!("handled before dispatch"),
         GraphAction::Reset {
             id_or_name,
             specs,
@@ -353,122 +369,53 @@ pub(crate) async fn handle_graph_action(
     }
 }
 
-/// One line of `canopy graph log`:
-/// `<created_at> <KIND> spec=<name> node=<name> <message>`, with the
-/// `spec=`/`node=` segments omitted when the event has no such id.
-fn format_event_line(event: &serde_json::Value) -> String {
-    let created_at = event["created_at"].as_str().unwrap_or_default();
-    let kind = event["kind"].as_str().unwrap_or_default().to_uppercase();
-    let mut line = format!("{created_at} {kind}");
-    if let Some(spec) = event["spec_name"].as_str() {
-        line.push_str(&format!(" spec={spec}"));
-    }
-    if let Some(node) = event["node_name"].as_str() {
-        line.push_str(&format!(" node={node}"));
-    }
-    let message = event["message"].as_str().unwrap_or_default();
-    line.push(' ');
-    line.push_str(message);
-    line
-}
-
-/// Ask the daemon for one page of `graph_events`.
-fn query_graph_events(
-    port_override: Option<u16>,
-    graph_id: &str,
-    since_id: Option<i64>,
-    since_ts: Option<&str>,
-    kinds: &[String],
-    spec: Option<&str>,
-) -> Result<Vec<serde_json::Value>> {
-    let mut args = serde_json::json!({ "graph_id": graph_id, "limit": 200 });
-    if let Some(id) = since_id {
-        args["since_id"] = serde_json::json!(id);
-    }
-    if let Some(ts) = since_ts {
-        args["since_ts"] = serde_json::json!(ts);
-    }
-    if !kinds.is_empty() {
-        args["kinds"] = serde_json::json!(kinds);
-    }
-    if let Some(spec) = spec {
-        args["spec_id"] = serde_json::json!(spec);
-    }
-    args["action"] = serde_json::json!("events");
-    let text = call_tool(port_override, "graph", &args)?;
-    let value: serde_json::Value = serde_json::from_str(&text)
-        .with_context(|| format!("unexpected graph events response: {text}"))?;
-    Ok(value["events"].as_array().cloned().unwrap_or_default())
-}
-
-/// Print the events a page returned and return the id of the last one, if any.
-fn print_event_page(events: &[serde_json::Value]) -> Option<i64> {
-    for event in events {
-        println!("{}", format_event_line(event));
-    }
-    events.last().and_then(|event| event["id"].as_i64())
-}
-
-async fn handle_graph_log(
+/// The lifecycle verbs handled ahead of `handle_graph_action`'s main match:
+/// the FEAT-98 human-gate decisions (`approve`/`reject`) plus `pause` and
+/// `continue`. Returns `true` when `action` was one of them.
+fn handle_graph_lifecycle_action(
     db: &Database,
     port_override: Option<u16>,
-    id_or_name: &str,
-    since: Option<String>,
-    kinds: Vec<String>,
-    spec: Option<String>,
-    follow: bool,
-) -> Result<()> {
-    let graphs = db.list_graphs(None, true)?;
-    let lp = resolve_graph(&graphs, id_or_name)?;
-
-    // `--since` is either an integer event id or an RFC3339 timestamp.
-    let (mut since_id, since_ts): (Option<i64>, Option<String>) = match since {
-        Some(value) => match value.parse::<i64>() {
-            Ok(id) => (Some(id), None),
-            Err(_) => (None, Some(value)),
-        },
-        None => (None, None),
-    };
-
-    let events = query_graph_events(
-        port_override,
-        &lp.id,
-        since_id,
-        since_ts.as_deref(),
-        &kinds,
-        spec.as_deref(),
-    )?;
-    if let Some(last) = print_event_page(&events) {
-        since_id = Some(last);
-    }
-
-    if !follow {
-        return Ok(());
-    }
-
-    loop {
-        tokio::select! {
-            _ = tokio::signal::ctrl_c() => break,
-            _ = tokio::time::sleep(std::time::Duration::from_secs(2)) => {
-                // `since_ts` is passed on every poll: with an empty first
-                // page (e.g. `--since` in the future) no cursor id exists
-                // yet, and dropping the timestamp would dump the whole log
-                // retroactively on the next poll.
-                let events = query_graph_events(
-                    port_override,
-                    &lp.id,
-                    since_id,
-                    since_ts.as_deref(),
-                    &kinds,
-                    spec.as_deref(),
-                )?;
-                if let Some(last) = print_event_page(&events) {
-                    since_id = Some(last);
-                }
-            }
+    action: &GraphAction,
+) -> Result<bool> {
+    match action {
+        GraphAction::Approve {
+            id_or_name,
+            comment,
+        } => {
+            approval::handle_graph_approve(db, port_override, id_or_name, comment.as_deref())?;
+            Ok(true)
         }
+        GraphAction::Reject {
+            id_or_name,
+            comment,
+        } => {
+            approval::handle_graph_reject(db, port_override, id_or_name, comment.as_deref())?;
+            Ok(true)
+        }
+        GraphAction::Pause { id_or_name } => {
+            handle_graph_pause(db, port_override, id_or_name)?;
+            Ok(true)
+        }
+        GraphAction::Continue {
+            id_or_name,
+            retry_current_node,
+            skip_next_spec,
+            from,
+            spec,
+        } => {
+            handle_graph_continue(
+                db,
+                port_override,
+                id_or_name,
+                *retry_current_node,
+                *skip_next_spec,
+                from.clone(),
+                spec.clone(),
+            )?;
+            Ok(true)
+        }
+        _ => Ok(false),
     }
-    Ok(())
 }
 
 fn handle_graph_run(
@@ -747,43 +694,6 @@ fn handle_graph_autorun(
     println!("{}", call_tool(port_override, "graph_control", &args)?);
     Ok(())
 }
-
-fn handle_graph_list(db: &Database, workdir: Option<&str>) -> Result<()> {
-    let graphs = db.list_graphs(workdir, false)?;
-
-    if graphs.is_empty() {
-        println!("No graphs found.");
-        return Ok(());
-    }
-
-    println!("\n\x1b[1m── Canopy Graphs ───────────────────────────────────────────────\x1b[0m\n");
-    for lp in &graphs {
-        let specs = db.list_graph_specs(&lp.id)?;
-        let (done, total) = graph_progress(db, lp, &specs)?;
-
-        let mut line = format!(
-            " {} {}  \x1b[90m{}\x1b[0m  {:<9} {done}/{total}",
-            status_icon(lp.status),
-            lp.name,
-            short_id(&lp.id),
-            lp.status.as_str(),
-        );
-
-        if lp.status == GraphStatus::Running {
-            if let Some(name) = current_spec_name(db, lp, &specs)? {
-                line.push_str(&format!("  → {name}"));
-            }
-        }
-
-        if let Some(at) = lp.autorun_at {
-            line.push_str(&format!("  \x1b[36m{}\x1b[0m", format_autorun_compact(at)));
-        }
-
-        println!("{line}");
-    }
-    println!();
-    Ok(())
-}
 #[cfg(test)]
 mod tests {
     use super::list::{
@@ -800,13 +710,13 @@ mod tests {
     /// section printer that writes straight to stdout can be asserted on.
     /// `cargo nextest` runs one test per process, so the process-wide fd
     /// swap is isolated; this crate's protocol mandates nextest.
-    struct StdoutCapture {
+    pub(super) struct StdoutCapture {
         saved_fd: i32,
         read_end: std::fs::File,
     }
 
     impl StdoutCapture {
-        fn start() -> Self {
+        pub(super) fn start() -> Self {
             let mut fds = [0i32; 2];
             let rc = unsafe { libc::pipe(fds.as_mut_ptr()) };
             assert_eq!(rc, 0, "pipe() failed");
@@ -823,7 +733,7 @@ mod tests {
             }
         }
 
-        fn stop(mut self) -> String {
+        pub(super) fn stop(mut self) -> String {
             std::io::stdout().flush().unwrap();
             unsafe {
                 libc::dup2(self.saved_fd, 1);
@@ -848,9 +758,9 @@ mod tests {
     }
 
     #[derive(Parser)]
-    struct TestCli {
+    pub(super) struct TestCli {
         #[command(subcommand)]
-        action: GraphAction,
+        pub(super) action: GraphAction,
     }
 
     #[test]
@@ -1112,7 +1022,7 @@ mod tests {
         }
     }
 
-    fn make_graph(id: &str, name: &str, status: GraphStatus) -> Graph {
+    pub(super) fn make_graph(id: &str, name: &str, status: GraphStatus) -> Graph {
         Graph {
             trigger_prompt: None,
             archived: false,
@@ -1438,6 +1348,7 @@ mod tests {
             GraphStatus::Paused,
             GraphStatus::Completed,
             GraphStatus::Failed,
+            GraphStatus::AwaitingApproval,
         ];
         let icons: std::collections::HashSet<&str> =
             statuses.iter().map(|s| status_icon(*s)).collect();
@@ -1801,7 +1712,11 @@ mod tests {
 
     use crate::tui::mcp_client::test_support::{spawn_fake_daemon, unused_port};
 
-    fn db_with_graph(id: &str, name: &str, status: GraphStatus) -> (tempfile::TempDir, Database) {
+    pub(super) fn db_with_graph(
+        id: &str,
+        name: &str,
+        status: GraphStatus,
+    ) -> (tempfile::TempDir, Database) {
         let dir = tempfile::tempdir().unwrap();
         let db = Database::new(&dir.path().join("t.db")).unwrap();
         db.insert_graph(&make_graph(id, name, status)).unwrap();

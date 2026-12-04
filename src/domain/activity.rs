@@ -49,6 +49,11 @@ pub enum GraphEventKind {
     /// The change applies at the ensemble's next dispatch; the dispatch in
     /// flight keeps the configuration it started with.
     EnsembleChanged,
+    /// Execution reached an `approval` node; the graph is now
+    /// `awaiting_approval` for a human decision.
+    ApprovalRequested,
+    /// An operator approved or rejected a pending approval.
+    ApprovalDecided,
 }
 
 impl GraphEventKind {
@@ -74,6 +79,8 @@ impl GraphEventKind {
             Self::PauseRequested => "pause_requested",
             Self::PauseCancelled => "pause_cancelled",
             Self::EnsembleChanged => "ensemble_changed",
+            Self::ApprovalRequested => "approval_requested",
+            Self::ApprovalDecided => "approval_decided",
         }
     }
 

@@ -264,6 +264,13 @@ pub(crate) const DELIVER_CONFIG_KEYS: &[&str] = &[
     "prompt_template",
 ];
 
+/// Every config key an `approval` node is read for — see
+/// `graph_engine::approval`. Exactly the review prompt template and the
+/// artifact path list: no platform/model/cli/crew (it spawns nothing and
+/// counts for no quota), no mutex/commit_rights (it touches neither shared
+/// resources nor git history).
+pub(crate) const APPROVAL_CONFIG_KEYS: &[&str] = &["prompt_template", "artifacts"];
+
 /// Every config key a `router` node is read for — see `parse_router_routes`,
 /// `parse_router_decision` and `mode: "value"`'s `source`/`default_route`.
 pub(crate) const ROUTER_CONFIG_KEYS: &[&str] = &[
@@ -296,6 +303,7 @@ pub(crate) fn allowed_config_keys(kind: GraphNodeKind) -> Option<&'static [&'sta
         GraphNodeKind::Gate => Some(GATE_CONFIG_KEYS),
         GraphNodeKind::Router => Some(ROUTER_CONFIG_KEYS),
         GraphNodeKind::Deliver => Some(DELIVER_CONFIG_KEYS),
+        GraphNodeKind::Approval => Some(APPROVAL_CONFIG_KEYS),
         GraphNodeKind::Join => None,
     }
 }
@@ -494,6 +502,7 @@ pub(crate) fn validate_node_config(
             }
         }
         GraphNodeKind::Deliver => validate_deliver_config(map)?,
+        GraphNodeKind::Approval => validate_approval_config(map)?,
     }
 
     Ok(())
@@ -547,6 +556,63 @@ fn validate_deliver_config(map: &serde_json::Map<String, serde_json::Value>) -> 
         None,
     )
     .map_err(|e| e.to_string())
+}
+
+/// Validate an `approval` node's config: optional `prompt_template` string
+/// and optional `artifacts` array of non-empty strings, each rendered with
+/// the router decision vocabulary plus `{{output:<Name>}}` references — so
+/// every `{{...}}` marker must be one of those, refused here at write time
+/// exactly as the engine refuses it at render time. Harness keys are
+/// already refused by the `APPROVAL_CONFIG_KEYS` allowlist.
+fn validate_approval_config(
+    map: &serde_json::Map<String, serde_json::Value>,
+) -> Result<(), String> {
+    if let Some(value) = map.get("prompt_template") {
+        let template = value.as_str().ok_or_else(|| {
+            "Graph node config field 'prompt_template' must be a string.".to_string()
+        })?;
+        if !template.trim().is_empty() {
+            validate_approval_template(template)?;
+        }
+    }
+    if let Some(value) = map.get("artifacts") {
+        let items = value.as_array().ok_or_else(|| {
+            "Graph node config field 'artifacts' must be a JSON array of strings.".to_string()
+        })?;
+        for item in items {
+            let entry = item
+                .as_str()
+                .filter(|s| !s.trim().is_empty())
+                .ok_or_else(|| {
+                    "Graph node config field 'artifacts' entries must be non-empty strings."
+                        .to_string()
+                })?;
+            validate_approval_template(entry)?;
+        }
+    }
+    Ok(())
+}
+
+/// Every `{{...}}` marker in an approval template must bind: the router
+/// decision vocabulary (`previous_output`, `previous_feedback`,
+/// `spec_content`, `spec_name`) or an `{{output:<Name>}}` node-output
+/// reference. Anything else would reach the operator's review prompt as a
+/// literal `{{...}}` — refused at write time, mirroring
+/// `refuse_unbindable_template`'s contract.
+fn validate_approval_template(template: &str) -> Result<(), String> {
+    for name in crate::domain::prompts::placeholder_names(template) {
+        let bindable = crate::graph_engine::ROUTER_DECISION_BINDINGS.contains(&name.as_str())
+            || name
+                .strip_prefix("output:")
+                .is_some_and(|node| !node.trim().is_empty());
+        if !bindable {
+            return Err(format!(
+                "Graph node config for kind 'approval' carries unbindable marker '{{{{{name}}}}}'; \
+                 supported markers are the router decision vocabulary and {{output:<Name>}}."
+            ));
+        }
+    }
+    Ok(())
 }
 
 /// CM49: when a router node enables decision mode (`decision: true`), verify

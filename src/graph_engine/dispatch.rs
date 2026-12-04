@@ -57,6 +57,12 @@ impl GraphEngine {
                 .await?;
                 Ok(SpecOutcomeAction::Pause) // returns early anyway
             }
+            // FEAT-98: the approval gate already moved the graph to
+            // `awaiting_approval` and notified the operator. Ending the
+            // dispatch here — before `finish_dispatch` — is the clean
+            // exit: no `Completed`/`Failed`/`Paused` transition, no
+            // sandbox teardown, no running task held.
+            SpecExecutionOutcome::AwaitingApproval => Ok(SpecOutcomeAction::Pause),
             SpecExecutionOutcome::Blocked(blocker) => {
                 self.block_graph(
                     ctx.graph_id,

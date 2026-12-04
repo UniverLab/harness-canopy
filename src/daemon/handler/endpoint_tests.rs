@@ -1388,6 +1388,7 @@ fn ensemble_update_params(ensemble_id: &str) -> GraphUpdateEnsembleParams {
     }
 }
 
+mod approval_tests;
 mod part01_tests;
 mod part02_tests;
 mod part03_tests;

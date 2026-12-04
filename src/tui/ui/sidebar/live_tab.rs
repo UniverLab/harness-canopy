@@ -191,6 +191,9 @@ pub(super) fn graph_status_icon(
         GraphStatus::Draft => ("○", theme.dim_text),
         GraphStatus::Completed => ("✓", STATUS_OK),
         GraphStatus::Failed => ("✗", STATUS_FAIL),
+        // FEAT-98: parked on a human approval gate — magenta `?` flags it
+        // needs an operator decision (approve/reject via MCP or CLI).
+        GraphStatus::AwaitingApproval => ("?", Color::Magenta),
     }
 }
 

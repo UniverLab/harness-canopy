@@ -576,7 +576,7 @@ pub(crate) fn build_summaries(db: &Database) -> anyhow::Result<Vec<GraphSummary>
 /// completed. Anything else (`draft`, `pausing`) is not listable.
 fn status_group(status: GraphStatus) -> Option<u8> {
     match status {
-        GraphStatus::Running => Some(0),
+        GraphStatus::Running | GraphStatus::AwaitingApproval => Some(0),
         GraphStatus::Paused => Some(1),
         GraphStatus::Failed => Some(2),
         GraphStatus::Completed => Some(3),

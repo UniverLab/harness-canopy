@@ -49,14 +49,15 @@ pub(super) fn collect_outgoing_coverage(
             // infra autowire does not count.
             ensure_deliver_single_edge(node, &outgoing)?;
         }
-        // Agent / Check / Gate / Deliver — missing pass or fail is a
-        // terminal, not an error.
+        // Agent / Check / Gate / Deliver / Approval — missing pass or fail is
+        // a terminal, not an error.
         if matches!(
             node.kind,
             GraphNodeKind::Agent
                 | GraphNodeKind::Check
                 | GraphNodeKind::Gate
                 | GraphNodeKind::Deliver
+                | GraphNodeKind::Approval
         ) {
             let outgoing_for_node = outgoing.get(node.id);
             if outgoing_for_node.is_none() {

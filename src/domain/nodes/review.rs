@@ -131,13 +131,16 @@ pub fn review_graph(document: &GraphExportDocument, source: &str) -> InstallRevi
             }
             crate::domain::graphs::GraphNodeKind::Agent
             | crate::domain::graphs::GraphNodeKind::Router
-            | crate::domain::graphs::GraphNodeKind::Deliver => {
+            | crate::domain::graphs::GraphNodeKind::Deliver
+            | crate::domain::graphs::GraphNodeKind::Approval => {
                 // A router's `prompt_template` steers its decision model
                 // (`gate_router::decision_instructions`), so it is an agent
                 // instruction like any agent node's — a document that hid
                 // steering text in a router node must still show it. A
                 // deliver node's template is injected verbatim into a live
-                // session, so it is shown for the same reason.
+                // session, and an approval node's is rendered into the
+                // human's review prompt and hooks, so both are shown for
+                // the same reason.
                 if let Some(template) = string_field(config, "prompt_template") {
                     prompts.push(prompt_review(label.clone(), template.to_string()));
                 }

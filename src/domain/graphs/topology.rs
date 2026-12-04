@@ -26,6 +26,12 @@ pub enum GraphNodeKind {
     /// provenance (see [`crate::graph_engine::GraphEngine::execute_node`]'s
     /// `Deliver` arm).
     Deliver,
+    /// A human approval gate: renders a review prompt and artifact paths,
+    /// parks the graph in `awaiting_approval` until an operator settles the
+    /// run via `graph_control approve`/`reject` (or the CLI), then routes
+    /// on the settled `pass`/`fail` verdict. Holds no platform, model, cli
+    /// or crew and counts for no quota.
+    Approval,
 }
 
 impl GraphNodeKind {
@@ -39,6 +45,7 @@ impl GraphNodeKind {
             Self::Join => "join",
             Self::Router => "router",
             Self::Deliver => "deliver",
+            Self::Approval => "approval",
         }
     }
 
@@ -60,6 +67,7 @@ impl GraphNodeKind {
             "join" => Some(Self::Join),
             "router" => Some(Self::Router),
             "deliver" => Some(Self::Deliver),
+            "approval" => Some(Self::Approval),
             _ => None,
         }
     }

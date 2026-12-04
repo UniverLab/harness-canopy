@@ -185,6 +185,14 @@ impl Database {
             return Ok(GraphResetOutcome::NotFound);
         };
 
+        // An `awaiting_approval` graph's parked `waiting` approval run is
+        // not in-flight work — finalize it as interrupted up front so the
+        // guard below (which treats `waiting` as live) doesn't refuse the
+        // reset the operator is explicitly asking for.
+        if lp.status == GraphStatus::AwaitingApproval {
+            self.interrupt_pending_approval_runs(graph_id)?;
+        }
+
         // Ground truth for "is this graph actually busy right now" is the
         // `graph_runs` table, not `lp.status` — a sibling node's
         // `graph_report_blocker` can flip status to `paused` while a

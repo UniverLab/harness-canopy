@@ -249,7 +249,7 @@ pub(crate) fn validate_route_edge_target(
 
 pub(crate) fn validate_node_kind(kind: &str) -> Result<GraphNodeKind, String> {
     GraphNodeKind::from_str(kind.trim()).ok_or_else(|| {
-        "Graph node kind must be one of: agent, check, gate, router, deliver.".to_string()
+        "Graph node kind must be one of: agent, check, gate, router, deliver, approval.".to_string()
     })
 }
 

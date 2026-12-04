@@ -96,7 +96,7 @@ pub(crate) fn graph_fixture() -> Result<(TempDir, Arc<Database>, GraphEngine, St
 }
 
 #[derive(Debug, Clone, PartialEq)]
-enum RecordedNotification {
+pub(crate) enum RecordedNotification {
     GraphStarted {
         graph_name: String,
         spec_count: usize,
@@ -128,15 +128,19 @@ enum RecordedNotification {
         graph_name: String,
         error: String,
     },
+    Announcement {
+        title: String,
+        body: String,
+    },
 }
 
 #[derive(Default)]
-struct MockNotificationService {
+pub(crate) struct MockNotificationService {
     events: std::sync::Mutex<Vec<RecordedNotification>>,
 }
 
 impl MockNotificationService {
-    fn events(&self) -> Vec<RecordedNotification> {
+    pub(crate) fn events(&self) -> Vec<RecordedNotification> {
         self.events.lock().unwrap().clone()
     }
 }
@@ -219,10 +223,18 @@ impl NotificationService for MockNotificationService {
             });
     }
 
-    fn notify_announcement(&self, _title: &str, _body: &str) {}
+    fn notify_announcement(&self, title: &str, body: &str) {
+        self.events
+            .lock()
+            .unwrap()
+            .push(RecordedNotification::Announcement {
+                title: title.to_string(),
+                body: body.to_string(),
+            });
+    }
 }
 
-type MockGraphFixture = (
+pub(crate) type MockGraphFixture = (
     TempDir,
     Arc<Database>,
     GraphEngine,
@@ -231,7 +243,7 @@ type MockGraphFixture = (
     String,
 );
 
-fn graph_fixture_with_mock() -> Result<MockGraphFixture> {
+pub(crate) fn graph_fixture_with_mock() -> Result<MockGraphFixture> {
     let dir = tempdir()?;
     let db = Arc::new(Database::new(&dir.path().join("test.db"))?);
     let lp = crate::domain::graphs::Graph {

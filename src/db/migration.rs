@@ -3,6 +3,7 @@ use rusqlite::{params, Connection, OptionalExtension};
 
 use super::{Database, SCHEMA_VERSION};
 
+mod approval_kinds_schema;
 mod ensemble_kind_schema;
 mod late;
 mod mutex_schema;
@@ -498,7 +499,8 @@ impl Database {
                         'note',
                         'mutex_waiting','mutex_acquired',
                         'pause_requested','pause_cancelled',
-                        'ensemble_changed'
+                        'ensemble_changed',
+                        'approval_requested','approval_decided'
                     )),
                 message TEXT NOT NULL,
                 payload TEXT,

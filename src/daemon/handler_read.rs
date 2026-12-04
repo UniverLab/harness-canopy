@@ -170,6 +170,7 @@ fn build_graph_summary_json_with_last_run(
     });
     set_graph_lifecycle_json(&mut out, lp, last_run);
     set_pause_pending_json(db, &mut out, lp).map_err(internal_error)?;
+    out["pending_approval"] = pending_approval_json(db, &lp.id).map_err(internal_error)?;
     set_run_workdir_json(db, &mut out, &lp.id, &lp.workdir).map_err(internal_error)?;
     // CB30: when the graph draws from a queue, say so and name it, so the
     // reader knows where the sequence comes from.
@@ -185,6 +186,26 @@ fn build_graph_summary_json_with_last_run(
         }
     }
     Ok(out)
+}
+
+/// `pending_approval` for `graph get`/`graph list`: the parked approval's
+/// run/node/spec ids plus rendered prompt, artifacts and request time when
+/// the graph is `awaiting_approval`; `null` in every other status.
+fn pending_approval_json(db: &Database, graph_id: &str) -> anyhow::Result<serde_json::Value> {
+    let pending: Option<crate::db::graphs::PendingApproval> =
+        db.pending_approval_for_graph(graph_id)?;
+    Ok(match pending {
+        Some(pending) => serde_json::json!({
+            "run_id": pending.run_id,
+            "node_id": pending.node_id,
+            "node_name": pending.node_name,
+            "spec_id": pending.spec_id,
+            "prompt": pending.prompt,
+            "artifacts": pending.artifacts,
+            "requested_at": pending.requested_at.to_rfc3339(),
+        }),
+        None => serde_json::Value::Null,
+    })
 }
 
 /// Set `out["run_workdir"]` to the active run's workdir — but only when it
@@ -376,6 +397,7 @@ pub(crate) fn graph_details_json(
         .find_map(|(id, at, ok)| (id == lp.lp.id).then_some((at, ok)));
     set_graph_lifecycle_json(&mut out, &lp.lp, last_run);
     set_pause_pending_json(db, &mut out, &lp.lp)?;
+    out["pending_approval"] = pending_approval_json(db, &lp.lp.id)?;
     set_run_workdir_json(db, &mut out, &lp.lp.id, &lp.lp.workdir)?;
     finalize_graph_details_json(db, &mut out, &lp.lp, &ctx)?;
     Ok(out)

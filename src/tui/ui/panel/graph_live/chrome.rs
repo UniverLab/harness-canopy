@@ -36,6 +36,7 @@ pub(super) fn status_icon_and_label(
         GraphStatus::Completed => ("✓", "completed".to_string(), theme.status_ok),
         GraphStatus::Failed => ("✗", "failed".to_string(), theme.status_fail),
         GraphStatus::Draft => ("·", "draft".to_string(), theme.dim_text),
+        GraphStatus::AwaitingApproval => ("?", "awaiting_approval".to_string(), Color::Magenta),
     }
 }
 

@@ -176,6 +176,14 @@ impl TaskTriggerHandler {
             Err(e) => return Ok(e),
         };
         let interrupt = params.interrupt.unwrap_or(false);
+        // FEAT-98: nothing is executing while a graph awaits approval —
+        // pause has nothing to act on; the decision verbs are approve/reject.
+        if let Some(message) =
+            crate::daemon::handler_approval::awaiting_approval_refusal(&self.db, &graph_id)
+                .map_err(internal_error)?
+        {
+            return Ok(error_result(&message));
+        }
         if !interrupt
             && self
                 .db
@@ -236,7 +244,7 @@ impl TaskTriggerHandler {
                 graph_id
             ))),
             ArchiveGraphOutcome::Running => Ok(error_result(&format!(
-                "Graph '{}' is running — pause it before archiving.",
+                "Graph '{}' is running or awaiting approval — settle the approval or pause it before archiving.",
                 graph_id
             ))),
             ArchiveGraphOutcome::NotFound => Ok(error_result(&format!(
@@ -291,6 +299,14 @@ impl TaskTriggerHandler {
             Ok(None) => return Ok(error_result(&format!("Graph '{}' not found.", graph_id))),
             Err(e) => return Err(internal_error(e.to_string())),
         };
+        // FEAT-98: continue/run_from_node on a parked approval gate is
+        // refused with the pending node named — approve/reject/reset only.
+        if let Some(message) =
+            crate::daemon::handler_approval::awaiting_approval_refusal(&self.db, &graph_id)
+                .map_err(internal_error)?
+        {
+            return Ok(error_result(&message));
+        }
         // An explicit workdir replaces the run's workdir for the continued
         // run; without it the run keeps the workdir it was launched with
         // (never the stored one — the resume path reads the persisted run

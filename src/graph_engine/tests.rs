@@ -1,4 +1,5 @@
 //! Graph-engine tests (split from `src/graph_engine/mod.rs`, pure move).
+mod approval_tests;
 mod deliver_migrated_tests;
 mod deliver_tests;
 mod ensemble_pause_tests;

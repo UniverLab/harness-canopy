@@ -384,7 +384,7 @@ fn node_templates(
         // A deliver prompt renders with the router decision vocabulary —
         // no `{{output:...}}` can survive write-time validation, so this
         // only matters for template-shape audits, never for output gating.
-        GraphNodeKind::Deliver => {
+        GraphNodeKind::Deliver | GraphNodeKind::Approval => {
             if let Some(t) = node.config.get("prompt_template").and_then(Value::as_str) {
                 templates.push(t.to_string());
             }

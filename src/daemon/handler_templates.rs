@@ -241,6 +241,29 @@ fn node_template_entries(
                 ));
             }
         }
+        // An approval node renders `prompt_template` and each `artifacts`
+        // entry through the same router decision vocabulary plus
+        // `{{output:<Name>}}` references (see
+        // `graph_engine::run_approval_gate`) — checked with the scope's
+        // node names so output references bind exactly as at render time.
+        GraphNodeKind::Approval => {
+            if let Some(template) = config.get("prompt_template").and_then(Value::as_str) {
+                entries.push((
+                    "prompt_template",
+                    template,
+                    crate::graph_engine::ROUTER_DECISION_BINDINGS,
+                ));
+            }
+            if let Some(items) = config.get("artifacts").and_then(Value::as_array) {
+                for item in items.iter().filter_map(Value::as_str) {
+                    entries.push((
+                        "artifacts",
+                        item,
+                        crate::graph_engine::ROUTER_DECISION_BINDINGS,
+                    ));
+                }
+            }
+        }
         GraphNodeKind::Check | GraphNodeKind::Gate | GraphNodeKind::Join => {}
     }
     entries

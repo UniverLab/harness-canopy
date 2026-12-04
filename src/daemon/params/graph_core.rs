@@ -89,8 +89,9 @@ pub struct GraphCompletionHookParams {
     /// Hook prompt template (agent and interactive hooks). Supports {{graph_name}} and
     /// {{workdir}} on every event, plus event-specific markers:
     /// {{completed_specs}} on on_completed, {{spec_name}} and {{spec_id}} on
-    /// on_spec_completed, {{blocker}} and {{node}} on on_failed and
-    /// on_blocked. A marker its event cannot bind is refused and recorded as
+    /// on_spec_completed and on_approval_requested, {{blocker}} and {{node}}
+    /// on on_failed, on_blocked and on_approval_requested. A marker its event
+    /// cannot bind is refused and recorded as
     /// a failed hook run.
     pub prompt: Option<String>,
     /// Shell command to run directly (command hooks only). Mutually exclusive
@@ -180,7 +181,8 @@ pub struct GraphUpdateParams {
     pub on_completed: Option<Option<GraphCompletionHookParams>>,
     /// Event-keyed hooks. Replace the full hooks map with this map. Each key
     /// is an event name (`on_completed`, `on_failed`, `on_blocked`,
-    /// `on_spec_completed`), and each value is an ordered array of hook
+    /// `on_spec_completed`, `on_approval_requested`), and each value is an
+    /// ordered array of hook
     /// configs. On `on_spec_completed` and `on_failed` each hook may set
     /// `spec_ids` — the full spec ids (or unambiguous id prefixes resolved
     /// against the graph's bound specs and its active run's queue members)
@@ -371,7 +373,7 @@ pub struct GraphUpdateNodeParams {
     pub node_id: String,
     /// New human-readable node name.
     pub name: Option<String>,
-    /// New node kind: agent, check, gate, router, or deliver.
+    /// New node kind: agent, check, gate, router, deliver, or approval.
     pub kind: Option<String>,
     /// Config payload. By default merges with the stored config (partial update):
     /// keys present are changed, keys absent are left as-is.

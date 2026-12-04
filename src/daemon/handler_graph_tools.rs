@@ -321,6 +321,16 @@ pub(crate) static GRAPH_CONTROL: ToolSpec = ToolSpec {
             optional: &["node_id", "spec_id", "workdir"],
         },
         ActionSpec {
+            name: "approve",
+            required: &["graph_id"],
+            optional: &["comment"],
+        },
+        ActionSpec {
+            name: "reject",
+            required: &["graph_id"],
+            optional: &["comment"],
+        },
+        ActionSpec {
             name: "reset",
             required: &["graph_id"],
             optional: &["specs", "clear_notes"],
@@ -435,6 +445,8 @@ resource_action_object!(
         ("run", GraphRunParams),
         ("pause", GraphPauseParams),
         ("continue", GraphContinueParams),
+        ("approve", GraphApproveParams),
+        ("reject", GraphRejectParams),
         ("reset", GraphResetParams),
         ("preflight", GraphPreflightParams),
         ("schedule_continue", GraphScheduleContinueParams),
@@ -673,6 +685,8 @@ impl TaskTriggerHandler {
         `run` (required: graph_id; optional: queue_id, workdir, idea, sandbox, start_node_id) — launch a graph run. The run's workdir is the `workdir` override when given, else the graph's stored workdir; it is persisted with the run and every continuation of that run keeps using it. \
         `pause` (required: graph_id; optional: interrupt) — pause a running graph. \
         `continue` (required: graph_id, mode; optional: node_id, spec_id, workdir) — continue a paused/failed graph (mode: retry_current_node, skip_next_spec, or run_from_node). Without `workdir` the continued run keeps the workdir it was launched with; an explicit `workdir` replaces it. \
+        `approve` (required: graph_id; optional: comment) — approve a graph parked in `awaiting_approval`: settles the pending approval run Pass and resumes along the pass/always edge. \
+        `reject` (required: graph_id; optional: comment) — reject a graph parked in `awaiting_approval`: settles the pending approval run Fail and resumes along the fail/always edge (or fails the spec when none matches). \
         `reset` (required: graph_id; optional: specs, clear_notes) — reset a completed/failed graph back to pending. \
         `preflight` (required: graph_id; optional: timeout_seconds, reviewer) — probe a graph's platforms and audit its design. \
         `schedule_continue` (required: graph_id; optional: at, mode) — schedule a one-shot deferred continue for a paused graph (mode: retry_current_node or skip_next_spec, default retry_current_node), or cancel a pending one. \
@@ -697,6 +711,8 @@ impl TaskTriggerHandler {
                 self.graph_continue_impl(action_params(&params, spec)?)
                     .await
             }
+            "approve" => self.graph_approve_impl(action_params(&params, spec)?).await,
+            "reject" => self.graph_reject_impl(action_params(&params, spec)?).await,
             "reset" => self.graph_reset_impl(action_params(&params, spec)?).await,
             "preflight" => {
                 self.graph_preflight_impl(action_params(&params, spec)?)

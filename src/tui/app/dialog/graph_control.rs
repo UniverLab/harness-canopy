@@ -94,6 +94,9 @@ pub(crate) fn available_graph_actions(status: GraphStatus) -> Vec<GraphControlAc
         GraphStatus::Completed | GraphStatus::Failed => {
             vec![GraphControlAction::Reset, GraphControlAction::Run]
         }
+        // FEAT-98: approve/reject are MCP/CLI verbs for now (the TUI review
+        // dialog is a follow-up spec); reset is the only in-TUI way out.
+        GraphStatus::AwaitingApproval => vec![GraphControlAction::Reset],
         GraphStatus::Draft => vec![GraphControlAction::Run],
     }
 }

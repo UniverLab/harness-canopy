@@ -187,6 +187,10 @@ pub enum GraphHookEvent {
     /// Fires once per spec reaching `completed`, whether from bound specs
     /// or from a queue.
     OnSpecCompleted,
+    /// Fires when execution reaches an `approval` node — the moment a human
+    /// is asked to decide. Placeholders include `{{node}}`, `{{spec_name}}`,
+    /// `{{spec_id}}` and `{{blocker}}` (the rendered prompt summary).
+    OnApprovalRequested,
 }
 
 impl GraphHookEvent {
@@ -196,6 +200,7 @@ impl GraphHookEvent {
             Self::OnFailed => "on_failed",
             Self::OnBlocked => "on_blocked",
             Self::OnSpecCompleted => "on_spec_completed",
+            Self::OnApprovalRequested => "on_approval_requested",
         }
     }
 
@@ -205,6 +210,7 @@ impl GraphHookEvent {
             "on_failed" => Some(Self::OnFailed),
             "on_blocked" => Some(Self::OnBlocked),
             "on_spec_completed" => Some(Self::OnSpecCompleted),
+            "on_approval_requested" => Some(Self::OnApprovalRequested),
             _ => None,
         }
     }

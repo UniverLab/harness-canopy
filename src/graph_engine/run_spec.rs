@@ -80,7 +80,74 @@ fn record_directed_start(
     );
 }
 
+/// Everything [`GraphEngine::begin_spec_dispatch`] needs from a spec's
+/// loaded graph to record the dispatch start.
+struct SpecDispatchStart<'a> {
+    lp: &'a Graph,
+    spec: &'a GraphSpec,
+    spec_details: &'a GraphSpecDetails,
+    workdir: &'a str,
+    is_resume: bool,
+    directed: Option<&'a DirectedStart>,
+    nodes: &'a [GraphNode],
+    edges: &'a [GraphEdge],
+    ensembles: &'a [EnsembleDetails],
+    existing_runs: &'a [GraphNodeRun],
+}
+
 impl GraphEngine {
+    /// Resolve the spec's git baseline, record `spec_started`, flip the
+    /// spec to `running`, and log the directed start on the activity feed.
+    /// Returns `(spec_start_head, spec_committed_head)`.
+    async fn begin_spec_dispatch(
+        &self,
+        input: &SpecDispatchStart<'_>,
+    ) -> Result<(Option<String>, Option<String>)> {
+        let is_directed = input.directed.is_some();
+        let (spec_start_head, spec_start_dirty, spec_committed_head) = self
+            .resolve_spec_baseline(
+                &input.lp.id,
+                input.spec,
+                input.spec_details,
+                input.workdir,
+                input.is_resume,
+                is_directed,
+            )
+            .await?;
+        self.record_spec_started(
+            input.lp,
+            input.spec,
+            input.workdir,
+            spec_start_head.as_deref(),
+            spec_start_dirty,
+        );
+
+        let _ = persist_bookkeeping("update_graph_spec_status", || {
+            self.db.update_graph_spec_status(
+                &input.spec.id,
+                GraphSpecStatus::Running,
+                Some(chrono::Utc::now()),
+                None,
+            )
+        })?;
+
+        // record the directed start on the run's activity feed —
+        // the start node, the nodes skipped between Start and it, the
+        // outputs reused (by node and run id), and the counter restart.
+        if let Some(start) = input.directed {
+            record_directed_start(
+                &self.db,
+                input.lp,
+                input.workdir,
+                input.spec,
+                (input.nodes, input.edges, input.ensembles),
+                input.existing_runs,
+                start,
+            );
+        }
+        Ok((spec_start_head, spec_committed_head))
+    }
+
     /// Run one spec's node graph to completion, pause, or failure.
     ///
     /// `is_resume` (see [`Self::run_graph_dispatch`]) governs whether
@@ -129,7 +196,12 @@ impl GraphEngine {
         let enforce_commit_rights = graph_enforces_commit_rights(nodes, &ensembles);
         let existing_runs = self.db.list_graph_runs_for_spec(&spec.id)?;
         let all_node_names: Vec<String> = nodes.iter().map(|n| n.name.clone()).collect();
-        let (cursor, node_outputs, resume_previous_output, iterations) = resolve_spec_start(
+        // FEAT-98: `resolve_spec_start_with_approval` layers the
+        // resume-after-approval routing on top of the normal start
+        // resolution — a settled `approval` gate's verdict routes down the
+        // matching `pass`/`fail` edge, or terminates the spec when none
+        // matches.
+        let start = approval::resolve_spec_start_with_approval(
             nodes,
             edges,
             spec,
@@ -138,41 +210,28 @@ impl GraphEngine {
             is_resume,
             directed,
         )?;
-        let is_directed = directed.is_some();
-        let (spec_start_head, spec_start_dirty, spec_committed_head) = self
-            .resolve_spec_baseline(&lp.id, spec, &spec_details, workdir, is_resume, is_directed)
-            .await?;
-        self.record_spec_started(
-            lp,
-            spec,
-            workdir,
-            spec_start_head.as_deref(),
-            spec_start_dirty,
-        );
-
-        let _ = persist_bookkeeping("update_graph_spec_status", || {
-            self.db.update_graph_spec_status(
-                &spec.id,
-                GraphSpecStatus::Running,
-                Some(chrono::Utc::now()),
-                None,
-            )
-        })?;
-
-        // record the directed start on the run's activity feed —
-        // the start node, the nodes skipped between Start and it, the
-        // outputs reused (by node and run id), and the counter restart.
-        if let Some(start) = directed.filter(|d| d.spec_id == spec.id) {
-            record_directed_start(
-                &self.db,
+        let approval::SpecStartResolution {
+            cursor,
+            node_outputs,
+            previous_output: resume_previous_output,
+            iterations,
+            approval_terminal,
+            approval_routed_node_name,
+        } = start;
+        let (spec_start_head, spec_committed_head) = self
+            .begin_spec_dispatch(&SpecDispatchStart {
                 lp,
-                workdir,
                 spec,
-                (nodes, edges, &ensembles),
-                &existing_runs,
-                start,
-            );
-        }
+                spec_details: &spec_details,
+                workdir,
+                is_resume,
+                directed,
+                nodes,
+                edges,
+                ensembles: &ensembles,
+                existing_runs: &existing_runs,
+            })
+            .await?;
 
         // RS2: session ids captured for each node during THIS dispatch, so a
         // fail-edge bounce back to a node can resume its prior session instead
@@ -189,7 +248,7 @@ impl GraphEngine {
             node_outputs,
             resume_previous_output,
             iterations,
-            previous_node_name: None,
+            previous_node_name: approval_routed_node_name,
             spec_committed_head,
             resumable_sessions: HashMap::new(),
             round_robin_pins: HashMap::new(),
@@ -212,6 +271,14 @@ impl GraphEngine {
             fire: dispatch_fire_ctx(ctx),
         };
 
+        // FEAT-98: a settled approval gate with no matching outgoing edge
+        // terminates the spec on the recorded verdict without running any
+        // downstream node.
+        if let Some(terminal) = approval_terminal {
+            return self
+                .run_settled_approval_terminal(&ctx, &mut state, terminal)
+                .await;
+        }
         self.run_spec_loop(&ctx, &mut state).await
     }
 

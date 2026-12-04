@@ -517,7 +517,7 @@ fn validate_node_kind(raw: &str, problems: &mut Vec<Problem>) -> Option<GraphNod
             problems.push(problem(
                 "kind",
                 format!(
-                    "Node document has unknown kind '{raw}'. Expected one of: agent, check, gate, router, deliver, ensemble."
+                    "Node document has unknown kind '{raw}'. Expected one of: agent, check, gate, router, deliver, approval, ensemble."
                 ),
             ));
             None
@@ -1317,6 +1317,64 @@ mod tests {
         assert_eq!(report["ok"], true);
         assert_eq!(report["kind"], "node");
         assert_eq!(report["node_kind"], "deliver");
+        assert_eq!(report["needs_harness"], json!([]));
+    }
+
+    fn valid_approval_graph() -> Value {
+        json!({
+            "format_version": 6,
+            "name": "deploy-gate",
+            "nodes": [
+                {"name": "dry-run", "kind": "check", "position": 1,
+                 "config": {"command": "true"}},
+                {"name": "human-gate", "kind": "approval", "position": 2,
+                 "config": {"prompt_template": "Approve {{spec_name}}?",
+                            "artifacts": ["dry-run.log"]}},
+                {"name": "publish", "kind": "check", "position": 3,
+                 "config": {"command": "true"}},
+            ],
+            "edges": [
+                {"from_node": "dry-run", "to_node": "human-gate", "condition": "always"},
+                {"from_node": "human-gate", "to_node": "publish", "condition": "pass"},
+            ],
+            "ensembles": [],
+        })
+    }
+
+    #[test]
+    fn approval_document_round_trips_through_kind_string() {
+        let report = validate_document_value(&valid_approval_graph());
+        assert_eq!(report["ok"], true, "{report}");
+        assert_eq!(report["needs_harness"], json!([]));
+        let document =
+            crate::domain::graph_transfer::parse_export_document_value(&valid_approval_graph())
+                .expect("valid approval document parses");
+        let gate = document
+            .nodes
+            .iter()
+            .find(|node| node.name == "human-gate")
+            .expect("human-gate node");
+        assert_eq!(gate.kind, GraphNodeKind::Approval);
+        let raw = serde_json::to_value(&document).expect("document serializes");
+        assert_eq!(raw["nodes"][1]["kind"], json!("approval"));
+    }
+
+    #[test]
+    fn approval_node_document_validates_with_kind() {
+        let doc = json!({
+            "format_version": 1,
+            "name": "human-gate",
+            "kind": "approval",
+            "description": "Pause for human review.",
+            "config": {
+                "prompt_template": "Approve {{spec_name}}?",
+                "artifacts": ["dry-run.log"]
+            },
+        });
+        let report = validate_document_value(&doc);
+        assert_eq!(report["ok"], true, "{report}");
+        assert_eq!(report["kind"], "node");
+        assert_eq!(report["node_kind"], "approval");
         assert_eq!(report["needs_harness"], json!([]));
     }
 }
