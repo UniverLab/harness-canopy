@@ -211,6 +211,27 @@ impl GraphEngine {
         Ok(execution)
     }
 
+    /// Settle a cascade join execution through the commit watch and persist
+    /// the join row.
+    pub(crate) async fn finalize_cascade_join(
+        &self,
+        join_ctx: &EnsembleJoinCtx<'_>,
+        execution: NodeExecution,
+        commit_watch: &Option<CommitRightsWatch>,
+        label: String,
+    ) -> Result<NodeExecution> {
+        let execution = apply_round_robin_commit_watch(
+            execution,
+            commit_watch,
+            join_ctx.workdir,
+            label,
+            join_ctx.join_node_id,
+        )
+        .await;
+        self.record_ensemble_join(join_ctx, &execution).await?;
+        Ok(execution)
+    }
+
     /// CB82: the interrupted execution for a round-robin member stepped over
     /// during daemon shutdown.
     pub(crate) fn shutdown_member_interruption(

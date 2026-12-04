@@ -417,6 +417,11 @@ impl GraphEngine {
                     ),
                 ));
             }
+            if let Some(stop) =
+                self.ensemble_paused_stop(lp, &member.node_id, &ensemble.name, "cascade")?
+            {
+                return Ok(stop);
+            }
             let is_resume_start = offset == walk_start;
             let candidate = if is_resume_start {
                 initial_resume_candidate.clone()
@@ -460,32 +465,26 @@ impl GraphEngine {
                 let join_execution = cascade_winner_execution(
                     ensemble, details, member, &node, &execution, offset, walk_start,
                 );
-                let join_execution = apply_round_robin_commit_watch(
-                    join_execution,
-                    &commit_watch,
-                    workdir,
-                    format!("Ensemble '{}' (cascade member)", ensemble.name),
-                    &ensemble.join_node_id,
-                )
-                .await;
-                self.record_ensemble_join(&join_ctx, &join_execution)
-                    .await?;
-                return Ok(join_execution);
+                return self
+                    .finalize_cascade_join(
+                        &join_ctx,
+                        join_execution,
+                        &commit_watch,
+                        format!("Ensemble '{}' (cascade member)", ensemble.name),
+                    )
+                    .await;
             }
             log_cascade_fallthrough(&ensemble.id, &node, member, resumed_start_failed);
         }
         let execution =
             cascade_terminal_execution(ensemble, details, walk_start, saw_verdict, &tried_members);
-        let execution = apply_round_robin_commit_watch(
+        self.finalize_cascade_join(
+            &join_ctx,
             execution,
             &commit_watch,
-            workdir,
             format!("Ensemble '{}' (cascade)", ensemble.name),
-            &ensemble.join_node_id,
         )
-        .await;
-        self.record_ensemble_join(&join_ctx, &execution).await?;
-        Ok(execution)
+        .await
     }
 
     #[expect(clippy::too_many_arguments)]
@@ -544,6 +543,11 @@ impl GraphEngine {
             // CB82: no further round-robin member starts during shutdown.
             if self.is_shutting_down() {
                 return Ok(self.shutdown_member_interruption(ensemble, member));
+            }
+            if let Some(stop) =
+                self.ensemble_paused_stop(lp, &member.node_id, &ensemble.name, "round-robin")?
+            {
+                return Ok(stop);
             }
             let node = ensemble_member_node(&setup.member_nodes, member)?;
             let resume_candidate = setup

@@ -1,6 +1,7 @@
 //! Graph-engine tests (split from `src/graph_engine/mod.rs`, pure move).
 mod deliver_migrated_tests;
 mod deliver_tests;
+mod ensemble_pause_tests;
 mod fixtures_a;
 mod mutex_gate_tests;
 // Re-export helpers other modules reached as `graph_engine::tests::{…}`.

@@ -45,6 +45,7 @@ mod ensemble_exec;
 mod ensemble_member;
 mod ensemble_member_settle;
 mod ensemble_parallel;
+mod ensemble_pause_stop;
 mod ensemble_random;
 mod gate_router;
 mod graph_run_log;

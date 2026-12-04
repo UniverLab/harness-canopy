@@ -85,6 +85,10 @@ the TUI shows `pausing — waiting for <node>` instead of the running
 indicator. Requesting pause again while one is pending is a no-op answering
 `pause already pending`, and `continue`/`run` while one is pending cancels
 it — one `pause_cancelled` event, then the graph keeps running.
+Within a sequential (`cascade`, `round_robin`, or `random`) ensemble, a
+non-interrupting pause is also honored between member attempts once the graph
+is `paused`: an in-flight member is allowed to finish, but the next member is
+not started. Continue with `retry_current_node` to retry the ensemble.
 
 ## Cron triggers and trigger prompts
 

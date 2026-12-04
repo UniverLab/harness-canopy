@@ -369,6 +369,7 @@ fn open_tip_renders_text_key_and_actions() {
 #[test]
 fn help_tab_shows_keys_graph_line_and_reset() {
     let (mut app, _dir) = test_app();
+    wide(&mut app);
     app.hub_open = true;
     app.hub.tab = HubTab::Help;
     let text = draw_text(&mut app, 120, 30);

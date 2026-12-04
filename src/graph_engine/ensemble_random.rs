@@ -243,6 +243,11 @@ impl GraphEngine {
                     ),
                 ));
             }
+            if let Some(stop) =
+                self.ensemble_paused_stop(lp, &member.node_id, &ensemble.name, "random")?
+            {
+                return Ok(stop);
+            }
             let (node, execution, member_had_no_verdict) = self
                 .run_random_candidate(&candidate_ctx, member, &member_nodes, resumable_sessions)
                 .await?;
