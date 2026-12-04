@@ -507,8 +507,8 @@ row: `/` filters, `n` creates, `e` edits and `F4` deletes.
   focused session's border, outside the work area: a mouse click
   inserts that prompt into the session's input box via bracketed
   paste, without submitting. The first tile opens the prompt builder;
-  the rest are canopy's built-in prompts (onboarding, protocol, tutor,
-  contextualization, schedule-prompt) plus every `*.md` file in
+  the rest are canopy's built-in prompts (context, save, schedule,
+  graph, tutor) plus every `*.md` file in
   `~/.canopy/prompts/quick/` (named by file stem, sorted; a file whose
   stem matches a built-in overrides that built-in's text). `F5` opens
   the same set as a menu dialog listing each name, number (1–9) and a

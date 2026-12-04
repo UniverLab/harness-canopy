@@ -41,7 +41,7 @@ pub(crate) const HINTS: &[HintDef] = &[
     HintDef {
         id: "prompt_menu",
         anchor: HintAnchor::AgentPromptBar,
-        text: "Press F5 for ready prompts —\ntry onboarding as your first message.",
+        text: "Press F5 for ready prompts —\ntry context as your first message.",
         key: "F5",
     },
     HintDef {

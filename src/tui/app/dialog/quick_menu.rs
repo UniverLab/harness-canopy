@@ -440,7 +440,7 @@ mod tests {
 
     #[test]
     fn layout_tiles_one_per_row_when_they_fit() {
-        let items = vec![QuickItem::Builder, prompt_item("onboarding")];
+        let items = vec![QuickItem::Builder, prompt_item("context")];
         let layout = layout_tiles(&items, 5);
         assert_eq!(layout.tiles, vec![(0, 0), (1, 1)]);
         assert_eq!(layout.hidden, 0);
@@ -450,8 +450,8 @@ mod tests {
     fn layout_tiles_overflow_takes_the_last_row() {
         let items = vec![
             QuickItem::Builder,
-            prompt_item("onboarding"),
-            prompt_item("protocol"),
+            prompt_item("context"),
+            prompt_item("save"),
             prompt_item("tutor"),
         ];
         // Three rows for four items: rows 0-1 are numbered tiles, the last
@@ -699,10 +699,7 @@ mod tests {
             text.contains("Open the interactive prompt"),
             "menu shows the builder preview (truncated to fit): {text}"
         );
-        assert!(
-            text.contains("2 onboarding"),
-            "menu numbers builtins: {text}"
-        );
+        assert!(text.contains("2 context"), "menu numbers builtins: {text}");
         assert!(text.contains("zeta"), "menu lists user files: {text}");
         assert!(
             text.contains("body of zeta"),

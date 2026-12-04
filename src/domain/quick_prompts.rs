@@ -17,19 +17,19 @@ pub const BUILDER_NAME: &str = "Builder";
 pub const BUILDER_PREVIEW: &str = "Open the interactive prompt builder";
 
 /// Built-in ready prompts, shipped in the binary and inserted as-is.
-pub const ONBOARDING_BODY: &str = "You already know the user and their usual work (check your memory/context and workspace). Review how Canopy graphs work (`canopy skill get canopy-graph-design`) and propose one concrete reusable graph for a recurring process you know the user does. If you lack enough context about their work, ask them briefly with 2-3 concrete examples.";
-pub const PROTOCOL_BODY: &str = "At the start of this task, read the Canopy skill (`canopy skill`) and follow Canopy's workspace protocol: inspect existing context, keep changes focused, and verify before reporting.";
+pub const CONTEXT_BODY: &str = "Read the Canopy skill (`canopy skill`) and gather full workspace context (recent git history, project structure, and `intelligence_get_context`), then summarize what matters for the next step.";
+pub const SAVE_BODY: &str = "Distill durable facts, patterns, and decisions from this session and persist them to Canopy Intelligence (`intelligence_upsert`), then report what was saved.";
+pub const SCHEDULE_BODY: &str = "Schedule an event or reminder in Canopy Calendar (`calendar`) or a session follow-up (`scheduled_prompts`); ask for the time/delay and details if not yet provided.";
+pub const GRAPH_BODY: &str = "Review `canopy skill get canopy-graph-design` and design or audit a reusable Canopy graph for the current recurring workflow.";
 pub const TUTOR_BODY: &str = "Switch into tutor mode (`canopy skill get tutor`): align on my current understanding with a few targeted questions first, then teach step by step through questions rather than lecturing.";
-pub const CONTEXTUALIZATION_BODY: &str = "Before making changes, gather full context for this workspace: inspect recent git history, project structure, and Canopy project intelligence (`intelligence_get_context`), then summarize what matters for our next step.";
-pub const SCHEDULE_PROMPT_BODY: &str = "Schedule a follow-up check or reminder for this session using Canopy's `scheduled_prompts` tool (`action: \"create\"`). Ask me for the delay/time and message if I haven't given them yet.";
 
 fn builtin_slots() -> Vec<(&'static str, &'static str)> {
     vec![
-        ("onboarding", ONBOARDING_BODY),
-        ("protocol", PROTOCOL_BODY),
+        ("context", CONTEXT_BODY),
+        ("save", SAVE_BODY),
+        ("schedule", SCHEDULE_BODY),
+        ("graph", GRAPH_BODY),
         ("tutor", TUTOR_BODY),
-        ("contextualization", CONTEXTUALIZATION_BODY),
-        ("schedule-prompt", SCHEDULE_PROMPT_BODY),
     ]
 }
 
@@ -149,15 +149,34 @@ mod tests {
         let names: Vec<&str> = items.iter().map(QuickItem::name).collect();
         assert_eq!(
             names,
+            vec!["Builder", "context", "save", "schedule", "graph", "tutor",]
+        );
+    }
+
+    #[test]
+    fn builtins_contain_the_daily_driver_instructions() {
+        let dir = tempfile::tempdir().unwrap();
+        let items = load(dir.path());
+        let prompts: Vec<(&str, &str)> = items
+            .iter()
+            .filter_map(|item| Some((item.name(), item.body()?)))
+            .collect();
+        assert_eq!(
+            prompts,
             vec![
-                "Builder",
-                "onboarding",
-                "protocol",
-                "tutor",
-                "contextualization",
-                "schedule-prompt",
+                ("context", CONTEXT_BODY),
+                ("save", SAVE_BODY),
+                ("schedule", SCHEDULE_BODY),
+                ("graph", GRAPH_BODY),
+                ("tutor", TUTOR_BODY),
             ]
         );
+        assert!(CONTEXT_BODY.contains("recent git history, project structure"));
+        assert!(CONTEXT_BODY.contains("intelligence_get_context"));
+        assert!(SAVE_BODY.contains("intelligence_upsert"));
+        assert!(SCHEDULE_BODY.contains("calendar") && SCHEDULE_BODY.contains("scheduled_prompts"));
+        assert!(GRAPH_BODY.contains("canopy skill get canopy-graph-design"));
+        assert!(TUTOR_BODY.contains("targeted questions first"));
     }
 
     #[test]
@@ -165,23 +184,16 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let quick = crate::domain::prompts::quick_dir(dir.path());
         std::fs::create_dir_all(&quick).unwrap();
-        std::fs::write(quick.join("tutor.md"), "my tutor text").unwrap();
+        std::fs::write(quick.join("context.md"), "my context text").unwrap();
 
         let items = load(dir.path());
         let names: Vec<&str> = items.iter().map(QuickItem::name).collect();
         assert_eq!(
             names,
-            vec![
-                "Builder",
-                "onboarding",
-                "protocol",
-                "tutor",
-                "contextualization",
-                "schedule-prompt",
-            ]
+            vec!["Builder", "context", "save", "schedule", "graph", "tutor",]
         );
-        let tutor = items.iter().find(|item| item.name() == "tutor").unwrap();
-        assert_eq!(tutor.body(), Some("my tutor text"));
+        let context = items.iter().find(|item| item.name() == "context").unwrap();
+        assert_eq!(context.body(), Some("my context text"));
     }
 
     #[test]
@@ -196,16 +208,7 @@ mod tests {
         let names: Vec<&str> = items.iter().map(QuickItem::name).collect();
         assert_eq!(
             names,
-            vec![
-                "Builder",
-                "onboarding",
-                "protocol",
-                "tutor",
-                "contextualization",
-                "schedule-prompt",
-                "apple",
-                "zebra",
-            ]
+            vec!["Builder", "context", "save", "schedule", "graph", "tutor", "apple", "zebra",]
         );
     }
 
