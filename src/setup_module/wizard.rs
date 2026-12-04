@@ -2,10 +2,13 @@ use crate::db::Database;
 use crate::setup_module::daemon_service::{
     install_service_if_needed, start_daemon_if_needed, stop_daemon,
 };
-use crate::setup_module::models::{is_platform_available, Platform};
-use crate::setup_module::platform_adapter::clear_wizard_screen;
+use crate::setup_module::models::{
+    is_platform_available, load_mcp_fs_root, save_mcp_fs_root, Platform,
+};
 use crate::setup_module::registry_fetch::{fetch_registry, print_banner};
-use crate::setup_module::sync_and_skills::{run_essential_skills_step, run_sync_step};
+use crate::setup_module::sync_and_skills::{
+    run_essential_skills_step, run_sync_step, run_sync_step_with_fs_root,
+};
 use crate::setup_module::PlatformWithCli;
 use anyhow::{Context, Result};
 use inquire::{Confirm, Select};
@@ -19,8 +22,16 @@ pub enum SetupOutcome {
 }
 
 pub(crate) mod harnesses;
+mod merge_cli;
 mod rag;
+mod state;
+#[cfg(test)]
+mod state_tests;
+mod tui;
+#[cfg(test)]
+mod tui_tests;
 
+use merge_cli::merge_cli_registry_into_config;
 #[cfg(test)]
 use rag::{
     disabled_rag, local_embeddings_model_choices, local_model_label, rag_browser_starting_dir,
@@ -72,68 +83,129 @@ pub fn run_setup(force_skills: bool) -> Result<SetupOutcome> {
         .collect();
     record_registry_detection(&mut wiz, &detected);
 
-    // ── Step 2: Select platforms ─────────────────────────────────
-    // The picker lists every registry harness (installed ones
-    // pre-selected) with its status and dated free-tier fact.
-    wiz.render()?;
-    let selected = harnesses::select_platforms_interactive(&registry.platforms)?;
+    let is_tty = io::stdin().is_terminal() && io::stdout().is_terminal();
+    if !is_tty {
+        return run_setup_non_tty(
+            &mut wiz,
+            &home,
+            &canopy_dir,
+            &existing_config,
+            &registry,
+            legacy_stun,
+            force_skills,
+        );
+    }
+
+    run_setup_tty(
+        &mut wiz,
+        &home,
+        &canopy_dir,
+        &existing_config,
+        &registry,
+        legacy_stun,
+        force_skills,
+    )
+}
+
+fn run_setup_tty(
+    wiz: &mut WizardState,
+    home: &std::path::Path,
+    canopy_dir: &std::path::Path,
+    existing_config: &crate::domain::canopy_config::CanopyConfig,
+    registry: &crate::setup_module::models::RegistryRaw,
+    legacy_stun: bool,
+    force_skills: bool,
+) -> Result<SetupOutcome> {
+    let has_fs = registry
+        .canonical_servers
+        .servers
+        .contains_key("filesystem");
+    let mut server_names: Vec<String> =
+        registry.canonical_servers.servers.keys().cloned().collect();
+    server_names.sort();
+    let app = state::WizardApp::new(existing_config, &registry.platforms).with_mcp(
+        load_mcp_fs_root(home),
+        has_fs,
+        server_names,
+    );
+    let app = tui::run_wizard_tui(app)?;
+
+    let selected = app.selected_platforms(&registry.platforms);
     if selected.is_empty() {
-        explain_no_platforms_detected(&registry);
+        explain_no_platforms_detected(registry);
         return Ok(SetupOutcome::Done);
     }
-    record_platform_selection(&mut wiz, &selected);
+    record_platform_selection(wiz, &selected);
+    record_scalar_summaries(wiz, app.temp, app.announce, &app.theme);
+    record_tui_rag_summary(wiz, &app.rag);
 
-    // ── Step 2.2: Temperature unit preference ────────────────────
-    wiz.render()?;
-    let temperature_unit = select_temperature_unit(existing_config.temperature_unit)?;
-    wiz.add(format!(
-        "\x1b[32m✓\x1b[0m Temperature unit: {}",
-        match temperature_unit {
-            crate::domain::canopy_config::TemperatureUnit::Celsius => "Celsius (°C)",
-            crate::domain::canopy_config::TemperatureUnit::Fahrenheit => "Fahrenheit (°F)",
-        }
-    ));
+    if has_fs {
+        save_mcp_fs_root(home, &app.mcp_fs_root);
+    }
+    if let Some(s) = run_sync_step_with_fs_root(
+        home,
+        &selected,
+        &registry.canonical_servers,
+        &app.mcp_fs_root,
+    )? {
+        wiz.add(s);
+    }
 
-    // ── Step 2.23: Announcements opt-in ──────────────────────────
-    wiz.render()?;
-    let announcements_enabled = select_announcements(existing_config.announcements_enabled)?;
-    wiz.add(format!(
-        "\x1b[32m✓\x1b[0m Announcements: {}",
-        if announcements_enabled { "on" } else { "off" }
-    ));
-
-    // ── Step 2.25: TUI theme preference ──────────────────────────
-    wiz.render()?;
-    let theme = select_theme(&existing_config.theme)?;
-    wiz.add(format!(
-        "\x1b[32m✓\x1b[0m Theme: {}",
-        match theme.as_str() {
-            "modern" => THEME_OPTION_MODERN,
-            _ => THEME_OPTION_CLASSIC,
-        }
-    ));
-
-    // ── Step 2.3: RAG configuration ──────────────────────────────
-    let (embeddings_model, similarity_threshold, rag_personal_dirs, rag_max_file_mb) =
-        record_rag_step(&mut wiz, &existing_config, &canopy_dir)?;
-
-    // ── Step 3: Install MCP servers + show matrix ───────────────
-    record_sync_step(&mut wiz, &home, &selected, &registry)?;
-
-    // ── Step 4: Save CLI configuration ──────────────────────────
     let (platforms_with_cli, cli_registry) =
-        prepare_cli_registry_dirs(&selected, &canopy_dir, &rag_personal_dirs)?;
-
-    // ── Step 5: Essential Skills ─────────────────────────────────
-    record_skills_step(&mut wiz, &home, &selected, force_skills)?;
-
-    // ── Step 6: Daemon + service ────────────────────────────────
-    record_daemon_service_steps(&mut wiz)?;
-
-    // ── Save unified config ──────────────────────────────────────
+        prepare_cli_registry_dirs(&selected, canopy_dir, &app.rag.rag_personal_dirs)?;
+    record_skills_step(wiz, home, &selected, force_skills)?;
+    record_daemon_service_steps(wiz)?;
     record_config_and_summary(
-        &mut wiz,
-        &canopy_dir,
+        wiz,
+        canopy_dir,
+        WizardAnswers {
+            temperature_unit: app.temp,
+            announcements_enabled: app.announce,
+            theme: app.theme,
+            embeddings_model: app.rag.embeddings_model,
+            similarity_threshold: app.rag.similarity_threshold,
+            rag_personal_dirs: app.rag.rag_personal_dirs,
+            rag_max_file_mb: app.rag.rag_max_file_mb,
+        },
+        &platforms_with_cli,
+        &cli_registry,
+    )?;
+    maybe_print_stun_notice(legacy_stun);
+    Ok(resolve_open_tui_answer(app.open_tui, &mut io::stdout()))
+}
+
+fn run_setup_non_tty(
+    wiz: &mut WizardState,
+    home: &std::path::Path,
+    canopy_dir: &std::path::Path,
+    existing_config: &crate::domain::canopy_config::CanopyConfig,
+    registry: &crate::setup_module::models::RegistryRaw,
+    legacy_stun: bool,
+    force_skills: bool,
+) -> Result<SetupOutcome> {
+    let selected = harnesses::select_platforms_interactive(&registry.platforms)?;
+    if selected.is_empty() {
+        explain_no_platforms_detected(registry);
+        return Ok(SetupOutcome::Done);
+    }
+    record_platform_selection(wiz, &selected);
+
+    let temperature_unit = select_temperature_unit(existing_config.temperature_unit)?;
+    let announcements_enabled = select_announcements(existing_config.announcements_enabled)?;
+    let theme = select_theme(&existing_config.theme)?;
+    record_scalar_summaries(wiz, temperature_unit, announcements_enabled, &theme);
+
+    let (embeddings_model, similarity_threshold, rag_personal_dirs, rag_max_file_mb) =
+        record_rag_step(wiz, existing_config, canopy_dir)?;
+
+    record_sync_step(wiz, home, &selected, registry)?;
+    let (platforms_with_cli, cli_registry) =
+        prepare_cli_registry_dirs(&selected, canopy_dir, &rag_personal_dirs)?;
+    record_skills_step(wiz, home, &selected, force_skills)?;
+    record_daemon_service_steps(wiz)?;
+    record_config_and_summary(
+        wiz,
+        canopy_dir,
         WizardAnswers {
             temperature_unit,
             announcements_enabled,
@@ -147,15 +219,55 @@ pub fn run_setup(force_skills: bool) -> Result<SetupOutcome> {
         &cli_registry,
     )?;
     maybe_print_stun_notice(legacy_stun);
-
     prompt_open_tui()
 }
 
-/// Clear the screen, print the banner, and fetch the platform registry —
+fn record_scalar_summaries(
+    wiz: &mut WizardState,
+    temperature_unit: crate::domain::canopy_config::TemperatureUnit,
+    announcements_enabled: bool,
+    theme: &str,
+) {
+    wiz.add(format!(
+        "\x1b[32m✓\x1b[0m Temperature unit: {}",
+        match temperature_unit {
+            crate::domain::canopy_config::TemperatureUnit::Celsius => "Celsius (°C)",
+            crate::domain::canopy_config::TemperatureUnit::Fahrenheit => "Fahrenheit (°F)",
+        }
+    ));
+    wiz.add(format!(
+        "\x1b[32m✓\x1b[0m Announcements: {}",
+        if announcements_enabled { "on" } else { "off" }
+    ));
+    wiz.add(format!(
+        "\x1b[32m✓\x1b[0m Theme: {}",
+        match theme {
+            "modern" => THEME_OPTION_MODERN,
+            _ => THEME_OPTION_CLASSIC,
+        }
+    ));
+}
+
+fn record_tui_rag_summary(wiz: &mut WizardState, rag: &rag::RagState) {
+    if rag.disabled_reason.is_some() {
+        print_local_embeddings_unavailable();
+        wiz.add("\x1b[90m–\x1b[0m RAG: disabled (build lacks local-embeddings support)".into());
+    } else if rag.embeddings_model.is_empty() {
+        wiz.add("\x1b[90m–\x1b[0m RAG: disabled".into());
+    } else {
+        wiz.add(format!(
+            "\x1b[32m✓\x1b[0m RAG: {} ({} dir(s), {} MB limit)",
+            rag.embeddings_model,
+            rag.rag_personal_dirs.len(),
+            rag.rag_max_file_mb
+        ));
+    }
+}
+
+/// Print the banner and fetch the platform registry —
 /// the setup wizard's step 1. The detection pass itself stays in
 /// `run_setup` so each platform is probed exactly once.
 fn fetch_registry_step() -> Result<crate::setup_module::models::RegistryRaw> {
-    clear_wizard_screen()?;
     print_banner();
     print!("  Fetching platform registry... ");
     io::stdout().flush()?;
@@ -245,7 +357,6 @@ fn record_rag_step(
     existing_config: &crate::domain::canopy_config::CanopyConfig,
     canopy_dir: &std::path::Path,
 ) -> Result<(String, f32, Vec<String>, u32)> {
-    wiz.render()?;
     let rag_previously_configured = !existing_config.embeddings_model.is_empty();
 
     if rag_previously_configured && rag_keep_current_configuration(existing_config)? {
@@ -285,7 +396,7 @@ fn record_sync_step(
     registry: &crate::setup_module::models::RegistryRaw,
 ) -> Result<()> {
     if !selected.is_empty() {
-        let sync_summary = run_sync_step(wiz, home, selected, &registry.canonical_servers)?;
+        let sync_summary = run_sync_step(home, selected, &registry.canonical_servers)?;
         if let Some(s) = sync_summary {
             wiz.add(s);
         }
@@ -323,7 +434,6 @@ fn record_skills_step(
     selected: &[&Platform],
     force_skills: bool,
 ) -> Result<()> {
-    wiz.render()?;
     let skills_step = run_essential_skills_step(home, selected, force_skills);
     wiz.add(skills_step);
     Ok(())
@@ -332,8 +442,6 @@ fn record_skills_step(
 /// Restart the daemon (always, so new MCP configs land) and install the
 /// service if needed, recording both outcomes on the wizard.
 fn record_daemon_service_steps(wiz: &mut WizardState) -> Result<()> {
-    wiz.render()?;
-
     // Always restart daemon to pick up new MCP configs
     let _ = stop_daemon();
     let daemon_msg = match start_daemon_if_needed() {
@@ -454,7 +562,9 @@ fn record_config_and_summary(
     }
 
     // ── Final summary ───────────────────────────────────────────
-    wiz.render()?;
+    for step in &wiz.steps {
+        println!("  {step}");
+    }
     println!("  \x1b[1;32m✅ Setup complete! canopy is ready.\x1b[0m");
     println!("  Run \x1b[1mcanopy\x1b[0m or \x1b[1mcanopy tui\x1b[0m to launch the interface.");
     println!();
@@ -488,104 +598,7 @@ fn print_local_embeddings_unavailable() {
     println!();
 }
 
-/// Merge the registry's detected CLIs into `config.clis` through the same
-/// per-field three-way merge `apply_registry_refresh` uses (CB58), instead
-/// of replacing the whole list outright. A key present locally and absent
-/// from the registry survives.
-///
-/// `infra_retry_limit`, `infra_crash_max_seconds` and `infra_backoff_seconds`
-/// are canopy-side settings the registry never publishes. The generic
-/// per-field merge cannot tell "the registry doesn't own this field" apart
-/// from "the registry wants it unset" when there is no baseline yet for a
-/// CLI (first-ever refresh: `merge_cli_fields` treats every field as
-/// user-untouched and adopts the registry's `null` outright) -- getting that
-/// wrong here is the exact CB58 incident (`infra_retry_limit = 0` silently
-/// dropped). So these three fields are restored to their pre-merge local
-/// value unconditionally, after the generic merge runs, regardless of
-/// baseline state.
-///
-/// Returns the registry-owned fields that actually changed
-/// (`"{cli_name}.{field}"`), with any `infra_*` entries stripped back out
-/// since those never really changed -- for the wizard's own-run summary.
-/// Silence is the failure mode this fixes.
-fn merge_cli_registry_into_config(
-    config: &mut crate::domain::canopy_config::CanopyConfig,
-    cli_registry: &crate::domain::cli_config::CliRegistry,
-    platforms_with_cli: &[PlatformWithCli],
-    baseline: Option<&crate::domain::registry_baseline::RegistryBaseline>,
-    referenced: &std::collections::HashSet<String>,
-) -> Vec<String> {
-    let registry_by_name: std::collections::HashMap<String, crate::domain::cli_config::CliConfig> =
-        cli_registry
-            .available_clis
-            .iter()
-            .map(|c| (c.name.clone(), c.clone()))
-            .collect();
-
-    let mut changed_fields: Vec<String> = Vec::new();
-
-    for existing in config.clis.iter_mut() {
-        if let Some(registry_cli) = registry_by_name.get(&existing.name) {
-            let baseline_cli = baseline.and_then(|b| b.get(&existing.name));
-            let name = existing.name.clone();
-            let pre_merge_infra_retry_limit = existing.infra_retry_limit;
-            let pre_merge_infra_crash_max_seconds = existing.infra_crash_max_seconds;
-            let pre_merge_infra_backoff_seconds = existing.infra_backoff_seconds;
-
-            let mut merged = crate::setup_module::registry_fetch::merge_cli_fields(
-                existing,
-                baseline_cli,
-                registry_cli,
-                &name,
-                &mut changed_fields,
-                &mut Vec::new(),
-            );
-
-            // CM30 settings: canopy-side only, never registry-owned. Restore
-            // regardless of what the generic merge just did.
-            merged.infra_retry_limit = pre_merge_infra_retry_limit;
-            merged.infra_crash_max_seconds = pre_merge_infra_crash_max_seconds;
-            merged.infra_backoff_seconds = pre_merge_infra_backoff_seconds;
-            changed_fields.retain(|f| {
-                f != &format!("{name}.infra_retry_limit")
-                    && f != &format!("{name}.infra_crash_max_seconds")
-                    && f != &format!("{name}.infra_backoff_seconds")
-            });
-
-            *existing = merged;
-        }
-    }
-
-    // Remove CLIs only when the registry explicitly knows the platform AND
-    // the binary is confirmed missing -- same rule `apply_registry_refresh`
-    // uses, so a manually-added CLI the registry has never heard of is kept.
-    // An explicit setup run prunes on one sighting (no grace gate), except
-    // harnesses something still references.
-    let known_names: std::collections::HashSet<String> = platforms_with_cli
-        .iter()
-        .filter_map(|p| p.cli.as_ref().map(|c| c.name.clone()))
-        .collect();
-    config.clis.retain(|c| {
-        if !known_names.contains(&c.name) || referenced.contains(c.name.as_str()) {
-            return true;
-        }
-        c.is_installed()
-    });
-
-    // Add newly detected CLIs that aren't already in config.
-    let existing_names: std::collections::HashSet<String> =
-        config.clis.iter().map(|c| c.name.clone()).collect();
-    for cli in cli_registry.available_clis.iter().cloned() {
-        if !existing_names.contains(&cli.name) {
-            config.clis.push(cli);
-        }
-    }
-
-    changed_fields
-}
-
-/// Tracks completed wizard steps so we can re-render a clean summary
-/// after clearing the screen between interactive phases.
+/// Tracks completed wizard steps for the final summary.
 pub(crate) struct WizardState {
     steps: Vec<String>,
 }
@@ -598,26 +611,16 @@ impl WizardState {
     fn add(&mut self, summary: String) {
         self.steps.push(summary);
     }
-
-    /// Clear screen → banner → all completed step summaries.
-    pub(crate) fn render(&self) -> Result<()> {
-        clear_wizard_screen()?;
-        print_banner();
-        for step in &self.steps {
-            println!("  {step}");
-        }
-        if !self.steps.is_empty() {
-            println!();
-        }
-        Ok(())
-    }
 }
 
 fn should_prompt_open_tui(is_tty: bool) -> bool {
     is_tty
 }
 
-fn resolve_open_tui_answer(open_tui: bool, out: &mut impl Write) -> SetupOutcome {
+pub(in crate::setup_module::wizard) fn resolve_open_tui_answer(
+    open_tui: bool,
+    out: &mut impl Write,
+) -> SetupOutcome {
     if open_tui {
         SetupOutcome::LaunchTui
     } else {
@@ -639,7 +642,7 @@ fn prompt_open_tui() -> Result<SetupOutcome> {
     Ok(resolve_open_tui_answer(open_tui, &mut io::stdout()))
 }
 
-fn temperature_unit_starting_cursor(
+pub(in crate::setup_module::wizard) fn temperature_unit_starting_cursor(
     existing: crate::domain::canopy_config::TemperatureUnit,
 ) -> usize {
     match existing {
@@ -664,20 +667,21 @@ fn select_temperature_unit(
     })
 }
 
-fn announcements_default(saved: bool) -> bool {
+pub(in crate::setup_module::wizard) fn announcements_default(saved: bool) -> bool {
     saved
 }
+
+pub(in crate::setup_module::wizard) const ANNOUNCEMENTS_PROMPT: &str =
+    "Receive UniverLab announcements (opens a connection to announcements.univerlab.org)?";
 
 /// Ask whether announcements are wanted (defaulting to the saved value).
 /// The answer is always written as `announcements_enabled`, so every
 /// configured config holds the key.
 fn select_announcements(saved: bool) -> Result<bool> {
-    let answer = Confirm::new(
-        "Receive UniverLab announcements (opens a connection to announcements.univerlab.org)?",
-    )
-    .with_default(announcements_default(saved))
-    .prompt()
-    .map_err(|e| anyhow::anyhow!("Announcements selection cancelled: {}", e))?;
+    let answer = Confirm::new(ANNOUNCEMENTS_PROMPT)
+        .with_default(announcements_default(saved))
+        .prompt()
+        .map_err(|e| anyhow::anyhow!("Announcements selection cancelled: {}", e))?;
     Ok(answer)
 }
 
@@ -689,8 +693,8 @@ fn announcements_edit(answer: bool) -> (&'static str, Option<toml_edit::Value>) 
     )
 }
 
-const THEME_OPTION_CLASSIC: &str = "Classic (bordered)";
-const THEME_OPTION_MODERN: &str = "Modern (borderless)";
+pub(in crate::setup_module::wizard) const THEME_OPTION_CLASSIC: &str = "Classic (bordered)";
+pub(in crate::setup_module::wizard) const THEME_OPTION_MODERN: &str = "Modern (borderless)";
 
 fn select_theme(current: &str) -> Result<String> {
     let options = vec![THEME_OPTION_CLASSIC, THEME_OPTION_MODERN];
@@ -709,7 +713,7 @@ fn select_theme(current: &str) -> Result<String> {
 
 /// Map a `select_theme` menu label to the `CanopyConfig::theme` value.
 /// Pure so it's testable without an interactive prompt.
-fn theme_choice_to_config_value(selected: &str) -> String {
+pub(in crate::setup_module::wizard) fn theme_choice_to_config_value(selected: &str) -> String {
     if selected == THEME_OPTION_MODERN {
         "modern".to_string()
     } else {
@@ -948,16 +952,6 @@ mod tests {
         assert_eq!(wiz.steps.len(), 2);
         assert_eq!(wiz.steps[0], "step 1");
         assert_eq!(wiz.steps[1], "step 2");
-    }
-
-    #[test]
-    fn wizard_state_render_returns_ok() {
-        // render() calls clear_wizard_screen() which does I/O, but we test
-        // that the function at least constructs without panic.
-        let wiz = WizardState::new();
-        // This may fail in headless CI (no terminal), but the test compiles
-        // and demonstrates the function is reachable.
-        let _ = wiz.render();
     }
 
     #[test]

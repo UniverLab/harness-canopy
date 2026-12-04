@@ -7,7 +7,6 @@ use crate::setup_module::models::{
 };
 use anyhow::Result;
 use std::collections::BTreeSet;
-use std::io::{self, Write};
 use std::path::Path;
 
 type JsonMap = serde_json::Map<String, serde_json::Value>;
@@ -386,12 +385,6 @@ pub(crate) fn print_mcp_matrix(all_configs: &[crate::config::PlatformMcpConfig])
     print_platform_list(all_configs);
 }
 
-pub(crate) fn clear_wizard_screen() -> Result<()> {
-    print!("\x1b[2J\x1b[H");
-    io::stdout().flush()?;
-    Ok(())
-}
-
 // ── Output ───────────────────────────────────────────────────────────────────
 
 pub(crate) fn apply_upsert_to_platform(
@@ -515,13 +508,23 @@ pub(crate) fn run_install_our_servers(
     canonical: &CanonicalServers,
 ) -> Result<()> {
     let fs_dir = resolve_filesystem_root(home, canonical);
+    run_install_our_servers_with_fs_root(home, selected, canonical, &fs_dir)
+}
+
+/// Install/update canonical MCP servers using a pre-selected filesystem root.
+pub(crate) fn run_install_our_servers_with_fs_root(
+    home: &Path,
+    selected: &[&Platform],
+    canonical: &CanonicalServers,
+    fs_dir: &str,
+) -> Result<()> {
     let home_str = home.to_string_lossy().to_string();
 
     for platform in selected {
         let config_path = resolve_config_path(home, &platform.config_path);
         ensure_platform_config_exists(&config_path, platform);
         remove_deprecated_platform_keys(&config_path, platform);
-        write_canonical_servers(platform, &config_path, canonical, &home_str, &fs_dir);
+        write_canonical_servers(platform, &config_path, canonical, &home_str, fs_dir);
     }
 
     Ok(())

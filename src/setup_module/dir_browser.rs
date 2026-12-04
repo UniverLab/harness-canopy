@@ -379,6 +379,116 @@ fn list_subdirs(path: &std::path::Path) -> Vec<String> {
     dirs
 }
 
+/// Pure, TTY-free directory browser state shared by interactive wizard views.
+#[derive(Debug, Clone)]
+pub(crate) struct DirBrowserState {
+    pub(crate) current: std::path::PathBuf,
+    pub(crate) cursor: usize,
+    pub(crate) filter: String,
+    pub(crate) selected: std::collections::HashSet<String>,
+    pub(crate) subdirs: Vec<String>,
+}
+
+impl DirBrowserState {
+    /// Resolve `start_dir` (falling back to parent or home) and load subdirs.
+    pub(crate) fn new(start_dir: &str, pre_selected: std::collections::HashSet<String>) -> Self {
+        let mut current = std::path::PathBuf::from(start_dir);
+        if !current.is_dir() {
+            current = current
+                .parent()
+                .filter(|p| p.is_dir())
+                .map(std::path::Path::to_path_buf)
+                .unwrap_or_else(|| {
+                    dirs::home_dir().unwrap_or_else(|| std::path::PathBuf::from("/"))
+                });
+        }
+        let mut state = Self {
+            current,
+            cursor: 0,
+            filter: String::new(),
+            selected: pre_selected,
+            subdirs: Vec::new(),
+        };
+        state.refresh();
+        state
+    }
+
+    pub(crate) fn refresh(&mut self) {
+        self.subdirs = filter_subdirs_from(&self.current, &self.filter);
+        adjust_cursor_bounds(&mut self.cursor, self.subdirs.len());
+    }
+
+    pub(crate) fn move_up(&mut self) {
+        self.cursor = self.cursor.saturating_sub(1);
+    }
+
+    pub(crate) fn move_down(&mut self) {
+        if !self.subdirs.is_empty() && self.cursor + 1 < self.subdirs.len() {
+            self.cursor += 1;
+        }
+    }
+
+    pub(crate) fn enter_dir(&mut self) {
+        if let Some(name) = self.subdirs.get(self.cursor) {
+            self.current = self.current.join(name);
+            self.cursor = 0;
+            self.filter.clear();
+            self.refresh();
+        }
+    }
+
+    pub(crate) fn go_up(&mut self) {
+        if let Some(parent) = self.current.parent() {
+            self.current = parent.to_path_buf();
+            self.cursor = 0;
+            self.filter.clear();
+            self.refresh();
+        }
+    }
+
+    pub(crate) fn toggle_mark(&mut self) {
+        if !self.filter.is_empty() {
+            return;
+        }
+        if let Some(name) = self.subdirs.get(self.cursor) {
+            let full_path = self.current.join(name).to_string_lossy().to_string();
+            if !self.selected.remove(&full_path) {
+                self.selected.insert(full_path);
+            }
+        }
+    }
+
+    pub(crate) fn push_filter(&mut self, c: char) {
+        if !c.is_control() && self.filter.len() < 50 {
+            self.filter.push(c);
+            self.cursor = 0;
+            self.refresh();
+        }
+    }
+
+    pub(crate) fn pop_filter(&mut self) {
+        self.filter.pop();
+        self.cursor = 0;
+        self.refresh();
+    }
+
+    pub(crate) fn clear_filter(&mut self) {
+        self.filter.clear();
+        self.cursor = 0;
+        self.refresh();
+    }
+
+    pub(crate) fn selected_sorted(&self) -> Vec<String> {
+        let mut dirs: Vec<String> = self.selected.iter().cloned().collect();
+        dirs.sort();
+        dirs
+    }
+
+    pub(crate) fn current_path_string(&self) -> String {
+        self.current.to_string_lossy().to_string()
+    }
+}
+
 pub(crate) fn browse_directory(start_dir: &str) -> String {
     use ratatui::crossterm::event::{read, Event, KeyEventKind};
     use ratatui::crossterm::terminal::{disable_raw_mode, enable_raw_mode};

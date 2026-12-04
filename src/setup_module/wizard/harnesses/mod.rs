@@ -26,24 +26,24 @@ use std::path::Path;
 
 /// Rows shown at once; the frame always prints this many row lines so the
 /// redraw cursor math stays fixed while filtering.
-const VISIBLE_ROWS: usize = 12;
+pub(in crate::setup_module::wizard) const VISIBLE_ROWS: usize = 12;
 /// Header lines (title, help, filter) plus the footer line.
 const CHROME_ROWS: usize = 4;
 
 /// Picker state; `entries` is the current display order, `registry_names`
 /// the registry order used to restore it and to map back to `platforms`.
-struct PickerState {
-    entries: Vec<HarnessEntry>,
+pub(in crate::setup_module::wizard) struct PickerState {
+    pub(in crate::setup_module::wizard) entries: Vec<HarnessEntry>,
     registry_names: Vec<String>,
-    free_first: bool,
-    cursor: usize,
-    selected: HashSet<String>,
-    filter: String,
-    filtering: bool,
-    scroll: usize,
-    install_notes: HashMap<String, String>,
+    pub(in crate::setup_module::wizard) free_first: bool,
+    pub(in crate::setup_module::wizard) cursor: usize,
+    pub(in crate::setup_module::wizard) selected: HashSet<String>,
+    pub(in crate::setup_module::wizard) filter: String,
+    pub(in crate::setup_module::wizard) filtering: bool,
+    pub(in crate::setup_module::wizard) scroll: usize,
+    pub(in crate::setup_module::wizard) install_notes: HashMap<String, String>,
     last_failure_tail: Vec<String>,
-    login_status: HashMap<String, LoginStatus>,
+    pub(in crate::setup_module::wizard) login_status: HashMap<String, LoginStatus>,
     login_check_rx: Option<std::sync::mpsc::Receiver<Vec<(String, LoginStatus)>>>,
 }
 
@@ -68,7 +68,10 @@ pub(crate) fn select_platforms_interactive(platforms: &[Platform]) -> Result<Vec
 }
 
 /// Selected platforms in registry order.
-fn selected_platforms<'a>(platforms: &'a [Platform], state: &PickerState) -> Vec<&'a Platform> {
+pub(in crate::setup_module::wizard) fn selected_platforms<'a>(
+    platforms: &'a [Platform],
+    state: &PickerState,
+) -> Vec<&'a Platform> {
     platforms
         .iter()
         .filter(|p| state.selected.contains(&p.name))
@@ -77,15 +80,24 @@ fn selected_platforms<'a>(platforms: &'a [Platform], state: &PickerState) -> Vec
 
 impl PickerState {
     /// Collect entries and pre-select every installed harness.
-    fn new(platforms: &[Platform]) -> Self {
+    pub(in crate::setup_module::wizard) fn new(platforms: &[Platform]) -> Self {
         let entries = collect_harnesses(platforms);
+        let login_check_rx = spawn_login_checks(&entries);
+        let mut state = Self::from_entries_offline(entries);
+        state.login_check_rx = Some(login_check_rx);
+        state
+    }
+
+    /// Build picker state from pre-collected entries without spawning check threads.
+    pub(in crate::setup_module::wizard) fn from_entries_offline(
+        entries: Vec<HarnessEntry>,
+    ) -> Self {
         let selected: HashSet<String> = entries
             .iter()
             .filter(|e| e.status != HarnessInstallStatus::NotInstalled)
             .map(|e| e.platform.name.clone())
             .collect();
         let registry_names: Vec<String> = entries.iter().map(|e| e.platform.name.clone()).collect();
-        let login_check_rx = spawn_login_checks(&entries);
         Self {
             entries,
             registry_names,
@@ -98,16 +110,100 @@ impl PickerState {
             install_notes: HashMap::new(),
             last_failure_tail: Vec::new(),
             login_status: HashMap::new(),
-            login_check_rx: Some(login_check_rx),
+            login_check_rx: None,
         }
     }
 
     /// Display positions passing the current filter, via the shared helper.
-    fn visible(&self) -> Vec<usize> {
+    pub(in crate::setup_module::wizard) fn visible(&self) -> Vec<usize> {
         filter_harnesses(&self.entries, &self.filter)
             .into_iter()
             .map(|entry| self.position(entry))
             .collect()
+    }
+
+    pub(in crate::setup_module::wizard) fn move_up(&mut self) {
+        self.cursor = self.cursor.saturating_sub(1);
+    }
+
+    pub(in crate::setup_module::wizard) fn move_down(&mut self) {
+        let rows = self.visible();
+        if !rows.is_empty() {
+            self.cursor = (self.cursor + 1).min(rows.len() - 1);
+        }
+        self.clamp_cursor(&rows);
+    }
+
+    pub(in crate::setup_module::wizard) fn toggle_cursor(&mut self) {
+        let rows = self.visible();
+        toggle_installed(self, &rows);
+    }
+
+    pub(in crate::setup_module::wizard) fn toggle_free_first(&mut self) {
+        self.free_first = !self.free_first;
+        self.apply_order();
+    }
+
+    pub(in crate::setup_module::wizard) fn can_install_cursor(&self) -> bool {
+        let rows = self.visible();
+        rows.get(self.cursor)
+            .and_then(|pos| self.entries.get(*pos))
+            .is_some_and(|e| e.status == HarnessInstallStatus::NotInstalled)
+    }
+
+    pub(in crate::setup_module::wizard) fn can_login_or_retry_cursor(&self) -> bool {
+        let rows = self.visible();
+        can_login_selected(self, &rows) || can_retry_selected(self, &rows)
+    }
+
+    pub(in crate::setup_module::wizard) fn finish_filter(&mut self, clear: bool) {
+        if clear {
+            self.filter.clear();
+        }
+        self.filtering = false;
+        reset_view(self);
+    }
+
+    pub(in crate::setup_module::wizard) fn pop_filter(&mut self) {
+        self.filter.pop();
+        reset_view(self);
+    }
+
+    pub(in crate::setup_module::wizard) fn push_filter(&mut self, c: char) {
+        if !c.is_control() && self.filter.len() < 50 {
+            self.filter.push(c);
+            reset_view(self);
+        }
+    }
+
+    pub(in crate::setup_module::wizard) fn apply_wizard_key(
+        &mut self,
+        code: crate::setup_module::wizard::state::KeyCode,
+    ) -> crate::setup_module::wizard::state::AppOutcome {
+        use crate::setup_module::wizard::state::{AppOutcome, KeyCode};
+        if self.filtering {
+            match code {
+                KeyCode::Enter => self.finish_filter(false),
+                KeyCode::Esc => self.finish_filter(true),
+                KeyCode::Backspace => self.pop_filter(),
+                KeyCode::Char(c) => self.push_filter(c),
+                _ => {}
+            }
+            return AppOutcome::Continue;
+        }
+        match code {
+            KeyCode::Up => self.move_up(),
+            KeyCode::Down => self.move_down(),
+            KeyCode::Space => self.toggle_cursor(),
+            KeyCode::Char('f') => self.toggle_free_first(),
+            KeyCode::Char('/') => self.filtering = true,
+            KeyCode::Char('i') if self.can_install_cursor() => return AppOutcome::InstallPlatform,
+            KeyCode::Char('l' | 'r') if self.can_login_or_retry_cursor() => {
+                return AppOutcome::LoginPlatform;
+            }
+            _ => {}
+        }
+        AppOutcome::Continue
     }
 
     /// Display position of one entry reference.
@@ -135,7 +231,7 @@ impl PickerState {
     }
 
     /// Clamp the cursor into the visible rows and keep it on screen.
-    fn clamp_cursor(&mut self, rows: &[usize]) {
+    pub(in crate::setup_module::wizard) fn clamp_cursor(&mut self, rows: &[usize]) {
         if rows.is_empty() {
             self.cursor = 0;
             self.scroll = 0;
@@ -171,7 +267,7 @@ fn spawn_login_checks(
 }
 
 /// Apply any completed background login check results.
-fn poll_login_checks(state: &mut PickerState) {
+pub(in crate::setup_module::wizard) fn poll_login_checks(state: &mut PickerState) {
     let Some(rx) = state.login_check_rx.as_ref() else {
         return;
     };
@@ -382,7 +478,10 @@ fn can_retry_selected(state: &PickerState, rows: &[usize]) -> bool {
 
 /// Prompt and run the vendor installer for the cursor row when eligible.
 /// `--yes` never skips confirmation in the interactive harness list.
-fn handle_install_selected(state: &mut PickerState, rows: &[usize]) {
+pub(in crate::setup_module::wizard) fn handle_install_selected(
+    state: &mut PickerState,
+    rows: &[usize],
+) {
     let home = dirs::home_dir();
     let path_env = std::env::var("PATH").unwrap_or_default();
     let Some(entry_pos) = rows.get(state.cursor).copied() else {
@@ -404,7 +503,10 @@ fn handle_install_selected(state: &mut PickerState, rows: &[usize]) {
 }
 
 /// Run the vendor login flow for the cursor row.
-fn handle_login_selected(state: &mut PickerState, rows: &[usize]) {
+pub(in crate::setup_module::wizard) fn handle_login_selected(
+    state: &mut PickerState,
+    rows: &[usize],
+) {
     let home = dirs::home_dir();
     let Some(entry_pos) = rows.get(state.cursor).copied() else {
         return;
@@ -598,8 +700,12 @@ fn render_rows(state: &PickerState, rows: &[usize]) {
     }
 }
 
-/// One harness row: checkbox, name, status, free-tier label, login state.
-fn render_row(state: &PickerState, entry_pos: usize, cursor_here: bool) {
+/// Format one harness row: checkbox, name, status, free-tier label, login state.
+pub(in crate::setup_module::wizard) fn format_picker_row(
+    state: &PickerState,
+    entry_pos: usize,
+    home: Option<&Path>,
+) -> String {
     let entry = &state.entries[entry_pos];
     let checkbox = if state.selected.contains(&entry.platform.name) {
         "[x]"
@@ -617,7 +723,7 @@ fn render_row(state: &PickerState, entry_pos: usize, cursor_here: bool) {
         format_free_tier_label(&entry.platform)
     );
     if entry.status == HarnessInstallStatus::NotInstalled {
-        if let Some(hint) = format_row_install_hint(entry, dirs::home_dir().as_deref()) {
+        if let Some(hint) = format_row_install_hint(entry, home) {
             text.push_str(&format!(" | {hint}"));
         }
         text.push_str(&format!(" | {}", format_login_label(&entry.platform, None)));
@@ -631,16 +737,23 @@ fn render_row(state: &PickerState, entry_pos: usize, cursor_here: bool) {
             format_login_label(&entry.platform, login_status)
         ));
         if entry.platform.login_command.is_some() {
-            if matches!(login_status, Some(LoginStatus::NotAuthenticated)) {
-                text.push_str(" | r retry");
+            let hint = if matches!(login_status, Some(LoginStatus::NotAuthenticated)) {
+                "r retry"
             } else {
-                text.push_str(" | l login");
-            }
+                "l login"
+            };
+            text.push_str(&format!(" | {hint}"));
         }
     }
     if let Some(note) = state.install_notes.get(&entry.platform.name) {
         text.push_str(&format!(" | {note}"));
     }
+    text
+}
+
+/// One harness row: checkbox, name, status, free-tier label, login state.
+fn render_row(state: &PickerState, entry_pos: usize, cursor_here: bool) {
+    let text = format_picker_row(state, entry_pos, dirs::home_dir().as_deref());
     if cursor_here {
         print!("\r\x1b[2K\x1b[1m> {text}\x1b[0m\r\n");
     } else {
@@ -649,7 +762,10 @@ fn render_row(state: &PickerState, entry_pos: usize, cursor_here: bool) {
 }
 
 /// Status hint shown on a `NotInstalled` row for installation availability.
-fn format_row_install_hint(entry: &HarnessEntry, home: Option<&Path>) -> Option<String> {
+pub(in crate::setup_module::wizard) fn format_row_install_hint(
+    entry: &HarnessEntry,
+    home: Option<&Path>,
+) -> Option<String> {
     let platform = match home {
         Some(h) => match resolve_approved_platform(&h.join(".canopy"), &entry.platform) {
             Ok(p) => p,

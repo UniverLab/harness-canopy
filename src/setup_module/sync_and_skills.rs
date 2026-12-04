@@ -2,14 +2,13 @@ use crate::setup_module::mcp_migrate::{migrate_canopy_entries, MigrationOutcome}
 use crate::setup_module::models::{resolve_config_path, CanonicalServers, Platform};
 use crate::setup_module::platform_adapter::{
     extract_all_mcp_configs, print_mcp_matrix, run_install_our_servers,
+    run_install_our_servers_with_fs_root,
 };
-use crate::setup_module::wizard::WizardState;
 use anyhow::Result;
 use std::path::Path;
 
 /// Run the interactive MCP setup/management step.
 pub(crate) fn run_sync_step(
-    wiz: &mut WizardState,
     home: &Path,
     selected: &[&Platform],
     canonical: &CanonicalServers,
@@ -18,12 +17,29 @@ pub(crate) fn run_sync_step(
         return Ok(None);
     }
 
-    wiz.render()?;
     println!("  \x1b[1mMCP Manager\x1b[0m");
     println!("  ─────────────────────────────────────────────");
     println!();
 
     run_install_our_servers(home, selected, canonical)?;
+    finish_sync_step(home, selected)
+}
+
+/// Run the MCP setup step with a pre-selected filesystem root (used after the TUI wizard).
+pub(crate) fn run_sync_step_with_fs_root(
+    home: &Path,
+    selected: &[&Platform],
+    canonical: &CanonicalServers,
+    fs_dir: &str,
+) -> Result<Option<String>> {
+    if selected.is_empty() {
+        return Ok(None);
+    }
+    run_install_our_servers_with_fs_root(home, selected, canonical, fs_dir)?;
+    finish_sync_step(home, selected)
+}
+
+fn finish_sync_step(home: &Path, selected: &[&Platform]) -> Result<Option<String>> {
     report_migration_results(home, selected);
 
     let all_configs = extract_all_mcp_configs(home, selected);

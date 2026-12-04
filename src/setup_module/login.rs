@@ -222,10 +222,10 @@ pub(crate) fn run_login_pty(command: &str) -> LoginRun {
     }
 }
 
-struct RawModeGuard(bool);
+pub(crate) struct RawModeGuard(bool);
 
 impl RawModeGuard {
-    fn enter() -> Self {
+    pub(crate) fn enter() -> Self {
         let ok = ratatui::crossterm::terminal::enable_raw_mode().is_ok();
         Self(ok)
     }
