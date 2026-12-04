@@ -12,7 +12,9 @@ use super::{
 };
 use crate::application::ports::AgentRepository;
 use crate::tui::app::dialog::launchpad::{LaunchpadChoice, LaunchpadDialog};
-use crate::tui::app::dialog::new_agent::{BackgroundTrigger, NewAgentDialog, NewTaskType};
+use crate::tui::app::dialog::new_agent::{
+    BackgroundTrigger, NewAgentDialog, NewTaskMode, NewTaskType,
+};
 use crate::tui::app::types::App;
 
 impl App {
@@ -288,7 +290,7 @@ impl App {
         let cli = dialog.selected_cli();
         self.record_cli_usage(cli.as_str());
 
-        let dir = if dialog.sandbox_mode {
+        let dir = if dialog.sandbox_mode && !matches!(dialog.task_mode, NewTaskMode::Resume) {
             let protocol = crate::domain::sandbox::canopy_protocol_block();
             let workdir = dialog.working_dir.clone();
             let cli_name = cli.as_str().to_string();

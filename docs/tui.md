@@ -12,34 +12,37 @@ time.
 
 ## Creating agents
 
-`Ctrl+N` / `n` opens the **NewAgentDialog**, a three-step flow where each
-step preselects last time's choices, so the usual launch is a few `Enter`
-presses:
+`Ctrl+N` / `n` opens the **NewAgentDialog** (`New Session`), a single unified
+launch dialog that preselects last time's choices and shares the same
+frame, working-directory picker, and keyboard/mouse flow across all three
+modes:
 
-1. **Folder & Kind** — the working folder and `Agent` or `Terminal`.
-   Choosing `Terminal` launches immediately from this step.
-2. **Agent Options** (agent only) — the harness, the yolo toggle
-   (preselected from last time when the harness supports it), and the
-   sandbox toggle on one screen. Harnesses are ordered deterministically:
-   the last-used harness first, then harnesses launched in the last 7 days
-   by 7-day launch count descending, then the rest in their previous order.
-3. **Mode** (agent only) — **New session** enters the harness straight
-   away without opening the prompt builder, or **Resume a session** lists
-   up to 20 finished sessions for the selected harness *and* directory
-   (newest first, deduplicated by harness conversation id, with a `●`
-   marker where a conversation id is recorded), ending with `other…`
-   which opens the harness's own resume picker (`resume_args`) — except
-   for `antigravity`, which is UUID-only (no `other…` row and no
-   `--continue` fallback) and populates the list with on-disk
-   conversations from `~/.gemini/antigravity-cli/`.
+1. **New agent** — pick the working directory, harness (ordered
+   deterministically by last-used, then 7-day launch count descending,
+   then config order), yolo toggle (preselected from last time when
+   supported), and sandbox toggle, then press `Enter` to enter the
+   harness directly without opening the prompt builder.
+2. **Resume session** — pick the working directory and harness, and
+   choose from the inline resumable sessions list for that harness *and*
+   directory (up to 20 finished sessions newest first, deduplicated by
+   harness conversation id, with a `●` marker where a conversation id is
+   recorded), ending with `other…` which opens the harness's own resume
+   picker (`resume_args`) — except for `antigravity`, which is UUID-only
+   (no `other…` row and no `--continue` fallback) and populates the list
+   with on-disk conversations from `~/.gemini/antigravity-cli/`.
+3. **Terminal** — pick the working directory and shell, then press
+   `Enter` to open a plain shell in that directory.
 
-`Esc` goes back one step (and closes on the first step), and every step
-works with keyboard and mouse. Background work stays available through
-graphs and the CLI, but it is no longer offered in this dialog.
+`Tab`/`Shift+Tab` and `↑`/`↓` move across fields and lists, `←`/`→` and
+`Space` cycle the mode, harness, shell, or toggles (and enter/ascend
+directories in the folder browser), `Enter` launches (or is a no-op when
+the inline resume list is empty), and `Esc` closes an open picker or
+cancels the dialog. Background work stays available through graphs and
+the CLI, but it is no longer offered in this dialog.
 
 - **Resume a session** — for a harness with `session_resume_cmd`, the
-  finished sessions for the selected harness *and* directory from step 3
-  above; `Enter` on one relaunches it resumed. For `antigravity`,
+  finished sessions for the selected harness *and* directory listed
+  inline; `Enter` on one relaunches it resumed. For `antigravity`,
   Canopy reads `~/.gemini/antigravity-cli/` (`history.jsonl` and
   `conversations/*.db`) together with finished Canopy sessions that have
   a recorded conversation UUID, filters to the selected directory,
@@ -47,9 +50,9 @@ graphs and the CLI, but it is no longer offered in this dialog.
   session, and launches `agy --conversation <uuid>` without `other…` or
   `--continue`. A harness with `session_list_cmd` but no
   `session_resume_cmd` keeps today's behaviour and shows the harness's
-  own list instead. A harness with nothing to resume shows
-  `No sessions to resume for <harness> in <dir>` and `New session` stays
-  usable.
+  own list inline instead. A harness with nothing to resume shows
+  `No sessions to resume for <harness> in <dir>` and `New agent` /
+  `Terminal` remain one toggle away.
   - Picking a finished canopy session relaunches that same session: it keeps
     its id and its name — even when canopy never recorded the harness's own
     conversation id — so hooks and scheduled sends addressed to it still
@@ -82,9 +85,6 @@ graphs and the CLI, but it is no longer offered in this dialog.
     dismissed, so the failure is never silent. A launch flag the session
     already carries is never passed twice. Closing a session
     yourself never leaves such a card.
-  - `↑↓` selects, `Enter` confirms, and `Esc` goes back one step with every
-  choice kept. **Terminal** launches straight from the first step — only
-  agents reach the Mode step.
 
 ## Interactive sessions
 

@@ -533,6 +533,8 @@ pub struct App {
     pub(crate) last_graph_face_rect: Option<ratatui::layout::Rect>,
     /// Last-rendered inner rect of the Ctrl+N `NewAgentDialog` (for mouse hit-testing).
     pub(crate) last_new_agent_inner_rect: Option<ratatui::layout::Rect>,
+    /// Hit-boxes of the unified Ctrl+N launch dialog recorded by the last draw.
+    pub(crate) new_agent_hit_map: crate::tui::ui::dialogs::new_agent_dialog::UnifiedHitMap,
     /// Wheel-scroll offset (lines) for the right panel's Graph face. Own
     /// field, NOT shared with the main preview pane's
     /// `graph_live_view_scroll` — see design note in canopy-design.md: the

@@ -1,7 +1,7 @@
 use super::super::types::AgentEntry;
 use super::super::types::App;
 use super::background_action::BackgroundAction;
-use super::new_agent::{BackgroundTrigger, NewAgentDialog, NewTaskType};
+use super::new_agent::{BackgroundTrigger, LaunchMode, NewAgentDialog, NewTaskType};
 use super::prompt::SimplePromptDialog;
 use crate::domain::models::Trigger;
 
@@ -37,6 +37,10 @@ impl App {
     }
 
     pub fn open_new_agent_dialog(&mut self) {
+        self.open_new_agent_dialog_with_mode(None);
+    }
+
+    pub fn open_new_agent_dialog_with_mode(&mut self, initial_mode: Option<LaunchMode>) {
         let prev_focus = self.focus;
 
         // Get working dir from current agent if available
@@ -55,7 +59,34 @@ impl App {
         let mut dialog = NewAgentDialog::new_with_usage(agent_dir, &self.cli_usage);
         dialog.send_target_names = NewAgentDialog::send_target_names(&self.session_names());
         dialog.prev_focus = Some(prev_focus);
+
+        let mut resume_errors = Vec::new();
+        let sessions = self.db.get_resumable_sessions(200).unwrap_or_else(|error| {
+            resume_errors.push(format!("sessions: {error:#}"));
+            Vec::new()
+        });
+        let live_claimed = super::new_agent::resume::live_claimed_conversation_ids(&self.db)
+            .unwrap_or_else(|error| {
+                resume_errors.push(format!("active sessions: {error:#}"));
+                Default::default()
+            });
+        if !resume_errors.is_empty() {
+            let notice = format!(
+                "Resume session data is incomplete: {}",
+                resume_errors.join("; ")
+            );
+            tracing::error!("{notice}");
+            self.hub_notice = Some(notice);
+        }
+        let agy_dir = crate::sessions::antigravity_conversation::default_antigravity_dir();
+        dialog.set_resume_data(sessions, live_claimed, agy_dir);
+
+        if let Some(mode) = initial_mode {
+            dialog.set_launch_mode(mode);
+        }
+
         self.new_agent_dialog = Some(dialog);
+        self.new_agent_hit_map = Default::default();
         self.focus = super::super::types::Focus::NewAgentDialog;
     }
 
@@ -79,6 +110,7 @@ impl App {
             self.focus = super::super::types::Focus::Home;
         }
         self.new_agent_dialog = None;
+        self.new_agent_hit_map = Default::default();
     }
 
     pub fn close_launchpad_dialog(&mut self) {
@@ -985,6 +1017,28 @@ mod tests {
         app.open_new_agent_dialog();
         let dialog = app.new_agent_dialog.as_ref().unwrap();
         assert!(matches!(dialog.prev_focus, Some(Focus::Agent)));
+    }
+
+    #[test]
+    fn open_new_agent_dialog_with_mode_preselects_requested_mode() {
+        let db = test_db();
+        let data_dir = tempdir().expect("create data dir");
+        let mut app = App::new(
+            Arc::clone(&db),
+            data_dir.path(),
+            &crate::domain::canopy_config::CanopyConfig::default(),
+        )
+        .expect("create app");
+        app.open_new_agent_dialog_with_mode(Some(LaunchMode::Terminal));
+        assert_eq!(
+            app.new_agent_dialog.as_ref().unwrap().launch_mode(),
+            LaunchMode::Terminal
+        );
+        app.open_new_agent_dialog_with_mode(Some(LaunchMode::ResumeSession));
+        assert_eq!(
+            app.new_agent_dialog.as_ref().unwrap().launch_mode(),
+            LaunchMode::ResumeSession
+        );
     }
 
     // ── open_edit_dialog edge cases ──────────────────────────────

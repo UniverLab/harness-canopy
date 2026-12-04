@@ -3,7 +3,7 @@
 //! picker. Split out of `new_agent.rs` to keep every production file within
 //! the file-size gate.
 
-use super::{BackgroundTrigger, NewAgentDialog, NewTaskType};
+use super::{BackgroundTrigger, LaunchMode, NewAgentDialog, NewTaskType};
 
 impl NewAgentDialog {
     pub fn refresh_dir_entries(&mut self) {
@@ -85,6 +85,9 @@ impl NewAgentDialog {
                 self.dir_selected = idx;
             }
         }
+        if self.launch_mode() == LaunchMode::ResumeSession {
+            self.refresh_resume_candidates(true);
+        }
     }
 
     /// Update working_dir preview based on currently selected item in picker
@@ -94,13 +97,15 @@ impl NewAgentDialog {
         if self.dir_selected >= filtered.len() {
             // Nothing selected, use current_path
             self.working_dir = self.current_path.clone();
-            return;
+        } else {
+            let selected = filtered[self.dir_selected].clone();
+            let name = selected.strip_suffix('/').unwrap_or(selected.as_str());
+            let full_path = format!("{}/{}", self.current_path.trim_end_matches('/'), name);
+            self.working_dir = full_path;
         }
-
-        let selected = filtered[self.dir_selected].clone();
-        let name = selected.strip_suffix('/').unwrap_or(selected.as_str());
-        let full_path = format!("{}/{}", self.current_path.trim_end_matches('/'), name);
-        self.working_dir = full_path;
+        if self.launch_mode() == LaunchMode::ResumeSession {
+            self.refresh_resume_candidates(false);
+        }
     }
 
     /// Navigate into the selected directory entry (→ key).
@@ -127,6 +132,9 @@ impl NewAgentDialog {
             }
             self.dir_filter.clear();
             self.refresh_dir_entries();
+            if self.launch_mode() == LaunchMode::ResumeSession {
+                self.refresh_resume_candidates(true);
+            }
         } else {
             // File selected (Watcher only) — set watch_path, stay in current dir
             self.watch_path = full_path;

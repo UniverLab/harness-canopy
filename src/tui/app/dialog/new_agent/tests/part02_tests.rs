@@ -202,12 +202,24 @@ fn new_with_usage_preselects_last_launch_prefs_and_respects_yolo_support() {
     };
 
     let dialog = NewAgentDialog::new_with_usage(Some("/tmp/fallback"), &usage);
-    assert_eq!(dialog.step, DialogStep::FolderAndKind);
+    assert_eq!(dialog.launch_mode(), LaunchMode::Terminal);
     assert_eq!(dialog.working_dir, "/tmp/prev-dir");
     assert!(matches!(dialog.task_type, NewTaskType::Terminal));
     assert!(dialog.sandbox_mode);
     // yolo_mode is true only when the top harness has yolo_flag configured
     assert_eq!(dialog.yolo_mode, dialog.selected_yolo_flag().is_some());
+}
+
+#[test]
+fn new_with_usage_round_trips_resume_and_agent_kinds() {
+    let mut usage = crate::domain::usage_stats::CliUsage::default();
+    usage.last_launch.kind = Some("resume".to_string());
+    let resume_dialog = NewAgentDialog::new_with_usage(Some("/tmp/proj"), &usage);
+    assert_eq!(resume_dialog.launch_mode(), LaunchMode::ResumeSession);
+
+    usage.last_launch.kind = Some("agent".to_string());
+    let agent_dialog = NewAgentDialog::new_with_usage(Some("/tmp/proj"), &usage);
+    assert_eq!(agent_dialog.launch_mode(), LaunchMode::NewAgent);
 }
 
 #[test]

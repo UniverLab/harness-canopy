@@ -421,8 +421,12 @@ impl App {
     /// Persist the Ctrl+N dialog's `last_launch` preferences (and `last_order`
     /// when launching an agent) to `usage.toml` under `self.data_dir`.
     pub fn record_last_launch(&mut self, dialog: &super::app::dialog::NewAgentDialog) {
-        let kind = match dialog.task_type {
-            super::app::dialog::NewTaskType::Terminal => "terminal",
+        let kind = match (dialog.task_type, dialog.task_mode) {
+            (super::app::dialog::NewTaskType::Terminal, _) => "terminal",
+            (
+                super::app::dialog::NewTaskType::Interactive,
+                super::app::dialog::NewTaskMode::Resume,
+            ) => "resume",
             _ => "agent",
         };
         self.cli_usage.last_launch = crate::domain::usage_stats::LastLaunchPrefs {

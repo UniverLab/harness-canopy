@@ -9,10 +9,10 @@ use crate::tui::app::types::Focus;
 use crate::tui::ui::theme::Theme;
 
 pub(crate) mod dir_browser;
-pub(crate) mod mode_step;
+pub(crate) mod resume;
 
 /// Type of background_agent to create.
-#[derive(Clone, Copy, PartialEq, Eq)]
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum NewTaskType {
     Interactive,
     Terminal,
@@ -35,34 +35,60 @@ pub enum NewTaskMode {
     Resume,
 }
 
-/// Which screen of the new-session dialog is on show (at most 3 steps):
-/// Step 1 (`FolderAndKind`): working folder and Agent/Terminal.
-/// Step 2 (`AgentOptions`): harness, yolo, and sandbox (agent only).
-/// Step 3 (`Mode`): New session or Resume a session (agent only).
+/// Top-level mode of the unified Ctrl+N launch dialog.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
-pub enum DialogStep {
-    /// Step 1: folder and kind (Agent or Terminal).
-    FolderAndKind,
-    /// Step 2 (agent only): harness, yolo, and sandbox.
-    AgentOptions,
-    /// Step 3 (agent only): New session or Resume a session.
-    Mode,
+pub enum LaunchMode {
+    NewAgent,
+    ResumeSession,
+    Terminal,
 }
 
-/// State for the "new agent" dialog.
+impl LaunchMode {
+    pub const ALL: [Self; 3] = [Self::NewAgent, Self::ResumeSession, Self::Terminal];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::NewAgent => "New agent",
+            Self::ResumeSession => "Resume session",
+            Self::Terminal => "Terminal",
+        }
+    }
+
+    pub fn next(self) -> Self {
+        match self {
+            Self::NewAgent => Self::ResumeSession,
+            Self::ResumeSession => Self::Terminal,
+            Self::Terminal => Self::NewAgent,
+        }
+    }
+
+    pub fn prev(self) -> Self {
+        match self {
+            Self::NewAgent => Self::Terminal,
+            Self::ResumeSession => Self::NewAgent,
+            Self::Terminal => Self::ResumeSession,
+        }
+    }
+}
+
+/// State for the unified "new session" launch dialog.
 pub struct NewAgentDialog {
     /// When `Some(id)`, the dialog is in edit mode for an existing agent.
     pub edit_id: Option<String>,
     pub task_type: NewTaskType,
     pub task_mode: NewTaskMode,
-    /// Which step of the dialog flow is showing.
-    pub step: DialogStep,
-    /// Selection on the Mode step: 0 = New session, 1 = Resume a session.
-    pub mode_index: usize,
-    /// Resumable sessions the Mode step's Resume row offers, filtered to the
-    /// harness and directory chosen on the form (no dedupe — every matching
-    /// session stays listable).
+    /// Resumable sessions offered for the active harness and directory
+    /// (filtered from `resume_sessions`, no dedupe on missing IDs — every
+    /// matching session stays listable).
     pub mode_candidates: Vec<crate::db::session::InteractiveSession>,
+    /// Raw list of resumable DB sessions loaded when the dialog opens.
+    pub resume_sessions: Vec<crate::db::session::InteractiveSession>,
+    /// Conversation UUIDs currently claimed by active live Canopy sessions.
+    pub resume_live_claimed: std::collections::HashSet<String>,
+    /// Optional override / default Antigravity data dir for disk conversations.
+    pub resume_agy_dir: Option<std::path::PathBuf>,
+    /// `(cli_slug, working_dir)` for which `session_list_cmd` was already run.
+    pub cli_sessions_loaded_for: Option<(String, String)>,
     pub background_trigger: BackgroundTrigger,
     pub cli_index: usize,
     pub available_clis: Vec<Cli>,
@@ -154,9 +180,10 @@ impl NewAgentDialog {
             .filter(|s| !s.trim().is_empty())
             .map(str::to_string)
             .unwrap_or(fallback_dir);
-        let task_type = match usage.last_launch.kind.as_deref() {
-            Some("terminal") => NewTaskType::Terminal,
-            _ => NewTaskType::Interactive,
+        let (task_type, task_mode) = match usage.last_launch.kind.as_deref() {
+            Some("terminal") => (NewTaskType::Terminal, NewTaskMode::Interactive),
+            Some("resume") => (NewTaskType::Interactive, NewTaskMode::Resume),
+            _ => (NewTaskType::Interactive, NewTaskMode::Interactive),
         };
         let catalog_ttl = dirs::home_dir()
             .map(|home| {
@@ -169,10 +196,12 @@ impl NewAgentDialog {
         let mut dialog = Self {
             edit_id: None,
             task_type,
-            task_mode: NewTaskMode::Interactive,
-            step: DialogStep::FolderAndKind,
-            mode_index: 0,
+            task_mode,
             mode_candidates: Vec::new(),
+            resume_sessions: Vec::new(),
+            resume_live_claimed: std::collections::HashSet::new(),
+            resume_agy_dir: None,
+            cli_sessions_loaded_for: None,
             background_trigger: BackgroundTrigger::Cron,
             cli_index: 0,
             available_clis: available,
@@ -476,14 +505,24 @@ impl NewAgentDialog {
     }
 
     pub fn set_cli_index(&mut self, idx: usize) {
-        if idx >= self.available_clis.len() {
+        if !self.apply_cli_index(idx) {
             return;
+        }
+        if self.launch_mode() == LaunchMode::ResumeSession {
+            self.refresh_resume_candidates(true);
+        }
+    }
+
+    fn apply_cli_index(&mut self, idx: usize) -> bool {
+        if idx >= self.available_clis.len() {
+            return false;
         }
         self.cli_index = idx;
         self.refresh_model_suggestions();
         if self.selected_yolo_flag().is_none() {
             self.yolo_mode = false;
         }
+        true
     }
 
     /// Apply a session chosen via the canopy-native resume picker (or the
@@ -502,7 +541,7 @@ impl NewAgentDialog {
             .iter()
             .position(|cli| cli.as_str() == session.cli)
         {
-            self.set_cli_index(idx);
+            self.apply_cli_index(idx);
         }
         self.working_dir = session.working_dir.clone();
         self.selected_resume_session = Some(session);

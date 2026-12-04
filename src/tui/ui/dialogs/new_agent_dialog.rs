@@ -6,16 +6,17 @@ use ratatui::Frame;
 
 use super::{centered_rect, draw_dialog_left_wave, truncate_str};
 use crate::tui::app::{
-    dialog::new_agent::{BackgroundTrigger, DialogStep, NewAgentDialog, NewTaskType},
+    dialog::new_agent::{BackgroundTrigger, NewAgentDialog, NewTaskType},
     types::App,
 };
 use crate::tui::ui::effective_animation_tick;
 use crate::tui::ui::theme::Theme;
 
 mod fields;
-mod mode_step;
 mod pickers;
-mod steps;
+mod unified;
+
+pub(crate) use unified::UnifiedHitMap;
 
 #[cfg(test)]
 use fields::prompt_visual_line_range;
@@ -31,7 +32,6 @@ const TERMINAL_SHELL_FIELD: usize = 2;
 
 const CLI_PICKER_VISIBLE: usize = 6;
 const MODEL_PICKER_VISIBLE: usize = 5;
-const SESSION_PICKER_VISIBLE: usize = 6;
 const DIR_BROWSER_VISIBLE: usize = 10;
 /// Floor for the folder list when the frame is too short for the whole dialog:
 /// the list shrinks first, and never below this many rows, before any other
@@ -107,10 +107,11 @@ impl PickerWindow {
 pub fn draw_new_agent_dialog(frame: &mut Frame, app: &mut App, theme: &Theme) {
     let Some(dialog) = &app.new_agent_dialog else {
         app.last_new_agent_inner_rect = None;
+        app.new_agent_hit_map = UnifiedHitMap::default();
         return;
     };
 
-    let lines = if dialog.is_edit_mode() {
+    let (lines, hit_map) = if dialog.is_edit_mode() {
         let accent = theme.header_color;
         let filtered_clis = dialog.filtered_cli_indices();
         let field_width = prompt_field_width(frame.area());
@@ -122,23 +123,17 @@ pub fn draw_new_agent_dialog(frame: &mut Frame, app: &mut App, theme: &Theme) {
             theme,
             frame.area(),
         );
-        build_dialog_lines(
+        let lines = build_dialog_lines(
             dialog,
             accent,
             &filtered_clis,
             field_width,
             theme,
             dir_visible,
-        )
+        );
+        (lines, UnifiedHitMap::default())
     } else {
-        match dialog.step {
-            DialogStep::FolderAndKind => steps::build_step1_lines(dialog, theme, frame.area()),
-            DialogStep::AgentOptions => {
-                let filtered_clis = dialog.filtered_cli_indices();
-                steps::build_step2_lines(dialog, &filtered_clis, theme)
-            }
-            DialogStep::Mode => mode_step::build_dialog_lines(dialog, theme),
-        }
+        unified::build_unified_lines(dialog, theme, frame.area())
     };
     let height = dialog_height(&lines, frame.area());
 
@@ -154,6 +149,7 @@ pub fn draw_new_agent_dialog(frame: &mut Frame, app: &mut App, theme: &Theme) {
 
     let inner = block.inner(area);
     app.last_new_agent_inner_rect = Some(inner);
+    app.new_agent_hit_map = hit_map;
     frame.render_widget(block, area);
     frame.render_widget(Paragraph::new(lines), inner);
 }
@@ -196,11 +192,7 @@ pub(super) fn visible_dir_rows(
 
 fn dialog_title(dialog: &NewAgentDialog) -> &'static str {
     if !dialog.is_edit_mode() {
-        return match dialog.step {
-            DialogStep::FolderAndKind => " New Session · Folder & Kind ",
-            DialogStep::AgentOptions => " New Session · Agent Options ",
-            DialogStep::Mode => " New Session · Mode ",
-        };
+        return " New Session ";
     }
 
     match dialog.task_type {
@@ -227,10 +219,8 @@ fn background_trigger_label(trigger: BackgroundTrigger) -> &'static str {
 
 fn help_text(dialog: &NewAgentDialog) -> String {
     let enter_label = match dialog.task_type {
-        NewTaskType::Interactive if dialog.is_edit_mode() => "Enter: launch",
-        NewTaskType::Interactive => "Enter: next (Mode)",
         NewTaskType::Background => "Enter: create",
-        NewTaskType::Terminal => "Enter: launch",
+        NewTaskType::Interactive | NewTaskType::Terminal => "Enter: launch",
     };
     format!(
         "  ↑↓: fields · Shift+↑↓: navigate  (in dirs: → enter  ← up) · {enter_label} · Esc: cancel"
@@ -594,14 +584,13 @@ mod tests {
     }
 
     #[test]
-    fn dialog_title_names_each_step_in_create_mode() {
+    fn dialog_title_is_new_session_in_create_mode() {
         let mut d = NewAgentDialog::new(Some("."));
-        d.task_type = NewTaskType::Interactive;
-        assert_eq!(dialog_title(&d), " New Session · Folder & Kind ");
-        d.step = DialogStep::AgentOptions;
-        assert_eq!(dialog_title(&d), " New Session · Agent Options ");
-        d.step = DialogStep::Mode;
-        assert_eq!(dialog_title(&d), " New Session · Mode ");
+        assert_eq!(dialog_title(&d), " New Session ");
+        d.set_launch_mode(crate::tui::app::dialog::LaunchMode::ResumeSession);
+        assert_eq!(dialog_title(&d), " New Session ");
+        d.set_launch_mode(crate::tui::app::dialog::LaunchMode::Terminal);
+        assert_eq!(dialog_title(&d), " New Session ");
     }
 
     #[test]
@@ -689,7 +678,7 @@ mod tests {
         let mut d = NewAgentDialog::new(Some("."));
         d.task_type = NewTaskType::Interactive;
         let text = help_text(&d);
-        assert!(text.contains("next (Mode)"));
+        assert!(text.contains("launch"));
     }
 
     #[test]
@@ -1235,8 +1224,7 @@ mod tests {
         })];
         dialog.cli_index = 0;
         dialog.cli_picker_open = true;
-        dialog.step = DialogStep::AgentOptions;
-        dialog.field = 0; // harness focused: name fills with its accent
+        dialog.field = 2; // harness focused: name fills with its accent
         let label = dialog.cli_display_label(0);
         let mut app = app_with_dialog(dialog);
         let theme = Theme::classic();

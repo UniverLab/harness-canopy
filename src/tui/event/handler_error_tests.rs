@@ -9,12 +9,10 @@ use ratatui::crossterm::event::{KeyCode, KeyModifiers};
 use super::handler_errors::{report_handler_error, route_error, ErrorRoute, ErrorSource};
 use super::launchpad::handle_launchpad_key;
 use super::new_agent_dialog::handle_dialog_key;
-use super::new_agent_mode_step::handle_mode_step_key;
 use crate::db::Database;
 use crate::domain::models::Cli;
 use crate::tui::app::dialog::launchpad::LaunchpadDialog;
-use crate::tui::app::dialog::new_agent::mode_step::NEW_ROW;
-use crate::tui::app::dialog::{DialogStep, NewAgentDialog, NewTaskType};
+use crate::tui::app::dialog::{LaunchMode, NewAgentDialog, NewTaskType};
 use crate::tui::app::types::{App, Focus};
 use crate::tui::app::version_check::VersionNotice;
 
@@ -219,19 +217,27 @@ fn version_notice_blocks_keys_until_esc_dismisses_it() {
 }
 
 #[test]
-fn mode_step_launch_failure_sets_the_notice_and_keeps_running() {
+fn unified_resume_launch_failure_sets_the_notice_and_keeps_running() {
     let (mut app, dir) = test_app();
     let workdir = dir.path().to_string_lossy().to_string();
     let mut dialog = background_dialog(&workdir);
-    dialog.step = DialogStep::Mode;
-    dialog.mode_index = NEW_ROW;
+    dialog.set_launch_mode(LaunchMode::ResumeSession);
+    dialog.task_type = NewTaskType::Background;
+    dialog.cli_configs = vec![Some(crate::domain::cli_config::CliConfig {
+        name: "claude".into(),
+        binary: "claude".into(),
+        session_resume_cmd: Some("--resume".into()),
+        ..Default::default()
+    })];
+    dialog.refresh_resume_candidates(true);
     app.new_agent_dialog = Some(dialog);
     app.focus = Focus::NewAgentDialog;
     app.db
         .exec_test_sql("DROP TABLE agents;")
         .expect("drop the agents table");
 
-    handle_mode_step_key(&mut app, KeyCode::Enter).expect("launch errors must stay in the loop");
+    handle_dialog_key(&mut app, KeyCode::Enter, KeyModifiers::empty())
+        .expect("launch errors must stay in the loop");
 
     assert!(app.running, "a failed launch must not stop the TUI");
     let notice = app
