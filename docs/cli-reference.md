@@ -1067,6 +1067,10 @@ agent <agent> (<trigger>)`, `from: spec review (graph <graph>)`, `from:
 deliver (graph <graph>)`, or `from: you (scheduled <fire_at>)`). One merged
 message holds at most 20 parts and 64 KiB; the rest follows in consecutive
 messages, and a single part over 64 KiB goes alone, never split. A send
+created through `scheduled_prompts` with `raw: true` is exempt: it is
+written to the session exactly as typed — no paste envelope, no separator,
+no origin line — and never merged, so a slash command such as `/compact`
+runs (single line only; see `scheduled_prompts`). A send
 whose target session is being typed in stays held until the line is
 submitted or cleared; `scheduler.max_hold_s` caps that hold from the
 session's last keystroke, and `scheduled_prompts list` shows a held send

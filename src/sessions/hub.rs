@@ -26,6 +26,7 @@ use super::compose_guard::{ComposeState, Delivery};
 use super::hub_shutdown::HubShutdown;
 use super::protocol::SessionItem;
 use super::{preserve_rows_on_shrink, spawn_identity, write_submitted_prompt, VT_SCROLLBACK_LINES};
+mod raw_prompt;
 
 /// Hub parser: vt100 with the unit no-op callbacks (the daemon forwards
 /// nothing to any clipboard; attached clients handle OSC 52 themselves).

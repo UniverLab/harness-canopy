@@ -266,6 +266,7 @@ mod tests {
             target_session_name: None,
             node_id: None,
             run_id: None,
+            raw: false,
         });
         let resolved = ResolvedPart {
             send: &review,

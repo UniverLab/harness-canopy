@@ -21,6 +21,8 @@ use crate::domain::notification::{send_notification, NotificationLevel};
 use crate::sessions::compose_guard::Delivery;
 use crate::sessions::{SessionHub, SessionKind, SessionStatus};
 
+mod raw_sends;
+
 /// Longest the delivery task sleeps between iterations. Sends created by
 /// another process (the TUI, which cannot reach the daemon's notifier) are
 /// picked up on this ceiling instead of a creation wake.
@@ -193,19 +195,27 @@ pub fn deliver_due_scheduled_prompts_with_window(
         }
         return;
     }
-    deliver_grouped_sends(&ctx, &due, held, window_s);
+    let (raw, normal): (Vec<&ScheduledPrompt>, Vec<&ScheduledPrompt>) = due
+        .iter()
+        .partition(|send| ScheduledPromptProvenance::is_raw(send));
+    if !raw.is_empty() {
+        raw_sends::deliver_raw_sends(db, hub, &raw, now, &live_session_ids, held, max_hold_s);
+    }
+    if !normal.is_empty() {
+        deliver_grouped_sends(&ctx, &normal, held, window_s);
+    }
 }
 
 /// Deliver due sends grouped by target session: each session's group goes
 /// out as one merged message once its window closes, in `fire_at` order.
 fn deliver_grouped_sends(
     ctx: &GroupCtx<'_>,
-    due: &[ScheduledPrompt],
+    due: &[&ScheduledPrompt],
     held: &mut HeldTracker,
     window_s: u64,
 ) {
     let mut groups: HashMap<String, Vec<&ScheduledPrompt>> = HashMap::new();
-    for send in due {
+    for &send in due {
         groups
             .entry(send.target_session_id.clone())
             .or_default()
@@ -582,7 +592,12 @@ fn deliver_live_scheduled_prompt(
     // as `line_cleared`, never `max_hold_passed`.
     if session.user_is_composing() {
         if let Some(reason) = max_hold_exceeded(hub, &send.target_session_id, max_hold_s) {
-            match session.prompt(&send.prompt) {
+            let result = if ScheduledPromptProvenance::is_raw(send) {
+                session.prompt_raw(&send.prompt)
+            } else {
+                session.prompt(&send.prompt)
+            };
+            match result {
                 Ok(()) => {
                     log_send_delivered(send, reason);
                     notify_hook_delivery(db, send);
@@ -600,7 +615,12 @@ fn deliver_live_scheduled_prompt(
             }
         }
     }
-    match session.prompt_if_idle(&send.prompt) {
+    let result = if ScheduledPromptProvenance::is_raw(send) {
+        session.prompt_raw_if_idle(&send.prompt)
+    } else {
+        session.prompt_if_idle(&send.prompt)
+    };
+    match result {
         Ok(Delivery::Delivered) => {
             log_send_delivered(send, HoldReleaseReason::LineCleared);
             notify_hook_delivery(db, send);

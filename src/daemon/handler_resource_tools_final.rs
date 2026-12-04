@@ -107,7 +107,7 @@ pub(crate) static SCHEDULED_PROMPTS: ToolSpec = ToolSpec {
         ActionSpec {
             name: "create",
             required: &["prompt"],
-            optional: &["at", "in_seconds", "target_session_id"],
+            optional: &["at", "in_seconds", "target_session_id", "raw"],
         },
         ActionSpec {
             name: "list",
@@ -353,7 +353,7 @@ impl TaskTriggerHandler {
         name = "scheduled_prompts",
         description = "Schedule prompts for future delivery to a session, and list and cancel pending ones. Pass `action` plus the parameters listed for it. \
         Actions (required params; optional params): \
-        `create` (required: prompt; optional: at, in_seconds, target_session_id) — schedule a prompt for delivery to an interactive session at a future time — the way to have an agent wake itself (or another session) later instead of polling on a cron. Omit `target_session_id` to target your own session. Give exactly one of `at` (ISO 8601, e.g. \"2026-07-10T09:00:00Z\") or `in_seconds` (relative delay, e.g. 2400 for \"in 40 minutes\"). Delivery happens on the target's next TUI refresh tick — if no TUI is attached when the time arrives, the send waits rather than being lost. Refused immediately if the target session does not exist. Returns the new scheduled send's id. \
+        `create` (required: prompt; optional: at, in_seconds, target_session_id, raw) — schedule a prompt for delivery to an interactive session at a future time — the way to have an agent wake itself (or another session) later instead of polling on a cron. Omit `target_session_id` to target your own session. Give exactly one of `at` (ISO 8601, e.g. \"2026-07-10T09:00:00Z\") or `in_seconds` (relative delay, e.g. 2400 for \"in 40 minutes\"). Pass `raw: true` to deliver the prompt exact-as-typed (no paste envelope), single line only, and never merged with other deliveries — so slash commands such as `/compact` run. Delivery happens on the target's next TUI refresh tick — if no TUI is attached when the time arrives, the send waits rather than being lost. Refused immediately if the target session does not exist. Returns the new scheduled send's id. \
         `list` (required: none; optional: session_id) — list pending (not yet fired) scheduled sends for a session, soonest first; omit session_id for your own session. \
         `cancel` (required: id; optional: none) — cancel a pending scheduled send by id before it fires."
     )]

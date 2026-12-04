@@ -4,6 +4,7 @@
 //! default and skip when absent, so rows written before the deliver node
 //! existed still deserialize.
 
+use super::scheduled_prompts::ScheduledPrompt;
 use anyhow::{anyhow, Result};
 use serde::{Deserialize, Serialize};
 
@@ -46,6 +47,10 @@ pub struct ScheduledPromptProvenance {
     /// provenance kind.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub run_id: Option<String>,
+    /// When true, deliver the prompt raw (no bracketed-paste envelope, never
+    /// merged with other deliveries).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub raw: bool,
 }
 
 impl ScheduledPromptProvenance {
@@ -61,6 +66,7 @@ impl ScheduledPromptProvenance {
             target_session_name: None,
             node_id: None,
             run_id: None,
+            raw: false,
         }
     }
 
@@ -77,6 +83,7 @@ impl ScheduledPromptProvenance {
             target_session_name: Some(target_session_name.to_string()),
             node_id: None,
             run_id: None,
+            raw: false,
         }
     }
 
@@ -96,6 +103,7 @@ impl ScheduledPromptProvenance {
             target_session_name: None,
             node_id: None,
             run_id: Some(run_id.to_string()),
+            raw: false,
         }
     }
 
@@ -111,6 +119,7 @@ impl ScheduledPromptProvenance {
             target_session_name: None,
             node_id: None,
             run_id: None,
+            raw: false,
         }
     }
 
@@ -127,6 +136,7 @@ impl ScheduledPromptProvenance {
             target_session_name: None,
             node_id: None,
             run_id: None,
+            raw: false,
         }
     }
 
@@ -143,6 +153,7 @@ impl ScheduledPromptProvenance {
             target_session_name: None,
             node_id: None,
             run_id: None,
+            raw: false,
         }
     }
 
@@ -160,7 +171,19 @@ impl ScheduledPromptProvenance {
             target_session_name: None,
             node_id: Some(node_id.to_string()),
             run_id: Some(run_id.to_string()),
+            raw: false,
         }
+    }
+
+    /// Mark this provenance as a raw delivery (exact-as-typed, unmerged).
+    pub fn with_raw(mut self) -> Self {
+        self.raw = true;
+        self
+    }
+
+    /// True only when `send.provenance` is `Some` with `raw == true`.
+    pub fn is_raw(send: &ScheduledPrompt) -> bool {
+        send.provenance.as_ref().is_some_and(|p| p.raw)
     }
 
     pub(crate) fn from_json(raw: Option<String>) -> Result<Option<Self>> {
@@ -173,5 +196,43 @@ impl ScheduledPromptProvenance {
             .map(serde_json::to_string)
             .transpose()
             .map_err(|e| anyhow!("{e}"))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn legacy_json_without_raw_deserializes_as_false() {
+        let legacy = r#"{"kind":"agent","graph_id":"","event":"","session_id":"s1"}"#;
+        let parsed = ScheduledPromptProvenance::from_json(Some(legacy.to_string()))
+            .unwrap()
+            .unwrap();
+        assert!(!parsed.raw);
+    }
+
+    #[test]
+    fn non_raw_serializes_without_raw_key() {
+        let prov = ScheduledPromptProvenance::agent("s1");
+        let json = ScheduledPromptProvenance::to_json(Some(&prov))
+            .unwrap()
+            .unwrap();
+        let val: serde_json::Value = serde_json::from_str(&json).unwrap();
+        assert!(val.get("raw").is_none(), "unexpected raw key in {json}");
+    }
+
+    #[test]
+    fn raw_round_trips_as_true() {
+        let prov = ScheduledPromptProvenance::agent("s1").with_raw();
+        let json = ScheduledPromptProvenance::to_json(Some(&prov))
+            .unwrap()
+            .unwrap();
+        let val: serde_json::Value = serde_json::from_str(&json).unwrap();
+        assert_eq!(val.get("raw").and_then(|v| v.as_bool()), Some(true));
+        let parsed = ScheduledPromptProvenance::from_json(Some(json))
+            .unwrap()
+            .unwrap();
+        assert!(parsed.raw);
     }
 }

@@ -117,6 +117,10 @@ pub struct ScheduledPromptCreateParams {
     pub at: Option<String>,
     /// Relative delay in whole seconds. Mutually exclusive with `at`.
     pub in_seconds: Option<i64>,
+    /// When true, deliver the prompt exactly as typed: no paste envelope and
+    /// never grouped with other deliveries, so slash commands such as /compact
+    /// run. Single line only. Omit or false for the normal delivery.
+    pub raw: Option<bool>,
 }
 
 #[derive(Debug, Serialize, Deserialize, schemars::JsonSchema)]

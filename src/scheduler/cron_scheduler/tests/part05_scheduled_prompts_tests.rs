@@ -338,6 +338,7 @@ fn notify_hook_delivery_is_true_for_hook_and_agent_trigger_provenance() {
         target_session_name: None,
         node_id: None,
         run_id: None,
+        raw: false,
     };
     assert!(!notify_hook_delivery(&db, &send(Some(other))));
     assert!(!notify_hook_delivery(&db, &send(None)));

@@ -24,6 +24,17 @@ impl TaskTriggerHandler {
         self.record_harness_id(parts);
         let agent_id = self.resolve_sync_agent_id(parts)?;
 
+        if params.raw == Some(true) {
+            if params.prompt.trim().is_empty() {
+                return Ok(error_result("`raw` requires a non-empty prompt."));
+            }
+            if params.prompt.contains(['\n', '\r']) {
+                return Ok(error_result(
+                    "`raw` prompts must be a single line: a line break would submit the text early. Remove the line breaks or send without `raw`.",
+                ));
+            }
+        }
+
         if let Err(e) = crate::domain::validation::validate_prompt(&params.prompt) {
             return Ok(error_result(&e));
         }
@@ -88,7 +99,10 @@ impl TaskTriggerHandler {
             )));
         };
 
-        let provenance = ScheduledPromptProvenance::agent(&agent_id);
+        let mut provenance = ScheduledPromptProvenance::agent(&agent_id);
+        if params.raw == Some(true) {
+            provenance = provenance.with_raw();
+        }
         let workdir_opt =
             (!target_session.working_dir.is_empty()).then_some(target_session.working_dir.as_str());
         let id = format!("ss-{}", uuid::Uuid::new_v4());
@@ -345,6 +359,7 @@ mod tests {
                     target_session_name: Some("laricifomes".into()),
                     at: None,
                     in_seconds: Some(60),
+                    raw: None,
                 },
                 Some(&parts),
             )
@@ -370,6 +385,7 @@ mod tests {
                     target_session_name: None,
                     at: None,
                     in_seconds: Some(60),
+                    raw: None,
                 },
                 Some(&parts),
             )
@@ -395,6 +411,7 @@ mod tests {
                     target_session_name: Some("orch".into()),
                     at: None,
                     in_seconds: Some(60),
+                    raw: None,
                 },
                 Some(&parts),
             )
@@ -420,6 +437,7 @@ mod tests {
                     target_session_name: Some("missing".into()),
                     at: None,
                     in_seconds: Some(60),
+                    raw: None,
                 },
                 Some(&parts),
             )
@@ -455,5 +473,116 @@ mod tests {
         assert_eq!(v["new_name"], "beta");
         let session = db.get_hookable_session("s1").unwrap().unwrap();
         assert_eq!(session.name, "beta");
+    }
+
+    #[tokio::test]
+    async fn scheduled_prompt_create_raw_stores_raw_provenance() {
+        let (_dir, db, handler) = make_handler();
+        add_session(&db, "s1", "alpha");
+        let parts = agent_parts("caller-1");
+        let result = handler
+            .scheduled_prompt_create_impl(
+                ScheduledPromptCreateParams {
+                    prompt: "/compact".into(),
+                    target_session_id: Some("s1".into()),
+                    target_session_name: None,
+                    at: None,
+                    in_seconds: Some(60),
+                    raw: Some(true),
+                },
+                Some(&parts),
+            )
+            .await
+            .unwrap();
+        let out = text(&result);
+        assert!(!result.is_error.unwrap_or(false), "{out}");
+        let pending = db.list_pending_scheduled_prompts_for_session("s1").unwrap();
+        assert_eq!(pending.len(), 1);
+        assert!(ScheduledPromptProvenance::is_raw(&pending[0]));
+    }
+
+    #[tokio::test]
+    async fn scheduled_prompt_create_raw_rejects_multiline_without_inserting() {
+        let (_dir, db, handler) = make_handler();
+        add_session(&db, "s1", "alpha");
+        let parts = agent_parts("caller-1");
+        for prompt in ["line1\nline2", "line1\rline2"] {
+            let result = handler
+                .scheduled_prompt_create_impl(
+                    ScheduledPromptCreateParams {
+                        prompt: prompt.into(),
+                        target_session_id: Some("s1".into()),
+                        target_session_name: None,
+                        at: None,
+                        in_seconds: Some(60),
+                        raw: Some(true),
+                    },
+                    Some(&parts),
+                )
+                .await
+                .unwrap();
+            assert!(result.is_error.unwrap_or(false));
+            assert_eq!(
+                text(&result),
+                "`raw` prompts must be a single line: a line break would submit the text early. Remove the line breaks or send without `raw`."
+            );
+        }
+        assert!(db
+            .list_pending_scheduled_prompts_for_session("s1")
+            .unwrap()
+            .is_empty());
+    }
+
+    #[tokio::test]
+    async fn scheduled_prompt_create_raw_rejects_empty_without_inserting() {
+        let (_dir, db, handler) = make_handler();
+        add_session(&db, "s1", "alpha");
+        let parts = agent_parts("caller-1");
+        let result = handler
+            .scheduled_prompt_create_impl(
+                ScheduledPromptCreateParams {
+                    prompt: "   ".into(),
+                    target_session_id: Some("s1".into()),
+                    target_session_name: None,
+                    at: None,
+                    in_seconds: Some(60),
+                    raw: Some(true),
+                },
+                Some(&parts),
+            )
+            .await
+            .unwrap();
+        assert!(result.is_error.unwrap_or(false));
+        assert_eq!(text(&result), "`raw` requires a non-empty prompt.");
+        assert!(db
+            .list_pending_scheduled_prompts_for_session("s1")
+            .unwrap()
+            .is_empty());
+    }
+
+    #[tokio::test]
+    async fn scheduled_prompt_create_raw_false_stores_non_raw_row() {
+        let (_dir, db, handler) = make_handler();
+        add_session(&db, "s1", "alpha");
+        let parts = agent_parts("caller-1");
+        let result = handler
+            .scheduled_prompt_create_impl(
+                ScheduledPromptCreateParams {
+                    prompt: "/compact".into(),
+                    target_session_id: Some("s1".into()),
+                    target_session_name: None,
+                    at: None,
+                    in_seconds: Some(60),
+                    raw: Some(false),
+                },
+                Some(&parts),
+            )
+            .await
+            .unwrap();
+        let out = text(&result);
+        assert!(!result.is_error.unwrap_or(false), "{out}");
+        let pending = db.list_pending_scheduled_prompts_for_session("s1").unwrap();
+        assert_eq!(pending.len(), 1);
+        assert!(!ScheduledPromptProvenance::is_raw(&pending[0]));
     }
 }
