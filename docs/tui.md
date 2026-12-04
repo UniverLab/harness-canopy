@@ -565,7 +565,9 @@ list, `a` opens the **Approval Review** modal with **Approve** focused and
 `↑`/`↓`/`PageUp`/`PageDown` scroll the rendered summary prompt, `Tab` switches
 between `[Approve]` and `[Reject]`, typing edits the optional comment, `Enter`
 submits via the daemon, and `Esc` cancels without changing graph state. `U`
-opens the autorun scheduler for any live graph.
+opens the autorun scheduler for any live graph. The live graph view shows the
+same pending gate under the node detail — a `? Awaiting approval: <node>`
+line with the rendered prompt and artifact paths.
 
 Wherever a spec is named — the live graph view and the node-tail waiting
 line — a spec with a type shows its code first

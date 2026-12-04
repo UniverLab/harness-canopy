@@ -798,12 +798,14 @@ SHELF_PATH` line. `hello` carries `proto: 2` and
 upload only when `shelf_upload` is listed, so an older host without it
 stays usable.
 
-Graphs ride the same channel: watched read-only, and paused or continued
-by one owner-only frame. `graphs{req}` answers
-`graphs{req,graphs}` with the non-archived running, paused and failed
-graphs plus completed graphs active within the last 24 hours — running
-first, then paused, failed, completed, most recent activity first, at
-most 50 — each row carrying `id`, `name`, `status`, `workdir` as a
+Graphs ride the same channel: watched read-only, and paused, continued,
+approved or rejected by one owner-only frame. `graphs{req}` answers
+`graphs{req,graphs}` with the non-archived running, awaiting-approval,
+paused and failed graphs plus completed graphs active within the last 24
+hours — running and awaiting-approval first, then paused, failed,
+completed, most recent activity first within each group, at most 50 —
+each row carrying `id`, `name`, `status` (`awaiting_approval` while a
+graph is parked on an approval gate), `workdir` as a
 basename (never the host's absolute path), `current_spec` (the current
 spec's name), `current_node` (the node's *name*, never its id),
 `done`/`total` over the graph's queue or specs, `blocked` and
@@ -825,8 +827,11 @@ every 2 seconds. `state` carries `status`, `blocked`/`blocker`,
 `current_spec_id`, the `current_node` name, the `nodes` map of the
 current spec's latest iteration (`"running"`, `"pass"` or `"fail"`, a
 node with no run absent), the queue-ordered `specs` (each `id`, `code`
-such as `FEAT-12` or null, `name`, `status`, `attempts`) and
-`updated_at`:
+such as `FEAT-12` or null, `name`, `status`, `attempts`), an optional
+`pending_approval` and `updated_at`. `pending_approval` appears only
+while `status` is `"awaiting_approval"` and carries `run_id`,
+`node_name`, the rendered `prompt`, the `artifacts` paths and
+`requested_at` (RFC3339) of the gate waiting on a decision:
 
 ```json
 {"t": "graph_watch", "req": "w1", "id": "7c1e4b2a-9d3f-4a6e-8b5c-2f0d1e3a4b6c"}
@@ -844,14 +849,19 @@ id answers `error{code:"not_found"}` and starts no watch either, and
 every watch ends with the connection — or as soon as its graph is
 deleted, which stops the pushes and frees the slot for another watch.
 
-`graph_control{req,id,action}` pauses (`"pause"`) or continues
-(`"continue"`, retrying the node that was mid-flight) one graph through
-the daemon's `graph_control` tool — the same contract `canopy graph
-pause` and `canopy graph continue` call, so the engine's rules stay in
-one place. It is the only graph frame that changes anything: an unknown
-or archived id answers `error{code:"not_found"}`, a tool refusal answers
-`error{code:"busy"}` with the tool's text verbatim, a missing field or
-an `action` other than `"pause"`/`"continue"` answers
+`graph_control{req,id,action}` pauses (`"pause"`), continues
+(`"continue"`, retrying the node that was mid-flight) or decides a
+pending approval (`"approve"` / `"reject"`, each taking an optional
+string `comment` recorded on the decision — a blank or missing comment
+is sent as none, a non-string `comment` answers `bad_request`) one graph
+through the daemon's `graph_control` tool — the same contract `canopy
+graph pause`, `canopy graph continue` and `canopy graph approve` /
+`reject` call, so the engine's rules stay in one place. It is the only
+graph frame that changes anything: an unknown or archived id answers
+`error{code:"not_found"}`, a tool refusal answers
+`error{code:"busy"}` with the tool's text verbatim, a missing field, a
+non-string `comment` or an `action` other than
+`"pause"`/`"continue"`/`"approve"`/`"reject"` answers
 `error{code:"bad_request"}`, and success answers `ok{req}` — the state
 change itself reaches watchers through the `graph_state` poll, with no
 new push frame:
