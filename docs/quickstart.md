@@ -46,15 +46,19 @@ login status with `canopy setup --check-logins`. See
 canopy
 ```
 
-Opens the full-screen **Canopy Hub**. Press `Ctrl+N` (or `n`) to create a
-new agent:
+Opens the full-screen **Canopy Hub**. Press `Ctrl+N` (or `n`) to open the
+unified launch dialog (`New Session`), which shares one frame,
+working-directory picker, and keyboard/mouse flow across three modes
+(each preselected from last time):
 
-- **Agent** — a live PTY session with your chosen AI CLI.
-- **Terminal** — a raw shell session with per-session history.
+- **New agent** — a live PTY session with your chosen AI CLI: pick the
+  working directory, harness, and yolo/sandbox toggles.
+- **Resume session** — pick the working directory and harness, then a
+  session from the inline resumable list.
+- **Terminal** — a raw shell session with per-session history in the
+  chosen directory.
 
-Pick the working folder and kind (each preselected from last time), then
-— for an agent — the harness, yolo, and sandbox toggles, then New or
-Resume. Background work is started through graphs and the CLI instead.
+Background work is started through graphs and the CLI instead.
 
 ## 4. Wire up your AI CLI via MCP
 

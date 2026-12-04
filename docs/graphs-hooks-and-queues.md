@@ -95,8 +95,8 @@ An interactive hook targets a session by its id (`target_session_id`),
 by its name (`target_session_name`), or by both when they resolve to the
 same session — a `target_session_id` holding no live UUID falls back to a
 name lookup, and an id and a name resolving to different sessions refuse the
-fire. Picking a finished session in the New Session Resume
-step relaunches that same session — it keeps its id and its name even when
+fire. Picking a finished session in the New Session dialog's Resume
+session mode relaunches that same session — it keeps its id and its name even when
 canopy never recorded the harness's own conversation id — so a hook
 addressed to either keeps reaching it afterwards. Only when another live
 session already holds the name does the resumed session take a fresh name
