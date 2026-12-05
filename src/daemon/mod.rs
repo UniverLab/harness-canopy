@@ -80,6 +80,7 @@ pub(crate) mod handler_scheduled_runs;
 pub(crate) mod handler_seeds_skills;
 pub(crate) mod handler_send_session;
 pub(crate) mod handler_session_open;
+pub(crate) mod handler_session_screen;
 pub(crate) mod handler_settings;
 pub(crate) mod handler_shelf;
 pub(crate) mod handler_spec_review_mode;

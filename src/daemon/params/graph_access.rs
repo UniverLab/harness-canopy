@@ -96,6 +96,12 @@ pub struct SessionListParams {
 }
 
 #[derive(Debug, Serialize, Deserialize, schemars::JsonSchema)]
+pub struct SessionScreenParams {
+    /// Live session id or name whose screen to read.
+    pub session: String,
+}
+
+#[derive(Debug, Serialize, Deserialize, schemars::JsonSchema)]
 pub struct SessionOpenParams {
     /// Harness name to run, for example "claude".
     pub cli: String,

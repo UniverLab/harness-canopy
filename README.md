@@ -208,7 +208,7 @@ session later instead of polling), and `intelligence_upsert` /
 
 ---
 
-## MCP Tools (37)
+## MCP Tools (38)
 
 Graph-node sessions (agent and ensemble nodes launched by the graph engine) receive a fixed node profile of 10 tools via `CANOPY_MCP_PROFILE=node`, so every node stays well under the 128-tool cap of OpenAI-compatible providers. All other sessions — the orchestrator, check nodes, hooks, TUI, subagents, and background agents — keep the full tool list.
 
@@ -227,7 +227,7 @@ Graph-node sessions (agent and ensemble nodes launched by the graph engine) rece
 | `project` | **Project** (1) |
 | `rag` | **RAG** (1) |
 | `get_tools` | **Protocol** (1) |
-| `session_list`, `session_open`, `session_rename` | **Interactive sessions** (3) |
+| `session_list`, `session_open`, `session_rename`, `session_screen` | **Interactive sessions** (4) |
 | `scheduled_prompts` | **Scheduled prompts** (1) |
 | `session_send_file`, `session_list_files`, `session_read_file` | **Session shelf** (3) |
 | `remote` | **Remote control** (1) |
