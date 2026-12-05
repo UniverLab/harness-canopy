@@ -104,6 +104,13 @@ deliver once now.
 Raw shell sessions with per-session command history (TOML-backed),
 cross-session autocomplete search and a Warp-like input mode.
 
+An agent can read a live terminal session's screen with the
+`session_screen` MCP tool (which reports `kind: "terminal"` and the
+shell binary as `cli`), and can send it a command line with
+`scheduled_prompts` `create` targeting the terminal by id or name —
+the text runs in the shell as if typed, always delivered raw with the
+same typing hold as agent sessions.
+
 ## Context transfer
 
 A bounded summary (up to 12,000 characters) — any combination of header,
