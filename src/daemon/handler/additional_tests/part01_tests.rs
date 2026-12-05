@@ -152,13 +152,13 @@ fn validate_spec_workdir_root_path() {
     assert!(validate_spec_workdir("/").is_ok());
 }
 
-// ── validate_not_join_kind edge cases ─────────────────────────
+// ── structured `join` edge cases ────────────────────────────────
 
 #[test]
-fn validate_not_join_kind_join_returns_error_with_actionable_message() {
-    let err = validate_not_join_kind(GraphNodeKind::Join).unwrap_err();
-    assert!(err.contains("engine-managed"), "{err}");
-    assert!(err.contains("graph_ensemble"), "{err}");
+fn validate_node_config_join_rejects_unknown_keys() {
+    let config = serde_json::json!({"policy": "all", "platform": "claude"});
+    let err = validate_node_config(GraphNodeKind::Join, &config).unwrap_err();
+    assert!(err.contains("platform"), "{err}");
 }
 
 // ── validate_edge_condition edge cases ────────────────────────
@@ -957,26 +957,20 @@ fn validate_node_kind_with_whitespace() {
     ));
 }
 
-// ── validate_not_join_kind ────────────────────────────────────
+// ── structured `join` is a first-class kind ─────────────────────
 
 #[test]
-fn validate_not_join_kind_rejects_join() {
-    assert!(validate_not_join_kind(GraphNodeKind::Join).is_err());
+fn validate_node_kind_accepts_join_form() {
+    assert!(matches!(
+        validate_node_kind("join").unwrap(),
+        GraphNodeKind::Join
+    ));
 }
 
 #[test]
-fn validate_not_join_kind_accepts_agent() {
-    assert!(validate_not_join_kind(GraphNodeKind::Agent).is_ok());
-}
-
-#[test]
-fn validate_not_join_kind_accepts_check() {
-    assert!(validate_not_join_kind(GraphNodeKind::Check).is_ok());
-}
-
-#[test]
-fn validate_not_join_kind_accepts_gate() {
-    assert!(validate_not_join_kind(GraphNodeKind::Gate).is_ok());
+fn structured_join_config_defaults_cover_all_collect() {
+    let config = serde_json::json!({});
+    assert!(validate_node_config(GraphNodeKind::Join, &config).is_ok());
 }
 
 // ── validate_spec_status ──────────────────────────────────────

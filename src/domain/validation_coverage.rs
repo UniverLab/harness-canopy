@@ -5,7 +5,7 @@
 //! module. Public report types stay re-exported through
 //! `crate::domain::validation` so callers are unaffected.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 use super::{
     EnsembleQuorumView, FailDeadEnd, GraphEdgeView, GraphNodeView, GraphTerminal, QuorumFailDeadEnd,
@@ -32,8 +32,15 @@ pub(super) fn collect_outgoing_coverage(
     let mut terminals: Vec<GraphTerminal> = Vec::new();
     let mut fail_dead_ends: Vec<FailDeadEnd> = Vec::new();
 
+    let owned_join_ids: HashSet<&str> = ensembles
+        .iter()
+        .map(|ensemble| ensemble.join_node_id)
+        .collect();
     for node in nodes {
-        if node.kind == GraphNodeKind::Join {
+        // Only ensemble-owned joins are engine-managed dead-end checks;
+        // structured (user-authored) joins participate in pass/fail
+        // outgoing coverage like any other convergence node.
+        if node.kind == GraphNodeKind::Join && owned_join_ids.contains(node.id) {
             continue;
         }
         if node.kind == GraphNodeKind::Router {
@@ -49,8 +56,8 @@ pub(super) fn collect_outgoing_coverage(
             // infra autowire does not count.
             ensure_deliver_single_edge(node, &outgoing)?;
         }
-        // Agent / Check / Gate / Deliver / Approval — missing pass or fail is
-        // a terminal, not an error.
+        // Agent / Check / Gate / Deliver / Approval / structured Join —
+        // missing pass or fail is a terminal, not an error.
         if matches!(
             node.kind,
             GraphNodeKind::Agent
@@ -58,6 +65,7 @@ pub(super) fn collect_outgoing_coverage(
                 | GraphNodeKind::Gate
                 | GraphNodeKind::Deliver
                 | GraphNodeKind::Approval
+                | GraphNodeKind::Join
         ) {
             let outgoing_for_node = outgoing.get(node.id);
             if outgoing_for_node.is_none() {

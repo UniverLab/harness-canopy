@@ -289,17 +289,50 @@ fn import_plan_rejects_edge_naming_nonexistent_node() {
 }
 
 #[test]
-fn import_plan_rejects_join_kind_node() {
+fn import_plan_accepts_edgeless_structured_join_node() {
+    // A standalone join with no edges yet is authoring-in-progress, not an
+    // orphan block: it imports cleanly and keeps its config.
     let doc = GraphExportDocument {
         prompt_presets: Vec::new(),
         format_version: 1,
         name: "x".to_string(),
         description: None,
         nodes: vec![GraphExportNode {
-            name: "sneaky".to_string(),
+            name: "converge".to_string(),
             kind: GraphNodeKind::Join,
             position: 1,
-            config: serde_json::json!({}),
+            config: serde_json::json!({"policy": "quorum", "min_pass": 2}),
+        }],
+        edges: vec![],
+        ensembles: vec![],
+        infra_node: None,
+
+        hooks: Default::default(),
+        enabled: true,
+        enable_at: None,
+        expires_at: None,
+        spec_review_mode: Default::default(),
+    };
+    let plan = build_import_plan(&doc, "new-graph").unwrap();
+    assert_eq!(plan.nodes.len(), 1);
+    assert_eq!(
+        plan.nodes[0].config,
+        serde_json::json!({"policy": "quorum", "min_pass": 2})
+    );
+}
+
+#[test]
+fn import_plan_rejects_structured_join_with_bad_config() {
+    let doc = GraphExportDocument {
+        prompt_presets: Vec::new(),
+        format_version: 1,
+        name: "x".to_string(),
+        description: None,
+        nodes: vec![GraphExportNode {
+            name: "converge".to_string(),
+            kind: GraphNodeKind::Join,
+            position: 1,
+            config: serde_json::json!({"policy": "quorum"}),
         }],
         edges: vec![],
         ensembles: vec![],
@@ -312,7 +345,7 @@ fn import_plan_rejects_join_kind_node() {
         spec_review_mode: Default::default(),
     };
     let err = build_import_plan(&doc, "new-graph").unwrap_err();
-    assert!(err.contains("join"));
+    assert!(err.contains("min_pass"), "{err}");
 }
 
 #[test]

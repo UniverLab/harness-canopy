@@ -33,8 +33,8 @@ use crate::domain::graphs::{
     GraphSpecReviewMode,
 };
 use crate::domain::validation::{
-    validate_ensemble_min_pass, validate_ensembles_in_graph, validate_graph, GraphEdgeView,
-    GraphNodeView,
+    validate_ensemble_min_pass, validate_ensembles_in_graph, validate_graph_with_ensembles,
+    EnsembleQuorumView, GraphEdgeView, GraphNodeView,
 };
 
 mod export;

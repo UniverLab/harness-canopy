@@ -272,6 +272,7 @@ mod part01_tests;
 mod part02_tests;
 mod part03_tests;
 mod part04_tests;
+mod structured_join_tests;
 
 /// `spec_review_mode` survives the export round trip; `inherit` is omitted
 /// from the JSON and a missing field parses as `inherit`, so old documents

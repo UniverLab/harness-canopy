@@ -345,18 +345,33 @@ pub(crate) fn check_import_node_configs(
             }
         }
         if node.kind == crate::domain::graphs::GraphNodeKind::Router {
-            let mode = crate::domain::graphs::validate_router_config_shape(&node.config)?;
-            if mode == "value" {
-                let config = crate::domain::graphs::validate_value_router_config(&node.config)?;
-                crate::domain::graphs::validate_value_router_route_coverage(
-                    &config.routes,
-                    &node.name,
-                    document
-                        .edges
-                        .iter()
-                        .map(|edge| (edge.from_node.as_str(), edge.condition.route_label())),
-                )?;
+            let (decider, fanout) =
+                crate::domain::graphs::validate_router_axes_config(&node.config)?;
+            if decider == crate::domain::graphs::RouterDecider::Stochastic
+                && fanout == crate::domain::graphs::RouterFanout::One
+            {
+                continue;
             }
+            let labels = crate::domain::graphs::router_declared_route_labels(&node.config)?;
+            let routes: Vec<crate::domain::graphs::RouterRoute> = labels
+                .into_iter()
+                .map(|label| crate::domain::graphs::RouterRoute {
+                    label,
+                    description: String::new(),
+                })
+                .collect();
+            crate::domain::graphs::validate_value_router_route_coverage(
+                &routes,
+                &node.name,
+                document
+                    .edges
+                    .iter()
+                    .map(|edge| (edge.from_node.as_str(), edge.condition.route_label())),
+            )?;
+        }
+        if node.kind == crate::domain::graphs::GraphNodeKind::Join {
+            crate::domain::graphs::validate_structured_join_config(&node.config)
+                .map_err(|message| format!("node '{}': {message}", node.name))?;
         }
     }
     Ok(())

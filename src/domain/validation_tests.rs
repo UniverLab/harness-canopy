@@ -584,7 +584,7 @@ mod graph_validation {
         let always = GraphEdgeCondition::Always;
         let nodes = vec![agent_node("A"), agent_node("B")];
         let edges = vec![edge("A", "B", &always), edge("B", "A", &always)];
-        let err = validate_graph(&nodes, &edges).unwrap_err();
+        let err = validate_graph_with_ensembles(&nodes, &edges, &[]).unwrap_err();
         assert!(
             err.to_lowercase().contains("no entry") || err.to_lowercase().contains("entry point"),
             "err: {err}"
@@ -597,7 +597,7 @@ mod graph_validation {
         let always = GraphEdgeCondition::Always;
         let nodes = vec![agent_node("A"), agent_node("B"), agent_node("C")];
         let edges = vec![edge("A", "C", &always)];
-        let err = validate_graph(&nodes, &edges).unwrap_err();
+        let err = validate_graph_with_ensembles(&nodes, &edges, &[]).unwrap_err();
         assert!(
             err.contains("multiple entry") || err.to_lowercase().contains("entry point"),
             "err: {err}"
@@ -612,7 +612,7 @@ mod graph_validation {
         // To get single-entry unreachable: A (entry) -> B, C self-graph so C has incoming but not reachable from A.
         let nodes2 = vec![agent_node("A"), agent_node("B"), agent_node("C")];
         let edges2 = vec![edge("A", "B", &always), edge("C", "C", &always)];
-        let err2 = validate_graph(&nodes2, &edges2).unwrap_err();
+        let err2 = validate_graph_with_ensembles(&nodes2, &edges2, &[]).unwrap_err();
         assert!(err2.contains('C'), "err should name C: {err2}");
         assert!(
             err2.to_lowercase().contains("unreachable"),
@@ -626,7 +626,7 @@ mod graph_validation {
         let pass = GraphEdgeCondition::Pass;
         let nodes = vec![agent_node("resilience"), agent_node("B")];
         let edges = vec![edge("resilience", "B", &pass)];
-        let report = validate_graph(&nodes, &edges).expect("should validate");
+        let report = validate_graph_with_ensembles(&nodes, &edges, &[]).expect("should validate");
         assert!(
             report
                 .terminals
@@ -642,7 +642,7 @@ mod graph_validation {
         let fail = GraphEdgeCondition::Fail;
         let nodes = vec![agent_node("resilience"), agent_node("B")];
         let edges = vec![edge("resilience", "B", &fail)];
-        let report = validate_graph(&nodes, &edges).expect("should validate");
+        let report = validate_graph_with_ensembles(&nodes, &edges, &[]).expect("should validate");
         assert!(
             report
                 .terminals
@@ -660,7 +660,7 @@ mod graph_validation {
         let pass = GraphEdgeCondition::Pass;
         let nodes = vec![agent_node("A"), agent_node("B")];
         let edges = vec![edge("A", "B", &pass)];
-        let report = validate_graph(&nodes, &edges).unwrap();
+        let report = validate_graph_with_ensembles(&nodes, &edges, &[]).unwrap();
         assert!(report
             .terminals
             .iter()
@@ -680,7 +680,7 @@ mod graph_validation {
             edge("A", "B", &fail),
             edge("B", "C", &pass),
         ];
-        let report = validate_graph(&nodes, &edges).expect("should validate");
+        let report = validate_graph_with_ensembles(&nodes, &edges, &[]).expect("should validate");
         assert_eq!(
             report.fail_dead_ends.len(),
             1,
@@ -698,7 +698,7 @@ mod graph_validation {
         let pass = GraphEdgeCondition::Pass;
         let nodes = vec![agent_node("A"), agent_node("B")];
         let edges = vec![edge("A", "B", &pass)];
-        let report = validate_graph(&nodes, &edges).expect("should validate");
+        let report = validate_graph_with_ensembles(&nodes, &edges, &[]).expect("should validate");
         assert!(
             report.fail_dead_ends.iter().all(|d| d.node_id != "B"),
             "B is a declared terminal, not a fail dead end: {:?}",
@@ -712,7 +712,7 @@ mod graph_validation {
         let always = GraphEdgeCondition::Always;
         let nodes = vec![agent_node("A"), agent_node("B")];
         let edges = vec![edge("A", "B", &always)];
-        let report = validate_graph(&nodes, &edges).expect("should validate");
+        let report = validate_graph_with_ensembles(&nodes, &edges, &[]).expect("should validate");
         assert!(
             report.fail_dead_ends.is_empty(),
             "no fail dead ends expected: {:?}",
@@ -734,7 +734,7 @@ mod graph_validation {
             edge("B", "C", &pass),
             edge("B", "C", &err),
         ];
-        let report = validate_graph(&nodes, &edges).expect("should validate");
+        let report = validate_graph_with_ensembles(&nodes, &edges, &[]).expect("should validate");
         let b = report
             .fail_dead_ends
             .iter()
@@ -761,7 +761,7 @@ mod graph_validation {
             edge("Resilience", "Next", &pass),
             edge("Next", "Last", &pass),
         ];
-        let report = validate_graph(&nodes, &edges).expect("should validate");
+        let report = validate_graph_with_ensembles(&nodes, &edges, &[]).expect("should validate");
         // Resilience ends on fail
         assert!(report
             .terminals
@@ -786,7 +786,7 @@ mod graph_validation {
         let fail = GraphEdgeCondition::Fail;
         let nodes = vec![agent_node("A"), agent_node("B"), agent_node("C")];
         let edges = vec![edge("A", "B", &pass), edge("A", "C", &fail)];
-        let report = validate_graph(&nodes, &edges).unwrap();
+        let report = validate_graph_with_ensembles(&nodes, &edges, &[]).unwrap();
         // B and C are leaves so they each have both pass and fail terminals
         assert!(report
             .terminals
@@ -812,7 +812,7 @@ mod graph_validation {
         let always = GraphEdgeCondition::Always;
         let nodes = vec![agent_node("A"), agent_node("B")];
         let edges = vec![edge("A", "B", &always)];
-        assert!(validate_graph(&nodes, &edges).is_ok());
+        assert!(validate_graph_with_ensembles(&nodes, &edges, &[]).is_ok());
     }
 
     #[test]
@@ -829,7 +829,7 @@ mod graph_validation {
             edge("router", "next", &approve),
             edge("next", "other", &always),
         ];
-        let err = validate_graph(&nodes, &edges).unwrap_err();
+        let err = validate_graph_with_ensembles(&nodes, &edges, &[]).unwrap_err();
         assert!(err.contains("router"), "err: {err}");
         assert!(
             err.contains("reject"),
@@ -843,7 +843,7 @@ mod graph_validation {
         let labels = vec!["approve".to_string()];
         let nodes = vec![router_node("router", &labels), agent_node("next")];
         let edges = vec![edge("router", "next", &route)];
-        let err = validate_graph(&nodes, &edges).unwrap_err();
+        let err = validate_graph_with_ensembles(&nodes, &edges, &[]).unwrap_err();
         assert!(err.contains("undeclared route"), "err: {err}");
         assert!(err.contains("unexpected"), "err: {err}");
     }
@@ -853,7 +853,7 @@ mod graph_validation {
         let always = GraphEdgeCondition::Always;
         let nodes = vec![agent_node("A")];
         let edges = vec![edge("A", "ghost", &always)];
-        let err = validate_graph(&nodes, &edges).unwrap_err();
+        let err = validate_graph_with_ensembles(&nodes, &edges, &[]).unwrap_err();
         assert!(err.contains("ghost"), "err: {err}");
     }
 
@@ -863,14 +863,14 @@ mod graph_validation {
         let always = GraphEdgeCondition::Always;
         let nodes = vec![agent_node("A"), check_node("B"), agent_node("C")];
         let edges = vec![edge("A", "B", &always), edge("B", "C", &always)];
-        assert!(validate_graph(&nodes, &edges).is_ok());
+        assert!(validate_graph_with_ensembles(&nodes, &edges, &[]).is_ok());
     }
 
     #[test]
     fn empty_graph_is_valid() {
         let nodes: Vec<GraphNodeView> = vec![];
         let edges: Vec<GraphEdgeView> = vec![];
-        assert!(validate_graph(&nodes, &edges).is_ok());
+        assert!(validate_graph_with_ensembles(&nodes, &edges, &[]).is_ok());
     }
 
     #[test]
@@ -880,7 +880,7 @@ mod graph_validation {
         let pass = GraphEdgeCondition::Pass;
         let nodes = vec![agent_node("A"), join_node("join"), agent_node("B")];
         let edges = vec![edge("A", "join", &always), edge("join", "B", &pass)];
-        assert!(validate_graph(&nodes, &edges).is_ok());
+        assert!(validate_graph_with_ensembles(&nodes, &edges, &[]).is_ok());
     }
 
     #[test]
@@ -888,7 +888,7 @@ mod graph_validation {
         let always = GraphEdgeCondition::Always;
         let nodes = vec![agent_node("A"), join_node("join")];
         let edges = vec![edge("A", "join", &always)];
-        assert!(validate_graph(&nodes, &edges).is_ok());
+        assert!(validate_graph_with_ensembles(&nodes, &edges, &[]).is_ok());
     }
 
     /// CM2: `Error` edge counts toward fail coverage — a node with `Pass` +
@@ -899,7 +899,7 @@ mod graph_validation {
         let err = GraphEdgeCondition::Error;
         let nodes = vec![agent_node("A"), agent_node("B"), agent_node("C")];
         let edges = vec![edge("A", "B", &pass), edge("A", "C", &err)];
-        assert!(validate_graph(&nodes, &edges).is_ok());
+        assert!(validate_graph_with_ensembles(&nodes, &edges, &[]).is_ok());
     }
 
     /// CM2: `Error` alone (without `Pass`) — pass is a terminal, not an error.
@@ -908,7 +908,7 @@ mod graph_validation {
         let err = GraphEdgeCondition::Error;
         let nodes = vec![agent_node("A"), agent_node("B")];
         let edges = vec![edge("A", "B", &err)];
-        let report = validate_graph(&nodes, &edges).expect("should validate");
+        let report = validate_graph_with_ensembles(&nodes, &edges, &[]).expect("should validate");
         // A has error (covers fail) but no pass — pass is terminal
         assert!(report
             .terminals
@@ -1015,5 +1015,184 @@ mod graph_validation {
                 );
             }
         }
+    }
+}
+
+// ── structured parallel blocks (Router(subset|all) ↔ Join) ──────────
+
+mod structured_parallel {
+    use super::*;
+    use crate::domain::validation::EnsembleQuorumView;
+
+    fn full_node(id: &str, kind: GraphNodeKind, config: serde_json::Value) -> GraphNode {
+        GraphNode {
+            id: id.to_string(),
+            spec_id: Some("spec-1".to_string()),
+            graph_id: None,
+            name: id.to_string(),
+            kind,
+            config,
+            position: 1,
+            created_at: chrono::Utc::now(),
+        }
+    }
+
+    fn full_edge(id: &str, from: &str, to: &str, condition: GraphEdgeCondition) -> GraphEdge {
+        GraphEdge {
+            id: id.to_string(),
+            spec_id: Some("spec-1".to_string()),
+            graph_id: None,
+            from_node: from.to_string(),
+            to_node: to.to_string(),
+            condition,
+        }
+    }
+
+    #[test]
+    fn structured_join_missing_fail_edge_is_a_terminal() {
+        let pass = GraphEdgeCondition::Pass;
+        let nodes = vec![
+            crate::domain::validation::GraphNodeView {
+                id: "a",
+                kind: GraphNodeKind::Agent,
+                route_labels: &[],
+            },
+            crate::domain::validation::GraphNodeView {
+                id: "j",
+                kind: GraphNodeKind::Join,
+                route_labels: &[],
+            },
+            crate::domain::validation::GraphNodeView {
+                id: "b",
+                kind: GraphNodeKind::Agent,
+                route_labels: &[],
+            },
+        ];
+        let edges = vec![
+            crate::domain::validation::GraphEdgeView {
+                from: "a",
+                to: "j",
+                condition: &pass,
+            },
+            crate::domain::validation::GraphEdgeView {
+                from: "j",
+                to: "b",
+                condition: &pass,
+            },
+        ];
+        let report = validate_graph_with_ensembles(&nodes, &edges, &[]).expect("should validate");
+        assert!(
+            report
+                .terminals
+                .iter()
+                .any(|t| t.node_id == "j" && t.state == "fail"),
+            "structured join without a fail edge terminates on fail: {:?}",
+            report.terminals
+        );
+    }
+
+    #[test]
+    fn ensemble_owned_join_skips_pass_fail_coverage() {
+        let pass = GraphEdgeCondition::Pass;
+        let nodes = vec![
+            crate::domain::validation::GraphNodeView {
+                id: "a",
+                kind: GraphNodeKind::Agent,
+                route_labels: &[],
+            },
+            crate::domain::validation::GraphNodeView {
+                id: "q",
+                kind: GraphNodeKind::Join,
+                route_labels: &[],
+            },
+            crate::domain::validation::GraphNodeView {
+                id: "b",
+                kind: GraphNodeKind::Agent,
+                route_labels: &[],
+            },
+        ];
+        let edges = vec![
+            crate::domain::validation::GraphEdgeView {
+                from: "a",
+                to: "q",
+                condition: &pass,
+            },
+            crate::domain::validation::GraphEdgeView {
+                from: "q",
+                to: "b",
+                condition: &pass,
+            },
+        ];
+        let quorums = vec![EnsembleQuorumView {
+            ensemble_id: "ens-1",
+            ensemble_name: "panel",
+            join_node_id: "q",
+            on_fail_to: None,
+        }];
+        let report =
+            validate_graph_with_ensembles(&nodes, &edges, &quorums).expect("should validate");
+        assert!(
+            report.terminals.iter().all(|t| t.node_id != "q"),
+            "owned quorum is not a pass/fail terminal: {:?}",
+            report.terminals
+        );
+        assert_eq!(report.quorum_fail_dead_ends.len(), 1);
+    }
+
+    #[test]
+    fn ensembles_check_refuses_orphan_structured_join() {
+        let nodes = vec![
+            full_node(
+                "a",
+                GraphNodeKind::Check,
+                serde_json::json!({"command": "true"}),
+            ),
+            full_node("j", GraphNodeKind::Join, serde_json::json!({})),
+        ];
+        let always = GraphEdgeCondition::Always;
+        let edges = vec![full_edge("e1", "a", "j", always)];
+        let err = validate_ensembles_in_graph(&[], &nodes, &edges).unwrap_err();
+        assert!(err.contains("not paired"), "{err}");
+    }
+
+    #[test]
+    fn ensembles_check_accepts_paired_block() {
+        let nodes = vec![
+            full_node(
+                "r",
+                GraphNodeKind::Router,
+                serde_json::json!({
+                    "decider": "deterministic",
+                    "fanout": "subset",
+                    "source": "previous_output",
+                    "routes": [{"label": "a"}, {"label": "b"}],
+                }),
+            ),
+            full_node(
+                "a1",
+                GraphNodeKind::Check,
+                serde_json::json!({"command": "true"}),
+            ),
+            full_node(
+                "b1",
+                GraphNodeKind::Check,
+                serde_json::json!({"command": "true"}),
+            ),
+            full_node("j", GraphNodeKind::Join, serde_json::json!({})),
+            full_node(
+                "done",
+                GraphNodeKind::Check,
+                serde_json::json!({"command": "true"}),
+            ),
+        ];
+        let always = GraphEdgeCondition::Always;
+        let edges = vec![
+            full_edge("e1", "r", "a1", GraphEdgeCondition::Route("a".to_string())),
+            full_edge("e2", "r", "b1", GraphEdgeCondition::Route("b".to_string())),
+            full_edge("e3", "a1", "j", always.clone()),
+            full_edge("e4", "b1", "j", always.clone()),
+            full_edge("e5", "j", "done", always),
+        ];
+        validate_ensembles_in_graph(&[], &nodes, &edges).expect("paired block validates");
     }
 }

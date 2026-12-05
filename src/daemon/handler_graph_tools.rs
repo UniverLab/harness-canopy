@@ -607,6 +607,8 @@ impl TaskTriggerHandler {
         `update` (required: node_id; optional: name, kind, config, config_replace, position) — update a node's name, kind, or config. \
         `delete` (required: node_id; optional: none) — delete a node and cascade its edges. \
         `copy` (required: source_node_id; optional: spec_id, graph_id, name, config_overrides, entry_from_node, entry_condition, on_pass_to, on_fail_to) — copy a node's config to a new node. \
+        Kinds: agent, check, gate, router, deliver, approval, join (a standalone join is a structured convergence node with policy/min_pass/fail_fast/output config, paired with one Router(subset|all)). \
+        Router config takes orthogonal decider (deterministic|stochastic, default from legacy mode) and fanout (one|subset|all, default one) keys. \
         No `graph_node` action completes a node or reports a blocker — graph node sessions keep using graph_complete_node / graph_report_blocker."
     )]
     pub(crate) async fn graph_node(

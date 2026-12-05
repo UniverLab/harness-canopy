@@ -614,7 +614,7 @@ fn validate_deliver_graph(conds: &[GraphEdgeCondition]) -> Result<(), String> {
             condition,
         }));
     }
-    crate::domain::validation::validate_graph(&nodes, &edges).map(|_| ())
+    crate::domain::validation::validate_graph_with_ensembles(&nodes, &edges, &[]).map(|_| ())
 }
 
 #[test]

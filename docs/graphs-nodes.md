@@ -23,7 +23,7 @@ whole graph, then added to any graph by name:
 }
 ```
 
-`kind` is `agent`, `check`, `gate`, `router`, `deliver`, `approval`, or `ensemble`. An `ensemble`
+`kind` is `agent`, `check`, `gate`, `router`, `join`, `deliver`, `approval`, or `ensemble`. An `ensemble`
 document carries the ensemble shape in `config`: `prompt_template`,
 `members` (each **without** `platform`/`model`), `min_pass`, and the same
 fields `graph_ensemble` `add` accepts (`kind`, timeouts, infra budgets,
@@ -46,7 +46,17 @@ execution reaches it the graph parks in `awaiting_approval` with a
 hooks; `graph_control approve`/`reject` (or `canopy graph approve`/`reject`)
 settles the run and routes the verdict down the `pass`/`fail` edge — a
 missing edge terminates the spec on the verdict. It holds no platform,
-model, cli or crew and counts for no quota. A document never carries a harness — who runs a
+model, cli or crew and counts for no quota. A standalone `join` document
+is a structured convergence node: its config is `policy`
+(`all`/`quorum`/`race`/`best_effort`, default `all`), `min_pass` (required
+on `quorum`), `fail_fast` (default `true`, except `false` on `best_effort`;
+`race` must fail fast, `best_effort` must not), and `output`
+(`collect`, or `winner` on `race` only). Every wired `Router(subset|all)`
+must converge onto exactly one paired `join`. A `router` document takes
+two orthogonal axes: `decider` (`deterministic` reads a value, `stochastic`
+asks the model; falls back to legacy `mode`) and `fanout` (`one` routes
+exclusively, `subset` fires a selected set, `all` broadcasts; default
+`one`). A document never carries a harness — who runs a
 node is the installer's decision, not the author's. `canopy graph validate
 <path>` checks a node document exactly as it checks a graph document
 (`ok` with `node_kind`, or every problem with its JSON path).

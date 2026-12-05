@@ -90,28 +90,25 @@ fn validate_node_kind_rejects_invalid() {
     assert!(err.contains("gate"), "{err}");
 }
 
-// ── validate_not_join_kind ──────────────────────────────────────
+// ── structured `join` kinds ─────────────────────────────────────
 
 #[test]
-fn validate_not_join_kind_rejects_join() {
-    let err = validate_not_join_kind(GraphNodeKind::Join).unwrap_err();
-    assert!(err.contains("engine-managed"), "{err}");
-    assert!(err.contains("graph_ensemble"), "{err}");
+fn validate_node_kind_lists_join() {
+    let err = validate_node_kind("wizard").unwrap_err();
+    assert!(err.contains("join"), "{err}");
 }
 
 #[test]
-fn validate_not_join_kind_accepts_agent() {
-    assert!(validate_not_join_kind(GraphNodeKind::Agent).is_ok());
+fn validate_node_config_accepts_structured_join() {
+    let config = serde_json::json!({"policy": "quorum", "min_pass": 2});
+    assert!(validate_node_config(GraphNodeKind::Join, &config).is_ok());
 }
 
 #[test]
-fn validate_not_join_kind_accepts_check() {
-    assert!(validate_not_join_kind(GraphNodeKind::Check).is_ok());
-}
-
-#[test]
-fn validate_not_join_kind_accepts_gate() {
-    assert!(validate_not_join_kind(GraphNodeKind::Gate).is_ok());
+fn validate_node_config_rejects_invalid_structured_join() {
+    let config = serde_json::json!({"policy": "quorum"});
+    let err = validate_node_config(GraphNodeKind::Join, &config).unwrap_err();
+    assert!(err.contains("min_pass"), "{err}");
 }
 
 // ── validate_spec_status ────────────────────────────────────────

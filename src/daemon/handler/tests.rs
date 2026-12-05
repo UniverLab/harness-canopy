@@ -13,13 +13,12 @@ use super::{
     resolve_reported_run, spec_summary_json, unknown_config_keys, validate_absolute_dir,
     validate_at_least_one_bool, validate_edge_condition, validate_edge_condition_with_route,
     validate_ensemble_members, validate_node_config, validate_node_kind,
-    validate_node_not_ensemble_owned, validate_non_empty, validate_not_join_kind,
-    validate_queue_exists, validate_queue_member_removable, validate_queue_not_consumed,
-    validate_queue_reorder, validate_queue_reorder_locking, validate_route_edge_target,
-    validate_spec_deletable, validate_spec_exists, validate_spec_set_status_target,
-    validate_spec_status, validate_spec_workdir, ActiveGraphSpec, BuiltEnsembleUnit,
-    EnsembleMemberParams, EnsembleUnitSpec, HandlerDeps, TaskTriggerHandler,
-    MISSING_SYNC_IDENTITY_MESSAGE,
+    validate_node_not_ensemble_owned, validate_non_empty, validate_queue_exists,
+    validate_queue_member_removable, validate_queue_not_consumed, validate_queue_reorder,
+    validate_queue_reorder_locking, validate_route_edge_target, validate_spec_deletable,
+    validate_spec_exists, validate_spec_set_status_target, validate_spec_status,
+    validate_spec_workdir, ActiveGraphSpec, BuiltEnsembleUnit, EnsembleMemberParams,
+    EnsembleUnitSpec, HandlerDeps, TaskTriggerHandler, MISSING_SYNC_IDENTITY_MESSAGE,
 };
 use crate::daemon::params::{
     GraphCompletionHookParams, GraphCopyEnsembleParams, GraphCopyNodeParams,
@@ -147,7 +146,10 @@ const EXPECTED_TOOL_NAMES: &[&str] = &[
 /// in the flat input schema, so strict clients can send every property. The
 /// `graph_ensemble` row was re-pinned when `add` gained the optional `route`
 /// param and `update` gained `route`/`add_entry_route` for router-route entry
-/// wiring (description + action specs changed).
+/// wiring (description + action specs changed). The `graph_node` row was
+/// re-pinned when its description began listing the `join` kind and the
+/// router `decider`/`fanout` keys and its `kind` field docs listed `join`
+/// (description + field docs changed).
 const EXPECTED_TOOL_ROWS: &[&str] = &[
     "agent|d8f9c6d2e27d78721e0e68301793b430eb079a49d68e003c0a36062ade4326c2|381ef2db3d433b5fab56193a363b0299256d4428ec4456736a9455f74b75c4b1",
     "agent_edit|9f9d97739be8934e8023b86d6ed35d9acf9209d18d42a8cafd8ffc99154965cf|22538e67a66e525e8bcc4f9f593c1148ca7253585ca93538b386506a6b825a9c",
@@ -163,7 +165,7 @@ const EXPECTED_TOOL_ROWS: &[&str] = &[
     "graph_edge|dc837b1ca327d911a1f60b27d4546747dcb70411b35c7a51d4954256e73987de|726bec72fa10dbb9173f180202cec84965c94b85c54639f21fafa66457beef1f",
     "graph_edit|8249beac55595850ee6e3331bfe612da04fcd03e6b367a2e0606e3ce5d416ee9|46df11976d4214e898f09c1772cc4fc3d97df08f52bf7c492543986333b6e5c6",
     "graph_ensemble|37df53df29a35fbecb10bb0fcc0764b2ae29a1a8d887035022e45878d8ae49fc|bd9f817fea97501d9996d061d65a34439e2340a072181d74e8042a83432eee78",
-    "graph_node|7fce2b505b0d7e9dc1256d68c5ded89516a89bbbbcd5ea128cc35d360793141c|fea060e7a94ec76e6d74b30d4d7dd3e81139149544063bc7fd76d32133251e85",
+    "graph_node|a0015606086f7cac6541ce0707c99bd5c221820f86616c3b18adcb2f5ec96a5e|1cb57b1391d8761d576af4fa97615d441a5c4b2bcb985bfd61233fe70c19ab37",
     "graph_report_blocker|0af53e5791486ff4aacdfd49ff7e2a12171ff71ba4825fe03147683c8bea8d95|55366b14da2aae0cf6af2fb6f92900d8db343c7051e7d01dc025f8196b8bf599",
     "harness|059ab2d487f4740c696909f05886053ef5816f6c49458ce59f8d0362fff7e278|a2875ead8e8040dad93a198a2d145c6fc2da1797e5f1574c0ace7d46f0923c02",
     "intelligence_admin|530a0447f22ba50dc5945f1c5db22db37ec16b2377b3fccf2ec6da346b8dfd0e|e6e03cf941053844a43a87c8d0ef6d41375c7c1846914ad9c710fa43ffed4120",

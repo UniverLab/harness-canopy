@@ -11,7 +11,8 @@ pub struct GraphAddNodeParams {
     pub graph_id: Option<String>,
     /// Human-readable node name.
     pub name: String,
-    /// Node kind: agent, check, gate, router, deliver, or approval. Optional
+    /// Node kind: agent, check, gate, router, deliver, approval, or join
+    /// (a standalone structured convergence node). Optional
     /// when `node`
     /// is given — the document's own kind applies. Never pass it with `node`:
     /// the node document already declares its kind.

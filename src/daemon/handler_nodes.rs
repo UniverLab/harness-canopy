@@ -16,14 +16,16 @@ use crate::daemon::handler_templates::check_new_node;
 use crate::daemon::handler_validate::{
     config_has_agent_harness, json_value_kind_name, parse_router_routes,
     reject_interactive_only_platform, validate_agent_crew_exclusive, validate_node_mutex_config,
-    validate_node_position_conflict, validate_non_empty, validate_not_join_kind,
+    validate_node_position_conflict, validate_non_empty,
 };
 use crate::daemon::helpers::error_result;
 use crate::daemon::params::*;
 use crate::db::graph_crew::GraphCrewDbParams;
 use crate::db::Database;
 use crate::domain::graphs::{
-    validate_router_routes, CrewRowKind, GraphCrewGroup, GraphNode, GraphNodeKind,
+    validate_router_axes_config, validate_router_routes, validate_structured_join_config,
+    CrewRowKind, GraphCrewGroup, GraphNode, GraphNodeKind, RouterFanout, StructuredJoinConfig,
+    JOIN_CONFIG_KEYS,
 };
 use crate::or_early_return;
 use rmcp::model::{CallToolResult, ContentBlock};
@@ -61,9 +63,6 @@ impl TaskTriggerHandler {
             Ok(result) => result,
             Err(e) => return Ok(e),
         };
-        if let Err(e) = validate_not_join_kind(kind) {
-            return Ok(error_result(&e));
-        }
         if let Err(e) = validate_node_config(kind, &config) {
             return Ok(error_result(&e));
         }
@@ -272,9 +271,12 @@ pub(crate) const DELIVER_CONFIG_KEYS: &[&str] = &[
 pub(crate) const APPROVAL_CONFIG_KEYS: &[&str] = &["prompt_template", "artifacts"];
 
 /// Every config key a `router` node is read for — see `parse_router_routes`,
-/// `parse_router_decision` and `mode: "value"`'s `source`/`default_route`.
+/// `parse_router_decision`, the orthogonal `decider`/`fanout` axes and
+/// `mode: "value"`'s `source`/`default_route`.
 pub(crate) const ROUTER_CONFIG_KEYS: &[&str] = &[
     "mode",
+    "decider",
+    "fanout",
     "routes",
     "fallback",
     "source",
@@ -289,9 +291,9 @@ pub(crate) const ROUTER_CONFIG_KEYS: &[&str] = &[
     "commit_rights",
 ];
 
-/// The config keys a node's kind is actually read for, or `None` for `Join`
-/// (engine-managed — see `validate_node_config`'s `Join` arm — so there is
-/// no caller-supplied key to check against). Shared by
+/// The config keys a node's kind is actually read for — the user-authored
+/// `join` keys come from the domain layer (see
+/// `validate_structured_join_config`). Shared by
 /// [`validate_known_config_keys`] (write-time rejection) and
 /// [`unknown_config_keys`] (read-only detection of already-stored nodes via
 /// the `graph` tool), so the two can never name a
@@ -304,16 +306,15 @@ pub(crate) fn allowed_config_keys(kind: GraphNodeKind) -> Option<&'static [&'sta
         GraphNodeKind::Router => Some(ROUTER_CONFIG_KEYS),
         GraphNodeKind::Deliver => Some(DELIVER_CONFIG_KEYS),
         GraphNodeKind::Approval => Some(APPROVAL_CONFIG_KEYS),
-        GraphNodeKind::Join => None,
+        GraphNodeKind::Join => Some(JOIN_CONFIG_KEYS),
     }
 }
 
-/// Every key in `map` that `kind` will never read, sorted. Empty for `Join`
-/// (see [`allowed_config_keys`]) and for a config that only carries
-/// recognized keys. Pure read-only classification — no error message, no
-/// early return — so it doubles as both [`validate_known_config_keys`]'s
-/// rejection check and `graph`'s detection query over
-/// nodes that predate this validation.
+/// Every key in `map` that `kind` will never read, sorted. A config with only
+/// recognized keys returns an empty list. Pure read-only classification — no
+/// error message, no early return — so it doubles as both
+/// [`validate_known_config_keys`]'s rejection check and `graph`'s detection
+/// query over nodes that predate this validation.
 pub(crate) fn unknown_config_keys(
     kind: GraphNodeKind,
     map: &serde_json::Map<String, serde_json::Value>,
@@ -467,16 +468,19 @@ pub(crate) fn validate_node_config(
                 );
             }
         }
-        // A join node's config is engine-managed (see `graph_ensemble`) —
-        // there is nothing for a caller to validate, and callers can never
-        // reach this arm anyway since `graph_node`/`graph_node`
-        // refuse `kind: "join"` outright.
-        GraphNodeKind::Join => {}
+        // A structured (user-authored) join node's config carries only the
+        // convergence policy — see `validate_structured_join_config`.
+        // Ensemble-owned quorum nodes keep their engine-managed config and
+        // are never edited here (`validate_node_not_ensemble_owned`).
+        GraphNodeKind::Join => {
+            let _parsed: StructuredJoinConfig = validate_structured_join_config(config)?;
+        }
         GraphNodeKind::Router => {
-            // Value mode owns its whole shape (source, 1-8 routes,
-            // default_route); model mode keeps today's checks verbatim.
-            let mode = crate::domain::graphs::validate_router_config_shape(config)?;
-            if mode == "model" {
+            // The orthogonal axes own the whole shape; the stochastic
+            // exclusive arm keeps the historical decision-field checks.
+            use crate::domain::graphs::RouterDecider;
+            let (decider, fanout) = validate_router_axes_config(config)?;
+            if decider == RouterDecider::Stochastic && fanout == RouterFanout::One {
                 let (routes, fallback) = parse_router_routes(config)?;
                 validate_router_routes(&routes, &fallback)?;
                 if let Some(value) = map.get("decision") {

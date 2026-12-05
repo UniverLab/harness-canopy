@@ -100,9 +100,9 @@ pub(crate) use {
     crate::daemon::handler_validate::{
         json_value_kind_name, validate_edge_condition, validate_edge_condition_with_route,
         validate_node_kind, validate_node_not_ensemble_owned, validate_node_position_conflict,
-        validate_not_join_kind, validate_position_conflict, validate_route_edge_target,
-        validate_spec_deletable, validate_spec_exists, validate_spec_set_status_target,
-        validate_spec_status, validate_spec_workdir,
+        validate_position_conflict, validate_route_edge_target, validate_spec_deletable,
+        validate_spec_exists, validate_spec_set_status_target, validate_spec_status,
+        validate_spec_workdir,
     },
 };
 

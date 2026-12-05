@@ -254,7 +254,7 @@ A node document is one shareable node:
 ```
 
 Its rules: `format_version` is `1`, `name` is a slug (`[a-z0-9-]{1,48}`),
-`kind` is a known authorable kind (`join` is engine-managed and refused),
+`kind` is a known authorable kind (a standalone `join` is a structured convergence node; only ensemble-owned quorum nodes stay engine-managed and never appear in `nodes`),
 the config holds only keys that kind reads, no `platform`, `model`, or
 `cli` key appears anywhere in the config (harnesses are chosen by the
 installer, never the author), and a bundled `preset` carries the same
@@ -263,7 +263,7 @@ name as the config's `prompt_preset` when both are present.
 On success the report carries `ok`, the kind, the name, the
 node/edge/ensemble counts, and the agent nodes that will still need a
 harness (`needs_harness`); a node document also carries `node_kind`
-(`agent`, `check`, `gate`, `router`, `deliver`) and reports one node, no edges and
+(`agent`, `check`, `gate`, `router`, `join`, `deliver`) and reports one node, no edges and
 no ensembles. On failure it carries every problem found — not only the
 first — each with a JSON path (`nodes[3].config.prompt_preset`) and a
 message. The CLI exits 0 on success and 1 on failure; `--json` prints

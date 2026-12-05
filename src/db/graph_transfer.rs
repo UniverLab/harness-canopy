@@ -335,7 +335,7 @@ mod tests {
         Ensemble, EnsembleDetails, EnsembleKind, GraphEdgeCondition, GraphNodeKind, GraphStatus,
     };
     use crate::domain::validation::{
-        validate_ensembles_in_graph, validate_graph, GraphEdgeView, GraphNodeView,
+        validate_ensembles_in_graph, validate_graph_with_ensembles, GraphEdgeView, GraphNodeView,
     };
     use chrono::Utc;
     use tempfile::tempdir;
@@ -1482,7 +1482,7 @@ mod tests {
                 condition: &edge.condition,
             })
             .collect();
-        if let Err(e) = validate_graph(&node_views, &edge_views) {
+        if let Err(e) = validate_graph_with_ensembles(&node_views, &edge_views, &[]) {
             panic!("imported graph must report no entry-point error: {e}");
         }
         validate_ensembles_in_graph(ensembles, nodes, edges)

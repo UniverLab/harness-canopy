@@ -10,14 +10,15 @@ use crate::daemon::handler_templates::check_updated_node;
 use crate::daemon::handler_validate::{
     parse_router_routes, reject_interactive_only_platform, resolve_prefix_or_error,
     validate_node_exists, validate_node_kind, validate_node_mutex_config,
-    validate_node_not_ensemble_owned, validate_not_join_kind, validate_topology_mutation_allowed,
+    validate_node_not_ensemble_owned, validate_topology_mutation_allowed,
 };
 use crate::daemon::helpers::{error_result, EarlyReturn};
 use crate::daemon::params::*;
 use crate::db::Database;
 use crate::domain::graphs::{
-    validate_router_edges_declared, validate_router_route_coverage, GraphEdge, GraphEdgeCondition,
-    GraphNode, GraphNodeKind,
+    resolve_router_axes, validate_router_edges_declared, validate_router_route_coverage,
+    validate_value_router_route_coverage, GraphEdge, GraphEdgeCondition, GraphNode, GraphNodeKind,
+    RouterDecider, RouterFanout,
 };
 use rmcp::model::CallToolResult;
 use rmcp::ErrorData as McpError;
@@ -152,11 +153,6 @@ pub(crate) fn parse_node_name_kind(
         },
         None => None,
     };
-    if let Some(kind) = kind {
-        if let Err(e) = validate_not_join_kind(kind) {
-            return Err(error_result(&e));
-        }
-    }
     Ok((name, kind))
 }
 
@@ -238,13 +234,18 @@ pub(crate) fn validate_effective_node_config(
             if let Err(e) = validate_router_edges_declared(&routes, node_id, &edges) {
                 return Err(EarlyReturn::tool_error(&e));
             }
-            let mode = crate::domain::graphs::router_mode(effective_config)
-                .map_err(|e| EarlyReturn::tool_error(&e))?;
-            if mode == "value" {
-                // A value router never has a silent fallback: every route must
-                // be wired to exactly one edge, so a chosen value can never
-                // dead-end or fan out ambiguously.
-                let coverage = crate::domain::graphs::validate_value_router_route_coverage(
+            let (decider, fanout) =
+                resolve_router_axes(effective_config).map_err(|e| EarlyReturn::tool_error(&e))?;
+            if decider == RouterDecider::Stochastic && fanout == RouterFanout::One {
+                if let Err(e) = validate_router_route_coverage(&routes, node_id, &edges) {
+                    return Err(EarlyReturn::tool_error(&e));
+                }
+            } else {
+                // Every deterministic arm — and every fan-out arm — fires
+                // without a silent fallback: every route must be wired to
+                // exactly one edge, so a chosen value can never dead-end or
+                // fan out ambiguously.
+                let coverage = validate_value_router_route_coverage(
                     &routes,
                     node_id,
                     edges
@@ -254,8 +255,6 @@ pub(crate) fn validate_effective_node_config(
                 if let Err(e) = coverage {
                     return Err(EarlyReturn::tool_error(&e));
                 }
-            } else if let Err(e) = validate_router_route_coverage(&routes, node_id, &edges) {
-                return Err(EarlyReturn::tool_error(&e));
             }
         }
     }
@@ -298,6 +297,17 @@ pub(crate) fn audit_unknown_key_nodes(
 ) -> Result<Vec<serde_json::Value>, McpError> {
     let mut flagged = Vec::new();
     for node in nodes {
+        // Ensemble-owned quorum nodes carry engine-managed config
+        // (`{"ensemble_id": ...}`), never a structured-join config — the
+        // key allowlist does not apply to them.
+        if node.kind == GraphNodeKind::Join
+            && db
+                .get_ensemble_by_join_node(&node.id)
+                .map_err(internal_error)?
+                .is_some()
+        {
+            continue;
+        }
         let Some(map) = node.config.as_object() else {
             continue;
         };

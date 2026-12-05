@@ -1429,3 +1429,4 @@ mod part23_tests;
 mod part24_tests;
 mod part25_tests;
 mod part26_tests;
+mod structured_join_tests;

@@ -36,11 +36,19 @@ pub use statuses::{
 };
 pub use topology::{GraphEdgeCondition, GraphNodeKind};
 
+pub mod parallel_block;
 pub mod router;
+pub(crate) use parallel_block::JOIN_CONFIG_KEYS;
+pub use parallel_block::{
+    router_declared_route_labels, validate_parallel_blocks, validate_structured_join_config,
+    JoinOutputMode, JoinPolicy, ParallelBlock, StructuredJoinConfig,
+};
 pub use router::{
-    router_mode, validate_router_config_shape, validate_router_edges_declared,
-    validate_router_route_coverage, validate_router_routes, validate_value_router_config,
-    validate_value_router_route_coverage, RouterRoute, ValueRouterConfig, ROUTER_MIN_ROUTES,
+    resolve_router_axes, router_decider, router_fanout, router_mode, validate_router_axes_config,
+    validate_router_edges_declared, validate_router_route_coverage, validate_router_routes,
+    validate_subset_source, validate_value_router_config, validate_value_router_route_coverage,
+    RouterDecider, RouterFanout, RouterRoute, ValueRouterConfig, ROUTER_DECIDERS, ROUTER_FANOUTS,
+    ROUTER_MIN_ROUTES,
 };
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

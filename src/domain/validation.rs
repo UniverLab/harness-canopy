@@ -113,6 +113,10 @@ pub fn validate_ensembles_in_graph(
         ensure_ensemble_member_edges(details, nodes, edges)?;
         ensure_ensemble_entry_fanout(details, edges)?;
     }
+    // Structured-concurrency blocks share the same graph: validate every
+    // wired `Router(subset|all) ↔ Join` pairing and its branch guards.
+    let _blocks: Vec<crate::domain::graphs::ParallelBlock> =
+        crate::domain::graphs::validate_parallel_blocks(nodes, edges, ensembles)?;
     Ok(())
 }
 
@@ -444,24 +448,6 @@ pub struct GraphEdgeView<'a> {
     pub from: &'a str,
     pub to: &'a str,
     pub condition: &'a GraphEdgeCondition,
-}
-
-/// Validate structural properties of a complete graph. Returns `Err`
-/// with a message naming the concrete node(s) or edge(s) involved.
-///
-/// Checks performed:
-/// 1. Every edge references nodes that exist in the graph.
-/// 2. Exactly one entry point (node with no incoming edges). Zero or 2+ is an error.
-/// 3. Every node is reachable from the entry point via outgoing edges.
-/// 4. Outgoing coverage — a state with no outgoing edge is a terminal exit,
-///    reported in [`GraphValidationReport::terminals`], not an error. Every
-///    router node still requires an outgoing edge for each of its declared
-///    routes. Join nodes are skipped (engine-managed).
-pub fn validate_graph(
-    nodes: &[GraphNodeView<'_>],
-    edges: &[GraphEdgeView<'_>],
-) -> Result<GraphValidationReport, String> {
-    validate_graph_with_ensembles(nodes, edges, &[])
 }
 
 /// Validate a graph together with the ensembles that own its join nodes.

@@ -233,7 +233,11 @@ pub(crate) fn resolve_node_copy_source(
         .map_err(|e| e.to_string())?
         .ok_or_else(|| format!("Node '{raw_source_id}' not found."))?;
     let source = validate_node_exists(db, &source_id)?;
-    if source.kind == GraphNodeKind::Join {
+    // Only ensemble-owned quorum nodes refuse a direct copy; standalone
+    // structured joins copy like any other node (checked below).
+    if source.kind == GraphNodeKind::Join
+        && validate_node_not_ensemble_owned(db, &source_id).is_err()
+    {
         return Err(
             "Cannot copy a quorum node directly; copy its ensemble with graph_ensemble copy."
                 .to_string(),

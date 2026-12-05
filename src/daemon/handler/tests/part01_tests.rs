@@ -1386,8 +1386,17 @@ fn validate_node_config_agent_without_prompt_template_or_preset_is_still_valid()
 }
 
 #[test]
-fn unknown_config_keys_is_empty_for_join_regardless_of_content() {
-    let config = serde_json::json!({ "anything": "goes", "ensemble_id": "e1" });
-    let map = config.as_object().unwrap();
-    assert!(unknown_config_keys(GraphNodeKind::Join, map).is_empty());
+fn unknown_config_keys_for_join_only_allows_structured_fields() {
+    let valid = serde_json::json!({
+        "policy": "all",
+        "fail_fast": true,
+        "output": "collect",
+    });
+    assert!(unknown_config_keys(GraphNodeKind::Join, valid.as_object().unwrap()).is_empty());
+
+    let invalid = serde_json::json!({ "anything": "goes", "ensemble_id": "e1" });
+    assert_eq!(
+        unknown_config_keys(GraphNodeKind::Join, invalid.as_object().unwrap()),
+        vec!["anything".to_string(), "ensemble_id".to_string()]
+    );
 }

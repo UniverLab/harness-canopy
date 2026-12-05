@@ -63,5 +63,6 @@ fn route_edge(id: &str, from_node: &str, label: &str) -> GraphEdge {
     }
 }
 
+mod parallel_block_tests;
 mod part01_tests;
 mod part02_tests;

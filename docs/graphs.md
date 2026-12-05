@@ -18,10 +18,11 @@ Graph
 ```
 
 - **Specs** — ordered units of work inside a graph.
-- **Nodes** — six kinds:
+- **Nodes** — eight kinds:
   - `agent` — invokes a CLI tool with a prompt template.
   - `check` — executes a shell command.
   - `gate` — validates previous output (e.g. `output_contains`).
+  - `join` — structured convergence node that closes a `Router(subset|all)` parallel block. Config is `policy` (`all`/`quorum`/`race`/`best_effort`, default `all`), `min_pass` (required on `quorum`), `fail_fast` (default `true`, except `false` on `best_effort`; `race` must fail fast, `best_effort` must not), and `output` (`collect`, or `winner` on `race` only). Every wired `Router(subset|all)` converges onto exactly one paired `join`; approval gates and commits belong before the router or after the join, never inside the block.
   - `deliver` — hands a rendered prompt to a live interactive session,
     the node form of a `send_to_session` background agent. Config is
     exactly one of `target_session_name`/`target_session_id` plus a
@@ -63,6 +64,20 @@ Graph
     refused. Every route needs exactly one outgoing edge. A value that
     matches no route takes `default_route` or fails the node; no silent
     fallback and no platform is required.
+
+    Two orthogonal axes extend this legacy `mode` shape without changing
+    it. `decider` (`deterministic` reads a value, `stochastic` asks the
+    model; falls back to `mode` when omitted, and conflicting
+    `decider`+`mode` pairs are refused) selects how the branch set is
+    chosen, and `fanout` (`one` routes exclusively, the default;
+    `subset` fires a selected set; `all` broadcasts unconditionally)
+    selects how many branches fire. `stochastic`+`all` is refused (use
+    `deterministic` for broadcast). `deterministic`+`subset` reads
+    `previous_output` (or a `previous_output.<dot.path>` field) against
+    2–8 labeled routes; `stochastic`+`subset` needs described routes plus
+    a `fallback`; `deterministic`+`all` takes 2–8 bare labels and no
+    `source`/`fallback`/`default_route`. A wired `subset`/`all` router
+    converges onto exactly one paired `join`.
   - `quorum` — engine-managed node that closes an
     [ensemble](graphs-ensembles.md#ensembles), never created directly.
 - **Edges** — connect nodes with routing conditions: `pass`, `fail`,

@@ -6,17 +6,26 @@ pub enum GraphNodeKind {
     Agent,
     Check,
     Gate,
-    /// Engine-managed quorum node for an ensemble (F1) — never created via
-    /// `graph_node` directly, only as part of `graph_ensemble`'s
-    /// one-call expansion. Waits for every member branch to terminate,
-    /// consolidates their outputs, and routes onward. See
-    /// [`crate::graph_engine::GraphEngine`]'s ensemble fan-out handling.
+    /// A deterministic convergence node. Either engine-managed — the quorum
+    /// of an ensemble, created only by `graph_ensemble`'s one-call
+    /// expansion (waits for every member branch, consolidates outputs,
+    /// routes onward; see [`crate::graph_engine::GraphEngine`]'s ensemble
+    /// fan-out handling) — or user-authored, converging one structured
+    /// parallel block: a wired `Router(subset|all)` fans out, every branch
+    /// path converges exclusively onto this node, and it emits downstream
+    /// per its `policy`/`output` (see `graphs::parallel_block`). A
+    /// user-authored join is created via `graph_node` like any other node.
     Join,
-    /// A branch point that declares 2-8 named routes (see [`RouterRoute`])
+    /// A branch point that declares named routes (see [`RouterRoute`])
     /// instead of the binary pass/fail an agent/check/gate node produces.
-    /// Model, persistence and validation only in this iteration — the engine
-    /// never executes a router (see
-    /// [`crate::graph_engine::GraphEngine::execute_node`]'s `Router` arm).
+    /// Two orthogonal axes shape it: `decider` (`deterministic` reads a
+    /// value, `stochastic` asks the model; legacy `mode` maps onto this)
+    /// and `fanout` (`one` routes exclusively, `subset` fires a selected
+    /// set, `all` broadcasts unconditionally). Model, persistence and
+    /// validation only in this iteration — the engine never executes a
+    /// router (see [`crate::graph_engine::GraphEngine::execute_node`]'s
+    /// `Router` arm). Every wired `Router(subset|all)` must converge onto
+    /// one paired structured `Join` (see `graphs::parallel_block`).
     Router,
     /// Deliver a rendered prompt to a live interactive session, the node
     /// form of a background agent with `AgentAction::SendToSession` (see

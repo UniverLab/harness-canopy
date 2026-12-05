@@ -249,21 +249,9 @@ pub(crate) fn validate_route_edge_target(
 
 pub(crate) fn validate_node_kind(kind: &str) -> Result<GraphNodeKind, String> {
     GraphNodeKind::from_str(kind.trim()).ok_or_else(|| {
-        "Graph node kind must be one of: agent, check, gate, router, deliver, approval.".to_string()
+        "Graph node kind must be one of: agent, check, gate, router, deliver, approval, join."
+            .to_string()
     })
-}
-
-/// `graph_node`/`graph_node`'s `kind: "join"` guard — a quorum node is
-/// engine-managed and only ever created as part of `graph_ensemble`'s
-/// one-call expansion, never directly.
-pub(crate) fn validate_not_join_kind(kind: GraphNodeKind) -> Result<(), String> {
-    if kind == GraphNodeKind::Join {
-        return Err(
-            "Graph node kind 'quorum' is engine-managed; it can only be created via graph_ensemble add."
-                .to_string(),
-        );
-    }
-    Ok(())
 }
 
 /// Refuse to edit a node directly with `graph_node`/`graph_edge` if

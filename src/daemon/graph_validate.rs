@@ -26,8 +26,8 @@ use crate::domain::graph_transfer::{
     GraphImportPlan, GRAPH_EXPORT_FORMAT_VERSION,
 };
 use crate::domain::graphs::{
-    router_mode, validate_router_config_shape, validate_value_router_config,
-    validate_value_router_route_coverage, GraphNodeKind,
+    resolve_router_axes, validate_router_axes_config, validate_structured_join_config,
+    validate_value_router_route_coverage, GraphNodeKind, RouterDecider, RouterFanout,
 };
 
 /// One validation failure: where in the document, and why.
@@ -182,29 +182,48 @@ fn validate_graph_node_configs(document: &GraphExportDocument, problems: &mut Ve
             problems.push(problem(path.clone(), message));
         }
         if node.kind == GraphNodeKind::Router {
-            if let Err(message) = validate_router_config_shape(&node.config) {
+            if let Err(message) = validate_router_axes_config(&node.config) {
+                problems.push(problem(path.clone(), message));
+            }
+        }
+        if node.kind == GraphNodeKind::Join {
+            if let Err(message) = validate_structured_join_config(&node.config) {
                 problems.push(problem(path, message));
             }
         }
     }
 }
 
-/// A `mode: "value"` router in a graph document must wire every declared
+/// Every router except the stochastic exclusive arm must wire each declared
 /// route to exactly one outgoing edge — same rule `graph_node` update and
-/// import apply.
+/// import apply. The stochastic exclusive arm keeps its at-least-one rule,
+/// enforced on live graphs.
 fn validate_graph_value_router_edges(document: &GraphExportDocument, problems: &mut Vec<Problem>) {
     for (index, node) in document.nodes.iter().enumerate() {
-        if node.kind != GraphNodeKind::Router || router_mode(&node.config).ok() != Some("value") {
+        if node.kind != GraphNodeKind::Router {
             continue;
         }
-        let Ok(config) = validate_value_router_config(&node.config) else {
+        let Ok((decider, fanout)) = resolve_router_axes(&node.config) else {
             // The config shape problem is reported by
             // `validate_graph_node_configs`; no edges to pair with a config
             // that cannot be parsed.
             continue;
         };
+        if decider == RouterDecider::Stochastic && fanout == RouterFanout::One {
+            continue;
+        }
+        let Ok(labels) = crate::domain::graphs::router_declared_route_labels(&node.config) else {
+            continue;
+        };
+        let routes: Vec<crate::domain::graphs::RouterRoute> = labels
+            .into_iter()
+            .map(|label| crate::domain::graphs::RouterRoute {
+                label,
+                description: String::new(),
+            })
+            .collect();
         let coverage = validate_value_router_route_coverage(
-            &config.routes,
+            &routes,
             &node.name,
             document
                 .edges
@@ -517,18 +536,14 @@ fn validate_node_kind(raw: &str, problems: &mut Vec<Problem>) -> Option<GraphNod
             problems.push(problem(
                 "kind",
                 format!(
-                    "Node document has unknown kind '{raw}'. Expected one of: agent, check, gate, router, deliver, approval, ensemble."
+                    "Node document has unknown kind '{raw}'. Expected one of: agent, check, gate, router, deliver, approval, join, ensemble."
                 ),
             ));
             None
         }
-        Some(GraphNodeKind::Join) => {
-            problems.push(problem(
-                "kind",
-                "Node document has kind 'join', which is engine-managed and can only be created via an ensemble — it can never be authored directly.",
-            ));
-            None
-        }
+        // A standalone `join` node document is a user-authored structured
+        // join; its config is validated by `validate_node_config` below.
+        Some(GraphNodeKind::Join) => Some(GraphNodeKind::Join),
         Some(kind) => Some(kind),
     }
 }
@@ -574,7 +589,12 @@ pub(crate) fn validate_node_config(
         problems.push(problem("config", message));
     }
     if kind == GraphNodeKind::Router {
-        if let Err(message) = validate_router_config_shape(config) {
+        if let Err(message) = validate_router_axes_config(config) {
+            problems.push(problem("config", message));
+        }
+    }
+    if kind == GraphNodeKind::Join {
+        if let Err(message) = validate_structured_join_config(config) {
             problems.push(problem("config", message));
         }
     }
@@ -1081,12 +1101,19 @@ mod tests {
     }
 
     #[test]
-    fn node_with_join_kind_reports_kind() {
+    fn node_with_join_kind_validates_structured_config() {
         let mut doc = valid_node();
         doc["kind"] = json!("join");
+        doc["config"] = json!({"policy": "quorum", "min_pass": 2});
         let report = validate_document_value(&doc);
+        assert_eq!(report["ok"], true, "{report}");
+
+        let mut bad = valid_node();
+        bad["kind"] = json!("join");
+        bad["config"] = json!({"policy": "quorum"});
+        let report = validate_document_value(&bad);
         assert_eq!(report["ok"], false);
-        assert_eq!(first_path(&report), "kind");
+        assert_eq!(first_path(&report), "config");
     }
 
     #[test]
