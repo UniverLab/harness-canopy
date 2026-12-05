@@ -34,6 +34,10 @@ graph_ensemble {
 }
 ```
 
+For direct router wiring, set `condition: "route"` and `route` to a label
+declared by the source router's `config.routes`. The route edge fans out to
+every ensemble member.
+
 Canonical uses: (a) N cheap/free models draft a solution in parallel,
 the quorum consolidates their proposals, and an arbiter (or the
 implementer itself) receives all of them and implements the consensus
@@ -60,9 +64,13 @@ quorum config (`min_pass`, `straggler_timeout_minutes`,
 quorums with no intermediate node), and entry wiring (`from_node` replaces
 every entry; `add_entry_from`/`remove_entry_from` add or detach one source so
 several nodes can enter with no relay), all without touching member nodes
-directly. An entry may bind directly to a router's route label
-(`condition: "route"` with `route`, or `add_entry_condition: "route"` with
-`add_entry_route`) instead of going through a pass-through node. Every entry source fans out to every member after a member-list
+directly. For `from_node`, set `condition: "route"` and `route` to bind the
+replacement entry to a declared label on its source router. To add a routed
+entry without replacing existing entries, use `add_entry_from` with
+`add_entry_condition: "route"` and `add_entry_route`. In either case, the
+label must be declared in the source router's `config.routes`, and the route
+edge fans out to every member. This avoids an intermediate pass-through node.
+Every entry source fans out to every member after a member-list
 growth or shrink, and that replacement is atomic. `add_entry_from` completes
 missing edges when the source already exists, so it does not require a
 remove-then-add cycle. `graph_control` `preflight` reports incomplete source reachability
