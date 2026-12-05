@@ -76,8 +76,8 @@ Entries are previewed before writing — overwrites are marked
 `(replaces existing)` — and one confirm installs them everywhere.
 See the [CLI reference](cli-reference.md) for details.
 After that, your AI agents can call all
-[34 MCP tools](mcp-tools.md) — schedule background agents, store
-knowledge, coordinate with each other.
+[37 MCP tools](mcp-tools.md) — schedule background agents, open interactive
+sessions, store knowledge, coordinate with each other.
 
 ## 5. Run your first graph
 

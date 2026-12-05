@@ -13,6 +13,8 @@ Canopy manages three kinds of agents.
 Each interactive agent runs your chosen AI CLI in a dedicated
 pseudo-terminal with full vt100 emulation, 24-bit color and cursor
 positioning — anything that works in a terminal works inside canopy.
+Agents can also open an interactive session through the `session_open`
+MCP tool; see [MCP tools](mcp-tools.md) for its parameters and limits.
 
 The daemon hosts those pseudo-terminals, so an interactive session outlives
 the TUI that started it: quitting the TUI (`F10` or closing the window) keeps

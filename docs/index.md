@@ -30,7 +30,7 @@ no external services, no cloud account.
 |---|---|
 | **Daemon** | MCP server (Streamable HTTP + stdio), scheduler, watcher engine, database |
 | **Canopy Hub (TUI)** | Full-screen terminal UI for agents, graphs and system metrics |
-| **34 MCP tools** | Agent management, harness, intelligence, graphs, crews, config, specs, queues, nodes, catalogue, RAG, projects, sessions, session shelf, remote control, scheduled prompts |
+| **37 MCP tools** | Agent management, harness, intelligence, graphs, crews, config, specs, queues, nodes, catalogue, RAG, projects, sessions, session shelf, remote control, scheduled prompts |
 | **Gamification** | 24 missions across 5 categories tracking usage milestones |
 
 ## How the documentation is organized
