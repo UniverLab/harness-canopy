@@ -18,7 +18,7 @@ pub(super) const CARD_HEIGHT: u16 = 6;
 /// Render one 6-row card per active (`Running`, `Pausing`, or
 /// `AwaitingApproval`) graph, or the selected graph when none are active,
 /// with scroll indicator and click map.
-pub(super) fn draw_graph_cards(frame: &mut Frame, area: Rect, app: &mut App, theme: &Theme) {
+pub(crate) fn draw_graph_cards(frame: &mut Frame, area: Rect, app: &mut App, theme: &Theme) {
     draw_graph_cards_with_blocked(frame, area, app, theme, false);
 }
 
@@ -44,18 +44,22 @@ fn draw_graph_cards_with_blocked(
     app.graph_card_click_map.clear();
 
     let cards = ordered_card_graphs(app, include_blocked);
-    if cards.is_empty() {
+    // Subagent cards render after the graph cards in the same scrolling:
+    // cloned once so the click-map push below can borrow `app`.
+    let subs = app.subagent_cards.clone();
+    let graphs = cards.len();
+    let n = graphs + subs.len();
+    if n == 0 {
         app.graph_face_total_lines = 0;
         draw_panel_placeholder(frame, area, "no graphs yet", theme);
         return;
     }
 
     if include_blocked && area.height < CARD_HEIGHT {
-        draw_compact_activity_cards(frame, area, app, theme, &cards);
+        draw_compact_activity_cards(frame, area, app, theme, &cards, &subs);
         return;
     }
 
-    let n = cards.len();
     app.graph_face_total_lines = (CARD_HEIGHT as usize * n) as u16;
 
     let all_fit = area.height as usize >= CARD_HEIGHT as usize * n;
@@ -68,17 +72,28 @@ fn draw_graph_cards_with_blocked(
     let first = (app.graph_face_scroll as usize / CARD_HEIGHT as usize).min(n - 1);
     let end = (first + visible).min(n);
 
-    for (idx, graph) in cards[first..end].iter().enumerate() {
-        let y = area.y + (idx as u16) * CARD_HEIGHT;
+    for (pos, idx) in (first..end).enumerate() {
+        let y = area.y + (pos as u16) * CARD_HEIGHT;
         let card_rect = Rect::new(area.x, y, area.width, CARD_HEIGHT);
-        app.graph_card_click_map
-            .push((graph.id.clone(), y, y + CARD_HEIGHT));
-        let meta = app
-            .graph_sidebar_meta
-            .get(&graph.id)
-            .cloned()
-            .unwrap_or_default();
-        draw_one_card(frame, card_rect, graph, &meta, theme);
+        if idx < graphs {
+            let graph = &cards[idx];
+            app.graph_card_click_map
+                .push((graph.id.clone(), y, y + CARD_HEIGHT));
+            let meta = app
+                .graph_sidebar_meta
+                .get(&graph.id)
+                .cloned()
+                .unwrap_or_default();
+            draw_one_card(frame, card_rect, graph, &meta, theme);
+        } else {
+            // Subagent cards stay out of the click map: display-only.
+            super::subagent_cards::draw_one_subagent_card(
+                frame,
+                card_rect,
+                &subs[idx - graphs],
+                theme,
+            );
+        }
     }
 
     if !all_fit && end > first && area.height > 0 {
@@ -100,49 +115,38 @@ fn draw_compact_activity_cards(
     app: &mut App,
     theme: &Theme,
     cards: &[Graph],
+    subs: &[crate::db::SubagentCardInfo],
 ) {
     if area.height == 0 || area.width == 0 {
         return;
     }
-    app.graph_face_total_lines = cards.len().min(u16::MAX as usize) as u16;
-    let overflowing = cards.len() > area.height as usize;
+    let total = cards.len() + subs.len();
+    app.graph_face_total_lines = total.min(u16::MAX as usize) as u16;
+    let overflowing = total > area.height as usize;
     let visible = if overflowing {
         area.height.saturating_sub(1).max(1) as usize
     } else {
         area.height as usize
     };
-    for (offset, graph) in cards.iter().take(visible).enumerate() {
-        let y = area.y + offset as u16;
+    let mut drawn = 0usize;
+    for graph in cards.iter().take(visible) {
+        let y = area.y + drawn as u16;
         app.graph_card_click_map.push((graph.id.clone(), y, y + 1));
-        let (icon, color) = if app
-            .graph_sidebar_meta
-            .get(&graph.id)
-            .is_some_and(|meta| meta.blocked)
-        {
-            ("!", theme.warning)
-        } else {
-            match graph.status {
-                GraphStatus::Running => ("▶", graph_status_color(graph.status)),
-                GraphStatus::Pausing => ("‖", graph_status_color(graph.status)),
-                GraphStatus::AwaitingApproval => ("?", theme.warning),
-                _ => ("○", graph_status_color(graph.status)),
-            }
-        };
-        let title_width = (area.width as usize).saturating_sub(2);
-        let line = Line::from(vec![
-            Span::styled(icon, Style::default().fg(color)),
-            Span::raw(" "),
-            Span::styled(
-                truncate_str(&graph.name, title_width),
-                Style::default()
-                    .fg(Color::White)
-                    .add_modifier(Modifier::BOLD),
-            ),
-        ]);
+        let line = compact_graph_line(app, graph, area.width as usize, theme);
         frame.render_widget(Paragraph::new(line), Rect::new(area.x, y, area.width, 1));
+        drawn += 1;
+    }
+    for sub in subs.iter().take(visible.saturating_sub(drawn)) {
+        let y = area.y + drawn as u16;
+        let line = Line::from(super::subagent_cards::subagent_title_spans(
+            sub,
+            area.width as usize,
+        ));
+        frame.render_widget(Paragraph::new(line), Rect::new(area.x, y, area.width, 1));
+        drawn += 1;
     }
     if overflowing {
-        let indicator = format!("({} of {})", visible, cards.len());
+        let indicator = format!("({} of {})", visible, total);
         frame.render_widget(
             Paragraph::new(Line::from(Span::styled(
                 truncate_str(&indicator, area.width as usize),
@@ -151,6 +155,34 @@ fn draw_compact_activity_cards(
             Rect::new(area.x, area.y + area.height - 1, area.width, 1),
         );
     }
+}
+
+fn compact_graph_line(app: &App, graph: &Graph, width: usize, theme: &Theme) -> Line<'static> {
+    let (icon, color) = if app
+        .graph_sidebar_meta
+        .get(&graph.id)
+        .is_some_and(|meta| meta.blocked)
+    {
+        ("!", theme.warning)
+    } else {
+        match graph.status {
+            GraphStatus::Running => ("▶", graph_status_color(graph.status)),
+            GraphStatus::Pausing => ("‖", graph_status_color(graph.status)),
+            GraphStatus::AwaitingApproval => ("?", theme.warning),
+            _ => ("○", graph_status_color(graph.status)),
+        }
+    };
+    let title_width = width.saturating_sub(2);
+    Line::from(vec![
+        Span::styled(icon, Style::default().fg(color)),
+        Span::raw(" "),
+        Span::styled(
+            truncate_str(&graph.name, title_width),
+            Style::default()
+                .fg(Color::White)
+                .add_modifier(Modifier::BOLD),
+        ),
+    ])
 }
 
 fn ordered_card_graphs(app: &App, include_blocked: bool) -> Vec<Graph> {

@@ -277,6 +277,7 @@ impl App {
 
     pub(crate) fn refresh_graphs(&mut self) -> Result<()> {
         self.graphs = self.db.list_graphs(None, false)?;
+        self.subagent_cards = self.db.list_subagent_runs_for_panel().unwrap_or_default();
         self.archived_graph_count = self.db.count_archived_graphs().unwrap_or(0) as usize;
         if self.graph_view_archived {
             self.archived_graphs = self.db.list_graphs(None, true)?;

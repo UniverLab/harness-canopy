@@ -6,7 +6,7 @@ mod footer;
 mod header;
 pub(super) mod hint_overlay;
 pub(crate) use header::{header_frame_id, HeaderFrameId};
-mod panel;
+pub(crate) mod panel;
 mod sidebar;
 mod system_dashboard;
 pub(crate) mod theme;

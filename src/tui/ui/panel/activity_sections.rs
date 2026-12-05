@@ -222,29 +222,39 @@ fn is_card_graph(app: &App, graph: &crate::domain::graphs::Graph) -> bool {
         .is_some_and(|meta| meta.blocked)
 }
 
-/// Whether the Graphs section has any card to show (see
-/// [`is_card_graph`]).
-fn has_graph_cards(app: &App) -> bool {
-    if app.graphs.iter().any(|g| is_card_graph(app, g)) {
-        return true;
-    }
+/// Whether the selected graph resolves to a card (the fallback
+/// `draw_activity_graph_cards` renders when no graph is active).
+fn has_selected_graph(app: &App) -> bool {
     app.selected_graph_id
         .as_deref()
         .is_some_and(|id| app.graphs.iter().any(|g| g.id == id))
 }
 
+/// Whether the Graphs section has any card to show: an active graph, a
+/// subagent card, or the selected-graph fallback (see [`is_card_graph`]).
+fn has_graph_cards(app: &App) -> bool {
+    if app.graphs.iter().any(|g| is_card_graph(app, g)) {
+        return true;
+    }
+    if !app.subagent_cards.is_empty() {
+        return true;
+    }
+    has_selected_graph(app)
+}
+
 /// Rows the Graphs section wants: one header row plus one 6-row card
-/// per card graph (or the single selected graph card).
+/// per card graph (or the single selected graph card) plus one 6-row
+/// card per subagent run.
 fn graphs_need(app: &App) -> u16 {
     let active = app.graphs.iter().filter(|g| is_card_graph(app, g)).count();
-    let cards = if active > 0 {
+    let graph_cards = if active > 0 {
         active
-    } else if has_graph_cards(app) {
+    } else if has_selected_graph(app) {
         1
     } else {
         0
     };
-    1 + cards as u16 * super::graph_cards::CARD_HEIGHT
+    1 + (graph_cards + app.subagent_cards.len()) as u16 * super::graph_cards::CARD_HEIGHT
 }
 
 /// Stack Graphs / Upcoming / Recent vertically inside `area` for

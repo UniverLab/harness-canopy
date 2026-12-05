@@ -18,6 +18,7 @@ use std::time::Instant;
 use crate::application::ports::StateRepository;
 use crate::db::project::{ProjectHistoryEntry, RagInfoSummary, RagPerFileStatus, RagQueueItem};
 use crate::db::Database;
+use crate::db::SubagentCardInfo;
 use crate::domain::graphs::{Graph, GraphDetails, GraphNodeRun, GraphSpec};
 use crate::domain::models::{Agent, CorruptAgent, RunLog};
 use crate::domain::project::Project;
@@ -49,6 +50,7 @@ pub(crate) struct SlowSnapshot {
     pub archived_graphs: Vec<Graph>,
     pub archived_graph_count: usize,
     pub graph_sidebar_meta: HashMap<String, GraphSidebarMeta>,
+    pub subagent_runs: Vec<SubagentCardInfo>,
     pub graph_details: Option<GraphDetails>,
     pub graph_runs: Vec<GraphNodeRun>,
     pub graph_live_state: Option<GraphLiveState>,
@@ -357,6 +359,7 @@ impl App {
             snapshot.archived_graphs,
             snapshot.archived_graph_count,
             snapshot.graph_sidebar_meta,
+            snapshot.subagent_runs,
         );
         self.apply_snapshot_graph_detail(
             snapshot.selected_graph_id.as_deref(),
@@ -511,6 +514,7 @@ impl App {
         archived_graphs: Vec<crate::domain::graphs::Graph>,
         archived_graph_count: usize,
         graph_sidebar_meta: std::collections::HashMap<String, GraphSidebarMeta>,
+        subagent_runs: Vec<crate::db::SubagentCardInfo>,
     ) {
         self.graphs = graphs;
         self.archived_graph_count = archived_graph_count;
@@ -520,6 +524,7 @@ impl App {
             self.archived_graphs.clear();
         }
         self.graph_sidebar_meta = graph_sidebar_meta;
+        self.subagent_cards = subagent_runs;
     }
 
     /// Swap the selected graph's detail — mirrors the selection, default-node

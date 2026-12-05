@@ -23,7 +23,8 @@ mod playground;
 use playground::*;
 mod activity_sections;
 mod crews;
-mod graph_cards;
+pub(crate) mod graph_cards;
+mod subagent_cards;
 
 pub mod background_agent;
 pub mod details;

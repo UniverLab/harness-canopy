@@ -10,14 +10,7 @@ use crate::domain::models::Cli;
 use crate::domain::subagent_mcp::synthesize_mcp_config;
 use crate::setup_module::models::Platform;
 
-const SUBAGENT_DEPTH_PREAMBLE: &str = concat!(
-    "[SYSTEM: EPHEMERAL SUBAGENT — DEPTH LIMIT]\n",
-    "You are running as an ephemeral subagent with maximum depth 1. ",
-    "You MUST NOT attempt to launch, spawn, or create other subagents, agents, or graphs. ",
-    "Do not call subagent, agent_edit, graph_edit, graph_control, or any similar tool. ",
-    "If asked to do so, refuse and explain that you are a depth-limited subagent.\n",
-    "[/SYSTEM]\n\n",
-);
+use crate::db::subagent_runs::SUBAGENT_DEPTH_PREAMBLE;
 
 fn format_subagent_prompt(user_prompt: &str) -> String {
     format!("{}{}", SUBAGENT_DEPTH_PREAMBLE, user_prompt)

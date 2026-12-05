@@ -26,6 +26,7 @@ pub(crate) struct SlowFingerprint {
     orphaned_sessions: u64,
     graphs: u64,
     graphs_meta: u64,
+    subagent_cards: u64,
     archived_graphs: u64,
     daemon_running: bool,
     daemon_version: String,
@@ -189,6 +190,25 @@ fn graphs_meta_digest(app: &App) -> u64 {
             meta.current_spec_code,
             meta.current_spec_intent,
         );
+    }
+    calculate_log_hash(&summary)
+}
+
+/// Subagent cards: identity plus status per card, sorted — a launch or a
+/// `running` → `finished`/`failed` flip redraws. Elapsed times are
+/// deliberately excluded: they drift with wall-clock time, and hashing
+/// them would dirty an idle tick.
+fn subagent_cards_digest(app: &App) -> u64 {
+    use std::fmt::Write as _;
+    let mut cards: Vec<(&str, &str)> = app
+        .subagent_cards
+        .iter()
+        .map(|card| (card.id.as_str(), card.status.as_str()))
+        .collect();
+    cards.sort();
+    let mut summary = String::new();
+    for (id, status) in cards {
+        let _ = writeln!(summary, "{id}|{status}");
     }
     calculate_log_hash(&summary)
 }
@@ -422,6 +442,7 @@ impl SlowFingerprint {
             orphaned_sessions: orphaned_sessions_digest(app),
             graphs: calculate_log_hash(&format!("{:?}", app.graphs)),
             graphs_meta: graphs_meta_digest(app),
+            subagent_cards: subagent_cards_digest(app),
             archived_graphs: calculate_log_hash(&format!("{:?}", app.archived_graphs)),
             daemon_running: app.daemon_running,
             daemon_version: app.daemon_version.clone(),
@@ -645,6 +666,40 @@ mod cadence_tests {
         assert!(
             app.panel_baselines_init,
             "refresh_slow must run the panel-face tick"
+        );
+    }
+
+    /// A launch or a `running` → `finished` flip moves the fingerprint, but
+    /// elapsed-time drift alone (same id, same status) never dirties the
+    /// tick — the digest hashes `id|status` per card, never the elapsed
+    /// label the card renders.
+    #[test]
+    fn fingerprint_sees_subagent_status_change_not_elapsed() {
+        use crate::db::SubagentCardInfo;
+        let (mut app, _dir) = test_app();
+        app.subagent_cards.push(SubagentCardInfo {
+            id: "sub-1".to_string(),
+            platform: "opencode".to_string(),
+            model: None,
+            prompt_head: "reason about caching".to_string(),
+            workdir: "/tmp/proj/alpha".to_string(),
+            status: "running".to_string(),
+            started_at: "2026-01-01T00:00:00+00:00".to_string(),
+            finished_at: None,
+        });
+        let before = SlowFingerprint::capture(&app);
+        app.subagent_cards[0].started_at = "2026-01-01T00:05:00+00:00".to_string();
+        assert_eq!(
+            before,
+            SlowFingerprint::capture(&app),
+            "elapsed drift must not dirty the tick"
+        );
+        app.subagent_cards[0].status = "finished".to_string();
+        app.subagent_cards[0].finished_at = Some("2026-01-01T00:05:00+00:00".to_string());
+        assert_ne!(
+            before,
+            SlowFingerprint::capture(&app),
+            "a status flip must move the fingerprint"
         );
     }
 

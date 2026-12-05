@@ -736,7 +736,7 @@ impl Database {
     }
 }
 
-pub use subagent_runs::{NewSubagentRun, SubagentRunRecord};
+pub use subagent_runs::{NewSubagentRun, SubagentCardInfo, SubagentRunRecord};
 
 pub mod achievements;
 pub mod activity_log;
@@ -786,7 +786,7 @@ mod spec_intent_migration;
 mod spec_name_repair;
 mod spec_review_drains;
 pub mod state;
-mod subagent_runs;
+pub(crate) mod subagent_runs;
 pub mod sync;
 
 #[cfg(test)]

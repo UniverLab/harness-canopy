@@ -3,6 +3,20 @@ use rusqlite::OptionalExtension;
 
 use super::Database;
 
+/// Preamble the spawner wraps around every subagent prompt (see
+/// `format_subagent_prompt` in `daemon::subagent`). Lives here — not in
+/// `daemon` — so the standalone `db` example keeps building. Stored
+/// prompts are already preamble-free; the panel head strips it
+/// defensively.
+pub(crate) const SUBAGENT_DEPTH_PREAMBLE: &str = concat!(
+    "[SYSTEM: EPHEMERAL SUBAGENT — DEPTH LIMIT]\n",
+    "You are running as an ephemeral subagent with maximum depth 1. ",
+    "You MUST NOT attempt to launch, spawn, or create other subagents, agents, or graphs. ",
+    "Do not call subagent, agent_edit, graph_edit, graph_control, or any similar tool. ",
+    "If asked to do so, refuse and explain that you are a depth-limited subagent.\n",
+    "[/SYSTEM]\n\n",
+);
+
 #[derive(Debug, Clone)]
 #[allow(dead_code)]
 pub struct SubagentRunRecord {
@@ -20,6 +34,33 @@ pub struct SubagentRunRecord {
     pub finished_at: Option<String>,
     pub collected_at: Option<String>,
     pub expires_at: String,
+}
+
+/// One uncollected, unexpired subagent run for the Activity panel card.
+/// `prompt_head` is the first prompt line with the ephemeral-subagent
+/// preamble stripped, cut to 120 chars — the card's one-line summary.
+#[derive(Debug, Clone)]
+pub struct SubagentCardInfo {
+    pub id: String,
+    pub platform: String,
+    pub model: Option<String>,
+    pub prompt_head: String,
+    pub workdir: String,
+    pub status: String,
+    pub started_at: String,
+    pub finished_at: Option<String>,
+}
+
+/// First line of `prompt` minus the ephemeral-subagent preamble, cut to 120
+/// chars. Stored prompts are already preamble-free (only the spawned
+/// command carries it); the strip is defensive, for rows written before
+/// the prompt/command split.
+fn subagent_prompt_head(prompt: &str) -> String {
+    let stripped = prompt
+        .strip_prefix(SUBAGENT_DEPTH_PREAMBLE)
+        .unwrap_or(prompt);
+    let first = stripped.lines().next().unwrap_or("").trim();
+    first.chars().take(120).collect()
 }
 
 /// Parameters for [`Database::insert_subagent_run`]: bundled so the insert
@@ -165,6 +206,37 @@ impl Database {
         Ok(record)
     }
 
+    /// Every uncollected, unexpired subagent run, newest first, for the
+    /// Activity panel cards. Read-only: deletes or marks nothing. A card
+    /// exists while its row exists — blocking spawns delete the row at
+    /// delivery and `collect` deletes it, so those cards vanish then; a
+    /// background spawn whose result is never collected stays until
+    /// `expires_at`. No new retention logic.
+    pub fn list_subagent_runs_for_panel(&self) -> Result<Vec<SubagentCardInfo>> {
+        let conn = self.conn.lock().unwrap();
+        let now = chrono::Utc::now().to_rfc3339();
+        let mut stmt = conn.prepare(
+            "SELECT id, platform, model, prompt, workdir, status, started_at, finished_at
+             FROM subagent_runs WHERE collected_at IS NULL AND expires_at > ?1
+             ORDER BY started_at DESC",
+        )?;
+        let rows = stmt.query_map([&now], |row| {
+            let prompt: String = row.get(3)?;
+            Ok(SubagentCardInfo {
+                id: row.get(0)?,
+                platform: row.get(1)?,
+                model: row.get(2)?,
+                prompt_head: subagent_prompt_head(&prompt),
+                workdir: row.get(4)?,
+                status: row.get(5)?,
+                started_at: row.get(6)?,
+                finished_at: row.get(7)?,
+            })
+        })?;
+        rows.collect::<std::result::Result<Vec<_>, _>>()
+            .map_err(Into::into)
+    }
+
     pub fn expire_subagent_runs(&self) -> Result<u64> {
         let conn = self.conn.lock().unwrap();
         let now = chrono::Utc::now().to_rfc3339();
@@ -221,5 +293,109 @@ impl Database {
             [id],
         )?;
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn test_db() -> Database {
+        let path = crate::test_support::temp_db_path();
+        Database::new(&path).expect("create test db")
+    }
+
+    fn insert(db: &Database, id: &str, prompt: &str, started_at: &str, expires_at: &str) {
+        db.insert_subagent_run(NewSubagentRun {
+            id,
+            platform: "opencode",
+            model: Some("opus"),
+            prompt,
+            workdir: "/tmp/proj/alpha",
+            started_at,
+            expires_at,
+        })
+        .unwrap();
+    }
+
+    #[test]
+    fn panel_list_filters_orders_and_trims_prompt() {
+        let db = test_db();
+        let past = (chrono::Utc::now() - chrono::Duration::hours(1)).to_rfc3339();
+        let future = (chrono::Utc::now() + chrono::Duration::hours(1)).to_rfc3339();
+        let t1 = "2026-01-01T00:00:00+00:00";
+        let t2 = "2026-01-02T00:00:00+00:00";
+        let t3 = "2026-01-03T00:00:00+00:00";
+
+        insert(&db, "run-old", "old prompt", t1, &future);
+        insert(&db, "run-mid", "mid prompt", t2, &future);
+        insert(
+            &db,
+            "run-new",
+            &format!("{SUBAGENT_DEPTH_PREAMBLE}do the thing\nsecond line"),
+            t3,
+            &future,
+        );
+        db.complete_subagent_run("run-mid", 0, "out", "", None, t2)
+            .unwrap();
+        insert(&db, "run-expired", "gone", t3, &past);
+        insert(&db, "run-collected", "taken", t3, &future);
+        db.conn
+            .lock()
+            .unwrap()
+            .execute(
+                "UPDATE subagent_runs SET collected_at = ?1 WHERE id = 'run-collected'",
+                [&future],
+            )
+            .unwrap();
+
+        let rows_before: i64 = db
+            .conn
+            .lock()
+            .unwrap()
+            .query_row("SELECT COUNT(*) FROM subagent_runs", [], |row| row.get(0))
+            .unwrap();
+        let cards = db.list_subagent_runs_for_panel().unwrap();
+        let rows_after: i64 = db
+            .conn
+            .lock()
+            .unwrap()
+            .query_row("SELECT COUNT(*) FROM subagent_runs", [], |row| row.get(0))
+            .unwrap();
+        assert_eq!(rows_before, rows_after, "panel list must not delete rows");
+
+        let ids: Vec<&str> = cards.iter().map(|card| card.id.as_str()).collect();
+        assert_eq!(
+            ids,
+            vec!["run-new", "run-mid", "run-old"],
+            "newest first, collected and expired excluded"
+        );
+        let mid = cards.iter().find(|card| card.id == "run-mid").unwrap();
+        assert_eq!(mid.status, "finished");
+        assert_eq!(mid.finished_at.as_deref(), Some(t2));
+        assert_eq!(mid.prompt_head, "mid prompt");
+        let new = cards.iter().find(|card| card.id == "run-new").unwrap();
+        assert_eq!(new.status, "running");
+        assert_eq!(
+            new.prompt_head, "do the thing",
+            "preamble stripped, first line only"
+        );
+        assert_eq!(new.model.as_deref(), Some("opus"));
+    }
+
+    #[test]
+    fn panel_list_truncates_prompt_head_to_120_chars() {
+        let db = test_db();
+        let future = (chrono::Utc::now() + chrono::Duration::hours(1)).to_rfc3339();
+        insert(
+            &db,
+            "run-long",
+            &"x".repeat(200),
+            "2026-01-01T00:00:00+00:00",
+            &future,
+        );
+        let cards = db.list_subagent_runs_for_panel().unwrap();
+        assert_eq!(cards.len(), 1);
+        assert_eq!(cards[0].prompt_head.chars().count(), 120);
     }
 }

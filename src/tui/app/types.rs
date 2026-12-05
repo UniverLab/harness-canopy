@@ -7,6 +7,7 @@ use super::graph_live_state::GraphLiveState;
 use crate::application::notification_service::NotificationService;
 use crate::db::project::{RagInfoSummary, RagQueueItem};
 use crate::db::Database;
+use crate::db::SubagentCardInfo;
 use crate::domain::graphs::{Graph, GraphDetails, GraphNodeRun, GraphSpec};
 use crate::domain::models::{Agent, CorruptAgent, RunLog};
 use crate::domain::project::Project;
@@ -278,6 +279,9 @@ pub struct App {
     /// sidebar's `Graphs` section, keyed by graph id. Refreshed alongside
     /// `graphs` in `App::refresh_graphs`.
     pub(crate) graph_sidebar_meta: HashMap<String, GraphSidebarMeta>,
+    /// Uncollected, unexpired subagent runs for the Activity panel cards,
+    /// refreshed alongside `graphs` in `App::refresh_graphs`.
+    pub(crate) subagent_cards: Vec<SubagentCardInfo>,
     /// Live snapshot of the currently-selected graph's runtime state,
     /// refreshed every tick. `None` when no graph is selected.
     pub(crate) graph_live_state: Option<GraphLiveState>,

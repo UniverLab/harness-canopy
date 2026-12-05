@@ -566,13 +566,19 @@ selected graph's live view.
 
 The right (graph-face) panel shows one card per running, pausing,
 or awaiting-approval graph — every active graph visible at once — ordered by
-most recent activity. Each card shows the graph name with its status icon
-(`▶` running, `‖` pausing, `?` awaiting approval with an `awaiting approval`
-badge), the last two segments of its workdir, a `done/total` spec counter
-with a progress bar, and the current spec's code and intent (`CODE intent`,
-the intent alone when the spec has no code). Clicking a card selects that
-graph and previews its live view. When no graph is active, the face shows
-the selected graph's card, or `no graphs yet` when there is none; when the
+most recent activity, followed by one card per uncollected, unexpired
+subagent run (newest first). Each graph card shows the graph name with its
+status icon (`▶` running, `‖` pausing, `?` awaiting approval with an
+`awaiting approval` badge), the last two segments of its workdir, a
+`done/total` spec counter with a progress bar, and the current spec's code
+and intent (`CODE intent`, the intent alone when the spec has no code).
+Each subagent card shows its status icon (`▶` running, `✓` finished, `✗`
+failed) with the `subagent platform/model` label, the last two segments of
+its workdir, the elapsed or total duration, and the first line of its
+prompt. Clicking a graph card selects that graph and previews its live
+view; subagent cards are display-only and not clickable. When no graph is
+active, the face shows the selected graph's card, or `no graphs yet` when
+there are neither graph nor subagent cards; when the
 cards do not all fit, the last row shows which ones are visible (`a-b of N`).
 
 With an `awaiting_approval` graph selected in the **Automation → Graphs**
