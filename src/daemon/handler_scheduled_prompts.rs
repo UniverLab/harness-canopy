@@ -5,6 +5,69 @@ use crate::daemon::handler::TaskTriggerHandler;
 use crate::daemon::helpers::{error_result, success_result};
 use crate::daemon::params::*;
 use crate::db::scheduled_prompts::ScheduledPromptProvenance;
+use crate::db::session_target::ResolvedSessionTarget;
+use crate::db::Database;
+use crate::sessions::SessionKind;
+
+/// A validated scheduled-send target: the session id, the working directory
+/// for the schedule row, and whether the target is a terminal (whose sends
+/// are always delivered raw).
+struct ValidatedSendTarget {
+    id: String,
+    workdir: Option<String>,
+    terminal: bool,
+}
+
+/// How validating a scheduled-send target can fail: a user-facing message
+/// (returned as an error tool result) or an internal failure (an MCP error).
+enum SendTargetFailure {
+    User(String),
+    Internal(McpError),
+}
+
+/// Validate a resolved session target for a scheduled send: agent targets
+/// must still be hookable, terminal targets must still be live.
+fn validated_send_target(
+    db: &Database,
+    resolved: ResolvedSessionTarget,
+) -> Result<ValidatedSendTarget, SendTargetFailure> {
+    let terminal = resolved.kind == SessionKind::Terminal;
+    let workdir = match resolved.kind {
+        SessionKind::Agent => {
+            let target = db.get_hookable_session(&resolved.id).map_err(|e| {
+                SendTargetFailure::Internal(McpError::internal_error(e.to_string(), None))
+            })?;
+            let Some(target) = target else {
+                return Err(SendTargetFailure::User(format!(
+                    "No live interactive session found with ID '{}'.",
+                    resolved.id
+                )));
+            };
+            target.working_dir
+        }
+        SessionKind::Terminal => {
+            let target = db
+                .get_active_terminal_sessions()
+                .map_err(|e| {
+                    SendTargetFailure::Internal(McpError::internal_error(e.to_string(), None))
+                })?
+                .into_iter()
+                .find(|session| session.id == resolved.id);
+            let Some(target) = target else {
+                return Err(SendTargetFailure::User(format!(
+                    "No live terminal session found with ID '{}'.",
+                    resolved.id
+                )));
+            };
+            target.working_dir
+        }
+    };
+    Ok(ValidatedSendTarget {
+        id: resolved.id,
+        workdir: (!workdir.is_empty()).then_some(workdir),
+        terminal,
+    })
+}
 use axum::http::request::Parts;
 use rmcp::model::{CallToolResult, ContentBlock};
 use rmcp::ErrorData as McpError;
@@ -87,24 +150,24 @@ impl TaskTriggerHandler {
                 Err(err) => return Ok(error_result(&err.to_string())),
             }
         };
-        let target_session_id = resolved_target.id;
-        let Some(target_session) = self
-            .db
-            .get_hookable_session(&target_session_id)
-            .map_err(|e| McpError::internal_error(e.to_string(), None))?
-        else {
-            return Ok(error_result(&format!(
-                "No live interactive session found with ID '{}'.",
-                target_session_id
-            )));
+        let validated = match validated_send_target(&self.db, resolved_target) {
+            Ok(validated) => validated,
+            Err(SendTargetFailure::User(msg)) => return Ok(error_result(&msg)),
+            Err(SendTargetFailure::Internal(err)) => return Err(err),
         };
+        let target_session_id = validated.id;
 
         let mut provenance = ScheduledPromptProvenance::agent(&agent_id);
-        if params.raw == Some(true) {
+        if validated.terminal {
+            provenance = provenance.with_raw();
+            tracing::info!(
+                "scheduled send to terminal: caller={agent_id} target={target_session_id} prompt_chars={}",
+                params.prompt.chars().count()
+            );
+        } else if params.raw == Some(true) {
             provenance = provenance.with_raw();
         }
-        let workdir_opt =
-            (!target_session.working_dir.is_empty()).then_some(target_session.working_dir.as_str());
+        let workdir_opt = validated.workdir.as_deref();
         let id = format!("ss-{}", uuid::Uuid::new_v4());
 
         self.db
@@ -296,6 +359,11 @@ mod tests {
             None,
         )
         .unwrap();
+    }
+
+    fn add_terminal(db: &Database, id: &str, name: &str) {
+        db.insert_terminal_session(id, name, "/bin/sh", "/tmp")
+            .unwrap();
     }
 
     fn text(result: &CallToolResult) -> String {
@@ -558,6 +626,62 @@ mod tests {
             .list_pending_scheduled_prompts_for_session("s1")
             .unwrap()
             .is_empty());
+    }
+
+    #[tokio::test]
+    async fn scheduled_prompt_create_to_terminal_inserts_raw_row() {
+        let (_dir, db, handler) = make_handler();
+        add_terminal(&db, "t1", "shell");
+        let parts = agent_parts("caller-1");
+        let result = handler
+            .scheduled_prompt_create_impl(
+                ScheduledPromptCreateParams {
+                    prompt: "echo hi".into(),
+                    target_session_id: Some("t1".into()),
+                    target_session_name: None,
+                    at: None,
+                    in_seconds: Some(60),
+                    raw: None,
+                },
+                Some(&parts),
+            )
+            .await
+            .unwrap();
+        let out = text(&result);
+        assert!(!result.is_error.unwrap_or(false), "{out}");
+        let pending = db.list_pending_scheduled_prompts_for_session("t1").unwrap();
+        assert_eq!(pending.len(), 1);
+        assert_eq!(pending[0].workdir.as_deref(), Some("/tmp"));
+        assert!(ScheduledPromptProvenance::is_raw(&pending[0]));
+    }
+
+    #[tokio::test]
+    async fn scheduled_prompt_create_to_terminal_by_name_inserts_row() {
+        let (_dir, db, handler) = make_handler();
+        add_terminal(&db, "t1", "shell");
+        let parts = agent_parts("caller-1");
+        let result = handler
+            .scheduled_prompt_create_impl(
+                ScheduledPromptCreateParams {
+                    prompt: "echo hi".into(),
+                    target_session_id: None,
+                    target_session_name: Some("shell".into()),
+                    at: None,
+                    in_seconds: Some(60),
+                    raw: None,
+                },
+                Some(&parts),
+            )
+            .await
+            .unwrap();
+        let out = text(&result);
+        assert!(!result.is_error.unwrap_or(false), "{out}");
+        assert_eq!(
+            db.list_pending_scheduled_prompts_for_session("t1")
+                .unwrap()
+                .len(),
+            1
+        );
     }
 
     #[tokio::test]

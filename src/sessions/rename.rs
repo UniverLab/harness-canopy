@@ -3,7 +3,7 @@
 use crate::db::session_target::ResolvedSessionTarget;
 use crate::db::Database;
 use crate::domain::validation_session::validate_session_name;
-use crate::sessions::{HubEvent, SessionHub};
+use crate::sessions::{HubEvent, SessionHub, SessionKind};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SessionRenameResult {
@@ -26,6 +26,16 @@ pub fn rename_live_session(
     let new_name = new_name.trim();
     validate_session_name(new_name)?;
     let resolved = resolve_target(db, target)?;
+    // The shared target resolver also matches terminal sessions, but rename
+    // persists to `interactive_sessions`: refuse terminals before any write so
+    // a terminal can never be renamed in the hub while its row keeps the old
+    // name.
+    if resolved.kind != SessionKind::Agent {
+        return Err(format!(
+            "Cannot rename terminal session '{}': rename applies to interactive sessions only.",
+            resolved.name
+        ));
+    }
     if resolved.name == new_name {
         return Ok(SessionRenameResult {
             id: resolved.id,
@@ -160,5 +170,20 @@ mod tests {
         assert_eq!(pending[0].target_session_id, "s1");
         let session = db.get_hookable_session("s1").unwrap().unwrap();
         assert_eq!(session.name, "beta");
+    }
+
+    #[test]
+    fn refuses_terminal_target_and_writes_nothing() {
+        let dir = tempfile::tempdir().unwrap();
+        let db = test_db(&dir);
+        db.insert_terminal_session("t1", "tshell", "/bin/sh", "/tmp")
+            .unwrap();
+        let err = rename_live_session(&db, None, "tshell", "renamed").unwrap_err();
+        assert!(err.contains("terminal"), "{err}");
+        let err = rename_live_session(&db, None, "t1", "renamed").unwrap_err();
+        assert!(err.contains("terminal"), "{err}");
+        let live = db.get_active_terminal_sessions().unwrap();
+        assert_eq!(live.len(), 1);
+        assert_eq!(live[0].name, "tshell");
     }
 }

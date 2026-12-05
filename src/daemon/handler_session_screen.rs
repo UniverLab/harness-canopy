@@ -53,6 +53,7 @@ impl TaskTriggerHandler {
             "session_id": item.id,
             "name": item.name,
             "cli": item.cli,
+            "kind": live.kind.as_str(),
             "status": live.status().as_str(),
             "cols": item.cols,
             "rows": item.rows,
@@ -162,6 +163,26 @@ mod tests {
         .expect("spawn cat session")
     }
 
+    fn spawn_terminal_named(hub: &SessionHub, name: &str) -> Arc<crate::sessions::HubSession> {
+        hub.spawn(&SpawnRequest {
+            kind: SessionKind::Terminal,
+            cli: "cat".to_string(),
+            model: None,
+            workdir: "/tmp".to_string(),
+            name: Some(name.to_string()),
+            prompt: None,
+            interactive_args: None,
+            fallback_args: None,
+            model_flag: None,
+            id: None,
+            harness_conversation_id: None,
+            accent: None,
+            yolo: false,
+            preserve_args: false,
+        })
+        .expect("spawn cat terminal session")
+    }
+
     fn text(result: &CallToolResult) -> String {
         result
             .content
@@ -228,8 +249,25 @@ mod tests {
         let via_name: serde_json::Value = serde_json::from_str(&by_name).unwrap();
         assert_eq!(via_id["session_id"], session.id);
         assert_eq!(via_id["name"], "alpha");
+        assert_eq!(via_id["kind"], "agent");
         assert_eq!(via_id["screen"], "hello screen\nsecond line");
         assert_eq!(via_id, via_name);
+        let _ = hub.kill(&session.id);
+    }
+
+    #[tokio::test]
+    async fn session_screen_on_terminal_returns_screen_with_terminal_kind() {
+        let (_dir, _db, hub, handler) = make_handler_with_hub();
+        let session = spawn_terminal_named(&hub, "tshell");
+        session.ingest_chunk(b"terminal screen\r\nsecond line   \r\n");
+        let (is_error, out) = call(&handler, &session.id).await;
+        assert!(!is_error, "{out}");
+        let value: serde_json::Value = serde_json::from_str(&out).unwrap();
+        assert_eq!(value["session_id"], session.id);
+        assert_eq!(value["name"], "tshell");
+        assert_eq!(value["kind"], "terminal");
+        assert_eq!(value["cli"], "cat");
+        assert_eq!(value["screen"], "terminal screen\nsecond line");
         let _ = hub.kill(&session.id);
     }
 }

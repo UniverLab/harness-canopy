@@ -194,6 +194,16 @@ mod skills_module {
     }
 }
 
+// Stub for `db::session_target`'s session-kind tag: the example never
+// resolves a session target, so this only needs to typecheck.
+mod sessions {
+    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+    pub enum SessionKind {
+        Agent,
+        Terminal,
+    }
+}
+
 // Stub for the legacy STUN URL `domain::config_pin` pins for
 // already-configured installs: the example never pins a config, so this
 // only needs to typecheck (the value is `peer_ice::LEGACY_STUN_URL`).

@@ -135,3 +135,4 @@ mod part04_delivery_merge_tests;
 mod part05_scheduled_prompts_tests;
 mod part06_raw_sends_tests;
 mod part06_scheduled_runs_tests;
+mod part07_terminal_sends_tests;

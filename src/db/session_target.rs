@@ -9,6 +9,9 @@
 use anyhow::Result;
 
 use crate::db::Database;
+use crate::sessions::SessionKind;
+
+mod terminal;
 
 /// Outcome of resolving a configured target session.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -21,11 +24,13 @@ pub enum SessionTarget {
     Ambiguous(Vec<String>),
 }
 
-/// Resolved live interactive session: stable UUID id and mutable display name.
+/// Resolved live session: stable UUID id and mutable display name, plus
+/// whether the hit is an agent session or a terminal session.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ResolvedSessionTarget {
     pub id: String,
     pub name: String,
+    pub kind: SessionKind,
 }
 
 /// Structured target-resolution failure, so callers can emit deterministic text
@@ -186,7 +191,11 @@ impl Database {
             return Ok(ResolvedSessionTarget {
                 id: session.id,
                 name: session.name,
+                kind: SessionKind::Agent,
             });
+        }
+        if let Some(terminal) = terminal::by_id(self, id)? {
+            return Ok(terminal);
         }
         self.resolve_live_session_by_name(id)
     }
@@ -198,16 +207,18 @@ impl Database {
         let candidates = self
             .list_hookable_sessions(i64::MAX)
             .map_err(|e| db_err(&e))?;
-        let mut matching: Vec<(String, String)> = candidates
+        let mut agent_matching: Vec<(String, String)> = candidates
             .iter()
             .filter(|session| session.name == name)
             .map(|session| (session.id.clone(), session.name.clone()))
             .collect();
-        matching.sort_by(|a, b| a.0.cmp(&b.0));
-        match matching.len() {
-            0 => {
+        agent_matching.sort_by(|a, b| a.0.cmp(&b.0));
+        let mut terminal_matching = terminal::by_name(self, name)?;
+        match (agent_matching.len(), terminal_matching.len()) {
+            (0, 0) => {
                 let mut live_names: Vec<String> =
                     candidates.iter().map(|s| s.name.clone()).collect();
+                live_names.extend(terminal::live_names(self)?);
                 live_names.sort();
                 live_names.dedup();
                 Err(ResolveTargetError::Missing {
@@ -215,17 +226,30 @@ impl Database {
                     live_names,
                 })
             }
-            1 => {
-                let (id, session_name) = matching.remove(0);
+            (1, 0) => {
+                let (id, session_name) = agent_matching.remove(0);
                 Ok(ResolvedSessionTarget {
                     id,
                     name: session_name,
+                    kind: SessionKind::Agent,
                 })
             }
-            _ => Err(ResolveTargetError::Ambiguous {
-                name: name.to_string(),
-                matches: matching,
-            }),
+            (0, 1) => {
+                let (id, session_name) = terminal_matching.remove(0);
+                Ok(ResolvedSessionTarget {
+                    id,
+                    name: session_name,
+                    kind: SessionKind::Terminal,
+                })
+            }
+            _ => {
+                agent_matching.append(&mut terminal_matching);
+                agent_matching.sort_by(|a, b| a.0.cmp(&b.0));
+                Err(ResolveTargetError::Ambiguous {
+                    name: name.to_string(),
+                    matches: agent_matching,
+                })
+            }
         }
     }
 }
@@ -246,6 +270,65 @@ mod tests {
     fn add_session(db: &Database, id: &str, name: &str, session_type: &str) {
         db.insert_interactive_session(id, name, "opencode", "/tmp", None, None, session_type, None)
             .unwrap();
+    }
+
+    fn add_terminal(db: &Database, id: &str, name: &str) {
+        db.insert_terminal_session(id, name, "/bin/sh", "/tmp")
+            .unwrap();
+    }
+
+    #[test]
+    fn resolve_target_session_by_live_terminal_id() {
+        let db = test_db();
+        add_terminal(&db, "t1", "shell");
+        let resolved = db.resolve_target_session(Some("t1"), None).unwrap();
+        assert_eq!(resolved.id, "t1");
+        assert_eq!(resolved.name, "shell");
+        assert_eq!(resolved.kind, SessionKind::Terminal);
+    }
+
+    #[test]
+    fn resolve_target_session_by_live_terminal_name() {
+        let db = test_db();
+        add_terminal(&db, "t1", "shell");
+        let resolved = db.resolve_target_session(None, Some("shell")).unwrap();
+        assert_eq!(resolved.id, "t1");
+        assert_eq!(resolved.kind, SessionKind::Terminal);
+    }
+
+    #[test]
+    fn finished_terminal_is_not_a_target() {
+        let db = test_db();
+        add_terminal(&db, "t1", "shell");
+        db.finish_terminal_session("t1").unwrap();
+        assert!(db.resolve_target_session(Some("t1"), None).is_err());
+        let err = db.resolve_target_session(None, Some("shell")).unwrap_err();
+        assert!(err
+            .to_string()
+            .contains("does not exist or is no longer live"));
+    }
+
+    #[test]
+    fn agent_and_terminal_sharing_a_name_is_ambiguous() {
+        let db = test_db();
+        add_session(&db, "s1", "shared", "interactive");
+        add_terminal(&db, "t1", "shared");
+        let err = db.resolve_target_session(None, Some("shared")).unwrap_err();
+        let msg = err.to_string();
+        assert!(msg.contains("ambiguous"), "{msg}");
+        let mut ids = err.matching_ids().unwrap();
+        ids.sort();
+        assert_eq!(ids, vec!["s1".to_string(), "t1".to_string()]);
+    }
+
+    #[test]
+    fn agent_id_hit_wins_over_terminal_name() {
+        let db = test_db();
+        add_session(&db, "s1", "orch", "interactive");
+        add_terminal(&db, "t1", "s1");
+        let resolved = db.resolve_target_session(Some("s1"), None).unwrap();
+        assert_eq!(resolved.id, "s1");
+        assert_eq!(resolved.kind, SessionKind::Agent);
     }
 
     #[test]

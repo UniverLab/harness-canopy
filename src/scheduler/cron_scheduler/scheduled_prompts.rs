@@ -22,6 +22,7 @@ use crate::sessions::compose_guard::Delivery;
 use crate::sessions::{SessionHub, SessionKind, SessionStatus};
 
 mod raw_sends;
+mod terminal;
 
 /// Longest the delivery task sleeps between iterations. Sends created by
 /// another process (the TUI, which cannot reach the daemon's notifier) are
@@ -177,7 +178,7 @@ pub fn deliver_due_scheduled_prompts_with_window(
     }
     held.retain(&due.iter().map(|send| send.id.clone()).collect());
 
-    let live_session_ids = live_agent_ids(hub);
+    let live_session_ids = live_session_ids(hub);
     let ctx = GroupCtx {
         db,
         hub,
@@ -195,7 +196,9 @@ pub fn deliver_due_scheduled_prompts_with_window(
         }
         return;
     }
-    let (raw, normal): (Vec<&ScheduledPrompt>, Vec<&ScheduledPrompt>) = due
+    let to_agent =
+        terminal::deliver_terminal_sends(db, hub, &due, now, &live_session_ids, held, max_hold_s);
+    let (raw, normal): (Vec<&ScheduledPrompt>, Vec<&ScheduledPrompt>) = to_agent
         .iter()
         .partition(|send| ScheduledPromptProvenance::is_raw(send));
     if !raw.is_empty() {
@@ -563,13 +566,14 @@ fn delete_send_row(db: &Database, send: &ScheduledPrompt) {
     }
 }
 
-/// Ids of the hub sessions a send can be delivered to: live agent sessions
-/// only (a terminal or an exited child cannot take a prompt).
-fn live_agent_ids(hub: &SessionHub) -> Vec<String> {
+/// Ids of the hub sessions a send can be delivered to: live agent and
+/// terminal sessions (an exited child cannot take a prompt).
+fn live_session_ids(hub: &SessionHub) -> Vec<String> {
     hub.list()
         .iter()
         .filter(|session| {
-            session.kind == SessionKind::Agent && session.status() == SessionStatus::Running
+            matches!(session.kind, SessionKind::Agent | SessionKind::Terminal)
+                && session.status() == SessionStatus::Running
         })
         .map(|session| session.id.clone())
         .collect()
@@ -587,12 +591,15 @@ fn deliver_live_scheduled_prompt(
     let Some(session) = hub.get(&send.target_session_id) else {
         return Delivery::Delivered;
     };
+    // Terminal targets always take the raw path, whatever the provenance
+    // flag says: the text is written followed by the submit key.
+    let raw_target = terminal::is_raw_target(hub, send);
     // The cap only forces delivery while the session is actually composing:
     // an idle session takes the idle path below so its delivery is logged
     // as `line_cleared`, never `max_hold_passed`.
     if session.user_is_composing() {
         if let Some(reason) = max_hold_exceeded(hub, &send.target_session_id, max_hold_s) {
-            let result = if ScheduledPromptProvenance::is_raw(send) {
+            let result = if raw_target {
                 session.prompt_raw(&send.prompt)
             } else {
                 session.prompt(&send.prompt)
@@ -615,7 +622,7 @@ fn deliver_live_scheduled_prompt(
             }
         }
     }
-    let result = if ScheduledPromptProvenance::is_raw(send) {
+    let result = if raw_target {
         session.prompt_raw_if_idle(&send.prompt)
     } else {
         session.prompt_if_idle(&send.prompt)
