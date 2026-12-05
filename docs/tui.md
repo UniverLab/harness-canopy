@@ -555,8 +555,9 @@ row: `/` filters, `n` creates, `e` edits and `F4` deletes.
 The graph editor allows inline editing of node config JSON with
 validation. See [Graphs](graphs.md) for the engine itself.
 
-The right **Activity** panel stacks running or blocked graph cards, upcoming
-calendar and scheduled items, and recent Canopy events. Empty sections are
+The right **Activity** panel stacks running or blocked graph cards with
+subagent cards, upcoming calendar and scheduled items, and recent Canopy
+events. Empty sections are
 omitted so the remaining activity uses the available height; on short panels
 the graph section takes priority. Upcoming items include calendar events and
 `.ics` meetings, scheduled prompts, cron and one-shot graph runs, and missed
