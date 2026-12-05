@@ -140,9 +140,11 @@ notification reports that the session was not found.
 
 An interactive hook can run a slash command instead: set `raw: true` and
 the rendered prompt is delivered exactly as typed — no paste envelope and
-never merged with other sends. The prompt must be a single line; a line
-break (in the template or introduced by a placeholder value) fails the
-fire and enqueues nothing.
+never merged with other sends. `raw` on any other hook mode is refused
+when the hook is stored. The prompt must be a single line: a line break
+in the template is refused when the hook is stored, and a line break (or
+an empty message) introduced when placeholders render fails the fire and
+enqueues nothing.
 
 ```json
 {
