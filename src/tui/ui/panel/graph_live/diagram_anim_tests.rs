@@ -115,10 +115,10 @@ fn diamond_dot_follows_path_and_trail() {
         },
     )
     .unwrap();
-    let dots0 = find_char_cells(&base, '●');
+    let dots0 = find_char_cells(&base, '•');
     assert!(!dots0.is_empty(), "expected dot at tick 0");
     // There are two incoming paths to D; pick the path whose dot matches formula for each tick.
-    // Build a known path by collecting all cells that become '●' across ticks 0..n*3.
+    // Build a known path by collecting all cells that become '•' across ticks 0..n*3.
     // For determinism, observe path from tick progression on the edge entering D from left (B->D).
     // Reconstruct the B->D path by observing dot positions at t=0,3,6,...
     let mut ordered: Vec<(usize, usize)> = Vec::new();
@@ -136,7 +136,7 @@ fn diamond_dot_follows_path_and_trail() {
             },
         )
         .unwrap();
-        let dots = find_char_cells(&res, '●');
+        let dots = find_char_cells(&res, '•');
         let dot = dots
             .iter()
             .min_by_key(|(x, y, _)| (*y, *x))
@@ -165,7 +165,7 @@ fn diamond_dot_follows_path_and_trail() {
             },
         )
         .unwrap();
-        let dots = find_char_cells(&res, '●');
+        let dots = find_char_cells(&res, '•');
         let dot = dots
             .iter()
             .min_by_key(|(x, y, _)| (*y, *x))
@@ -263,7 +263,7 @@ fn tick_none_gives_solid_accent_no_dot_and_bright_border() {
         },
     )
     .unwrap();
-    let anim_dots: Vec<_> = find_char_cells(&res, '●')
+    let anim_dots: Vec<_> = find_char_cells(&res, '•')
         .into_iter()
         .filter(|(x, y, c)| {
             *c == theme.status_running
@@ -338,7 +338,7 @@ fn no_running_node_gives_no_dot_no_accent() {
     )
     .unwrap();
     // Animation dots are on connectors; box follow markers are in titles.
-    let anim_dots: Vec<_> = find_char_cells(&res, '●')
+    let anim_dots: Vec<_> = find_char_cells(&res, '•')
         .into_iter()
         .filter(|(x, y, c)| {
             *c == theme.status_running

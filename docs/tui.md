@@ -230,13 +230,16 @@ the CLI, but it is no longer offered in this dialog.
   elapsed time, iteration; a node parked on a named mutex shows `waiting`
   with a `waiting for:` line naming each resource and who holds it).
   `Esc` toggles between auto-follow and manual mode. Nodes are drawn as
-  boxed nodes laid out in columns and joined by connectors, with the spec
-  strip pinned at the top while the diagram scrolls beneath it; narrow
-  panels fall back to the vertical list. While a node is running, its
-  incoming connectors are drawn in the running colour with a dot (`●`
-  with a short `··` trail) travelling along them into the running box,
-  whose top and bottom borders pulse; when animations are off or paused
-  the highlight stays static with no travelling dot.
+  role-colored cards in top-to-bottom horizontal ranks, joined by orthogonal
+  connectors with arrowheads; wide ranks wrap to additional rows. A compact
+  color legend sits above the diagram, and the spec strip stays pinned while
+  the graph scrolls beneath it. Panels narrower than 20 columns and graphs
+  with more than 40 cards fall back to the vertical list. The active node gets
+  a pulsing running badge and border, with a `•` dot and short `··` trail
+  travelling along incoming or outgoing connectors. Passed and failed current
+  nodes show green `✓ done` and red `✗ failed` badges; pending node titles are
+  dimmed. When animations are off or paused, the running highlight stays static
+  with no travelling dot.
 - **Output pane** — `t` opens a read-only viewer beside the live graph that
   streams the highlighted node's stdout/stderr as the engine writes it (agent
   nodes and check nodes alike). In auto-follow the pane retargets node by

@@ -3,8 +3,14 @@ use std::collections::HashMap;
 use ratatui::style::{Color, Style};
 use ratatui::text::{Line, Span};
 
-use super::{connector_char, PlacedBox, BOX_WIDTH};
+use super::{connector_char, PlacedBox};
 use crate::tui::ui::theme::Theme;
+
+#[derive(Clone, Copy)]
+pub(super) struct CanvasLayout {
+    pub total_height: usize,
+    pub box_width: usize,
+}
 
 pub(super) fn bright_accent(c: Color) -> Color {
     match c {
@@ -24,13 +30,78 @@ pub(super) fn dim_accent(c: Color, dim: Color) -> Color {
     }
 }
 
-fn recolor_border(line: Line<'static>, fg: Color) -> Line<'static> {
+pub(super) fn legend_line(theme: &Theme) -> Line<'static> {
+    Line::from(vec![
+        Span::styled("■ agent ", Style::default().fg(theme.status_running)),
+        Span::styled("■ check ", Style::default().fg(theme.status_ok)),
+        Span::styled("■ router ", Style::default().fg(theme.kind_router)),
+        Span::styled("■ ensemble", Style::default().fg(theme.success)),
+    ])
+}
+
+pub(super) fn recolor_all(line: Line<'static>, fg: Color) -> Line<'static> {
     let spans: Vec<Span<'static>> = line
         .spans
         .into_iter()
         .map(|s| Span::styled(s.content, s.style.fg(fg)))
         .collect();
     Line::from(spans)
+}
+
+pub(super) fn recolor_vertical_edges(line: Line<'static>, fg: Color) -> Line<'static> {
+    let mut spans = line.spans;
+    if let Some(first) = spans.first() {
+        if let Some(rest) = first.content.as_ref().strip_prefix('│') {
+            let style = first.style;
+            let mut replacement = vec![Span::styled("│", Style::default().fg(fg))];
+            if !rest.is_empty() {
+                replacement.push(Span::styled(rest.to_owned(), style));
+            }
+            spans.splice(0..1, replacement);
+        }
+    }
+    if let Some(last) = spans.last() {
+        if let Some(rest) = last.content.as_ref().strip_suffix('│') {
+            let style = last.style;
+            let mut replacement = Vec::new();
+            if !rest.is_empty() {
+                replacement.push(Span::styled(rest.to_owned(), style));
+            }
+            replacement.push(Span::styled("│", Style::default().fg(fg)));
+            let start = spans.len() - 1;
+            spans.splice(start.., replacement);
+        }
+    }
+    Line::from(spans)
+}
+
+pub(super) fn dim_content_line(line: Line<'static>, fg: Color) -> Line<'static> {
+    Line::from(
+        line.spans
+            .into_iter()
+            .map(|span| Span::styled(span.content, span.style.fg(fg)))
+            .collect::<Vec<_>>(),
+    )
+}
+
+fn running_badge_line(width: usize, color: Color) -> Line<'static> {
+    status_badge_line(width, "●", "running", color)
+}
+
+pub(super) fn status_badge_line(
+    width: usize,
+    glyph: &str,
+    label: &str,
+    color: Color,
+) -> Line<'static> {
+    let badge = format!(" {glyph} {label} ");
+    let fill = width.saturating_sub(2 + badge.chars().count());
+    let left = fill / 2;
+    let right = fill.saturating_sub(left);
+    Line::from(Span::styled(
+        format!("└{}{}{}┘", "─".repeat(left), badge, "─".repeat(right)),
+        Style::default().fg(color),
+    ))
 }
 
 fn active_path_cells(
@@ -45,8 +116,8 @@ fn active_path_cells(
     };
     let accent = theme.status_running;
     let dim = dim_accent(accent, theme.dim_text);
-    for ((_, to), path) in edge_paths {
-        if to != rk || path.is_empty() {
+    for ((from, to), path) in edge_paths {
+        if (to != rk && from != rk) || path.is_empty() {
             continue;
         }
         for &cell in path {
@@ -55,7 +126,7 @@ fn active_path_cells(
         if let Some(t) = tick {
             let n = path.len();
             let dot_idx = (t / 3) as usize % n;
-            map.insert(path[dot_idx], (Some('●'), accent));
+            map.insert(path[dot_idx], (Some('•'), accent));
             if dot_idx >= 1 {
                 map.insert(path[dot_idx - 1], (Some('·'), dim));
             }
@@ -89,11 +160,15 @@ pub(super) fn compose_canvas(
     placed: Vec<PlacedBox>,
     grid: &[Vec<u8>],
     edge_paths: &[super::EdgePath],
-    total_height: usize,
+    layout: CanvasLayout,
     theme: &Theme,
     running_key: Option<&str>,
     tick: Option<u32>,
 ) -> (Vec<Line<'static>>, bool) {
+    let CanvasLayout {
+        total_height,
+        box_width,
+    } = layout;
     let mut row_boxes: Vec<Vec<(usize, Line<'static>)>> = vec![Vec::new(); total_height];
     for b in placed {
         let is_running = running_key == Some(b.key.as_str());
@@ -105,8 +180,15 @@ pub(super) fn compose_canvas(
         };
         let solid_fg = bright_accent(theme.status_running);
         for (dy, line) in b.lines.into_iter().enumerate() {
+            let line = if is_running && dy + 1 == box_h {
+                running_badge_line(box_width, pulse_fg)
+            } else {
+                line
+            };
             let line = if is_running && (dy == 0 || dy + 1 == box_h) {
-                recolor_border(line, if tick.is_some() { pulse_fg } else { solid_fg })
+                recolor_all(line, if tick.is_some() { pulse_fg } else { solid_fg })
+            } else if is_running {
+                recolor_vertical_edges(line, if tick.is_some() { pulse_fg } else { solid_fg })
             } else {
                 line
             };
@@ -121,7 +203,7 @@ pub(super) fn compose_canvas(
     for y in 0..total_height {
         let mut items: Vec<(usize, usize, Vec<Span<'static>>)> = Vec::new();
         for (x, line) in std::mem::take(&mut row_boxes[y]) {
-            items.push((x, BOX_WIDTH, line.spans));
+            items.push((x, box_width, line.spans));
         }
         let mut x = 0usize;
         while x < grid[y].len() {

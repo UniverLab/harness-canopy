@@ -562,7 +562,7 @@ mod tests {
     }
 
     #[test]
-    fn narrow_panel_falls_back_to_vertical_edge_labels() {
+    fn width_29_panel_uses_diagram_without_vertical_edge_labels() {
         use crate::domain::graphs::{GraphEdge, GraphEdgeCondition};
         use ratatui::backend::TestBackend;
         use ratatui::Terminal;
@@ -598,10 +598,14 @@ mod tests {
             .collect::<Vec<_>>()
             .join("\n");
         assert!(
-            text.contains("pass →"),
-            "width-29 panel must fall back to the vertical list with edge labels, got:\n{text}"
+            text.contains("■ agent"),
+            "width-29 panel must render the diagram legend, got:\n{text}"
+        );
+        assert!(
+            !text.contains("pass →"),
+            "diagram mode must not render vertical-list edge labels, got:\n{text}"
         );
     }
-    // Breaks if: `push_graph_lines` stops falling back to `graph_lines`
-    // when `diagram_lines` returns `None` (the diagram draws no edge labels).
+    // Breaks if: width 29 incorrectly falls back despite meeting the diagram's
+    // minimum width, or if the diagram path starts rendering list edge labels.
 }

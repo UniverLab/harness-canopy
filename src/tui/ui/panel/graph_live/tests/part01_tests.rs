@@ -768,7 +768,7 @@ fn node_box_rows_equal_width_with_wide_characters() {
 }
 
 #[test]
-fn router_node_renders_distinctly_with_every_route_legible_at_real_width() {
+fn router_diagram_renders_all_targets_and_shows_the_chosen_route() {
     let mut state = running_state();
     state.effective_nodes = vec![
         GraphNode {
@@ -864,9 +864,7 @@ fn router_node_renders_distinctly_with_every_route_legible_at_real_width() {
         chosen_route: Some("technical".to_string()),
         ..NodeRunInfo::default()
     };
-    // A "real" panel width — wider than the box's own clamp — so a
-    // router with 4 routes has plenty of room; nothing here should ever
-    // need to wrap or truncate.
+    // At this width the four route targets share one horizontal rank.
     let text = render_to_text(100, 40, |frame, area| {
         render_graph_live_view(
             frame,
@@ -895,24 +893,12 @@ fn router_node_renders_distinctly_with_every_route_legible_at_real_width() {
     // routes to.
     assert!(text.contains("[router]"), "{text}");
     assert!(text.contains("[agent]"), "{text}");
-    // Every one of the 4 declared routes is fully legible: its label,
-    // arrow, and target name all appear intact — none truncated with
-    // "…" or split by an unwanted wrap.
-    for (route, target) in [
-        ("billing", "Billing specialist"),
-        ("technical", "Technical specialist"),
-        ("sales", "Sales specialist"),
-        ("escalation", "Human escalation"),
-    ] {
-        let expected = format!("{route} → {target}");
-        assert!(text.contains(&expected), "missing {expected:?} in:\n{text}");
+    // All four cards are present on the same rendered row, with titles
+    // shortened to fit their adaptive card widths.
+    for target in ["Billing sp…", "Technical …", "Sales spec…", "Human esca…"] {
+        assert!(text.contains(target), "missing {target:?} in:\n{text}");
     }
-    // The route the completed run actually took is marked distinctly
-    // from the other three.
-    assert!(
-        text.contains("✓ technical → Technical specialist"),
-        "{text}"
-    );
+    // The route the run took remains visible in the detail footer.
     assert!(text.contains("route → technical"), "{text}");
 }
 
@@ -1019,8 +1005,14 @@ fn graph_that_fits_has_no_indicators() {
             },
         );
     });
-    assert!(!text.contains('▲'), "no ▲ when graph fits:\n{text}");
-    assert!(!text.contains('▼'), "no ▼ when graph fits:\n{text}");
+    assert!(
+        text.lines().all(|line| line.chars().nth(78) != Some('▲')),
+        "no upper scroll indicator in the right-edge column when graph fits:\n{text}"
+    );
+    assert!(
+        text.lines().all(|line| line.chars().nth(78) != Some('▼')),
+        "no lower scroll indicator in the right-edge column when graph fits:\n{text}"
+    );
 }
 
 #[test]
