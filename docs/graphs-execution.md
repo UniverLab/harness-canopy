@@ -365,14 +365,20 @@ run.
 A wired `Router(subset|all)` fans out into concurrently executed branches that converge onto one
 structured `Join`. Each branch runs its own walk — `Worker ↔ Check` retry cycles, `Router(one)` choices
 and whole `Ensemble`s — with branch-local iteration counters and sessions, seeing the same upstream
-outputs as the router did. policy settles the join as branch results arrive: `all` passes only when every
-branch passes, `quorum` passes once `min_pass` branches pass (and fails fast once the quorum is
-unreachable), `race` settles on the first pass (recording the winner with `output: winner`), and
-`best_effort` passes when at least one branch does. With `fail_fast: true` (the default except on
-`best_effort`) the first failure cancels the surviving siblings; otherwise every branch runs to its own
-verdict. An `Error` verdict tries the join's `error` edge first and falls back to `fail`; `Pass`/`Fail`
-route by `pass`/`fail`/`always` as usual. The join output is `collect` (`branches: { <route>: { status,
-output } }`) or, on a `race` win, the winner plus the same per-route map.
+outputs as the router did. Policy settles the join as branch results arrive: `all` passes only when every
+branch passes, `quorum` passes once `min_pass` branches pass (and fails immediately if fewer routes
+were selected than required), `race` settles on the first pass (recording the winner with
+`output: winner`), and `best_effort` passes when at least one branch does. `all` with
+`fail_fast: true` (the default) cancels siblings on the first `Fail` or `Error`; with `false`, it waits
+for every branch. `quorum` cancels only
+once `min_pass` is reached (settling `Pass`) or, when `fail_fast: true`, when the required number of
+passes becomes unreachable. If the quorum becomes unreachable with `fail_fast: false`, it waits for
+every branch. `race` continues after `Fail` or `Error` and cancels siblings on its first `Pass`;
+`best_effort` always waits for every branch. For an unsuccessful join, `Error` takes precedence if any
+branch ended in error; otherwise the verdict is `Fail`. An `Error` verdict tries the join's `error` edge
+first and falls back to `fail`; `Pass`/`Fail` route by `pass`/`fail`/`always` as usual. The join output is
+`collect` (`branches: { <route>: { status, output } }`) or, on a `race` win, the winner plus the same
+per-route map.
 
 Limits (V1): blocks do not nest, `approval` nodes and `commit_rights` cannot sit inside a branch, and a
 stochastic router cannot broadcast `all`.
@@ -380,5 +386,5 @@ stochastic router cannot broadcast `all`.
 A pause or daemon shutdown cancels the block: live branch runs are finalized `interrupted`, the join row
 stays open, and the spec ends `Paused`/`Superseded`. `graph_control` `continue` with `mode:
 retry_current_node` resumes at the router, reusing its recorded routes (a stochastic router is never
-re-invoked) and replaying every branch that already settled — only unfinished or interrupted branches run
-again.
+re-invoked) and the saved outcomes of branches that already settled. Only unfinished or interrupted
+branches run again.

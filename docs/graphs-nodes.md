@@ -56,10 +56,19 @@ must converge onto exactly one paired `join`. A `router` document takes
 two orthogonal axes: `decider` (`deterministic` reads a value, `stochastic`
 asks the model; falls back to legacy `mode`) and `fanout` (`one` routes
 exclusively, `subset` fires a selected set, `all` broadcasts; default
-`one`). A document never carries a harness — who runs a
-node is the installer's decision, not the author's. `canopy graph validate
-<path>` checks a node document exactly as it checks a graph document
-(`ok` with `node_kind`, or every problem with its JSON path).
+`one`). Both deterministic fanout modes use no tokens; `deterministic + all`
+broadcasts every declared route without starting a process.
+`deterministic + subset` reads `source` (default
+`previous_output`), selects declared labels from an array, truthy object
+keys, or a comma/newline-separated string, and uses `default_route` or
+`fallback` when none match; without either fallback it fails. A
+`stochastic + subset` asks the model for matching labels and uses its
+required `fallback` if the answer is invalid or selects none. `stochastic + all` is
+not supported. See [parallel execution](graphs-execution.md#parallel-routerjoin-blocks)
+for branch and Join behavior. A document never carries a harness — who runs a
+node is the installer's decision, not the author's. `canopy graph validate <path>`
+checks a node document exactly as it checks a graph document (`ok` with
+`node_kind`, or every problem with its JSON path).
 
 **Install** one from the catalogue:
 
