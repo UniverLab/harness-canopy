@@ -577,6 +577,7 @@ fn tool_map_entries() -> Vec<&'static str> {
         "scheduled_prompts — create, list, cancel; schedule a prompt for future delivery, list and cancel pending scheduled sends",
         "session_list — list live interactive sessions",
         "session_list_files — list one session's shelf files with their origin",
+        "session_open — open an interactive agent session with a harness, workdir, and optional first prompt",
         "session_read_file — read one shelf file (text or base64, capped at 1 MiB)",
         "session_rename — rename a live interactive session by id or name",
         "session_send_file — copy any file type onto a session's shelf for the user to see",

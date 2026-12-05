@@ -96,6 +96,20 @@ pub struct SessionListParams {
 }
 
 #[derive(Debug, Serialize, Deserialize, schemars::JsonSchema)]
+pub struct SessionOpenParams {
+    /// Harness name to run, for example "claude".
+    pub cli: String,
+    /// Absolute workdir, or a path starting with `~`.
+    pub workdir: String,
+    /// Optional model for the harness.
+    pub model: Option<String>,
+    /// Wanted session name.
+    pub name: Option<String>,
+    /// First prompt to deliver once the session starts.
+    pub prompt: Option<String>,
+}
+
+#[derive(Debug, Serialize, Deserialize, schemars::JsonSchema)]
 pub struct SessionRenameParams {
     /// Live session id or name to rename.
     pub target: String,
