@@ -14,9 +14,9 @@ use crate::db::Database;
 use crate::domain::activity;
 use crate::domain::graphs::{
     EnsembleDetails, EnsembleKind, EnsembleMember, Graph, GraphCompletionHook,
-    GraphCompletionHookRun, GraphEdge, GraphEdgeCondition, GraphHookEvent, GraphNode,
-    GraphNodeKind, GraphNodeRun, GraphRunStatus, GraphSpec, GraphSpecDetails, GraphSpecStatus,
-    GraphStatus, RouterRoute,
+    GraphCompletionHookRun, GraphEdge, GraphEdgeCondition, GraphHookEvent, GraphIdeaStatus,
+    GraphNode, GraphNodeKind, GraphNodeRun, GraphRunStatus, GraphSpec, GraphSpecDetails,
+    GraphSpecStatus, GraphStatus, RouterRoute,
 };
 use crate::domain::models::Cli;
 use crate::domain::sandbox::Sandbox;
@@ -54,6 +54,7 @@ mod hooks_fire;
 mod hooks_graph;
 mod hooks_interactive;
 mod hooks_render;
+mod idea_queue;
 mod idea_run;
 mod infra;
 mod launch_check;
@@ -116,6 +117,7 @@ pub(crate) use hooks_graph::*;
 #[allow(unused_imports)]
 pub(crate) use hooks_interactive::*;
 pub(crate) use hooks_render::*;
+pub(crate) use idea_queue::*;
 pub(crate) use infra::*;
 #[allow(unused_imports)]
 pub(crate) use launch_check::*;

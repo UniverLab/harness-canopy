@@ -215,10 +215,17 @@ impl GraphEngine {
         // blank bookkeeping row on a spec-driven graph keeps being
         // purged exactly as before (FR5); a fresh, undirected launch
         // always purges a prior attempt's terminal row.
-        let keep_idea_placeholder =
-            (ctx.directed.is_some() || ctx.is_resume) && self.is_idea_graph(ctx.lp)?;
+        let keep_idea_placeholder = (ctx.directed.is_some()
+            || ctx.is_resume
+            || self.db.running_graph_idea(graph_id)?.is_some())
+            && self.is_idea_graph(ctx.lp)?;
         if !keep_idea_placeholder {
             self.purge_terminal_placeholder_specs(graph_id)?;
+        }
+        if is_idea_queue_dispatch(self, graph_id, idea.as_deref())? {
+            return self
+                .run_unqueued_idea_dispatch(ctx, graph_id, idea, sandbox, completed_specs)
+                .await;
         }
         self.ensure_placeholder_spec(ctx, graph_id, idea).await?;
         let bound = self.run_bound_spec_loop(ctx, completed_specs).await?;

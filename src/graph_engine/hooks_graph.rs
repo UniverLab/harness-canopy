@@ -28,9 +28,6 @@ impl GraphEngine {
             Ok(lp) => lp,
             Err(failure) => return failure,
         };
-        if let Err(failure) = Self::validate_hook_target_state(&target_lp) {
-            return failure;
-        }
         let queue_id = hook.queue_id.as_deref().filter(|s| !s.trim().is_empty());
         let idea = hook.idea.as_deref().filter(|s| !s.trim().is_empty());
         if let Err(failure) = Self::validate_hook_queue_idea(queue_id, idea) {
@@ -40,6 +37,30 @@ impl GraphEngine {
             Ok(rendered) => rendered,
             Err(failure) => return failure,
         };
+        // Decoupled enqueue: a graph hook with an idea targeting a
+        // non-archived spec-less graph never fails on a busy target — the
+        // idea is queued and the target drains it automatically.
+        if queue_id.is_none() {
+            if let Some(rendered) = rendered_idea.clone() {
+                match Self::target_accepts_queued_ideas(&self.db, &target_lp) {
+                    Ok(true) => return self.enqueue_hook_idea(lp, &target_lp, &rendered, event),
+                    Ok(false) => {}
+                    Err(error) => {
+                        return HookExecution {
+                            status: GraphRunStatus::Fail,
+                            output: serde_json::json!({ "error": error.to_string() }),
+                            summary: format!(
+                                "Graph hook failed to validate target '{}': {error}",
+                                target_lp.name
+                            ),
+                        };
+                    }
+                }
+            }
+        }
+        if let Err(failure) = Self::validate_hook_target_state(&target_lp) {
+            return failure;
+        }
         let workdir_override = hook
             .workdir_override
             .as_deref()
@@ -156,6 +177,117 @@ impl GraphEngine {
                 output: serde_json::json!({ "error": e.to_string() }),
                 summary: format!("Graph hook idea template is invalid: {e}"),
             }),
+        }
+    }
+
+    /// Whether a graph-hook idea decouples through the idea queue: the
+    /// target is not archived and has no real (non-blank) bound specs, so
+    /// queued ideas are its only spec content.
+    pub(crate) fn target_accepts_queued_ideas(db: &Database, target: &Graph) -> Result<bool> {
+        if target.archived {
+            return Ok(false);
+        }
+        if db
+            .list_graph_specs(&target.id)?
+            .iter()
+            .any(|spec| !spec.name.trim().is_empty())
+        {
+            return Ok(false);
+        }
+        Ok(!db.list_graph_nodes_for_graph(&target.id)?.is_empty())
+    }
+
+    /// Enqueue a rendered hook idea onto a spec-less target instead of
+    /// launching it directly. A busy target (`Running`, `Pausing`,
+    /// `Paused`, or waiting on approval) drains the queue itself once its
+    /// current item finishes; an idle one (`Draft`, `Completed`, `Failed`)
+    /// is launched in the background to drain it.
+    pub(crate) fn enqueue_hook_idea(
+        &self,
+        lp: &Graph,
+        target: &Graph,
+        rendered_idea: &str,
+        event: &GraphHookEvent,
+    ) -> HookExecution {
+        let idea_id = match self.db.insert_graph_idea(&target.id, rendered_idea, None) {
+            Ok(row) => row.id,
+            Err(e) => {
+                return HookExecution {
+                    status: GraphRunStatus::Fail,
+                    output: serde_json::json!({ "error": e.to_string() }),
+                    summary: format!("Graph hook failed to queue idea for '{}': {e}", target.name),
+                };
+            }
+        };
+        let target = match self.load_hook_target_graph(&target.id, &target.id) {
+            Ok(target) => target,
+            Err(failure) => return failure,
+        };
+        if target.archived {
+            if let Err(error) = self.db.delete_graph_idea(&idea_id) {
+                tracing::error!("Could not remove idea queued for archived graph: {error:#}");
+            }
+            return HookExecution {
+                status: GraphRunStatus::Fail,
+                output: serde_json::json!({
+                    "error": format!("target graph '{}' is archived", target.name),
+                }),
+                summary: format!(
+                    "Graph hook failed: target graph '{}' is archived.",
+                    target.name
+                ),
+            };
+        }
+        let busy = matches!(
+            target.status,
+            GraphStatus::Running
+                | GraphStatus::Pausing
+                | GraphStatus::Paused
+                | GraphStatus::AwaitingApproval
+        );
+        if busy {
+            return HookExecution {
+                status: GraphRunStatus::Pass,
+                output: serde_json::json!({
+                    "enqueued_idea_id": idea_id,
+                    "target_graph_id": target.id,
+                    "idea": rendered_idea,
+                    "started": false,
+                }),
+                summary: format!(
+                    "Graph hook queued idea for '{}' to drain automatically.",
+                    target.name
+                ),
+            };
+        }
+        match self.launch_graph_from_hook(target.id.clone(), None, None, None) {
+            Ok(()) => {
+                let _ = self
+                    .db
+                    .record_hook_launch_provenance(&target.id, &lp.id, event.as_str());
+                HookExecution {
+                    status: GraphRunStatus::Pass,
+                    output: serde_json::json!({
+                        "enqueued_idea_id": idea_id,
+                        "target_graph_id": target.id,
+                        "idea": rendered_idea,
+                        "started": true,
+                    }),
+                    summary: format!(
+                        "Graph hook queued idea for '{}' and launched it in background.",
+                        target.name
+                    ),
+                }
+            }
+            Err(message) => HookExecution {
+                status: GraphRunStatus::Fail,
+                output: serde_json::json!({
+                    "error": message,
+                    "target_graph_id": target.id,
+                    "idea": rendered_idea,
+                }),
+                summary: message,
+            },
         }
     }
 

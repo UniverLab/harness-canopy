@@ -73,6 +73,11 @@ pub(crate) static GRAPH: ToolSpec = ToolSpec {
             required: &[],
             optional: &["since", "graph_id", "by"],
         },
+        ActionSpec {
+            name: "ideas",
+            required: &["graph_id"],
+            optional: &["status"],
+        },
     ],
 };
 
@@ -370,6 +375,21 @@ pub(crate) static GRAPH_CONTROL: ToolSpec = ToolSpec {
             required: &["id"],
             optional: &[],
         },
+        ActionSpec {
+            name: "enqueue_idea",
+            required: &["graph_id", "idea"],
+            optional: &["title", "auto_start"],
+        },
+        ActionSpec {
+            name: "skip_idea",
+            required: &["graph_id", "idea_id"],
+            optional: &[],
+        },
+        ActionSpec {
+            name: "remove_idea",
+            required: &["graph_id", "idea_id"],
+            optional: &[],
+        },
     ],
 };
 
@@ -387,6 +407,7 @@ resource_action_object!(
         ("node_runs", GraphNodeRunsListParams),
         ("node_run", GraphNodeRunGetParams),
         ("metrics", GraphMetricsParams),
+        ("ideas", GraphIdeasListParams),
     ]
 );
 
@@ -455,6 +476,9 @@ resource_action_object!(
         ("list_scheduled_runs", GraphListScheduledRunsParams),
         ("cancel_scheduled_run", GraphScheduledRunIdParams),
         ("run_scheduled_run", GraphScheduledRunIdParams),
+        ("enqueue_idea", GraphEnqueueIdeaParams),
+        ("skip_idea", GraphIdeaActionParams),
+        ("remove_idea", GraphIdeaActionParams),
     ]
 );
 
@@ -488,6 +512,7 @@ impl TaskTriggerHandler {
         `node_runs` (required: graph_id; optional: spec_id, node_id, limit, offset, compact) — list the graph's node runs. \
         `node_run` (required: run_id; optional: none) — read one node run in full. \
         `metrics` (required: none; optional: since, graph_id, by) — aggregate run counts, pass rate, and durations by graph, node, or model. \
+        `ideas` (required: graph_id; optional: status) — list a spec-less graph's queued ideas in FIFO order, optionally filtered by status. \
         Hooks are not retroactive — a hook registered after its event has already happened does not fire."
     )]
     pub(crate) async fn graph(
@@ -517,6 +542,7 @@ impl TaskTriggerHandler {
                     .await
             }
             "metrics" => self.graph_metrics_impl(action_params(&params, spec)?).await,
+            "ideas" => self.graph_ideas_impl(action_params(&params, spec)?).await,
             _ => unreachable!("validated action"),
         }
     }
@@ -694,7 +720,10 @@ impl TaskTriggerHandler {
         `schedule_run` (required: graph_id, at; optional: idea, queue_id, workdir, on_miss) — schedule a one-shot run at an RFC 3339 timestamp with on_miss policy (`skip` or `run`, default `skip`). \
         `list_scheduled_runs` (required: none; optional: graph_id, status) — list one-shot scheduled runs ordered by fire_at. \
         `cancel_scheduled_run` (required: id; optional: none) — cancel a pending or missed scheduled run. \
-        `run_scheduled_run` (required: id; optional: none) — manually launch a missed or pending scheduled run now."
+        `run_scheduled_run` (required: id; optional: none) — manually launch a missed or pending scheduled run now. \
+        `enqueue_idea` (required: graph_id, idea; optional: title, auto_start) — queue a plain-text idea for a spec-less graph; with `auto_start` (default true) an idle graph starts draining in the background while a busy one stays queued for its live dispatch. \
+        `skip_idea` (required: graph_id, idea_id) — mark a pending idea skipped. \
+        `remove_idea` (required: graph_id, idea_id) — delete a non-running idea row."
     )]
     pub(crate) async fn graph_control(
         &self,
@@ -740,6 +769,18 @@ impl TaskTriggerHandler {
             }
             "run_scheduled_run" => {
                 self.graph_run_scheduled_run_impl(action_params(&params, spec)?)
+                    .await
+            }
+            "enqueue_idea" => {
+                self.graph_enqueue_idea_impl(action_params(&params, spec)?)
+                    .await
+            }
+            "skip_idea" => {
+                self.graph_skip_idea_impl(action_params(&params, spec)?)
+                    .await
+            }
+            "remove_idea" => {
+                self.graph_remove_idea_impl(action_params(&params, spec)?)
                     .await
             }
             _ => unreachable!("validated action"),

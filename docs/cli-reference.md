@@ -157,7 +157,7 @@ grace-gated check on every startup (and reinstalls re-appear on their own).
 | `canopy graph list --workdir <path>` | Filter graphs by workdir |
 | `canopy graph list --json` | Print one JSON array on stdout (keys: `id`, `name`, `status`, `workdir`, `current_spec`, `current_node`, the last two null when absent) instead of the table |
 | `canopy graph list --running` | Only graphs whose status is `running` (combinable with `--workdir` and `--json`); prints a compact one-line JSON array unless combined with `--json` |
-| `canopy graph info <id-or-name>` | Detailed status for a single graph (specs, runs, hooks) |
+| `canopy graph info <id-or-name>` | Detailed status for a single graph (specs, runs, hooks, plus an `Idea queue` counts line when the graph has queued ideas) |
 | `canopy graph crew [id-or-name]` | List harness/model assignments — agent nodes outside ensembles, ensemble members and agent hooks, each with platform, model, timeout, crew and availability. A member row bound to a crew shows `crew <name> v<applied>`, or `crew <name> v<applied> -> v<current> (applies at next dispatch)` when a newer crew version is pending. Omit the graph for every graph |
 | `canopy graph crew --platform <p> --model <m>` | Filter by exact platform and case-insensitive model substring |
 | `canopy graph crew --all` | Include archived graphs |
@@ -255,6 +255,10 @@ missing.
 | `canopy graph run <id-or-name> --workdir <path>` | Override the graph's workdir for this run only (the stored workdir is unchanged; every continuation of the run keeps using the override) |
 | `canopy graph run <id-or-name> --from <node>` | Start the first spec this run executes at a chosen node (id, id prefix, node name, or ensemble name), reusing the recorded outputs of upstream nodes; refused, naming the node, if an upstream node's latest run failed, errored or was interrupted |
 | `canopy graph run <id-or-name> --idea <text>` | Run a spec-less idea graph: the text is fed to nodes as `{{spec_content}}` (mutually exclusive with `--queue`; the graph must have no bound specs and no queue) |
+| `canopy graph enqueue <id-or-name> <idea> [--title <text>] [--no-start]` | Queue a plain-text idea for a spec-less graph (no `<spec>` syntax); starts background draining when idle unless `--no-start` |
+| `canopy graph ideas <id-or-name> [--status <status>] [--json]` | List the graph's queued ideas in FIFO order, optionally filtered by status (reads the local database, no daemon required) |
+| `canopy graph skip-idea <id-or-name> <idea-id>` | Mark a pending idea skipped |
+| `canopy graph remove-idea <id-or-name> <idea-id>` | Delete a non-running idea row |
 | `canopy graph approve <id-or-name> [--comment <text>]` | Approve a graph parked in `awaiting_approval` at an `approval` node: settles the pending run `pass` and resumes along the `pass`/`always` edge (an optional comment is recorded on the decision and reaches downstream nodes as `{{previous_output}}`/`{{previous_feedback}}`) |
 | `canopy graph reject <id-or-name> [--comment <text>]` | Reject a graph parked in `awaiting_approval`: settles the pending run `fail` and resumes along the `fail`/`always` edge — or fails the spec when no fail edge matches |
 | `canopy graph pause <id-or-name>` | Pause a running graph after the current node finishes |

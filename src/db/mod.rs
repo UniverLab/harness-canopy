@@ -727,6 +727,7 @@ impl Database {
         Self::migrate_graph_scheduled_runs(&conn)?;
         Self::migrate_calendar_tables(&conn)?;
         Self::migrate_calendar_feeds(&conn)?;
+        Self::migrate_graph_ideas_table(&conn)?;
 
         Self::set_schema_version(&conn)?;
 

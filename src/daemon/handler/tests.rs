@@ -129,7 +129,10 @@ const EXPECTED_TOOL_NAMES: &[&str] = &[
 /// description hash changed; the schema hash moved with the new actions). The
 /// `crew` and `graph` rows were re-pinned when `crew assignments` gained the
 /// optional `unbound` param (field doc + description changed) and `graph audit`
-/// documented `unbound_to_crew`/`unbound_to_crew_total`. The `calendar` row was
+/// documented `unbound_to_crew`/`unbound_to_crew_total`. The `graph` and
+/// `graph_control` rows were re-pinned when `graph` gained the `ideas` read
+/// action and `graph_control` gained `enqueue_idea`/`skip_idea`/`remove_idea`
+/// (descriptions + action specs changed). The `calendar` row was
 /// re-pinned when it gained the `export_ics` action and `include_milestones`
 /// parameter. The `config` row was re-pinned when its description began listing
 /// `spec_review.timeout_seconds`. The `graph_control` row was re-pinned when it
@@ -149,9 +152,9 @@ const EXPECTED_TOOL_ROWS: &[&str] = &[
     "config|9d355e4c159bc78ff195d699c5a1763393b8da7a5617bd241f3a4d890b0b844a|06f30f23ffb8816807eb7f95996c0763cdd10a5242ae5ebd030ec39a817a8b04",
     "crew|01a8579df826466b55780c0f6956ffd1b28ebb68e1fbac021b3ecd38eeb423e5|2bb0a13afdb09a42d3b8cedf2cb21b8c0097c7fe32c3e7d0d5de3d1d5f4d5534",
     "get_tools|1e7a235797cc4043ef72fbe9821989c7fdf78c19dfb4afa2f97dec22b28ad2b9|8d1085667f9f7b280bc979a52911ce87934bee573c8dd9a35175afad22365c8f",
-    "graph|ad0b2e5cbc3eb995542607f6b88869d1657d93ee5cb42388396a548de46ce7b5|edd8ed3137be64e817b020387964a1f1200f546860d17a0d527d2e914718832b",
+    "graph|4b00ac8bac7cbf5073c9c1ea15be786d96c3cc49cbb9d1ef0336601c25075159|551767d827611b5e6bda964db8194f0ebb45541bfbc820e85a58550d4a8f029b",
     "graph_complete_node|cd65852e0bb702902c8fc61858fb514f0f75d749de39d9014f2ae037d39a5a24|174f4383731a376d4ffd07080c26cbc61bd66839093939ea3f6defaebd64cd5e",
-    "graph_control|53df0725e3d26427a0b25e22470332b7075b2202d29d2b703d3f46491975f56d|108c04db86376a0e407a14530bd3f658f93e24f5ffb170b02b8895c5841ee8aa",
+    "graph_control|9e3cfd4ca0729f9d7cbec065e1e384144c0bb167595803681a5177cc7905a481|aa1b8f4fc9b29a0fe5b1ae495f6071a694889d1287ee4e4916ec10353141192f",
     "graph_edge|dc837b1ca327d911a1f60b27d4546747dcb70411b35c7a51d4954256e73987de|726bec72fa10dbb9173f180202cec84965c94b85c54639f21fafa66457beef1f",
     "graph_edit|8249beac55595850ee6e3331bfe612da04fcd03e6b367a2e0606e3ce5d416ee9|c98db2f65dc7ef28996ace2087e10fe46aa5ffbf11acd9e8599ffe9d976abb63",
     "graph_ensemble|1c9c84765b0a409ab2783c1e12cdb3ebb182fd644235385f71590a8e236ffa0f|8d5ba6c62d1cbd7d710a4cbcf20e4db0bc4d63011e71870e4eb821ebb923677e",

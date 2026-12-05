@@ -181,6 +181,11 @@ auto-resume) re-dispatches in it, as do the run's hooks (`{{workdir}}`,
 `workdir` replaces it. A new `run` without an override uses the stored
 workdir again; `graph` `get`/`list` show the run's as `run_workdir` when it differs.
 
+A spec-less graph may also drain a FIFO **idea queue** instead of one
+`idea` per launch: `graph_control` `enqueue_idea` appends plain-text
+ideas (no `<spec>` syntax, no `spec_review`) the engine drains live as
+blank-name placeholder specs — see [Idea queue](graphs-hooks-and-queues.md#idea-queue).
+
 If the daemon stops while a node is running — a graceful shutdown or a
 crash — the killed run is finalized as interrupted and routes no edge
 (in particular, never its fail edge). On the next start the graph is

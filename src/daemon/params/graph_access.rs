@@ -366,3 +366,35 @@ pub struct GraphScheduledRunIdParams {
     /// Scheduled run ID.
     pub id: String,
 }
+
+#[derive(Debug, Serialize, Deserialize, schemars::JsonSchema)]
+pub struct GraphEnqueueIdeaParams {
+    /// Graph ID.
+    pub graph_id: String,
+    /// Plain-text idea to queue; no `<spec>` syntax, no `spec_review`.
+    pub idea: String,
+    /// Optional short title for the queued idea.
+    #[serde(default)]
+    pub title: Option<String>,
+    /// Start draining automatically when the graph is idle. Defaults to true.
+    #[serde(default)]
+    pub auto_start: Option<bool>,
+}
+
+#[derive(Debug, Serialize, Deserialize, schemars::JsonSchema)]
+pub struct GraphIdeasListParams {
+    /// Graph ID.
+    pub graph_id: String,
+    /// Only ideas in this status
+    /// (`pending`, `running`, `completed`, `failed`, `skipped`).
+    #[serde(default)]
+    pub status: Option<String>,
+}
+
+#[derive(Debug, Serialize, Deserialize, schemars::JsonSchema)]
+pub struct GraphIdeaActionParams {
+    /// Graph ID.
+    pub graph_id: String,
+    /// Idea ID (full or unambiguous prefix within the graph).
+    pub idea_id: String,
+}

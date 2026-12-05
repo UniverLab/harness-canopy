@@ -13,6 +13,7 @@ pub use crate::domain::specs::validate_spec_description_template;
 mod crew;
 mod ensembles;
 mod hooks;
+pub mod ideas;
 mod statuses;
 mod topology;
 
@@ -26,6 +27,7 @@ pub use ensembles::{
     EnsembleMember, EnsembleMemberSpec, MemberCaps,
 };
 pub use hooks::{GraphCompletionHook, GraphCompletionHookRun, GraphHookEvent};
+pub use ideas::{GraphIdea, GraphIdeaStatus};
 pub use statuses::{
     ArchiveGraphOutcome, GraphResetOutcome, GraphRunStatus, GraphSpecStatus, GraphStatus,
     SpecAdminStatusOutcome,

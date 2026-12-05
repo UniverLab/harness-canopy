@@ -54,6 +54,7 @@ use resolve::{ambiguous_error, candidate_list, not_found_error};
 mod approval;
 mod crew;
 pub(crate) mod format;
+mod ideas;
 mod info;
 mod install;
 mod list;
@@ -243,6 +244,44 @@ pub(crate) enum GraphAction {
         #[arg(long)]
         follow: bool,
     },
+    /// Queue a plain-text idea for a spec-less graph (no `<spec>` syntax).
+    Enqueue {
+        /// Full graph id, an unambiguous id prefix, or the exact graph name.
+        id_or_name: String,
+        /// Plain-text idea to queue.
+        idea: String,
+        /// Optional short title for the queued idea.
+        #[arg(long)]
+        title: Option<String>,
+        /// Queue without starting: leave the idea pending even when idle.
+        #[arg(long)]
+        no_start: bool,
+    },
+    /// List a spec-less graph's queued ideas in FIFO order.
+    Ideas {
+        /// Full graph id, an unambiguous id prefix, or the exact graph name.
+        id_or_name: String,
+        /// Only ideas in this status (pending, running, completed, failed, skipped).
+        #[arg(long)]
+        status: Option<String>,
+        /// Print the ideas as JSON instead of human-readable lines.
+        #[arg(long)]
+        json: bool,
+    },
+    /// Mark a pending idea skipped.
+    SkipIdea {
+        /// Full graph id, an unambiguous id prefix, or the exact graph name.
+        id_or_name: String,
+        /// Idea ID (full or unambiguous prefix within the graph).
+        idea_id: String,
+    },
+    /// Delete a non-running idea row.
+    RemoveIdea {
+        /// Full graph id, an unambiguous id prefix, or the exact graph name.
+        id_or_name: String,
+        /// Idea ID (full or unambiguous prefix within the graph).
+        idea_id: String,
+    },
     /// List harness/model assignments across graphs or for one graph:
     /// agent nodes, ensemble members and agent hooks, with crew and
     /// availability when set. Read-only — no daemon required.
@@ -286,6 +325,10 @@ pub(crate) async fn handle_graph_action(
     let db = Database::new_safe(&database_path(&data_dir), &data_dir)?;
 
     if handle_graph_lifecycle_action(&db, port_override, &action)? {
+        return Ok(());
+    }
+
+    if ideas::try_handle_graph_idea_action(&db, port_override, &action)? {
         return Ok(());
     }
 
@@ -350,6 +393,12 @@ pub(crate) async fn handle_graph_action(
             spec,
             follow,
         } => handle_graph_log(&db, port_override, &id_or_name, since, kind, spec, follow).await,
+        GraphAction::Enqueue { .. }
+        | GraphAction::Ideas { .. }
+        | GraphAction::SkipIdea { .. }
+        | GraphAction::RemoveIdea { .. } => {
+            unreachable!("idea actions return before dispatch")
+        }
         GraphAction::Crew {
             id_or_name,
             platform,

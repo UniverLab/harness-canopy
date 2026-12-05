@@ -5,6 +5,7 @@ use super::{Database, SCHEMA_VERSION};
 
 mod approval_kinds_schema;
 mod ensemble_kind_schema;
+mod ideas_schema;
 mod late;
 mod mutex_schema;
 mod pause_kinds_schema;

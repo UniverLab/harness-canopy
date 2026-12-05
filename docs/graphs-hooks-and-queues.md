@@ -186,6 +186,40 @@ tagged format by hand.
 The TUI sidebar shows backlog specs under the **Backlog** section,
 filtered to the selected project's workdir.
 
+## Idea queue
+
+A spec-less graph (no bound specs with real names) can take any number of
+plain-text **ideas** instead of one `idea` per run. Ideas need no `<spec>`
+syntax and never go through `spec_review`: each one runs as its own
+blank-name placeholder spec, drained FIFO, with `{{spec_content}}` rendering
+the idea text.
+
+| Tool | Description |
+|---|---|
+| `graph_control` `enqueue_idea` | Queue `idea` (optional `title`) on `graph_id`; `auto_start` (default true) starts draining when the graph is idle |
+| `graph` `ideas` | List the graph's ideas in FIFO order, optionally filtered by `status` |
+| `graph_control` `skip_idea` | Mark a pending idea skipped (refuses running or terminal ideas) |
+| `graph_control` `remove_idea` | Delete a non-running idea row (refuses running ideas) |
+
+Enqueueing decouples submission from execution: if the graph is already
+running, the idea stays queued (`started: false`) and the live dispatch
+picks it up automatically — no restart, no double execution. If the graph
+is idle (`draft`, `completed`, `failed`), `auto_start: true` launches
+background draining without a manual reset; `auto_start: false` (or a
+`paused` graph) leaves the idea pending. A failed idea fails the graph and
+leaves the remaining pending ideas untouched; a paused graph keeps its
+running idea so resume continues the same item. `canopy graph enqueue`,
+`canopy graph ideas [--status] [--json]`, `canopy graph skip-idea` and
+`canopy graph remove-idea` expose the same operations on the CLI, and
+`canopy graph info` prints an `Idea queue` pending/running/completed/failed
+summary whenever the graph has queued ideas.
+
+A graph hook with `target_graph_id` plus `idea` decouples the same way when
+its target is a non-archived spec-less graph: instead of failing on a busy
+target, the rendered idea is queued — `started: false` while the target is
+busy, or enqueued plus launched in the background (`started: true`) while
+it is idle. Graph hooks without `idea` keep their existing behavior.
+
 ## Spec queues
 
 A **queue** is an ordered list of existing specs decoupled from any one

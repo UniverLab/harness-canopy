@@ -375,14 +375,33 @@ async fn graph_hook_with_idea_launches_and_target_runs() {
     let runs = db.list_graph_completion_hook_runs("source-idea2").unwrap();
     assert_eq!(runs.len(), 1);
     assert_eq!(runs[0].status, GraphRunStatus::Pass);
+    // Decoupled enqueue: a spec-less idea target is queued and drained in
+    // the background, reporting `enqueued_idea_id`/`started` instead of the
+    // legacy direct-launch `launched_graph_id`.
     assert_eq!(
         runs[0]
             .output
             .as_ref()
-            .and_then(|o| o.get("launched_graph_id"))
+            .and_then(|o| o.get("started"))
+            .and_then(|v| v.as_bool()),
+        Some(true),
+        "idle idea target launches background draining"
+    );
+    assert_eq!(
+        runs[0]
+            .output
+            .as_ref()
+            .and_then(|o| o.get("target_graph_id"))
             .and_then(|v| v.as_str()),
         Some(target_id.as_str()),
-        "accepted launch still reports launched_graph_id"
+        "hook run names the queued target"
+    );
+    assert!(
+        runs[0].output.as_ref().is_some_and(|o| o
+            .get("enqueued_idea_id")
+            .and_then(|v| v.as_str())
+            .is_some_and(|id| !id.is_empty())),
+        "hook run reports the queued idea id"
     );
 }
 

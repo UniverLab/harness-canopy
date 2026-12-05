@@ -18,6 +18,7 @@ mod approval;
 mod crud;
 pub mod events;
 mod hooks;
+mod ideas;
 pub mod metrics;
 pub mod notes;
 mod queue;
