@@ -1710,6 +1710,7 @@ mod tests {
 
             crew: None,
             spec_ids: None,
+            raw: None,
         };
         let details = GraphDetails {
             lp: sample_graph(Some(hook)),
@@ -1748,6 +1749,7 @@ mod tests {
 
                 crew: None,
                 spec_ids: None,
+                raw: None,
             }],
         );
         hooks.insert(
@@ -1768,6 +1770,7 @@ mod tests {
 
                 crew: None,
                 spec_ids: None,
+                raw: None,
             }],
         );
         hooks.insert(
@@ -1788,6 +1791,7 @@ mod tests {
 
                 crew: None,
                 spec_ids: None,
+                raw: None,
             }],
         );
         let mut lp = sample_graph(None);

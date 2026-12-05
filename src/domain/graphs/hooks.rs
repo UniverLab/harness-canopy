@@ -84,6 +84,9 @@ pub struct GraphCompletionHook {
     /// behave as today. Store-time validation never stores an empty list.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub spec_ids: Option<Vec<String>>,
+    /// Interactive hooks only. When true, the rendered prompt is delivered exactly as typed: no paste envelope and never grouped with other deliveries, so a slash command such as /compact runs. The rendered prompt must be a single line.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub raw: Option<bool>,
 }
 
 impl GraphCompletionHook {
@@ -213,5 +216,53 @@ impl GraphHookEvent {
             "on_approval_requested" => Some(Self::OnApprovalRequested),
             _ => None,
         }
+    }
+}
+
+#[cfg(test)]
+mod raw_hook_tests {
+    use super::GraphCompletionHook;
+
+    fn base_hook() -> GraphCompletionHook {
+        GraphCompletionHook {
+            platform: None,
+            model: None,
+            effort: None,
+            prompt: Some("/compact".to_string()),
+            command: None,
+            target_session_id: Some("session-1".to_string()),
+            target_session_name: None,
+            timeout_minutes: None,
+            target_graph_id: None,
+            queue_id: None,
+            workdir_override: None,
+            idea: None,
+            crew: None,
+            spec_ids: None,
+            raw: None,
+        }
+    }
+
+    #[test]
+    fn legacy_hook_json_without_raw_deserializes_to_none() {
+        let legacy = serde_json::to_value(base_hook()).unwrap();
+        assert!(
+            legacy.get("raw").is_none(),
+            "fixture must omit raw: {legacy}"
+        );
+        let parsed: GraphCompletionHook =
+            serde_json::from_value(legacy).expect("legacy hook deserializes");
+        assert_eq!(parsed.raw, None);
+    }
+
+    #[test]
+    fn hook_with_raw_true_round_trips() {
+        let mut hook = base_hook();
+        hook.raw = Some(true);
+        let json = serde_json::to_value(&hook).unwrap();
+        assert_eq!(json.get("raw"), Some(&serde_json::Value::Bool(true)));
+        let parsed: GraphCompletionHook =
+            serde_json::from_value(json).expect("raw hook deserializes");
+        assert_eq!(parsed.raw, Some(true));
     }
 }

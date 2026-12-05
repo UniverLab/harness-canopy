@@ -455,6 +455,7 @@ mod tests {
                 platform: Some("ghost".to_string()),
                 crew: None,
                 spec_ids: None,
+                raw: None,
                 model: None,
                 effort: None,
                 prompt: Some("done".to_string()),

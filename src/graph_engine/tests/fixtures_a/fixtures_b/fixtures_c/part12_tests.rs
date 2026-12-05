@@ -1278,6 +1278,7 @@ async fn unavailable_agent_node_blocks_the_spec_without_an_attempt() {
 
             crew: None,
             spec_ids: None,
+            raw: None,
         }],
     );
     db.update_graph_hooks(&graph_id, &hooks).unwrap();

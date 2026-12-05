@@ -405,6 +405,13 @@ pub(crate) fn build_graph_completion_hook(
     validate_graph_hook_templates(params)?;
     let modes = graph_hook_modes(params);
 
+    if params.raw == Some(true) && !modes.target && !modes.target_name {
+        return Err(
+            "Hook 'raw' applies only to interactive hooks (prompt + target_session_id or target_session_name)."
+                .to_string(),
+        );
+    }
+
     if modes.target_graph {
         return build_graph_hook_target(params, &modes);
     }
@@ -567,6 +574,7 @@ pub(crate) fn build_graph_hook_target(
 
         crew: None,
         spec_ids: None,
+        raw: None,
     })
 }
 
@@ -586,6 +594,17 @@ pub(crate) fn build_interactive_graph_hook(
     }
     if !modes.prompt {
         return Err("Interactive hook 'prompt' must not be empty.".to_string());
+    }
+    if params.raw == Some(true)
+        && params
+            .prompt
+            .as_deref()
+            .is_some_and(|prompt| prompt.contains('\n') || prompt.contains('\r'))
+    {
+        return Err(
+            "Hook 'raw' prompts must be a single line: a line break would submit the text early. Remove the line breaks or turn raw off."
+                .to_string(),
+        );
     }
     let (target_session_id, target_session_name) = if modes.target {
         (
@@ -630,6 +649,7 @@ pub(crate) fn build_interactive_graph_hook(
 
         crew: None,
         spec_ids: None,
+        raw: params.raw,
     })
 }
 
@@ -692,6 +712,7 @@ pub(crate) fn build_agent_graph_hook(
         workdir_override: None,
         idea: None,
         spec_ids: None,
+        raw: None,
     })
 }
 
@@ -717,5 +738,6 @@ pub(crate) fn build_command_graph_hook(
 
         crew: None,
         spec_ids: None,
+        raw: None,
     })
 }

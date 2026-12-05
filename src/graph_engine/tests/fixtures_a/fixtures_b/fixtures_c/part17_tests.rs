@@ -1049,6 +1049,7 @@ fn hook_kind_label_covers_all_four_kinds() {
 
         crew: None,
         spec_ids: None,
+        raw: None,
     };
     let mut interactive = base();
     interactive.target_session_id = Some("sess".to_string());

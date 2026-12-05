@@ -23,6 +23,7 @@ fn interactive_hook_fixture(
 
         crew: None,
         spec_ids: None,
+        raw: None,
     }
 }
 
@@ -46,6 +47,7 @@ fn interactive_hook_name_fixture(
 
         crew: None,
         spec_ids: None,
+        raw: None,
     }
 }
 

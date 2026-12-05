@@ -22,6 +22,7 @@ fn hook_fixture(platform: &str, prompt: &str) -> GraphCompletionHook {
 
         crew: None,
         spec_ids: None,
+        raw: None,
     }
 }
 

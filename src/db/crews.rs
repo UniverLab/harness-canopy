@@ -973,6 +973,7 @@ mod tests {
                     platform: None,
                     crew: Some("hooked".to_string()),
                     spec_ids: None,
+                    raw: None,
                     model: None,
                     effort: None,
                     prompt: Some("hi".to_string()),

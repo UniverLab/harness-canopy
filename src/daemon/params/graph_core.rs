@@ -157,6 +157,8 @@ pub struct GraphCompletionHookParams {
     /// the hook fires for every spec of the event.
     #[serde(default)]
     pub spec_ids: Option<Vec<String>>,
+    /// Interactive hooks only. When true, the rendered prompt is delivered exactly as typed: no paste envelope and never grouped with other deliveries, so a slash command such as /compact runs. The rendered prompt must be a single line.
+    pub raw: Option<bool>,
 }
 
 #[derive(Debug, Serialize, Deserialize, schemars::JsonSchema)]

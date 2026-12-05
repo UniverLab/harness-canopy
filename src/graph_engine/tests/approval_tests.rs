@@ -207,6 +207,7 @@ fn seed_approval_requested_hook(db: &Database, graph_id: &str, marker: &std::pat
             workdir_override: None,
             idea: None,
             spec_ids: None,
+            raw: None,
         }],
     );
     db.update_graph_hooks(graph_id, &hooks).unwrap();

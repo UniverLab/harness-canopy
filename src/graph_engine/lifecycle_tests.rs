@@ -157,6 +157,7 @@ async fn a_panicking_dispatch_fails_the_graph_and_leaves_the_engine_usable() {
             idea: None,
             crew: None,
             spec_ids: None,
+            raw: None,
         }],
     );
     db.update_graph_hooks(&graph_id, &hooks).unwrap();

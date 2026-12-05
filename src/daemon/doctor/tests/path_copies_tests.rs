@@ -302,6 +302,7 @@ fn find_stale_2x_name_hits_lists_a_stale_graph_prompt_and_a_stale_agent_prompt()
 
             crew: None,
             spec_ids: None,
+            raw: None,
         }],
     );
     let graph_id = "graph-stale-prompt";
@@ -416,6 +417,7 @@ fn find_stale_2x_name_hits_scans_hook_commands_and_ensemble_prompts() {
 
             crew: None,
             spec_ids: None,
+            raw: None,
         }],
     );
 

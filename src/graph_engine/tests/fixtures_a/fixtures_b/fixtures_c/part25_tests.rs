@@ -17,6 +17,7 @@ fn spec_command_hook(spec_ids: Option<Vec<String>>) -> GraphCompletionHook {
         idea: None,
         crew: None,
         spec_ids,
+        raw: None,
     }
 }
 

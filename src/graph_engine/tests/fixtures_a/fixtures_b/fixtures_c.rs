@@ -492,6 +492,7 @@ fn setup_graph_hook_source(
 
         crew: None,
         spec_ids: None,
+        raw: None,
     };
     let mut hooks = std::collections::BTreeMap::new();
     hooks.insert(GraphHookEvent::OnCompleted, vec![hook]);

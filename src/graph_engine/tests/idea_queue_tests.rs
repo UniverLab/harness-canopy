@@ -404,6 +404,7 @@ fn hook_fixture_hook(target_id: &str) -> GraphCompletionHook {
         workdir_override: None,
         idea: Some("hooked idea".to_string()),
         spec_ids: None,
+        raw: None,
     }
 }
 

@@ -463,6 +463,7 @@ async fn graph_hook_depth_cap_refuses_second_launch() {
 
         crew: None,
         spec_ids: None,
+        raw: None,
     };
     let mut b_hooks = std::collections::BTreeMap::new();
     b_hooks.insert(GraphHookEvent::OnCompleted, vec![b_hook]);
@@ -883,6 +884,7 @@ async fn graph_hook_runs_on_completion() {
 
         crew: None,
         spec_ids: None,
+        raw: None,
     };
     let mut hooks = std::collections::BTreeMap::new();
     hooks.insert(GraphHookEvent::OnCompleted, vec![hook]);

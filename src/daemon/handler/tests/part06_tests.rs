@@ -19,6 +19,7 @@ fn spec_hook_params(spec_ids: Option<Vec<String>>) -> GraphCompletionHookParams 
         workdir_override: None,
         idea: None,
         spec_ids,
+        raw: None,
     }
 }
 

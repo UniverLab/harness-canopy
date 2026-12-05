@@ -217,6 +217,7 @@ fn agent_hook(platform: &str, model: &str, prompt: &str) -> GraphCompletionHook 
         platform: Some(platform.to_string()),
         crew: None,
         spec_ids: None,
+        raw: None,
         model: Some(model.to_string()),
         effort: None,
         prompt: Some(prompt.to_string()),

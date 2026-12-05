@@ -45,6 +45,7 @@ async fn graph_engine_queue_run_settles_completed_when_all_done() {
         idea: None,
         crew: None,
         spec_ids: None,
+        raw: None,
     };
     let mut hooks = std::collections::BTreeMap::new();
     hooks.insert(

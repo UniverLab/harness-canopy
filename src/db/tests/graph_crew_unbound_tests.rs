@@ -209,6 +209,7 @@ fn unbound_fixture() -> (Database, String, String, String) {
             platform: Some("claude".to_string()),
             crew: None,
             spec_ids: None,
+            raw: None,
             model: Some("haiku".to_string()),
             effort: None,
             prompt: Some("summarize".to_string()),

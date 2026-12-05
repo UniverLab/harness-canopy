@@ -507,6 +507,7 @@ mod tests {
 
             crew: None,
             spec_ids: None,
+            raw: None,
         }
     }
 

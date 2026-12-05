@@ -474,6 +474,7 @@ async fn a_pending_bound_spec_is_never_reported_as_a_completed_graph() {
             idea: None,
             crew: None,
             spec_ids: None,
+            raw: None,
         }],
     );
     db.update_graph_hooks(&graph_id, &hooks).unwrap();

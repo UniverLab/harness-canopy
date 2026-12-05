@@ -118,8 +118,11 @@ const EXPECTED_TOOL_NAMES: &[&str] = &[
 /// `graph_edit` row was re-pinned when `create`/`update` gained the optional
 /// `spec_review_mode` param (field docs are part of the input schema). The
 /// `graph_node` row was re-pinned when the `kind` field docs began listing
-/// the `deliver` node kind. The `graph_edit` row was re-pinned when
-/// `create`/`update` gained the optional `enabled`/`enable_at`/`expires_at`
+/// the `deliver` node kind. The `graph_edit` row was re-pinned when hooks
+/// gained the optional `raw` param for interactive slash-command sends
+/// (field docs are part of the input schema). The `graph_edit` row was
+/// re-pinned when `create`/`update` gained the optional
+/// `enabled`/`enable_at`/`expires_at`
 /// params (field docs are part of the input schema). The `graph` row was
 /// re-pinned when it gained the `metrics` read action. The
 /// `session_send_file` row was re-pinned when source paths were confined to
@@ -165,7 +168,7 @@ const EXPECTED_TOOL_ROWS: &[&str] = &[
     "graph_complete_node|cd65852e0bb702902c8fc61858fb514f0f75d749de39d9014f2ae037d39a5a24|174f4383731a376d4ffd07080c26cbc61bd66839093939ea3f6defaebd64cd5e",
     "graph_control|9e3cfd4ca0729f9d7cbec065e1e384144c0bb167595803681a5177cc7905a481|aa1b8f4fc9b29a0fe5b1ae495f6071a694889d1287ee4e4916ec10353141192f",
     "graph_edge|dc837b1ca327d911a1f60b27d4546747dcb70411b35c7a51d4954256e73987de|726bec72fa10dbb9173f180202cec84965c94b85c54639f21fafa66457beef1f",
-    "graph_edit|8249beac55595850ee6e3331bfe612da04fcd03e6b367a2e0606e3ce5d416ee9|46df11976d4214e898f09c1772cc4fc3d97df08f52bf7c492543986333b6e5c6",
+    "graph_edit|8249beac55595850ee6e3331bfe612da04fcd03e6b367a2e0606e3ce5d416ee9|da5dd26c571b9a8084b505b785f8de4d4c27b9e8e50f81a81af46d5bdf337d4f",
     "graph_ensemble|37df53df29a35fbecb10bb0fcc0764b2ae29a1a8d887035022e45878d8ae49fc|bd9f817fea97501d9996d061d65a34439e2340a072181d74e8042a83432eee78",
     "graph_node|a0015606086f7cac6541ce0707c99bd5c221820f86616c3b18adcb2f5ec96a5e|1cb57b1391d8761d576af4fa97615d441a5c4b2bcb985bfd61233fe70c19ab37",
     "graph_report_blocker|0af53e5791486ff4aacdfd49ff7e2a12171ff71ba4825fe03147683c8bea8d95|55366b14da2aae0cf6af2fb6f92900d8db343c7051e7d01dc025f8196b8bf599",

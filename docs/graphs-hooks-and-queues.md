@@ -138,6 +138,20 @@ cleared, and a held group stays whole while it collects later sends;
 then is not lost either — the prompt is preserved for recall and a
 notification reports that the session was not found.
 
+An interactive hook can run a slash command instead: set `raw: true` and
+the rendered prompt is delivered exactly as typed — no paste envelope and
+never merged with other sends. The prompt must be a single line; a line
+break (in the template or introduced by a placeholder value) fails the
+fire and enqueues nothing.
+
+```json
+{
+  "prompt": "/compact",
+  "target_session_name": "operator",
+  "raw": true
+}
+```
+
 A `deliver` node ([Nodes](graphs-nodes.md)) enqueues through this same
 mechanism, with the same shared target rules (id falls back to a name
 lookup; id plus name must resolve to the same session) and the same live-target

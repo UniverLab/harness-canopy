@@ -40,6 +40,7 @@ async fn graph_engine_on_failed_fires_with_blocker_and_node() {
 
         crew: None,
         spec_ids: None,
+        raw: None,
     };
     let mut hooks = std::collections::BTreeMap::new();
     hooks.insert(crate::domain::graphs::GraphHookEvent::OnFailed, vec![hook]);
@@ -117,6 +118,7 @@ async fn graph_engine_on_blocked_fires_once_with_node_name() {
 
         crew: None,
         spec_ids: None,
+        raw: None,
     };
     let mut hooks = std::collections::BTreeMap::new();
     hooks.insert(crate::domain::graphs::GraphHookEvent::OnBlocked, vec![hook]);
@@ -180,6 +182,7 @@ async fn graph_engine_two_hooks_run_in_order_despite_first_failing() {
 
         crew: None,
         spec_ids: None,
+        raw: None,
     };
     let passing = crate::domain::graphs::GraphCompletionHook {
         platform: Some("test-cli".to_string()),
@@ -197,6 +200,7 @@ async fn graph_engine_two_hooks_run_in_order_despite_first_failing() {
 
         crew: None,
         spec_ids: None,
+        raw: None,
     };
     let mut hooks = std::collections::BTreeMap::new();
     hooks.insert(
@@ -275,6 +279,7 @@ async fn graph_engine_hook_registered_after_completion_does_not_fire() {
 
         crew: None,
         spec_ids: None,
+        raw: None,
     };
     let mut hooks = std::collections::BTreeMap::new();
     hooks.insert(
@@ -990,6 +995,7 @@ async fn command_hook_on_spec_completed_runs_once_per_spec() {
 
         crew: None,
         spec_ids: None,
+        raw: None,
     };
     let mut hooks = std::collections::BTreeMap::new();
     hooks.insert(
@@ -1061,6 +1067,7 @@ async fn command_hook_nonzero_exit_records_output_and_does_not_affect_graph() {
 
         crew: None,
         spec_ids: None,
+        raw: None,
     };
     let mut hooks = std::collections::BTreeMap::new();
     hooks.insert(
@@ -1136,6 +1143,7 @@ async fn command_hook_placeholder_substitution() {
 
         crew: None,
         spec_ids: None,
+        raw: None,
     };
     let mut hooks = std::collections::BTreeMap::new();
     hooks.insert(
@@ -1180,6 +1188,7 @@ async fn command_hook_graph_failure_without_node_renders_none_and_blocker() {
 
         crew: None,
         spec_ids: None,
+        raw: None,
     };
     let mut hooks = std::collections::BTreeMap::new();
     hooks.insert(GraphHookEvent::OnFailed, vec![hook]);
@@ -1255,6 +1264,7 @@ async fn command_hook_env_var_preserves_shell_metacharacters() {
 
         crew: None,
         spec_ids: None,
+        raw: None,
     };
     let mut hooks = std::collections::BTreeMap::new();
     hooks.insert(GraphHookEvent::OnSpecCompleted, vec![hook]);
@@ -1401,4 +1411,185 @@ fn self_report_verdict_writer() {
             Err(e) => panic!("self_report_verdict_writer: {e}"),
         }
     }
+}
+
+/// A raw interactive hook enqueues a raw send: the stored provenance is
+/// raw and the text arrives unwrapped (no paste envelope, never merged).
+#[tokio::test]
+async fn interactive_hook_raw_enqueues_raw_send() {
+    let (_dir, db, engine, graph_id, _spec_id) = graph_fixture().unwrap();
+    let workdir = db.get_graph(&graph_id).unwrap().unwrap().workdir.clone();
+    db.insert_interactive_session(
+        "session-live",
+        "operator",
+        "claude",
+        &workdir,
+        None,
+        None,
+        "interactive",
+        None,
+    )
+    .unwrap();
+
+    let mut hook = interactive_hook_fixture("session-live", "/compact");
+    hook.raw = Some(true);
+    let mut hooks = std::collections::BTreeMap::new();
+    hooks.insert(
+        crate::domain::graphs::GraphHookEvent::OnCompleted,
+        vec![hook],
+    );
+    db.update_graph_hooks(&graph_id, &hooks).unwrap();
+
+    let lp = db.get_graph(&graph_id).unwrap().unwrap();
+    let completed = vec![("Spec".to_string(), "ok".to_string())];
+    let ctx = HookContext {
+        graph_name: &lp.name,
+        workdir: &lp.workdir,
+        completed_specs: &completed,
+        spec_name: None,
+        spec_id: None,
+        blocker: None,
+        node_name: None,
+        spec_code: None,
+        spec_commit_message: None,
+        spec_scope: None,
+        spec_type: None,
+    };
+    engine
+        .fire_hooks(
+            &lp,
+            crate::domain::graphs::GraphHookEvent::OnCompleted,
+            &ctx,
+        )
+        .await;
+
+    let hook_runs = db.list_graph_completion_hook_runs(&graph_id).unwrap();
+    assert_eq!(hook_runs.len(), 1);
+    assert_eq!(hook_runs[0].status, GraphRunStatus::Pass);
+    let due = db.list_due_scheduled_prompts(chrono::Utc::now()).unwrap();
+    assert_eq!(due.len(), 1);
+    assert_eq!(due[0].prompt, "/compact");
+    assert!(
+        crate::db::scheduled_prompts::ScheduledPromptProvenance::is_raw(&due[0]),
+        "raw hook must enqueue a raw send"
+    );
+}
+
+/// A non-raw interactive hook enqueues a non-raw send exactly as today.
+#[tokio::test]
+async fn interactive_hook_without_raw_enqueues_non_raw_send() {
+    let (_dir, db, engine, graph_id, _spec_id) = graph_fixture().unwrap();
+    let workdir = db.get_graph(&graph_id).unwrap().unwrap().workdir.clone();
+    db.insert_interactive_session(
+        "session-live",
+        "operator",
+        "claude",
+        &workdir,
+        None,
+        None,
+        "interactive",
+        None,
+    )
+    .unwrap();
+
+    let hook = interactive_hook_fixture("session-live", "Graph {{graph_name}} finished");
+    assert_eq!(hook.raw, None);
+    let mut hooks = std::collections::BTreeMap::new();
+    hooks.insert(
+        crate::domain::graphs::GraphHookEvent::OnCompleted,
+        vec![hook],
+    );
+    db.update_graph_hooks(&graph_id, &hooks).unwrap();
+
+    let lp = db.get_graph(&graph_id).unwrap().unwrap();
+    let completed = vec![("Spec".to_string(), "ok".to_string())];
+    let ctx = HookContext {
+        graph_name: &lp.name,
+        workdir: &lp.workdir,
+        completed_specs: &completed,
+        spec_name: None,
+        spec_id: None,
+        blocker: None,
+        node_name: None,
+        spec_code: None,
+        spec_commit_message: None,
+        spec_scope: None,
+        spec_type: None,
+    };
+    engine
+        .fire_hooks(
+            &lp,
+            crate::domain::graphs::GraphHookEvent::OnCompleted,
+            &ctx,
+        )
+        .await;
+
+    let due = db.list_due_scheduled_prompts(chrono::Utc::now()).unwrap();
+    assert_eq!(due.len(), 1);
+    assert!(
+        !crate::db::scheduled_prompts::ScheduledPromptProvenance::is_raw(&due[0]),
+        "a hook without raw must stay non-raw"
+    );
+}
+
+/// A raw hook whose rendered text is multi-line (a placeholder value can
+/// introduce the break) fails with the single-line summary and enqueues
+/// nothing.
+#[tokio::test]
+async fn interactive_hook_raw_with_multiline_render_fails_without_enqueue() {
+    let (_dir, db, engine, graph_id, _spec_id) = graph_fixture().unwrap();
+    let workdir = db.get_graph(&graph_id).unwrap().unwrap().workdir.clone();
+    db.insert_interactive_session(
+        "session-live",
+        "operator",
+        "claude",
+        &workdir,
+        None,
+        None,
+        "interactive",
+        None,
+    )
+    .unwrap();
+
+    let mut hook = interactive_hook_fixture("session-live", "Blocker: {{blocker}}");
+    hook.raw = Some(true);
+    let mut hooks = std::collections::BTreeMap::new();
+    hooks.insert(crate::domain::graphs::GraphHookEvent::OnFailed, vec![hook]);
+    db.update_graph_hooks(&graph_id, &hooks).unwrap();
+
+    let lp = db.get_graph(&graph_id).unwrap().unwrap();
+    let completed = vec![("Spec".to_string(), "ok".to_string())];
+    let ctx = HookContext {
+        graph_name: &lp.name,
+        workdir: &lp.workdir,
+        completed_specs: &completed,
+        spec_name: None,
+        spec_id: None,
+        blocker: Some("first line\nsecond line"),
+        node_name: Some("builder"),
+        spec_code: None,
+        spec_commit_message: None,
+        spec_scope: None,
+        spec_type: None,
+    };
+    engine
+        .fire_hooks(&lp, crate::domain::graphs::GraphHookEvent::OnFailed, &ctx)
+        .await;
+
+    let hook_runs = db.list_graph_completion_hook_runs(&graph_id).unwrap();
+    assert_eq!(hook_runs.len(), 1);
+    assert_eq!(hook_runs[0].status, GraphRunStatus::Fail);
+    assert_eq!(
+        hook_runs[0].summary.as_deref().unwrap_or(""),
+        "on_failed hook 'raw' message is not a single line after rendering; message not enqueued."
+    );
+    let output = hook_runs[0].output.as_ref().expect("output recorded");
+    assert_eq!(
+        output.get("target_session_id").and_then(|v| v.as_str()),
+        Some("session-live")
+    );
+    assert!(db
+        .list_due_scheduled_prompts(chrono::Utc::now())
+        .unwrap()
+        .is_empty());
 }

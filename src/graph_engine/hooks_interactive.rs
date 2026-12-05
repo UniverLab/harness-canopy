@@ -8,6 +8,7 @@ pub(crate) struct InteractiveSend<'a> {
     pub(crate) workdir: &'a str,
     pub(crate) graph_id: &'a str,
     pub(crate) event: &'a GraphHookEvent,
+    pub(crate) raw: bool,
 }
 
 impl GraphEngine {
@@ -40,6 +41,22 @@ impl GraphEngine {
             Ok(prompt) => prompt,
             Err(failure) => return failure,
         };
+        if hook.raw == Some(true)
+            && (rendered.trim().is_empty() || rendered.contains('\n') || rendered.contains('\r'))
+        {
+            let summary = format!(
+                "{} hook 'raw' message is not a single line after rendering; message not enqueued.",
+                event.as_str()
+            );
+            return HookExecution {
+                status: GraphRunStatus::Fail,
+                output: serde_json::json!({
+                    "target_session_id": target,
+                    "error": summary,
+                }),
+                summary,
+            };
+        }
         if let Err(failure) = self.verify_live_hook_target(target, event) {
             return failure;
         }
@@ -55,6 +72,7 @@ impl GraphEngine {
             workdir: ctx.workdir,
             graph_id: &lp.id,
             event,
+            raw: hook.raw == Some(true),
         };
         self.enqueue_interactive_send(&send)
     }
@@ -203,6 +221,11 @@ impl GraphEngine {
                 name,
             ),
             None => ScheduledPromptProvenance::hook(send.graph_id, send.event.as_str()),
+        };
+        let provenance = if send.raw {
+            provenance.with_raw()
+        } else {
+            provenance
         };
         let send_id = uuid::Uuid::new_v4().to_string();
         match self.db.insert_scheduled_prompt(

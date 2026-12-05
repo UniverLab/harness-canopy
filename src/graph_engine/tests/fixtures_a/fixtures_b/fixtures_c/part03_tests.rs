@@ -465,6 +465,7 @@ async fn activity_publishes_hook_failure_with_exit_code() {
 
         crew: None,
         spec_ids: None,
+        raw: None,
     };
     let mut hooks = std::collections::BTreeMap::new();
     hooks.insert(GraphHookEvent::OnCompleted, vec![hook]);
@@ -552,6 +553,7 @@ async fn graph_events_records_ordered_history_for_failing_spec() {
 
         crew: None,
         spec_ids: None,
+        raw: None,
     };
     let mut hooks = std::collections::BTreeMap::new();
     hooks.insert(GraphHookEvent::OnFailed, vec![hook]);

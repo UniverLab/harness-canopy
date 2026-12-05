@@ -854,6 +854,7 @@ async fn graph_preflight_hook_warning_names_the_firing_event() {
 
             crew: None,
             spec_ids: None,
+            raw: None,
         }],
     );
     db.update_graph_hooks(&lp.id, &hooks).unwrap();

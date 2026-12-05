@@ -287,6 +287,7 @@ mod tests {
                 platform: Some("qwen".to_string()),
                 crew: None,
                 spec_ids: None,
+                raw: None,
                 model: None,
                 effort: None,
                 prompt: Some("done".to_string()),

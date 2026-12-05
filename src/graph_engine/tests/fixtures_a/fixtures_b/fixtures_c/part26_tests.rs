@@ -121,6 +121,7 @@ async fn tick_failing_check_with_no_fail_edge_completes_idle() {
             idea: None,
             crew: None,
             spec_ids: None,
+            raw: None,
         }],
     );
     db.update_graph_hooks(&graph_id, &hooks).unwrap();

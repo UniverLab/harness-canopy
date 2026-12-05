@@ -223,6 +223,7 @@ fn export_import_round_trips_hook_spec_ids() {
         idea: None,
         crew: None,
         spec_ids: Some(vec!["spec-a".to_string()]),
+        raw: None,
     };
     graph.hooks.insert(
         crate::domain::graphs::GraphHookEvent::OnSpecCompleted,

@@ -126,6 +126,7 @@ async fn blocked_hook_renders_run_workdir() {
             idea: None,
             crew: None,
             spec_ids: None,
+            raw: None,
         }],
     );
     db.update_graph_hooks(&graph_id, &hooks).unwrap();
