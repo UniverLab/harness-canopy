@@ -157,6 +157,15 @@ pub fn pick_random_name(existing: &[&str]) -> String {
     pick_name_from(RANDOM_NAMES, existing)
 }
 
+/// Return unused names from the curated interactive-session list, in list order.
+pub fn available_interactive_names(existing: &[&str]) -> Vec<&'static str> {
+    RANDOM_NAMES
+        .iter()
+        .copied()
+        .filter(|name| !existing.contains(name))
+        .collect()
+}
+
 /// Pick a name for terminal sessions (minerals).
 pub fn pick_terminal_name(existing: &[&str]) -> String {
     pick_name_from(TERMINAL_NAMES, existing)
@@ -207,5 +216,22 @@ mod tests {
 
         assert_eq!(pick_name_from(&["tilia"], &["tilia"]), "tilia-2");
         assert_eq!(pick_name_from(&["tilia"], &["tilia", "tilia-2"]), "tilia-3");
+    }
+
+    #[test]
+    fn available_interactive_names_excludes_live_names() {
+        let available = available_interactive_names(&["liquidambar", "agaricus"]);
+
+        assert!(!available.contains(&"liquidambar"));
+        assert!(!available.contains(&"agaricus"));
+        assert!(available.contains(&"wollemia"));
+        assert_eq!(
+            available,
+            RANDOM_NAMES
+                .iter()
+                .copied()
+                .filter(|name| *name != "liquidambar" && *name != "agaricus")
+                .collect::<Vec<_>>()
+        );
     }
 }

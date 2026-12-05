@@ -90,15 +90,15 @@ pub(super) fn draw_sidebar(frame: &mut Frame, area: Rect, app: &mut App, theme: 
     }
 }
 
-/// Inline session-rename prompt opened with `r` on a live session card.
+/// Curated session-name picker opened with `r` on a live session card.
 fn draw_session_rename_dialog(
     frame: &mut Frame,
     area: Rect,
     rename: &crate::tui::app::session_rename::SessionRenameInput,
     theme: &Theme,
 ) {
-    let dialog_w = 44u16.min(area.width.saturating_sub(4));
-    let dialog_h = if rename.error.is_some() { 7 } else { 6 };
+    let dialog_w = 48u16.min(area.width.saturating_sub(4));
+    let dialog_h = if rename.error.is_some() { 8 } else { 7 };
     let dialog_h = dialog_h.min(area.height.saturating_sub(2));
     let x = area.x + (area.width.saturating_sub(dialog_w)) / 2;
     let y = area.y + (area.height.saturating_sub(dialog_h)) / 2;
@@ -115,12 +115,26 @@ fn draw_session_rename_dialog(
         popup.width.saturating_sub(2),
         popup.height.saturating_sub(2),
     );
+    let selected = rename
+        .candidates
+        .get(rename.selected_index)
+        .map(|name| {
+            format!(
+                "{}/{} {name}",
+                rename.selected_index + 1,
+                rename.candidates.len()
+            )
+        })
+        .unwrap_or_else(|| "No names match".to_string());
     let mut lines = vec![
+        Line::from(format!(
+            "Filter: {}",
+            truncate_str(&rename.query, inner.width as usize)
+        )),
         Line::from(vec![Span::styled(
-            format!("New name: {}_", rename.input),
+            format!("Name: {selected}"),
             Style::default().fg(STATUS_OK),
         )]),
-        Line::from("a-z, 0-9, - · max 32 chars"),
     ];
     if let Some(error) = rename.error.as_deref() {
         lines.push(Line::from(vec![Span::styled(
@@ -130,7 +144,7 @@ fn draw_session_rename_dialog(
                 .add_modifier(Modifier::BOLD),
         )]));
     }
-    lines.push(Line::from("Enter submits · Esc cancels"));
+    lines.push(Line::from("↑↓ select · Enter rename · Esc cancel"));
     frame.render_widget(Paragraph::new(lines), inner);
 }
 

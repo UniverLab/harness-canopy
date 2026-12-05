@@ -175,7 +175,7 @@ pub static KEY_REFS: &[KeyRef] = &[
     KeyRef {
         key: "r",
         context: "Home and sidebar",
-        action: "rename the selected live interactive session card",
+        action: "open the curated unused-name picker for the focused Live session",
         code: "Char('r')",
     },
     KeyRef {

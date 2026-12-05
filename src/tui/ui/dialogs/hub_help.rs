@@ -33,7 +33,10 @@ const SECTIONS: &[(&str, &[(&str, &str)])] = &[
             ("F2", "cycle sidebar layer (Live · Automation · Knowledge)"),
             ("Shift+← / Shift+→", "switch sidebar tabs"),
             ("F10", "leave agent focus and return to the sidebar"),
-            ("r", "rename the selected Live session card"),
+            (
+                "r",
+                "rename the focused Live session with an unused curated name",
+            ),
             ("q", "quit (asks on Home)"),
         ],
     ),
