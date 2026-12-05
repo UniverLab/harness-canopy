@@ -18,11 +18,11 @@ Graph
 ```
 
 - **Specs** — ordered units of work inside a graph.
-- **Nodes** — eight kinds:
+- **Nodes** — seven kinds:
   - `agent` — invokes a CLI tool with a prompt template.
   - `check` — executes a shell command.
   - `gate` — validates previous output (e.g. `output_contains`).
-  - `join` — structured convergence node that closes a `Router(subset|all)` parallel block. Config is `policy` (`all`/`quorum`/`race`/`best_effort`, default `all`), `min_pass` (required on `quorum`), `fail_fast` (default `true`, except `false` on `best_effort`; `race` must fail fast, `best_effort` must not), and `output` (`collect`, or `winner` on `race` only). Every wired `Router(subset|all)` converges onto exactly one paired `join`; approval gates and commits belong before the router or after the join, never inside the block.
+  - `join` — structured convergence node that closes a `Router(subset|all)` parallel block. Config is `policy` (`all`/`quorum`/`race`/`best_effort`, default `all`), `min_pass` (required on `quorum`), `fail_fast` (default `true`, except `false` on `best_effort`; `race` must fail fast, `best_effort` must not), and `output` (`collect`, or `winner` on `race` only). Every wired `Router(subset|all)` converges onto exactly one paired `join`; approval gates and commits belong before the router or after the join, never inside the block. The ensemble-owned form is displayed as `quorum` and remains engine-managed.
   - `deliver` — hands a rendered prompt to a live interactive session,
     the node form of a `send_to_session` background agent. Config is
     exactly one of `target_session_name`/`target_session_id` plus a
@@ -67,19 +67,38 @@ Graph
 
     Two orthogonal axes extend this legacy `mode` shape without changing
     it. `decider` (`deterministic` reads a value, `stochastic` asks the
-    model; falls back to `mode` when omitted, and conflicting
-    `decider`+`mode` pairs are refused) selects how the branch set is
-    chosen, and `fanout` (`one` routes exclusively, the default;
-    `subset` fires a selected set; `all` broadcasts unconditionally)
-    selects how many branches fire. `stochastic`+`all` is refused (use
-    `deterministic` for broadcast). `deterministic`+`subset` reads
-    `previous_output` (or a `previous_output.<dot.path>` field) against
-    2–8 labeled routes; `stochastic`+`subset` needs described routes plus
-    a `fallback`; `deterministic`+`all` takes 2–8 bare labels and no
-    `source`/`fallback`/`default_route`. A wired `subset`/`all` router
-    converges onto exactly one paired `join`.
-  - `quorum` — engine-managed node that closes an
-    [ensemble](graphs-ensembles.md#ensembles), never created directly.
+    model; when omitted, `mode: "value"` means deterministic and
+    `mode: "model"` or no `mode` means stochastic) selects how the branch
+    set is chosen. If both fields are supplied they must agree.
+    `fanout` (`one` routes exclusively, the default; `subset` fires a
+    selected set; `all` broadcasts unconditionally) selects how many
+    branches fire. Unknown axis values and `stochastic`+`all` are refused.
+    The `one` combinations retain the legacy value-router and model-router
+    rules described above. For `subset` and `all`:
+
+    - `deterministic`+`subset` requires `source` to be `previous_output`
+      or `previous_output.<dot.path>` with non-empty field segments, and
+      2–8 unique, non-empty route labels (descriptions are optional).
+      Either `default_route` or `fallback` may name a declared route, but
+      not both. `decision`, `min_confidence`, `platform` and `cli` are
+      refused.
+    - `stochastic`+`subset` requires 2–8 routes with non-empty
+      descriptions, a `fallback` naming one of them, and a valid
+      `platform` or `cli`. `decision: true` is refused because a
+      single-token decision cannot choose a set of labels.
+    - `deterministic`+`all` requires 2–8 unique, non-empty route labels
+      (descriptions are optional). It accepts no `source`, `platform`,
+      `cli`, `fallback`, `default_route`, `decision` or `min_confidence`.
+
+    A wired `subset`/`all` router must pair with exactly one structured
+    `join`; every route branch must converge there. Branches may contain
+    internal loops, exclusive (`one`) routers and ensembles, but cannot
+    escape the block or be entered from outside. Approval nodes, nested
+    parallel blocks and `commit_rights: true` on a branch node or ensemble
+    are refused. For `quorum`, `min_pass` cannot exceed the router's route
+    count. These router/join shapes can be authored, imported and
+    structurally validated now; parallel branch execution is not yet
+    implemented.
 - **Edges** — connect nodes with routing conditions: `pass`, `fail`,
   `always`.
 - **Node MCP profile** — agent and ensemble nodes launched by the graph
