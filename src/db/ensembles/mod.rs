@@ -61,8 +61,8 @@ impl Database {
 
         for edge in edges {
             tx.execute(
-                "INSERT INTO graph_edges (id, spec_id, graph_id, from_node, to_node, condition)
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+                "INSERT INTO graph_edges (id, spec_id, graph_id, from_node, to_node, condition, route)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
                 params![
                     &edge.id,
                     &edge.spec_id,
@@ -70,6 +70,7 @@ impl Database {
                     &edge.from_node,
                     &edge.to_node,
                     edge.condition.as_str(),
+                    edge.condition.route_label(),
                 ],
             )?;
         }
@@ -85,7 +86,7 @@ impl Database {
                 &ensemble.prompt_template,
                 &ensemble.join_node_id,
                 &ensemble.entry_from_node,
-                ensemble.entry_condition.as_str(),
+                ensemble.entry_condition.as_single_column(),
                 ensemble.min_pass,
                 ensemble.straggler_timeout_minutes,
                 ensemble.quorum_grace_minutes,
@@ -556,8 +557,8 @@ impl Database {
 }
 
 fn map_ensemble_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<Ensemble> {
-    let entry_condition =
-        GraphEdgeCondition::from_str(&row.get::<_, String>(7)?).ok_or_else(|| {
+    let entry_condition = GraphEdgeCondition::from_single_column(&row.get::<_, String>(7)?)
+        .ok_or_else(|| {
             rusqlite::Error::FromSqlConversionFailure(
                 7,
                 rusqlite::types::Type::Text,

@@ -8,7 +8,8 @@ use crate::daemon::handler_ensemble_add::{
 };
 use crate::daemon::handler_formatting::{build_id_result, internal_error};
 use crate::daemon::handler_validate::{
-    resolve_prefix_or_error, validate_edge_condition, validate_topology_mutation_allowed,
+    resolve_prefix_or_error, validate_edge_condition_with_route, validate_route_edge_target,
+    validate_topology_mutation_allowed,
 };
 use crate::daemon::helpers::{error_result, success_result};
 use crate::daemon::params::*;
@@ -39,11 +40,17 @@ impl TaskTriggerHandler {
         let plan = or_early_return!(resolve_ensemble_build_plan(
             &self.db, &params, &sources, &graphs, caps
         ));
-        let condition = match validate_edge_condition(params.condition.trim()) {
+        let wiring = or_early_return!(resolve_ensemble_wiring(&self.db, &params));
+        let condition = match validate_edge_condition_with_route(
+            params.condition.trim(),
+            params.route.as_deref(),
+        ) {
             Ok(c) => c,
             Err(e) => return Ok(error_result(&e)),
         };
-        let wiring = or_early_return!(resolve_ensemble_wiring(&self.db, &params));
+        if let Err(e) = validate_route_edge_target(&self.db, &wiring.from_node, &condition) {
+            return Ok(error_result(&e));
+        }
         if let Err(e) = validate_topology_mutation_allowed(
             &self.db,
             wiring.spec_id.as_deref(),

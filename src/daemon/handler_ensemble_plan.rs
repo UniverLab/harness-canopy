@@ -383,7 +383,7 @@ pub(crate) fn resolve_chained_exit_ensemble(
 /// Every update field `graph_ensemble` accepts, as presence flags —
 /// one list shared by the empty-update refusal and the crew-combination
 /// refusal, so the two can never drift apart.
-fn ensemble_update_field_flags(params: &GraphUpdateEnsembleParams) -> [bool; 21] {
+fn ensemble_update_field_flags(params: &GraphUpdateEnsembleParams) -> [bool; 23] {
     [
         params.kind.is_some(),
         params.prompt_template.is_some(),
@@ -399,8 +399,10 @@ fn ensemble_update_field_flags(params: &GraphUpdateEnsembleParams) -> [bool; 21]
         params.on_fail_to.is_some(),
         params.from_node.is_some(),
         params.condition.is_some(),
+        params.route.is_some(),
         params.add_entry_from.is_some(),
         params.add_entry_condition.is_some(),
+        params.add_entry_route.is_some(),
         params.remove_entry_from.is_some(),
         params.commit_rights.is_some(),
         params.read_only.is_some(),

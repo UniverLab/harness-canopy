@@ -149,4 +149,32 @@ impl GraphEdgeCondition {
             other => Self::from_str(other),
         }
     }
+
+    /// Storage form for the single-TEXT-column condition stores
+    /// (`ensembles.entry_condition`,
+    /// `ensemble_pending_entry_sources.condition`): the plain tag for
+    /// simple conditions, `route:<label>` for a router route. The
+    /// `graph_edges` table instead carries the label in its sibling
+    /// `route` column (see [`Self::from_parts`]); these single-column
+    /// stores predate it and cannot grow one without a migration.
+    pub fn as_single_column(&self) -> String {
+        match self {
+            Self::Route(label) => format!("route:{label}"),
+            other => other.as_str().to_string(),
+        }
+    }
+
+    /// Parse [`Self::as_single_column`] back: `route:<label>` (non-empty
+    /// label, which may itself contain `:`) becomes `Route`; anything else
+    /// falls back to [`Self::from_str`]. Previously stored values
+    /// (`pass`/`fail`/`always`/`error`) contain no `:` and parse exactly
+    /// as before.
+    pub fn from_single_column(value: &str) -> Option<Self> {
+        match value.split_once(':') {
+            Some(("route", label)) if !label.trim().is_empty() => {
+                Some(Self::Route(label.to_string()))
+            }
+            _ => Self::from_str(value),
+        }
+    }
 }

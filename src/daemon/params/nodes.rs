@@ -63,8 +63,12 @@ pub struct GraphAddEnsembleParams {
     /// Existing node ID this ensemble is wired from. Every member gets an
     /// incoming edge from this node with `condition`.
     pub from_node: String,
-    /// Entry routing condition from `from_node`: pass, fail, or always.
+    /// Entry routing condition from `from_node`: pass, fail, always, or route.
     pub condition: String,
+    /// Route label this entry serves — required when `condition` is
+    /// `"route"`, and must name one of `from_node`'s declared routes (see
+    /// `graph_node add`'s router `config.routes`). Ignored otherwise.
+    pub route: Option<String>,
     /// Members required to pass for the quorum to report `pass`. Defaults to
     /// every member, or the node document's own `min_pass`.
     pub min_pass: Option<i64>,

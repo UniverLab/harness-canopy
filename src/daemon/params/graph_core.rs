@@ -533,16 +533,26 @@ pub struct GraphUpdateEnsembleParams {
     /// this call the ensemble is entered only from `from_node`. Never names
     /// member nodes — the fan-out to every member is rebuilt as one unit.
     pub from_node: Option<String>,
-    /// Entry routing condition for `from_node`: pass, fail, or always.
+    /// Entry routing condition for `from_node`: pass, fail, always, or route.
     /// Omit to keep the ensemble's current entry condition.
     pub condition: Option<String>,
+    /// Route label the replaced entry serves — required when `condition` is
+    /// `"route"`, and must name one of `from_node`'s declared routes (see
+    /// `graph_node add`'s router `config.routes`). Ignored otherwise.
+    pub route: Option<String>,
     /// Another entry source node ID. Adds entry edges from this node to
     /// every member while keeping the existing entries, so the ensemble can
     /// be entered from several places (e.g. a designer, a failing gate, and
     /// a reviewer bouncing back) with no relay node.
     pub add_entry_from: Option<String>,
-    /// Entry routing condition for `add_entry_from`. Defaults to always.
+    /// Entry routing condition for `add_entry_from`: pass, fail, always, or
+    /// route. Defaults to always.
     pub add_entry_condition: Option<String>,
+    /// Route label the added entry serves — required when
+    /// `add_entry_condition` is `"route"`, and must name one of
+    /// `add_entry_from`'s declared routes (see `graph_node add`'s router
+    /// `config.routes`). Ignored otherwise.
+    pub add_entry_route: Option<String>,
     /// An entry source node ID to detach. Removes its entry edges to every
     /// member. Refused when it is the ensemble's last entry source — an
     /// ensemble always keeps at least one entry.

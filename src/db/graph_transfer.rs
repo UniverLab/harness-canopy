@@ -166,7 +166,7 @@ impl Database {
         let mut out: HashMap<String, Vec<(String, GraphEdgeCondition)>> = HashMap::new();
         for row in rows {
             let (ensemble_id, from_node, condition_raw) = row?;
-            let Some(condition) = GraphEdgeCondition::from_str(&condition_raw) else {
+            let Some(condition) = GraphEdgeCondition::from_single_column(&condition_raw) else {
                 continue;
             };
             out.entry(ensemble_id)
@@ -223,7 +223,7 @@ fn insert_ensemble_unit_tx(
             &ensemble.prompt_template,
             &ensemble.join_node_id,
             &ensemble.entry_from_node,
-            ensemble.entry_condition.as_str(),
+            ensemble.entry_condition.as_single_column(),
             ensemble.min_pass,
             ensemble.straggler_timeout_minutes,
             ensemble.quorum_grace_minutes,
@@ -279,7 +279,7 @@ fn insert_pending_entry_sources_tx(
             params![
                 &ensemble_plan.ensemble.id,
                 from_node,
-                condition.as_str()
+                condition.as_single_column()
             ],
         )?;
     }

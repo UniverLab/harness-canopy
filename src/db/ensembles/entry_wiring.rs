@@ -63,7 +63,7 @@ impl Database {
         )?;
         tx.execute(
             "UPDATE ensembles SET entry_from_node = ?1, entry_condition = ?2 WHERE id = ?3",
-            params![new_from_node, new_condition.as_str(), ensemble_id],
+            params![new_from_node, new_condition.as_single_column(), ensemble_id],
         )?;
         tx.commit()?;
         Ok(())
@@ -164,7 +164,7 @@ impl Database {
                 .expect("at least two sources were verified above");
             tx.execute(
                 "UPDATE ensembles SET entry_from_node = ?1, entry_condition = ?2 WHERE id = ?3",
-                params![next_node, next_condition.as_str(), ensemble_id],
+                params![next_node, next_condition.as_single_column(), ensemble_id],
             )?;
         }
         tx.commit()?;
@@ -322,7 +322,7 @@ pub(super) fn tx_entry_sources(
         params![ensemble_id],
         |row| Ok((row.get(0)?, row.get(1)?)),
     )?;
-    if let Some(row_condition) = GraphEdgeCondition::from_str(&row_condition_raw) {
+    if let Some(row_condition) = GraphEdgeCondition::from_single_column(&row_condition_raw) {
         if seen.insert((row_entry.clone(), row_condition.clone())) {
             sources.push((row_entry, row_condition));
         }
@@ -342,7 +342,7 @@ pub(super) fn tx_entry_sources(
         if member_ids.iter().any(|id| id == &from_node) || from_node == join_node_id {
             continue;
         }
-        let Some(condition) = GraphEdgeCondition::from_str(&condition_raw) else {
+        let Some(condition) = GraphEdgeCondition::from_single_column(&condition_raw) else {
             continue;
         };
         if seen.insert((from_node.clone(), condition.clone())) {
@@ -351,19 +351,23 @@ pub(super) fn tx_entry_sources(
     }
 
     let mut stmt = tx.prepare(
-        "SELECT DISTINCT from_node, condition FROM graph_edges WHERE to_node IN (
+        "SELECT DISTINCT from_node, condition, route FROM graph_edges WHERE to_node IN (
              SELECT node_id FROM ensemble_members WHERE ensemble_id = ?1
          )",
     )?;
     let rows = stmt.query_map(params![ensemble_id], |row| {
-        Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
+        Ok((
+            row.get::<_, String>(0)?,
+            row.get::<_, String>(1)?,
+            row.get::<_, Option<String>>(2)?,
+        ))
     })?;
     for row in rows {
-        let (from_node, condition_raw) = row?;
+        let (from_node, condition_raw, route_label) = row?;
         if member_ids.iter().any(|id| id == &from_node) || from_node == join_node_id {
             continue;
         }
-        let Some(condition) = GraphEdgeCondition::from_str(&condition_raw) else {
+        let Some(condition) = GraphEdgeCondition::from_parts(&condition_raw, route_label) else {
             continue;
         };
         if seen.insert((from_node.clone(), condition.clone())) {
@@ -412,8 +416,8 @@ pub(super) fn insert_entry_fan_out(
 ) -> Result<()> {
     for member_id in member_ids {
         tx.execute(
-            "INSERT INTO graph_edges (id, spec_id, graph_id, from_node, to_node, condition)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+            "INSERT INTO graph_edges (id, spec_id, graph_id, from_node, to_node, condition, route)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
             params![
                 uuid::Uuid::new_v4().to_string(),
                 spec_id,
@@ -421,6 +425,7 @@ pub(super) fn insert_entry_fan_out(
                 from_node,
                 member_id,
                 condition.as_str(),
+                condition.route_label(),
             ],
         )?;
     }
@@ -438,8 +443,8 @@ pub(super) fn insert_missing_entry_fan_out(
 ) -> Result<()> {
     for member_id in member_ids {
         tx.execute(
-            "INSERT INTO graph_edges (id, spec_id, graph_id, from_node, to_node, condition)
-             SELECT ?1, ?2, ?3, ?4, ?5, ?6
+            "INSERT INTO graph_edges (id, spec_id, graph_id, from_node, to_node, condition, route)
+             SELECT ?1, ?2, ?3, ?4, ?5, ?6, ?7
              WHERE NOT EXISTS (
                  SELECT 1 FROM graph_edges
                  WHERE from_node = ?4 AND to_node = ?5 AND condition = ?6
@@ -451,6 +456,7 @@ pub(super) fn insert_missing_entry_fan_out(
                 from_node,
                 member_id,
                 condition.as_str(),
+                condition.route_label(),
             ],
         )?;
     }

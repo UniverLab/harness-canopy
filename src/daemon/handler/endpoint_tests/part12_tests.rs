@@ -272,6 +272,7 @@ async fn graph_add_ensemble_crew_and_members_are_exclusive() {
                 infra_backoff_seconds: None,
             }]),
             condition: "always".to_string(),
+            route: None,
             from_node: entry_id.clone(),
             on_pass_to: entry_id,
             on_fail_to: None,
@@ -471,4 +472,241 @@ async fn session_send_file_partial_success_reports_per_path_errors() {
         assert!(!error["path"].as_str().unwrap_or("").is_empty());
     }
     assert_eq!(handler.shelf.list(Some("me")).len(), 2);
+}
+
+// ── graph_ensemble entry wired directly to a router route ─────
+
+/// A `mode: "value"` router with two declared routes for ensemble-entry tests.
+fn value_router_config() -> serde_json::Map<String, serde_json::Value> {
+    serde_json::json!({
+        "mode": "value",
+        "source": "spec_type",
+        "routes": [
+            { "label": "fast", "description": "Cheap path." },
+            { "label": "slow", "description": "Careful path." },
+        ],
+    })
+    .as_object()
+    .unwrap()
+    .clone()
+}
+
+async fn add_value_router(handler: &TaskTriggerHandler, spec_id: &str, name: &str) -> String {
+    let result = call_graph_action(
+        handler,
+        "graph_node",
+        "add",
+        params_id(GraphAddNodeParams {
+            spec_id: Some(spec_id.to_string()),
+            graph_id: None,
+            name: name.to_string(),
+            kind: Some("router".to_string()),
+            config: Some(value_router_config()),
+            node: None,
+            config_overrides: None,
+        }),
+    )
+    .await
+    .unwrap();
+    assert!(!is_err(&result), "{}", text(&result));
+    extract_id(&result, "node_id")
+}
+
+fn route_test_members() -> Vec<crate::daemon::params::EnsembleMemberParams> {
+    let member = || crate::daemon::params::EnsembleMemberParams {
+        platform: "claude".to_string(),
+        model: None,
+        prompt_override: None,
+        timeout_minutes: None,
+        infra_retry_limit: None,
+        infra_crash_max_seconds: None,
+        infra_backoff_seconds: None,
+    };
+    vec![member(), member()]
+}
+
+async fn add_route_entry_ensemble(
+    handler: &TaskTriggerHandler,
+    spec_id: &str,
+    router_id: &str,
+    arbiter: &str,
+    route: Option<&str>,
+) -> CallToolResult {
+    let created = call_graph_action(
+        handler,
+        "graph_ensemble",
+        "add",
+        params_id(GraphAddEnsembleParams {
+            mutex: None,
+            commit_rights: None,
+            read_only: None,
+            spec_id: Some(spec_id.to_string()),
+            graph_id: None,
+            name: "Routed".to_string(),
+            kind: None,
+            prompt_template: Some("Draft it".to_string()),
+            members: Some(route_test_members()),
+            node: None,
+            from_node: router_id.to_string(),
+            condition: "route".to_string(),
+            route: route.map(str::to_string),
+            min_pass: None,
+            straggler_timeout_minutes: None,
+            quorum_grace_minutes: None,
+            timeout_minutes: None,
+            infra_retry_limit: None,
+            infra_crash_max_seconds: None,
+            infra_backoff_seconds: None,
+            on_pass_to: arbiter.to_string(),
+            on_fail_to: None,
+            crew: None,
+        }),
+    )
+    .await
+    .unwrap();
+    created
+}
+
+async fn call_ensemble_update(
+    handler: &TaskTriggerHandler,
+    params: GraphUpdateEnsembleParams,
+) -> CallToolResult {
+    call_graph_action(handler, "graph_ensemble", "update", params_id(params))
+        .await
+        .unwrap()
+}
+
+/// `graph_ensemble add` with `condition: "route"` fans a `Route` edge out
+/// to every member from the named `mode: "value"` router route.
+#[tokio::test]
+async fn graph_ensemble_add_wires_entry_directly_to_value_router_route() {
+    let (dir, db, handler) = endpoint_test_handler();
+    let lp = insert_test_graph(&db, dir.path());
+    let spec = insert_test_spec(&db, &lp.id, 1);
+    let router_id = add_value_router(&handler, &spec.id, "Router").await;
+    let arbiter = add_agent_node(&handler, &spec.id, "Arbiter").await;
+
+    let created =
+        add_route_entry_ensemble(&handler, &spec.id, &router_id, &arbiter, Some("fast")).await;
+    assert!(!is_err(&created), "{}", text(&created));
+    let ensemble_id = extract_id(&created, "ensemble_id");
+
+    let details = db.get_ensemble_details(&ensemble_id).unwrap().unwrap();
+    assert_eq!(details.ensemble.entry_from_node, router_id);
+    assert_eq!(
+        details.ensemble.entry_condition,
+        GraphEdgeCondition::Route("fast".to_string())
+    );
+    let edges = db.list_graph_edges(&spec.id).unwrap();
+    let entry_edges: Vec<_> = edges
+        .iter()
+        .filter(|edge| edge.from_node == router_id)
+        .collect();
+    assert_eq!(entry_edges.len(), 2, "one Route edge per member");
+    for edge in entry_edges {
+        assert_eq!(
+            edge.condition,
+            GraphEdgeCondition::Route("fast".to_string())
+        );
+    }
+}
+
+/// `graph_ensemble update` rewires the entry to a router route both by
+/// replacing (`from_node` + `route`) and by adding (`add_entry_from` +
+/// `add_entry_route`).
+#[tokio::test]
+async fn graph_ensemble_update_rewires_entry_to_router_routes() {
+    let (dir, db, handler) = endpoint_test_handler();
+    let lp = insert_test_graph(&db, dir.path());
+    let spec = insert_test_spec(&db, &lp.id, 1);
+    let entry = add_agent_node(&handler, &spec.id, "Entry").await;
+    let router_a = add_value_router(&handler, &spec.id, "RouterA").await;
+    let router_b = add_value_router(&handler, &spec.id, "RouterB").await;
+    let arbiter = add_agent_node(&handler, &spec.id, "Arbiter").await;
+    let ensemble_id = add_cb52_ensemble(&handler, &spec.id, "Routed", &entry, &arbiter, None).await;
+
+    let mut replace = blank_ensemble_update(&ensemble_id);
+    replace.from_node = Some(router_a.clone());
+    replace.condition = Some("route".to_string());
+    replace.route = Some("fast".to_string());
+    let replaced = call_ensemble_update(&handler, replace).await;
+    assert!(!is_err(&replaced), "{}", text(&replaced));
+
+    let mut add = blank_ensemble_update(&ensemble_id);
+    add.add_entry_from = Some(router_b.clone());
+    add.add_entry_condition = Some("route".to_string());
+    add.add_entry_route = Some("slow".to_string());
+    let added = call_ensemble_update(&handler, add).await;
+    assert!(!is_err(&added), "{}", text(&added));
+
+    let details = db.get_ensemble_details(&ensemble_id).unwrap().unwrap();
+    assert_eq!(details.ensemble.entry_from_node, router_a);
+    assert_eq!(
+        details.ensemble.entry_condition,
+        GraphEdgeCondition::Route("fast".to_string())
+    );
+    let edges = db.list_graph_edges(&spec.id).unwrap();
+    let from_a: Vec<_> = edges
+        .iter()
+        .filter(|edge| edge.from_node == router_a)
+        .collect();
+    let from_b: Vec<_> = edges
+        .iter()
+        .filter(|edge| edge.from_node == router_b)
+        .collect();
+    assert_eq!(from_a.len(), 2, "replaced entry fans out to every member");
+    assert_eq!(from_b.len(), 2, "added entry fans out to every member");
+    for edge in from_a {
+        assert_eq!(
+            edge.condition,
+            GraphEdgeCondition::Route("fast".to_string())
+        );
+    }
+    for edge in from_b {
+        assert_eq!(
+            edge.condition,
+            GraphEdgeCondition::Route("slow".to_string())
+        );
+    }
+}
+
+/// An undeclared route label is refused on `add` and on `update`.
+#[tokio::test]
+async fn graph_ensemble_route_entry_rejects_undeclared_route_label() {
+    let (dir, db, handler) = endpoint_test_handler();
+    let lp = insert_test_graph(&db, dir.path());
+    let spec = insert_test_spec(&db, &lp.id, 1);
+    let router_id = add_value_router(&handler, &spec.id, "Router").await;
+    let arbiter = add_agent_node(&handler, &spec.id, "Arbiter").await;
+
+    let refused =
+        add_route_entry_ensemble(&handler, &spec.id, &router_id, &arbiter, Some("nope")).await;
+    assert!(
+        is_err(&refused),
+        "undeclared route must fail: {}",
+        text(&refused)
+    );
+    assert!(
+        text(&refused).contains("undeclared route"),
+        "{}",
+        text(&refused)
+    );
+
+    let entry = add_agent_node(&handler, &spec.id, "Entry").await;
+    let ensemble_id = add_cb52_ensemble(&handler, &spec.id, "Routed", &entry, &arbiter, None).await;
+    let mut update = blank_ensemble_update(&ensemble_id);
+    update.from_node = Some(router_id.clone());
+    update.condition = Some("route".to_string());
+    update.route = Some("nope".to_string());
+    let refused_update = call_ensemble_update(&handler, update).await;
+    assert!(
+        is_err(&refused_update),
+        "undeclared route must fail: {}",
+        text(&refused_update)
+    );
+    assert!(
+        text(&refused_update).contains("undeclared route"),
+        "{}",
+        text(&refused_update)
+    );
 }

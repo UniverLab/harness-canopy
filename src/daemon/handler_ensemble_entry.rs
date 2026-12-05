@@ -4,7 +4,8 @@
 use crate::daemon::handler::TaskTriggerHandler;
 use crate::daemon::handler_formatting::internal_error;
 use crate::daemon::handler_validate::{
-    validate_edge_condition, validate_node_not_ensemble_owned, validate_topology_mutation_allowed,
+    validate_edge_condition_with_route, validate_node_not_ensemble_owned,
+    validate_route_edge_target, validate_topology_mutation_allowed,
 };
 use crate::daemon::helpers::error_result;
 use crate::daemon::params::*;
@@ -66,12 +67,20 @@ impl TaskTriggerHandler {
                 Err(e) => return Ok(Err(error_result(&e))),
             };
         let entry_condition = match db_entry.params.condition.as_deref() {
-            Some(raw) => match validate_edge_condition(raw.trim()) {
-                Ok(condition) => condition,
-                Err(e) => return Ok(Err(error_result(&e))),
-            },
+            Some(raw) => {
+                match validate_edge_condition_with_route(
+                    raw.trim(),
+                    db_entry.params.route.as_deref(),
+                ) {
+                    Ok(condition) => condition,
+                    Err(e) => return Ok(Err(error_result(&e))),
+                }
+            }
             None => details.ensemble.entry_condition.clone(),
         };
+        if let Err(e) = validate_route_edge_target(db_entry.db, &from_node, &entry_condition) {
+            return Ok(Err(error_result(&e)));
+        }
         if let Err(e) =
             db_entry
                 .db
@@ -135,12 +144,20 @@ impl TaskTriggerHandler {
             Err(e) => return Ok(Err(error_result(&e))),
         };
         let add_condition = match db_entry.params.add_entry_condition.as_deref() {
-            Some(raw) => match validate_edge_condition(raw.trim()) {
-                Ok(condition) => condition,
-                Err(e) => return Ok(Err(error_result(&e))),
-            },
+            Some(raw) => {
+                match validate_edge_condition_with_route(
+                    raw.trim(),
+                    db_entry.params.add_entry_route.as_deref(),
+                ) {
+                    Ok(condition) => condition,
+                    Err(e) => return Ok(Err(error_result(&e))),
+                }
+            }
             None => GraphEdgeCondition::Always,
         };
+        if let Err(e) = validate_route_edge_target(db_entry.db, &add_from, &add_condition) {
+            return Ok(Err(error_result(&e)));
+        }
         if let Err(e) =
             db_entry
                 .db
@@ -165,8 +182,10 @@ impl TaskTriggerHandler {
         // as one unit: the caller names source nodes, never member ids.
         if params.from_node.is_none()
             && params.condition.is_none()
+            && params.route.is_none()
             && params.add_entry_from.is_none()
             && params.add_entry_condition.is_none()
+            && params.add_entry_route.is_none()
             && params.remove_entry_from.is_none()
         {
             return Ok(Ok(()));
@@ -193,6 +212,25 @@ impl TaskTriggerHandler {
         if params.add_entry_condition.is_some() && params.add_entry_from.is_none() {
             return Ok(Err(error_result(
                 "add_entry_condition only applies alongside add_entry_from; pass both, or omit add_entry_condition (it defaults to always).",
+            )));
+        }
+        if params.route.is_some()
+            && (params.from_node.is_none()
+                || !matches!(params.condition.as_deref().map(str::trim), Some("route")))
+        {
+            return Ok(Err(error_result(
+                "route only applies alongside from_node and condition \"route\"; pass from_node, condition \"route\" and route together, or omit route.",
+            )));
+        }
+        if params.add_entry_route.is_some()
+            && (params.add_entry_from.is_none()
+                || !matches!(
+                    params.add_entry_condition.as_deref().map(str::trim),
+                    Some("route")
+                ))
+        {
+            return Ok(Err(error_result(
+                "add_entry_route only applies alongside add_entry_from and add_entry_condition \"route\"; pass all three together, or omit add_entry_route.",
             )));
         }
         // `owner_nodes` from the member block above is still in scope and

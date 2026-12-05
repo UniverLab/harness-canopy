@@ -144,7 +144,10 @@ const EXPECTED_TOOL_NAMES: &[&str] = &[
 /// `approval` and `on_approval_requested` (field docs are part of the input
 /// schema). The resource-tool rows were re-pinned
 /// when a parameter only some actions declare gained a `null` alternative
-/// in the flat input schema, so strict clients can send every property.
+/// in the flat input schema, so strict clients can send every property. The
+/// `graph_ensemble` row was re-pinned when `add` gained the optional `route`
+/// param and `update` gained `route`/`add_entry_route` for router-route entry
+/// wiring (description + action specs changed).
 const EXPECTED_TOOL_ROWS: &[&str] = &[
     "agent|d8f9c6d2e27d78721e0e68301793b430eb079a49d68e003c0a36062ade4326c2|381ef2db3d433b5fab56193a363b0299256d4428ec4456736a9455f74b75c4b1",
     "agent_edit|9f9d97739be8934e8023b86d6ed35d9acf9209d18d42a8cafd8ffc99154965cf|22538e67a66e525e8bcc4f9f593c1148ca7253585ca93538b386506a6b825a9c",
@@ -159,7 +162,7 @@ const EXPECTED_TOOL_ROWS: &[&str] = &[
     "graph_control|9e3cfd4ca0729f9d7cbec065e1e384144c0bb167595803681a5177cc7905a481|aa1b8f4fc9b29a0fe5b1ae495f6071a694889d1287ee4e4916ec10353141192f",
     "graph_edge|dc837b1ca327d911a1f60b27d4546747dcb70411b35c7a51d4954256e73987de|726bec72fa10dbb9173f180202cec84965c94b85c54639f21fafa66457beef1f",
     "graph_edit|8249beac55595850ee6e3331bfe612da04fcd03e6b367a2e0606e3ce5d416ee9|46df11976d4214e898f09c1772cc4fc3d97df08f52bf7c492543986333b6e5c6",
-    "graph_ensemble|1c9c84765b0a409ab2783c1e12cdb3ebb182fd644235385f71590a8e236ffa0f|8d5ba6c62d1cbd7d710a4cbcf20e4db0bc4d63011e71870e4eb821ebb923677e",
+    "graph_ensemble|37df53df29a35fbecb10bb0fcc0764b2ae29a1a8d887035022e45878d8ae49fc|bd9f817fea97501d9996d061d65a34439e2340a072181d74e8042a83432eee78",
     "graph_node|7fce2b505b0d7e9dc1256d68c5ded89516a89bbbbcd5ea128cc35d360793141c|fea060e7a94ec76e6d74b30d4d7dd3e81139149544063bc7fd76d32133251e85",
     "graph_report_blocker|0af53e5791486ff4aacdfd49ff7e2a12171ff71ba4825fe03147683c8bea8d95|55366b14da2aae0cf6af2fb6f92900d8db343c7051e7d01dc025f8196b8bf599",
     "harness|059ab2d487f4740c696909f05886053ef5816f6c49458ce59f8d0362fff7e278|a2875ead8e8040dad93a198a2d145c6fc2da1797e5f1574c0ace7d46f0923c02",
