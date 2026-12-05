@@ -360,7 +360,7 @@ fn select_router_step_resolves_matching_route_edge() {
         route_edge("e1", "s", "r", "n-billing", "billing"),
         route_edge("e2", "s", "r", "n-technical", "technical"),
     ];
-    let sel = select_router_step(&edges, "r", "technical")
+    let sel = select_router_step_target(&edges, &[], "r", "technical")
         .unwrap()
         .unwrap();
     assert_eq!(sel.cursor, SpecCursor::Node("n-technical".to_string()));
@@ -369,7 +369,7 @@ fn select_router_step_resolves_matching_route_edge() {
 #[test]
 fn select_router_step_returns_none_when_route_unwired() {
     let edges = vec![route_edge("e1", "s", "r", "n-billing", "billing")];
-    assert!(select_router_step(&edges, "r", "technical")
+    assert!(select_router_step_target(&edges, &[], "r", "technical")
         .unwrap()
         .is_none());
 }
@@ -380,7 +380,7 @@ fn select_router_step_ambiguous_distinct_targets_errors() {
         route_edge("e1", "s", "r", "n-a", "billing"),
         route_edge("e2", "s", "r", "n-b", "billing"),
     ];
-    let err = select_router_step(&edges, "r", "billing").unwrap_err();
+    let err = select_router_step_target(&edges, &[], "r", "billing").unwrap_err();
     assert!(err.to_string().contains("ambiguous"));
 }
 

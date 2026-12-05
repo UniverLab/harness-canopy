@@ -137,7 +137,7 @@ pub(crate) fn parse_router_decision(node: &GraphNode) -> Result<(bool, f64)> {
 /// A spawn failure or timeout is a node failure like any other node's —
 /// `run_agent_process`'s own `Fail` verdict is returned unchanged, and the
 /// caller in `run_spec` routes it through the graph's ordinary fail edge
-/// (see the `select_router_step` vs. `select_next_step` branch there). Any
+/// (see the `select_router_step_target` vs. `select_next_step` branch there). Any
 /// run that actually finished instead always resolves `Pass` with a chosen
 /// route: the raw answer matched against a declared label if it is exactly
 /// one, or the node's declared fallback — logged either way (chosen route +
@@ -152,12 +152,46 @@ pub(crate) async fn execute_router_node(
     run_id: &str,
     workdir: &str,
 ) -> Result<NodeExecution> {
-    // `mode` decides the router's whole behaviour; a value router reads a
-    // known value and never touches a platform, model or agent process.
-    if crate::domain::graphs::router_mode(&node.config).map_err(anyhow::Error::msg)? == "value" {
-        return execute_value_router_node(spec, node, previous_output);
+    use crate::domain::graphs::{RouterDecider, RouterFanout};
+    // The orthogonal `decider × fanout` axes decide the router's behaviour;
+    // legacy configs without them resolve through `mode` (`"value"` =>
+    // deterministic, otherwise stochastic; absent `fanout` => `one`), so
+    // every historical path below is byte-for-byte the old one.
+    let (decider, fanout) = crate::domain::graphs::resolve_router_axes(&node.config)
+        .map_err(|message| anyhow!("Router node '{}': {message}", node.name))?;
+    match (decider, fanout) {
+        (RouterDecider::Deterministic, RouterFanout::One) => {
+            execute_value_router_node(spec, node, previous_output)
+        }
+        (RouterDecider::Deterministic, _) => {
+            execute_deterministic_fanout(node, previous_output, fanout)
+        }
+        (RouterDecider::Stochastic, RouterFanout::Subset) => {
+            execute_stochastic_subset(db, node, previous_output, run_id, workdir).await
+        }
+        (RouterDecider::Stochastic, RouterFanout::One) => {
+            execute_stochastic_one(db, lp, spec, node, previous_output, run_id, workdir).await
+        }
+        (RouterDecider::Stochastic, RouterFanout::All) => {
+            bail!(
+                "Router node '{}' combines decider 'stochastic' with fanout 'all'; use decider 'deterministic' for unconditional broadcast.",
+                node.name
+            )
+        }
     }
+}
 
+/// The stochastic exclusive path — the historical agent/decision router,
+/// unchanged.
+async fn execute_stochastic_one(
+    db: &Database,
+    lp: &crate::domain::graphs::Graph,
+    spec: &GraphSpec,
+    node: &GraphNode,
+    previous_output: Option<&Value>,
+    run_id: &str,
+    workdir: &str,
+) -> Result<NodeExecution> {
     let (routes, fallback) = parse_router_config(node)?;
     let (decision, min_confidence) = parse_router_decision(node)?;
 

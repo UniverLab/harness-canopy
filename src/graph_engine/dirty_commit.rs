@@ -429,6 +429,31 @@ pub(crate) fn resolve_spec_start(
     let should_resume = spec.status == GraphSpecStatus::Running
         || (spec.status == GraphSpecStatus::Interrupted && is_resume);
     if should_resume {
+        // A parallel block whose router already fanned out but whose join
+        // never settled resumes at the router: the recorded routes are
+        // reused (a stochastic router is never re-invoked) and every
+        // already-settled branch is replayed from its run rows.
+        if let Some(resume) = resolve_parallel_block_resume(nodes, edges, ensembles, existing_runs)
+        {
+            let mut iterations = HashMap::<String, usize>::new();
+            let mut seen = HashSet::<(String, i64)>::new();
+            for run in existing_runs {
+                let key = match ensemble_owning_node(&run.node_id, ensembles) {
+                    Some(ensemble_id) => format!("ensemble:{ensemble_id}"),
+                    None => run.node_id.clone(),
+                };
+                if seen.insert((key.clone(), run.iteration)) {
+                    *iterations.entry(key).or_insert(0) += 1;
+                }
+            }
+            let node_outputs = retained_node_outputs(nodes, existing_runs);
+            return Ok((
+                SpecCursor::Node(resume.router_id),
+                node_outputs,
+                resume.previous_output,
+                iterations,
+            ));
+        }
         if let Some(last_run) = existing_runs.last() {
             // An ensemble's N members (+ its join) each get their own
             // `graph_runs` row sharing the same `iteration` number — dedupe

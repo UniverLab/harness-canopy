@@ -13,10 +13,11 @@ use crate::db::scheduled_prompts::ScheduledPromptProvenance;
 use crate::db::Database;
 use crate::domain::activity;
 use crate::domain::graphs::{
-    EnsembleDetails, EnsembleKind, EnsembleMember, Graph, GraphCompletionHook,
-    GraphCompletionHookRun, GraphEdge, GraphEdgeCondition, GraphHookEvent, GraphIdeaStatus,
-    GraphNode, GraphNodeKind, GraphNodeRun, GraphRunStatus, GraphSpec, GraphSpecDetails,
-    GraphSpecReviewMode, GraphSpecStatus, GraphStatus, RouterRoute,
+    validate_parallel_blocks, validate_structured_join_config, EnsembleDetails, EnsembleKind,
+    EnsembleMember, Graph, GraphCompletionHook, GraphCompletionHookRun, GraphEdge,
+    GraphEdgeCondition, GraphHookEvent, GraphIdeaStatus, GraphNode, GraphNodeKind, GraphNodeRun,
+    GraphRunStatus, GraphSpec, GraphSpecDetails, GraphSpecReviewMode, GraphSpecStatus, GraphStatus,
+    JoinOutputMode, JoinPolicy, ParallelBlock, RouterRoute, StructuredJoinConfig,
 };
 use crate::domain::models::Cli;
 use crate::domain::sandbox::Sandbox;
@@ -65,17 +66,21 @@ mod mutex_gate;
 mod node_attempt;
 mod node_dispatch;
 mod output_tee;
+mod parallel_block;
+mod parallel_branch;
 mod progress;
 mod prompts;
 mod read_only;
 #[cfg(test)]
 mod read_only_tests;
 mod roster_filter;
+mod router_subset;
 mod routing;
 mod run_spec;
 mod run_spec_node;
 mod shell_utils;
 mod spawn_identity;
+mod spec_publish;
 pub mod spec_review;
 pub mod spec_review_drain;
 mod spec_step;
@@ -127,11 +132,13 @@ pub(crate) use mutex_gate::*;
 pub(crate) use node_attempt::*;
 #[allow(unused_imports)]
 pub(crate) use node_dispatch::*;
+pub(crate) use parallel_block::*;
 #[allow(unused_imports)]
 pub(crate) use progress::*;
 pub(crate) use prompts::*;
 pub(crate) use read_only::*;
 pub(crate) use roster_filter::*;
+pub(crate) use router_subset::*;
 pub(crate) use routing::*;
 #[allow(unused_imports)]
 pub(crate) use run_spec::*;
@@ -357,6 +364,7 @@ pub(crate) enum SpecExecutionOutcome {
     AwaitingApproval,
 }
 
+#[derive(Clone)]
 pub(crate) struct NodeExecution {
     status: GraphRunStatus,
     output: Value,

@@ -92,7 +92,7 @@ Graph
 
     A wired `subset`/`all` router must pair with exactly one structured
     `join`; every route branch must converge there. Branches may contain
-    internal loops, exclusive (`one`) routers and ensembles, but cannot
+    internal retry cycles, exclusive (`one`) routers and ensembles, but cannot
     escape the block or be entered from outside. Approval nodes, nested
     parallel blocks and `commit_rights: true` on a branch node or ensemble
     are refused. For `quorum`, `min_pass` cannot exceed the router's route

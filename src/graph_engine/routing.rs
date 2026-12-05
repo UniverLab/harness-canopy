@@ -44,8 +44,9 @@ pub(crate) struct StepSelection {
 /// outgoing edge — the one to its sole member. Resolving that edge to a bare
 /// node would bypass the ensemble entirely, and the member's own edge into the
 /// `Join` node would then be dispatched as an ordinary node, which the engine
-/// refuses ("Quorum node '...' cannot execute directly").
-fn cursor_for_single_target(ensembles: &[EnsembleDetails], to_node: &str) -> SpecCursor {
+/// refuses ("Quorum node '...' cannot execute directly"). Route edges into an
+/// ensemble (FEAT-86) resolve the same way.
+pub(crate) fn cursor_for_single_target(ensembles: &[EnsembleDetails], to_node: &str) -> SpecCursor {
     for details in ensembles {
         if details
             .members
@@ -179,17 +180,20 @@ pub(crate) fn select_next_step_with_condition(
     }
 }
 
-/// Resolve a router node's next graph step: the edge out of `from_node`
-/// whose declared route matches `route_label` exactly (see
-/// [`GraphEdgeCondition::Route`]). Used instead of [`select_next_step`] only
+/// Resolve a router node's next step: the edge out of `from_node` whose
+/// declared route matches `route_label` exactly (see
+/// [`GraphEdgeCondition::Route`]) — landing on an [`SpecCursor::Ensemble`]
+/// when the route's target is an ensemble member (FEAT-86: route edges may
+/// wire directly into ensembles). Used instead of [`select_next_step`] only
 /// when the node just executed is a [`GraphNodeKind::Router`] that finished
 /// `Pass` — a router's own verdict carries no notion of success/failure, only
 /// a choice among its declared routes, so Pass/Fail/Always-conditioned edges
 /// never apply here. A failed router (spawn failure/timeout) instead falls
 /// through to `select_next_step` like any other node, per its fail-edge
 /// contract.
-pub(crate) fn select_router_step(
+pub(crate) fn select_router_step_target(
     edges: &[GraphEdge],
+    ensembles: &[EnsembleDetails],
     from_node: &str,
     route_label: &str,
 ) -> Result<Option<StepSelection>> {
@@ -202,7 +206,7 @@ pub(crate) fn select_router_step(
     match matching.as_slice() {
         [] => Ok(None),
         [edge] => Ok(Some(StepSelection {
-            cursor: SpecCursor::Node(edge.to_node.clone()),
+            cursor: cursor_for_single_target(ensembles, &edge.to_node),
             edge_condition: edge.condition.clone(),
         })),
         _ => {
@@ -213,7 +217,7 @@ pub(crate) fn select_router_step(
             if distinct_targets.len() == 1 {
                 let to_node = *distinct_targets.iter().next().expect("len == 1");
                 return Ok(Some(StepSelection {
-                    cursor: SpecCursor::Node(to_node.to_string()),
+                    cursor: cursor_for_single_target(ensembles, to_node),
                     edge_condition: matching[0].condition.clone(),
                 }));
             }

@@ -349,9 +349,20 @@ impl GraphEngine {
                 .and_then(Value::as_str)
                 .unwrap_or_default();
             return Ok((
-                select_router_step(ctx.edges, &step.from_node_id, route_label)?,
+                select_router_step_target(
+                    ctx.edges,
+                    ctx.ensembles,
+                    &step.from_node_id,
+                    route_label,
+                )?,
                 true,
             ));
+        }
+        // A structured join's `Error` verdict tries its `error` edge first,
+        // then falls back to `fail` routing (see
+        // [`structured_join_error_step`]).
+        if let Some(routed) = structured_join_error_step(ctx, step)? {
+            return Ok(routed);
         }
         if step.had_infra_crash {
             // CM2: infra failures try `Error` edges first, falling back

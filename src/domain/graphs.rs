@@ -44,7 +44,7 @@ pub use parallel_block::{
     JoinOutputMode, JoinPolicy, ParallelBlock, StructuredJoinConfig,
 };
 pub use router::{
-    resolve_router_axes, router_decider, router_fanout, router_mode, validate_router_axes_config,
+    resolve_router_axes, router_decider, router_fanout, validate_router_axes_config,
     validate_router_edges_declared, validate_router_route_coverage, validate_router_routes,
     validate_subset_source, validate_value_router_config, validate_value_router_route_coverage,
     RouterDecider, RouterFanout, RouterRoute, ValueRouterConfig, ROUTER_DECIDERS, ROUTER_FANOUTS,
