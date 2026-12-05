@@ -89,7 +89,7 @@ struct ReviewVerdict {
 pub(crate) async fn run_pending_reviews(db: Arc<Database>) -> Result<()> {
     loop {
         let cfg = current_config();
-        if cfg.spec_review.platform.trim().is_empty() {
+        if cfg.spec_review.crew.trim().is_empty() && cfg.spec_review.platform.trim().is_empty() {
             break;
         }
         let max_parallel = (cfg.spec_review.max_parallel as usize).max(1);
@@ -97,7 +97,8 @@ pub(crate) async fn run_pending_reviews(db: Arc<Database>) -> Result<()> {
         if in_review >= max_parallel {
             break;
         }
-        let Some(spec) = db.claim_next_eligible_unreviewed_spec(cfg.spec_review.enabled)? else {
+        let Some(spec) = db.claim_next_eligible_unreviewed_spec(cfg.spec_review.is_active())?
+        else {
             break;
         };
         let db2 = Arc::clone(&db);
@@ -122,18 +123,41 @@ pub(crate) async fn review_one(
     let cfg = current_config();
     let prompt = build_prompt(&spec);
     let session_id = spec.created_by_session.clone();
+    let crew = cfg.spec_review.crew.trim().to_string();
     let mut last_err: Option<String> = None;
+    let mut after: Option<usize> = None;
     for _ in 0..3 {
         let runner = runner_override().read().unwrap().clone();
         let out = if let Some(runner) = runner {
-            runner(
-                cfg.spec_review.platform.clone(),
-                cfg.spec_review.model.clone(),
-                prompt.clone(),
-            )
-            .await
-        } else {
+            let (platform, model) = if crew.is_empty() {
+                (
+                    cfg.spec_review.platform.clone(),
+                    cfg.spec_review.model.clone(),
+                )
+            } else {
+                match db.resolve_crew_pair(&crew, after)? {
+                    Some((platform, model, index)) => {
+                        after = Some(index);
+                        (platform, model.unwrap_or_default())
+                    }
+                    None => {
+                        last_err =
+                            Some(format!("spec_review crew '{crew}' has no available member"));
+                        continue;
+                    }
+                }
+            };
+            runner(platform, model, prompt.clone()).await
+        } else if crew.is_empty() {
             invoke_headless(&cfg, &prompt).await
+        } else {
+            match db.resolve_crew_pair(&crew, after)? {
+                Some((platform, model, index)) => {
+                    after = Some(index);
+                    invoke_with_pair(&cfg, &platform, model.as_deref(), &prompt).await
+                }
+                None => Err(anyhow!("spec_review crew '{crew}' has no available member")),
+            }
         };
         match out.and_then(|text| parse_verdict(&text)) {
             Ok(v) => {
@@ -193,12 +217,33 @@ fn apply_verdict(db: &Database, spec_id: &str, v: &ReviewVerdict) -> Result<()> 
     match v.verdict.as_str() {
         "approved" => {
             db.set_spec_review_result(spec_id, SpecReviewState::Approved, Some(&v.findings))?;
+            if let Some(queue_id) = db.take_spec_review_queue(spec_id)? {
+                enqueue_approved_spec(db, spec_id, &queue_id)?;
+            }
         }
         "rejected" => {
             db.set_spec_review_result(spec_id, SpecReviewState::Rejected, Some(&v.findings))?;
         }
         _ => return Err(anyhow!("invalid verdict")),
     }
+    Ok(())
+}
+
+/// Auto-enqueue a freshly approved spec into its `spec_edit create`
+/// `queue_id` target. A deleted queue, a deleted spec, or an existing
+/// membership skips silently: the verdict stands regardless.
+fn enqueue_approved_spec(db: &Database, spec_id: &str, queue_id: &str) -> Result<()> {
+    let Some(spec) = db.get_graph_spec(spec_id)? else {
+        return Ok(());
+    };
+    if db.get_queue_details(queue_id)?.is_none() {
+        return Ok(());
+    }
+    if db.queue_has_member(queue_id, spec_id)? {
+        return Ok(());
+    }
+    let pending = spec.status == crate::domain::graphs::GraphSpecStatus::Pending;
+    db.add_queue_member_grouped(queue_id, spec_id, None, pending)?;
     Ok(())
 }
 
@@ -215,9 +260,22 @@ pub(crate) fn timeout_error(secs: u64) -> String {
 }
 
 async fn invoke_headless(cfg: &CanopyConfig, prompt: &str) -> Result<String> {
-    let platform = cfg.spec_review.platform.trim();
-    let model = cfg.spec_review.model.trim();
-    let model = if model.is_empty() { None } else { Some(model) };
+    let platform = cfg.spec_review.platform.trim().to_string();
+    let model = cfg.spec_review.model.trim().to_string();
+    let model = (!model.is_empty()).then_some(model);
+    invoke_with_pair(cfg, &platform, model.as_deref(), prompt).await
+}
+
+/// Invoke one reviewer pair directly: the platform path passes its
+/// configured pair, the crew path the resolved member's pair.
+async fn invoke_with_pair(
+    cfg: &CanopyConfig,
+    platform: &str,
+    model: Option<&str>,
+    prompt: &str,
+) -> Result<String> {
+    let platform = platform.trim();
+    let model = model.map(str::trim).filter(|m| !m.is_empty());
     let Some(cli_config) = cfg.get_cli(platform) else {
         return Err(anyhow!("spec_review platform '{platform}' not configured"));
     };
@@ -263,9 +321,9 @@ pub(crate) fn bail_if_unqueued_specs_unapproved(db: &Database, graph_id: &str) -
         .map(|graph| {
             graph
                 .spec_review_mode
-                .resolves_enabled(cfg.spec_review.enabled)
+                .resolves_enabled(cfg.spec_review.is_active())
         })
-        .unwrap_or(cfg.spec_review.enabled);
+        .unwrap_or(cfg.spec_review.is_active());
     if !effective {
         return Ok(());
     }
@@ -321,7 +379,7 @@ pub async fn drain_for_tests(db: &Arc<Database>) -> Result<()> {
         tokio::time::sleep(std::time::Duration::from_millis(10)).await;
         if db.count_in_review_specs()? == 0 {
             let cfg = current_config();
-            if !cfg.spec_review.enabled {
+            if !cfg.spec_review.is_active() {
                 break;
             }
             // check if any unreviewed left

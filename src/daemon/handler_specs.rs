@@ -448,11 +448,50 @@ impl TaskTriggerHandler {
             review_findings: None,
             created_by_session,
         };
+        let queue_id = match params.queue_id.as_deref().map(str::trim) {
+            Some(raw) if !raw.is_empty() => {
+                match resolve_prefix_or_error(
+                    &self.db,
+                    raw,
+                    Database::resolve_queue_id_by_prefix,
+                    "Queue",
+                ) {
+                    Ok(id) => Some(id),
+                    Err(e) => return Ok(e),
+                }
+            }
+            _ => None,
+        };
         self.db.insert_graph_spec(&spec).map_err(internal_error)?;
+        self.finish_spec_create(&spec.id, &naming, no_workdir, review_enabled, queue_id)
+            .await
+    }
+
+    /// Complete a `spec_edit create` with an optional queue target: while
+    /// review is active the target is stored for the verdict to consume,
+    /// while inactive the spec joins the queue now.
+    async fn finish_spec_create(
+        &self,
+        spec_id: &str,
+        naming: &SpecNaming,
+        no_workdir: bool,
+        review_enabled: bool,
+        queue_id: Option<String>,
+    ) -> Result<CallToolResult, McpError> {
         if review_enabled {
+            if let Some(queue_id) = &queue_id {
+                self.db
+                    .set_spec_review_queue(spec_id, queue_id)
+                    .map_err(internal_error)?;
+            }
             crate::graph_engine::spec_review::wake_spec_review_worker();
+        } else if let Some(queue_id) = &queue_id {
+            let queued = self.do_queue_add_spec(queue_id, spec_id, None).await?;
+            if queued.is_error == Some(true) {
+                return Ok(queued);
+            }
         }
-        Ok(spec_create_result(&spec.id, &naming, no_workdir))
+        Ok(spec_create_result(spec_id, naming, no_workdir))
     }
 
     pub(crate) async fn spec_list_impl(

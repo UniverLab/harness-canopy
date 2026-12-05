@@ -23,6 +23,7 @@ fn typed_create(
             workdir: workdir.map(str::to_string),
             spec_type,
             spec_scope: None,
+            queue_id: None,
         }),
     ))
     .unwrap();
@@ -429,6 +430,7 @@ fn update_explicit_type_wins_over_title() {
             workdir: None,
             spec_type: None,
             spec_scope: None,
+            queue_id: None,
         }),
     ))
     .unwrap();
@@ -471,6 +473,7 @@ fn create_without_workdir_warns_line() {
             workdir: None,
             spec_type: None,
             spec_scope: None,
+            queue_id: None,
         }),
     ))
     .unwrap();
@@ -509,6 +512,7 @@ fn four_surfaces_refuse_doubled_prefix() {
             workdir: Some(workdir.clone()),
             spec_type: None,
             spec_scope: None,
+            queue_id: None,
         }),
     ))
     .unwrap();
@@ -612,6 +616,7 @@ fn four_surfaces_refuse_empty_and_multiline_subjects() {
                 workdir: Some(workdir.clone()),
                 spec_type: Some(SpecType::Fix),
                 spec_scope: None,
+                queue_id: None,
             }),
         ));
         if name.is_empty() {
@@ -820,6 +825,7 @@ fn create_and_update_refuse_doubled_title_split_single_and_spec_get_normalizes()
             workdir: Some(workdir.clone()),
             spec_type: None,
             spec_scope: None,
+            queue_id: None,
         }),
     ))
     .unwrap();

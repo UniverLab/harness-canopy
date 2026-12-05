@@ -97,7 +97,7 @@ pub(super) fn print_graph_info_header(lp: &Graph) {
         let global =
             crate::domain::canopy_config::CanopyConfig::load(&crate::domain::prompts::canopy_dir())
                 .spec_review
-                .enabled;
+                .is_active();
         let effective = if lp.spec_review_mode.resolves_enabled(global) {
             "on"
         } else {

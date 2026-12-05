@@ -84,6 +84,7 @@ async fn spec_list_default_compact_omits_description() {
             workdir: None,
             spec_type: None,
             spec_scope: None,
+            queue_id: None,
         }),
     )
     .await
@@ -129,6 +130,7 @@ async fn spec_list_with_include_descriptions_returns_description() {
             workdir: None,
             spec_type: None,
             spec_scope: None,
+            queue_id: None,
         }),
     )
     .await
@@ -813,6 +815,7 @@ async fn spec_update_with_prefix_resolves() {
             workdir: None,
             spec_type: None,
             spec_scope: None,
+            queue_id: None,
         }),
     )
     .await
@@ -860,6 +863,7 @@ async fn spec_section_get_returns_section_from_tagged_spec() {
             workdir: None,
             spec_type: None,
             spec_scope: None,
+            queue_id: None,
         }),
     )
     .await
@@ -901,6 +905,7 @@ async fn spec_section_get_rejects_unknown_section() {
             workdir: None,
             spec_type: None,
             spec_scope: None,
+            queue_id: None,
         }),
     )
     .await

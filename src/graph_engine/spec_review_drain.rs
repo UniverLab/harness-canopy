@@ -29,6 +29,15 @@ pub fn drain_if_ready(
     if specs.is_empty() {
         return Ok(());
     }
+    // Routine approval noise stays silent: only rejections and errors page
+    // the caller. The watermark is already claimed above, so an all-approved
+    // batch never redrains.
+    if specs
+        .iter()
+        .all(|spec| spec.review_state == SpecReviewState::Approved)
+    {
+        return Ok(());
+    }
     let prompt = format_review_message(&specs);
     // The merged-delivery origin line names the reviewed graph (FR3), so the
     // send carries the drained specs' graph id; empty when they have none.

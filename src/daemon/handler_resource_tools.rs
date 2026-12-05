@@ -62,7 +62,7 @@ pub(crate) static SPEC_EDIT: ToolSpec = ToolSpec {
         ActionSpec {
             name: "create",
             required: &["name", "description"],
-            optional: &["workdir", "spec_type", "spec_scope", "intent"],
+            optional: &["workdir", "spec_type", "spec_scope", "intent", "queue_id"],
         },
         ActionSpec {
             name: "update",
@@ -502,9 +502,9 @@ impl TaskTriggerHandler {
         name = "spec_edit",
         description = "Create, change, delete, and administratively transition specs, and write spec notes. Pass `action` plus the parameters listed for it. \
         Actions (required params; optional params): \
-        `create` (required: name, description; optional: workdir, spec_type, spec_scope, intent) — create a standalone spec. `intent` is a short (max 500 characters) human-approved sentence of what the spec must achieve. \
+        `create` (required: name, description; optional: workdir, spec_type, spec_scope, intent, queue_id) — create a standalone spec. `intent` is a short (max 500 characters) human-approved sentence of what the spec must achieve. `queue_id` auto-enqueues the spec into that queue: immediately while spec review is inactive, or once its review is `approved` while active. \
         `update` (required: spec_id; optional: name, description, workdir, spec_type, spec_scope, intent) — update a spec's name, description, workdir tag, and/or intent. \
-        While `spec_review.enabled` is true, create and update refuse a spec whose intent is empty; while it is off, intent stays optional. \
+        While spec review is active (`spec_review.enabled` on with a `crew` or `platform` configured), create and update refuse a spec whose intent is empty; while it is inactive, intent stays optional. \
         `delete` (required: spec_id; optional: none) — delete a standalone spec; refused while it is bound to a graph. \
         `set_status` (required: spec_id, status, reason; optional: none) — administratively complete, skip, or reopen a standalone spec. \
         `note_write` (required: body; optional: run_id, spec_id) — write or replace the caller's note; pass exactly one of run_id (your note) or spec_id (the operator note). `spec_id` is for the operator; a node agent must pass `run_id`."
@@ -728,7 +728,7 @@ impl TaskTriggerHandler {
         `list` (required: none; optional: group) — list every setting with its group, kind, default, effective value, source, apply mode and status. \
         `set` (required: key, value; optional: none) — change one setting; validated against its type and range first, and nothing is written if it is refused. \
         `reset` (required: key; optional: none) — reset one setting to its registry default. \
-        The built-in adversarial spec review is configured here through spec_review.enabled (bool, default false), spec_review.platform, spec_review.model and spec_review.max_parallel (1-8, default 2), spec_review.timeout_seconds (30-1800, default 300); enabling it requires a platform from the platform registry whose platform/model pair is available in the roster."
+        The built-in adversarial spec review is configured here through spec_review.enabled (bool, default true), spec_review.crew, spec_review.platform, spec_review.model and spec_review.max_parallel (1-8, default 2), spec_review.timeout_seconds (30-1800, default 300); the review only runs while a reviewer (crew or platform) is configured, and enabling it requires a crew that exists or a platform from the platform registry whose platform/model pair is available in the roster."
     )]
     pub(crate) async fn config(
         &self,

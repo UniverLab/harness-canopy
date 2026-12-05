@@ -58,10 +58,12 @@ pub(crate) const MAX_SPEC_INTENT_CHARS: usize = 500;
 /// The refusal the spec mandates while `spec_review.enabled` is true.
 pub(crate) const INTENT_REQUIRED: &str = "intent is required while spec review is on: one human-approved sentence of what this spec must achieve";
 
-/// Whether the built-in spec review is switched on in the effective config.
+/// Whether the built-in spec review is active in the effective config:
+/// switched on *and* a reviewer (`crew` or `platform`) configured, so a
+/// fresh install with no reviewer is never blocked.
 pub(crate) fn spec_review_enabled() -> Result<bool, McpError> {
     let dir = crate::daemon::helpers::data_dir()?;
-    Ok(CanopyConfig::load(&dir).spec_review.enabled)
+    Ok(CanopyConfig::load(&dir).spec_review.is_active())
 }
 
 /// The effective review state for a spec: the owning graph's

@@ -284,6 +284,7 @@ pub fn config_value(config: &CanopyConfig, key: &str) -> Value {
         "ensemble_concurrency_cap" => Value::from(config.ensemble_concurrency_cap as i64),
         "spec_attempt_limit" => Value::from(config.spec_attempt_limit as i64),
         "spec_review.enabled" => Value::from(config.spec_review.enabled),
+        "spec_review.crew" => Value::from(config.spec_review.crew.clone()),
         "spec_review.platform" => Value::from(config.spec_review.platform.clone()),
         "spec_review.model" => Value::from(config.spec_review.model.clone()),
         "spec_review.max_parallel" => Value::from(config.spec_review.max_parallel as i64),

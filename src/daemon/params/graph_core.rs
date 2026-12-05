@@ -295,9 +295,13 @@ pub struct SpecCreateParams {
     /// scope was parsed from a conventional title.
     pub spec_scope: Option<String>,
     /// A short (max 500 characters) human-approved sentence of what this spec
-    /// must achieve. Optional while `spec_review.enabled` is false; required
-    /// while it is true.
+    /// must achieve. Optional while spec review is inactive; required
+    /// while it is active.
     pub intent: Option<String>,
+    /// Optional queue to auto-enqueue into: while spec review is active the
+    /// spec is appended once its review transitions to `approved` (never on
+    /// `rejected` or `error`); while inactive it is appended immediately.
+    pub queue_id: Option<String>,
 }
 
 #[derive(Debug, Serialize, Deserialize, schemars::JsonSchema)]
@@ -340,9 +344,9 @@ pub struct SpecUpdateParams {
     /// message.
     pub spec_scope: Option<Option<String>>,
     /// Set the short human-approved sentence of what this spec must achieve;
-    /// an empty string clears it. Omit to leave it unchanged. Required by
-    /// `spec_review.enabled`: an update that would leave the spec without an
-    /// intent is refused while the review is on.
+    /// an empty string clears it. Omit to leave it unchanged. Required while
+    /// spec review is active: an update that would leave the spec without an
+    /// intent is refused while the review is active.
     pub intent: Option<String>,
 }
 

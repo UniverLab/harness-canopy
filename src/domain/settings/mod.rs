@@ -544,8 +544,13 @@ mod tests {
     /// ways; an unparseable value leaves the file value alone.
     #[test]
     fn spec_review_enabled_env_override_wins_over_the_file() {
-        let mut config = CanopyConfig::default();
-        assert!(!config.spec_review.enabled);
+        let mut config = CanopyConfig {
+            spec_review: crate::domain::canopy_config::SpecReviewConfig {
+                enabled: false,
+                ..Default::default()
+            },
+            ..Default::default()
+        };
         apply_env_overrides(&mut config, &|k| {
             (k == ENV_SPEC_REVIEW_ENABLED).then(|| "true".to_string())
         });
@@ -555,13 +560,9 @@ mod tests {
             (k == ENV_SPEC_REVIEW_ENABLED).then(|| "1".to_string())
         }));
 
-        let mut config = CanopyConfig {
-            spec_review: crate::domain::canopy_config::SpecReviewConfig {
-                enabled: true,
-                ..Default::default()
-            },
-            ..Default::default()
-        };
+        // The registry default is on now: the override still wins downwards.
+        let mut config = CanopyConfig::default();
+        assert!(config.spec_review.enabled);
         apply_env_overrides(&mut config, &|k| {
             (k == ENV_SPEC_REVIEW_ENABLED).then(|| "off".to_string())
         });
@@ -571,7 +572,7 @@ mod tests {
         apply_env_overrides(&mut config, &|k| {
             (k == ENV_SPEC_REVIEW_ENABLED).then(|| "maybe".to_string())
         });
-        assert!(!config.spec_review.enabled);
+        assert!(config.spec_review.enabled);
         assert!(!env_override_applies("spec_review.enabled", &|k| {
             (k == ENV_SPEC_REVIEW_ENABLED).then(|| "maybe".to_string())
         }));

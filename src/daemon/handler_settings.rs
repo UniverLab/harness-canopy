@@ -145,16 +145,16 @@ fn apply_set(
 }
 
 /// Refuse a `spec_review.*` write that would leave `spec_review.enabled` true
-/// without a usable platform/model pair. The prospective values come from the
-/// parsed `value` for the key being written and from the file for the other
-/// three, so this covers both enabling the review and editing its platform or
-/// model while it is already on.
+/// without a usable reviewer (a `crew` or a platform/model pair). The
+/// prospective values come from the parsed `value` for the key being written
+/// and from the file for the others, so this covers both enabling the review
+/// and editing its reviewer while it is already on.
 ///
-/// Only the three keys that can change whether the pair is usable are checked
-/// — `enabled`, `platform` and `model`. A pair that later goes unavailable in
-/// the roster (quota, expiry) must not block unrelated config writes, nor a
-/// harmless `max_parallel` change, so an operator can still edit those while
-/// the review is on.
+/// Only the four keys that can change whether the reviewer is usable are
+/// checked — `enabled`, `crew`, `platform` and `model`. A pair that later
+/// goes unavailable in the roster (quota, expiry) must not block unrelated
+/// config writes, nor a harmless `max_parallel` change, so an operator can
+/// still edit those while the review is on.
 pub(crate) fn validate_spec_review_write(
     db: &Database,
     canopy_dir: &Path,
@@ -163,7 +163,7 @@ pub(crate) fn validate_spec_review_write(
 ) -> Result<()> {
     if !matches!(
         key,
-        "spec_review.enabled" | "spec_review.platform" | "spec_review.model"
+        "spec_review.enabled" | "spec_review.crew" | "spec_review.platform" | "spec_review.model"
     ) {
         return Ok(());
     }
@@ -181,6 +181,17 @@ pub(crate) fn validate_spec_review_write(
     {
         return Ok(());
     }
+    let crew = prospective("spec_review.crew")
+        .as_str()
+        .unwrap_or("")
+        .trim()
+        .to_string();
+    if !crew.is_empty() {
+        if db.crew_get(&crew)?.is_none() {
+            bail!("spec_review.crew '{crew}' not found. Create it with `crew create` first.");
+        }
+        return Ok(());
+    }
     let platform = prospective("spec_review.platform")
         .as_str()
         .unwrap_or("")
@@ -188,8 +199,8 @@ pub(crate) fn validate_spec_review_write(
         .to_string();
     if platform.is_empty() {
         bail!(
-            "spec_review.enabled cannot be on: spec_review.platform is empty; set it to a \
-             platform from the registry first"
+            "spec_review.enabled cannot be on: spec_review.crew is empty and spec_review.platform is empty; \
+             set a crew with `crew create` or a platform from the registry first"
         );
     }
     if !current.clis.iter().any(|cli| cli.name == platform) {
@@ -265,10 +276,52 @@ mod tests {
     }
 
     #[test]
+    fn spec_review_crew_must_exist_to_enable() {
+        let dir = TempDir::new().unwrap();
+        let db = test_db(&dir);
+        let error = apply_set(&db, dir.path(), "spec_review.crew", Some("ghost"))
+            .unwrap_err()
+            .to_string();
+        assert!(error.contains("ghost"), "{error}");
+        let error = apply_set(&db, dir.path(), "spec_review.enabled", Some("true"))
+            .unwrap_err()
+            .to_string();
+        assert!(error.contains("spec_review.crew"), "{error}");
+    }
+
+    #[test]
+    fn spec_review_crew_enables_review_without_a_platform() {
+        use crate::domain::crews::CrewMember;
+
+        let dir = TempDir::new().unwrap();
+        let db = test_db(&dir);
+        db.crew_create(
+            "team",
+            None,
+            &[CrewMember {
+                position: 0,
+                platform: "opencode".to_string(),
+                model: None,
+                model_ref: None,
+                timeout_minutes: None,
+                infra_retry_limit: None,
+                infra_crash_max_seconds: None,
+                infra_backoff_seconds: None,
+            }],
+        )
+        .unwrap();
+        apply_set(&db, dir.path(), "spec_review.crew", Some("team")).unwrap();
+        apply_set(&db, dir.path(), "spec_review.enabled", Some("true")).unwrap();
+    }
+
+    #[test]
     fn spec_review_platform_must_exist_in_the_platform_registry() {
         let dir = TempDir::new().unwrap();
         let db = test_db(&dir);
         write_platform(&dir, "opencode");
+        // Opt out first: with the default `enabled = true`, the reviewer
+        // write below would be validated immediately instead of at enable.
+        apply_set(&db, dir.path(), "spec_review.enabled", Some("false")).unwrap();
         apply_set(&db, dir.path(), "spec_review.platform", Some("ghost")).unwrap();
         let error = apply_set(&db, dir.path(), "spec_review.enabled", Some("true"))
             .unwrap_err()
@@ -283,6 +336,9 @@ mod tests {
         let db = test_db(&dir);
         write_platform(&dir, "opencode");
         mark_unavailable(&db, "opencode", None);
+        // Opt out first: with the default `enabled = true`, the reviewer
+        // write below would be validated immediately instead of at enable.
+        apply_set(&db, dir.path(), "spec_review.enabled", Some("false")).unwrap();
         apply_set(&db, dir.path(), "spec_review.platform", Some("opencode")).unwrap();
         let error = apply_set(&db, dir.path(), "spec_review.enabled", Some("true"))
             .unwrap_err()

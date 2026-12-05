@@ -139,7 +139,7 @@ fn set_spec_review_json(out: &mut serde_json::Value, lp: &Graph) {
         crate::daemon::helpers::data_dir().unwrap_or_else(|_| crate::domain::prompts::canopy_dir());
     let global = crate::domain::canopy_config::CanopyConfig::load(&dir)
         .spec_review
-        .enabled;
+        .is_active();
     out["spec_review_effective"] = serde_json::json!(lp.spec_review_mode.resolves_enabled(global));
 }
 

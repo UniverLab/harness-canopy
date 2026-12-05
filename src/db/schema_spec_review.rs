@@ -5,8 +5,9 @@ use super::Database;
 
 impl Database {
     /// Spec review: add `review_state`/`review_findings`/
-    /// `created_by_session`, and the per-session review-drain watermark table.
-    /// Pre-existing rows default to `approved` (created while review was off).
+    /// `created_by_session`/`review_queue_id`, and the per-session
+    /// review-drain watermark table. Pre-existing rows default to `approved`
+    /// (created while review was off).
     pub(in crate::db) fn migrate_spec_review_columns(conn: &Connection) -> Result<()> {
         for (column, ddl) in [
             (
@@ -20,6 +21,10 @@ impl Database {
             (
                 "created_by_session",
                 "ALTER TABLE graph_specs ADD COLUMN created_by_session TEXT",
+            ),
+            (
+                "review_queue_id",
+                "ALTER TABLE graph_specs ADD COLUMN review_queue_id TEXT",
             ),
         ] {
             let has: bool = conn

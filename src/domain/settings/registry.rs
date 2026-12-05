@@ -95,9 +95,18 @@ pub static REGISTRY: &[SettingDef] = &[
     SettingDef {
         key: "spec_review.enabled",
         kind: Kind::Bool,
-        default: DefaultValue::Literal("false"),
+        default: DefaultValue::Literal("true"),
         group: Group::GraphsEngine,
         description: "Run the built-in adversarial spec review; while on, spec_edit requires a non-empty intent.",
+        apply: Apply::NextRun,
+        wizard: false,
+    },
+    SettingDef {
+        key: "spec_review.crew",
+        kind: Kind::String,
+        default: DefaultValue::Literal("\"\""),
+        group: Group::GraphsEngine,
+        description: "Crew the spec review runs on; resolved per attempt with rotation on failures. Takes precedence over spec_review.platform.",
         apply: Apply::NextRun,
         wizard: false,
     },
@@ -651,7 +660,7 @@ mod tests {
 
     #[test]
     fn registry_has_one_entry_per_setting_and_they_are_unique() {
-        assert_eq!(REGISTRY.len(), 66);
+        assert_eq!(REGISTRY.len(), 67);
         for def in REGISTRY {
             assert_eq!(find(def.key).map(|d| d.key), Some(def.key));
         }

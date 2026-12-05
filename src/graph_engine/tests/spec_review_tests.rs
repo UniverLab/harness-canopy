@@ -4,6 +4,8 @@ use std::sync::{
 };
 
 use crate::db::Database;
+use crate::domain::canopy_config::SpecReviewConfig;
+use crate::domain::crews::CrewMember;
 use crate::domain::graphs::{
     Graph, GraphSpec, GraphSpecStatus, GraphStatus, SpecReviewFinding, SpecReviewState, SpecType,
 };
@@ -439,8 +441,19 @@ async fn three_parallel_specs_produce_one_message() {
         db.insert_graph_spec(&make_spec_for_session(id, name, Some("i"), "sess-a"))
             .unwrap();
     }
-    spec_review::set_review_runner_for_tests(Arc::new(|_, _, _| {
-        Box::pin(async { Ok(r#"{"verdict":"approved","findings":[]}"#.into()) })
+    // One rejection keeps the batch noisy so the failure-only drain still
+    // sends its single batched message.
+    spec_review::set_review_runner_for_tests(Arc::new(|_, _, prompt| {
+        Box::pin(async move {
+            if prompt.contains("Spec name: three") {
+                Ok(
+                    r#"{"verdict":"rejected","findings":[{"severity":"high","text":"nope"}]}"#
+                        .into(),
+                )
+            } else {
+                Ok(r#"{"verdict":"approved","findings":[]}"#.into())
+            }
+        })
     }));
     // Run all reviews concurrently via the worker path logic: claim+spawn
     // up to max_parallel, wait for completions, then drain remaining.
@@ -470,7 +483,7 @@ async fn three_parallel_specs_produce_one_message() {
     assert!(sends[0].prompt.contains("3 reviewed"));
     assert!(sends[0].prompt.contains("one -> approved"));
     assert!(sends[0].prompt.contains("two -> approved"));
-    assert!(sends[0].prompt.contains("three -> approved"));
+    assert!(sends[0].prompt.contains("three -> rejected"));
 }
 
 #[tokio::test]
@@ -485,8 +498,11 @@ async fn mid_drain_spec_joins_same_message() {
     db.insert_graph_spec(&make_spec_for_session("s2", "second", Some("i"), "sess-a"))
         .unwrap();
 
+    // Rejections keep the failure-only drain noisy for this batching test.
     spec_review::set_review_runner_for_tests(Arc::new(|_, _, _| {
-        Box::pin(async { Ok(r#"{"verdict":"approved","findings":[]}"#.into()) })
+        Box::pin(async {
+            Ok(r#"{"verdict":"rejected","findings":[{"severity":"high","text":"bad"}]}"#.into())
+        })
     }));
 
     // Complete s1 while s2 remains in_review: no drain fires because session
@@ -543,7 +559,9 @@ async fn two_sessions_get_one_message_each() {
     db.insert_graph_spec(&make_spec_for_session("s2", "b1", Some("i"), "sess-b"))
         .unwrap();
     spec_review::set_review_runner_for_tests(Arc::new(|_, _, _| {
-        Box::pin(async { Ok(r#"{"verdict":"approved","findings":[]}"#.into()) })
+        Box::pin(async {
+            Ok(r#"{"verdict":"rejected","findings":[{"severity":"high","text":"bad"}]}"#.into())
+        })
     }));
     process_all_sync(&db).await;
     spec_review::clear_review_runner_for_tests();
@@ -568,11 +586,14 @@ async fn dead_session_preserves_message() {
     insert_session(&db, "sess-dead", "/tmp/dead");
     db.insert_graph_spec(&make_spec_for_session("s1", "gone", Some("i"), "sess-dead"))
         .unwrap();
+    // Rejected so the failure-only drain still emits the dead-target send.
     // make session not live/dead by marking it finished/removed from active? delivery uses hub liveness;
     // simulate by removing session row so delivery treats as dead target? get_session_workdir may fail.
     // Keep row for workdir resolution but deliver against empty hub.
     spec_review::set_review_runner_for_tests(Arc::new(|_, _, _| {
-        Box::pin(async { Ok(r#"{"verdict":"approved","findings":[]}"#.into()) })
+        Box::pin(async {
+            Ok(r#"{"verdict":"rejected","findings":[{"severity":"high","text":"bad"}]}"#.into())
+        })
     }));
     process_all_sync(&db).await;
     spec_review::clear_review_runner_for_tests();
@@ -626,7 +647,9 @@ async fn reupdate_after_drain_opens_new_set_without_resending_old() {
     db.insert_graph_spec(&make_spec_for_session("s1", "first", Some("i"), "sess-a"))
         .unwrap();
     spec_review::set_review_runner_for_tests(Arc::new(|_, _, _| {
-        Box::pin(async { Ok(r#"{"verdict":"approved","findings":[]}"#.into()) })
+        Box::pin(async {
+            Ok(r#"{"verdict":"rejected","findings":[{"severity":"high","text":"bad"}]}"#.into())
+        })
     }));
     process_all_sync(&db).await;
     let sends = db
@@ -666,7 +689,8 @@ async fn drain_send_carries_the_specs_graph_id() {
     db.insert_graph(&sample_graph("g-9")).unwrap();
     let mut spec = make_spec_for_session("s9", "ninth", Some("i"), "sess-g");
     spec.graph_id = Some("g-9".to_string());
-    spec.review_state = SpecReviewState::Approved;
+    // Rejected: the failure-only drain stays silent on all-approved batches.
+    spec.review_state = SpecReviewState::Rejected;
     db.insert_graph_spec(&spec).unwrap();
 
     crate::graph_engine::spec_review_drain::drain_if_ready(&db, Some("sess-g"), None).unwrap();
@@ -803,4 +827,237 @@ async fn disabled_graph_skips_unapproved_refusal() {
         spec_review::bail_if_unqueued_specs_unapproved(&db, "gi").is_err(),
         "inherit graph with an unapproved spec must still bail while review is on"
     );
+}
+
+// ── crew reviewer, smart default, auto-enqueue, failure-only drain ──
+
+/// The review is inactive until a reviewer is configured: a fresh install
+/// (default `enabled = true`, no crew/platform) never blocks, and an
+/// explicit `enabled = false` always opts out.
+#[test]
+fn review_is_inactive_until_a_reviewer_is_configured() {
+    assert!(
+        !SpecReviewConfig::default().is_active(),
+        "fresh default must not block"
+    );
+    let crew_only = SpecReviewConfig {
+        crew: "team".to_string(),
+        ..SpecReviewConfig::default()
+    };
+    assert!(crew_only.is_active());
+    let platform_only = SpecReviewConfig {
+        platform: "stub".to_string(),
+        ..SpecReviewConfig::default()
+    };
+    assert!(platform_only.is_active());
+    let opted_out = SpecReviewConfig {
+        platform: "stub".to_string(),
+        enabled: false,
+        ..SpecReviewConfig::default()
+    };
+    assert!(!opted_out.is_active(), "enabled = false always opts out");
+}
+
+fn write_crew_config(home: &std::path::Path, crew: &str) {
+    let dir = home.join(".canopy");
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(
+        dir.join("config.toml"),
+        format!("[spec_review]\nenabled = true\ncrew = \"{crew}\"\nmax_parallel = 1\n"),
+    )
+    .unwrap();
+}
+
+fn crew_member(platform: &str) -> CrewMember {
+    CrewMember {
+        position: 0,
+        platform: platform.to_string(),
+        model: None,
+        model_ref: None,
+        timeout_minutes: None,
+        infra_retry_limit: None,
+        infra_crash_max_seconds: None,
+        infra_backoff_seconds: None,
+    }
+}
+
+fn make_queue(db: &Database, id: &str) {
+    db.insert_queue(&Queue {
+        id: id.to_string(),
+        name: id.to_string(),
+        created_at: chrono::Utc::now(),
+    })
+    .unwrap();
+}
+
+/// A crew reviewer resolves its pair per attempt and rotates to the next
+/// member when an attempt fails: the first runner failure on `pa` must be
+/// followed by a success on `pb`.
+#[tokio::test]
+async fn crew_reviewer_rotates_across_members_on_failure() {
+    let home = tempfile::tempdir().unwrap();
+    let _home = HomeGuard::set(home.path());
+    write_crew_config(home.path(), "team");
+    let (_dir, db) = test_db();
+    db.crew_create("team", None, &[crew_member("pa"), crew_member("pb")])
+        .unwrap();
+    db.insert_graph_spec(&make_spec("s1", "a", Some("i")))
+        .unwrap();
+    let seen = Arc::new(std::sync::Mutex::new(Vec::new()));
+    let seen2 = Arc::clone(&seen);
+    spec_review::set_review_runner_for_tests(Arc::new(move |platform, _model, _prompt| {
+        let seen = seen2.clone();
+        Box::pin(async move {
+            seen.lock().unwrap().push(platform.clone());
+            if platform == "pa" {
+                Err(anyhow::Error::msg("quota on pa"))
+            } else {
+                Ok(r#"{"verdict":"approved","findings":[]}"#.to_string())
+            }
+        })
+    }));
+    let spec = db.get_graph_spec("s1").unwrap().unwrap();
+    spec_review::review_one(Arc::clone(&db), spec)
+        .await
+        .unwrap();
+    spec_review::clear_review_runner_for_tests();
+    assert_eq!(*seen.lock().unwrap(), vec!["pa", "pb"]);
+    assert_eq!(
+        db.get_graph_spec("s1").unwrap().unwrap().review_state,
+        SpecReviewState::Approved
+    );
+}
+
+/// A missing crew cannot resolve a pair: the spec lands in `review_error`
+/// naming the crew instead of hanging.
+#[tokio::test]
+async fn missing_crew_records_a_review_error() {
+    let home = tempfile::tempdir().unwrap();
+    let _home = HomeGuard::set(home.path());
+    write_crew_config(home.path(), "ghost");
+    let (_dir, db) = test_db();
+    db.insert_graph_spec(&make_spec("s1", "a", Some("i")))
+        .unwrap();
+    spec_review::set_review_runner_for_tests(Arc::new(|_, _, _| {
+        Box::pin(async { Ok(r#"{"verdict":"approved","findings":[]}"#.into()) })
+    }));
+    let spec = db.get_graph_spec("s1").unwrap().unwrap();
+    spec_review::review_one(Arc::clone(&db), spec)
+        .await
+        .unwrap();
+    spec_review::clear_review_runner_for_tests();
+    let stored = db.get_graph_spec("s1").unwrap().unwrap();
+    assert_eq!(stored.review_state, SpecReviewState::ReviewError);
+    let text = serde_json::to_string(&stored.review_findings).unwrap();
+    assert!(text.contains("ghost"), "{text}");
+}
+
+/// The stored auto-enqueue target round-trips and clears on take.
+#[test]
+fn review_queue_target_roundtrips_and_clears() {
+    let (_dir, db) = test_db();
+    db.insert_graph_spec(&make_spec("s1", "a", Some("i")))
+        .unwrap();
+    assert_eq!(db.take_spec_review_queue("s1").unwrap(), None);
+    db.set_spec_review_queue("s1", "q1").unwrap();
+    assert_eq!(
+        db.take_spec_review_queue("s1").unwrap(),
+        Some("q1".to_string())
+    );
+    assert_eq!(db.take_spec_review_queue("s1").unwrap(), None);
+}
+
+/// An approved spec with a stored queue target joins that queue.
+#[tokio::test]
+async fn approved_spec_with_queue_target_joins_queue() {
+    let home = tempfile::tempdir().unwrap();
+    let _home = HomeGuard::set(home.path());
+    write_config(home.path(), true, 1);
+    let (_dir, db) = test_db();
+    make_queue(&db, "q1");
+    db.insert_graph_spec(&make_spec("s1", "a", Some("i")))
+        .unwrap();
+    db.set_spec_review_queue("s1", "q1").unwrap();
+    spec_review::set_review_runner_for_tests(Arc::new(|_, _, _| {
+        Box::pin(async { Ok(r#"{"verdict":"approved","findings":[]}"#.into()) })
+    }));
+    process_all_sync(&db).await;
+    spec_review::clear_review_runner_for_tests();
+    let stored = db.get_graph_spec("s1").unwrap().unwrap();
+    assert_eq!(stored.review_state, SpecReviewState::Approved);
+    assert!(db.queue_has_member("q1", "s1").unwrap());
+    assert_eq!(db.take_spec_review_queue("s1").unwrap(), None);
+}
+
+/// A rejected spec with a stored queue target stays out of the queue.
+#[tokio::test]
+async fn rejected_spec_with_queue_target_stays_out() {
+    let home = tempfile::tempdir().unwrap();
+    let _home = HomeGuard::set(home.path());
+    write_config(home.path(), true, 1);
+    let (_dir, db) = test_db();
+    make_queue(&db, "q1");
+    db.insert_graph_spec(&make_spec("s1", "a", Some("i")))
+        .unwrap();
+    db.set_spec_review_queue("s1", "q1").unwrap();
+    spec_review::set_review_runner_for_tests(Arc::new(|_, _, _| {
+        Box::pin(async {
+            Ok(r#"{"verdict":"rejected","findings":[{"severity":"high","text":"bad"}]}"#.into())
+        })
+    }));
+    process_all_sync(&db).await;
+    spec_review::clear_review_runner_for_tests();
+    let stored = db.get_graph_spec("s1").unwrap().unwrap();
+    assert_eq!(stored.review_state, SpecReviewState::Rejected);
+    assert!(!db.queue_has_member("q1", "s1").unwrap());
+}
+
+/// An all-approved batch drains silently: routine approval noise never
+/// pages the session.
+#[tokio::test]
+async fn all_approved_batch_stays_silent() {
+    let home = tempfile::tempdir().unwrap();
+    let _home = HomeGuard::set(home.path());
+    write_config(home.path(), true, 2);
+    let (_dir, db) = test_db();
+    insert_session(&db, "sess-quiet", "/tmp/quiet");
+    for id in ["s1", "s2"] {
+        db.insert_graph_spec(&make_spec_for_session(id, id, Some("i"), "sess-quiet"))
+            .unwrap();
+    }
+    spec_review::set_review_runner_for_tests(Arc::new(|_, _, _| {
+        Box::pin(async { Ok(r#"{"verdict":"approved","findings":[]}"#.into()) })
+    }));
+    process_all_sync(&db).await;
+    spec_review::clear_review_runner_for_tests();
+    assert!(
+        db.list_pending_scheduled_prompts_for_session("sess-quiet")
+            .unwrap()
+            .is_empty(),
+        "all-approved batches send nothing"
+    );
+}
+
+/// A batch with a review error still pages the session.
+#[tokio::test]
+async fn review_error_batch_sends() {
+    let home = tempfile::tempdir().unwrap();
+    let _home = HomeGuard::set(home.path());
+    write_config(home.path(), true, 1);
+    let (_dir, db) = test_db();
+    insert_session(&db, "sess-err", "/tmp/err");
+    db.insert_graph_spec(&make_spec_for_session("s1", "bad", Some("i"), "sess-err"))
+        .unwrap();
+    spec_review::set_review_runner_for_tests(Arc::new(|_, _, _| {
+        Box::pin(async move { Err(anyhow::Error::msg("reviewer down")) })
+    }));
+    process_all_sync(&db).await;
+    spec_review::clear_review_runner_for_tests();
+    let stored = db.get_graph_spec("s1").unwrap().unwrap();
+    assert_eq!(stored.review_state, SpecReviewState::ReviewError);
+    let sends = db
+        .list_pending_scheduled_prompts_for_session("sess-err")
+        .unwrap();
+    assert_eq!(sends.len(), 1);
+    assert!(sends[0].prompt.contains("1 errors"), "{}", sends[0].prompt);
 }

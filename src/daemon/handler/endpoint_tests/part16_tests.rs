@@ -450,6 +450,7 @@ async fn spec_get_returns_the_list_row_with_its_description() {
             workdir: None,
             spec_type: None,
             spec_scope: None,
+            queue_id: None,
         }),
     )
     .await
@@ -520,6 +521,7 @@ async fn spec_operator_note_round_trip() {
             workdir: None,
             spec_type: None,
             spec_scope: None,
+            queue_id: None,
         }),
     )
     .await
@@ -580,6 +582,7 @@ async fn queue_round_trip() {
                 workdir: None,
                 spec_type: None,
                 spec_scope: None,
+                queue_id: None,
             }),
         )
         .await
@@ -907,9 +910,13 @@ async fn crew_round_trip() {
 fn write_review_config(home: &std::path::Path, enabled: bool) {
     let canopy = home.join(".canopy");
     std::fs::create_dir_all(&canopy).unwrap();
+    // A stub reviewer makes "on" actually active: the review stays inactive
+    // until a crew or platform is configured, even with enabled = true.
     std::fs::write(
         canopy.join("config.toml"),
-        format!("[spec_review]\nenabled = {enabled}\n"),
+        format!(
+            "[[clis]]\nname = \"stub\"\nbinary = \"stub\"\n\n[spec_review]\nenabled = {enabled}\nplatform = \"stub\"\nmodel = \"m\"\nmax_parallel = 1\n"
+        ),
     )
     .unwrap();
 }
@@ -922,6 +929,7 @@ fn reviewed_spec(name: &str, intent: Option<&str>) -> SpecCreateParams {
         workdir: None,
         spec_type: None,
         spec_scope: None,
+        queue_id: None,
     }
 }
 

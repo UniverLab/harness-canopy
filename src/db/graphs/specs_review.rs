@@ -146,6 +146,47 @@ impl Database {
         Ok(count.max(0) as usize)
     }
 
+    /// Persist the auto-enqueue target for a spec awaiting review
+    /// (`spec_edit create` with `queue_id` while the review is active). Read
+    /// back and cleared by [`Database::take_spec_review_queue`] when the
+    /// verdict lands.
+    pub fn set_spec_review_queue(&self, spec_id: &str, queue_id: &str) -> Result<bool> {
+        let conn = self
+            .conn
+            .lock()
+            .map_err(|e| anyhow!("Lock poisoned: {}", e))?;
+        let rows = conn.execute(
+            "UPDATE graph_specs SET review_queue_id = ?1, updated_at = ?3 WHERE id = ?2",
+            params![queue_id, spec_id, Utc::now().timestamp_millis()],
+        )?;
+        Ok(rows > 0)
+    }
+
+    /// Read and clear the auto-enqueue target stored by
+    /// [`Database::set_spec_review_queue`]. `None` means no target was
+    /// stored (a create without `queue_id`, or an already-consumed verdict).
+    pub fn take_spec_review_queue(&self, spec_id: &str) -> Result<Option<String>> {
+        let conn = self
+            .conn
+            .lock()
+            .map_err(|e| anyhow!("Lock poisoned: {}", e))?;
+        let queue_id: Option<String> = conn
+            .query_row(
+                "SELECT review_queue_id FROM graph_specs WHERE id = ?1",
+                params![spec_id],
+                |row| row.get(0),
+            )
+            .optional()?
+            .flatten();
+        if queue_id.is_some() {
+            conn.execute(
+                "UPDATE graph_specs SET review_queue_id = NULL WHERE id = ?1",
+                params![spec_id],
+            )?;
+        }
+        Ok(queue_id)
+    }
+
     pub fn set_spec_review_result(
         &self,
         spec_id: &str,

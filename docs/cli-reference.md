@@ -1063,8 +1063,9 @@ it came from. **Apply** says when a change takes effect: `applied` (at once),
 | `scheduler.delivery_merge_window_s` | 60 | 0–300 s | next run | Seconds a due scheduled send waits for later sends to the same session so they arrive as one message (`0` disables merging) |
 | `scheduler.max_hold_s` | 600 | 0–86400 s | next run | Seconds a held send may wait from the session's last keystroke before it is delivered anyway; a fresh keystroke restarts the count (`0` disables the cap) |
 | `spec_attempt_limit` | 3 | 1–20 | restart the daemon | Separate graph executions a spec may fail with a verdict before it is blocked |
-| `spec_review.enabled` | `false` | bool | next run | Switch on the built-in adversarial spec review; while on, `spec_edit` requires a non-empty `intent` (`CANOPY_SPEC_REVIEW_ENABLED=true/false`) |
-| `spec_review.platform` | empty | — | next run | Platform the spec review uses; enabling the review requires a platform from the platform registry |
+| `spec_review.enabled` | `true` | bool | next run | Switch on the built-in adversarial spec review; while active, `spec_edit` requires a non-empty `intent` (`CANOPY_SPEC_REVIEW_ENABLED=true/false`) |
+| `spec_review.crew` | empty | — | next run | Crew the spec review runs on; resolved per attempt with rotation on failures, takes precedence over `spec_review.platform` |
+| `spec_review.platform` | empty | — | next run | Platform the spec review uses; enabling the review requires a crew that exists or a platform from the platform registry |
 | `spec_review.model` | empty | — | next run | Model the spec review uses; empty takes the platform-wide roster entry |
 | `spec_review.max_parallel` | 2 | 1–8 | next run | Spec reviews that may run at once |
 | `spec_review.timeout_seconds` | 300 | 30-1800 s | next run | Seconds a spec review run may take; bounds one review, not a probe |
@@ -1109,25 +1110,33 @@ submitted or cleared; `scheduler.max_hold_s` caps that hold from the
 session's last keystroke, and `scheduled_prompts list` shows a held send
 as `| held:<Ns>`.
 
-`spec_review.*` configures the built-in adversarial spec review, off by
-default. Enabling it is refused while `spec_review.platform` is empty, names
+`spec_review.*` configures the built-in adversarial spec review, on by
+default but inactive until a reviewer is configured (`spec_review.crew` or
+`spec_review.platform`): while inactive, nothing about spec creation changes
+and `intent` stays optional. Opt out with `spec_review.enabled = false`.
+Enabling it is refused while neither reviewer is configured, while
+`spec_review.crew` names a missing crew, while the platform names
 a platform missing from the platform registry (`canopy registry refresh` or
 `harness` `refresh_registry` updates it), or its platform/model pair is
 unavailable in the roster; an empty `spec_review.model` means that platform's
-roster-wide entry. While the review is on, `spec_edit` `create` refuses a
+roster-wide entry. While the review is active, `spec_edit` `create` refuses a
 spec whose `intent` is empty and `spec_edit` `update` refuses one that would
 leave the spec without an intent; otherwise the `intent` stays optional and
 is capped at 500 characters. A pair that becomes unavailable after the review
-is on does not block writes to other settings. When the review is on, each
+is on does not block writes to other settings. When the review is active, each
 spec carries `review_state` (`unreviewed`, `in_review`, `approved`,
 `rejected`, `review_error`) and `review_findings` (`[{severity, text}]`).
 The reviewer is a universal quality gate and reports only an approval verdict
 and findings. Only approved specs can run; value routers can read `spec_type`,
-`spec_scope` or `previous_output`. When the validation queue for
+`spec_scope` or `previous_output`. `spec_edit` `create` accepts an optional
+`queue_id`: while the review is active the spec is appended to that queue
+once its review turns `approved` (never on `rejected` or `review_error`),
+and while inactive it is appended immediately. When the validation queue for
 a session drains — none of that session's specs still `unreviewed` or
-`in_review` — the session that created them receives exactly one message
-summarizing the verdict and findings of every spec reviewed since the last
-drain; specs with no recorded session produce no message. A review
+`in_review` — the session that created them receives exactly one message,
+but only if at least one drained spec ended `rejected` or `review_error`;
+an all-`approved` batch stays silent. Specs with no recorded session produce
+no message. A review
 that runs longer than `spec_review.timeout_seconds` ends in `review_error`,
 and the error names the limit it hit so the operator knows which setting
 to raise. Each graph can override the global switch with its own

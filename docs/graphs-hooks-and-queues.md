@@ -159,7 +159,7 @@ a workdir for filtering:
 |---|---|
 | `spec` `list` | List specs (filterable by workdir, status), each with its `intent` |
 | `spec` `get` | One spec with its full description and `intent` |
-| `spec_edit` `create` | Create a standalone spec, optionally with an `intent` |
+| `spec_edit` `create` | Create a standalone spec, optionally with an `intent` and a `queue_id` to auto-enqueue into |
 | `spec_edit` `update` | Update a spec's name, description, workdir tag, or `intent`. A conventional name is parsed like `create` (subject stored alone), and setting or changing the workdir of an unbound, never-run spec re-codes it from the new workdir's counter |
 | `spec_edit` `delete` | Delete an unbound spec |
 | `spec_edit` `set_status` | Admin transition: complete, skip, or reopen a standalone spec |
@@ -169,11 +169,17 @@ a workdir for filtering:
 500 characters, of what it must achieve. `spec_edit` `create` accepts it,
 `spec_edit` `update` sets it (an empty string clears it), and `spec`
 `list`/`get` return it as `null` when unset. It is optional until
-`spec_review.enabled` is switched on
-([Settings reference](cli-reference.md#settings-reference)): then a create, or
+spec review is active (`spec_review.enabled` on with a `crew` or `platform`
+configured, default on;
+[Settings reference](cli-reference.md#settings-reference)): then a create, or
 an update that would leave the spec without an intent, is refused with
 `intent is required while spec review is on: one human-approved sentence of
-what this spec must achieve`.
+what this spec must achieve`. `spec_edit` `create` also accepts a `queue_id`:
+while review is active the spec joins that queue once its review turns
+`approved` (never on `rejected` or `review_error`); while inactive it joins
+immediately. When the validation queue for a session drains, the session
+receives exactly one message only if at least one drained spec ended
+`rejected` or `review_error` — all-`approved` batches stay silent.
 
 **Per-graph override.** Each graph carries a `spec_review_mode`: `inherit`
 (the default, following the global `spec_review.enabled`), `enabled`
