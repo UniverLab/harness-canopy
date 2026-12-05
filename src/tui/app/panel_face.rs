@@ -689,6 +689,7 @@ mod tests {
             allow_dirty_start: false,
             infra_node_id: None,
             require_spec_type: false,
+            spec_review_mode: Default::default(),
             enabled: true,
             enable_at: None,
             expires_at: None,

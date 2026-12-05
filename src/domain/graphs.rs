@@ -17,7 +17,9 @@ pub mod ideas;
 mod statuses;
 mod topology;
 
-pub use crate::domain::spec_review::{SpecReviewFinding, SpecReviewState, SpecReviewTier};
+pub use crate::domain::spec_review::{
+    GraphSpecReviewMode, SpecReviewFinding, SpecReviewState, SpecReviewTier,
+};
 pub use crew::{
     group_graph_crew_rows, summarize_graph_crew_rows, CrewRowKind, GraphCrewGroup, GraphCrewRow,
     GraphCrewSummary,
@@ -157,6 +159,11 @@ pub struct Graph {
     /// graph.
     #[serde(default = "default_graph_enabled")]
     pub enabled: bool,
+    /// Per-graph override for the global `spec_review.enabled` switch:
+    /// `inherit` (default) follows the global setting, `enabled`/`disabled`
+    /// opt this graph in or out regardless of it.
+    #[serde(default)]
+    pub spec_review_mode: GraphSpecReviewMode,
     /// One-shot enable schedule for a disabled trigger graph. When set and
     /// `enabled` is `false`, the scheduler enables the graph (clearing this
     /// field) once the time is reached, mirroring `Agent::enable_at`.

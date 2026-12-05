@@ -175,6 +175,25 @@ an update that would leave the spec without an intent, is refused with
 `intent is required while spec review is on: one human-approved sentence of
 what this spec must achieve`.
 
+**Per-graph override.** Each graph carries a `spec_review_mode`: `inherit`
+(the default, following the global `spec_review.enabled`), `enabled`
+(always review this graph's specs, even while the global switch is off), or
+`disabled` (never review them, even while the global switch is on). Set it
+with `graph_edit` `create`/`update` (`spec_review_mode`), and read it back
+from `graph` `get`/`list` (`spec_review_mode` plus `spec_review_effective`,
+the mode resolved against the current global switch) or `canopy graph info`
+(`Spec review: <mode> (effective: on|off)`, shown only when the mode is not
+`inherit`). Export omits the mode when it is `inherit`; import restores it
+(missing means `inherit`). Attaching a spec to a `disabled` graph approves
+it immediately without waking the reviewer, and updating one there never
+requires `intent`; attaching to an `enabled` graph queues review even while
+the global switch is off. Turning the global switch off approves pending
+specs on `inherit`/`disabled` graphs but leaves specs bound to `enabled`
+graphs untouched. A `disabled` graph also runs queue members without the
+review-state gate. The `CANOPY_SPEC_REVIEW_ENABLED` environment variable
+overrides the global `spec_review.enabled` switch the same way the other
+`CANOPY_*` settings overrides do.
+
 Spec bodies are written in the tagged `<spec>` format — all seven canonical
 section tags (`<objective>`, `<functional_requirements>`,
 `<non_functional_requirements>`, `<constraints>`, `<guidelines>`, `<in_scope>`,

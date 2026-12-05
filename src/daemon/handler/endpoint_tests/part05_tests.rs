@@ -1101,6 +1101,7 @@ async fn graph_get_running_with_scheduled_resume_does_not_warn() {
         paused_by_reconciliation: false,
         allow_dirty_start: false,
         require_spec_type: false,
+        spec_review_mode: Default::default(),
         infra_node_id: None,
         id: uuid::Uuid::new_v4().to_string(),
         name: "Test Graph".to_string(),

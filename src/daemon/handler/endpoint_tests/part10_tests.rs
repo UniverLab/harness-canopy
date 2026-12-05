@@ -1056,6 +1056,7 @@ async fn resolve_graph_id_by_prefix_tests() {
         paused_by_reconciliation: false,
         allow_dirty_start: false,
         require_spec_type: false,
+        spec_review_mode: Default::default(),
         infra_node_id: None,
         enabled: true,
         enable_at: None,

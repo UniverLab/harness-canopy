@@ -295,9 +295,11 @@ impl GraphEngine {
         queue_id: &str,
         completed_specs: &mut Vec<(String, String)>,
     ) -> Result<DispatchFlow> {
-        crate::graph_engine::spec_review::warn_queue_dispatch_review_gates(
-            &self.db, graph_id, queue_id,
-        )?;
+        if ctx.lp.spec_review_mode != GraphSpecReviewMode::Disabled {
+            crate::graph_engine::spec_review::warn_queue_dispatch_review_gates(
+                &self.db, graph_id, queue_id,
+            )?;
+        }
         // Members still `running` at dispatch start — besides the
         // directed spec — are strays of a stale or inherited state.
         // The directed resume resets them to `Pending` and defers
@@ -305,21 +307,14 @@ impl GraphEngine {
         // dispatch instead of running them right after the directed
         // spec.
         let stray_specs = self.stray_running_member_ids(ctx, queue_id)?;
-        if self
+        let resumed = self
             .run_resumed_queue_spec(ctx, queue_id, completed_specs, &stray_specs)
-            .await?
-            == DispatchFlow::Stop
-        {
+            .await?;
+        if resumed == DispatchFlow::Stop {
             return Ok(DispatchFlow::Stop);
         }
-        if self
-            .run_queue_pick_loop(ctx, queue_id, completed_specs, &stray_specs)
-            .await?
-            == DispatchFlow::Stop
-        {
-            return Ok(DispatchFlow::Stop);
-        }
-        Ok(DispatchFlow::Continue)
+        self.run_queue_pick_loop(ctx, queue_id, completed_specs, &stray_specs)
+            .await
     }
 
     pub(crate) async fn run_resumed_queue_spec(
@@ -427,7 +422,12 @@ impl GraphEngine {
             if self.is_paused(ctx.graph_id)? {
                 return Ok(DispatchFlow::Stop);
             }
-            let Some(spec_id) = self.db.queue_next_pending_spec_id(queue_id)? else {
+            let Some(spec_id) = (if ctx.lp.spec_review_mode == GraphSpecReviewMode::Disabled {
+                self.db
+                    .queue_next_pending_spec_id_without_review_gate(queue_id)?
+            } else {
+                self.db.queue_next_pending_spec_id(queue_id)?
+            }) else {
                 break;
             };
             if deferred.contains(&spec_id) {

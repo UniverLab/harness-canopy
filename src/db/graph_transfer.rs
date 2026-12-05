@@ -367,6 +367,7 @@ mod tests {
             active_run_queue_id: None,
             hooks: std::collections::BTreeMap::new(),
             require_spec_type: false,
+            spec_review_mode: Default::default(),
             enabled: true,
             enable_at: None,
             expires_at: None,
@@ -406,6 +407,7 @@ mod tests {
             enabled: true,
             enable_at: None,
             expires_at: None,
+            spec_review_mode: Default::default(),
         }
     }
 
@@ -519,6 +521,7 @@ mod tests {
             enabled: true,
             enable_at: None,
             expires_at: None,
+            spec_review_mode: Default::default(),
         };
         let lp = draft_graph("graph-1", "ensemble-graph", "/tmp/project");
         let plan = build_import_plan(&document, &lp.id).unwrap();
@@ -613,6 +616,7 @@ mod tests {
             enabled: true,
             enable_at: None,
             expires_at: None,
+            spec_review_mode: Default::default(),
         };
         let lp = draft_graph("graph-1", "mutex-graph", "/tmp/project");
         let plan = build_import_plan(&document, &lp.id).unwrap();
@@ -667,6 +671,7 @@ mod tests {
             enabled: true,
             enable_at: None,
             expires_at: None,
+            spec_review_mode: Default::default(),
         };
         let mut lp = draft_graph("graph-1", "infra-graph", "/tmp/project");
         let plan = build_import_plan(&document, &lp.id).unwrap();
@@ -771,6 +776,7 @@ mod tests {
             enabled: true,
             enable_at: None,
             expires_at: None,
+            spec_review_mode: Default::default(),
         };
         let lp = draft_graph("graph-1", "kinds-graph", "/tmp/project");
         let plan = build_import_plan(&document, &lp.id).unwrap();
@@ -873,6 +879,7 @@ mod tests {
             enabled: true,
             enable_at: None,
             expires_at: None,
+            spec_review_mode: Default::default(),
         };
         let lp = draft_graph("graph-1", "cb71-committer", "/tmp/project");
         let plan = build_import_plan(&document, &lp.id).unwrap();
@@ -1058,6 +1065,7 @@ mod tests {
             enabled: true,
             enable_at: None,
             expires_at: None,
+            spec_review_mode: Default::default(),
         };
         let lp = draft_graph("graph-1", "cb62-full", "/tmp/project");
         let plan = build_import_plan(&doc, &lp.id).unwrap();
@@ -1226,6 +1234,7 @@ mod tests {
             enabled: true,
             enable_at: None,
             expires_at: None,
+            spec_review_mode: Default::default(),
         }
     }
 

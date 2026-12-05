@@ -21,6 +21,7 @@ fn insert_second_graph(
         allow_dirty_start: false,
         infra_node_id: None,
         require_spec_type: false,
+        spec_review_mode: Default::default(),
         id: graph_id.clone(),
         name: format!("Graph {tag}"),
         description: None,

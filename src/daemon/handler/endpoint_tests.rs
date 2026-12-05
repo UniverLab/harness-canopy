@@ -221,6 +221,7 @@ async fn build_simple_graph(
             infra_node_id: None,
             allow_dirty_start: false,
             require_spec_type: false,
+            spec_review_mode: Default::default(),
             enabled: true,
             enable_at: None,
             expires_at: None,
@@ -431,6 +432,7 @@ fn insert_test_graph(db: &Database, workdir: &std::path::Path) -> Graph {
         paused_by_reconciliation: false,
         allow_dirty_start: false,
         require_spec_type: false,
+        spec_review_mode: Default::default(),
         infra_node_id: None,
         id: uuid::Uuid::new_v4().to_string(),
         name: "Test Graph".to_string(),
@@ -1167,6 +1169,7 @@ async fn build_crew_ensemble(
             infra_node_id: None,
             allow_dirty_start: false,
             require_spec_type: false,
+            spec_review_mode: Default::default(),
             enabled: true,
             enable_at: None,
             expires_at: None,
@@ -1264,6 +1267,7 @@ async fn build_literal_ensemble(
             infra_node_id: None,
             allow_dirty_start: false,
             require_spec_type: false,
+            spec_review_mode: Default::default(),
             enabled: true,
             enable_at: None,
             expires_at: None,
@@ -1414,3 +1418,4 @@ mod part22_tests;
 mod part23_tests;
 mod part24_tests;
 mod part25_tests;
+mod part26_tests;

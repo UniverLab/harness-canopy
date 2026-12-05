@@ -1647,6 +1647,7 @@ mod tests {
             active_run_queue_id: None,
             hooks,
             require_spec_type: false,
+            spec_review_mode: Default::default(),
             enabled: true,
             enable_at: None,
             expires_at: None,

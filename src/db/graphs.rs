@@ -9,8 +9,8 @@ use crate::db::Database;
 use crate::domain::graphs::{
     ArchiveGraphOutcome, Graph, GraphCompletionHook, GraphCompletionHookRun, GraphDetails,
     GraphEdge, GraphEdgeCondition, GraphHookEvent, GraphNode, GraphNodeKind, GraphNodeRun,
-    GraphResetOutcome, GraphRunStatus, GraphSpec, GraphSpecDetails, GraphSpecStatus, GraphStatus,
-    SpecAdminStatusOutcome, SpecType,
+    GraphResetOutcome, GraphRunStatus, GraphSpec, GraphSpecDetails, GraphSpecReviewMode,
+    GraphSpecStatus, GraphStatus, SpecAdminStatusOutcome, SpecType,
 };
 use crate::domain::models::Trigger;
 
@@ -187,6 +187,9 @@ fn map_graph_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<Graph> {
             .get::<_, Option<i64>>(24)?
             .map(from_timestamp)
             .transpose()?,
+        spec_review_mode: crate::domain::spec_review::GraphSpecReviewMode::from_str(
+            row.get::<_, String>(25)?.as_str(),
+        ),
     })
 }
 
@@ -510,6 +513,7 @@ mod tests {
             active_run_queue_id: None,
             hooks: BTreeMap::new(),
             require_spec_type: false,
+            spec_review_mode: Default::default(),
             enabled: true,
             enable_at: None,
             expires_at: None,
@@ -1129,6 +1133,7 @@ mod tests {
             active_run_queue_id: None,
             hooks: BTreeMap::new(),
             require_spec_type: false,
+            spec_review_mode: Default::default(),
             enabled: true,
             enable_at: None,
             expires_at: None,

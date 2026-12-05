@@ -275,7 +275,8 @@ const BASE_SCHEMA_BATCHES: &[&str] = &[
                 hooks TEXT,
                 enabled INTEGER NOT NULL DEFAULT 1,
                 enable_at INTEGER,
-                expires_at INTEGER
+                expires_at INTEGER,
+                spec_review_mode TEXT NOT NULL DEFAULT 'inherit'
             );
 
             CREATE INDEX IF NOT EXISTS idx_graphs_workdir_created
@@ -678,6 +679,7 @@ impl Database {
         Self::migrate_agent_migrated_to_graph_column(&conn)?;
         Self::migrate_graph_trigger_columns(&conn)?;
         Self::migrate_graph_trigger_prompt_column(&conn)?;
+        Self::migrate_graph_spec_review_mode_column(&conn)?;
         Self::migrate_graph_schedule_columns(&conn)?;
         Self::migrate_spec_start_columns(&conn)?;
         Self::migrate_graph_specs_nullable_graph_id(&conn)?;

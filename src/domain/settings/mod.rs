@@ -275,6 +275,8 @@ pub const ENV_DELIVERY_MERGE_WINDOW_S: &str = "CANOPY_DELIVERY_MERGE_WINDOW_S";
 pub const ENV_MAX_HOLD_S: &str = "CANOPY_MAX_HOLD_S";
 /// Environment variable overriding `tui.perf_log` when set to `1`.
 pub const ENV_TUI_PERF: &str = "CANOPY_TUI_PERF";
+/// Environment variable overriding `spec_review.enabled`.
+pub const ENV_SPEC_REVIEW_ENABLED: &str = "CANOPY_SPEC_REVIEW_ENABLED";
 
 /// The environment variable overriding `key`, if any.
 pub fn env_name_for(key: &str) -> Option<&'static str> {
@@ -285,6 +287,7 @@ pub fn env_name_for(key: &str) -> Option<&'static str> {
         "scheduler.delivery_merge_window_s" => Some(ENV_DELIVERY_MERGE_WINDOW_S),
         "scheduler.max_hold_s" => Some(ENV_MAX_HOLD_S),
         "tui.perf_log" => Some(ENV_TUI_PERF),
+        "spec_review.enabled" => Some(ENV_SPEC_REVIEW_ENABLED),
         _ => None,
     }
 }
@@ -309,6 +312,7 @@ pub fn env_override_applies(key: &str, env: &dyn Fn(&str) -> Option<String>) -> 
         "scheduler.delivery_merge_window_s" => raw.parse::<u64>().is_ok(),
         "scheduler.max_hold_s" => raw.parse::<u64>().is_ok(),
         "tui.perf_log" => raw == "1",
+        "spec_review.enabled" => parse_env_bool(raw).is_some(),
         _ => false,
     }
 }
@@ -354,6 +358,12 @@ pub fn apply_env_overrides(config: &mut CanopyConfig, env: &dyn Fn(&str) -> Opti
     }
     if env(ENV_TUI_PERF).as_deref().map(str::trim) == Some("1") {
         config.tui.perf_log = true;
+    }
+    if let Some(raw) = env(ENV_SPEC_REVIEW_ENABLED)
+        .as_deref()
+        .and_then(parse_env_bool)
+    {
+        config.spec_review.enabled = raw;
     }
 }
 
@@ -527,6 +537,43 @@ mod tests {
         assert!(!config.tui.perf_log);
         assert!(!env_override_applies("tui.perf_log", &|k| {
             (k == ENV_TUI_PERF).then(|| "0".to_string())
+        }));
+    }
+
+    /// `CANOPY_SPEC_REVIEW_ENABLED` overrides `spec_review.enabled` both
+    /// ways; an unparseable value leaves the file value alone.
+    #[test]
+    fn spec_review_enabled_env_override_wins_over_the_file() {
+        let mut config = CanopyConfig::default();
+        assert!(!config.spec_review.enabled);
+        apply_env_overrides(&mut config, &|k| {
+            (k == ENV_SPEC_REVIEW_ENABLED).then(|| "true".to_string())
+        });
+        assert!(config.spec_review.enabled);
+        assert!(env_name_for("spec_review.enabled").is_some());
+        assert!(env_override_applies("spec_review.enabled", &|k| {
+            (k == ENV_SPEC_REVIEW_ENABLED).then(|| "1".to_string())
+        }));
+
+        let mut config = CanopyConfig {
+            spec_review: crate::domain::canopy_config::SpecReviewConfig {
+                enabled: true,
+                ..Default::default()
+            },
+            ..Default::default()
+        };
+        apply_env_overrides(&mut config, &|k| {
+            (k == ENV_SPEC_REVIEW_ENABLED).then(|| "off".to_string())
+        });
+        assert!(!config.spec_review.enabled);
+
+        let mut config = CanopyConfig::default();
+        apply_env_overrides(&mut config, &|k| {
+            (k == ENV_SPEC_REVIEW_ENABLED).then(|| "maybe".to_string())
+        });
+        assert!(!config.spec_review.enabled);
+        assert!(!env_override_applies("spec_review.enabled", &|k| {
+            (k == ENV_SPEC_REVIEW_ENABLED).then(|| "maybe".to_string())
         }));
     }
 

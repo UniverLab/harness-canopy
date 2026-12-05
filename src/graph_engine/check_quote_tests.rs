@@ -216,6 +216,7 @@ fn import_refuses_with_node_name() {
         enabled: true,
         enable_at: None,
         expires_at: None,
+        spec_review_mode: Default::default(),
     };
     let err = crate::daemon::handler_transfer::check_import_node_configs(&document).unwrap_err();
     assert_eq!(
@@ -293,6 +294,7 @@ fn preflight_reports_spec_node_with_suffix() {
             active_run_queue_id: None,
             hooks: std::collections::BTreeMap::new(),
             require_spec_type: false,
+            spec_review_mode: Default::default(),
             enabled: true,
             enable_at: None,
             expires_at: None,

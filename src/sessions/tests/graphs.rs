@@ -49,6 +49,7 @@ fn graph_row(id: &str, status: GraphStatus, workdir: &str) -> Graph {
         infra_node_id: None,
         allow_dirty_start: false,
         require_spec_type: false,
+        spec_review_mode: Default::default(),
         enabled: true,
         enable_at: None,
         expires_at: None,
@@ -871,6 +872,7 @@ fn graph_frames_round_trip_through_both_parsers() {
         enabled: true,
         enable_at: None,
         expires_at: None,
+        spec_review_mode: Default::default(),
     };
     let state = GraphState {
         status: "running".to_string(),

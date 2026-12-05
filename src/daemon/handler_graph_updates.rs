@@ -209,6 +209,25 @@ pub(crate) fn parse_graph_update_fields(
     })
 }
 
+/// Normalize the `infra_node_id` update param: absent leaves unchanged,
+/// explicit null clears, a blank string clears, otherwise the trimmed id.
+pub(crate) fn normalize_infra_node_id_param(
+    param: &Option<Option<String>>,
+) -> Option<Option<String>> {
+    match param {
+        None => None,
+        Some(None) => Some(None),
+        Some(Some(value)) => {
+            let trimmed = value.trim();
+            if trimmed.is_empty() {
+                Some(None)
+            } else {
+                Some(Some(trimmed.to_string()))
+            }
+        }
+    }
+}
+
 /// Parse the new event-keyed `hooks` parameter. Each key must be a
 /// valid event name; each value is an ordered array of hook configs.
 /// After a hook builds, its `spec_ids` (accepted only on

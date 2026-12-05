@@ -431,6 +431,33 @@ impl Database {
         .map_err(Into::into)
     }
 
+    /// The queue's first pending member without the review gate: used by
+    /// queue-driven dispatch when the running graph's `spec_review_mode` is
+    /// `disabled`, so unreviewed members run instead of being skipped.
+    pub fn queue_next_pending_spec_id_without_review_gate(
+        &self,
+        queue_id: &str,
+    ) -> Result<Option<String>> {
+        let conn = self
+            .conn
+            .lock()
+            .map_err(|e| anyhow!("Lock poisoned: {}", e))?;
+        conn.query_row(
+            "SELECT pm.spec_id FROM queue_members pm
+             JOIN graph_specs ls ON ls.id = pm.spec_id
+             WHERE pm.queue_id = ?1 AND ls.status IN (?2, ?3)
+             ORDER BY pm.position ASC LIMIT 1",
+            params![
+                queue_id,
+                GraphSpecStatus::Pending.as_str(),
+                GraphSpecStatus::Interrupted.as_str()
+            ],
+            |row| row.get::<_, String>(0),
+        )
+        .optional()
+        .map_err(Into::into)
+    }
+
     /// The queue's first RUNNING member, in queue order — used by
     /// `retry_current_node` to re-dispatch the same spec that was paused on,
     /// rather than falling through to the next pending member.

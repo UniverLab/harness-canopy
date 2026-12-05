@@ -225,6 +225,7 @@ fn graph_copy_node_auto_wires_error_edge_when_graph_has_infra_node() {
         paused_by_reconciliation: false,
         allow_dirty_start: false,
         require_spec_type: false,
+        spec_review_mode: Default::default(),
         infra_node_id: Some("infra".to_string()),
         id: "graph-1".to_string(),
         name: "graph-1".to_string(),

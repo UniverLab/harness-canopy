@@ -107,6 +107,7 @@ fn graph_row(id: &str, archived: bool) -> Graph {
         infra_node_id: None,
         allow_dirty_start: false,
         require_spec_type: false,
+        spec_review_mode: Default::default(),
         enabled: true,
         enable_at: None,
         expires_at: None,

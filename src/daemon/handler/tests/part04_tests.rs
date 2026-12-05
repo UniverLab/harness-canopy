@@ -1221,6 +1221,7 @@ fn insert_paused_graph(db: &Database, id: &str, workdir: &str) {
         paused_by_reconciliation: false,
         allow_dirty_start: false,
         require_spec_type: false,
+        spec_review_mode: Default::default(),
         infra_node_id: None,
         id: id.to_string(),
         name: id.to_string(),

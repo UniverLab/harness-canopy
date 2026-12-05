@@ -249,7 +249,15 @@ async fn update_spec_resetting_state_marks_unreviewed() {
     spec.review_state = SpecReviewState::Approved;
     spec.review_tier = Some(SpecReviewTier::Normal);
     db.insert_graph_spec(&spec).unwrap();
-    crate::daemon::handler_specs_helpers::mark_spec_dirty_for_review(&db, "s1").unwrap();
+    {
+        let effective =
+            crate::daemon::handler_specs_helpers::effective_spec_review_for_graph(&db, None)
+                .unwrap();
+        crate::daemon::handler_specs_helpers::mark_spec_dirty_for_effective_review(
+            &db, "s1", effective,
+        )
+        .unwrap();
+    }
     let s = db.get_graph_spec("s1").unwrap().unwrap();
     assert_eq!(s.review_state, SpecReviewState::Unreviewed);
     assert!(s.review_tier.is_none());
@@ -278,6 +286,7 @@ fn sample_graph(id: &str) -> Graph {
         infra_node_id: None,
         allow_dirty_start: false,
         require_spec_type: false,
+        spec_review_mode: Default::default(),
         enabled: true,
         enable_at: None,
         expires_at: None,
@@ -600,7 +609,15 @@ async fn reupdate_after_drain_opens_new_set_without_resending_old() {
     }
 
     // re-update triggers re-review: mark unreviewed as handler would
-    crate::daemon::handler_specs_helpers::mark_spec_dirty_for_review(&db, "s1").unwrap();
+    {
+        let effective =
+            crate::daemon::handler_specs_helpers::effective_spec_review_for_graph(&db, None)
+                .unwrap();
+        crate::daemon::handler_specs_helpers::mark_spec_dirty_for_effective_review(
+            &db, "s1", effective,
+        )
+        .unwrap();
+    }
     process_all_sync(&db).await;
     spec_review::clear_review_runner_for_tests();
     let sends2 = db
@@ -741,5 +758,32 @@ fn timeout_error_names_the_limit_and_key() {
     assert_eq!(
         spec_review::timeout_error(300),
         "spec review timed out after 300 s; raise spec_review.timeout_seconds"
+    );
+}
+
+/// A `disabled` graph runs bound specs without the unapproved-spec refusal,
+/// while an `inherit` graph still bails while the global switch is on.
+#[tokio::test]
+async fn disabled_graph_skips_unapproved_refusal() {
+    use crate::domain::graphs::GraphSpecReviewMode;
+
+    let home = tempfile::tempdir().unwrap();
+    let _home = HomeGuard::set(home.path());
+    write_config(home.path(), true, 2);
+    let (_dir, db) = test_db();
+    let mut disabled = sample_graph("gd");
+    disabled.spec_review_mode = GraphSpecReviewMode::Disabled;
+    db.insert_graph(&disabled).unwrap();
+    db.insert_graph(&sample_graph("gi")).unwrap();
+    for (id, graph_id) in [("s1", "gd"), ("s2", "gi")] {
+        let mut spec = make_spec(id, "bound", None);
+        spec.graph_id = Some(graph_id.to_string());
+        spec.review_state = SpecReviewState::Unreviewed;
+        db.insert_graph_spec(&spec).unwrap();
+    }
+    spec_review::bail_if_unqueued_specs_unapproved(&db, "gd").unwrap();
+    assert!(
+        spec_review::bail_if_unqueued_specs_unapproved(&db, "gi").is_err(),
+        "inherit graph with an unapproved spec must still bail while review is on"
     );
 }

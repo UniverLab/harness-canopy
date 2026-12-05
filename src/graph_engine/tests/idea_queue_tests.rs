@@ -18,6 +18,7 @@ fn specless_graph(db: &Database, workdir: &str, tag: &str, command: &str) -> Str
         allow_dirty_start: false,
         infra_node_id: None,
         require_spec_type: false,
+        spec_review_mode: Default::default(),
         id: graph_id.clone(),
         name: format!("Idea graph {tag}"),
         description: None,

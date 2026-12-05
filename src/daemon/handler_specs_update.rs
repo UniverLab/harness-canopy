@@ -5,7 +5,8 @@ use crate::daemon::handler::TaskTriggerHandler;
 use crate::daemon::handler_formatting::{build_spec_update_response, internal_error};
 use crate::daemon::handler_specs_helpers::validate_at_least_one_bool;
 use crate::daemon::handler_specs_helpers::{
-    normalize_spec_intent, spec_review_enabled, INTENT_REQUIRED,
+    effective_spec_review_for_graph, mark_spec_dirty_for_effective_review, normalize_spec_intent,
+    INTENT_REQUIRED,
 };
 use crate::daemon::handler_validate::{
     resolve_prefix_or_error, validate_spec_exists, validate_spec_workdir,
@@ -46,7 +47,7 @@ impl TaskTriggerHandler {
             Ok(spec) => spec,
             Err(e) => return Ok(error_result(&e)),
         };
-        let review_enabled = spec_review_enabled()?;
+        let review_enabled = effective_spec_review_for_graph(&self.db, spec.graph_id.as_deref())?;
         let inputs = match Self::parse_spec_update_inputs(&params, &spec, review_enabled) {
             Ok(inputs) => inputs,
             Err(e) => return Ok(e),
@@ -112,7 +113,7 @@ impl TaskTriggerHandler {
             self.db
                 .set_graph_spec_created_by_session(&spec_id, created_by_session.as_deref())
                 .map_err(internal_error)?;
-            crate::daemon::handler_specs_helpers::mark_spec_dirty_for_review(&self.db, &spec_id)?;
+            mark_spec_dirty_for_effective_review(&self.db, &spec_id, review_enabled)?;
         }
 
         Ok(build_spec_update_response(&spec_id))

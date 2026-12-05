@@ -298,6 +298,7 @@ impl TaskTriggerHandler {
             active_run_queue_id: None,
             hooks: std::collections::BTreeMap::new(),
             require_spec_type: false,
+            spec_review_mode: document.spec_review_mode,
             enabled: document.enabled,
             enable_at: document.enable_at,
             expires_at: document.expires_at,

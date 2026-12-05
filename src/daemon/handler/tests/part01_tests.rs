@@ -903,6 +903,7 @@ fn graph_reset_queue_run_resets_pending_queue_members_and_reports_count() {
         paused_by_reconciliation: false,
         allow_dirty_start: false,
         require_spec_type: false,
+        spec_review_mode: Default::default(),
         infra_node_id: None,
         id: graph_id.clone(),
         name: "Graph".to_string(),

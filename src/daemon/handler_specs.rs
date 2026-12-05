@@ -6,8 +6,8 @@ use crate::daemon::handler_formatting::{
     build_id_result, build_spec_update_response, internal_error,
 };
 use crate::daemon::handler_specs_helpers::{
-    normalize_spec_intent, spec_create_result, spec_review_enabled, spec_summary_json,
-    validate_at_least_one_bool,
+    effective_spec_review_for_graph, mark_spec_dirty_for_effective_review, normalize_spec_intent,
+    spec_create_result, spec_review_enabled, spec_summary_json, validate_at_least_one_bool,
 };
 use crate::daemon::handler_validate::{
     resolve_prefix_or_error, validate_non_empty, validate_position_conflict,
@@ -99,7 +99,7 @@ impl TaskTriggerHandler {
             return Ok(error_result(&error));
         }
 
-        let review_enabled = spec_review_enabled()?;
+        let review_enabled = effective_spec_review_for_graph(&self.db, Some(&graph_id))?;
         let created_by_session = self.resolve_sync_agent_id(parts).ok();
         let spec = Self::build_attached_spec(AttachedSpecInputs {
             naming: &naming,
@@ -252,7 +252,8 @@ impl TaskTriggerHandler {
             .set_graph_spec_created_by_session(&spec_id, created_by_session.as_deref())
             .map_err(internal_error)?;
         if store_name.is_some() || description.is_some() {
-            crate::daemon::handler_specs_helpers::mark_spec_dirty_for_review(&self.db, &spec_id)?;
+            let effective = effective_spec_review_for_graph(&self.db, spec.graph_id.as_deref())?;
+            mark_spec_dirty_for_effective_review(&self.db, &spec_id, effective)?;
         }
 
         Ok(build_spec_update_response(&spec_id))

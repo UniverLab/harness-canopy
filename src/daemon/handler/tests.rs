@@ -114,6 +114,8 @@ const EXPECTED_TOOL_NAMES: &[&str] = &[
 /// the optional `as`/`replace` params. The `graph_ensemble` row was re-pinned
 /// when its description and the `kind`/`members` field docs began listing the
 /// `random` ensemble kind (field docs are part of the input schema). The
+/// `graph_edit` row was re-pinned when `create`/`update` gained the optional
+/// `spec_review_mode` param (field docs are part of the input schema). The
 /// `graph_node` row was re-pinned when the `kind` field docs began listing
 /// the `deliver` node kind. The `graph_edit` row was re-pinned when
 /// `create`/`update` gained the optional `enabled`/`enable_at`/`expires_at`
@@ -156,7 +158,7 @@ const EXPECTED_TOOL_ROWS: &[&str] = &[
     "graph_complete_node|cd65852e0bb702902c8fc61858fb514f0f75d749de39d9014f2ae037d39a5a24|174f4383731a376d4ffd07080c26cbc61bd66839093939ea3f6defaebd64cd5e",
     "graph_control|9e3cfd4ca0729f9d7cbec065e1e384144c0bb167595803681a5177cc7905a481|aa1b8f4fc9b29a0fe5b1ae495f6071a694889d1287ee4e4916ec10353141192f",
     "graph_edge|dc837b1ca327d911a1f60b27d4546747dcb70411b35c7a51d4954256e73987de|726bec72fa10dbb9173f180202cec84965c94b85c54639f21fafa66457beef1f",
-    "graph_edit|8249beac55595850ee6e3331bfe612da04fcd03e6b367a2e0606e3ce5d416ee9|c98db2f65dc7ef28996ace2087e10fe46aa5ffbf11acd9e8599ffe9d976abb63",
+    "graph_edit|8249beac55595850ee6e3331bfe612da04fcd03e6b367a2e0606e3ce5d416ee9|46df11976d4214e898f09c1772cc4fc3d97df08f52bf7c492543986333b6e5c6",
     "graph_ensemble|1c9c84765b0a409ab2783c1e12cdb3ebb182fd644235385f71590a8e236ffa0f|8d5ba6c62d1cbd7d710a4cbcf20e4db0bc4d63011e71870e4eb821ebb923677e",
     "graph_node|7fce2b505b0d7e9dc1256d68c5ded89516a89bbbbcd5ea128cc35d360793141c|fea060e7a94ec76e6d74b30d4d7dd3e81139149544063bc7fd76d32133251e85",
     "graph_report_blocker|0af53e5791486ff4aacdfd49ff7e2a12171ff71ba4825fe03147683c8bea8d95|55366b14da2aae0cf6af2fb6f92900d8db343c7051e7d01dc025f8196b8bf599",
@@ -225,6 +227,7 @@ fn graph_reset_fixture(status: GraphStatus) -> (tempfile::TempDir, Database, Str
         paused_by_reconciliation: false,
         allow_dirty_start: false,
         require_spec_type: false,
+        spec_review_mode: Default::default(),
         infra_node_id: None,
         id: graph_id.clone(),
         name: "Graph".to_string(),
@@ -399,6 +402,7 @@ fn insert_test_graph(db: &Database, id: &str) {
         paused_by_reconciliation: false,
         allow_dirty_start: false,
         require_spec_type: false,
+        spec_review_mode: Default::default(),
         infra_node_id: None,
         id: id.to_string(),
         name: id.to_string(),
@@ -477,6 +481,7 @@ fn cb30_test_graph(id: &str, status: GraphStatus) -> Graph {
         paused_by_reconciliation: false,
         allow_dirty_start: false,
         require_spec_type: false,
+        spec_review_mode: Default::default(),
         infra_node_id: None,
         id: id.to_string(),
         name: id.to_string(),
@@ -568,6 +573,7 @@ fn autorun_test_graph(graph_id: &str, workdir: &str, status: GraphStatus) -> Gra
         paused_by_reconciliation: false,
         allow_dirty_start: false,
         require_spec_type: false,
+        spec_review_mode: Default::default(),
         infra_node_id: None,
         id: graph_id.to_string(),
         name: graph_id.to_string(),
@@ -723,6 +729,7 @@ fn make_graph_with_trigger(trigger: Option<Trigger>) -> Graph {
         paused_by_reconciliation: false,
         allow_dirty_start: false,
         require_spec_type: false,
+        spec_review_mode: Default::default(),
         infra_node_id: None,
         id: "graph-1".to_string(),
         name: "Test Graph".to_string(),

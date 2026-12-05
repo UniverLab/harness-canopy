@@ -102,6 +102,7 @@ fn sample_graph(id: &str) -> Graph {
         allow_dirty_start: false,
         infra_node_id: None,
         require_spec_type: false,
+        spec_review_mode: Default::default(),
         id: id.to_string(),
         name: "Auth graph".to_string(),
         description: Some("Implements auth in ordered specs".to_string()),
@@ -434,3 +435,4 @@ mod part08_tests;
 mod snapshot_query_tests;
 mod spec_intent_tests;
 mod spec_name_repair_tests;
+mod spec_review_mode_tests;

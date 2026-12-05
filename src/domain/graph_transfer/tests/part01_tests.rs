@@ -282,6 +282,7 @@ fn import_plan_rejects_edge_naming_nonexistent_node() {
         enabled: true,
         enable_at: None,
         expires_at: None,
+        spec_review_mode: Default::default(),
     };
     let err = build_import_plan(&doc, "new-graph").unwrap_err();
     assert!(err.contains("ghost"));
@@ -308,6 +309,7 @@ fn import_plan_rejects_join_kind_node() {
         enabled: true,
         enable_at: None,
         expires_at: None,
+        spec_review_mode: Default::default(),
     };
     let err = build_import_plan(&doc, "new-graph").unwrap_err();
     assert!(err.contains("join"));
@@ -375,6 +377,7 @@ fn agent_nodes_missing_platform_reports_unbound_v1_nodes() {
         enabled: true,
         enable_at: None,
         expires_at: None,
+        spec_review_mode: Default::default(),
     };
     let plan = build_import_plan(&doc, "graph-2").unwrap();
     let missing = agent_nodes_missing_platform(&plan);
@@ -775,6 +778,7 @@ fn import_refuses_duplicate_extra_entry_source() {
         enabled: true,
         enable_at: None,
         expires_at: None,
+        spec_review_mode: Default::default(),
     };
 
     let error = build_import_plan(&document, "graph-1").unwrap_err();
@@ -849,6 +853,7 @@ fn import_refuses_extra_entry_source_naming_unknown_node() {
         enabled: true,
         enable_at: None,
         expires_at: None,
+        spec_review_mode: Default::default(),
     };
 
     let error = build_import_plan(&document, "graph-1").unwrap_err();
@@ -1051,6 +1056,7 @@ fn import_rejects_unknown_ensemble_target() {
         enabled: true,
         enable_at: None,
         expires_at: None,
+        spec_review_mode: Default::default(),
     };
     let error = build_import_plan(&document, "graph-1").unwrap_err();
     assert!(error.contains("unknown ensemble") && error.contains("Ghost"));
@@ -1260,6 +1266,7 @@ fn import_v2_with_unconfigured_platform_succeeds() {
         enabled: true,
         enable_at: None,
         expires_at: None,
+        spec_review_mode: Default::default(),
     };
     let plan =
         build_import_plan(&doc, "new-graph").expect("unconfigured platform must import, not error");
@@ -1444,6 +1451,7 @@ fn import_plan_rejects_ensemble_with_too_few_members() {
         enabled: true,
         enable_at: None,
         expires_at: None,
+        spec_review_mode: Default::default(),
     };
     let err = build_import_plan(&doc, "new-graph").unwrap_err();
     assert!(err.contains("2-8 members"));

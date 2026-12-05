@@ -1063,7 +1063,7 @@ it came from. **Apply** says when a change takes effect: `applied` (at once),
 | `scheduler.delivery_merge_window_s` | 60 | 0–300 s | next run | Seconds a due scheduled send waits for later sends to the same session so they arrive as one message (`0` disables merging) |
 | `scheduler.max_hold_s` | 600 | 0–86400 s | next run | Seconds a held send may wait from the session's last keystroke before it is delivered anyway; a fresh keystroke restarts the count (`0` disables the cap) |
 | `spec_attempt_limit` | 3 | 1–20 | restart the daemon | Separate graph executions a spec may fail with a verdict before it is blocked |
-| `spec_review.enabled` | `false` | bool | next run | Switch on the built-in adversarial spec review; while on, `spec_edit` requires a non-empty `intent` |
+| `spec_review.enabled` | `false` | bool | next run | Switch on the built-in adversarial spec review; while on, `spec_edit` requires a non-empty `intent` (`CANOPY_SPEC_REVIEW_ENABLED=true/false`) |
 | `spec_review.platform` | empty | — | next run | Platform the spec review uses; enabling the review requires a platform from the platform registry |
 | `spec_review.model` | empty | — | next run | Model the spec review uses; empty takes the platform-wide roster entry |
 | `spec_review.max_parallel` | 2 | 1–8 | next run | Spec reviews that may run at once |
@@ -1129,7 +1129,13 @@ summarizing the verdict and findings of every spec reviewed since the last
 drain; specs with no recorded session produce no message. A review
 that runs longer than `spec_review.timeout_seconds` ends in `review_error`,
 and the error names the limit it hit so the operator knows which setting
-to raise.
+to raise. Each graph can override the global switch with its own
+`spec_review_mode` (`inherit` | `enabled` | `disabled`, default `inherit`),
+set via `graph_edit` `create`/`update`; `graph` `get`/`list` report
+`spec_review_mode` and the resolved `spec_review_effective`, and
+`canopy graph info` prints `Spec review: <mode> (effective: on|off)` for a
+non-`inherit` graph. The `CANOPY_SPEC_REVIEW_ENABLED` environment variable
+overrides the global `spec_review.enabled` switch.
 
 ## Spec queues
 

@@ -81,6 +81,7 @@ fn make_graph(graph_id: &str, status: GraphStatus) -> Graph {
         paused_by_reconciliation: false,
         allow_dirty_start: false,
         require_spec_type: false,
+        spec_review_mode: Default::default(),
         infra_node_id: None,
         id: graph_id.to_string(),
         name: graph_id.to_string(),

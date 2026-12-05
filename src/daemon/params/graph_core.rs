@@ -60,6 +60,11 @@ pub struct GraphCreateParams {
     /// Trigger expiry (RFC3339). After this time cron/watch triggers must not fire.
     #[serde(default)]
     pub expires_at: Option<String>,
+    /// Per-graph spec-review override: "inherit" (default, follows the global
+    /// `spec_review.enabled`), "enabled" (always review), or "disabled"
+    /// (never review).
+    #[serde(default)]
+    pub spec_review_mode: Option<String>,
 }
 
 fn default_graph_create_enabled() -> bool {
@@ -209,6 +214,11 @@ pub struct GraphUpdateParams {
     /// Trigger expiry (RFC3339), or null to clear. Omit to leave unchanged.
     #[serde(default, deserialize_with = "double_option")]
     pub expires_at: Option<Option<String>>,
+    /// Per-graph spec-review override: "inherit" (follows the global
+    /// `spec_review.enabled`), "enabled" (always review), or "disabled"
+    /// (never review). Omit to leave unchanged.
+    #[serde(default)]
+    pub spec_review_mode: Option<String>,
 }
 
 #[derive(Debug, Serialize, Deserialize, schemars::JsonSchema)]

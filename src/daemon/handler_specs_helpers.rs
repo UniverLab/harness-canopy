@@ -64,9 +64,32 @@ pub(crate) fn spec_review_enabled() -> Result<bool, McpError> {
     Ok(CanopyConfig::load(&dir).spec_review.enabled)
 }
 
-/// Mark a spec dirty for review when review is enabled, else approved/no tier.
-pub(crate) fn mark_spec_dirty_for_review(db: &Database, spec_id: &str) -> Result<(), McpError> {
-    if spec_review_enabled()? {
+/// The effective review state for a spec: the owning graph's
+/// `spec_review_mode` resolved against the global switch for bound specs,
+/// the global switch itself for standalone specs (`None`) and unknown
+/// graphs.
+pub(crate) fn effective_spec_review_for_graph(
+    db: &Database,
+    graph_id: Option<&str>,
+) -> Result<bool, McpError> {
+    let global = spec_review_enabled()?;
+    let Some(graph_id) = graph_id else {
+        return Ok(global);
+    };
+    match db.get_graph(graph_id).map_err(internal_error)? {
+        Some(graph) => Ok(graph.spec_review_mode.resolves_enabled(global)),
+        None => Ok(global),
+    }
+}
+
+/// Mark a spec dirty for review when `effective` is true, else
+/// approved/no tier. Callers pass the owning graph's effective review state.
+pub(crate) fn mark_spec_dirty_for_effective_review(
+    db: &Database,
+    spec_id: &str,
+    effective: bool,
+) -> Result<(), McpError> {
+    if effective {
         db.mark_spec_unreviewed(spec_id).map_err(internal_error)?;
         crate::graph_engine::spec_review::wake_spec_review_worker();
     } else {

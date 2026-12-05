@@ -229,6 +229,7 @@ fn seed_running_graph(db: &Database) {
         active_run_queue_id: None,
         hooks: std::collections::BTreeMap::new(),
         require_spec_type: false,
+        spec_review_mode: Default::default(),
         enabled: true,
         enable_at: None,
         expires_at: None,

@@ -9,6 +9,7 @@ mod ideas_schema;
 mod late;
 mod mutex_schema;
 mod pause_kinds_schema;
+mod spec_review_mode_schema;
 mod trigger_prompt_schema;
 
 impl Database {

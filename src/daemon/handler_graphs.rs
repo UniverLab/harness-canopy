@@ -93,6 +93,14 @@ impl TaskTriggerHandler {
             Ok(value) => value,
             Err(e) => return Ok(error_result(&e)),
         };
+        let spec_review_mode =
+            match crate::daemon::handler_spec_review_mode::parse_and_check_spec_review_mode_param(
+                &self.db,
+                params.spec_review_mode.as_deref(),
+            ) {
+                Ok(mode) => mode.unwrap_or_default(),
+                Err(e) => return Ok(e),
+            };
 
         let lp = Graph {
             trigger_prompt,
@@ -103,6 +111,7 @@ impl TaskTriggerHandler {
                 .filter(|value| !value.trim().is_empty()),
             allow_dirty_start: params.allow_dirty_start,
             require_spec_type: params.require_spec_type,
+            spec_review_mode,
             enabled: params.enabled,
             enable_at,
             expires_at,
@@ -176,18 +185,18 @@ impl TaskTriggerHandler {
             Err(e) => return Ok(e),
         };
 
-        parsed.infra_node_id = match &params.infra_node_id {
-            None => None,
-            Some(None) => Some(None),
-            Some(Some(value)) => {
-                let trimmed = value.trim();
-                if trimmed.is_empty() {
-                    Some(None)
-                } else {
-                    Some(Some(trimmed.to_string()))
-                }
-            }
-        };
+        parsed.infra_node_id = crate::daemon::handler_graph_updates::normalize_infra_node_id_param(
+            &params.infra_node_id,
+        );
+
+        let spec_review_mode =
+            match crate::daemon::handler_spec_review_mode::parse_and_check_spec_review_mode_param(
+                &self.db,
+                params.spec_review_mode.as_deref(),
+            ) {
+                Ok(mode) => mode,
+                Err(e) => return Ok(e),
+            };
 
         if let Err(e) = validate_at_least_one_bool(
             &[
@@ -201,6 +210,7 @@ impl TaskTriggerHandler {
                 parsed.infra_node_id.is_some(),
                 params.allow_dirty_start.is_some(),
                 params.require_spec_type.is_some(),
+                spec_review_mode.is_some(),
                 parsed.enabled.is_some(),
                 parsed.enable_at.is_some(),
                 parsed.expires_at.is_some(),
@@ -218,6 +228,12 @@ impl TaskTriggerHandler {
                 params.require_spec_type,
             )
             .await?;
+
+        if let Some(mode) = spec_review_mode {
+            crate::daemon::handler_spec_review_mode::apply_spec_review_mode_update(
+                &self.db, &graph_id, mode,
+            )?;
+        }
 
         let active_run_note = if hooks_changed {
             remaining_hook_events_for_active_run(&self.db, &graph_id)

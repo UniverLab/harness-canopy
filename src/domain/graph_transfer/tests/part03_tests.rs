@@ -39,6 +39,7 @@ fn doc_with_agent_preset(preset: &str) -> GraphExportDocument {
         enabled: true,
         enable_at: None,
         expires_at: None,
+        spec_review_mode: Default::default(),
     }
 }
 
@@ -182,6 +183,7 @@ fn nodes_without_a_preset_are_not_checked() {
         enabled: true,
         enable_at: None,
         expires_at: None,
+        spec_review_mode: Default::default(),
     };
 
     build_import_plan_with_prompts(&doc, "g", dir.path()).expect("no preset referenced");

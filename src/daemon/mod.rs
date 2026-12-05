@@ -81,6 +81,7 @@ pub(crate) mod handler_seeds_skills;
 pub(crate) mod handler_send_session;
 pub(crate) mod handler_settings;
 pub(crate) mod handler_shelf;
+pub(crate) mod handler_spec_review_mode;
 pub(crate) mod handler_specs;
 pub(crate) mod handler_specs_helpers;
 pub(crate) mod handler_specs_update;

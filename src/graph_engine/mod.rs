@@ -16,7 +16,7 @@ use crate::domain::graphs::{
     EnsembleDetails, EnsembleKind, EnsembleMember, Graph, GraphCompletionHook,
     GraphCompletionHookRun, GraphEdge, GraphEdgeCondition, GraphHookEvent, GraphIdeaStatus,
     GraphNode, GraphNodeKind, GraphNodeRun, GraphRunStatus, GraphSpec, GraphSpecDetails,
-    GraphSpecStatus, GraphStatus, RouterRoute,
+    GraphSpecReviewMode, GraphSpecStatus, GraphStatus, RouterRoute,
 };
 use crate::domain::models::Cli;
 use crate::domain::sandbox::Sandbox;

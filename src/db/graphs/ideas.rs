@@ -261,6 +261,7 @@ mod tests {
             allow_dirty_start: false,
             infra_node_id: None,
             require_spec_type: false,
+            spec_review_mode: Default::default(),
             id: id.to_string(),
             name: format!("Graph {id}"),
             description: None,

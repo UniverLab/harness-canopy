@@ -249,6 +249,7 @@ mod tests {
             active_run_queue_id: None,
             hooks: BTreeMap::new(),
             require_spec_type: false,
+            spec_review_mode: Default::default(),
             archived: false,
             paused_by_reconciliation: false,
             allow_dirty_start: false,

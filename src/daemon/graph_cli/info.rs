@@ -93,6 +93,21 @@ pub(super) fn print_graph_info_header(lp: &Graph) {
             format_relative_duration(at - Utc::now())
         );
     }
+    if lp.spec_review_mode != crate::domain::graphs::GraphSpecReviewMode::Inherit {
+        let global =
+            crate::domain::canopy_config::CanopyConfig::load(&crate::domain::prompts::canopy_dir())
+                .spec_review
+                .enabled;
+        let effective = if lp.spec_review_mode.resolves_enabled(global) {
+            "on"
+        } else {
+            "off"
+        };
+        println!(
+            " Spec review: {} (effective: {effective})",
+            lp.spec_review_mode.as_str()
+        );
+    }
 }
 
 /// Section: the pending human approval gate (FEAT-98). Shown only while the

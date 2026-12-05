@@ -155,7 +155,7 @@ fn apply_set(
 /// the roster (quota, expiry) must not block unrelated config writes, nor a
 /// harmless `max_parallel` change, so an operator can still edit those while
 /// the review is on.
-fn validate_spec_review_write(
+pub(crate) fn validate_spec_review_write(
     db: &Database,
     canopy_dir: &Path,
     key: &str,

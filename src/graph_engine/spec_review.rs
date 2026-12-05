@@ -91,7 +91,7 @@ struct ReviewVerdict {
 pub(crate) async fn run_pending_reviews(db: Arc<Database>) -> Result<()> {
     loop {
         let cfg = current_config();
-        if !cfg.spec_review.enabled {
+        if cfg.spec_review.platform.trim().is_empty() {
             break;
         }
         let max_parallel = (cfg.spec_review.max_parallel as usize).max(1);
@@ -99,7 +99,7 @@ pub(crate) async fn run_pending_reviews(db: Arc<Database>) -> Result<()> {
         if in_review >= max_parallel {
             break;
         }
-        let Some(spec) = db.claim_next_unreviewed_spec()? else {
+        let Some(spec) = db.claim_next_eligible_unreviewed_spec(cfg.spec_review.enabled)? else {
             break;
         };
         let db2 = Arc::clone(&db);
@@ -269,8 +269,22 @@ fn findings_str(spec: &crate::domain::graphs::GraphSpec) -> String {
 }
 
 /// Bail for an unqueued (bound-spec) run when any pending, non-placeholder
-/// spec is not approved for execution.
+/// spec is not approved for execution. Skipped when the graph's effective
+/// review state is `false` (a `disabled` graph, or `inherit` while the global
+/// switch is off).
 pub(crate) fn bail_if_unqueued_specs_unapproved(db: &Database, graph_id: &str) -> Result<()> {
+    let cfg = current_config();
+    let effective = db
+        .get_graph(graph_id)?
+        .map(|graph| {
+            graph
+                .spec_review_mode
+                .resolves_enabled(cfg.spec_review.enabled)
+        })
+        .unwrap_or(cfg.spec_review.enabled);
+    if !effective {
+        return Ok(());
+    }
     for spec in db.list_graph_specs(graph_id)? {
         if spec.status == crate::domain::graphs::GraphSpecStatus::Pending
             && !crate::graph_engine::is_no_spec_placeholder(&spec)

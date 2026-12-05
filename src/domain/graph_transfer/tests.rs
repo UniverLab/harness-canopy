@@ -24,6 +24,7 @@ fn make_graph(name: &str) -> Graph {
         active_run_queue_id: None,
         hooks: std::collections::BTreeMap::new(),
         require_spec_type: false,
+        spec_review_mode: Default::default(),
         enabled: true,
         enable_at: None,
         expires_at: None,
@@ -198,6 +199,7 @@ fn make_twelve_member_doc(kind: Option<&str>) -> GraphExportDocument {
         enabled: true,
         enable_at: None,
         expires_at: None,
+        spec_review_mode: Default::default(),
     }
 }
 
@@ -261,6 +263,7 @@ fn import_kind_fixture(kind: Option<&str>) -> GraphImportPlan {
         enabled: true,
         enable_at: None,
         expires_at: None,
+        spec_review_mode: Default::default(),
     };
     build_import_plan(&doc, "new-graph").unwrap()
 }
@@ -269,3 +272,25 @@ mod part01_tests;
 mod part02_tests;
 mod part03_tests;
 mod part04_tests;
+
+/// `spec_review_mode` survives the export round trip; `inherit` is omitted
+/// from the JSON and a missing field parses as `inherit`, so old documents
+/// stay clean and keep the global policy.
+#[test]
+fn export_round_trips_spec_review_mode() {
+    let (mut lp, nodes, edges) = simple_graph();
+    lp.spec_review_mode = GraphSpecReviewMode::Disabled;
+    let doc = build_export_document(&lp, &nodes, &edges, &[]).unwrap();
+    assert_eq!(doc.spec_review_mode, GraphSpecReviewMode::Disabled);
+    let json = serde_json::to_value(&doc).unwrap();
+    assert_eq!(json["spec_review_mode"], "disabled");
+    let back: GraphExportDocument = serde_json::from_value(json).unwrap();
+    assert_eq!(back.spec_review_mode, GraphSpecReviewMode::Disabled);
+
+    let (plain, _, _) = simple_graph();
+    let doc = build_export_document(&plain, &nodes, &edges, &[]).unwrap();
+    let json = serde_json::to_value(&doc).unwrap();
+    assert!(json.get("spec_review_mode").is_none());
+    let back: GraphExportDocument = serde_json::from_value(json).unwrap();
+    assert_eq!(back.spec_review_mode, GraphSpecReviewMode::Inherit);
+}

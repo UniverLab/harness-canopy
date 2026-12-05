@@ -130,6 +130,19 @@ fn set_graph_lifecycle_json(
     out["last_run_ok"] = serde_json::json!(last_run.as_ref().map(|(_, ok)| *ok));
 }
 
+/// Surface the per-graph spec-review override: the stored `spec_review_mode`
+/// plus `spec_review_effective`, the mode resolved against the current
+/// global `spec_review.enabled`.
+fn set_spec_review_json(out: &mut serde_json::Value, lp: &Graph) {
+    out["spec_review_mode"] = serde_json::json!(lp.spec_review_mode.as_str());
+    let dir =
+        crate::daemon::helpers::data_dir().unwrap_or_else(|_| crate::domain::prompts::canopy_dir());
+    let global = crate::domain::canopy_config::CanopyConfig::load(&dir)
+        .spec_review
+        .enabled;
+    out["spec_review_effective"] = serde_json::json!(lp.spec_review_mode.resolves_enabled(global));
+}
+
 fn build_graph_summary_json_with_last_run(
     db: &Database,
     lp: &Graph,
@@ -172,6 +185,7 @@ fn build_graph_summary_json_with_last_run(
     set_pause_pending_json(db, &mut out, lp).map_err(internal_error)?;
     out["pending_approval"] = pending_approval_json(db, &lp.id).map_err(internal_error)?;
     set_run_workdir_json(db, &mut out, &lp.id, &lp.workdir).map_err(internal_error)?;
+    set_spec_review_json(&mut out, lp);
     // CB30: when the graph draws from a queue, say so and name it, so the
     // reader knows where the sequence comes from.
     if let Some(queue_id) = lp.active_run_queue_id.as_deref() {
@@ -396,6 +410,7 @@ pub(crate) fn graph_details_json(
         .into_iter()
         .find_map(|(id, at, ok)| (id == lp.lp.id).then_some((at, ok)));
     set_graph_lifecycle_json(&mut out, &lp.lp, last_run);
+    set_spec_review_json(&mut out, &lp.lp);
     set_pause_pending_json(db, &mut out, &lp.lp)?;
     out["pending_approval"] = pending_approval_json(db, &lp.lp.id)?;
     set_run_workdir_json(db, &mut out, &lp.lp.id, &lp.lp.workdir)?;

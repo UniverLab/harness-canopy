@@ -138,6 +138,7 @@ pub fn build_export_document_with_pending_and_prompts(
         enabled: lp.enabled,
         enable_at: lp.enable_at,
         expires_at: lp.expires_at,
+        spec_review_mode: lp.spec_review_mode,
     })
 }
 
