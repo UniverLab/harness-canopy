@@ -168,18 +168,21 @@ impl NewAgentDialog {
         usage: &crate::domain::usage_stats::CliUsage,
     ) -> Self {
         let (available, configs) = available_clis_for_catalog_with_usage(usage);
-        let fallback_dir = start_dir.map(|s| s.to_string()).unwrap_or_else(|| {
-            std::env::current_dir()
-                .map(|p| p.to_string_lossy().to_string())
-                .unwrap_or_default()
-        });
-        let cwd = usage
-            .last_launch
-            .workdir
-            .as_deref()
-            .filter(|s| !s.trim().is_empty())
+        let cwd = start_dir
             .map(str::to_string)
-            .unwrap_or(fallback_dir);
+            .or_else(|| {
+                usage
+                    .last_launch
+                    .workdir
+                    .as_deref()
+                    .filter(|s| !s.trim().is_empty())
+                    .map(str::to_string)
+            })
+            .unwrap_or_else(|| {
+                std::env::current_dir()
+                    .map(|p| p.to_string_lossy().to_string())
+                    .unwrap_or_default()
+            });
         let (task_type, task_mode) = match usage.last_launch.kind.as_deref() {
             Some("terminal") => (NewTaskType::Terminal, NewTaskMode::Interactive),
             Some("resume") => (NewTaskType::Interactive, NewTaskMode::Resume),

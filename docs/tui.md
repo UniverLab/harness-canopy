@@ -15,7 +15,9 @@ time.
 `Ctrl+N` / `n` opens the **NewAgentDialog** (`New Session`), a single unified
 launch dialog that preselects last time's choices and shares the same
 frame, working-directory picker, and keyboard/mouse flow across all three
-modes:
+modes. When an interactive agent or terminal is selected, the directory picker
+starts in that session's working directory; otherwise it uses the last launch
+directory, falling back to the process's current directory:
 
 1. **New agent** — pick the working directory, harness (ordered
    deterministically by last-used, then 7-day launch count descending,

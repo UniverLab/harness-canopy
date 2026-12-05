@@ -203,11 +203,49 @@ fn new_with_usage_preselects_last_launch_prefs_and_respects_yolo_support() {
 
     let dialog = NewAgentDialog::new_with_usage(Some("/tmp/fallback"), &usage);
     assert_eq!(dialog.launch_mode(), LaunchMode::Terminal);
-    assert_eq!(dialog.working_dir, "/tmp/prev-dir");
+    assert_eq!(dialog.working_dir, "/tmp/fallback");
+    assert_eq!(dialog.current_path, "/tmp/fallback");
+    assert_eq!(dialog.watch_path, "/tmp/fallback");
     assert!(matches!(dialog.task_type, NewTaskType::Terminal));
     assert!(dialog.sandbox_mode);
     // yolo_mode is true only when the top harness has yolo_flag configured
     assert_eq!(dialog.yolo_mode, dialog.selected_yolo_flag().is_some());
+}
+
+#[test]
+fn new_with_usage_uses_last_launch_directory_when_start_dir_is_missing() {
+    let usage = crate::domain::usage_stats::CliUsage {
+        last_launch: crate::domain::usage_stats::LastLaunchPrefs {
+            workdir: Some("/tmp/prev-dir".to_string()),
+            ..Default::default()
+        },
+        ..Default::default()
+    };
+
+    let dialog = NewAgentDialog::new_with_usage(None, &usage);
+    assert_eq!(dialog.working_dir, "/tmp/prev-dir");
+    assert_eq!(dialog.current_path, "/tmp/prev-dir");
+    assert_eq!(dialog.watch_path, "/tmp/prev-dir");
+}
+
+#[test]
+fn new_with_usage_uses_process_directory_when_paths_are_empty() {
+    let cwd = std::env::current_dir()
+        .expect("current directory")
+        .to_string_lossy()
+        .to_string();
+    let usage = crate::domain::usage_stats::CliUsage {
+        last_launch: crate::domain::usage_stats::LastLaunchPrefs {
+            workdir: Some(String::new()),
+            ..Default::default()
+        },
+        ..Default::default()
+    };
+
+    let dialog = NewAgentDialog::new_with_usage(None, &usage);
+    assert_eq!(dialog.working_dir, cwd);
+    assert_eq!(dialog.current_path, cwd);
+    assert_eq!(dialog.watch_path, cwd);
 }
 
 #[test]
