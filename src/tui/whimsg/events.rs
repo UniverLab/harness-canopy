@@ -82,6 +82,8 @@ pub struct GraphSnapshot {
     pub node: Option<String>,
     /// Completed spec names (queue specs included).
     pub done_specs: Vec<String>,
+    /// Failed spec names (queue specs included).
+    pub failed_specs: Vec<String>,
 }
 
 /// Events implied by moving from `prev` to `curr`, for graphs present in both
@@ -138,6 +140,7 @@ mod tests {
             blocked,
             node: None,
             done_specs: Vec::new(),
+            failed_specs: Vec::new(),
         }
     }
 

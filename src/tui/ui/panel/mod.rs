@@ -21,6 +21,7 @@ mod rag_view;
 use rag_view::*;
 mod playground;
 use playground::*;
+mod activity_sections;
 mod crews;
 mod graph_cards;
 

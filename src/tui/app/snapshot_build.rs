@@ -239,13 +239,15 @@ fn graph_blocked(db: &Database, lp: &Graph) -> bool {
 }
 
 /// Per-graph header inputs under the same conditions the UI used to query
-/// them: running/pausing graphs get completed labels, blocked/failed graphs
-/// get the last node.
+/// them: all graphs get completed/failed labels so a spec finishing on the
+/// same tick as its graph is still observed; blocked/failed graphs get the
+/// last node.
 fn graph_whim_info(db: &Database, lp: &Graph) -> Option<GraphWhimInfo> {
-    let mut info = GraphWhimInfo::default();
-    if matches!(lp.status, GraphStatus::Running | GraphStatus::Pausing) {
-        info.done_specs = crate::tui::app::graph_live_state::completed_spec_labels(db, lp);
-    }
+    let mut info = GraphWhimInfo {
+        done_specs: crate::tui::app::graph_live_state::completed_spec_labels(db, lp),
+        failed_specs: crate::tui::app::graph_live_state::failed_spec_labels(db, lp),
+        ..Default::default()
+    };
     if matches!(lp.status, GraphStatus::Paused | GraphStatus::Failed) {
         info.node = db
             .last_graph_run_summary(&lp.id)
@@ -253,7 +255,8 @@ fn graph_whim_info(db: &Database, lp: &Graph) -> Option<GraphWhimInfo> {
             .flatten()
             .map(|summary| summary.node_id);
     }
-    if info.node.is_some() || !info.done_specs.is_empty() {
+    let has_specs = !info.done_specs.is_empty() || !info.failed_specs.is_empty();
+    if info.node.is_some() || has_specs {
         Some(info)
     } else {
         None

@@ -553,7 +553,16 @@ row: `/` filters, `n` creates, `e` edits and `F4` deletes.
 The graph editor allows inline editing of node config JSON with
 validation. See [Graphs](graphs.md) for the engine itself.
 
-The right (activity) panel's graph face shows one card per running, pausing,
+The right **Activity** panel stacks running or blocked graph cards, upcoming
+calendar and scheduled items, and recent Canopy events. Empty sections are
+omitted so the remaining activity uses the available height; on short panels
+the graph section takes priority. Upcoming items include calendar events and
+`.ics` meetings, scheduled prompts, cron and one-shot graph runs, and missed
+runs. Recent rows include spec and graph outcomes, session starts and renames,
+and fired calendar reminders. Graph cards remain clickable to open the
+selected graph's live view.
+
+The right (graph-face) panel shows one card per running, pausing,
 or awaiting-approval graph — every active graph visible at once — ordered by
 most recent activity. Each card shows the graph name with its status icon
 (`▶` running, `‖` pausing, `?` awaiting approval with an `awaiting approval`

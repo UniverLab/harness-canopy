@@ -220,7 +220,10 @@ impl App {
             HostFrame::SizeReleased { id } => self.note_remote_size_released(&id),
             HostFrame::ShelfAdded { item } => self.note_shelf_added(*item),
             HostFrame::ShelfRemoved { file_id } => self.note_shelf_removed(&file_id),
-            HostFrame::Toast(toast) => self.toast.push(toast),
+            HostFrame::Toast(toast) => {
+                self.record_recent_activity(format!("calendar reminder: {}", toast.title));
+                self.toast.push(toast);
+            }
             HostFrame::Shelf { .. } | HostFrame::File { .. } | HostFrame::Unknown => {}
             HostFrame::Error {
                 req: None,
@@ -492,6 +495,7 @@ impl App {
 
     fn rename_hub_session(&mut self, id: &str, new_name: &str) {
         let mut changed = false;
+        let mut old_name = None;
         let mut old_terminal_name = None;
         for agent in self
             .interactive_agents
@@ -504,6 +508,7 @@ impl App {
             if agent.is_terminal {
                 old_terminal_name = Some(agent.name.clone());
             }
+            old_name = Some(agent.name.clone());
             agent.name = new_name.to_string();
             changed = true;
             break;
@@ -512,6 +517,9 @@ impl App {
             self.rename_terminal_history(&old_name, new_name);
         }
         if changed {
+            if let Some(old) = old_name {
+                self.record_recent_activity(format!("session renamed: {old} → {new_name}"));
+            }
             self.reindex_sessions();
             self.slow_force = true;
         }

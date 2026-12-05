@@ -13,19 +13,45 @@ use crate::tui::ui::{borders_for, last_two_segments, truncate_str};
 
 use super::sync::{draw_panel_placeholder, graph_status_color};
 
-const CARD_HEIGHT: u16 = 6;
+pub(super) const CARD_HEIGHT: u16 = 6;
 
 /// Render one 6-row card per active (`Running`, `Pausing`, or
 /// `AwaitingApproval`) graph, or the selected graph when none are active,
 /// with scroll indicator and click map.
 pub(super) fn draw_graph_cards(frame: &mut Frame, area: Rect, app: &mut App, theme: &Theme) {
+    draw_graph_cards_with_blocked(frame, area, app, theme, false);
+}
+
+/// Activity includes blocked graphs alongside active ones; the Graph face
+/// keeps its existing active-or-selected selection policy.
+pub(super) fn draw_activity_graph_cards(
+    frame: &mut Frame,
+    area: Rect,
+    app: &mut App,
+    theme: &Theme,
+) {
+    draw_graph_cards_with_blocked(frame, area, app, theme, true);
+}
+
+fn draw_graph_cards_with_blocked(
+    frame: &mut Frame,
+    area: Rect,
+    app: &mut App,
+    theme: &Theme,
+    include_blocked: bool,
+) {
     app.last_graph_face_rect = Some(area);
     app.graph_card_click_map.clear();
 
-    let cards = ordered_card_graphs(app);
+    let cards = ordered_card_graphs(app, include_blocked);
     if cards.is_empty() {
         app.graph_face_total_lines = 0;
         draw_panel_placeholder(frame, area, "no graphs yet", theme);
+        return;
+    }
+
+    if include_blocked && area.height < CARD_HEIGHT {
+        draw_compact_activity_cards(frame, area, app, theme, &cards);
         return;
     }
 
@@ -68,7 +94,66 @@ pub(super) fn draw_graph_cards(frame: &mut Frame, area: Rect, app: &mut App, the
     }
 }
 
-fn ordered_card_graphs(app: &App) -> Vec<Graph> {
+fn draw_compact_activity_cards(
+    frame: &mut Frame,
+    area: Rect,
+    app: &mut App,
+    theme: &Theme,
+    cards: &[Graph],
+) {
+    if area.height == 0 || area.width == 0 {
+        return;
+    }
+    app.graph_face_total_lines = cards.len().min(u16::MAX as usize) as u16;
+    let overflowing = cards.len() > area.height as usize;
+    let visible = if overflowing {
+        area.height.saturating_sub(1).max(1) as usize
+    } else {
+        area.height as usize
+    };
+    for (offset, graph) in cards.iter().take(visible).enumerate() {
+        let y = area.y + offset as u16;
+        app.graph_card_click_map.push((graph.id.clone(), y, y + 1));
+        let (icon, color) = if app
+            .graph_sidebar_meta
+            .get(&graph.id)
+            .is_some_and(|meta| meta.blocked)
+        {
+            ("!", theme.warning)
+        } else {
+            match graph.status {
+                GraphStatus::Running => ("▶", graph_status_color(graph.status)),
+                GraphStatus::Pausing => ("‖", graph_status_color(graph.status)),
+                GraphStatus::AwaitingApproval => ("?", theme.warning),
+                _ => ("○", graph_status_color(graph.status)),
+            }
+        };
+        let title_width = (area.width as usize).saturating_sub(2);
+        let line = Line::from(vec![
+            Span::styled(icon, Style::default().fg(color)),
+            Span::raw(" "),
+            Span::styled(
+                truncate_str(&graph.name, title_width),
+                Style::default()
+                    .fg(Color::White)
+                    .add_modifier(Modifier::BOLD),
+            ),
+        ]);
+        frame.render_widget(Paragraph::new(line), Rect::new(area.x, y, area.width, 1));
+    }
+    if overflowing {
+        let indicator = format!("({} of {})", visible, cards.len());
+        frame.render_widget(
+            Paragraph::new(Line::from(Span::styled(
+                truncate_str(&indicator, area.width as usize),
+                Style::default().fg(theme.dim_text),
+            ))),
+            Rect::new(area.x, area.y + area.height - 1, area.width, 1),
+        );
+    }
+}
+
+fn ordered_card_graphs(app: &App, include_blocked: bool) -> Vec<Graph> {
     let mut active: Vec<Graph> = app
         .graphs
         .iter()
@@ -76,7 +161,11 @@ fn ordered_card_graphs(app: &App) -> Vec<Graph> {
             matches!(
                 g.status,
                 GraphStatus::Running | GraphStatus::Pausing | GraphStatus::AwaitingApproval
-            )
+            ) || (include_blocked
+                && app
+                    .graph_sidebar_meta
+                    .get(&g.id)
+                    .is_some_and(|meta| meta.blocked))
         })
         .cloned()
         .collect();

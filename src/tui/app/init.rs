@@ -12,6 +12,8 @@ macro_rules! app_new_fields {
             agents: Vec::new(),
             active_runs: HashMap::new(),
             recent_runs: Vec::new(),
+            recent_activity_events: Vec::new(),
+            seen_spec_review_prompt_ids: HashSet::new(),
             interactive_agents: Vec::new(),
             terminal_agents: Vec::new(),
             orphaned_sessions: Vec::new(),

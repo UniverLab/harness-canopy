@@ -46,12 +46,7 @@ pub(crate) fn draw_panel_face(frame: &mut Frame, area: Rect, app: &mut App, them
 
     match face {
         PanelFace::Activity => {
-            app.last_activity_rect = Some(inner);
-            if app.activity_panel_state().is_some() {
-                draw_graph_face(frame, inner, app, theme);
-            } else {
-                draw_panel_placeholder(frame, inner, "no activity", theme);
-            }
+            super::activity_sections::draw_activity_stack(frame, inner, app, theme);
         }
         PanelFace::Knowledge => draw_knowledge_face(frame, inner, app, theme),
         PanelFace::Graph => draw_graph_face(frame, inner, app, theme),

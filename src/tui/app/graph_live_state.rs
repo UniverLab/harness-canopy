@@ -418,15 +418,29 @@ fn queue_state_entry(state: crate::db::graphs::GraphSpecQueueState) -> SpecQueue
 
 /// Completed spec labels for the header's graph events — `[CODE] name`
 /// when the spec has a code, the bare name when it does not. Queue members
-/// included, since it reads the same source `build_spec_queue` does. Callers
-/// bound this to running graphs so the per-tick query stays small.
+/// included, since it reads the same source `build_spec_queue` does.
 pub(crate) fn completed_spec_labels(
     db: &Database,
     lp: &crate::domain::graphs::Graph,
 ) -> Vec<String> {
+    spec_labels_with_status(db, lp, GraphSpecStatus::Completed)
+}
+
+/// Failed spec labels for the Activity panel's recent feed — same shape as
+/// [`completed_spec_labels`], filtered to `Failed` so a failed spec is
+/// recorded exactly once per transition (see `notify_whimsg_for_graphs`).
+pub(crate) fn failed_spec_labels(db: &Database, lp: &crate::domain::graphs::Graph) -> Vec<String> {
+    spec_labels_with_status(db, lp, GraphSpecStatus::Failed)
+}
+
+fn spec_labels_with_status(
+    db: &Database,
+    lp: &crate::domain::graphs::Graph,
+    status: GraphSpecStatus,
+) -> Vec<String> {
     build_spec_queue(db, lp)
         .into_iter()
-        .filter(|e| e.status == GraphSpecStatus::Completed)
+        .filter(|e| e.status == status)
         .map(|e| match e.spec_code {
             Some(code) => format!("[{code}] {}", e.spec_name),
             None => e.spec_name,

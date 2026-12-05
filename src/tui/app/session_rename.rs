@@ -148,14 +148,19 @@ impl App {
     }
 
     fn apply_local_session_name(&mut self, id: &str, name: &str) {
+        let mut old_name = None;
         if let Some(agent) = self
             .interactive_agents
             .iter_mut()
             .find(|agent| agent.id == id)
         {
+            old_name = Some(agent.name.clone());
             agent.name = name.to_string();
             self.reindex_sessions();
             self.slow_force = true;
+        }
+        if let Some(old) = old_name {
+            self.record_recent_activity(format!("session renamed: {old} → {name}"));
         }
     }
 }

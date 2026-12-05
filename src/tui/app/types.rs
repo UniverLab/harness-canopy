@@ -104,6 +104,11 @@ pub struct App {
     pub(crate) agents: Vec<AgentEntry>,
     pub(crate) active_runs: HashMap<String, RunLog>,
     pub(crate) recent_runs: Vec<RunLog>,
+    /// Recent events captured from existing TUI tick and hub notifications.
+    pub(crate) recent_activity_events: Vec<RecentActivityEvent>,
+    /// Pending spec-review drain prompt ids already recorded as recent
+    /// activity, so each finished review batch is recorded exactly once.
+    pub(crate) seen_spec_review_prompt_ids: HashSet<String>,
     pub(crate) interactive_agents: Vec<InteractiveAgent>,
     /// Raw terminal sessions (no AI CLI).
     pub(crate) terminal_agents: Vec<InteractiveAgent>,
@@ -688,6 +693,27 @@ pub struct App {
     pub(crate) has_parallel_graph: bool,
     /// Monotonic anchor for accumulating real Canopy uptime (persisted in state).
     pub(crate) uptime_anchor: Option<std::time::Instant>,
+}
+
+/// One recent Canopy event retained for the Activity panel.
+#[derive(Clone)]
+pub(crate) struct RecentActivityEvent {
+    pub at: chrono::DateTime<chrono::Utc>,
+    pub summary: String,
+}
+
+impl App {
+    /// Keep a bounded event history so rendering never needs database I/O.
+    pub(crate) fn record_recent_activity(&mut self, summary: impl Into<String>) {
+        self.recent_activity_events.insert(
+            0,
+            RecentActivityEvent {
+                at: chrono::Utc::now(),
+                summary: summary.into(),
+            },
+        );
+        self.recent_activity_events.truncate(50);
+    }
 }
 
 #[derive(Clone)]

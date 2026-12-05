@@ -89,6 +89,7 @@ pub(crate) struct FinishedRunInfo {
 pub(crate) struct GraphWhimInfo {
     pub node: Option<String>,
     pub done_specs: Vec<String>,
+    pub failed_specs: Vec<String>,
 }
 
 /// Database-side mission inputs. Memory-side inputs (`cli_usage`,
