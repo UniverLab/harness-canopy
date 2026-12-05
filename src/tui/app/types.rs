@@ -276,6 +276,9 @@ pub struct App {
     /// Live snapshot of the currently-selected graph's runtime state,
     /// refreshed every tick. `None` when no graph is selected.
     pub(crate) graph_live_state: Option<GraphLiveState>,
+    /// Most recent live snapshot per graph, used to switch the Automation
+    /// view without waiting for the next worker refresh.
+    pub(crate) graph_live_cache: HashMap<String, GraphLiveState>,
     /// Whether the live graph view's graph highlight auto-follows the
     /// engine's current node (`true`, the default) or sits on a node the
     /// user manually navigated to (`false`, see `graph_live_selected_node`).

@@ -11,6 +11,7 @@ use crate::db::Database;
 use crate::domain::canopy_config::CanopyConfig;
 use crate::domain::graphs::{Graph, GraphSpec, GraphSpecStatus, GraphStatus};
 use crate::domain::models::{Agent, AgentAction, Cli, RunLog, RunStatus, TriggerType};
+use crate::tui::app::graph_live_state::{self, GraphLiveState};
 use crate::tui::app::hub::HubTab;
 use crate::tui::app::snapshot::{SlowSnapshot, SnapshotWorker, WorkerState};
 use crate::tui::app::snapshot_build::build_snapshot;
@@ -113,6 +114,99 @@ fn make_graph(id: &str) -> Graph {
         enable_at: None,
         expires_at: None,
     }
+}
+
+fn live_state_for(db: &Database, id: &str) -> GraphLiveState {
+    db.insert_graph(&make_graph(id)).expect("insert graph");
+    let mut spec = make_standalone_spec(&format!("spec-{id}"));
+    spec.graph_id = Some(id.to_string());
+    db.insert_graph_spec(&spec).expect("insert graph spec");
+    let details = db
+        .get_graph_details(id)
+        .expect("load graph details")
+        .expect("graph details exist");
+    graph_live_state::assemble_graph_live_state(db, &details).expect("assemble graph live state")
+}
+
+#[test]
+fn selecting_cached_graph_swaps_live_snapshot_immediately() {
+    let db_a = test_db();
+    let state_a = live_state_for(&db_a, "graph-a");
+    let (mut app, _dir) = test_app(&db_a);
+    let cached_b = live_state_for(&test_db(), "graph-b");
+    app.graphs = vec![make_graph("graph-a"), make_graph("graph-b")];
+    app.selected_graph_id = Some("graph-a".to_string());
+    app.graph_live_state = Some(state_a);
+    app.graph_live_cache.insert("graph-b".to_string(), cached_b);
+
+    app.select_graph("graph-b");
+
+    assert_eq!(app.selected_graph_id.as_deref(), Some("graph-b"));
+    assert_eq!(
+        app.graph_live_state
+            .as_ref()
+            .map(|state| state.graph_id.as_str()),
+        Some("graph-b")
+    );
+}
+
+#[test]
+fn uncached_graph_selection_keeps_prior_view_and_discards_stale_snapshot() {
+    let db = test_db();
+    let state_a = live_state_for(&db, "graph-a");
+    let (mut app, _dir) = test_app(&db);
+    app.graphs = vec![make_graph("graph-a"), make_graph("graph-b")];
+    app.selected_graph_id = Some("graph-a".to_string());
+    let prior_queue: Vec<_> = state_a
+        .spec_queue
+        .iter()
+        .map(|entry| entry.spec_id.clone())
+        .collect();
+    app.graph_live_state = Some(state_a.clone());
+    app.graph_live_cache
+        .insert("graph-a".to_string(), state_a.clone());
+
+    app.select_graph("graph-b");
+    assert!(!app.graph_live_cache.contains_key("graph-b"));
+    assert_eq!(app.selected_graph_id.as_deref(), Some("graph-b"));
+    assert_eq!(
+        app.graph_live_state
+            .as_ref()
+            .map(|state| state.graph_id.as_str()),
+        Some("graph-a")
+    );
+
+    let mut stale_state_a = state_a;
+    stale_state_a.spec_queue[0].spec_id = "stale-spec-graph-a".to_string();
+
+    app.apply_snapshot(SlowSnapshot {
+        graphs: app.graphs.clone(),
+        selected_graph_id: Some("graph-a".to_string()),
+        graph_live_state: Some(stale_state_a),
+        ..SlowSnapshot::default()
+    })
+    .expect("apply stale snapshot");
+
+    assert_eq!(
+        app.graph_live_cache["graph-a"].spec_queue[0].spec_id,
+        "stale-spec-graph-a"
+    );
+    assert_eq!(app.selected_graph_id.as_deref(), Some("graph-b"));
+    assert_eq!(
+        app.graph_live_state
+            .as_ref()
+            .map(|state| state.graph_id.as_str()),
+        Some("graph-a")
+    );
+    let active_queue: Vec<_> = app
+        .graph_live_state
+        .as_ref()
+        .expect("active graph state remains displayed")
+        .spec_queue
+        .iter()
+        .map(|entry| entry.spec_id.clone())
+        .collect();
+    assert_eq!(active_queue, prior_queue);
 }
 
 fn make_standalone_spec(id: &str) -> GraphSpec {

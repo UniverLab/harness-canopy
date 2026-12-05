@@ -52,6 +52,7 @@ pub(crate) struct SlowSnapshot {
     pub graph_details: Option<GraphDetails>,
     pub graph_runs: Vec<GraphNodeRun>,
     pub graph_live_state: Option<GraphLiveState>,
+    pub selected_graph_id: Option<String>,
     pub graph_whim: HashMap<String, GraphWhimInfo>,
     pub project_graph_edges: Vec<crate::tui::app::types::ProjectGraphEdge>,
     pub project_graph_trees: Vec<Vec<String>>,
@@ -357,6 +358,7 @@ impl App {
             snapshot.graph_sidebar_meta,
         );
         self.apply_snapshot_graph_detail(
+            snapshot.selected_graph_id.as_deref(),
             snapshot.graph_details,
             snapshot.graph_runs,
             snapshot.graph_live_state,
@@ -525,16 +527,16 @@ impl App {
     /// queries.
     fn apply_snapshot_graph_detail(
         &mut self,
+        response_graph_id: Option<&str>,
         graph_details: Option<crate::domain::graphs::GraphDetails>,
         graph_runs: Vec<crate::domain::graphs::GraphNodeRun>,
         graph_live_state: Option<GraphLiveState>,
     ) {
-        let visible_ids: Vec<String> = self
-            .visible_graphs()
-            .iter()
-            .map(|lp| lp.id.clone())
-            .collect();
-        if visible_ids.is_empty() {
+        if let Some(state) = graph_live_state.as_ref() {
+            self.graph_live_cache
+                .insert(state.graph_id.clone(), state.clone());
+        }
+        if self.visible_graphs().is_empty() {
             self.selected_graph_id = None;
             self.graph_details = None;
             self.graph_runs.clear();
@@ -542,6 +544,11 @@ impl App {
             self.graph_live_state = None;
             return;
         }
+        let visible_ids: Vec<String> = self
+            .visible_graphs()
+            .iter()
+            .map(|lp| lp.id.clone())
+            .collect();
         let previous_selected = self.selected_graph_id.clone();
         if self
             .selected_graph_id
@@ -551,6 +558,17 @@ impl App {
             self.selected_graph_id = Some(visible_ids[0].clone());
         }
         let selected_changed = previous_selected != self.selected_graph_id;
+        if response_graph_id != self.selected_graph_id.as_deref() {
+            if selected_changed {
+                self.graph_details = None;
+                self.graph_runs.clear();
+                self.reset_graph_live_selection();
+                if let Some(id) = self.selected_graph_id.clone() {
+                    self.swap_cached_graph_state(&id);
+                }
+            }
+            return;
+        }
         self.graph_details = graph_details;
         if selected_changed {
             self.graph_selected_spec = self.default_graph_spec_index();
@@ -560,7 +578,11 @@ impl App {
         }
         self.graph_runs = graph_runs;
         self.select_default_graph_node_if_needed(selected_changed);
-        self.graph_live_state = graph_live_state;
+        if let Some(state) = graph_live_state
+            .filter(|state| self.selected_graph_id.as_deref() == Some(state.graph_id.as_str()))
+        {
+            self.graph_live_state = Some(state);
+        }
         self.retire_stale_graph_live_selection();
         self.normalize_automation_kind();
     }

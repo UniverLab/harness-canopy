@@ -221,10 +221,12 @@ the CLI, but it is no longer offered in this dialog.
   Windows/WSL, `canopy doctor` notes (informational): run
   LibreHardwareMonitor (WMI on) to expose CPU temperature.
 - **Live graph view** — real-time graph rendering of the running graph's
-  current spec, auto-following the active node. When the engine moves to a
-  new node, the view centres that node's whole box (a tall collapsed
-  ensemble included) in the panel; your own scroll is left alone until the
-  next node change. Manual node inspection shows per-node run info (status,
+  current spec, auto-following the active node. Switching graphs immediately
+  restores that graph's cached view when available; while an uncached graph
+  loads, the last view stays visible until its snapshot arrives. When the
+  engine moves to a new node, the view centres that node's whole box (a tall
+  collapsed ensemble included) in the panel; your own scroll is left alone
+  until the next node change. Manual node inspection shows per-node run info (status,
   elapsed time, iteration; a node parked on a named mutex shows `waiting`
   with a `waiting for:` line naming each resource and who holds it).
   `Esc` toggles between auto-follow and manual mode. Nodes are drawn as

@@ -81,6 +81,7 @@ macro_rules! app_new_fields {
             graph_form_dialog: None,
             graph_sidebar_meta: HashMap::new(),
             graph_live_state: None,
+            graph_live_cache: HashMap::new(),
             graph_live_follow: true,
             graph_live_selected_node: None,
             graph_live_follow_anchor: None,

@@ -181,8 +181,7 @@ impl App {
                     }
                     self.sidebar_layer = SidebarLayer::Automation;
                     self.automation_kind = AutomationKind::Graph;
-                    self.selected_graph_id = Some(id);
-                    self.refresh_graphs_selection();
+                    self.select_graph(&id);
                     true
                 }
                 None => false,

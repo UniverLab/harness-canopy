@@ -142,6 +142,7 @@ fn build_projects(db: &Database, request: &SnapshotRequest, snapshot: &mut SlowS
 }
 
 fn build_graphs(db: &Database, request: &SnapshotRequest, snapshot: &mut SlowSnapshot) {
+    snapshot.selected_graph_id = request.selected_graph_id.clone();
     snapshot.graphs = db.list_graphs(None, false).unwrap_or_default();
     snapshot.archived_graph_count = db.count_archived_graphs().unwrap_or(0) as usize;
     if request.graph_view_archived {

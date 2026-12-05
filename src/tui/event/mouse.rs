@@ -284,8 +284,7 @@ fn handle_sidebar_left_click(app: &mut App, row: u16, col: u16) {
             && app.selected_graph_id.as_deref() == Some(graph_id.as_str());
         app.sidebar_layer = SidebarLayer::Automation;
         app.automation_kind = crate::tui::app::AutomationKind::Graph;
-        app.selected_graph_id = Some(graph_id);
-        app.refresh_graphs_selection();
+        app.select_graph(&graph_id);
         app.focus = Focus::Preview;
         let _ = reselect;
         return;

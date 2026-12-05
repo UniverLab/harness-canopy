@@ -3,6 +3,37 @@ use super::AutomationKind;
 use crate::db::Database;
 use crate::domain::graphs::{Graph, GraphSpecStatus};
 
+impl App {
+    pub(crate) fn swap_cached_graph_state(&mut self, graph_id: &str) {
+        if let Some(state) = self.graph_live_cache.get(graph_id).cloned() {
+            self.graph_live_state = Some(state);
+        }
+    }
+
+    /// Select a graph and immediately show its last cached live snapshot.
+    pub(crate) fn select_graph(&mut self, graph_id: &str) {
+        let changed = self.selected_graph_id.as_deref() != Some(graph_id);
+        self.selected_graph_id = Some(graph_id.to_string());
+        self.swap_cached_graph_state(graph_id);
+        if changed {
+            self.graph_details = self.db.get_graph_details(graph_id).ok().flatten();
+            self.graph_selected_spec = self.default_graph_spec_index();
+            self.graph_selected_node = 0;
+            self.graph_live_follow = true;
+            self.graph_live_selected_node = None;
+            self.graph_live_follow_anchor = None;
+            self.graph_live_focus = super::GraphLiveFocus::Graph;
+            self.graph_spec_strip_selected = None;
+            self.graph_spec_strip_scroll = 0;
+            self.graph_live_view_scroll = 0;
+        }
+        self.refresh_graphs_selection();
+        if changed {
+            self.select_default_graph_node_if_needed(true);
+        }
+    }
+}
+
 /// Compute `(done, total, current_spec_code, current_spec_intent)` for a graph card.
 pub(crate) fn graph_card_fields(db: &Database, graph: &Graph) -> (usize, usize, String, String) {
     let entries = db
@@ -55,8 +86,7 @@ pub(crate) fn graph_card_click(app: &mut App, row: u16) -> bool {
     };
     app.sidebar_layer = SidebarLayer::Automation;
     app.automation_kind = AutomationKind::Graph;
-    app.selected_graph_id = Some(graph_id);
-    app.refresh_graphs_selection();
+    app.select_graph(&graph_id);
     app.focus = Focus::Preview;
     true
 }

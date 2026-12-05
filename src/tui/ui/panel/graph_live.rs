@@ -72,7 +72,11 @@ pub(crate) fn draw_graph_live_view(frame: &mut Frame, area: Rect, app: &mut App,
         && state.current_node_status == Some(GraphRunStatus::Running))
     .then_some(state.current_node_id.as_deref())
     .flatten();
-    let anim_tick = crate::tui::ui::animations_enabled(app).then_some(app.animation_tick);
+    let anim_tick = live_animation_tick(
+        running_node_id,
+        crate::tui::ui::animations_enabled(app),
+        app.animation_tick,
+    );
     let result = render_graph_live_view(
         frame,
         graph_area,
@@ -109,6 +113,10 @@ pub(crate) fn draw_graph_live_view(frame: &mut Frame, area: Rect, app: &mut App,
         super::super::dialogs::draw_node_tail_pane(frame, pane_area, dialog, theme, Utc::now());
     }
     app.node_tail_pane_body_height = pane_area.height.saturating_sub(2) as usize;
+}
+
+fn live_animation_tick(running_node_id: Option<&str>, enabled: bool, tick: u32) -> Option<u32> {
+    (running_node_id.is_some() && enabled).then_some(tick)
 }
 
 /// CT28: split `area` into (graph, pane). Width ≥ 140 → horizontal (50/50);

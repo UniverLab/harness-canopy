@@ -2,7 +2,8 @@
 use super::*;
 use crate::db::Database;
 use crate::domain::graphs::{
-    GraphEdge, GraphNode, GraphNodeKind, GraphSpecStatus, GraphStatus as DomainGraphStatus,
+    GraphEdge, GraphNode, GraphNodeKind, GraphRunStatus, GraphSpecStatus,
+    GraphStatus as DomainGraphStatus,
 };
 use crate::tui::app::types::App;
 use ratatui::backend::TestBackend;
@@ -203,6 +204,28 @@ fn test_db_and_dir() -> (Arc<Database>, tempfile::TempDir) {
     let db = Arc::new(Database::new(&path).unwrap());
     let data_dir = tempfile::tempdir().unwrap();
     (db, data_dir)
+}
+
+#[test]
+fn idle_graph_has_no_animation_tick_or_draw() {
+    let mut state = running_state();
+    state.graph_status = DomainGraphStatus::Completed;
+    state.current_node_status = Some(GraphRunStatus::Pass);
+    let tick = super::live_animation_tick(None, true, 42);
+    assert_eq!(tick, None);
+    let rendered = super::diagram::diagram_lines(
+        &state,
+        None,
+        true,
+        100,
+        &crate::tui::ui::theme::Theme::classic(),
+        &super::diagram::DiagramAnim {
+            running_node_id: None,
+            tick,
+        },
+    )
+    .expect("idle graph diagram");
+    assert!(!rendered.anim_drawn);
 }
 
 fn seed_running_graph(db: &Database) {

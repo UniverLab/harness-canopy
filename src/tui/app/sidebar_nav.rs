@@ -179,8 +179,7 @@ impl App {
             self.update_agent_section_focus_on_change(prev);
         } else {
             self.automation_kind = AutomationKind::Graph;
-            self.selected_graph_id = Some(graph_ids[pos - agent_indices.len()].clone());
-            self.refresh_graphs_selection();
+            self.select_graph(&graph_ids[pos - agent_indices.len()]);
         }
     }
 
@@ -273,13 +272,11 @@ impl App {
                         self.update_agent_section_focus_on_change(prev);
                     } else {
                         self.automation_kind = AutomationKind::Graph;
-                        self.selected_graph_id = Some(graph_ids[0].clone());
-                        self.refresh_graphs_selection();
+                        self.select_graph(&graph_ids[0]);
                     }
                 } else if !graph_ids.is_empty() {
                     self.automation_kind = AutomationKind::Graph;
-                    self.selected_graph_id = Some(graph_ids.last().unwrap().clone());
-                    self.refresh_graphs_selection();
+                    self.select_graph(graph_ids.last().unwrap());
                 } else {
                     self.automation_kind = AutomationKind::Agent;
                     let prev = self.selected;
@@ -450,6 +447,9 @@ impl App {
                     .is_some_and(|id| self.sidebar_graphs().iter().any(|lp| lp.id == id));
                 if !valid {
                     self.selected_graph_id = self.sidebar_graphs().first().map(|lp| lp.id.clone());
+                    if let Some(id) = self.selected_graph_id.clone() {
+                        self.swap_cached_graph_state(&id);
+                    }
                 }
             }
             AutomationKind::Graph if !has_graphs && has_agents => {

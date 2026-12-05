@@ -422,6 +422,11 @@ impl App {
         let Some(selected_id) = self.selected_graph_id.clone() else {
             return;
         };
+        if selected_changed {
+            if let Some(state) = self.graph_live_cache.get(&selected_id).cloned() {
+                self.graph_live_state = Some(state);
+            }
+        }
         self.graph_details = self.db.get_graph_details(&selected_id).ok().flatten();
         if selected_changed {
             self.graph_selected_spec = self.default_graph_spec_index();
@@ -447,10 +452,19 @@ impl App {
     /// Assemble a fresh [`GraphLiveState`] snapshot for the currently selected
     /// graph. Zero cost when no graph is selected (no queries).
     pub(crate) fn refresh_graph_live_state(&mut self) {
-        self.graph_live_state = self
+        let Some(state) = self
             .graph_details
             .as_ref()
-            .and_then(|details| graph_live_state::assemble_graph_live_state(&self.db, details));
+            .and_then(|details| graph_live_state::assemble_graph_live_state(&self.db, details))
+        else {
+            return;
+        };
+        self.graph_live_cache
+            .insert(state.graph_id.clone(), state.clone());
+        if self.selected_graph_id.as_deref() != Some(state.graph_id.as_str()) {
+            return;
+        }
+        self.graph_live_state = Some(state);
 
         // A manually-highlighted node that no longer exists in the
         // (possibly just-advanced) effective graph falls back to
