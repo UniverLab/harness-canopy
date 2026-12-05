@@ -565,7 +565,6 @@ async fn no_verdict_block_is_resumable_via_retry_current_node() {
         graph_id: Some(graph_id.clone()),
         name: "Implementer".to_string(),
         review_state: crate::domain::graphs::SpecReviewState::Approved,
-        review_tier: None,
         review_findings: None,
         created_by_session: None,
         ..standalone_spec("spec-implementer", 2)

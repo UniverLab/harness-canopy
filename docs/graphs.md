@@ -54,8 +54,7 @@ Graph
     }
     ```
 
-    `source` is one of `spec_type`, `spec_scope`, `spec_tier` (the spec's
-    review tier, empty when none) and `previous_output` (the previous node's
+    `source` is one of `spec_type`, `spec_scope` and `previous_output` (the previous node's
     trimmed stdout for a check node, or the same text a model router receives
     for any other node). A value router declares 1–8 routes whose labels are
     the values that select them (`description` is optional and unused), an

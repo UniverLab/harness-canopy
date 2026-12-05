@@ -877,7 +877,6 @@ mod tests {
             spec_scope: None,
             spec_type: None,
             review_state: crate::domain::graphs::SpecReviewState::Approved,
-            review_tier: None,
             review_findings: None,
             created_by_session: None,
         };
@@ -922,7 +921,6 @@ mod tests {
             spec_scope: None,
             spec_type: None,
             review_state: crate::domain::graphs::SpecReviewState::Approved,
-            review_tier: None,
             review_findings: None,
             created_by_session: None,
         })
@@ -1061,7 +1059,6 @@ mod tests {
             spec_scope: None,
             spec_type: None,
             review_state: crate::domain::graphs::SpecReviewState::Approved,
-            review_tier: None,
             review_findings: None,
             created_by_session: None,
         };
@@ -1370,7 +1367,6 @@ mod tests {
             spec_scope: None,
             spec_type: None,
             review_state: crate::domain::graphs::SpecReviewState::Approved,
-            review_tier: None,
             review_findings: None,
             created_by_session: None,
         })
@@ -1399,7 +1395,6 @@ mod tests {
             spec_scope: None,
             spec_type: None,
             review_state: crate::domain::graphs::SpecReviewState::Approved,
-            review_tier: None,
             review_findings: None,
             created_by_session: None,
         })

@@ -34,7 +34,6 @@ fn spec_row(
         spec_code: spec_code.map(str::to_string),
         intent: None,
         review_state: crate::domain::graphs::SpecReviewState::Approved,
-        review_tier: None,
         review_findings: None,
         created_by_session: None,
     }

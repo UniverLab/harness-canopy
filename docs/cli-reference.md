@@ -1120,9 +1120,10 @@ leave the spec without an intent; otherwise the `intent` stays optional and
 is capped at 500 characters. A pair that becomes unavailable after the review
 is on does not block writes to other settings. When the review is on, each
 spec carries `review_state` (`unreviewed`, `in_review`, `approved`,
-`rejected`, `review_error`), `review_tier` (`trivial` or `normal`, set when
-approved) and `review_findings` (`[{severity, text}]`). Only approved specs
-can run; a value router can read `spec_tier`. When the validation queue for
+`rejected`, `review_error`) and `review_findings` (`[{severity, text}]`).
+The reviewer is a universal quality gate and reports only an approval verdict
+and findings. Only approved specs can run; value routers can read `spec_type`,
+`spec_scope` or `previous_output`. When the validation queue for
 a session drains — none of that session's specs still `unreviewed` or
 `in_review` — the session that created them receives exactly one message
 summarizing the verdict and findings of every spec reviewed since the last

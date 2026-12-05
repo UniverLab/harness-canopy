@@ -83,7 +83,7 @@ pub(crate) fn effective_spec_review_for_graph(
 }
 
 /// Mark a spec dirty for review when `effective` is true, else
-/// approved/no tier. Callers pass the owning graph's effective review state.
+/// approved. Callers pass the owning graph's effective review state.
 pub(crate) fn mark_spec_dirty_for_effective_review(
     db: &Database,
     spec_id: &str,
@@ -93,7 +93,7 @@ pub(crate) fn mark_spec_dirty_for_effective_review(
         db.mark_spec_unreviewed(spec_id).map_err(internal_error)?;
         crate::graph_engine::spec_review::wake_spec_review_worker();
     } else {
-        db.mark_spec_review_approved_no_tier(spec_id)
+        db.mark_spec_review_approved(spec_id)
             .map_err(internal_error)?;
     }
     Ok(())
@@ -154,7 +154,6 @@ pub(crate) fn spec_summary_json(spec: &GraphSpec, include_descriptions: bool) ->
             "parallelizable": spec.parallelizable,
             "status": spec.status.as_str(),
             "review_state": spec.review_state.as_str(),
-            "review_tier": spec.review_tier.map(|t| t.as_str()),
             "review_findings": spec.review_findings,
             "type": spec_type,
             "scope": spec.spec_scope,
@@ -173,7 +172,6 @@ pub(crate) fn spec_summary_json(spec: &GraphSpec, include_descriptions: bool) ->
             "intent": spec.intent,
             "status": spec.status.as_str(),
             "review_state": spec.review_state.as_str(),
-            "review_tier": spec.review_tier.map(|t| t.as_str()),
             "review_findings": spec.review_findings,
             "workdir": spec.workdir,
             "type": spec_type,
@@ -242,7 +240,6 @@ pub(crate) fn build_spec_run_info(
 pub(crate) fn insert_spec_review_detail_fields(out: &mut serde_json::Value, spec: &GraphSpec) {
     out["intent"] = serde_json::json!(spec.intent);
     out["review_state"] = serde_json::json!(spec.review_state.as_str());
-    out["review_tier"] = serde_json::json!(spec.review_tier.map(|t| t.as_str()));
     out["review_findings"] = serde_json::json!(spec.review_findings);
 }
 

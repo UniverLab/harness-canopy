@@ -540,7 +540,6 @@ fn validate_spec_deletable_standalone_spec_ok() {
         spec_scope: None,
         spec_code: None,
         review_state: crate::domain::graphs::SpecReviewState::Approved,
-        review_tier: None,
         review_findings: None,
         created_by_session: None,
     };
@@ -677,7 +676,6 @@ fn spec_summary_json_with_null_fields() {
         spec_scope: None,
         spec_code: None,
         review_state: crate::domain::graphs::SpecReviewState::Approved,
-        review_tier: None,
         review_findings: None,
         created_by_session: None,
     };

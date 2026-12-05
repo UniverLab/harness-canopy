@@ -18,6 +18,51 @@ fn test_db() -> Database {
     Database::new(&path).expect("create test db")
 }
 
+#[test]
+fn legacy_review_tier_column_is_ignored_when_reopening_database() {
+    let dir = tempdir().unwrap();
+    let path = dir.path().join("legacy-review-tier.db");
+    {
+        let db = Database::new(&path).expect("create fresh db");
+        let has_legacy_column: i64 = db
+            .conn
+            .lock()
+            .unwrap()
+            .query_row(
+                "SELECT COUNT(*) FROM pragma_table_info('graph_specs') WHERE name = 'review_tier'",
+                [],
+                |row| row.get(0),
+            )
+            .unwrap();
+        assert_eq!(has_legacy_column, 0);
+
+        db.insert_graph_spec(&sample_standalone_spec("legacy-review", None))
+            .unwrap();
+        db.conn
+            .lock()
+            .unwrap()
+            .execute_batch(
+                "ALTER TABLE graph_specs ADD COLUMN review_tier TEXT;
+                 UPDATE graph_specs
+                 SET review_state = 'rejected',
+                     review_tier = 'trivial',
+                     review_findings = '[{\"severity\":\"high\",\"text\":\"missing constraint\"}]'
+                 WHERE id = 'legacy-review';",
+            )
+            .unwrap();
+    }
+
+    let db = Database::new(&path).expect("reopen db with legacy review_tier column");
+    let spec = db.get_graph_spec("legacy-review").unwrap().unwrap();
+    assert_eq!(
+        spec.review_state,
+        crate::domain::graphs::SpecReviewState::Rejected
+    );
+    assert_eq!(spec.review_findings.unwrap()[0].text, "missing constraint");
+    db.insert_graph_spec(&sample_standalone_spec("new-review", None))
+        .unwrap();
+}
+
 fn sample_cron_agent(id: &str) -> Agent {
     Agent {
         id: id.to_string(),
@@ -148,7 +193,6 @@ fn sample_graph_spec(graph_id: &str, id: &str, position: i64) -> GraphSpec {
         spec_scope: None,
         spec_code: None,
         review_state: crate::domain::graphs::SpecReviewState::Approved,
-        review_tier: None,
         review_findings: None,
         created_by_session: None,
     }
@@ -197,7 +241,6 @@ fn sample_standalone_spec(id: &str, workdir: Option<&str>) -> GraphSpec {
         spec_scope: None,
         spec_code: None,
         review_state: crate::domain::graphs::SpecReviewState::Approved,
-        review_tier: None,
         review_findings: None,
         created_by_session: None,
     }

@@ -44,7 +44,6 @@ async fn graph_engine_spec_committed_head_scoped_per_spec_not_shared() {
         spec_scope: None,
         spec_type: None,
         review_state: crate::domain::graphs::SpecReviewState::Approved,
-        review_tier: None,
         review_findings: None,
         created_by_session: None,
     };
@@ -531,7 +530,6 @@ async fn graph_events_records_ordered_history_for_failing_spec() {
         spec_scope: None,
         spec_type: None,
         review_state: crate::domain::graphs::SpecReviewState::Approved,
-        review_tier: None,
         review_findings: None,
         created_by_session: None,
     })
@@ -641,7 +639,6 @@ fn resolve_spec_start_retries_last_running_node() {
         spec_scope: None,
         spec_type: None,
         review_state: crate::domain::graphs::SpecReviewState::Approved,
-        review_tier: None,
         review_findings: None,
         created_by_session: None,
     };
@@ -741,7 +738,6 @@ fn resolve_spec_start_resumes_interrupted_spec_at_cursor() {
         spec_scope: None,
         spec_type: None,
         review_state: crate::domain::graphs::SpecReviewState::Approved,
-        review_tier: None,
         review_findings: None,
         created_by_session: None,
     };
@@ -855,7 +851,6 @@ fn resolve_spec_start_restarts_interrupted_spec_on_loop_run() {
         spec_scope: None,
         spec_type: None,
         review_state: crate::domain::graphs::SpecReviewState::Approved,
-        review_tier: None,
         review_findings: None,
         created_by_session: None,
     };
@@ -964,7 +959,6 @@ fn resolve_spec_start_resets_iterations_for_fresh_spec() {
         spec_scope: None,
         spec_type: None,
         review_state: crate::domain::graphs::SpecReviewState::Approved,
-        review_tier: None,
         review_findings: None,
         created_by_session: None,
     };
@@ -1049,7 +1043,6 @@ fn find_entry_node_picks_lowest_position_in_retry_cycle() {
         spec_scope: None,
         spec_type: None,
         review_state: crate::domain::graphs::SpecReviewState::Approved,
-        review_tier: None,
         review_findings: None,
         created_by_session: None,
     };
@@ -1150,7 +1143,6 @@ fn render_agent_prompt_includes_reporting_contract() {
         spec_scope: None,
         spec_type: None,
         review_state: crate::domain::graphs::SpecReviewState::Approved,
-        review_tier: None,
         review_findings: None,
         created_by_session: None,
     };
@@ -1241,7 +1233,6 @@ fn render_agent_prompt_places_spec_notes_before_reporting() {
         spec_scope: None,
         spec_type: None,
         review_state: crate::domain::graphs::SpecReviewState::Approved,
-        review_tier: None,
         review_findings: None,
         created_by_session: None,
     };
@@ -1338,7 +1329,6 @@ fn render_agent_prompt_adds_continuation_notice_only_when_spec_interrupted() {
         spec_scope: None,
         spec_type: None,
         review_state: crate::domain::graphs::SpecReviewState::Approved,
-        review_tier: None,
         review_findings: None,
         created_by_session: None,
     };
@@ -1535,7 +1525,6 @@ fn render_agent_prompt_elides_huge_previous_feedback() {
         spec_scope: None,
         spec_type: None,
         review_state: crate::domain::graphs::SpecReviewState::Approved,
-        review_tier: None,
         review_findings: None,
         created_by_session: None,
     };

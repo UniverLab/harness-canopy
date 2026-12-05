@@ -418,7 +418,6 @@ fn create_target_graph(db: &Database, id: &str, name: &str) -> Result<String> {
         spec_scope: None,
         spec_type: None,
         review_state: crate::domain::graphs::SpecReviewState::Approved,
-        review_tier: None,
         review_findings: None,
         created_by_session: None,
     };
@@ -560,7 +559,6 @@ fn setup_graph_hook_source(
         spec_scope: None,
         spec_type: None,
         review_state: crate::domain::graphs::SpecReviewState::Approved,
-        review_tier: None,
         review_findings: None,
         created_by_session: None,
     };
@@ -789,7 +787,6 @@ fn decision_spec(spec_id: &str) -> GraphSpec {
         spec_scope: None,
         spec_type: None,
         review_state: crate::domain::graphs::SpecReviewState::Approved,
-        review_tier: None,
         review_findings: None,
         created_by_session: None,
     }

@@ -193,7 +193,6 @@ fn render_agent_prompt_preserves_tagged_spec_body_verbatim() {
         spec_scope: None,
         spec_type: None,
         review_state: crate::domain::graphs::SpecReviewState::Approved,
-        review_tier: None,
         review_findings: None,
         created_by_session: None,
     };
@@ -531,7 +530,6 @@ async fn graph_hook_depth_cap_refuses_second_launch() {
         spec_scope: None,
         spec_type: None,
         review_state: crate::domain::graphs::SpecReviewState::Approved,
-        review_tier: None,
         review_findings: None,
         created_by_session: None,
     };
@@ -852,7 +850,6 @@ fn graph_hook_spec_is_queryable() {
         spec_scope: None,
         spec_type: None,
         review_state: crate::domain::graphs::SpecReviewState::Approved,
-        review_tier: None,
         review_findings: None,
         created_by_session: None,
     };
@@ -942,7 +939,6 @@ async fn graph_hook_runs_on_completion() {
         spec_scope: None,
         spec_type: None,
         review_state: crate::domain::graphs::SpecReviewState::Approved,
-        review_tier: None,
         review_findings: None,
         created_by_session: None,
     };

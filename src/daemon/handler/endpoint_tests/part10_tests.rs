@@ -954,7 +954,6 @@ async fn resolve_spec_id_by_prefix_tests() {
         spec_scope: None,
         spec_code: None,
         review_state: crate::domain::graphs::SpecReviewState::Approved,
-        review_tier: None,
         review_findings: None,
         created_by_session: None,
     };
@@ -983,7 +982,6 @@ async fn resolve_spec_id_by_prefix_tests() {
         spec_scope: None,
         spec_code: None,
         review_state: crate::domain::graphs::SpecReviewState::Approved,
-        review_tier: None,
         review_findings: None,
         created_by_session: None,
     };
@@ -1423,7 +1421,6 @@ async fn run_from_node_code_starts_member_spec() {
         spec_scope: None,
         spec_code: Some("FIX-4".to_string()),
         review_state: crate::domain::graphs::SpecReviewState::Approved,
-        review_tier: None,
         review_findings: None,
         created_by_session: None,
     };

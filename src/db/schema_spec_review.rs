@@ -4,7 +4,7 @@ use rusqlite::Connection;
 use super::Database;
 
 impl Database {
-    /// Spec review: add `review_state`/`review_tier`/`review_findings`/
+    /// Spec review: add `review_state`/`review_findings`/
     /// `created_by_session`, and the per-session review-drain watermark table.
     /// Pre-existing rows default to `approved` (created while review was off).
     pub(in crate::db) fn migrate_spec_review_columns(conn: &Connection) -> Result<()> {
@@ -12,10 +12,6 @@ impl Database {
             (
                 "review_state",
                 "ALTER TABLE graph_specs ADD COLUMN review_state TEXT NOT NULL DEFAULT 'approved'",
-            ),
-            (
-                "review_tier",
-                "ALTER TABLE graph_specs ADD COLUMN review_tier TEXT",
             ),
             (
                 "review_findings",

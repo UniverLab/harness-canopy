@@ -64,7 +64,6 @@ fn approval_spec(graph_id: &str) -> GraphSpec {
         spec_scope: None,
         spec_type: None,
         review_state: SpecReviewState::Approved,
-        review_tier: None,
         review_findings: None,
         created_by_session: None,
     }

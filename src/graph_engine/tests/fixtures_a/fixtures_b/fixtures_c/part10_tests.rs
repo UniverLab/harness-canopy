@@ -938,7 +938,6 @@ async fn command_hook_on_spec_completed_runs_once_per_spec() {
             spec_scope: None,
             spec_type: None,
             review_state: crate::domain::graphs::SpecReviewState::Approved,
-            review_tier: None,
             review_findings: None,
         created_by_session: None,
         };

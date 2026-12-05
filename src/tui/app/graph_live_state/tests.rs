@@ -67,7 +67,6 @@ fn make_spec(id: &str, graph_id: &str, status: GraphSpecStatus, position: i64) -
         spec_scope: None,
         spec_type: None,
         review_state: crate::domain::graphs::SpecReviewState::Approved,
-        review_tier: None,
         review_findings: None,
         created_by_session: None,
     }
@@ -261,7 +260,6 @@ fn queue_run_queue_uses_queue_member_order() {
         spec_scope: None,
         spec_type: None,
         review_state: crate::domain::graphs::SpecReviewState::Approved,
-        review_tier: None,
         review_findings: None,
         created_by_session: None,
     };
@@ -289,7 +287,6 @@ fn queue_run_queue_uses_queue_member_order() {
         spec_scope: None,
         spec_type: None,
         review_state: crate::domain::graphs::SpecReviewState::Approved,
-        review_tier: None,
         review_findings: None,
         created_by_session: None,
     };

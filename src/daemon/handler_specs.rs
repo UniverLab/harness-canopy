@@ -152,7 +152,6 @@ impl TaskTriggerHandler {
             } else {
                 crate::domain::graphs::SpecReviewState::Approved
             },
-            review_tier: None,
             review_findings: None,
             created_by_session: inputs.created_by_session,
         }
@@ -446,7 +445,6 @@ impl TaskTriggerHandler {
             spec_scope: naming.scope.clone(),
             spec_code: code,
             review_state,
-            review_tier: None,
             review_findings: None,
             created_by_session,
         };

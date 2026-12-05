@@ -17,9 +17,7 @@ pub mod ideas;
 mod statuses;
 mod topology;
 
-pub use crate::domain::spec_review::{
-    GraphSpecReviewMode, SpecReviewFinding, SpecReviewState, SpecReviewTier,
-};
+pub use crate::domain::spec_review::{GraphSpecReviewMode, SpecReviewFinding, SpecReviewState};
 pub use crew::{
     group_graph_crew_rows, summarize_graph_crew_rows, CrewRowKind, GraphCrewGroup, GraphCrewRow,
     GraphCrewSummary,
@@ -392,9 +390,6 @@ pub struct GraphSpec {
     /// `spec_review.enabled` toggle write it.
     #[serde(default)]
     pub review_state: SpecReviewState,
-    /// Set when the reviewer approves a spec; `None` otherwise.
-    #[serde(default)]
-    pub review_tier: Option<SpecReviewTier>,
     /// Findings reported by the reviewer (JSON list of severity/text).
     #[serde(default)]
     pub review_findings: Option<Vec<SpecReviewFinding>>,

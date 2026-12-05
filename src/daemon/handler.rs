@@ -152,7 +152,7 @@ pub(crate) const MCP_RESULT_BUDGET_BYTES: usize = 32_000;
 
 /// Measured serialised size of one compact `spec list` row in bytes:
 /// pretty-printed compact rows now always surface review and type metadata
-/// (`intent`, `review_state`, `review_tier`, `review_findings`, `type`,
+/// (`intent`, `review_state`, `review_findings`, `type`,
 /// `scope`, `code`, `commit_message`), measuring ~389 bytes/row on recent
 /// budget probes. Budgeted at 450 bytes/row so the default page stays inside
 /// `MCP_RESULT_BUDGET_BYTES` with headroom for longer ids/names.

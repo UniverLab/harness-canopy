@@ -61,8 +61,7 @@ impl RouterFanout {
 
 /// Every source a deterministic (`mode: "value"`) router can read. One list,
 /// shared by config validation and by the engine's dispatch.
-pub const VALUE_ROUTER_SOURCES: &[&str] =
-    &["spec_type", "spec_scope", "spec_tier", "previous_output"];
+pub const VALUE_ROUTER_SOURCES: &[&str] = &["spec_type", "spec_scope", "previous_output"];
 
 /// Minimum number of routes a value router may declare. The model router's
 /// two-route minimum does not apply: one known value can be enough.

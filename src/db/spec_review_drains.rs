@@ -13,7 +13,7 @@ impl Database {
         drained_at_ms: i64,
     ) -> Result<Vec<GraphSpec>> {
         let mut stmt = conn.prepare(
-            "SELECT id, graph_id, name, description, position, parallelizable, status, started_at, completed_at, spec_start_head, spec_start_dirty, workdir, completed_via, completed_via_reason, completed_via_at, spec_committed_head, spec_end_dirty, spec_end_dirty_paths, spec_type, spec_scope, spec_code, intent, review_state, review_tier, review_findings, created_by_session
+            "SELECT id, graph_id, name, description, position, parallelizable, status, started_at, completed_at, spec_start_head, spec_start_dirty, workdir, completed_via, completed_via_reason, completed_via_at, spec_committed_head, spec_end_dirty, spec_end_dirty_paths, spec_type, spec_scope, spec_code, intent, review_state, review_findings, created_by_session
              FROM graph_specs
              WHERE created_by_session = ?1
                AND review_state IN ('approved', 'rejected', 'review_error')

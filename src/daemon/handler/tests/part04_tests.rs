@@ -341,7 +341,6 @@ fn spec_summary_json_includes_required_fields() {
         spec_scope: None,
         spec_code: None,
         review_state: crate::domain::graphs::SpecReviewState::Approved,
-        review_tier: None,
         review_findings: None,
         created_by_session: None,
     };
@@ -355,6 +354,13 @@ fn spec_summary_json_includes_required_fields() {
     assert_eq!(json["status"], "pending");
     assert_eq!(json["workdir"], "/tmp/project");
     assert!(json.get("completed_via").is_none());
+    assert!(json.get("review_tier").is_none());
+
+    let compact = spec_summary_json(&spec, false);
+    assert!(compact.get("review_tier").is_none());
+    let mut details = serde_json::json!({});
+    crate::daemon::handler_specs_helpers::insert_spec_review_detail_fields(&mut details, &spec);
+    assert!(details.get("review_tier").is_none());
 }
 
 #[test]
@@ -383,7 +389,6 @@ fn spec_summary_json_includes_completed_via_when_set() {
         spec_scope: None,
         spec_code: None,
         review_state: crate::domain::graphs::SpecReviewState::Approved,
-        review_tier: None,
         review_findings: None,
         created_by_session: None,
     };

@@ -6,7 +6,7 @@ use tokio::sync::Notify;
 
 use crate::db::scheduled_prompts::ScheduledPromptProvenance;
 use crate::db::Database;
-use crate::domain::graphs::{GraphSpec, SpecReviewState, SpecReviewTier};
+use crate::domain::graphs::{GraphSpec, SpecReviewState};
 
 const MAX_MESSAGE_CHARS: usize = 6000;
 const MORE_SUFFIX_PREFIX: &str = "(+";
@@ -94,24 +94,19 @@ fn enqueue_review_send(
 
 pub fn format_review_message(specs: &[GraphSpec]) -> String {
     let n = specs.len();
-    let mut approved_trivial = 0usize;
-    let mut approved_normal = 0usize;
+    let mut approved = 0usize;
     let mut rejected = 0usize;
     let mut errors = 0usize;
     for spec in specs {
         match spec.review_state {
-            SpecReviewState::Approved => match spec.review_tier {
-                Some(SpecReviewTier::Trivial) => approved_trivial += 1,
-                _ => approved_normal += 1,
-            },
+            SpecReviewState::Approved => approved += 1,
             SpecReviewState::Rejected => rejected += 1,
             SpecReviewState::ReviewError => errors += 1,
             _ => {}
         }
     }
-    let approved = approved_trivial + approved_normal;
     let header = format!(
-        "Spec review finished: {n} reviewed, {approved} approved ({approved_trivial} trivial, {approved_normal} normal), {rejected} rejected, {errors} errors."
+        "Spec review finished: {n} reviewed, {approved} approved, {rejected} rejected, {errors} errors."
     );
 
     let mut ordered: Vec<&GraphSpec> = specs.iter().collect();
@@ -163,7 +158,6 @@ struct Finding {
 struct SpecBlock {
     name: String,
     state: SpecReviewState,
-    tier: Option<SpecReviewTier>,
     findings: Vec<Finding>,
 }
 
@@ -184,7 +178,6 @@ impl SpecBlock {
         Self {
             name: spec.name.clone(),
             state: spec.review_state,
-            tier: spec.review_tier,
             findings,
         }
     }
@@ -202,12 +195,7 @@ impl SpecBlock {
     }
 
     fn render(&self) -> String {
-        let tier_part = match (self.state, self.tier) {
-            (SpecReviewState::Rejected, _) | (SpecReviewState::ReviewError, _) => String::new(),
-            (_, Some(t)) => format!(" [{}]", t.as_str()),
-            _ => String::new(),
-        };
-        let mut out = format!("{} -> {}{tier_part}", self.name, self.state.as_str());
+        let mut out = format!("{} -> {}", self.name, self.state.as_str());
         for f in &self.findings {
             out.push_str(&format!("\n  [{}] {}", f.severity, f.text));
         }

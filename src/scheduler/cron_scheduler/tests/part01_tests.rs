@@ -176,7 +176,6 @@ async fn fire_due_autorun_graphs_resets_failed_graph_through_shared_path_and_res
             spec_scope: None,
             spec_type: None,
     review_state: crate::domain::graphs::SpecReviewState::Approved,
-    review_tier: None,
     review_findings: None,
         created_by_session: None,
 })
@@ -297,7 +296,6 @@ async fn fire_due_autorun_graphs_preserves_admin_skipped_specs() {
             spec_scope: None,
             spec_type: None,
     review_state: crate::domain::graphs::SpecReviewState::Approved,
-    review_tier: None,
     review_findings: None,
         created_by_session: None,
 })
@@ -327,7 +325,6 @@ async fn fire_due_autorun_graphs_preserves_admin_skipped_specs() {
         spec_scope: None,
         spec_type: None,
         review_state: crate::domain::graphs::SpecReviewState::Approved,
-        review_tier: None,
         review_findings: None,
         created_by_session: None,
     })
@@ -444,7 +441,6 @@ async fn fire_due_autorun_graphs_fires_reconciliation_paused_graph() {
             spec_scope: None,
             spec_type: None,
     review_state: crate::domain::graphs::SpecReviewState::Approved,
-    review_tier: None,
     review_findings: None,
         created_by_session: None,
 };
@@ -659,7 +655,6 @@ async fn fire_due_autorun_graphs_never_fires_a_c19_blocked_graph() {
         spec_scope: None,
         spec_type: None,
         review_state: crate::domain::graphs::SpecReviewState::Approved,
-        review_tier: None,
         review_findings: None,
         created_by_session: None,
     })
@@ -779,7 +774,6 @@ async fn fire_due_autorun_graphs_resumes_same_queue_after_failed_run() {
         spec_scope: None,
         spec_type: None,
         review_state: crate::domain::graphs::SpecReviewState::Approved,
-        review_tier: None,
         review_findings: None,
         created_by_session: None,
     };
@@ -911,7 +905,6 @@ async fn fire_due_autorun_graphs_refuses_dirty_predecessor_and_stays_cleared() {
         spec_scope: None,
         spec_type: None,
         review_state: crate::domain::graphs::SpecReviewState::Approved,
-        review_tier: None,
         review_findings: None,
         created_by_session: None,
     })
@@ -1132,7 +1125,6 @@ async fn fire_due_auto_continue_graphs_resumes_paused_graph_without_reset_or_rel
             spec_scope: None,
             spec_type: None,
         review_state: crate::domain::graphs::SpecReviewState::Approved,
-        review_tier: None,
         review_findings: None,
         created_by_session: None,
     })
@@ -1259,7 +1251,6 @@ async fn fire_due_auto_continue_graphs_applies_skip_next_spec_action() {
         spec_scope: None,
         spec_type: None,
         review_state: crate::domain::graphs::SpecReviewState::Approved,
-        review_tier: None,
         review_findings: None,
         created_by_session: None,
     })

@@ -268,9 +268,9 @@ fn decode_graph_completion_hook(raw: &str) -> rusqlite::Result<GraphCompletionHo
 }
 
 pub(in crate::db) fn map_graph_spec_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<GraphSpec> {
-    use crate::domain::graphs::{SpecReviewFinding, SpecReviewState, SpecReviewTier};
+    use crate::domain::graphs::{SpecReviewFinding, SpecReviewState};
     let review_findings: Option<Vec<SpecReviewFinding>> = row
-        .get::<_, Option<String>>(24)?
+        .get::<_, Option<String>>(23)?
         .as_deref()
         .and_then(|raw| serde_json::from_str(raw).ok());
     Ok(GraphSpec {
@@ -310,12 +310,8 @@ pub(in crate::db) fn map_graph_spec_row(row: &rusqlite::Row<'_>) -> rusqlite::Re
         spec_code: row.get(20)?,
         intent: row.get(21)?,
         review_state: SpecReviewState::parse(&row.get::<_, String>(22)?),
-        review_tier: row
-            .get::<_, Option<String>>(23)?
-            .as_deref()
-            .and_then(SpecReviewTier::parse),
         review_findings,
-        created_by_session: row.get(25)?,
+        created_by_session: row.get(24)?,
     })
 }
 
@@ -878,7 +874,6 @@ mod tests {
             spec_scope: None,
             spec_code: None,
             review_state: crate::domain::graphs::SpecReviewState::Approved,
-            review_tier: None,
             review_findings: None,
             created_by_session: None,
         };
@@ -957,7 +952,6 @@ mod tests {
                 spec_scope: None,
                 spec_code: None,
                 review_state: crate::domain::graphs::SpecReviewState::Approved,
-                review_tier: None,
                 review_findings: None,
                 created_by_session: None,
             }
@@ -1066,7 +1060,6 @@ mod tests {
             spec_scope: None,
             spec_code: None,
             review_state: crate::domain::graphs::SpecReviewState::Approved,
-            review_tier: None,
             review_findings: None,
             created_by_session: None,
         })
@@ -1163,7 +1156,6 @@ mod tests {
             spec_scope: None,
             spec_code: None,
             review_state: crate::domain::graphs::SpecReviewState::Approved,
-            review_tier: None,
             review_findings: None,
             created_by_session: None,
         })
@@ -1364,7 +1356,6 @@ mod tests {
             spec_scope: None,
             spec_code: None,
             review_state: crate::domain::graphs::SpecReviewState::Approved,
-            review_tier: None,
             review_findings: None,
             created_by_session: None,
         })

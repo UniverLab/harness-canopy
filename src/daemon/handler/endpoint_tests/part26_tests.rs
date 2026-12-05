@@ -287,9 +287,7 @@ async fn attach_on_enabled_graph_queues_review_while_global_off() {
     );
 
     spec_review::set_review_runner_for_tests(std::sync::Arc::new(|_, _, _| {
-        Box::pin(async {
-            Ok("{\"verdict\":\"approve\",\"tier\":\"trivial\",\"findings\":[]}".to_string())
-        })
+        Box::pin(async { Ok("{\"verdict\":\"approved\",\"findings\":[]}".to_string()) })
     }));
     for _ in 0..50 {
         spec_review::run_pending_reviews(std::sync::Arc::clone(&db))

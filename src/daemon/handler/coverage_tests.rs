@@ -36,7 +36,6 @@ fn standalone_spec(id: &str) -> GraphSpec {
         spec_scope: None,
         spec_code: None,
         review_state: crate::domain::graphs::SpecReviewState::Approved,
-        review_tier: None,
         review_findings: None,
         created_by_session: None,
     }
@@ -46,7 +45,6 @@ fn running_spec(id: &str) -> GraphSpec {
     let mut spec = standalone_spec(id);
     spec.status = GraphSpecStatus::Running;
     spec.review_state = crate::domain::graphs::SpecReviewState::Approved;
-    spec.review_tier = None;
     spec.review_findings = None;
     spec
 }

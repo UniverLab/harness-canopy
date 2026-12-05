@@ -165,7 +165,6 @@ mod tests {
             spec_type: None,
             intent: intent.map(str::to_string),
             review_state: SpecReviewState::Approved,
-            review_tier: None,
             review_findings: None,
             created_by_session: None,
         }

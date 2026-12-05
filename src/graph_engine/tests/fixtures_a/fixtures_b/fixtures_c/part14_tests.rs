@@ -792,7 +792,6 @@ async fn graph_b_full_lifecycle_never_touches_graph_a_in_a_different_workdir() {
         spec_scope: None,
         spec_type: None,
         review_state: crate::domain::graphs::SpecReviewState::Approved,
-        review_tier: None,
         review_findings: None,
         created_by_session: None,
     };
@@ -889,7 +888,6 @@ async fn graph_b_full_lifecycle_never_touches_graph_a_in_a_different_workdir() {
         spec_scope: None,
         spec_type: None,
         review_state: crate::domain::graphs::SpecReviewState::Approved,
-        review_tier: None,
         review_findings: None,
         created_by_session: None,
     };
@@ -1052,7 +1050,6 @@ async fn pausing_graph_b_never_signals_or_mutates_graph_a_run() {
         spec_scope: None,
         spec_type: None,
         review_state: crate::domain::graphs::SpecReviewState::Approved,
-        review_tier: None,
         review_findings: None,
         created_by_session: None,
     };
@@ -1143,7 +1140,6 @@ async fn pausing_graph_b_never_signals_or_mutates_graph_a_run() {
         spec_scope: None,
         spec_type: None,
         review_state: crate::domain::graphs::SpecReviewState::Approved,
-        review_tier: None,
         review_findings: None,
         created_by_session: None,
     };

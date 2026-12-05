@@ -38,31 +38,6 @@ impl SpecReviewState {
     }
 }
 
-/// Classification the reviewer assigns to an approved spec.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum SpecReviewTier {
-    Trivial,
-    Normal,
-}
-
-impl SpecReviewTier {
-    pub fn as_str(self) -> &'static str {
-        match self {
-            Self::Trivial => "trivial",
-            Self::Normal => "normal",
-        }
-    }
-
-    pub fn parse(raw: &str) -> Option<Self> {
-        match raw {
-            "trivial" => Some(Self::Trivial),
-            "normal" => Some(Self::Normal),
-            _ => None,
-        }
-    }
-}
-
 /// One finding reported by the spec reviewer.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SpecReviewFinding {

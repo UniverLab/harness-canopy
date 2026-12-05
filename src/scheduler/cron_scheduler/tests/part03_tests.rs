@@ -106,7 +106,6 @@ async fn overlapping_tick_skips_while_run_in_flight() {
         spec_scope: None,
         spec_type: None,
         review_state: crate::domain::graphs::SpecReviewState::Approved,
-        review_tier: None,
         review_findings: None,
         created_by_session: None,
     })

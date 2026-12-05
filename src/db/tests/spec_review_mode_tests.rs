@@ -62,7 +62,6 @@ fn pending_spec_at(id: &str, graph_id: Option<&str>, position: i64) -> GraphSpec
         spec_scope: None,
         spec_code: None,
         review_state: crate::domain::graphs::SpecReviewState::Unreviewed,
-        review_tier: None,
         review_findings: None,
         created_by_session: None,
     }
@@ -242,7 +241,7 @@ fn eligible_claim_honors_graph_modes() {
     let mut claimed = Vec::new();
     while let Some(spec) = db.claim_next_eligible_unreviewed_spec(true).unwrap() {
         claimed.push(spec.id.clone());
-        db.mark_spec_review_approved_no_tier(&spec.id).unwrap();
+        db.mark_spec_review_approved(&spec.id).unwrap();
     }
     claimed.sort();
     assert_eq!(claimed, vec!["s-enabled", "s-inherit", "s-standalone"]);

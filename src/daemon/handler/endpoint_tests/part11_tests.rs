@@ -464,7 +464,6 @@ async fn idea_placeholder_spec_is_absent_from_spec_listings() {
         spec_scope: None,
         spec_code: None,
         review_state: crate::domain::graphs::SpecReviewState::Approved,
-        review_tier: None,
         review_findings: None,
         created_by_session: None,
     })
@@ -549,7 +548,6 @@ async fn graph_run_refuses_blank_bound_spec_and_leaves_graph_untouched() {
         spec_scope: None,
         spec_code: None,
         review_state: crate::domain::graphs::SpecReviewState::Approved,
-        review_tier: None,
         review_findings: None,
         created_by_session: None,
     })
@@ -667,7 +665,6 @@ async fn graph_run_with_queue_ignores_unrelated_blank_bound_spec() {
         spec_scope: None,
         spec_code: None,
         review_state: crate::domain::graphs::SpecReviewState::Approved,
-        review_tier: None,
         review_findings: None,
         created_by_session: None,
     })
@@ -697,7 +694,6 @@ async fn graph_run_with_queue_ignores_unrelated_blank_bound_spec() {
         spec_scope: None,
         spec_code: None,
         review_state: crate::domain::graphs::SpecReviewState::Approved,
-        review_tier: None,
         review_findings: None,
         created_by_session: None,
     };
@@ -765,7 +761,6 @@ async fn graph_preflight_warns_for_blank_bound_spec_without_probe_targets() {
         spec_scope: None,
         spec_code: None,
         review_state: crate::domain::graphs::SpecReviewState::Approved,
-        review_tier: None,
         review_findings: None,
         created_by_session: None,
     })
@@ -836,7 +831,6 @@ async fn graph_preflight_includes_spec_warnings_alongside_probes() {
         spec_scope: None,
         spec_code: None,
         review_state: crate::domain::graphs::SpecReviewState::Approved,
-        review_tier: None,
         review_findings: None,
         created_by_session: None,
     })

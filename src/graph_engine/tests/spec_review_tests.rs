@@ -5,8 +5,7 @@ use std::sync::{
 
 use crate::db::Database;
 use crate::domain::graphs::{
-    Graph, GraphSpec, GraphSpecStatus, GraphStatus, SpecReviewFinding, SpecReviewState,
-    SpecReviewTier, SpecType,
+    Graph, GraphSpec, GraphSpecStatus, GraphStatus, SpecReviewFinding, SpecReviewState, SpecType,
 };
 use crate::domain::queues::Queue;
 use crate::graph_engine::spec_review;
@@ -60,7 +59,6 @@ fn make_spec(id: &str, name: &str, intent: Option<&str>) -> GraphSpec {
         spec_scope: None,
         spec_code: None,
         review_state: SpecReviewState::Unreviewed,
-        review_tier: None,
         review_findings: None,
         created_by_session: None,
     }
@@ -85,7 +83,7 @@ async fn process_all(db: &Arc<Database>) {
 }
 
 #[tokio::test]
-async fn approve_trivial_and_normal() {
+async fn approve_tierless_verdicts() {
     let home = tempfile::tempdir().unwrap();
     let _home = HomeGuard::set(home.path());
     write_config(home.path(), true, 2);
@@ -94,17 +92,8 @@ async fn approve_trivial_and_normal() {
         .unwrap();
     db.insert_graph_spec(&make_spec("s2", "b", Some("i")))
         .unwrap();
-    let n = Arc::new(AtomicUsize::new(0));
-    spec_review::set_review_runner_for_tests(Arc::new(move |_, _, _| {
-        let n = n.clone();
-        Box::pin(async move {
-            let i = n.fetch_add(1, Ordering::SeqCst);
-            if i.is_multiple_of(2) {
-                Ok(r#"{"verdict":"approve","tier":"trivial","findings":[]}"#.into())
-            } else {
-                Ok(r#"{"verdict":"approve","tier":"normal","findings":[]}"#.into())
-            }
-        })
+    spec_review::set_review_runner_for_tests(Arc::new(|_, _, _| {
+        Box::pin(async { Ok(r#"{"verdict":"approved","findings":[]}"#.into()) })
     }));
     process_all(&db).await;
     spec_review::clear_review_runner_for_tests();
@@ -112,7 +101,8 @@ async fn approve_trivial_and_normal() {
     let b = db.get_graph_spec("s2").unwrap().unwrap();
     assert_eq!(a.review_state, SpecReviewState::Approved);
     assert_eq!(b.review_state, SpecReviewState::Approved);
-    assert!(a.review_tier.is_some() && b.review_tier.is_some());
+    assert!(a.review_findings.unwrap().is_empty());
+    assert!(b.review_findings.unwrap().is_empty());
 }
 
 #[tokio::test]
@@ -125,7 +115,7 @@ async fn reject_with_findings() {
         .unwrap();
     spec_review::set_review_runner_for_tests(Arc::new(|_, _, _| {
         Box::pin(async {
-            Ok(r#"{"verdict":"reject","tier":"normal","findings":[{"severity":"high","text":"bad"}]}"#.into())
+            Ok(r#"{"verdict":"rejected","findings":[{"severity":"high","text":"bad"}]}"#.into())
         })
     }));
     process_all(&db).await;
@@ -133,6 +123,54 @@ async fn reject_with_findings() {
     let s = db.get_graph_spec("s1").unwrap().unwrap();
     assert_eq!(s.review_state, SpecReviewState::Rejected);
     assert_eq!(s.review_findings.as_ref().unwrap()[0].text, "bad");
+}
+
+#[tokio::test]
+async fn invalid_verdict_is_rejected() {
+    let home = tempfile::tempdir().unwrap();
+    let _home = HomeGuard::set(home.path());
+    write_config(home.path(), true, 1);
+    let (_dir, db) = test_db();
+    db.insert_graph_spec(&make_spec("s1", "a", Some("i")))
+        .unwrap();
+    spec_review::set_review_runner_for_tests(Arc::new(|_, _, _| {
+        Box::pin(async { Ok(r#"{"verdict":"approve","findings":[]}"#.into()) })
+    }));
+
+    process_all(&db).await;
+    spec_review::clear_review_runner_for_tests();
+
+    let spec = db.get_graph_spec("s1").unwrap().unwrap();
+    assert_eq!(spec.review_state, SpecReviewState::ReviewError);
+    assert!(spec.review_findings.unwrap()[0]
+        .text
+        .contains("invalid verdict"));
+}
+
+#[tokio::test]
+async fn tier_field_is_rejected_by_the_review_contract() {
+    let home = tempfile::tempdir().unwrap();
+    let _home = HomeGuard::set(home.path());
+    write_config(home.path(), true, 1);
+    let (_dir, db) = test_db();
+    db.insert_graph_spec(&make_spec("s1", "a", Some("i")))
+        .unwrap();
+    spec_review::set_review_runner_for_tests(Arc::new(|_, _, _| {
+        Box::pin(async { Ok(r#"{"verdict":"approved","tier":"normal","findings":[]}"#.into()) })
+    }));
+
+    process_all(&db).await;
+    spec_review::clear_review_runner_for_tests();
+
+    let spec = db.get_graph_spec("s1").unwrap().unwrap();
+    assert_eq!(spec.review_state, SpecReviewState::ReviewError);
+}
+
+#[test]
+fn prompt_requests_only_verdict_and_findings() {
+    let prompt = spec_review::SPEC_REVIEW_PROMPT;
+    assert!(prompt.contains(r#"{"verdict":"approved"|"rejected","findings":"#));
+    assert!(!prompt.contains("tier"));
 }
 
 #[tokio::test]
@@ -208,7 +246,7 @@ async fn concurrency_never_above_max_parallel() {
             }
             tokio::time::sleep(std::time::Duration::from_millis(40)).await;
             active.fetch_sub(1, Ordering::SeqCst);
-            Ok(r#"{"verdict":"approve","tier":"normal","findings":[]}"#.into())
+            Ok(r#"{"verdict":"approved","findings":[]}"#.into())
         })
     }));
     // First pass claims/spawns up to max_parallel.
@@ -247,7 +285,6 @@ async fn update_spec_resetting_state_marks_unreviewed() {
     let (_dir, db) = test_db();
     let mut spec = make_spec("s1", "a", Some("i"));
     spec.review_state = SpecReviewState::Approved;
-    spec.review_tier = Some(SpecReviewTier::Normal);
     db.insert_graph_spec(&spec).unwrap();
     {
         let effective =
@@ -260,7 +297,6 @@ async fn update_spec_resetting_state_marks_unreviewed() {
     }
     let s = db.get_graph_spec("s1").unwrap().unwrap();
     assert_eq!(s.review_state, SpecReviewState::Unreviewed);
-    assert!(s.review_tier.is_none());
     assert!(s.review_findings.is_none());
 }
 
@@ -316,13 +352,8 @@ async fn attach_spec_null_intent_reviewed_and_refused_until_approved() {
         "{err}"
     );
 
-    db.set_spec_review_result(
-        "s1",
-        SpecReviewState::Approved,
-        Some(SpecReviewTier::Normal),
-        Some(&[]),
-    )
-    .unwrap();
+    db.set_spec_review_result("s1", SpecReviewState::Approved, Some(&[]))
+        .unwrap();
     crate::daemon::handler_run_prepare::validate_specs_approved_for_run(&db, "g1", None).unwrap();
 }
 
@@ -369,7 +400,6 @@ async fn placeholder_never_queued() {
     db.insert_graph(&sample_graph("g1")).unwrap();
     let placeholder = crate::graph_engine::no_spec_placeholder("g1");
     assert_eq!(placeholder.review_state, SpecReviewState::Approved);
-    assert!(placeholder.review_tier.is_none());
     assert!(crate::graph_engine::is_no_spec_placeholder(&placeholder));
     db.insert_graph_spec(&placeholder).unwrap();
     // Must not be picked up for review.
@@ -410,7 +440,7 @@ async fn three_parallel_specs_produce_one_message() {
             .unwrap();
     }
     spec_review::set_review_runner_for_tests(Arc::new(|_, _, _| {
-        Box::pin(async { Ok(r#"{"verdict":"approve","tier":"normal","findings":[]}"#.into()) })
+        Box::pin(async { Ok(r#"{"verdict":"approved","findings":[]}"#.into()) })
     }));
     // Run all reviews concurrently via the worker path logic: claim+spawn
     // up to max_parallel, wait for completions, then drain remaining.
@@ -456,7 +486,7 @@ async fn mid_drain_spec_joins_same_message() {
         .unwrap();
 
     spec_review::set_review_runner_for_tests(Arc::new(|_, _, _| {
-        Box::pin(async { Ok(r#"{"verdict":"approve","tier":"normal","findings":[]}"#.into()) })
+        Box::pin(async { Ok(r#"{"verdict":"approved","findings":[]}"#.into()) })
     }));
 
     // Complete s1 while s2 remains in_review: no drain fires because session
@@ -513,7 +543,7 @@ async fn two_sessions_get_one_message_each() {
     db.insert_graph_spec(&make_spec_for_session("s2", "b1", Some("i"), "sess-b"))
         .unwrap();
     spec_review::set_review_runner_for_tests(Arc::new(|_, _, _| {
-        Box::pin(async { Ok(r#"{"verdict":"approve","tier":"normal","findings":[]}"#.into()) })
+        Box::pin(async { Ok(r#"{"verdict":"approved","findings":[]}"#.into()) })
     }));
     process_all_sync(&db).await;
     spec_review::clear_review_runner_for_tests();
@@ -542,7 +572,7 @@ async fn dead_session_preserves_message() {
     // simulate by removing session row so delivery treats as dead target? get_session_workdir may fail.
     // Keep row for workdir resolution but deliver against empty hub.
     spec_review::set_review_runner_for_tests(Arc::new(|_, _, _| {
-        Box::pin(async { Ok(r#"{"verdict":"approve","tier":"normal","findings":[]}"#.into()) })
+        Box::pin(async { Ok(r#"{"verdict":"approved","findings":[]}"#.into()) })
     }));
     process_all_sync(&db).await;
     spec_review::clear_review_runner_for_tests();
@@ -572,7 +602,7 @@ async fn null_session_produces_no_message_but_spec_readable() {
     db.insert_graph_spec(&make_spec("s1", "anon", Some("i")))
         .unwrap();
     spec_review::set_review_runner_for_tests(Arc::new(|_, _, _| {
-        Box::pin(async { Ok(r#"{"verdict":"approve","tier":"trivial","findings":[]}"#.into()) })
+        Box::pin(async { Ok(r#"{"verdict":"approved","findings":[]}"#.into()) })
     }));
     process_all_sync(&db).await;
     spec_review::clear_review_runner_for_tests();
@@ -596,7 +626,7 @@ async fn reupdate_after_drain_opens_new_set_without_resending_old() {
     db.insert_graph_spec(&make_spec_for_session("s1", "first", Some("i"), "sess-a"))
         .unwrap();
     spec_review::set_review_runner_for_tests(Arc::new(|_, _, _| {
-        Box::pin(async { Ok(r#"{"verdict":"approve","tier":"normal","findings":[]}"#.into()) })
+        Box::pin(async { Ok(r#"{"verdict":"approved","findings":[]}"#.into()) })
     }));
     process_all_sync(&db).await;
     let sends = db
@@ -653,10 +683,9 @@ async fn drain_send_carries_the_specs_graph_id() {
     assert_eq!(provenance.graph_id, "g-9");
 }
 
-fn reviewed_spec(id: &str, state: SpecReviewState, tier: Option<SpecReviewTier>) -> GraphSpec {
+fn reviewed_spec(id: &str, state: SpecReviewState) -> GraphSpec {
     let mut spec = make_spec(id, id, Some("i"));
     spec.review_state = state;
-    spec.review_tier = tier;
     spec
 }
 
@@ -667,34 +696,26 @@ fn finding(severity: &str, text: &str) -> SpecReviewFinding {
     }
 }
 
-/// The drain message pins the spec's exact format: header counts, rejected
-/// and error blocks before approved ones, tier brackets, finding lines.
+/// The drain message pins verdict counts, block ordering, and finding lines.
 #[test]
-fn format_message_orders_blocks_and_names_tiers() {
+fn format_message_orders_blocks_without_tiers() {
     use crate::graph_engine::spec_review_drain::format_review_message;
-    let mut rejected = reviewed_spec("s-rej", SpecReviewState::Rejected, None);
+    let mut rejected = reviewed_spec("s-rej", SpecReviewState::Rejected);
     rejected.review_findings = Some(vec![finding("high", "contradicts intent")]);
-    let mut errored = reviewed_spec("s-err", SpecReviewState::ReviewError, None);
+    let mut errored = reviewed_spec("s-err", SpecReviewState::ReviewError);
     errored.review_findings = Some(vec![finding("high", "boom")]);
-    let mut big = reviewed_spec(
-        "s-big",
-        SpecReviewState::Approved,
-        Some(SpecReviewTier::Normal),
-    );
+    let mut big = reviewed_spec("s-big", SpecReviewState::Approved);
     big.review_findings = Some(vec![finding("low", "nit"), finding("medium", "smell")]);
-    let tiny = reviewed_spec(
-        "s-tiny",
-        SpecReviewState::Approved,
-        Some(SpecReviewTier::Trivial),
-    );
+    let tiny = reviewed_spec("s-tiny", SpecReviewState::Approved);
 
     let msg = format_review_message(&[tiny, big, errored, rejected]);
-    let expected = "Spec review finished: 4 reviewed, 2 approved (1 trivial, 1 normal), 1 rejected, 1 errors.\n\
+    let expected = "Spec review finished: 4 reviewed, 2 approved, 1 rejected, 1 errors.\n\
         s-rej -> rejected\n  [high] contradicts intent\n\
         s-err -> review_error\n  [high] boom\n\
-        s-big -> approved [normal]\n  [low] nit\n  [medium] smell\n\
-        s-tiny -> approved [trivial]";
+        s-big -> approved\n  [low] nit\n  [medium] smell\n\
+        s-tiny -> approved";
     assert_eq!(msg, expected);
+    assert!(!msg.contains("tier"));
 }
 
 /// Over-cap messages drop low-severity findings first and end with the
@@ -702,11 +723,7 @@ fn format_message_orders_blocks_and_names_tiers() {
 #[test]
 fn format_message_caps_at_6000_chars_dropping_low_first() {
     use crate::graph_engine::spec_review_drain::format_review_message;
-    let mut noisy = reviewed_spec(
-        "s-big",
-        SpecReviewState::Approved,
-        Some(SpecReviewTier::Normal),
-    );
+    let mut noisy = reviewed_spec("s-big", SpecReviewState::Approved);
     let mut findings = vec![finding("medium", "keep me")];
     for i in 0..200 {
         findings.push(finding("low", &format!("nit number {i} with padding text")));

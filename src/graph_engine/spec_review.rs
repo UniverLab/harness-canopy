@@ -10,7 +10,7 @@ use tokio::sync::Notify;
 
 use crate::db::Database;
 use crate::domain::canopy_config::CanopyConfig;
-use crate::domain::graphs::{SpecReviewFinding, SpecReviewState, SpecReviewTier};
+use crate::domain::graphs::{SpecReviewFinding, SpecReviewState};
 
 pub const SPEC_REVIEW_PROMPT: &str = r#"You are an adversarial spec reviewer.
 
@@ -18,10 +18,9 @@ Review the spec below against its intent. Work in this order:
 (a) Check each functional requirement against the intent and name the first that contradicts or exceeds it. When the spec has no intent, the objective is the intent for this check.
 (b) Check that the spec decides everything and contains no "choose", "consider" or "if needed".
 (c) Check that no requirement asks the executor to measure, reproduce or report upstream.
-(d) Classify `trivial` when the change is one file or under 40 changed lines with no new public surface, otherwise `normal`.
 
 Return exactly one JSON object and nothing else:
-{"verdict":"approve"|"reject","tier":"trivial"|"normal","findings":[{"severity":"high"|"medium"|"low","text":"..."}]}
+{"verdict":"approved"|"rejected","findings":[{"severity":"high"|"medium"|"low","text":"..."}]}
 "#;
 
 pub type ReviewRunner = Arc<
@@ -81,10 +80,9 @@ pub fn start_worker(db: Arc<Database>, scheduled_prompt_notify: Arc<Notify>) {
 }
 
 #[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
 struct ReviewVerdict {
     verdict: String,
-    tier: String,
-    #[serde(default)]
     findings: Vec<SpecReviewFinding>,
 }
 
@@ -155,12 +153,7 @@ pub(crate) async fn review_one(
         severity: "high".to_string(),
         text: cause,
     }];
-    db.set_spec_review_result(
-        &spec.id,
-        SpecReviewState::ReviewError,
-        None,
-        Some(&findings),
-    )?;
+    db.set_spec_review_result(&spec.id, SpecReviewState::ReviewError, Some(&findings))?;
     crate::graph_engine::spec_review_drain::drain_if_ready(
         &db,
         session_id.as_deref(),
@@ -180,38 +173,29 @@ fn build_prompt(spec: &crate::domain::graphs::GraphSpec) -> String {
 
 fn parse_verdict(text: &str) -> Result<ReviewVerdict> {
     let trimmed = text.trim();
-    if let Ok(v) = serde_json::from_str::<ReviewVerdict>(trimmed) {
-        return Ok(v);
+    let verdict = serde_json::from_str::<ReviewVerdict>(trimmed)
+        .ok()
+        .or_else(|| {
+            let start = trimmed.find('{')?;
+            let end = trimmed.rfind('}')?;
+            (end >= start)
+                .then(|| serde_json::from_str::<ReviewVerdict>(&trimmed[start..=end]).ok())
+                .flatten()
+        })
+        .ok_or_else(|| anyhow!("unparsable review verdict"))?;
+    if !matches!(verdict.verdict.as_str(), "approved" | "rejected") {
+        return Err(anyhow!("invalid verdict"));
     }
-    if let Some(start) = trimmed.find('{') {
-        if let Some(end) = trimmed.rfind('}') {
-            if end >= start {
-                if let Ok(v) = serde_json::from_str::<ReviewVerdict>(&trimmed[start..=end]) {
-                    return Ok(v);
-                }
-            }
-        }
-    }
-    Err(anyhow!("unparsable review verdict"))
+    Ok(verdict)
 }
 
 fn apply_verdict(db: &Database, spec_id: &str, v: &ReviewVerdict) -> Result<()> {
-    let tier = match v.tier.as_str() {
-        "trivial" => SpecReviewTier::Trivial,
-        "normal" => SpecReviewTier::Normal,
-        _ => return Err(anyhow!("invalid tier")),
-    };
     match v.verdict.as_str() {
-        "approve" => {
-            db.set_spec_review_result(
-                spec_id,
-                SpecReviewState::Approved,
-                Some(tier),
-                Some(&v.findings),
-            )?;
+        "approved" => {
+            db.set_spec_review_result(spec_id, SpecReviewState::Approved, Some(&v.findings))?;
         }
-        "reject" => {
-            db.set_spec_review_result(spec_id, SpecReviewState::Rejected, None, Some(&v.findings))?;
+        "rejected" => {
+            db.set_spec_review_result(spec_id, SpecReviewState::Rejected, Some(&v.findings))?;
         }
         _ => return Err(anyhow!("invalid verdict")),
     }
