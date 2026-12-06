@@ -14,8 +14,8 @@ time.
 
 `Ctrl+N` / `n` opens the **NewAgentDialog** (`New Session`), a single unified
 launch dialog that preselects last time's choices and shares the same
-frame, working-directory picker, and keyboard/mouse flow across all three
-modes. When an interactive agent or terminal is selected, the directory picker
+frame, working-directory picker, and keyboard/mouse flow across both tabs.
+When an interactive agent or terminal is selected, the directory picker
 starts in that session's working directory; otherwise it uses the last launch
 directory, falling back to the process's current directory:
 
@@ -35,8 +35,8 @@ directory, falling back to the process's current directory:
 Step 2 is a clean `New vs Resume` picker: `+ Start new session` first,
 then each resumable session for the chosen harness and directory.
 `↑`/`↓` moves, `Enter` on `+ Start new session` starts fresh, `Enter`
-on a session relaunches it resumed, and `Esc` returns to step 1 keeping
-every selection. `Ctrl+Enter` on the `Agent` tab skips step 2 and
+on a session relaunches it resumed, and `Esc` or `Backspace` returns to
+step 1 keeping every selection. `Ctrl+Enter` on the `Agent` tab skips step 2 and
 launches new immediately even when resumable sessions exist.
 
 `Shift+←`/`Shift+→` switches the `Agent`/`Terminal` tabs from any
@@ -51,17 +51,18 @@ in this dialog.
 
 - **Resume a session** — for a harness with `session_resume_cmd`, the
   finished sessions for the selected harness *and* directory listed
-  inline; `Enter` on one relaunches it resumed. For `antigravity`,
+  in the step-2 picker; `Enter` on one relaunches it resumed. For `antigravity`,
   Canopy reads `~/.gemini/antigravity-cli/` (`history.jsonl` and
   `conversations/*.db`) together with finished Canopy sessions that have
   a recorded conversation UUID, filters to the selected directory,
   excludes any conversation UUID already attached to a live Canopy
   session, and launches `agy --conversation <uuid>` without `other…` or
   `--continue`. A harness with `session_list_cmd` but no
-  `session_resume_cmd` keeps today's behaviour and shows the harness's
-  own list inline instead. A harness with nothing to resume shows
-  `No sessions to resume for <harness> in <dir>` and `New agent` /
-  `Terminal` remain one toggle away.
+  `session_resume_cmd` offers its finished Canopy sessions for that
+  harness and directory in the step-2 picker instead of opening the
+  harness's own list. A harness with nothing resumable skips step 2:
+  `Enter` on the `Agent` tab starts a fresh session directly, and the
+  `Terminal` tab stays one `Shift+←/→` away.
   - Picking a finished canopy session relaunches that same session: it keeps
     its id and its name — even when canopy never recorded the harness's own
     conversation id — so hooks and scheduled sends addressed to it still
