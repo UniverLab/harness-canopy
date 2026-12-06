@@ -436,7 +436,11 @@ to; member editing is MCP/TUI only (see
 [MCP tools](mcp-tools.md)). A model entry names a `platform`/`model` pair
 once so crews can track it by `model_ref` instead of repeating it: changing
 the entry is one edit that reaches every tracking crew and, through the
-usual version sync, every bound ensemble.
+usual version sync, every bound ensemble. A crew can also include other
+crews by name (composition is managed through the MCP `crew` tool's
+`includes` field; `get`/`show` report the effective `members` with `from`
+plus `own_members` and `includes`), and `delete` is additionally refused
+while another crew includes the crew.
 
 ## Sessions
 

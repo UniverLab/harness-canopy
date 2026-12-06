@@ -193,8 +193,8 @@ counts an ensemble the roster would block as `would_fail`.
 A **crew** is a named, ordered list of members — `(platform, model, timeout,
 infra-retry budget)` — kept in one place, so the same "designer crew" or
 "implementer crew" is written once instead of copied into every graph. The
-tool is `crew` with actions `list`, `get`, `create` (`members` or
-`from_ensemble`), `update`, `delete`, `model_set`, `model_list`,
+tool is `crew` with actions `list`, `get`, `create` (`members`,
+`from_ensemble` or `includes`), `update`, `delete`, `model_set`, `model_list`,
 `model_delete` and `assignments`; the CLI mirrors them as
 `canopy crew list | show | create --from-ensemble | delete` and
 `canopy crew model set | list | delete` (member editing is MCP/TUI only).
@@ -202,10 +202,25 @@ A named model entry (`model_set`) stores a `(platform, model)` pair once
 so crew members can reference it by `model_ref` instead of passing
 `platform` (exactly one of `platform` or `model_ref` per member); updating
 an entry rewrites every tracking member, bumps each touched crew's version
-once, and syncs bound ensembles through the same path as `crew update`,
+(and every crew that includes it) once, and syncs bound ensembles through
+the same path as `crew update`,
 while `model_delete` is refused while any crew references the entry. `from_ensemble` refuses an ensemble whose members carry a
 per-member `prompt_override` — a review panel with its own angles stays
-literal.
+literal. A crew can also include other crews by name (`includes`, ordered,
+at most 8 direct includes and at most 4 levels deep, no cycles or
+self-includes): its effective members are its own members followed by each
+included crew's effective members in order, de-duplicated by
+`(platform, model)` keeping the first occurrence. A crew with no own
+members is valid when its includes supply members. `create` takes exactly
+one of `members`, `from_ensemble` or `includes` alone, or `members` plus
+`includes` (`from_ensemble` never combines with `includes`); `update` with
+`includes` replaces the whole include list (an empty list clears it) and
+never copies included members into the crew's own rows. `get`/`list`
+report `members` as the effective list (each member with `from`, the owning
+crew's name) plus `own_members` and `includes`. Editing a base crew bumps
+every crew that includes it and syncs their bound ensembles the same way,
+and `delete` is refused while another crew includes it, naming every
+including crew.
 
 An ensemble binds to a crew with `graph_ensemble` `add` (`crew`) or
 `graph_ensemble` `update` (`crew: "name"`); `crew: null` unbinds and keeps the
