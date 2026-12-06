@@ -1,12 +1,11 @@
 use anyhow::Result;
 use ratatui::crossterm::event::{KeyCode, KeyModifiers};
 
-use crate::tui::app::dialog::{
-    BackgroundTrigger, LaunchMode, NewAgentDialog, NewTaskMode, NewTaskType,
-};
+use crate::tui::app::dialog::{BackgroundTrigger, NewAgentDialog, NewTaskType};
 use crate::tui::app::types::App;
 use crate::tui::ui::dialogs::new_agent_dialog::SESSION_RESUME_PICKER_VISIBLE;
 
+pub(crate) mod create_flow;
 mod prompt_text;
 
 use prompt_text::handle_prompt_field;
@@ -60,244 +59,7 @@ pub fn handle_dialog_key(app: &mut App, code: KeyCode, modifiers: KeyModifiers) 
 }
 
 fn handle_unified_create_key(app: &mut App, code: KeyCode, modifiers: KeyModifiers) -> Result<()> {
-    {
-        let Some(dialog) = app.new_agent_dialog.as_mut() else {
-            return Ok(());
-        };
-        if dialog.cli_picker_open {
-            if matches!(code, KeyCode::Tab | KeyCode::BackTab) {
-                dialog.close_cli_picker();
-                handle_unified_field_key(dialog, code);
-                return Ok(());
-            }
-            handle_cli_picker_key(dialog, code);
-            return Ok(());
-        }
-    }
-
-    match code {
-        KeyCode::Esc => app.close_new_agent_dialog(),
-        KeyCode::Enter if !modifiers.contains(KeyModifiers::SHIFT) => confirm_unified_launch(app),
-        _ => {
-            if let Some(dialog) = app.new_agent_dialog.as_mut() {
-                handle_unified_field_key(dialog, code);
-            }
-        }
-    }
-    Ok(())
-}
-
-pub(crate) fn confirm_unified_launch(app: &mut App) {
-    let launch_ready = {
-        let Some(dialog) = app.new_agent_dialog.as_mut() else {
-            return;
-        };
-        prepare_unified_launch(dialog)
-    };
-    if launch_ready {
-        launch_or_report(app);
-    }
-}
-
-fn prepare_unified_launch(dialog: &mut NewAgentDialog) -> bool {
-    match dialog.launch_mode() {
-        LaunchMode::NewAgent | LaunchMode::Terminal => true,
-        LaunchMode::ResumeSession => {
-            if dialog.resume_list_is_empty() {
-                return false;
-            }
-            if let Some(picker) = dialog.session_resume_picker.take() {
-                if picker.is_other_selected() {
-                    dialog.selected_resume_session = None;
-                    dialog.selected_session = None;
-                } else if let Some(session) = picker.selected().cloned() {
-                    dialog.apply_resume_choice(session);
-                }
-            } else if dialog.session_picker_open {
-                dialog.confirm_session_pick();
-            }
-            dialog.task_mode = NewTaskMode::Resume;
-            true
-        }
-    }
-}
-
-fn launch_or_report(app: &mut App) {
-    if let Err(e) = app.launch_new_agent() {
-        report_handler_error(app, "Could not open session", &e);
-        app.close_new_agent_dialog();
-    }
-}
-
-fn unified_field_count(mode: LaunchMode) -> usize {
-    match mode {
-        LaunchMode::NewAgent => 5,
-        LaunchMode::ResumeSession => 4,
-        LaunchMode::Terminal => 3,
-    }
-}
-
-fn handle_unified_field_key(dialog: &mut NewAgentDialog, code: KeyCode) {
-    let count = unified_field_count(dialog.launch_mode());
-    match code {
-        KeyCode::Tab => {
-            dialog.field = (dialog.field + 1) % count;
-            return;
-        }
-        KeyCode::BackTab => {
-            dialog.field = (dialog.field + count - 1) % count;
-            return;
-        }
-        _ => {}
-    }
-
-    match dialog.field {
-        0 => handle_unified_mode_field(dialog, code),
-        1 => handle_unified_dir_field(dialog, code),
-        2 if dialog.launch_mode() == LaunchMode::Terminal => {
-            handle_unified_shell_field(dialog, code);
-        }
-        2 => handle_unified_harness_field(dialog, code),
-        3 if dialog.launch_mode() == LaunchMode::NewAgent => {
-            handle_unified_yolo_field(dialog, code);
-        }
-        3 if dialog.launch_mode() == LaunchMode::ResumeSession => {
-            handle_unified_sessions_field(dialog, code);
-        }
-        4 if dialog.launch_mode() == LaunchMode::NewAgent => {
-            handle_unified_sandbox_field(dialog, code);
-        }
-        _ => {}
-    }
-}
-
-fn handle_unified_mode_field(dialog: &mut NewAgentDialog, code: KeyCode) {
-    match code {
-        KeyCode::Left => dialog.set_launch_mode(dialog.launch_mode().prev()),
-        KeyCode::Right | KeyCode::Char(' ') => dialog.set_launch_mode(dialog.launch_mode().next()),
-        KeyCode::Down => dialog.field = 1,
-        _ => {}
-    }
-}
-
-fn handle_unified_dir_field(dialog: &mut NewAgentDialog, code: KeyCode) {
-    match code {
-        KeyCode::Up => {
-            let len = dialog.filtered_dir_entries().len();
-            if len == 0 || dialog.dir_selected == 0 {
-                dialog.field = 0;
-            } else {
-                dialog.dir_selected -= 1;
-                dialog.update_dir_preview();
-            }
-        }
-        KeyCode::Down => {
-            let len = dialog.filtered_dir_entries().len();
-            if len == 0 || dialog.dir_selected + 1 >= len {
-                dialog.field = 2;
-            } else {
-                dialog.dir_selected += 1;
-                dialog.update_dir_preview();
-            }
-        }
-        KeyCode::Right => dialog.navigate_to_selected(),
-        KeyCode::Left => dialog.go_up(),
-        KeyCode::Backspace if !dialog.dir_filter.is_empty() => {
-            dialog.dir_filter.pop();
-            dialog.dir_selected = 0;
-        }
-        KeyCode::Char(c) => {
-            dialog.dir_filter.push(c);
-            dialog.dir_selected = 0;
-        }
-        _ => {}
-    }
-}
-
-fn handle_unified_harness_field(dialog: &mut NewAgentDialog, code: KeyCode) {
-    match code {
-        KeyCode::Char(' ') => dialog.open_cli_picker(),
-        KeyCode::Char(c) => {
-            dialog.open_cli_picker();
-            dialog.push_cli_picker_filter(c);
-        }
-        KeyCode::Left | KeyCode::Right => step_cli_selection(dialog, code == KeyCode::Right),
-        KeyCode::Up => dialog.field = 1,
-        KeyCode::Down => dialog.field = 3,
-        _ => {}
-    }
-}
-
-fn handle_unified_shell_field(dialog: &mut NewAgentDialog, code: KeyCode) {
-    match code {
-        KeyCode::Left => step_shell_selection(dialog, false),
-        KeyCode::Right | KeyCode::Char(' ') => step_shell_selection(dialog, true),
-        KeyCode::Up => dialog.field = 1,
-        _ => {}
-    }
-}
-
-fn handle_unified_yolo_field(dialog: &mut NewAgentDialog, code: KeyCode) {
-    match code {
-        KeyCode::Char(' ') | KeyCode::Left | KeyCode::Right
-            if dialog.selected_yolo_flag().is_some() =>
-        {
-            dialog.yolo_mode = !dialog.yolo_mode;
-        }
-        KeyCode::Up => dialog.field = 2,
-        KeyCode::Down => dialog.field = 4,
-        _ => {}
-    }
-}
-
-fn handle_unified_sandbox_field(dialog: &mut NewAgentDialog, code: KeyCode) {
-    match code {
-        KeyCode::Char(' ') | KeyCode::Left | KeyCode::Right => {
-            dialog.sandbox_mode = !dialog.sandbox_mode;
-        }
-        KeyCode::Up => dialog.field = 3,
-        _ => {}
-    }
-}
-
-fn handle_unified_sessions_field(dialog: &mut NewAgentDialog, code: KeyCode) {
-    if let Some(picker) = dialog.session_resume_picker.as_mut() {
-        match code {
-            KeyCode::Up => {
-                if picker.index == 0 {
-                    dialog.field = 2;
-                } else {
-                    picker.move_selection(false, SESSION_RESUME_PICKER_VISIBLE);
-                }
-            }
-            KeyCode::Down if picker.index + 1 < picker.total_rows() => {
-                picker.move_selection(true, SESSION_RESUME_PICKER_VISIBLE);
-            }
-            _ => {}
-        }
-        return;
-    }
-
-    if dialog.session_picker_open && !dialog.session_entries.is_empty() {
-        match code {
-            KeyCode::Up => {
-                if dialog.session_picker_idx == 0 {
-                    dialog.field = 2;
-                } else {
-                    dialog.session_picker_idx -= 1;
-                }
-            }
-            KeyCode::Down if dialog.session_picker_idx + 1 < dialog.session_entries.len() => {
-                dialog.session_picker_idx += 1;
-            }
-            _ => {}
-        }
-        return;
-    }
-
-    if matches!(code, KeyCode::Up) {
-        dialog.field = 2;
-    }
+    create_flow::handle_create_key(app, code, modifiers)
 }
 
 #[derive(Clone, Copy)]
@@ -782,6 +544,7 @@ fn handle_sandbox_field(dialog: &mut NewAgentDialog, code: KeyCode, fields: Dial
 mod tests {
     use super::*;
     use crate::tui::app::dialog::new_agent::NewAgentDialog;
+    use crate::tui::app::dialog::LaunchMode;
 
     fn dialog_with(prompt: &str) -> NewAgentDialog {
         let mut d = NewAgentDialog::new(Some("."));
@@ -1240,129 +1003,97 @@ mod tests {
     }
 
     #[test]
-    fn tab_and_backtab_cycle_all_fields_in_each_mode() {
+    fn tab_and_backtab_cycle_agent_then_terminal_fields() {
         let mut app = app_with(interactive_form("/tmp/proj"));
 
-        // NewAgent has 5 fields (0..=4)
-        for expected in [1, 2, 3, 4, 0] {
-            handle_dialog_key(&mut app, KeyCode::Tab, KeyModifiers::NONE).unwrap();
-            assert_eq!(app.new_agent_dialog.as_ref().unwrap().field, expected);
-        }
-        handle_dialog_key(&mut app, KeyCode::BackTab, KeyModifiers::NONE).unwrap();
-        assert_eq!(app.new_agent_dialog.as_ref().unwrap().field, 4);
-
-        // ResumeSession has 4 fields (0..=3)
-        app.new_agent_dialog
-            .as_mut()
-            .unwrap()
-            .set_launch_mode(LaunchMode::ResumeSession);
-        app.new_agent_dialog.as_mut().unwrap().field = 0;
+        // Agent tab: 0 Harness · 1 Yolo · 2 Sandbox · 3 Directory, then wrap.
         for expected in [1, 2, 3, 0] {
             handle_dialog_key(&mut app, KeyCode::Tab, KeyModifiers::NONE).unwrap();
             assert_eq!(app.new_agent_dialog.as_ref().unwrap().field, expected);
         }
+        handle_dialog_key(&mut app, KeyCode::BackTab, KeyModifiers::NONE).unwrap();
+        assert_eq!(app.new_agent_dialog.as_ref().unwrap().field, 3);
 
-        // Terminal has 3 fields (0..=2)
+        // Terminal tab: 0 Shell · 1 Directory, then wrap.
         app.new_agent_dialog
             .as_mut()
             .unwrap()
-            .set_launch_mode(LaunchMode::Terminal);
-        app.new_agent_dialog.as_mut().unwrap().field = 0;
-        for expected in [1, 2, 0] {
+            .set_tab(crate::tui::app::dialog::CreateTab::Terminal);
+        for expected in [1, 0] {
             handle_dialog_key(&mut app, KeyCode::Tab, KeyModifiers::NONE).unwrap();
             assert_eq!(app.new_agent_dialog.as_ref().unwrap().field, expected);
         }
     }
 
     #[test]
-    fn up_and_down_navigate_dir_entries_and_exit_to_adjacent_fields() {
+    fn up_and_down_scroll_dir_and_return_to_field_above() {
         let root = tempfile::tempdir().unwrap();
         std::fs::create_dir(root.path().join("alpha")).unwrap();
         std::fs::create_dir(root.path().join("bravo")).unwrap();
         let mut d = interactive_form(root.path().to_string_lossy().as_ref());
-        d.field = 1;
+        d.field = 3;
         d.dir_selected = 0;
         let mut app = app_with(d);
 
-        // Down inside dir list moves 0 -> 1
+        // Down scrolls inside the dir list without leaving the field
         handle_dialog_key(&mut app, KeyCode::Down, KeyModifiers::NONE).unwrap();
-        assert_eq!(app.new_agent_dialog.as_ref().unwrap().field, 1);
+        assert_eq!(app.new_agent_dialog.as_ref().unwrap().field, 3);
         assert_eq!(app.new_agent_dialog.as_ref().unwrap().dir_selected, 1);
 
-        // Down at end of dir list exits to field 2
+        // Down at the end wraps inside the list, still on the Directory field
         handle_dialog_key(&mut app, KeyCode::Down, KeyModifiers::NONE).unwrap();
-        assert_eq!(app.new_agent_dialog.as_ref().unwrap().field, 2);
-
-        // Up returns to field 1, then walks to 0, then exits to field 0
-        handle_dialog_key(&mut app, KeyCode::Up, KeyModifiers::NONE).unwrap();
-        assert_eq!(app.new_agent_dialog.as_ref().unwrap().field, 1);
-        handle_dialog_key(&mut app, KeyCode::Up, KeyModifiers::NONE).unwrap();
+        assert_eq!(app.new_agent_dialog.as_ref().unwrap().field, 3);
         assert_eq!(app.new_agent_dialog.as_ref().unwrap().dir_selected, 0);
+
+        // Up at entry 0 returns focus to Sandbox (field 2 on Agent)
         handle_dialog_key(&mut app, KeyCode::Up, KeyModifiers::NONE).unwrap();
-        assert_eq!(app.new_agent_dialog.as_ref().unwrap().field, 0);
+        assert_eq!(app.new_agent_dialog.as_ref().unwrap().field, 2);
     }
 
     #[test]
-    fn mode_field_cycles_all_three_modes_and_preserves_directory() {
+    fn shift_arrows_switch_tabs_and_preserve_directory() {
         let mut app = app_with(interactive_form("/tmp/shared-dir"));
+        app.new_agent_dialog.as_mut().unwrap().field = 3;
 
-        handle_dialog_key(&mut app, KeyCode::Right, KeyModifiers::NONE).unwrap();
+        handle_dialog_key(&mut app, KeyCode::Right, KeyModifiers::SHIFT).unwrap();
         let d = app.new_agent_dialog.as_ref().unwrap();
-        assert_eq!(d.launch_mode(), LaunchMode::ResumeSession);
+        assert_eq!(d.tab, crate::tui::app::dialog::CreateTab::Terminal);
+        assert_eq!(d.field, 0);
         assert_eq!(d.working_dir, "/tmp/shared-dir");
 
-        handle_dialog_key(&mut app, KeyCode::Char(' '), KeyModifiers::NONE).unwrap();
+        handle_dialog_key(&mut app, KeyCode::Left, KeyModifiers::SHIFT).unwrap();
         let d = app.new_agent_dialog.as_ref().unwrap();
-        assert_eq!(d.launch_mode(), LaunchMode::Terminal);
+        assert_eq!(d.tab, crate::tui::app::dialog::CreateTab::Agent);
+        assert_eq!(d.field, 0);
         assert_eq!(d.working_dir, "/tmp/shared-dir");
-
-        handle_dialog_key(&mut app, KeyCode::Left, KeyModifiers::NONE).unwrap();
-        assert_eq!(
-            app.new_agent_dialog.as_ref().unwrap().launch_mode(),
-            LaunchMode::ResumeSession
-        );
     }
 
     #[test]
-    fn esc_closes_cli_picker_first_then_closes_dialog() {
-        let mut d = interactive_form("/tmp/proj");
-        d.field = 2;
-        let mut app = app_with(d);
-
-        handle_dialog_key(&mut app, KeyCode::Char(' '), KeyModifiers::NONE).unwrap();
-        assert!(app.new_agent_dialog.as_ref().unwrap().cli_picker_open);
-
-        handle_dialog_key(&mut app, KeyCode::Esc, KeyModifiers::NONE).unwrap();
-        assert!(app.new_agent_dialog.is_some());
-        assert!(!app.new_agent_dialog.as_ref().unwrap().cli_picker_open);
+    fn esc_closes_the_dialog() {
+        let mut app = app_with(interactive_form("/tmp/proj"));
 
         handle_dialog_key(&mut app, KeyCode::Esc, KeyModifiers::NONE).unwrap();
         assert!(app.new_agent_dialog.is_none());
     }
 
     #[test]
-    fn tab_leaves_cli_picker_and_moves_focus() {
-        let mut d = interactive_form("/tmp/proj");
-        d.field = 2;
-        let mut app = app_with(d);
+    fn harness_keys_cycle_without_a_picker() {
+        let mut app = app_with(interactive_form("/tmp/proj"));
 
+        // Space no longer opens a dropdown on the Harness row.
         handle_dialog_key(&mut app, KeyCode::Char(' '), KeyModifiers::NONE).unwrap();
-        handle_dialog_key(&mut app, KeyCode::Tab, KeyModifiers::NONE).unwrap();
         let dialog = app.new_agent_dialog.as_ref().unwrap();
         assert!(!dialog.cli_picker_open);
-        assert_eq!(dialog.field, 3);
+        assert_eq!(dialog.selected_cli().as_str(), "claude");
 
-        let dialog = app.new_agent_dialog.as_mut().unwrap();
-        dialog.field = 2;
-        dialog.open_cli_picker();
-        handle_dialog_key(&mut app, KeyCode::BackTab, KeyModifiers::NONE).unwrap();
+        handle_dialog_key(&mut app, KeyCode::Right, KeyModifiers::NONE).unwrap();
         let dialog = app.new_agent_dialog.as_ref().unwrap();
+        assert_eq!(dialog.selected_cli().as_str(), "codex");
         assert!(!dialog.cli_picker_open);
-        assert_eq!(dialog.field, 1);
     }
 
     #[test]
-    fn resume_lists_inline_sessions_for_harness_and_dir() {
+    fn enter_lists_matching_sessions_in_resume_choice_and_esc_returns() {
         let sessions = vec![
             session_in("s1", "claude", "/tmp/proj", "2026-10-01T10:00:00Z"),
             session_in("s2", "claude", "/tmp/proj/", "2026-10-01T09:00:00Z"),
@@ -1370,76 +1101,53 @@ mod tests {
             session_in("s4", "claude", "/tmp/other", "2026-10-01T12:00:00Z"),
         ];
         let mut d = interactive_form("/tmp/proj");
-        d.set_launch_mode(LaunchMode::ResumeSession);
-        d.set_resume_data(sessions, std::collections::HashSet::new(), None);
-        let picker = d.session_resume_picker.as_ref().expect("inline list ready");
-        let ids: Vec<&str> = picker.sessions.iter().map(|s| s.id.as_str()).collect();
+        d.resume_sessions = sessions;
+        let mut app = app_with(d);
+
+        handle_dialog_key(&mut app, KeyCode::Enter, KeyModifiers::NONE).unwrap();
+        let dialog = app.new_agent_dialog.as_ref().unwrap();
+        assert_eq!(
+            dialog.step,
+            crate::tui::app::dialog::CreateStep::ResumeChoice
+        );
+        assert_eq!(dialog.resume_choice_index, 0);
+        let ids: Vec<&str> = dialog
+            .mode_candidates
+            .iter()
+            .map(|s| s.id.as_str())
+            .collect();
         assert_eq!(ids, vec!["s1", "s2"], "only harness + directory match");
 
-        // Navigate down to field 3 (inline sessions) and select s2
-        d.field = 3;
-        let mut app = app_with(d);
+        // Down moves across + Start new (0) into the sessions.
         handle_dialog_key(&mut app, KeyCode::Down, KeyModifiers::NONE).unwrap();
-        let selected_id = app
-            .new_agent_dialog
-            .as_ref()
-            .unwrap()
-            .session_resume_picker
-            .as_ref()
-            .unwrap()
-            .selected()
-            .unwrap()
-            .id
-            .clone();
-        assert_eq!(selected_id, "s2");
-
-        // Up from index 0 returns focus to Harness (field 2)
-        handle_dialog_key(&mut app, KeyCode::Up, KeyModifiers::NONE).unwrap();
-        handle_dialog_key(&mut app, KeyCode::Up, KeyModifiers::NONE).unwrap();
-        assert_eq!(app.new_agent_dialog.as_ref().unwrap().field, 2);
-    }
-
-    #[test]
-    fn resume_enter_prepares_the_selected_native_session() {
-        let mut dialog = interactive_form("/tmp/proj");
-        dialog.set_launch_mode(LaunchMode::ResumeSession);
-        dialog.set_resume_data(
-            vec![
-                session_in("s1", "claude", "/tmp/proj", "2026-10-01T10:00:00Z"),
-                session_in("s2", "claude", "/tmp/proj", "2026-10-01T09:00:00Z"),
-            ],
-            std::collections::HashSet::new(),
-            None,
+        assert_eq!(
+            app.new_agent_dialog.as_ref().unwrap().resume_choice_index,
+            1
         );
-        dialog.session_resume_picker.as_mut().unwrap().index = 1;
 
-        assert!(prepare_unified_launch(&mut dialog));
-        assert_eq!(dialog.task_mode, NewTaskMode::Resume);
-        assert_eq!(dialog.selected_resume_session.as_ref().unwrap().id, "s2");
-        assert!(dialog.session_resume_picker.is_none());
+        // Esc returns to Configure keeping the dialog open and intact.
+        handle_dialog_key(&mut app, KeyCode::Esc, KeyModifiers::NONE).unwrap();
+        let dialog = app.new_agent_dialog.as_ref().expect("dialog stays open");
+        assert_eq!(dialog.step, crate::tui::app::dialog::CreateStep::Configure);
+        assert_eq!(dialog.selected_cli().as_str(), "claude");
+        assert_eq!(dialog.working_dir, "/tmp/proj");
     }
 
     #[test]
-    fn resume_with_nothing_to_resume_enter_is_noop() {
-        let sessions = vec![session_in(
+    fn enter_without_matching_sessions_decides_a_direct_launch() {
+        let mut d = interactive_form("/tmp/proj");
+        d.resume_sessions = vec![session_in(
             "s1",
             "claude",
             "/tmp/other",
             "2026-10-01T10:00:00Z",
         )];
-        let mut d = interactive_form("/tmp/proj");
-        d.set_launch_mode(LaunchMode::ResumeSession);
-        d.set_resume_data(sessions, std::collections::HashSet::new(), None);
-        assert!(d.resume_list_is_empty(), "no session applies");
-        let mut app = app_with(d);
-
-        handle_dialog_key(&mut app, KeyCode::Enter, KeyModifiers::NONE).unwrap();
-
-        let dialog = app.new_agent_dialog.as_ref().expect("dialog stays open");
-        assert!(dialog.session_resume_picker.is_none());
-        assert!(!dialog.session_picker_open);
-        assert!(app.launchpad_dialog.is_none());
-        assert!(app.interactive_agents.is_empty());
+        // No session applies: Enter decides a direct new-session launch and
+        // never enters the choice step (the App-level launch itself runs in
+        // the dedicated create-flow tests without spawning processes).
+        let action = create_flow::configure_key(&mut d, KeyCode::Enter, KeyModifiers::NONE);
+        assert_eq!(action, create_flow::ConfigureAction::LaunchNew);
+        assert_eq!(d.step, crate::tui::app::dialog::CreateStep::Configure);
     }
 
     #[test]

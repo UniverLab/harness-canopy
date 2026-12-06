@@ -14,6 +14,7 @@ use crate::tui::ui::theme::Theme;
 
 mod fields;
 mod pickers;
+mod resume_step;
 mod unified;
 
 pub(crate) use unified::UnifiedHitMap;
@@ -1223,8 +1224,10 @@ mod tests {
             ..Default::default()
         })];
         dialog.cli_index = 0;
-        dialog.cli_picker_open = true;
-        dialog.field = 2; // harness focused: name fills with its accent
+        // The create flow never opens the dropdown picker: the single-line
+        // ◂ ▸ row is the only harness control, focused on field 0.
+        dialog.cli_picker_open = false;
+        dialog.field = 0; // harness focused: name fills with its accent
         let label = dialog.cli_display_label(0);
         let mut app = app_with_dialog(dialog);
         let theme = Theme::classic();
@@ -1261,8 +1264,8 @@ mod tests {
             }
         }
 
-        // The harness value and the selected picker row are both drawn as a
-        // solid block of the accent, so at least two rows carry that background.
+        // The focused single-line harness row is drawn as a solid block of
+        // the accent, and no other row may carry that background.
         let mut block_rows = std::collections::BTreeSet::new();
         for (row, (text, _)) in rows.iter().enumerate() {
             for (x, _) in text.chars().enumerate() {
@@ -1270,14 +1273,15 @@ mod tests {
                     block_rows.insert(row);
                     assert!(
                         text.contains(&label),
-                        "harness block is only for the harness name rows, found on: {text:?}"
+                        "harness block is only for the harness name row, found on: {text:?}"
                     );
                 }
             }
         }
-        assert!(
-            block_rows.len() >= 2,
-            "the harness name must fill the value row and the picker row \
+        assert_eq!(
+            block_rows.len(),
+            1,
+            "the harness name must fill exactly the focused value row \
              (label {label:?}), found on rows {block_rows:?}"
         );
     }

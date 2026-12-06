@@ -8,8 +8,11 @@ use crate::domain::models_db::{self, ModelCatalog, ModelEntry};
 use crate::tui::app::types::Focus;
 use crate::tui::ui::theme::Theme;
 
+pub(crate) mod create_state;
 pub(crate) mod dir_browser;
 pub(crate) mod resume;
+
+pub(crate) use create_state::{CreateStep, CreateTab};
 
 /// Type of background_agent to create.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -36,39 +39,15 @@ pub enum NewTaskMode {
 }
 
 /// Top-level mode of the unified Ctrl+N launch dialog.
+///
+/// Kept for the background-agent edit dialog and for callers that open the
+/// create dialog with a preselected mode; the create flow itself is driven
+/// by [`CreateTab`] and [`CreateStep`].
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum LaunchMode {
     NewAgent,
     ResumeSession,
     Terminal,
-}
-
-impl LaunchMode {
-    pub const ALL: [Self; 3] = [Self::NewAgent, Self::ResumeSession, Self::Terminal];
-
-    pub fn label(self) -> &'static str {
-        match self {
-            Self::NewAgent => "New agent",
-            Self::ResumeSession => "Resume session",
-            Self::Terminal => "Terminal",
-        }
-    }
-
-    pub fn next(self) -> Self {
-        match self {
-            Self::NewAgent => Self::ResumeSession,
-            Self::ResumeSession => Self::Terminal,
-            Self::Terminal => Self::NewAgent,
-        }
-    }
-
-    pub fn prev(self) -> Self {
-        match self {
-            Self::NewAgent => Self::Terminal,
-            Self::ResumeSession => Self::NewAgent,
-            Self::Terminal => Self::ResumeSession,
-        }
-    }
 }
 
 /// State for the unified "new session" launch dialog.
@@ -142,6 +121,14 @@ pub struct NewAgentDialog {
     /// The canopy session resolved via the picker, or set directly when
     /// exactly one resumable session existed. Its `cli` is the harness.
     pub selected_resume_session: Option<crate::tui::app::session_resume::ResumableSession>,
+    /// Hub-style pill tab of the Ctrl+N create dialog (`Agent` | `Terminal`).
+    /// Editing background agents (`is_edit_mode()`) never reads this.
+    pub tab: CreateTab,
+    /// Step of the `Agent`-tab launch flow.
+    pub step: CreateStep,
+    /// Selected row of the `ResumeChoice` step: `0` is `+ Start new session`,
+    /// `1..=N` are the filtered `mode_candidates`.
+    pub resume_choice_index: usize,
     /// Whether to launch the agent in yolo (autonomous) mode.
     pub yolo_mode: bool,
     /// Whether to launch in a sandbox (git worktree with instruction file).
@@ -200,6 +187,12 @@ impl NewAgentDialog {
             edit_id: None,
             task_type,
             task_mode,
+            tab: match task_type {
+                NewTaskType::Terminal => CreateTab::Terminal,
+                _ => CreateTab::Agent,
+            },
+            step: CreateStep::Configure,
+            resume_choice_index: 0,
             mode_candidates: Vec::new(),
             resume_sessions: Vec::new(),
             resume_live_claimed: std::collections::HashSet::new(),

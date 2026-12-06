@@ -8,7 +8,9 @@ use std::path::{Path, PathBuf};
 
 use crate::db::session::InteractiveSession;
 use crate::db::Database;
-use crate::tui::app::dialog::new_agent::{LaunchMode, NewAgentDialog, NewTaskMode, NewTaskType};
+use crate::tui::app::dialog::new_agent::{
+    CreateStep, CreateTab, LaunchMode, NewAgentDialog, NewTaskMode, NewTaskType,
+};
 use crate::tui::app::session_resume::{ResumableSession, SessionResumePicker};
 
 impl NewAgentDialog {
@@ -21,6 +23,21 @@ impl NewAgentDialog {
         }
     }
 
+    /// Switch the create dialog's pill tab while keeping the working
+    /// directory intact: focus resets to field `0` and the step stays at
+    /// (or returns to) `CreateStep::Configure`.
+    pub fn set_tab(&mut self, tab: CreateTab) {
+        self.tab = tab;
+        self.task_type = match tab {
+            CreateTab::Agent => NewTaskType::Interactive,
+            CreateTab::Terminal => NewTaskType::Terminal,
+        };
+        self.task_mode = NewTaskMode::Interactive;
+        self.step = CreateStep::Configure;
+        self.resume_choice_index = 0;
+        self.field = 0;
+    }
+
     /// Switch the unified dialog's top-level mode while keeping the chosen
     /// working directory intact.
     pub fn set_launch_mode(&mut self, mode: LaunchMode) {
@@ -31,6 +48,10 @@ impl NewAgentDialog {
         };
         self.task_type = task_type;
         self.task_mode = task_mode;
+        self.tab = match mode {
+            LaunchMode::Terminal => CreateTab::Terminal,
+            _ => CreateTab::Agent,
+        };
         self.reset_resume_choice();
         self.selected_session = None;
         self.session_picker_open = false;
@@ -117,24 +138,6 @@ impl NewAgentDialog {
                 &self.mode_candidates,
             )))
         };
-    }
-
-    /// Whether the inline Sessions list has nothing to offer for the current
-    /// `(harness, working_dir)`: no native candidates, no CLI-owned session
-    /// list entries, and no `session_resume_cmd` (`"other…"`). For
-    /// `antigravity`, `"other…"` / `--continue` is disabled, so empty
-    /// candidates means nothing to resume.
-    pub fn resume_list_is_empty(&self) -> bool {
-        if self.selected_cli().as_str() == "antigravity" {
-            return self.mode_candidates.is_empty();
-        }
-        if self.has_session_resume_cmd() {
-            return false;
-        }
-        if self.has_cli_session_list() {
-            return !self.session_picker_open;
-        }
-        self.mode_candidates.is_empty()
     }
 }
 
@@ -367,7 +370,7 @@ mod tests {
         d.set_resume_data(sessions, HashSet::new(), None);
         let ids: Vec<&str> = d.mode_candidates.iter().map(|s| s.id.as_str()).collect();
         assert_eq!(ids, vec!["s1", "s2"]);
-        assert!(!d.resume_list_is_empty());
+        assert!(!d.mode_candidates.is_empty());
 
         d.set_cli_index(1); // switch to codex
         let ids_codex: Vec<&str> = d.mode_candidates.iter().map(|s| s.id.as_str()).collect();
@@ -375,7 +378,7 @@ mod tests {
     }
 
     #[test]
-    fn resume_list_is_empty_without_candidates_or_cli_list() {
+    fn candidates_track_harness_and_directory_without_cli_list() {
         let mut d = interactive_dialog("/tmp/proj");
         d.set_launch_mode(LaunchMode::ResumeSession);
         d.set_resume_data(
@@ -383,10 +386,10 @@ mod tests {
             HashSet::new(),
             None,
         );
-        assert!(d.resume_list_is_empty());
+        assert!(d.mode_candidates.is_empty());
 
         d.set_cli_index(1);
-        assert!(!d.resume_list_is_empty());
+        assert!(!d.mode_candidates.is_empty());
     }
 
     #[test]
@@ -478,7 +481,7 @@ mod tests {
         assert_eq!(disk_entry.name, "Disk convo");
 
         d.set_resume_data(vec![], live_claimed, None);
-        assert!(d.resume_list_is_empty());
+        assert!(d.mode_candidates.is_empty());
     }
 
     #[test]

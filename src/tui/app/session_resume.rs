@@ -110,10 +110,6 @@ impl SessionResumePicker {
         self.sessions.len() + usize::from(self.allow_other)
     }
 
-    pub fn is_other_selected(&self) -> bool {
-        self.allow_other && self.index == self.sessions.len()
-    }
-
     pub fn move_selection(&mut self, forward: bool, visible_rows: usize) {
         let (index, scroll) = crate::tui::selection::move_selection(
             self.index,

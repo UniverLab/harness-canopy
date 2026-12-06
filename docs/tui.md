@@ -19,28 +19,35 @@ modes. When an interactive agent or terminal is selected, the directory picker
 starts in that session's working directory; otherwise it uses the last launch
 directory, falling back to the process's current directory:
 
-1. **New agent** — pick the working directory, harness (ordered
-   deterministically by last-used, then 7-day launch count descending,
-   then config order), yolo toggle (preselected from last time when
-   supported), and sandbox toggle, then press `Enter` to enter the
-   harness directly without opening the prompt builder.
-2. **Resume session** — pick the working directory and harness, and
-   choose from the inline resumable sessions list for that harness *and*
-   directory (up to 20 finished sessions newest first, deduplicated by
-   harness conversation id, with a `●` marker where a conversation id is
-   recorded), ending with `other…` which opens the harness's own resume
-   picker (`resume_args`) — except for `antigravity`, which is UUID-only
-   (no `other…` row and no `--continue` fallback) and populates the list
-   with on-disk conversations from `~/.gemini/antigravity-cli/`.
-3. **Terminal** — pick the working directory and shell, then press
-   `Enter` to open a plain shell in that directory.
+1. **Agent tab** — pick the harness (ordered deterministically by
+   last-used, then 7-day launch count descending, then config order),
+   yolo toggle (preselected from last time when supported), and sandbox
+   toggle across one-line controls (`Harness → Yolo → Sandbox`), then
+   pick the working directory in the browser below. Pressing `Enter`
+   refreshes the resumable sessions for that harness *and* directory
+   (up to 20 finished sessions newest first, deduplicated by harness
+   conversation id, with a `●` marker where a conversation id is
+   recorded): with none, it enters the harness directly without opening
+   the prompt builder; with one or more, it moves to step 2.
+2. **Terminal tab** — pick the shell and the working directory, then
+   press `Enter` to open a plain shell in that directory.
 
-`Tab`/`Shift+Tab` and `↑`/`↓` move across fields and lists, `←`/`→` and
-`Space` cycle the mode, harness, shell, or toggles (and enter/ascend
-directories in the folder browser), `Enter` launches (or is a no-op when
-the inline resume list is empty), and `Esc` closes an open picker or
-cancels the dialog. Background work stays available through graphs and
-the CLI, but it is no longer offered in this dialog.
+Step 2 is a clean `New vs Resume` picker: `+ Start new session` first,
+then each resumable session for the chosen harness and directory.
+`↑`/`↓` moves, `Enter` on `+ Start new session` starts fresh, `Enter`
+on a session relaunches it resumed, and `Esc` returns to step 1 keeping
+every selection. `Ctrl+Enter` on the `Agent` tab skips step 2 and
+launches new immediately even when resumable sessions exist.
+
+`Shift+←`/`Shift+→` switches the `Agent`/`Terminal` tabs from any
+field, `Tab`/`Shift+Tab` and `↑`/`↓` move across Harness → Yolo →
+Sandbox → Directory (or Shell → Directory), `←`/`→` cycle the harness
+or shell and toggle the checkboxes (`Space` toggles too) without ever
+opening a dropdown, and in the folder browser `↑`/`↓` scrolls, `→`
+enters, `←` ascends, typing filters, and `↑` at the top row returns
+focus to the field above. `Esc` cancels the dialog. Background work
+stays available through graphs and the CLI, but it is no longer offered
+in this dialog.
 
 - **Resume a session** — for a harness with `session_resume_cmd`, the
   finished sessions for the selected harness *and* directory listed

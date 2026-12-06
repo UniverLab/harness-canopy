@@ -494,6 +494,18 @@ pub static KEY_REFS: &[KeyRef] = &[
         code: "Char(' ')",
     },
     KeyRef {
+        key: "Shift+←→",
+        context: "Dialogs",
+        action: "switch the New Session Agent/Terminal tabs",
+        code: "Left",
+    },
+    KeyRef {
+        key: "Ctrl+Enter",
+        context: "Dialogs",
+        action: "launch a new agent now, skipping the resume picker",
+        code: "Enter",
+    },
+    KeyRef {
         key: "5",
         context: "Dialogs",
         action: "jump to a field",

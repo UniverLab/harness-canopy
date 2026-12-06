@@ -6,8 +6,8 @@
 use ratatui::crossterm::event::{MouseButton, MouseEvent, MouseEventKind};
 use ratatui::layout::Rect;
 
-use super::new_agent_dialog::confirm_unified_launch;
-use crate::tui::app::dialog::{LaunchMode, NewAgentDialog};
+use super::new_agent_dialog::create_flow::{launch_new_session, launch_resume_row};
+use crate::tui::app::dialog::{CreateStep, CreateTab, NewAgentDialog};
 use crate::tui::app::types::App;
 use crate::tui::ui::dialogs::new_agent_dialog::UnifiedHitMap;
 
@@ -47,63 +47,57 @@ fn rect_contains(rect: Rect, col: u16, row: u16) -> bool {
 }
 
 fn handle_click(app: &mut App, hit: &UnifiedHitMap, rel_x: usize, rel_y: usize) {
-    enum ClickAction {
-        None,
-        Launch,
-    }
-
     let action = {
         let Some(dialog) = app.new_agent_dialog.as_mut() else {
             return;
         };
-        if hit.mode_row == Some(rel_y) {
-            if handle_mode_row_click(dialog, hit, rel_x) {
-                ClickAction::Launch
-            } else {
+        if dialog.step == CreateStep::ResumeChoice {
+            if hit.tab_row == Some(rel_y) {
                 ClickAction::None
+            } else {
+                click_resume(dialog, hit, rel_y)
             }
-        } else if handle_body_click(dialog, hit, rel_y) {
-            ClickAction::Launch
+        } else if hit.tab_row == Some(rel_y) {
+            click_tab(dialog, hit, rel_x)
         } else {
-            ClickAction::None
+            click_configure(dialog, hit, rel_y)
         }
     };
 
-    if matches!(action, ClickAction::Launch) {
-        confirm_unified_launch(app);
+    match action {
+        ClickAction::None => {}
+        ClickAction::LaunchNew => launch_new_session(app),
+        ClickAction::LaunchResume => launch_resume_row(app),
     }
 }
 
-fn handle_mode_row_click(dialog: &mut NewAgentDialog, hit: &UnifiedHitMap, rel_x: usize) -> bool {
-    dialog.field = 0;
-    if hit
-        .launch_btn
-        .is_some_and(|(x0, x1)| rel_x >= x0 && rel_x < x1)
-    {
-        return true;
-    }
-    if let Some((_, _, mode)) = hit
-        .mode_spans
+fn click_tab(dialog: &mut NewAgentDialog, hit: &UnifiedHitMap, rel_x: usize) -> ClickAction {
+    if let Some((_, _, tab)) = hit
+        .tab_spans
         .iter()
         .find(|(x0, x1, _)| rel_x >= *x0 && rel_x < *x1)
     {
-        dialog.set_launch_mode(*mode);
+        dialog.set_tab(*tab);
     }
-    false
+    ClickAction::None
 }
 
-fn handle_body_click(dialog: &mut NewAgentDialog, hit: &UnifiedHitMap, rel_y: usize) -> bool {
+fn click_configure(dialog: &mut NewAgentDialog, hit: &UnifiedHitMap, rel_y: usize) -> ClickAction {
+    let dir_field = match dialog.tab {
+        CreateTab::Agent => 3,
+        CreateTab::Terminal => 1,
+    };
     if hit.dir_row == Some(rel_y) {
-        dialog.field = 1;
-        return false;
+        dialog.field = dir_field;
+        return ClickAction::None;
     }
     if in_span(rel_y, hit.dir_entries_start_y, hit.dir_entries_count) {
         let start = hit.dir_entries_start_y.unwrap_or(0);
-        click_dir_entry(dialog, rel_y - start, hit.dir_visible.max(1));
-        return false;
+        click_dir_entry(dialog, rel_y - start, hit.dir_visible.max(1), dir_field);
+        return ClickAction::None;
     }
     if hit.harness_row == Some(rel_y) {
-        dialog.field = 2;
+        dialog.field = 0;
         if !dialog.available_clis.is_empty() {
             let next = crate::tui::selection::move_index(
                 dialog.cli_index,
@@ -112,27 +106,22 @@ fn handle_body_click(dialog: &mut NewAgentDialog, hit: &UnifiedHitMap, rel_y: us
             );
             dialog.set_cli_index(next);
         }
-        return false;
-    }
-    if dialog.cli_picker_open && in_span(rel_y, hit.cli_picker_start_y, hit.cli_picker_count) {
-        let start = hit.cli_picker_start_y.unwrap_or(0);
-        click_cli_picker_entry(dialog, rel_y - start);
-        return false;
+        return ClickAction::None;
     }
     if hit.yolo_row == Some(rel_y) {
-        dialog.field = 3;
+        dialog.field = 1;
         if dialog.selected_yolo_flag().is_some() {
             dialog.yolo_mode = !dialog.yolo_mode;
         }
-        return false;
+        return ClickAction::None;
     }
     if hit.sandbox_row == Some(rel_y) {
-        dialog.field = 4;
+        dialog.field = 2;
         dialog.sandbox_mode = !dialog.sandbox_mode;
-        return false;
+        return ClickAction::None;
     }
     if hit.shell_row == Some(rel_y) {
-        dialog.field = 2;
+        dialog.field = 0;
         if !dialog.available_shells.is_empty() {
             dialog.shell_index = crate::tui::selection::move_index(
                 dialog.shell_index,
@@ -140,13 +129,51 @@ fn handle_body_click(dialog: &mut NewAgentDialog, hit: &UnifiedHitMap, rel_y: us
                 true,
             );
         }
-        return false;
+        return ClickAction::None;
     }
-    if in_span(rel_y, hit.sessions_start_y, hit.sessions_count) {
-        let start = hit.sessions_start_y.unwrap_or(0);
-        return click_inline_session(dialog, rel_y - start, hit.sessions_visible.max(1));
+    ClickAction::None
+}
+
+/// Click a `ResumeChoice` row: the first click selects it, clicking the
+/// already-selected row confirms (launches).
+fn click_resume(dialog: &mut NewAgentDialog, hit: &UnifiedHitMap, rel_y: usize) -> ClickAction {
+    let Some(start) = hit.resume_start_y else {
+        return ClickAction::None;
+    };
+    if rel_y < start || rel_y >= start + hit.resume_count {
+        return ClickAction::None;
     }
-    false
+    let visible = hit.resume_visible.max(1);
+    let window_scroll = crate::tui::selection::clamp_scroll(
+        dialog.resume_choice_index,
+        0,
+        resume_total(dialog),
+        visible,
+    );
+    let idx = window_scroll + (rel_y - start);
+    if idx >= resume_total(dialog) {
+        return ClickAction::None;
+    }
+    if dialog.resume_choice_index == idx {
+        if idx == 0 {
+            ClickAction::LaunchNew
+        } else {
+            ClickAction::LaunchResume
+        }
+    } else {
+        dialog.resume_choice_index = idx;
+        ClickAction::None
+    }
+}
+
+fn resume_total(dialog: &NewAgentDialog) -> usize {
+    dialog.mode_candidates.len() + 1
+}
+
+enum ClickAction {
+    None,
+    LaunchNew,
+    LaunchResume,
 }
 
 fn in_span(rel_y: usize, start: Option<usize>, count: usize) -> bool {
@@ -157,7 +184,12 @@ fn in_rows(rel_y: usize, bounds: Option<(usize, usize)>) -> bool {
     bounds.is_some_and(|(start, end)| rel_y >= start && rel_y < end)
 }
 
-fn click_dir_entry(dialog: &mut NewAgentDialog, row_offset: usize, visible: usize) {
+fn click_dir_entry(
+    dialog: &mut NewAgentDialog,
+    row_offset: usize,
+    visible: usize,
+    dir_field: usize,
+) {
     let filtered = dialog.filtered_dir_entries();
     if filtered.is_empty() {
         return;
@@ -168,7 +200,7 @@ fn click_dir_entry(dialog: &mut NewAgentDialog, row_offset: usize, visible: usiz
     if idx >= filtered.len() {
         return;
     }
-    dialog.field = 1;
+    dialog.field = dir_field;
     if dialog.dir_selected == idx {
         dialog.navigate_to_selected();
     } else {
@@ -177,72 +209,21 @@ fn click_dir_entry(dialog: &mut NewAgentDialog, row_offset: usize, visible: usiz
     }
 }
 
-fn click_cli_picker_entry(dialog: &mut NewAgentDialog, row_offset: usize) {
-    let filtered = dialog.filtered_cli_indices();
-    if filtered.is_empty() {
-        return;
-    }
-    let window_scroll =
-        crate::tui::selection::clamp_scroll(dialog.cli_picker_idx, 0, filtered.len(), 6);
-    let idx = window_scroll + row_offset;
-    if let Some(&cli_idx) = filtered.get(idx) {
-        dialog.set_cli_index(cli_idx);
-        dialog.close_cli_picker();
-    }
-}
-
-fn click_inline_session(dialog: &mut NewAgentDialog, row_offset: usize, visible: usize) -> bool {
-    dialog.field = 3;
-    if let Some(picker) = dialog.session_resume_picker.as_mut() {
-        let total = picker.total_rows();
-        let scroll = crate::tui::selection::clamp_scroll(picker.index, 0, total, visible);
-        let idx = scroll + row_offset;
-        if idx >= total {
-            return false;
-        }
-        picker.index = idx;
-        return true;
-    }
-    if dialog.session_picker_open {
-        let total = dialog.session_entries.len();
-        let scroll =
-            crate::tui::selection::clamp_scroll(dialog.session_picker_idx, 0, total, visible);
-        let idx = scroll + row_offset;
-        if idx >= total {
-            return false;
-        }
-        dialog.session_picker_idx = idx;
-        return true;
-    }
-    false
-}
-
 fn handle_scroll(app: &mut App, hit: &UnifiedHitMap, rel_y: usize, forward: bool) {
     let Some(dialog) = app.new_agent_dialog.as_mut() else {
         return;
     };
-    if dialog.cli_picker_open && in_rows(rel_y, hit.cli_picker_rect_rows) {
-        if forward {
-            dialog.move_cli_picker_next();
-        } else {
-            dialog.move_cli_picker_prev();
-        }
-        return;
-    }
-    if in_rows(rel_y, hit.sessions_rect_rows) {
-        let visible = hit.sessions_visible.max(1);
-        if let Some(picker) = dialog.session_resume_picker.as_mut() {
-            picker.move_selection(forward, visible);
-        } else if dialog.session_picker_open && !dialog.session_entries.is_empty() {
-            dialog.session_picker_idx = crate::tui::selection::move_index(
-                dialog.session_picker_idx,
-                dialog.session_entries.len(),
+    if dialog.step == CreateStep::ResumeChoice {
+        if in_rows(rel_y, hit.resume_rect_rows) {
+            dialog.resume_choice_index = crate::tui::selection::move_index(
+                dialog.resume_choice_index,
+                resume_total(dialog),
                 forward,
             );
         }
         return;
     }
-    if in_rows(rel_y, hit.dir_rect_rows) || dialog.launch_mode() != LaunchMode::ResumeSession {
+    if in_rows(rel_y, hit.dir_rect_rows) {
         let len = dialog.filtered_dir_entries().len();
         if len > 0 {
             dialog.dir_selected =
@@ -312,100 +293,128 @@ mod tests {
         }
     }
 
-    #[test]
-    fn mouse_switches_modes_toggles_options_and_scrolls_inline_sessions() {
-        let mut d = NewAgentDialog::new(Some("/tmp/proj"));
+    fn two_cli_dialog(dir: &str) -> NewAgentDialog {
+        let mut d = NewAgentDialog::new(Some(dir));
         d.available_clis = vec![
             crate::domain::models::Cli::new("claude"),
             crate::domain::models::Cli::new("codex"),
         ];
         d.cli_configs = vec![None, None];
-        d.working_dir = "/tmp/proj".to_string();
-        d.set_resume_data(
-            vec![
-                session("s1", "claude", "/tmp/proj"),
-                session("s2", "claude", "/tmp/proj"),
-            ],
-            HashSet::new(),
-            None,
-        );
+        d.working_dir = dir.to_string();
+        d
+    }
+
+    #[test]
+    fn mouse_clicks_switch_tabs_toggle_options_and_select_resume_rows() {
+        let d = two_cli_dialog("/tmp/proj");
         let mut app = app_with_drawn_dialog(d);
         let inner = app.last_new_agent_inner_rect.unwrap();
 
-        // Click Sandbox row in NewAgent mode
+        // Click Sandbox row in Agent tab
         let sandbox_y = inner.y + app.new_agent_hit_map.sandbox_row.unwrap() as u16;
         handle_new_agent_dialog_mouse(&mut app, &left_click(inner.x + 5, sandbox_y));
         assert!(app.new_agent_dialog.as_ref().unwrap().sandbox_mode);
 
-        // Click Terminal mode chip on Mode row
-        let mode_y = inner.y + app.new_agent_hit_map.mode_row.unwrap() as u16;
+        // Click Terminal tab pill
+        let tab_y = inner.y + app.new_agent_hit_map.tab_row.unwrap() as u16;
         let term_x0 = app
             .new_agent_hit_map
-            .mode_spans
+            .tab_spans
             .iter()
-            .find(|(_, _, m)| *m == LaunchMode::Terminal)
+            .find(|(_, _, t)| *t == CreateTab::Terminal)
             .unwrap()
             .0;
-        handle_new_agent_dialog_mouse(&mut app, &left_click(inner.x + term_x0 as u16, mode_y));
-        assert_eq!(
-            app.new_agent_dialog.as_ref().unwrap().launch_mode(),
-            LaunchMode::Terminal
-        );
+        handle_new_agent_dialog_mouse(&mut app, &left_click(inner.x + term_x0 as u16, tab_y));
+        let dialog = app.new_agent_dialog.as_ref().unwrap();
+        assert_eq!(dialog.tab, CreateTab::Terminal);
+        assert_eq!(dialog.field, 0);
+        assert_eq!(dialog.working_dir, "/tmp/proj");
         redraw(&mut app);
 
-        // Click Resume session mode chip on Mode row
+        // Click back on the Agent pill
         let inner = app.last_new_agent_inner_rect.unwrap();
-        let mode_y = inner.y + app.new_agent_hit_map.mode_row.unwrap() as u16;
-        let res_x0 = app
+        let tab_y = inner.y + app.new_agent_hit_map.tab_row.unwrap() as u16;
+        let agent_x0 = app
             .new_agent_hit_map
-            .mode_spans
+            .tab_spans
             .iter()
-            .find(|(_, _, m)| *m == LaunchMode::ResumeSession)
+            .find(|(_, _, t)| *t == CreateTab::Agent)
             .unwrap()
             .0;
-        handle_new_agent_dialog_mouse(&mut app, &left_click(inner.x + res_x0 as u16, mode_y));
-        assert_eq!(
-            app.new_agent_dialog.as_ref().unwrap().launch_mode(),
-            LaunchMode::ResumeSession
-        );
+        handle_new_agent_dialog_mouse(&mut app, &left_click(inner.x + agent_x0 as u16, tab_y));
+        assert_eq!(app.new_agent_dialog.as_ref().unwrap().tab, CreateTab::Agent);
+        redraw(&mut app);
+
+        // Move to ResumeChoice and click the first session row (selects it)
+        {
+            let dialog = app.new_agent_dialog.as_mut().unwrap();
+            dialog.set_resume_data(
+                vec![
+                    session("s1", "claude", "/tmp/proj"),
+                    session("s2", "claude", "/tmp/proj"),
+                ],
+                HashSet::new(),
+                None,
+            );
+            dialog.refresh_resume_candidates(true);
+            dialog.step = CreateStep::ResumeChoice;
+            dialog.resume_choice_index = 0;
+        }
         redraw(&mut app);
         let inner = app.last_new_agent_inner_rect.unwrap();
+        let resume_y = inner.y + app.new_agent_hit_map.resume_start_y.unwrap() as u16 + 1;
+        handle_new_agent_dialog_mouse(&mut app, &left_click(inner.x + 6, resume_y));
+        // First click only selects; the dialog stays open for confirmation.
+        let dialog = app.new_agent_dialog.as_ref().unwrap();
+        assert_eq!(dialog.resume_choice_index, 1);
+        assert!(app.new_agent_dialog.is_some());
+    }
 
-        // Scroll down on inline sessions list
-        let sess_y = inner.y + app.new_agent_hit_map.sessions_start_y.unwrap() as u16;
+    #[test]
+    fn mouse_scrolls_dir_list_and_resume_choice() {
+        let d = two_cli_dialog("/tmp/proj");
+        let mut app = app_with_drawn_dialog(d);
+        let inner = app.last_new_agent_inner_rect.unwrap();
+
+        // Scroll down on the directory list does not change fields
+        let dir_y = inner.y + app.new_agent_hit_map.dir_row.unwrap() as u16;
         let scroll = MouseEvent {
             kind: MouseEventKind::ScrollDown,
             column: inner.x + 5,
-            row: sess_y,
+            row: dir_y + 3,
+            modifiers: ratatui::crossterm::event::KeyModifiers::NONE,
+        };
+        handle_new_agent_dialog_mouse(&mut app, &scroll);
+        assert_eq!(app.new_agent_dialog.as_ref().unwrap().field, 0);
+
+        // Move to ResumeChoice and scroll the choice list
+        {
+            let dialog = app.new_agent_dialog.as_mut().unwrap();
+            dialog.set_resume_data(
+                vec![
+                    session("s1", "claude", "/tmp/proj"),
+                    session("s2", "claude", "/tmp/proj"),
+                ],
+                HashSet::new(),
+                None,
+            );
+            dialog.refresh_resume_candidates(true);
+            dialog.step = CreateStep::ResumeChoice;
+            dialog.resume_choice_index = 0;
+        }
+        redraw(&mut app);
+        let inner = app.last_new_agent_inner_rect.unwrap();
+        let resume_y = inner.y + app.new_agent_hit_map.resume_start_y.unwrap() as u16;
+        let scroll = MouseEvent {
+            kind: MouseEventKind::ScrollDown,
+            column: inner.x + 5,
+            row: resume_y,
             modifiers: ratatui::crossterm::event::KeyModifiers::NONE,
         };
         handle_new_agent_dialog_mouse(&mut app, &scroll);
         assert_eq!(
-            app.new_agent_dialog
-                .as_ref()
-                .unwrap()
-                .session_resume_picker
-                .as_ref()
-                .unwrap()
-                .index,
+            app.new_agent_dialog.as_ref().unwrap().resume_choice_index,
             1
         );
-    }
-
-    #[test]
-    fn mouse_click_on_launch_button_is_noop_when_resume_list_empty() {
-        let mut d = NewAgentDialog::new(Some("/tmp/proj"));
-        d.available_clis = vec![crate::domain::models::Cli::new("claude")];
-        d.cli_configs = vec![None];
-        d.working_dir = "/tmp/proj".to_string();
-        d.set_launch_mode(LaunchMode::ResumeSession);
-        d.set_resume_data(vec![], HashSet::new(), None);
-        let mut app = app_with_drawn_dialog(d);
-        let inner = app.last_new_agent_inner_rect.unwrap();
-        let mode_y = inner.y + app.new_agent_hit_map.mode_row.unwrap() as u16;
-        let btn_x = inner.x + app.new_agent_hit_map.launch_btn.unwrap().0 as u16;
-
-        handle_new_agent_dialog_mouse(&mut app, &left_click(btn_x, mode_y));
-        assert!(app.new_agent_dialog.is_some());
     }
 }
