@@ -126,7 +126,10 @@ const EXPECTED_TOOL_NAMES: &[&str] = &[
 /// params (field docs are part of the input schema). The `graph` row was
 /// re-pinned when it gained the `metrics` read action. The
 /// `session_send_file` row was re-pinned when source paths were confined to
-/// the caller workdir/shelf dir with the `forbidden` code. The `subagent`
+/// the caller workdir/shelf dir with the `forbidden` code, and re-pinned
+/// again when the explicit target session's workdir joined the allowed
+/// roots (description + `paths` field docs changed, so both hashes moved).
+/// The `subagent`
 /// row was re-pinned when `spawn` gained the optional `notify_session`
 /// param (field docs are part of the input schema). The `crew` row was
 /// re-pinned when the `assignments` action documented `crew_pending`. The
@@ -195,7 +198,7 @@ const EXPECTED_TOOL_ROWS: &[&str] = &[
     "session_read_file|c344ccef462cd404d9eb2b14e6e18f41d1c494a463f0bc09a5b232ab5b44a1e0|30f081eb596d628c81069adfe68f04e23f4f4e70efba62750eb138516727a7a3",
     "session_rename|df558cd56e15fa63c7ebeb7b2273e88106e55738eff390b032998710cc9c98d0|543ed2e5f0abb0a68b50ae7366a55bce4d55ef14f0bf104d0bee26c7abdf341c",
     "session_screen|cce886c49ec62c97afdd27a016bdcde7ef445fb28ec5ea56f493f276114bebd9|b42584abfd81e4ee430596b5f0f48f1475834d8d148ccbfc05d863afc883bf5c",
-    "session_send_file|108b5bbbcdb5cd31c6e48f4aa33915cdb051ec0225f76194ac50236ae46dd26d|7b00317cbbccf23c31655fef847e4b653da23f3df1a3978bcd34f7ed977930af",
+    "session_send_file|0ca6f762887bc481f8817bb0bf4d910d5457e67d81ea5f1df285a7ce6b874334|5847ce929eef50fec10757bee0bad1656e9679b6b03188a869966f6a0f8c5c05",
     "spec|3a76fcb9ac04bc4e33bf9e92b34c5a16ab77d4f9fd73e8411eba177341ab04ea|b2988ed3918d1033f0eedda1ed1bdb0a587e0e6d72f47e1873603e1eb0b437b4",
     "spec_edit|0902957c19a834490237be453674e39422b6c96655f33e74e88b84a810b19849|827495085bba1c25a4067dd882092ef1f5edd4e76b7de583f821564bfc5b8f11",
     "subagent|5e0c38144198037deab293244b2839d8b17dad4cd1afc1f9ea76952712e95657|be550368f0130b0a430b9456bb6f2c1eb6a2a0ab6c58a6aac4a8ab1f2bafb146",

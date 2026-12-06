@@ -22,7 +22,7 @@ impl TaskTriggerHandler {
     /// Copy files onto the session shelf (FR2).
     #[tool(
         name = "session_send_file",
-        description = "Copy files onto the session shelf — the session's file tray, surfaced live to its TUI over `/sessions/ws`. Pass 1 to 10 absolute paths per call; any file type is accepted (content sniffing only decides how it is displayed) and each file is at most 20 MiB. Only files inside the calling session's workdir or the shelf directory are accepted; anything else is refused with code `forbidden`. Omit `session_id` to shelve under your own session; a caller with no session shelves on the host shelf. One bad path never blocks the others: the result lists `items` (`file_id`, `name`, `mime`, `size`) and per-path `errors` (`path`, `code`, `message`), with codes `not_found`, `not_a_file`, `too_large`, `forbidden`, `io`."
+        description = "Copy files onto the session shelf — the session's file tray, surfaced live to its TUI over `/sessions/ws`. Pass 1 to 10 absolute paths per call; any file type is accepted (content sniffing only decides how it is displayed) and each file is at most 20 MiB. Only files inside the calling session's workdir, the target session's workdir when `session_id` names a resolvable session, or the shelf directory are accepted (a caller with no session and no explicit target may only send from the shelf directory); anything else is refused with code `forbidden`. Omit `session_id` to shelve under your own session; a caller with no session shelves on the host shelf. One bad path never blocks the others: the result lists `items` (`file_id`, `name`, `mime`, `size`) and per-path `errors` (`path`, `code`, `message`), with codes `not_found`, `not_a_file`, `too_large`, `forbidden`, `io`."
     )]
     pub(crate) async fn session_send_file(
         &self,
@@ -62,12 +62,14 @@ impl TaskTriggerHandler {
             .resolve_sync_agent_id(parts.as_ref())
             .ok()
             .and_then(|id| self.db.get_hookable_session(&id).ok().flatten());
-        let session_id: Option<String> = params
+        let explicit_session_id: Option<String> = params
             .session_id
             .as_deref()
             .map(str::trim)
             .filter(|s| !s.is_empty())
-            .map(str::to_owned)
+            .map(str::to_owned);
+        let session_id: Option<String> = explicit_session_id
+            .clone()
             .or_else(|| caller_session.as_ref().map(|s| s.id.clone()));
         let from_label = caller_session
             .as_ref()
@@ -77,17 +79,29 @@ impl TaskTriggerHandler {
 
         // ── F-01 confinement roots: the canonical form of the caller's
         // own session workdir (even when `session_id` names another
-        // shelf) plus the canonical shelf directory; a caller with no
-        // session row has the shelf directory only. A root whose
+        // shelf) plus the canonical form of the explicit target session's
+        // workdir when `session_id` names a resolvable session, plus the
+        // canonical shelf directory; a caller with no session row and no
+        // explicit target has the shelf directory only. A root whose
         // canonical form does not resolve still contributes its raw form,
         // so a missing path inside it reaches `insert` (`not_found`)
-        // instead of looking forbidden. ──────────────────────────────
+        // instead of looking forbidden. An unresolvable explicit id adds
+        // no root (fail closed). ─────────────────────────────────────
         let mut allowed_roots: Vec<PathBuf> = Vec::new();
         if let Some(session) = caller_session.as_ref() {
             let workdir = PathBuf::from(&session.working_dir);
             match std::fs::canonicalize(&workdir) {
                 Ok(canonical) => allowed_roots.push(canonical),
                 Err(_) => allowed_roots.push(workdir),
+            }
+        }
+        if let Some(explicit) = explicit_session_id.as_deref() {
+            if let Ok(Some(target)) = self.db.get_hookable_session(explicit) {
+                let workdir = PathBuf::from(&target.working_dir);
+                match std::fs::canonicalize(&workdir) {
+                    Ok(canonical) => allowed_roots.push(canonical),
+                    Err(_) => allowed_roots.push(workdir),
+                }
             }
         }
         let data_dir = crate::ensure_data_dir().unwrap_or_else(|_| {

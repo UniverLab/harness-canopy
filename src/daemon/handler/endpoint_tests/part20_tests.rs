@@ -797,3 +797,173 @@ async fn session_send_file_missing_inside_not_found_outside_forbidden() {
     );
     let _ = db;
 }
+
+/// A standalone caller (no session row: no identity header, ghost
+/// `CANOPY_AGENT_ID`) with an explicit, resolvable `session_id` may send a
+/// file from inside the target session's workdir: it lands on the target
+/// shelf labelled `host`, with no `forbidden` error.
+#[tokio::test]
+async fn session_send_file_standalone_caller_reaches_target_workdir() {
+    let (dir, db, handler) = endpoint_test_handler();
+    let _home = HomeVar::set(dir.path());
+    let workdir = confined_session(&db, "target", &dir);
+    let _guard = AgentIdVar::set("ghost-session");
+
+    let png = write_png_at(&workdir.join("target.png"));
+    let result = send_files(
+        &handler,
+        vec![png.to_string_lossy().into_owned()],
+        None,
+        Some("target".to_string()),
+        None,
+    )
+    .await;
+    assert!(!is_err(&result), "{}", text(&result));
+    let body = json_body(&result);
+    assert_eq!(body["items"].as_array().unwrap().len(), 1);
+    assert_eq!(body["errors"].as_array().unwrap().len(), 0);
+
+    let rows = db.list_shelf_files(Some("target")).unwrap();
+    assert_eq!(rows.len(), 1);
+    assert_eq!(rows[0].from_label, "host");
+}
+
+/// The same standalone caller with an explicit target is still confined: a
+/// PNG outside the target workdir is `forbidden` and nothing lands.
+#[tokio::test]
+async fn session_send_file_standalone_caller_forbidden_outside_target_workdir() {
+    let (dir, db, handler) = endpoint_test_handler();
+    let _home = HomeVar::set(dir.path());
+    let _workdir = confined_session(&db, "target", &dir);
+    let _guard = AgentIdVar::set("ghost-session");
+    let outside_dir = tempfile::tempdir().expect("outside dir");
+
+    let outside = write_png_at(&outside_dir.path().join("outside.png"));
+    let result = send_files(
+        &handler,
+        vec![outside.to_string_lossy().into_owned()],
+        None,
+        Some("target".to_string()),
+        None,
+    )
+    .await;
+    assert!(!is_err(&result), "{}", text(&result));
+    let body = json_body(&result);
+    assert_eq!(body["items"].as_array().unwrap().len(), 0);
+    assert_eq!(error_code(&body, &outside.to_string_lossy()), "forbidden");
+    assert!(db.list_shelf_files(Some("target")).unwrap().is_empty());
+}
+
+/// F-01 still applies to the target workdir root: a secret-named file
+/// (`id_rsa`) inside the target workdir is `forbidden` for a standalone
+/// caller with an explicit target, exactly as for the caller workdir.
+#[tokio::test]
+async fn session_send_file_standalone_caller_target_workdir_refuses_secrets() {
+    let (dir, db, handler) = endpoint_test_handler();
+    let _home = HomeVar::set(dir.path());
+    let workdir = confined_session(&db, "target", &dir);
+    let _guard = AgentIdVar::set("ghost-session");
+
+    let secret = write_png_at(&workdir.join("id_rsa"));
+    let result = send_files(
+        &handler,
+        vec![secret.to_string_lossy().into_owned()],
+        None,
+        Some("target".to_string()),
+        None,
+    )
+    .await;
+    assert!(!is_err(&result), "{}", text(&result));
+    let body = json_body(&result);
+    assert_eq!(body["items"].as_array().unwrap().len(), 0);
+    assert_eq!(error_code(&body, &secret.to_string_lossy()), "forbidden");
+    assert!(db.list_shelf_files(Some("target")).unwrap().is_empty());
+}
+
+/// An explicit `session_id` that resolves to no session row adds no root
+/// (fail closed): a workdir-style file is `forbidden` while a shelf-dir
+/// file in the same call still succeeds on the named shelf.
+#[tokio::test]
+async fn session_send_file_unresolvable_explicit_id_adds_no_root() {
+    let (dir, db, handler) = endpoint_test_handler();
+    let (_home, shelf_dir) = home_shelf_dir(&dir);
+    let _guard = AgentIdVar::set("ghost-session");
+
+    let shelf_png = write_png_at(&shelf_dir.join("shot.png"));
+    let work_png = write_test_png(dir.path());
+    let result = send_files(
+        &handler,
+        vec![
+            shelf_png.to_string_lossy().into_owned(),
+            work_png.to_string_lossy().into_owned(),
+        ],
+        None,
+        Some("no-such-session".to_string()),
+        None,
+    )
+    .await;
+    assert!(!is_err(&result), "{}", text(&result));
+    let body = json_body(&result);
+    assert_eq!(body["items"].as_array().unwrap().len(), 1);
+    assert_eq!(body["errors"].as_array().unwrap().len(), 1);
+    assert_eq!(error_code(&body, &work_png.to_string_lossy()), "forbidden");
+    assert_eq!(
+        db.list_shelf_files(Some("no-such-session")).unwrap().len(),
+        1
+    );
+}
+
+/// FR2(d): a caller session sending to another session keeps both roots —
+/// a file from the caller's own workdir and a file from the target
+/// workdir both land on the target shelf in one call, labelled with the
+/// sender's name. Fails without the fix (target file `forbidden`) and
+/// fails equally if the target root ever replaced the caller root.
+#[tokio::test]
+async fn session_send_file_caller_and_target_workdirs_both_allowed() {
+    let (dir, db, handler) = endpoint_test_handler();
+    let _home = HomeVar::set(dir.path());
+    for (id, name, sub) in [
+        ("caller", "caller-name", "caller-work"),
+        ("target", "target-name", "target-work"),
+    ] {
+        let workdir = dir.path().join(sub);
+        std::fs::create_dir_all(&workdir).expect("work dir");
+        db.insert_interactive_session(
+            id,
+            name,
+            "claude",
+            workdir.to_str().expect("utf8 workdir"),
+            None,
+            None,
+            "interactive",
+            None,
+        )
+        .unwrap();
+    }
+    let _guard = AgentIdVar::set("caller");
+
+    let caller_png = write_png_at(&dir.path().join("caller-work").join("own.png"));
+    let target_png = write_png_at(&dir.path().join("target-work").join("theirs.png"));
+    let result = send_files(
+        &handler,
+        vec![
+            caller_png.to_string_lossy().into_owned(),
+            target_png.to_string_lossy().into_owned(),
+        ],
+        None,
+        Some("target".to_string()),
+        None,
+    )
+    .await;
+    assert!(!is_err(&result), "{}", text(&result));
+    let body = json_body(&result);
+    assert_eq!(body["items"].as_array().unwrap().len(), 2);
+    assert_eq!(body["errors"].as_array().unwrap().len(), 0);
+
+    let rows = db.list_shelf_files(Some("target")).unwrap();
+    assert_eq!(rows.len(), 2);
+    for row in &rows {
+        assert_eq!(row.from_label, "caller-name");
+    }
+    assert!(db.list_shelf_files(Some("caller")).unwrap().is_empty());
+}
