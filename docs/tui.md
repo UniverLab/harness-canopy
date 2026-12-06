@@ -411,8 +411,9 @@ to cancel.
 
 - **Sending** — an agent delivers files to its session with the MCP tool
   `session_send_file`: 1..10 absolute paths per call, up to 20 MiB each.
-  Only files inside the sending session's own workdir or the shelf directory
-  are accepted — paths outside them, secret-looking names (`daemon.token`,
+  Only files inside the sending session's own workdir, the target session's
+  workdir when `session_id` names a resolvable session, or the shelf
+  directory are accepted — paths outside them, secret-looking names (`daemon.token`,
   `*.key`, `*.pem`, `id_*`), and files under the canopy data directory
   outside the shelf are refused with code `forbidden`.
   Any type is accepted; PNG, JPEG, WebP, GIF and SVG are recognised from the
