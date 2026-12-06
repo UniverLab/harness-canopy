@@ -285,7 +285,7 @@ fn draw_one_card(
         Style::default().fg(theme.dim_text),
     ));
 
-    let row3 = progress_bar_line(meta.done, meta.total, w, graph.status, theme);
+    let row3 = progress_bar_line(meta.done, meta.total, w, theme);
 
     let spec_text = match (
         meta.current_spec_code.is_empty(),
@@ -304,13 +304,7 @@ fn draw_one_card(
     frame.render_widget(Paragraph::new(vec![row1, row2, row3, row4]), inner);
 }
 
-fn progress_bar_line(
-    done: usize,
-    total: usize,
-    width: usize,
-    status: GraphStatus,
-    theme: &Theme,
-) -> Line<'static> {
+fn progress_bar_line(done: usize, total: usize, width: usize, theme: &Theme) -> Line<'static> {
     let counter = format!("{done}/{total} ");
     let counter_w = counter.chars().count();
     let bar_w = width.saturating_sub(counter_w);
@@ -321,10 +315,7 @@ fn progress_bar_line(
             truncate_str(&counter, width),
             Style::default().fg(theme.dim_text),
         ),
-        Span::styled(
-            "█".repeat(filled),
-            Style::default().fg(graph_status_color(status)),
-        ),
+        Span::styled("█".repeat(filled), Style::default().fg(theme.header_color)),
         Span::styled("░".repeat(empty), Style::default().fg(theme.dim_text)),
     ])
 }
@@ -476,7 +467,7 @@ mod tests {
     fn progress_bar_renders_0_0_3_10_and_10_10() {
         let theme = Theme::classic();
         let line_text = |done, total| -> String {
-            progress_bar_line(done, total, 20, GraphStatus::Running, &theme)
+            progress_bar_line(done, total, 20, &theme)
                 .spans
                 .into_iter()
                 .map(|s| s.content.into_owned())
@@ -667,5 +658,62 @@ mod tests {
         assert_eq!(app.selected_graph_id.as_deref(), Some("g-wait"));
         assert_eq!(app.sidebar_layer, SidebarLayer::Automation);
         assert_eq!(app.automation_kind, AutomationKind::Graph);
+    }
+
+    #[test]
+    fn progress_bar_uses_theme_accent_and_icons_keep_status_colors() {
+        let theme = Theme::classic();
+        // Filled cells use the theme accent; the counter and empty cells
+        // use dim text — never the old raw status overrides.
+        for (done, total) in [(3, 10), (10, 10)] {
+            let line = progress_bar_line(done, total, 20, &theme);
+            assert_eq!(line.spans.len(), 3, "spans for {done}/{total}");
+            assert_eq!(line.spans[0].style.fg, Some(theme.dim_text), "counter");
+            assert_eq!(
+                line.spans[1].style.fg,
+                Some(theme.header_color),
+                "filled cells"
+            );
+            assert_eq!(line.spans[2].style.fg, Some(theme.dim_text), "empty cells");
+            for span in &line.spans {
+                assert_ne!(span.style.fg, Some(Color::Blue), "no blue override");
+                assert_ne!(span.style.fg, Some(Color::Yellow), "no yellow override");
+                assert_ne!(span.style.fg, Some(Color::Red), "no red override");
+            }
+        }
+
+        // The row-1 status symbol keeps its status color per graph status.
+        for (status, icon, expected) in [
+            (
+                GraphStatus::Running,
+                "▶",
+                graph_status_color(GraphStatus::Running),
+            ),
+            (
+                GraphStatus::Pausing,
+                "‖",
+                graph_status_color(GraphStatus::Pausing),
+            ),
+            (GraphStatus::AwaitingApproval, "?", theme.warning),
+        ] {
+            let graph = make_graph("g1", "Alpha", "/tmp/proj/alpha", status);
+            let meta = GraphSidebarMeta {
+                done: 3,
+                total: 10,
+                ..Default::default()
+            };
+            let backend = ratatui::backend::TestBackend::new(40, CARD_HEIGHT);
+            let mut terminal = ratatui::Terminal::new(backend).unwrap();
+            terminal
+                .draw(|frame| {
+                    draw_one_card(frame, frame.area(), &graph, &meta, &theme);
+                })
+                .unwrap();
+            let buffer = terminal.backend().buffer().clone();
+            // Classic theme draws borders, so row 1 starts at inner (1, 1).
+            let cell = &buffer[(1, 1)];
+            assert_eq!(cell.symbol(), icon, "icon for {status:?}");
+            assert_eq!(cell.fg, expected, "icon color for {status:?}");
+        }
     }
 }
