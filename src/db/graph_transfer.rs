@@ -1110,6 +1110,7 @@ mod tests {
             "two",
             None,
             &[crew_member("openrouter"), crew_member("opencode-go")],
+            &[],
         )
         .unwrap();
         let document = crew_bound_document("two");
@@ -1164,6 +1165,7 @@ mod tests {
             "two",
             None,
             &[crew_member("openrouter"), crew_member("opencode-go")],
+            &[],
         )
         .unwrap();
         db.sync_ensemble_with_crew(&ensembles[0].ensemble.id)
@@ -1288,7 +1290,7 @@ mod tests {
     fn crew_bound_hook_and_node_round_trip() {
         use crate::domain::graphs::GraphHookEvent;
         let db = test_db();
-        db.crew_create("crewhook", None, &[crew_member("claude")])
+        db.crew_create("crewhook", None, &[crew_member("claude")], &[])
             .unwrap();
         let document = crew_hook_document("crewhook");
         let lp = draft_graph("graph-1", "crew-hook-graph", "/tmp/project");
@@ -1370,6 +1372,7 @@ mod tests {
             "reviewers",
             None,
             &[crew_member("openrouter"), crew_member("opencode-go")],
+            &[],
         )
         .unwrap();
 
@@ -1642,6 +1645,7 @@ mod tests {
                 "reviewers",
                 None,
                 &[crew_member("openrouter"), crew_member("opencode-go")],
+                &[],
             )
             .unwrap();
         for details in &target.list_ensembles_for_graph("graph-2").unwrap() {

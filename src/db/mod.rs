@@ -624,6 +624,7 @@ const BASE_SCHEMA_BATCHES: &[&str] = &[
                 model TEXT,
                 updated_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ','now'))
             );",
+    schema::crew_includes::CREW_INCLUDES_SCHEMA,
     "
             -- CM49 import: entry sources of a crew-bound ensemble whose member
             -- nodes are not materialized yet (see
@@ -712,6 +713,7 @@ impl Database {
         Self::migrate_spec_notes_table(&conn)?;
         Self::migrate_roster_entries_table(&conn)?;
         Self::migrate_crews_tables(&conn)?;
+        schema::crew_includes::migrate_crew_includes_table(&conn)?;
         Self::migrate_crew_models(&conn)?;
         Self::migrate_remote_devices(&conn)?;
         Self::migrate_remote_trust(&conn)?;

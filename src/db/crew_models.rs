@@ -92,8 +92,9 @@ impl Database {
     /// Create or replace the entry `name` with `platform`/`model`, then —
     /// in the same transaction — rewrite `platform`/`model` on every
     /// `crew_members` row whose `model_ref` equals the name and bump each
-    /// distinct touched crew's `version` by exactly one. When the entry
-    /// already holds the pair, nothing is written.
+    /// distinct touched crew's `version` by exactly one, plus every crew that
+    /// transitively includes one. When the entry already holds the pair,
+    /// nothing is written.
     pub fn crew_model_apply(
         &self,
         name: &str,
@@ -154,16 +155,8 @@ impl Database {
                 "UPDATE crew_members SET platform = ?1, model = ?2 WHERE model_ref = ?3",
                 params![platform, &model, name],
             )?;
-            let ids: Vec<&str> = touched.iter().map(|(id, _)| id.as_str()).collect();
-            let placeholders = ids.iter().map(|_| "?").collect::<Vec<_>>().join(",");
-            tx.execute(
-                &format!(
-                    "UPDATE crews SET version = version + 1,
-                     updated_at = strftime('%Y-%m-%dT%H:%M:%fZ','now')
-                     WHERE id IN ({placeholders})"
-                ),
-                rusqlite::params_from_iter(ids),
-            )?;
+            let ids: Vec<String> = touched.iter().map(|(id, _)| id.clone()).collect();
+            super::crews::includes::bump_crew_and_includers(&tx, &ids)?;
         }
         tx.commit()?;
         Ok(CrewModelApplyOutcome {
@@ -235,13 +228,15 @@ impl Database {
         Ok(())
     }
 
-    /// Create a crew whose members may track named entries. Resolution
-    /// happens inside the member-write transaction.
+    /// Create a crew whose members may track named entries, plus an ordered
+    /// include list. Resolution happens inside the member-write
+    /// transaction; the minimum-member bound applies to the effective list.
     pub fn crew_create_resolved(
         &self,
         name: &str,
         description: Option<&str>,
         members: &[UnresolvedCrewMember],
+        includes: &[String],
     ) -> Result<Crew> {
         validate_crew_name(name).map_err(|e| anyhow!(e))?;
         let name = name.trim();
@@ -252,8 +247,10 @@ impl Database {
             .map_err(|e| anyhow!("Lock poisoned: {}", e))?;
         let tx = conn.transaction()?;
         let resolved = resolve_in_tx(&tx, members)?;
-        validate_crew_members(&resolved, super::crews::crew_member_cap())
-            .map_err(|e| anyhow!(e))?;
+        if !resolved.is_empty() {
+            validate_crew_members(&resolved, super::crews::crew_member_cap())
+                .map_err(|e| anyhow!(e))?;
+        }
         tx.execute(
             "INSERT INTO crews (id, name, description, version) VALUES (?1, ?2, ?3, 1)",
             params![&id, name, description],
@@ -261,6 +258,13 @@ impl Database {
         .map_err(|e| anyhow!("could not create crew '{name}': {e}"))?;
         for (index, member) in resolved.iter().enumerate() {
             super::crews::insert_crew_member(&tx, &id, index as i64, member)?;
+        }
+        let included_ids =
+            super::crews::includes::validate_include_names(&tx, &id, name, includes)?;
+        super::crews::includes::write_includes(&tx, &id, &included_ids)?;
+        super::crews::includes::check_include_graph_in(&tx, &id, name)?;
+        if super::crews::includes::effective_in(&tx, &id)?.is_empty() {
+            return Err(super::crews::includes::effective_min_error());
         }
         tx.commit()?;
         Ok(Crew {
@@ -271,16 +275,19 @@ impl Database {
         })
     }
 
-    /// Update a crew whose replacement members may track named entries.
+    /// Update a crew's members, description, rename and/or include list.
     /// Resolution happens inside the member-write transaction; a
-    /// member-list write bumps `version` exactly as [`Database::crew_update`]
-    /// does.
+    /// member-list or include-list write bumps the crew and every transitive
+    /// includer, while a description/rename-only write bumps nothing. The
+    /// minimum-member bound applies to the effective list, and only own
+    /// members are ever written to `crew_members`.
     pub fn crew_update_resolved(
         &self,
         name: &str,
         members: Option<&[UnresolvedCrewMember]>,
         description: Option<&str>,
         rename: Option<&str>,
+        includes: Option<&[String]>,
     ) -> Result<Crew> {
         let name = name.trim();
         if let Some(rename) = rename {
@@ -295,8 +302,10 @@ impl Database {
             .map(|members| resolve_in_tx(&tx, members))
             .transpose()?;
         if let Some(resolved) = resolved.as_deref() {
-            validate_crew_members(resolved, super::crews::crew_member_cap())
-                .map_err(|e| anyhow!(e))?;
+            if !resolved.is_empty() {
+                validate_crew_members(resolved, super::crews::crew_member_cap())
+                    .map_err(|e| anyhow!(e))?;
+            }
         }
         let (crew_id, current_version): (String, i64) = tx
             .query_row(
@@ -328,7 +337,7 @@ impl Database {
             "UPDATE ensembles SET crew_name = ?1 WHERE crew_id = ?2",
             params![new_name, &crew_id],
         )?;
-        let new_version = if let Some(resolved) = resolved {
+        if let Some(resolved) = resolved {
             tx.execute(
                 "DELETE FROM crew_members WHERE crew_id = ?1",
                 params![&crew_id],
@@ -336,10 +345,22 @@ impl Database {
             for (index, member) in resolved.iter().enumerate() {
                 super::crews::insert_crew_member(&tx, &crew_id, index as i64, member)?;
             }
-            tx.execute(
-                "UPDATE crews SET version = version + 1, updated_at = strftime('%Y-%m-%dT%H:%M:%fZ','now') WHERE id = ?1",
-                params![&crew_id],
+        }
+        if let Some(include_names) = includes {
+            let included_ids = super::crews::includes::validate_include_names(
+                &tx,
+                &crew_id,
+                new_name,
+                include_names,
             )?;
+            super::crews::includes::write_includes(&tx, &crew_id, &included_ids)?;
+            super::crews::includes::check_include_graph_in(&tx, &crew_id, new_name)?;
+        }
+        let new_version = if members.is_some() || includes.is_some() {
+            super::crews::includes::bump_crew_and_includers(&tx, std::slice::from_ref(&crew_id))?;
+            if super::crews::includes::effective_in(&tx, &crew_id)?.is_empty() {
+                return Err(super::crews::includes::effective_min_error());
+            }
             current_version + 1
         } else {
             current_version
@@ -468,6 +489,7 @@ mod tests {
             "team",
             None,
             &[tracked("agy-main"), literal("opencode", Some("m1"))],
+            &[],
         )
         .unwrap();
         let (_, members) = db.crew_get("team").unwrap().unwrap();
@@ -486,11 +508,16 @@ mod tests {
         let db = test_db();
         db.crew_model_apply("agy-main", "antigravity", Some("gen-medium"))
             .unwrap();
-        db.crew_create_resolved("one", None, &[tracked("agy-main"), tracked("agy-main")])
+        db.crew_create_resolved(
+            "one",
+            None,
+            &[tracked("agy-main"), tracked("agy-main")],
+            &[],
+        )
+        .unwrap();
+        db.crew_create_resolved("two", None, &[tracked("agy-main")], &[])
             .unwrap();
-        db.crew_create_resolved("two", None, &[tracked("agy-main")])
-            .unwrap();
-        db.crew_create_resolved("plain", None, &[literal("opencode", None)])
+        db.crew_create_resolved("plain", None, &[literal("opencode", None)], &[])
             .unwrap();
         let before: Vec<(String, i64)> = ["one", "two", "plain"]
             .iter()
@@ -527,7 +554,7 @@ mod tests {
         let db = test_db();
         db.crew_model_apply("agy-main", "antigravity", Some("gen-medium"))
             .unwrap();
-        db.crew_create_resolved("one", None, &[tracked("agy-main")])
+        db.crew_create_resolved("one", None, &[tracked("agy-main")], &[])
             .unwrap();
         let outcome = db
             .crew_model_apply("  agy-main  ", "antigravity", Some("gen-medium"))
@@ -544,7 +571,7 @@ mod tests {
         db.crew_model_apply("agy-main", "antigravity", None)
             .unwrap();
         let unknown = db
-            .crew_create_resolved("bad", None, &[tracked("missing")])
+            .crew_create_resolved("bad", None, &[tracked("missing")], &[])
             .unwrap_err()
             .to_string();
         assert!(unknown.contains("unknown model_ref 'missing'"), "{unknown}");
@@ -562,7 +589,7 @@ mod tests {
             unresolved(None, None),
         ] {
             let err = db
-                .crew_create_resolved("bad", None, &[members])
+                .crew_create_resolved("bad", None, &[members], &[])
                 .unwrap_err()
                 .to_string();
             assert!(err.contains("member 0"), "{err}");
@@ -578,7 +605,7 @@ mod tests {
             infra_backoff_seconds: None,
         };
         let err = db
-            .crew_create_resolved("bad", None, &[with_model])
+            .crew_create_resolved("bad", None, &[with_model], &[])
             .unwrap_err()
             .to_string();
         assert!(err.contains("member 0"), "{err}");
@@ -593,19 +620,19 @@ mod tests {
         let db = test_db();
         db.crew_model_apply("agy-main", "antigravity", None)
             .unwrap();
-        db.crew_create_resolved("one", None, &[tracked("agy-main")])
+        db.crew_create_resolved("one", None, &[tracked("agy-main")], &[])
             .unwrap();
-        db.crew_create_resolved("two", None, &[tracked("agy-main")])
+        db.crew_create_resolved("two", None, &[tracked("agy-main")], &[])
             .unwrap();
         let err = db.crew_model_delete("agy-main").unwrap_err().to_string();
         assert!(err.contains("one"), "{err}");
         assert!(err.contains("two"), "{err}");
-        db.crew_update_resolved("one", Some(&[literal("p", None)]), None, None)
+        db.crew_update_resolved("one", Some(&[literal("p", None)]), None, None, None)
             .unwrap();
         let err = db.crew_model_delete("agy-main").unwrap_err().to_string();
         assert!(err.contains("two"), "{err}");
         assert!(!err.contains("one"), "{err}");
-        db.crew_update_resolved("two", Some(&[literal("p", None)]), None, None)
+        db.crew_update_resolved("two", Some(&[literal("p", None)]), None, None, None)
             .unwrap();
         db.crew_model_delete("agy-main").unwrap();
         assert!(db

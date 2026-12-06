@@ -6,6 +6,8 @@ use super::{Database, BASE_SCHEMA_BATCHES};
 #[path = "schema_read_only.rs"]
 mod read_only;
 
+pub(in crate::db) mod crew_includes;
+
 impl Database {
     /// Shortens a `rusqlite` batch/statement failure to the SQLite error
     /// reason plus just the failing statement's first line. Without this,

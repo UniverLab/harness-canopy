@@ -336,6 +336,7 @@ async fn random_crew_update_reaches_the_ensemble() {
         "impl",
         None,
         &[test_crew_member("seed-a"), test_crew_member("seed-b")],
+        &[],
     )
     .unwrap();
     db.bind_ensemble_to_crew("ens1", "impl").unwrap();
@@ -345,6 +346,7 @@ async fn random_crew_update_reaches_the_ensemble() {
             test_unresolved_crew_member("new-a"),
             test_unresolved_crew_member("new-b"),
         ]),
+        None,
         None,
         None,
     )

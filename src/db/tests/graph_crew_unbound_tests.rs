@@ -197,6 +197,7 @@ fn unbound_fixture() -> (Database, String, String, String) {
                 infra_crash_max_seconds: None,
                 infra_backoff_seconds: None,
             }],
+            &[],
         )
         .unwrap();
 

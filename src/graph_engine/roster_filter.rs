@@ -654,6 +654,7 @@ mod tests {
             "impl",
             None,
             &[crew_member("opencode-go"), crew_member("claude")],
+            &[],
         )
         .unwrap();
         // `claude` is available -> no block.

@@ -7,6 +7,10 @@
 //!
 //! These tools are the only write path (besides the CLI, which calls them) to
 //! the `crews`/`crew_members` tables.
+//!
+//! A crew's `members` output is its effective list (own members plus included
+//! crews' members, de-duplicated); `own_members` is the crew's own rows and
+//! `includes` the direct include names in order.
 
 use crate::daemon::handler::TaskTriggerHandler;
 use crate::daemon::handler_formatting::internal_error;
@@ -32,27 +36,53 @@ pub(crate) fn member_json(member: &CrewMember) -> serde_json::Value {
     body
 }
 
+fn member_json_with_from(member: &CrewMember, from: &str) -> serde_json::Value {
+    let mut body = member_json(member);
+    body["from"] = serde_json::json!(from);
+    body
+}
+
+/// The three member lists in a `get`/`list` reply: the effective members
+/// (each with `from`), the crew's own members, and the direct include names.
+type CrewMemberLists = (Vec<serde_json::Value>, Vec<serde_json::Value>, Vec<String>);
+
 impl TaskTriggerHandler {
+    fn crew_output(&self, name: &str) -> Result<CrewMemberLists, McpError> {
+        let effective = self
+            .db
+            .crew_effective_owners(name)
+            .map_err(internal_error)?;
+        let own = self.db.crew_own_members_of(name).map_err(internal_error)?;
+        let includes = self.db.crew_include_names(name).map_err(internal_error)?;
+        let members = effective
+            .iter()
+            .map(|(member, from)| member_json_with_from(member, from))
+            .collect();
+        let own_members = own.iter().map(member_json).collect();
+        Ok((members, own_members, includes))
+    }
+
     pub(crate) async fn crew_list_impl(&self) -> Result<CallToolResult, McpError> {
         let crews = self.db.crew_list().map_err(internal_error)?;
         let counts = self.db.crew_binding_counts().map_err(internal_error)?;
-        let body: Vec<serde_json::Value> = crews
-            .iter()
-            .map(|(crew, members)| {
-                let count = counts.get(&crew.id).copied().unwrap_or_default();
-                serde_json::json!({
-                    "name": crew.name,
-                    "description": crew.description,
-                    "version": crew.version,
-                    "members": members.iter().map(member_json).collect::<Vec<_>>(),
-                    "bindings": {
-                        "ensembles": count.ensembles,
-                        "nodes": count.nodes,
-                        "hooks": count.hooks,
-                    },
-                })
-            })
-            .collect();
+        let mut body = Vec::with_capacity(crews.len());
+        for (crew, _) in &crews {
+            let (members, own_members, includes) = self.crew_output(&crew.name)?;
+            let count = counts.get(&crew.id).copied().unwrap_or_default();
+            body.push(serde_json::json!({
+                "name": crew.name,
+                "description": crew.description,
+                "version": crew.version,
+                "members": members,
+                "own_members": own_members,
+                "includes": includes,
+                "bindings": {
+                    "ensembles": count.ensembles,
+                    "nodes": count.nodes,
+                    "hooks": count.hooks,
+                },
+            }));
+        }
         Ok(success_result(
             &serde_json::to_string_pretty(&body).unwrap_or_default(),
         ))
@@ -62,9 +92,10 @@ impl TaskTriggerHandler {
         &self,
         params: CrewGetParams,
     ) -> Result<CallToolResult, McpError> {
-        let Some((crew, members)) = self.db.crew_get(&params.name).map_err(internal_error)? else {
+        let Some((crew, _)) = self.db.crew_get(&params.name).map_err(internal_error)? else {
             return Ok(error_result(&format!("crew '{}' not found.", params.name)));
         };
+        let (members, own_members, includes) = self.crew_output(&crew.name)?;
         let bindings = self
             .db
             .crew_bindings(&params.name)
@@ -84,7 +115,9 @@ impl TaskTriggerHandler {
                 "name": crew.name,
                 "description": crew.description,
                 "version": crew.version,
-                "members": members.iter().map(member_json).collect::<Vec<_>>(),
+                "members": members,
+                "own_members": own_members,
+                "includes": includes,
                 "bindings": binding_json,
             }))
             .unwrap_or_default(),
@@ -95,31 +128,46 @@ impl TaskTriggerHandler {
         &self,
         params: CrewCreateParams,
     ) -> Result<CallToolResult, McpError> {
-        match (params.members.as_ref(), params.from_ensemble.as_ref()) {
-            (Some(_), Some(_)) => Ok(error_result(
+        let includes = params.includes.as_ref().filter(|list| !list.is_empty());
+        match (
+            params.members.as_ref(),
+            params.from_ensemble.as_ref(),
+            includes,
+        ) {
+            (Some(_), Some(_), _) => Ok(error_result(
                 "pass crew members or from_ensemble, never both.",
             )),
-            (None, None) => Ok(error_result("pass either crew members or from_ensemble.")),
-            (Some(members), None) => {
+            (_, Some(_), Some(_)) => {
+                Ok(error_result("pass from_ensemble or includes, never both."))
+            }
+            (None, None, None) => Ok(error_result(
+                "pass crew members, from_ensemble, or includes.",
+            )),
+            (Some(members), None, resolved_includes) => {
                 let members = unresolved_from_json(members.clone());
+                let own_count = members.len();
+                let include_list = resolved_includes.cloned().unwrap_or_default();
                 match self.db.crew_create_resolved(
                     &params.name,
                     params.description.as_deref(),
                     &members,
+                    &include_list,
                 ) {
                     Ok(crew) => Ok(success_result(&format!(
-                        "Crew '{}' created with {} member(s), version {}.",
+                        "Crew '{}' created with {} member(s){}, version {}.",
                         crew.name,
-                        members.len(),
+                        own_count,
+                        with_includes_suffix(&include_list),
                         crew.version
                     ))),
                     Err(e) => Ok(error_result(&e.to_string())),
                 }
             }
-            (None, Some(ensemble_id)) => match self.db.crew_create_from_ensemble(
+            (None, Some(ensemble_id), None) => match self.db.crew_create_from_ensemble(
                 &params.name,
                 params.description.as_deref(),
                 ensemble_id,
+                &[],
             ) {
                 Ok(crew) => Ok(success_result(&format!(
                     "Crew '{}' created from ensemble '{}', version {}.",
@@ -127,6 +175,22 @@ impl TaskTriggerHandler {
                 ))),
                 Err(e) => Ok(error_result(&e.to_string())),
             },
+            (None, None, Some(include_list)) => {
+                match self.db.crew_create_resolved(
+                    &params.name,
+                    params.description.as_deref(),
+                    &[],
+                    include_list,
+                ) {
+                    Ok(crew) => Ok(success_result(&format!(
+                        "Crew '{}' created with includes ({}), version {}.",
+                        crew.name,
+                        include_list.join(", "),
+                        crew.version
+                    ))),
+                    Err(e) => Ok(error_result(&e.to_string())),
+                }
+            }
         }
     }
 
@@ -143,6 +207,7 @@ impl TaskTriggerHandler {
             members.as_deref(),
             params.description.as_deref(),
             params.rename.as_deref(),
+            params.includes.as_deref(),
         ) {
             Ok(crew) => crew,
             Err(e) => return Ok(error_result(&e.to_string())),
@@ -167,5 +232,13 @@ impl TaskTriggerHandler {
             Ok(()) => Ok(success_result(&format!("Crew '{}' deleted.", params.name))),
             Err(e) => Ok(error_result(&e.to_string())),
         }
+    }
+}
+
+fn with_includes_suffix(includes: &[String]) -> String {
+    if includes.is_empty() {
+        String::new()
+    } else {
+        format!(" and includes ({})", includes.join(", "))
     }
 }

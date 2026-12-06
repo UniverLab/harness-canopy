@@ -1385,6 +1385,7 @@ async fn crew_update_eager_sync_skips_a_running_graph() {
             description: None,
             members: Some(vec![crew_json_member("a"), crew_json_member("b")]),
             from_ensemble: None,
+            includes: None,
         }),
     )
     .await
@@ -1409,6 +1410,7 @@ async fn crew_update_eager_sync_skips_a_running_graph() {
             ]),
             description: None,
             rename: None,
+            includes: None,
         }),
     )
     .await

@@ -272,6 +272,7 @@ async fn live_kind_and_crew_change_apply_at_next_dispatch() {
         "stage",
         None,
         &[test_crew_member("new-a"), test_crew_member("new-b")],
+        &[],
     )
     .unwrap();
 

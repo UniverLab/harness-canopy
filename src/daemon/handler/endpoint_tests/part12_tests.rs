@@ -18,6 +18,7 @@ async fn graph_export_import_round_trip_with_crew() {
             description: None,
             members: Some(vec![crew_json_member("a"), crew_json_member("b")]),
             from_ensemble: None,
+            includes: None,
         }),
     )
     .await
@@ -107,6 +108,7 @@ async fn graph_update_ensemble_binds_then_unbinds_a_crew() {
             description: None,
             members: Some(vec![crew_json_member("a"), crew_json_member("b")]),
             from_ensemble: None,
+            includes: None,
         }),
     )
     .await
@@ -225,6 +227,7 @@ async fn graph_add_ensemble_crew_and_members_are_exclusive() {
             description: None,
             members: Some(vec![crew_json_member("a"), crew_json_member("b")]),
             from_ensemble: None,
+            includes: None,
         }),
     )
     .await
@@ -311,6 +314,7 @@ async fn crew_list_reports_crews_members_and_bindings_without_arguments() {
             description: Some("the implementers".to_string()),
             members: Some(vec![crew_json_member("a"), crew_json_member("b")]),
             from_ensemble: None,
+            includes: None,
         }),
     )
     .await

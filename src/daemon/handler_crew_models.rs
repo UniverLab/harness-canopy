@@ -13,37 +13,46 @@ use rmcp::model::CallToolResult;
 use rmcp::ErrorData as McpError;
 
 impl TaskTriggerHandler {
-    /// Eagerly sync every ensemble bound to `crew_name`, with the exact rule
-    /// `crew_update_impl` has always used: never touch a bound ensemble
-    /// whose graph is running or pausing — say so in the reply (`sync`
-    /// entry `DeferredRunningGraph`, `applies at next dispatch`) so the
-    /// ensemble lags and applies the newer version at its next dispatch.
+    /// Eagerly sync every ensemble bound to `crew_name` and to every crew
+    /// that transitively includes it, with the exact rule `crew_update_impl`
+    /// has always used: never touch a bound ensemble whose graph is running
+    /// or pausing — say so in the reply (`sync` entry
+    /// `DeferredRunningGraph`, `applies at next dispatch`) so the ensemble
+    /// lags and applies the newer version at its next dispatch.
     pub(crate) async fn sync_crew_bound_ensembles(
         &self,
         crew_name: &str,
     ) -> Result<Vec<serde_json::Value>, McpError> {
+        let mut names = vec![crew_name.to_string()];
+        names.extend(
+            self.db
+                .crew_transitive_includers(crew_name)
+                .map_err(internal_error)?,
+        );
         let mut sync = Vec::new();
-        for (ensemble_id, status) in self
-            .db
-            .crew_bound_ensembles(crew_name)
-            .map_err(internal_error)?
-        {
-            if status == "running" || status == "pausing" {
+        for name in names {
+            for (ensemble_id, status) in self
+                .db
+                .crew_bound_ensembles(&name)
+                .map_err(internal_error)?
+            {
+                if status == "running" || status == "pausing" {
+                    sync.push(serde_json::json!({
+                        "ensemble_id": ensemble_id,
+                        "outcome": "DeferredRunningGraph",
+                        "note": "applies at next dispatch",
+                    }));
+                    continue;
+                }
+                let outcome = self
+                    .db
+                    .sync_ensemble_with_crew(&ensemble_id)
+                    .map_err(internal_error)?;
                 sync.push(serde_json::json!({
                     "ensemble_id": ensemble_id,
-                    "outcome": "DeferredRunningGraph",
-                    "note": "applies at next dispatch",
+                    "outcome": format!("{outcome:?}"),
                 }));
-                continue;
             }
-            let outcome = self
-                .db
-                .sync_ensemble_with_crew(&ensemble_id)
-                .map_err(internal_error)?;
-            sync.push(serde_json::json!({
-                "ensemble_id": ensemble_id,
-                "outcome": format!("{outcome:?}"),
-            }));
         }
         Ok(sync)
     }

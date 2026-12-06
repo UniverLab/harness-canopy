@@ -899,7 +899,7 @@ async fn crew_reviewer_rotates_across_members_on_failure() {
     let _home = HomeGuard::set(home.path());
     write_crew_config(home.path(), "team");
     let (_dir, db) = test_db();
-    db.crew_create("team", None, &[crew_member("pa"), crew_member("pb")])
+    db.crew_create("team", None, &[crew_member("pa"), crew_member("pb")], &[])
         .unwrap();
     db.insert_graph_spec(&make_spec("s1", "a", Some("i")))
         .unwrap();

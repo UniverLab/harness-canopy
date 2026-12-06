@@ -463,6 +463,7 @@ fn find_matching_paren(s: &str, open_pos: usize) -> usize {
     panic!("unbalanced parens starting at byte {open_pos}");
 }
 
+mod crew_includes_tests;
 mod graph_crew_tests;
 mod graph_crew_unbound_tests;
 #[cfg(test)]

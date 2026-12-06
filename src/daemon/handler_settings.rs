@@ -308,6 +308,7 @@ mod tests {
                 infra_crash_max_seconds: None,
                 infra_backoff_seconds: None,
             }],
+            &[],
         )
         .unwrap();
         apply_set(&db, dir.path(), "spec_review.crew", Some("team")).unwrap();

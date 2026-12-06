@@ -834,6 +834,7 @@ async fn crew_round_trip() {
             description: None,
             members: Some(vec![crew_json_member("a"), crew_json_member("b")]),
             from_ensemble: None,
+            includes: None,
         }),
     )
     .await
@@ -869,6 +870,7 @@ async fn crew_round_trip() {
             members: Some(vec![crew_json_member("a")]),
             description: Some("solo".to_string()),
             rename: None,
+            includes: None,
         }),
     )
     .await

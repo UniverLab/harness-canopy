@@ -317,7 +317,7 @@ mod tests {
     #[test]
     fn crew_member_platform_is_referenced_with_position() {
         let db = test_db();
-        db.crew_create("lab-general", None, &[crew_member("qwen")])
+        db.crew_create("lab-general", None, &[crew_member("qwen")], &[])
             .unwrap();
         let refs = db.harness_references();
         assert_eq!(refs.len(), 1);
@@ -328,7 +328,7 @@ mod tests {
     #[test]
     fn crew_member_platform_is_trimmed_before_matching() {
         let db = test_db();
-        db.crew_create("lab-general", None, &[crew_member("  qwen  ")])
+        db.crew_create("lab-general", None, &[crew_member("  qwen  ")], &[])
             .unwrap();
         let refs = db.harness_references();
         assert_eq!(refs.len(), 1);
@@ -360,13 +360,13 @@ mod tests {
 
     #[test]
     fn same_harness_twice_yields_one_ref_per_position() {
+        // Effective members de-duplicate by `(platform, model)`, so the two
+        // positions must differ by model to stay two members.
         let db = test_db();
-        db.crew_create(
-            "lab-general",
-            None,
-            &[crew_member("qwen"), crew_member("qwen")],
-        )
-        .unwrap();
+        let mut second = crew_member("qwen");
+        second.model = Some("large".to_string());
+        db.crew_create("lab-general", None, &[crew_member("qwen"), second], &[])
+            .unwrap();
         let refs = db.harness_references();
         assert_eq!(refs.len(), 2);
         assert!(refs.iter().all(|r| r.harness == "qwen"));

@@ -688,7 +688,9 @@ fn graph_crew_reports_crew_bindings() {
         crew_member(0, "claude", Some("opus")),
         crew_member(1, "opencode-go", Some("gpt-5")),
     ];
-    let crew = db.crew_create("reviewers", None, &crew_members).unwrap();
+    let crew = db
+        .crew_create("reviewers", None, &crew_members, &[])
+        .unwrap();
     for _ in 0..2 {
         db.crew_update_resolved(
             "reviewers",
@@ -696,6 +698,7 @@ fn graph_crew_reports_crew_bindings() {
                 unresolved_crew_member("claude", Some("opus")),
                 unresolved_crew_member("opencode-go", Some("gpt-5")),
             ]),
+            None,
             None,
             None,
         )
@@ -776,7 +779,7 @@ fn lagging_crew_db() -> Database {
         crew_member(0, "claude", Some("opus")),
         crew_member(1, "opencode-go", Some("gpt-5")),
     ];
-    let crew = db.crew_create("lagging", None, &members).unwrap();
+    let crew = db.crew_create("lagging", None, &members, &[]).unwrap();
     insert_ensemble(
         &db,
         &spec.id,
@@ -809,6 +812,7 @@ fn lagging_crew_db() -> Database {
             unresolved_crew_member("claude", Some("opus")),
             unresolved_crew_member("opencode-go", Some("gpt-5")),
         ]),
+        None,
         None,
         None,
     )

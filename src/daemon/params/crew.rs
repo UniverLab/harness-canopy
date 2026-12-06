@@ -51,8 +51,10 @@ pub struct CrewGetParams {
     pub name: String,
 }
 
-/// `members` (a literal ordered list) or `from_ensemble` (seed from an
-/// existing ensemble's current members) — exactly one.
+/// `members` (a literal ordered list), `from_ensemble` (seed from an
+/// existing ensemble's current members), or `includes` (compose from other
+/// crews) — exactly one of the three alone is valid, and `members` plus
+/// `includes` is valid; `from_ensemble` never combines with `includes`.
 #[derive(Debug, Clone, Deserialize, Serialize, schemars::JsonSchema)]
 pub struct CrewCreateParams {
     pub name: String,
@@ -64,6 +66,11 @@ pub struct CrewCreateParams {
     pub members: Option<Vec<CrewMemberJson>>,
     /// Seed the members from this ensemble's current members.
     pub from_ensemble: Option<String>,
+    /// Ordered names of other crews to include: the crew's effective members
+    /// are its own members followed by each included crew's effective
+    /// members, de-duplicated. A crew with no own members is valid when its
+    /// includes supply members.
+    pub includes: Option<Vec<String>>,
 }
 
 #[derive(Debug, Clone, Deserialize, Serialize, schemars::JsonSchema)]
@@ -72,6 +79,10 @@ pub struct CrewUpdateParams {
     /// Replaces the whole ordered member list when given.
     pub members: Option<Vec<CrewMemberJson>>,
     pub description: Option<String>,
+    /// Replaces the whole ordered include list when given; an empty list
+    /// clears it. The effective list is computed, never written back into
+    /// the crew's own members.
+    pub includes: Option<Vec<String>>,
     /// New name for the crew.
     pub rename: Option<String>,
 }

@@ -109,6 +109,7 @@ async fn live_crew_bind_names_old_and_new_crew() {
         "live-crew",
         None,
         &[crew_member("claude"), crew_member("opencode")],
+        &[],
     )
     .unwrap();
 
@@ -195,7 +196,7 @@ async fn round_robin_cursor_survives_kind_changes() {
 #[tokio::test]
 async fn undersized_crew_bind_is_refused_and_changes_nothing() {
     let (_dir, db, handler, lp, _spec, ens, _entry, _arbiter) = running_ensemble_graph().await;
-    db.crew_create("tiny-crew", None, &[crew_member("claude")])
+    db.crew_create("tiny-crew", None, &[crew_member("claude")], &[])
         .unwrap();
 
     let res = call_graph_action(

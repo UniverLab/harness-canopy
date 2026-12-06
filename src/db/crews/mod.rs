@@ -16,6 +16,13 @@ use crate::domain::graphs::{EnsembleMember, GraphNode, GraphNodeKind};
 
 use super::crew_member_config::member_node_config;
 
+pub(crate) mod includes;
+
+use includes::{
+    check_include_graph_in, effective_min_error, include_names_in, own_members_in,
+    transitive_includers_in, validate_include_names, write_includes,
+};
+
 /// The crew member cap: `graphs.ensemble_max_members_sequential`, read at each
 /// write. A crew is kind-agnostic, so it takes the sequential ensemble cap.
 pub(in crate::db) fn crew_member_cap() -> usize {
@@ -69,15 +76,21 @@ fn read_crew_member_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<CrewMember>
 }
 
 impl Database {
-    /// Create a crew and its members in one transaction (version 1).
+    /// Create a crew with its own members plus an ordered include list, in
+    /// one transaction (version 1). The minimum-member bound applies to the
+    /// effective list, so zero own members are valid when the includes
+    /// supply members.
     pub fn crew_create(
         &self,
         name: &str,
         description: Option<&str>,
         members: &[CrewMember],
+        includes: &[String],
     ) -> Result<Crew> {
         validate_crew_name(name).map_err(|e| anyhow!(e))?;
-        validate_crew_members(members, crew_member_cap()).map_err(|e| anyhow!(e))?;
+        if !members.is_empty() {
+            validate_crew_members(members, crew_member_cap()).map_err(|e| anyhow!(e))?;
+        }
         let name = name.trim();
         let id = uuid::Uuid::new_v4().to_string();
         let mut conn = self
@@ -93,6 +106,12 @@ impl Database {
         for (index, member) in members.iter().enumerate() {
             insert_crew_member(&tx, &id, index as i64, member)?;
         }
+        let included_ids = validate_include_names(&tx, &id, name, includes)?;
+        write_includes(&tx, &id, &included_ids)?;
+        check_include_graph_in(&tx, &id, name)?;
+        if includes::effective_in(&tx, &id)?.is_empty() {
+            return Err(effective_min_error());
+        }
         tx.commit()?;
         Ok(Crew {
             id,
@@ -104,11 +123,13 @@ impl Database {
 
     /// Seed a crew from an ensemble's current members. Refuses when any member
     /// carries a `prompt_override` (a per-member angle cannot be a crew).
+    /// Seed a crew from an ensemble plus an ordered include list.
     pub fn crew_create_from_ensemble(
         &self,
         name: &str,
         description: Option<&str>,
         ensemble_id: &str,
+        includes: &[String],
     ) -> Result<Crew> {
         let details = self
             .get_ensemble_details(ensemble_id)?
@@ -141,7 +162,7 @@ impl Database {
                 infra_backoff_seconds: member.infra_backoff_seconds,
             })
             .collect();
-        self.crew_create(name, description, &members)
+        self.crew_create(name, description, &members, includes)
     }
 
     pub fn crew_get(&self, name: &str) -> Result<Option<(Crew, Vec<CrewMember>)>> {
@@ -160,22 +181,87 @@ impl Database {
         let Some(crew) = crew else {
             return Ok(None);
         };
-        let members = self.crew_members(&crew.id)?;
+        let members = self.crew_effective_members(&crew.id)?;
         Ok(Some((crew, members)))
     }
 
-    fn crew_members(&self, crew_id: &str) -> Result<Vec<CrewMember>> {
+    /// A crew's own members only (never the included rows). The effective
+    /// list is computed, never written back.
+    pub(in crate::db) fn crew_own_members(&self, crew_id: &str) -> Result<Vec<CrewMember>> {
         let conn = self
             .conn
             .lock()
             .map_err(|e| anyhow!("Lock poisoned: {}", e))?;
-        let mut stmt = conn.prepare(
-            "SELECT position, platform, model, timeout_minutes, infra_retry_limit, \
-                    infra_crash_max_seconds, infra_backoff_seconds, model_ref
-             FROM crew_members WHERE crew_id = ?1 ORDER BY position ASC",
-        )?;
-        let rows = stmt.query_map(params![crew_id], read_crew_member_row)?;
-        Ok(rows.collect::<rusqlite::Result<Vec<_>>>()?)
+        own_members_in(&conn, crew_id)
+    }
+
+    /// A crew's effective members: own plus included, de-duplicated and
+    /// renumbered (see `includes::effective_in`).
+    fn crew_effective_members(&self, crew_id: &str) -> Result<Vec<CrewMember>> {
+        let conn = self
+            .conn
+            .lock()
+            .map_err(|e| anyhow!("Lock poisoned: {}", e))?;
+        Ok(includes::effective_in(&conn, crew_id)?
+            .into_iter()
+            .map(|(member, _)| member)
+            .collect())
+    }
+
+    /// Resolve a crew id by (trimmed) name.
+    fn crew_id_by_name(&self, name: &str) -> Result<String> {
+        let conn = self
+            .conn
+            .lock()
+            .map_err(|e| anyhow!("Lock poisoned: {}", e))?;
+        conn.query_row(
+            "SELECT id FROM crews WHERE name = ?1",
+            params![name.trim()],
+            |row| row.get(0),
+        )
+        .optional()?
+        .ok_or_else(|| anyhow!("crew '{}' not found.", name.trim()))
+    }
+
+    /// A crew's own members by name, for the `own_members` tool output.
+    pub fn crew_own_members_of(&self, name: &str) -> Result<Vec<CrewMember>> {
+        let id = self.crew_id_by_name(name)?;
+        self.crew_own_members(&id)
+    }
+
+    /// A crew's direct include names in order, for the `includes` output.
+    pub fn crew_include_names(&self, name: &str) -> Result<Vec<String>> {
+        let id = self.crew_id_by_name(name)?;
+        let conn = self
+            .conn
+            .lock()
+            .map_err(|e| anyhow!("Lock poisoned: {}", e))?;
+        include_names_in(&conn, &id)
+    }
+
+    /// A crew's effective members with the owning crew's name on each entry
+    /// (the `from` tool output).
+    pub fn crew_effective_owners(&self, name: &str) -> Result<Vec<(CrewMember, String)>> {
+        let id = self.crew_id_by_name(name)?;
+        let conn = self
+            .conn
+            .lock()
+            .map_err(|e| anyhow!("Lock poisoned: {}", e))?;
+        includes::effective_in(&conn, &id)
+    }
+
+    /// Names of every crew that transitively includes `name`, ordered by
+    /// name. Used by eager ensemble sync after an edit.
+    pub fn crew_transitive_includers(&self, name: &str) -> Result<Vec<String>> {
+        let id = self.crew_id_by_name(name)?;
+        let conn = self
+            .conn
+            .lock()
+            .map_err(|e| anyhow!("Lock poisoned: {}", e))?;
+        Ok(transitive_includers_in(&conn, &id)?
+            .into_iter()
+            .map(|(_, name)| name)
+            .collect())
     }
 
     pub fn crew_list(&self) -> Result<Vec<(Crew, Vec<CrewMember>)>> {
@@ -192,14 +278,15 @@ impl Database {
         crews
             .into_iter()
             .map(|crew| {
-                let members = self.crew_members(&crew.id)?;
+                let members = self.crew_effective_members(&crew.id)?;
                 Ok((crew, members))
             })
             .collect()
     }
 
-    /// Delete a crew. Refused while any ensemble, node or hook binds it; the
-    /// error names every binding.
+    /// Delete a crew. Refused while any ensemble, node or hook binds it, or
+    /// while another crew includes it; the error names every binding or
+    /// including crew.
     pub fn crew_delete(&self, name: &str) -> Result<()> {
         let name = name.trim();
         let bindings = self.crew_bindings(name)?;
@@ -210,6 +297,28 @@ impl Database {
                 .collect::<Vec<_>>()
                 .join(", ");
             anyhow::bail!("crew '{name}' is still bound by: {list}");
+        }
+        {
+            let conn = self
+                .conn
+                .lock()
+                .map_err(|e| anyhow!("Lock poisoned: {}", e))?;
+            let id: Option<String> = conn
+                .query_row(
+                    "SELECT id FROM crews WHERE name = ?1",
+                    params![name],
+                    |row| row.get(0),
+                )
+                .optional()?;
+            if let Some(id) = id {
+                let includers = includes::direct_includer_names_in(&conn, &id)?;
+                if !includers.is_empty() {
+                    anyhow::bail!(
+                        "crew '{name}' is still included by: {}",
+                        includers.join(", ")
+                    );
+                }
+            }
         }
         let conn = self
             .conn
@@ -342,7 +451,7 @@ impl Database {
                 params![&crew.id, &crew.name, ensemble_id],
             )?;
         }
-        let crew_members = self.crew_members(&crew.id)?;
+        let crew_members = self.crew_effective_members(&crew.id)?;
         let applied = applied.unwrap_or(0);
         if applied >= crew.version {
             return Ok(SyncOutcome::UpToDate);
@@ -667,6 +776,17 @@ mod tests {
             crew_version_applied: None,
         };
         let member_ids: Vec<String> = (1..=member_count).map(|i| format!("m{i}")).collect();
+        // Alternate platforms so seeded crews keep distinct pairs: the
+        // effective list de-duplicates identical `(platform, model)` rows.
+        let platforms: Vec<String> = (0..member_count)
+            .map(|index| {
+                if index % 2 == 0 {
+                    "claude".to_string()
+                } else {
+                    "codex".to_string()
+                }
+            })
+            .collect();
         let members: Vec<EnsembleMember> = member_ids
             .iter()
             .enumerate()
@@ -674,7 +794,7 @@ mod tests {
                 ensemble_id: id.to_string(),
                 node_id: format!("{id}-{node_id}"),
                 position: index as i64,
-                platform: "claude".to_string(),
+                platform: platforms[index].clone(),
                 model: None,
                 prompt_override: override_.map(str::to_string),
                 timeout_minutes: None,
@@ -700,7 +820,7 @@ mod tests {
                 graph_id: None,
                 name: node_id.to_string(),
                 kind: GraphNodeKind::Agent,
-                config: serde_json::json!({"platform": "claude"}),
+                config: serde_json::json!({"platform": platforms[index]}),
                 position: index as i64 + 2,
                 created_at: now,
             });
@@ -723,17 +843,28 @@ mod tests {
     fn version_bumps_only_on_member_write() {
         let db = test_db();
         let created = db
-            .crew_create("implementers", None, &[member("claude"), member("codex")])
+            .crew_create(
+                "implementers",
+                None,
+                &[member("claude"), member("codex")],
+                &[],
+            )
             .unwrap();
         assert_eq!(created.version, 1);
         // Description-only write: version unchanged.
         let same = db
-            .crew_update_resolved("implementers", None, Some("the implementers"), None)
+            .crew_update_resolved("implementers", None, Some("the implementers"), None, None)
             .unwrap();
         assert_eq!(same.version, 1, "description-only write must not bump");
         // Member-list write: version bumped in the same call.
         let bumped = db
-            .crew_update_resolved("implementers", Some(&[unresolved("claude")]), None, None)
+            .crew_update_resolved(
+                "implementers",
+                Some(&[unresolved("claude")]),
+                None,
+                None,
+                None,
+            )
             .unwrap();
         assert_eq!(bumped.version, 2, "member write must bump the version");
     }
@@ -743,7 +874,7 @@ mod tests {
         let db = test_db();
         insert_ensemble(&db, "ens-plain", None);
         let crew = db
-            .crew_create_from_ensemble("plain", None, "ens-plain")
+            .crew_create_from_ensemble("plain", None, "ens-plain", &[])
             .unwrap();
         let (_, members) = db.crew_get("plain").unwrap().unwrap();
         assert_eq!(members.len(), 2, "seeded from the ensemble's members");
@@ -751,7 +882,7 @@ mod tests {
 
         insert_ensemble(&db, "ens-panel", Some("review from the security angle"));
         let err = db
-            .crew_create_from_ensemble("panel", None, "ens-panel")
+            .crew_create_from_ensemble("panel", None, "ens-panel", &[])
             .unwrap_err();
         assert!(
             err.to_string().contains("prompt_override"),
@@ -763,8 +894,13 @@ mod tests {
     fn delete_refused_while_bound_lists_bindings() {
         let db = test_db();
         insert_ensemble(&db, "ens1", None);
-        db.crew_create("implementers", None, &[member("claude"), member("codex")])
-            .unwrap();
+        db.crew_create(
+            "implementers",
+            None,
+            &[member("claude"), member("codex")],
+            &[],
+        )
+        .unwrap();
         db.bind_ensemble_to_crew("ens1", "implementers").unwrap();
         // Bound now: delete is refused and names the ensemble.
         let err = db.crew_delete("implementers").unwrap_err();
@@ -780,7 +916,7 @@ mod tests {
     fn bind_clamps_min_pass_and_stamps_version() {
         let db = test_db();
         insert_ensemble(&db, "ens1", None);
-        db.crew_create("two", None, &[member("claude"), member("codex")])
+        db.crew_create("two", None, &[member("claude"), member("codex")], &[])
             .unwrap();
         let crew = db.bind_ensemble_to_crew("ens1", "two").unwrap();
         let details = db.get_ensemble_details("ens1").unwrap().unwrap();
@@ -806,7 +942,7 @@ mod tests {
         let db = test_db();
         insert_graph(&db, "g1");
         insert_ensemble(&db, "ens1", None);
-        db.crew_create("two", None, &[member("claude"), member("codex")])
+        db.crew_create("two", None, &[member("claude"), member("codex")], &[])
             .unwrap();
         db.bind_ensemble_to_crew("ens1", "two").unwrap();
         let before = db.get_ensemble_details("ens1").unwrap().unwrap();
@@ -837,6 +973,7 @@ mod tests {
                 unresolved("codex"),
                 unresolved("gemini"),
             ]),
+            None,
             None,
             None,
         )
@@ -880,12 +1017,13 @@ mod tests {
     fn sync_rewrites_members_when_the_crew_version_is_newer() {
         let db = test_db();
         insert_ensemble(&db, "ens1", None);
-        db.crew_create("two", None, &[member("claude"), member("codex")])
+        db.crew_create("two", None, &[member("claude"), member("codex")], &[])
             .unwrap();
         db.bind_ensemble_to_crew("ens1", "two").unwrap();
         db.crew_update_resolved(
             "two",
             Some(&[unresolved("gemini"), unresolved("grok")]),
+            None,
             None,
             None,
         )
@@ -914,7 +1052,7 @@ mod tests {
     #[test]
     fn resolve_crew_pair_skips_an_unavailable_member() {
         let db = test_db();
-        db.crew_create("two", None, &[member("claude"), member("codex")])
+        db.crew_create("two", None, &[member("claude"), member("codex")], &[])
             .unwrap();
         db.roster_upsert(NewRosterEntry {
             platform: "claude",
@@ -996,7 +1134,8 @@ mod tests {
             expires_at: None,
         })
         .unwrap();
-        db.crew_create("hooked", None, &[member("claude")]).unwrap();
+        db.crew_create("hooked", None, &[member("claude")], &[])
+            .unwrap();
 
         let err = db.crew_delete("hooked").unwrap_err();
         assert!(
@@ -1011,7 +1150,7 @@ mod tests {
     fn bind_clamps_min_pass_on_shrink() {
         let db = test_db();
         insert_ensemble_sized(&db, "ens1", 3, 3, None);
-        db.crew_create("two", None, &[member("claude"), member("codex")])
+        db.crew_create("two", None, &[member("claude"), member("codex")], &[])
             .unwrap();
         db.bind_ensemble_to_crew("ens1", "two").unwrap();
         let details = db.get_ensemble_details("ens1").unwrap().unwrap();
@@ -1028,7 +1167,8 @@ mod tests {
     fn delete_refused_lists_bound_node() {
         let db = test_db();
         insert_graph(&db, "g1");
-        db.crew_create("noded", None, &[member("claude")]).unwrap();
+        db.crew_create("noded", None, &[member("claude")], &[])
+            .unwrap();
         db.insert_graph_node(&GraphNode {
             id: "n1".to_string(),
             spec_id: None,
@@ -1053,7 +1193,7 @@ mod tests {
     #[test]
     fn resolve_crew_pair_wraps_after_index() {
         let db = test_db();
-        db.crew_create("three", None, &[member("a"), member("b"), member("c")])
+        db.crew_create("three", None, &[member("a"), member("b"), member("c")], &[])
             .unwrap();
         let (_, _, index) = db.resolve_crew_pair("three", Some(0)).unwrap().unwrap();
         assert_eq!(index, 1, "the member after index 0");

@@ -405,6 +405,7 @@ async fn crew_bound_node_picks_first_available_member() {
         "impl",
         None,
         &[test_crew_member("crew-a"), test_crew_member("crew-b")],
+        &[],
     )
     .unwrap();
     // `crew-a` (the first member) is unavailable on the roster, so the
@@ -480,6 +481,7 @@ async fn crew_node_infra_retry_rotates_to_next_member() {
         "impl",
         None,
         &[test_crew_member("crew-a"), test_crew_member("crew-b")],
+        &[],
     )
     .unwrap();
     db.insert_graph_node(&GraphNode {
@@ -582,6 +584,7 @@ async fn crew_lazy_sync_at_dispatch_picks_up_a_mid_run_edit() {
         "impl",
         None,
         &[test_crew_member("seed-a"), test_crew_member("seed-b")],
+        &[],
     )
     .unwrap();
     db.bind_ensemble_to_crew("ens1", "impl").unwrap();
@@ -595,6 +598,7 @@ async fn crew_lazy_sync_at_dispatch_picks_up_a_mid_run_edit() {
             test_unresolved_crew_member("new-a"),
             test_unresolved_crew_member("new-b"),
         ]),
+        None,
         None,
         None,
     )

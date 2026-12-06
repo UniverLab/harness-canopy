@@ -328,12 +328,12 @@ pub(crate) static CREW: ToolSpec = ToolSpec {
         ActionSpec {
             name: "create",
             required: &["name"],
-            optional: &["description", "members", "from_ensemble"],
+            optional: &["description", "members", "from_ensemble", "includes"],
         },
         ActionSpec {
             name: "update",
             required: &["name"],
-            optional: &["members", "description", "rename"],
+            optional: &["members", "description", "rename", "includes"],
         },
         ActionSpec {
             name: "delete",
@@ -751,11 +751,11 @@ impl TaskTriggerHandler {
         name = "crew",
         description = "Manage crews and read every graph's harness/model assignments. Pass `action` plus the parameters listed for it. \
         Actions (required params; optional params): \
-        `list` (required: none; optional: none) — list every crew with its version, ordered members and binding counts. \
-        `get` (required: name; optional: none) — show one crew and every binding of it. \
-        `create` (required: name; optional: description, members, from_ensemble) — create a crew from an ordered member list or by seeding from an ensemble; pass exactly one of members or from_ensemble. \
-        `update` (required: name; optional: members, description, rename) — replace the member list, set the description, and/or rename. \
-        `delete` (required: name; optional: none) — delete a crew; refused while anything still binds it. \
+        `list` (required: none; optional: none) — list every crew with its version, effective members (each with `from`), own members, includes and binding counts. \
+        `get` (required: name; optional: none) — show one crew (effective members with `from`, own members, includes) and every binding of it. \
+        `create` (required: name; optional: description, members, from_ensemble, includes) — create a crew from an ordered member list, by seeding from an ensemble, or by including other crews; pass exactly one of members, from_ensemble or includes alone, or members plus includes. \
+        `update` (required: name; optional: members, description, rename, includes) — replace the member list, the include list, the description, and/or rename. \
+        `delete` (required: name; optional: none) — delete a crew; refused while anything still binds it or another crew includes it. \
         `model_set` (required: name, platform; optional: model) — create or replace a named model entry; rewrites every tracking member and bumps each touched crew once. \
         `model_list` (required: none; optional: none) — list every entry with the crews referencing it. \
         `model_delete` (required: name; optional: none) — delete an entry; refused while any crew references it. \

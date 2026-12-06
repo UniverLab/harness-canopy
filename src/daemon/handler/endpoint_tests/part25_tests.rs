@@ -12,11 +12,14 @@ fn ref_crew_params(name: &str) -> CrewCreateParams {
     CrewCreateParams {
         name: name.to_string(),
         description: None,
+        // Two distinct effective members: the tracked entry plus a literal
+        // (two identical pairs would de-duplicate to one effective member).
         members: Some(vec![
             crew_json_ref_member("agy-main"),
-            crew_json_ref_member("agy-main"),
+            crew_json_member("other"),
         ]),
         from_ensemble: None,
+        includes: None,
     }
 }
 
@@ -77,14 +80,14 @@ async fn model_set_rewrites_crews_and_syncs_idle_but_defers_running() {
     assert!(!is_err(&got), "{}", text(&got));
     let body: serde_json::Value = serde_json::from_str(&raw_text(&got)).unwrap();
     assert_eq!(body["version"], 1);
-    assert!(
-        body["members"].as_array().unwrap().iter().all(|member| {
-            member["platform"] == "antigravity"
-                && member["model"] == "gen-medium"
-                && member["model_ref"] == "agy-main"
-        }),
-        "{body}"
-    );
+    let members = body["members"].as_array().expect("members array");
+    assert_eq!(members.len(), 2);
+    let tracked = members
+        .iter()
+        .find(|member| member["model_ref"] == "agy-main")
+        .expect("the tracking member");
+    assert_eq!(tracked["platform"], "antigravity");
+    assert_eq!(tracked["model"], "gen-medium");
 
     let changed = call_resource_action(
         &handler,
@@ -128,27 +131,32 @@ async fn model_set_rewrites_crews_and_syncs_idle_but_defers_running() {
         crew.version, 2,
         "one model change bumps the crew exactly once"
     );
+    assert_eq!(members.len(), 2);
+    let tracked = members
+        .iter()
+        .find(|member| member.model_ref.as_deref() == Some("agy-main"))
+        .expect("the tracking member");
     assert!(
-        members.iter().all(|member| member.platform == "antigravity"
-            && member.model.as_deref() == Some("gen-high")
-            && member.model_ref.as_deref() == Some("agy-main")),
-        "every tracking member is rewritten"
+        tracked.platform == "antigravity" && tracked.model.as_deref() == Some("gen-high"),
+        "the tracking member is rewritten"
     );
     let running = db.get_ensemble_details(&running_ens).unwrap().unwrap();
     assert_eq!(running.ensemble.crew_version_applied, Some(1));
+    assert_eq!(running.members.len(), 2);
     assert!(
         running
             .members
             .iter()
-            .all(|member| member.model.as_deref() == Some("gen-medium")),
-        "a running graph's member rows are left behind"
+            .any(|member| member.model.as_deref() == Some("gen-medium")),
+        "a running graph's tracking row is left behind"
     );
     let idle = db.get_ensemble_details(&idle_ens).unwrap().unwrap();
     assert_eq!(idle.ensemble.crew_version_applied, Some(2));
+    assert_eq!(idle.members.len(), 2);
     assert!(
         idle.members
             .iter()
-            .all(|member| member.model.as_deref() == Some("gen-high")),
+            .any(|member| member.model.as_deref() == Some("gen-high")),
         "an idle graph picks the new pair up at once"
     );
 
@@ -166,8 +174,8 @@ async fn model_set_rewrites_crews_and_syncs_idle_but_defers_running() {
         running
             .members
             .iter()
-            .all(|member| member.model.as_deref() == Some("gen-high")),
-        "the deferred rows land on the next sync"
+            .any(|member| member.model.as_deref() == Some("gen-high")),
+        "the deferred tracking row lands on the next sync"
     );
 }
 
@@ -221,6 +229,7 @@ async fn model_ref_member_errors_name_the_member() {
             description: None,
             members: Some(vec![crew_json_ref_member("missing")]),
             from_ensemble: None,
+            includes: None,
         }),
     )
     .await
@@ -250,6 +259,7 @@ async fn model_ref_member_errors_name_the_member() {
             description: None,
             members: Some(vec![both]),
             from_ensemble: None,
+            includes: None,
         }),
     )
     .await
@@ -280,6 +290,7 @@ async fn model_ref_member_errors_name_the_member() {
             description: None,
             members: Some(vec![neither]),
             from_ensemble: None,
+            includes: None,
         }),
     )
     .await
@@ -333,6 +344,7 @@ async fn model_delete_is_refused_while_referenced_then_succeeds() {
             members: Some(vec![crew_json_member("m1"), crew_json_member("m2")]),
             description: None,
             rename: None,
+            includes: None,
         }),
     )
     .await
@@ -370,6 +382,7 @@ async fn setup_unbound_audit_fixture() -> (
             description: None,
             members: Some(vec![crew_json_member("claude"), crew_json_member("codex")]),
             from_ensemble: None,
+            includes: None,
         }),
     )
     .await
