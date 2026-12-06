@@ -4,9 +4,8 @@
 //! delivery path: the text is written followed by the submit key, never
 //! wrapped in paste markers and never grouped with other sends.
 
-use super::raw_sends;
+use super::{raw_sends, GroupCtx};
 use crate::db::scheduled_prompts::{ScheduledPrompt, ScheduledPromptProvenance};
-use crate::db::Database;
 use crate::scheduler::cron_scheduler::held_sends::HeldTracker;
 use crate::sessions::{SessionHub, SessionKind};
 
@@ -35,25 +34,13 @@ pub(super) fn split_terminal_sends<'a>(
 /// Deliver the terminal-targeted half of `due` alone in `fire_at` order,
 /// never grouped; return the agent-targeted half for the merged path.
 pub(super) fn deliver_terminal_sends<'a>(
-    db: &Database,
-    hub: &SessionHub,
+    ctx: &GroupCtx<'_>,
     due: &'a [ScheduledPrompt],
-    now: chrono::DateTime<chrono::Utc>,
-    live_session_ids: &[String],
     held: &mut HeldTracker,
-    max_hold_s: u64,
 ) -> Vec<&'a ScheduledPrompt> {
-    let (to_terminal, to_agent) = split_terminal_sends(due, hub);
+    let (to_terminal, to_agent) = split_terminal_sends(due, ctx.hub);
     if !to_terminal.is_empty() {
-        raw_sends::deliver_raw_sends(
-            db,
-            hub,
-            &to_terminal,
-            now,
-            live_session_ids,
-            held,
-            max_hold_s,
-        );
+        raw_sends::deliver_raw_sends(ctx, &to_terminal, held);
     }
     to_agent
 }

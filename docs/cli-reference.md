@@ -1066,6 +1066,7 @@ it came from. **Apply** says when a change takes effect: `applied` (at once),
 | `scheduler.retry_max` | 3 | 0–20 | next run | Retries of a failed scheduled run |
 | `scheduler.delivery_merge_window_s` | 60 | 0–300 s | next run | Seconds a due scheduled send waits for later sends to the same session so they arrive as one message (`0` disables merging) |
 | `scheduler.max_hold_s` | 600 | 0–86400 s | next run | Seconds a held send may wait from the session's last keystroke before it is delivered anyway; a fresh keystroke restarts the count (`0` disables the cap) |
+| `scheduler.pre_escape_quiet_s` | 5 | 0–300 s | next run | Seconds an agent session's PTY must be quiet (no output) before a scheduled send writes Escape to dismiss idle overlays before delivering the prompt (`0` disables pre-escape; `CANOPY_PRE_ESCAPE_QUIET_S` overrides) |
 | `spec_attempt_limit` | 3 | 1–20 | restart the daemon | Separate graph executions a spec may fail with a verdict before it is blocked |
 | `spec_review.enabled` | `true` | bool | next run | Switch on the built-in adversarial spec review; while active, `spec_edit` requires a non-empty `intent` (`CANOPY_SPEC_REVIEW_ENABLED=true/false`) |
 | `spec_review.crew` | empty | — | next run | Crew the spec review runs on; resolved per attempt with rotation on failures, takes precedence over `spec_review.platform` |
@@ -1112,7 +1113,11 @@ runs (single line only; see `scheduled_prompts`). A send
 whose target session is being typed in stays held until the line is
 submitted or cleared; `scheduler.max_hold_s` caps that hold from the
 session's last keystroke, and `scheduled_prompts list` shows a held send
-as `| held:<Ns>`.
+as `| held:<Ns>`. When the target is an idle agent session whose PTY has
+emitted no output for `scheduler.pre_escape_quiet_s` seconds, the delivery
+first writes a lone Escape byte (dismissing idle overlays or menus) and,
+after a short settle, the prompt — never while the user is composing,
+never to terminal sessions, and at most once per session per delivery pass.
 
 `spec_review.*` configures the built-in adversarial spec review, on by
 default but inactive until a reviewer is configured (`spec_review.crew` or

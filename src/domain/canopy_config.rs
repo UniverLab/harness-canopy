@@ -213,10 +213,9 @@ pub struct CanopyConfig {
 
 pub use super::ics::{CalendarConfig, CalendarFeedConfig};
 
-/// Retry policy of the cron scheduler, read from the `[scheduler]` table in
-/// `config.toml`. A failed scheduled run (e.g. a CLI hitting its quota) is
-/// re-attempted after `retry_delay_minutes`, up to `retry_max` times,
-/// instead of waiting for its next cron slot.
+/// Retry policy of the cron scheduler, read from the `[scheduler]` table in `config.toml`. A failed
+/// scheduled run (e.g. a CLI hitting its quota) is re-attempted after `retry_delay_minutes`, up to
+/// `retry_max` times, instead of waiting for its next cron slot.
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
 pub struct SchedulerConfig {
     #[serde(default = "default_retry_enabled")]
@@ -225,16 +224,18 @@ pub struct SchedulerConfig {
     pub retry_delay_minutes: u64,
     #[serde(default = "default_retry_max")]
     pub retry_max: u32,
-    /// Seconds a due scheduled send waits for later sends to the same
-    /// session so they arrive as one message. `CANOPY_DELIVERY_MERGE_WINDOW_S`
-    /// still overrides this when set.
+    /// Seconds a due scheduled send waits for later sends to the same session so they arrive as one
+    /// message. `CANOPY_DELIVERY_MERGE_WINDOW_S` still overrides this when set.
     #[serde(default = "default_delivery_merge_window_s")]
     pub delivery_merge_window_s: u64,
-    /// Seconds a held send may wait from the session's last keystroke before
-    /// it is delivered anyway. `0` disables the cap. `CANOPY_MAX_HOLD_S`
-    /// still overrides this when set.
+    /// Seconds a held send may wait from the session's last keystroke before it is delivered anyway.
+    /// `0` disables the cap. `CANOPY_MAX_HOLD_S` still overrides this when set.
     #[serde(default = "default_max_hold_s")]
     pub max_hold_s: u64,
+    /// Seconds an agent session's PTY must be quiet (no output) before a scheduled send writes
+    /// Escape to dismiss idle overlays (`0` disables pre-escape; `CANOPY_PRE_ESCAPE_QUIET_S` overrides).
+    #[serde(default = "default_pre_escape_quiet_s")]
+    pub pre_escape_quiet_s: u64,
 }
 
 impl Default for SchedulerConfig {
@@ -245,6 +246,7 @@ impl Default for SchedulerConfig {
             retry_max: default_retry_max(),
             delivery_merge_window_s: default_delivery_merge_window_s(),
             max_hold_s: default_max_hold_s(),
+            pre_escape_quiet_s: default_pre_escape_quiet_s(),
         }
     }
 }
@@ -267,6 +269,10 @@ fn default_delivery_merge_window_s() -> u64 {
 
 fn default_max_hold_s() -> u64 {
     settings::default_int("scheduler.max_hold_s") as u64
+}
+
+fn default_pre_escape_quiet_s() -> u64 {
+    settings::default_int("scheduler.pre_escape_quiet_s") as u64
 }
 
 /// Settings for the graph engine. Read from the `[graphs]` table in
@@ -517,21 +523,19 @@ fn default_perf_log() -> bool {
     settings::default_bool("tui.perf_log")
 }
 
-/// Highest per-file indexing cap a user may configure, in MB. Text/PDF
-/// extraction loads the whole file into memory, so an unbounded (or merely
-/// very large) cap risks exhausting memory on a single oversized file —
-/// this is the ceiling `validate_rag_max_file_mb` enforces.
+/// Highest per-file indexing cap a user may configure, in MB. Text/PDF extraction loads the whole file
+/// into memory, so an unbounded (or merely very large) cap risks exhausting memory on a single oversized
+/// file — this is the ceiling `validate_rag_max_file_mb` enforces.
 pub const RAG_MAX_FILE_MB_CEILING: u32 = 100;
 
 fn default_rag_max_file_mb() -> u32 {
     settings::default_int("rag_max_file_mb") as u32
 }
 
-/// Kept equal to `rag::vector_store::DEFAULT_INDEX_CACHE_ENTRIES` (see that
-/// constant for the measurement behind the value). Not referenced directly
-/// across the module boundary because the standalone RAG search example mounts
-/// `vector_store` at its own crate root via `#[path]`, without a `rag`
-/// module wrapping it — `crate::rag::vector_store` doesn't resolve there.
+/// Kept equal to `rag::vector_store::DEFAULT_INDEX_CACHE_ENTRIES` (see that constant for the measurement
+/// behind the value). Not referenced directly across the module boundary because the standalone RAG search
+/// example mounts `vector_store` at its own crate root via `#[path]`, without a `rag` module wrapping it —
+/// `crate::rag::vector_store` doesn't resolve there.
 fn default_rag_vector_cache_entries() -> u32 {
     settings::default_int("rag_vector_cache_entries") as u32
 }
@@ -540,9 +544,8 @@ fn default_announcements_enabled() -> bool {
     settings::default_bool("announcements_enabled")
 }
 
-/// Validates a configured (or user-entered) per-file indexing size cap.
-/// Shared by the setup wizard's input validator and doctor's config-health
-/// check, so "what counts as a valid limit" has one definition.
+/// Validates a configured (or user-entered) per-file indexing size cap, shared by the setup wizard's input
+/// validator and doctor's config-health check, so "what counts as a valid limit" has one definition.
 pub fn validate_rag_max_file_mb(mb: u32) -> Result<(), String> {
     if mb == 0 {
         return Err("Indexing size limit must be at least 1 MB".to_string());
@@ -569,10 +572,9 @@ pub struct SkillSourceConfig {
 /// Settings for the dynamic skill store, read from the `[skills]` table in
 /// `config.toml`.
 ///
-/// Sources are checked in list order for a skill; when two sources publish a
-/// skill with the same name, the *later* source in this list wins — both for
-/// the merged store catalog shown by `canopy skill list` and for which source
-/// a not-yet-installed skill is fetched from by `canopy skill get`.
+/// Sources are checked in list order for a skill; when two sources publish a skill with the same name, the
+/// *later* source in this list wins — both for the merged store catalog shown by `canopy skill list` and for
+/// which source a not-yet-installed skill is fetched from by `canopy skill get`.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct SkillsConfig {
     #[serde(default = "default_skill_sources")]
@@ -617,12 +619,10 @@ fn default_skill_ttl_minutes() -> u64 {
 /// refresh: true` or `canopy models refresh`.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ModelsConfig {
-    /// Minutes the models.dev catalog cache is served before a refresh is
-    /// attempted.
+    /// Minutes the models.dev catalog cache is served before a refresh is attempted.
     #[serde(default = "default_catalog_ttl_minutes")]
     pub catalog_ttl_minutes: u64,
-    /// Minutes a platform's native CLI model enumeration is served before
-    /// re-running it.
+    /// Minutes a platform's native CLI model enumeration is served before re-running it.
     #[serde(default = "default_native_ttl_minutes")]
     pub native_ttl_minutes: u64,
 }

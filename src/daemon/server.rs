@@ -176,6 +176,11 @@ fn start_background_tasks(inputs: &BackgroundTaskInputs<'_>) -> HttpBackgroundTa
                 .scheduler
                 .max_hold_s,
         )
+        .with_pre_escape_quiet_s(
+            crate::domain::canopy_config::CanopyConfig::load(inputs.data_dir)
+                .scheduler
+                .pre_escape_quiet_s,
+        )
         .with_calendar_feeds(
             crate::domain::canopy_config::CanopyConfig::load(inputs.data_dir)
                 .calendar
@@ -649,6 +654,7 @@ async fn stdio_server_startup(db: Arc<Database>, data_dir: &std::path::Path) -> 
         ))
         .with_delivery_merge_window_s(canopy_config.scheduler.delivery_merge_window_s)
         .with_max_hold_s(canopy_config.scheduler.max_hold_s)
+        .with_pre_escape_quiet_s(canopy_config.scheduler.pre_escape_quiet_s)
         .with_calendar_feeds(canopy_config.calendar.feeds.clone()),
     );
     let scheduler_notify = cron_scheduler.notifier();

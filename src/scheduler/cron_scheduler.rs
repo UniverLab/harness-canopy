@@ -86,6 +86,9 @@ pub struct CronScheduler {
     /// Seconds a held send may wait from the session's last keystroke before
     /// it is delivered anyway (`0` disables the cap).
     max_hold_s: u64,
+    /// Seconds an agent session's PTY must be quiet before a scheduled send
+    /// writes Escape ahead of the prompt (`0` disables pre-escape).
+    pre_escape_quiet_s: u64,
     /// Held-send tracker shared with `scheduled_prompt list`, so the handler
     /// can report how long a send has waited.
     held_tracker: Arc<std::sync::Mutex<held_sends::HeldTracker>>,
@@ -113,6 +116,8 @@ impl CronScheduler {
             retry: RetryPolicy::default(),
             delivery_merge_window_s: delivery_merge::default_merge_window_s(),
             max_hold_s: crate::domain::settings::default_int("scheduler.max_hold_s") as u64,
+            pre_escape_quiet_s: crate::domain::settings::default_int("scheduler.pre_escape_quiet_s")
+                as u64,
             held_tracker: Arc::new(std::sync::Mutex::new(held_sends::HeldTracker::new())),
             calendar_feeds: Vec::new(),
         }
@@ -137,6 +142,14 @@ impl CronScheduler {
     /// `[scheduler]` table, the same snapshot pattern as [`Self::with_retry`].
     pub fn with_max_hold_s(mut self, max_hold_s: u64) -> Self {
         self.max_hold_s = max_hold_s;
+        self
+    }
+
+    /// Take the scheduled-send pre-escape quiet window from the loaded
+    /// config's `[scheduler]` table, the same snapshot pattern as
+    /// [`Self::with_max_hold_s`].
+    pub fn with_pre_escape_quiet_s(mut self, pre_escape_quiet_s: u64) -> Self {
+        self.pre_escape_quiet_s = pre_escape_quiet_s;
         self
     }
 
@@ -224,6 +237,7 @@ impl CronScheduler {
             let delivery_cancel = self.cancel.clone();
             let merge_window_s = self.delivery_merge_window_s;
             let max_hold_s = self.max_hold_s;
+            let pre_escape_quiet_s = self.pre_escape_quiet_s;
             let held_tracker = Arc::clone(&self.held_tracker);
             tokio::spawn(async move {
                 scheduled_prompts::run_delivery_loop(
@@ -231,8 +245,11 @@ impl CronScheduler {
                     hub,
                     notify,
                     delivery_cancel,
-                    merge_window_s,
-                    max_hold_s,
+                    scheduled_prompts::DeliveryOptions {
+                        window_s: merge_window_s,
+                        max_hold_s,
+                        pre_escape_quiet_s,
+                    },
                     held_tracker,
                 )
                 .await;

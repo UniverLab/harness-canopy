@@ -21,8 +21,12 @@ use crate::domain::notification::{send_notification, NotificationLevel};
 use crate::sessions::compose_guard::Delivery;
 use crate::sessions::{SessionHub, SessionKind, SessionStatus};
 
+mod pre_escape;
 mod raw_sends;
 mod terminal;
+
+use pre_escape::PassEscape;
+pub use pre_escape::{deliver_due_scheduled_prompts_with_options, DeliveryOptions};
 
 /// Longest the delivery task sleeps between iterations. Sends created by
 /// another process (the TUI, which cannot reach the daemon's notifier) are
@@ -39,14 +43,13 @@ pub(crate) async fn run_delivery_loop(
     hub: SessionHub,
     notify: Arc<Notify>,
     cancel: CancellationToken,
-    merge_window_s: u64,
-    max_hold_s: u64,
+    opts: DeliveryOptions,
     held_tracker: Arc<std::sync::Mutex<HeldTracker>>,
 ) {
     loop {
-        deliver_once(&db, &hub, &held_tracker, merge_window_s, max_hold_s).await;
+        deliver_once(&db, &hub, &held_tracker, opts).await;
         let held_nonempty = held_tracker.lock().map(|h| !h.is_empty()).unwrap_or(false);
-        let sleep = next_delivery_sleep(&db, held_nonempty, merge_window_s);
+        let sleep = next_delivery_sleep(&db, held_nonempty, opts.window_s);
         tokio::select! {
             _ = cancel.cancelled() => break,
             _ = notify.notified() => {},
@@ -62,21 +65,14 @@ async fn deliver_once(
     db: &Arc<Database>,
     hub: &SessionHub,
     held_tracker: &Arc<std::sync::Mutex<HeldTracker>>,
-    merge_window_s: u64,
-    max_hold_s: u64,
+    opts: DeliveryOptions,
 ) {
     let db = Arc::clone(db);
     let hub = hub.clone();
     let held_tracker = Arc::clone(held_tracker);
     let joined = tokio::task::spawn_blocking(move || {
         let mut tracker = held_tracker.lock().unwrap_or_else(|e| e.into_inner());
-        deliver_due_scheduled_prompts_with_window(
-            &db,
-            &hub,
-            &mut tracker,
-            merge_window_s,
-            max_hold_s,
-        );
+        deliver_due_scheduled_prompts_with_options(&db, &hub, &mut tracker, opts);
     })
     .await;
     if joined.is_err() {
@@ -109,29 +105,9 @@ pub(crate) fn next_delivery_sleep(db: &Database, held: bool, merge_window_s: u64
         _ => cap,
     };
     if merge_window_s > 0 {
-        sleep = sleep.min(window_close_wake(db, now, merge_window_s).unwrap_or(cap));
+        sleep = sleep.min(pre_escape::window_close_wake(db, now, merge_window_s).unwrap_or(cap));
     }
     sleep
-}
-
-/// How long until the earliest still-open merge window closes, so the loop
-/// wakes exactly at a window close instead of up to one ceiling late.
-fn window_close_wake(
-    db: &Database,
-    now: chrono::DateTime<chrono::Utc>,
-    merge_window_s: u64,
-) -> Option<Duration> {
-    let due = db.list_due_scheduled_prompts(now).ok()?;
-    let mut earliest: HashMap<String, chrono::DateTime<chrono::Utc>> = HashMap::new();
-    for send in &due {
-        earliest
-            .entry(send.target_session_id.clone())
-            .and_modify(|at| *at = (*at).min(send.fire_at))
-            .or_insert(send.fire_at);
-    }
-    let mut windows = MergeWindows::new();
-    windows.seed(&earliest, Duration::from_secs(merge_window_s));
-    windows.until_earliest_close(now)
 }
 
 /// Deliver every send whose `fire_at` has passed: to its live target session
@@ -157,6 +133,7 @@ pub fn deliver_due_scheduled_prompts(db: &Database, hub: &SessionHub, held: &mut
 /// `0` restores today's per-send behaviour exactly; otherwise due sends for
 /// one session that fall inside one window arrive as a single message.
 /// `max_hold_s` caps a hold from the session's last keystroke; `0` disables it.
+#[cfg(test)]
 pub fn deliver_due_scheduled_prompts_with_window(
     db: &Database,
     hub: &SessionHub,
@@ -164,49 +141,17 @@ pub fn deliver_due_scheduled_prompts_with_window(
     window_s: u64,
     max_hold_s: u64,
 ) {
-    let window_s = window_s.min(300);
-    let now = chrono::Utc::now();
-    let due = match db.list_due_scheduled_prompts(now) {
-        Ok(due) => due,
-        Err(e) => {
-            tracing::warn!("Failed to list due scheduled sends: {e}");
-            return;
-        }
-    };
-    if due.is_empty() {
-        return;
-    }
-    held.retain(&due.iter().map(|send| send.id.clone()).collect());
-
-    let live_session_ids = live_session_ids(hub);
-    let ctx = GroupCtx {
+    deliver_due_scheduled_prompts_with_options(
         db,
         hub,
-        now,
-        live_session_ids: &live_session_ids,
-        max_hold_s,
-    };
-    if window_s == 0 {
-        // Sends arrive ordered by `fire_at` and are delivered in that order. Once
-        // a send is held, later sends for the same session wait behind it, so a
-        // composing state flipping mid-pass can never reorder them.
-        let mut held_sessions: HashSet<String> = HashSet::new();
-        for send in &due {
-            deliver_one_send(&ctx, send, held, &mut held_sessions);
-        }
-        return;
-    }
-    let to_agent =
-        terminal::deliver_terminal_sends(db, hub, &due, now, &live_session_ids, held, max_hold_s);
-    let (raw, normal): (Vec<&ScheduledPrompt>, Vec<&ScheduledPrompt>) = to_agent
-        .iter()
-        .partition(|send| ScheduledPromptProvenance::is_raw(send));
-    if !raw.is_empty() {
-        raw_sends::deliver_raw_sends(db, hub, &raw, now, &live_session_ids, held, max_hold_s);
-    }
-    if !normal.is_empty() {
-        deliver_grouped_sends(&ctx, &normal, held, window_s);
-    }
+        held,
+        DeliveryOptions {
+            window_s,
+            max_hold_s,
+            pre_escape_quiet_s: crate::domain::settings::default_int("scheduler.pre_escape_quiet_s")
+                as u64,
+        },
+    );
 }
 
 /// Deliver due sends grouped by target session: each session's group goes
@@ -250,6 +195,7 @@ struct GroupCtx<'a> {
     now: chrono::DateTime<chrono::Utc>,
     live_session_ids: &'a [String],
     max_hold_s: u64,
+    escape: &'a PassEscape,
 }
 
 /// The earliest `fire_at` in a non-empty group: the window's anchor.
@@ -291,7 +237,7 @@ fn deliver_group(
         deliver_one_send(ctx, group[0], held, held_sessions);
         return;
     }
-    deliver_merged_group(ctx.db, ctx.hub, group, held, held_sessions, ctx.max_hold_s);
+    deliver_merged_group(ctx, group, held, held_sessions);
 }
 
 /// Hold every send of a group, keeping each send's original hold time.
@@ -328,26 +274,24 @@ fn resolve_part<'a>(
 /// rows are consumed only after their message's write succeeds, and a write
 /// failure leaves every remaining row queued for the next pass.
 fn deliver_merged_group(
-    db: &Database,
-    hub: &SessionHub,
+    ctx: &GroupCtx<'_>,
     group: &[&ScheduledPrompt],
     held: &mut HeldTracker,
     held_sessions: &mut HashSet<String>,
-    max_hold_s: u64,
 ) {
     let session_id = group[0].target_session_id.clone();
-    let Some(session) = hub.get(&session_id) else {
+    let Some(session) = ctx.hub.get(&session_id) else {
         // Raced with the liveness check above: preserve, never drop.
         for send in group {
-            preserve_dead_scheduled_prompt(db, send, chrono::Utc::now());
+            preserve_dead_scheduled_prompt(ctx.db, send, chrono::Utc::now());
             held.record_delivered(&send.id);
-            delete_send_row(db, send);
+            delete_send_row(ctx.db, send);
         }
         return;
     };
     let mut parts: Vec<ResolvedPart<'_>> = group
         .iter()
-        .map(|send| resolve_part(db, hub, send))
+        .map(|send| resolve_part(ctx.db, ctx.hub, send))
         .collect();
     delivery_merge::sort_parts(&mut parts);
     let total = parts.len();
@@ -362,7 +306,7 @@ fn deliver_merged_group(
         blocks,
         packed,
     };
-    write_merged_chunks(db, hub, &session, &ready, held, held_sessions, max_hold_s);
+    write_merged_chunks(ctx, &session, &ready, held, held_sessions);
 }
 
 /// One session's merged group ready to write: parts in delivery order, their
@@ -376,13 +320,11 @@ struct PackedGroup<'a> {
 /// Write each packed chunk; the first held or failed chunk stops the group
 /// with the rest untouched.
 fn write_merged_chunks(
-    db: &Database,
-    hub: &SessionHub,
+    ctx: &GroupCtx<'_>,
     session: &crate::sessions::HubSession,
     ready: &PackedGroup<'_>,
     held: &mut HeldTracker,
     held_sessions: &mut HashSet<String>,
-    max_hold_s: u64,
 ) {
     let session_id = ready.parts[0].send.target_session_id.as_str();
     let mut position = 0;
@@ -392,25 +334,35 @@ fn write_merged_chunks(
             .map(|index| ready.blocks[*index].clone())
             .collect();
         let text = delivery_merge::render_message(&selected);
-        let decision = hold_decision_for_chunk(ready, hub, session, max_hold_s);
+        let decision = hold_decision_for_chunk(ready, ctx.hub, session, ctx.max_hold_s);
+        // Only the first chunk of the pass may pre-escape: once its prompt
+        // is submitted, the session is no longer on an overlay.
+        let pre_escape = position == 0
+            && pre_escape::should_pre_escape(
+                session,
+                ctx.escape.quiet_s(),
+                ctx.now,
+                &ctx.escape.pre_escaped(),
+            );
         let attempt = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| match decision {
             HoldDecision::Deliver(HoldReleaseReason::MaxHoldPassed) => session
                 .prompt(&text)
                 .map(|()| (Delivery::Delivered, Some(HoldReleaseReason::MaxHoldPassed))),
-            HoldDecision::Deliver(HoldReleaseReason::LineCleared) => {
-                session.prompt_if_idle(&text).map(|d| (d, None))
-            }
+            HoldDecision::Deliver(HoldReleaseReason::LineCleared) => session
+                .prompt_if_idle_with_pre_escape(&text, pre_escape)
+                .map(|d| (d, None)),
             HoldDecision::Hold => Ok((Delivery::Held, None)),
         }));
         match attempt {
             Ok(Ok((Delivery::Delivered, forced_reason))) => {
+                ctx.escape.mark_written(session_id);
                 for index in &ready.packed[position] {
                     let send = ready.parts[*index].send;
                     let reason = forced_reason.unwrap_or(HoldReleaseReason::LineCleared);
                     log_send_delivered(send, reason);
                     held.record_delivered(&send.id);
-                    delete_send_row(db, send);
-                    notify_hook_delivery(db, send);
+                    delete_send_row(ctx.db, send);
+                    notify_hook_delivery(ctx.db, send);
                 }
                 position += 1;
             }
@@ -418,7 +370,7 @@ fn write_merged_chunks(
                 held_sessions.insert(session_id.to_owned());
                 for rest in &ready.packed[position..] {
                     for index in rest {
-                        hold_send(hub, ready.parts[*index].send, held, "user is typing");
+                        hold_send(ctx.hub, ready.parts[*index].send, held, "user is typing");
                     }
                 }
                 return;
@@ -551,7 +503,7 @@ fn deliver_one_send(
 fn attempt_delivery(ctx: &GroupCtx<'_>, send: &ScheduledPrompt) -> std::thread::Result<Delivery> {
     std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
         if is_target_alive(&send.target_session_id, ctx.live_session_ids) {
-            deliver_live_scheduled_prompt(ctx.db, ctx.hub, send, ctx.max_hold_s)
+            deliver_live_scheduled_prompt(ctx, send)
         } else {
             preserve_dead_scheduled_prompt(ctx.db, send, ctx.now);
             Delivery::Delivered
@@ -582,12 +534,10 @@ fn live_session_ids(hub: &SessionHub) -> Vec<String> {
 /// Deliver one due send to its live target session — unless the user is
 /// typing there, in which case nothing is written and the send stays queued.
 /// Returns whether the schedule row is consumed.
-fn deliver_live_scheduled_prompt(
-    db: &Database,
-    hub: &SessionHub,
-    send: &ScheduledPrompt,
-    max_hold_s: u64,
-) -> Delivery {
+fn deliver_live_scheduled_prompt(ctx: &GroupCtx<'_>, send: &ScheduledPrompt) -> Delivery {
+    let db = ctx.db;
+    let hub = ctx.hub;
+    let max_hold_s = ctx.max_hold_s;
     let Some(session) = hub.get(&send.target_session_id) else {
         return Delivery::Delivered;
     };
@@ -606,6 +556,7 @@ fn deliver_live_scheduled_prompt(
             };
             match result {
                 Ok(()) => {
+                    ctx.escape.mark_written(&send.target_session_id);
                     log_send_delivered(send, reason);
                     notify_hook_delivery(db, send);
                     return Delivery::Delivered;
@@ -622,13 +573,20 @@ fn deliver_live_scheduled_prompt(
             }
         }
     }
+    let pre_escape = pre_escape::should_pre_escape(
+        &session,
+        ctx.escape.quiet_s(),
+        ctx.now,
+        &ctx.escape.pre_escaped(),
+    );
     let result = if raw_target {
-        session.prompt_raw_if_idle(&send.prompt)
+        session.prompt_raw_if_idle_with_pre_escape(&send.prompt, pre_escape)
     } else {
-        session.prompt_if_idle(&send.prompt)
+        session.prompt_if_idle_with_pre_escape(&send.prompt, pre_escape)
     };
     match result {
         Ok(Delivery::Delivered) => {
+            ctx.escape.mark_written(&send.target_session_id);
             log_send_delivered(send, HoldReleaseReason::LineCleared);
             notify_hook_delivery(db, send);
             Delivery::Delivered

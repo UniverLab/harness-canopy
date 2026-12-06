@@ -314,7 +314,8 @@ pub fn config_value(config: &CanopyConfig, key: &str) -> Value {
         | "scheduler.retry_delay_minutes"
         | "scheduler.retry_max"
         | "scheduler.delivery_merge_window_s"
-        | "scheduler.max_hold_s" => scheduler_value(&config.scheduler, key),
+        | "scheduler.max_hold_s"
+        | "scheduler.pre_escape_quiet_s" => scheduler_value(&config.scheduler, key),
         "graphs.max_iterations_per_node"
         | "graphs.infra_retry_limit"
         | "graphs.infra_crash_max_seconds"
@@ -425,6 +426,7 @@ fn scheduler_value(scheduler: &crate::domain::canopy_config::SchedulerConfig, ke
             Value::from(scheduler.delivery_merge_window_s as i64)
         }
         "scheduler.max_hold_s" => Value::from(scheduler.max_hold_s as i64),
+        "scheduler.pre_escape_quiet_s" => Value::from(scheduler.pre_escape_quiet_s as i64),
         // Unreachable: the caller only routes the `[scheduler]` keys above
         // here. Mirrors the outer fallback.
         _ => Value::from(String::new()),

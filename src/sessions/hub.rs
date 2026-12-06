@@ -26,6 +26,7 @@ use super::compose_guard::{ComposeState, Delivery};
 use super::hub_shutdown::HubShutdown;
 use super::protocol::SessionItem;
 use super::{preserve_rows_on_shrink, spawn_identity, write_submitted_prompt, VT_SCROLLBACK_LINES};
+mod pre_escape;
 mod raw_prompt;
 mod screen_text;
 

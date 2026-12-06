@@ -1481,8 +1481,12 @@ async fn delivery_loop_delivers_due_send_while_fire_due_tasks_is_blocked() {
         hub.clone(),
         Arc::clone(&notify),
         cancel.clone(),
-        0,
-        600,
+        super::super::scheduled_prompts::DeliveryOptions {
+            window_s: 0,
+            max_hold_s: 600,
+            pre_escape_quiet_s: crate::domain::settings::default_int("scheduler.pre_escape_quiet_s")
+                as u64,
+        },
         Arc::new(std::sync::Mutex::new(
             crate::scheduler::cron_scheduler::held_sends::HeldTracker::new(),
         )),

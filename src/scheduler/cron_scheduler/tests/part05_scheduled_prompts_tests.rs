@@ -14,7 +14,7 @@ use crate::scheduler::cron_scheduler::scheduled_prompts::{
     agent_trigger_delivery_body, deliver_due_scheduled_prompts,
     deliver_due_scheduled_prompts_with_window, hook_delivery_body, hook_graph_name,
     next_delivery_sleep, notify_hook_delivery, run_delivery_loop, trigger_agent_name,
-    MAX_DELIVERY_WAIT,
+    DeliveryOptions, MAX_DELIVERY_WAIT,
 };
 use crate::sessions::{SessionHub, SessionKind, SpawnRequest};
 
@@ -381,8 +381,12 @@ fn delivery_loop(
         hub.clone(),
         notify,
         cancel.clone(),
-        0,
-        600,
+        DeliveryOptions {
+            window_s: 0,
+            max_hold_s: 600,
+            pre_escape_quiet_s: crate::domain::settings::default_int("scheduler.pre_escape_quiet_s")
+                as u64,
+        },
         Arc::new(std::sync::Mutex::new(HeldTracker::new())),
     ));
     (cancel, task)

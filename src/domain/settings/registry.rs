@@ -352,6 +352,15 @@ pub static REGISTRY: &[SettingDef] = &[
         wizard: false,
     },
     SettingDef {
+        key: "scheduler.pre_escape_quiet_s",
+        kind: Kind::Int { min: 0, max: 300 },
+        default: DefaultValue::Literal("5"),
+        group: Group::GraphsEngine,
+        description: "Seconds an agent session's PTY must be quiet (no output) before a scheduled send writes Escape to dismiss idle overlays before delivering the prompt (0 disables pre-escape).",
+        apply: Apply::NextRun,
+        wizard: false,
+    },
+    SettingDef {
         key: "graphs.max_iterations_per_node",
         kind: Kind::Int { min: 1, max: 20 },
         default: DefaultValue::Literal("5"),
@@ -660,7 +669,7 @@ mod tests {
 
     #[test]
     fn registry_has_one_entry_per_setting_and_they_are_unique() {
-        assert_eq!(REGISTRY.len(), 67);
+        assert_eq!(REGISTRY.len(), 68);
         for def in REGISTRY {
             assert_eq!(find(def.key).map(|d| d.key), Some(def.key));
         }

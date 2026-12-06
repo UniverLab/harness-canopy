@@ -273,6 +273,8 @@ pub const ENV_RETRY_MAX: &str = "CANOPY_RETRY_MAX";
 pub const ENV_DELIVERY_MERGE_WINDOW_S: &str = "CANOPY_DELIVERY_MERGE_WINDOW_S";
 /// Environment variable overriding `scheduler.max_hold_s`.
 pub const ENV_MAX_HOLD_S: &str = "CANOPY_MAX_HOLD_S";
+/// Environment variable overriding `scheduler.pre_escape_quiet_s`.
+pub const ENV_PRE_ESCAPE_QUIET_S: &str = "CANOPY_PRE_ESCAPE_QUIET_S";
 /// Environment variable overriding `tui.perf_log` when set to `1`.
 pub const ENV_TUI_PERF: &str = "CANOPY_TUI_PERF";
 /// Environment variable overriding `spec_review.enabled`.
@@ -286,6 +288,7 @@ pub fn env_name_for(key: &str) -> Option<&'static str> {
         "scheduler.retry_max" => Some(ENV_RETRY_MAX),
         "scheduler.delivery_merge_window_s" => Some(ENV_DELIVERY_MERGE_WINDOW_S),
         "scheduler.max_hold_s" => Some(ENV_MAX_HOLD_S),
+        "scheduler.pre_escape_quiet_s" => Some(ENV_PRE_ESCAPE_QUIET_S),
         "tui.perf_log" => Some(ENV_TUI_PERF),
         "spec_review.enabled" => Some(ENV_SPEC_REVIEW_ENABLED),
         _ => None,
@@ -311,6 +314,7 @@ pub fn env_override_applies(key: &str, env: &dyn Fn(&str) -> Option<String>) -> 
         "scheduler.retry_max" => raw.parse::<u32>().is_ok(),
         "scheduler.delivery_merge_window_s" => raw.parse::<u64>().is_ok(),
         "scheduler.max_hold_s" => raw.parse::<u64>().is_ok(),
+        "scheduler.pre_escape_quiet_s" => raw.parse::<u64>().is_ok(),
         "tui.perf_log" => raw == "1",
         "spec_review.enabled" => parse_env_bool(raw).is_some(),
         _ => false,
@@ -355,6 +359,12 @@ pub fn apply_env_overrides(config: &mut CanopyConfig, env: &dyn Fn(&str) -> Opti
         .and_then(|v| v.trim().parse::<u64>().ok())
     {
         config.scheduler.max_hold_s = raw;
+    }
+    if let Some(raw) = env(ENV_PRE_ESCAPE_QUIET_S)
+        .as_deref()
+        .and_then(|v| v.trim().parse::<u64>().ok())
+    {
+        config.scheduler.pre_escape_quiet_s = raw;
     }
     if env(ENV_TUI_PERF).as_deref().map(str::trim) == Some("1") {
         config.tui.perf_log = true;
@@ -513,6 +523,40 @@ mod tests {
             (k == ENV_RETRY_MAX).then(|| "x".to_string())
         });
         assert_eq!(config.scheduler.retry_max, 5);
+    }
+
+    /// `scheduler.pre_escape_quiet_s` defaults to 5, accepts 0..=300, and
+    /// `CANOPY_PRE_ESCAPE_QUIET_S` overrides it (an unparseable value is
+    /// ignored).
+    #[test]
+    fn pre_escape_quiet_s_default_range_and_env_override() {
+        assert_eq!(default_int("scheduler.pre_escape_quiet_s"), 5);
+        let def = find("scheduler.pre_escape_quiet_s").expect("registry row");
+        assert_eq!(env_name_for(def.key), Some(ENV_PRE_ESCAPE_QUIET_S));
+        let value = |text: &str| text.parse::<toml_edit::Value>().expect("valid TOML");
+        assert!(validate::validate_value(def, &value("0")).is_ok());
+        assert!(validate::validate_value(def, &value("300")).is_ok());
+        assert!(validate::validate_value(def, &value("301")).is_err());
+        assert!(validate::validate_value(def, &value("-1")).is_err());
+
+        let mut config = CanopyConfig::default();
+        assert_eq!(config.scheduler.pre_escape_quiet_s, 5);
+        apply_env_overrides(&mut config, &|k| {
+            (k == ENV_PRE_ESCAPE_QUIET_S).then(|| "9".to_string())
+        });
+        assert_eq!(config.scheduler.pre_escape_quiet_s, 9);
+        assert!(env_override_applies(def.key, &|k| {
+            (k == ENV_PRE_ESCAPE_QUIET_S).then(|| "9".to_string())
+        }));
+
+        let mut config = CanopyConfig::default();
+        apply_env_overrides(&mut config, &|k| {
+            (k == ENV_PRE_ESCAPE_QUIET_S).then(|| "x".to_string())
+        });
+        assert_eq!(config.scheduler.pre_escape_quiet_s, 5);
+        assert!(!env_override_applies(def.key, &|k| {
+            (k == ENV_PRE_ESCAPE_QUIET_S).then(|| "x".to_string())
+        }));
     }
 
     /// `CANOPY_TUI_PERF=1` enables `tui.perf_log` regardless of the file;
