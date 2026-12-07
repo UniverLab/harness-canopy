@@ -284,3 +284,118 @@ fn antigravity_selected_args_never_falls_back_to_continue() {
         Some("--conversation 11111111-1111-4111-8111-111111111111")
     );
 }
+
+// ── dir_browser go_up selection ───────────────────────────────
+
+#[test]
+fn go_up_from_child_selects_child_and_keeps_working_dir() {
+    let tmp = tempdir().unwrap();
+    let parent = tmp.path();
+    let child = parent.join("child");
+    std::fs::create_dir(parent.join("alpha")).unwrap();
+    std::fs::create_dir(&child).unwrap();
+    std::fs::create_dir(parent.join("omega")).unwrap();
+
+    let parent_str = parent.to_string_lossy().to_string();
+    let child_str = child.to_string_lossy().to_string();
+
+    let mut dialog = NewAgentDialog::new(Some(&child_str));
+    dialog.watch_path = "/keep-watch".to_string();
+    dialog.go_up();
+
+    assert_eq!(dialog.current_path, parent_str);
+    assert_eq!(dialog.working_dir, child_str);
+    assert_eq!(dialog.watch_path, "/keep-watch");
+    assert_eq!(
+        dialog
+            .dir_entries
+            .get(dialog.dir_selected)
+            .map(String::as_str),
+        Some("child/")
+    );
+}
+
+#[test]
+fn go_up_at_root_is_noop() {
+    let mut dialog = NewAgentDialog::new(None);
+    dialog.current_path = "/".to_string();
+    dialog.working_dir = "/keep-working".to_string();
+    dialog.watch_path = "/keep-watch".to_string();
+    dialog.dir_selected = 3;
+
+    dialog.go_up();
+
+    assert_eq!(dialog.current_path, "/");
+    assert_eq!(dialog.working_dir, "/keep-working");
+    assert_eq!(dialog.watch_path, "/keep-watch");
+    assert_eq!(dialog.dir_selected, 3);
+}
+
+#[test]
+fn go_up_twice_lands_on_grandparent_with_parent_selected() {
+    let tmp = tempdir().unwrap();
+    let grandparent = tmp.path();
+    let parent = grandparent.join("parent");
+    let child = parent.join("child");
+    std::fs::create_dir(grandparent.join("alpha")).unwrap();
+    std::fs::create_dir_all(&child).unwrap();
+    std::fs::create_dir(parent.join("aaa")).unwrap();
+
+    let grandparent_str = grandparent.to_string_lossy().to_string();
+    let parent_str = parent.to_string_lossy().to_string();
+    let child_str = child.to_string_lossy().to_string();
+
+    let mut dialog = NewAgentDialog::new(Some(&child_str));
+
+    dialog.go_up();
+    assert_eq!(dialog.current_path, parent_str);
+    assert_eq!(dialog.working_dir, child_str);
+    assert_eq!(
+        dialog
+            .dir_entries
+            .get(dialog.dir_selected)
+            .map(String::as_str),
+        Some("child/")
+    );
+
+    dialog.go_up();
+    assert_eq!(dialog.current_path, grandparent_str);
+    assert_eq!(dialog.working_dir, parent_str);
+    assert_eq!(
+        dialog
+            .dir_entries
+            .get(dialog.dir_selected)
+            .map(String::as_str),
+        Some("parent/")
+    );
+}
+
+#[test]
+fn go_up_background_watch_updates_watch_path_to_leaving_dir() {
+    let tmp = tempdir().unwrap();
+    let parent = tmp.path();
+    let child = parent.join("child");
+    std::fs::create_dir(parent.join("alpha")).unwrap();
+    std::fs::create_dir(&child).unwrap();
+
+    let parent_str = parent.to_string_lossy().to_string();
+    let child_str = child.to_string_lossy().to_string();
+
+    let mut dialog = NewAgentDialog::new(Some(&child_str));
+    dialog.task_type = NewTaskType::Background;
+    dialog.background_trigger = BackgroundTrigger::Watch;
+    dialog.watch_path = "/stale".to_string();
+
+    dialog.go_up();
+
+    assert_eq!(dialog.current_path, parent_str);
+    assert_eq!(dialog.working_dir, child_str);
+    assert_eq!(dialog.watch_path, child_str);
+    assert_eq!(
+        dialog
+            .dir_entries
+            .get(dialog.dir_selected)
+            .map(String::as_str),
+        Some("child/")
+    );
+}
