@@ -20,6 +20,7 @@ use crate::tui::ui::theme::Theme;
 
 mod compose;
 use compose::compose_canvas;
+pub(super) use compose::legend_line;
 
 const COL_GAP: usize = 2;
 const CONNECTOR_ROWS: usize = 2;
@@ -97,7 +98,7 @@ pub(super) fn diagram_lines(
     }
     if collapsed_nodes.is_empty() {
         return Some(GraphLinesResult {
-            lines: vec![compose::legend_line(theme)],
+            lines: Vec::new(),
             highlighted_offset: None,
             highlighted_span: None,
             anim_drawn: false,
@@ -163,7 +164,7 @@ pub(super) fn diagram_lines(
         layout.total_height,
         layout.box_width,
     );
-    let (mut lines, anim_drawn) = compose_canvas(
+    let (lines, anim_drawn) = compose_canvas(
         layout.placed,
         &grid,
         &edge_paths,
@@ -175,13 +176,10 @@ pub(super) fn diagram_lines(
         running_key.as_deref(),
         anim.tick,
     );
-    lines.insert(0, compose::legend_line(theme));
 
     Some(GraphLinesResult {
         lines,
-        highlighted_offset: layout
-            .highlighted_offset
-            .map(|offset| offset.saturating_add(1)),
+        highlighted_offset: layout.highlighted_offset,
         highlighted_span: layout.highlighted_span,
         anim_drawn,
     })
@@ -355,7 +353,7 @@ fn layout_ranks(
         .unwrap_or(1);
     let box_width = ((area_width.saturating_sub(COL_GAP * widest_row.saturating_sub(1)))
         / widest_row.max(1))
-    .clamp(16, 24);
+    .clamp(16, 44);
     let mut placed = Vec::new();
     let mut cur_y = 0usize;
     let mut highlighted_offset = None;

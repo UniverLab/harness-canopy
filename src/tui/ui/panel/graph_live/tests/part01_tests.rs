@@ -953,7 +953,7 @@ fn graph_taller_than_panel_is_clipped_with_indicators() {
                 state: &state,
                 follow: false,
                 follow_anchor: None,
-                highlighted_node_id: Some("m0"),
+                highlighted_node_id: Some("m2"),
                 node_info: &node_info,
                 blocked: false,
                 now: Utc::now(),

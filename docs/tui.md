@@ -244,8 +244,8 @@ in this dialog.
   `Esc` toggles between auto-follow and manual mode. Nodes are drawn as
   role-colored cards in top-to-bottom horizontal ranks, joined by orthogonal
   connectors with arrowheads; wide ranks wrap to additional rows. A compact
-  color legend sits above the diagram, and the spec strip stays pinned while
-  the graph scrolls beneath it. Panels narrower than 20 columns and graphs
+  color legend sits pinned above the diagram next to the Graph heading, and
+  the spec strip stays pinned while the graph scrolls beneath it. Panels narrower than 20 columns and graphs
   with more than 40 cards fall back to the vertical list. The active node gets
   a pulsing running badge and border, with a `•` dot and short `··` trail
   travelling along incoming or outgoing connectors. Passed and failed current

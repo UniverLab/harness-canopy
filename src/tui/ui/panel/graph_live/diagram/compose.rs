@@ -30,7 +30,7 @@ pub(super) fn dim_accent(c: Color, dim: Color) -> Color {
     }
 }
 
-pub(super) fn legend_line(theme: &Theme) -> Line<'static> {
+pub(in super::super) fn legend_line(theme: &Theme) -> Line<'static> {
     Line::from(vec![
         Span::styled("■ agent ", Style::default().fg(theme.status_running)),
         Span::styled("■ check ", Style::default().fg(theme.status_ok)),

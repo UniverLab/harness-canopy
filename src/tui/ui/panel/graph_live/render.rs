@@ -11,7 +11,7 @@ use ratatui::widgets::{Paragraph, Wrap};
 use ratatui::Frame;
 
 use super::chrome::{footer_lines, header_lines};
-use super::diagram::{diagram_lines, DiagramAnim};
+use super::diagram::{diagram_lines, legend_line, DiagramAnim};
 use super::lines::graph_lines;
 pub(super) use super::spec_strip::spec_strip_layout;
 #[cfg(test)]
@@ -41,6 +41,7 @@ pub(super) fn render_graph_live_view(
         ctx.theme,
     );
     top_lines.extend(strip.lines);
+    top_lines.push(graph_heading_line(state, area.width, ctx.theme));
 
     let top_para = Paragraph::new(top_lines)
         .wrap(Wrap { trim: false })
@@ -50,10 +51,7 @@ pub(super) fn render_graph_live_view(
     let top_area = Rect::new(area.x, area.y, area.width, top_h);
     let body_area = Rect::new(area.x, area.y + top_h, area.width, body_h);
 
-    let mut body_lines = vec![Line::from(Span::styled(
-        "Graph",
-        Style::default().fg(ctx.theme.dim_text),
-    ))];
+    let mut body_lines = Vec::new();
     let graph_start_line = body_lines.len() as u16;
     let (graph_offset, graph_span, anim_drawn) =
         push_graph_lines(&mut body_lines, state, ctx, area.width);
@@ -119,6 +117,22 @@ pub(super) fn render_graph_live_view(
         clamped_scroll,
         follow_anchor: next_follow_anchor,
         anim_drawn,
+    }
+}
+
+/// Build the pinned `Graph` heading line, appending the node-kind legend
+/// when the graph has nodes and the panel is at least 20 columns wide.
+fn graph_heading_line(
+    state: &GraphLiveState,
+    area_width: u16,
+    theme: &crate::tui::ui::theme::Theme,
+) -> Line<'static> {
+    if !state.effective_nodes.is_empty() && area_width >= 20 {
+        let mut spans = vec![Span::styled("Graph  ", Style::default().fg(theme.dim_text))];
+        spans.extend(legend_line(theme).spans);
+        Line::from(spans)
+    } else {
+        Line::from(Span::styled("Graph", Style::default().fg(theme.dim_text)))
     }
 }
 
@@ -490,7 +504,7 @@ mod tests {
                     res = Some(render_graph_live_view(
                         frame,
                         area,
-                        &scroll_ctx(&state, &info, &theme, false, Some("n0"), None, scroll),
+                        &scroll_ctx(&state, &info, &theme, false, None, None, scroll),
                     ));
                 })
                 .unwrap();
@@ -501,11 +515,68 @@ mod tests {
 
         let (rows0, res0) = draw_at(0);
         let (rows_scrolled, res_scrolled) = draw_at(500);
-        // Header (2) + blank (1) + strip chips (1) + spec detail (1) = 5 top rows
-        assert_eq!(&rows0[..5], &rows_scrolled[..5]);
+        // Header (2) + blank (1) + strip chips (1) + spec detail (1) + graph heading/legend (1) = 6 top rows
+        assert_eq!(&rows0[..6], &rows_scrolled[..6]);
         assert!(rows_scrolled[4].contains("pinned-spec"));
+        assert!(rows_scrolled[5].contains("Graph"));
+        assert!(rows_scrolled[5].contains("■ agent"));
         assert!(res_scrolled.clamped_scroll > 0);
         assert_eq!(res0.total_lines, res_scrolled.total_lines);
+    }
+
+    #[test]
+    fn scrolling_graph_body_keeps_pinned_legend_visible_in_top_area() {
+        use crate::domain::graphs::{GraphEdge, GraphEdgeCondition};
+        use ratatui::backend::TestBackend;
+        use ratatui::Terminal;
+
+        let mut state = blank_state();
+        state.graph_name = "demo".to_string();
+        state.effective_nodes = (0..12).map(|i| agent_node(&format!("n{i}"), i)).collect();
+        state.effective_edges = (0..11)
+            .map(|i| GraphEdge {
+                id: format!("e{i}"),
+                spec_id: Some("spec-1".to_string()),
+                graph_id: None,
+                from_node: format!("n{i}"),
+                to_node: format!("n{}", i + 1),
+                condition: GraphEdgeCondition::Pass,
+            })
+            .collect();
+
+        let info = NodeRunInfo::default();
+        let theme = Theme::classic();
+        let mut terminal = Terminal::new(TestBackend::new(60, 16)).unwrap();
+        let mut res = None;
+        terminal
+            .draw(|frame| {
+                let area = frame.area();
+                res = Some(render_graph_live_view(
+                    frame,
+                    area,
+                    &scroll_ctx(&state, &info, &theme, false, Some("n11"), None, 20),
+                ));
+            })
+            .unwrap();
+        let res = res.unwrap();
+        assert!(res.clamped_scroll > 0);
+        let buf = terminal.backend().buffer();
+        let top_text = (0..5)
+            .map(|y| buffer_row_text(buf, y, 60))
+            .collect::<Vec<_>>()
+            .join("\n");
+        assert!(
+            top_text.contains("Graph") && top_text.contains("■ agent"),
+            "pinned legend must stay visible in top area when scrolled, got:\n{top_text}"
+        );
+        let body_text = (5..16)
+            .map(|y| buffer_row_text(buf, y, 60))
+            .collect::<Vec<_>>()
+            .join("\n");
+        assert!(
+            !body_text.contains("■ agent"),
+            "legend must not be duplicated in scrolled body, got:\n{body_text}"
+        );
     }
 
     #[test]

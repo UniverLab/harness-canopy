@@ -84,14 +84,13 @@ fn linear_three_nodes_renders_column_with_vertical_connectors() {
     )
     .expect("linear-3 should fit in 60 cols");
     let rows = line_strings(&res);
-    assert_eq!(rows.len(), 14);
-    assert!(rows[0].contains("■ agent"));
-    assert!(rows[2].contains("a"));
-    assert!(rows[4].contains('│'));
-    assert!(rows[5].contains('▼'));
-    assert!(rows[7].contains("b"));
-    assert!(rows[10].contains('▼'));
-    assert!(rows[12].contains("c"));
+    assert_eq!(rows.len(), 13);
+    assert!(rows[1].contains("a"));
+    assert!(rows[3].contains('│'));
+    assert!(rows[4].contains('▼'));
+    assert!(rows[6].contains("b"));
+    assert!(rows[9].contains('▼'));
+    assert!(rows[11].contains("c"));
 }
 
 #[test]
@@ -118,13 +117,13 @@ fn diamond_renders_side_by_side_and_fan_connectors() {
     .expect("diamond should fit in 80 cols");
     let rows = line_strings(&res);
     // Rank 0 (0..3), gap (3..5), Rank 1 (5..8), gap (8..10), Rank 2 (10..13)
-    assert_eq!(rows.len(), 14);
-    assert!(rows[4].contains('│'));
-    assert!(rows[5].contains('┴'));
-    assert!(rows[5].contains('▼'));
-    assert!(rows[7].contains("b") && rows[7].contains("c"));
-    assert!(rows[10].contains('▼'));
-    assert!(rows[12].contains("d"));
+    assert_eq!(rows.len(), 13);
+    assert!(rows[3].contains('│'));
+    assert!(rows[4].contains('┴'));
+    assert!(rows[4].contains('▼'));
+    assert!(rows[6].contains("b") && rows[6].contains("c"));
+    assert!(rows[9].contains('▼'));
+    assert!(rows[11].contains("d"));
 }
 
 #[test]
@@ -177,10 +176,10 @@ fn ensemble_between_two_nodes_renders_collapsed_box() {
     .expect("ensemble between nodes should render");
     let rows = line_strings(&res);
     // start (3) + gap (2) + ensemble (5: top, title, 2 members, bottom) + gap (2) + end (3) = 15
-    assert_eq!(rows.len(), 16);
-    assert!(rows[7].contains("Rev [2 models]"));
-    assert!(rows[8].contains("r1 [pass]"));
-    assert!(rows[9].contains("r2 [running]"));
+    assert_eq!(rows.len(), 15);
+    assert!(rows[6].contains("Rev [2 models]"));
+    assert!(rows[7].contains("r1 [pass]"));
+    assert!(rows[8].contains("r2 [running]"));
 }
 
 #[test]
@@ -204,11 +203,11 @@ fn retry_cycle_adds_back_edge_row_without_extra_connector() {
     )
     .expect("retry cycle should render");
     let rows = line_strings(&res);
-    // Legend + impl (4 rows) + gap (2) + check (3) = 10
-    assert_eq!(rows.len(), 10);
-    assert!(rows[3].contains("↺ check"));
-    assert!(rows[5].contains('│'));
-    assert!(rows[6].contains('▼'));
+    // impl (4 rows) + gap (2) + check (3) = 9
+    assert_eq!(rows.len(), 9);
+    assert!(rows[2].contains("↺ check"));
+    assert!(rows[4].contains('│'));
+    assert!(rows[5].contains('▼'));
 }
 
 #[test]
@@ -288,7 +287,7 @@ fn highlight_offset_and_span_match_placed_box() {
         },
     )
     .unwrap();
-    assert_eq!(res_a.highlighted_offset, Some(1));
+    assert_eq!(res_a.highlighted_offset, Some(0));
     assert_eq!(res_a.highlighted_span, Some(4));
 
     let res_b = diagram_lines(
@@ -303,7 +302,7 @@ fn highlight_offset_and_span_match_placed_box() {
         },
     )
     .unwrap();
-    assert_eq!(res_b.highlighted_offset, Some(7));
+    assert_eq!(res_b.highlighted_offset, Some(6));
     assert_eq!(res_b.highlighted_span, Some(3));
 }
 
@@ -342,7 +341,7 @@ fn three_branch_graph_uses_diagram_at_60_and_90_columns() {
         assert!(rows
             .iter()
             .any(|row| row.contains("left") && row.contains("middle")));
-        assert!(rows.iter().any(|row| row.contains("■ ensemble")));
+        assert!(!rows.iter().any(|row| row.contains("■")));
     }
 }
 
@@ -495,4 +494,45 @@ fn completed_and_failed_current_nodes_show_status_badges() {
             .flat_map(|line| &line.spans)
             .any(|span| span.content.contains(badge)));
     }
+}
+
+#[test]
+fn wide_panel_widens_single_column_box_up_to_44_without_truncating_30_char_name() {
+    let mut state = blank_state();
+    let long_name = "thirty_char_node_name_12345678";
+    assert_eq!(long_name.len(), 30);
+    let mut n = node("n0", 0);
+    n.name = long_name.to_string();
+    state.effective_nodes = vec![n];
+
+    let result = diagram_lines(
+        &state,
+        None,
+        false,
+        100,
+        &Theme::classic(),
+        &DiagramAnim {
+            running_node_id: None,
+            tick: None,
+        },
+    )
+    .expect("wide single-column diagram should render");
+    let rows = line_strings(&result);
+    let top_row = rows[0].trim();
+    let box_width = top_row.chars().count();
+    assert!(
+        box_width > 24 && box_width <= 44,
+        "expected box width in (24..=44], got {box_width} ({top_row:?})"
+    );
+    assert_eq!(box_width, 44);
+    assert!(
+        rows[1].contains(long_name),
+        "expected full 30-char name without truncation, got: {:?}",
+        rows[1]
+    );
+    assert!(
+        !rows[1].contains('…'),
+        "name must not be truncated with ellipsis: {:?}",
+        rows[1]
+    );
 }
