@@ -490,6 +490,8 @@ fn draw_connectors(
     let mut grid = vec![vec![0u8; width]; total_height];
     let mut edge_paths: Vec<EdgePath> = Vec::new();
     let by_key: HashMap<&str, &PlacedBox> = placed.iter().map(|b| (b.key.as_str(), b)).collect();
+    let min_box_x = placed.iter().map(|b| b.x).min().unwrap_or(0);
+    let mut long_target_lanes: HashMap<&str, usize> = HashMap::new();
 
     let mut rank_bottoms: HashMap<usize, usize> = HashMap::new();
     for b in placed {
@@ -528,7 +530,12 @@ fn draw_connectors(
                 path.push((ax, y));
             }
             if b.y > gap2_y + 1 {
-                route_long_edge(&mut grid, &mut path, ax, bx, gap2_y, b.y - 1);
+                let next_lane = long_target_lanes.len();
+                let lane = *long_target_lanes
+                    .entry(target_key.as_str())
+                    .or_insert(next_lane);
+                let gutter_x = min_box_x.saturating_sub(3 + lane * 2);
+                route_long_edge(&mut grid, &mut path, ax, bx, gutter_x, gap2_y, b.y - 1);
             } else if ax == bx {
                 grid[gap2_y][ax] |= DIR_UP | DIR_DOWN;
                 path.push((ax, gap2_y));
@@ -559,19 +566,14 @@ fn route_long_edge(
     path: &mut Vec<(usize, usize)>,
     ax: usize,
     bx: usize,
+    gutter_x: usize,
     gap_y: usize,
     target_y: usize,
 ) {
-    let gutter_x = 0;
     grid[gap_y][ax] |= DIR_UP;
     add_horizontal_segment(grid, path, gap_y, ax, gutter_x);
     grid[gap_y][gutter_x] |= DIR_DOWN;
-    for (y, row) in grid
-        .iter_mut()
-        .enumerate()
-        .take(target_y + 1)
-        .skip(gap_y + 1)
-    {
+    for (y, row) in grid.iter_mut().enumerate().take(target_y).skip(gap_y + 1) {
         row[gutter_x] |= DIR_UP | DIR_DOWN;
         path.push((gutter_x, y));
     }
@@ -587,6 +589,10 @@ fn add_horizontal_segment(
     from: usize,
     to: usize,
 ) {
+    if from == to {
+        path.push((from, y));
+        return;
+    }
     let (start, end) = if from <= to { (from, to) } else { (to, from) };
     for (x, cell) in grid[y].iter_mut().enumerate().take(end + 1).skip(start) {
         *cell |= if x == start {

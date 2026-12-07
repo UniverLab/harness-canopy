@@ -536,3 +536,96 @@ fn wide_panel_widens_single_column_box_up_to_44_without_truncating_30_char_name(
         rows[1]
     );
 }
+
+#[test]
+fn wide_panel_long_edge_routes_adjacent_to_min_box_x_with_clean_bottom_corner() {
+    let mut state = blank_state();
+    state.effective_nodes = vec![node("a", 0), node("b", 1), node("c", 2)];
+    state.effective_edges = vec![
+        edge("e1", "a", "b", GraphEdgeCondition::Pass),
+        edge("e2", "b", "c", GraphEdgeCondition::Pass),
+        edge("e3", "a", "c", GraphEdgeCondition::Fail),
+    ];
+    let result = diagram_lines(
+        &state,
+        None,
+        false,
+        120,
+        &Theme::classic(),
+        &DiagramAnim {
+            running_node_id: None,
+            tick: None,
+        },
+    )
+    .expect("wide skip-level diagram should render");
+    let rows = line_strings(&result);
+    // Single column at area_width = 120: box_width = 44, min_box_x = (120 - 44) / 2 = 38.
+    // Lane 0 gutter_x = 38 - 3 = 35; center ax = bx = 38 + 22 = 60.
+    assert!(
+        rows.iter().all(|row| row.starts_with(' ')),
+        "expected column 0 to stay unused on wide panel: {rows:#?}"
+    );
+    assert_eq!(rows[4].chars().nth(35), Some('┌'));
+    assert_eq!(rows[6].chars().nth(35), Some('│'));
+    assert_eq!(rows[9].chars().nth(35), Some('└'));
+    assert_eq!(rows[9].chars().nth(60), Some('▼'));
+    assert!(
+        !rows.iter().any(|row| row.contains('├')),
+        "long edge corner must render as └ rather than ├: {rows:#?}"
+    );
+}
+
+#[test]
+fn two_long_edges_targeting_distinct_nodes_use_distinct_gutter_lanes() {
+    let mut state = blank_state();
+    state.effective_nodes = vec![node("a", 0), node("b", 1), node("c", 2), node("d", 3)];
+    state.effective_edges = vec![
+        edge("e1", "a", "b", GraphEdgeCondition::Pass),
+        edge("e2", "b", "c", GraphEdgeCondition::Pass),
+        edge("e3", "c", "d", GraphEdgeCondition::Pass),
+        edge("e4", "a", "c", GraphEdgeCondition::Fail),
+        edge("e5", "a", "d", GraphEdgeCondition::Fail),
+    ];
+    let result = diagram_lines(
+        &state,
+        None,
+        false,
+        120,
+        &Theme::classic(),
+        &DiagramAnim {
+            running_node_id: None,
+            tick: None,
+        },
+    )
+    .expect("multi-long-edge diagram should render");
+    let rows = line_strings(&result);
+    // min_box_x = 38 => lane 0 (target c) at col 35, lane 1 (target d) at col 33.
+    assert!(rows[6].starts_with(' '));
+    assert_eq!(rows[6].chars().nth(33), Some('│'));
+    assert_eq!(rows[6].chars().nth(34), Some(' '));
+    assert_eq!(rows[6].chars().nth(35), Some('│'));
+    assert_eq!(rows[9].chars().nth(33), Some('│'));
+    assert_eq!(rows[9].chars().nth(35), Some('└'));
+    assert_eq!(rows[14].chars().nth(33), Some('└'));
+}
+
+#[test]
+fn route_long_edge_handles_gutter_equal_to_endpoint_without_stray_horizontal_bits() {
+    let mut grid_ax = vec![vec![0u8; 8]; 6];
+    let mut path_ax = Vec::new();
+    route_long_edge(&mut grid_ax, &mut path_ax, 2, 6, 2, 1, 4);
+    assert_eq!(grid_ax[1][2], DIR_UP | DIR_DOWN);
+    assert_eq!(connector_char(grid_ax[1][2]), '│');
+    assert_eq!(grid_ax[4][2], DIR_UP | DIR_RIGHT);
+    assert_eq!(connector_char(grid_ax[4][2]), '└');
+    assert_eq!(grid_ax[4][6], DIR_LEFT | DIR_ARROW);
+    assert_eq!(connector_char(grid_ax[4][6]), '▼');
+
+    let mut grid_bx = vec![vec![0u8; 8]; 6];
+    let mut path_bx = Vec::new();
+    route_long_edge(&mut grid_bx, &mut path_bx, 6, 2, 2, 1, 4);
+    assert_eq!(grid_bx[1][2], DIR_DOWN | DIR_RIGHT);
+    assert_eq!(connector_char(grid_bx[1][2]), '┌');
+    assert_eq!(grid_bx[4][2], DIR_UP | DIR_ARROW);
+    assert_eq!(connector_char(grid_bx[4][2]), '▼');
+}
