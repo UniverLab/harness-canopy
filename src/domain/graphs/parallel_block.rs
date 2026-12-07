@@ -320,6 +320,80 @@ pub fn validate_parallel_blocks(
     Ok(blocks)
 }
 
+/// IDs of structured joins that converge a wired `Router(subset|all)` in
+/// this graph: the orphan-join exemption behind CB52 reporting
+/// (`Database::list_*_orphan_join_nodes`, `graph get`'s
+/// `orphan_join_warnings`, `graph_control` preflight, `canopy doctor`).
+/// Lenient where [`validate_parallel_blocks`] is strict — a paired join is
+/// returned even when an unrelated join elsewhere in the graph is
+/// genuinely orphaned — but agrees with it on what counts as paired: one
+/// `Router(subset|all)` (resolved through [`resolve_router_axes`] and
+/// [`RouterFanout`]) whose every route target reaches exactly one shared
+/// structured join.
+pub fn paired_structured_join_ids(
+    nodes: &[GraphNode],
+    edges: &[GraphEdge],
+    ensembles: &[EnsembleDetails],
+) -> HashSet<String> {
+    let owned_joins: HashSet<&str> = ensembles
+        .iter()
+        .map(|details| details.ensemble.join_node_id.as_str())
+        .collect();
+    let node_by_id: HashMap<&str, &GraphNode> =
+        nodes.iter().map(|node| (node.id.as_str(), node)).collect();
+    let mut paired = HashSet::new();
+    for node in nodes {
+        if node.kind != GraphNodeKind::Router {
+            continue;
+        }
+        let Ok((_, fanout)) = resolve_router_axes(&node.config) else {
+            continue;
+        };
+        if fanout != RouterFanout::Subset && fanout != RouterFanout::All {
+            continue;
+        }
+        let route_edges: Vec<&GraphEdge> = edges
+            .iter()
+            .filter(|edge| edge.from_node == node.id && edge.condition.route_label().is_some())
+            .collect();
+        if route_edges.is_empty() {
+            continue;
+        }
+        let mut shared: Option<HashSet<String>> = None;
+        let mut converges = true;
+        for edge in &route_edges {
+            let mut members = HashSet::new();
+            let mut joins = HashSet::new();
+            walk_branch(
+                &edge.to_node,
+                edges,
+                &node_by_id,
+                &owned_joins,
+                &mut members,
+                &mut joins,
+            );
+            match &mut shared {
+                None => shared = Some(joins),
+                Some(first) => {
+                    if *first != joins {
+                        converges = false;
+                        break;
+                    }
+                }
+            }
+        }
+        // Every route target reaches the same single join: paired.
+        if converges {
+            if let Some(joins) = shared {
+                if joins.len() == 1 {
+                    paired.extend(joins);
+                }
+            }
+        }
+    }
+    paired
+}
+
 /// Every declared route of a wired fan-out router needs exactly one
 /// outgoing route edge — zero dead-ends the branch, two make the choice
 /// ambiguous.

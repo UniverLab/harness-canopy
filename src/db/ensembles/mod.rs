@@ -6,12 +6,13 @@
 use anyhow::{anyhow, Result};
 use chrono::{DateTime, Utc};
 use rusqlite::{params, OptionalExtension};
+use std::collections::{HashMap, HashSet};
 use std::io::{Error as IoError, ErrorKind};
 
 use crate::db::Database;
 use crate::domain::graphs::{
-    Ensemble, EnsembleDetails, EnsembleKind, EnsembleMember, GraphEdge, GraphEdgeCondition,
-    GraphNode, GraphNodeKind,
+    paired_structured_join_ids, Ensemble, EnsembleDetails, EnsembleKind, EnsembleMember, GraphEdge,
+    GraphEdgeCondition, GraphNode, GraphNodeKind,
 };
 
 mod entry_wiring;
@@ -317,59 +318,104 @@ impl Database {
     /// CB52: every `join`-kind node with no `ensembles` row — the state left
     /// behind when an ensemble row was deleted (pre-fix: silently, via `ON
     /// DELETE CASCADE` from a referenced node) while its member/join nodes
-    /// survived. Never auto-repaired (C1); reported via `graph`'s
+    /// survived — except structured joins that converge a wired
+    /// `Router(subset|all)` block (see [`Self::filter_paired_structured_joins`]).
+    /// Never auto-repaired (C1); reported via `graph`'s
     /// `orphan_join_warnings`, `graph_control`, and `canopy doctor`.
     pub fn list_all_orphan_join_nodes(&self) -> Result<Vec<GraphNode>> {
-        let conn = self
-            .conn
-            .lock()
-            .map_err(|e| anyhow!("Lock poisoned: {}", e))?;
-        let mut stmt = conn.prepare(
-            "SELECT id, spec_id, graph_id, name, kind, config, position, created_at
-             FROM graph_nodes
-             WHERE kind = 'join' AND id NOT IN (SELECT join_node_id FROM ensembles)
-             ORDER BY created_at ASC",
-        )?;
-        let rows = stmt.query_map([], map_orphan_join_node_row)?;
-        rows.collect::<rusqlite::Result<Vec<_>>>()
-            .map_err(Into::into)
+        let candidates = {
+            let conn = self
+                .conn
+                .lock()
+                .map_err(|e| anyhow!("Lock poisoned: {}", e))?;
+            let mut stmt = conn.prepare(
+                "SELECT id, spec_id, graph_id, name, kind, config, position, created_at
+                 FROM graph_nodes
+                 WHERE kind = 'join' AND id NOT IN (SELECT join_node_id FROM ensembles)
+                 ORDER BY created_at ASC",
+            )?;
+            let rows = stmt.query_map([], map_orphan_join_node_row)?;
+            rows.collect::<rusqlite::Result<Vec<_>>>()?
+        };
+        self.filter_paired_structured_joins(candidates)
     }
 
     /// CB52: [`Self::list_all_orphan_join_nodes`], scoped to one graph's
     /// top-level graph.
     pub fn list_orphan_join_nodes_for_graph(&self, graph_id: &str) -> Result<Vec<GraphNode>> {
-        let conn = self
-            .conn
-            .lock()
-            .map_err(|e| anyhow!("Lock poisoned: {}", e))?;
-        let mut stmt = conn.prepare(
-            "SELECT id, spec_id, graph_id, name, kind, config, position, created_at
-             FROM graph_nodes
-             WHERE kind = 'join' AND id NOT IN (SELECT join_node_id FROM ensembles)
-               AND graph_id = ?1
-             ORDER BY created_at ASC",
-        )?;
-        let rows = stmt.query_map(params![graph_id], map_orphan_join_node_row)?;
-        rows.collect::<rusqlite::Result<Vec<_>>>()
-            .map_err(Into::into)
+        let candidates = {
+            let conn = self
+                .conn
+                .lock()
+                .map_err(|e| anyhow!("Lock poisoned: {}", e))?;
+            let mut stmt = conn.prepare(
+                "SELECT id, spec_id, graph_id, name, kind, config, position, created_at
+                 FROM graph_nodes
+                 WHERE kind = 'join' AND id NOT IN (SELECT join_node_id FROM ensembles)
+                   AND graph_id = ?1
+                 ORDER BY created_at ASC",
+            )?;
+            let rows = stmt.query_map(params![graph_id], map_orphan_join_node_row)?;
+            rows.collect::<rusqlite::Result<Vec<_>>>()?
+        };
+        self.filter_paired_structured_joins(candidates)
     }
 
     /// CB52: [`Self::list_all_orphan_join_nodes`], scoped to one spec's graph.
     pub fn list_orphan_join_nodes_for_spec(&self, spec_id: &str) -> Result<Vec<GraphNode>> {
-        let conn = self
-            .conn
-            .lock()
-            .map_err(|e| anyhow!("Lock poisoned: {}", e))?;
-        let mut stmt = conn.prepare(
-            "SELECT id, spec_id, graph_id, name, kind, config, position, created_at
-             FROM graph_nodes
-             WHERE kind = 'join' AND id NOT IN (SELECT join_node_id FROM ensembles)
-               AND spec_id = ?1
-             ORDER BY created_at ASC",
-        )?;
-        let rows = stmt.query_map(params![spec_id], map_orphan_join_node_row)?;
-        rows.collect::<rusqlite::Result<Vec<_>>>()
-            .map_err(Into::into)
+        let candidates = {
+            let conn = self
+                .conn
+                .lock()
+                .map_err(|e| anyhow!("Lock poisoned: {}", e))?;
+            let mut stmt = conn.prepare(
+                "SELECT id, spec_id, graph_id, name, kind, config, position, created_at
+                 FROM graph_nodes
+                 WHERE kind = 'join' AND id NOT IN (SELECT join_node_id FROM ensembles)
+                   AND spec_id = ?1
+                 ORDER BY created_at ASC",
+            )?;
+            let rows = stmt.query_map(params![spec_id], map_orphan_join_node_row)?;
+            rows.collect::<rusqlite::Result<Vec<_>>>()?
+        };
+        self.filter_paired_structured_joins(candidates)
+    }
+
+    /// Drop every candidate join that converges a wired `Router(subset|all)`
+    /// structured block: those joins are topology-owned, not orphaned by a
+    /// deleted ensemble. Each distinct `(graph_id, spec_id)` scope among the
+    /// candidates is loaded once (nodes, edges, ensembles) and
+    /// [`paired_structured_join_ids`] decides; candidates outside any scope
+    /// are kept.
+    fn filter_paired_structured_joins(&self, candidates: Vec<GraphNode>) -> Result<Vec<GraphNode>> {
+        if candidates.is_empty() {
+            return Ok(candidates);
+        }
+        let mut scopes: HashMap<(Option<String>, Option<String>), ()> = HashMap::new();
+        for node in &candidates {
+            scopes.insert((node.graph_id.clone(), node.spec_id.clone()), ());
+        }
+        let mut paired: HashSet<String> = HashSet::new();
+        for (graph_id, spec_id) in scopes.keys() {
+            let (nodes, edges, ensembles) = match (graph_id, spec_id) {
+                (_, Some(spec_id)) => (
+                    self.list_graph_nodes(spec_id)?,
+                    self.list_graph_edges(spec_id)?,
+                    self.list_ensembles_for_spec(spec_id)?,
+                ),
+                (Some(graph_id), None) => (
+                    self.list_graph_nodes_for_graph(graph_id)?,
+                    self.list_graph_edges_for_graph(graph_id)?,
+                    self.list_ensembles_for_graph(graph_id)?,
+                ),
+                (None, None) => continue,
+            };
+            paired.extend(paired_structured_join_ids(&nodes, &edges, &ensembles));
+        }
+        Ok(candidates
+            .into_iter()
+            .filter(|node| !paired.contains(&node.id))
+            .collect())
     }
 
     /// Replace the complete member list and rebuild entry fan-out in one

@@ -639,6 +639,149 @@ fn orphan_join_detection_lists_only_unowned_joins() {
         .is_empty());
 }
 
+/// Structured `Router(deterministic, all) -> [branch A, branch B] ->
+/// Join(best_effort, collect)` exemption: the paired join is
+/// topology-owned, so `list_orphan_join_nodes_for_graph` and
+/// `list_all_orphan_join_nodes` stay silent for it — while an unrelated
+/// orphaned `join` in the same graph is still reported.
+#[test]
+fn structured_router_join_pair_is_exempt_from_orphan_detection() {
+    use crate::domain::graphs::{Graph, GraphStatus};
+
+    let db = test_db();
+    let graph_id = "graph-paired";
+    db.insert_graph(&Graph {
+        trigger_prompt: None,
+        archived: false,
+        paused_by_reconciliation: false,
+        allow_dirty_start: false,
+        infra_node_id: None,
+        id: graph_id.to_string(),
+        name: "Paired".to_string(),
+        description: None,
+        workdir: "test-workdir".to_string(),
+        status: GraphStatus::Draft,
+        trigger: None,
+        created_at: Utc::now(),
+        started_at: None,
+        completed_at: None,
+        autorun_at: None,
+        auto_continue_at: None,
+        auto_continue_action: None,
+        active_run_queue_id: None,
+        hooks: std::collections::BTreeMap::new(),
+        require_spec_type: false,
+        spec_review_mode: Default::default(),
+        enabled: true,
+        enable_at: None,
+        expires_at: None,
+    })
+    .unwrap();
+
+    let node =
+        |id: &str, name: &str, kind: GraphNodeKind, config: serde_json::Value, position: i64| {
+            GraphNode {
+                id: id.to_string(),
+                spec_id: None,
+                graph_id: Some(graph_id.to_string()),
+                name: name.to_string(),
+                kind,
+                config,
+                position,
+                created_at: Utc::now(),
+            }
+        };
+    for (id, name, kind, config, position) in [
+        (
+            "fanout",
+            "fanout",
+            GraphNodeKind::Router,
+            serde_json::json!({
+                "decider": "deterministic",
+                "fanout": "all",
+                "routes": [{"label": "a"}, {"label": "b"}],
+            }),
+            1,
+        ),
+        (
+            "branch-a",
+            "branch-a",
+            GraphNodeKind::Check,
+            serde_json::json!({"command": "true", "success_condition": "exit_code_0"}),
+            2,
+        ),
+        (
+            "branch-b",
+            "branch-b",
+            GraphNodeKind::Check,
+            serde_json::json!({"command": "true", "success_condition": "exit_code_0"}),
+            3,
+        ),
+        (
+            "paired-join",
+            "converge",
+            GraphNodeKind::Join,
+            serde_json::json!({"policy": "best_effort"}),
+            4,
+        ),
+        (
+            "orphan-join",
+            "orphaned quorum",
+            GraphNodeKind::Join,
+            serde_json::json!({"ensemble_id": "gone"}),
+            5,
+        ),
+    ] {
+        db.insert_graph_node(&node(id, name, kind, config, position))
+            .unwrap();
+    }
+    for (id, from, to, condition) in [
+        (
+            "fanout->branch-a",
+            "fanout",
+            "branch-a",
+            GraphEdgeCondition::Route("a".to_string()),
+        ),
+        (
+            "fanout->branch-b",
+            "fanout",
+            "branch-b",
+            GraphEdgeCondition::Route("b".to_string()),
+        ),
+        (
+            "branch-a->paired-join",
+            "branch-a",
+            "paired-join",
+            GraphEdgeCondition::Always,
+        ),
+        (
+            "branch-b->paired-join",
+            "branch-b",
+            "paired-join",
+            GraphEdgeCondition::Always,
+        ),
+    ] {
+        db.insert_graph_edge(&GraphEdge {
+            id: id.to_string(),
+            spec_id: None,
+            graph_id: Some(graph_id.to_string()),
+            from_node: from.to_string(),
+            to_node: to.to_string(),
+            condition,
+        })
+        .unwrap();
+    }
+
+    // The paired join is exempt; the unrelated orphan is still reported.
+    let for_graph = db.list_orphan_join_nodes_for_graph(graph_id).unwrap();
+    assert_eq!(for_graph.len(), 1);
+    assert_eq!(for_graph[0].id, "orphan-join");
+
+    let all = db.list_all_orphan_join_nodes().unwrap();
+    assert_eq!(all.len(), 1);
+    assert_eq!(all[0].id, "orphan-join");
+}
+
 /// `graph_ensemble`'s prompt-propagation contract: updating the
 /// ensemble's shared prompt must land on the `ensembles` row (the
 /// source of truth `graph` reads) *and* on every member node's own

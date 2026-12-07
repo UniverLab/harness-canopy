@@ -38,8 +38,9 @@ pub mod parallel_block;
 pub mod router;
 pub(crate) use parallel_block::JOIN_CONFIG_KEYS;
 pub use parallel_block::{
-    router_declared_route_labels, validate_parallel_blocks, validate_structured_join_config,
-    JoinOutputMode, JoinPolicy, ParallelBlock, StructuredJoinConfig,
+    paired_structured_join_ids, router_declared_route_labels, validate_parallel_blocks,
+    validate_structured_join_config, JoinOutputMode, JoinPolicy, ParallelBlock,
+    StructuredJoinConfig,
 };
 pub use router::{
     resolve_router_axes, router_decider, router_fanout, validate_router_axes_config,
