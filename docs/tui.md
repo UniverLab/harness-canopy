@@ -242,10 +242,12 @@ in this dialog.
   elapsed time, iteration; a node parked on a named mutex shows `waiting`
   with a `waiting for:` line naming each resource and who holds it).
   `Esc` toggles between auto-follow and manual mode. Nodes are drawn as
-  role-colored cards in top-to-bottom horizontal ranks, joined by orthogonal
-  connectors with arrowheads; wide ranks wrap to additional rows. A compact
-  color legend sits pinned above the diagram next to the Graph heading, and
-  the spec strip stays pinned while the graph scrolls beneath it. Panels narrower than 20 columns and graphs
+  role-colored cards (16–44 columns wide to fit available panel width) in
+  top-to-bottom horizontal ranks, joined by orthogonal connectors with
+  arrowheads; wide ranks wrap to additional rows. The spec strip, the `Graph`
+  heading, and a compact color legend (shown when the graph has nodes and the
+  panel is at least 20 columns wide) stay pinned at the top while the diagram
+  scrolls beneath them. Panels narrower than 20 columns and graphs
   with more than 40 cards fall back to the vertical list. The active node gets
   a pulsing running badge and border, with a `•` dot and short `··` trail
   travelling along incoming or outgoing connectors. Passed and failed current
