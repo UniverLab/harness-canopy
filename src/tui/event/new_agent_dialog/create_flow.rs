@@ -13,7 +13,7 @@ use crate::tui::app::session_resume::ResumableSession;
 use crate::tui::app::types::App;
 
 use super::super::handler_errors::report_handler_error;
-use super::{step_cli_selection, step_shell_selection};
+use super::{handle_cli_picker_key, step_cli_selection, step_shell_selection};
 
 /// What the `Configure` step decided.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -103,6 +103,13 @@ pub(crate) fn configure_key(
     code: KeyCode,
     modifiers: KeyModifiers,
 ) -> ConfigureAction {
+    // While the harness picker is open, every key goes through the shared
+    // picker path (identical to the full dialog): arrows move the highlight,
+    // `Enter` confirms, `Esc` closes, typing filters.
+    if dialog.cli_picker_open {
+        handle_cli_picker_key(dialog, code);
+        return ConfigureAction::None;
+    }
     if modifiers.contains(KeyModifiers::SHIFT) {
         match code {
             KeyCode::Left => {
@@ -255,7 +262,17 @@ fn handle_compact_key(dialog: &mut NewAgentDialog, code: KeyCode) {
         KeyCode::Left | KeyCode::Right => {
             cycle_or_toggle(dialog, matches!(code, KeyCode::Right));
         }
+        // Same as the full dialog's harness row: `Space` opens the
+        // filterable harness list, and typing seeds its filter.
+        KeyCode::Char(' ') if dialog.tab == CreateTab::Agent && dialog.field == 0 => {
+            dialog.open_cli_picker();
+        }
         KeyCode::Char(' ') => toggle_focused(dialog),
+        KeyCode::Char(c) if dialog.tab == CreateTab::Agent && dialog.field == 0 => {
+            dialog.open_cli_picker();
+            dialog.push_cli_picker_filter(c);
+        }
+        KeyCode::Char(_) => {}
         _ => {}
     }
 }
@@ -472,6 +489,111 @@ mod tests {
         );
         assert_eq!(d.selected_cli().as_str(), "claude");
         assert!(!d.cli_picker_open);
+    }
+
+    #[test]
+    fn space_on_harness_opens_the_picker() {
+        let mut d = agent_dialog("/tmp");
+        assert_eq!(d.field, 0);
+        assert_eq!(
+            configure_key(&mut d, KeyCode::Char(' '), NONE),
+            ConfigureAction::None
+        );
+        assert!(d.cli_picker_open);
+        assert!(d.cli_picker_filter.is_empty());
+    }
+
+    #[test]
+    fn typing_on_harness_opens_picker_with_that_filter() {
+        let mut d = agent_dialog("/tmp");
+        assert_eq!(
+            configure_key(&mut d, KeyCode::Char('x'), NONE),
+            ConfigureAction::None
+        );
+        assert!(d.cli_picker_open);
+        assert_eq!(d.cli_picker_filter, "x");
+        // Typing on other compact fields never opens the harness picker.
+        let mut d = agent_dialog("/tmp");
+        d.field = 1;
+        assert_eq!(
+            configure_key(&mut d, KeyCode::Char('x'), NONE),
+            ConfigureAction::None
+        );
+        assert!(!d.cli_picker_open);
+    }
+
+    #[test]
+    fn picker_arrows_move_highlight_without_leaving_configure() {
+        let mut d = agent_dialog("/tmp");
+        d.open_cli_picker();
+        assert_eq!(
+            configure_key(&mut d, KeyCode::Down, NONE),
+            ConfigureAction::None
+        );
+        assert_eq!(d.selected_cli().as_str(), "codex");
+        assert!(d.cli_picker_open);
+        assert_eq!(
+            configure_key(&mut d, KeyCode::Up, NONE),
+            ConfigureAction::None
+        );
+        assert_eq!(d.selected_cli().as_str(), "claude");
+    }
+
+    #[test]
+    fn enter_with_picker_open_confirms_without_advancing_or_launching() {
+        let mut d = agent_dialog("/tmp");
+        d.open_cli_picker();
+        d.move_cli_picker_next();
+        assert_eq!(d.selected_cli().as_str(), "codex");
+        assert_eq!(
+            configure_key(&mut d, KeyCode::Enter, NONE),
+            ConfigureAction::None
+        );
+        assert!(!d.cli_picker_open);
+        assert_eq!(d.selected_cli().as_str(), "codex");
+        assert_eq!(d.step, CreateStep::Configure);
+    }
+
+    #[test]
+    fn esc_with_picker_open_closes_without_changing_harness() {
+        let mut d = agent_dialog("/tmp");
+        d.open_cli_picker();
+        assert_eq!(
+            configure_key(&mut d, KeyCode::Esc, NONE),
+            ConfigureAction::None
+        );
+        assert!(!d.cli_picker_open);
+        assert_eq!(d.cli_index, 0);
+        assert_eq!(d.selected_cli().as_str(), "claude");
+        assert_eq!(d.step, CreateStep::Configure);
+    }
+
+    #[test]
+    fn typing_with_picker_open_extends_filter_and_backspace_edits_it() {
+        let mut d = agent_dialog("/tmp");
+        d.open_cli_picker();
+        assert_eq!(
+            configure_key(&mut d, KeyCode::Char('o'), NONE),
+            ConfigureAction::None
+        );
+        assert_eq!(d.cli_picker_filter, "o");
+        assert_eq!(
+            configure_key(&mut d, KeyCode::Backspace, NONE),
+            ConfigureAction::None
+        );
+        assert!(d.cli_picker_filter.is_empty());
+        assert!(d.cli_picker_open);
+    }
+
+    #[test]
+    fn switching_tab_closes_open_harness_picker() {
+        let mut d = agent_dialog("/tmp");
+        d.open_cli_picker();
+        d.push_cli_picker_filter('c');
+        d.set_tab(CreateTab::Terminal);
+        assert!(!d.cli_picker_open);
+        assert!(d.cli_picker_filter.is_empty());
+        assert_eq!(d.tab, CreateTab::Terminal);
     }
 
     #[test]

@@ -1077,18 +1077,22 @@ mod tests {
     }
 
     #[test]
-    fn harness_keys_cycle_without_a_picker() {
+    fn harness_keys_cycle_and_space_opens_picker() {
         let mut app = app_with(interactive_form("/tmp/proj"));
 
-        // Space no longer opens a dropdown on the Harness row.
-        handle_dialog_key(&mut app, KeyCode::Char(' '), KeyModifiers::NONE).unwrap();
-        let dialog = app.new_agent_dialog.as_ref().unwrap();
-        assert!(!dialog.cli_picker_open);
-        assert_eq!(dialog.selected_cli().as_str(), "claude");
-
+        // Left/Right cycles harness inline without opening the picker.
         handle_dialog_key(&mut app, KeyCode::Right, KeyModifiers::NONE).unwrap();
         let dialog = app.new_agent_dialog.as_ref().unwrap();
         assert_eq!(dialog.selected_cli().as_str(), "codex");
+        assert!(!dialog.cli_picker_open);
+
+        // Space opens the harness picker list and Esc closes it.
+        handle_dialog_key(&mut app, KeyCode::Char(' '), KeyModifiers::NONE).unwrap();
+        let dialog = app.new_agent_dialog.as_ref().unwrap();
+        assert!(dialog.cli_picker_open);
+
+        handle_dialog_key(&mut app, KeyCode::Esc, KeyModifiers::NONE).unwrap();
+        let dialog = app.new_agent_dialog.as_ref().unwrap();
         assert!(!dialog.cli_picker_open);
     }
 

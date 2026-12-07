@@ -42,10 +42,11 @@ launches new immediately even when resumable sessions exist.
 `Shift+←`/`Shift+→` switches the `Agent`/`Terminal` tabs from any
 field, `Tab`/`Shift+Tab` and `↑`/`↓` move across Harness → Yolo →
 Sandbox → Directory (or Shell → Directory), `←`/`→` cycle the harness
-or shell and toggle the checkboxes (`Space` toggles too) without ever
-opening a dropdown, and in the folder browser `↑`/`↓` scrolls, `→`
-enters, `←` ascends, typing filters, and `↑` at the top row returns
-focus to the field above. `Esc` cancels the dialog. Background work
+or shell and toggle the checkboxes (`Space` toggles Yolo/Sandbox), while
+`Space` or typing on Harness opens the filterable harness list (`↑`/`↓`
+moves, `Enter` confirms, `Esc` closes), and in the folder browser `↑`/`↓`
+scrolls, `→` enters, `←` ascends, typing filters, and `↑` at the top
+row returns focus to the field above. `Esc` cancels the dialog. Background work
 stays available through graphs and the CLI, but it is no longer offered
 in this dialog.
 

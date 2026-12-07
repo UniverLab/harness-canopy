@@ -215,7 +215,7 @@ pub(super) fn append_cli_section(
     lines.push(Line::from(""));
 }
 
-fn append_cli_picker_rows(
+pub(super) fn append_cli_picker_rows(
     lines: &mut Vec<Line<'static>>,
     dialog: &NewAgentDialog,
     accent: Color,

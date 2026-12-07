@@ -12,13 +12,14 @@ use ratatui::text::{Line, Span};
 use super::fields::{append_directory_section, DirSection};
 use super::resume_step::build_resume_lines;
 use super::{
-    focus_style, push_spaced_row, PickerWindow, DIR_BROWSER_VISIBLE, MIN_DIR_BROWSER_VISIBLE,
+    focus_style, pickers::append_cli_picker_rows, push_spaced_row, PickerWindow,
+    DIR_BROWSER_VISIBLE, MIN_DIR_BROWSER_VISIBLE,
 };
 use crate::tui::app::dialog::new_agent::{CreateStep, CreateTab, NewAgentDialog};
 use crate::tui::ui::theme::Theme;
 
 const CONFIGURE_FOOTER_AGENT: &str =
-    "  Shift+←→ tabs · ↑↓/Tab fields · ◂▸/Space select · Enter next · Ctrl+Enter launch · Esc cancel";
+    "  Shift+←→ tabs · ↑↓/Tab fields · ◂▸ cycle · Space list · Enter next · Ctrl+Enter launch · Esc cancel";
 const CONFIGURE_FOOTER_TERMINAL: &str =
     "  Shift+←→ tabs · ↑↓/Tab fields · ◂▸ shell · Enter launch · Esc cancel";
 
@@ -97,7 +98,12 @@ fn build_configure_with(
     match dialog.tab {
         CreateTab::Agent => {
             hit.harness_row = Some(lines.len());
-            push_spaced_row(&mut lines, harness_row(dialog, theme));
+            lines.push(harness_row(dialog, theme));
+            if dialog.cli_picker_open {
+                let filtered = dialog.filtered_cli_indices();
+                append_cli_picker_rows(&mut lines, dialog, accent, &filtered, 0, theme);
+            }
+            lines.push(Line::from(""));
             hit.yolo_row = Some(lines.len());
             push_spaced_row(&mut lines, yolo_row(dialog, accent, theme));
             hit.sandbox_row = Some(lines.len());
@@ -183,8 +189,9 @@ fn append_tab_bar(
     lines.push(Line::from(spans));
 }
 
-/// Single-line harness selector. The arrows are never a dropdown: `↑`/`↓`
-/// move across fields, never into a list. The focused value keeps the
+/// Single-line harness selector. The arrows never open a dropdown: `↑`/`↓`
+/// move across fields, while `◂`/`▸` cycle; `Space` (or typing) opens the
+/// filterable harness list below this row. The focused value keeps the
 /// harness's own accent, as before.
 fn harness_row(dialog: &NewAgentDialog, theme: &Theme) -> Line<'static> {
     let cli_accent = dialog.cli_accent_color(dialog.cli_index, theme);
@@ -366,15 +373,43 @@ mod tests {
         let dir = text.find("Dir:").expect("dir row");
         assert!(harness < yolo && yolo < sandbox && sandbox < dir);
 
-        // The harness selector is a single-line ◂ ▸ control, never a picker.
+        // The closed harness row is a single-line ◂ ▸ control; the footer
+        // names the `Space` list instead of claiming `Space` selects.
         assert!(text.contains("◂"), "{text}");
         assert!(text.contains("▸"), "{text}");
-        assert!(!text.contains("type/Space pick"), "{text}");
+        assert!(text.contains("Space list"), "{text}");
+        assert!(!text.contains("Space select"), "{text}");
         assert!(hit.harness_row.is_some());
         assert!(hit.yolo_row.is_some());
         assert!(hit.sandbox_row.is_some());
         assert!(hit.shell_row.is_none());
         assert!(hit.tab_spans.len() == CreateTab::ALL.len());
+    }
+
+    #[test]
+    fn open_harness_picker_renders_filter_row_and_entries() {
+        let mut d = agent_dialog("/tmp");
+        d.available_clis = vec![
+            crate::domain::models::Cli::new("claude"),
+            crate::domain::models::Cli::new("codex"),
+        ];
+        d.cli_configs = vec![None, None];
+        d.open_cli_picker();
+        let theme = Theme::classic();
+        let (lines, hit) = build_unified_lines(&d, &theme, Rect::new(0, 0, 120, 40));
+        let text = lines_text(&lines);
+        assert!(text.contains("filter:"), "{text}");
+        assert!(text.contains("claude"), "{text}");
+        assert!(text.contains("codex"), "{text}");
+        assert!(text.contains("2/2 harnesses"), "{text}");
+        // The closed row stays a single-line ◂ ▸ control above the list,
+        // with `filter:` immediately below it and a blank line before Yolo.
+        let harness_y = hit.harness_row.unwrap();
+        let yolo_y = hit.yolo_row.unwrap();
+        assert!(lines[harness_y + 1].to_string().contains("filter:"));
+        assert!(lines[yolo_y - 1].to_string().is_empty());
+        assert!(text.contains("◂"), "{text}");
+        assert!(text.contains("▸"), "{text}");
     }
 
     #[test]

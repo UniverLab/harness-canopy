@@ -36,6 +36,7 @@ impl NewAgentDialog {
         self.step = CreateStep::Configure;
         self.resume_choice_index = 0;
         self.field = 0;
+        self.close_cli_picker();
     }
 
     /// Switch the unified dialog's top-level mode while keeping the chosen
