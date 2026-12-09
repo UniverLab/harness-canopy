@@ -7,8 +7,8 @@ use serde_json::Value;
 
 use crate::db::Database;
 use crate::domain::graphs::{
-    GraphEdge, GraphEdgeCondition, GraphNode, GraphNodeKind, GraphRunStatus, GraphSpecStatus,
-    GraphStatus,
+    EnsembleKind, GraphEdge, GraphEdgeCondition, GraphNode, GraphNodeKind, GraphRunStatus,
+    GraphSpecStatus, GraphStatus,
 };
 
 /// A snapshot of the currently-selected graph's runtime state, assembled
@@ -43,9 +43,9 @@ pub(crate) struct GraphLiveState {
     pub effective_nodes: Vec<GraphNode>,
     pub effective_edges: Vec<GraphEdge>,
     /// Every ensemble (F1) whose join lives in `effective_nodes` — lets the
-    /// graph view collapse its N member boxes + join into one "name [N
-    /// models]" box with live per-member state, instead of drawing N+1
-    /// separate boxes.
+    /// graph view collapse its N member boxes + join into one compact
+    /// summary box (name header, `kind · N` line, at most one active
+    /// member row), instead of drawing N+1 separate boxes.
     pub ensembles: Vec<EnsembleLiveInfo>,
     /// For every [`GraphNodeKind::Router`] node in `effective_nodes` with a
     /// completed run, the route label it selected — lets the graph view mark
@@ -100,6 +100,8 @@ pub(crate) struct EnsembleLiveInfo {
     pub ensemble_id: String,
     pub name: String,
     pub join_node_id: String,
+    pub kind: EnsembleKind,
+    pub crew_name: Option<String>,
     /// Members in position order.
     pub members: Vec<EnsembleMemberLiveInfo>,
     /// CM24: the join's straggler/grace config, so the node detail can show
@@ -278,6 +280,8 @@ fn resolve_ensembles_live_info(
                 ensemble_id: details.ensemble.id,
                 name: details.ensemble.name,
                 join_node_id: details.ensemble.join_node_id,
+                kind: details.ensemble.kind,
+                crew_name: details.ensemble.crew_name.clone(),
                 members,
                 straggler_timeout_minutes: details.ensemble.straggler_timeout_minutes,
                 quorum_grace_minutes: details.ensemble.quorum_grace_minutes,

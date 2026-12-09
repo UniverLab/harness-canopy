@@ -143,6 +143,8 @@ fn ensemble_live_fixture() -> EnsembleLiveInfo {
         ensemble_id: "ens1".to_string(),
         name: "Proposers".to_string(),
         join_node_id: "join1".to_string(),
+        kind: crate::domain::graphs::EnsembleKind::Parallel,
+        crew_name: None,
         straggler_timeout_minutes: None,
         quorum_grace_minutes: None,
         members: vec![
@@ -170,6 +172,8 @@ fn ensemble_fixture_with_labels(labels: &[&str]) -> EnsembleLiveInfo {
         ensemble_id: "ens1".to_string(),
         name: "Implementer".to_string(),
         join_node_id: "join1".to_string(),
+        kind: crate::domain::graphs::EnsembleKind::Parallel,
+        crew_name: None,
         straggler_timeout_minutes: None,
         quorum_grace_minutes: None,
         members: labels

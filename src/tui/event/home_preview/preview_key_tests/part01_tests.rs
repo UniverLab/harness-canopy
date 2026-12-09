@@ -556,6 +556,8 @@ fn ensemble_dot_cycles_through_all_three_members() {
         ensemble_id: "e1".to_string(),
         name: "Ensemble".to_string(),
         join_node_id: "j1".to_string(),
+        kind: crate::domain::graphs::EnsembleKind::Parallel,
+        crew_name: None,
         members: ["m1", "m2", "m3"]
             .iter()
             .map(

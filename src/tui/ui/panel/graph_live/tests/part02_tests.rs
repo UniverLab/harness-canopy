@@ -274,10 +274,10 @@ fn ct8_auto_follow_recentres_when_current_node_changes() {
 #[test]
 fn ct27_auto_follow_centres_a_tall_ensemble_box_in_the_panel() {
     // The 2026-10-08 regression, replayed: on the transition
-    // "Lock repo + clear scratch" -> "Designer [8 models]" the panel
-    // scrolled just far enough to park the box's first three lines on the
-    // last visible rows, leaving the remaining six members below the
-    // bottom edge. Auto-follow must bring the whole box into view.
+    // "Lock repo + clear scratch" -> the collapsed ensemble summary box the
+    // panel scrolled just far enough to park the box's first lines on the
+    // last visible rows, leaving the rest below the bottom edge.
+    // Auto-follow must bring the whole box into view.
     let mut state = running_state();
     state.effective_nodes = vec![
         GraphNode {
@@ -395,12 +395,21 @@ fn ct27_auto_follow_centres_a_tall_ensemble_box_in_the_panel() {
         );
     });
 
-    // The collapsed box is titled with its member count...
+    // The collapsed box shows a compact summary — header plus the
+    // `kind · count` line — instead of one row per member.
     assert!(
-        text.contains("Implementer [8"),
+        text.contains("Implementer"),
         "ensemble box title missing in:\n{text}"
     );
-    // ...and EVERY member row is on screen, not only the first three.
+    assert!(
+        text.contains("[ensemble]"),
+        "ensemble box tag missing in:\n{text}"
+    );
+    assert!(
+        text.contains("parallel · 8"),
+        "ensemble summary missing in:\n{text}"
+    );
+    // ...and NO member row is on screen: idle members stay hidden.
     for label in [
         "openrouter/deepsee",
         "openrouter/qwen",
@@ -412,25 +421,25 @@ fn ct27_auto_follow_centres_a_tall_ensemble_box_in_the_panel() {
         "openrouter/grok",
     ] {
         assert!(
-            text.contains(label),
-            "member {label} of the followed ensemble is below the bottom edge:\n{text}"
+            !text.contains(label),
+            "idle member {label} must stay hidden in the collapsed box:\n{text}"
         );
     }
     // The box is complete on screen: its closing border renders directly
-    // under the last member row.
+    // under the summary row.
     let rows: Vec<&str> = text.lines().collect();
-    let last_member_row = rows
+    let summary_row = rows
         .iter()
-        .position(|row| row.contains("openrouter/grok"))
-        .expect("last member row must be on screen");
+        .position(|row| row.contains("parallel · 8"))
+        .expect("summary row must be on screen");
     assert!(
-        rows[last_member_row + 1].contains('└'),
-        "ensemble box bottom border must sit under the last member row:\n{text}"
+        rows[summary_row + 1].contains('└'),
+        "ensemble box bottom border must sit under the summary row:\n{text}"
     );
 }
 // Breaks if: auto-follow returns to the span-3 `ensure_visible` (only the
-// title and the first two member rows would be on the last visible
-// lines), or if `highlighted_span` stops measuring the ensemble box.
+// header and the summary row would be on the last visible lines), or if
+// `highlighted_span` stops measuring the ensemble box.
 
 #[test]
 fn ct8_auto_follow_ignores_status_or_elapsed_change_for_same_node() {

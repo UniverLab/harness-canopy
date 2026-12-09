@@ -367,6 +367,8 @@ fn ensemble_member_maps_to_ensemble_box() {
         ensemble_id: "ens".to_string(),
         name: "Rev".to_string(),
         join_node_id: "join".to_string(),
+        kind: crate::domain::graphs::EnsembleKind::Parallel,
+        crew_name: None,
         members: vec![
             EnsembleMemberLiveInfo {
                 node_id: "m0".to_string(),
@@ -405,10 +407,7 @@ fn ensemble_member_maps_to_ensemble_box() {
     assert!(res.anim_drawn);
     let rows = line_strings(&res);
     // ensemble box should be pulsed/highlighted - find its top border
-    let ens_title = rows
-        .iter()
-        .position(|r| r.contains("Rev [2 models]"))
-        .unwrap();
+    let ens_title = rows.iter().position(|r| r.contains("Rev")).unwrap();
     let top_idx = ens_title - 1;
     let expected = theme.status_running; // tick 0, (0/8)%2==0
     let top_fg = res.lines[top_idx]

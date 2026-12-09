@@ -158,8 +158,10 @@ the spec; a cascade bounce resumes the member that last passed, falling
 through to the next member cold only if the resumed one fails again; a
 random bounce draws a fresh order with no resumed counterpart. A
 member's own `resume: false` still forces a cold start. The TUI graph view renders an ensemble
-collapsed as one box (`name [N models]` + quorum) with live per-member
-state while running, expandable on inspect.
+collapsed as one compact summary box: a header with the ensemble name and
+an `[ensemble]` tag, a `kind · N` summary line (`kind · N · crew {name}`
+when bound to a crew), and at most one row for the currently active or
+failing member — idle members stay hidden.
 
 ## Availability at dispatch
 

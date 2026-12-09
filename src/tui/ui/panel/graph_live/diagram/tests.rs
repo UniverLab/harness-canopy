@@ -140,6 +140,8 @@ fn ensemble_between_two_nodes_renders_collapsed_box() {
         ensemble_id: "ens".to_string(),
         name: "Rev".to_string(),
         join_node_id: "join".to_string(),
+        kind: crate::domain::graphs::EnsembleKind::Parallel,
+        crew_name: None,
         members: vec![
             EnsembleMemberLiveInfo {
                 node_id: "m0".to_string(),
@@ -175,10 +177,12 @@ fn ensemble_between_two_nodes_renders_collapsed_box() {
     )
     .expect("ensemble between nodes should render");
     let rows = line_strings(&res);
-    // start (3) + gap (2) + ensemble (5: top, title, 2 members, bottom) + gap (2) + end (3) = 15
+    // start (3) + gap (2) + ensemble (5: top, header, summary, 1 active, bottom) + gap (2) + end (3) = 15
     assert_eq!(rows.len(), 15);
-    assert!(rows[6].contains("Rev [2 models]"));
-    assert!(rows[7].contains("r1 [pass]"));
+    assert!(rows[6].contains("Rev"));
+    assert!(rows[6].contains("[ensemble]"));
+    assert!(rows[7].contains("parallel · 2"));
+    assert!(!rows[7].contains("r1"));
     assert!(rows[8].contains("r2 [running]"));
 }
 

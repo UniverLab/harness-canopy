@@ -149,12 +149,13 @@ pub(super) fn node_box_lines(
 }
 
 /// Collapsed box for an ensemble (F1) — folds its N member nodes plus the
-/// join into ONE box ("name [N models]") with a live status tag per member,
-/// instead of drawing N+1 separate boxes and a fan-out of near-identical
-/// edges. Expand-on-inspect isn't a separate view: the member/join ids are
-/// still real entries in `state.effective_nodes`, so navigating directly to
-/// one (e.g. via a future picker) still resolves correctly — this box is
-/// purely a collapsed *rendering*, not a different graph.
+/// join into ONE compact summary box (name header, `kind · N` summary, and
+/// at most one active/failing member row), instead of drawing N+1 separate
+/// boxes and a fan-out of near-identical edges. Expand-on-inspect isn't a
+/// separate view: the member/join ids are still real entries in
+/// `state.effective_nodes`, so navigating directly to one (e.g. via a
+/// future picker) still resolves correctly — this box is purely a collapsed
+/// *rendering*, not a different graph.
 pub(super) fn ensemble_box_lines(
     ensemble: &EnsembleLiveInfo,
     is_highlighted: bool,
@@ -165,19 +166,61 @@ pub(super) fn ensemble_box_lines(
 ) -> Vec<Line<'static>> {
     let prefix = depth_prefix(depth);
     let (border_style, text_style, marker) = node_style(is_highlighted, follow, theme);
-    let title = format!("{} [{} models]", ensemble.name, ensemble.members.len());
+    // Header mirrors `node_box_lines`: name on the left, tag on the right.
+    let kind_tag = "[ensemble]".to_string();
+    let kind_tag_width = UnicodeWidthStr::width(kind_tag.as_str());
+    let name_budget = inner.saturating_sub(2 + kind_tag_width + 1);
+    let name_display = truncate_str_width(&ensemble.name, name_budget);
+    let pad = name_budget.saturating_sub(UnicodeWidthStr::width(name_display.as_str()));
+    let summary = match ensemble.crew_name.as_deref() {
+        Some(crew) => format!(
+            "{} · {} · crew {crew}",
+            ensemble.kind.as_str(),
+            ensemble.members.len()
+        ),
+        None => format!("{} · {}", ensemble.kind.as_str(), ensemble.members.len()),
+    };
 
     let mut lines = vec![
         Line::from(Span::styled(
             format!("{prefix}┌{}┐", "─".repeat(inner)),
             border_style,
         )),
+        Line::from(vec![
+            Span::styled(
+                format!("{prefix}│{marker} {name_display}{}", " ".repeat(pad)),
+                text_style,
+            ),
+            Span::styled(kind_tag, text_style),
+            Span::styled(" │", text_style),
+        ]),
         Line::from(Span::styled(
-            format!("{prefix}│{marker} {}│", fit_row(&title, inner, 2)),
-            text_style,
+            format!("{prefix}│  {}│", fit_row(&summary, inner, 2)),
+            Style::default().fg(theme.dim_text),
         )),
     ];
-    for member in &ensemble.members {
+    // At most one member row: the first Running/Waiting member wins over a
+    // failing one, and pending/idle members never earn a row.
+    let active = ensemble
+        .members
+        .iter()
+        .find(|m| {
+            matches!(
+                m.status,
+                Some(GraphRunStatus::Running | GraphRunStatus::Waiting)
+            )
+        })
+        .or_else(|| {
+            ensemble.members.iter().find(|m| {
+                matches!(
+                    m.status,
+                    Some(
+                        GraphRunStatus::Fail | GraphRunStatus::Error | GraphRunStatus::Interrupted
+                    )
+                )
+            })
+        });
+    if let Some(member) = active {
         let (tag, color) = ensemble_member_status_tag(member.status, theme);
         let label = format!("{} {tag}", member.label);
         lines.push(Line::from(Span::styled(

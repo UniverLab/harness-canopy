@@ -439,6 +439,8 @@ mod tests {
             ensemble_id: "ens".to_string(),
             name: "Designer".to_string(),
             join_node_id: "j".to_string(),
+            kind: crate::domain::graphs::EnsembleKind::Parallel,
+            crew_name: None,
             members: vec![EnsembleMemberLiveInfo {
                 node_id: "m0".to_string(),
                 label: "m0".to_string(),

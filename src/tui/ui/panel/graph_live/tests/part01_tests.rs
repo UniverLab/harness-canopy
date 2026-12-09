@@ -664,16 +664,19 @@ fn ensemble_renders_as_one_collapsed_box_with_per_member_status() {
     .collect::<Vec<_>>()
     .join("\n");
 
-    // Collapsed to one box with the member count, not three separate
-    // member boxes or a fourth box for the join.
-    assert!(text.contains("Proposers [3 models]"), "{text}");
+    // Collapsed to one summary box, not three separate member boxes or a
+    // fourth box for the join.
+    assert!(text.contains("Proposers"), "{text}");
+    assert!(text.contains("[ensemble]"), "{text}");
+    assert!(text.contains("parallel · 3"), "{text}");
     assert!(!text.contains("Proposers [1]"), "{text}");
     assert!(!text.contains("Proposers [2]"), "{text}");
     assert!(!text.contains("Proposers (quorum)"), "{text}");
-    // Per-member live status inside the collapsed box.
-    assert!(text.contains("[pass]"), "{text}");
+    // Only the active member earns a row: running shows, pass/pending stay
+    // hidden.
+    assert!(!text.contains("[pass]"), "{text}");
     assert!(text.contains("[running]"), "{text}");
-    assert!(text.contains("[pending]"), "{text}");
+    assert!(!text.contains("[pending]"), "{text}");
     // The fan-out from kickoff collapses to one edge, and the join's own
     // routing to the arbiter still renders.
     assert!(text.contains("Kickoff"), "{text}");
@@ -687,8 +690,8 @@ fn ensemble_box_rows_share_one_width_with_a_trailing_blank_column() {
     let inner = 20;
     let lines = ensemble_box_lines(&ensemble, false, false, inner, &Theme::classic(), 0);
 
-    // top border, title, 4 members, bottom border
-    assert_eq!(lines.len(), 7);
+    // top border, header, summary, bottom border — idle members earn no rows
+    assert_eq!(lines.len(), 4);
     let expected_width = lines[0].width();
     for (i, line) in lines.iter().enumerate() {
         assert_eq!(
@@ -699,7 +702,7 @@ fn ensemble_box_rows_share_one_width_with_a_trailing_blank_column() {
     }
     // Every content row (not the pure border rows) has a space just before
     // the closing │.
-    for (i, line) in lines.iter().enumerate().skip(1).take(5) {
+    for (i, line) in lines.iter().enumerate().skip(1).take(2) {
         let text = line.to_string();
         let before_border = text.chars().rev().nth(1);
         assert_eq!(
@@ -722,6 +725,70 @@ fn ensemble_box_rows_equal_width_with_wide_characters() {
             line.width(),
             expected_width,
             "line {i} width mismatch: {line}"
+        );
+    }
+}
+
+#[test]
+fn pending_cascade_ensemble_with_crew_renders_four_line_summary() {
+    let ensemble = EnsembleLiveInfo {
+        ensemble_id: "ens1".to_string(),
+        name: "Everyday".to_string(),
+        join_node_id: "join1".to_string(),
+        kind: crate::domain::graphs::EnsembleKind::Cascade,
+        crew_name: Some("social-everyday".to_string()),
+        straggler_timeout_minutes: None,
+        quorum_grace_minutes: None,
+        members: (0..11)
+            .map(
+                |i| crate::tui::app::graph_live_state::EnsembleMemberLiveInfo {
+                    node_id: format!("m{i}"),
+                    label: format!("model-{i}"),
+                    status: None,
+                },
+            )
+            .collect(),
+    };
+    let inner = 46;
+    let lines = ensemble_box_lines(&ensemble, false, false, inner, &Theme::classic(), 0);
+
+    // top border, header, summary, bottom border — no rows for pending members
+    assert_eq!(lines.len(), 4);
+    let text: Vec<String> = lines.iter().map(|l| l.to_string()).collect();
+    assert!(text[1].contains("Everyday"), "{}", text[1]);
+    assert!(text[1].contains("[ensemble]"), "{}", text[1]);
+    assert!(
+        text[2].contains("cascade · 11 · crew social-everyday"),
+        "{}",
+        text[2]
+    );
+    for (i, line) in text.iter().enumerate() {
+        assert!(
+            !line.contains("model-"),
+            "line {i} lists a pending member: {line:?}"
+        );
+    }
+}
+
+#[test]
+fn ensemble_with_one_running_member_shows_only_that_member() {
+    let mut ensemble = ensemble_fixture_with_labels(&["idle-a", "idle-b", "busy", "idle-c"]);
+    for member in &mut ensemble.members {
+        member.status = None;
+    }
+    ensemble.members[2].status = Some(GraphRunStatus::Running);
+    let inner = 30;
+    let lines = ensemble_box_lines(&ensemble, false, false, inner, &Theme::classic(), 0);
+
+    // top border, header, summary, the running member, bottom border
+    assert_eq!(lines.len(), 5);
+    let text: Vec<String> = lines.iter().map(|l| l.to_string()).collect();
+    assert!(text[3].contains("busy"), "{}", text[3]);
+    assert!(text[3].contains("[running]"), "{}", text[3]);
+    for idle in ["idle-a", "idle-b", "idle-c"] {
+        assert!(
+            !text.join("\n").contains(idle),
+            "idle member {idle} must stay hidden"
         );
     }
 }

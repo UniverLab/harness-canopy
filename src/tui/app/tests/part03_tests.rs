@@ -164,6 +164,8 @@ fn navigate_child_through_ensemble_member_target() {
             ensemble_id: "ens1".to_string(),
             name: "E".to_string(),
             join_node_id: "join1".to_string(),
+            kind: crate::domain::graphs::EnsembleKind::Parallel,
+            crew_name: None,
             members: vec![
                 EnsembleMemberLiveInfo {
                     node_id: "m1".to_string(),
@@ -480,6 +482,8 @@ fn dfs_endpoint_resolves_join_node_to_ensemble_id() {
         ensemble_id: "ens1".into(),
         name: "Ensemble 1".into(),
         join_node_id: "join1".into(),
+        kind: crate::domain::graphs::EnsembleKind::Parallel,
+        crew_name: None,
         members: vec![],
         straggler_timeout_minutes: None,
         quorum_grace_minutes: None,
@@ -501,6 +505,8 @@ fn dfs_endpoint_resolves_ensemble_member_to_ensemble_id() {
         ensemble_id: "ens1".into(),
         name: "Ensemble 1".into(),
         join_node_id: "join1".into(),
+        kind: crate::domain::graphs::EnsembleKind::Parallel,
+        crew_name: None,
         members: vec![crate::tui::app::graph_live_state::EnsembleMemberLiveInfo {
             node_id: "m1".into(),
             label: "claude".into(),
@@ -653,6 +659,8 @@ fn dfs_order_collapses_ensemble_members_to_first_member() {
             ensemble_id: "ens1".into(),
             name: "Ensemble 1".into(),
             join_node_id: "join1".into(),
+            kind: crate::domain::graphs::EnsembleKind::Parallel,
+            crew_name: None,
             members: vec![
                 EnsembleMemberLiveInfo {
                     node_id: "m1".into(),
@@ -757,6 +765,8 @@ fn collapse_nodes_skips_join_node_ids() {
             ensemble_id: "ens1".into(),
             name: "Ensemble 1".into(),
             join_node_id: "join1".into(),
+            kind: crate::domain::graphs::EnsembleKind::Parallel,
+            crew_name: None,
             members: vec![EnsembleMemberLiveInfo {
                 node_id: "m1".into(),
                 label: "claude".into(),
