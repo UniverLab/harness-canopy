@@ -535,19 +535,25 @@ row: `/` filters, `n` creates, `e` edits and `F4` deletes.
   the draft across close/reopen, recall and scheduled sends.
 - **Ready prompts** — a passive vertical column of single-character
   numbered tiles (`1` `2` `3` …) sits on the top-right edge of the
-  focused session's border, outside the work area: a mouse click
-  inserts that prompt into the session's input box via bracketed
+  focused session's border, outside the work area: hovering a numbered
+  tile shows its name and one-line description to the left of the tile
+  column (clamped inside the screen and above any warp input box,
+  hiding when the pointer leaves, without stealing focus or keystrokes),
+  and hovering the `+` overflow tile shows `more prompts`. A mouse
+  click inserts that prompt into the session's input box via bracketed
   paste, without submitting. The first tile opens the prompt builder;
-  the rest are canopy's built-in prompts (context, save, schedule,
-  graph, tutor) plus every `*.md` file in
+  the rest are canopy's built-in prompts (`context`, `save`, `schedule`,
+  `graph`, `tutor`, `recap`, `handoff`) plus every `*.md` file in
   `~/.canopy/prompts/quick/` (named by file stem, sorted; a file whose
-  stem matches a built-in overrides that built-in's text). `F5` opens
-  the same set as a menu dialog listing each name, number (1–9) and a
-  one-line preview: digits `1`–`9` choose directly, items 10+ are
-  reached with `↑`/`↓` + `Enter` (or a click), `Esc` closes. When there
-  are more than 9 items or fewer rows than items the last tile is a `+`
-  overflow marker (which opens the menu); when no column fits outside
-  the work area the tiles hide entirely.
+  stem matches a built-in overrides that built-in's description and
+  body). User files may declare an optional `description:` line inside
+  `---` front-matter, or fall back to the first line of the body. `F5`
+  opens the same set as a menu dialog listing each name, number (1–9)
+  and one-line description: digits `1`–`9` choose directly, items 10+
+  are reached with `↑`/`↓` + `Enter` (or a click), `Esc` closes. When
+  there are more than 9 items or fewer rows than items the last tile is
+  a `+` overflow marker (which opens the menu); when no column fits
+  outside the work area the tiles hide entirely.
 - **Canopy protocol — once per session** — the builder prepends the
   `[CANOPY]` session-start protocol to the *first* prompt of an
   interactive session, never to the ones that follow. That fact is stored

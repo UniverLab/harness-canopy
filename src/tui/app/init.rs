@@ -147,6 +147,8 @@ macro_rules! app_new_fields {
             quick_menu: None,
             quick_menu_rect: None,
             quick_tab_click_map: Vec::new(),
+            quick_tab_hover: None,
+            warp_input_rect: None,
             notifications_enabled: true,
             tui_settings: $canopy_config.tui.clone(),
             perf_logger: crate::tui::perf_log::PerfLogger::new($canopy_config.tui.perf_log),

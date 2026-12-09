@@ -94,10 +94,12 @@ pub(super) fn handle_mouse(app: &mut App, mouse: MouseEvent) -> Result<()> {
     // Left-clicks on the tab bar switch the active tab; everything else is
     // swallowed so it doesn't leak to the panel/PTY underneath.
     if app.focus == Focus::PromptTemplateDialog {
+        app.quick_tab_hover = None;
         handle_prompt_dialog_mouse(app, &mouse);
         return Ok(());
     }
     if app.focus == Focus::NewAgentDialog {
+        app.quick_tab_hover = None;
         super::new_agent_mouse::handle_new_agent_dialog_mouse(app, &mouse);
         return Ok(());
     }

@@ -141,17 +141,13 @@ pub(super) fn draw_agent_panel(
         return false;
     };
 
+    let is_session = matches!(
+        selected,
+        AgentEntry::Interactive(_) | AgentEntry::Terminal(_)
+    );
     let shown = match selected {
-        AgentEntry::Interactive(idx) => {
-            let shown = draw_focused_interactive_panel(frame, area, app, *idx);
-            crate::tui::app::dialog::quick_menu::draw_quick_tiles(frame, area, app, theme);
-            shown
-        }
-        AgentEntry::Terminal(idx) => {
-            let shown = draw_focused_terminal_panel(frame, area, app, *idx);
-            crate::tui::app::dialog::quick_menu::draw_quick_tiles(frame, area, app, theme);
-            shown
-        }
+        AgentEntry::Interactive(idx) => draw_focused_interactive_panel(frame, area, app, *idx),
+        AgentEntry::Terminal(idx) => draw_focused_terminal_panel(frame, area, app, *idx),
         AgentEntry::Agent(agent) => {
             draw_background_agent_panel(frame, area, agent, app, theme);
             true
@@ -184,6 +180,9 @@ pub(super) fn draw_agent_panel(
             theme,
             ratatui::layout::Rect::new(x, area.y, 3, 1),
         );
+    }
+    if is_session {
+        crate::tui::app::dialog::quick_menu::draw_quick_tiles(frame, area, app, theme);
     }
     shown
 }
@@ -356,6 +355,7 @@ pub(super) fn draw_terminal_warp_mode(
         );
     }
     draw_warp_input_box(frame, input_area, app, idx);
+    app.warp_input_rect = Some(input_area);
     app.last_panel_inner = (pty_area.width, pty_area.height);
     app.last_panel_x = pty_area.x;
     app.last_panel_y = pty_area.y;

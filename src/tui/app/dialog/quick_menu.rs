@@ -28,6 +28,13 @@ pub struct QuickMenu {
     pub selected: usize,
 }
 
+/// Which ready-prompt tile currently has the mouse pointer over it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum QuickHover {
+    Item(usize),
+    Overflow,
+}
+
 /// One tile hit box from the last frame: `index` is the set index, or
 /// `None` for the `+N` overflow tile (which opens the F5 menu).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -121,6 +128,7 @@ impl App {
     /// hinted action retires its hint.
     pub fn open_quick_menu(&mut self) {
         crate::tui::hints::dismiss_hint(self, "prompt_menu");
+        self.quick_tab_hover = None;
         self.open_quick_menu_items();
         self.quick_menu_rect = None;
     }
@@ -131,6 +139,7 @@ impl App {
     /// click works with no menu open.
     pub fn choose_quick_item(&mut self, index: usize) {
         crate::tui::hints::dismiss_hint(self, "prompt_menu");
+        self.quick_tab_hover = None;
         if self.quick_menu.is_none() {
             self.open_quick_menu_items();
         }
@@ -212,6 +221,7 @@ pub fn handle_quick_menu_key(app: &mut App, code: KeyCode) -> Result<()> {
 /// Returns true when the event was consumed.
 pub fn handle_quick_menu_mouse(app: &mut App, mouse: &MouseEvent) -> bool {
     if app.quick_menu.is_some() {
+        app.quick_tab_hover = None;
         if matches!(mouse.kind, MouseEventKind::Down(MouseButton::Left)) {
             if let Some(index) = menu_row_at(app, mouse.row) {
                 app.choose_quick_item(index);
@@ -219,7 +229,8 @@ pub fn handle_quick_menu_mouse(app: &mut App, mouse: &MouseEvent) -> bool {
         }
         return true;
     }
-    if !matches!(mouse.kind, MouseEventKind::Down(MouseButton::Left)) {
+    if app.hub_open {
+        app.quick_tab_hover = None;
         return false;
     }
     let hit = app
@@ -227,16 +238,31 @@ pub fn handle_quick_menu_mouse(app: &mut App, mouse: &MouseEvent) -> bool {
         .iter()
         .find(|hit| mouse.row == hit.row && mouse.column >= hit.x0 && mouse.column < hit.x1)
         .copied();
-    match hit {
-        Some(QuickTabHit { index: Some(i), .. }) => {
-            app.choose_quick_item(i);
-            true
+    match mouse.kind {
+        MouseEventKind::Moved => {
+            app.quick_tab_hover = hit.map(|h| match h.index {
+                Some(i) => QuickHover::Item(i),
+                None => QuickHover::Overflow,
+            });
+            if app.quick_tab_hover.is_some() {
+                app.hovered_row = None;
+                true
+            } else {
+                false
+            }
         }
-        Some(QuickTabHit { index: None, .. }) => {
-            app.open_quick_menu();
-            true
-        }
-        None => false,
+        MouseEventKind::Down(MouseButton::Left) => match hit {
+            Some(QuickTabHit { index: Some(i), .. }) => {
+                app.choose_quick_item(i);
+                true
+            }
+            Some(QuickTabHit { index: None, .. }) => {
+                app.open_quick_menu();
+                true
+            }
+            None => false,
+        },
+        _ => false,
     }
 }
 
@@ -293,6 +319,9 @@ pub fn draw_quick_tiles(frame: &mut Frame, outer_area: Rect, app: &mut App, them
         });
     }
     app.quick_tab_click_map = hits;
+    if !app.hub_open && app.quick_menu.is_none() {
+        super::quick_hover::draw_quick_hover(frame, app, &items, theme);
+    }
 }
 
 /// F5 menu dialog: every set item by number (1–9), name and one-line
@@ -427,6 +456,7 @@ mod tests {
     fn prompt_item(name: &str) -> QuickItem {
         QuickItem::Prompt {
             name: name.to_string(),
+            description: "b".to_string(),
             body: "b".to_string(),
         }
     }
@@ -662,9 +692,9 @@ mod tests {
         attach_cat_session(&mut app);
         app.open_quick_menu();
         let items = app.quick_menu.as_ref().unwrap().items.clone();
-        // Builder + 5 builtins + 5 user files, extras sorted after builtins.
-        assert_eq!(items.len(), 11);
-        assert_eq!(items[9].name(), "m3");
+        // Builder + 7 builtins + 5 user files, extras sorted after builtins.
+        assert_eq!(items.len(), 13);
+        assert_eq!(items[9].name(), "m1");
         // Digits stop at item 9: nothing selects the 10th item directly.
         assert_eq!(digit_index('9', items.len()), Some(8));
         for _ in 0..9 {
@@ -753,6 +783,7 @@ mod tests {
             QuickItem::Builder,
             QuickItem::Prompt {
                 name: "x".to_string(),
+                description: "desc".to_string(),
                 body: "exact body".to_string(),
             },
         ];

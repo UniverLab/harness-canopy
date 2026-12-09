@@ -468,6 +468,11 @@ pub struct App {
     /// Tab-strip hit boxes from the last frame: the set index, or `None`
     /// for the `+N` overflow badge (which opens the F5 menu).
     pub(crate) quick_tab_click_map: Vec<super::dialog::quick_menu::QuickTabHit>,
+    /// Currently hovered ready-prompt tile (`None` when pointer is elsewhere).
+    pub(crate) quick_tab_hover: Option<super::dialog::quick_menu::QuickHover>,
+    /// Last-drawn warp input box rect for a terminal session (`None` when not
+    /// in warp mode), used to keep quick-tile hover tooltips clear of it.
+    pub(crate) warp_input_rect: Option<ratatui::layout::Rect>,
     /// Whether to send OS-level desktop notifications (agent done/failed).
     pub(crate) notifications_enabled: bool,
     /// CM52: the `[tui]` settings this app renders with (date/time formats,
