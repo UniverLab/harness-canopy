@@ -601,11 +601,13 @@ With an `awaiting_approval` graph selected in the **Automation → Graphs**
 list, `a` opens the **Approval Review** modal with **Approve** focused and
 `R` opens it with **Reject** focused (`x` still resets). Inside the modal,
 `↑`/`↓`/`PageUp`/`PageDown` scroll the rendered summary prompt, `Tab` switches
-between `[Approve]` and `[Reject]`, typing edits the optional comment, `Enter`
-submits via the daemon, and `Esc` cancels without changing graph state. `U`
-opens the autorun scheduler for any live graph. The live graph view shows the
-same pending gate under the node detail — a `? Awaiting approval: <node>`
-line with the rendered prompt and artifact paths.
+between `[Approve]` and `[Reject]`, typing edits the optional comment (the
+input wraps by display width, grows up to 5 rows while keeping the prompt and
+buttons visible, and scrolls internally so the latest text and cursor stay in
+view), `Enter` submits via the daemon, and `Esc` cancels without changing graph
+state. `U` opens the autorun scheduler for any live graph. The live graph view
+shows the same pending gate under the node detail — a `? Awaiting approval:
+<node>` line with the rendered prompt and artifact paths.
 
 Wherever a spec is named — the live graph view and the node-tail waiting
 line — a spec with a type shows its code first
