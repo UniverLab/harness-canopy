@@ -46,8 +46,16 @@ pub fn draw_graph_approval_dialog(frame: &mut Frame, app: &App, theme: &Theme) {
         (dialog.artifacts.len().min(4) + 1) as u16
     };
     let header_h = u16::from(inner.height >= 8);
-    let comment_h = if inner.height >= 6 { 2 } else { 1 };
+    let wrapped = wrap_comment_lines(&dialog.comment, inner.width);
+    let label_h = u16::from(inner.height >= 6);
     let hint_h = u16::from(inner.height >= 7);
+    // Rows left for the comment input after every other section keeps its row.
+    let remaining_for_comment = inner
+        .height
+        .saturating_sub(header_h + artifacts_h + label_h + 1 + hint_h + 1);
+    let max_input_rows = remaining_for_comment.clamp(1, 5);
+    let input_rows = (wrapped.len().clamp(1, max_input_rows as usize)) as u16;
+    let comment_h = label_h + input_rows;
 
     let [header_area, prompt_area, artifacts_area, comment_area, buttons_area, hint_area] =
         Layout::vertical([
@@ -168,10 +176,45 @@ fn draw_artifacts(frame: &mut Frame, area: Rect, dialog: &GraphApprovalDialog, t
     frame.render_widget(Paragraph::new(lines), area);
 }
 
+/// Wrap `comment` into visual lines fitting `inner_width`.
+///
+/// `content_width` leaves 2 columns for the `"▸ "` / `"  "` prefix and
+/// reserves 1 more column for the trailing `"▏"` cursor so a full line
+/// wraps instead of clipping at the right border.
+fn wrap_comment_lines(comment: &str, inner_width: u16) -> Vec<String> {
+    use unicode_width::UnicodeWidthChar;
+    let content_width = usize::from(inner_width.saturating_sub(2).max(1));
+    let usable = content_width.saturating_sub(1).max(1);
+    if comment.is_empty() {
+        return vec![String::new()];
+    }
+    let mut lines: Vec<String> = Vec::new();
+    let mut current = String::new();
+    let mut current_width = 0usize;
+    for c in comment.chars() {
+        if c == '\n' {
+            lines.push(std::mem::take(&mut current));
+            current_width = 0;
+            continue;
+        }
+        let w = c.width().unwrap_or(0);
+        if current_width + w > usable && !current.is_empty() {
+            lines.push(std::mem::take(&mut current));
+            current_width = 0;
+        }
+        current.push(c);
+        current_width += w;
+    }
+    lines.push(current);
+    lines
+}
+
 fn draw_comment(frame: &mut Frame, area: Rect, dialog: &GraphApprovalDialog, theme: &Theme) {
-    if area.height >= 2 {
+    let label_h = u16::from(area.height >= 2);
+    let input_rows = area.height.saturating_sub(label_h).max(1);
+    if label_h == 1 {
         let label_area = Rect::new(area.x, area.y, area.width, 1);
-        let input_area = Rect::new(area.x, area.y + 1, area.width, 1);
+        let input_area = Rect::new(area.x, area.y + 1, area.width, input_rows);
         frame.render_widget(
             Paragraph::new(Line::from(Span::styled(
                 "Comment (optional):",
@@ -179,23 +222,44 @@ fn draw_comment(frame: &mut Frame, area: Rect, dialog: &GraphApprovalDialog, the
             ))),
             label_area,
         );
-        draw_comment_input(frame, input_area, dialog, theme);
+        draw_comment_input(frame, input_area, dialog, theme, input_rows);
     } else {
-        draw_comment_input(frame, area, dialog, theme);
+        draw_comment_input(frame, area, dialog, theme, input_rows);
     }
 }
 
-fn draw_comment_input(frame: &mut Frame, area: Rect, dialog: &GraphApprovalDialog, theme: &Theme) {
-    let line = Line::from(vec![
-        Span::styled("▸ ", Style::default().fg(theme.header_color)),
-        Span::styled(
-            dialog.comment.as_str(),
-            Style::default().fg(theme.text_primary),
-        ),
-        Span::styled("▏", Style::default().fg(theme.header_color)),
-    ]);
+fn draw_comment_input(
+    frame: &mut Frame,
+    area: Rect,
+    dialog: &GraphApprovalDialog,
+    theme: &Theme,
+    input_rows: u16,
+) {
+    if area.width == 0 || area.height == 0 {
+        return;
+    }
+    let wrapped = wrap_comment_lines(&dialog.comment, area.width);
+    let visible = input_rows.max(1) as usize;
+    let scroll = wrapped.len().saturating_sub(visible);
+    let lines: Vec<Line<'static>> = wrapped
+        .iter()
+        .enumerate()
+        .skip(scroll)
+        .take(visible)
+        .map(|(idx, text)| {
+            let prefix = if idx == 0 { "▸ " } else { "  " };
+            let mut spans = vec![
+                Span::styled(prefix, Style::default().fg(theme.header_color)),
+                Span::styled(text.clone(), Style::default().fg(theme.text_primary)),
+            ];
+            if idx + 1 == wrapped.len() {
+                spans.push(Span::styled("▏", Style::default().fg(theme.header_color)));
+            }
+            Line::from(spans)
+        })
+        .collect();
     frame.render_widget(
-        Paragraph::new(line).style(Style::default().bg(theme.field_bg_focused)),
+        Paragraph::new(lines).style(Style::default().bg(theme.field_bg_focused)),
         area,
     );
 }
@@ -321,6 +385,82 @@ mod tests {
 
         let text = buffer_text(&terminal);
         assert!(!text.contains("Artifacts:"), "{text}");
+    }
+
+    #[test]
+    fn comment_wraps_and_grows() {
+        let (mut app, _dir) = test_app();
+        let mut dialog = sample_dialog(Vec::new());
+        // ~2x the inner width at 90x26 so it must wrap onto several lines.
+        dialog.comment =
+            "ship it ship it ship it ship it ship it ship it ship it ship it ship it ship it end"
+                .to_string();
+        app.graph_approval_dialog = Some(dialog);
+
+        let theme = Theme::classic();
+        let backend = TestBackend::new(90, 26);
+        let mut terminal = Terminal::new(backend).unwrap();
+        terminal
+            .draw(|frame| draw_graph_approval_dialog(frame, &app, &theme))
+            .unwrap();
+
+        let text = buffer_text(&terminal);
+        assert!(text.contains("Comment (optional):"), "{text}");
+        assert!(text.contains("▏"), "{text}");
+        // Wrapped: the tail of the comment stays visible with the cursor.
+        assert!(text.contains("end"), "{text}");
+        // More than one visual comment row: first chars and tail on rows.
+        assert!(text.contains("ship it"), "{text}");
+        let wrapped = wrap_comment_lines(
+            "ship it ship it ship it ship it ship it ship it ship it ship it ship it ship it end",
+            60,
+        );
+        assert!(wrapped.len() > 1, "{wrapped:?}");
+    }
+
+    #[test]
+    fn comment_caps_at_five_rows_and_scrolls() {
+        let (mut app, _dir) = test_app();
+        let mut dialog = sample_dialog(Vec::new());
+        // Long comment: wraps well past 5 visual lines at 90x26 inner width.
+        dialog.comment = format!("HEADMARKER {} tail-end", "filler-word ".repeat(50));
+        app.graph_approval_dialog = Some(dialog);
+
+        let theme = Theme::classic();
+        let backend = TestBackend::new(90, 26);
+        let mut terminal = Terminal::new(backend).unwrap();
+        terminal
+            .draw(|frame| draw_graph_approval_dialog(frame, &app, &theme))
+            .unwrap();
+
+        let text = buffer_text(&terminal);
+        // Buttons and prompt stay visible despite the cap.
+        assert!(text.contains("[Approve]"), "{text}");
+        assert!(text.contains("[Reject]"), "{text}");
+        assert!(text.contains("All 42 checks passed."), "{text}");
+        // Scrolled: the head is off-screen, the tail and cursor visible.
+        assert!(!text.contains("HEADMARKER"), "{text}");
+        assert!(text.contains("tail-end"), "{text}");
+        assert!(text.contains("▏"), "{text}");
+    }
+
+    #[test]
+    fn long_comment_narrow_terminal_no_panic() {
+        let (mut app, _dir) = test_app();
+        let mut dialog = sample_dialog(Vec::new());
+        dialog.comment = "abcdefghij ".repeat(30).trim_end().to_string() + " tail-zz";
+        app.graph_approval_dialog = Some(dialog);
+
+        let theme = Theme::classic();
+        let backend = TestBackend::new(40, 16);
+        let mut terminal = Terminal::new(backend).unwrap();
+        terminal
+            .draw(|frame| draw_graph_approval_dialog(frame, &app, &theme))
+            .unwrap();
+
+        let text = buffer_text(&terminal);
+        assert!(text.contains("tail-zz"), "{text}");
+        assert!(text.contains("▏"), "{text}");
     }
 
     #[test]
