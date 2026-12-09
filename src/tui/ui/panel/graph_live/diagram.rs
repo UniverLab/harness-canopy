@@ -11,27 +11,26 @@ use ratatui::style::Style;
 use ratatui::text::{Line, Span};
 
 use super::lines::{
-    collapse_edges, collapse_key, collapse_nodes, ensemble_box_lines, ensemble_index,
-    find_entry_key, fit_row, is_collapsed_highlighted, node_box_lines, Collapsed, GraphLinesResult,
+    collapse_edges, collapse_key, collapse_nodes, condition_label, ensemble_box_lines,
+    ensemble_index, find_entry_key, fit_row, is_collapsed_highlighted, node_box_lines, Collapsed,
+    GraphLinesResult,
 };
 use crate::domain::graphs::{GraphEdgeCondition, GraphRunStatus};
 use crate::tui::app::graph_live_state::GraphLiveState;
 use crate::tui::ui::theme::Theme;
 
 mod compose;
+mod connectors;
 use compose::compose_canvas;
 pub(super) use compose::legend_line;
+use connectors::{connector_char, draw_connectors, EdgePath, DIR_ARROW};
+#[cfg(test)]
+use connectors::{route_long_edge, DIR_DOWN, DIR_LEFT, DIR_RIGHT, DIR_UP};
 
 const COL_GAP: usize = 2;
-const CONNECTOR_ROWS: usize = 2;
+const CONNECTOR_ROWS: usize = 3;
 const MAX_DIAGRAM_BOXES: usize = 40;
 const MIN_DIAGRAM_WIDTH: u16 = 20;
-
-const DIR_UP: u8 = 1 << 0;
-const DIR_DOWN: u8 = 1 << 1;
-const DIR_LEFT: u8 = 1 << 2;
-const DIR_RIGHT: u8 = 1 << 3;
-const DIR_ARROW: u8 = 1 << 4;
 
 pub(super) struct DiagramAnim<'a> {
     pub running_node_id: Option<&'a str>,
@@ -39,7 +38,7 @@ pub(super) struct DiagramAnim<'a> {
 }
 
 struct DfsAnalysis {
-    non_back_edges: HashMap<String, Vec<String>>,
+    non_back_edges: HashMap<String, Vec<(String, Option<String>)>>,
     back_edges_by_target: HashMap<String, Vec<String>>,
     dfs_order: HashMap<String, usize>,
 }
@@ -50,8 +49,6 @@ pub(super) struct PlacedBox {
     y: usize,
     lines: Vec<Line<'static>>,
 }
-
-pub(super) type EdgePath = ((String, String), Vec<(usize, usize)>);
 
 struct RankLayout {
     placed: Vec<PlacedBox>,
@@ -234,7 +231,7 @@ fn dfs_walk(
     analysis.dfs_order.insert(key.to_string(), next_idx);
 
     if let Some(adj) = edges.get(key) {
-        for (target, _) in adj {
+        for (target, condition) in adj {
             if on_stack.contains(target.as_str()) {
                 let back_list = analysis
                     .back_edges_by_target
@@ -244,9 +241,12 @@ fn dfs_walk(
                     back_list.push(key.to_string());
                 }
             } else {
+                let label = condition_label(condition);
                 let fwd_list = analysis.non_back_edges.entry(key.to_string()).or_default();
-                if !fwd_list.iter().any(|t| t == target) {
-                    fwd_list.push(target.clone());
+                match fwd_list.iter().position(|(t, _)| t == target) {
+                    None => fwd_list.push((target.clone(), label)),
+                    Some(pos) if fwd_list[pos].1.is_none() => fwd_list[pos].1 = label,
+                    Some(_) => {}
                 }
                 if !visited.contains(target.as_str()) {
                     dfs_walk(target, edges, visited, on_stack, analysis);
@@ -264,7 +264,7 @@ fn compute_ranks(
 ) -> Option<Vec<Vec<String>>> {
     let mut in_degree: HashMap<&str, usize> = nodes.keys().map(|k| (k.as_str(), 0)).collect();
     for targets in analysis.non_back_edges.values() {
-        for target in targets {
+        for (target, _) in targets {
             if let Some(deg) = in_degree.get_mut(target.as_str()) {
                 *deg += 1;
             }
@@ -296,7 +296,7 @@ fn compute_ranks(
         let Some(targets) = analysis.non_back_edges.get(&u) else {
             continue;
         };
-        for v in targets {
+        for (v, _) in targets {
             let entry = rank.entry(v.clone()).or_insert(0);
             *entry = (*entry).max(u_rank + 1);
             let Some(deg) = in_degree.get_mut(v.as_str()) else {
@@ -321,7 +321,7 @@ fn compute_ranks(
     while let Some(u) = bfs_queue.pop_front() {
         ranks[rank[&u]].push(u.clone());
         if let Some(targets) = analysis.non_back_edges.get(&u) {
-            for v in targets {
+            for (v, _) in targets {
                 if bfs_visited.insert(v.clone()) {
                     bfs_queue.push_back(v.clone());
                 }
@@ -478,152 +478,6 @@ fn build_box_lines(
     }
 
     lines
-}
-
-fn draw_connectors(
-    placed: &[PlacedBox],
-    non_back_edges: &HashMap<String, Vec<String>>,
-    width: usize,
-    total_height: usize,
-    box_width: usize,
-) -> (Vec<Vec<u8>>, Vec<EdgePath>) {
-    let mut grid = vec![vec![0u8; width]; total_height];
-    let mut edge_paths: Vec<EdgePath> = Vec::new();
-    let by_key: HashMap<&str, &PlacedBox> = placed.iter().map(|b| (b.key.as_str(), b)).collect();
-    let min_box_x = placed.iter().map(|b| b.x).min().unwrap_or(0);
-    let mut long_target_lanes: HashMap<&str, usize> = HashMap::new();
-
-    let mut rank_bottoms: HashMap<usize, usize> = HashMap::new();
-    for b in placed {
-        let bottom = b.y + b.lines.len();
-        let entry = rank_bottoms.entry(b.y).or_insert(0);
-        *entry = (*entry).max(bottom);
-    }
-
-    for a in placed {
-        let Some(targets) = non_back_edges.get(a.key.as_str()) else {
-            continue;
-        };
-        let Some(&rank_bottom) = rank_bottoms.get(&a.y) else {
-            continue;
-        };
-        let gap1_y = rank_bottom;
-        let gap2_y = rank_bottom + 1;
-        if gap2_y >= total_height {
-            continue;
-        }
-        let ax = a.x + box_width / 2;
-        let a_below_y = a.y + a.lines.len();
-
-        for target_key in targets {
-            let Some(b) = by_key.get(target_key.as_str()) else {
-                continue;
-            };
-            let bx = b.x + box_width / 2;
-            if b.y > 0 {
-                grid[b.y - 1][bx] = DIR_ARROW;
-            }
-            let mut path = Vec::new();
-
-            for (y, row) in grid.iter_mut().enumerate().take(gap1_y + 1).skip(a_below_y) {
-                row[ax] |= DIR_UP | DIR_DOWN;
-                path.push((ax, y));
-            }
-            if b.y > gap2_y + 1 {
-                let next_lane = long_target_lanes.len();
-                let lane = *long_target_lanes
-                    .entry(target_key.as_str())
-                    .or_insert(next_lane);
-                let gutter_x = min_box_x.saturating_sub(3 + lane * 2);
-                route_long_edge(&mut grid, &mut path, ax, bx, gutter_x, gap2_y, b.y - 1);
-            } else if ax == bx {
-                grid[gap2_y][ax] |= DIR_UP | DIR_DOWN;
-                path.push((ax, gap2_y));
-            } else {
-                let (min_x, max_x) = if ax < bx { (ax, bx) } else { (bx, ax) };
-                grid[gap2_y][ax] |= DIR_UP;
-                grid[gap2_y][bx] |= DIR_DOWN;
-                grid[gap2_y][min_x] |= DIR_RIGHT;
-                grid[gap2_y][max_x] |= DIR_LEFT;
-                for cell in &mut grid[gap2_y][(min_x + 1)..max_x] {
-                    *cell |= DIR_LEFT | DIR_RIGHT;
-                }
-                if ax < bx {
-                    path.extend((ax..=bx).map(|x| (x, gap2_y)));
-                } else {
-                    path.extend((bx..=ax).rev().map(|x| (x, gap2_y)));
-                }
-            }
-            edge_paths.push(((a.key.clone(), target_key.clone()), path));
-        }
-    }
-
-    (grid, edge_paths)
-}
-
-fn route_long_edge(
-    grid: &mut [Vec<u8>],
-    path: &mut Vec<(usize, usize)>,
-    ax: usize,
-    bx: usize,
-    gutter_x: usize,
-    gap_y: usize,
-    target_y: usize,
-) {
-    grid[gap_y][ax] |= DIR_UP;
-    add_horizontal_segment(grid, path, gap_y, ax, gutter_x);
-    grid[gap_y][gutter_x] |= DIR_DOWN;
-    for (y, row) in grid.iter_mut().enumerate().take(target_y).skip(gap_y + 1) {
-        row[gutter_x] |= DIR_UP | DIR_DOWN;
-        path.push((gutter_x, y));
-    }
-    grid[target_y][gutter_x] |= DIR_UP;
-    add_horizontal_segment(grid, path, target_y, gutter_x, bx);
-    grid[target_y][bx] |= DIR_ARROW;
-}
-
-fn add_horizontal_segment(
-    grid: &mut [Vec<u8>],
-    path: &mut Vec<(usize, usize)>,
-    y: usize,
-    from: usize,
-    to: usize,
-) {
-    if from == to {
-        path.push((from, y));
-        return;
-    }
-    let (start, end) = if from <= to { (from, to) } else { (to, from) };
-    for (x, cell) in grid[y].iter_mut().enumerate().take(end + 1).skip(start) {
-        *cell |= if x == start {
-            DIR_RIGHT
-        } else if x == end {
-            DIR_LEFT
-        } else {
-            DIR_LEFT | DIR_RIGHT
-        };
-        path.push((x, y));
-    }
-}
-
-pub(super) fn connector_char(bits: u8) -> char {
-    if bits & DIR_ARROW != 0 {
-        return '▼';
-    }
-    match bits {
-        b if b == DIR_UP | DIR_DOWN => '│',
-        b if b == DIR_LEFT | DIR_RIGHT => '─',
-        b if b == DIR_DOWN | DIR_RIGHT => '┌',
-        b if b == DIR_DOWN | DIR_LEFT => '┐',
-        b if b == DIR_UP | DIR_RIGHT => '└',
-        b if b == DIR_UP | DIR_LEFT => '┘',
-        b if b == DIR_UP | DIR_DOWN | DIR_RIGHT => '├',
-        b if b == DIR_UP | DIR_DOWN | DIR_LEFT => '┤',
-        b if b == DIR_DOWN | DIR_LEFT | DIR_RIGHT => '┬',
-        b if b == DIR_UP | DIR_LEFT | DIR_RIGHT => '┴',
-        b if b == DIR_UP | DIR_DOWN | DIR_LEFT | DIR_RIGHT => '┼',
-        _ => ' ',
-    }
 }
 
 #[cfg(test)]

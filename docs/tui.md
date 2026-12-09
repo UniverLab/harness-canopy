@@ -244,7 +244,9 @@ in this dialog.
   `Esc` toggles between auto-follow and manual mode. Nodes are drawn as
   role-colored cards (16–44 columns wide to fit available panel width) in
   top-to-bottom horizontal ranks, joined by orthogonal connectors with
-  arrowheads; wide ranks wrap to additional rows. The spec strip, the `Graph`
+  separate gutter rails, dedicated arrival arrowheads, and color-coded
+  condition labels (`fail`, `error`, `always`, and route names) on non-`pass`
+  edges; wide ranks wrap to additional rows. The spec strip, the `Graph`
   heading, and a compact color legend (shown when the graph has nodes and the
   panel is at least 20 columns wide) stay pinned at the top while the diagram
   scrolls beneath them. Panels narrower than 20 columns and graphs

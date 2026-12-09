@@ -84,13 +84,13 @@ fn linear_three_nodes_renders_column_with_vertical_connectors() {
     )
     .expect("linear-3 should fit in 60 cols");
     let rows = line_strings(&res);
-    assert_eq!(rows.len(), 13);
+    assert_eq!(rows.len(), 15);
     assert!(rows[1].contains("a"));
     assert!(rows[3].contains('│'));
-    assert!(rows[4].contains('▼'));
-    assert!(rows[6].contains("b"));
-    assert!(rows[9].contains('▼'));
-    assert!(rows[11].contains("c"));
+    assert!(rows[5].contains('▼'));
+    assert!(rows[7].contains("b"));
+    assert!(rows[11].contains('▼'));
+    assert!(rows[13].contains("c"));
 }
 
 #[test]
@@ -116,14 +116,14 @@ fn diamond_renders_side_by_side_and_fan_connectors() {
     )
     .expect("diamond should fit in 80 cols");
     let rows = line_strings(&res);
-    // Rank 0 (0..3), gap (3..5), Rank 1 (5..8), gap (8..10), Rank 2 (10..13)
-    assert_eq!(rows.len(), 13);
+    // Rank 0 (0..3), gap (3..6), Rank 1 (6..9), gap (9..12), Rank 2 (12..15)
+    assert_eq!(rows.len(), 15);
     assert!(rows[3].contains('│'));
     assert!(rows[4].contains('┴'));
-    assert!(rows[4].contains('▼'));
-    assert!(rows[6].contains("b") && rows[6].contains("c"));
-    assert!(rows[9].contains('▼'));
-    assert!(rows[11].contains("d"));
+    assert!(rows[5].contains('▼'));
+    assert!(rows[7].contains("b") && rows[7].contains("c"));
+    assert!(rows[11].contains('▼'));
+    assert!(rows[13].contains("d"));
 }
 
 #[test]
@@ -177,13 +177,13 @@ fn ensemble_between_two_nodes_renders_collapsed_box() {
     )
     .expect("ensemble between nodes should render");
     let rows = line_strings(&res);
-    // start (3) + gap (2) + ensemble (5: top, header, summary, 1 active, bottom) + gap (2) + end (3) = 15
-    assert_eq!(rows.len(), 15);
-    assert!(rows[6].contains("Rev"));
-    assert!(rows[6].contains("[ensemble]"));
-    assert!(rows[7].contains("parallel · 2"));
-    assert!(!rows[7].contains("r1"));
-    assert!(rows[8].contains("r2 [running]"));
+    // start (3) + gap (3) + ensemble (5: top, header, summary, 1 active, bottom) + gap (3) + end (3) = 17
+    assert_eq!(rows.len(), 17);
+    assert!(rows[7].contains("Rev"));
+    assert!(rows[7].contains("[ensemble]"));
+    assert!(rows[8].contains("parallel · 2"));
+    assert!(!rows[8].contains("r1"));
+    assert!(rows[9].contains("r2 [running]"));
 }
 
 #[test]
@@ -207,11 +207,11 @@ fn retry_cycle_adds_back_edge_row_without_extra_connector() {
     )
     .expect("retry cycle should render");
     let rows = line_strings(&res);
-    // impl (4 rows) + gap (2) + check (3) = 9
-    assert_eq!(rows.len(), 9);
+    // impl (4 rows) + gap (3) + check (3) = 10
+    assert_eq!(rows.len(), 10);
     assert!(rows[2].contains("↺ check"));
     assert!(rows[4].contains('│'));
-    assert!(rows[5].contains('▼'));
+    assert!(rows[6].contains('▼'));
 }
 
 #[test]
@@ -306,7 +306,7 @@ fn highlight_offset_and_span_match_placed_box() {
         },
     )
     .unwrap();
-    assert_eq!(res_b.highlighted_offset, Some(6));
+    assert_eq!(res_b.highlighted_offset, Some(7));
     assert_eq!(res_b.highlighted_span, Some(3));
 }
 
@@ -564,15 +564,17 @@ fn wide_panel_long_edge_routes_adjacent_to_min_box_x_with_clean_bottom_corner() 
     .expect("wide skip-level diagram should render");
     let rows = line_strings(&result);
     // Single column at area_width = 120: box_width = 44, min_box_x = (120 - 44) / 2 = 38.
-    // Lane 0 gutter_x = 38 - 3 = 35; center ax = bx = 38 + 22 = 60.
+    // Lane 0 gutter_x = 38 - 4 = 34; center ax = bx = 38 + 22 = 60.
+    // c also has the adjacent b->c edge, so the long arrival shifts to 58.
     assert!(
         rows.iter().all(|row| row.starts_with(' ')),
         "expected column 0 to stay unused on wide panel: {rows:#?}"
     );
-    assert_eq!(rows[4].chars().nth(35), Some('┌'));
-    assert_eq!(rows[6].chars().nth(35), Some('│'));
-    assert_eq!(rows[9].chars().nth(35), Some('└'));
-    assert_eq!(rows[9].chars().nth(60), Some('▼'));
+    assert_eq!(rows[3].chars().nth(34), Some('┌'));
+    assert_eq!(rows[6].chars().nth(34), Some('│'));
+    assert_eq!(rows[11].chars().nth(34), Some('└'));
+    assert_eq!(rows[11].chars().nth(58), Some('▼'));
+    assert_eq!(rows[11].chars().nth(60), Some('▼'));
     assert!(
         !rows.iter().any(|row| row.contains('├')),
         "long edge corner must render as └ rather than ├: {rows:#?}"
@@ -603,14 +605,187 @@ fn two_long_edges_targeting_distinct_nodes_use_distinct_gutter_lanes() {
     )
     .expect("multi-long-edge diagram should render");
     let rows = line_strings(&result);
-    // min_box_x = 38 => lane 0 (target c) at col 35, lane 1 (target d) at col 33.
+    // min_box_x = 38 => lane 0 (pair a->c) at col 34, lane 1 (pair a->d) at col 30.
     assert!(rows[6].starts_with(' '));
-    assert_eq!(rows[6].chars().nth(33), Some('│'));
-    assert_eq!(rows[6].chars().nth(34), Some(' '));
-    assert_eq!(rows[6].chars().nth(35), Some('│'));
-    assert_eq!(rows[9].chars().nth(33), Some('│'));
-    assert_eq!(rows[9].chars().nth(35), Some('└'));
-    assert_eq!(rows[14].chars().nth(33), Some('└'));
+    assert_eq!(rows[6].chars().nth(30), Some('│'));
+    assert_eq!(rows[6].chars().nth(34), Some('│'));
+    assert_eq!(rows[9].chars().nth(30), Some('│'));
+    assert_eq!(rows[9].chars().nth(34), Some('│'));
+    // (a->c) turns onto c's arrival row while (a->d) runs past it.
+    assert_eq!(rows[11].chars().nth(30), Some('│'));
+    assert_eq!(rows[11].chars().nth(34), Some('└'));
+    assert_eq!(rows[11].chars().nth(58), Some('▼'));
+    assert_eq!(rows[11].chars().nth(60), Some('▼'));
+    assert_eq!(rows[14].chars().nth(30), Some('│'));
+    assert_eq!(rows[17].chars().nth(30), Some('└'));
+    assert_eq!(rows[17].chars().nth(58), Some('▼'));
+    assert_eq!(rows[17].chars().nth(60), Some('▼'));
+}
+
+#[test]
+fn two_long_edges_from_consecutive_ranks_use_distinct_gutters() {
+    // T1: long edges (a->c) and (b->d) leave from consecutive ranks. Each
+    // gets its own gutter lane, and each departs on its own rank's gap1 row
+    // — above the next rank's `▼` arrival row.
+    let mut state = blank_state();
+    state.effective_nodes = vec![node("a", 0), node("b", 1), node("c", 2), node("d", 3)];
+    state.effective_edges = vec![
+        edge("e1", "a", "b", GraphEdgeCondition::Pass),
+        edge("e2", "b", "c", GraphEdgeCondition::Pass),
+        edge("e3", "c", "d", GraphEdgeCondition::Pass),
+        edge("e4", "a", "c", GraphEdgeCondition::Fail),
+        edge("e5", "b", "d", GraphEdgeCondition::Fail),
+    ];
+    let result = diagram_lines(
+        &state,
+        None,
+        false,
+        120,
+        &Theme::classic(),
+        &DiagramAnim {
+            running_node_id: None,
+            tick: None,
+        },
+    )
+    .expect("two-long-edge diagram should render");
+    let rows = line_strings(&result);
+    // Single column: box_width = 44, min_box_x = 38, ax = 60.
+    // (a->c) is lane 0 (gutter 34), (b->d) is lane 1 (gutter 30).
+    // a 0..3, gap 3..6, b 6..9, gap 9..12, c 12..15, gap 15..18, d 18..21.
+    assert_eq!(rows[3].chars().nth(34), Some('┌'));
+    assert_eq!(rows[9].chars().nth(30), Some('┌'));
+    // Both rails run side by side through the gap without merging.
+    assert_eq!(rows[10].chars().nth(30), Some('│'));
+    assert_eq!(rows[10].chars().nth(34), Some('│'));
+    // Each departure sits above the next rank's arrival row.
+    assert!(rows[5].contains('▼'));
+    assert!(rows[11].contains('▼'));
+}
+
+#[test]
+fn straight_and_long_edges_into_one_target_render_two_arrival_columns() {
+    // T2: c receives a straight-down edge (b->c) and a long edge (a->c).
+    // Its arrival row carries two distinct `▼` columns.
+    let mut state = blank_state();
+    state.effective_nodes = vec![node("a", 0), node("b", 1), node("c", 2)];
+    state.effective_edges = vec![
+        edge("e1", "a", "b", GraphEdgeCondition::Pass),
+        edge("e2", "b", "c", GraphEdgeCondition::Pass),
+        edge("e3", "a", "c", GraphEdgeCondition::Fail),
+    ];
+    let result = diagram_lines(
+        &state,
+        None,
+        false,
+        80,
+        &Theme::classic(),
+        &DiagramAnim {
+            running_node_id: None,
+            tick: None,
+        },
+    )
+    .expect("fan-in diagram should render");
+    let rows = line_strings(&result);
+    // Single column at width 80: box_width = 44, min_box_x = 18, ax = 40.
+    // a 0..3, gap 3..6, b 6..9, gap 9..12, c 12..15; arrival row is 11.
+    let arrival = &rows[11];
+    let cells: Vec<char> = arrival.chars().collect();
+    let arrows = cells.iter().filter(|&&c| c == '▼').count();
+    assert_eq!(arrows, 2, "expected two arrival columns: {rows:#?}");
+    let first = cells.iter().position(|&c| c == '▼').unwrap();
+    let last = cells.iter().rposition(|&c| c == '▼').unwrap();
+    assert_eq!((first, last), (38, 40), "rows: {rows:#?}");
+}
+
+#[test]
+fn fail_and_route_edges_show_labels_while_pass_edges_do_not() {
+    // T3: non-pass conditions render their labels; pass edges emit none.
+    let mut state = blank_state();
+    let mut router = node("r", 0);
+    router.kind = GraphNodeKind::Router;
+    state.effective_nodes = vec![router, node("b", 1), node("c", 2), node("d", 3)];
+    state.effective_edges = vec![
+        edge(
+            "e1",
+            "r",
+            "b",
+            GraphEdgeCondition::Route("quick".to_string()),
+        ),
+        edge("e2", "r", "c", GraphEdgeCondition::Fail),
+        edge("e3", "b", "d", GraphEdgeCondition::Pass),
+        edge("e4", "c", "d", GraphEdgeCondition::Pass),
+    ];
+    let theme = Theme::classic();
+    let result = diagram_lines(
+        &state,
+        None,
+        false,
+        80,
+        &theme,
+        &DiagramAnim {
+            running_node_id: None,
+            tick: None,
+        },
+    )
+    .expect("labelled diamond should render");
+    let rows = line_strings(&result);
+    let routing_row = &rows[4];
+    assert!(
+        routing_row.contains("quick"),
+        "route label missing: {rows:#?}"
+    );
+    assert!(
+        routing_row.contains("fail"),
+        "fail label missing: {rows:#?}"
+    );
+    let fail_styled = result
+        .lines
+        .iter()
+        .flat_map(|line| &line.spans)
+        .any(|span| span.content == "f" && span.style.fg == Some(theme.status_fail));
+    assert!(fail_styled, "fail label must use status_fail");
+    let route_styled = result
+        .lines
+        .iter()
+        .flat_map(|line| &line.spans)
+        .any(|span| span.content == "q" && span.style.fg == Some(theme.kind_router));
+    assert!(route_styled, "route label must use kind_router");
+
+    let mut plain = blank_state();
+    plain.effective_nodes = vec![node("a", 0), node("b", 1), node("c", 2)];
+    plain.effective_edges = vec![
+        edge("e1", "a", "b", GraphEdgeCondition::Pass),
+        edge("e2", "b", "c", GraphEdgeCondition::Pass),
+    ];
+    let plain_result = diagram_lines(
+        &plain,
+        None,
+        false,
+        80,
+        &theme,
+        &DiagramAnim {
+            running_node_id: None,
+            tick: None,
+        },
+    )
+    .expect("pass-only diagram should render");
+    let plain_rows = line_strings(&plain_result);
+    assert!(
+        !plain_rows.iter().any(|row| row.contains("fail")),
+        "pass edges must not emit labels: {plain_rows:#?}"
+    );
+    assert!(
+        !plain_rows.iter().any(|row| row.contains("always")),
+        "pass edges must not emit labels: {plain_rows:#?}"
+    );
+    assert!(
+        !plain_result
+            .lines
+            .iter()
+            .flat_map(|line| &line.spans)
+            .any(|span| span.style.fg == Some(theme.status_fail)),
+        "pass-only diagram must not use status_fail"
+    );
 }
 
 #[test]
@@ -632,4 +807,197 @@ fn route_long_edge_handles_gutter_equal_to_endpoint_without_stray_horizontal_bit
     assert_eq!(connector_char(grid_bx[1][2]), '┌');
     assert_eq!(grid_bx[4][2], DIR_UP | DIR_ARROW);
     assert_eq!(connector_char(grid_bx[4][2]), '▼');
+}
+
+#[test]
+fn error_and_always_edges_use_interrupted_and_dim_styles() {
+    let mut state = blank_state();
+    state.effective_nodes = vec![node("a", 0), node("b", 1), node("c", 2), node("d", 3)];
+    state.effective_edges = vec![
+        edge("e1", "a", "b", GraphEdgeCondition::Error),
+        edge("e2", "a", "c", GraphEdgeCondition::Always),
+        edge("e3", "b", "d", GraphEdgeCondition::Pass),
+        edge("e4", "c", "d", GraphEdgeCondition::Pass),
+    ];
+    let theme = Theme::classic();
+    let result = diagram_lines(
+        &state,
+        None,
+        false,
+        80,
+        &theme,
+        &DiagramAnim {
+            running_node_id: None,
+            tick: None,
+        },
+    )
+    .expect("error/always diamond should render");
+    let rows = line_strings(&result);
+    assert!(rows[4].contains("error"), "error label missing: {rows:#?}");
+    assert!(
+        rows[4].contains("always"),
+        "always label missing: {rows:#?}"
+    );
+    let error_styled = result.lines[4]
+        .spans
+        .iter()
+        .any(|span| span.content == "e" && span.style.fg == Some(theme.status_interrupted));
+    assert!(error_styled, "error label must use status_interrupted");
+    let always_styled = result.lines[4]
+        .spans
+        .iter()
+        .any(|span| span.content == "a" && span.style.fg == Some(theme.dim_text));
+    assert!(always_styled, "always label must use dim_text");
+}
+
+#[test]
+fn collapsed_duplicate_edges_preserve_first_non_pass_label() {
+    let mut state = blank_state();
+    state.effective_nodes = vec![node("a", 0), node("b", 1)];
+    state.effective_edges = vec![
+        edge("e1", "a", "b", GraphEdgeCondition::Pass),
+        edge("e2", "a", "b", GraphEdgeCondition::Fail),
+        edge("e3", "a", "b", GraphEdgeCondition::Error),
+    ];
+    let theme = Theme::classic();
+    let result = diagram_lines(
+        &state,
+        None,
+        false,
+        60,
+        &theme,
+        &DiagramAnim {
+            running_node_id: None,
+            tick: None,
+        },
+    )
+    .expect("duplicate-edge graph should render");
+    let rows = line_strings(&result);
+    assert!(
+        rows[4].contains("fail"),
+        "expected first non-Pass label 'fail': {rows:#?}"
+    );
+    assert!(
+        !rows[4].contains("error"),
+        "subsequent non-Pass label must not override first: {rows:#?}"
+    );
+}
+
+#[test]
+fn long_edge_only_source_and_multiple_labels_render_cleanly() {
+    let mut solo_long = blank_state();
+    solo_long.effective_nodes = vec![node("root", 0), node("a", 1), node("b", 2), node("c", 3)];
+    solo_long.effective_edges = vec![
+        edge("e1", "root", "b", GraphEdgeCondition::Pass),
+        edge("e2", "b", "c", GraphEdgeCondition::Pass),
+        edge("e3", "a", "c", GraphEdgeCondition::Fail),
+    ];
+    let solo_res = diagram_lines(
+        &solo_long,
+        None,
+        false,
+        120,
+        &Theme::classic(),
+        &DiagramAnim {
+            running_node_id: None,
+            tick: None,
+        },
+    )
+    .expect("solo long-edge source should render");
+    let solo_rows = line_strings(&solo_res);
+    // Node `a` is in rank 0 alongside `root` and has only a long edge to `c`.
+    // Its departure corner on gap1 (row 3) must be `┘` rather than `┤`.
+    assert!(
+        solo_rows[3].contains('┘') && !solo_rows[3].contains('┤'),
+        "solo long-edge departure should render ┘: {solo_rows:#?}"
+    );
+
+    let mut two_labels = blank_state();
+    two_labels.effective_nodes = vec![node("a", 0), node("b", 1), node("c", 2), node("d", 3)];
+    two_labels.effective_edges = vec![
+        edge("e1", "a", "b", GraphEdgeCondition::Pass),
+        edge("e2", "b", "c", GraphEdgeCondition::Pass),
+        edge("e3", "c", "d", GraphEdgeCondition::Pass),
+        edge("e4", "a", "c", GraphEdgeCondition::Fail),
+        edge("e5", "a", "d", GraphEdgeCondition::Error),
+    ];
+    let two_res = diagram_lines(
+        &two_labels,
+        None,
+        false,
+        120,
+        &Theme::classic(),
+        &DiagramAnim {
+            running_node_id: None,
+            tick: None,
+        },
+    )
+    .expect("two long-edge labels should render");
+    let two_rows = line_strings(&two_res);
+    assert!(
+        two_rows[3].contains("fail") && two_rows[3].contains("error"),
+        "both long-edge labels must remain visible on departure row: {two_rows:#?}"
+    );
+}
+
+#[test]
+fn active_edge_preserves_condition_label_and_pulse() {
+    let mut state = blank_state();
+    let mut router = node("r", 0);
+    router.kind = GraphNodeKind::Router;
+    state.effective_nodes = vec![router, node("b", 1), node("c", 2), node("d", 3)];
+    state.effective_edges = vec![
+        edge(
+            "e1",
+            "r",
+            "b",
+            GraphEdgeCondition::Route("quick".to_string()),
+        ),
+        edge("e2", "r", "c", GraphEdgeCondition::Fail),
+        edge("e3", "b", "d", GraphEdgeCondition::Pass),
+        edge("e4", "c", "d", GraphEdgeCondition::Pass),
+    ];
+    let theme = Theme::classic();
+    let static_active = diagram_lines(
+        &state,
+        Some("b"),
+        true,
+        80,
+        &theme,
+        &DiagramAnim {
+            running_node_id: Some("b"),
+            tick: None,
+        },
+    )
+    .expect("active labelled diagram should render");
+    let rows = line_strings(&static_active);
+    assert!(
+        rows[4].contains("quick"),
+        "active edge must not erase route label: {rows:#?}"
+    );
+    assert!(
+        static_active.lines[4]
+            .spans
+            .iter()
+            .any(|s| s.content == "q" && s.style.fg == Some(theme.kind_router)),
+        "active route label must keep kind_router color"
+    );
+
+    let pulsed = diagram_lines(
+        &state,
+        Some("b"),
+        true,
+        80,
+        &theme,
+        &DiagramAnim {
+            running_node_id: Some("b"),
+            tick: Some(0),
+        },
+    )
+    .expect("pulsed labelled diagram should render");
+    assert!(pulsed.anim_drawn);
+    assert!(
+        line_strings(&pulsed).iter().any(|r| r.contains('•')),
+        "animated pulse dot must still render on active edge"
+    );
 }

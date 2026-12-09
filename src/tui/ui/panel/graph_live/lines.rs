@@ -59,6 +59,20 @@ fn edge_condition_priority(condition: &GraphEdgeCondition) -> (u8, Option<String
     }
 }
 
+/// Short display label for a non-`Pass` edge condition: `Fail` renders as
+/// `"fail"`, `Error` as `"error"`, `Always` as `"always"`, and
+/// `Route(name)` as the route name itself. `Pass` produces `None` — pass
+/// edges carry no label.
+pub(super) fn condition_label(condition: &GraphEdgeCondition) -> Option<String> {
+    match condition {
+        GraphEdgeCondition::Pass => None,
+        GraphEdgeCondition::Fail => Some("fail".to_string()),
+        GraphEdgeCondition::Error => Some("error".to_string()),
+        GraphEdgeCondition::Always => Some("always".to_string()),
+        GraphEdgeCondition::Route(name) => Some(name.clone()),
+    }
+}
+
 /// Truncates `content` to at most `max_width` display columns (per
 /// `unicode-width`), appending `…` when it doesn't fit. Unlike
 /// `truncate_str`, this measures render columns rather than
@@ -437,11 +451,19 @@ pub(super) fn collapse_edges<'a>(
                 // self-graph: keep as edge but DFS will treat it as back-ref
             }
             let entry = collapsed_edges.entry(fk).or_default();
-            if !entry
-                .iter()
-                .any(|(ek, ec)| ek == &tk && ec == &edge.condition)
-            {
-                entry.push((tk, edge.condition.clone()));
+            // Dedupe by target key only: when several collapsed edges share
+            // the same `(from, to)` pair, the first non-`Pass` condition wins
+            // (a labelled entry replaces an earlier `Pass` one) so the
+            // surviving edge keeps its condition label.
+            match entry.iter().position(|(ek, _)| ek == &tk) {
+                None => entry.push((tk, edge.condition.clone())),
+                Some(pos) => {
+                    let existing_is_pass = matches!(entry[pos].1, GraphEdgeCondition::Pass);
+                    let incoming_is_pass = matches!(edge.condition, GraphEdgeCondition::Pass);
+                    if existing_is_pass && !incoming_is_pass {
+                        entry[pos].1 = edge.condition.clone();
+                    }
+                }
             }
         }
     }

@@ -116,7 +116,7 @@ fn active_path_cells(
     };
     let accent = theme.status_running;
     let dim = dim_accent(accent, theme.dim_text);
-    for ((from, to), path) in edge_paths {
+    for ((from, to, _), path) in edge_paths {
         if (to != rk && from != rk) || path.is_empty() {
             continue;
         }
@@ -143,11 +143,16 @@ fn push_plain_run(
     y: usize,
     mut x: usize,
     active: &HashMap<(usize, usize), (Option<char>, Color)>,
+    labels: &HashMap<(usize, usize), (char, Color)>,
     conn_style: Style,
     spans: &mut Vec<Span<'static>>,
 ) -> usize {
     let mut text = String::new();
-    while x < grid[y].len() && grid[y][x] != 0 && !active.contains_key(&(x, y)) {
+    while x < grid[y].len()
+        && grid[y][x] != 0
+        && !active.contains_key(&(x, y))
+        && !labels.contains_key(&(x, y))
+    {
         text.push(connector_char(grid[y][x]));
         x += 1;
     }
@@ -155,6 +160,85 @@ fn push_plain_run(
         spans.push(Span::styled(text, conn_style));
     }
     x
+}
+
+/// Style for an edge condition label: `fail` uses the failure color,
+/// `error` the interruption color, route names the router color, and
+/// `always` the dim color.
+fn label_style(label: &str, theme: &Theme) -> Color {
+    match label {
+        "fail" => theme.status_fail,
+        "error" => theme.status_interrupted,
+        "always" => theme.dim_text,
+        _ => theme.kind_router,
+    }
+}
+
+/// Cell positions for every non-`pass` edge label: adjacent-rank edges put
+/// their label on the gap2 routing row, long edges on the gap1 departure
+/// row, both starting at `min(ax, bx) + 1`. Cells holding a `▼` arrival
+/// arrow or covered by a box are skipped so labels never overwrite them.
+fn collect_edge_labels(
+    placed: &[PlacedBox],
+    edge_paths: &[super::EdgePath],
+    grid: &[Vec<u8>],
+    total_height: usize,
+    box_width: usize,
+    theme: &Theme,
+) -> HashMap<(usize, usize), (char, Color)> {
+    let mut out = HashMap::new();
+    let by_key: HashMap<&str, &PlacedBox> = placed.iter().map(|b| (b.key.as_str(), b)).collect();
+    let mut rank_bottoms: HashMap<usize, usize> = HashMap::new();
+    for b in placed {
+        let bottom = b.y + b.lines.len();
+        let entry = rank_bottoms.entry(b.y).or_insert(0);
+        *entry = (*entry).max(bottom);
+    }
+    for ((from, to, label), _) in edge_paths {
+        let Some(text) = label.as_deref() else {
+            continue;
+        };
+        let (Some(a), Some(b)) = (by_key.get(from.as_str()), by_key.get(to.as_str())) else {
+            continue;
+        };
+        let Some(&rank_bottom) = rank_bottoms.get(&a.y) else {
+            continue;
+        };
+        let gap1_y = rank_bottom;
+        let gap2_y = rank_bottom + 1;
+        let row = if b.y > gap2_y + 2 { gap1_y } else { gap2_y };
+        if row >= total_height || row >= grid.len() {
+            continue;
+        }
+        let ax = a.x + box_width / 2;
+        let bx = b.x + box_width / 2;
+        let base = ax.min(bx) + 1;
+        let len = text.chars().count();
+        let mut start = base;
+        while start < grid[row].len()
+            && (start..start + len).any(|c| {
+                c < grid[row].len()
+                    && (out.contains_key(&(c, row))
+                        || (c > base && out.contains_key(&(c - 1, row))))
+            })
+        {
+            start += 1;
+        }
+        let color = label_style(text, theme);
+        for (col, ch) in (start..).zip(text.chars()) {
+            if col >= grid[row].len() {
+                break;
+            }
+            let is_arrow = grid[row][col] & super::DIR_ARROW != 0;
+            let in_box = by_key.values().any(|p| {
+                row >= p.y && row < p.y + p.lines.len() && col >= p.x && col < p.x + box_width
+            });
+            if !is_arrow && !in_box && !out.contains_key(&(col, row)) {
+                out.insert((col, row), (ch, color));
+            }
+        }
+    }
+    out
 }
 pub(super) fn compose_canvas(
     placed: Vec<PlacedBox>,
@@ -169,6 +253,8 @@ pub(super) fn compose_canvas(
         total_height,
         box_width,
     } = layout;
+    let edge_labels =
+        collect_edge_labels(&placed, edge_paths, grid, total_height, box_width, theme);
     let mut row_boxes: Vec<Vec<(usize, Line<'static>)>> = vec![Vec::new(); total_height];
     for b in placed {
         let is_running = running_key == Some(b.key.as_str());
@@ -197,6 +283,7 @@ pub(super) fn compose_canvas(
     }
 
     let active = active_path_cells(edge_paths, running_key, tick, theme);
+    let labels = edge_labels;
     let conn_style = Style::default().fg(theme.dim_text);
     let mut out = Vec::with_capacity(total_height);
 
@@ -207,19 +294,25 @@ pub(super) fn compose_canvas(
         }
         let mut x = 0usize;
         while x < grid[y].len() {
-            if grid[y][x] == 0 {
+            if grid[y][x] == 0 && !labels.contains_key(&(x, y)) {
                 x += 1;
                 continue;
             }
             let start = x;
             let mut spans = Vec::new();
-            while x < grid[y].len() && grid[y][x] != 0 {
-                if let Some((ch, color)) = active.get(&(x, y)) {
-                    let glyph = ch.unwrap_or_else(|| connector_char(grid[y][x]));
+            while x < grid[y].len() && (grid[y][x] != 0 || labels.contains_key(&(x, y))) {
+                if let Some((Some(ch), color)) = active.get(&(x, y)) {
+                    spans.push(Span::styled(ch.to_string(), Style::default().fg(*color)));
+                    x += 1;
+                } else if let Some((ch, color)) = labels.get(&(x, y)) {
+                    spans.push(Span::styled(ch.to_string(), Style::default().fg(*color)));
+                    x += 1;
+                } else if let Some((_, color)) = active.get(&(x, y)) {
+                    let glyph = connector_char(grid[y][x]);
                     spans.push(Span::styled(glyph.to_string(), Style::default().fg(*color)));
                     x += 1;
                 } else {
-                    x = push_plain_run(grid, y, x, &active, conn_style, &mut spans);
+                    x = push_plain_run(grid, y, x, &active, &labels, conn_style, &mut spans);
                 }
             }
             items.push((start, x - start, spans));
