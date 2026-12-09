@@ -547,8 +547,9 @@ row: `/` filters, `n` creates, `e` edits and `F4` deletes.
   `~/.canopy/prompts/quick/` (named by file stem, sorted; a file whose
   stem matches a built-in overrides that built-in's description and
   body). User files may declare an optional `description:` line inside
-  `---` front-matter, or fall back to the first line of the body. `F5`
-  opens the same set as a menu dialog listing each name, number (1–9)
+  `---` front-matter (the front-matter block is stripped from the
+  inserted body), or fall back to the first non-empty line of the body.
+  `F5` opens the same set as a menu dialog listing each name, number (1–9)
   and one-line description: digits `1`–`9` choose directly, items 10+
   are reached with `↑`/`↓` + `Enter` (or a click), `Esc` closes. When
   there are more than 9 items or fewer rows than items the last tile is
