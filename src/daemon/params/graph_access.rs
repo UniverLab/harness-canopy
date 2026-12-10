@@ -418,3 +418,28 @@ pub struct GraphIdeaActionParams {
     /// Idea ID (full or unambiguous prefix within the graph).
     pub idea_id: String,
 }
+
+#[derive(Debug, Serialize, Deserialize, schemars::JsonSchema)]
+pub struct GraphCancelIdeaParams {
+    /// Graph ID.
+    pub graph_id: String,
+    /// Idea ID (full or unambiguous prefix within the graph).
+    pub idea_id: String,
+    /// Operator reason recorded on the skipped idea.
+    #[serde(default)]
+    pub reason: Option<String>,
+}
+
+#[derive(Debug, Serialize, Deserialize, schemars::JsonSchema)]
+pub struct GraphEditIdeaParams {
+    /// Graph ID.
+    pub graph_id: String,
+    /// Idea ID (full or unambiguous prefix within the graph).
+    pub idea_id: String,
+    /// Replacement idea text (must not be blank).
+    #[serde(default)]
+    pub idea: Option<String>,
+    /// Replacement short title.
+    #[serde(default)]
+    pub title: Option<String>,
+}

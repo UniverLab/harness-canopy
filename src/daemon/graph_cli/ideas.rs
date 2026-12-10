@@ -53,6 +53,28 @@ pub(crate) fn try_handle_graph_idea_action(
         } => {
             handle_graph_remove_idea(db, port_override, id_or_name, idea_id)?;
         }
+        GraphAction::CancelIdea {
+            id_or_name,
+            idea_id,
+            reason,
+        } => {
+            handle_graph_cancel_idea(db, port_override, id_or_name, idea_id, reason.as_deref())?;
+        }
+        GraphAction::EditIdea {
+            id_or_name,
+            idea_id,
+            idea,
+            title,
+        } => {
+            handle_graph_edit_idea(
+                db,
+                port_override,
+                id_or_name,
+                idea_id,
+                idea.as_deref(),
+                title.as_deref(),
+            )?;
+        }
         _ => return Ok(false),
     }
     Ok(true)
@@ -170,6 +192,52 @@ pub(crate) fn handle_graph_remove_idea(
     Ok(())
 }
 
+pub(crate) fn handle_graph_cancel_idea(
+    db: &Database,
+    port_override: Option<u16>,
+    id_or_name: &str,
+    idea_id: &str,
+    reason: Option<&str>,
+) -> Result<()> {
+    let graphs = db.list_graphs(None, true)?;
+    let lp = resolve_graph(&graphs, id_or_name)?;
+    let mut args = serde_json::json!({
+        "action": "cancel_idea",
+        "graph_id": lp.id,
+        "idea_id": idea_id,
+    });
+    if let Some(reason) = reason {
+        args["reason"] = serde_json::json!(reason);
+    }
+    println!("{}", call_tool(port_override, "graph_control", &args)?);
+    Ok(())
+}
+
+pub(crate) fn handle_graph_edit_idea(
+    db: &Database,
+    port_override: Option<u16>,
+    id_or_name: &str,
+    idea_id: &str,
+    idea: Option<&str>,
+    title: Option<&str>,
+) -> Result<()> {
+    let graphs = db.list_graphs(None, true)?;
+    let lp = resolve_graph(&graphs, id_or_name)?;
+    let mut args = serde_json::json!({
+        "action": "edit_idea",
+        "graph_id": lp.id,
+        "idea_id": idea_id,
+    });
+    if let Some(idea) = idea {
+        args["idea"] = serde_json::json!(idea);
+    }
+    if let Some(title) = title {
+        args["title"] = serde_json::json!(title);
+    }
+    println!("{}", call_tool(port_override, "graph_control", &args)?);
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
     use super::super::GraphAction;
@@ -230,6 +298,39 @@ mod tests {
             cli.action,
             GraphAction::RemoveIdea { id_or_name, idea_id }
                 if id_or_name == "graph-id" && idea_id == "idea-prefix"
+        ));
+
+        let cli = TestCli::try_parse_from([
+            "canopy",
+            "cancel-idea",
+            "graph-id",
+            "idea-prefix",
+            "--reason",
+            "new direction",
+        ])
+        .expect("cancel-idea parses");
+        assert!(matches!(
+            cli.action,
+            GraphAction::CancelIdea { id_or_name, idea_id, reason: Some(reason) }
+                if id_or_name == "graph-id" && idea_id == "idea-prefix" && reason == "new direction"
+        ));
+
+        let cli = TestCli::try_parse_from([
+            "canopy",
+            "edit-idea",
+            "graph-id",
+            "idea-prefix",
+            "--idea",
+            "new brief",
+            "--title",
+            "New title",
+        ])
+        .expect("edit-idea parses");
+        assert!(matches!(
+            cli.action,
+            GraphAction::EditIdea { id_or_name, idea_id, idea: Some(idea), title: Some(title) }
+                if id_or_name == "graph-id" && idea_id == "idea-prefix"
+                    && idea == "new brief" && title == "New title"
         ));
     }
 }

@@ -282,6 +282,30 @@ pub(crate) enum GraphAction {
         /// Idea ID (full or unambiguous prefix within the graph).
         idea_id: String,
     },
+    /// Cancel a running idea: interrupt its run and mark it skipped with the
+    /// operator's reason, so the queue moves on to the next pending idea.
+    CancelIdea {
+        /// Full graph id, an unambiguous id prefix, or the exact graph name.
+        id_or_name: String,
+        /// Idea ID (full or unambiguous prefix within the graph).
+        idea_id: String,
+        /// Operator reason recorded on the skipped idea.
+        #[arg(long)]
+        reason: Option<String>,
+    },
+    /// Edit a pending idea's text and/or title before it starts.
+    EditIdea {
+        /// Full graph id, an unambiguous id prefix, or the exact graph name.
+        id_or_name: String,
+        /// Idea ID (full or unambiguous prefix within the graph).
+        idea_id: String,
+        /// Replacement idea text (must not be blank).
+        #[arg(long)]
+        idea: Option<String>,
+        /// Replacement short title.
+        #[arg(long)]
+        title: Option<String>,
+    },
     /// List harness/model assignments across graphs or for one graph:
     /// agent nodes, ensemble members and agent hooks, with crew and
     /// availability when set. Read-only — no daemon required.
@@ -396,9 +420,9 @@ pub(crate) async fn handle_graph_action(
         GraphAction::Enqueue { .. }
         | GraphAction::Ideas { .. }
         | GraphAction::SkipIdea { .. }
-        | GraphAction::RemoveIdea { .. } => {
-            unreachable!("idea actions return before dispatch")
-        }
+        | GraphAction::RemoveIdea { .. }
+        | GraphAction::CancelIdea { .. }
+        | GraphAction::EditIdea { .. } => unreachable!("idea actions return before dispatch"),
         GraphAction::Crew {
             id_or_name,
             platform,

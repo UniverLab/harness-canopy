@@ -241,6 +241,8 @@ the idea text.
 | `graph` `ideas` | List the graph's ideas in FIFO order, optionally filtered by `status` |
 | `graph_control` `skip_idea` | Mark a pending idea skipped (refuses running or terminal ideas) |
 | `graph_control` `remove_idea` | Delete a non-running idea row (refuses running ideas) |
+| `graph_control` `cancel_idea` | Interrupt a running idea's run and mark it skipped with the operator's `reason` (refuses non-running ideas); the queue moves on to the next pending idea |
+| `graph_control` `edit_idea` | Edit a pending idea's text (`idea`) and/or `title` before it starts (refuses running or terminal ideas, and blank text) |
 
 Enqueueing decouples submission from execution: if the graph is already
 running, the idea stays queued (`started: false`) and the live dispatch
@@ -250,10 +252,17 @@ background draining without a manual reset; `auto_start: false` (or a
 `paused` graph) leaves the idea pending. A failed idea fails the graph and
 leaves the remaining pending ideas untouched; a paused graph keeps its
 running idea so resume continues the same item. `canopy graph enqueue`,
-`canopy graph ideas [--status] [--json]`, `canopy graph skip-idea` and
-`canopy graph remove-idea` expose the same operations on the CLI, and
-`canopy graph info` prints an `Idea queue` pending/running/completed/failed
-summary whenever the graph has queued ideas.
+`canopy graph ideas [--status] [--json]`, `canopy graph skip-idea`,
+`canopy graph remove-idea`, `canopy graph cancel-idea [--reason]` and
+`canopy graph edit-idea [--idea] [--title]` expose the same operations on
+the CLI, and `canopy graph info` prints an `Idea queue`
+pending/running/completed/failed summary whenever the graph has queued
+ideas. Cancelling is the way to change direction mid-run: it interrupts the
+running idea's node and skips the idea with the operator's reason, so the
+queue moves on to the next pending idea. Editing rewrites a pending idea's
+text and/or title before it starts. Resetting a graph that still has a
+`running` idea (for example after a pause) ends that idea as skipped and
+names it in the reply, so the next run never resumes the stale brief.
 
 A graph hook with `target_graph_id` plus `idea` decouples the same way when
 its target is a non-archived spec-less graph: instead of failing on a busy

@@ -683,6 +683,13 @@ pub(crate) fn perform_graph_reset(
     specs: Option<&[String]>,
     clear_notes: bool,
 ) -> Result<CallToolResult, McpError> {
+    // Capture the stranded `running` idea before `reset_graph` ends it, so
+    // the reply can name it. Read here rather than after: the reset itself
+    // moves it to `skipped`.
+    let stranded_idea_id = db
+        .running_graph_idea(graph_id)
+        .map_err(internal_error)?
+        .map(|idea| idea.id);
     match db.reset_graph(graph_id, specs).map_err(internal_error)? {
         GraphResetOutcome::NotFound => Ok(error_result(&format!("Graph '{graph_id}' not found."))),
         GraphResetOutcome::InFlight {
@@ -728,8 +735,14 @@ pub(crate) fn perform_graph_reset(
             } else {
                 String::new()
             };
+            // `reset_graph` already ended the stranded idea when one was
+            // `running`: name it so the operator knows the stale brief is
+            // gone. Present on blanket and specs-filtered resets alike.
+            let ended_note = stranded_idea_id
+                .map(|id| format!(" Ended running idea '{id}' as skipped."))
+                .unwrap_or_default();
             Ok(success_result(&format!(
-                "Graph '{graph_id}' reset to pending; {spec_count} spec(s) reset.{skipped_note}{notes_note}"
+                "Graph '{graph_id}' reset to pending; {spec_count} spec(s) reset.{skipped_note}{notes_note}{ended_note}"
             )))
         }
     }

@@ -14,7 +14,10 @@ use crate::daemon::handler::TaskTriggerHandler;
 use crate::daemon::handler_formatting::internal_error;
 use crate::daemon::handler_validate::resolve_prefix_or_error;
 use crate::daemon::helpers::{error_result, success_result};
-use crate::daemon::params::{GraphEnqueueIdeaParams, GraphIdeaActionParams, GraphIdeasListParams};
+use crate::daemon::params::{
+    GraphCancelIdeaParams, GraphEditIdeaParams, GraphEnqueueIdeaParams, GraphIdeaActionParams,
+    GraphIdeasListParams,
+};
 use crate::db::Database;
 use crate::domain::graphs::{GraphIdeaStatus, GraphStatus};
 
@@ -158,6 +161,114 @@ impl TaskTriggerHandler {
             )));
         }
         Ok(success_result(&format!("Removed idea '{idea_id}'.")))
+    }
+
+    pub(crate) async fn graph_cancel_idea_impl(
+        &self,
+        params: GraphCancelIdeaParams,
+    ) -> Result<CallToolResult, McpError> {
+        let graph_id = match resolve_prefix_or_error(
+            &self.db,
+            params.graph_id.trim(),
+            Database::resolve_graph_id_by_prefix,
+            "graph",
+        ) {
+            Ok(id) => id,
+            Err(e) => return Ok(e),
+        };
+        let idea_id = match self.resolve_idea_id(&graph_id, params.idea_id.trim()) {
+            Ok(id) => id,
+            Err(message) => return Ok(error_result(&message)),
+        };
+        let Some(idea) = self.db.get_graph_idea(&idea_id).map_err(internal_error)? else {
+            return Ok(error_result(&format!("Idea '{idea_id}' not found.")));
+        };
+        if idea.status != GraphIdeaStatus::Running {
+            return Ok(error_result(&format!(
+                "Idea '{}' is {} and cannot be cancelled; only a running idea can be cancelled.",
+                idea.id,
+                idea.status.as_str()
+            )));
+        }
+        let reason = params
+            .reason
+            .as_deref()
+            .map(str::trim)
+            .filter(|text| !text.is_empty())
+            .unwrap_or("cancelled by operator")
+            .to_string();
+        // Interrupt the live node first so no late completion can settle
+        // the idea back to completed/failed after we skip it. A paused or
+        // idle graph has nothing to interrupt — the row still moves on.
+        self.graph_engine
+            .request_pause(&graph_id, true)
+            .map_err(internal_error)?;
+        match self
+            .db
+            .end_running_idea_as_skipped(&graph_id, &reason)
+            .map_err(internal_error)?
+        {
+            Some(ended) if ended == idea.id => Ok(success_result(&format!(
+                "Cancelled running idea '{ended}' as skipped: {reason}. \
+                 The queue moves on to the next pending idea."
+            ))),
+            Some(_) | None => Ok(error_result(&format!(
+                "Idea '{}' is no longer running and cannot be cancelled.",
+                idea.id
+            ))),
+        }
+    }
+
+    pub(crate) async fn graph_edit_idea_impl(
+        &self,
+        params: GraphEditIdeaParams,
+    ) -> Result<CallToolResult, McpError> {
+        let graph_id = match resolve_prefix_or_error(
+            &self.db,
+            params.graph_id.trim(),
+            Database::resolve_graph_id_by_prefix,
+            "graph",
+        ) {
+            Ok(id) => id,
+            Err(e) => return Ok(e),
+        };
+        let idea_id = match self.resolve_idea_id(&graph_id, params.idea_id.trim()) {
+            Ok(id) => id,
+            Err(message) => return Ok(error_result(&message)),
+        };
+        let Some(idea) = self.db.get_graph_idea(&idea_id).map_err(internal_error)? else {
+            return Ok(error_result(&format!("Idea '{idea_id}' not found.")));
+        };
+        if idea.status != GraphIdeaStatus::Pending {
+            return Ok(error_result(&format!(
+                "Idea '{}' is {} and cannot be edited; only a pending idea can be edited.",
+                idea.id,
+                idea.status.as_str()
+            )));
+        }
+        let text = match params.idea.as_deref() {
+            None => None,
+            Some(raw) if raw.trim().is_empty() => {
+                return Ok(error_result("Idea text must not be blank."));
+            }
+            Some(raw) => Some(raw.trim().to_string()),
+        };
+        if text.is_none() && params.title.is_none() {
+            return Ok(error_result(
+                "Nothing to change: pass `idea` and/or `title`.",
+            ));
+        }
+        match self
+            .db
+            .update_graph_idea_content(&idea.id, params.title.as_deref(), text.as_deref())
+            .map_err(internal_error)?
+        {
+            true => Ok(success_result(&format!("Edited idea '{}'.", idea.id))),
+            false => Ok(error_result(&format!(
+                "Idea '{}' is no longer pending and cannot be edited.",
+                idea.id
+            ))),
+        }
     }
 
     pub(crate) async fn graph_ideas_impl(
@@ -354,7 +465,8 @@ impl TaskTriggerHandler {
 mod tests {
     use super::*;
     use crate::daemon::params::{
-        GraphEnqueueIdeaParams, GraphIdeaActionParams, GraphIdeasListParams,
+        GraphCancelIdeaParams, GraphEditIdeaParams, GraphEnqueueIdeaParams, GraphIdeaActionParams,
+        GraphIdeasListParams,
     };
 
     fn text(result: &CallToolResult) -> String {
@@ -555,6 +667,170 @@ mod tests {
             .block_on(handler.graph_remove_idea_impl(action(&live.id)))
             .unwrap();
         assert!(text(&kept).contains("running"), "{:?}", kept.content);
+    }
+
+    #[test]
+    fn cancel_running_idea_skips_it_and_its_placeholder() {
+        let (_dir, db, handler) = TaskTriggerHandler::test_handler();
+        let graph_id = TaskTriggerHandler::seed_idea_graph(&db, "c", GraphStatus::Paused);
+        let live = db
+            .insert_graph_idea(&graph_id, "stale brief", None)
+            .unwrap();
+        db.update_graph_idea_status(&live.id, GraphIdeaStatus::Running, None, None, None)
+            .unwrap();
+        db.insert_graph_spec(&crate::domain::graphs::GraphSpec {
+            intent: None,
+            id: "placeholder-live".to_string(),
+            graph_id: Some(graph_id.clone()),
+            name: String::new(),
+            description: Some("stale brief".to_string()),
+            position: 0,
+            parallelizable: false,
+            status: crate::domain::graphs::GraphSpecStatus::Running,
+            started_at: None,
+            completed_at: None,
+            spec_start_head: None,
+            spec_start_dirty: None,
+            spec_end_dirty: None,
+            spec_end_dirty_paths: None,
+            spec_committed_head: None,
+            workdir: None,
+            completed_via: None,
+            completed_via_reason: None,
+            completed_via_at: None,
+            spec_code: None,
+            spec_scope: None,
+            spec_type: None,
+            review_state: crate::domain::graphs::SpecReviewState::Approved,
+            review_findings: None,
+            created_by_session: None,
+        })
+        .unwrap();
+        let rt = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        let cancelled = rt
+            .block_on(handler.graph_cancel_idea_impl(GraphCancelIdeaParams {
+                graph_id: graph_id.clone(),
+                idea_id: live.id.clone(),
+                reason: Some("new direction".to_string()),
+            }))
+            .unwrap();
+        let body = text(&cancelled);
+        assert!(
+            body.contains(&live.id) && body.contains("new direction"),
+            "{body}"
+        );
+        let row = db.get_graph_idea(&live.id).unwrap().unwrap();
+        assert_eq!(row.status, GraphIdeaStatus::Skipped);
+        assert_eq!(row.error.as_deref(), Some("new direction"));
+        let spec = db.get_graph_spec("placeholder-live").unwrap().unwrap();
+        assert_eq!(spec.status, crate::domain::graphs::GraphSpecStatus::Skipped);
+        // Cancelling again is refused: the idea is no longer running.
+        let again = rt
+            .block_on(handler.graph_cancel_idea_impl(GraphCancelIdeaParams {
+                graph_id,
+                idea_id: live.id,
+                reason: None,
+            }))
+            .unwrap();
+        assert!(
+            text(&again).contains("cannot be cancelled"),
+            "{:?}",
+            again.content
+        );
+    }
+
+    #[test]
+    fn cancel_pending_idea_is_refused() {
+        let (_dir, db, handler) = TaskTriggerHandler::test_handler();
+        let graph_id = TaskTriggerHandler::seed_idea_graph(&db, "cp", GraphStatus::Draft);
+        let pending = db.insert_graph_idea(&graph_id, "wait", None).unwrap();
+        let rt = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        let refused = rt
+            .block_on(handler.graph_cancel_idea_impl(GraphCancelIdeaParams {
+                graph_id,
+                idea_id: pending.id.clone(),
+                reason: None,
+            }))
+            .unwrap();
+        assert!(
+            text(&refused).contains("pending and cannot be cancelled"),
+            "{:?}",
+            refused.content
+        );
+        assert_eq!(
+            db.get_graph_idea(&pending.id).unwrap().unwrap().status,
+            GraphIdeaStatus::Pending
+        );
+    }
+
+    #[test]
+    fn edit_pending_idea_updates_text_and_title() {
+        let (_dir, db, handler) = TaskTriggerHandler::test_handler();
+        let graph_id = TaskTriggerHandler::seed_idea_graph(&db, "e", GraphStatus::Draft);
+        let pending = db
+            .insert_graph_idea(&graph_id, "old brief", Some("Old"))
+            .unwrap();
+        let rt = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        let edited = rt
+            .block_on(handler.graph_edit_idea_impl(GraphEditIdeaParams {
+                graph_id,
+                idea_id: pending.id.clone(),
+                idea: Some("new brief".to_string()),
+                title: Some("New".to_string()),
+            }))
+            .unwrap();
+        assert!(text(&edited).contains(&pending.id), "{:?}", edited.content);
+        let row = db.get_graph_idea(&pending.id).unwrap().unwrap();
+        assert_eq!(row.idea, "new brief");
+        assert_eq!(row.title.as_deref(), Some("New"));
+    }
+
+    #[test]
+    fn edit_running_or_blank_idea_is_refused() {
+        let (_dir, db, handler) = TaskTriggerHandler::test_handler();
+        let graph_id = TaskTriggerHandler::seed_idea_graph(&db, "er", GraphStatus::Draft);
+        let live = db.insert_graph_idea(&graph_id, "live brief", None).unwrap();
+        db.update_graph_idea_status(&live.id, GraphIdeaStatus::Running, None, None, None)
+            .unwrap();
+        let waiting = db.insert_graph_idea(&graph_id, "wait", None).unwrap();
+        let rt = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        let edit = |idea_id: &str, idea: Option<&str>| {
+            rt.block_on(handler.graph_edit_idea_impl(GraphEditIdeaParams {
+                graph_id: graph_id.clone(),
+                idea_id: idea_id.to_string(),
+                idea: idea.map(str::to_string),
+                title: None,
+            }))
+            .unwrap()
+        };
+        assert!(
+            text(&edit(&live.id, Some("late change"))).contains("cannot be edited"),
+            "running edit must be refused"
+        );
+        assert!(
+            text(&edit(&waiting.id, Some("   "))).contains("must not be blank"),
+            "blank edit must be refused"
+        );
+        assert!(
+            text(&edit(&waiting.id, None)).contains("Nothing to change"),
+            "empty edit must be refused"
+        );
+        assert_eq!(
+            db.get_graph_idea(&waiting.id).unwrap().unwrap().idea,
+            "wait"
+        );
     }
 
     #[test]

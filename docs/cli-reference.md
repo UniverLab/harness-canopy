@@ -259,6 +259,8 @@ missing.
 | `canopy graph ideas <id-or-name> [--status <status>] [--json]` | List the graph's queued ideas in FIFO order, optionally filtered by status (reads the local database, no daemon required) |
 | `canopy graph skip-idea <id-or-name> <idea-id>` | Mark a pending idea skipped |
 | `canopy graph remove-idea <id-or-name> <idea-id>` | Delete a non-running idea row |
+| `canopy graph cancel-idea <id-or-name> <idea-id> [--reason <text>]` | Interrupt a running idea's run and mark it skipped with the reason; the queue moves on to the next pending idea |
+| `canopy graph edit-idea <id-or-name> <idea-id> [--idea <text>] [--title <text>]` | Edit a pending idea's text and/or title before it starts |
 | `canopy graph approve <id-or-name> [--comment <text>]` | Approve a graph parked in `awaiting_approval` at an `approval` node: settles the pending run `pass` and resumes along the `pass`/`always` edge (an optional comment is recorded on the decision and reaches downstream nodes as `{{previous_output}}`/`{{previous_feedback}}`) |
 | `canopy graph reject <id-or-name> [--comment <text>]` | Reject a graph parked in `awaiting_approval`: settles the pending run `fail` and resumes along the `fail`/`always` edge — or fails the spec when no fail edge matches |
 | `canopy graph pause <id-or-name>` | Pause a running graph after the current node finishes |

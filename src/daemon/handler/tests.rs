@@ -160,7 +160,9 @@ const EXPECTED_TOOL_NAMES: &[&str] = &[
 /// (description + field docs changed). The `crew` row was re-pinned when
 /// `create`/`update` gained the optional `includes` param and `get`/`list`
 /// gained `own_members`/`includes` with `from` on every effective member
-/// (description + schema changed).
+/// (description + schema changed). The `graph_control` row was re-pinned when
+/// it gained the `cancel_idea`/`edit_idea` actions for a running or pending
+/// idea (description + action specs changed).
 const EXPECTED_TOOL_ROWS: &[&str] = &[
     "agent|d8f9c6d2e27d78721e0e68301793b430eb079a49d68e003c0a36062ade4326c2|381ef2db3d433b5fab56193a363b0299256d4428ec4456736a9455f74b75c4b1",
     "agent_edit|9f9d97739be8934e8023b86d6ed35d9acf9209d18d42a8cafd8ffc99154965cf|22538e67a66e525e8bcc4f9f593c1148ca7253585ca93538b386506a6b825a9c",
@@ -172,7 +174,7 @@ const EXPECTED_TOOL_ROWS: &[&str] = &[
     "get_tools|1e7a235797cc4043ef72fbe9821989c7fdf78c19dfb4afa2f97dec22b28ad2b9|8d1085667f9f7b280bc979a52911ce87934bee573c8dd9a35175afad22365c8f",
     "graph|4b00ac8bac7cbf5073c9c1ea15be786d96c3cc49cbb9d1ef0336601c25075159|551767d827611b5e6bda964db8194f0ebb45541bfbc820e85a58550d4a8f029b",
     "graph_complete_node|cd65852e0bb702902c8fc61858fb514f0f75d749de39d9014f2ae037d39a5a24|174f4383731a376d4ffd07080c26cbc61bd66839093939ea3f6defaebd64cd5e",
-    "graph_control|9e3cfd4ca0729f9d7cbec065e1e384144c0bb167595803681a5177cc7905a481|aa1b8f4fc9b29a0fe5b1ae495f6071a694889d1287ee4e4916ec10353141192f",
+    "graph_control|f647c8917c90702cc4ad5728bbecff75b5e3d9712bb9d1a83d61f6f0a9dda216|5abfcff4aaeec272c6757a7993583ceec3e566c32ceefe61eee436359ad7e5ea",
     "graph_edge|dc837b1ca327d911a1f60b27d4546747dcb70411b35c7a51d4954256e73987de|726bec72fa10dbb9173f180202cec84965c94b85c54639f21fafa66457beef1f",
     "graph_edit|8249beac55595850ee6e3331bfe612da04fcd03e6b367a2e0606e3ce5d416ee9|da5dd26c571b9a8084b505b785f8de4d4c27b9e8e50f81a81af46d5bdf337d4f",
     "graph_ensemble|37df53df29a35fbecb10bb0fcc0764b2ae29a1a8d887035022e45878d8ae49fc|bd9f817fea97501d9996d061d65a34439e2340a072181d74e8042a83432eee78",

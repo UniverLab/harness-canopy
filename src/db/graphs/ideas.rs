@@ -220,6 +220,79 @@ impl Database {
         Ok(rows > 0)
     }
 
+    /// Update a `pending` idea's text and/or title before it starts. A blank
+    /// idea is refused with an error; a non-`pending` (or missing) row
+    /// reports `Ok(false)` so the caller can say it already started.
+    pub fn update_graph_idea_content(
+        &self,
+        idea_id: &str,
+        title: Option<&str>,
+        idea: Option<&str>,
+    ) -> Result<bool> {
+        if idea.is_some_and(|text| text.trim().is_empty()) {
+            anyhow::bail!("Idea text must not be blank.");
+        }
+        let conn = self
+            .conn
+            .lock()
+            .map_err(|e| anyhow!("Lock poisoned: {}", e))?;
+        let rows = match (title, idea) {
+            (Some(title), Some(idea)) => conn.execute(
+                "UPDATE graph_ideas SET title = ?1, idea = ?2
+                 WHERE id = ?3 AND status = 'pending'",
+                params![title, idea, idea_id],
+            )?,
+            (Some(title), None) => conn.execute(
+                "UPDATE graph_ideas SET title = ?1 WHERE id = ?2 AND status = 'pending'",
+                params![title, idea_id],
+            )?,
+            (None, Some(idea)) => conn.execute(
+                "UPDATE graph_ideas SET idea = ?1 WHERE id = ?2 AND status = 'pending'",
+                params![idea, idea_id],
+            )?,
+            (None, None) => return Ok(false),
+        };
+        Ok(rows > 0)
+    }
+
+    /// End the graph's `running` idea as `skipped` with the operator's
+    /// reason, and skip its still-live blank placeholder spec (matched by
+    /// `description == idea text`) so neither the queue nor a reset resumes
+    /// the stale brief. Returns the ended idea's id, or `None` when no idea
+    /// is `running`. Shared by idea-cancel and graph-reset, which must never
+    /// drift apart.
+    pub fn end_running_idea_as_skipped(
+        &self,
+        graph_id: &str,
+        reason: &str,
+    ) -> Result<Option<String>> {
+        let Some(running) = self.running_graph_idea(graph_id)? else {
+            return Ok(None);
+        };
+        let conn = self
+            .conn
+            .lock()
+            .map_err(|e| anyhow!("Lock poisoned: {}", e))?;
+        let now = Utc::now().timestamp();
+        let ended = conn.execute(
+            "UPDATE graph_ideas SET status = 'skipped', completed_at = ?1, error = ?2
+             WHERE id = ?3 AND status = 'running'",
+            params![now, reason, running.id],
+        )?;
+        if ended == 0 {
+            // The idea settled between the read above and this write —
+            // report `None` rather than claiming an end that did not happen.
+            return Ok(None);
+        }
+        conn.execute(
+            "UPDATE graph_specs SET status = 'skipped', completed_at = ?1
+             WHERE graph_id = ?2 AND name = '' AND description = ?3
+               AND status NOT IN ('completed', 'failed', 'skipped')",
+            params![now, graph_id, running.idea],
+        )?;
+        Ok(Some(running.id))
+    }
+
     /// Delete an idea row. Refuses a `running` idea — a resume continues the
     /// same item, so deleting it mid-run would orphan the dispatch.
     pub fn delete_graph_idea(&self, idea_id: &str) -> Result<bool> {
@@ -380,6 +453,90 @@ mod tests {
         assert!(!db
             .update_graph_idea_status(&row.id, GraphIdeaStatus::Running, None, None, None)
             .unwrap());
+    }
+
+    #[test]
+    fn update_content_edits_pending_only_and_refuses_blank() {
+        let db = test_db();
+        seed_graph(&db, "g1");
+        let pending = db.insert_graph_idea("g1", "alpha", None).unwrap();
+        assert!(db
+            .update_graph_idea_content(&pending.id, Some("Bee"), Some("beta"))
+            .unwrap());
+        let row = db.get_graph_idea(&pending.id).unwrap().unwrap();
+        assert_eq!(row.idea, "beta");
+        assert_eq!(row.title.as_deref(), Some("Bee"));
+        assert!(db
+            .update_graph_idea_content(&pending.id, None, Some("gamma"))
+            .unwrap());
+        assert_eq!(
+            db.get_graph_idea(&pending.id).unwrap().unwrap().idea,
+            "gamma"
+        );
+        assert!(!db
+            .update_graph_idea_content(&pending.id, None, None)
+            .unwrap());
+        assert!(db
+            .update_graph_idea_content(&pending.id, None, Some("   "))
+            .is_err());
+        assert!(!db
+            .update_graph_idea_content("missing", Some("T"), None)
+            .unwrap());
+        db.update_graph_idea_status(&pending.id, GraphIdeaStatus::Running, None, None, None)
+            .unwrap();
+        assert!(!db
+            .update_graph_idea_content(&pending.id, None, Some("late"))
+            .unwrap());
+    }
+
+    #[test]
+    fn end_running_idea_skips_idea_and_live_placeholder() {
+        let db = test_db();
+        seed_graph(&db, "g1");
+        assert_eq!(db.end_running_idea_as_skipped("g1", "reset").unwrap(), None);
+        let live = db.insert_graph_idea("g1", "live brief", None).unwrap();
+        db.update_graph_idea_status(&live.id, GraphIdeaStatus::Running, None, None, None)
+            .unwrap();
+        db.insert_graph_spec(&crate::domain::graphs::GraphSpec {
+            intent: None,
+            id: "placeholder-1".to_string(),
+            graph_id: Some("g1".to_string()),
+            name: String::new(),
+            description: Some("live brief".to_string()),
+            position: 0,
+            parallelizable: false,
+            status: crate::domain::graphs::GraphSpecStatus::Running,
+            started_at: None,
+            completed_at: None,
+            spec_start_head: None,
+            spec_start_dirty: None,
+            spec_end_dirty: None,
+            spec_end_dirty_paths: None,
+            spec_committed_head: None,
+            workdir: None,
+            completed_via: None,
+            completed_via_reason: None,
+            completed_via_at: None,
+            spec_code: None,
+            spec_scope: None,
+            spec_type: None,
+            review_state: crate::domain::graphs::SpecReviewState::Approved,
+            review_findings: None,
+            created_by_session: None,
+        })
+        .unwrap();
+        assert_eq!(
+            db.end_running_idea_as_skipped("g1", "operator cancel")
+                .unwrap(),
+            Some(live.id.clone())
+        );
+        let row = db.get_graph_idea(&live.id).unwrap().unwrap();
+        assert_eq!(row.status, GraphIdeaStatus::Skipped);
+        assert_eq!(row.error.as_deref(), Some("operator cancel"));
+        assert!(row.completed_at.is_some());
+        let spec = db.get_graph_spec("placeholder-1").unwrap().unwrap();
+        assert_eq!(spec.status, crate::domain::graphs::GraphSpecStatus::Skipped);
+        assert_eq!(db.end_running_idea_as_skipped("g1", "again").unwrap(), None);
     }
 
     #[test]

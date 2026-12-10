@@ -748,7 +748,7 @@ const RESOURCE_TOOL_SPECS: &[(&str, &ToolSpec)] = &[
     ("graph", &crate::daemon::handler_graph_tools::GRAPH),
     (
         "graph_control",
-        &crate::daemon::handler_graph_tools::GRAPH_CONTROL,
+        &crate::daemon::handler_graph_control::GRAPH_CONTROL,
     ),
     (
         "graph_edge",
@@ -1350,7 +1350,7 @@ async fn continue_workdir_replaces_and_is_kept_without_override() {
 /// the dispatch layer itself.
 #[test]
 fn graph_control_continue_declares_workdir() {
-    let table = &crate::daemon::handler_graph_tools::GRAPH_CONTROL;
+    let table = &crate::daemon::handler_graph_control::GRAPH_CONTROL;
     let spec = table.action("continue").expect("continue action declared");
     assert!(
         spec.optional.contains(&"workdir"),

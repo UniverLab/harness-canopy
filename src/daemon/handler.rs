@@ -113,9 +113,9 @@ pub struct OptionalExtension<T>(pub Option<T>);
 #[cfg(test)]
 use {
     crate::daemon::handler_calendar::CalendarObject,
+    crate::daemon::handler_graph_control::GraphControlObject,
     crate::daemon::handler_graph_tools::{
-        GraphControlObject, GraphEdgeObject, GraphEditObject, GraphEnsembleObject, GraphNodeObject,
-        GraphObject,
+        GraphEdgeObject, GraphEditObject, GraphEnsembleObject, GraphNodeObject, GraphObject,
     },
     crate::daemon::handler_resource_tools::{
         AgentEditObject, AgentObject, ConfigObject, CrewObject, HarnessObject, QueueObject,
@@ -319,6 +319,7 @@ impl TaskTriggerHandler {
         router.merge(TaskTriggerHandler::tool_router_intel());
         router.merge(TaskTriggerHandler::tool_router_graphs());
         router.merge(TaskTriggerHandler::tool_router_graph_tools());
+        router.merge(TaskTriggerHandler::tool_router_graph_control());
         router.merge(TaskTriggerHandler::tool_router_nodes());
         router.merge(TaskTriggerHandler::tool_router_edges());
         router.merge(TaskTriggerHandler::tool_router_ensemble_core());

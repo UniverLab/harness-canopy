@@ -947,7 +947,7 @@ mod tests {
             &crate::daemon::handler_graph_tools::GRAPH_NODE,
             &crate::daemon::handler_graph_tools::GRAPH_EDGE,
             &crate::daemon::handler_graph_tools::GRAPH_ENSEMBLE,
-            &crate::daemon::handler_graph_tools::GRAPH_CONTROL,
+            &crate::daemon::handler_graph_control::GRAPH_CONTROL,
             &crate::daemon::handler_resource_tools::SPEC,
             &crate::daemon::handler_resource_tools::SPEC_EDIT,
             &crate::daemon::handler_resource_tools::QUEUE,

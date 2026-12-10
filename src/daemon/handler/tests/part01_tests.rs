@@ -863,6 +863,63 @@ fn graph_reset_explicit_specs_resets_skipped_spec_and_clears_provenance() {
     );
 }
 
+/// A paused graph with an idea still `running` from an interrupted run must
+/// not resume the stale brief: `graph_control` ends the idea as `skipped`
+/// (with its live placeholder) and names it in the reply — on a blanket
+/// reset and on a specs-filtered one alike.
+#[test]
+fn graph_reset_ends_stranded_running_idea_and_names_it() {
+    use crate::domain::graphs::GraphIdeaStatus;
+    let (_dir, db, graph_id) = graph_reset_fixture(GraphStatus::Paused);
+    let idea = db
+        .insert_graph_idea(&graph_id, "stale brief", None)
+        .unwrap();
+    db.update_graph_idea_status(&idea.id, GraphIdeaStatus::Running, None, None, None)
+        .unwrap();
+    db.insert_graph_spec(&GraphSpec {
+        intent: None,
+        id: "placeholder-stranded".to_string(),
+        graph_id: Some(graph_id.clone()),
+        name: String::new(),
+        description: Some("stale brief".to_string()),
+        position: 0,
+        parallelizable: false,
+        status: GraphSpecStatus::Running,
+        started_at: None,
+        completed_at: None,
+        spec_start_head: None,
+        spec_start_dirty: None,
+        spec_end_dirty: None,
+        spec_end_dirty_paths: None,
+        spec_committed_head: None,
+        workdir: None,
+        completed_via: None,
+        completed_via_reason: None,
+        completed_via_at: None,
+        spec_type: None,
+        spec_scope: None,
+        spec_code: None,
+        review_state: crate::domain::graphs::SpecReviewState::Approved,
+        review_findings: None,
+        created_by_session: None,
+    })
+    .unwrap();
+
+    let result = perform_graph_reset(&db, &graph_id, None, false).unwrap();
+    assert!(!result.is_error.unwrap_or(false));
+    let text = format!("{:?}", result.content);
+    assert!(
+        text.contains(&format!("Ended running idea '{}' as skipped", idea.id)),
+        "{text}"
+    );
+    let row = db.get_graph_idea(&idea.id).unwrap().unwrap();
+    assert_eq!(row.status, GraphIdeaStatus::Skipped);
+    let spec = db.get_graph_spec("placeholder-stranded").unwrap().unwrap();
+    assert_eq!(spec.status, GraphSpecStatus::Skipped);
+    let lp = db.get_graph(&graph_id).unwrap().unwrap();
+    assert_eq!(lp.status, GraphStatus::Draft);
+}
+
 #[test]
 fn graph_reset_no_skipped_specs_omits_preserved_note() {
     let (_dir, db, graph_id) = graph_reset_fixture(GraphStatus::Failed);

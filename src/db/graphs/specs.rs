@@ -265,6 +265,12 @@ impl Database {
         }
         self.reset_graph_status(graph_id)?;
 
+        // A paused or interrupted run can strand its idea in `running` with
+        // a live placeholder spec: the next `run` would resume the obsolete
+        // brief first. End both here — after the resets above, so a blanket
+        // reset cannot reopen the just-skipped placeholder.
+        self.end_running_idea_as_skipped(graph_id, "ended by graph reset")?;
+
         let skipped_count = if specs.is_none() {
             eligible_specs
                 .iter()
