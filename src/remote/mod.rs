@@ -15,6 +15,7 @@ mod connection_registry;
 pub mod devices;
 pub mod guest;
 mod guest_allow;
+pub mod guest_bind;
 pub mod hostkey;
 pub mod invite;
 pub mod label;

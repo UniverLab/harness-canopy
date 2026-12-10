@@ -10,7 +10,7 @@ use std::sync::Arc;
 use serde_json::Value;
 
 use super::connection::{self, PeerSession};
-use super::guest::{self, GuestOffer, GuestVerify};
+use super::guest::{GuestOffer, GuestVerify};
 use super::peer;
 use super::relay::{RelayRuntime, SignalTx};
 use super::signaling::{self, Refusal};
@@ -108,10 +108,12 @@ impl RelayRuntime {
     /// Verify a guest offer, refuse it, or build the answer off the socket
     /// loop. The guest path needs no device row: relay-attested identity
     /// plus a live grant, and — for a login with a registered key — a
-    /// signature over the offer checked against the replay registry. The
-    /// peer is keyed `guest-{uid}` and skips the `last_seen` touch, which
-    /// belongs to the device registry. A bad signature refuses before the
-    /// invite is burned; the redeeming offer binds the guest's key.
+    /// signature over the offer checked against the replay registry. A
+    /// keyless login is refused unless the offer redeems a live invite with
+    /// a valid binding proof. The peer is keyed `guest-{uid}` and skips the
+    /// `last_seen` touch, which belongs to the device registry. A refused
+    /// offer burns nothing; an accepted redeeming offer binds the guest's
+    /// key first and then burns the invite, in this same step.
     pub(crate) fn start_guest_offer(&self, body: &Value, now: i64, from: &str, signal: &SignalTx) {
         let host_id = self.host.host_id();
         let mut seen = self
@@ -136,11 +138,10 @@ impl RelayRuntime {
             }
         };
         drop(seen);
-        // The first accepted offer redeems the invite: single-use from here.
-        let burned = self.db.consume_invites_for_uid(offer.uid, now).unwrap_or(0);
-        if burned >= 1 {
-            self.register_guest_key(&host_id, &offer, body, now);
-        }
+        // The accepted offer binds first and redeems second: a refused
+        // offer above never reached this step, so refusals burn nothing.
+        self.register_guest_key(&host_id, &offer, body, now);
+        let _ = self.db.consume_invites_for_uid(offer.uid, now);
         let Some(sessions) = self.sessions.clone() else {
             let _ = signal.send((from.to_string(), signaling::connect_fail(Refusal::Busy)));
             return;
@@ -206,11 +207,13 @@ impl RelayRuntime {
         });
     }
 
-    /// Bind the guest's key on its redeeming offer only (trust on first
-    /// use): when the offer burned an invite and the login has no key yet
-    /// and the body carries a `pubkey` whose proof of possession verifies,
-    /// store it. A registered key is never overwritten; any other `pubkey`
-    /// field is ignored.
+    /// Bind the guest's key on its redeeming offer only: when the login has
+    /// no key yet and the body carries a `pubkey` whose binding MAC verifies
+    /// against a live invite's secret and whose proof of possession
+    /// verifies, store it. A `pubkey` without a valid `bind` binds nothing.
+    /// A registered key is never overwritten; any other `pubkey` field is
+    /// ignored. Failures log the login only, never the secret, the MAC, the
+    /// signature or the key.
     fn register_guest_key(&self, host_id: &str, offer: &GuestOffer, body: &Value, now: i64) {
         let keyed = self
             .db
@@ -224,13 +227,12 @@ impl RelayRuntime {
         let Some(pubkey) = body.get("pubkey").and_then(Value::as_str) else {
             return;
         };
-        if !guest::guest_proof_verifies(
+        if !super::guest_bind::redeeming_proof_ok(
+            &self.db,
             host_id,
             &offer.login,
             offer.uid,
-            &offer.sdp,
             body,
-            pubkey,
             now,
         ) {
             return;

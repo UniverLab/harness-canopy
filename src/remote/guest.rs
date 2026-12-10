@@ -1,11 +1,17 @@
-//! Guest connections: relay-attested identity, with an optional registered key.
+//! Guest connections: relay-attested identity, key binding proven by secret.
 //!
 //! A guest arrives through the invite door, not pairing, so it owns no
-//! device row. A guest without a registered key trusts the relay: the host
-//! accepts its offer on the relay-attested identity alone. A guest that
-//! bound a key at invite redemption signs every offer, and the host verifies
-//! that signature — the relay cannot impersonate a keyed guest. The relay
-//! announces each guest connection to the hosts as its own notice,
+//! device row. A guest without a registered key is refused: every offer
+//! from a keyless login reads `bad_signature` unless it redeems a live
+//! invite of that login with a valid binding proof — a MAC under the
+//! invite's binding secret (which never reaches the relay) plus a signature
+//! proving possession of the claimed key. A guest that bound a key at
+//! invite redemption signs every offer, and the host verifies that
+//! signature — the relay cannot impersonate a keyed guest, and it cannot
+//! mint a key for a keyless login either. A login trusted before binding
+//! secrets existed has no key and needs a fresh invite: the refusal logs
+//! one WARN naming the login and pointing at `canopy remote invite`.
+//! The relay announces each guest connection to the hosts as its own notice,
 //! `{"from":"relay","body":{"t":
 //! "device_identity","conn":<id>,"role":"guest","login":…,"uid":…}}`, and
 //! the host tracks that connection as `d:<id>`, the `from` its frames carry;
@@ -168,9 +174,14 @@ impl GuestConns {
     /// `forbidden` unless the body is malformed past identity (a missing
     /// SDP), which reads `bad_signature` like the device path.
     ///
-    /// A login with no registered key trusts the relay: the offer above is
-    /// the whole check. A login with a registered key must also carry a
-    /// `sig` and `ts` that verify against the key over
+    /// A login with no registered key is refused as `bad_signature` unless
+    /// the offer redeems a live invite of that login: a valid binding proof
+    /// (MAC under the invite's secret plus possession of the claimed key,
+    /// both inside the clock window — see [`super::guest_bind`]). The
+    /// refusal logs one WARN naming the login and pointing at
+    /// `canopy remote invite`, never the secret, the MAC, the signature or
+    /// the key. A login with a registered key must also carry a `sig` and
+    /// `ts` that verify against the key over
     /// [`signaling::guest_offer_message_text`]; the clock window is the same
     /// [`signaling::MAX_CLOCK_SKEW_SECS`] as the device path, a repeat of a
     /// seen signature reads `bad_signature`, and a `ts` outside the window
@@ -211,6 +222,31 @@ impl GuestConns {
             .and_then(|profile| profile.guest_pubkey);
         if let Some(spki_b64) = key {
             check_keyed_signature(ctx, &login_norm, uid, sdp, body, &spki_b64)?;
+        } else if !super::guest_bind::redeeming_proof_ok(
+            db,
+            ctx.host_id,
+            &login_norm,
+            uid,
+            body,
+            ctx.now,
+        ) {
+            tracing::warn!(
+                "remote: guest offer refused for {login_norm}: no registered key; run `canopy remote invite` to issue a fresh invite"
+            );
+            return Err(Refusal::BadSignature);
+        } else if let Some(sig) = body
+            .get("sig")
+            .and_then(Value::as_str)
+            .and_then(signaling::decode_b64)
+        {
+            if sig.len() == 64
+                && ctx
+                    .seen
+                    .check_and_insert(signaling::offer_sig_hash(&sig), ctx.now)
+            {
+                tracing::warn!("remote: replay of a seen guest offer for {login_norm}");
+                return Err(Refusal::BadSignature);
+            }
         }
         Ok(GuestOffer {
             uid,

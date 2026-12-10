@@ -545,15 +545,17 @@ over their own key.
 ### Inviting a guest
 
 A guest has no paired device, so it cannot pair: the host hands it an
-invite code instead. The code is `CNR-` plus 16 Crockford base32 characters
-(80-bit random), works once, and lives 7 days unless `--days N` says
-otherwise (at least 1 day). `canopy remote invite <login>` needs a signed-in
-host, resolves the login to its GitHub uid, stores only the code's SHA256
-hash, and prints the code once with the guest link and its expiry:
+invite code instead. The code has two parts joined by a dot: the door,
+`CNR-` plus 16 Crockford base32 characters (80-bit random), and a binding
+secret of 26 Crockford symbols (130-bit random). The code works once and
+lives 7 days unless `--days N` says otherwise (at least 1 day).
+`canopy remote invite <login>` needs a signed-in host, resolves the login
+to its GitHub uid, stores only the door's SHA256 hash plus the secret, and
+prints the code once with the guest link and its expiry:
 
 ```text
-Invite code for octocat: CNR-7K3Q-HM9P-2XAB-CDEF
-Guest link: https://remote.univerlab.org/g/1001/76805a63a6980c18#invite=CNR-7K3Q-HM9P-2XAB-CDEF
+Invite code for octocat: CNR-7K3Q-HM9P-2XAB-CDEF.ABCDABCDABCDABCDABCDABCDAB
+Guest link: https://remote.univerlab.org/g/1001/76805a63a6980c18#invite=CNR-7K3Q-HM9P-2XAB-CDEF.ABCDABCDABCDABCDABCDABCDAB
 Expires: 2026-11-11 15:04:05 UTC
 Send octocat the link: it works once, after octocat signs in with GitHub.
 ```
@@ -563,25 +565,31 @@ signed-in owner's GitHub uid names the room, this host's id names the
 host, and the code rides the fragment, which the browser never sends to
 the relay or in a `Referer`. Send it to the guest yourself (v1 has no
 delivery). The guest page signs the guest in with GitHub, keeps the code
-for that tab only, strips it from the address bar and opens the relay's
-guest door with it; a guest who got only the code opens
-`<relay_url>/g/<owner_uid>/<host_id>` and types it into the form there.
+for that tab only, strips it from the address bar, sends the door to the
+relay's guest door and keeps the secret for its redeeming offer; a guest
+who got only the code opens `<relay_url>/g/<owner_uid>/<host_id>` and
+types the whole code, dot and secret included, into the form there.
+The door alone opens nothing: without the secret no key can bind.
 A host with no host key yet (never paired or connected) prints the code
 with a hint instead of the link: turn remote on, let the daemon connect,
 and invite again. A note follows when remote is off, or when the login
 holds no trust grant: the code alone does not admit the guest, the login
 must also hold one (add it from the TUI Remote tab with `t`),
 or its offer is refused. The host publishes
-only hashes to the room, and the first accepted guest offer burns every
-live invite for that login, so a shared code opens nothing afterwards —
+only door hashes to the room, and the first accepted guest offer burns every
+live invite for that login and forgets its secret, so a shared code opens
+nothing afterwards —
 nor does it reopen the door for the same guest: once that guest's relay
 socket closes (a reload, a dropped connection), it needs a fresh invite.
+Guests invited before this binding existed have no key on file: their next
+offer is refused, and they need a fresh invite after upgrading.
 `canopy remote invites [--json]` lists each invite's login, expiry and
 `live`/`used`/`expired` state (`no invites` when there are none), and
 `canopy remote uninvite <code-or-login>` revokes one code or every live
 invite for a login, refusing with `no live invite for <target>` when there
 is nothing to revoke. A typed code ignores case, dashes and spaces, reads
-`I`/`L` as `1` and `O` as `0`, and may drop the `CNR-` prefix.
+`I`/`L` as `1` and `O` as `0`, and may drop the `CNR-` prefix — but it must
+include the part after the dot, or the guest cannot bind its key.
 
 Logins resolve to uids through `https://api.github.com/users/<login>`,
 both for `canopy remote invite` and for the daemon's guest allowlist. As a
@@ -593,20 +601,50 @@ the machine through it. Set it for both the CLI and the daemon.
 
 ### Guest sessions and the relay
 
-A guest without a registered key trusts the relay: the host accepts its
-offer on the guest identity the relay attests on the envelope (the login
-and uid the relay wrote from its own connection table), because that is
-all the host has to key on. A guest that registered a key at invite
-redemption is verified by signature on every offer — ECDSA P-256 over
-SHA-256, the same crypto as the device path — and the relay cannot
+A guest without a registered key is refused: every offer from a login
+with no key on file reads `bad_signature` unless it redeems a live invite
+of that login with a valid binding proof (see below). Trusting a login
+from before key binding existed leaves it keyless, so its next offer is
+refused until it redeems a fresh invite. A guest that registered a key at
+invite redemption is verified by signature on every offer — ECDSA P-256
+over SHA-256, the same crypto as the device path — and the relay cannot
 impersonate it: a missing, malformed or invalid signature refuses the
 offer as `bad_signature`, and an offer timestamp more than 120 seconds
-off refuses as `stale`. Registration is trust on first use at redemption:
-the redeeming offer carries the guest's public key with a signature
-proving possession of the matching private key, and the host stores it;
-the key is never overwritten afterwards. Forgetting the login (from the
+off refuses as `stale`. Registration binds the key only when the redeeming
+offer proves it holds the invite's binding secret (a MAC the relay cannot
+forge, since the secret never reaches the relay) plus a signature proving
+possession of the matching private key; a public key without a valid
+binding MAC binds nothing, and the host stores the key only then. The key
+is never overwritten afterwards. Forgetting the login (from the
 Remote tab) deletes the trust row and the key with it, so re-trusting a
 login starts keyless again.
+
+### The guest offer wire contract
+
+A guest `offer` carries `login`, `uid`, `ts`, `sdp` and `sig` like a device
+offer, plus `pubkey` (the guest's P-256 public key, standard-base64 SPKI
+DER) and `bind` on its redeeming offer. `bind` is the standard-base64
+HMAC-SHA256 whose key is the UTF-8 bytes of the 26-symbol binding secret
+in canonical uppercase, and whose message is these lines joined by `\n`,
+with no trailing newline:
+
+```text
+canopy-guest-bind-v1
+<host id>
+<normalized login>
+<uid in decimal>
+<ts string exactly as sent>
+<SDP exactly as sent>
+<pubkey string exactly as sent>
+```
+
+Worked example: secret `ABCDABCDABCDABCDABCDABCDAB`, host
+`76805a63a6980c18`, login `octocat`, uid `7`, ts `"1800000000"`, SDP
+`v=0`, pubkey `c3BpaS1leGFtcGxl` — the message above with those lines
+MACs to `+oZj1BxazuIcAEQ5iXFlw5dGbAmxpbkGYfzrIrNxTZo=`. The host test
+asserts this byte for byte, so the guest page can reproduce it exactly.
+A `pubkey` without a valid `bind` binds nothing: the offer is refused as
+`bad_signature` and burns no invite.
 
 ### The relay connection
 

@@ -54,6 +54,42 @@ fn signed_body(
     body
 }
 
+/// The `bind` MAC for a redeeming offer under the invite's secret, over
+/// the message [`crate::remote::guest_bind::bind_message_text`] builds.
+fn with_bind(
+    mut body: serde_json::Value,
+    secret: &str,
+    host: &str,
+    login: &str,
+    uid: u64,
+    ts: i64,
+    sdp: &str,
+) -> serde_json::Value {
+    let pubkey = body["pubkey"]
+        .as_str()
+        .expect("a redeeming offer carries its pubkey");
+    let message = crate::remote::guest_bind::bind_message_text(
+        host,
+        login,
+        uid,
+        &ts.to_string(),
+        sdp,
+        pubkey,
+    );
+    body["bind"] = serde_json::json!(bind_for(secret, &message));
+    body
+}
+
+/// Standard-base64 HMAC-SHA256 of `message` under `secret`.
+fn bind_for(secret: &str, message: &str) -> String {
+    use hmac::{Hmac, KeyInit as _, Mac as _};
+
+    let mut mac =
+        Hmac::<sha2::Sha256>::new_from_slice(secret.as_bytes()).expect("HMAC takes any key");
+    mac.update(message.as_bytes());
+    base64::engine::general_purpose::STANDARD.encode(mac.finalize().into_bytes())
+}
+
 /// Track `d:<conn>` as the relay's guest connection for `login`/`uid`.
 fn track_guest(runtime: &RelayRuntime, signal: &SignalTx, conn: &str, login: &str, uid: u64) {
     assert_eq!(
@@ -170,7 +206,7 @@ fn guest_offer_with_grant_redeems_the_invite_before_failing_busy() {
     let db = test_db();
     db.upsert_trust("mallory", true).expect("trust");
     let issued = crate::remote::invite::issue(&db, "mallory", 42, 1_800_000_000, 7).expect("issue");
-    assert_eq!(issued.code.len(), 23);
+    assert!(issued.code.contains('.'), "the code carries its secret");
     let runtime = runtime(&db, &dir);
     // No sessions attached: the verified offer cannot spawn a peer.
     let (signal, mut inbox) = tokio::sync::mpsc::unbounded_channel();
@@ -183,13 +219,28 @@ fn guest_offer_with_grant_redeems_the_invite_before_failing_busy() {
         ),
         None
     );
-    assert_eq!(
-        runtime.route(
-            &json!({"t": "offer", "login": "mallory", "uid": 42, "sdp": "v=0"}),
-            1_800_000_000,
-            "d:9",
-            &signal,
+    // A keyless login redeems with a signed offer plus the binding MAC.
+    let host = host_id();
+    let key = guest_key();
+    let redeeming = with_bind(
+        signed_body(
+            &host,
+            "mallory",
+            42,
+            NOW_TS,
+            "v=0",
+            &key,
+            Some(&key.spki_b64()),
         ),
+        &issued.secret,
+        &host,
+        "mallory",
+        42,
+        NOW_TS,
+        "v=0",
+    );
+    assert_eq!(
+        runtime.route(&redeeming, 1_800_000_000, "d:9", &signal),
         None
     );
     let (to, refusal) = inbox.try_recv().expect("the refusal");
@@ -258,7 +309,9 @@ fn guest_notice_to_attested_offer_roundtrip() {
     let dir = tempfile::tempdir().expect("tempdir");
     let db = test_db();
     db.upsert_trust("mallory", true).expect("trust");
-    crate::remote::invite::issue(&db, "mallory", 42, NOW, 7).expect("issue");
+    let issued = crate::remote::invite::issue(&db, "mallory", 42, NOW, 7).expect("issue");
+    let host = host_id();
+    let key = guest_key();
     let runtime = runtime(&db, &dir);
     let (signal, mut inbox) = tokio::sync::mpsc::unbounded_channel();
     // One envelope through the socket's path: attested, then routed.
@@ -274,8 +327,9 @@ fn guest_notice_to_attested_offer_roundtrip() {
         );
         inbox.try_recv().expect("a refusal on the signal channel")
     };
-    // (a) notice, then attested offer: verified. `busy` is the verified
-    // verdict here: no sessions in a unit test, same as the grant test.
+    // (a) notice, then attested redeeming offer: verified. `busy` is the
+    // verified verdict here: no sessions in a unit test, same as the grant
+    // test. The redeeming offer also binds the key.
     assert_eq!(
         runtime.route(
             &json!({"t": "device_identity", "conn": "c-1", "role": "guest", "login": "mallory", "uid": 42}),
@@ -286,9 +340,25 @@ fn guest_notice_to_attested_offer_roundtrip() {
         None,
         "tracking answers nothing"
     );
-    let (to, refusal) = send(
-        &json!({"from": "d:c-1", "login": "mallory", "uid": 42, "body": {"t": "offer", "sdp": "v=0"}}),
+    let redeeming = with_bind(
+        signed_body(
+            &host,
+            "mallory",
+            42,
+            NOW,
+            "v=0",
+            &key,
+            Some(&key.spki_b64()),
+        ),
+        &issued.secret,
+        &host,
+        "mallory",
+        42,
+        NOW,
+        "v=0",
     );
+    let (to, refusal) =
+        send(&json!({"from": "d:c-1", "login": "mallory", "uid": 42, "body": redeeming}));
     assert_eq!(to, "d:c-1");
     assert_eq!(refusal, json!({"t": "connect_fail", "reason": "busy"}));
     assert!(
@@ -325,6 +395,8 @@ fn guest_notice_to_attested_offer_roundtrip() {
     );
     // (d) a body claiming another login still verifies against the attested
     // one: the body's login/uid alone would forbid on the uid mismatch.
+    // The login is keyed now (bound in (a)), so a fresh signature under
+    // the bound key verifies; the relay still cannot widen it.
     assert_eq!(
         runtime.route(
             &json!({"t": "device_identity", "conn": "c-2", "role": "guest", "login": "mallory", "uid": 42}),
@@ -334,8 +406,11 @@ fn guest_notice_to_attested_offer_roundtrip() {
         ),
         None
     );
+    let mut spoofed = signed_body(&host, "mallory", 42, NOW, "v=1", &key, None);
+    spoofed["login"] = json!("owner");
+    spoofed["uid"] = json!(1);
     let (to, refusal) = send(&json!({"from": "d:c-2", "login": "mallory", "uid": 42,
-                "body": {"t": "offer", "login": "owner", "uid": 1, "sdp": "v=0"}}));
+                "body": spoofed}));
     assert_eq!(to, "d:c-2");
     assert_eq!(
         refusal,
@@ -435,7 +510,7 @@ fn keyed_guest_forgeries_are_refused_and_burn_nothing() {
 }
 
 #[test]
-fn keyless_guest_unsigned_offer_is_accepted() {
+fn keyless_guest_unsigned_offer_is_refused() {
     let dir = tempfile::tempdir().expect("tempdir");
     let db = test_db();
     db.upsert_trust("mallory", true).expect("trust");
@@ -446,8 +521,13 @@ fn keyless_guest_unsigned_offer_is_accepted() {
     let body = json!({"t": "offer", "login": "mallory", "uid": 42, "sdp": "v=0"});
     assert_eq!(
         offer(&runtime, &signal, &mut inbox, "d:9", &body),
-        json!({"t": "connect_fail", "reason": "busy"}),
-        "a keyless guest trusts the relay: no signature needed"
+        json!({"t": "connect_fail", "reason": "bad_signature"}),
+        "a keyless guest with no binding proof is refused: the relay's word is not enough"
+    );
+    assert_eq!(
+        crate::remote::invite::live(&db, NOW_TS).len(),
+        1,
+        "a refused offer burns nothing"
     );
 }
 
@@ -456,20 +536,28 @@ fn valid_proof_on_redeeming_offer_registers_key() {
     let dir = tempfile::tempdir().expect("tempdir");
     let db = test_db();
     db.upsert_trust("mallory", true).expect("trust");
-    crate::remote::invite::issue(&db, "mallory", 42, NOW_TS, 7).expect("issue");
+    let issued = crate::remote::invite::issue(&db, "mallory", 42, NOW_TS, 7).expect("issue");
     let runtime = runtime(&db, &dir);
     let (signal, mut inbox) = tokio::sync::mpsc::unbounded_channel();
     track_guest(&runtime, &signal, "9", "mallory", 42);
     let host = host_id();
     let key = guest_key();
-    let redeeming = signed_body(
+    let redeeming = with_bind(
+        signed_body(
+            &host,
+            "mallory",
+            42,
+            NOW_TS,
+            "v=0",
+            &key,
+            Some(&key.spki_b64()),
+        ),
+        &issued.secret,
         &host,
         "mallory",
         42,
         NOW_TS,
         "v=0",
-        &key,
-        Some(&key.spki_b64()),
     );
     assert_eq!(
         offer(&runtime, &signal, &mut inbox, "d:9", &redeeming),
@@ -501,25 +589,25 @@ fn valid_proof_on_redeeming_offer_registers_key() {
 }
 
 #[test]
-fn redeeming_offer_without_proof_binds_nothing_later_offers_cannot() {
+fn redeeming_offer_without_proof_is_refused_valid_proof_binds_later() {
     let dir = tempfile::tempdir().expect("tempdir");
     let db = test_db();
     db.upsert_trust("mallory", true).expect("trust");
-    crate::remote::invite::issue(&db, "mallory", 42, NOW_TS, 7).expect("issue");
+    let issued = crate::remote::invite::issue(&db, "mallory", 42, NOW_TS, 7).expect("issue");
     let runtime = runtime(&db, &dir);
     let (signal, mut inbox) = tokio::sync::mpsc::unbounded_channel();
     track_guest(&runtime, &signal, "9", "mallory", 42);
     let host = host_id();
     let key = guest_key();
-    // Unsigned but carrying a key: accepted (keyless) yet binds nothing,
-    // because there is no proof of possession.
+    // Carrying a key but with no binding MAC: refused, binds nothing,
+    // and the invite stays live.
     let bare = json!({
         "t": "offer", "login": "mallory", "uid": 42, "sdp": "v=0",
         "pubkey": key.spki_b64(),
     });
     assert_eq!(
         offer(&runtime, &signal, &mut inbox, "d:9", &bare),
-        json!({"t": "connect_fail", "reason": "busy"})
+        json!({"t": "connect_fail", "reason": "bad_signature"})
     );
     assert!(
         db.get_trust("mallory")
@@ -529,27 +617,42 @@ fn redeeming_offer_without_proof_binds_nothing_later_offers_cannot() {
             .is_none(),
         "no proof, no bind"
     );
-    // The invite is spent: even a valid proof now arrives too late.
-    let late = signed_body(
+    assert_eq!(
+        crate::remote::invite::live(&db, NOW_TS).len(),
+        1,
+        "a refused offer burns nothing"
+    );
+    // The same key with a valid proof redeems the still-live invite: only
+    // the redeeming offer binds.
+    let late = with_bind(
+        signed_body(
+            &host,
+            "mallory",
+            42,
+            NOW_TS,
+            "v=1",
+            &key,
+            Some(&key.spki_b64()),
+        ),
+        &issued.secret,
         &host,
         "mallory",
         42,
         NOW_TS,
         "v=1",
-        &key,
-        Some(&key.spki_b64()),
     );
     assert_eq!(
         offer(&runtime, &signal, &mut inbox, "d:9", &late),
         json!({"t": "connect_fail", "reason": "busy"}),
-        "still accepted: the login is still keyless"
+        "a valid proof redeems the still-live invite"
     );
-    assert!(
+    assert_eq!(
         db.get_trust("mallory")
             .expect("get")
             .expect("trusted")
             .guest_pubkey
-            .is_none(),
+            .as_deref(),
+        Some(key.spki_b64()).as_deref(),
         "only the redeeming offer binds"
     );
 }

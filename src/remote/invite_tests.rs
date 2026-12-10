@@ -12,8 +12,9 @@ use crate::remote::trust;
 
 const NOW: i64 = 1_800_000_000;
 
-/// Verification context for keyless-guest tests: the registry stays empty
-/// because no key is registered, so no signature is ever checked.
+/// Verification context for guest-offer tests: the replay registry starts
+/// empty. Forbidden-path offers return before any signature is checked;
+/// keyed and redeeming offers check their signatures against the registry.
 fn keyless_ctx(seen: &mut SeenOffers) -> GuestVerify<'_> {
     GuestVerify {
         host_id: "test-host",
@@ -38,15 +39,24 @@ fn guest_notice(login: &str, uid: u64, conn: &str) -> serde_json::Value {
 fn invite_issue_redeem_roundtrip() {
     let (_dir, db) = test_db();
     let issued = issue(&db, "octocat", 7, NOW, 7).expect("issue");
-    assert_eq!(issued.code.len(), 23, "CNR- plus 16 symbols plus 3 dashes");
-    assert!(issued.code.starts_with("CNR-"), "{}", issued.code);
+    let door = issued.code.split('.').next().expect("dotted code");
+    assert_eq!(door.len(), 23, "CNR- plus 16 symbols plus 3 dashes");
+    assert!(door.starts_with("CNR-"), "{door}");
+    assert_eq!(
+        issued.code.len(),
+        50,
+        "door plus dot plus the 26-symbol secret"
+    );
+    assert_eq!(issued.secret.len(), 26);
+    assert_eq!(issued.code, format!("{door}.{}", issued.secret));
     assert_eq!(issued.expires_at, NOW + 7 * 86_400);
-    // Stored as a hash only: the row carries SHA256(canonical), never the
-    // cleartext — without hashing, the stored value cannot mint the door.
+    // Stored as a hash of the door only, plus the secret for the redeeming
+    // MAC: the relay sees the door, never the secret.
     let rows = db.list_invites().expect("list");
     assert_eq!(rows.len(), 1);
-    assert_eq!(rows[0].code_hash, code_hash(&issued.code));
+    assert_eq!(rows[0].code_hash, code_hash(door));
     assert_eq!(rows[0].code_hash.len(), 64);
+    assert_eq!(rows[0].secret.as_deref(), Some(issued.secret.as_str()));
     assert_eq!(rows[0].login, "octocat");
     assert_eq!(rows[0].uid, 7);
     assert!(!rows[0].used);
@@ -56,8 +66,9 @@ fn invite_issue_redeem_roundtrip() {
     let body = trust::guest_allow_body(&[7], &published);
     assert_eq!(body["invites"][0]["code_hash"], json!(rows[0].code_hash));
     assert_eq!(body["invites"][0]["uid"], json!(7));
-    // The first redemption burns the code: single-use, gone from the next
-    // publish, and a second burn finds nothing left.
+    // The first redemption burns the code and forgets the secret:
+    // single-use, gone from the next publish, and a second burn finds
+    // nothing left.
     assert_eq!(db.consume_invites_for_uid(7, NOW + 60).expect("consume"), 1);
     assert!(live(&db, NOW + 60).is_empty());
     assert_eq!(
@@ -65,24 +76,45 @@ fn invite_issue_redeem_roundtrip() {
         json!([])
     );
     assert_eq!(db.consume_invites_for_uid(7, NOW + 60).expect("consume"), 0);
+    let rows = db.list_invites().expect("list");
+    assert!(rows[0].used);
+    assert!(
+        rows[0].secret.is_none(),
+        "a burnt invite keeps no secret to bind with"
+    );
 }
 
 #[test]
 fn guest_offer_uses_injected_identity_not_body() {
+    use base64::Engine as _;
+
+    use crate::remote::hostkey::HostKey;
+
     let (_dir, db) = test_db();
     db.upsert_trust("mallory", false).expect("trust");
     db.set_grants("mallory", &["mallory-room".to_string()])
         .expect("grants");
+    let key = HostKey::from_scalar_bytes(&[0x33; 32]).expect("guest key");
+    db.set_guest_pubkey("mallory", &key.spki_b64())
+        .expect("key");
     let guests = GuestConns::default();
     guests.note_device_identity(&guest_notice("mallory", 42, "9"), RELAY_FROM);
-    // The body spoofs a more-privileged login plus a device row and a
-    // signature that are not hers; the host must ignore all of it and
-    // grant by the relay-injected identity.
+    // The body spoofs a more-privileged login plus a device row; the host
+    // must ignore all of it and grant by the relay-injected identity. The
+    // signature is mallory's own, over the injected identity.
+    let message = crate::remote::signaling::guest_offer_message_text(
+        "test-host",
+        "mallory",
+        42,
+        &NOW.to_string(),
+        "v=0",
+    );
+    let sig = base64::engine::general_purpose::STANDARD.encode(key.sign(message.as_bytes()));
     let body = json!({
         "t": "offer",
         "login": "mallory", "uid": 42,
         "github_login": "owner", "device_id": "bfcba2b742a807bb",
-        "sig": "bogus", "ts": NOW, "sdp": "v=0",
+        "sig": sig, "ts": NOW, "sdp": "v=0",
     });
     let mut seen = SeenOffers::new();
     let offer = guests
@@ -223,16 +255,27 @@ fn device_offer_path_unchanged() {
 fn invite_code_input_normalizes_hand_typing() {
     let (_dir, db) = test_db();
     let issued = issue(&db, "octocat", 7, NOW, 7).expect("issue");
-    // Case, dashes and spaces ignored; the CNR prefix optional.
+    let door = issued.code.split('.').next().expect("dotted code");
+    // Case, dashes and spaces ignored; the CNR prefix optional. A dotted
+    // code yields its door: the door is what uninvite hashes.
     let typed = issued.code.to_lowercase().replace('-', " ");
-    assert_eq!(
-        normalize_code_input(&typed).as_deref(),
-        Some(issued.code.as_str())
-    );
-    let bare: String = issued.code.chars().filter(|c| *c != '-').collect();
-    assert_eq!(
-        normalize_code_input(&bare[3..]).as_deref(),
-        Some(issued.code.as_str())
+    assert_eq!(normalize_code_input(&typed).as_deref(), Some(door));
+    let bare: String = door.chars().filter(|c| *c != '-').collect();
+    assert_eq!(normalize_code_input(&bare[3..]).as_deref(), Some(door));
+    // The secret part folds the same way, and a bare door parses with no
+    // secret.
+    let parsed = super::parse_code_input(&issued.code).expect("full code parses");
+    assert_eq!(parsed.door, door);
+    assert_eq!(parsed.secret.as_deref(), Some(issued.secret.as_str()));
+    let lower_secret = issued.secret.to_lowercase();
+    let parsed = super::parse_code_input(&format!("{door}.{lower_secret}")).expect("folds");
+    assert_eq!(parsed.secret.as_deref(), Some(issued.secret.as_str()));
+    assert!(
+        super::parse_code_input(door)
+            .expect("bare door parses")
+            .secret
+            .is_none(),
+        "a bare door carries no secret and cannot bind"
     );
     // Crockford confusables fold: I/L read as 1, O reads as 0.
     assert_eq!(
@@ -242,6 +285,24 @@ fn invite_code_input_normalizes_hand_typing() {
     // Anything else is not a code: a login, a short code, a bad symbol.
     for junk in ["octocat", "CNR-123", "CNR-ZZZZ-ZZZZ-ZZZZ-ZZZ!", ""] {
         assert_eq!(normalize_code_input(junk), None, "{junk:?} is not a code");
+        assert_eq!(
+            super::parse_code_input(junk),
+            None,
+            "{junk:?} is not a code"
+        );
+    }
+    // A secret part that is not 26 Crockford symbols parses as nothing,
+    // even when the door is fine.
+    for junk in [
+        "CNR-1111-0000-1111-0000.short",
+        "CNR-1111-0000-1111-0000.!!!!",
+        "CNR-1111-0000-1111-0000.ABC",
+    ] {
+        assert_eq!(
+            super::parse_code_input(junk),
+            None,
+            "{junk:?} is not a code"
+        );
     }
 }
 
@@ -253,7 +314,8 @@ fn uninvite_revokes_by_code_or_login() {
     issue(&db, "mallory", 42, NOW, 7).expect("issue");
     // Revoking by code removes exactly that row, in any state; a second
     // revoke finds nothing left.
-    let hash = code_hash(&first.code);
+    let door = first.code.split('.').next().expect("dotted code");
+    let hash = code_hash(door);
     assert!(db.revoke_invite(&hash).expect("revoke"));
     assert!(!db.revoke_invite(&hash).expect("revoke again"));
     // Revoking by login removes every live row for that login only, and
@@ -336,15 +398,14 @@ fn guest_link_carries_the_code_in_the_fragment() {
             issued.code
         )
     );
-    // The fragment holds the canonical code: the web sends it as is, the
-    // relay hashes exactly what it receives, and that hash is the stored one.
+    // The fragment holds the full code: the guest page sends the door to
+    // the relay and keeps the secret for its redeeming offer. The relay
+    // hashes exactly the door it received, and that hash is the stored one.
     let (_, fragment) = link.split_once("#invite=").expect("fragment");
+    let door = fragment.split('.').next().expect("dotted code");
+    assert_eq!(normalize_code_input(fragment).as_deref(), Some(door));
     assert_eq!(
-        normalize_code_input(fragment).as_deref(),
-        Some(issued.code.as_str())
-    );
-    assert_eq!(
-        code_hash(fragment),
+        code_hash(door),
         db.list_invites().expect("list")[0].code_hash
     );
     // A local relay keeps its scheme and port.
@@ -396,10 +457,26 @@ fn guest_link_for_names_why_there_is_no_link() {
 
 #[test]
 fn guest_tracking_takes_only_the_relays_notices() {
+    use base64::Engine as _;
+
+    use crate::remote::hostkey::HostKey;
+
     let (_dir, db) = test_db();
     db.upsert_trust("mallory", true).expect("trust");
+    let key = HostKey::from_scalar_bytes(&[0x33; 32]).expect("guest key");
+    db.set_guest_pubkey("mallory", &key.spki_b64())
+        .expect("key");
     let guests = GuestConns::default();
-    let offer = json!({"t": "offer", "login": "mallory", "uid": 42, "sdp": "v=0"});
+    let message = crate::remote::signaling::guest_offer_message_text(
+        "test-host",
+        "mallory",
+        42,
+        &NOW.to_string(),
+        "v=0",
+    );
+    let sig = base64::engine::general_purpose::STANDARD.encode(key.sign(message.as_bytes()));
+    let offer =
+        json!({"t": "offer", "login": "mallory", "uid": 42, "sig": sig, "ts": NOW, "sdp": "v=0"});
     // The relay names the connection in the body; its frames arrive as
     // `d:<conn>`, never as the notice's own `from`.
     guests.note_device_identity(&guest_notice("mallory", 42, "c-1"), RELAY_FROM);

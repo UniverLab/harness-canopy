@@ -443,10 +443,10 @@ fn handle_uninvite(target: &str) -> Result<()> {
     let data_dir = crate::ensure_data_dir()?;
     let db = open_db(&data_dir)?;
     let now = chrono::Utc::now().timestamp();
-    if let Some(canonical) = super::invite::normalize_code_input(target) {
-        let hash = super::invite::code_hash(&canonical);
+    if let Some(parsed) = super::invite::parse_code_input(target) {
+        let hash = super::invite::code_hash(&parsed.door);
         if db.revoke_invite(&hash)? {
-            println!("revoked invite {canonical}");
+            println!("revoked invite {}", parsed.door);
             return Ok(());
         }
         // A code-shaped login falls through to the login path below.
