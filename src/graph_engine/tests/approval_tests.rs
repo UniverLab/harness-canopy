@@ -388,3 +388,61 @@ async fn duplicate_settle_is_refused_atomically() {
         .unwrap();
     assert_eq!(run.status, GraphRunStatus::Pass, "first decision stands");
 }
+
+/// `{{output:<Name>}}` renders through `readable_text`: indented
+/// `key: value` lines with no JSON punctuation.
+#[test]
+fn render_approval_templates_output_ref_is_readable_text() {
+    let (_dir, db, _engine, graph_id, spec_id) = graph_fixture().unwrap();
+    let lp = db.get_graph(&graph_id).unwrap().unwrap();
+    let spec = db.get_graph_spec(&spec_id).unwrap().unwrap();
+    let node = approval_node(serde_json::json!({
+        "prompt_template": "Review this output:\n{{output:Meet}}",
+        "artifacts": [],
+    }));
+    let mut node_outputs = std::collections::HashMap::new();
+    node_outputs.insert(
+        "Meet".to_string(),
+        serde_json::json!({"verdict": "pass", "score": 9}),
+    );
+    let nodes_by_id: std::collections::HashMap<&str, &GraphNode> = std::collections::HashMap::new();
+    let edges: Vec<GraphEdge> = Vec::new();
+    let ensembles: Vec<EnsembleDetails> = Vec::new();
+    let names = vec!["Meet".to_string(), "Review".to_string()];
+    let run_activity = RunActivity::default();
+    let ctx = SpecStepCtx {
+        lp: &lp,
+        spec: &spec,
+        workdir: "/tmp",
+        queue_id: None,
+        enforce_commit_rights: false,
+        edges: &edges,
+        ensembles: &ensembles,
+        nodes_by_id: &nodes_by_id,
+        all_node_names: &names,
+        spec_start_head: None,
+        spec_group: None,
+        idle_run: false,
+        run_activity: &run_activity,
+        fire: FireCtx::default(),
+    };
+    let rendered =
+        GraphEngine::render_approval_templates(&ctx, &node, None, &node_outputs).unwrap();
+    for banned in ['{', '}', '"'] {
+        assert!(
+            !rendered.prompt.contains(banned),
+            "stored prompt carries no {banned:?}:\n{}",
+            rendered.prompt
+        );
+    }
+    assert!(
+        rendered.prompt.contains("verdict: pass"),
+        "prompt:\n{}",
+        rendered.prompt
+    );
+    assert!(
+        rendered.prompt.contains("score: 9"),
+        "prompt:\n{}",
+        rendered.prompt
+    );
+}

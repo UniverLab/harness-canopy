@@ -90,6 +90,11 @@ pub(super) fn handle_mouse(app: &mut App, mouse: MouseEvent) -> Result<()> {
     if crate::tui::toast::handle_toast_mouse(app, &mouse) {
         return Ok(());
     }
+    // The Approval Review modal owns the mouse while open: the wheel
+    // scrolls its body and anything else is swallowed before the panels.
+    if super::approval_mouse::handle_approval_dialog_mouse(app, &mouse) {
+        return Ok(());
+    }
     // The prompt builder is a modal overlay: it owns the mouse while open.
     // Left-clicks on the tab bar switch the active tab; everything else is
     // swallowed so it doesn't leak to the panel/PTY underneath.

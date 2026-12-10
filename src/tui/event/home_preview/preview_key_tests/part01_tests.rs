@@ -1255,6 +1255,10 @@ fn approval_dialog_modal_keys_toggle_edit_scroll_cancel_and_submit() {
         GraphApprovalDecision::Reject
     );
 
+    // Simulate one rendered frame so scroll keys have a bound and a page.
+    let dialog = app.graph_approval_dialog.as_ref().unwrap();
+    dialog.view_max_scroll.set(20);
+    dialog.view_page.set(5);
     handle_preview_key(&mut app, KeyCode::Down, KeyModifiers::NONE).unwrap();
     handle_preview_key(&mut app, KeyCode::PageDown, KeyModifiers::NONE).unwrap();
     handle_preview_key(&mut app, KeyCode::Up, KeyModifiers::NONE).unwrap();

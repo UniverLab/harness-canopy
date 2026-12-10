@@ -8,6 +8,9 @@
 use super::*;
 use crate::db::connection::with_busy_retry;
 
+#[path = "approval_text.rs"]
+mod approval_text;
+
 /// Review prompt used when an approval node sets no `prompt_template`.
 pub(crate) const APPROVAL_DEFAULT_PROMPT: &str = "Approval required before continuing.";
 
@@ -129,7 +132,7 @@ impl GraphEngine {
     /// `previous_feedback`, `spec_content`, `spec_name` — plus
     /// `{{output:<Name>}}` references into `node_outputs`. Unbindable
     /// markers are refused exactly as at write time.
-    fn render_approval_templates(
+    pub(crate) fn render_approval_templates(
         ctx: &SpecStepCtx<'_>,
         node: &GraphNode,
         previous_output: Option<&Value>,
@@ -174,7 +177,7 @@ impl GraphEngine {
         }
 
         let previous = previous_output
-            .map(|value| serde_json::to_string_pretty(value).unwrap_or_default())
+            .map(approval_text::readable_text)
             .unwrap_or_else(|| "(none)".to_string());
         let previous = bound_previous_feedback(previous);
         let spec_content = ctx.spec.description.as_deref().unwrap_or(&ctx.spec.name);
@@ -185,8 +188,7 @@ impl GraphEngine {
                 "spec_name" => Some(ctx.spec.name.clone()),
                 _ => raw.strip_prefix("output:").map(|name| {
                     if let Some(output) = node_outputs.get(name) {
-                        serde_json::to_string_pretty(output)
-                            .unwrap_or_else(|_| "(none)".to_string())
+                        approval_text::readable_text(output)
                     } else if ctx.all_node_names.iter().any(|n| n == name) {
                         "(not yet executed)".to_string()
                     } else {

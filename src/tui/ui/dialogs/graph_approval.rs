@@ -40,11 +40,6 @@ pub fn draw_graph_approval_dialog(frame: &mut Frame, app: &App, theme: &Theme) {
         return;
     }
 
-    let artifacts_h = if dialog.artifacts.is_empty() || inner.height < 9 {
-        0
-    } else {
-        (dialog.artifacts.len().min(4) + 1) as u16
-    };
     let header_h = u16::from(inner.height >= 8);
     let wrapped = wrap_comment_lines(&dialog.comment, inner.width);
     let label_h = u16::from(inner.height >= 6);
@@ -52,21 +47,19 @@ pub fn draw_graph_approval_dialog(frame: &mut Frame, app: &App, theme: &Theme) {
     // Rows left for the comment input after every other section keeps its row.
     let remaining_for_comment = inner
         .height
-        .saturating_sub(header_h + artifacts_h + label_h + 1 + hint_h + 1);
+        .saturating_sub(header_h + label_h + 1 + hint_h + 1);
     let max_input_rows = remaining_for_comment.clamp(1, 5);
     let input_rows = (wrapped.len().clamp(1, max_input_rows as usize)) as u16;
     let comment_h = label_h + input_rows;
 
-    let [header_area, prompt_area, artifacts_area, comment_area, buttons_area, hint_area] =
-        Layout::vertical([
-            Constraint::Length(header_h),
-            Constraint::Min(1),
-            Constraint::Length(artifacts_h),
-            Constraint::Length(comment_h),
-            Constraint::Length(1),
-            Constraint::Length(hint_h),
-        ])
-        .areas(inner);
+    let [header_area, body_area, comment_area, buttons_area, hint_area] = Layout::vertical([
+        Constraint::Length(header_h),
+        Constraint::Min(1),
+        Constraint::Length(comment_h),
+        Constraint::Length(1),
+        Constraint::Length(hint_h),
+    ])
+    .areas(inner);
 
     if header_h > 0 {
         draw_header(
@@ -77,20 +70,11 @@ pub fn draw_graph_approval_dialog(frame: &mut Frame, app: &App, theme: &Theme) {
             theme,
         );
     }
-    draw_prompt(frame, prompt_area, dialog, theme);
-    if artifacts_h > 0 {
-        draw_artifacts(frame, artifacts_area, dialog, theme);
-    }
+    draw_body(frame, body_area, dialog, theme);
     draw_comment(frame, comment_area, dialog, theme);
     draw_buttons(frame, buttons_area, dialog, theme);
     if hint_h > 0 {
-        frame.render_widget(
-            Paragraph::new(Line::from(Span::styled(
-                "Tab switch · Enter confirm · Esc cancel",
-                Style::default().fg(theme.dim_text),
-            ))),
-            hint_area,
-        );
+        draw_hint(frame, hint_area, body_area, dialog, theme);
     }
 }
 
@@ -134,46 +118,95 @@ fn draw_header(
     frame.render_widget(Paragraph::new(line), area);
 }
 
-fn draw_prompt(frame: &mut Frame, area: Rect, dialog: &GraphApprovalDialog, theme: &Theme) {
-    if area.width == 0 || area.height == 0 {
-        return;
-    }
-    let body = if dialog.prompt.trim().is_empty() {
-        Line::from(Span::styled(
+/// The prompt plus the artifact list as one scrolling body: the prompt
+/// text, then (when artifacts exist) a blank line, the `Artifacts:` line
+/// and one `  • <path>` line per artifact, all wrapped to the body width
+/// inside the same viewport.
+fn body_lines(dialog: &GraphApprovalDialog, theme: &Theme) -> Vec<Line<'static>> {
+    let mut lines = Vec::new();
+    if dialog.prompt.trim().is_empty() {
+        lines.push(Line::from(Span::styled(
             "(no summary prompt)",
             Style::default().fg(theme.dim_text),
-        ))
-        .into()
+        )));
     } else {
-        ratatui::text::Text::from(dialog.prompt.as_str())
-    };
-    let para = Paragraph::new(body)
+        for part in dialog.prompt.split('\n') {
+            lines.push(Line::from(part.to_string()));
+        }
+    }
+    if !dialog.artifacts.is_empty() {
+        lines.push(Line::from(""));
+        lines.push(Line::from(Span::styled(
+            "Artifacts:",
+            Style::default()
+                .fg(theme.dim_text)
+                .add_modifier(Modifier::BOLD),
+        )));
+        for path in &dialog.artifacts {
+            lines.push(Line::from(Span::styled(
+                format!("  • {path}"),
+                Style::default().fg(theme.text_primary),
+            )));
+        }
+    }
+    lines
+}
+
+/// Total wrapped body lines at `width`.
+fn body_total_lines(dialog: &GraphApprovalDialog, theme: &Theme, width: u16) -> usize {
+    if width == 0 {
+        return body_lines(dialog, theme).len();
+    }
+    Paragraph::new(body_lines(dialog, theme))
+        .wrap(Wrap { trim: false })
+        .line_count(width)
+}
+
+fn draw_body(frame: &mut Frame, area: Rect, dialog: &GraphApprovalDialog, theme: &Theme) {
+    if area.width == 0 || area.height == 0 {
+        dialog.view_max_scroll.set(0);
+        dialog.view_page.set(1);
+        return;
+    }
+    let para = Paragraph::new(body_lines(dialog, theme))
         .style(Style::default().fg(theme.text_primary).bg(theme.stage_bg))
         .wrap(Wrap { trim: false });
     let total_lines = para.line_count(area.width);
     let max_scroll = total_lines.saturating_sub(area.height as usize);
+    dialog.view_max_scroll.set(max_scroll);
+    dialog
+        .view_page
+        .set((area.height as usize).saturating_sub(1).max(1));
     let scroll = dialog.scroll_offset.min(max_scroll).min(u16::MAX as usize) as u16;
     frame.render_widget(para.scroll((scroll, 0)), area);
 }
 
-fn draw_artifacts(frame: &mut Frame, area: Rect, dialog: &GraphApprovalDialog, theme: &Theme) {
-    let mut lines = vec![Line::from(Span::styled(
-        "Artifacts:",
-        Style::default()
-            .fg(theme.dim_text)
-            .add_modifier(Modifier::BOLD),
-    ))];
-    for path in dialog
-        .artifacts
-        .iter()
-        .take(area.height.saturating_sub(1) as usize)
-    {
-        lines.push(Line::from(Span::styled(
-            format!("  • {path}"),
-            Style::default().fg(theme.text_primary),
-        )));
+fn draw_hint(
+    frame: &mut Frame,
+    area: Rect,
+    body_area: Rect,
+    dialog: &GraphApprovalDialog,
+    theme: &Theme,
+) {
+    let mut hint =
+        String::from("Tab switch · Enter confirm · Esc cancel · ↑↓ PgUp PgDn wheel scroll");
+    let total = body_total_lines(dialog, theme, body_area.width);
+    let viewport = body_area.height as usize;
+    if total > viewport && viewport > 0 {
+        let max = total.saturating_sub(viewport);
+        let clamped = dialog.scroll_offset.min(max);
+        let first = clamped + 1;
+        let last = (clamped + viewport).min(total);
+        hint.push_str(&format!(" · lines {first}-{last}/{total}"));
     }
-    frame.render_widget(Paragraph::new(lines), area);
+    let shown: String = hint.chars().take(area.width as usize).collect();
+    frame.render_widget(
+        Paragraph::new(Line::from(Span::styled(
+            shown,
+            Style::default().fg(theme.dim_text),
+        ))),
+        area,
+    );
 }
 
 /// Wrap `comment` into visual lines fitting `inner_width`.
@@ -461,6 +494,53 @@ mod tests {
         let text = buffer_text(&terminal);
         assert!(text.contains("tail-zz"), "{text}");
         assert!(text.contains("▏"), "{text}");
+    }
+
+    #[test]
+    fn long_artifacts_wrap_inside_the_scrolling_body() {
+        let (mut app, _dir) = test_app();
+        let mut dialog = sample_dialog(
+            (0..9)
+                .map(|i| format!("artifacts/bundle-{i:02}-{}", "x".repeat(80)) + ".md")
+                .collect(),
+        );
+        dialog.prompt = "Review the release\nSecond prompt line".to_string();
+        app.graph_approval_dialog = Some(dialog);
+
+        let theme = Theme::classic();
+        let backend = TestBackend::new(140, 12);
+        let mut terminal = Terminal::new(backend).unwrap();
+        terminal
+            .draw(|frame| draw_graph_approval_dialog(frame, &app, &theme))
+            .unwrap();
+
+        // Nine artifacts no longer fit a fixed 4-row area: the body holds
+        // the prompt, the Artifacts: section and every path, wrapped, in
+        // one viewport. At scroll 0 only the prompt head shows.
+        let text = buffer_text(&terminal);
+        assert!(text.contains("Review the release"), "{text}");
+        assert!(!text.contains("Artifacts:"), "{text}");
+        assert!(!text.contains("bundle-00"), "{text}");
+        let max = app
+            .graph_approval_dialog
+            .as_ref()
+            .unwrap()
+            .view_max_scroll
+            .get();
+        assert!(max > 0, "body overflows the 3-row viewport, max={max}");
+        assert!(text.contains("lines 1-3/"), "{text}");
+
+        // End jumps to the last body lines, where the final artifact lives.
+        app.graph_approval_dialog.as_mut().unwrap().handle_key(
+            ratatui::crossterm::event::KeyCode::End,
+            ratatui::crossterm::event::KeyModifiers::NONE,
+        );
+        terminal
+            .draw(|frame| draw_graph_approval_dialog(frame, &app, &theme))
+            .unwrap();
+        let text = buffer_text(&terminal);
+        assert!(text.contains("bundle-08"), "{text}");
+        assert!(!text.contains("lines 1-3/"), "{text}");
     }
 
     #[test]

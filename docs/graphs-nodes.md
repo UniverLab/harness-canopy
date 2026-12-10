@@ -46,7 +46,7 @@ execution reaches it the graph parks in `awaiting_approval` with a
 hooks; `graph_control approve`/`reject` (or `canopy graph approve`/`reject`)
 settles the run and routes the verdict down the `pass`/`fail` edge — a
 missing edge terminates the spec on the verdict. It holds no platform,
-model, cli or crew and counts for no quota. A standalone `join` document
+model, cli or crew and counts for no quota. Referenced outputs appear in the review as indented plain text. A standalone `join` document
 is a structured convergence node: its config is `policy`
 (`all`/`quorum`/`race`/`best_effort`, default `all`), `min_pass` (required
 on `quorum`), `fail_fast` (default `true`, except `false` on `best_effort`;

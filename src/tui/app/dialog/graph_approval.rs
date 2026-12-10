@@ -3,6 +3,8 @@
 //! Reject focused). Dispatches `graph_control` `approve` / `reject` through
 //! `App::dispatch_graph_action` — never mutating the database directly.
 
+use std::cell::Cell;
+
 use chrono::{DateTime, Utc};
 use ratatui::crossterm::event::{KeyCode, KeyModifiers};
 
@@ -31,6 +33,13 @@ pub(crate) struct GraphApprovalDialog {
     pub decision: GraphApprovalDecision,
     pub comment: String,
     pub scroll_offset: usize,
+    /// Maximum scroll of the last rendered body frame, stored by the
+    /// renderer (which receives `&App`): `scroll_by` clamps to it so the
+    /// offset never runs past the end of the body.
+    pub view_max_scroll: Cell<usize>,
+    /// Lines moved by one PageUp/PageDown: the last rendered body
+    /// viewport height minus one, stored by the renderer.
+    pub view_page: Cell<usize>,
 }
 
 impl GraphApprovalDialog {
@@ -51,6 +60,8 @@ impl GraphApprovalDialog {
             decision,
             comment: String::new(),
             scroll_offset: 0,
+            view_max_scroll: Cell::new(0),
+            view_page: Cell::new(1),
         }
     }
 
@@ -62,12 +73,18 @@ impl GraphApprovalDialog {
         };
     }
 
-    /// Scroll the summary prompt viewport by `delta` lines.
+    /// Scroll the body viewport by `delta` lines, clamped to the maximum
+    /// scroll of the last rendered frame so the offset never runs past
+    /// the end of the body.
     pub(crate) fn scroll_by(&mut self, delta: isize) {
+        let max = self.view_max_scroll.get();
         if delta < 0 {
-            self.scroll_offset = self.scroll_offset.saturating_sub(delta.unsigned_abs());
+            self.scroll_offset = self
+                .scroll_offset
+                .saturating_sub(delta.unsigned_abs())
+                .min(max);
         } else {
-            self.scroll_offset = self.scroll_offset.saturating_add(delta as usize);
+            self.scroll_offset = self.scroll_offset.saturating_add(delta as usize).min(max);
         }
     }
 
@@ -113,11 +130,23 @@ impl GraphApprovalDialog {
                 None
             }
             KeyCode::PageUp => {
-                self.scroll_by(-5);
+                self.scroll_by(-(self.view_page.get().max(1) as isize));
                 None
             }
             KeyCode::PageDown => {
-                self.scroll_by(5);
+                self.scroll_by(self.view_page.get().max(1) as isize);
+                None
+            }
+            KeyCode::Home => {
+                if self.comment.is_empty() {
+                    self.scroll_offset = 0;
+                }
+                None
+            }
+            KeyCode::End => {
+                if self.comment.is_empty() {
+                    self.scroll_offset = self.view_max_scroll.get();
+                }
                 None
             }
             KeyCode::Backspace => {
@@ -289,6 +318,8 @@ mod tests {
             sample_pending(),
             GraphApprovalDecision::Approve,
         );
+        dialog.view_max_scroll.set(20);
+        dialog.view_page.set(5);
         assert_eq!(dialog.scroll_offset, 0);
 
         dialog.handle_key(KeyCode::Up, KeyModifiers::NONE);
@@ -302,6 +333,55 @@ mod tests {
 
         dialog.handle_key(KeyCode::PageUp, KeyModifiers::NONE);
         assert_eq!(dialog.scroll_offset, 1);
+    }
+
+    #[test]
+    fn scroll_by_never_exceeds_view_max_scroll() {
+        let mut dialog = GraphApprovalDialog::from_pending(
+            "g1".into(),
+            "Deploy".into(),
+            sample_pending(),
+            GraphApprovalDecision::Approve,
+        );
+        dialog.view_max_scroll.set(3);
+        dialog.view_page.set(10);
+
+        for _ in 0..10 {
+            dialog.handle_key(KeyCode::Down, KeyModifiers::NONE);
+        }
+        assert_eq!(dialog.scroll_offset, 3);
+
+        dialog.handle_key(KeyCode::PageDown, KeyModifiers::NONE);
+        assert_eq!(dialog.scroll_offset, 3);
+
+        // Up after many Downs moves one line.
+        dialog.handle_key(KeyCode::Up, KeyModifiers::NONE);
+        assert_eq!(dialog.scroll_offset, 2);
+    }
+
+    #[test]
+    fn home_and_end_jump_only_with_empty_comment() {
+        let mut dialog = GraphApprovalDialog::from_pending(
+            "g1".into(),
+            "Deploy".into(),
+            sample_pending(),
+            GraphApprovalDecision::Approve,
+        );
+        dialog.view_max_scroll.set(9);
+        dialog.scroll_offset = 4;
+
+        dialog.handle_key(KeyCode::Home, KeyModifiers::NONE);
+        assert_eq!(dialog.scroll_offset, 0);
+
+        dialog.handle_key(KeyCode::End, KeyModifiers::NONE);
+        assert_eq!(dialog.scroll_offset, 9);
+
+        dialog.comment = "typing".to_string();
+        dialog.handle_key(KeyCode::Home, KeyModifiers::NONE);
+        assert_eq!(dialog.scroll_offset, 9);
+        dialog.handle_key(KeyCode::End, KeyModifiers::NONE);
+        assert_eq!(dialog.scroll_offset, 9);
+        assert_eq!(dialog.comment, "typing");
     }
 
     #[test]

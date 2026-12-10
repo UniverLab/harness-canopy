@@ -610,7 +610,7 @@ cards do not all fit, the last row shows which ones are visible (`a-b of N`).
 With an `awaiting_approval` graph selected in the **Automation → Graphs**
 list, `a` opens the **Approval Review** modal with **Approve** focused and
 `R` opens it with **Reject** focused (`x` still resets). Inside the modal,
-`↑`/`↓`/`PageUp`/`PageDown` scroll the rendered summary prompt, `Tab` switches
+`↑`/`↓`/`PageUp`/`PageDown` scroll the rendered summary prompt. The body scrolls with the arrow keys, Page Up/Down, Home/End and the mouse wheel. `Tab` switches
 between `[Approve]` and `[Reject]`, typing edits the optional comment (the
 input wraps by display width, grows up to 5 rows while keeping the prompt and
 buttons visible, and scrolls internally so the latest text and cursor stay in

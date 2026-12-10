@@ -197,6 +197,7 @@ fn dispatch_event_inner(app: &mut App, event: Event) -> Result<()> {
 
 mod agent_focus;
 pub(crate) use agent_focus::focused_child_claimed_keyboard;
+pub(crate) mod approval_mouse;
 mod context_transfer;
 pub(crate) mod ctrl_c;
 mod home_preview;
