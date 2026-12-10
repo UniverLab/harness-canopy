@@ -172,7 +172,9 @@ via `graph_control` `approve`/`reject` (optional `comment`, resumed along the ma
 naming the pending approval node — only `approve`, `reject`, or `reset` apply — and a daemon restart
 leaves the parked graph untouched, so the decision can arrive after the restart. Iteration limits prevent
 infinite retry graphs. `graph_control` `reset` returns a completed/failed graph to pending so
-`graph_control` `run` can restart it, and `graph_control` `schedule_autorun` sets a future time at which
+`graph_control` `run` can restart it; an idea left `running` by an interrupted or paused run is ended
+as skipped and named in the reply, so the next run never resumes the stale brief. `graph_control`
+`schedule_autorun` sets a future time at which
 the graph auto-resumes (useful for quota-limited graphs that fail and need to wait before retrying). Call
 it again with `at` omitted to cancel a pending schedule.
 
