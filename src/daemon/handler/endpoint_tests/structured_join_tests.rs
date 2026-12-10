@@ -134,3 +134,55 @@ async fn ensemble_owned_join_mutations_stay_refused() {
     .unwrap();
     assert!(is_err(&deleted));
 }
+
+#[tokio::test]
+async fn graph_get_reports_join_for_standalone_and_quorum_for_ensemble() {
+    let (dir, db, handler) = endpoint_test_handler();
+    let lp = insert_test_graph(&db, dir.path());
+    let spec = insert_test_spec(&db, &lp.id, 1);
+
+    let standalone = call_graph_action(
+        &handler,
+        "graph_node",
+        "add",
+        params_id(GraphAddNodeParams {
+            spec_id: Some(spec.id.clone()),
+            graph_id: None,
+            name: "Converge".to_string(),
+            kind: Some("join".to_string()),
+            config: Some(join_config_map(
+                &serde_json::json!({"policy": "quorum", "min_pass": 2}),
+            )),
+            node: None,
+            config_overrides: None,
+        }),
+    )
+    .await
+    .unwrap();
+    assert!(!is_err(&standalone), "{}", text(&standalone));
+    let standalone_join_id = extract_id(&standalone, "node_id");
+
+    let entry = add_agent_node(&handler, &spec.id, "Entry").await;
+    let arbiter = add_agent_node(&handler, &spec.id, "Arbiter").await;
+    let ensemble_id =
+        add_two_member_ensemble(&handler, &spec.id, "Guarded", &entry, &arbiter).await;
+    let ens_details = db.get_ensemble_details(&ensemble_id).unwrap().unwrap();
+    let ensemble_join_id = ens_details.ensemble.join_node_id;
+
+    let details = db.get_graph_details(&lp.id).unwrap().unwrap();
+    let json = crate::daemon::handler_read::graph_details_json(&db, &details).unwrap();
+    let nodes = json["specs"][0]["nodes"]
+        .as_array()
+        .expect("spec nodes array");
+    let kind_for = |id: &str| {
+        nodes
+            .iter()
+            .find(|n| n["id"].as_str() == Some(id))
+            .unwrap_or_else(|| panic!("missing node {id} in {nodes:?}"))["kind"]
+            .as_str()
+            .unwrap()
+            .to_string()
+    };
+    assert_eq!(kind_for(&standalone_join_id), "join");
+    assert_eq!(kind_for(&ensemble_join_id), "quorum");
+}

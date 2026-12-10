@@ -141,6 +141,16 @@ fn node_detail_lines(
     };
 
     let mode_label = if follow { "auto-follow" } else { "manual" };
+    let kind_label = if node.kind == crate::domain::graphs::GraphNodeKind::Join
+        && state
+            .ensembles
+            .iter()
+            .any(|ensemble| ensemble.join_node_id == node_id)
+    {
+        "quorum"
+    } else {
+        node.kind.display_str()
+    };
     let mut lines = vec![Line::from(vec![
         Span::styled(
             node.name.clone(),
@@ -150,7 +160,7 @@ fn node_detail_lines(
         ),
         Span::raw("  "),
         Span::styled(
-            format!("[{}]", node.kind.display_str()),
+            format!("[{kind_label}]"),
             Style::default().fg(theme.dim_text),
         ),
         Span::raw("  "),

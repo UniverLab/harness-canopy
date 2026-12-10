@@ -192,7 +192,7 @@ fn node_json_agent() {
         position: 5,
         created_at: chrono::Utc::now(),
     };
-    let json = super::graph_node_json(&node, &[]);
+    let json = super::graph_node_json(&node, &[], &std::collections::HashSet::new());
     assert_eq!(json["id"], "n1");
     assert_eq!(json["spec_id"], "s1");
     assert!(json["graph_id"].is_null());
@@ -201,7 +201,24 @@ fn node_json_agent() {
 }
 
 #[test]
-fn node_json_join_displays_quorum() {
+fn node_json_standalone_join_displays_join() {
+    let node = GraphNode {
+        id: "j1".into(),
+        spec_id: None,
+        graph_id: Some("l1".into()),
+        name: "converge".into(),
+        kind: GraphNodeKind::Join,
+        config: serde_json::json!({}),
+        position: 10,
+        created_at: chrono::Utc::now(),
+    };
+    let empty = std::collections::HashSet::new();
+    let json = super::graph_node_json(&node, &[], &empty);
+    assert_eq!(json["kind"], "join");
+}
+
+#[test]
+fn node_json_ensemble_join_keeps_quorum() {
     let node = GraphNode {
         id: "j1".into(),
         spec_id: None,
@@ -212,8 +229,20 @@ fn node_json_join_displays_quorum() {
         position: 10,
         created_at: chrono::Utc::now(),
     };
-    let json = super::graph_node_json(&node, &[]);
+    let ensemble_ids: std::collections::HashSet<String> = ["j1".to_string()].into_iter().collect();
+    let json = super::graph_node_json(&node, &[], &ensemble_ids);
     assert_eq!(json["kind"], "quorum");
+    assert_eq!(
+        crate::daemon::handler_read::graph_node_kind_label(&node, &ensemble_ids),
+        "quorum"
+    );
+    assert_eq!(
+        crate::daemon::handler_read::graph_node_kind_label(
+            &node,
+            &std::collections::HashSet::new()
+        ),
+        "join"
+    );
 }
 
 // ── graph_edge_json ─────────────────────────────────────────────

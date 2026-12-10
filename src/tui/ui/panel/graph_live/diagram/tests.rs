@@ -729,15 +729,12 @@ fn fail_and_route_edges_show_labels_while_pass_edges_do_not() {
     )
     .expect("labelled diamond should render");
     let rows = line_strings(&result);
-    let routing_row = &rows[4];
     assert!(
-        routing_row.contains("quick"),
-        "route label missing: {rows:#?}"
+        !rows[4].contains("quick") && !rows[4].contains("fail"),
+        "labels must not sit centred over the split: {rows:#?}"
     );
-    assert!(
-        routing_row.contains("fail"),
-        "fail label missing: {rows:#?}"
-    );
+    assert!(rows[5].contains("quick"), "route label missing: {rows:#?}");
+    assert!(rows[5].contains("fail"), "fail label missing: {rows:#?}");
     let fail_styled = result
         .lines
         .iter()
@@ -833,17 +830,21 @@ fn error_and_always_edges_use_interrupted_and_dim_styles() {
     )
     .expect("error/always diamond should render");
     let rows = line_strings(&result);
-    assert!(rows[4].contains("error"), "error label missing: {rows:#?}");
     assert!(
-        rows[4].contains("always"),
+        !rows[4].contains("error") && !rows[4].contains("always"),
+        "labels must not sit centred over the split: {rows:#?}"
+    );
+    assert!(rows[5].contains("error"), "error label missing: {rows:#?}");
+    assert!(
+        rows[5].contains("always"),
         "always label missing: {rows:#?}"
     );
-    let error_styled = result.lines[4]
+    let error_styled = result.lines[5]
         .spans
         .iter()
         .any(|span| span.content == "e" && span.style.fg == Some(theme.status_interrupted));
     assert!(error_styled, "error label must use status_interrupted");
-    let always_styled = result.lines[4]
+    let always_styled = result.lines[5]
         .spans
         .iter()
         .any(|span| span.content == "a" && span.style.fg == Some(theme.dim_text));
@@ -874,11 +875,11 @@ fn collapsed_duplicate_edges_preserve_first_non_pass_label() {
     .expect("duplicate-edge graph should render");
     let rows = line_strings(&result);
     assert!(
-        rows[4].contains("fail"),
+        rows[5].contains("fail"),
         "expected first non-Pass label 'fail': {rows:#?}"
     );
     assert!(
-        !rows[4].contains("error"),
+        !rows[5].contains("error"),
         "subsequent non-Pass label must not override first: {rows:#?}"
     );
 }
@@ -935,8 +936,16 @@ fn long_edge_only_source_and_multiple_labels_render_cleanly() {
     .expect("two long-edge labels should render");
     let two_rows = line_strings(&two_res);
     assert!(
-        two_rows[3].contains("fail") && two_rows[3].contains("error"),
-        "both long-edge labels must remain visible on departure row: {two_rows:#?}"
+        !two_rows[3].contains("fail") && !two_rows[3].contains("error"),
+        "long-edge labels must not sit on the shared departure row: {two_rows:#?}"
+    );
+    assert!(
+        two_rows[11].contains("fail"),
+        "long-edge fail label must sit next to its own arrival: {two_rows:#?}"
+    );
+    assert!(
+        two_rows[17].contains("error"),
+        "long-edge error label must sit next to its own arrival: {two_rows:#?}"
     );
 }
 
@@ -972,11 +981,11 @@ fn active_edge_preserves_condition_label_and_pulse() {
     .expect("active labelled diagram should render");
     let rows = line_strings(&static_active);
     assert!(
-        rows[4].contains("quick"),
+        rows[5].contains("quick"),
         "active edge must not erase route label: {rows:#?}"
     );
     assert!(
-        static_active.lines[4]
+        static_active.lines[5]
             .spans
             .iter()
             .any(|s| s.content == "q" && s.style.fg == Some(theme.kind_router)),
@@ -1000,4 +1009,389 @@ fn active_edge_preserves_condition_label_and_pulse() {
         line_strings(&pulsed).iter().any(|r| r.contains('•')),
         "animated pulse dot must still render on active edge"
     );
+}
+
+#[test]
+fn standalone_join_renders_join_tag_with_success_border() {
+    let mut state = blank_state();
+    let mut join = node("converge", 0);
+    join.kind = GraphNodeKind::Join;
+    state.effective_nodes = vec![node("a", 0), join, node("z", 2)];
+    // fix positions: node() uses given position; ensure order a, converge, z
+    state.effective_nodes[0].position = 0;
+    state.effective_nodes[1].position = 1;
+    state.effective_nodes[2].position = 2;
+    state.effective_edges = vec![
+        edge("e1", "a", "converge", GraphEdgeCondition::Pass),
+        edge("e2", "converge", "z", GraphEdgeCondition::Pass),
+    ];
+    let theme = Theme::classic();
+    let result = diagram_lines(
+        &state,
+        None,
+        false,
+        60,
+        &theme,
+        &DiagramAnim {
+            running_node_id: None,
+            tick: None,
+        },
+    )
+    .expect("join chain should render");
+    let rows = line_strings(&result);
+    assert!(
+        rows.iter().any(|row| row.contains("[join]")),
+        "standalone join must show [join]: {rows:#?}"
+    );
+    assert!(
+        !rows.iter().any(|row| row.contains("[quorum]")),
+        "standalone join must not show [quorum]: {rows:#?}"
+    );
+    let title_index = rows
+        .iter()
+        .position(|row| row.contains("converge"))
+        .expect("join title row must exist");
+    let top = &result.lines[title_index - 1];
+    let title = &result.lines[title_index];
+    assert!(
+        top.spans
+            .iter()
+            .any(|span| span.content.contains('┌') && span.style.fg == Some(theme.success)),
+        "join border must use theme.success"
+    );
+    assert!(
+        title
+            .spans
+            .iter()
+            .filter(|span| span.content == "│")
+            .all(|span| span.style.fg == Some(theme.success)),
+        "join vertical edges must use theme.success"
+    );
+}
+
+#[test]
+fn old_stored_join_with_quorum_policy_renders_join_tag() {
+    // A join stored before the change carries the old quorum policy config;
+    // storage is unchanged, only the display becomes [join].
+    let mut state = blank_state();
+    let mut join = node("converge", 1);
+    join.kind = GraphNodeKind::Join;
+    join.config = serde_json::json!({"policy": "quorum", "min_pass": 2});
+    state.effective_nodes = vec![node("a", 0), join, node("z", 2)];
+    state.effective_edges = vec![
+        edge("e1", "a", "converge", GraphEdgeCondition::Pass),
+        edge("e2", "converge", "z", GraphEdgeCondition::Pass),
+    ];
+    let result = diagram_lines(
+        &state,
+        None,
+        false,
+        60,
+        &Theme::classic(),
+        &DiagramAnim {
+            running_node_id: None,
+            tick: None,
+        },
+    )
+    .expect("old join chain should render");
+    let rows = line_strings(&result);
+    assert!(
+        rows.iter().any(|row| row.contains("[join]")),
+        "old stored join must show [join]: {rows:#?}"
+    );
+    assert!(
+        !rows.iter().any(|row| row.contains("[quorum]")),
+        "old stored join must not show [quorum]: {rows:#?}"
+    );
+}
+
+#[test]
+fn approval_renders_approval_tag_with_warning_border_and_legend() {
+    let mut state = blank_state();
+    let mut approval = node("gate", 1);
+    approval.kind = GraphNodeKind::Approval;
+    state.effective_nodes = vec![node("a", 0), approval, node("z", 2)];
+    state.effective_edges = vec![
+        edge("e1", "a", "gate", GraphEdgeCondition::Pass),
+        edge("e2", "gate", "z", GraphEdgeCondition::Pass),
+    ];
+    let theme = Theme::classic();
+    let result = diagram_lines(
+        &state,
+        None,
+        false,
+        60,
+        &theme,
+        &DiagramAnim {
+            running_node_id: None,
+            tick: None,
+        },
+    )
+    .expect("approval chain should render");
+    let rows = line_strings(&result);
+    assert!(
+        rows.iter().any(|row| row.contains("[approval]")),
+        "approval must show [approval]: {rows:#?}"
+    );
+    let title_index = rows
+        .iter()
+        .position(|row| row.contains("gate"))
+        .expect("approval title row must exist");
+    let top = &result.lines[title_index - 1];
+    let title = &result.lines[title_index];
+    assert!(
+        top.spans
+            .iter()
+            .any(|span| span.content.contains('┌') && span.style.fg == Some(theme.warning)),
+        "approval border must use theme.warning"
+    );
+    assert!(
+        title
+            .spans
+            .iter()
+            .filter(|span| span.content == "│")
+            .all(|span| span.style.fg == Some(theme.warning)),
+        "approval vertical edges must use theme.warning"
+    );
+    let legend = legend_line(&theme);
+    let text: String = legend.spans.iter().map(|s| s.content.as_ref()).collect();
+    assert!(text.contains("join"), "legend must list join: {text:?}");
+    assert!(
+        text.contains("approval"),
+        "legend must list approval: {text:?}"
+    );
+    assert!(
+        legend
+            .spans
+            .iter()
+            .any(|span| span.content.contains("join") && span.style.fg == Some(theme.success)),
+        "legend join must use theme.success"
+    );
+    assert!(
+        legend
+            .spans
+            .iter()
+            .any(|span| span.content.contains("approval") && span.style.fg == Some(theme.warning)),
+        "legend approval must use theme.warning"
+    );
+}
+
+#[test]
+fn two_way_split_single_fail_label_sits_on_its_branch() {
+    // a -> b (pass, no label) and a -> c (fail): the fail label belongs on
+    // c's arrival segment next to c's arrow, never centred over the split.
+    let mut state = blank_state();
+    state.effective_nodes = vec![node("a", 0), node("b", 1), node("c", 2)];
+    state.effective_edges = vec![
+        edge("e1", "a", "b", GraphEdgeCondition::Pass),
+        edge("e2", "a", "c", GraphEdgeCondition::Fail),
+    ];
+    let result = diagram_lines(
+        &state,
+        None,
+        false,
+        80,
+        &Theme::classic(),
+        &DiagramAnim {
+            running_node_id: None,
+            tick: None,
+        },
+    )
+    .expect("split should render");
+    let rows = line_strings(&result);
+    assert!(
+        !rows[4].contains("fail"),
+        "fail must not sit centred over the split: {rows:#?}"
+    );
+    let arrival = &rows[5];
+    assert!(
+        arrival.contains('▼'),
+        "arrival row must carry arrows: {rows:#?}"
+    );
+    assert!(
+        arrival.contains("fail"),
+        "fail must sit on its own branch arrival row: {rows:#?}"
+    );
+    let arrows: Vec<usize> = arrival
+        .chars()
+        .enumerate()
+        .filter(|(_, ch)| *ch == '▼')
+        .map(|(i, _)| i)
+        .collect();
+    assert_eq!(arrows.len(), 2, "expected two branch arrows: {rows:#?}");
+    let fail_pos = arrival.find("fail").expect("fail must be present");
+    assert!(
+        fail_pos > *arrows.iter().max().unwrap(),
+        "fail must sit right of its own branch arrow, not in the middle: {rows:#?}"
+    );
+    // The fan-out row keeps its corner glyphs un-overwritten.
+    assert!(
+        rows[4].chars().any(|ch| matches!(
+            ch,
+            '┌' | '┐' | '└' | '┘' | '├' | '┤' | '┬' | '┴' | '┼' | '─'
+        )),
+        "fan-out row must keep connector corners: {rows:#?}"
+    );
+}
+
+#[test]
+fn two_route_router_labels_sit_on_own_branches() {
+    // Router with routes a/b to two checks: each label belongs on its own
+    // branch arrival segment, and neither overwrites a fan-out corner.
+    let mut state = blank_state();
+    let mut router = node("r", 0);
+    router.kind = GraphNodeKind::Router;
+    state.effective_nodes = vec![router, node("x", 1), node("y", 2)];
+    state.effective_edges = vec![
+        edge("e1", "r", "x", GraphEdgeCondition::Route("a".to_string())),
+        edge("e2", "r", "y", GraphEdgeCondition::Route("b".to_string())),
+    ];
+    let result = diagram_lines(
+        &state,
+        None,
+        false,
+        80,
+        &Theme::classic(),
+        &DiagramAnim {
+            running_node_id: None,
+            tick: None,
+        },
+    )
+    .expect("two-route router should render");
+    let rows = line_strings(&result);
+    assert!(
+        !rows[4].contains('a') && !rows[4].contains('b'),
+        "route labels must not sit on the shared fan-out row: {rows:#?}"
+    );
+    // Neither route label may overwrite the fan-out corners.
+    let fanout = &rows[4];
+    let corners = fanout
+        .chars()
+        .filter(|ch| matches!(ch, '┌' | '┐' | '└' | '┘' | '├' | '┤' | '┬' | '┴' | '┼'))
+        .count();
+    assert!(
+        corners > 0,
+        "fan-out row must keep corner glyphs un-overwritten: {rows:#?}"
+    );
+    let arrival = &rows[5];
+    assert!(
+        arrival.contains('▼'),
+        "arrival row must carry arrows: {rows:#?}"
+    );
+    // Both single-letter route labels share the arrival row, one per branch.
+    let chars: Vec<char> = arrival.chars().collect();
+    let arrows: Vec<usize> = chars
+        .iter()
+        .enumerate()
+        .filter(|(_, ch)| **ch == '▼')
+        .map(|(i, _)| i)
+        .collect();
+    assert_eq!(arrows.len(), 2, "expected two branch arrows: {rows:#?}");
+    let a_pos = arrival.find('a').expect("route a must be present");
+    let b_pos = arrival.find('b').expect("route b must be present");
+    assert!(
+        a_pos > arrows[0] && a_pos < arrows[1],
+        "route a must sit near its own arrow: {rows:#?}"
+    );
+    assert!(
+        b_pos > arrows[1],
+        "route b must sit near its own arrow: {rows:#?}"
+    );
+}
+
+#[test]
+fn router_all_two_checks_join_approval_renders_cleanly() {
+    let mut state = blank_state();
+    let mut router = node("route", 0);
+    router.kind = GraphNodeKind::Router;
+    router.config = json!({"mode": "all"});
+    let mut check_a = node("lint", 1);
+    check_a.kind = GraphNodeKind::Check;
+    let mut check_b = node("test", 2);
+    check_b.kind = GraphNodeKind::Check;
+    let mut join = node("converge", 3);
+    join.kind = GraphNodeKind::Join;
+    let mut approval = node("ship", 4);
+    approval.kind = GraphNodeKind::Approval;
+    state.effective_nodes = vec![router, check_a, check_b, join, approval];
+    state.effective_edges = vec![
+        edge(
+            "e1",
+            "route",
+            "lint",
+            GraphEdgeCondition::Route("a".to_string()),
+        ),
+        edge(
+            "e2",
+            "route",
+            "test",
+            GraphEdgeCondition::Route("b".to_string()),
+        ),
+        edge("e3", "lint", "converge", GraphEdgeCondition::Pass),
+        edge("e4", "test", "converge", GraphEdgeCondition::Pass),
+        edge("e5", "converge", "ship", GraphEdgeCondition::Pass),
+    ];
+    let theme = Theme::classic();
+    let result = diagram_lines(
+        &state,
+        None,
+        false,
+        80,
+        &theme,
+        &DiagramAnim {
+            running_node_id: None,
+            tick: None,
+        },
+    )
+    .expect("router -> checks -> join -> approval should render");
+    let rows = line_strings(&result);
+    for tag in ["[router]", "[check]", "[join]", "[approval]"] {
+        assert!(
+            rows.iter().any(|r| r.contains(tag)),
+            "missing {tag} in:\n{rows:#?}"
+        );
+    }
+    assert!(
+        !rows.iter().any(|r| r.contains("[quorum]")),
+        "standalone join must not show [quorum]: {rows:#?}"
+    );
+    for (name, expected_color, label) in [
+        ("converge", theme.success, "join"),
+        ("ship", theme.warning, "approval"),
+    ] {
+        let title_idx = rows
+            .iter()
+            .position(|r| r.contains(name))
+            .expect("node title row must exist");
+        assert!(
+            result.lines[title_idx - 1]
+                .spans
+                .iter()
+                .any(|s| s.content.contains('┌') && s.style.fg == Some(expected_color)),
+            "{label} top border must match theme"
+        );
+        assert!(
+            result.lines[title_idx]
+                .spans
+                .iter()
+                .filter(|s| s.content == "│")
+                .all(|s| s.style.fg == Some(expected_color)),
+            "{label} vertical edges must match theme"
+        );
+    }
+    let arrival = &rows[5];
+    let arrows: Vec<usize> = arrival
+        .chars()
+        .enumerate()
+        .filter(|(_, ch)| *ch == '▼')
+        .map(|(i, _)| i)
+        .collect();
+    assert_eq!(arrows.len(), 2, "expected two branch arrows: {rows:#?}");
+    let a_pos = arrival.find('a').expect("route a must be present");
+    let b_pos = arrival.find('b').expect("route b must be present");
+    assert!(
+        a_pos > arrows[0] && a_pos < arrows[1],
+        "route a must sit on branch 0: {rows:#?}"
+    );
+    assert!(b_pos > arrows[1], "route b must sit on branch 1: {rows:#?}");
 }

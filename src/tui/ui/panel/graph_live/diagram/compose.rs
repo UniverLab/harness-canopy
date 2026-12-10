@@ -35,6 +35,8 @@ pub(in super::super) fn legend_line(theme: &Theme) -> Line<'static> {
         Span::styled("■ agent ", Style::default().fg(theme.status_running)),
         Span::styled("■ check ", Style::default().fg(theme.status_ok)),
         Span::styled("■ router ", Style::default().fg(theme.kind_router)),
+        Span::styled("■ join ", Style::default().fg(theme.success)),
+        Span::styled("■ approval ", Style::default().fg(theme.warning)),
         Span::styled("■ ensemble", Style::default().fg(theme.success)),
     ])
 }
@@ -174,10 +176,12 @@ fn label_style(label: &str, theme: &Theme) -> Color {
     }
 }
 
-/// Cell positions for every non-`pass` edge label: adjacent-rank edges put
-/// their label on the gap2 routing row, long edges on the gap1 departure
-/// row, both starting at `min(ax, bx) + 1`. Cells holding a `▼` arrival
-/// arrow or covered by a box are skipped so labels never overwrite them.
+/// Cell positions for every non-`pass` edge label: each label is drawn on
+/// its own branch's arrival row (`to.y - 1`), starting two columns right of
+/// that branch's `▼` arrow, so it sits on the segment it belongs to instead
+/// of centred over the split. Arrival rows carry only `▼` arrows (and, for
+/// long edges, the horizontal run that ends at the arrow), never the corner
+/// glyphs of the fan-out row, so labels here cannot overwrite a corner.
 fn collect_edge_labels(
     placed: &[PlacedBox],
     edge_paths: &[super::EdgePath],
@@ -188,52 +192,48 @@ fn collect_edge_labels(
 ) -> HashMap<(usize, usize), (char, Color)> {
     let mut out = HashMap::new();
     let by_key: HashMap<&str, &PlacedBox> = placed.iter().map(|b| (b.key.as_str(), b)).collect();
-    let mut rank_bottoms: HashMap<usize, usize> = HashMap::new();
-    for b in placed {
-        let bottom = b.y + b.lines.len();
-        let entry = rank_bottoms.entry(b.y).or_insert(0);
-        *entry = (*entry).max(bottom);
-    }
-    for ((from, to, label), _) in edge_paths {
+    for ((_, to, label), _) in edge_paths {
         let Some(text) = label.as_deref() else {
             continue;
         };
-        let (Some(a), Some(b)) = (by_key.get(from.as_str()), by_key.get(to.as_str())) else {
+        let Some(b) = by_key.get(to.as_str()) else {
             continue;
         };
-        let Some(&rank_bottom) = rank_bottoms.get(&a.y) else {
+        if b.y == 0 {
             continue;
-        };
-        let gap1_y = rank_bottom;
-        let gap2_y = rank_bottom + 1;
-        let row = if b.y > gap2_y + 2 { gap1_y } else { gap2_y };
+        }
+        let row = b.y - 1;
         if row >= total_height || row >= grid.len() {
             continue;
         }
-        let ax = a.x + box_width / 2;
         let bx = b.x + box_width / 2;
-        let base = ax.min(bx) + 1;
         let len = text.chars().count();
-        let mut start = base;
-        while start < grid[row].len()
-            && (start..start + len).any(|c| {
-                c < grid[row].len()
-                    && (out.contains_key(&(c, row))
-                        || (c > base && out.contains_key(&(c - 1, row))))
-            })
-        {
+        let width = grid[row].len();
+        let mut start = bx.saturating_add(2);
+        if start + len > width {
+            if bx >= len + 3 {
+                start = bx - len - 2;
+            } else {
+                continue;
+            }
+        }
+        while start + len <= width && (start..start + len).any(|c| out.contains_key(&(c, row))) {
             start += 1;
+        }
+        if start + len > width {
+            continue;
         }
         let color = label_style(text, theme);
         for (col, ch) in (start..).zip(text.chars()) {
-            if col >= grid[row].len() {
+            if col >= width {
                 break;
             }
             let is_arrow = grid[row][col] & super::DIR_ARROW != 0;
+            let is_corner_or_vert = grid[row][col] & (super::DIR_UP | super::DIR_DOWN) != 0;
             let in_box = by_key.values().any(|p| {
                 row >= p.y && row < p.y + p.lines.len() && col >= p.x && col < p.x + box_width
             });
-            if !is_arrow && !in_box && !out.contains_key(&(col, row)) {
+            if !is_arrow && !is_corner_or_vert && !in_box && !out.contains_key(&(col, row)) {
                 out.insert((col, row), (ch, color));
             }
         }

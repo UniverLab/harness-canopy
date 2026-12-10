@@ -91,7 +91,7 @@ fn graph_node_kind_display_str() {
     assert_eq!(GraphNodeKind::Agent.display_str(), "agent");
     assert_eq!(GraphNodeKind::Check.display_str(), "check");
     assert_eq!(GraphNodeKind::Gate.display_str(), "gate");
-    assert_eq!(GraphNodeKind::Join.display_str(), "quorum");
+    assert_eq!(GraphNodeKind::Join.display_str(), "join");
     assert_eq!(GraphNodeKind::Approval.display_str(), "approval");
 }
 
@@ -502,20 +502,17 @@ fn graph_node_kind_from_str_invalid_returns_none() {
 }
 
 #[test]
-fn graph_node_kind_display_str_matches_as_str_except_join() {
+fn graph_node_kind_display_str_matches_as_str() {
     for k in [
         GraphNodeKind::Agent,
         GraphNodeKind::Check,
         GraphNodeKind::Gate,
+        GraphNodeKind::Join,
         GraphNodeKind::Approval,
     ] {
         assert_eq!(k.display_str(), k.as_str());
     }
-    assert_eq!(GraphNodeKind::Join.display_str(), "quorum");
-    assert_ne!(
-        GraphNodeKind::Join.display_str(),
-        GraphNodeKind::Join.as_str()
-    );
+    assert_eq!(GraphNodeKind::Join.display_str(), "join");
 }
 
 #[test]

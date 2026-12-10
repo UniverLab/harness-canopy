@@ -1450,3 +1450,56 @@ fn graph_canvas_sits_on_info_bg() {
         "graph canvas must paint cells on info_bg, found none"
     );
 }
+
+#[test]
+fn footer_lines_reports_join_for_standalone_and_quorum_for_ensemble() {
+    let mut state = running_state();
+    state.effective_nodes = vec![
+        GraphNode {
+            id: "standalone-join".to_string(),
+            spec_id: Some("spec-1".to_string()),
+            graph_id: None,
+            name: "Converge".to_string(),
+            kind: GraphNodeKind::Join,
+            config: json!({"policy": "quorum", "min_pass": 2}),
+            position: 0,
+            created_at: Utc::now(),
+        },
+        GraphNode {
+            id: "join1".to_string(),
+            spec_id: Some("spec-1".to_string()),
+            graph_id: None,
+            name: "Proposers (quorum)".to_string(),
+            kind: GraphNodeKind::Join,
+            config: json!({}),
+            position: 1,
+            created_at: Utc::now(),
+        },
+    ];
+    state.ensembles = vec![ensemble_live_fixture()];
+
+    let info = NodeRunInfo::default();
+    let theme = Theme::classic();
+    let now = Utc::now();
+
+    let standalone_text =
+        chrome::footer_lines(&state, Some("standalone-join"), &info, true, now, &theme)
+            .into_iter()
+            .map(|l| l.to_string())
+            .collect::<Vec<_>>()
+            .join("\n");
+    assert!(
+        standalone_text.contains("[join]") && !standalone_text.contains("[quorum]"),
+        "standalone join footer must show [join], got:\n{standalone_text}"
+    );
+
+    let ensemble_text = chrome::footer_lines(&state, Some("join1"), &info, true, now, &theme)
+        .into_iter()
+        .map(|l| l.to_string())
+        .collect::<Vec<_>>()
+        .join("\n");
+    assert!(
+        ensemble_text.contains("[quorum]") && !ensemble_text.contains("[join]"),
+        "ensemble join footer must show [quorum], got:\n{ensemble_text}"
+    );
+}

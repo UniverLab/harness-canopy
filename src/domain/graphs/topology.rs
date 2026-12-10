@@ -58,14 +58,11 @@ impl GraphNodeKind {
         }
     }
 
-    /// User-facing label for the node kind. Returns `"quorum"` for
-    /// `Join` so user-facing surfaces (TUI, CLI, MCP descriptions)
-    /// display the intent rather than the internal enum name.
+    /// User-facing label for the node kind. Standalone structured joins
+    /// report `"join"`; ensemble-owned quorum nodes keep `"quorum"` via
+    /// the ensemble-aware helpers in `daemon::handler_read` and the TUI.
     pub fn display_str(self) -> &'static str {
-        match self {
-            Self::Join => "quorum",
-            other => other.as_str(),
-        }
+        self.as_str()
     }
 
     pub fn from_str(value: &str) -> Option<Self> {

@@ -17,6 +17,7 @@ use crate::domain::graphs::{
 use rmcp::model::{CallToolResult, ContentBlock};
 use rmcp::tool_router;
 use rmcp::ErrorData as McpError;
+use std::collections::HashSet;
 
 #[tool_router(router = tool_router_read, vis = "pub(crate)", allow_empty)]
 impl TaskTriggerHandler {
@@ -362,8 +363,12 @@ pub(crate) fn graph_details_json(
         .collect::<anyhow::Result<Vec<_>>>()?;
     let ctx = active_graph_spec_context(db, &lp.lp)?;
     include_active_queue_spec(db, &mut specs, &ctx, lp.lp.status)?;
-    let ensembles = db
-        .list_ensembles_for_graph(&lp.lp.id)?
+    let ensemble_details = db.list_ensembles_for_graph(&lp.lp.id)?;
+    let ensemble_join_ids: HashSet<String> = ensemble_details
+        .iter()
+        .map(|details| details.ensemble.join_node_id.clone())
+        .collect();
+    let ensembles = ensemble_details
         .iter()
         .map(|details| ensemble_details_json(details, &lp.graph_edges))
         .collect::<Vec<_>>();
@@ -388,7 +393,7 @@ pub(crate) fn graph_details_json(
         "archived": lp.lp.archived,
         "require_spec_type": lp.lp.require_spec_type,
         "graph": {
-            "nodes": lp.graph_nodes.iter().map(|node| graph_node_json(node, &lp.graph_edges)).collect::<Vec<_>>(),
+            "nodes": lp.graph_nodes.iter().map(|node| graph_node_json(node, &lp.graph_edges, &ensemble_join_ids)).collect::<Vec<_>>(),
             "edges": lp.graph_edges.iter().map(graph_edge_json).collect::<Vec<_>>(),
             "ensembles": ensembles,
         },
@@ -620,8 +625,12 @@ pub(crate) fn graph_spec_details_json(
         Vec::new()
     };
     let runs = runs.iter().map(graph_run_json).collect::<Vec<_>>();
-    let ensembles = db
-        .list_ensembles_for_spec(&spec.spec.id)?
+    let spec_ensemble_details = db.list_ensembles_for_spec(&spec.spec.id)?;
+    let spec_join_ids: HashSet<String> = spec_ensemble_details
+        .iter()
+        .map(|details| details.ensemble.join_node_id.clone())
+        .collect();
+    let ensembles = spec_ensemble_details
         .iter()
         .map(|details| ensemble_details_json(details, &spec.edges))
         .collect::<Vec<_>>();
@@ -659,7 +668,7 @@ pub(crate) fn graph_spec_details_json(
         "spec_end_dirty_paths": spec.spec.spec_end_dirty_paths,
         "started_at": spec.spec.started_at.map(|value| value.to_rfc3339()),
         "completed_at": spec.spec.completed_at.map(|value| value.to_rfc3339()),
-        "nodes": spec.nodes.iter().map(|node| graph_node_json(node, &spec.edges)).collect::<Vec<_>>(),
+        "nodes": spec.nodes.iter().map(|node| graph_node_json(node, &spec.edges, &spec_join_ids)).collect::<Vec<_>>(),
         "edges": spec.edges.iter().map(graph_edge_json).collect::<Vec<_>>(),
         "ensembles": ensembles,
         "runs": runs,
@@ -671,13 +680,31 @@ pub(crate) fn graph_spec_details_json(
     Ok(out)
 }
 
-pub(crate) fn graph_node_json(node: &GraphNode, edges: &[GraphEdge]) -> serde_json::Value {
+/// User-facing kind for `graph get`: standalone structured joins report
+/// `"join"` (via `display_str`), while ensemble-owned quorum nodes keep
+/// `"quorum"`. Storage (`as_str`), export and execution are unchanged.
+pub(crate) fn graph_node_kind_label(
+    node: &GraphNode,
+    ensemble_join_ids: &HashSet<String>,
+) -> &'static str {
+    if node.kind == GraphNodeKind::Join && ensemble_join_ids.contains(node.id.as_str()) {
+        "quorum"
+    } else {
+        node.kind.display_str()
+    }
+}
+
+pub(crate) fn graph_node_json(
+    node: &GraphNode,
+    edges: &[GraphEdge],
+    ensemble_join_ids: &HashSet<String>,
+) -> serde_json::Value {
     serde_json::json!({
         "id": node.id,
         "spec_id": node.spec_id,
         "graph_id": node.graph_id,
         "name": node.name,
-        "kind": node.kind.display_str(),
+        "kind": graph_node_kind_label(node, ensemble_join_ids),
         "config": node.config,
         "position": node.position,
         "created_at": node.created_at.to_rfc3339(),

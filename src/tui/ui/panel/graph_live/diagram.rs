@@ -23,9 +23,9 @@ mod compose;
 mod connectors;
 use compose::compose_canvas;
 pub(super) use compose::legend_line;
-use connectors::{connector_char, draw_connectors, EdgePath, DIR_ARROW};
+use connectors::{connector_char, draw_connectors, EdgePath, DIR_ARROW, DIR_DOWN, DIR_UP};
 #[cfg(test)]
-use connectors::{route_long_edge, DIR_DOWN, DIR_LEFT, DIR_RIGHT, DIR_UP};
+use connectors::{route_long_edge, DIR_LEFT, DIR_RIGHT};
 
 const COL_GAP: usize = 2;
 const CONNECTOR_ROWS: usize = 3;
@@ -464,6 +464,8 @@ fn build_box_lines(
             crate::domain::graphs::GraphNodeKind::Check
             | crate::domain::graphs::GraphNodeKind::Gate => theme.status_ok,
             crate::domain::graphs::GraphNodeKind::Router => theme.kind_router,
+            crate::domain::graphs::GraphNodeKind::Join => theme.success,
+            crate::domain::graphs::GraphNodeKind::Approval => theme.warning,
             _ => theme.border_color,
         },
         Collapsed::Ensemble(_) => theme.success,
