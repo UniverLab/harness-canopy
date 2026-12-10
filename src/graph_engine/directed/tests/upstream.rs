@@ -245,6 +245,59 @@ fn directed_start_refuses_interrupted_upstream_in_every_shape() {
     }
 }
 
+/// FR2 (social-direction (2) incident, 2026-12-10): a resumed run that
+/// re-ran an interrupted ensemble to a pass must count that pass as the
+/// latest result. The first attempt's rows linger (an interrupt stamps
+/// rows in place without killing processes, so the old attempt can finish
+/// later) while the retry's rows were stamped `Interrupted` first — list
+/// position then points at the stale row, but completion recency
+/// (`completed_at`) points at the pass. Starting downstream of the
+/// re-run ensemble must be accepted.
+#[test]
+fn directed_start_accepts_rerun_ensemble_despite_stale_interrupted_row() {
+    const BASE: i64 = 1_764_000_000;
+    fn timed(
+        node_id: &str,
+        status: GraphRunStatus,
+        iteration: i64,
+        started: i64,
+        completed: i64,
+    ) -> GraphNodeRun {
+        let mut row = run(node_id, status, Some(serde_json::json!({"o": "out"})), None);
+        row.id = format!("run-{node_id}-{iteration}-{started}");
+        row.started_at = chrono::DateTime::from_timestamp(started, 0).unwrap();
+        row.completed_at = Some(chrono::DateTime::from_timestamp(completed, 0).unwrap());
+        row.iteration = iteration;
+        row
+    }
+    let s = spec("spec-1");
+    let (nodes, edges, ensembles) = round_robin_between_a_and_b();
+    // List order follows (started_at, iteration): the lingering first
+    // attempt completed its pass only after the retry's rows were stamped
+    // interrupted, so the stale interrupted rows list last.
+    let runs = vec![
+        timed("A", GraphRunStatus::Pass, 1, BASE, BASE + 10),
+        timed("m1", GraphRunStatus::Pass, 2, BASE + 50, BASE + 200),
+        timed("j", GraphRunStatus::Pass, 2, BASE + 50, BASE + 201),
+        timed("m1", GraphRunStatus::Interrupted, 2, BASE + 100, BASE + 110),
+        timed("j", GraphRunStatus::Interrupted, 2, BASE + 100, BASE + 111),
+    ];
+    let directed = DirectedStart {
+        spec_id: s.id.clone(),
+        node_arg: "B".to_string(),
+    };
+    resolve_spec_start(
+        &nodes,
+        &edges,
+        &s,
+        &runs,
+        &ensembles,
+        false,
+        Some(&directed),
+    )
+    .expect("the re-run ensemble passed: a stale interrupted row must not refuse the start");
+}
+
 /// FR3: the routing edge's destination must be *another* node of the
 /// upstream set or a start node. A fail self-loop retries the node
 /// itself — it does not route the failure toward the start.

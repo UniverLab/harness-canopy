@@ -277,16 +277,31 @@ pub(crate) fn resolve_spec_start_with_approval(
     )?;
     let mut approval_terminal = None;
     let mut approval_routed_node_name = None;
+    // The settled gate is the latest non-`Interrupted` run by list position
+    // (`started_at, iteration, rowid`), when that run is a settled
+    // `approval` gate. In-place stamps (an interrupt, a settle) keep the
+    // row's original `started_at` while advancing `completed_at`, so after
+    // an interrupt + resume cycle a stale post-interrupt row can list after
+    // the verdict the human completed later — skipping stale `Interrupted`
+    // stamps recovers the verdict. Anything substantive listing after the
+    // gate (a downstream run, a re-parked gate) means the spec already
+    // moved past this verdict, so the generic resume cursor below stands
+    // and the run never rewinds into the gate's edge.
     let settled_approval = is_resume
-        .then(|| existing_runs.last())
-        .flatten()
-        .filter(|run| matches!(run.status, GraphRunStatus::Pass | GraphRunStatus::Fail))
-        .and_then(|run| {
-            nodes
+        .then(|| {
+            existing_runs
                 .iter()
-                .find(|n| n.id == run.node_id && n.kind == GraphNodeKind::Approval)
-                .map(|node| (run.clone(), node.clone()))
-        });
+                .rev()
+                .find(|run| !matches!(run.status, GraphRunStatus::Interrupted))
+                .filter(|run| matches!(run.status, GraphRunStatus::Pass | GraphRunStatus::Fail))
+                .and_then(|run| {
+                    nodes
+                        .iter()
+                        .find(|n| n.id == run.node_id && n.kind == GraphNodeKind::Approval)
+                        .map(|node| (run.clone(), node.clone()))
+                })
+        })
+        .flatten();
     if let Some((run, node)) = settled_approval {
         node_outputs = retained_node_outputs(nodes, existing_runs);
         previous_output = run.output.clone();

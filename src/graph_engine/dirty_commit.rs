@@ -511,6 +511,30 @@ enum PrerequisiteJudge<'a> {
     },
 }
 
+/// Recency by completion, not list position: in-place stamps (an interrupt,
+/// a settle) keep the row's original `started_at` while advancing its
+/// `completed_at`, and a lingering earlier attempt can complete after a
+/// later row was already stamped — the latest result is the one that
+/// completed last. Ties break by list position, mirroring the run list's
+/// `(started_at, iteration, rowid)` order.
+fn latest_run_for_node<'a>(
+    runs: &'a [GraphNodeRun],
+    node_id: &str,
+    min_iteration: Option<i64>,
+) -> Option<&'a GraphNodeRun> {
+    runs.iter()
+        .enumerate()
+        .filter(|(_, run)| run.node_id == node_id)
+        .filter(|(_, run)| min_iteration.is_none_or(|min| run.iteration >= min))
+        .max_by(|left, right| {
+            left.1
+                .completed_at
+                .cmp(&right.1.completed_at)
+                .then(left.0.cmp(&right.0))
+        })
+        .map(|(_, run)| run)
+}
+
 /// FR1: the judge for one upstream node. `None` means the node has no runs
 /// and is skipped, as today. The covering join is the latest join run at the
 /// member's iteration or later — one pass runs members and join under the
@@ -523,7 +547,7 @@ fn prerequisite_judge<'a>(
     runs: &'a [GraphNodeRun],
     ensembles: &'a [EnsembleDetails],
 ) -> Option<PrerequisiteJudge<'a>> {
-    let own = runs.iter().rev().find(|run| run.node_id == node.id);
+    let own = latest_run_for_node(runs, &node.id, None);
     let Some(owner_id) = ensemble_owning_node(&node.id, ensembles) else {
         return own.map(|run| PrerequisiteJudge::Plain { run });
     };
@@ -538,11 +562,7 @@ fn prerequisite_judge<'a>(
         });
     }
     let own = own?;
-    let covering = runs
-        .iter()
-        .rev()
-        .find(|run| run.node_id == details.ensemble.join_node_id)
-        .filter(|join| join.iteration >= own.iteration);
+    let covering = latest_run_for_node(runs, &details.ensemble.join_node_id, Some(own.iteration));
     Some(PrerequisiteJudge::Ensemble {
         details,
         verdict: covering,

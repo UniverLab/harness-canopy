@@ -446,3 +446,304 @@ fn render_approval_templates_output_ref_is_readable_text() {
         rendered.prompt
     );
 }
+
+/// Incident topology for the social-direction (2) resume-after-approval
+/// regression (2026-12-10): ensemble `RigorAuditor` (member `rigor-m1`,
+/// join `rigor-join`) → `StoryForHuman` → `StoryApproval` →
+/// `EnqueueProdPlan` on `pass`, `Remediate` on `fail`.
+fn incident_nodes() -> (
+    Vec<GraphNode>,
+    Vec<GraphEdge>,
+    Vec<crate::domain::graphs::EnsembleDetails>,
+) {
+    fn node(id: &str, name: &str, kind: GraphNodeKind, position: i64) -> GraphNode {
+        GraphNode {
+            id: id.to_string(),
+            spec_id: Some(SPEC_ID.to_string()),
+            graph_id: None,
+            name: name.to_string(),
+            kind,
+            config: serde_json::json!({}),
+            position,
+            created_at: chrono::Utc::now(),
+        }
+    }
+    let nodes = vec![
+        node("rigor-m1", "RigorM1", GraphNodeKind::Agent, 0),
+        node("rigor-join", "RigorJoin", GraphNodeKind::Agent, 1),
+        node("human", "StoryForHuman", GraphNodeKind::Check, 2),
+        node("approval", "StoryApproval", GraphNodeKind::Approval, 3),
+        node("enqueue", "EnqueueProdPlan", GraphNodeKind::Check, 4),
+        node("remediate", "Remediate", GraphNodeKind::Check, 5),
+    ];
+    let edges = vec![
+        spec_edge(
+            "e-join-human",
+            "rigor-join",
+            "human",
+            GraphEdgeCondition::Pass,
+        ),
+        spec_edge(
+            "e-human-approval",
+            "human",
+            "approval",
+            GraphEdgeCondition::Pass,
+        ),
+        spec_edge(
+            "e-approval-enqueue",
+            "approval",
+            "enqueue",
+            GraphEdgeCondition::Pass,
+        ),
+        spec_edge(
+            "e-approval-remediate",
+            "approval",
+            "remediate",
+            GraphEdgeCondition::Fail,
+        ),
+    ];
+    let ensembles = vec![crate::domain::graphs::EnsembleDetails {
+        ensemble: crate::domain::graphs::Ensemble {
+            mutex: Vec::new(),
+            commit_rights: false,
+            read_only: false,
+            id: "rigor".to_string(),
+            spec_id: Some(SPEC_ID.to_string()),
+            graph_id: None,
+            name: "RigorAuditor".to_string(),
+            prompt_template: "{{spec_content}}".to_string(),
+            join_node_id: "rigor-join".to_string(),
+            entry_from_node: "entry".to_string(),
+            entry_condition: GraphEdgeCondition::Always,
+            min_pass: 1,
+            straggler_timeout_minutes: None,
+            quorum_grace_minutes: None,
+            timeout_minutes: 30,
+            infra_retry_limit: None,
+            infra_crash_max_seconds: None,
+            infra_backoff_seconds: None,
+            on_pass_to: "human".to_string(),
+            on_fail_to: None,
+            kind: crate::domain::graphs::EnsembleKind::Parallel,
+            round_robin_index: None,
+            created_at: chrono::Utc::now(),
+            crew_id: None,
+            crew_name: None,
+            crew_version_applied: None,
+        },
+        members: vec![crate::domain::graphs::EnsembleMember {
+            ensemble_id: "rigor".to_string(),
+            node_id: "rigor-m1".to_string(),
+            position: 0,
+            platform: "opencode".to_string(),
+            model: None,
+            prompt_override: None,
+            timeout_minutes: None,
+            infra_retry_limit: None,
+            infra_crash_max_seconds: None,
+            infra_backoff_seconds: None,
+        }],
+    }];
+    (nodes, edges, ensembles)
+}
+
+/// One run row with explicit second-granularity timestamps, mirroring what
+/// `list_graph_runs_for_spec` returns (ordered by `started_at`, `iteration`,
+/// `rowid`).
+fn incident_run(
+    id: &str,
+    node_id: &str,
+    status: GraphRunStatus,
+    iteration: i64,
+    started: i64,
+    completed: Option<i64>,
+    output: Option<serde_json::Value>,
+) -> GraphNodeRun {
+    GraphNodeRun {
+        id: id.to_string(),
+        graph_id: "g".to_string(),
+        spec_id: SPEC_ID.to_string(),
+        node_id: node_id.to_string(),
+        status,
+        input: None,
+        output,
+        started_at: chrono::DateTime::from_timestamp(started, 0).unwrap(),
+        completed_at: completed.map(|secs| chrono::DateTime::from_timestamp(secs, 0).unwrap()),
+        iteration,
+        pid: None,
+        boot_id: None,
+        session_id: None,
+        executed_platform: None,
+        executed_model: None,
+    }
+}
+
+/// The incident's run history: the ensemble was interrupted, resumed with
+/// `retry_current_node` to a pass, `StoryForHuman` passed, `StoryApproval`
+/// parked and was settled (`approved`/`rejected`), and a stale
+/// post-interrupt ensemble row lists after the settled approval — the
+/// settle updates the waiting row in place, keeping its park-time
+/// `started_at`, so list position no longer marks the latest result.
+fn incident_runs(approved: bool) -> Vec<GraphNodeRun> {
+    const BASE: i64 = 1_764_000_000;
+    let (status, decision) = if approved {
+        (GraphRunStatus::Pass, "approved")
+    } else {
+        (GraphRunStatus::Fail, "rejected")
+    };
+    vec![
+        incident_run(
+            "run-m1-interrupted",
+            "rigor-m1",
+            GraphRunStatus::Interrupted,
+            2,
+            BASE,
+            Some(BASE + 60),
+            None,
+        ),
+        incident_run(
+            "run-m1-pass",
+            "rigor-m1",
+            GraphRunStatus::Pass,
+            2,
+            BASE + 120,
+            Some(BASE + 180),
+            Some(serde_json::json!({"m": "pass"})),
+        ),
+        incident_run(
+            "run-join-pass",
+            "rigor-join",
+            GraphRunStatus::Pass,
+            2,
+            BASE + 120,
+            Some(BASE + 181),
+            Some(serde_json::json!({"j": "pass"})),
+        ),
+        incident_run(
+            "run-human-pass",
+            "human",
+            GraphRunStatus::Pass,
+            3,
+            BASE + 200,
+            Some(BASE + 240),
+            Some(serde_json::json!({"h": "pass"})),
+        ),
+        incident_run(
+            "run-approval-settled",
+            "approval",
+            status,
+            3,
+            BASE + 260,
+            Some(BASE + 600),
+            Some(serde_json::json!({"kind": "approval", "decision": decision})),
+        ),
+        incident_run(
+            "run-m1-stale",
+            "rigor-m1",
+            GraphRunStatus::Interrupted,
+            2,
+            BASE + 610,
+            Some(BASE + 611),
+            None,
+        ),
+    ]
+}
+
+fn incident_spec(db: &Database, spec_id: &str) -> GraphSpec {
+    let mut spec = db.get_graph_spec(spec_id).unwrap().unwrap();
+    spec.status = GraphSpecStatus::Running;
+    spec
+}
+
+/// After an interrupt + resume cycle, approving the parked gate must route
+/// along its `pass` edge to `EnqueueProdPlan` — never back into the
+/// `RigorAuditor` ensemble whose stale interrupted row lists last.
+#[test]
+fn approve_after_interrupt_resume_routes_along_pass_edge() {
+    let (_dir, db, _engine, _graph_id, spec_id) = graph_fixture().unwrap();
+    let (nodes, edges, ensembles) = incident_nodes();
+    let spec = incident_spec(&db, &spec_id);
+    let runs = incident_runs(true);
+
+    let start = super::super::approval::resolve_spec_start_with_approval(
+        &nodes, &edges, &spec, &runs, &ensembles, true, None,
+    )
+    .unwrap();
+    assert_eq!(
+        start.cursor,
+        SpecCursor::Node("enqueue".to_string()),
+        "the settled approval routes to EnqueueProdPlan, not back into RigorAuditor"
+    );
+}
+
+/// The reject half of the same incident: after an interrupt + resume
+/// cycle, rejecting the parked gate must route along its `fail` edge to
+/// `Remediate`.
+#[test]
+fn reject_after_interrupt_resume_routes_along_fail_edge() {
+    let (_dir, db, _engine, _graph_id, spec_id) = graph_fixture().unwrap();
+    let (nodes, edges, ensembles) = incident_nodes();
+    let spec = incident_spec(&db, &spec_id);
+    let runs = incident_runs(false);
+
+    let start = super::super::approval::resolve_spec_start_with_approval(
+        &nodes, &edges, &spec, &runs, &ensembles, true, None,
+    )
+    .unwrap();
+    assert_eq!(
+        start.cursor,
+        SpecCursor::Node("remediate".to_string()),
+        "the settled rejection routes to Remediate, not back into RigorAuditor"
+    );
+}
+
+/// Guard against rewinding: once the spec has moved past the gate — the
+/// approval settled, `EnqueueProdPlan` passed, a later node was
+/// interrupted — a resume must stand on the generic cursor (the
+/// interrupted node), not route from the old verdict a second time.
+#[test]
+fn settled_approval_with_downstream_progress_does_not_rewind() {
+    const BASE: i64 = 1_764_000_000;
+    let (_dir, db, _engine, _graph_id, spec_id) = graph_fixture().unwrap();
+    let (nodes, edges, ensembles) = incident_nodes();
+    let spec = incident_spec(&db, &spec_id);
+    let runs = vec![
+        incident_run(
+            "run-approval-settled",
+            "approval",
+            GraphRunStatus::Pass,
+            3,
+            BASE + 260,
+            Some(BASE + 600),
+            Some(serde_json::json!({"kind": "approval", "decision": "approved"})),
+        ),
+        incident_run(
+            "run-enqueue-pass",
+            "enqueue",
+            GraphRunStatus::Pass,
+            4,
+            BASE + 700,
+            Some(BASE + 720),
+            Some(serde_json::json!({"e": "pass"})),
+        ),
+        incident_run(
+            "run-remediate-interrupted",
+            "remediate",
+            GraphRunStatus::Interrupted,
+            5,
+            BASE + 800,
+            Some(BASE + 810),
+            None,
+        ),
+    ];
+
+    let start = super::super::approval::resolve_spec_start_with_approval(
+        &nodes, &edges, &spec, &runs, &ensembles, true, None,
+    )
+    .unwrap();
+    assert_eq!(
+        start.cursor,
+        SpecCursor::Node("remediate".to_string()),
+        "the spec already moved past the gate: resume the interrupted node, do not re-route from the old verdict"
+    );
+}
