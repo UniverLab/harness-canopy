@@ -246,8 +246,11 @@ in this dialog.
   top-to-bottom horizontal ranks, joined by orthogonal connectors with
   separate gutter rails, dedicated arrival arrowheads, and color-coded
   condition labels (`fail`, `error`, `always`, and route names) on non-`pass`
-  edges; wide ranks wrap to additional rows. The spec strip, the `Graph`
-  heading, and a compact color legend (shown when the graph has nodes and the
+  edges, each drawn on its own branch next to that branch's arrow;
+  standalone joins render as `[join]` (ensemble-owned quorum nodes keep
+  `[quorum]`). Wide ranks wrap to additional rows. The spec strip, the `Graph`
+  heading, and a compact color legend (agent, check, router, join, approval,
+  ensemble; shown when the graph has nodes and the
   panel is at least 20 columns wide) stay pinned at the top while the diagram
   scrolls beneath them. Panels narrower than 20 columns and graphs
   with more than 40 cards fall back to the vertical list. The active node gets
