@@ -4,7 +4,7 @@ use crate::tui::app::graph_live_state::{EnsembleLiveInfo, EnsembleMemberLiveInfo
 use chrono::Utc;
 use serde_json::json;
 
-fn blank_state() -> GraphLiveState {
+pub(super) fn blank_state() -> GraphLiveState {
     GraphLiveState {
         graph_id: String::new(),
         graph_name: String::new(),
@@ -31,7 +31,7 @@ fn blank_state() -> GraphLiveState {
     }
 }
 
-fn node(id: &str, position: i64) -> GraphNode {
+pub(super) fn node(id: &str, position: i64) -> GraphNode {
     GraphNode {
         id: id.to_string(),
         spec_id: Some("spec-1".to_string()),
@@ -44,7 +44,7 @@ fn node(id: &str, position: i64) -> GraphNode {
     }
 }
 
-fn edge(id: &str, from: &str, to: &str, condition: GraphEdgeCondition) -> GraphEdge {
+pub(super) fn edge(id: &str, from: &str, to: &str, condition: GraphEdgeCondition) -> GraphEdge {
     GraphEdge {
         id: id.to_string(),
         spec_id: Some("spec-1".to_string()),
@@ -55,7 +55,7 @@ fn edge(id: &str, from: &str, to: &str, condition: GraphEdgeCondition) -> GraphE
     }
 }
 
-fn line_strings(result: &GraphLinesResult<'_>) -> Vec<String> {
+pub(super) fn line_strings(result: &GraphLinesResult<'_>) -> Vec<String> {
     result
         .lines
         .iter()
@@ -99,7 +99,7 @@ fn diamond_renders_side_by_side_and_fan_connectors() {
     state.effective_nodes = vec![node("a", 0), node("b", 1), node("c", 2), node("d", 3)];
     state.effective_edges = vec![
         edge("e1", "a", "b", GraphEdgeCondition::Pass),
-        edge("e2", "a", "c", GraphEdgeCondition::Fail),
+        edge("e2", "a", "c", GraphEdgeCondition::Pass),
         edge("e3", "b", "d", GraphEdgeCondition::Pass),
         edge("e4", "c", "d", GraphEdgeCondition::Pass),
     ];
@@ -221,7 +221,7 @@ fn skip_level_edge_routes_through_the_gutter() {
     state.effective_edges = vec![
         edge("e1", "a", "b", GraphEdgeCondition::Pass),
         edge("e2", "b", "c", GraphEdgeCondition::Pass),
-        edge("e3", "a", "c", GraphEdgeCondition::Fail),
+        edge("e3", "a", "c", GraphEdgeCondition::Pass),
     ];
     let result = diagram_lines(
         &state,
@@ -548,7 +548,7 @@ fn wide_panel_long_edge_routes_adjacent_to_min_box_x_with_clean_bottom_corner() 
     state.effective_edges = vec![
         edge("e1", "a", "b", GraphEdgeCondition::Pass),
         edge("e2", "b", "c", GraphEdgeCondition::Pass),
-        edge("e3", "a", "c", GraphEdgeCondition::Fail),
+        edge("e3", "a", "c", GraphEdgeCondition::Pass),
     ];
     let result = diagram_lines(
         &state,
@@ -589,8 +589,8 @@ fn two_long_edges_targeting_distinct_nodes_use_distinct_gutter_lanes() {
         edge("e1", "a", "b", GraphEdgeCondition::Pass),
         edge("e2", "b", "c", GraphEdgeCondition::Pass),
         edge("e3", "c", "d", GraphEdgeCondition::Pass),
-        edge("e4", "a", "c", GraphEdgeCondition::Fail),
-        edge("e5", "a", "d", GraphEdgeCondition::Fail),
+        edge("e4", "a", "c", GraphEdgeCondition::Pass),
+        edge("e5", "a", "d", GraphEdgeCondition::Pass),
     ];
     let result = diagram_lines(
         &state,
@@ -633,8 +633,8 @@ fn two_long_edges_from_consecutive_ranks_use_distinct_gutters() {
         edge("e1", "a", "b", GraphEdgeCondition::Pass),
         edge("e2", "b", "c", GraphEdgeCondition::Pass),
         edge("e3", "c", "d", GraphEdgeCondition::Pass),
-        edge("e4", "a", "c", GraphEdgeCondition::Fail),
-        edge("e5", "b", "d", GraphEdgeCondition::Fail),
+        edge("e4", "a", "c", GraphEdgeCondition::Pass),
+        edge("e5", "b", "d", GraphEdgeCondition::Pass),
     ];
     let result = diagram_lines(
         &state,
@@ -671,7 +671,7 @@ fn straight_and_long_edges_into_one_target_render_two_arrival_columns() {
     state.effective_edges = vec![
         edge("e1", "a", "b", GraphEdgeCondition::Pass),
         edge("e2", "b", "c", GraphEdgeCondition::Pass),
-        edge("e3", "a", "c", GraphEdgeCondition::Fail),
+        edge("e3", "a", "c", GraphEdgeCondition::Pass),
     ];
     let result = diagram_lines(
         &state,
@@ -720,7 +720,7 @@ fn fail_and_route_edges_show_labels_while_pass_edges_do_not() {
         &state,
         None,
         false,
-        80,
+        120,
         &theme,
         &DiagramAnim {
             running_node_id: None,
@@ -734,13 +734,26 @@ fn fail_and_route_edges_show_labels_while_pass_edges_do_not() {
         "labels must not sit centred over the split: {rows:#?}"
     );
     assert!(rows[5].contains("quick"), "route label missing: {rows:#?}");
-    assert!(rows[5].contains("fail"), "fail label missing: {rows:#?}");
-    let fail_styled = result
+    // `fail` is a return edge: dotted, side-entering, labelled on c's
+    // first body row instead of the top arrival row.
+    assert!(
+        rows[7].contains("fail"),
+        "fail label missing on side row: {rows:#?}"
+    );
+    assert!(
+        rows[7].contains('▶'),
+        "return edge must side-enter with ▶: {rows:#?}"
+    );
+    let fail_line = result
         .lines
         .iter()
-        .flat_map(|line| &line.spans)
-        .any(|span| span.content == "f" && span.style.fg == Some(theme.status_fail));
-    assert!(fail_styled, "fail label must use status_fail");
+        .position(|line| {
+            line.spans
+                .iter()
+                .any(|span| span.content.contains('f') && span.style.fg == Some(theme.status_fail))
+        })
+        .expect("fail label must use status_fail");
+    assert_eq!(fail_line, 7, "fail label must sit on the side row");
     let route_styled = result
         .lines
         .iter()
@@ -821,7 +834,7 @@ fn error_and_always_edges_use_interrupted_and_dim_styles() {
         &state,
         None,
         false,
-        80,
+        120,
         &theme,
         &DiagramAnim {
             running_node_id: None,
@@ -834,16 +847,26 @@ fn error_and_always_edges_use_interrupted_and_dim_styles() {
         !rows[4].contains("error") && !rows[4].contains("always"),
         "labels must not sit centred over the split: {rows:#?}"
     );
-    assert!(rows[5].contains("error"), "error label missing: {rows:#?}");
+    // `error` is a return edge: dotted, side-entering, labelled on b's
+    // first body row; `always` stays a forward label on the arrival row.
     assert!(
         rows[5].contains("always"),
         "always label missing: {rows:#?}"
     );
-    let error_styled = result.lines[5]
-        .spans
+    assert!(
+        rows[7].contains("error"),
+        "error label missing on side row: {rows:#?}"
+    );
+    let error_styled = result
+        .lines
         .iter()
-        .any(|span| span.content == "e" && span.style.fg == Some(theme.status_interrupted));
-    assert!(error_styled, "error label must use status_interrupted");
+        .position(|line| {
+            line.spans.iter().any(|span| {
+                span.content.contains('e') && span.style.fg == Some(theme.status_interrupted)
+            })
+        })
+        .expect("error label must use status_interrupted");
+    assert_eq!(error_styled, 7, "error label must sit on the side row");
     let always_styled = result.lines[5]
         .spans
         .iter()
@@ -874,12 +897,14 @@ fn collapsed_duplicate_edges_preserve_first_non_pass_label() {
     )
     .expect("duplicate-edge graph should render");
     let rows = line_strings(&result);
+    // The collapsed `fail` edge is a return edge: its label sits on b's
+    // first body row (side entry), not the top arrival row.
     assert!(
-        rows[5].contains("fail"),
+        rows[7].contains("fail"),
         "expected first non-Pass label 'fail': {rows:#?}"
     );
     assert!(
-        !rows[5].contains("error"),
+        !rows[7].contains("error"),
         "subsequent non-Pass label must not override first: {rows:#?}"
     );
 }
@@ -939,13 +964,15 @@ fn long_edge_only_source_and_multiple_labels_render_cleanly() {
         !two_rows[3].contains("fail") && !two_rows[3].contains("error"),
         "long-edge labels must not sit on the shared departure row: {two_rows:#?}"
     );
+    // Both long edges are returns (fail/error): dotted side entries with
+    // their labels on each target's first body row.
     assert!(
-        two_rows[11].contains("fail"),
-        "long-edge fail label must sit next to its own arrival: {two_rows:#?}"
+        two_rows[13].contains("fail"),
+        "return fail label must sit on c's side row: {two_rows:#?}"
     );
     assert!(
-        two_rows[17].contains("error"),
-        "long-edge error label must sit next to its own arrival: {two_rows:#?}"
+        two_rows[19].contains("error"),
+        "return error label must sit on d's side row: {two_rows:#?}"
     );
 }
 
@@ -1177,9 +1204,10 @@ fn approval_renders_approval_tag_with_warning_border_and_legend() {
 }
 
 #[test]
-fn two_way_split_single_fail_label_sits_on_its_branch() {
-    // a -> b (pass, no label) and a -> c (fail): the fail label belongs on
-    // c's arrival segment next to c's arrow, never centred over the split.
+fn two_way_split_fail_edge_side_enters_with_grouped_label() {
+    // a -> b (pass) and a -> c (fail): the pass edge keeps its `▼`
+    // arrival while the fail edge becomes a dotted return that enters c
+    // through the side wall with its label on c's first body row.
     let mut state = blank_state();
     state.effective_nodes = vec![node("a", 0), node("b", 1), node("c", 2)];
     state.effective_edges = vec![
@@ -1190,7 +1218,7 @@ fn two_way_split_single_fail_label_sits_on_its_branch() {
         &state,
         None,
         false,
-        80,
+        120,
         &Theme::classic(),
         &DiagramAnim {
             running_node_id: None,
@@ -1199,38 +1227,34 @@ fn two_way_split_single_fail_label_sits_on_its_branch() {
     )
     .expect("split should render");
     let rows = line_strings(&result);
-    assert!(
-        !rows[4].contains("fail"),
-        "fail must not sit centred over the split: {rows:#?}"
-    );
     let arrival = &rows[5];
     assert!(
         arrival.contains('▼'),
-        "arrival row must carry arrows: {rows:#?}"
+        "pass edge must keep its top arrival arrow: {rows:#?}"
+    );
+    assert_eq!(
+        arrival.chars().filter(|&ch| ch == '▼').count(),
+        1,
+        "only the pass edge may use the top arrow: {rows:#?}"
     );
     assert!(
-        arrival.contains("fail"),
-        "fail must sit on its own branch arrival row: {rows:#?}"
+        !arrival.contains("fail"),
+        "fail label must not sit on the top arrival row: {rows:#?}"
     );
-    let arrows: Vec<usize> = arrival
-        .chars()
-        .enumerate()
-        .filter(|(_, ch)| *ch == '▼')
-        .map(|(i, _)| i)
-        .collect();
-    assert_eq!(arrows.len(), 2, "expected two branch arrows: {rows:#?}");
-    let fail_pos = arrival.find("fail").expect("fail must be present");
+    let side = &rows[7];
     assert!(
-        fail_pos > *arrows.iter().max().unwrap(),
-        "fail must sit right of its own branch arrow, not in the middle: {rows:#?}"
+        side.contains('▶'),
+        "fail edge must side-enter c's first body row: {rows:#?}"
     );
-    // The fan-out row keeps its corner glyphs un-overwritten.
     assert!(
-        rows[4].chars().any(|ch| matches!(
-            ch,
-            '┌' | '┐' | '└' | '┘' | '├' | '┤' | '┬' | '┴' | '┼' | '─'
-        )),
-        "fan-out row must keep connector corners: {rows:#?}"
+        side.contains("fail"),
+        "fail label must sit on the side row: {rows:#?}"
+    );
+    // The dotted lane is visible as `┆`/`┄` glyphs in the connector rows.
+    assert!(
+        rows.iter()
+            .any(|row| row.contains('┆') || row.contains('┄')),
+        "return edge must render dotted connectors: {rows:#?}"
     );
 }
 

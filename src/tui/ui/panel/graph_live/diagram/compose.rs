@@ -38,6 +38,7 @@ pub(in super::super) fn legend_line(theme: &Theme) -> Line<'static> {
         Span::styled("■ join ", Style::default().fg(theme.success)),
         Span::styled("■ approval ", Style::default().fg(theme.warning)),
         Span::styled("■ ensemble", Style::default().fg(theme.success)),
+        Span::styled("┄ return / failure ", Style::default().fg(theme.dim_text)),
     ])
 }
 
@@ -118,7 +119,7 @@ fn active_path_cells(
     };
     let accent = theme.status_running;
     let dim = dim_accent(accent, theme.dim_text);
-    for ((from, to, _), path) in edge_paths {
+    for ((from, to, _), path, _) in edge_paths {
         if (to != rk && from != rk) || path.is_empty() {
             continue;
         }
@@ -176,12 +177,259 @@ fn label_style(label: &str, theme: &Theme) -> Color {
     }
 }
 
-/// Cell positions for every non-`pass` edge label: each label is drawn on
-/// its own branch's arrival row (`to.y - 1`), starting two columns right of
-/// that branch's `▼` arrow, so it sits on the segment it belongs to instead
-/// of centred over the split. Arrival rows carry only `▼` arrows (and, for
-/// long edges, the horizontal run that ends at the arrow), never the corner
-/// glyphs of the fan-out row, so labels here cannot overwrite a corner.
+/// Fixed ordering for grouped label segments: `error`, `fail`, route
+/// names alphabetically, then `always`.
+fn segment_rank(name: &str) -> u8 {
+    match name {
+        "error" => 0,
+        "fail" => 1,
+        "always" => 3,
+        _ => 2,
+    }
+}
+
+fn ordered_segments(counts: &HashMap<String, usize>) -> Vec<(String, usize)> {
+    let mut segs: Vec<(String, usize)> =
+        counts.iter().map(|(name, n)| (name.clone(), *n)).collect();
+    segs.sort_by(|a, b| {
+        segment_rank(&a.0)
+            .cmp(&segment_rank(&b.0))
+            .then_with(|| a.0.cmp(&b.0))
+    });
+    segs
+}
+
+fn push_dim(chars: &mut Vec<(char, Color)>, text: &str, theme: &Theme) {
+    for ch in text.chars() {
+        chars.push((ch, theme.dim_text));
+    }
+}
+
+fn grouped_chars(segments: &[(String, usize)], keep: usize, theme: &Theme) -> Vec<(char, Color)> {
+    let mut chars = Vec::new();
+    if keep == 0 {
+        chars.push(('…', theme.dim_text));
+        return chars;
+    }
+    for (i, (name, n)) in segments[..keep].iter().enumerate() {
+        if i > 0 {
+            push_dim(&mut chars, " · ", theme);
+        }
+        for ch in name.chars() {
+            chars.push((ch, label_style(name, theme)));
+        }
+        if *n > 1 {
+            push_dim(&mut chars, &format!(" ×{n}"), theme);
+        }
+    }
+    if keep < segments.len() {
+        push_dim(&mut chars, " · …", theme);
+    }
+    chars
+}
+
+/// Label candidates, longest first: the full grouped label, then the
+/// leading segments that still fit followed by `…` (a lone `…` last).
+/// Each entry is the label's characters with their colors: the condition
+/// name in its `label_style` color, ` ×N` counts and separators dim.
+fn label_candidates(segments: &[(String, usize)], theme: &Theme) -> Vec<Vec<(char, Color)>> {
+    (0..=segments.len())
+        .rev()
+        .map(|keep| grouped_chars(segments, keep, theme))
+        .collect()
+}
+
+/// X-ranges of every placed box covering `row`, used to keep labels out
+/// of box interiors.
+fn box_columns(placed: &[PlacedBox], row: usize, box_width: usize) -> Vec<(usize, usize)> {
+    placed
+        .iter()
+        .filter(|p| row >= p.y && row < p.y + p.lines.len())
+        .map(|p| (p.x, p.x + box_width))
+        .collect()
+}
+
+fn in_box_cols(box_cols: &[(usize, usize)], col: usize) -> bool {
+    box_cols.iter().any(|&(x0, x1)| col >= x0 && col < x1)
+}
+
+/// A label may not sit directly against another label: one free column
+/// of margin is required on both sides.
+fn label_conflict(
+    out: &HashMap<(usize, usize), (char, Color)>,
+    row: usize,
+    start: usize,
+    len: usize,
+) -> bool {
+    (start.saturating_sub(1)..=start + len).any(|c| out.contains_key(&(c, row)))
+}
+
+/// Forward (top-arriving) grouped label: drawn once on the target's
+/// arrival row (`b.y - 1`), starting two columns right of the centre `▼`
+/// — or mirrored left when that would overflow — then shifted right
+/// until it neither overlaps nor touches another label.
+fn place_top_label(
+    out: &mut HashMap<(usize, usize), (char, Color)>,
+    candidates: &[Vec<(char, Color)>],
+    b: &PlacedBox,
+    placed: &[PlacedBox],
+    grid: &[Vec<u8>],
+    total_height: usize,
+    box_width: usize,
+) {
+    if b.y == 0 {
+        return;
+    }
+    let row = b.y - 1;
+    if row >= total_height || row >= grid.len() {
+        return;
+    }
+    let width = grid[row].len();
+    let bx = b.x + box_width / 2;
+    let box_cols = box_columns(placed, row, box_width);
+    for cand in candidates {
+        let len = cand.len();
+        if len == 0 {
+            continue;
+        }
+        let mut start = bx + 2;
+        if start + len > width {
+            if bx >= len + 3 {
+                start = bx - len - 2;
+            } else {
+                continue;
+            }
+        }
+        while start + len <= width && label_conflict(out, row, start, len) {
+            start += 1;
+        }
+        if start + len > width {
+            continue;
+        }
+        for (i, &(ch, color)) in cand.iter().enumerate() {
+            let col = start + i;
+            if col >= width {
+                break;
+            }
+            let is_arrow = grid[row][col] & super::DIR_ARROW != 0;
+            let is_corner_or_vert = grid[row][col] & (super::DIR_UP | super::DIR_DOWN) != 0;
+            if !is_arrow
+                && !is_corner_or_vert
+                && !in_box_cols(&box_cols, col)
+                && !out.contains_key(&(col, row))
+            {
+                out.insert((col, row), (ch, color));
+            }
+        }
+        return;
+    }
+}
+
+/// Return (side-entering) grouped label: drawn once on the target's first
+/// body row (`b.y + 1`) inside the free run nearest the box that fits —
+/// the full label first, then shorter truncations.
+fn place_side_label(
+    out: &mut HashMap<(usize, usize), (char, Color)>,
+    candidates: &[Vec<(char, Color)>],
+    b: &PlacedBox,
+    placed: &[PlacedBox],
+    grid: &[Vec<u8>],
+    total_height: usize,
+    box_width: usize,
+) {
+    let row = b.y + 1;
+    if row >= total_height || row >= grid.len() {
+        return;
+    }
+    let width = grid[row].len();
+    let box_cols = box_columns(placed, row, box_width);
+    // Which wall the shared side arrow sits on, so the label hugs the
+    // same side: `▶` left of the box, `◀` right of it.
+    let arrow_left = {
+        let lo = b.x.saturating_sub(2);
+        let hi = (b.x + box_width + 2).min(width);
+        (lo..hi)
+            .find_map(|c| (grid[row][c] & super::DIR_ARROW != 0).then(|| c < b.x + box_width / 2))
+    };
+    // Reserve one free column on each side of an existing label so two
+    // labels never end up adjacent.
+    let label_blocked = |col: usize| {
+        out.contains_key(&(col.saturating_sub(1), row))
+            || out.contains_key(&(col, row))
+            || out.contains_key(&(col + 1, row))
+    };
+    let cell_free = |col: usize| {
+        !in_box_cols(&box_cols, col)
+            && grid[row][col] & (super::DIR_UP | super::DIR_DOWN | super::DIR_ARROW) == 0
+            && !label_blocked(col)
+    };
+    let mut runs: Vec<(usize, usize)> = Vec::new();
+    let mut col = 0usize;
+    while col < width {
+        if !cell_free(col) {
+            col += 1;
+            continue;
+        }
+        let start = col;
+        while col < width && cell_free(col) {
+            col += 1;
+        }
+        runs.push((start, col));
+    }
+    for cand in candidates {
+        let len = cand.len();
+        if len == 0 {
+            continue;
+        }
+        // Nearest free run that fits the candidate; ties go to the
+        // leftmost run, and runs on the arrow's side of the box win over
+        // equidistant runs on the far side. The label hugs the box side
+        // of its run.
+        let mut best: Option<(usize, usize)> = None;
+        for &(s, e) in &runs {
+            if e - s < len {
+                continue;
+            }
+            let (dist, start, run_left) = if e <= b.x {
+                (b.x - e, e - len, true)
+            } else {
+                (s.saturating_sub(b.x + box_width), s, false)
+            };
+            let dist = match arrow_left {
+                Some(want_left) if want_left != run_left => dist + width,
+                _ => dist,
+            };
+            if best.is_none_or(|(d, _)| dist < d) {
+                best = Some((dist, start));
+            }
+        }
+        let Some((_, start)) = best else {
+            continue;
+        };
+        for (i, &(ch, color)) in cand.iter().enumerate() {
+            out.insert((start + i, row), (ch, color));
+        }
+        return;
+    }
+}
+
+/// Labels arriving at one target, grouped per arrival side: `top`
+/// collects the forward edges entering through the `▼` row, `side` the
+/// return edges entering through the box wall.
+#[derive(Default)]
+struct LabelGroup {
+    top: HashMap<String, usize>,
+    side: HashMap<String, usize>,
+}
+
+/// Cell positions for edge labels: the labels of all edges arriving at
+/// one target on the same side are merged into a single grouped label —
+/// the distinct conditions in the fixed order `error`, `fail`, route
+/// names alphabetically, `always`, each ` ×N` when N > 1 edges carry it,
+/// joined by ` · `. The top group is drawn once on the target's arrival
+/// row (`b.y - 1`) next to the `▼` arrows; the side group once on the
+/// first body row (`b.y + 1`) next to the side arrow. When a label does
+/// not fit it is shortened to its leading segments plus `…`.
 fn collect_edge_labels(
     placed: &[PlacedBox],
     edge_paths: &[super::EdgePath],
@@ -192,50 +440,49 @@ fn collect_edge_labels(
 ) -> HashMap<(usize, usize), (char, Color)> {
     let mut out = HashMap::new();
     let by_key: HashMap<&str, &PlacedBox> = placed.iter().map(|b| (b.key.as_str(), b)).collect();
-    for ((_, to, label), _) in edge_paths {
-        let Some(text) = label.as_deref() else {
+    let mut groups: HashMap<&str, LabelGroup> = HashMap::new();
+    for ((_, to, label), _, is_return) in edge_paths {
+        let group = groups.entry(to.as_str()).or_default();
+        let counts = if *is_return {
+            &mut group.side
+        } else {
+            &mut group.top
+        };
+        if let Some(text) = label.as_deref() {
+            *counts.entry(text.to_string()).or_default() += 1;
+        }
+    }
+    let mut ordered: Vec<(&str, LabelGroup)> = groups.into_iter().collect();
+    ordered.sort_by(|a, b| a.0.cmp(b.0));
+    for (to, group) in ordered {
+        let Some(b) = by_key.get(to) else {
             continue;
         };
-        let Some(b) = by_key.get(to.as_str()) else {
-            continue;
-        };
-        if b.y == 0 {
-            continue;
+        if !group.top.is_empty() {
+            let segments = ordered_segments(&group.top);
+            let candidates = label_candidates(&segments, theme);
+            place_top_label(
+                &mut out,
+                &candidates,
+                b,
+                placed,
+                grid,
+                total_height,
+                box_width,
+            );
         }
-        let row = b.y - 1;
-        if row >= total_height || row >= grid.len() {
-            continue;
-        }
-        let bx = b.x + box_width / 2;
-        let len = text.chars().count();
-        let width = grid[row].len();
-        let mut start = bx.saturating_add(2);
-        if start + len > width {
-            if bx >= len + 3 {
-                start = bx - len - 2;
-            } else {
-                continue;
-            }
-        }
-        while start + len <= width && (start..start + len).any(|c| out.contains_key(&(c, row))) {
-            start += 1;
-        }
-        if start + len > width {
-            continue;
-        }
-        let color = label_style(text, theme);
-        for (col, ch) in (start..).zip(text.chars()) {
-            if col >= width {
-                break;
-            }
-            let is_arrow = grid[row][col] & super::DIR_ARROW != 0;
-            let is_corner_or_vert = grid[row][col] & (super::DIR_UP | super::DIR_DOWN) != 0;
-            let in_box = by_key.values().any(|p| {
-                row >= p.y && row < p.y + p.lines.len() && col >= p.x && col < p.x + box_width
-            });
-            if !is_arrow && !is_corner_or_vert && !in_box && !out.contains_key(&(col, row)) {
-                out.insert((col, row), (ch, color));
-            }
+        if !group.side.is_empty() {
+            let segments = ordered_segments(&group.side);
+            let candidates = label_candidates(&segments, theme);
+            place_side_label(
+                &mut out,
+                &candidates,
+                b,
+                placed,
+                grid,
+                total_height,
+                box_width,
+            );
         }
     }
     out

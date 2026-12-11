@@ -246,11 +246,18 @@ in this dialog.
   top-to-bottom horizontal ranks, joined by orthogonal connectors with
   separate gutter rails, dedicated arrival arrowheads, and color-coded
   condition labels (`fail`, `error`, `always`, and route names) on non-`pass`
-  edges, each drawn on its own branch next to that branch's arrow;
-  standalone joins render as `[join]` (ensemble-owned quorum nodes keep
+  edges. `fail`/`error` edges and edges returning to an earlier rank are
+  return edges: they render as dotted rails (`┄ return / failure` in the
+  legend) that share one lane per target and enter the target box through a
+  side arrow on its first body row instead of the top `▼`. The labels of all
+  edges arriving at one target merge into a single grouped label — the
+  distinct conditions in the order `error`, `fail`, route names, `always`,
+  each ` ×N` when repeated, joined by ` · ` — shortened with `…` when it
+  does not fit. Standalone joins render as `[join]` (ensemble-owned quorum
+  nodes keep
   `[quorum]`). Wide ranks wrap to additional rows. The spec strip, the `Graph`
   heading, and a compact color legend (agent, check, router, join, approval,
-  ensemble; shown when the graph has nodes and the
+  ensemble, and the dotted return style; shown when the graph has nodes and the
   panel is at least 20 columns wide) stay pinned at the top while the diagram
   scrolls beneath them. Panels narrower than 20 columns and graphs
   with more than 40 cards fall back to the vertical list. The active node gets

@@ -23,7 +23,9 @@ mod compose;
 mod connectors;
 use compose::compose_canvas;
 pub(super) use compose::legend_line;
-use connectors::{connector_char, draw_connectors, EdgePath, DIR_ARROW, DIR_DOWN, DIR_UP};
+use connectors::{
+    connector_char, draw_connectors, EdgePath, NonBackEdges, DIR_ARROW, DIR_DOWN, DIR_UP,
+};
 #[cfg(test)]
 use connectors::{route_long_edge, DIR_LEFT, DIR_RIGHT};
 
@@ -38,7 +40,13 @@ pub(super) struct DiagramAnim<'a> {
 }
 
 struct DfsAnalysis {
-    non_back_edges: HashMap<String, Vec<(String, Option<String>)>>,
+    /// `from -> [(to, label, is_fail_or_error)]` for edges the DFS walk did
+    /// not classify as back edges; the bool marks return edges.
+    non_back_edges: NonBackEdges,
+    /// `from -> [(to, label, is_fail_or_error)]` for DFS back edges: they
+    /// always point at an earlier rank, so they render as dotted return
+    /// edges entering the target's side, never through a top `▼`.
+    back_edges: NonBackEdges,
     back_edges_by_target: HashMap<String, Vec<String>>,
     dfs_order: HashMap<String, usize>,
 }
@@ -47,6 +55,7 @@ pub(super) struct PlacedBox {
     key: String,
     x: usize,
     y: usize,
+    rank: usize,
     lines: Vec<Line<'static>>,
 }
 
@@ -157,6 +166,7 @@ pub(super) fn diagram_lines(
     let (grid, edge_paths) = draw_connectors(
         &layout.placed,
         &analysis.non_back_edges,
+        &analysis.back_edges,
         area_width as usize,
         layout.total_height,
         layout.box_width,
@@ -206,6 +216,7 @@ fn analyze_dfs(
     let mut on_stack = HashSet::new();
     let mut analysis = DfsAnalysis {
         non_back_edges: HashMap::new(),
+        back_edges: HashMap::new(),
         back_edges_by_target: HashMap::new(),
         dfs_order: HashMap::new(),
     };
@@ -232,6 +243,11 @@ fn dfs_walk(
 
     if let Some(adj) = edges.get(key) {
         for (target, condition) in adj {
+            let label = condition_label(condition);
+            let flag = matches!(
+                condition,
+                GraphEdgeCondition::Fail | GraphEdgeCondition::Error
+            );
             if on_stack.contains(target.as_str()) {
                 let back_list = analysis
                     .back_edges_by_target
@@ -240,14 +256,19 @@ fn dfs_walk(
                 if !back_list.iter().any(|s| s == key) {
                     back_list.push(key.to_string());
                 }
+                push_condensed_edge(
+                    analysis.back_edges.entry(key.to_string()).or_default(),
+                    target,
+                    label,
+                    flag,
+                );
             } else {
-                let label = condition_label(condition);
-                let fwd_list = analysis.non_back_edges.entry(key.to_string()).or_default();
-                match fwd_list.iter().position(|(t, _)| t == target) {
-                    None => fwd_list.push((target.clone(), label)),
-                    Some(pos) if fwd_list[pos].1.is_none() => fwd_list[pos].1 = label,
-                    Some(_) => {}
-                }
+                push_condensed_edge(
+                    analysis.non_back_edges.entry(key.to_string()).or_default(),
+                    target,
+                    label,
+                    flag,
+                );
                 if !visited.contains(target.as_str()) {
                     dfs_walk(target, edges, visited, on_stack, analysis);
                 }
@@ -258,13 +279,32 @@ fn dfs_walk(
     on_stack.remove(key);
 }
 
+/// Records one `(target, label, flag)` edge in a condensed adjacency
+/// list, deduplicated by target: the first label wins, and a later edge
+/// only fills in when the earlier one carried no label.
+fn push_condensed_edge(
+    list: &mut Vec<(String, Option<String>, bool)>,
+    target: &str,
+    label: Option<String>,
+    flag: bool,
+) {
+    match list.iter().position(|(t, _, _)| t == target) {
+        None => list.push((target.to_string(), label, flag)),
+        Some(pos) if list[pos].1.is_none() => {
+            list[pos].1 = label;
+            list[pos].2 = flag;
+        }
+        Some(_) => {}
+    }
+}
+
 fn compute_ranks(
     nodes: &HashMap<String, Collapsed<'_>>,
     analysis: &DfsAnalysis,
 ) -> Option<Vec<Vec<String>>> {
     let mut in_degree: HashMap<&str, usize> = nodes.keys().map(|k| (k.as_str(), 0)).collect();
     for targets in analysis.non_back_edges.values() {
-        for (target, _) in targets {
+        for (target, _, _) in targets {
             if let Some(deg) = in_degree.get_mut(target.as_str()) {
                 *deg += 1;
             }
@@ -296,7 +336,7 @@ fn compute_ranks(
         let Some(targets) = analysis.non_back_edges.get(&u) else {
             continue;
         };
-        for (v, _) in targets {
+        for (v, _, _) in targets {
             let entry = rank.entry(v.clone()).or_insert(0);
             *entry = (*entry).max(u_rank + 1);
             let Some(deg) = in_degree.get_mut(v.as_str()) else {
@@ -321,7 +361,7 @@ fn compute_ranks(
     while let Some(u) = bfs_queue.pop_front() {
         ranks[rank[&u]].push(u.clone());
         if let Some(targets) = analysis.non_back_edges.get(&u) {
-            for (v, _) in targets {
+            for (v, _, _) in targets {
                 if bfs_visited.insert(v.clone()) {
                     bfs_queue.push_back(v.clone());
                 }
@@ -364,7 +404,7 @@ fn layout_ranks(
         .map(|rank| rank.len().div_ceil(max_cols))
         .sum::<usize>();
     let mut rendered_rows = 0usize;
-    for rank_keys in ranks {
+    for (rank_idx, rank_keys) in ranks.iter().enumerate() {
         for sub_row in rank_keys.chunks(max_cols) {
             let count = sub_row.len();
             let group_width = count * box_width + count.saturating_sub(1) * COL_GAP;
@@ -396,6 +436,7 @@ fn layout_ranks(
                     key: key.clone(),
                     x: left_offset + i * (box_width + COL_GAP),
                     y: cur_y,
+                    rank: rank_idx,
                     lines,
                 });
             }
@@ -485,6 +526,10 @@ fn build_box_lines(
 #[cfg(test)]
 #[path = "diagram/tests.rs"]
 mod tests;
+
+#[cfg(test)]
+#[path = "diagram/return_edges_tests.rs"]
+mod return_edges_tests;
 
 #[cfg(test)]
 #[path = "diagram_anim_tests.rs"]
