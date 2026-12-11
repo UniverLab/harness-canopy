@@ -251,7 +251,8 @@ in this dialog.
   legend) that share one lane per target and enter the target box through a
   side arrow on its first body row instead of the top `▼`. The labels of all
   edges arriving at one target merge into a single grouped label — the
-  distinct conditions in the order `error`, `fail`, route names, `always`,
+  distinct conditions in the order `error`, `fail`, route names
+  alphabetically, `always`,
   each ` ×N` when repeated, joined by ` · ` — shortened with `…` when it
   does not fit. Standalone joins render as `[join]` (ensemble-owned quorum
   nodes keep
