@@ -162,12 +162,12 @@ impl Database {
 
     /// The single state-transition path behind `graph_control` — resets a graph
     /// (and, without `specs`, every non-completed spec except an
-    /// administratively skipped spec) back to `pending` so it can be
-    /// relaunched. Shared by the `graph_control` MCP tool and the scheduler's
-    /// auto-reset-and-resume of a `failed` graph on autorun, so there is exactly
-    /// one place that knows how to unstick a graph. The returned
-    /// `skipped_count` reports administratively skipped specs preserved by a
-    /// blanket reset.
+    /// administratively skipped spec and the engine's blank-name idea
+    /// placeholders) back to `pending` so it can be relaunched. Shared by the
+    /// `graph_control` MCP tool and the scheduler's auto-reset-and-resume of a
+    /// `failed` graph on autorun, so there is exactly one place that knows how
+    /// to unstick a graph. The returned `skipped_count` reports administratively
+    /// skipped specs preserved by a blanket reset.
     ///
     /// When the graph's last run was against a queue (`active_run_queue_id` is
     /// set), the queue's *members* are what actually need resetting — the
@@ -176,6 +176,12 @@ impl Database {
     /// validating an explicit `specs` list and for the "every non-completed"
     /// default. This is the one reset implementation both `graph_control` and
     /// the scheduler's autorun share; it must not be forked.
+    ///
+    /// A blank-name no-spec placeholder is engine bookkeeping, not work: it is
+    /// never reset, in either the blanket or the explicit form, so the `failed`
+    /// row a failed idea left behind stays terminal for the next run's purge
+    /// instead of reopening the `position` 0 slot the next idea's placeholder
+    /// is inserted into.
     pub fn reset_graph(
         &self,
         graph_id: &str,
@@ -227,6 +233,17 @@ impl Database {
         let valid_ids: std::collections::HashSet<&str> =
             eligible_specs.iter().map(|spec| spec.id.as_str()).collect();
 
+        // No-spec placeholders are engine bookkeeping, not work: resetting
+        // one back to `pending` would collide on the (graph_id, position)
+        // unique index the next idea's placeholder insert hits at position
+        // 0. An explicit id naming one is accepted (it is a real spec of the
+        // graph) but ignored, never reported invalid.
+        let placeholder_ids: std::collections::HashSet<&str> = eligible_specs
+            .iter()
+            .filter(|spec| spec.is_no_spec_placeholder())
+            .map(|spec| spec.id.as_str())
+            .collect();
+
         let target_ids: Vec<String> = match specs {
             Some(ids) => {
                 for id in ids {
@@ -234,7 +251,10 @@ impl Database {
                         return Ok(GraphResetOutcome::InvalidSpec(id.clone()));
                     }
                 }
-                ids.to_vec()
+                ids.iter()
+                    .filter(|id| !placeholder_ids.contains(id.as_str()))
+                    .cloned()
+                    .collect()
             }
             None => eligible_specs
                 .iter()
@@ -242,6 +262,7 @@ impl Database {
                     spec.status != GraphSpecStatus::Completed
                         && !(spec.status == GraphSpecStatus::Skipped
                             && spec.completed_via.as_deref() == Some("admin"))
+                        && !spec.is_no_spec_placeholder()
                 })
                 .map(|spec| spec.id.clone())
                 .collect(),
@@ -267,8 +288,8 @@ impl Database {
 
         // A paused or interrupted run can strand its idea in `running` with
         // a live placeholder spec: the next `run` would resume the obsolete
-        // brief first. End both here — after the resets above, so a blanket
-        // reset cannot reopen the just-skipped placeholder.
+        // brief first. End both here; the placeholder skip stands because no
+        // reset above ever touches a placeholder row.
         self.end_running_idea_as_skipped(graph_id, "ended by graph reset")?;
 
         let skipped_count = if specs.is_none() {
@@ -565,3 +586,6 @@ impl Database {
         Ok(rows > 0)
     }
 }
+
+#[cfg(test)]
+mod tests;

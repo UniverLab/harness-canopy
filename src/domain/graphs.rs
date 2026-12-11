@@ -401,6 +401,19 @@ pub struct GraphSpec {
     pub created_by_session: Option<String>,
 }
 
+impl GraphSpec {
+    /// Whether this is the blank-name bookkeeping row the engine inserts for
+    /// an idea-driven run. `graph_edit` rejects an empty name for every real,
+    /// user-authored spec, so the blank `name` is a sentinel no real spec can
+    /// carry. `graph_engine`'s `is_no_spec_placeholder` delegates here, and
+    /// [`Database::reset_graph`](crate::db::Database::reset_graph) uses it to
+    /// leave these rows alone: resetting one to `pending` would take the
+    /// `position` 0 slot the next idea's placeholder is inserted into.
+    pub fn is_no_spec_placeholder(&self) -> bool {
+        self.name.trim().is_empty()
+    }
+}
+
 /// A node in either a spec's graph or a graph's top-level graph.
 ///
 /// Exactly one of `spec_id`/`graph_id` is set — enforced by the DB layer (see

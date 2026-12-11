@@ -381,7 +381,7 @@ pub(crate) fn no_spec_placeholder(graph_id: &str) -> GraphSpec {
 /// terminal bookkeeping row without touching a still-live resume row or any
 /// real user-authored spec (`graph_edit` rejects an empty name).
 pub(crate) fn is_no_spec_placeholder(spec: &GraphSpec) -> bool {
-    spec.name.trim().is_empty()
+    spec.is_no_spec_placeholder()
 }
 
 #[expect(clippy::type_complexity)]

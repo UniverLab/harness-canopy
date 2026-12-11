@@ -262,7 +262,11 @@ running idea's node and skips the idea with the operator's reason, so the
 queue moves on to the next pending idea. Editing rewrites a pending idea's
 text and/or title before it starts. Resetting a graph that still has a
 `running` idea (for example after a pause) ends that idea as skipped and
-names it in the reply, so the next run never resumes the stale brief.
+names it in the reply, so the next run never resumes the stale brief. A reset
+never touches the placeholder specs themselves — they are engine bookkeeping,
+not specs you authored — so after a failed idea the failed idea stays `failed`,
+the reply reports no specs reset, and the next `run` drains the ideas still
+pending instead of colliding on the failed idea's leftover row.
 
 A graph hook with `target_graph_id` plus `idea` decouples the same way when
 its target is a non-archived spec-less graph: instead of failing on a busy

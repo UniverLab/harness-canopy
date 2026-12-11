@@ -104,6 +104,14 @@ impl GraphEngine {
             let Some(next) = self.db.next_pending_graph_idea(graph_id)? else {
                 break;
             };
+            self.purge_terminal_placeholder_specs(graph_id)?;
+            let mut placeholder = no_spec_placeholder(graph_id);
+            placeholder.description = Some(next.idea.clone());
+            // The placeholder goes in before the idea is marked `running`:
+            // a failed insert (e.g. the (graph_id, position) unique index
+            // already held by a real spec at position 0) must leave the idea
+            // `pending`, not stranded `running`.
+            self.db.insert_graph_spec(&placeholder)?;
             let started_at = chrono::Utc::now();
             if !self.db.update_graph_idea_status(
                 &next.id,
@@ -112,13 +120,20 @@ impl GraphEngine {
                 None,
                 None,
             )? {
+                self.db.delete_graph_spec(&placeholder.id)?;
                 continue;
             }
-            self.purge_terminal_placeholder_specs(graph_id)?;
-            let mut placeholder = no_spec_placeholder(graph_id);
-            placeholder.description = Some(next.idea.clone());
-            self.db.insert_graph_spec(&placeholder)?;
-            self.persist_run_idea(graph_id, Some(&next.idea))?;
+            if let Err(error) = self.persist_run_idea(graph_id, Some(&next.idea)) {
+                self.db.update_graph_idea_status(
+                    &next.id,
+                    GraphIdeaStatus::Pending,
+                    None,
+                    None,
+                    None,
+                )?;
+                self.db.delete_graph_spec(&placeholder.id)?;
+                return Err(error);
+            }
             let outcome = self.run_spec(ctx, &placeholder, None).await?;
             match &outcome {
                 SpecExecutionOutcome::Idle { .. } => idle = true,
@@ -319,3 +334,6 @@ impl GraphEngine {
         });
     }
 }
+
+#[cfg(test)]
+mod tests;
