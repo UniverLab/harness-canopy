@@ -320,6 +320,7 @@ impl TaskTriggerHandler {
         router.merge(TaskTriggerHandler::tool_router_graphs());
         router.merge(TaskTriggerHandler::tool_router_graph_tools());
         router.merge(TaskTriggerHandler::tool_router_graph_control());
+        router.merge(TaskTriggerHandler::tool_router_graph_enqueue_idea());
         router.merge(TaskTriggerHandler::tool_router_nodes());
         router.merge(TaskTriggerHandler::tool_router_edges());
         router.merge(TaskTriggerHandler::tool_router_ensemble_core());
@@ -353,6 +354,7 @@ pub const NODE_TOOLS: &[&str] = &[
     "spec_edit",
     "graph_complete_node",
     "graph_report_blocker",
+    "graph_enqueue_idea",
     "intelligence_get_context",
     "intelligence_search",
     "intelligence_upsert",

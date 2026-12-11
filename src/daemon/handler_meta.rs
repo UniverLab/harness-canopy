@@ -540,7 +540,7 @@ impl TaskTriggerHandler {
     }
 }
 
-/// The 38-tool map every `get_tools` scope serves: one line per tool,
+/// The 39-tool map every `get_tools` scope serves: one line per tool,
 /// each naming the tool, its actions, and what it is for. Alphabetical by
 /// tool name, matching the canonical listing. The sync protocol is retired,
 /// so every scope carries the same map — the scopes differ only in their
@@ -560,6 +560,7 @@ fn tool_map_entries() -> Vec<&'static str> {
         "graph_control — run, pause, continue, reset, preflight, schedule_continue, schedule_autorun, schedule_run, list_scheduled_runs, cancel_scheduled_run, run_scheduled_run; run and manage graph execution",
         "graph_edge — add, update, delete; wire graph nodes",
         "graph_edit — create, update, archive, restore, import, install, attach_spec, detach_spec, update_spec; author graphs and specs",
+        "graph_enqueue_idea — queue one plain-text idea into another spec-less graph by id, which drains it by itself",
         "graph_ensemble — add, update, delete, copy; author multi-member ensembles",
         "graph_node — add, update, delete, copy; author graph nodes",
         "graph_report_blocker — report a blocker for an active graph node",

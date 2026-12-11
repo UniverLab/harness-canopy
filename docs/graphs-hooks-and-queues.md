@@ -270,6 +270,10 @@ target, the rendered idea is queued — `started: false` while the target is
 busy, or enqueued plus launched in the background (`started: true`) while
 it is idle. Graph hooks without `idea` keep their existing behavior.
 
+A graph node can hand ideas to another spec-less graph by its id with
+`graph_enqueue_idea`, writing the text of each idea itself, once per item.
+This complements hooks, whose idea is a template rendered per event.
+
 ## Spec queues
 
 A **queue** is an ordered list of existing specs decoupled from any one

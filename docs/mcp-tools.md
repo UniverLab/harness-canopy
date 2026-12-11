@@ -1,12 +1,12 @@
 ---
 title: MCP Tools
-description: All 38 MCP tools exposed by the canopy daemon, by category.
+description: All 39 MCP tools exposed by the canopy daemon, by category.
 order: 17
 ---
 
 # MCP Tools
 
-The daemon exposes **38 MCP tools** over Streamable HTTP (port 7755) and
+The daemon exposes **39 MCP tools** over Streamable HTTP (port 7755) and
 stdio. Connect any MCP-capable AI CLI with `canopy mcp`.
 
 Every HTTP request under `/mcp` must present the daemon token as an
@@ -50,7 +50,7 @@ schema, a parameter that only some actions declare also accepts `null`, so
 a strict client can send every property on every call.
 
 Graph-node sessions (agent and ensemble nodes launched by the graph engine) get
-a fixed node profile of 10 tools in `tools/list` (`CANOPY_MCP_PROFILE=node`), so
+a fixed node profile of 11 tools in `tools/list` (`CANOPY_MCP_PROFILE=node`), so
 every node stays under the 128-tool cap of OpenAI-compatible providers. Calls to
 any other tool still work. All other sessions keep the full list.
 
@@ -101,7 +101,7 @@ The multi-agent sync tools are retired: coordination now goes through
 session later instead of polling), and `intelligence_upsert` /
 `intelligence_search` (persist and find shared findings).
 
-## Graph engine (9)
+## Graph engine (10)
 
 | Tool | Description |
 |---|---|
@@ -113,6 +113,7 @@ session later instead of polling), and `intelligence_upsert` /
 | `graph_control` | Run and manage graph execution. Actions: `run` (optional `workdir` override for the run), `pause`, `continue` (required `mode`: retry_current_node / skip_next_spec / run_from_node; if the current node is an ensemble member or join, `retry_current_node` restarts the ensemble; optional `workdir` to replace the run's workdir), `approve` (required `graph_id`, optional `comment` — approve a graph parked in `awaiting_approval`: settles the pending approval run pass and resumes along the `pass`/`always` edge), `reject` (required `graph_id`, optional `comment` — reject a graph parked in `awaiting_approval`: settles the pending run fail and resumes along the `fail`/`always` edge, or fails the spec when no fail edge matches), `reset` (allowed on an `awaiting_approval` graph; `run`/`continue`/`pause` refuse one and name the pending approval node; also ends an idea left `running` by an interrupted or paused run, naming it in the reply, so the next run does not resume the stale brief), `preflight`, `schedule_continue` (optional `mode`: retry_current_node / skip_next_spec), `schedule_autorun`, `schedule_run` (required `graph_id`, `at` RFC 3339; optional `idea`, `queue_id`, `workdir`, `on_miss`: `skip`\|`run` default `skip`), `list_scheduled_runs` (optional `graph_id`, `status`), `cancel_scheduled_run` (`id`), `run_scheduled_run` (`id` — manually launch a `missed` or `pending` scheduled run), `enqueue_idea` (required `graph_id`, `idea`; optional `title`, `auto_start` default true — queues a plain-text idea for a spec-less graph: a busy graph stays queued with `started: false` for its live dispatch to drain, an idle one starts draining in the background with `started: true`), `skip_idea` (required `graph_id`, `idea_id` — marks a pending idea skipped), `remove_idea` (required `graph_id`, `idea_id` — deletes a non-running idea row), `cancel_idea` (required `graph_id`, `idea_id`; optional `reason` — interrupts a running idea's run and marks it skipped with the reason, so the queue moves on to the next pending idea), `edit_idea` (required `graph_id`, `idea_id`; optional `idea`/`title` — edits a pending idea's text and/or title before it starts). Manual `run`/`continue` still work for a disabled trigger graph and never append to the per-graph log. The workdir a run is launched with is persisted with the run and every continuation of it keeps using it; `graph` `get`/`list` show it as `run_workdir` when it differs from the stored workdir. A bound-spec run (no `queue_id`) refuses if a pending bound spec is not review-approved |
 | `graph_complete_node` | Complete an active graph node. `run_id`/`node_id` may be omitted inside a node run — they resolve from the `CANOPY_NODE_RUN_ID`/`CANOPY_NODE_ID` environment the engine sets on every agent process; a supplied id with the right 8-char prefix but a wrong tail is corrected to the environment's run (the reply says `Corrected ...`), while any other unknown id fails naming the env run id |
 | `graph_report_blocker` | Report a blocker for an active graph node (same optional-ids resolution and prefix correction as `graph_complete_node`) |
+| `graph_enqueue_idea` | Queue one plain-text idea into another spec-less graph by id; the target drains it by itself. Node-profile tool: call once per item with that item's text; cannot pause, approve, reset, or pass run options |
 | `sandbox` | List, inspect, land and discard the sandbox worktrees a sandboxed graph run leaves behind. Actions: `list` (optional `graph_id`/`status` — every sandbox with its id, path, graph, branch, base branch, original workdir, status, whether its branch holds unique commits, how far behind its base it is, and whether its worktree is still registered), `get` (`id` — one sandbox by id or unambiguous prefix), `land` (`id` — merges onto the base branch, marks it `merged` and removes the worktree; refuses rather than forcing when the base checkout is on another branch, has uncommitted changes, or the merge conflicts, naming the conflicting paths, and leaves the sandbox untouched), `discard` (`id`, optional `force` — removes the worktree and branch, marks it `discarded`; refuses unique commits unless `force: true`) — pass `action` plus the params the refusal/table lists. The same operations as `canopy sandbox`, which is the CLI form ([Sandboxes](cli-reference.md#sandboxes)) |
 
 A `graph_control` `pause` while a node runs records a pending pause instead
@@ -151,7 +152,7 @@ See [Graphs](graphs.md).
 
 Kept callable for the whole 3.x line, but excluded from tool listings
 (`tools/list`) so nothing new adopts them — call the 3.x name instead. Not
-counted in the 38 tools above.
+counted in the 39 tools above.
 
 | Deprecated name | Renamed to (3.0.0) |
 |---|---|

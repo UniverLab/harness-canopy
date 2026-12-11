@@ -402,6 +402,17 @@ pub struct GraphEnqueueIdeaParams {
 }
 
 #[derive(Debug, Serialize, Deserialize, schemars::JsonSchema)]
+pub struct GraphEnqueueIdeaToolParams {
+    /// Graph ID.
+    pub graph_id: String,
+    /// Plain-text idea to queue; no `<spec>` syntax, no `spec_review`.
+    pub idea: String,
+    /// Optional short title for the queued idea.
+    #[serde(default)]
+    pub title: Option<String>,
+}
+
+#[derive(Debug, Serialize, Deserialize, schemars::JsonSchema)]
 pub struct GraphIdeasListParams {
     /// Graph ID.
     pub graph_id: String,

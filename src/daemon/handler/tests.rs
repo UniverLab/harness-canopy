@@ -77,6 +77,7 @@ const EXPECTED_TOOL_NAMES: &[&str] = &[
     "graph_control",
     "graph_edge",
     "graph_edit",
+    "graph_enqueue_idea",
     "graph_ensemble",
     "graph_node",
     "graph_report_blocker",
@@ -177,6 +178,7 @@ const EXPECTED_TOOL_ROWS: &[&str] = &[
     "graph_control|f647c8917c90702cc4ad5728bbecff75b5e3d9712bb9d1a83d61f6f0a9dda216|5abfcff4aaeec272c6757a7993583ceec3e566c32ceefe61eee436359ad7e5ea",
     "graph_edge|dc837b1ca327d911a1f60b27d4546747dcb70411b35c7a51d4954256e73987de|726bec72fa10dbb9173f180202cec84965c94b85c54639f21fafa66457beef1f",
     "graph_edit|8249beac55595850ee6e3331bfe612da04fcd03e6b367a2e0606e3ce5d416ee9|da5dd26c571b9a8084b505b785f8de4d4c27b9e8e50f81a81af46d5bdf337d4f",
+    "graph_enqueue_idea|8f1ff729d67d55f72eb8c43568e8c24c46050d43ba3c708d202979c03f5b89b5|15f7f3dad7a0f557dc3220a530189eee81f3b48bf86dd3cd40889306593a89eb",
     "graph_ensemble|37df53df29a35fbecb10bb0fcc0764b2ae29a1a8d887035022e45878d8ae49fc|bd9f817fea97501d9996d061d65a34439e2340a072181d74e8042a83432eee78",
     "graph_node|a0015606086f7cac6541ce0707c99bd5c221820f86616c3b18adcb2f5ec96a5e|1cb57b1391d8761d576af4fa97615d441a5c4b2bcb985bfd61233fe70c19ab37",
     "graph_report_blocker|0af53e5791486ff4aacdfd49ff7e2a12171ff71ba4825fe03147683c8bea8d95|55366b14da2aae0cf6af2fb6f92900d8db343c7051e7d01dc025f8196b8bf599",
@@ -770,3 +772,4 @@ mod part03_tests;
 mod part04_tests;
 mod part05_tests;
 mod part06_tests;
+mod part07_tests;

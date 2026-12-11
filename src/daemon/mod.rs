@@ -44,6 +44,7 @@ pub(crate) mod handler_ensemble_update;
 pub(crate) mod handler_formatting;
 pub(crate) mod handler_graph_control;
 pub(crate) mod handler_graph_crew;
+pub(crate) mod handler_graph_enqueue_idea;
 pub(crate) mod handler_graph_tools;
 pub(crate) mod handler_graph_updates;
 pub(crate) mod handler_graphs;
