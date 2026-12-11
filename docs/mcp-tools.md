@@ -75,9 +75,12 @@ or agent hook blocks the spec — and never infers availability from failures,
 exit codes or quota messages. Only the `roster_*` actions (and the CLI, which calls them)
 write the table.
 
-The most specific entry wins: exact model, then the longest `*` prefix, then the
-platform-wide entry. An `unavailable` entry past its `until` reads as available
-(expired) — expiry is evaluated at read time, never by a timer.
+The most specific entry that has not expired wins: exact model, then the
+longest `*` prefix, then the platform-wide entry; expired entries are
+skipped. An `unavailable` entry past its `until` reads as available
+(expired) — when every matching entry is expired the most specific one is
+reported with `expired: true`, and expiry is evaluated at read time, never
+by a timer.
 
 When `harness` `models` is called with `platform`, it runs that platform's
 `models_list_cmd` if declared in the registry (accepting both one-id-per-line
