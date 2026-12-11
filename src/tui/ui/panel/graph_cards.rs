@@ -285,7 +285,14 @@ fn draw_one_card(
         Style::default().fg(theme.dim_text),
     ));
 
-    let row3 = progress_bar_line(meta.done, meta.total, w, theme);
+    let row3 = progress_bar_line(
+        meta.done,
+        meta.total,
+        meta.specs_done,
+        meta.specs_total,
+        w,
+        theme,
+    );
 
     let spec_text = match (
         meta.current_spec_code.is_empty(),
@@ -304,11 +311,30 @@ fn draw_one_card(
     frame.render_widget(Paragraph::new(vec![row1, row2, row3, row4]), inner);
 }
 
-fn progress_bar_line(done: usize, total: usize, width: usize, theme: &Theme) -> Line<'static> {
-    let counter = format!("{done}/{total} ");
+/// The card's progress row: the `specs_done/specs_total` queue counter,
+/// then a bar filled by the running spec's node-level `done/total`. A zero
+/// node total (no expected path) draws the counter alone.
+fn progress_bar_line(
+    node_done: usize,
+    node_total: usize,
+    specs_done: usize,
+    specs_total: usize,
+    width: usize,
+    theme: &Theme,
+) -> Line<'static> {
+    let counter = format!("{specs_done}/{specs_total} ");
     let counter_w = counter.chars().count();
+    if node_total == 0 {
+        return Line::from(Span::styled(
+            truncate_str(&counter, width),
+            Style::default().fg(theme.dim_text),
+        ));
+    }
     let bar_w = width.saturating_sub(counter_w);
-    let filled = (done * bar_w).checked_div(total).unwrap_or(0).min(bar_w);
+    let filled = (node_done * bar_w)
+        .checked_div(node_total)
+        .unwrap_or(0)
+        .min(bar_w);
     let empty = bar_w - filled;
     Line::from(vec![
         Span::styled(
@@ -464,10 +490,10 @@ mod tests {
     }
 
     #[test]
-    fn progress_bar_renders_0_0_3_10_and_10_10() {
+    fn progress_bar_renders_queue_counter_and_node_bar() {
         let theme = Theme::classic();
-        let line_text = |done, total| -> String {
-            progress_bar_line(done, total, 20, &theme)
+        let line_text = |node_done, node_total, specs_done, specs_total| -> String {
+            progress_bar_line(node_done, node_total, specs_done, specs_total, 20, &theme)
                 .spans
                 .into_iter()
                 .map(|s| s.content.into_owned())
@@ -475,14 +501,17 @@ mod tests {
         };
 
         // "0/0 " = 4 chars, bar_w = 16 -> 0 filled, 16 empty
-        assert_eq!(line_text(0, 0), format!("0/0 {}", "░".repeat(16)));
-        // "3/10 " = 5 chars, bar_w = 15 -> 3 * 15 / 10 = 4 filled, 11 empty
+        assert_eq!(line_text(0, 5, 0, 0), format!("0/0 {}", "░".repeat(16)));
+        // Counter is the queue (3/10), the bar the spec's nodes (2/5):
+        // "3/10 " = 5 chars, bar_w = 15 -> 2 * 15 / 5 = 6 filled, 9 empty.
         assert_eq!(
-            line_text(3, 10),
-            format!("3/10 {}{}", "█".repeat(4), "░".repeat(11))
+            line_text(2, 5, 3, 10),
+            format!("3/10 {}{}", "█".repeat(6), "░".repeat(9))
         );
         // "10/10 " = 6 chars, bar_w = 14 -> 14 filled, 0 empty
-        assert_eq!(line_text(10, 10), format!("10/10 {}", "█".repeat(14)));
+        assert_eq!(line_text(5, 5, 10, 10), format!("10/10 {}", "█".repeat(14)));
+        // No expected path (node_total 0): counter alone, no bar glyphs.
+        assert_eq!(line_text(0, 0, 2, 7), "2/7 ");
     }
 
     #[test]
@@ -665,9 +694,9 @@ mod tests {
         let theme = Theme::classic();
         // Filled cells use the theme accent; the counter and empty cells
         // use dim text — never the old raw status overrides.
-        for (done, total) in [(3, 10), (10, 10)] {
-            let line = progress_bar_line(done, total, 20, &theme);
-            assert_eq!(line.spans.len(), 3, "spans for {done}/{total}");
+        for (node_done, node_total) in [(3, 10), (10, 10)] {
+            let line = progress_bar_line(node_done, node_total, 1, 2, 20, &theme);
+            assert_eq!(line.spans.len(), 3, "spans for {node_done}/{node_total}");
             assert_eq!(line.spans[0].style.fg, Some(theme.dim_text), "counter");
             assert_eq!(
                 line.spans[1].style.fg,

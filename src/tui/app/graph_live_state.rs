@@ -353,7 +353,7 @@ impl NodeRunInfo {
 /// `graph_engine::execute_router_node`'s `NodeExecution::output`) — `None` for
 /// any run whose output isn't shaped like a router's (every other node
 /// kind).
-fn extract_chosen_route(output: &Option<Value>) -> Option<String> {
+pub(crate) fn extract_chosen_route(output: &Option<Value>) -> Option<String> {
     output
         .as_ref()?
         .get("route")
@@ -454,7 +454,7 @@ fn spec_labels_with_status(
 
 /// Resolve the effective graph: spec's own graph if it has nodes, else the
 /// top-level graph. Same precedence rule as `GraphEngine::run_spec`.
-fn resolve_effective_graph(
+pub(crate) fn resolve_effective_graph(
     db: &Database,
     details: &crate::domain::graphs::GraphDetails,
     current_spec_id: Option<&str>,

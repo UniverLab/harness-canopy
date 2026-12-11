@@ -80,6 +80,9 @@ mod run_spec;
 mod run_spec_node;
 mod shell_utils;
 mod spawn_identity;
+mod spec_progress;
+#[cfg(test)]
+mod spec_progress_tests;
 mod spec_publish;
 pub mod spec_review;
 pub mod spec_review_drain;
@@ -144,6 +147,7 @@ pub(crate) use routing::*;
 pub(crate) use run_spec::*;
 pub(crate) use shell_utils::*;
 pub(crate) use spawn_identity::*;
+pub(crate) use spec_progress::*;
 #[allow(unused_imports)]
 pub(crate) use spec_step::*;
 pub(crate) use value_router::*;

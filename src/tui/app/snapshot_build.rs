@@ -177,16 +177,15 @@ fn build_graphs(db: &Database, request: &SnapshotRequest, snapshot: &mut SlowSna
                 crate::tui::app::utils::relative_time_until_compact(&at)
             )
         });
-        let (done, total, current_spec_code, current_spec_intent) =
-            if matches!(
-                lp.status,
-                GraphStatus::Running | GraphStatus::Pausing | GraphStatus::AwaitingApproval
-            ) || request.selected_graph_id.as_deref() == Some(lp.id.as_str())
-            {
-                crate::tui::app::graph_card_data::graph_card_fields(db, lp)
-            } else {
-                (0, 0, String::new(), String::new())
-            };
+        let fields = if matches!(
+            lp.status,
+            GraphStatus::Running | GraphStatus::Pausing | GraphStatus::AwaitingApproval
+        ) || request.selected_graph_id.as_deref() == Some(lp.id.as_str())
+        {
+            crate::tui::app::graph_card_data::graph_card_fields(db, lp)
+        } else {
+            crate::tui::app::graph_card_data::GraphCardFields::default()
+        };
         snapshot.graph_sidebar_meta.insert(
             lp.id.clone(),
             crate::tui::app::types::GraphSidebarMeta {
@@ -194,10 +193,12 @@ fn build_graphs(db: &Database, request: &SnapshotRequest, snapshot: &mut SlowSna
                 last_run_label,
                 blocked: graph_blocked(db, lp),
                 autorun_label,
-                done,
-                total,
-                current_spec_code,
-                current_spec_intent,
+                done: fields.node_done,
+                total: fields.node_total,
+                specs_done: fields.specs_done,
+                specs_total: fields.specs_total,
+                current_spec_code: fields.code,
+                current_spec_intent: fields.intent,
             },
         );
     }

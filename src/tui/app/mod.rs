@@ -467,4 +467,6 @@ mod tests;
 #[cfg(test)]
 mod ct14_sidebar_tests;
 #[cfg(test)]
+mod graph_card_data_tests;
+#[cfg(test)]
 mod snapshot_tests;

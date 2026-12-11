@@ -604,8 +604,18 @@ most recent activity, followed by one card per uncollected, unexpired
 subagent run (newest first). Each graph card shows the graph name with its
 status icon (`▶` running, `‖` pausing, `?` awaiting approval with an
 `awaiting approval` badge), the last two segments of its workdir, a
-`done/total` spec counter with a progress bar, and the current spec's code
-and intent (`CODE intent`, the intent alone when the spec has no code).
+spec-queue counter (`done/total` specs) with a progress bar, and the
+current spec's code and intent (`CODE intent`, the intent alone when the
+spec has no code). The counter is the queue; the bar is the running
+spec's progress through the graph's expected path — the nodes a spec is
+defined to pass through. Only `pass`/`always`/router-route edges count
+toward the path (fail and error edges, retry-back edges and verdict nodes
+stay off it), an ensemble counts as a single step (its join), and a
+retried node never moves the bar back — it fills as each path node
+records a passed run, holds at `total - 1` while the spec runs, and
+reads full once every spec has completed. With no spec running the bar
+rests empty at `0/total` of the next spec's path, and a graph with no
+nodes shows the counter alone.
 Each subagent card shows its status icon (`▶` running, `✓` finished, `✗`
 failed) with the `subagent platform/model` label, the last two segments of
 its workdir, the elapsed or total duration, and the first line of its

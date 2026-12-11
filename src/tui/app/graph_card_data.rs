@@ -1,7 +1,11 @@
+use std::collections::{HashMap, HashSet};
+
+use super::graph_live_state::{extract_chosen_route, resolve_effective_graph};
 use super::types::{App, Focus, SidebarLayer};
 use super::AutomationKind;
 use crate::db::Database;
-use crate::domain::graphs::{Graph, GraphSpecStatus};
+use crate::domain::graphs::{Graph, GraphNode, GraphNodeKind, GraphRunStatus, GraphSpecStatus};
+use crate::graph_engine::{expected_path, GraphShape};
 
 impl App {
     pub(crate) fn swap_cached_graph_state(&mut self, graph_id: &str) {
@@ -34,16 +38,38 @@ impl App {
     }
 }
 
-/// Compute `(done, total, current_spec_code, current_spec_intent)` for a graph card.
-pub(crate) fn graph_card_fields(db: &Database, graph: &Graph) -> (usize, usize, String, String) {
+/// Card fields: the running (or next) spec's node-level progress for the
+/// bar, plus the spec-queue counter.
+#[derive(Default)]
+pub(crate) struct GraphCardFields {
+    /// Path nodes of the shown spec with a passed run — clamped to
+    /// `node_total - 1` while the spec runs, `node_total` once all specs
+    /// completed, `0` for a not-yet-started spec.
+    pub node_done: usize,
+    /// Length of the shown spec's expected path; `0` means no bar.
+    pub node_total: usize,
+    /// Completed specs in the active queue or bound specs.
+    pub specs_done: usize,
+    /// Total specs in the active queue or bound specs.
+    pub specs_total: usize,
+    /// `spec_code` of the current spec (first Running, else
+    /// Pending/Interrupted).
+    pub code: String,
+    /// Intent of the current spec (or its name when intent is empty/absent).
+    pub intent: String,
+}
+
+/// Compute the card fields for a graph: the spec queue counter plus the
+/// node-level `(done, total)` of the spec the bar tracks.
+pub(crate) fn graph_card_fields(db: &Database, graph: &Graph) -> GraphCardFields {
     let entries = db
         .graph_queue_spec_states(&graph.id, graph.active_run_queue_id.as_deref())
         .unwrap_or_default();
-    let done = entries
+    let specs_done = entries
         .iter()
         .filter(|e| e.status == GraphSpecStatus::Completed)
         .count();
-    let total = entries.len();
+    let specs_total = entries.len();
 
     let current = entries
         .iter()
@@ -57,20 +83,149 @@ pub(crate) fn graph_card_fields(db: &Database, graph: &Graph) -> (usize, usize, 
             })
         });
 
-    let Some(cur) = current else {
-        return (done, total, String::new(), String::new());
+    let (code, intent) = match current {
+        Some(cur) => {
+            let code = cur.spec_code.clone().unwrap_or_default();
+            let intent = db
+                .get_graph_spec(&cur.spec_id)
+                .ok()
+                .flatten()
+                .and_then(|s| s.intent)
+                .filter(|s| !s.is_empty())
+                .unwrap_or_else(|| cur.spec_name.clone());
+            (code, intent)
+        }
+        None => (String::new(), String::new()),
     };
 
-    let code = cur.spec_code.clone().unwrap_or_default();
-    let intent = db
-        .get_graph_spec(&cur.spec_id)
-        .ok()
-        .flatten()
-        .and_then(|s| s.intent)
-        .filter(|s| !s.is_empty())
-        .unwrap_or_else(|| cur.spec_name.clone());
+    let (node_done, node_total) = node_progress(db, graph, &entries);
+    GraphCardFields {
+        node_done,
+        node_total,
+        specs_done,
+        specs_total,
+        code,
+        intent,
+    }
+}
 
-    (done, total, code, intent)
+/// The `(done, total)` the card bar shows: the running spec's passed-path
+/// count, an empty `0/total` for the next pending spec, a full bar when
+/// every spec completed, and `0/0` (no bar) when there is nothing to show.
+fn node_progress(
+    db: &Database,
+    graph: &Graph,
+    entries: &[crate::db::graphs::GraphSpecQueueState],
+) -> (usize, usize) {
+    if let Some(running) = entries
+        .iter()
+        .find(|e| e.status == GraphSpecStatus::Running)
+    {
+        return spec_node_progress(db, graph, Some(&running.spec_id), Progress::Running);
+    }
+    if let Some(next) = entries.iter().find(|e| {
+        matches!(
+            e.status,
+            GraphSpecStatus::Pending | GraphSpecStatus::Interrupted
+        )
+    }) {
+        return spec_node_progress(db, graph, Some(&next.spec_id), Progress::Idle);
+    }
+    let all_completed = !entries.is_empty()
+        && entries
+            .iter()
+            .all(|e| e.status == GraphSpecStatus::Completed);
+    if all_completed {
+        let last = entries.last().expect("non-empty checked above");
+        return spec_node_progress(db, graph, Some(&last.spec_id), Progress::Full);
+    }
+    (0, 0)
+}
+
+#[derive(Clone, Copy)]
+enum Progress {
+    /// Spec executing: passed path nodes, never `total` itself.
+    Running,
+    /// Not started: empty bar over the spec's path length.
+    Idle,
+    /// Every spec completed: full bar.
+    Full,
+}
+
+/// Resolve the spec's effective graph, build its [`GraphShape`] and expected
+/// path, and fold in this spec's node runs.
+fn spec_node_progress(
+    db: &Database,
+    graph: &Graph,
+    spec_id: Option<&str>,
+    progress: Progress,
+) -> (usize, usize) {
+    let Some(details) = db.get_graph_details(&graph.id).ok().flatten() else {
+        return (0, 0);
+    };
+    let (nodes, edges) = resolve_effective_graph(db, &details, spec_id);
+    if nodes.is_empty() {
+        return (0, 0);
+    }
+    let shape = build_shape(db, &nodes, &edges);
+    let (chosen_routes, passed) = spec_runs(db, spec_id);
+    let path = expected_path(&shape, &chosen_routes);
+    let total = path.len();
+    let done = match progress {
+        Progress::Running => path
+            .iter()
+            .filter(|id| passed.contains(id.as_str()))
+            .count()
+            .min(total.saturating_sub(1)),
+        Progress::Idle => 0,
+        Progress::Full => total,
+    };
+    (done, total)
+}
+
+/// The [`GraphShape`] for one effective graph: nodes and edges as fetched,
+/// plus member → join collapses discovered through each join's ensemble.
+fn build_shape(
+    db: &Database,
+    nodes: &[GraphNode],
+    edges: &[crate::domain::graphs::GraphEdge],
+) -> GraphShape {
+    let mut ensemble_collapses = HashMap::new();
+    for node in nodes.iter().filter(|node| node.kind == GraphNodeKind::Join) {
+        if let Ok(Some(details)) = db.get_ensemble_by_join_node(&node.id) {
+            for member in &details.members {
+                ensemble_collapses.insert(
+                    member.node_id.clone(),
+                    details.ensemble.join_node_id.clone(),
+                );
+            }
+        }
+    }
+    GraphShape {
+        nodes: nodes.to_vec(),
+        edges: edges.to_vec(),
+        ensemble_collapses,
+    }
+}
+
+/// One `list_graph_runs_for_spec` read producing both inputs the path needs:
+/// each router's latest chosen route and the set of node ids with a passed
+/// run. A retried node stays one entry — the bar counts nodes, not runs.
+fn spec_runs(db: &Database, spec_id: Option<&str>) -> (HashMap<String, String>, HashSet<String>) {
+    let mut chosen_routes = HashMap::new();
+    let mut passed = HashSet::new();
+    let Some(spec_id) = spec_id else {
+        return (chosen_routes, passed);
+    };
+    for run in db.list_graph_runs_for_spec(spec_id).unwrap_or_default() {
+        if run.status == GraphRunStatus::Pass {
+            passed.insert(run.node_id.clone());
+        }
+        if let Some(route) = extract_chosen_route(&run.output) {
+            chosen_routes.insert(run.node_id.clone(), route);
+        }
+    }
+    (chosen_routes, passed)
 }
 
 /// Hit-test a click row against the drawn card map; on a hit select that
@@ -196,11 +351,11 @@ mod tests {
         ))
         .unwrap();
 
-        let (done, total, code, intent) = graph_card_fields(&db, &g);
-        assert_eq!(done, 1);
-        assert_eq!(total, 2);
-        assert_eq!(code, "C-2");
-        assert_eq!(intent, "render cards");
+        let fields = graph_card_fields(&db, &g);
+        assert_eq!(fields.specs_done, 1);
+        assert_eq!(fields.specs_total, 2);
+        assert_eq!(fields.code, "C-2");
+        assert_eq!(fields.intent, "render cards");
     }
 
     #[test]
@@ -219,11 +374,11 @@ mod tests {
         ))
         .unwrap();
 
-        let (done, total, code, intent) = graph_card_fields(&db, &g);
-        assert_eq!(done, 0);
-        assert_eq!(total, 1);
-        assert_eq!(code, "");
-        assert_eq!(intent, "Fallback Spec Name");
+        let fields = graph_card_fields(&db, &g);
+        assert_eq!(fields.specs_done, 0);
+        assert_eq!(fields.specs_total, 1);
+        assert_eq!(fields.code, "");
+        assert_eq!(fields.intent, "Fallback Spec Name");
     }
 
     #[test]
@@ -232,10 +387,12 @@ mod tests {
         let g = make_graph("g1");
         db.insert_graph(&g).unwrap();
 
-        let (done, total, code, intent) = graph_card_fields(&db, &g);
-        assert_eq!(done, 0);
-        assert_eq!(total, 0);
-        assert_eq!(code, "");
-        assert_eq!(intent, "");
+        let fields = graph_card_fields(&db, &g);
+        assert_eq!(fields.specs_done, 0);
+        assert_eq!(fields.specs_total, 0);
+        assert_eq!(fields.node_done, 0);
+        assert_eq!(fields.node_total, 0);
+        assert_eq!(fields.code, "");
+        assert_eq!(fields.intent, "");
     }
 }
