@@ -12,6 +12,8 @@
 
 use crate::daemon::actions::{action_params, resource_action_object, ActionSpec, ToolSpec};
 use crate::daemon::handler::{OptionalExtension, TaskTriggerHandler};
+
+pub(crate) use crate::daemon::handler_resource_tables::{CONFIG, CREW};
 use crate::daemon::params::*;
 use crate::daemon::params_extract::Parameters;
 use axum::http::request::Parts;
@@ -84,6 +86,11 @@ pub(crate) static SPEC_EDIT: ToolSpec = ToolSpec {
         ActionSpec {
             name: "set_status",
             required: &["spec_id", "status", "reason"],
+            optional: &[],
+        },
+        ActionSpec {
+            name: "approve_review",
+            required: &["spec_id", "reason"],
             optional: &[],
         },
         ActionSpec {
@@ -286,90 +293,6 @@ pub(crate) static HARNESS: ToolSpec = ToolSpec {
     ],
 };
 
-pub(crate) static CONFIG: ToolSpec = ToolSpec {
-    name: "config",
-    actions: &[
-        ActionSpec {
-            name: "get",
-            required: &["key"],
-            optional: &[],
-        },
-        ActionSpec {
-            name: "list",
-            required: &[],
-            optional: &["group"],
-        },
-        ActionSpec {
-            name: "set",
-            required: &["key", "value"],
-            optional: &[],
-        },
-        ActionSpec {
-            name: "reset",
-            required: &["key"],
-            optional: &[],
-        },
-    ],
-};
-
-pub(crate) static CREW: ToolSpec = ToolSpec {
-    name: "crew",
-    actions: &[
-        ActionSpec {
-            name: "list",
-            required: &[],
-            optional: &[],
-        },
-        ActionSpec {
-            name: "get",
-            required: &["name"],
-            optional: &[],
-        },
-        ActionSpec {
-            name: "create",
-            required: &["name"],
-            optional: &["description", "members", "from_ensemble", "includes"],
-        },
-        ActionSpec {
-            name: "update",
-            required: &["name"],
-            optional: &["members", "description", "rename", "includes"],
-        },
-        ActionSpec {
-            name: "delete",
-            required: &["name"],
-            optional: &[],
-        },
-        ActionSpec {
-            name: "model_set",
-            required: &["name", "platform"],
-            optional: &["model"],
-        },
-        ActionSpec {
-            name: "model_list",
-            required: &[],
-            optional: &[],
-        },
-        ActionSpec {
-            name: "model_delete",
-            required: &["name"],
-            optional: &[],
-        },
-        ActionSpec {
-            name: "assignments",
-            required: &[],
-            optional: &[
-                "graph_id",
-                "platform",
-                "model",
-                "include_archived",
-                "group_by",
-                "unbound",
-            ],
-        },
-    ],
-};
-
 // ── Typed input schemas, one newtype per tool (FR1) ─────────────────
 
 resource_action_object!(
@@ -391,6 +314,7 @@ resource_action_object!(
         ("update", SpecUpdateParams),
         ("delete", SpecDeleteParams),
         ("set_status", SpecSetStatusParams),
+        ("approve_review", SpecApproveReviewParams),
         ("note_write", SpecNoteWriteParams),
     ]
 );
@@ -507,6 +431,7 @@ impl TaskTriggerHandler {
         While spec review is active (`spec_review.enabled` on with a `crew` or `platform` configured), create and update refuse a spec whose intent is empty; while it is inactive, intent stays optional. \
         `delete` (required: spec_id; optional: none) — delete a standalone spec; refused while it is bound to a graph. \
         `set_status` (required: spec_id, status, reason; optional: none) — administratively complete, skip, or reopen a standalone spec. \
+        `approve_review` (required: spec_id, reason; optional: none) — operator override: approve a spec whose review is open, rejected or errored, recording the reason as the finding `approved by operator: <reason>`; the spec is enqueued into its pending queue_id like a normal approval. Refused for node sessions. \
         `note_write` (required: body; optional: run_id, spec_id) — write or replace the caller's note; pass exactly one of run_id (your note) or spec_id (the operator note). `spec_id` is for the operator; a node agent must pass `run_id`."
     )]
     pub(crate) async fn spec_edit(
@@ -533,6 +458,10 @@ impl TaskTriggerHandler {
             }
             "set_status" => {
                 self.spec_edit_set_status_impl(action_params(&params, spec)?)
+                    .await
+            }
+            "approve_review" => {
+                self.spec_edit_approve_review_impl(action_params(&params, spec)?, parts.as_ref())
                     .await
             }
             "note_write" => {

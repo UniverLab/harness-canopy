@@ -120,6 +120,11 @@ pub(crate) async fn review_one(
     db: Arc<Database>,
     spec: crate::domain::graphs::GraphSpec,
 ) -> Result<()> {
+    // Direct calls (tests, retries) may hand over an `unreviewed` spec
+    // without going through the worker's claim; move it to `in_review`
+    // so the conditional verdict write below can land. Already-claimed
+    // specs and operator-approved specs are untouched.
+    let _ = db.mark_spec_in_review_if_unreviewed(&spec.id)?;
     let cfg = current_config();
     let prompt = build_prompt(&spec);
     let session_id = spec.created_by_session.clone();
@@ -214,37 +219,44 @@ fn parse_verdict(text: &str) -> Result<ReviewVerdict> {
 }
 
 fn apply_verdict(db: &Database, spec_id: &str, v: &ReviewVerdict) -> Result<()> {
-    match v.verdict.as_str() {
-        "approved" => {
-            db.set_spec_review_result(spec_id, SpecReviewState::Approved, Some(&v.findings))?;
-            if let Some(queue_id) = db.take_spec_review_queue(spec_id)? {
-                enqueue_approved_spec(db, spec_id, &queue_id)?;
-            }
-        }
-        "rejected" => {
-            db.set_spec_review_result(spec_id, SpecReviewState::Rejected, Some(&v.findings))?;
-        }
+    let state = match v.verdict.as_str() {
+        "approved" => SpecReviewState::Approved,
+        "rejected" => SpecReviewState::Rejected,
         _ => return Err(anyhow!("invalid verdict")),
+    };
+    // The write is conditional on the spec still being `in_review`: an
+    // operator `approve_review` that landed while this review ran already
+    // closed it, and a stale verdict must not overwrite the override (or
+    // enqueue on its behalf).
+    if !db.set_spec_review_result_if_in_review(spec_id, state, Some(&v.findings))? {
+        return Ok(());
+    }
+    if state == SpecReviewState::Approved {
+        if let Some(queue_id) = db.take_spec_review_queue(spec_id)? {
+            enqueue_approved_spec(db, spec_id, &queue_id)?;
+        }
     }
     Ok(())
 }
 
 /// Auto-enqueue a freshly approved spec into its `spec_edit create`
 /// `queue_id` target. A deleted queue, a deleted spec, or an existing
-/// membership skips silently: the verdict stands regardless.
-fn enqueue_approved_spec(db: &Database, spec_id: &str, queue_id: &str) -> Result<()> {
+/// membership skips silently: the verdict stands regardless. Returns
+/// `true` when the spec was actually added — the operator override reports
+/// the enqueue in its result only then.
+pub(crate) fn enqueue_approved_spec(db: &Database, spec_id: &str, queue_id: &str) -> Result<bool> {
     let Some(spec) = db.get_graph_spec(spec_id)? else {
-        return Ok(());
+        return Ok(false);
     };
     if db.get_queue_details(queue_id)?.is_none() {
-        return Ok(());
+        return Ok(false);
     }
     if db.queue_has_member(queue_id, spec_id)? {
-        return Ok(());
+        return Ok(false);
     }
     let pending = spec.status == crate::domain::graphs::GraphSpecStatus::Pending;
     db.add_queue_member_grouped(queue_id, spec_id, None, pending)?;
-    Ok(())
+    Ok(true)
 }
 
 /// Seconds one spec review run may take. Clamped to at least 30 because the

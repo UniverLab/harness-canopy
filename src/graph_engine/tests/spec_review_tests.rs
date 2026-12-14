@@ -1061,3 +1061,53 @@ async fn review_error_batch_sends() {
     assert_eq!(sends.len(), 1);
     assert!(sends[0].prompt.contains("1 errors"), "{}", sends[0].prompt);
 }
+
+/// A verdict that lands after the operator override must not overwrite it:
+/// the conditional write finds `review_state` no longer `in_review`, takes
+/// no queue id and enqueues nothing.
+#[tokio::test]
+async fn rejected_verdict_after_operator_override_changes_nothing() {
+    let home = tempfile::tempdir().unwrap();
+    let _home = HomeGuard::set(home.path());
+    write_config(home.path(), true, 2);
+    let (_dir, db) = test_db();
+    db.insert_graph_spec(&make_spec("s1", "a", Some("i")))
+        .unwrap();
+    db.insert_queue(&Queue {
+        id: "q1".to_string(),
+        name: "q1".to_string(),
+        created_at: chrono::Utc::now(),
+    })
+    .unwrap();
+
+    // The review claims the spec, then the operator override lands while
+    // the verdict is still in flight.
+    let spec = db.claim_next_unreviewed_spec().unwrap().unwrap();
+    assert_eq!(spec.review_state, SpecReviewState::InReview);
+    db.set_spec_review_queue("s1", "q1").unwrap();
+    let overridden = db
+        .approve_spec_review_by_operator("s1", "five rounds, wording only")
+        .unwrap();
+    assert_eq!(overridden, Some(Some("q1".to_string())));
+
+    spec_review::set_review_runner_for_tests(Arc::new(|_, _, _| {
+        Box::pin(async {
+            Ok(r#"{"verdict":"rejected","findings":[{"severity":"high","text":"bad"}]}"#.into())
+        })
+    }));
+    spec_review::review_one(Arc::clone(&db), spec)
+        .await
+        .unwrap();
+    spec_review::clear_review_runner_for_tests();
+
+    let stored = db.get_graph_spec("s1").unwrap().unwrap();
+    assert_eq!(stored.review_state, SpecReviewState::Approved);
+    let findings = stored.review_findings.unwrap();
+    assert_eq!(findings.len(), 1);
+    assert_eq!(findings[0].severity, "info");
+    assert_eq!(
+        findings[0].text,
+        "approved by operator: five rounds, wording only"
+    );
+    assert!(!db.queue_has_member("q1", "s1").unwrap());
+}

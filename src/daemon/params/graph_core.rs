@@ -363,6 +363,16 @@ pub struct SpecSetStatusParams {
 }
 
 #[derive(Debug, Serialize, Deserialize, schemars::JsonSchema)]
+pub struct SpecApproveReviewParams {
+    /// Existing spec ID whose open, rejected or errored review the operator
+    /// approves.
+    pub spec_id: String,
+    /// Mandatory reason recorded as the review finding
+    /// `approved by operator: <reason>`.
+    pub reason: String,
+}
+
+#[derive(Debug, Serialize, Deserialize, schemars::JsonSchema)]
 pub struct SpecDeleteParams {
     /// Existing spec ID.
     pub spec_id: String,
@@ -653,73 +663,6 @@ pub struct GraphCopyEnsembleParams {
     /// `fail` exit target node ID. Defaults to the source's (which may be
     /// none).
     pub on_fail_to: Option<String>,
-}
-
-#[derive(Debug, Serialize, Deserialize, schemars::JsonSchema)]
-pub struct QueueCreateParams {
-    /// Human-readable queue name.
-    pub name: String,
-}
-
-#[derive(Debug, Serialize, Deserialize, schemars::JsonSchema)]
-pub struct QueueAddSpecParams {
-    /// Existing queue ID.
-    pub queue_id: String,
-    /// Existing spec ID to add to the queue.
-    pub spec_id: String,
-    /// Optional context group. Specs sharing a group in the same queue reuse
-    /// one warm harness session: a grouped spec resumes the session captured
-    /// by the previous successfully-completed sibling in the group instead of
-    /// re-analyzing the repo from cold. Omit for an independent, ungrouped
-    /// member.
-    #[serde(default)]
-    pub group: Option<String>,
-}
-
-#[derive(Debug, Serialize, Deserialize, schemars::JsonSchema)]
-pub struct QueueListParams {
-    /// Existing queue ID. Omit to list every queue (summary only, no members).
-    pub queue_id: Option<String>,
-    /// Include full spec descriptions in queue member listings. Default: false (compact — id, name, status, position, group only).
-    pub include_descriptions: Option<bool>,
-}
-
-#[derive(Debug, Serialize, Deserialize, schemars::JsonSchema)]
-pub struct QueueRemoveSpecParams {
-    /// Existing queue ID.
-    pub queue_id: String,
-    /// Spec ID to remove from the queue.
-    pub spec_id: String,
-}
-
-#[derive(Debug, Serialize, Deserialize, schemars::JsonSchema)]
-pub struct GraphRemoveSpecParams {
-    /// Existing graph ID.
-    pub graph_id: String,
-    /// Spec ID to unbind from the graph.
-    pub spec_id: String,
-}
-
-#[derive(Debug, Serialize, Deserialize, schemars::JsonSchema)]
-pub struct QueueReorderParams {
-    /// Existing queue ID.
-    pub queue_id: String,
-    /// Full list of spec IDs currently in the queue, in the desired final
-    /// order. Must be a total permutation of the queue's current members —
-    /// every spec id exactly once.
-    pub spec_ids: Vec<String>,
-}
-
-#[derive(Debug, Serialize, Deserialize, schemars::JsonSchema)]
-pub struct QueueSetGroupParams {
-    /// Existing queue ID.
-    pub queue_id: String,
-    /// Existing queue member's spec ID.
-    pub spec_id: String,
-    /// Context group to assign. Omit or pass `null` to clear (ungroup) the
-    /// member.
-    #[serde(default)]
-    pub group: Option<String>,
 }
 
 #[derive(Debug, Default, Serialize, Deserialize, schemars::JsonSchema)]

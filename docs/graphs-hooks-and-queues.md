@@ -179,6 +179,7 @@ a workdir for filtering:
 | `spec_edit` `update` | Update a spec's name, description, workdir tag, or `intent`. A conventional name is parsed like `create` (subject stored alone), and setting or changing the workdir of an unbound, never-run spec re-codes it from the new workdir's counter |
 | `spec_edit` `delete` | Delete an unbound spec |
 | `spec_edit` `set_status` | Admin transition: complete, skip, or reopen a standalone spec |
+| `spec_edit` `approve_review` | Operator override: approve a spec whose review is `in_review`, `rejected` or `review_error`, with a mandatory recorded reason; enqueues it into its pending `queue_id` like a normal approval. Refused for node sessions |
 | `spec` `section` | Extract one canonical section from a spec body |
 
 **Intent.** A spec may carry an `intent`: one human-approved sentence, at most
@@ -215,6 +216,26 @@ graphs untouched. A `disabled` graph also runs queue members without the
 review-state gate. The `CANOPY_SPEC_REVIEW_ENABLED` environment variable
 overrides the global `spec_review.enabled` switch the same way the other
 `CANOPY_*` settings overrides do.
+
+**Operator override.** When a review does not converge — rounds keep raising
+new wording points — the operator can close it with `spec_edit`
+`approve_review` (`spec_id` + a mandatory `reason`, at most 500 characters).
+It approves a spec whose review is `in_review`, `rejected` or
+`review_error` — never `unreviewed` (a spec that was never reviewed cannot
+skip review) or already `approved` — records the reason as the review
+finding `approved by operator: <reason>` (visible through `spec` `get`/`list`
+like any other finding), clears the stored `queue_id`, and enqueues the
+spec into that queue exactly as a normal approval would (`queue add_spec`
+is the recovery path when the enqueue itself fails). A spec bound to a
+`running` graph is refused. The action belongs to the operator: any
+node-bound request — one carrying a node graph identity or the `node` MCP
+profile — is refused before the spec is read, whatever its run's status.
+A verdict and an override can never both write: whichever lands second
+finds the review state already moved and changes nothing. One accepted
+consequence: a verdict from a review run that started before the override
+can still land on a *later* review opened by a `spec_edit` `update`,
+because verdict runs carry no run identity — the operator sees the spec
+return to review after an update and approves again if needed.
 
 Spec bodies are written in the tagged `<spec>` format — all seven canonical
 section tags (`<objective>`, `<functional_requirements>`,

@@ -163,7 +163,9 @@ const EXPECTED_TOOL_NAMES: &[&str] = &[
 /// gained `own_members`/`includes` with `from` on every effective member
 /// (description + schema changed). The `graph_control` row was re-pinned when
 /// it gained the `cancel_idea`/`edit_idea` actions for a running or pending
-/// idea (description + action specs changed).
+/// idea (description + action specs changed). The `spec_edit` row was
+/// re-pinned when it gained the `approve_review` action (description +
+/// action specs changed).
 const EXPECTED_TOOL_ROWS: &[&str] = &[
     "agent|d8f9c6d2e27d78721e0e68301793b430eb079a49d68e003c0a36062ade4326c2|381ef2db3d433b5fab56193a363b0299256d4428ec4456736a9455f74b75c4b1",
     "agent_edit|9f9d97739be8934e8023b86d6ed35d9acf9209d18d42a8cafd8ffc99154965cf|22538e67a66e525e8bcc4f9f593c1148ca7253585ca93538b386506a6b825a9c",
@@ -204,7 +206,7 @@ const EXPECTED_TOOL_ROWS: &[&str] = &[
     "session_screen|cce886c49ec62c97afdd27a016bdcde7ef445fb28ec5ea56f493f276114bebd9|b42584abfd81e4ee430596b5f0f48f1475834d8d148ccbfc05d863afc883bf5c",
     "session_send_file|0ca6f762887bc481f8817bb0bf4d910d5457e67d81ea5f1df285a7ce6b874334|5847ce929eef50fec10757bee0bad1656e9679b6b03188a869966f6a0f8c5c05",
     "spec|3a76fcb9ac04bc4e33bf9e92b34c5a16ab77d4f9fd73e8411eba177341ab04ea|b2988ed3918d1033f0eedda1ed1bdb0a587e0e6d72f47e1873603e1eb0b437b4",
-    "spec_edit|0902957c19a834490237be453674e39422b6c96655f33e74e88b84a810b19849|827495085bba1c25a4067dd882092ef1f5edd4e76b7de583f821564bfc5b8f11",
+    "spec_edit|fec05e6cd96c215d197e18b06bd08a69b24ce803ecada765ba7c3ef93426a075|21969bbfc706682968de95f96685c8f7a7b98d4279ee12f193a0ddea9021098f",
     "subagent|5e0c38144198037deab293244b2839d8b17dad4cd1afc1f9ea76952712e95657|be550368f0130b0a430b9456bb6f2c1eb6a2a0ab6c58a6aac4a8ab1f2bafb146",
 ];
 
