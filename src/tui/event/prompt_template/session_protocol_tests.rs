@@ -4,7 +4,6 @@ use crate::db::Database;
 use crate::tui::app::dialog::{PromptTab, SimplePromptDialog, RAW_SECTION_ID};
 use crate::tui::app::types::{AgentEntry, App};
 use crate::tui::app::SidebarLayer;
-use std::path::Path;
 use std::sync::Arc;
 use tempfile::tempdir;
 
@@ -70,15 +69,6 @@ fn protocol_included(app: &App) -> bool {
         .as_ref()
         .map(|d| d.protocol_included)
         .expect("prompt dialog open")
-}
-
-fn compose_prompt(app: &App) -> String {
-    let workdir = app.current_workdir();
-    app.simple_prompt_dialog
-        .as_ref()
-        .expect("prompt dialog open")
-        .build_prompt_with_resolved_resources(&app.db, &workdir)
-        .expect("compose prompt")
 }
 
 fn addable_names(dialog: &SimplePromptDialog) -> Vec<&str> {
@@ -325,104 +315,6 @@ fn resumed_session_with_a_new_id_inherits_the_persisted_flag() {
     kill_sessions(&mut app);
 }
 
-/// FR6/T3: the `Canopy protocol` section added to a session that
-/// already had the block sends it exactly once at the top of the
-/// prompt (before the per-turn context, inside the system block, out
-/// of the body), is locked, and records the persisted key on send.
-#[test]
-fn canopy_protocol_section_resends_once_at_the_top_and_records_the_key() {
-    let (mut app, _dir) = test_app();
-    let session_id = attach_session(&mut app);
-
-    // The block went out earlier in this process: in-memory state only.
-    let session_key = format!("interactive:{session_id}");
-    app.session_protocol_state
-        .entry(session_key)
-        .or_default()
-        .protocol_sent = true;
-
-    app.open_simple_prompt_dialog(None);
-    let dialog = app
-        .simple_prompt_dialog
-        .as_mut()
-        .expect("prompt dialog open");
-    assert!(
-        !dialog.protocol_included,
-        "the automatic path is spent for this session"
-    );
-    dialog.add_canopy_protocol_section();
-    let section_id = dialog
-        .enabled_sections
-        .last()
-        .cloned()
-        .expect("the section was added");
-    assert!(
-        dialog.is_locked(&section_id),
-        "the section must be read-only"
-    );
-    assert_eq!(
-        dialog.get_section_content(&section_id),
-        crate::domain::sandbox::canopy_protocol_block(),
-        "the section content must be the canonical block, never a copy"
-    );
-    assert!(
-        dialog.sends_protocol(),
-        "the section counts as 'protocol included'"
-    );
-
-    let prompt = compose_prompt(&app);
-    assert_eq!(
-        prompt.matches("[CANOPY]").count(),
-        1,
-        "the block must appear exactly once"
-    );
-    let canopy_at = prompt.find("[CANOPY]").expect("block present");
-    let workspace_at = prompt.find("workspace:").expect("per-turn context present");
-    assert!(
-        canopy_at < workspace_at,
-        "block first, per-turn context after"
-    );
-    let system_end = prompt.find("</system>").expect("system block present");
-    assert!(
-        canopy_at < system_end,
-        "the block rides in the system block, never in the body"
-    );
-
-    submit_prompt(&mut app, "resend the protocol");
-    assert!(
-        app.protocol_persisted(&session_id),
-        "a section-driven resend must record the persisted key (FR1)"
-    );
-    kill_sessions(&mut app);
-}
-
-/// FR4: even when the automatic path would also have added the block
-/// (first turn, `protocol_included`), the manual section must not
-/// duplicate it — one block, at the top.
-#[test]
-fn automatic_flag_and_manual_section_send_the_block_exactly_once() {
-    let (mut app, _dir) = test_app();
-    let _session_id = attach_session(&mut app);
-
-    app.open_simple_prompt_dialog(None);
-    let dialog = app
-        .simple_prompt_dialog
-        .as_mut()
-        .expect("prompt dialog open");
-    assert!(dialog.protocol_included, "the first turn is automatic");
-    dialog.add_canopy_protocol_section();
-
-    let prompt = compose_prompt(&app);
-    assert_eq!(prompt.matches("[CANOPY]").count(), 1, "never twice");
-    let canopy_at = prompt.find("[CANOPY]").expect("block present");
-    let workspace_at = prompt.find("workspace:").expect("per-turn context present");
-    assert!(
-        canopy_at < workspace_at,
-        "block first, per-turn context after"
-    );
-    kill_sessions(&mut app);
-}
-
 /// FR6/T4: a project-keyed prompt keeps today's in-memory behaviour —
 /// recorded in memory, with no `daemon_state` key written at all.
 #[test]
@@ -501,74 +393,20 @@ fn raw_verbatim_send_records_no_protocol_flag() {
     kill_sessions(&mut app);
 }
 
-/// FR6/T6: the add-section picker offers `Canopy protocol` only while
-/// it is not enabled; the enabled section is listed as removable and
-/// removing it re-offers the section.
+/// The manual `Canopy protocol` section is gone from the prompt builder:
+/// neither the registry nor the add-section picker offers it, while the
+/// automatic first-turn injection still arms the dialog.
 #[test]
-fn canopy_protocol_section_is_offered_once_and_removable() {
-    let mut dialog = SimplePromptDialog::new();
+fn canopy_protocol_section_is_no_longer_offered() {
     assert!(
-        SimplePromptDialog::get_available_sections()
+        !SimplePromptDialog::get_available_sections()
             .iter()
-            .any(|(name, label)| *name == "canopy_protocol" && *label == "Canopy protocol"),
-        "the registry offers the section under its exact name and label"
+            .any(|(name, _)| *name == "canopy_protocol"),
+        "the registry must not offer the manual section"
     );
-    assert!(
-        addable_names(&dialog).contains(&"canopy_protocol"),
-        "offered while not enabled"
-    );
-
-    dialog.add_canopy_protocol_section();
+    let dialog = SimplePromptDialog::new();
     assert!(
         !addable_names(&dialog).contains(&"canopy_protocol"),
-        "single-instance: hidden from the picker once enabled"
-    );
-    let section_id = dialog
-        .get_removable_sections()
-        .into_iter()
-        .map(|(id, _)| id)
-        .find(|id| id.starts_with("canopy_protocol"))
-        .expect("the enabled section stays removable");
-
-    dialog.remove_section(&section_id);
-    assert!(
-        addable_names(&dialog).contains(&"canopy_protocol"),
-        "offered again after removal"
-    );
-}
-
-/// FR6/T6 (picker arm): selecting the row in the actual add-section
-/// picker inserts the locked, pre-filled section and closes the picker.
-#[test]
-fn selecting_canopy_protocol_in_the_picker_inserts_the_locked_section() {
-    let mut dialog = SimplePromptDialog::new();
-    let db = test_db();
-    let idx = dialog
-        .get_addable_sections()
-        .iter()
-        .position(|(name, _)| *name == "canopy_protocol")
-        .expect("offered in the add-section list");
-
-    super::section_picker::select_addable_section(&mut dialog, idx, &db, Path::new("/tmp"))
-        .expect("selection succeeds");
-
-    assert!(matches!(
-        dialog.picker_mode,
-        crate::tui::app::dialog::SectionPickerMode::None
-    ));
-    let section_id = dialog
-        .enabled_sections
-        .last()
-        .cloned()
-        .expect("the section was added");
-    assert!(section_id.starts_with("canopy_protocol"));
-    assert!(
-        dialog.is_locked(&section_id),
-        "the section must be read-only"
-    );
-    assert_eq!(
-        dialog.get_section_content(&section_id),
-        crate::domain::sandbox::canopy_protocol_block(),
-        "filled with the canonical block"
+        "the add-section picker must not offer the manual section"
     );
 }

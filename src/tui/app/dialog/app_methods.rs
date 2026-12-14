@@ -163,8 +163,8 @@ impl App {
         // interactive session — the persisted `prompt_protocol_sent:<id>`
         // key that survives restarts and resumes. The block itself is no
         // longer prepended to `system_content`: it rides along in
-        // `SimplePromptDialog::system_text()` when `protocol_included` (or
-        // the manual `Canopy protocol` section) says it should.
+        // `SimplePromptDialog::system_text()` when `protocol_included` says
+        // it should.
         let state = self
             .session_protocol_state
             .get(&session_key)

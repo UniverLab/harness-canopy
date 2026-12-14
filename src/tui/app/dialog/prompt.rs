@@ -150,11 +150,10 @@ pub struct SimplePromptDialog {
     /// omit.
     pub system_content: Option<String>,
     /// Whether this send should carry the one-time session-start protocol
-    /// block. `system_text()` prepends the block when this is true or the
-    /// manual `Canopy protocol` section is enabled; read by `submit_prompt`
-    /// to decide whether to mark the session's protocol as delivered. Decided
-    /// when the dialog opens (see `App::open_simple_prompt_dialog`); never
-    /// persisted across openings.
+    /// block. `system_text()` prepends the block when this is true; read by
+    /// `submit_prompt` to decide whether to mark the session's protocol as
+    /// delivered. Decided when the dialog opens (see
+    /// `App::open_simple_prompt_dialog`); never persisted across openings.
     pub protocol_included: bool,
     /// Send-timing selector (U11): `now` sends immediately, `date`
     /// schedules the delivery at `send_at`.
@@ -417,9 +416,6 @@ impl SimplePromptDialog {
             sections.push(("rag", "RAG Search"));
         }
         sections.extend([("constraints", "Constraints"), ("tools", "Tools")]);
-        // The manual resend path: a locked, read-only section holding the
-        // canonical protocol block (see `prompt_protocol`).
-        sections.push(("canopy_protocol", "Canopy protocol"));
         sections
     }
 
@@ -534,14 +530,8 @@ impl SimplePromptDialog {
     }
 
     /// Get section types available to add (can always add more instances).
-    /// `Canopy protocol` is single-instance: hidden from this list once a
-    /// `canopy_protocol` section is already enabled, so the picker only
-    /// offers it while a resend is still possible.
     pub fn get_addable_sections(&self) -> Vec<(&'static str, &'static str)> {
         Self::get_available_sections()
-            .into_iter()
-            .filter(|(name, _)| *name != "canopy_protocol" || !self.has_canopy_protocol_section())
-            .collect()
     }
 
     fn section_display_name(section_id: &str) -> String {

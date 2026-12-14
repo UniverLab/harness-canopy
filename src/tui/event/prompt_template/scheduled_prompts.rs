@@ -155,7 +155,7 @@ pub(super) fn schedule_send_prompt(app: &mut App, prompt: &str, when: chrono::Na
     persist_last_prompt(app, &workdir, prompt);
 
     // The scheduled prompt was composed with the protocol block if it rides
-    // along (automatic first turn or the `Canopy protocol` section) — record
+    // along (the automatic first turn) — record
     // that now, exactly like an immediate send, so the session doesn't get
     // the block again when the row fires (FR1). A verbatim Raw send carries
     // no block and records nothing.

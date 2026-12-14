@@ -135,7 +135,7 @@ docs/ is published at univerlab.org/canopy/docs and holds user documentation onl
 - **Background Agents** — Cron-scheduled and file-watcher-triggered agents with configurable timeouts, automatic retries, execution logging (5 MB rotation), and per-run status tracking.
 - **Platform Liveness Probe** — `harness` `probe` tests whether a platform+model pair can actually respond before the `graph_control` run action spends real quota on it. Probes the exact pair a node would use, not just the platform default.
 - **Context Transfer** — Transfer a bounded summary (up to 12,000 characters) — header, visible screen tail (up to 120 lines), and last user prompt (up to 1,500 characters) — between agents while preserving session state and scrollback history.
-- **Prompt Builder** — Structured prompt templates with configurable sections (instruction, context, resources, examples, Canopy protocol), section picker, and @-mention agent references. The session-start Canopy protocol rides on the first prompt of an interactive session only — persisted per session across restarts and resumes — and the locked **Canopy protocol** section (`Ctrl+A`) resends it on purpose.
+- **Prompt Builder** — Structured prompt templates with configurable sections (instruction, context, resources, examples), section picker, and @-mention agent references. The session-start Canopy protocol rides on the first prompt of an interactive session only — persisted per session across restarts and resumes.
 - **Launchpad** — Start new interactive sessions with previous mission recovery, mission input, and auto-injected context.
 
 ### 🧠 Intelligence V2 — Knowledge Graph

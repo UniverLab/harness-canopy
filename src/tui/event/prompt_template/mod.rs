@@ -657,8 +657,8 @@ pub(super) fn build_prompt_action(
 
 fn submit_prompt(app: &mut App, prompt: &str) {
     // Capture whether this send carries the session-start protocol block
-    // before discarding the dialog — the automatic first turn OR the manual
-    // `Canopy protocol` section; a verbatim Raw send carries neither.
+    // before discarding the dialog — the automatic first turn; a verbatim
+    // Raw send carries no block.
     let sends_protocol = app
         .simple_prompt_dialog
         .as_ref()

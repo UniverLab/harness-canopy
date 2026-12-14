@@ -360,11 +360,7 @@ pub fn build_prompt_text(
     draft: &PromptDraft,
     ctx: &PromptContext,
 ) -> Result<String, PromptDraftError> {
-    let with_protocol = ctx.protocol_included
-        || draft
-            .sections
-            .iter()
-            .any(|section| section_matches(&section.title, "canopy_protocol"));
+    let with_protocol = ctx.protocol_included;
     let system = system_block(ctx.turn_context.as_deref(), with_protocol);
     let mut body = build_prompt_body(draft, &ctx.catalog)?;
 

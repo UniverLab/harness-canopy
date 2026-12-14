@@ -573,13 +573,7 @@ row: `/` filters, `n` creates, `e` edits and `F4` deletes.
   and resuming the session: a conversation that already carries the
   protocol does not receive it again, and a resumed conversation keeps its
   session id, so the flag travels with it. When the protocol is
-  *not* due, the builder shows nothing extra about it — to resend the
-  block on purpose, add the **Canopy protocol** section from the section
-  picker (`Ctrl+A`): it inserts a locked, read-only section holding the
-  protocol text, the prompt then carries the block exactly once at the
-  very top (before the per-turn workspace context), and that send counts
-  as the session's one delivery. The section can be taken out again with
-  the remove-section picker (`Ctrl+X`) like any other section.
+  *not* due, the builder shows nothing extra about it.
 - **Launchpad** — start new sessions with previous-mission recovery and
   auto-injected context.
 
