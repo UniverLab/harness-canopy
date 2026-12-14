@@ -12,7 +12,6 @@ pub struct PromptBuilderSession {
     pub section_counters: HashMap<String, usize>,
     pub section_cursors: HashMap<String, usize>,
     pub section_scrolls: HashMap<String, usize>,
-    pub collapsed_pastes: HashMap<String, String>,
     pub locked_sections: HashSet<String>,
     pub send_choice: SendChoice,
     pub send_at: Option<chrono::NaiveDateTime>,
@@ -32,7 +31,6 @@ impl PromptBuilderSession {
             section_counters: dialog.section_counters.clone(),
             section_cursors: dialog.section_cursors.clone(),
             section_scrolls: dialog.section_scrolls.clone(),
-            collapsed_pastes: dialog.collapsed_pastes.clone(),
             locked_sections: dialog.locked_sections.clone(),
             send_choice: dialog.send_choice,
             send_at: dialog.send_at,
@@ -47,7 +45,6 @@ impl PromptBuilderSession {
         dialog.section_counters = self.section_counters.clone();
         dialog.section_cursors = self.section_cursors.clone();
         dialog.section_scrolls = self.section_scrolls.clone();
-        dialog.collapsed_pastes = self.collapsed_pastes.clone();
         dialog.locked_sections = self.locked_sections.clone();
         dialog.send_choice = self.send_choice;
         dialog.send_at = self.send_at;
@@ -93,6 +90,10 @@ pub struct PersistedBuilderState {
     pub section_counters: HashMap<String, usize>,
     pub section_cursors: HashMap<String, usize>,
     pub section_scrolls: HashMap<String, usize>,
+    /// Collapsed-paste leftovers from older stored states: never written and
+    /// never read back into the dialog, kept only so pre-migration states
+    /// still deserialize.
+    #[serde(default, skip_serializing)]
     pub collapsed_pastes: HashMap<String, String>,
     pub locked_sections: HashSet<String>,
     /// Attached images, so recall and scheduled-send editing restore the
@@ -140,7 +141,7 @@ impl PersistedBuilderState {
             section_counters: dialog.section_counters.clone(),
             section_cursors: dialog.section_cursors.clone(),
             section_scrolls: dialog.section_scrolls.clone(),
-            collapsed_pastes: dialog.collapsed_pastes.clone(),
+            collapsed_pastes: HashMap::new(),
             locked_sections: dialog.locked_sections.clone(),
             attachments: dialog.attachments.clone(),
         }
@@ -152,7 +153,8 @@ impl PersistedBuilderState {
         dialog.section_counters = self.section_counters.clone();
         dialog.section_cursors = self.section_cursors.clone();
         dialog.section_scrolls = self.section_scrolls.clone();
-        dialog.collapsed_pastes = self.collapsed_pastes.clone();
+        // `collapsed_pastes` is intentionally not restored: it only carries
+        // leftovers from pre-migration states and the dialog no longer reads it.
         dialog.locked_sections = self.locked_sections.clone();
         dialog.attachments = self.attachments.clone();
         dialog.attachment_focus = None;

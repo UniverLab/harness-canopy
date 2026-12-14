@@ -1,58 +1,4 @@
 use super::*;
-use ratatui::crossterm::event::KeyCode;
-
-/// should_expand_on_key expands on regular character input
-#[test]
-fn should_expand_on_char_input() {
-    assert!(should_expand_on_key(
-        KeyCode::Char('a'),
-        KeyModifiers::empty()
-    ));
-    assert!(should_expand_on_key(
-        KeyCode::Char('Z'),
-        KeyModifiers::empty()
-    ));
-    assert!(should_expand_on_key(
-        KeyCode::Char('1'),
-        KeyModifiers::empty()
-    ));
-    assert!(should_expand_on_key(
-        KeyCode::Char(' '),
-        KeyModifiers::empty()
-    ));
-}
-
-/// should_expand_on_key expands on Backspace and Delete
-#[test]
-fn should_expand_on_delete_keys() {
-    assert!(should_expand_on_key(
-        KeyCode::Backspace,
-        KeyModifiers::empty()
-    ));
-    assert!(should_expand_on_key(KeyCode::Delete, KeyModifiers::empty()));
-}
-
-/// should_expand_on_key doesn't expand on navigation keys
-#[test]
-fn should_not_expand_on_navigation() {
-    assert!(!should_expand_on_key(KeyCode::Up, KeyModifiers::empty()));
-    assert!(!should_expand_on_key(KeyCode::Down, KeyModifiers::empty()));
-    assert!(!should_expand_on_key(KeyCode::Left, KeyModifiers::empty()));
-    assert!(!should_expand_on_key(KeyCode::Right, KeyModifiers::empty()));
-    assert!(!should_expand_on_key(KeyCode::Tab, KeyModifiers::empty()));
-    assert!(!should_expand_on_key(
-        KeyCode::BackTab,
-        KeyModifiers::empty()
-    ));
-}
-
-/// should_expand_on_key expands on Enter only with modifiers
-#[test]
-fn should_expand_on_enter_with_modifiers() {
-    assert!(!should_expand_on_key(KeyCode::Enter, KeyModifiers::empty()));
-    assert!(should_expand_on_key(KeyCode::Enter, KeyModifiers::SHIFT));
-    assert!(should_expand_on_key(KeyCode::Enter, KeyModifiers::CONTROL));
-}
 
 /// should_send_on_shift_enter requires both conditions
 #[test]
@@ -126,23 +72,6 @@ fn normalize_altgr_char_passthrough() {
     assert_eq!(normalize_altgr_char('@'), '@');
 }
 
-/// should_expand_on_key with various modifier combinations
-#[test]
-fn should_expand_on_key_modifier_combinations() {
-    // Alt alone should not affect char expansion
-    assert!(should_expand_on_key(KeyCode::Char('a'), KeyModifiers::ALT));
-    // Ctrl alone should not affect char expansion
-    assert!(should_expand_on_key(
-        KeyCode::Char('a'),
-        KeyModifiers::CONTROL
-    ));
-    // Super should not affect char expansion
-    assert!(should_expand_on_key(
-        KeyCode::Char('a'),
-        KeyModifiers::SUPER
-    ));
-}
-
 /// normalize_prompt_char_input with all modifier combinations
 #[test]
 fn normalize_prompt_char_input_all_combinations() {
@@ -158,22 +87,4 @@ fn normalize_prompt_char_input_all_combinations() {
         normalize_prompt_char_input('a', KeyModifiers::SHIFT | KeyModifiers::CONTROL),
         None
     );
-}
-
-/// should_expand_on_key exhaustive key coverage
-#[test]
-fn should_expand_on_key_escape_and_special() {
-    // Escape and function keys should not expand
-    assert!(!should_expand_on_key(KeyCode::Esc, KeyModifiers::empty()));
-    assert!(!should_expand_on_key(KeyCode::F(1), KeyModifiers::empty()));
-    assert!(!should_expand_on_key(KeyCode::Home, KeyModifiers::empty()));
-    assert!(!should_expand_on_key(KeyCode::End, KeyModifiers::empty()));
-    assert!(!should_expand_on_key(
-        KeyCode::PageUp,
-        KeyModifiers::empty()
-    ));
-    assert!(!should_expand_on_key(
-        KeyCode::PageDown,
-        KeyModifiers::empty()
-    ));
 }

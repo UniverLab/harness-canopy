@@ -416,6 +416,38 @@ impl SimplePromptDialog {
         );
     }
 
+    /// Insert pasted text at the cursor verbatim: multi-line and long pastes
+    /// land in the section's real text (never a placeholder), so navigation
+    /// and editing keep working on them immediately.
+    pub fn insert_paste_at_cursor(&mut self, section_id: &str, text: &str, field_width: usize) {
+        self.insert_text_at_cursor(section_id, text, field_width);
+    }
+
+    /// Move the cursor to the start (`to_end == false`) or end of the
+    /// logical line holding the cursor (lines split on `\n` only).
+    pub fn move_cursor_line_edge(&mut self, section_id: &str, to_end: bool, field_width: usize) {
+        let content = self.get_section_content(section_id);
+        let chars: Vec<char> = content.chars().collect();
+        let cur = self.cursor(section_id).min(chars.len());
+        let mut edge = if to_end { chars.len() } else { 0 };
+        if to_end {
+            for (idx, ch) in chars.iter().enumerate().skip(cur) {
+                if *ch == '\n' {
+                    edge = idx;
+                    break;
+                }
+            }
+        } else {
+            for (idx, ch) in chars.iter().enumerate().take(cur) {
+                if *ch == '\n' {
+                    edge = idx + 1;
+                }
+            }
+        }
+        self.section_cursors.insert(section_id.to_string(), edge);
+        self.update_section_scroll(section_id, field_width);
+    }
+
     /// Whether the `send_at` field is currently focused (virtual section at index 0).
     #[allow(dead_code)]
     pub fn is_send_at_focused(&self) -> bool {
@@ -675,96 +707,6 @@ impl SimplePromptDialog {
             (SendChoice::Now, _) => "now".to_string(),
             (SendChoice::Date, Some(at)) => at.format(datetime_format).to_string(),
             (SendChoice::Date, None) => "date".to_string(),
-        }
-    }
-
-    pub(super) fn should_collapse_paste(text: &str) -> bool {
-        text.lines().count() > 1 || text.chars().count() > 200
-    }
-
-    /// Insert pasted text. If it spans multiple lines, collapse it to a
-    /// `[Pasted ~N lines]` placeholder while keeping the real text for `build_prompt`.
-    pub fn insert_collapsed_paste_at_cursor(
-        &mut self,
-        section_id: &str,
-        text: &str,
-        field_width: usize,
-    ) {
-        if !Self::should_collapse_paste(text) {
-            self.insert_text_at_cursor(section_id, text, field_width);
-            return;
-        }
-
-        self.expand_collapsed_paste(section_id);
-        let (before, after, cursor) = self.split_content_at_cursor(section_id);
-        let placeholder = format!("[Pasted ~{} lines]", text.lines().count().max(1));
-        self.collapsed_pastes
-            .insert(section_id.to_string(), format!("{before}{text}{after}"));
-        self.set_content_and_cursor(
-            section_id,
-            format!("{before}{placeholder}{after}"),
-            cursor + placeholder.chars().count(),
-            field_width,
-        );
-    }
-
-    /// Expand a collapsed paste for the given section, restoring real content.
-    pub fn expand_collapsed_paste(&mut self, section_id: &str) {
-        if let Some(real) = self.collapsed_pastes.remove(section_id) {
-            self.set_section_content(section_id, real);
-        }
-    }
-
-    /// Check if section has a collapsed paste.
-    pub fn has_collapsed_paste(&self, section_id: &str) -> bool {
-        self.collapsed_pastes.contains_key(section_id)
-    }
-
-    /// Check if cursor is positioned inside a collapsed placeholder text.
-    /// Returns true if the section has a collapsed paste and cursor is within the placeholder.
-    pub fn cursor_in_collapsed_placeholder(&self, section_id: &str) -> bool {
-        if !self.has_collapsed_paste(section_id) {
-            return false;
-        }
-
-        let content = self.get_section_content(section_id);
-        let cursor_pos = self.cursor(section_id);
-
-        // Find the collapsed placeholder pattern: "[Pasted ~N lines]"
-        if let Some(start_byte) = content.find("[Pasted ~") {
-            if let Some(end_byte) = content[start_byte..].find(']') {
-                let start_char = content[..start_byte].chars().count();
-                let end_char = start_char
-                    + content[start_byte..start_byte + end_byte + 1]
-                        .chars()
-                        .count();
-                return cursor_pos > start_char && cursor_pos <= end_char;
-            }
-        }
-        false
-    }
-
-    /// Delete the entire collapsed paste block and restore cursor position.
-    /// Called when backspace is pressed while cursor is inside the placeholder.
-    pub fn backspace_collapsed_paste(&mut self, section_id: &str, field_width: usize) {
-        if !self.has_collapsed_paste(section_id) {
-            return;
-        }
-
-        let content = self.get_section_content(section_id);
-
-        // Find and remove the collapsed placeholder
-        if let Some(start_byte) = content.find("[Pasted ~") {
-            if let Some(end_byte) = content[start_byte..].find(']') {
-                let placeholder_end_byte = start_byte + end_byte + 1;
-                let start_char = content[..start_byte].chars().count();
-                let mut new_content = String::with_capacity(content.len());
-                new_content.push_str(&content[..start_byte]);
-                new_content.push_str(&content[placeholder_end_byte..]);
-
-                self.collapsed_pastes.remove(section_id);
-                self.set_content_and_cursor(section_id, new_content, start_char, field_width);
-            }
         }
     }
 }

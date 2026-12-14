@@ -243,71 +243,97 @@ fn test_non_ascii_handling_does_not_panic() {
 }
 
 #[test]
-fn test_collapsed_placeholder_non_ascii_indices() {
-    let mut dialog = SimplePromptDialog::new();
-    dialog.set_section_content("instruction_1", "áéíóú [Pasted ~5 lines] extra".to_string());
-    dialog.collapsed_pastes.insert(
-        "instruction_1".to_string(),
-        "original content\nwith multiple lines".to_string(),
-    );
-
-    // Character indices:
-    // "áéíóú " is 6 characters.
-    // "[Pasted ~5 lines]" is 18 characters.
-    // "start" char of placeholder is 6.
-    // "end" char of placeholder is 6 + 18 = 24.
-
-    // Let's test cursor_in_collapsed_placeholder
-    // Cursor at 5 (on the space) -> false
-    dialog
-        .section_cursors
-        .insert("instruction_1".to_string(), 5);
-    assert!(!dialog.cursor_in_collapsed_placeholder("instruction_1"));
-
-    // Cursor at 7 (inside placeholder) -> true
-    dialog
-        .section_cursors
-        .insert("instruction_1".to_string(), 7);
-    assert!(dialog.cursor_in_collapsed_placeholder("instruction_1"));
-
-    // Cursor at 23 (on ']') -> true
-    dialog
-        .section_cursors
-        .insert("instruction_1".to_string(), 23);
-    assert!(dialog.cursor_in_collapsed_placeholder("instruction_1"));
-
-    // Cursor at 24 (after placeholder) -> false
-    dialog
-        .section_cursors
-        .insert("instruction_1".to_string(), 24);
-    assert!(!dialog.cursor_in_collapsed_placeholder("instruction_1"));
-
-    // Test backspace_collapsed_paste with cursor inside placeholder
-    dialog
-        .section_cursors
-        .insert("instruction_1".to_string(), 15);
-    dialog.backspace_collapsed_paste("instruction_1", 80);
-    // It should delete the placeholder "[Pasted ~5 lines]" and leave "áéíóú  extra"
-    assert_eq!(dialog.get_section_content("instruction_1"), "áéíóú  extra");
-    // Cursor should be at 6 (the start of deleted placeholder)
-    assert_eq!(dialog.cursor("instruction_1"), 6);
-}
-
-#[test]
-fn insert_collapsed_paste_at_cursor_collapses_multiline_paste() {
+fn insert_paste_at_cursor_stores_multiline_text_verbatim() {
     let mut dialog = SimplePromptDialog::new();
     let pasted = "line one\nline two\nline three";
 
-    dialog.insert_collapsed_paste_at_cursor("instruction_1", pasted, 80);
+    dialog.insert_paste_at_cursor("instruction_1", pasted, 80);
 
-    let displayed = dialog.get_section_content("instruction_1");
-    assert!(displayed.contains("[Pasted ~3 lines]"));
-    assert!(!displayed.contains("line one"));
-    // The full pasted text (all 3 lines) is still what gets sent to the CLI.
+    // The pasted text is the section text: no placeholder, nothing hidden.
+    assert_eq!(dialog.get_section_content("instruction_1"), pasted);
     assert_eq!(
         dialog.section_content_for_build("instruction_1"),
         Some(pasted)
     );
+    // The cursor sits at the end of the pasted text, ready to keep typing.
+    assert_eq!(dialog.cursor("instruction_1"), pasted.chars().count());
+}
+
+#[test]
+fn insert_paste_at_cursor_keeps_long_single_line_verbatim() {
+    let mut dialog = SimplePromptDialog::new();
+    let pasted = "x".repeat(250);
+
+    dialog.insert_paste_at_cursor("instruction_1", &pasted, 80);
+
+    assert_eq!(dialog.get_section_content("instruction_1"), pasted);
+    assert_eq!(dialog.cursor("instruction_1"), 250);
+}
+
+#[test]
+fn pasted_text_is_immediately_editable() {
+    let mut dialog = SimplePromptDialog::new();
+    // "line one" is chars 0..8, '\n' at 8, "line two" at 9..17, '\n' at
+    // 17, "line three" at 18..28.
+    dialog.insert_paste_at_cursor("instruction_1", "line one\nline two\nline three", 80);
+    assert_eq!(dialog.cursor("instruction_1"), 28);
+
+    // Left/Right move one char immediately — no re-entry needed.
+    dialog.move_cursor_left("instruction_1", 80);
+    assert_eq!(dialog.cursor("instruction_1"), 27);
+    dialog.move_cursor_right("instruction_1", 80);
+    assert_eq!(dialog.cursor("instruction_1"), 28);
+
+    // Up leaves the last line; Down preserves the column, so it lands at
+    // "line three" column 8 ("line two" is shorter and clamped the column).
+    dialog.move_cursor_up("instruction_1", 80);
+    assert!(dialog.cursor("instruction_1") < 18);
+    dialog.move_cursor_down("instruction_1", 80);
+    assert_eq!(dialog.cursor("instruction_1"), 26);
+    dialog.move_cursor_right("instruction_1", 80);
+    assert_eq!(dialog.cursor("instruction_1"), 27);
+    dialog.move_cursor_right("instruction_1", 80);
+    assert_eq!(dialog.cursor("instruction_1"), 28);
+
+    // Home/End jump to the edges of the current logical line.
+    dialog.move_cursor_line_edge("instruction_1", false, 80);
+    assert_eq!(dialog.cursor("instruction_1"), 18);
+    dialog.move_cursor_line_edge("instruction_1", true, 80);
+    assert_eq!(dialog.cursor("instruction_1"), 28);
+
+    // Plain Enter splits the pasted line and Backspace undoes it.
+    dialog.insert_newline_at_cursor("instruction_1", 80);
+    assert_eq!(
+        dialog.get_section_content("instruction_1"),
+        "line one\nline two\nline three\n"
+    );
+    dialog.backspace_at_cursor("instruction_1", 80);
+    assert_eq!(
+        dialog.get_section_content("instruction_1"),
+        "line one\nline two\nline three"
+    );
+
+    // Typing appends at the cursor without any expand step.
+    dialog.insert_char_at_cursor("instruction_1", '!', 80);
+    assert_eq!(
+        dialog.get_section_content("instruction_1"),
+        "line one\nline two\nline three!"
+    );
+    assert_eq!(dialog.cursor("instruction_1"), 29);
+}
+
+#[test]
+fn move_cursor_line_edge_stays_on_middle_lines() {
+    let mut dialog = SimplePromptDialog::new();
+    dialog.set_section_content("instruction_1", "aa\nbbb\ncc".to_string());
+    dialog
+        .section_cursors
+        .insert("instruction_1".to_string(), 5);
+
+    dialog.move_cursor_line_edge("instruction_1", false, 80);
+    assert_eq!(dialog.cursor("instruction_1"), 3);
+    dialog.move_cursor_line_edge("instruction_1", true, 80);
+    assert_eq!(dialog.cursor("instruction_1"), 6);
 }
 
 #[test]
@@ -415,9 +441,8 @@ fn for_instruction_prompt_restores_into_a_normal_tab_dialog() {
 
     assert_eq!(target.get_section_content("instruction_1"), prompt);
     assert_eq!(target.enabled_sections, vec!["instruction_1".to_string()]);
-    // Normal-tab structure: no schedule re-armed, empty collapse/lock maps.
+    // Normal-tab structure: no schedule re-armed, empty lock map.
     assert!(target.send_at.is_none());
-    assert!(target.collapsed_pastes.is_empty());
     assert!(target.locked_sections.is_empty());
     assert_eq!(target.active_tab, PromptTab::Normal);
 }

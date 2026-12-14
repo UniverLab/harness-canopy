@@ -139,9 +139,6 @@ pub struct SimplePromptDialog {
     pub section_scrolls: HashMap<String, usize>,
     /// Active `@`-file picker (inline dropdown), if open.
     pub at_picker: Option<AtPicker>,
-    /// Collapsed paste content: placeholder text is stored in `sections`,
-    /// the real pasted content lives here and is used for building the prompt.
-    pub collapsed_pastes: HashMap<String, String>,
     /// Section IDs that are read-only (auto-filled, cannot be edited).
     pub locked_sections: HashSet<String>,
     /// Invisible per-turn system block (workspace/intents context) rendered
@@ -228,7 +225,6 @@ impl SimplePromptDialog {
             section_cursors: cursors,
             section_scrolls: scrolls,
             at_picker: None,
-            collapsed_pastes: HashMap::new(),
             locked_sections: HashSet::new(),
             system_content: None,
             protocol_included: false,
@@ -271,7 +267,6 @@ impl SimplePromptDialog {
         self.enabled_sections.clear();
         self.section_cursors.clear();
         self.section_scrolls.clear();
-        self.collapsed_pastes.clear();
         self.locked_sections.clear();
         self.section_counters.clear();
         self.section_counters.insert("instruction".to_string(), 2);
@@ -359,7 +354,6 @@ impl SimplePromptDialog {
         self.sections.insert(unique_id.clone(), content);
         self.section_cursors.insert(unique_id.clone(), cursor_pos);
         self.section_scrolls.insert(unique_id.clone(), 0);
-        self.collapsed_pastes.remove(&unique_id);
         // Focus the newly added section: enabled_sections index (len-1) maps to
         // focus index (len) because focus 0 is the virtual send control.
         self.focused_section = self.enabled_sections.len();
@@ -389,7 +383,6 @@ impl SimplePromptDialog {
         self.sections.remove(section_id);
         self.section_cursors.remove(section_id);
         self.section_scrolls.remove(section_id);
-        self.collapsed_pastes.remove(section_id);
         if self.focused_section > 0 {
             self.focused_section = self.focused_section.saturating_sub(1);
         }
@@ -571,12 +564,10 @@ impl SimplePromptDialog {
         self.sections.insert(section_name.to_string(), content);
     }
 
-    /// Get the real content for a section, resolving any collapsed paste.
+    /// Get the content for a section as the prompt build sees it. Pasted
+    /// text lives in `sections` verbatim, so this is a direct lookup.
     pub fn section_content_for_build(&self, section_id: &str) -> Option<&str> {
-        self.collapsed_pastes
-            .get(section_id)
-            .map(|s| s.as_str())
-            .or_else(|| self.sections.get(section_id).map(|s| s.as_str()))
+        self.sections.get(section_id).map(|s| s.as_str())
     }
 
     pub fn migrate_legacy_sections(&mut self, current_project_path: Option<&str>) {

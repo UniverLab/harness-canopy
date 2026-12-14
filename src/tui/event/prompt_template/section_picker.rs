@@ -386,10 +386,5 @@ pub(super) fn handle_section_backspace(
         return;
     }
 
-    // Check if cursor is inside a collapsed paste block
-    if dialog.cursor_in_collapsed_placeholder(section_name) {
-        dialog.backspace_collapsed_paste(section_name, field_width);
-    } else {
-        dialog.backspace_at_cursor(section_name, field_width);
-    }
+    dialog.backspace_at_cursor(section_name, field_width);
 }

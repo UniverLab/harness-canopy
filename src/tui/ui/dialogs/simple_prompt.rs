@@ -25,7 +25,7 @@ use scheduled::{draw_raw_tab_content, draw_scheduled_list, ScheduledList};
 use sections::draw_prompt_normal_content;
 
 #[cfg(test)]
-use content::{style_collapsed_paste_blocks, wrap_styled_content};
+use content::wrap_styled_content;
 #[cfg(test)]
 use geometry::{generate_bottom_border, generate_top_border};
 #[cfg(test)]
@@ -561,30 +561,6 @@ mod tests {
     }
 
     #[test]
-    fn style_collapsed_paste_blocks_basic() {
-        let result = style_collapsed_paste_blocks(
-            "line1\n[Pasted ~3 lines]\nline3",
-            Color::Black,
-            Color::Black,
-        );
-        assert!(!result.is_empty());
-    }
-
-    #[test]
-    fn style_collapsed_paste_blocks_no_paste() {
-        let result = style_collapsed_paste_blocks("hello world", Color::Black, Color::Black);
-        assert_eq!(result.len(), 1);
-        assert_eq!(result[0].0, "hello world");
-        assert!(result[0].1.is_none());
-    }
-
-    #[test]
-    fn style_collapsed_paste_blocks_empty() {
-        let result = style_collapsed_paste_blocks("", Color::Black, Color::Black);
-        assert!(result.is_empty());
-    }
-
-    #[test]
     fn centered_rect_fixed_basic() {
         let area = ratatui::layout::Rect::new(0, 0, 100, 40);
         let result = centered_rect_fixed(50, 10, area);
@@ -769,27 +745,6 @@ mod tests {
         let keys: Vec<String> = hints.iter().map(|h| h.key.trim().to_string()).collect();
         assert!(keys.contains(&"Ctrl+S".to_string()));
         assert!(keys.contains(&"Esc".to_string()));
-    }
-
-    #[test]
-    fn style_collapsed_paste_blocks_unclosed_bracket() {
-        let result = style_collapsed_paste_blocks(
-            "text [Pasted ~3 lines more text here",
-            Color::Red,
-            Color::Black,
-        );
-        // No closing bracket, so rest is treated as normal text
-        assert!(!result.is_empty());
-    }
-
-    #[test]
-    fn style_collapsed_paste_blocks_multiple_pastes() {
-        let result = style_collapsed_paste_blocks(
-            "[Pasted ~2 lines] and [Pasted ~3 lines]",
-            Color::Red,
-            Color::Black,
-        );
-        assert!(!result.is_empty());
     }
 
     #[test]

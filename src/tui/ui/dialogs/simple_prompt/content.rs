@@ -8,47 +8,6 @@ use super::super::hub_shelf::human_size;
 use crate::tui::app::dialog::SimplePromptDialog;
 use crate::tui::ui::theme::Theme;
 
-/// Apply styling to collapsed paste blocks, making them stand out with accent color.
-pub(super) fn style_collapsed_paste_blocks(
-    render_text: &str,
-    accent: Color,
-    _section_bg: Color,
-) -> Vec<(String, Option<Color>)> {
-    let mut result = Vec::new();
-    let mut current_pos = 0;
-
-    // Find all collapsed paste blocks: [Pasted ~N lines]
-    while let Some(start) = render_text[current_pos..].find("[Pasted ~") {
-        let start_abs = current_pos + start;
-
-        // Add text before the block (uncolored)
-        if start > 0 {
-            result.push((render_text[current_pos..start_abs].to_string(), None));
-        }
-
-        // Find the end of the block
-        if let Some(end_rel) = render_text[start_abs..].find(']') {
-            let end_abs = start_abs + end_rel + 1;
-            let block_text = &render_text[start_abs..end_abs];
-
-            // Add the collapsed block with accent color
-            result.push((block_text.to_string(), Some(accent)));
-            current_pos = end_abs;
-        } else {
-            // No closing bracket, treat rest as normal
-            result.push((render_text[start_abs..].to_string(), None));
-            break;
-        }
-    }
-
-    // Add remaining text
-    if current_pos < render_text.len() {
-        result.push((render_text[current_pos..].to_string(), None));
-    }
-
-    result
-}
-
 /// Wrap styled content into visual lines with the exact char-based math of
 /// `SimplePromptDialog::visual_line_count`, so rendered text, box height, and
 /// cursor/scroll positions always agree. Hard newlines break lines (ratatui
