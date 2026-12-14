@@ -532,7 +532,12 @@ row: `/` filters, `n` creates, `e` edits and `F4` deletes.
   Selecting a `[canopy]:` entry renders
   `canopy skill <name> — load it with \`canopy skill get <name>\`` in the
   built prompt's tools block, so the agent fetches it via the CLI; on-disk
-  skills keep their plain `skill:<name>` entry. `Ctrl+V` (or `Alt+V`, for
+  skills keep their plain `skill:<name>` entry. Pasting text (including
+  multi-line or long text) inserts directly at the cursor in the focused
+  section — or into the **Raw** tab's buffer when the Raw tab is active —
+  with line endings normalized to `\n`, so arrow keys, `Home`/`End`
+  (jumping to the start or end of the current logical line), `Enter`,
+  and `Backspace` keep editing the full text immediately. `Ctrl+V` (or `Alt+V`, for
   terminals that bind `Ctrl+V` to text paste) attaches the clipboard image,
   and pasting or dropping image-file paths attaches those files instead of
   inserting text; attachments ride along as `<image path="…"/>` lines in a
