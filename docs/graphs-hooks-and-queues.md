@@ -351,3 +351,12 @@ the failed members in its blocker/summary — if any member failed. A graph
 reported as `running` that has no node run in progress and no scheduled
 resume surfaces a `consistency_warning` in `graph` `get`.
 
+## Cron trigger timezone
+
+Cron expressions use the host's local timezone, not UTC: `30 8 * * 1-6`
+on a host in America/Bogota fires at 08:30 Bogota time, 13:30 UTC.
+Every surface that shows a cron schedule names that timezone alongside
+it, for example `trigger: cron (30 8 * * 1-6, America/Bogota (UTC-05:00))`.
+The label reports the offset in effect when it is computed, so across a
+daylight-saving change it changes with the clock.
+

@@ -3114,6 +3114,7 @@ dependencies = [
  "futures",
  "hf-hub",
  "hmac 0.13.0",
+ "iana-time-zone",
  "image",
  "inquire",
  "lancedb",

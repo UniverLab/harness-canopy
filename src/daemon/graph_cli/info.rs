@@ -80,7 +80,10 @@ pub(super) fn print_graph_info_header(lp: &Graph) {
     println!(" workdir: {}", lp.workdir);
     print!(" trigger: {}", lp.trigger_type_label());
     if let Some(expr) = lp.schedule_expr() {
-        print!(" ({expr})");
+        print!(
+            " ({expr}, {})",
+            crate::domain::cron_timezone::cron_timezone_label()
+        );
     }
     if let Some(path) = lp.watch_path() {
         print!(" ({path})");

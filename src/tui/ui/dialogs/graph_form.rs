@@ -55,13 +55,17 @@ pub fn draw_graph_form_dialog(frame: &mut Frame, app: &App, theme: &Theme) {
         text_field_line(dialog, FIELD_WORKDIR, "Workdir", &dialog.workdir, theme),
         trigger_kind_line(dialog, theme),
     ];
+    let cron_label = format!(
+        "Cron expr ({})",
+        crate::domain::cron_timezone::cron_timezone_label()
+    );
     match dialog.trigger_choice {
         GraphTriggerChoice::Manual => {}
         GraphTriggerChoice::Cron => {
             lines.push(text_field_line(
                 dialog,
                 FIELD_TRIGGER_VALUE,
-                "Cron expr",
+                &cron_label,
                 &dialog.cron_expr,
                 theme,
             ));

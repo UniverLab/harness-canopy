@@ -62,7 +62,13 @@ fn push_agent_trigger_lines<'a>(lines: &mut Vec<Line<'a>>, agent: &'a Agent, the
         Some(Trigger::Cron { schedule_expr }) => {
             lines.push(Line::from(vec![
                 Span::styled("Cron:    ", Style::default().fg(theme.dim_text)),
-                Span::styled(schedule_expr, Style::default().fg(INTERACTIVE_COLOR)),
+                Span::styled(
+                    format!(
+                        "{schedule_expr} ({})",
+                        crate::domain::cron_timezone::cron_timezone_label()
+                    ),
+                    Style::default().fg(INTERACTIVE_COLOR),
+                ),
             ]));
         }
         Some(Trigger::Watch {

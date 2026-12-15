@@ -456,6 +456,28 @@ fn graph_trigger_json_watch() {
     assert!(events.contains(&serde_json::json!("modify")));
 }
 
+#[test]
+fn graph_trigger_json_timezone() {
+    let cron = make_graph_with_trigger(Some(Trigger::Cron {
+        schedule_expr: "0 9 * * *".to_string(),
+    }));
+    let json = graph_trigger_json(&cron);
+    let timezone = json
+        .get("timezone")
+        .and_then(|value| value.as_str())
+        .unwrap_or_default();
+    assert!(!timezone.is_empty(), "{json}");
+
+    let watch = make_graph_with_trigger(Some(Trigger::Watch {
+        path: "/tmp/project".to_string(),
+        events: vec![crate::domain::models::WatchEvent::Modify],
+        debounce_seconds: 3,
+        recursive: true,
+    }));
+    let json = graph_trigger_json(&watch);
+    assert!(json.get("timezone").is_none(), "{json}");
+}
+
 // ── build_get_tools_response ────────────────────────────────────
 
 #[test]

@@ -247,6 +247,7 @@ pub(crate) fn graph_trigger_json(lp: &Graph) -> serde_json::Value {
     let mut out = serde_json::json!({ "type": lp.trigger_type_label() });
     if let Some(schedule) = lp.schedule_expr() {
         out["schedule"] = serde_json::json!(schedule);
+        out["timezone"] = serde_json::json!(crate::domain::cron_timezone::cron_timezone_label());
     }
     if let Some(path) = lp.watch_path() {
         out["path"] = serde_json::json!(path);

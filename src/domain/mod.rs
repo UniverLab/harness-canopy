@@ -13,6 +13,7 @@ pub mod cli_strategy;
 pub mod config_cache;
 pub mod config_pin;
 pub mod crews;
+pub mod cron_timezone;
 pub mod daemon_config;
 pub mod db_health;
 pub mod db_paths;
