@@ -298,7 +298,7 @@ pub fn handle_key(app: &mut App, code: KeyCode, modifiers: KeyModifiers) -> Resu
     // The F5 quick-prompt menu owns its keys while open; F5 itself opens it
     // from a focused agent session. Focus never leaves the agent.
     if app.quick_menu.is_some() {
-        return crate::tui::app::dialog::quick_menu::handle_quick_menu_key(app, code);
+        return crate::tui::app::dialog::quick_menu::handle_quick_menu_key(app, code, modifiers);
     }
     if code == KeyCode::F(5) && modifiers == KeyModifiers::NONE && matches!(app.focus, Focus::Agent)
     {

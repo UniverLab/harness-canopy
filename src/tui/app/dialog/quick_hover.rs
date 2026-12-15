@@ -168,11 +168,11 @@ mod tests {
         let buffer = draw_tiles(&mut app, outer, 80, 24);
         let left = row_text(&buffer, hit.row, 0, hit.x0);
         assert!(
-            left.contains("context — Get oriented before acting"),
+            left.contains("schedule — Schedule a reminder or follow-up"),
             "expected tooltip left of x0={}, got: {left:?}",
             hit.x0
         );
-        assert_eq!(buffer[(hit.x0, hit.row)].symbol(), "2");
+        assert_eq!(buffer[(hit.x0, hit.row)].symbol(), "S");
     }
 
     #[test]
@@ -193,7 +193,7 @@ mod tests {
 
         let buffer = draw_tiles(&mut app, outer, 80, 24);
         let left = row_text(&buffer, hit.row, 0, hit.x0);
-        assert!(!left.contains("Builder"));
+        assert!(!left.contains("context"));
     }
 
     #[test]
@@ -237,11 +237,11 @@ mod tests {
         let clamped_row = row_text(&buffer, 3, 0, hit.x0);
         let input_row = row_text(&buffer, 4, 0, hit.x0);
         assert!(
-            clamped_row.contains("graph —"),
+            clamped_row.contains("tutor —"),
             "tooltip must clamp above warp_input_rect.y=4: {clamped_row:?}"
         );
         assert!(
-            !input_row.contains("graph —"),
+            !input_row.contains("tutor —"),
             "tooltip must not cover warp_input_rect row"
         );
     }

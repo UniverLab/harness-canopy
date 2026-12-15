@@ -1,8 +1,7 @@
-//! Ready prompts for interactive sessions (tabs + F5 menu).
+//! Ready prompts for interactive sessions (tiles + F5 menu).
 //!
-//! The set is the prompt builder (a special action item) followed by
-//! canopy's seven built-in prompts — shipped in the binary as static
-//! constants, inserted as-is — followed by every `*.md` file under
+//! The set is canopy's seven built-in prompts — shipped in the binary as
+//! static constants, inserted as-is — followed by every `*.md` file under
 //! `<canopy_dir>/prompts/quick/`, named by its file stem and sorted
 //! alphabetically. A user file whose stem matches a built-in name overrides
 //! that built-in's description and body while keeping its built-in slot;
@@ -10,12 +9,6 @@
 
 use std::collections::HashMap;
 use std::path::Path;
-
-/// Tab label of the prompt-builder action item.
-pub const BUILDER_NAME: &str = "Builder";
-
-/// Fixed one-line preview of the prompt-builder action item in the F5 menu.
-pub const BUILDER_PREVIEW: &str = "Open the interactive prompt builder";
 
 /// Built-in ready-prompt descriptions (used in hover tooltips and the F5 menu).
 pub const CONTEXT_DESC: &str = "Get oriented before acting";
@@ -38,8 +31,8 @@ pub const HANDOFF_BODY: &str = "Write a handoff so another session can continue 
 fn builtin_slots() -> Vec<(&'static str, &'static str, &'static str)> {
     vec![
         ("context", CONTEXT_DESC, CONTEXT_BODY),
-        ("save", SAVE_DESC, SAVE_BODY),
         ("schedule", SCHEDULE_DESC, SCHEDULE_BODY),
+        ("save", SAVE_DESC, SAVE_BODY),
         ("graph", GRAPH_DESC, GRAPH_BODY),
         ("tutor", TUTOR_DESC, TUTOR_BODY),
         ("recap", RECAP_DESC, RECAP_BODY),
@@ -47,11 +40,9 @@ fn builtin_slots() -> Vec<(&'static str, &'static str, &'static str)> {
     ]
 }
 
-/// One entry of the ready-prompt set: the prompt builder (which opens the
-/// builder dialog instead of inserting text) or a named prompt body.
+/// One entry of the ready-prompt set: a named prompt body.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum QuickItem {
-    Builder,
     Prompt {
         name: String,
         description: String,
@@ -60,28 +51,22 @@ pub enum QuickItem {
 }
 
 impl QuickItem {
-    /// Tab/menu label (`Builder` for the action item, the stem for prompts).
+    /// Tile/menu label (the prompt's file stem).
     pub fn name(&self) -> &str {
-        match self {
-            QuickItem::Builder => BUILDER_NAME,
-            QuickItem::Prompt { name, .. } => name,
-        }
+        let QuickItem::Prompt { name, .. } = self;
+        name
     }
 
     /// One-line description used by tile hover and the F5 menu.
     pub fn description(&self) -> &str {
-        match self {
-            QuickItem::Builder => BUILDER_PREVIEW,
-            QuickItem::Prompt { description, .. } => description,
-        }
+        let QuickItem::Prompt { description, .. } = self;
+        description
     }
 
-    /// Insertable body, `None` for the builder action item.
+    /// Insertable body.
     pub fn body(&self) -> Option<&str> {
-        match self {
-            QuickItem::Builder => None,
-            QuickItem::Prompt { body, .. } => Some(body),
-        }
+        let QuickItem::Prompt { body, .. } = self;
+        Some(body)
     }
 
     /// One-line menu preview: the item's description truncated with `…` to `max_width`.
@@ -169,14 +154,14 @@ fn first_non_empty_line(text: &str) -> String {
         .to_string()
 }
 
-/// Load the full set: the builder, the seven built-ins (a
-/// `quick/<name>.md` file overrides the matching built-in's description and
-/// body in place), then every other `quick/*.md` file sorted by stem.
+/// Load the full set: the seven built-ins (a `quick/<name>.md` file
+/// overrides the matching built-in's description and body in place), then
+/// every other `quick/*.md` file sorted by stem.
 pub fn load(canopy_dir: &Path) -> Vec<QuickItem> {
     let dir = crate::domain::prompts::quick_dir(canopy_dir);
     let mut overrides = read_quick_dir(&dir);
     let slots = builtin_slots();
-    let mut items = vec![QuickItem::Builder];
+    let mut items = Vec::new();
     for (name, desc, body) in &slots {
         let (description, body) = overrides
             .remove(*name)
@@ -228,13 +213,13 @@ mod tests {
     use super::*;
 
     #[test]
-    fn set_order_is_builder_then_builtins() {
+    fn set_order_is_builtins() {
         let dir = tempfile::tempdir().unwrap();
         let items = load(dir.path());
         let names: Vec<&str> = items.iter().map(QuickItem::name).collect();
         assert_eq!(
             names,
-            vec!["Builder", "context", "save", "schedule", "graph", "tutor", "recap", "handoff"]
+            vec!["context", "schedule", "save", "graph", "tutor", "recap", "handoff"]
         );
     }
 
@@ -244,21 +229,21 @@ mod tests {
         let items = load(dir.path());
         let prompts: Vec<(&str, &str, &str)> = items
             .iter()
-            .filter_map(|item| match item {
-                QuickItem::Builder => None,
-                QuickItem::Prompt {
+            .map(|item| {
+                let QuickItem::Prompt {
                     name,
                     description,
                     body,
-                } => Some((name.as_str(), description.as_str(), body.as_str())),
+                } = item;
+                (name.as_str(), description.as_str(), body.as_str())
             })
             .collect();
         assert_eq!(
             prompts,
             vec![
                 ("context", CONTEXT_DESC, CONTEXT_BODY),
-                ("save", SAVE_DESC, SAVE_BODY),
                 ("schedule", SCHEDULE_DESC, SCHEDULE_BODY),
+                ("save", SAVE_DESC, SAVE_BODY),
                 ("graph", GRAPH_DESC, GRAPH_BODY),
                 ("tutor", TUTOR_DESC, TUTOR_BODY),
                 ("recap", RECAP_DESC, RECAP_BODY),
@@ -292,7 +277,7 @@ mod tests {
         let names: Vec<&str> = items.iter().map(QuickItem::name).collect();
         assert_eq!(
             names,
-            vec!["Builder", "context", "save", "schedule", "graph", "tutor", "recap", "handoff"]
+            vec!["context", "schedule", "save", "graph", "tutor", "recap", "handoff"]
         );
         let context = items.iter().find(|item| item.name() == "context").unwrap();
         assert_eq!(context.body(), Some("my context text"));
@@ -312,8 +297,8 @@ mod tests {
         assert_eq!(
             names,
             vec![
-                "Builder", "context", "save", "schedule", "graph", "tutor", "recap", "handoff",
-                "apple", "zebra"
+                "context", "schedule", "save", "graph", "tutor", "recap", "handoff", "apple",
+                "zebra"
             ]
         );
     }
@@ -345,11 +330,7 @@ mod tests {
     }
 
     #[test]
-    fn builder_preview_is_fixed_and_prompt_preview_uses_description() {
-        assert_eq!(
-            QuickItem::Builder.preview(80),
-            "Open the interactive prompt builder"
-        );
+    fn prompt_preview_uses_description() {
         let item = QuickItem::Prompt {
             name: "x".to_string(),
             description: "short summary".to_string(),

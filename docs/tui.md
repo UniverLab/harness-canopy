@@ -559,24 +559,30 @@ row: `/` filters, `n` creates, `e` edits and `F4` deletes.
   still pending), and `d`, `Delete`, `Backspace`, or `Ctrl+K` cancels and
   deletes it.
 - **Ready prompts** — a passive vertical column of single-character
-  numbered tiles (`1` `2` `3` …) sits on the top-right edge of the
-  focused session's border, outside the work area: hovering a numbered
-  tile shows its name and one-line description to the left of the tile
+  letter tiles (`C` `S` `A` …) sits on the top-right edge of the
+  focused session's border, outside the work area: hovering a tile
+  shows its name and one-line description to the left of the tile
   column (clamped inside the screen and above any warp input box,
   hiding when the pointer leaves, without stealing focus or keystrokes),
   and hovering the `+` overflow tile shows `more prompts`. A mouse
   click inserts that prompt into the session's input box via bracketed
-  paste, without submitting. The first tile opens the prompt builder;
-  the rest are canopy's built-in prompts (`context`, `save`, `schedule`,
-  `graph`, `tutor`, `recap`, `handoff`) plus every `*.md` file in
-  `~/.canopy/prompts/quick/` (named by file stem, sorted; a file whose
-  stem matches a built-in overrides that built-in's description and
-  body). User files may declare an optional `description:` line inside
+  paste, without submitting. The set is canopy's built-in prompts
+  (`context`, `schedule`, `save`, `graph`, `tutor`, `recap`, `handoff`)
+  plus every `*.md` file in `~/.canopy/prompts/quick/` (named by file
+  stem, sorted; a file whose stem matches a built-in overrides that
+  built-in's description and body). Each prompt is chosen by the first
+  free letter of its own name (`c` for context, `s` for schedule, `a`
+  for save, `g` for graph, `t` for tutor, `r` for recap, `h` for
+  handoff): names are scanned in set order, an already-taken letter is
+  skipped for the next free one, and `y`/`n` are never assigned. A
+  prompt with no free letter shows `•` and is reached with the arrows.
+  User files may declare an optional `description:` line inside
   `---` front-matter (the front-matter block is stripped from the
   inserted body), or fall back to the first non-empty line of the body.
-  `F5` opens the same set as a menu dialog listing each name, number (1–9)
-  and one-line description: digits `1`–`9` choose directly, items 10+
-  are reached with `↑`/`↓` + `Enter` (or a click), `Esc` closes. When
+  `F5` opens the same set as a menu dialog listing each letter, name
+  and one-line description: pressing a letter chooses that prompt,
+  `↑`/`↓` + `Enter` (or a click) picks any row, `Esc` closes. There is
+  no builder tile; `Ctrl+B` opens the prompt builder. When
   there are more than 9 items or fewer rows than items the last tile is
   a `+` overflow marker (which opens the menu); when no column fits
   outside the work area the tiles hide entirely.
