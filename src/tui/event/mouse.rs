@@ -610,7 +610,7 @@ pub(super) fn handle_selection_mouse(app: &mut App, mouse: &MouseEvent) -> bool 
             if text.trim().is_empty() {
                 return true;
             }
-            crate::tui::clipboard::set_text(&text);
+            crate::tui::clipboard::copy_text_in_background(text);
             mark_copied(app);
             true
         }
@@ -790,7 +790,7 @@ fn handle_shift_click_copy(app: &mut App) {
         return;
     };
 
-    crate::tui::clipboard::set_text(&text);
+    crate::tui::clipboard::copy_text_in_background(text);
 }
 
 fn mark_copied(app: &mut App) {

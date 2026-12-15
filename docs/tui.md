@@ -104,7 +104,9 @@ in this dialog.
 - **Copying text** — drag inside a focused session pane to select and copy;
   the key-hint row shows `drag to copy`, so no keyboard modifier is needed.
   A `Ctrl+C` within 3 s of that copy is taken as the copy reflex and
-  swallowed, and the pane shows `already copied`.
+  swallowed, and the pane shows `already copied`. Under WSL a copy is written
+  to both the Linux and the Windows clipboard, so it pastes in Windows apps
+  even when the terminal session has no display server.
 - **Sizing the side panel** — the activity panel is always shown when there
   is room (64 columns or more) and hides automatically on narrower terminals.
   Drag the panel's left border to resize it (between 24 and

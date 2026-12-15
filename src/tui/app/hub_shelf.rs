@@ -167,7 +167,7 @@ impl App {
         else {
             return;
         };
-        crate::tui::clipboard::set_text(&path.display().to_string());
+        crate::tui::clipboard::copy_text_in_background(path.display().to_string());
         self.show_copied = true;
         self.copied_at = Instant::now();
     }

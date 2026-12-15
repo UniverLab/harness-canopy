@@ -325,6 +325,35 @@ fn place_top_label(
     }
 }
 
+/// Shrink a free run `(s, e)` away from any adjacent non-arrow obstacle
+/// (a box wall or a vertical connector) so a side label never glues onto
+/// `│` or `┆` while still hugging `▶` / `◀` arrows directly.
+fn trim_side_run(
+    grid: &[Vec<u8>],
+    box_cols: &[(usize, usize)],
+    row: usize,
+    s: usize,
+    e: usize,
+) -> (usize, usize) {
+    let width = grid[row].len();
+    let is_non_arrow_obstacle = |col: usize| {
+        grid[row][col] & super::DIR_ARROW == 0
+            && (in_box_cols(box_cols, col)
+                || grid[row][col] & (super::DIR_UP | super::DIR_DOWN) != 0)
+    };
+    let trimmed_s = if s > 0 && is_non_arrow_obstacle(s - 1) {
+        s + 1
+    } else {
+        s
+    };
+    let trimmed_e = if e < width && is_non_arrow_obstacle(e) {
+        e.saturating_sub(1)
+    } else {
+        e
+    };
+    (trimmed_s, trimmed_e)
+}
+
 /// Return (side-entering) grouped label: drawn once on the target's first
 /// body row (`b.y + 1`) inside the free run nearest the box that fits —
 /// the full label first, then shorter truncations.
@@ -374,7 +403,10 @@ fn place_side_label(
         while col < width && cell_free(col) {
             col += 1;
         }
-        runs.push((start, col));
+        let (ts, te) = trim_side_run(grid, &box_cols, row, start, col);
+        if te > ts {
+            runs.push((ts, te));
+        }
     }
     for cand in candidates {
         let len = cand.len();

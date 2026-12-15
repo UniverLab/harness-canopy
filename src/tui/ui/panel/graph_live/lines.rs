@@ -511,13 +511,24 @@ pub(super) fn find_entry_key(
     }
     nodes
         .keys()
-        .find(|k| !incoming.contains(k.as_str()))
+        .filter(|k| !incoming.contains(k.as_str()))
+        .min_by_key(|k| {
+            (
+                positions.get(k.as_str()).copied().unwrap_or(i64::MAX),
+                (*k).as_str(),
+            )
+        })
         .cloned()
         .or_else(|| {
             // fallback to smallest position
             nodes
                 .keys()
-                .min_by_key(|k| positions.get(k.as_str()).copied().unwrap_or(i64::MAX))
+                .min_by_key(|k| {
+                    (
+                        positions.get(k.as_str()).copied().unwrap_or(i64::MAX),
+                        (*k).as_str(),
+                    )
+                })
                 .cloned()
         })
         .unwrap()
