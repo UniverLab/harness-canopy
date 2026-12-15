@@ -1341,3 +1341,55 @@ fn is_tools_section_no_match() {
     assert!(!SimplePromptDialog::is_tools_section("context"));
     assert!(!SimplePromptDialog::is_tools_section("tool"));
 }
+
+// ── Scheduled-prompt edit identity across Esc/reopen ────────────────────
+
+#[test]
+fn session_round_trip_preserves_editing_scheduled_id() {
+    // Esc hides the builder (persisting the session); reopening must resume
+    // the same edit so the next schedule replaces the row (no duplicate).
+    let mut source = SimplePromptDialog::new();
+    source.editing_scheduled_id = Some("ss-keep".to_string());
+
+    let session = PromptBuilderSession::from_dialog(&source);
+    assert_eq!(session.editing_scheduled_id.as_deref(), Some("ss-keep"));
+
+    let mut target = SimplePromptDialog::new();
+    session.restore_into(&mut target);
+    assert_eq!(target.editing_scheduled_id.as_deref(), Some("ss-keep"));
+}
+
+#[test]
+fn session_round_trip_preserves_absent_editing_id() {
+    // A builder that isn't mid-edit reopens without an edit target.
+    let source = SimplePromptDialog::new();
+    assert!(source.editing_scheduled_id.is_none());
+
+    let session = PromptBuilderSession::from_dialog(&source);
+    let mut target = SimplePromptDialog::new();
+    target.editing_scheduled_id = Some("ss-stale".to_string());
+    session.restore_into(&mut target);
+    assert!(target.editing_scheduled_id.is_none());
+}
+
+// ── Scheduled-list delete keybinding hint ───────────────────────────────
+
+#[test]
+fn scheduled_hint_bar_advertises_delete_shortcut() {
+    use crate::tui::ui::dialogs::simple_prompt::hints::all_shortcut_hints;
+
+    let with_scheduled = all_shortcut_hints("Ctrl+S ", "send", true);
+    assert!(
+        with_scheduled
+            .iter()
+            .any(|hint| hint.key == "d/Del " && hint.desc.contains("delete")),
+        "hint bar should advertise the scheduled-list delete shortcut \
+         when pending sends exist"
+    );
+
+    let without_scheduled = all_shortcut_hints("Ctrl+S ", "send", false);
+    assert!(
+        !without_scheduled.iter().any(|hint| hint.key == "d/Del "),
+        "no delete shortcut without pending scheduled sends"
+    );
+}

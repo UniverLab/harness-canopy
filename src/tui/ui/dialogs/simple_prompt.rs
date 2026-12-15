@@ -15,7 +15,7 @@ use crate::tui::ui::theme::Theme;
 
 mod content;
 mod geometry;
-mod hints;
+pub(crate) mod hints;
 mod scheduled;
 mod sections;
 
@@ -475,6 +475,7 @@ mod tests {
                 "Shift+←→",
                 "Ctrl+L",
                 "Ctrl+P",
+                "d/Del",
                 "Ctrl+S",
                 "Esc"
             ]
@@ -1061,6 +1062,64 @@ mod tests {
         assert!(
             unfocused_cells >= 1,
             "unfocused sections must sit on stage_bg, found none"
+        );
+    }
+
+    fn render_scheduled_list_header(editing_id: Option<&str>) -> String {
+        use ratatui::backend::TestBackend;
+        use ratatui::Terminal;
+        let pending = vec![ScheduledPrompt {
+            id: "ss-1".to_string(),
+            prompt: "deliver later".to_string(),
+            target_session_id: "sess-1".to_string(),
+            workdir: None,
+            fire_at: chrono::Utc::now() + chrono::Duration::hours(1),
+            created_at: chrono::Utc::now(),
+            builder_state: None,
+            provenance: None,
+        }];
+        let theme = Theme::classic();
+        let backend = TestBackend::new(80, 5);
+        let mut terminal = Terminal::new(backend).unwrap();
+        let list = ScheduledList {
+            pending: &pending,
+            selected: Some(0),
+            scroll: 0,
+            visible_rows: 1,
+            editing_id,
+        };
+        terminal
+            .draw(|frame| {
+                let area = frame.area();
+                draw_scheduled_list(frame, &list, theme.header_color, area, 0, &theme);
+            })
+            .unwrap();
+        let buffer = terminal.backend().buffer();
+        (0..buffer.area.width)
+            .map(|x| buffer[(x, 0)].symbol().to_string())
+            .collect()
+    }
+
+    #[test]
+    fn scheduled_list_header_shows_editing_banner_and_delete_hint() {
+        let editing_header = render_scheduled_list_header(Some("ss-1"));
+        assert!(
+            editing_header.contains(" — editing "),
+            "expected editing banner in header: {editing_header}"
+        );
+        assert!(
+            editing_header.contains("d/Del delete"),
+            "expected delete hint in editing header: {editing_header}"
+        );
+
+        let browse_header = render_scheduled_list_header(None);
+        assert!(
+            !browse_header.contains(" — editing "),
+            "unexpected editing banner when not editing: {browse_header}"
+        );
+        assert!(
+            browse_header.contains("Ctrl+P browse") && browse_header.contains("d/Del delete"),
+            "expected browse and delete hints in header: {browse_header}"
         );
     }
 }

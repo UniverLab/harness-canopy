@@ -181,9 +181,10 @@ pub(super) fn schedule_send_prompt(app: &mut App, prompt: &str, when: chrono::Na
 }
 
 /// Cancel a pending scheduled send targeting the currently selected
-/// interactive session (Ctrl+K). When a list entry is selected (the user is
-/// browsing the scheduled-list panel, B33) that entry is canceled; otherwise it
-/// falls back to the soonest pending send. No-op if there is none.
+/// interactive session (Ctrl+K, d, Delete, or Backspace from the Ctrl+P list).
+/// When a list entry is selected (the user is browsing the scheduled-list
+/// panel, B33) that entry is canceled; otherwise it falls back to the soonest
+/// pending send. No-op if there is none.
 pub(super) fn cancel_scheduled_prompt(app: &mut App) {
     let Some((target_session_id, _)) = selected_session_target(app) else {
         return;
@@ -225,6 +226,14 @@ pub(super) fn cancel_scheduled_prompt(app: &mut App) {
         Err(e) => tracing::warn!("Failed to cancel scheduled send '{target_id}': {e}"),
     }
 
+    // A deleted row is never left as an active edit target: dropping the
+    // identity here keeps a later schedule from replacing a ghost row.
+    if let Some(dialog) = app.simple_prompt_dialog.as_mut() {
+        if dialog.editing_scheduled_id.as_deref() == Some(target_id.as_str()) {
+            dialog.editing_scheduled_id = None;
+        }
+    }
+
     // Re-clamp the list selection against the shortened list (or drop out of
     // list-browse mode when the last entry was just canceled).
     if selected.is_some() {
@@ -257,8 +266,9 @@ pub(super) fn enter_scheduled_list(app: &mut App) {
 
 /// Handle a key while the scheduled-sends list panel has focus (B33): arrows
 /// move the selection, Enter loads the selected send into the Raw tab for
-/// in-place editing, Ctrl+K cancels the selected send, and Esc/Ctrl+P leave the
-/// list. The list content is read live from the DB so it always reflects state.
+/// in-place editing, Ctrl+K / d / Delete / Backspace cancels the selected
+/// send, and Esc/Ctrl+P leave the list. The list content is read live from
+/// the DB so it always reflects state.
 pub(super) fn handle_scheduled_list_key(app: &mut App, code: KeyCode, modifiers: KeyModifiers) {
     let Some((target_session_id, _)) = selected_session_target(app) else {
         clear_scheduled_list_focus(app);
@@ -287,6 +297,8 @@ pub(super) fn handle_scheduled_list_key(app: &mut App, code: KeyCode, modifiers:
         KeyCode::Esc => clear_scheduled_list_focus(app),
         KeyCode::Char('p') if ctrl => clear_scheduled_list_focus(app),
         KeyCode::Char('k') if ctrl => cancel_scheduled_prompt(app),
+        KeyCode::Delete | KeyCode::Backspace => cancel_scheduled_prompt(app),
+        KeyCode::Char('d') => cancel_scheduled_prompt(app),
         KeyCode::Enter => {
             let send = &pending[sel];
             let fire_local = send.fire_at.with_timezone(&chrono::Local).naive_local();

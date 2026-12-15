@@ -21,6 +21,10 @@ pub struct PromptBuilderSession {
     /// Attached images: the shelf paths survive with the draft (the bytes
     /// live on the shelf, not here).
     pub attachments: Vec<BuilderAttachment>,
+    /// Scheduled send currently being edited, if any — preserved across
+    /// Esc/reopen so resuming the edit updates the row instead of
+    /// duplicating it.
+    pub editing_scheduled_id: Option<String>,
 }
 
 impl PromptBuilderSession {
@@ -36,6 +40,7 @@ impl PromptBuilderSession {
             send_at: dialog.send_at,
             active_tab: dialog.active_tab,
             attachments: dialog.attachments.clone(),
+            editing_scheduled_id: dialog.editing_scheduled_id.clone(),
         }
     }
 
@@ -50,6 +55,10 @@ impl PromptBuilderSession {
         dialog.send_at = self.send_at;
         dialog.active_tab = self.active_tab;
         dialog.attachments = self.attachments.clone();
+        // `editing_scheduled_id` IS restored here: Esc/reopen resumes the
+        // edit. The open path (`open_simple_prompt_dialog`) clears it when
+        // the row is no longer a pending scheduled send.
+        dialog.editing_scheduled_id = self.editing_scheduled_id.clone();
         dialog.attachment_focus = None;
         dialog.attach_error = None;
         // A reopened builder always starts in the first section, regardless of
@@ -69,7 +78,6 @@ impl PromptBuilderSession {
         dialog.send_error = None;
         dialog.raw_preview = None; // recomputed when the Raw tab is shown
         dialog.scheduled_list_selected = None; // list focus never persists
-        dialog.editing_scheduled_id = None; // a reopened builder isn't mid-edit
     }
 }
 

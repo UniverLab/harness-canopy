@@ -147,6 +147,19 @@ impl App {
         if let Some(session) = self.prompt_builder_sessions.get(&session_key) {
             session.restore_into(&mut dialog);
         }
+        // A resumed edit targets a live row: when the scheduled send it
+        // points at is no longer pending (fired, canceled, or deleted), drop
+        // the edit identity so the next schedule inserts a fresh row.
+        if let Some(editing_id) = dialog.editing_scheduled_id.clone() {
+            let still_pending = self
+                .db
+                .list_all_pending_scheduled_prompts()
+                .map(|pending| pending.iter().any(|send| send.id == editing_id))
+                .unwrap_or(true);
+            if !still_pending {
+                dialog.editing_scheduled_id = None;
+            }
+        }
         let current_project_path = self
             .db
             .get_project_by_path_or_ancestor(&workdir)

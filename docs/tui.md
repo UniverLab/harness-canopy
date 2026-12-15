@@ -548,7 +548,11 @@ row: `/` filters, `n` creates, `e` edits and `F4` deletes.
   attaches. They render as `[img 1 · 120 KB]` chips under the sections:
   `Tab` reaches the row, `←`/`→` move along it and `Backspace`/`Delete`
   removes the focused chip (the shelf copy stays). Attachments persist with
-  the draft across close/reopen, recall and scheduled sends.
+  the draft across close/reopen, recall and scheduled sends. When the selected
+  session has pending scheduled sends, `Ctrl+P` browses the list: `Enter`
+  loads an entry for in-place editing (preserved across `Esc`/reopen while
+  still pending), and `d`, `Delete`, `Backspace`, or `Ctrl+K` cancels and
+  deletes it.
 - **Ready prompts** — a passive vertical column of single-character
   numbered tiles (`1` `2` `3` …) sits on the top-right edge of the
   focused session's border, outside the work area: hovering a numbered
