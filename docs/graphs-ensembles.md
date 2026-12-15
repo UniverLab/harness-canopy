@@ -75,11 +75,13 @@ growth or shrink, and that replacement is atomic. `add_entry_from` completes
 missing edges when the source already exists, so it does not require a
 remove-then-add cycle. `graph_control` `preflight` reports incomplete source reachability
 with the source and member counts before `graph_control` `run` spends probe quota.
-`graph_ensemble` `delete` removes the whole unit: its members, its quorum and
-the edges that name them. An ensemble chained into it (through `on_pass_to`,
-`on_fail_to` or an entry edge) is kept with its members and quorum; when the
-deleted unit was its only entry, it is left entered from its own quorum until
-an entry source is added. `graph` `get` returns the
+`graph_ensemble` `delete` removes only the named ensemble's row, its members,
+its quorum and the edges that name any of them (refusing if another ensemble's
+`on_pass_to` or `on_fail_to` still routes into it). Any downstream ensemble it
+was chained into (through `on_pass_to`, `on_fail_to` or an entry edge) is kept
+with its members and quorum: its primary entry moves to another live entry
+source if one exists, or falls back to its own quorum (`join_node_id`) until an
+entry source is added via `from_node` or `add_entry_from`. `graph` `get` returns the
 ensemble as one unit (`ensemble_id`, members, quorum config, every entry
 source) alongside its expanded nodes.
 
