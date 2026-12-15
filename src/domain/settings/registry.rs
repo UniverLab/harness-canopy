@@ -278,7 +278,7 @@ pub static REGISTRY: &[SettingDef] = &[
         kind: Kind::Bool,
         default: DefaultValue::Literal("false"),
         group: Group::Notifications,
-        description: "Show upgrade and tip announcements (opens a connection to announcements.univerlab.org). Asked at setup; see docs/network-and-privacy.md. Turn off with `canopy config set announcements_enabled false`.",
+        description: "Show upgrade and tip announcements (hourly HTTPS read of https://announcements.univerlab.org). Asked at setup; see docs/network-and-privacy.md. Turn off with `canopy config set announcements_enabled false`.",
         apply: Apply::NextRun,
         wizard: false,
     },

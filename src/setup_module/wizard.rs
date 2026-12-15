@@ -672,7 +672,7 @@ pub(in crate::setup_module::wizard) fn announcements_default(saved: bool) -> boo
 }
 
 pub(in crate::setup_module::wizard) const ANNOUNCEMENTS_PROMPT: &str =
-    "Receive UniverLab announcements (opens a connection to announcements.univerlab.org)?";
+    "Receive UniverLab announcements (hourly HTTPS read of announcements.univerlab.org)?";
 
 /// Ask whether announcements are wanted (defaulting to the saved value).
 /// The answer is always written as `announcements_enabled`, so every
@@ -803,7 +803,7 @@ mod tests {
             .expect("wizard.rs always has a tests module");
         assert!(
             production.contains(
-                "Receive UniverLab announcements (opens a connection to announcements.univerlab.org)?"
+                "Receive UniverLab announcements (hourly HTTPS read of announcements.univerlab.org)?"
             ),
             "the wizard must ask the announcements opt-in question"
         );

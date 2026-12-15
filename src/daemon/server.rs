@@ -661,7 +661,7 @@ async fn stdio_server_startup(db: Arc<Database>, data_dir: &std::path::Path) -> 
     // `Database::reconcile_orphaned_graphs` for the incident this guards
     // against.
     // No announcements client here: this is a stdio MCP server, not the
-    // daemon, and the announcements WebSocket is a daemon-only background task.
+    // daemon, and the announcements hourly HTTPS feed is a daemon-only background task.
     startup_personal_rag(Arc::clone(&ingestion), data_dir).await;
     // CB91: startup maintenance pass — see `run_http_server`'s identical call.
     ingestion.run_rag_maintenance().await;

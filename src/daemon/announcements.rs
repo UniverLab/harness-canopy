@@ -1,42 +1,45 @@
 use std::sync::Arc;
 use std::time::Duration;
 
-use serde::{Deserialize, Serialize};
+use serde::Deserialize;
 use tokio_util::sync::CancellationToken;
 
 use crate::application::notification_service::NotificationService;
 use crate::application::ports::StateRepository;
 use crate::db::Database;
 
-const ANNOUNCEMENTS_ENDPOINT: &str = "wss://announcements.univerlab.org/ws";
+const FEED_URL: &str = "https://announcements.univerlab.org/?limit=10";
+const POLL_INTERVAL: Duration = Duration::from_secs(3600);
 const SEEN_IDS_STATE_KEY: &str = "announcements_seen";
 const SEEN_IDS_CAP: usize = 1000;
 const SEEN_IDS_PRUNE_TARGET: usize = 500;
 
-const INITIAL_BACKOFF: Duration = Duration::from_secs(5);
-const BACKOFF_MULTIPLIER: u32 = 2;
-const MAX_BACKOFF: Duration = Duration::from_secs(300);
-
-pub(crate) fn next_backoff_delay(current: Duration) -> Duration {
-    let next = current.saturating_mul(BACKOFF_MULTIPLIER);
-    if next > MAX_BACKOFF {
-        MAX_BACKOFF
-    } else {
-        next
-    }
+/// One page of the public announcements feed, newest first. Unknown
+/// fields (`total`, `hasMore`, per-entry extras) are ignored.
+#[derive(Debug, Clone, Deserialize)]
+struct Feed {
+    #[serde(default)]
+    entries: Vec<FeedEntry>,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
-struct Announcement {
-    id: String,
-    title: String,
-    body: String,
-    published_at: String,
+/// One feed entry. `id` and `title` stay optional so an entry missing
+/// either is skipped while the rest still process; anything extra the
+/// service sends is ignored.
+#[derive(Debug, Clone, Deserialize)]
+struct FeedEntry {
+    #[serde(default)]
+    id: Option<String>,
+    #[serde(default)]
+    title: Option<String>,
+    #[serde(default)]
+    body: Option<String>,
 }
 
 pub(crate) struct AnnouncementsClient {
     db: Arc<Database>,
     notification_service: Arc<dyn NotificationService>,
+    http: reqwest::Client,
+    feed_url: String,
 }
 
 impl AnnouncementsClient {
@@ -44,10 +47,22 @@ impl AnnouncementsClient {
         db: Arc<Database>,
         notification_service: Arc<dyn NotificationService>,
     ) -> Self {
+        let http = reqwest::Client::builder()
+            .user_agent(format!("canopy/{}", env!("CARGO_PKG_VERSION")))
+            .build()
+            .unwrap_or_else(|_| reqwest::Client::new());
         Self {
             db,
             notification_service,
+            http,
+            feed_url: FEED_URL.to_string(),
         }
+    }
+
+    #[cfg(test)]
+    fn with_feed_url(mut self, url: &str) -> Self {
+        self.feed_url = url.to_string();
+        self
     }
 
     pub(crate) fn start(self: Arc<Self>) -> CancellationToken {
@@ -56,124 +71,97 @@ impl AnnouncementsClient {
         let client = Arc::clone(&self);
         tokio::spawn(async move {
             tracing::info!("Announcements client started");
-            client.run_graph(cancel_run).await;
+            client.run_loop(cancel_run).await;
             tracing::info!("Announcements client stopped");
         });
         cancel
     }
 
-    async fn run_graph(&self, cancel: CancellationToken) {
-        let mut backoff = INITIAL_BACKOFF;
+    async fn run_loop(&self, cancel: CancellationToken) {
+        // The first tick fires immediately, so the feed is read once at
+        // startup and then once an hour.
+        let mut ticker = tokio::time::interval(POLL_INTERVAL);
+        let mut already_warned = false;
         loop {
-            let result = tokio::select! {
+            tokio::select! {
                 _ = cancel.cancelled() => break,
-                result = self.connect_and_read(&cancel) => result,
-            };
-
-            if cancel.is_cancelled() {
-                break;
-            }
-
-            backoff = Self::log_disconnect_result(&result, backoff);
-
-            if !Self::wait_before_reconnect(&cancel, backoff).await {
-                break;
-            }
-
-            if result.is_err() {
-                backoff = next_backoff_delay(backoff);
+                _ = ticker.tick() => self.poll_once(&mut already_warned).await,
             }
         }
     }
 
-    /// Logs why the session ended and returns the backoff to wait out: a
-    /// session that delivered at least one message counts as healthy and
-    /// drops back to the initial delay, a failed one keeps the current
-    /// delay so retries keep spreading out.
-    fn log_disconnect_result(result: &Result<(), String>, backoff: Duration) -> Duration {
-        match result {
-            Ok(()) => {
-                // We still wait the initial delay out rather than
-                // reconnecting instantly, so a server that closes the socket
-                // right after each message cannot push us into a tight
-                // reconnect graph.
-                tracing::info!(
-                    "Announcements client disconnected, reconnecting in {:?}",
-                    INITIAL_BACKOFF
-                );
-                INITIAL_BACKOFF
+    async fn poll_once(&self, already_warned: &mut bool) {
+        let entries = match self.fetch_feed().await {
+            Ok(feed) => {
+                *already_warned = false;
+                feed.entries
             }
             Err(reason) => {
-                tracing::info!(
-                    "Announcements client disconnected ({reason}), reconnecting in {backoff:?}"
-                );
-                backoff
-            }
-        }
-    }
-
-    /// Waits out the backoff delay. Returns `false` when the client was
-    /// cancelled first, `true` once the sleep completed.
-    async fn wait_before_reconnect(cancel: &CancellationToken, backoff: Duration) -> bool {
-        tokio::select! {
-            _ = cancel.cancelled() => false,
-            _ = tokio::time::sleep(backoff) => true,
-        }
-    }
-
-    async fn connect_and_read(&self, cancel: &CancellationToken) -> Result<(), String> {
-        use futures::StreamExt;
-
-        let ws = tokio_tungstenite::connect_async(ANNOUNCEMENTS_ENDPOINT)
-            .await
-            .map_err(|e| format!("connect failed: {e}"))?;
-
-        let mut read = ws.0;
-        let mut received_message = false;
-
-        loop {
-            let msg = tokio::select! {
-                _ = cancel.cancelled() => return Ok(()),
-                next = read.next() => next,
-            };
-
-            let Some(Ok(msg)) = msg else {
-                return if received_message {
-                    Ok(())
-                } else {
-                    Err("connection closed before any message".to_string())
-                };
-            };
-
-            if let tokio_tungstenite::tungstenite::Message::Text(text) = msg {
-                received_message = true;
-                self.process_announcement_text(&text);
-            }
-        }
-    }
-
-    fn process_announcement_text(&self, text: &str) {
-        let announcement: Announcement = match serde_json::from_str(text) {
-            Ok(a) => a,
-            Err(e) => {
-                tracing::warn!("Announcements client: malformed message: {e}");
+                if !*already_warned {
+                    tracing::warn!(
+                        "Announcements feed read failed ({reason}); will retry at the normal interval"
+                    );
+                    *already_warned = true;
+                }
                 return;
             }
         };
 
-        if self.is_already_seen(&announcement.id) {
+        if self.never_polled_successfully() {
+            // First successful read of this installation: remember what is
+            // there and notify nothing.
+            let ids: Vec<String> = entries.iter().filter_map(|e| e.id.clone()).collect();
+            self.save_seen_ids(&ids);
             return;
         }
 
-        self.notification_service
-            .notify_announcement(&announcement.title, &announcement.body);
-        self.mark_seen(&announcement.id);
+        // The feed arrives newest first; notify oldest first.
+        let mut seen = self.load_seen_ids();
+        for entry in entries.iter().rev() {
+            let (Some(id), Some(title)) = (entry.id.as_deref(), entry.title.as_deref()) else {
+                continue;
+            };
+            if seen.iter().any(|s| s == id) {
+                continue;
+            }
+            self.notification_service
+                .notify_announcement(title, entry.body.as_deref().unwrap_or_default());
+            seen.push(id.to_string());
+        }
+        self.save_seen_ids(&seen);
     }
 
+    async fn fetch_feed(&self) -> Result<Feed, String> {
+        let response = self
+            .http
+            .get(&self.feed_url)
+            .send()
+            .await
+            .map_err(|e| format!("request failed: {e}"))?;
+        let status = response.status();
+        if !status.is_success() {
+            return Err(format!("unexpected status: {status}"));
+        }
+        response
+            .json::<Feed>()
+            .await
+            .map_err(|e| format!("unreadable feed body: {e}"))
+    }
+
+    fn never_polled_successfully(&self) -> bool {
+        self.db
+            .get_state(SEEN_IDS_STATE_KEY)
+            .ok()
+            .flatten()
+            .is_none()
+    }
+
+    #[cfg(test)]
     fn is_already_seen(&self, id: &str) -> bool {
         self.load_seen_ids().iter().any(|seen| seen == id)
     }
 
+    #[cfg(test)]
     fn mark_seen(&self, id: &str) {
         let mut seen = self.load_seen_ids();
         if seen.iter().any(|s| s == id) {
@@ -209,9 +197,11 @@ impl AnnouncementsClient {
 
 #[cfg(test)]
 mod tests {
+    use super::super::graph_install::stub::{StubCatalogue, StubRoute};
     use super::*;
     use crate::application::notification_service::{GraphFinishOutcome, NotificationService};
     use crate::db::Database;
+    use std::collections::HashMap;
     use std::sync::Mutex;
     use tempfile::tempdir;
 
@@ -220,18 +210,45 @@ mod tests {
         Database::new(&dir.path().join("test.db")).unwrap()
     }
 
-    #[derive(Default, Clone)]
-    struct RecordingNotificationService {
-        announcements: Arc<Mutex<Vec<(String, String)>>>,
+    fn feed_url(stub: &StubCatalogue) -> String {
+        format!("{}/?limit=10", stub.base_url())
     }
 
-    impl RecordingNotificationService {
+    fn routes(pairs: Vec<(&str, StubRoute)>) -> HashMap<String, StubRoute> {
+        pairs
+            .into_iter()
+            .map(|(path, route)| (path.to_string(), route))
+            .collect()
+    }
+
+    fn client(db: Arc<Database>, url: &str) -> (AnnouncementsClient, Arc<RecordingService>) {
+        let notifications = Arc::new(RecordingService::default());
+        let client =
+            AnnouncementsClient::new(db, Arc::clone(&notifications) as Arc<_>).with_feed_url(url);
+        (client, notifications)
+    }
+
+    #[derive(Default)]
+    struct RecordingService {
+        announcements: Mutex<Vec<(String, String)>>,
+    }
+
+    impl RecordingService {
         fn announcement_count(&self) -> usize {
             self.announcements.lock().unwrap().len()
         }
+
+        fn titles(&self) -> Vec<String> {
+            self.announcements
+                .lock()
+                .unwrap()
+                .iter()
+                .map(|(title, _)| title.clone())
+                .collect()
+        }
     }
 
-    impl NotificationService for RecordingNotificationService {
+    impl NotificationService for RecordingService {
         fn notify_task_completed(&self, _t: &str, _s: bool, _e: Option<i32>) {}
         fn notify_task_failed(&self, _t: &str, _e: i32, _m: &str) {}
         fn notify_watcher_triggered(&self, _w: &str, _p: &str, _e: &str) {}
@@ -256,26 +273,173 @@ mod tests {
         }
     }
 
-    #[test]
-    fn announcement_deserialization() {
-        let json = r#"{"id":"ann-001","title":"Test","body":"Hello","published_at":"2026-09-01T12:00:00Z"}"#;
-        let a: Announcement = serde_json::from_str(json).unwrap();
-        assert_eq!(a.id, "ann-001");
-        assert_eq!(a.title, "Test");
-        assert_eq!(a.body, "Hello");
-        assert_eq!(a.published_at, "2026-09-01T12:00:00Z");
+    fn entry(id: &str, title: &str) -> serde_json::Value {
+        serde_json::json!({
+            "id": id,
+            "date": "2026-09-01T12:00:00Z",
+            "title": title,
+            "body": format!("body of {title}"),
+            "type": "tip",
+            "topic": "general",
+        })
+    }
 
-        let missing_id = r#"{"title":"Test","body":"Hello","published_at":"2026-09-01T12:00:00Z"}"#;
-        assert!(serde_json::from_str::<Announcement>(missing_id).is_err());
+    #[test]
+    fn feed_entry_parse_ignores_extras_and_skips_id_or_title_less_entries() {
+        let json = serde_json::json!({
+            "entries": [
+                {"id": "a", "date": "2026-01-01", "title": "A", "body": "x",
+                 "title_es": "A es", "body_es": "x es", "type": "tip",
+                 "topic": "t", "link": "l", "roadmap_id": "r",
+                 "future_field": 42},
+                {"date": "2026-01-02", "title": "NoId", "body": "x"},
+                {"id": "no-title", "date": "2026-01-03", "body": "x"},
+                {"id": "b", "date": "2026-01-04", "title": "B"},
+            ],
+            "total": 4,
+            "hasMore": false,
+            "next_page_token": "zzz",
+        });
+        let feed: Feed = serde_json::from_value(json).expect("feed parses with extras");
+        assert_eq!(feed.entries.len(), 4);
+        assert_eq!(feed.entries[0].id.as_deref(), Some("a"));
+        assert_eq!(feed.entries[0].title.as_deref(), Some("A"));
+        assert!(feed.entries[1].id.is_none());
+        assert!(feed.entries[2].title.is_none());
+        // A missing body defaults to none rather than failing the entry.
+        assert!(feed.entries[3].body.is_none());
+    }
+
+    #[tokio::test]
+    async fn unseen_entries_notify_oldest_first_with_title_and_body() {
+        let stub = StubCatalogue::start(routes(vec![(
+            "/",
+            StubRoute::ok(
+                &serde_json::json!({ "entries": [entry("new", "New"), entry("mid", "Mid"), entry("old", "Old")],
+                    "total": 3, "hasMore": false })
+                .to_string(),
+            ),
+        )]));
+        let db = Arc::new(test_db());
+        let (client, notifications) = client(Arc::clone(&db), &feed_url(&stub));
+        // Pretend an earlier poll already saw the oldest entry.
+        client.save_seen_ids(&["old".to_string()]);
+
+        client.poll_once(&mut false).await;
+
+        assert_eq!(
+            notifications.titles(),
+            vec!["Mid".to_string(), "New".to_string()]
+        );
+        let bodies: Vec<String> = notifications
+            .announcements
+            .lock()
+            .unwrap()
+            .iter()
+            .map(|(_, body)| body.clone())
+            .collect();
+        assert_eq!(
+            bodies,
+            vec!["body of Mid".to_string(), "body of New".to_string()]
+        );
+        assert!(client.is_already_seen("mid"));
+        assert!(client.is_already_seen("new"));
+    }
+
+    #[tokio::test]
+    async fn id_or_title_less_entries_are_skipped_and_the_rest_still_process() {
+        let stub = StubCatalogue::start(routes(vec![(
+            "/",
+            StubRoute::ok(
+                &serde_json::json!({ "entries": [
+                        {"date": "2026-01-02", "title": "NoId", "body": "x"},
+                        {"id": "no-title", "date": "2026-01-03", "body": "x"},
+                        entry("good", "Good"),
+                    ], "total": 3, "hasMore": false })
+                .to_string(),
+            ),
+        )]));
+        let db = Arc::new(test_db());
+        let (client, notifications) = client(Arc::clone(&db), &feed_url(&stub));
+        client.save_seen_ids(&[]);
+
+        client.poll_once(&mut false).await;
+
+        assert_eq!(notifications.titles(), vec!["Good".to_string()]);
+        assert_eq!(notifications.announcement_count(), 1);
+    }
+
+    #[tokio::test]
+    async fn first_successful_read_seeds_seen_ids_without_notifying() {
+        let stub = StubCatalogue::start(routes(vec![(
+            "/",
+            StubRoute::ok(
+                &serde_json::json!({ "entries": [entry("n1", "First"), entry("n2", "Second")],
+                    "total": 2, "hasMore": false })
+                .to_string(),
+            ),
+        )]));
+        let db = Arc::new(test_db());
+        let (client, notifications) = client(Arc::clone(&db), &feed_url(&stub));
+
+        client.poll_once(&mut false).await;
+
+        assert_eq!(notifications.announcement_count(), 0);
+        assert!(client.is_already_seen("n1"));
+        assert!(client.is_already_seen("n2"));
+
+        // The next poll sees nothing new, so it stays silent too.
+        client.poll_once(&mut false).await;
+        assert_eq!(notifications.announcement_count(), 0);
+    }
+
+    #[tokio::test]
+    async fn error_status_and_garbage_body_notify_nothing_and_change_no_ids() {
+        let failing = StubCatalogue::start(routes(vec![(
+            "/",
+            StubRoute {
+                status: 500,
+                headers: Vec::new(),
+                body: b"boom".to_vec(),
+            },
+        )]));
+        let garbage = StubCatalogue::start(routes(vec![("/", StubRoute::ok("this is not json"))]));
+        let db = Arc::new(test_db());
+        let seed = AnnouncementsClient::new(Arc::clone(&db), Arc::new(RecordingService::default()));
+        seed.save_seen_ids(&["old".to_string()]);
+
+        let (bad_status, bad_notifications) = client(Arc::clone(&db), &feed_url(&failing));
+        let mut warned = false;
+        bad_status.poll_once(&mut warned).await;
+        // A second failure stays silent in the log: the flag is already set.
+        bad_status.poll_once(&mut warned).await;
+        assert!(warned);
+
+        let (bad_body, _) = client(Arc::clone(&db), &feed_url(&garbage));
+        bad_body.poll_once(&mut warned).await;
+
+        assert_eq!(bad_notifications.announcement_count(), 0);
+        assert_eq!(seed.load_seen_ids(), vec!["old".to_string()]);
+
+        // The next read at the normal interval works again.
+        let healthy = StubCatalogue::start(routes(vec![(
+            "/",
+            StubRoute::ok(
+                &serde_json::json!({ "entries": [entry("fresh", "Fresh")],
+                    "total": 1, "hasMore": false })
+                .to_string(),
+            ),
+        )]));
+        let (recovered, recovered_notifications) = client(Arc::clone(&db), &feed_url(&healthy));
+        recovered.poll_once(&mut warned).await;
+        assert!(!warned);
+        assert_eq!(recovered_notifications.titles(), vec!["Fresh".to_string()]);
     }
 
     #[test]
     fn seen_ids_persisted_via_db_state() {
         let db = test_db();
-        let client = AnnouncementsClient::new(
-            Arc::new(db),
-            Arc::new(RecordingNotificationService::default()),
-        );
+        let client = AnnouncementsClient::new(Arc::new(db), Arc::new(RecordingService::default()));
 
         client.save_seen_ids(&["id-1".to_string(), "id-2".to_string()]);
 
@@ -299,10 +463,7 @@ mod tests {
     #[test]
     fn save_seen_ids_prunes_oldest_and_keeps_most_recent() {
         let db = test_db();
-        let client = AnnouncementsClient::new(
-            Arc::new(db),
-            Arc::new(RecordingNotificationService::default()),
-        );
+        let client = AnnouncementsClient::new(Arc::new(db), Arc::new(RecordingService::default()));
 
         let ids: Vec<String> = (0..SEEN_IDS_CAP + 10).map(|i| format!("id-{i}")).collect();
         client.save_seen_ids(&ids);
@@ -318,96 +479,53 @@ mod tests {
     #[test]
     fn is_already_seen_returns_false_for_unknown_id() {
         let db = test_db();
-        let client = AnnouncementsClient::new(
-            Arc::new(db),
-            Arc::new(RecordingNotificationService::default()),
-        );
+        let client = AnnouncementsClient::new(Arc::new(db), Arc::new(RecordingService::default()));
         assert!(!client.is_already_seen("unknown-id"));
     }
 
     #[test]
     fn mark_seen_makes_id_seen() {
         let db = test_db();
-        let client = AnnouncementsClient::new(
-            Arc::new(db),
-            Arc::new(RecordingNotificationService::default()),
-        );
+        let client = AnnouncementsClient::new(Arc::new(db), Arc::new(RecordingService::default()));
         client.mark_seen("new-id");
         assert!(client.is_already_seen("new-id"));
     }
 
-    #[test]
-    fn log_disconnect_result_resets_backoff_only_after_a_healthy_session() {
-        let healthy = Ok(());
-        assert_eq!(
-            AnnouncementsClient::log_disconnect_result(&healthy, Duration::from_secs(60)),
-            INITIAL_BACKOFF
-        );
+    #[tokio::test]
+    async fn request_sends_the_canopy_user_agent_and_hits_the_feed_path() {
+        let stub = StubCatalogue::start(routes(vec![(
+            "/",
+            StubRoute::ok(r#"{"entries":[],"total":0,"hasMore":false}"#),
+        )]));
+        let db = Arc::new(test_db());
+        let (client, _) = client(Arc::clone(&db), &feed_url(&stub));
 
-        let failed: Result<(), String> = Err("connect failed: boom".to_string());
-        assert_eq!(
-            AnnouncementsClient::log_disconnect_result(&failed, Duration::from_secs(60)),
-            Duration::from_secs(60)
-        );
+        client.poll_once(&mut false).await;
+
+        let hits = stub.hits();
+        assert_eq!(hits.len(), 1);
+        assert_eq!(hits[0].target, "/?limit=10");
+        let agent = hits[0].user_agent.clone().expect("User-Agent is sent");
+        assert!(agent.starts_with("canopy/"), "{agent}");
     }
 
     #[tokio::test]
-    async fn wait_before_reconnect_reports_cancellation_and_sleep_completion() {
-        let cancelled = CancellationToken::new();
-        cancelled.cancel();
-        assert!(
-            !AnnouncementsClient::wait_before_reconnect(&cancelled, Duration::from_secs(300)).await
-        );
+    async fn announcement_with_duplicate_id_is_not_notified_twice() {
+        let stub = StubCatalogue::start(routes(vec![(
+            "/",
+            StubRoute::ok(
+                &serde_json::json!({ "entries": [entry("dup", "Hello")],
+                    "total": 1, "hasMore": false })
+                .to_string(),
+            ),
+        )]));
+        let db = Arc::new(test_db());
+        let (client, notifications) = client(Arc::clone(&db), &feed_url(&stub));
+        client.save_seen_ids(&[]);
 
-        let live = CancellationToken::new();
-        assert!(AnnouncementsClient::wait_before_reconnect(&live, Duration::ZERO).await);
-    }
+        client.poll_once(&mut false).await;
+        client.poll_once(&mut false).await;
 
-    #[test]
-    fn backoff_delays_double_up_to_cap() {
-        assert_eq!(
-            next_backoff_delay(Duration::from_secs(5)),
-            Duration::from_secs(10)
-        );
-        assert_eq!(
-            next_backoff_delay(Duration::from_secs(10)),
-            Duration::from_secs(20)
-        );
-        assert_eq!(
-            next_backoff_delay(Duration::from_secs(20)),
-            Duration::from_secs(40)
-        );
-        assert_eq!(
-            next_backoff_delay(Duration::from_secs(40)),
-            Duration::from_secs(80)
-        );
-        assert_eq!(
-            next_backoff_delay(Duration::from_secs(80)),
-            Duration::from_secs(160)
-        );
-        assert_eq!(
-            next_backoff_delay(Duration::from_secs(160)),
-            Duration::from_secs(300)
-        );
-        assert_eq!(
-            next_backoff_delay(Duration::from_secs(300)),
-            Duration::from_secs(300)
-        );
-    }
-
-    #[test]
-    fn announcement_with_duplicate_id_is_not_notified_twice() {
-        let db = test_db();
-        let notif = Arc::new(RecordingNotificationService::default());
-        let client = AnnouncementsClient::new(
-            Arc::new(db),
-            Arc::clone(&notif) as Arc<dyn NotificationService>,
-        );
-
-        let json = r#"{"id":"ann-dup","title":"Hello","body":"World","published_at":"2026-09-01T12:00:00Z"}"#;
-        client.process_announcement_text(json);
-        client.process_announcement_text(json);
-
-        assert_eq!(notif.announcement_count(), 1);
+        assert_eq!(notifications.announcement_count(), 1);
     }
 }
