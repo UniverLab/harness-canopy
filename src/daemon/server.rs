@@ -139,6 +139,7 @@ struct HttpBackgroundTasks {
     held_sends: Arc<std::sync::Mutex<crate::scheduler::cron_scheduler::held_sends::HeldTracker>>,
     scheduler_cancel: tokio_util::sync::CancellationToken,
     health_routine_cancel: tokio_util::sync::CancellationToken,
+    live_conversation_sync_cancel: tokio_util::sync::CancellationToken,
     announcements_cancel: Option<tokio_util::sync::CancellationToken>,
 }
 
@@ -197,6 +198,8 @@ fn start_background_tasks(inputs: &BackgroundTaskInputs<'_>) -> HttpBackgroundTa
         inputs.data_dir.to_path_buf(),
     ));
     let health_routine_cancel = health_routine.start();
+    let live_conversation_sync_cancel =
+        crate::sessions::live_conversation_sync::spawn_periodic_sync(Arc::clone(inputs.db));
 
     crate::system::host_metrics_recorder::spawn(
         Arc::clone(inputs.db),
@@ -220,6 +223,7 @@ fn start_background_tasks(inputs: &BackgroundTaskInputs<'_>) -> HttpBackgroundTa
         held_sends,
         scheduler_cancel,
         health_routine_cancel,
+        live_conversation_sync_cancel,
         announcements_cancel,
     }
 }
@@ -361,9 +365,10 @@ async fn await_shutdown<F>(
 }
 
 /// The shutdown sequence, in order: cancel the scheduler, the health
-/// routine and (when it was started) the announcements client; await
-/// watcher stop; terminate this daemon's node processes; remove the PID
-/// file; clear notifications; log stopped.
+/// routine, the live conversation sync and (when it was started) the
+/// announcements client; await watcher stop; terminate this daemon's node
+/// processes; run one final live conversation sync; remove the PID file;
+/// clear notifications; log stopped.
 async fn shutdown_http_server(
     background: HttpBackgroundTasks,
     watcher_engine: Arc<WatcherEngine>,
@@ -371,17 +376,41 @@ async fn shutdown_http_server(
     data_dir: &std::path::Path,
     graph_engine: &Arc<GraphEngine>,
 ) {
+    shutdown_http_server_with_sync(
+        background,
+        watcher_engine,
+        db,
+        data_dir,
+        graph_engine,
+        crate::sessions::live_conversation_sync::sync_live_conversation_ids,
+    )
+    .await;
+}
+
+async fn shutdown_http_server_with_sync(
+    background: HttpBackgroundTasks,
+    watcher_engine: Arc<WatcherEngine>,
+    db: &Arc<Database>,
+    data_dir: &std::path::Path,
+    graph_engine: &Arc<GraphEngine>,
+    sync_fn: impl FnOnce(&Database) + Send + 'static,
+) {
     // CB82: FIRST — before the scheduler/health cancels and before
     // `terminate_all_...` sends SIGTERM — so the engine finalizes in-flight
     // runs as interrupted instead of routing the fail edge of a killed node.
     graph_engine.mark_shutting_down();
     background.scheduler_cancel.cancel();
     background.health_routine_cancel.cancel();
+    background.live_conversation_sync_cancel.cancel();
     if let Some(cancel) = background.announcements_cancel {
         cancel.cancel();
     }
     watcher_engine.stop_all().await;
     terminate_all_running_node_processes_at_shutdown(db).await;
+    let sync_db = Arc::clone(db);
+    if let Err(e) = tokio::task::spawn_blocking(move || sync_fn(&sync_db)).await {
+        tracing::warn!("live conversation sync on shutdown failed: {e}");
+    }
     remove_pid_file(data_dir);
     crate::domain::notification::clear_notifications_on_exit();
     tracing::info!("Daemon stopped");
@@ -1971,6 +2000,99 @@ mod stdio_startup_reconciliation_tests {
         assert!(
             ct.is_cancelled(),
             "the flag is set before the serve loop is cancelled (and thus before shutdown_http_server)"
+        );
+    }
+
+    #[tokio::test]
+    async fn shutdown_http_server_syncs_live_conversation_ids_before_removing_pid_file() {
+        use crate::application::notification_service::DefaultNotificationService;
+
+        let dir = tempdir().unwrap();
+        let db = Arc::new(Database::new(&dir.path().join("shutdown_sync.db")).unwrap());
+        let notif: Arc<dyn NotificationService> = Arc::new(DefaultNotificationService);
+        let executor = Arc::new(Executor::new(Arc::clone(&db), Arc::clone(&notif)));
+        let graph_engine = Arc::new(GraphEngine::new(Arc::clone(&db), Arc::clone(&notif)));
+        let watcher = Arc::new(WatcherEngine::new(
+            Arc::clone(&db),
+            Arc::clone(&executor),
+            Arc::clone(&graph_engine),
+        ));
+
+        let old_id = "11111111-1111-4111-8111-111111111111";
+        let new_id = "22222222-2222-4222-8222-222222222222";
+        let pid = i64::from(std::process::id());
+        db.insert_interactive_session(
+            "sess-live",
+            "live",
+            "claude",
+            "/work",
+            None,
+            Some(pid),
+            "interactive",
+            None,
+        )
+        .unwrap();
+        db.set_session_harness_conversation_id("sess-live", old_id)
+            .unwrap();
+
+        let claude_sessions = dir.path().join("claude-sessions");
+        let claude_projects = dir.path().join("claude-projects");
+        std::fs::create_dir_all(&claude_sessions).unwrap();
+        let project = claude_projects.join("-work");
+        std::fs::create_dir_all(&project).unwrap();
+        std::fs::write(project.join(format!("{new_id}.jsonl")), "{}\n").unwrap();
+        std::fs::write(
+            claude_sessions.join(format!("{pid}.json")),
+            format!(r#"{{"sessionId":"{new_id}"}}"#),
+        )
+        .unwrap();
+
+        write_pid_file(dir.path()).unwrap();
+        let pid_path = dir.path().join("daemon.pid");
+        assert!(pid_path.exists());
+
+        let background = HttpBackgroundTasks {
+            scheduler_notify: Arc::new(tokio::sync::Notify::new()),
+            scheduled_prompt_notify: Arc::new(tokio::sync::Notify::new()),
+            held_sends: Arc::new(std::sync::Mutex::new(
+                crate::scheduler::cron_scheduler::held_sends::HeldTracker::default(),
+            )),
+            scheduler_cancel: tokio_util::sync::CancellationToken::new(),
+            health_routine_cancel: tokio_util::sync::CancellationToken::new(),
+            live_conversation_sync_cancel: tokio_util::sync::CancellationToken::new(),
+            announcements_cancel: None,
+        };
+        let sync_cancel_check = background.live_conversation_sync_cancel.clone();
+        let pid_path_during_sync = pid_path.clone();
+
+        shutdown_http_server_with_sync(
+            background,
+            watcher,
+            &db,
+            dir.path(),
+            &graph_engine,
+            move |sync_db| {
+                assert!(
+                    pid_path_during_sync.exists(),
+                    "final sync must run before removing the pid file"
+                );
+                crate::sessions::live_conversation_sync::sync_live_conversation_ids_in(
+                    sync_db,
+                    Some(&claude_sessions),
+                    Some(&claude_projects),
+                    None,
+                );
+            },
+        )
+        .await;
+
+        assert!(sync_cancel_check.is_cancelled());
+        assert!(!pid_path.exists(), "pid file must be removed after sync");
+        assert_eq!(
+            db.get_session_harness_conversation_id("sess-live")
+                .unwrap()
+                .as_deref(),
+            Some(new_id)
         );
     }
 }

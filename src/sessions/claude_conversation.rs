@@ -178,47 +178,27 @@ pub(crate) fn forget_dead_claude_id(
 }
 
 /// Store the conversation that `pid` reports in `<sessions_dir>/<pid>.json`
-/// on `session_id`, when that id exists on disk, no other non-bridge row
-/// claims it, and the session does not already hold a live id. A dead stored
-/// id is cleared first so the no-overwrite setter can store the new one.
-/// Returns whether an id was stored.
+/// on `session_id`, when that id differs from the stored id, exists on disk,
+/// and no other non-bridge row claims it. A previous stored id is cleared
+/// first so the no-overwrite setter can store the new one. Returns whether an
+/// id was stored.
 fn adopt_pid_conversation(
     db: &Database,
     session_id: &str,
     pid: i64,
     dirs: (Option<&Path>, Option<&Path>),
 ) -> bool {
-    let (sessions_dir, projects_dir) = dirs;
     let current = db
         .get_session_harness_conversation_id(session_id)
         .ok()
         .flatten();
-    if !is_dead_claude_id(current.as_deref()) {
-        return false;
-    }
-    let found = match sessions_dir {
-        Some(dir) => discover_conversation_by_pid_in(dir, pid),
-        None => discover_conversation_by_pid(pid),
-    };
-    let Some(id) = found else {
-        return false;
-    };
-    let exists = match projects_dir {
-        Some(dir) => claude_conversation_exists_in(dir, &id),
-        None => claude_conversation_exists(&id),
-    };
-    if !exists {
-        return false;
-    }
-    let claimed = db
-        .list_claimed_harness_conversation_ids()
-        .unwrap_or_default();
-    if claimed.contains(&id) {
-        return false;
-    }
-    let _ = db.clear_session_harness_conversation_id(session_id);
-    db.set_session_harness_conversation_id(session_id, &id)
-        .is_ok()
+    crate::sessions::live_conversation_sync::sync_claude_session_by_pid(
+        db,
+        session_id,
+        current.as_deref(),
+        pid,
+        dirs,
+    )
 }
 
 /// Learn the conversation a Claude session picked in Claude's own picker:
@@ -241,7 +221,11 @@ pub fn record_picked_conversation(
                 .get_session_harness_conversation_id(&session_id)
                 .ok()
                 .flatten();
-            if !is_dead_claude_id(current.as_deref()) {
+            let is_dead = match projects_dir.as_deref() {
+                Some(dir) => is_dead_claude_id_in(dir, current.as_deref()),
+                None => is_dead_claude_id(current.as_deref()),
+            };
+            if !is_dead {
                 return;
             }
             let dirs = (sessions_dir.as_deref(), projects_dir.as_deref());
@@ -257,8 +241,8 @@ pub fn record_picked_conversation(
 }
 
 /// Startup repair: every live, active Claude session whose stored id is dead
-/// adopts the conversation its pid file now names, when that one exists and
-/// is unclaimed.
+/// or differs from what its pid file names adopts the conversation its pid
+/// file now names, when that one exists and is unclaimed.
 pub fn repair_live_claude_sessions(
     db: &Database,
     sessions_dir: Option<&Path>,
@@ -277,9 +261,13 @@ pub fn repair_live_claude_sessions(
         else {
             continue;
         };
-        if is_dead_claude_id(session.harness_conversation_id.as_deref()) {
-            adopt_pid_conversation(db, &session.id, pid, (sessions_dir, projects_dir));
-        }
+        crate::sessions::live_conversation_sync::sync_claude_session_by_pid(
+            db,
+            &session.id,
+            session.harness_conversation_id.as_deref(),
+            pid,
+            (sessions_dir, projects_dir),
+        );
     }
 }
 
@@ -578,6 +566,37 @@ mod tests {
                 .expect("read")
                 .as_deref(),
             Some(ID_A)
+        );
+    }
+
+    #[test]
+    fn repair_live_claude_sessions_adopts_differing_live_id() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let db = open_db(dir.path());
+        let sessions = tempfile::tempdir().expect("sessions");
+        let projects = tempfile::tempdir().expect("projects");
+        let project = projects.path().join("-work");
+        std::fs::create_dir_all(&project).expect("project");
+        std::fs::write(project.join(format!("{ID_A}.jsonl")), "{}\n").expect("a");
+        std::fs::write(project.join(format!("{ID_B}.jsonl")), "{}\n").expect("b");
+
+        let pid = i64::from(std::process::id());
+        insert_claude(&db, "sess-live", Some(pid));
+        db.set_session_harness_conversation_id("sess-live", ID_A)
+            .expect("store initial live id");
+        write_pid_file(
+            sessions.path(),
+            pid,
+            &format!(r#"{{"sessionId":"{ID_B}"}}"#),
+        );
+
+        repair_live_claude_sessions(&db, Some(sessions.path()), Some(projects.path()));
+
+        assert_eq!(
+            db.get_session_harness_conversation_id("sess-live")
+                .expect("read")
+                .as_deref(),
+            Some(ID_B)
         );
     }
 }
