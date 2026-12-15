@@ -32,7 +32,9 @@ mod whimsg;
 pub(crate) use ui::truncate_str_keep_tail;
 // The daemon resumes sessions on its own (see `crate::sessions::resume`), so
 // the resume-args builder is re-exported for that one non-TUI consumer.
+#[cfg(test)]
 pub(crate) use app::session_resume::build_resumed_session_args;
+pub(crate) use app::session_resume::build_session_resume_args;
 // CH3: the graph engine enqueues interactive hook messages with a canonical
 // promptbuilder-equivalent state — the builder types live here, so they are
 // re-exported for that one non-TUI consumer rather than making `app` public.

@@ -13,9 +13,10 @@ use crate::db::Database;
 use crate::domain::canopy_config::CanopyConfig;
 use crate::domain::models::Cli;
 use crate::sessions::antigravity_conversation;
+use crate::sessions::claude_conversation::{forget_dead_claude_id, is_dead_claude_id};
 use crate::sessions::muse_conversation::record_fresh_conversation;
 use crate::sessions::{HubSession, SessionHub, SessionKind, SpawnRequest};
-use crate::tui::build_resumed_session_args;
+use crate::tui::build_session_resume_args;
 
 use std::sync::Arc;
 
@@ -28,6 +29,7 @@ pub fn reconcile_at_startup(hub: &SessionHub, data_dir: &Path) {
     let current_boot_id = crate::system::boot_id();
     let canopy_config = CanopyConfig::load(data_dir);
     resume_agent_sessions(hub, &canopy_config, current_boot_id.as_deref());
+    crate::sessions::claude_conversation::repair_live_claude_sessions(hub.db(), None, None);
     resume_terminal_sessions(hub);
 }
 
@@ -258,13 +260,16 @@ fn resume_interactive_session(
 /// over. Errors when no process started at all.
 pub(crate) fn resume_recorded_session(
     hub: &SessionHub,
-    session: &InteractiveSession,
+    recorded: &InteractiveSession,
     canopy_config: &CanopyConfig,
     current_boot_id: Option<&str>,
 ) -> anyhow::Result<()> {
+    let forgotten = forget_dead_claude_id(hub.db(), recorded);
+    let session = forgotten.as_ref().unwrap_or(recorded);
     let cli = Cli::from_str(&session.cli);
     let cli_config = canopy_config.get_cli(cli.as_str());
-    let resume_args = build_resumed_session_args(
+    let resume_args = build_session_resume_args(
+        &session.cli,
         session.args.as_deref(),
         cli_config.and_then(|config| config.interactive_args.as_deref()),
         last_resort_fallback(&cli, cli_config),
@@ -371,10 +376,7 @@ fn note_resumed_claude_conversation(
     claude_dir_override: Option<std::path::PathBuf>,
 ) -> Arc<HubSession> {
     let fresh_claude_relaunch = Cli::from_str(&session.cli).as_str() == "claude"
-        && session
-            .harness_conversation_id
-            .as_deref()
-            .is_none_or(|id| id.trim().is_empty());
+        && is_dead_claude_id(session.harness_conversation_id.as_deref());
     if fresh_claude_relaunch {
         record_fresh_harness_conversation(hub, session, since, agent.pid, claude_dir_override);
     }
@@ -418,11 +420,12 @@ fn record_fresh_harness_conversation(
         }
         "claude" => {
             let _ = hub.db().clear_session_harness_conversation_id(&session.id);
-            crate::sessions::claude_conversation::record_fresh_conversation(
+            crate::sessions::claude_conversation::record_picked_conversation(
                 hub.db().clone(),
                 session.id.clone(),
                 pid,
                 claude_dir_override,
+                None,
             );
         }
         _ => {}

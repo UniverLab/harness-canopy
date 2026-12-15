@@ -12,13 +12,20 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Duration;
 
+use crate::db::session::InteractiveSession;
 use crate::db::Database;
+use crate::domain::models::Cli;
 
 /// How many times the background recorder polls for the session file before
 /// giving up (60 * 500 ms = 30 s).
 const DISCOVER_ATTEMPTS: u32 = 60;
 /// Delay between two discovery polls.
 const DISCOVER_DELAY: Duration = Duration::from_millis(500);
+/// Polls made when Claude's own picker chooses a conversation for a
+/// relaunched session: 900 * 2 s = 30 minutes.
+const PICK_ATTEMPTS: u32 = 900;
+/// Delay between two picker polls.
+const PICK_DELAY: Duration = Duration::from_secs(2);
 
 #[derive(serde::Deserialize)]
 struct ClaudeSessionFile {
@@ -101,6 +108,179 @@ fn record_unclaimed_conversation_id(db: &Database, session_id: &str, id: &str) {
         return;
     }
     let _ = db.set_session_harness_conversation_id(session_id, id);
+}
+
+/// Whether Claude has a conversation `id` on disk: a `<id>.jsonl` directly
+/// inside any project directory of `$HOME/.claude/projects`.
+pub fn claude_conversation_exists(id: &str) -> bool {
+    match dirs::home_dir() {
+        Some(home) => claude_conversation_exists_in(&home.join(".claude").join("projects"), id),
+        None => false,
+    }
+}
+
+/// [`claude_conversation_exists`] against an injectable projects dir. False
+/// for an empty id, an id that is not a UUID, or a missing directory.
+pub fn claude_conversation_exists_in(projects_dir: &Path, id: &str) -> bool {
+    let id = id.trim();
+    if id.is_empty() || uuid::Uuid::parse_str(id).is_err() {
+        return false;
+    }
+    let file = format!("{id}.jsonl");
+    let Ok(entries) = std::fs::read_dir(projects_dir) else {
+        return false;
+    };
+    entries
+        .flatten()
+        .any(|entry| entry.path().join(&file).is_file())
+}
+
+/// A stored Claude conversation id is dead when it is absent, blank, or no
+/// longer names a conversation on disk. A dead id is never resumed.
+pub fn is_dead_claude_id(id: Option<&str>) -> bool {
+    match dirs::home_dir() {
+        Some(home) => is_dead_claude_id_in(&home.join(".claude").join("projects"), id),
+        None => true,
+    }
+}
+
+/// [`is_dead_claude_id`] against an injectable projects dir.
+pub fn is_dead_claude_id_in(projects_dir: &Path, id: Option<&str>) -> bool {
+    match id.map(str::trim) {
+        None | Some("") => true,
+        Some(id) => !claude_conversation_exists_in(projects_dir, id),
+    }
+}
+
+/// A Claude session whose stored conversation id is dead (absent or not on
+/// disk) is relaunched into Claude's picker: the stale id is cleared from the
+/// row and from the copy the relaunch carries, so the spawn never re-stores
+/// it. Returns the id-less copy, or `None` when nothing was dead.
+pub(crate) fn forget_dead_claude_id(
+    db: &Database,
+    session: &InteractiveSession,
+) -> Option<InteractiveSession> {
+    if Cli::from_str(&session.cli).as_str() != "claude"
+        || !is_dead_claude_id(session.harness_conversation_id.as_deref())
+    {
+        return None;
+    }
+    tracing::warn!(
+        "Claude session '{}' has a dead conversation id '{}': clearing it and reopening Claude's conversation picker",
+        session.name,
+        session.harness_conversation_id.as_deref().unwrap_or(""),
+    );
+    let _ = db.clear_session_harness_conversation_id(&session.id);
+    Some(InteractiveSession {
+        harness_conversation_id: None,
+        ..session.clone()
+    })
+}
+
+/// Store the conversation that `pid` reports in `<sessions_dir>/<pid>.json`
+/// on `session_id`, when that id exists on disk, no other non-bridge row
+/// claims it, and the session does not already hold a live id. A dead stored
+/// id is cleared first so the no-overwrite setter can store the new one.
+/// Returns whether an id was stored.
+fn adopt_pid_conversation(
+    db: &Database,
+    session_id: &str,
+    pid: i64,
+    dirs: (Option<&Path>, Option<&Path>),
+) -> bool {
+    let (sessions_dir, projects_dir) = dirs;
+    let current = db
+        .get_session_harness_conversation_id(session_id)
+        .ok()
+        .flatten();
+    if !is_dead_claude_id(current.as_deref()) {
+        return false;
+    }
+    let found = match sessions_dir {
+        Some(dir) => discover_conversation_by_pid_in(dir, pid),
+        None => discover_conversation_by_pid(pid),
+    };
+    let Some(id) = found else {
+        return false;
+    };
+    let exists = match projects_dir {
+        Some(dir) => claude_conversation_exists_in(dir, &id),
+        None => claude_conversation_exists(&id),
+    };
+    if !exists {
+        return false;
+    }
+    let claimed = db
+        .list_claimed_harness_conversation_ids()
+        .unwrap_or_default();
+    if claimed.contains(&id) {
+        return false;
+    }
+    let _ = db.clear_session_harness_conversation_id(session_id);
+    db.set_session_harness_conversation_id(session_id, &id)
+        .is_ok()
+}
+
+/// Learn the conversation a Claude session picked in Claude's own picker:
+/// poll every 2 s for up to 30 minutes on a background thread, and store the
+/// first existing, unclaimed id that `pid` reports. Stops without storing
+/// once the pid is gone, or as soon as the session holds a live id.
+pub fn record_picked_conversation(
+    db: Arc<Database>,
+    session_id: String,
+    pid: Option<i64>,
+    sessions_dir: Option<PathBuf>,
+    projects_dir: Option<PathBuf>,
+) {
+    std::thread::spawn(move || {
+        let Some(pid) = pid.filter(|pid| *pid > 0) else {
+            return;
+        };
+        for _ in 0..PICK_ATTEMPTS {
+            let current = db
+                .get_session_harness_conversation_id(&session_id)
+                .ok()
+                .flatten();
+            if !is_dead_claude_id(current.as_deref()) {
+                return;
+            }
+            let dirs = (sessions_dir.as_deref(), projects_dir.as_deref());
+            if adopt_pid_conversation(&db, &session_id, pid, dirs) {
+                return;
+            }
+            if !crate::system::process_is_alive(pid) {
+                return;
+            }
+            std::thread::sleep(PICK_DELAY);
+        }
+    });
+}
+
+/// Startup repair: every live, active Claude session whose stored id is dead
+/// adopts the conversation its pid file now names, when that one exists and
+/// is unclaimed.
+pub fn repair_live_claude_sessions(
+    db: &Database,
+    sessions_dir: Option<&Path>,
+    projects_dir: Option<&Path>,
+) {
+    let Ok(sessions) = db.get_active_sessions() else {
+        return;
+    };
+    for session in sessions {
+        if crate::domain::models::Cli::from_str(&session.cli).as_str() != "claude" {
+            continue;
+        }
+        let Some(pid) = session
+            .pid
+            .filter(|pid| crate::system::process_is_alive(*pid))
+        else {
+            continue;
+        };
+        if is_dead_claude_id(session.harness_conversation_id.as_deref()) {
+            adopt_pid_conversation(db, &session.id, pid, (sessions_dir, projects_dir));
+        }
+    }
 }
 
 #[cfg(test)]
@@ -190,6 +370,214 @@ mod tests {
                 .expect("read")
                 .as_deref(),
             Some("conv-first")
+        );
+    }
+
+    const ID_A: &str = "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa";
+    const ID_B: &str = "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb";
+
+    /// A projects dir holding `<id>.jsonl` inside one project subdirectory.
+    fn projects_with(id: &str) -> tempfile::TempDir {
+        let dir = tempfile::tempdir().expect("projects");
+        let project = dir.path().join("-work-demo");
+        std::fs::create_dir_all(&project).expect("project dir");
+        std::fs::write(project.join(format!("{id}.jsonl")), "{}\n").expect("jsonl");
+        dir
+    }
+
+    fn open_db(dir: &Path) -> Arc<Database> {
+        Arc::new(Database::new(&dir.join("test.db")).expect("db"))
+    }
+
+    fn insert_claude(db: &Database, id: &str, pid: Option<i64>) {
+        db.insert_interactive_session(id, id, "claude", "/work", None, pid, "interactive", None)
+            .expect("insert");
+    }
+
+    #[test]
+    fn exists_in_finds_a_conversation_in_a_second_project_dir() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        std::fs::create_dir_all(dir.path().join("-first")).expect("first");
+        let second = dir.path().join("-second");
+        std::fs::create_dir_all(&second).expect("second");
+        std::fs::write(second.join(format!("{ID_A}.jsonl")), "{}\n").expect("jsonl");
+        assert!(claude_conversation_exists_in(dir.path(), ID_A));
+    }
+
+    #[test]
+    fn exists_in_rejects_missing_empty_non_uuid_and_missing_dir() {
+        let projects = projects_with(ID_A);
+        assert!(!claude_conversation_exists_in(projects.path(), ID_B));
+        assert!(!claude_conversation_exists_in(projects.path(), ""));
+        assert!(!claude_conversation_exists_in(projects.path(), "hello"));
+        let gone = projects.path().join("no-such-dir");
+        assert!(!claude_conversation_exists_in(&gone, ID_A));
+    }
+
+    #[test]
+    fn dead_id_covers_absent_blank_and_unknown_ids() {
+        assert!(is_dead_claude_id(None));
+        assert!(is_dead_claude_id(Some("  ")));
+        assert!(is_dead_claude_id(Some(ID_B)));
+    }
+
+    #[test]
+    fn dead_id_in_distinguishes_a_live_conversation_from_a_dead_one() {
+        let projects = projects_with(ID_A);
+        assert!(!is_dead_claude_id_in(projects.path(), Some(ID_A)));
+        assert!(is_dead_claude_id_in(projects.path(), Some(ID_B)));
+        assert!(is_dead_claude_id_in(projects.path(), None));
+        assert!(is_dead_claude_id_in(projects.path(), Some("  ")));
+        assert!(is_dead_claude_id_in(projects.path(), Some("not-a-uuid")));
+    }
+
+    #[test]
+    fn adopt_stores_the_pid_conversation_when_it_exists() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let db = open_db(dir.path());
+        insert_claude(&db, "sess-a", None);
+        let sessions = tempfile::tempdir().expect("sessions");
+        let projects = projects_with(ID_A);
+        write_pid_file(
+            sessions.path(),
+            4001,
+            &format!(r#"{{"sessionId":"{ID_A}"}}"#),
+        );
+        let stored = adopt_pid_conversation(
+            &db,
+            "sess-a",
+            4001,
+            (Some(sessions.path()), Some(projects.path())),
+        );
+        assert!(stored);
+        assert_eq!(
+            db.get_session_harness_conversation_id("sess-a")
+                .expect("read")
+                .as_deref(),
+            Some(ID_A)
+        );
+    }
+
+    #[test]
+    fn adopt_ignores_an_id_missing_on_disk() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let db = open_db(dir.path());
+        insert_claude(&db, "sess-a", None);
+        let sessions = tempfile::tempdir().expect("sessions");
+        let projects = projects_with(ID_B);
+        write_pid_file(
+            sessions.path(),
+            4002,
+            &format!(r#"{{"sessionId":"{ID_A}"}}"#),
+        );
+        let stored = adopt_pid_conversation(
+            &db,
+            "sess-a",
+            4002,
+            (Some(sessions.path()), Some(projects.path())),
+        );
+        assert!(!stored);
+        assert_eq!(
+            db.get_session_harness_conversation_id("sess-a")
+                .expect("read"),
+            None
+        );
+    }
+
+    #[test]
+    fn adopt_ignores_an_id_claimed_by_another_session() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let db = open_db(dir.path());
+        insert_claude(&db, "sess-owner", None);
+        db.set_session_harness_conversation_id("sess-owner", ID_A)
+            .expect("claim");
+        insert_claude(&db, "sess-a", None);
+        let sessions = tempfile::tempdir().expect("sessions");
+        let projects = projects_with(ID_A);
+        write_pid_file(
+            sessions.path(),
+            4003,
+            &format!(r#"{{"sessionId":"{ID_A}"}}"#),
+        );
+        let stored = adopt_pid_conversation(
+            &db,
+            "sess-a",
+            4003,
+            (Some(sessions.path()), Some(projects.path())),
+        );
+        assert!(!stored);
+        assert_eq!(
+            db.get_session_harness_conversation_id("sess-a")
+                .expect("read"),
+            None
+        );
+    }
+
+    #[test]
+    fn two_claude_sessions_in_one_workdir_keep_their_own_ids() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let db = open_db(dir.path());
+        insert_claude(&db, "sess-a", None);
+        insert_claude(&db, "sess-b", None);
+        let sessions = tempfile::tempdir().expect("sessions");
+        let projects = tempfile::tempdir().expect("projects");
+        let project = projects.path().join("-work");
+        std::fs::create_dir_all(&project).expect("project");
+        std::fs::write(project.join(format!("{ID_A}.jsonl")), "{}\n").expect("a");
+        std::fs::write(project.join(format!("{ID_B}.jsonl")), "{}\n").expect("b");
+        write_pid_file(
+            sessions.path(),
+            5001,
+            &format!(r#"{{"sessionId":"{ID_A}"}}"#),
+        );
+        write_pid_file(
+            sessions.path(),
+            5002,
+            &format!(r#"{{"sessionId":"{ID_B}"}}"#),
+        );
+        let dirs = (Some(sessions.path()), Some(projects.path()));
+        assert!(adopt_pid_conversation(&db, "sess-a", 5001, dirs));
+        assert!(adopt_pid_conversation(&db, "sess-b", 5002, dirs));
+        assert_eq!(
+            db.get_session_harness_conversation_id("sess-a")
+                .expect("read")
+                .as_deref(),
+            Some(ID_A)
+        );
+        assert_eq!(
+            db.get_session_harness_conversation_id("sess-b")
+                .expect("read")
+                .as_deref(),
+            Some(ID_B)
+        );
+    }
+
+    #[test]
+    fn picker_recorder_stores_the_chosen_conversation() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let db = open_db(dir.path());
+        insert_claude(&db, "sess-p", None);
+        let sessions = tempfile::tempdir().expect("sessions");
+        let projects = projects_with(ID_A);
+        let pid = i64::from(std::process::id());
+        write_pid_file(
+            sessions.path(),
+            pid,
+            &format!(r#"{{"sessionId":"{ID_A}"}}"#),
+        );
+        record_picked_conversation(
+            Arc::clone(&db),
+            "sess-p".to_string(),
+            Some(pid),
+            Some(sessions.path().to_path_buf()),
+            Some(projects.path().to_path_buf()),
+        );
+        std::thread::sleep(Duration::from_millis(1200));
+        assert_eq!(
+            db.get_session_harness_conversation_id("sess-p")
+                .expect("read")
+                .as_deref(),
+            Some(ID_A)
         );
     }
 }

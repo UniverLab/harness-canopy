@@ -1,4 +1,5 @@
 use super::*;
+use crate::tui::build_resumed_session_args;
 
 fn idless_session(cli: &str) -> InteractiveSession {
     InteractiveSession {
@@ -258,7 +259,7 @@ fn insert_claude_session(db: &Database, id: &str, work: &std::path::Path, args: 
 }
 
 #[test]
-fn two_idless_claude_sessions_in_one_workdir_relaunch_fresh_without_resume() {
+fn two_idless_claude_sessions_in_one_workdir_reopen_the_picker_once_each() {
     let dir = tempfile::tempdir().expect("tempdir");
     let work = dir.path().join("work");
     std::fs::create_dir_all(&work).expect("workdir");
@@ -321,9 +322,10 @@ fn two_idless_claude_sessions_in_one_workdir_relaunch_fresh_without_resume() {
         std::thread::sleep(std::time::Duration::from_millis(50));
     };
     for line in logged.lines() {
-        assert!(
-            !line.split_whitespace().any(|t| t == "--resume"),
-            "id-less claude relaunch must never pass bare --resume: {line}"
+        assert_eq!(
+            line.split_whitespace().filter(|t| *t == "--resume").count(),
+            1,
+            "id-less claude relaunch reopens the picker with one bare --resume: {line}"
         );
         assert_eq!(
             line.matches("--dangerously-skip-permissions").count(),
@@ -336,7 +338,7 @@ fn two_idless_claude_sessions_in_one_workdir_relaunch_fresh_without_resume() {
 }
 
 #[test]
-fn claude_relaunch_records_id_only_when_missing() {
+fn claude_relaunch_never_records_an_id_missing_on_disk() {
     let dir = tempfile::tempdir().expect("tempdir");
     let work = dir.path().join("work");
     std::fs::create_dir_all(&work).expect("workdir");
@@ -401,29 +403,146 @@ fn claude_relaunch_records_id_only_when_missing() {
     )
     .expect("write known pid file");
 
-    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
-    loop {
-        if db
-            .get_session_harness_conversation_id("claude-fresh")
+    // The pid file names a conversation that does not exist on disk, so the
+    // picker recorder must not store it: a relaunch only keeps ids Claude has.
+    std::thread::sleep(std::time::Duration::from_millis(1500));
+    assert_eq!(
+        db.get_session_harness_conversation_id("claude-fresh")
             .expect("read fresh id")
-            .as_deref()
-            == Some(discovered_id)
-        {
-            break;
-        }
-        assert!(
-            std::time::Instant::now() < deadline,
-            "id-less claude relaunch must record its pid-file conversation id"
-        );
-        std::thread::sleep(std::time::Duration::from_millis(150));
-    }
+            .as_deref(),
+        None,
+        "an id missing on disk ({discovered_id}) must not be recorded"
+    );
+    // The known id is not on disk here, so it is dead: relaunch clears it
+    // and the unknown pid-file id is not recorded in its place either.
     assert_eq!(
         db.get_session_harness_conversation_id("claude-known")
             .expect("read known id")
             .as_deref(),
-        Some(existing_id),
-        "known claude id must remain untouched"
+        None,
+        "a dead known claude id is cleared and nothing missing on disk is stored"
     );
     let _ = hub.kill("claude-fresh");
     let _ = hub.kill("claude-known");
+}
+
+#[test]
+fn dead_claude_id_is_cleared_and_relaunch_carries_no_id() {
+    let dir = tempfile::tempdir().expect("db dir");
+    let db = Database::new(&dir.path().join("test.db")).expect("db");
+    db.insert_interactive_session(
+        "sess-dead",
+        "dead",
+        "claude",
+        "/work",
+        Some("--chat"),
+        None,
+        "interactive",
+        None,
+    )
+    .expect("insert");
+    db.set_session_harness_conversation_id("sess-dead", "0badc0de-0000-4000-8000-000000000000")
+        .expect("store dead id");
+    let recorded = db
+        .get_interactive_session("sess-dead")
+        .expect("read")
+        .expect("row");
+    let copy = forget_dead_claude_id(&db, &recorded).expect("dead id is forgotten");
+    assert_eq!(copy.harness_conversation_id, None);
+    assert_eq!(
+        db.get_session_harness_conversation_id("sess-dead")
+            .expect("read"),
+        None,
+        "the stored dead id is cleared"
+    );
+}
+
+#[test]
+fn dead_stored_id_is_cleared_and_picker_relaunched_through_resume() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let work = dir.path().join("work");
+    std::fs::create_dir_all(&work).expect("workdir");
+    let args_log = dir.path().join("argv.log");
+    let stub = dir.path().join("stub-claude");
+    write_stub_script(
+        &stub,
+        &format!(
+            "#!/bin/sh\nprintf '%s\\n' \"$*\" >> '{}'\nsleep 30\n",
+            args_log.display()
+        ),
+    );
+
+    let db = Arc::new(Database::new(&dir.path().join("test.db")).expect("db"));
+    std::fs::write(
+        dir.path().join("config.toml"),
+        "[[clis]]\nname = \"claude\"\nbinary = \"true\"\nresume_args = \"--resume\"\nsession_resume_cmd = \"--resume\"\nyolo_flag = \"--dangerously-skip-permissions\"\n",
+    )
+    .expect("write config");
+    let config = CanopyConfig::load(dir.path());
+
+    let dead = "0badc0de-0000-4000-8000-000000000000";
+    insert_claude_session(
+        &db,
+        "claude-dead",
+        &work,
+        Some(&format!(
+            "--chat --resume {dead} --dangerously-skip-permissions"
+        )),
+    );
+    db.set_session_harness_conversation_id("claude-dead", dead)
+        .expect("store dead id");
+
+    let hub = SessionHub::new(Arc::clone(&db), "test-host".to_string());
+    hub.set_command_override(&stub.to_string_lossy());
+    resume_agent_sessions(&hub, &config, None);
+
+    assert!(
+        hub.get("claude-dead").is_some(),
+        "dead-id claude must resume"
+    );
+    assert_eq!(
+        db.get_session_harness_conversation_id("claude-dead")
+            .expect("read"),
+        None,
+        "the resume path clears the stored dead id"
+    );
+
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+    let logged = loop {
+        let body = std::fs::read_to_string(&args_log).unwrap_or_default();
+        if body.lines().next().is_some() {
+            break body;
+        }
+        assert!(
+            std::time::Instant::now() < deadline,
+            "stub argv log incomplete: {body}"
+        );
+        std::thread::sleep(std::time::Duration::from_millis(50));
+    };
+    let line = logged.lines().next().expect("one argv line");
+    assert!(!line.contains(dead), "dead id must never relaunch: {line}");
+    assert_eq!(
+        line.split_whitespace().filter(|t| *t == "--resume").count(),
+        1,
+        "dead-id relaunch reopens the picker with one bare --resume: {line}"
+    );
+    assert_eq!(
+        line.matches("--dangerously-skip-permissions").count(),
+        1,
+        "yolo flag must appear once: {line}"
+    );
+    let _ = hub.kill("claude-dead");
+}
+
+#[test]
+fn live_or_non_claude_ids_are_left_alone() {
+    let dir = tempfile::tempdir().expect("db dir");
+    let db = Database::new(&dir.path().join("test.db")).expect("db");
+    let muse = InteractiveSession {
+        harness_conversation_id: Some("uuid-muse".to_string()),
+        ..idless_session("muse")
+    };
+    assert!(forget_dead_claude_id(&db, &muse).is_none());
+    let claude_idless = idless_session("claude");
+    assert!(forget_dead_claude_id(&db, &claude_idless).is_some());
 }

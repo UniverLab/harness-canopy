@@ -368,7 +368,8 @@ impl NewAgentDialog {
         // command line the same way auto-resume does (decision 8), so its
         // original flags survive and resume args are never duplicated.
         if let Some(session) = self.selected_resume_session.as_ref() {
-            return crate::tui::app::session_resume::build_resumed_session_args(
+            return crate::tui::app::session_resume::build_session_resume_args(
+                &session.cli,
                 session.args.as_deref(),
                 inter.as_deref(),
                 fallback_resume_args,

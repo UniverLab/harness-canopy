@@ -79,7 +79,9 @@ pub mod terminal_search;
 pub mod types;
 pub mod utils;
 
+#[cfg(test)]
 pub(crate) use session_resume::build_resumed_session_args;
+pub(crate) use session_resume::build_session_resume_args;
 pub(crate) use slow_fingerprint::SlowFingerprint;
 pub use terminal_search::TerminalSearch;
 pub(crate) use types::ContextTransferSource;

@@ -238,6 +238,95 @@ pub(crate) fn build_resumed_session_args(
     finish(base_args.as_deref(), yolo_flag, had_yolo)
 }
 
+/// The resume args for any session: a Claude session whose stored id is dead
+/// (absent or not on disk) relaunches with the bare resume flag, which opens
+/// Claude's conversation picker for its workdir. Every other session keeps
+/// [`build_resumed_session_args`] exactly.
+pub(crate) fn build_session_resume_args(
+    cli: &str,
+    original_args: Option<&str>,
+    interactive_args: Option<&str>,
+    resume_args: Option<&str>,
+    session_resume_cmd: Option<&str>,
+    yolo_flag: Option<&str>,
+    harness_conversation_id: Option<&str>,
+) -> Option<String> {
+    let dead_claude = crate::domain::models::Cli::from_str(cli).as_str() == "claude"
+        && crate::sessions::claude_conversation::is_dead_claude_id(harness_conversation_id);
+    if dead_claude {
+        return build_dead_claude_args(
+            original_args,
+            interactive_args,
+            resume_args,
+            session_resume_cmd,
+            yolo_flag,
+        );
+    }
+    build_resumed_session_args(
+        original_args,
+        interactive_args,
+        resume_args,
+        session_resume_cmd,
+        yolo_flag,
+        harness_conversation_id,
+    )
+}
+
+/// The launch line of a Claude session with a dead conversation id: the
+/// original args with any resume fragment (the resume command token and the
+/// value that follows it) removed, then the bare resume flag, then the yolo
+/// flag once when the session had it. Never carries a conversation id.
+pub(crate) fn build_dead_claude_args(
+    original_args: Option<&str>,
+    interactive_args: Option<&str>,
+    resume_args: Option<&str>,
+    session_resume_cmd: Option<&str>,
+    yolo_flag: Option<&str>,
+) -> Option<String> {
+    let original_args = original_args.map(str::trim).filter(|args| !args.is_empty());
+    let inter_args = interactive_args
+        .map(str::trim)
+        .filter(|args| !args.is_empty());
+    let resume_args = resume_args.map(str::trim).filter(|args| !args.is_empty());
+    let session_resume_cmd = session_resume_cmd
+        .map(str::trim)
+        .filter(|args| !args.is_empty());
+    let had_yolo = yolo_flag
+        .is_some_and(|flag| original_args.is_some_and(|args| args_contain_sequence(args, flag)));
+
+    let mut base = original_args.or(inter_args).map(str::to_string);
+    for fragment in [resume_args, session_resume_cmd].into_iter().flatten() {
+        base = base.map(|args| strip_resume_fragment(&args, fragment));
+    }
+    let base_args = join_args(base.as_deref(), resume_args);
+    finish(base_args.as_deref(), yolo_flag, had_yolo)
+}
+
+/// Remove every occurrence of `sequence` together with the single value
+/// token that follows it, when that token is not a flag. A stale
+/// `--resume <dead id>` therefore leaves no id behind.
+fn strip_resume_fragment(args: &str, sequence: &str) -> String {
+    let wanted: Vec<&str> = sequence.split_whitespace().collect();
+    if wanted.is_empty() {
+        return args.trim().to_string();
+    }
+    let tokens: Vec<&str> = args.split_whitespace().collect();
+    let mut kept = Vec::new();
+    let mut at = 0;
+    while at < tokens.len() {
+        if tokens[at..].starts_with(&wanted) {
+            at += wanted.len();
+            if tokens.get(at).is_some_and(|next| !next.starts_with('-')) {
+                at += 1;
+            }
+        } else {
+            kept.push(tokens[at]);
+            at += 1;
+        }
+    }
+    kept.join(" ")
+}
+
 /// Append the yolo flag when the original args carried it, then collapse
 /// repeated flags so a relaunched command line is stable under relaunch:
 /// every whole-token flag appears once, in first-occurrence order.
@@ -549,5 +638,81 @@ mod resume_picker_tests {
 
         picker.move_selection(true, 6);
         assert_eq!(picker.selected().map(|s| s.id.as_str()), Some("s1"));
+    }
+
+    // ── dead Claude conversation ids ─────────────────────────────
+
+    const YOLO: &str = "--dangerously-skip-permissions";
+
+    fn dead_claude(original: Option<&str>) -> Option<String> {
+        build_dead_claude_args(
+            original,
+            Some("--chat"),
+            Some("--resume"),
+            Some("--resume"),
+            Some(YOLO),
+        )
+    }
+
+    #[test]
+    fn dead_claude_relaunch_resumes_the_picker_once_with_yolo_once() {
+        let args = dead_claude(Some("--chat --dangerously-skip-permissions")).unwrap();
+        assert_eq!(args, "--chat --dangerously-skip-permissions --resume");
+        assert_eq!(args.matches("--resume").count(), 1);
+        assert_eq!(args.matches(YOLO).count(), 1);
+    }
+
+    #[test]
+    fn dead_claude_relaunch_drops_a_stale_resume_id() {
+        let args = dead_claude(Some(
+            "--chat --resume 0badc0de-dead --dangerously-skip-permissions",
+        ))
+        .unwrap();
+        assert!(!args.contains("0badc0de-dead"), "dead id leaked: {args}");
+        assert_eq!(args.matches("--resume").count(), 1);
+        assert_eq!(args.matches(YOLO).count(), 1);
+    }
+
+    #[test]
+    fn dead_claude_relaunch_without_original_args_uses_interactive_args() {
+        let args = dead_claude(None).unwrap();
+        assert_eq!(args, "--chat --resume");
+    }
+
+    #[test]
+    fn session_resume_args_route_a_dead_claude_id_to_the_picker() {
+        let args = build_session_resume_args(
+            "claude",
+            Some("--chat"),
+            Some("--chat"),
+            Some("--resume"),
+            Some("--resume"),
+            Some(YOLO),
+            None,
+        )
+        .unwrap();
+        assert_eq!(args, "--chat --resume");
+    }
+
+    #[test]
+    fn session_resume_args_leave_other_harnesses_unchanged() {
+        let via_wrapper = build_session_resume_args(
+            "muse",
+            Some("--provider echo"),
+            Some("--provider echo"),
+            Some("resume --last"),
+            Some("resume"),
+            Some("--yolo"),
+            Some("uuid-aaa"),
+        );
+        let direct = build_resumed_session_args(
+            Some("--provider echo"),
+            Some("--provider echo"),
+            Some("resume --last"),
+            Some("resume"),
+            Some("--yolo"),
+            Some("uuid-aaa"),
+        );
+        assert_eq!(via_wrapper, direct);
     }
 }
