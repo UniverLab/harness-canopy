@@ -111,6 +111,9 @@ in this dialog.
   `min(terminal width - 40, 120)` columns); the border takes the accent
   colour while dragged, the session resizes once on release, and the width
   is kept between runs via `activity_panel_width` (`0` = automatic).
+  The dragged width is saved to `config.toml` through the daemon, is kept
+  when other settings change, and is saved again later when the daemon was
+  unreachable at the moment of the drag.
   While a paired device sizes the session narrower, the panel fills the freed
   strip on its own and cannot be dragged; when the device lets go or
   disconnects, the panel returns to the TUI's own layout.

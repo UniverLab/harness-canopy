@@ -536,8 +536,18 @@ pub struct App {
     /// Last rendered area of the activity panel (used for mouse hit-testing).
     pub(crate) last_sync_area: Option<ratatui::layout::Rect>,
     /// Width the user dragged the activity panel to (`None` = proportional).
-    /// Lasts for the TUI's lifetime; never persisted.
+    /// Saved to `config.toml` through the daemon on release; a reload never
+    /// reverts a newer in-memory width while its save is still unsaved.
     pub(crate) activity_panel_user_width: Option<u16>,
+    /// The `activity_panel_width` value of the config file as last loaded.
+    pub(crate) activity_panel_file_width: u16,
+    /// True while a dragged width was not stored by the daemon yet; the
+    /// slow tick saves it again until one save succeeds.
+    pub(crate) activity_panel_width_unsaved: bool,
+    /// Last retry time of an unsaved width (at most one save per 10 s).
+    pub(crate) activity_panel_width_retry_at: Option<std::time::Instant>,
+    /// Last unsaved-width banner time (at most one banner per 60 s).
+    pub(crate) activity_panel_width_banner_at: Option<std::time::Instant>,
     /// True while the user drags the panel's left border: PTY resizes wait
     /// for the release, and the panel draws its border in the accent colour.
     pub(crate) activity_panel_dragging: bool,

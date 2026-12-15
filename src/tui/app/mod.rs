@@ -18,6 +18,7 @@ pub(crate) mod hub_settings;
 pub(crate) mod hub_shelf;
 mod init;
 pub(crate) mod panel_face;
+pub(crate) mod panel_width_save;
 mod project_activity;
 mod project_filter;
 mod project_graph;
@@ -468,5 +469,7 @@ mod tests;
 mod ct14_sidebar_tests;
 #[cfg(test)]
 mod graph_card_data_tests;
+#[cfg(test)]
+mod panel_width_tests;
 #[cfg(test)]
 mod snapshot_tests;

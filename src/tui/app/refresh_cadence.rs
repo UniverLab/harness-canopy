@@ -193,6 +193,15 @@ impl App {
     pub(crate) fn refresh_slow(&mut self) -> Result<()> {
         self.last_slow_refresh = Instant::now();
         self.slow_force = false;
+        // A dragged width the daemon never stored is saved again here (at
+        // most once per 10 s) until one save succeeds.
+        {
+            let now = Instant::now();
+            let port = self.daemon_port();
+            self.retry_unsaved_activity_panel_width(now, &|w| {
+                super::panel_width_save::daemon_save_panel_width(&port, w)
+            });
+        }
         if self.update_available.is_none() {
             self.update_available = crate::autoupdate::update_available_tag();
         }

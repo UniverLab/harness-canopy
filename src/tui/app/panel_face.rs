@@ -292,17 +292,6 @@ impl App {
         );
     }
 
-    /// Persist the dragged activity panel width through the daemon's
-    /// `config set` so `config.toml` stays single-writer. With the daemon
-    /// down the width still applies in memory and the status banner says so.
-    pub(crate) fn save_activity_panel_width(&mut self, width: u16) {
-        self.save_config_setting(
-            "activity_panel_width",
-            &serde_json::Value::String(width.to_string()),
-            "activity panel width not saved: daemon unreachable",
-        );
-    }
-
     fn save_config_setting(&mut self, key: &str, value: &serde_json::Value, unreachable_msg: &str) {
         let port = self
             .db
@@ -334,7 +323,7 @@ impl App {
     /// Show a daemon response on the app's status banner (same shape and TTL
     /// as the graph-control banner).
     #[allow(dead_code)]
-    fn set_status_message(&mut self, is_error: bool, text: impl Into<String>) {
+    pub(crate) fn set_status_message(&mut self, is_error: bool, text: impl Into<String>) {
         self.graph_action_message = Some(crate::tui::app::dialog::GraphActionMessage {
             is_error,
             text: text.into(),

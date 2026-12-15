@@ -203,6 +203,10 @@ macro_rules! app_new_fields {
             activity_panel_user_width: App::load_activity_panel_width(
                 $canopy_config.activity_panel_width,
             ),
+            activity_panel_file_width: $canopy_config.activity_panel_width,
+            activity_panel_width_unsaved: false,
+            activity_panel_width_retry_at: None,
+            activity_panel_width_banner_at: None,
             activity_panel_dragging: false,
             last_body_width: 0,
             last_activity_rect: None,
