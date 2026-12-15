@@ -136,10 +136,10 @@ pub(super) fn insert_db_row(
     }
 }
 
-/// A fresh `muse` or `antigravity` spawn is a new conversation: discover
-/// the harness's own id for it on a background thread, so a later restart
-/// resumes this conversation. Done here, not by each launcher, so every
-/// spawn path (TUI, remote, scheduler) records it.
+/// A fresh `muse`, `antigravity`, or `claude` spawn is a new conversation:
+/// discover the harness's own id for it on a background thread, so a later
+/// restart resumes this conversation. Done here, not by each launcher, so
+/// every spawn path (TUI, remote, scheduler) records it.
 pub(super) fn record_harness_conversation(
     db: Arc<Database>,
     req: &SpawnRequest,
@@ -147,6 +147,29 @@ pub(super) fn record_harness_conversation(
     since: SystemTime,
     muse_store_override: Option<PathBuf>,
     antigravity_history_override: Option<PathBuf>,
+) {
+    record_harness_conversation_with_claude_dir(
+        db,
+        req,
+        session,
+        since,
+        muse_store_override,
+        antigravity_history_override,
+        None,
+    );
+}
+
+/// [`record_harness_conversation`] with an injectable Claude sessions dir,
+/// so tests assert the `claude` arm against a stub dir instead of the real
+/// `~/.claude/sessions`.
+pub(super) fn record_harness_conversation_with_claude_dir(
+    db: Arc<Database>,
+    req: &SpawnRequest,
+    session: &HubSession,
+    since: SystemTime,
+    muse_store_override: Option<PathBuf>,
+    antigravity_history_override: Option<PathBuf>,
+    claude_dir_override: Option<PathBuf>,
 ) {
     if req.kind != SessionKind::Agent
         || req.preserve_args
@@ -180,6 +203,160 @@ pub(super) fn record_harness_conversation(
                 antigravity_history_override,
             );
         }
+        "claude" => {
+            crate::sessions::claude_conversation::record_fresh_conversation(
+                db,
+                session.id.clone(),
+                session.pid,
+                claude_dir_override,
+            );
+        }
         _ => {}
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn agent_req(cli: &str, workdir: &str, id: &str) -> SpawnRequest {
+        SpawnRequest {
+            kind: SessionKind::Agent,
+            cli: cli.to_string(),
+            model: None,
+            workdir: workdir.to_string(),
+            name: None,
+            prompt: None,
+            interactive_args: None,
+            fallback_args: None,
+            model_flag: None,
+            id: Some(id.to_string()),
+            harness_conversation_id: None,
+            accent: None,
+            yolo: false,
+            preserve_args: false,
+        }
+    }
+
+    fn stub_sleep(dir: &std::path::Path) -> PathBuf {
+        let stub = dir.join("stub-claude");
+        std::fs::write(&stub, "#!/bin/sh\nexec sleep 30\n").expect("write stub");
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt as _;
+            std::fs::set_permissions(&stub, std::fs::Permissions::from_mode(0o755))
+                .expect("chmod stub");
+        }
+        stub
+    }
+
+    fn test_hub(db: &Arc<Database>) -> SessionHub {
+        SessionHub::with_broadcast_capacity(Arc::clone(db), "test-host".to_string(), 256)
+    }
+
+    #[test]
+    fn fresh_claude_spawn_records_the_pid_file_id() {
+        let root = tempfile::tempdir().expect("scratch root");
+        let db = Arc::new(Database::new(&root.path().join("test.db")).expect("db"));
+        let hub = test_hub(&db);
+        hub.set_command_override(&stub_sleep(root.path()).to_string_lossy());
+        let work = root.path().join("work");
+        std::fs::create_dir_all(&work).expect("workdir");
+        let req = agent_req("claude", &work.to_string_lossy(), "claude-1");
+        let session = hub.spawn(&req).expect("test spawn");
+        // The ambient registry may inject `--session-id` (a generated id the
+        // row keeps): clear it so the poll below proves the pid-file
+        // recorder, not the injection, records the id.
+        let _ = db.clear_session_harness_conversation_id(&session.id);
+        let pid = session.pid.expect("the spawned child has a pid");
+
+        let sessions_dir = root.path().join("sessions");
+        std::fs::create_dir_all(&sessions_dir).expect("sessions dir");
+        let id = "44444444-4444-4444-8444-444444444444";
+        std::fs::write(
+            sessions_dir.join(format!("{pid}.json")),
+            format!(r#"{{"sessionId":"{id}"}}"#),
+        )
+        .expect("pid file");
+        record_harness_conversation_with_claude_dir(
+            Arc::clone(&db),
+            &req,
+            &session,
+            SystemTime::now(),
+            None,
+            None,
+            Some(sessions_dir),
+        );
+
+        let start = std::time::Instant::now();
+        loop {
+            let recorded = db
+                .get_session_harness_conversation_id("claude-1")
+                .expect("read id");
+            if recorded.as_deref() == Some(id) {
+                break;
+            }
+            assert!(
+                start.elapsed() < std::time::Duration::from_secs(10),
+                "the claude recorder must pick up the pid file id"
+            );
+            std::thread::sleep(Duration::from_millis(200));
+        }
+        let _ = hub.kill(&session.id);
+    }
+
+    #[test]
+    fn claude_resume_and_known_id_spawns_skip_recording() {
+        let root = tempfile::tempdir().expect("scratch root");
+        let db = Arc::new(Database::new(&root.path().join("test.db")).expect("db"));
+        let hub = test_hub(&db);
+        hub.set_command_override(&stub_sleep(root.path()).to_string_lossy());
+        let work = root.path().join("work");
+        std::fs::create_dir_all(&work).expect("workdir");
+        let mut spawn_req = agent_req("claude", &work.to_string_lossy(), "claude-2");
+        // A resume never takes the ambient `--session-id` injection, so the
+        // row stays id-less however the machine's registry is configured.
+        spawn_req.preserve_args = true;
+        let session = hub.spawn(&spawn_req).expect("test spawn");
+        let pid = session.pid.expect("the spawned child has a pid");
+
+        let sessions_dir = root.path().join("sessions");
+        std::fs::create_dir_all(&sessions_dir).expect("sessions dir");
+        std::fs::write(
+            sessions_dir.join(format!("{pid}.json")),
+            r#"{"sessionId":"55555555-5555-5555-8555-555555555555"}"#,
+        )
+        .expect("pid file");
+
+        let mut resume_req = agent_req("claude", &work.to_string_lossy(), "claude-2");
+        resume_req.preserve_args = true;
+        record_harness_conversation_with_claude_dir(
+            Arc::clone(&db),
+            &resume_req,
+            &session,
+            SystemTime::now(),
+            None,
+            None,
+            Some(sessions_dir.clone()),
+        );
+        let mut known_req = agent_req("claude", &work.to_string_lossy(), "claude-2");
+        known_req.harness_conversation_id = Some("known-id".to_string());
+        record_harness_conversation_with_claude_dir(
+            Arc::clone(&db),
+            &known_req,
+            &session,
+            SystemTime::now(),
+            None,
+            None,
+            Some(sessions_dir),
+        );
+        std::thread::sleep(Duration::from_millis(1200));
+        assert_eq!(
+            db.get_session_harness_conversation_id("claude-2")
+                .expect("read id"),
+            None,
+            "a resume or an injected id must not be polled or recorded"
+        );
+        let _ = hub.kill(&session.id);
     }
 }

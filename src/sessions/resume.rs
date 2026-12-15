@@ -108,10 +108,26 @@ pub(crate) fn uses_shared_last_resort(
     let Some(config) = canopy_config.get_cli(cli.as_str()) else {
         return false;
     };
-    config
+    let resume_args = config
         .resume_args
         .as_deref()
-        .is_some_and(|args| !args.trim().is_empty())
+        .map(str::trim)
+        .filter(|args| !args.is_empty());
+    // A bare `session_resume_cmd` alone (`claude --resume`) opens the
+    // harness's conversation picker instead of the newest conversation, so
+    // it is never a shared most-recent fallback: each id-less session
+    // relaunches its own command line.
+    if resume_args.is_some()
+        && resume_args
+            == config
+                .session_resume_cmd
+                .as_deref()
+                .map(str::trim)
+                .filter(|cmd| !cmd.is_empty())
+    {
+        return false;
+    }
+    resume_args.is_some()
 }
 
 /// Scope key for the shared most-recent fallback guard.
@@ -270,6 +286,18 @@ pub(crate) fn spawn_resumed_or_fresh(
     cli_config: Option<&crate::domain::cli_config::CliConfig>,
     resume_args: Option<&str>,
 ) -> Option<Arc<HubSession>> {
+    spawn_resumed_or_fresh_with_claude_dir(hub, session, cli_config, resume_args, None)
+}
+
+/// [`spawn_resumed_or_fresh`] with an injectable Claude sessions dir, so unit
+/// tests verify the id-less Claude relaunch recorder against a temp dir.
+pub(crate) fn spawn_resumed_or_fresh_with_claude_dir(
+    hub: &SessionHub,
+    session: &InteractiveSession,
+    cli_config: Option<&crate::domain::cli_config::CliConfig>,
+    resume_args: Option<&str>,
+    claude_dir_override: Option<std::path::PathBuf>,
+) -> Option<Arc<HubSession>> {
     let since = std::time::SystemTime::now();
     let spawn = |args: Option<&str>| {
         hub.spawn(&SpawnRequest {
@@ -290,7 +318,13 @@ pub(crate) fn spawn_resumed_or_fresh(
         })
     };
     match spawn(resume_args) {
-        Ok(agent) => Some(agent),
+        Ok(agent) => Some(note_resumed_claude_conversation(
+            hub,
+            session,
+            since,
+            agent,
+            claude_dir_override,
+        )),
         Err(e) => {
             tracing::warn!(
                 "Failed to auto-resume session '{}': {e}; retrying as a fresh session",
@@ -301,7 +335,13 @@ pub(crate) fn spawn_resumed_or_fresh(
                 Ok(agent) => {
                     // The fresh fallback is a new conversation: record its
                     // harness id like a fresh launch does.
-                    record_fresh_harness_conversation(hub, session, since, agent.pid);
+                    record_fresh_harness_conversation(
+                        hub,
+                        session,
+                        since,
+                        agent.pid,
+                        claude_dir_override,
+                    );
                     Some(agent)
                 }
                 Err(e2) => {
@@ -319,16 +359,39 @@ pub(crate) fn spawn_resumed_or_fresh(
     }
 }
 
-/// After a fresh fallback for a `muse` or `antigravity` session, record the
-/// new conversation's own harness id — the same background discovery a fresh
-/// launch runs. The stale id is forgotten first: the fallback is a NEW
-/// conversation, and the no-overwrite recorder could never store its id over
-/// the dead one.
+/// Hand back a successfully resumed agent, kicking off fresh-conversation
+/// recording first when it is a Claude relaunch with no recorded id: it
+/// starts a fresh conversation, so its new id is recorded like a fresh
+/// launch does.
+fn note_resumed_claude_conversation(
+    hub: &SessionHub,
+    session: &InteractiveSession,
+    since: std::time::SystemTime,
+    agent: Arc<HubSession>,
+    claude_dir_override: Option<std::path::PathBuf>,
+) -> Arc<HubSession> {
+    let fresh_claude_relaunch = Cli::from_str(&session.cli).as_str() == "claude"
+        && session
+            .harness_conversation_id
+            .as_deref()
+            .is_none_or(|id| id.trim().is_empty());
+    if fresh_claude_relaunch {
+        record_fresh_harness_conversation(hub, session, since, agent.pid, claude_dir_override);
+    }
+    agent
+}
+
+/// After a fresh fallback for a `muse`, `antigravity` or `claude` session,
+/// record the new conversation's own harness id — the same background
+/// discovery a fresh launch runs. The stale id is forgotten first: the
+/// fallback is a NEW conversation, and the no-overwrite recorder could never
+/// store its id over the dead one.
 fn record_fresh_harness_conversation(
     hub: &SessionHub,
     session: &InteractiveSession,
     since: std::time::SystemTime,
     pid: Option<i64>,
+    claude_dir_override: Option<std::path::PathBuf>,
 ) {
     match Cli::from_str(&session.cli).as_str() {
         "muse" => {
@@ -351,6 +414,15 @@ fn record_fresh_harness_conversation(
                 since,
                 pid,
                 None,
+            );
+        }
+        "claude" => {
+            let _ = hub.db().clear_session_harness_conversation_id(&session.id);
+            crate::sessions::claude_conversation::record_fresh_conversation(
+                hub.db().clone(),
+                session.id.clone(),
+                pid,
+                claude_dir_override,
             );
         }
         _ => {}
@@ -572,229 +644,5 @@ pub fn resume_decision(pid_alive_same_boot: bool, outlives_grace: bool) -> Resum
 }
 
 #[cfg(test)]
-mod guard_tests {
-    use super::*;
-
-    fn idless_session(cli: &str) -> InteractiveSession {
-        InteractiveSession {
-            id: "sess-1".to_string(),
-            name: "one".to_string(),
-            cli: cli.to_string(),
-            working_dir: "/work".to_string(),
-            args: Some("--provider echo".to_string()),
-            started_at: "2026-11-03T00:00:00Z".to_string(),
-            status: "active".to_string(),
-            session_type: "interactive".to_string(),
-            pid: None,
-            boot_id: None,
-            harness_conversation_id: None,
-        }
-    }
-
-    fn config_with(cli_toml: &str) -> (tempfile::TempDir, CanopyConfig) {
-        let dir = tempfile::tempdir().expect("config dir");
-        std::fs::write(dir.path().join("config.toml"), cli_toml).expect("write test config");
-        let config = CanopyConfig::load(dir.path());
-        (dir, config)
-    }
-
-    #[test]
-    fn recorded_id_never_uses_the_shared_fallback() {
-        let (_dir, config) = config_with(
-            "[[clis]]\nname = \"muse\"\nresume_args = \"resume --last\"\nsession_resume_cmd = \"resume\"\n",
-        );
-        let mut session = idless_session("muse");
-        session.harness_conversation_id = Some("uuid-aaa".to_string());
-        assert!(!uses_shared_last_resort(&session, &config));
-    }
-
-    #[test]
-    fn idless_with_resume_args_uses_the_shared_fallback() {
-        let (_dir, config) = config_with(
-            "[[clis]]\nname = \"muse\"\nresume_args = \"resume --last\"\nsession_resume_cmd = \"resume\"\n",
-        );
-        assert!(uses_shared_last_resort(&idless_session("muse"), &config));
-    }
-
-    #[test]
-    fn idless_with_resume_cmd_only_resumes_alone() {
-        // `session_resume_cmd` without an id builds no resume at all — each
-        // session relaunches its own command line, so the guard must not
-        // fail all but one.
-        let (_dir, config) =
-            config_with("[[clis]]\nname = \"muse\"\nsession_resume_cmd = \"resume\"\n");
-        assert!(!uses_shared_last_resort(&idless_session("muse"), &config));
-    }
-
-    #[test]
-    fn idless_with_no_resume_machinery_resumes_alone() {
-        let (_dir, config) = config_with("[[clis]]\nname = \"muse\"\n");
-        assert!(!uses_shared_last_resort(&idless_session("muse"), &config));
-    }
-
-    #[test]
-    fn unknown_cli_resumes_alone() {
-        let (_dir, config) = config_with("[[clis]]\nname = \"muse\"\n");
-        assert!(!uses_shared_last_resort(&idless_session("nope"), &config));
-    }
-
-    #[test]
-    fn two_antigravity_sessions_in_one_workdir_resume_by_distinct_conversation_ids() {
-        let (_dir, config) = config_with(
-            "[[clis]]\nname = \"antigravity\"\nresume_args = \"--continue\"\nsession_resume_cmd = \"--conversation\"\n",
-        );
-        let mut s1 = idless_session("antigravity");
-        s1.id = "sess-agy-1".to_string();
-        s1.args = None;
-        s1.harness_conversation_id = Some("11111111-1111-4111-8111-111111111111".to_string());
-
-        let mut s2 = idless_session("antigravity");
-        s2.id = "sess-agy-2".to_string();
-        s2.args = None;
-        s2.harness_conversation_id = Some("22222222-2222-4222-8222-222222222222".to_string());
-
-        assert!(!uses_shared_last_resort(&s1, &config));
-        assert!(!uses_shared_last_resort(&s2, &config));
-
-        let agy_cfg = config.get_cli("antigravity").expect("antigravity config");
-        let args1 = build_resumed_session_args(
-            s1.args.as_deref(),
-            agy_cfg.interactive_args.as_deref(),
-            agy_cfg.resume_args.as_deref(),
-            agy_cfg.session_resume_cmd.as_deref(),
-            agy_cfg.yolo_flag.as_deref(),
-            s1.harness_conversation_id.as_deref(),
-        );
-        let args2 = build_resumed_session_args(
-            s2.args.as_deref(),
-            agy_cfg.interactive_args.as_deref(),
-            agy_cfg.resume_args.as_deref(),
-            agy_cfg.session_resume_cmd.as_deref(),
-            agy_cfg.yolo_flag.as_deref(),
-            s2.harness_conversation_id.as_deref(),
-        );
-
-        assert_eq!(
-            args1.as_deref(),
-            Some("--conversation 11111111-1111-4111-8111-111111111111")
-        );
-        assert_eq!(
-            args2.as_deref(),
-            Some("--conversation 22222222-2222-4222-8222-222222222222")
-        );
-    }
-
-    #[test]
-    fn antigravity_without_session_resume_cmd_never_falls_back_to_continue() {
-        let cli = Cli::from_str("antigravity");
-
-        // `resume_args` alone would append the global `--continue`: refused.
-        let (_dir, config) =
-            config_with("[[clis]]\nname = \"antigravity\"\nresume_args = \"--continue\"\n");
-        assert_eq!(
-            last_resort_fallback(&cli, config.get_cli("antigravity")),
-            None
-        );
-
-        // With `--conversation` configured the fallback stays for the single
-        // id-less slot.
-        let (_dir2, config2) = config_with(
-            "[[clis]]\nname = \"antigravity\"\nresume_args = \"--continue\"\nsession_resume_cmd = \"--conversation\"\n",
-        );
-        assert_eq!(
-            last_resort_fallback(&cli, config2.get_cli("antigravity")),
-            Some("--continue")
-        );
-
-        // Other harnesses keep their fallback untouched.
-        let (_dir3, config3) =
-            config_with("[[clis]]\nname = \"muse\"\nresume_args = \"resume --last\"\n");
-        assert_eq!(
-            last_resort_fallback(&Cli::from_str("muse"), config3.get_cli("muse")),
-            Some("resume --last")
-        );
-    }
-
-    #[test]
-    fn two_idless_antigravity_sessions_different_workdirs_do_not_share_continue() {
-        let dir = tempfile::tempdir().expect("tempdir");
-        let dir_a = dir.path().join("dir-a");
-        let dir_b = dir.path().join("dir-b");
-        std::fs::create_dir_all(&dir_a).expect("dir-a");
-        std::fs::create_dir_all(&dir_b).expect("dir-b");
-
-        let stub = dir.path().join("stub-agy");
-        std::fs::write(&stub, "#!/bin/sh\nsleep 30\n").expect("write stub");
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::PermissionsExt as _;
-            let mut perms = std::fs::metadata(&stub).expect("metadata").permissions();
-            perms.set_mode(0o755);
-            std::fs::set_permissions(&stub, perms).expect("chmod stub");
-        }
-
-        let db = Arc::new(Database::new(&dir.path().join("test.db")).expect("db"));
-        std::fs::write(
-            dir.path().join("config.toml"),
-            "[[clis]]\nname = \"antigravity\"\nbinary = \"true\"\nresume_args = \"--continue\"\nsession_resume_cmd = \"--conversation\"\n",
-        )
-        .expect("write config");
-        let config = CanopyConfig::load(dir.path());
-
-        db.insert_interactive_session(
-            "agy-2",
-            "agy-two",
-            "antigravity",
-            &dir_b.to_string_lossy(),
-            None,
-            None,
-            "interactive",
-            None,
-        )
-        .expect("insert agy-2");
-        std::thread::sleep(std::time::Duration::from_millis(5));
-        db.insert_interactive_session(
-            "agy-1",
-            "agy-one",
-            "antigravity",
-            &dir_a.to_string_lossy(),
-            None,
-            None,
-            "interactive",
-            None,
-        )
-        .expect("insert agy-1");
-
-        let hub = SessionHub::new(Arc::clone(&db), "test-host".to_string());
-        hub.set_command_override(&stub.to_string_lossy());
-
-        resume_agent_sessions(&hub, &config, None);
-
-        assert!(hub.get("agy-1").is_some(), "first session should resume");
-        assert!(
-            hub.get("agy-2").is_none(),
-            "second id-less antigravity session must not launch global --continue"
-        );
-        assert_eq!(
-            db.get_interactive_session_status("agy-1")
-                .expect("status 1")
-                .as_deref(),
-            Some("active")
-        );
-        assert_eq!(
-            db.get_interactive_session_status("agy-2")
-                .expect("status 2")
-                .as_deref(),
-            Some("error")
-        );
-        let detail = db
-            .get_session_exit_detail("agy-2")
-            .expect("detail 2")
-            .unwrap_or_default();
-        assert!(
-            detail.contains("--continue"),
-            "expected --continue explanation, got: {detail}"
-        );
-        let _ = hub.kill("agy-1");
-    }
-}
+#[path = "resume_guard_tests.rs"]
+mod guard_tests;

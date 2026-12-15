@@ -8,6 +8,7 @@
 pub mod antigravity_conversation;
 pub mod auth;
 pub mod catalog;
+pub mod claude_conversation;
 pub mod client;
 pub mod compose_guard;
 pub mod dir_list;
