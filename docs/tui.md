@@ -85,10 +85,12 @@ in this dialog.
     UUID at spawn, except `muse`), so multiple concurrent sessions of
     the same harness in one directory each resume their own conversation
     cleanly. Otherwise, when `resume_args` equals `session_resume_cmd`
-    (such as `claude`'s bare `--resume`), an id-less session drops the
-    resume token and restarts a fresh conversation instead of opening
-    the picker; for other harnesses, relaunch falls back to the
-    harness's most-recent resume, and only one session per harness and
+    (such as `claude`'s bare `--resume`), an id-less session opens the
+    harness's conversation picker for its workdir; a Claude session whose
+    saved id no longer exists on disk does the same, after its stale id is
+    cleared and never passed to `--resume`. For other harnesses, relaunch
+    falls back to the harness's most-recent resume, and only one session per
+    harness and
     directory may take that fallback at a restart — except
     for `antigravity`, where `agy --continue` is global across all
     directories, so at most one id-less `antigravity` session globally may

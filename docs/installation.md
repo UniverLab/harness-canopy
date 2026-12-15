@@ -388,8 +388,9 @@ or `session_resume_cmd`. Canopy records that UUID on the session without
 persisting the set flag in `args`, so concurrent sessions in the same
 directory each resume their own conversation with `<session_resume_cmd>
 <id>` instead of colliding on a shared `--continue`. A Claude session
-relaunches with its own `--resume <id>`; a session saved with a conversation
-that no longer exists reopens Claude's conversation picker for its workdir.
+relaunches with its own `--resume <id>`; a session saved with no conversation,
+or with one that no longer exists, reopens Claude's conversation picker for
+its workdir.
 
 ## Health check
 
