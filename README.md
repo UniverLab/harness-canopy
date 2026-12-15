@@ -131,6 +131,10 @@ and [network and privacy](docs/network-and-privacy.md).
 
 docs/ is published at univerlab.org/canopy/docs and holds user documentation only; design records are kept outside the repository.
 
+### Building
+
+Build from source with plain `cargo build --release`. The repository pins the Rust toolchain to `1.100.1` in `rust-toolchain.toml` (while `Cargo.toml` keeps `rust-version = "1.91"` as the minimum supported version). Raising the pinned version is a deliberate change to `rust-toolchain.toml`.
+
 ---
 
 
