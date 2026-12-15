@@ -92,6 +92,10 @@ not started. Continue with `retry_current_node` to retry the ensemble.
 
 ## Cron triggers and trigger prompts
 
+A cron expression is evaluated in the host's local timezone, not UTC:
+`30 8 * * 1-6` on a host in America/Bogota fires at 08:30 Bogota time,
+13:30 UTC. See [Cron trigger timezone](graphs-hooks-and-queues.md#cron-trigger-timezone).
+
 A graph with a cron trigger can run on its own on every tick with no
 specs bound: `graph_edit` `create`/`update` accept `trigger_prompt`
 alongside a cron `trigger`, and each tick launches the graph with the

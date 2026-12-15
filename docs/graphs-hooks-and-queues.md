@@ -355,8 +355,10 @@ resume surfaces a `consistency_warning` in `graph` `get`.
 
 Cron expressions use the host's local timezone, not UTC: `30 8 * * 1-6`
 on a host in America/Bogota fires at 08:30 Bogota time, 13:30 UTC.
-Every surface that shows a cron schedule names that timezone alongside
-it, for example `trigger: cron (30 8 * * 1-6, America/Bogota (UTC-05:00))`.
-The label reports the offset in effect when it is computed, so across a
-daylight-saving change it changes with the clock.
+The timezone is shown next to the schedule in four places: the `graph`
+`get` MCP tool's trigger (a `timezone` key), `canopy graph info` (for
+example `trigger: cron (30 8 * * 1-6, America/Bogota (UTC-05:00))`), the
+TUI graph form's cron field, and the TUI details panel. The label reports
+the offset in effect when it is computed, so across a daylight-saving
+change it changes with the clock.
 
