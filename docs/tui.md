@@ -78,13 +78,18 @@ in this dialog.
     resumes that exact conversation (`muse resume <id>`,
     `agy --conversation <id>`, `claude --resume <id>`). Fresh interactive
     sessions record that id automatically for `muse` and `antigravity`
-    (by process discovery, with history fallback) and for harnesses whose
-    `[[clis]]` entry sets both `session_id_set_flag` and
-    `session_resume_cmd` (by pre-assigning a UUID at spawn, except `muse`),
-    so multiple concurrent sessions of the same harness in one directory
-    each resume their own conversation cleanly. Otherwise relaunch
-    falls back to the harness's most-recent resume, and only one session
-    per harness and directory may take that fallback at a restart — except
+    (by process discovery, with history fallback), for `claude` (by
+    process discovery from `~/.claude/sessions/<pid>.json` when not
+    already set), and for harnesses whose `[[clis]]` entry sets both
+    `session_id_set_flag` and `session_resume_cmd` (by pre-assigning a
+    UUID at spawn, except `muse`), so multiple concurrent sessions of
+    the same harness in one directory each resume their own conversation
+    cleanly. Otherwise, when `resume_args` equals `session_resume_cmd`
+    (such as `claude`'s bare `--resume`), an id-less session drops the
+    resume token and restarts a fresh conversation instead of opening
+    the picker; for other harnesses, relaunch falls back to the
+    harness's most-recent resume, and only one session per harness and
+    directory may take that fallback at a restart — except
     for `antigravity`, where `agy --continue` is global across all
     directories, so at most one id-less `antigravity` session globally may
     use `--continue` at a restart. Any additional id-less session is kept
@@ -95,7 +100,9 @@ in this dialog.
     session row as an error card with the harness's failure detail attached
     (the first lines naming the error, the last lines of output) until
     dismissed, so the failure is never silent. A launch flag the session
-    already carries is never passed twice. Closing a session
+    already carries is never passed twice (repeated whole-token flags,
+    such as `yolo_flag` and `session_resume_cmd`, are deduplicated to
+    their first occurrence across relaunches). Closing a session
     yourself never leaves such a card.
 
 ## Interactive sessions
