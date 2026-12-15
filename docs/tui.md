@@ -79,12 +79,15 @@ in this dialog.
     `agy --conversation <id>`, `claude --resume <id>`). Fresh interactive
     sessions record that id automatically for `muse` and `antigravity`
     (by process discovery, with history fallback), for `claude` (by
-    process discovery from `~/.claude/sessions/<pid>.json` when not
-    already set), and for harnesses whose `[[clis]]` entry sets both
+    process discovery from `~/.claude/sessions/<pid>.json`), and for harnesses whose `[[clis]]` entry sets both
     `session_id_set_flag` and `session_resume_cmd` (by pre-assigning a
     UUID at spawn, except `muse`), so multiple concurrent sessions of
     the same harness in one directory each resume their own conversation
-    cleanly. Otherwise, when `resume_args` equals `session_resume_cmd`
+    cleanly. While a `claude` or `antigravity` session is alive, the daemon
+    re-syncs the recorded id from the running process about once a minute
+    (and once more at shutdown), so switching conversations inside the
+    harness — such as `/resume` in `claude` — is picked up, and a restart
+    resumes the conversation the session was actually on. Otherwise, when `resume_args` equals `session_resume_cmd`
     (such as `claude`'s bare `--resume`), an id-less session opens the
     harness's conversation picker for its workdir; a Claude session whose
     saved id no longer exists on disk does the same, after its stale id is
