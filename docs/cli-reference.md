@@ -1092,7 +1092,7 @@ it came from. **Apply** says when a change takes effect: `applied` (at once),
 | `notifications.enabled` | `true` | bool | applied | Desktop notifications |
 | `update.check_enabled` | `true` | bool | applied | Automatic update checks |
 | `update.check_interval_hours` | 24 | 1–720 | applied | Hours between automatic update checks |
-| `announcements_enabled` | `false` | bool | next run | Upgrade and tip announcements (asked at setup; opens a connection to announcements.univerlab.org) |
+| `announcements_enabled` | `false` | bool | next run | Upgrade and tip announcements (asked at setup; hourly HTTPS read of https://announcements.univerlab.org) |
 | `embeddings_model` | empty | — | restart the daemon | Embedding model used by the knowledge layer |
 | `embeddings_idle_unload_secs` | 600 | 1–86400 s | restart the daemon | Idle time before the embedding model is unloaded |
 | `similarity_threshold` | 0.25 | 0.0–1.0 | next run | Lexical-cohesion threshold for semantic chunk merging |
