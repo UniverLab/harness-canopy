@@ -107,6 +107,12 @@ New here? Run your first graph in five minutes with [`docs/first-graph.md`](docs
 
 Install the Canopy skill for any agent with `npx skills add UniverLab/harness-canopy`; it is the Canopy protocol entry point for any agent.
 
+## Glama
+
+Canopy is listed on Glama, where you can see the server's quality score and try its tools in the MCP Inspector.
+
+<a href="https://glama.ai/mcp/servers/UniverLab/harness-canopy"><img width="380" height="200" src="https://glama.ai/mcp/servers/UniverLab/harness-canopy/badge" alt="Canopy MCP server on Glama" /></a>
+
 ## MCP registry
 
 Canopy is published to the official MCP Registry (`registry.modelcontextprotocol.io`) as `io.github.univerlab/canopy`. Clients start the server over stdio by running `canopy bridge` (the `.mcpb` release bundle configures `server/canopy` with `["bridge"]`).
