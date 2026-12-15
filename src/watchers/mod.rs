@@ -16,7 +16,8 @@ use tokio::sync::Mutex;
 
 use crate::daemon::handler_run_exec::find_in_flight_run;
 use crate::db::Database;
-use crate::domain::graphs::Graph;
+use crate::domain::activity::{record, GraphEvent, GraphEventKind};
+use crate::domain::graphs::{Graph, GraphStatus};
 use crate::domain::models::{Trigger, WatchEvent};
 use crate::executor::Executor;
 use crate::graph_engine::GraphEngine;
@@ -58,7 +59,8 @@ impl FireTarget {
 
     /// Run the target: launch the graph fire-and-forget (skipping graphs
     /// that are already running/paused so an event does not double-launch).
-    async fn fire(self, file_path: String, evt_str: String) {
+    /// Returns true iff the engine accepted the launch.
+    async fn fire(self, file_path: String, evt_str: String) -> bool {
         match self {
             FireTarget::Graph {
                 graph_id,
@@ -69,42 +71,115 @@ impl FireTarget {
     }
 }
 
+/// Record one skipped watch event in the graph's event log (`note` kind,
+/// readable through `graph events` with `kinds: ["note"]`). Never fails the
+/// caller: [`record`] only logs a warning on error.
+fn record_watch_skip(
+    db: &Database,
+    graph_id: &str,
+    graph_name: &str,
+    workdir: &str,
+    reason: &str,
+    evt_str: &str,
+    file_path: &str,
+) {
+    record(
+        db,
+        GraphEvent {
+            graph_id,
+            graph_name,
+            workdir,
+            spec_id: None,
+            node_id: None,
+            run_id: None,
+            kind: GraphEventKind::Note,
+            message: format!("watch trigger skipped: {reason} ({evt_str} on {file_path})"),
+            payload: None,
+        },
+    );
+}
+
 /// Launch a watch-triggered graph fire-and-forget, skipping graphs that are
 /// disabled/expired or already running/paused so an event does not double-launch.
+/// Every skip writes one `note` event to the graph's event log and returns
+/// false; an accepted launch returns true. The checks run in order and the
+/// first that applies gives the reason.
 fn fire_watch_graph(
     graph_id: String,
     db: &Database,
     graph_engine: Arc<GraphEngine>,
     file_path: &str,
     evt_str: &str,
-) {
+) -> bool {
     match db.get_graph(&graph_id) {
-        Ok(Some(lp)) if lp.enabled && !lp.is_expired() && lp.is_fireable() => {
-            // Busy reuses the in-flight run lookup on the backing graph
-            // (`find_in_flight_run`): a busy graph records `Missed` and
-            // skips the event — running/waiting only, no stale threshold.
-            // `record_agent_backing_missed` re-checks the same predicate and
-            // records the skip against the backing agent.
-            let busy = find_in_flight_run(db, &graph_id).ok().flatten().is_some();
-            if busy {
+        Ok(Some(lp)) => {
+            let skip_reason: Option<String> = if !lp.enabled {
+                Some("graph is disabled".to_string())
+            } else if lp.is_expired() {
+                Some("graph trigger expired".to_string())
+            } else if matches!(lp.status, GraphStatus::Running) {
+                Some("graph is running".to_string())
+            } else if matches!(lp.status, GraphStatus::Pausing) {
+                Some("graph is pausing".to_string())
+            } else if matches!(lp.status, GraphStatus::Paused) {
+                Some("graph is paused".to_string())
+            } else if find_in_flight_run(db, &graph_id).ok().flatten().is_some() {
+                Some("a run is already in flight".to_string())
+            } else {
+                None
+            };
+            if let Some(reason) = skip_reason {
+                // Busy reuses the in-flight run lookup on the backing graph
+                // (`find_in_flight_run`): a busy graph records `Missed` and
+                // skips the event — running/waiting only, no stale threshold.
+                // `record_agent_backing_missed` re-checks the same predicate and
+                // records the skip against the backing agent.
                 let _ = db.record_agent_backing_missed(
                     &graph_id,
                     crate::domain::models::TriggerType::Watch,
                 );
                 trace_watch_graph_already_running(&graph_id);
+                record_watch_skip(
+                    db,
+                    &lp.id,
+                    &lp.name,
+                    &lp.workdir,
+                    &reason,
+                    evt_str,
+                    file_path,
+                );
+                false
             } else {
                 launch_watch_graph(db, graph_engine, graph_id, evt_str, file_path);
+                true
             }
         }
-        Ok(Some(_)) => {
-            // Overlap suppression on the agent-backed graph: a busy backing
-            // graph records `Missed` against its agent and skips the event.
-            let _ = db
-                .record_agent_backing_missed(&graph_id, crate::domain::models::TriggerType::Watch);
-            trace_watch_graph_already_running(&graph_id);
+        Ok(None) => {
+            trace_watch_graph_missing(&graph_id);
+            record_watch_skip(
+                db,
+                &graph_id,
+                &graph_id,
+                "",
+                "graph no longer exists",
+                evt_str,
+                file_path,
+            );
+            false
         }
-        Ok(None) => trace_watch_graph_missing(&graph_id),
-        Err(e) => trace_watch_graph_lookup_failed(&graph_id, &e),
+        Err(e) => {
+            trace_watch_graph_lookup_failed(&graph_id, &e);
+            record_watch_skip(
+                db,
+                &graph_id,
+                &graph_id,
+                "",
+                &format!("graph lookup failed: {e}"),
+                evt_str,
+                file_path,
+            );
+            false
+        }
     }
 }
 
@@ -239,7 +314,23 @@ impl WatcherEngine {
             log_missing_path(&lp.id, path, target.file_filter.is_some());
         }
 
-        watcher.watch(&target.path, mode)?;
+        if let Err(e) = watcher.watch(&target.path, mode) {
+            record(
+                &self.db,
+                GraphEvent {
+                    graph_id: &lp.id,
+                    graph_name: &lp.name,
+                    workdir: &lp.workdir,
+                    spec_id: None,
+                    node_id: None,
+                    run_id: None,
+                    kind: GraphEventKind::Note,
+                    message: format!("watch trigger could not start: {e:#}"),
+                    payload: None,
+                },
+            );
+            return Err(e.into());
+        }
 
         self.active_graphs
             .lock()
@@ -287,10 +378,20 @@ impl WatcherEngine {
 /// watch the parent directory and filter by filename.
 fn resolve_watch_target(path: &str) -> WatchTarget {
     let buf = PathBuf::from(path);
+    let missing_parent_is_dir = buf.parent().map(|p| p.is_dir()).unwrap_or(false);
+    // A dot-file (leading `.`, no extension per `Path::extension`) that is
+    // missing but whose parent exists is a file target: watch the parent
+    // directory with the filename filter, as for paths with an extension.
+    let is_dotfile_target = !buf.exists()
+        && missing_parent_is_dir
+        && buf
+            .file_name()
+            .map(|f| f.to_string_lossy().starts_with('.'))
+            .unwrap_or(false)
+        && buf.extension().is_none();
     let is_file_target = buf.is_file()
-        || (!buf.exists()
-            && buf.extension().is_some()
-            && buf.parent().map(|p| p.is_dir()).unwrap_or(false));
+        || (!buf.exists() && buf.extension().is_some() && missing_parent_is_dir)
+        || is_dotfile_target;
 
     if is_file_target {
         let parent = buf.parent().unwrap_or(&buf).to_path_buf();
@@ -409,17 +510,41 @@ fn handle_notify_event(
     let evt_str = evt.to_string();
 
     rt.spawn(async move {
+        // The debounce window opens only for an accepted launch: an event
+        // inside the window is skipped with a `note` event and leaves the
+        // timestamp untouched, so skipped events never consume the window.
+        let (db, gid) = match &target {
+            FireTarget::Graph { graph_id, db, .. } => (db.clone(), graph_id.clone()),
+        };
         {
-            let mut lt = last_trigger.lock().await;
-            if lt
+            let inside = last_trigger
+                .lock()
+                .await
                 .map(|t| t.elapsed() < Duration::from_secs(debounce_secs))
-                .unwrap_or(false)
-            {
+                .unwrap_or(false);
+            if inside {
+                let reason = format!("debounce window ({debounce_secs} s)");
+                match db.get_graph(&gid) {
+                    Ok(Some(lp)) => record_watch_skip(
+                        &db,
+                        &lp.id,
+                        &lp.name,
+                        &lp.workdir,
+                        &reason,
+                        &evt_str,
+                        &file_path,
+                    ),
+                    _ => {
+                        record_watch_skip(&db, &gid, &gid, "", &reason, &evt_str, &file_path);
+                    }
+                }
                 return;
             }
-            *lt = Some(Instant::now());
         }
-        target.fire(file_path, evt_str).await;
+        let accepted = target.fire(file_path, evt_str).await;
+        if accepted {
+            *last_trigger.lock().await = Some(Instant::now());
+        }
     });
 }
 
@@ -467,3 +592,6 @@ fn log_missing_path(id: &str, path: &str, is_file_filter: bool) {
 
 #[cfg(test)]
 mod tests;
+
+#[cfg(test)]
+mod tests_skips;

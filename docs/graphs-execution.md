@@ -96,6 +96,11 @@ process umask and rotated at 5 MB to one `.log.old`; human-initiated runs never 
 get`/`list` return the derived `log_path` and the newest run's `last_run_at`/`last_run_ok` (any launch
 source).
 
+A watch event that matches the trigger's filename filter and event kinds but does not start the graph writes one `note` event (`graph events` with `kinds: ["note"]`) with the message `watch trigger skipped: <reason> (<event kind> on <path>)`.
+Reasons in check order, first match wins: `debounce window (<n> s)` (trigger's `debounce_seconds`); `graph no longer exists` / `graph lookup failed: <error>`; `graph is disabled`; `graph trigger expired`; `graph is running` / `graph is pausing` / `graph is paused` (`Running`/`Pausing`/`Paused`); `a run is already in flight`.
+An event that starts the graph writes no such event, and a skipped event does not start the debounce window: the timestamp is set only after the engine accepted the launch.
+When the watcher itself cannot start, the graph's event log carries `watch trigger could not start: <error>` as a `note` event in addition to the daemon log line.
+
 ## Infra-retry budget
 
 An agent attempt that never files a verdict (no `graph_complete_node`, no `graph_report_blocker`) is an
