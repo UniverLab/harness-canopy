@@ -87,6 +87,16 @@ Installs `skills/canopy/SKILL.md` from the repository — the Canopy protocol
 entry point for any agent (matching the embedded `canopy` skill without the
 `canopy_version` frontmatter marker).
 
+## MCP registry
+
+Canopy is published to the official MCP Registry
+(`registry.modelcontextprotocol.io`) as `io.github.univerlab/canopy`.
+Each GitHub release attaches `.mcpb` bundles
+(`canopy-mcp-<tag>-<target>.mcpb` for `x86_64-unknown-linux-gnu`,
+`aarch64-apple-darwin`, and `x86_64-apple-darwin`) whose `manifest.json`
+configures clients to start the bundled `server/canopy` binary over stdio
+with `bridge` (`canopy bridge`).
+
 ## First-time setup
 
 ```bash
