@@ -451,7 +451,7 @@ while another crew includes the crew.
 | Command | Description |
 |---|---|
 | `canopy session rename <id-or-name> <new-name>` | Rename a live interactive session (via the running daemon, or the local database when the daemon is offline). `new-name` must be 1–32 chars of lowercase `a-z`, digits, or `-`, and not held by another live session; prints `<old_name> -> <new_name>` |
-| `canopy session set-conversation <id-or-name> <conversation_id>` | Set the harness conversation id of a stored interactive session (via the running daemon, or the local database when the daemon is offline), printing `<name>: <old or none> -> <new>` |
+| `canopy session set-conversation <id-or-name> <conversation_id>` | Set the harness conversation id of a stored interactive session (including non-live sessions; via the running daemon, or the local database when the daemon is offline). For `claude`, `conversation_id` must be a valid UUID on disk (any non-empty whitespace-free id for other CLIs); prints `<name>: <old or none> -> <new>` |
 
 ## Shelf
 
