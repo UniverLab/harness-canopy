@@ -103,6 +103,12 @@ Or via cargo: `cargo install harness-canopy` (the binary is `canopy`). Prefer th
 See [`docs/installation.md`](docs/installation.md) for all methods and first-time setup. To see every connection canopy makes before you install, read [Network and privacy](docs/network-and-privacy.md).
 New here? Run your first graph in five minutes with [`docs/first-graph.md`](docs/first-graph.md) — no AI CLI needed.
 
+## Install the skill
+
+Install the Canopy skill for any agent with `npx skills add UniverLab/harness-canopy`; it is the Canopy protocol entry point for any agent.
+
+---
+
 ## Documentation
 
 Full documentation lives in [`docs/`](docs/): installation, quick start,

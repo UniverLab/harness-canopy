@@ -16,6 +16,8 @@
 
 mod canopy_skill;
 pub(crate) mod cleanup;
+#[cfg(test)]
+mod publish_sync;
 mod sync_policy;
 mod wizard;
 
