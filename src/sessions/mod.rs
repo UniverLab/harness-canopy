@@ -11,6 +11,7 @@ pub mod catalog;
 pub mod claude_conversation;
 pub mod client;
 pub mod compose_guard;
+pub mod conversation_id;
 pub mod dir_list;
 pub mod graphs;
 pub mod host_frame;

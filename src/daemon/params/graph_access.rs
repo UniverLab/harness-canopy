@@ -124,6 +124,14 @@ pub struct SessionRenameParams {
 }
 
 #[derive(Debug, Serialize, Deserialize, schemars::JsonSchema)]
+pub struct SessionSetConversationParams {
+    /// Stored interactive session id or name.
+    pub target: String,
+    /// Harness conversation id to bind.
+    pub conversation_id: String,
+}
+
+#[derive(Debug, Serialize, Deserialize, schemars::JsonSchema)]
 pub struct ScheduledPromptCreateParams {
     /// The prompt text to deliver. Plain text only — delivered to the target
     /// session exactly as typed, the same as a promptbuilder send.

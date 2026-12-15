@@ -1,12 +1,12 @@
 ---
 title: MCP Tools
-description: All 39 MCP tools exposed by the canopy daemon, by category.
+description: All 40 MCP tools exposed by the canopy daemon, by category.
 order: 17
 ---
 
 # MCP Tools
 
-The daemon exposes **39 MCP tools** over Streamable HTTP (port 7755) and
+The daemon exposes **40 MCP tools** over Streamable HTTP (port 7755) and
 stdio. Connect any MCP-capable AI CLI with `canopy mcp`. Canopy is also
 listed in the official MCP Registry (`registry.modelcontextprotocol.io`) as
 `io.github.univerlab/canopy` with `.mcpb` release bundles that launch
@@ -159,7 +159,7 @@ See [Graphs](graphs.md).
 
 Kept callable for the whole 3.x line, but excluded from tool listings
 (`tools/list`) so nothing new adopts them — call the 3.x name instead. Not
-counted in the 39 tools above.
+counted in the 40 tools above.
 
 | Deprecated name | Renamed to (3.0.0) |
 |---|---|
@@ -270,13 +270,14 @@ ensembles — a crew.
 |---|---|
 | `get_tools` | Scope-sensitive action protocols with recommended tool sets; the `session_start` scope also returns the caller's own session id |
 
-## Interactive sessions (4)
+## Interactive sessions (5)
 
 | Tool | Description |
 |---|---|
 | `session_list` | List live interactive sessions with the exact ids an interactive graph hook's `target_session_id` accepts, each with platform, workdir, name, and `attached` — whether the session's CLI process is still alive on this host, which stays `yes` for a daemon-hosted session even while no TUI is open; pass `session_id` to look one up. A resumed session appears once, with the id and name it already had — never a dead row plus a freshly-named one; only a name held by another live session mints a fresh name, keeping the id |
 | `session_open` | Open an interactive agent session in an absolute workdir or a path starting with `~`. Required: `cli` (harness name) and `workdir`; optional: `model`, `name`, and `prompt` (the first task delivered after startup). Blank optional values are ignored. Only agent sessions are supported, approval prompts cannot be bypassed, and opening is refused when 32 sessions are live. Returns `session_id`, `name`, `cli`, and validated `workdir`; use `session_list` to find it later and `scheduled_prompts` to send it a message |
 | `session_rename` | Rename a live interactive session. `target` accepts a live session id or name; a terminal session is refused (rename applies to interactive sessions only). `new_name` must be 1-32 chars of lowercase `a-z`, digits, or `-`, and must not be held by another live session. Returns `id`, `old_name`, and `new_name`. |
+| `session_set_conversation` | Set the harness conversation id of a stored interactive session (including non-live sessions) by id or name, requiring an on-disk UUID for `claude` or any whitespace-free id for other CLIs and returning `id`, `name`, `cli`, `old_conversation_id`, and `new_conversation_id`. |
 | `session_screen` | Read the current terminal screen of one live session — an interactive agent session or a terminal session — as plain text (`session` accepts a live session id or name). Read-only: nothing is written to the session and it is not woken. Returns `session_id`, `name`, `cli` (the shell binary for a terminal), `kind` (`agent` or `terminal`), `status`, `cols`, `rows`, and `screen`. |
 
 ## Scheduled prompts (1)

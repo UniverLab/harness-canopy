@@ -31,7 +31,7 @@ pub struct InteractiveSession {
 
 /// Every column [`InteractiveSession`] needs, in the order
 /// `session_from_row` reads them.
-const SESSION_COLUMNS: &str = "id, name, cli, working_dir, args, started_at, status, \
+pub(super) const SESSION_COLUMNS: &str = "id, name, cli, working_dir, args, started_at, status, \
      session_type, pid, boot_id, harness_conversation_id";
 
 /// Ids of `active`/`resumed` rows whose process is already gone, per
@@ -63,7 +63,7 @@ fn stale_interactive_session_ids(
         .collect())
 }
 
-fn session_from_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<InteractiveSession> {
+pub(super) fn session_from_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<InteractiveSession> {
     Ok(InteractiveSession {
         id: row.get(0)?,
         name: row.get(1)?,

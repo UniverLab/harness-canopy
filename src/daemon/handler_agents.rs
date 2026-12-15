@@ -331,6 +331,35 @@ impl TaskTriggerHandler {
         }
     }
 
+    /// Set the harness conversation id of a stored interactive session.
+    #[tool(
+        name = "session_set_conversation",
+        description = "Set the harness conversation id of a stored interactive session. target accepts a session id or name (including non-live sessions); for claude the id must be a UUID present on disk, and for other CLIs any non-empty id without whitespace."
+    )]
+    pub(crate) async fn session_set_conversation(
+        &self,
+        Parameters(params): Parameters<SessionSetConversationParams>,
+    ) -> Result<CallToolResult, McpError> {
+        let target = params.target.trim();
+        if target.is_empty() {
+            return Ok(error_result("Target session id or name must not be empty."));
+        }
+        match crate::sessions::conversation_id::set_session_conversation(
+            &self.db,
+            target,
+            &params.conversation_id,
+        ) {
+            Ok(result) => Ok(build_json_result(&serde_json::json!({
+                "id": result.id,
+                "name": result.name,
+                "cli": result.cli,
+                "old_conversation_id": result.old_conversation_id,
+                "new_conversation_id": result.new_conversation_id,
+            }))),
+            Err(err) => Ok(error_result(&err)),
+        }
+    }
+
     /// Remove an agent completely.
     pub(crate) async fn agent_edit_remove_impl(
         &self,

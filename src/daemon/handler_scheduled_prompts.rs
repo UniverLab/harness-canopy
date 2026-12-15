@@ -544,6 +544,50 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn session_set_conversation_tool_sets_and_replaces_stored_session() {
+        let (_dir, db, handler) = make_handler();
+        add_session(&db, "s1", "alpha");
+        db.finish_interactive_session("s1", 0).unwrap();
+
+        let first = handler
+            .session_set_conversation(crate::daemon::params_extract::Parameters(
+                SessionSetConversationParams {
+                    target: "alpha".into(),
+                    conversation_id: "ses_first".into(),
+                },
+            ))
+            .await
+            .unwrap();
+        let out1 = text(&first);
+        assert!(!first.is_error.unwrap_or(false), "{out1}");
+        let v1: serde_json::Value = serde_json::from_str(&out1).unwrap();
+        assert_eq!(v1["id"], "s1");
+        assert_eq!(v1["name"], "alpha");
+        assert_eq!(v1["cli"], "opencode");
+        assert_eq!(v1["old_conversation_id"], serde_json::Value::Null);
+        assert_eq!(v1["new_conversation_id"], "ses_first");
+
+        let second = handler
+            .session_set_conversation(crate::daemon::params_extract::Parameters(
+                SessionSetConversationParams {
+                    target: "s1".into(),
+                    conversation_id: "ses_second".into(),
+                },
+            ))
+            .await
+            .unwrap();
+        let out2 = text(&second);
+        assert!(!second.is_error.unwrap_or(false), "{out2}");
+        let v2: serde_json::Value = serde_json::from_str(&out2).unwrap();
+        assert_eq!(v2["old_conversation_id"], "ses_first");
+        assert_eq!(v2["new_conversation_id"], "ses_second");
+        assert_eq!(
+            db.get_session_harness_conversation_id("s1").unwrap(),
+            Some("ses_second".to_string())
+        );
+    }
+
+    #[tokio::test]
     async fn scheduled_prompt_create_raw_stores_raw_provenance() {
         let (_dir, db, handler) = make_handler();
         add_session(&db, "s1", "alpha");

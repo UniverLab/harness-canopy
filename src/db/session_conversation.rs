@@ -7,6 +7,7 @@ use std::collections::HashSet;
 use anyhow::Result;
 use rusqlite::params;
 
+use crate::db::session::{session_from_row, InteractiveSession, SESSION_COLUMNS};
 use crate::db::Database;
 
 impl Database {
@@ -73,5 +74,22 @@ impl Database {
             }
         }
         Ok(claimed)
+    }
+
+    /// Fetch every stored non-bridge interactive session with exact name `name`
+    /// (any status, ordered by id), so repair commands can match non-live rows
+    /// and detect ambiguity deterministically.
+    pub fn find_hookable_sessions_by_name(&self, name: &str) -> Result<Vec<InteractiveSession>> {
+        let conn = self.conn.lock().map_err(|e| anyhow::anyhow!("{e}"))?;
+        let mut stmt = conn.prepare(&format!(
+            "SELECT {SESSION_COLUMNS}
+             FROM interactive_sessions
+             WHERE name = ?1 AND session_type != 'bridge'
+             ORDER BY id ASC",
+        ))?;
+        let rows = stmt
+            .query_map(params![name], session_from_row)?
+            .collect::<Result<Vec<_>, _>>()?;
+        Ok(rows)
     }
 }

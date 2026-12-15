@@ -540,7 +540,7 @@ impl TaskTriggerHandler {
     }
 }
 
-/// The 39-tool map every `get_tools` scope serves: one line per tool,
+/// The 40-tool map every `get_tools` scope serves: one line per tool,
 /// each naming the tool, its actions, and what it is for. Alphabetical by
 /// tool name, matching the canonical listing. The sync protocol is retired,
 /// so every scope carries the same map — the scopes differ only in their
@@ -583,6 +583,7 @@ fn tool_map_entries() -> Vec<&'static str> {
         "session_rename — rename a live interactive session by id or name",
         "session_screen — read the current terminal screen of one live interactive session as plain text",
         "session_send_file — copy any file type onto a session's shelf for the user to see",
+        "session_set_conversation — set the harness conversation id of a stored interactive session by id or name",
         "spec — list, get, section, notes; read specs, sections, and notes",
         "spec_edit — create, update, delete, set_status, note_write; author and transition specs",
         "subagent — spawn, collect; launch ephemeral subagents and collect their results",
