@@ -77,6 +77,16 @@ cargo build --release
 # Binary at target/release/canopy
 ```
 
+## Install the skill
+
+```bash
+npx skills add UniverLab/harness-canopy
+```
+
+Installs `skills/canopy/SKILL.md` from the repository — the Canopy protocol
+entry point for any agent (matching the embedded `canopy` skill without the
+`canopy_version` frontmatter marker).
+
 ## First-time setup
 
 ```bash

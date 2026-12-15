@@ -219,9 +219,11 @@ the `canopy_version` frontmatter marker) and is refreshed automatically by
 `canopy setup`, after `canopy update`, and on every daemon start (which
 only refreshes harnesses that already have the file). Files
 without a `canopy_version` marker are hand-written and left untouched
-(`skipped: not managed by canopy`). The other skills are read live with
-`canopy skill list` / `canopy skill get <name>` and never copied into a
-skills directory.
+(`skipped: not managed by canopy`). The repository also publishes the
+same skill without the `canopy_version` marker at `skills/canopy/SKILL.md`
+so any agent can install it with `npx skills add UniverLab/harness-canopy`.
+The other skills are read live with `canopy skill list` / `canopy skill get <name>`
+and never copied into a skills directory.
 
 | Command | Description |
 |---|---|
