@@ -290,7 +290,7 @@ fn parse_porcelain_z(bytes: &[u8], exclusions: &[String]) -> Vec<PorcelainEntry>
         if !is_excluded(&path, exclusions) {
             entries.push(PorcelainEntry {
                 status: status.clone(),
-                path: path.clone(),
+                path,
             });
         }
         i += 1;
@@ -299,10 +299,7 @@ fn parse_porcelain_z(bytes: &[u8], exclusions: &[String]) -> Vec<PorcelainEntry>
             let orig = parts[i].clone();
             if !is_excluded(&orig, exclusions) {
                 // record original too so deletions/renames are visible
-                entries.push(PorcelainEntry {
-                    status: status.clone(),
-                    path: orig,
-                });
+                entries.push(PorcelainEntry { status, path: orig });
             }
             i += 1;
         }

@@ -68,7 +68,7 @@ impl LaunchpadDialog {
             {
                 recent_missions.push(LaunchpadContext {
                     node_id: node.id.clone(),
-                    mission: node.title.clone(),
+                    mission: node.title,
                     summary: metadata
                         .get("summary")
                         .and_then(|value| value.as_str())

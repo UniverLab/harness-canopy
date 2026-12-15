@@ -434,7 +434,7 @@ impl SimplePromptDialog {
         if let Some(s) = store {
             for skill in s.list_local() {
                 let label = format!("canopy:{}", skill.name);
-                entries.push((label, skill.name.clone(), "canopy".to_string()));
+                entries.push((label, skill.name, "canopy".to_string()));
             }
         }
         entries

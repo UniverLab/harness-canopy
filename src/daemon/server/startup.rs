@@ -200,7 +200,7 @@ pub(super) fn reconcile_orphaned_graphs_on_startup(
             // still be ticking. Detached so startup isn't blocked.
             for (lp, run) in reconciled {
                 let platform = run.executed_platform.clone().unwrap_or_default();
-                let workdir = lp.workdir.clone();
+                let workdir = lp.workdir;
                 if !platform.is_empty() {
                     tokio::spawn(async move {
                         crate::graph_engine::end_harness_session(&platform, &run, &workdir).await;

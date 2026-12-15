@@ -106,7 +106,7 @@ pub(crate) fn bound_active_graph_spec(
     for spec in db.list_graph_specs(graph_id)? {
         if crate::graph_engine::is_no_spec_placeholder(&spec) {
             if placeholder_id.is_none() {
-                placeholder_id = Some(spec.id.clone());
+                placeholder_id = Some(spec.id);
             }
             continue;
         }

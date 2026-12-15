@@ -124,7 +124,7 @@ pub fn review_graph(document: &GraphExportDocument, source: &str) -> InstallRevi
             | crate::domain::graphs::GraphNodeKind::Gate => {
                 if let Some(command) = string_field(config, "command") {
                     commands.push(CommandReview {
-                        label: label.clone(),
+                        label,
                         command: command.to_string(),
                     });
                 }
@@ -142,7 +142,7 @@ pub fn review_graph(document: &GraphExportDocument, source: &str) -> InstallRevi
                 // human's review prompt and hooks, so both are shown for
                 // the same reason.
                 if let Some(template) = string_field(config, "prompt_template") {
-                    prompts.push(prompt_review(label.clone(), template.to_string()));
+                    prompts.push(prompt_review(label, template.to_string()));
                 }
             }
             _ => {}
@@ -191,7 +191,7 @@ pub fn review_graph(document: &GraphExportDocument, source: &str) -> InstallRevi
                 });
             }
             if let Some(prompt) = &hook.prompt {
-                prompts.push(prompt_review(label.clone(), prompt.clone()));
+                prompts.push(prompt_review(label, prompt.clone()));
             }
         }
     }

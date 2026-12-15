@@ -540,7 +540,7 @@ fn graph_edge_condition_as_str_from_str_roundtrip() {
         let c_str = c.as_str().to_string();
         assert_eq!(
             GraphEdgeCondition::from_str(&c_str),
-            Some(c.clone()),
+            Some(c),
             "roundtrip failed for {c_str}"
         );
     }

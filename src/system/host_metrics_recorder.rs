@@ -346,7 +346,7 @@ pub fn spawn(db: Arc<Database>, hub: SessionHub, data_dir: PathBuf) {
             if reopen {
                 let path = metrics.join(format!("host-{date}.jsonl"));
                 match ensure_metrics_dir(&metrics).and_then(|()| open_append(&path)) {
-                    Ok(file) => open_day = Some((date.clone(), file)),
+                    Ok(file) => open_day = Some((date, file)),
                     Err(error) => {
                         warn_throttled(&mut last_warn, &error);
                         continue;

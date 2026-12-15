@@ -60,7 +60,7 @@ impl Database {
                 collected_edges.push(edge.clone());
             }
 
-            for neighbor in [edge.from_node_id.clone(), edge.to_node_id.clone()] {
+            for neighbor in [edge.from_node_id.clone(), edge.to_node_id] {
                 if !visited_nodes.insert(neighbor.clone()) {
                     continue;
                 }

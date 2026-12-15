@@ -255,11 +255,11 @@ fn spec_strip_wraps_21_specs_across_rows_and_click_map_tracks_row() {
         "21 chips at 10/line needs 3 lines"
     );
     // First 10 on row 0, next 10 on row 1, last on row 2.
-    for i in 0..10 {
-        assert_eq!(layout.click_map[i].1, 0, "spec s{i} should be on row 0");
+    for (i, entry) in layout.click_map.iter().enumerate().take(10) {
+        assert_eq!(entry.1, 0, "spec s{i} should be on row 0");
     }
-    for i in 10..20 {
-        assert_eq!(layout.click_map[i].1, 1, "spec s{i} should be on row 1");
+    for (i, entry) in layout.click_map.iter().enumerate().take(20).skip(10) {
+        assert_eq!(entry.1, 1, "spec s{i} should be on row 1");
     }
     assert_eq!(layout.click_map[20].1, 2);
 

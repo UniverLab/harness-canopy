@@ -458,7 +458,7 @@ impl CronScheduler {
                 self.db
                     .update_graph_lifecycle(&lp.id, Some(false), None, None)?;
                 if lp.is_watch() {
-                    expired_watch_ids.push(lp.id.clone());
+                    expired_watch_ids.push(lp.id);
                 }
             }
         }
