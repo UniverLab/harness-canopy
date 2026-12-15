@@ -35,3 +35,76 @@ jobs:
       linux-target: x86_64-unknown-linux-gnu
       features: local-embeddings
       include-windows: false
+
+  mcp-registry:
+    needs: release
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+      id-token: write
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+
+      - name: Resolve release tag
+        id: version
+        run: |
+          version=$(awk -F'"' '/^\[package\]/{in_pkg=1; next} /^\[/{in_pkg=0} in_pkg && /^version[[:space:]]*=/{print $2; exit}' Cargo.toml)
+          if [ -z "$version" ]; then
+            echo "error: failed to read version from Cargo.toml" >&2
+            exit 1
+          fi
+          echo "tag=v${version}" >> "$GITHUB_OUTPUT"
+
+      - name: Download release archives
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          tag="${{ steps.version.outputs.tag }}"
+          mkdir -p "$RUNNER_TEMP/mcp-registry/archives"
+          for target in x86_64-unknown-linux-gnu aarch64-apple-darwin x86_64-apple-darwin; do
+            gh release download "$tag" \
+              --pattern "canopy-${tag}-${target}.tar.gz" \
+              --dir "$RUNNER_TEMP/mcp-registry/archives" \
+              --clobber
+          done
+
+      - name: Build MCPB bundles and render server.json
+        run: |
+          tag="${{ steps.version.outputs.tag }}"
+          mkdir -p "$RUNNER_TEMP/mcp-registry/mcpb"
+          pairs=()
+          for target in x86_64-unknown-linux-gnu aarch64-apple-darwin x86_64-apple-darwin; do
+            sha=$(bash scripts/mcp-registry/build-mcpb.sh \
+              "$tag" \
+              "$target" \
+              "$RUNNER_TEMP/mcp-registry/archives/canopy-${tag}-${target}.tar.gz" \
+              "$RUNNER_TEMP/mcp-registry/mcpb" | tail -n 1)
+            pairs+=("${target}:${sha}")
+          done
+          bash scripts/mcp-registry/render-server-json.sh \
+            "$tag" \
+            server.json \
+            "${pairs[@]}"
+
+      - name: Upload MCPB bundles to GitHub release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          tag="${{ steps.version.outputs.tag }}"
+          gh release upload "$tag" "$RUNNER_TEMP/mcp-registry/mcpb"/*.mcpb --clobber
+
+      - name: Download mcp-publisher
+        run: |
+          version="v1.8.31"
+          expected_sha256="ad97f2a32da996c6844e8c3d2b93973a6b1970cb5353cf902c94f7283877c88f"
+          mkdir -p "$RUNNER_TEMP/mcp-registry"
+          archive="$RUNNER_TEMP/mcp-registry/mcp-publisher_linux_amd64.tar.gz"
+          curl -fsSL "https://github.com/modelcontextprotocol/registry/releases/download/${version}/mcp-publisher_linux_amd64.tar.gz" -o "$archive"
+          echo "${expected_sha256}  ${archive}" | sha256sum -c -
+          tar -xzf "$archive" -C "$RUNNER_TEMP/mcp-registry" mcp-publisher
+          chmod +x "$RUNNER_TEMP/mcp-registry/mcp-publisher"
+
+      - name: Publish to MCP registry
+        run: |
+          "$RUNNER_TEMP/mcp-registry/mcp-publisher" login github-oidc
+          "$RUNNER_TEMP/mcp-registry/mcp-publisher" publish

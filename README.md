@@ -107,6 +107,10 @@ New here? Run your first graph in five minutes with [`docs/first-graph.md`](docs
 
 Install the Canopy skill for any agent with `npx skills add UniverLab/harness-canopy`; it is the Canopy protocol entry point for any agent.
 
+## MCP registry
+
+Canopy is published to the official MCP Registry (`registry.modelcontextprotocol.io`) as `io.github.univerlab/canopy`. Clients start the server over stdio by running `canopy bridge` (the `.mcpb` release bundle configures `server/canopy` with `["bridge"]`).
+
 ---
 
 ## Documentation
