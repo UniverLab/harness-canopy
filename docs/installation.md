@@ -77,6 +77,8 @@ cargo build --release
 # Binary at target/release/canopy
 ```
 
+The repository pins the Rust toolchain to `1.100.1` in `rust-toolchain.toml`, so plain `cargo build --release` uses that version.
+
 ## Install the skill
 
 ```bash
