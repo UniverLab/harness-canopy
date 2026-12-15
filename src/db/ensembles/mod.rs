@@ -580,18 +580,22 @@ impl Database {
             |row| row.get(0),
         )?;
 
+        // Kept ensembles chained after this one (their primary entry names
+        // a node owned here) are repointed first: with the entry/exit FKs
+        // `ON DELETE RESTRICT`, deleting the owned nodes below would
+        // otherwise fail — and before CB52 it silently deleted the kept row.
+        tx_detach_kept_ensemble_entries(&tx, ensemble_id, &all_owned)?;
+        // The `ensembles` row goes before its nodes: its `join_node_id`
+        // foreign key is `ON DELETE CASCADE`, but the entry/exit FKs
+        // (`entry_from_node`/`on_pass_to`/`on_fail_to`) are CB52
+        // `ON DELETE RESTRICT` — when the row names a node this unit owns
+        // (its own join as primary entry or exit), deleting the nodes
+        // first would hit the restriction. The row's own
+        // `ensemble_members` rows follow it via `ON DELETE CASCADE`.
+        tx.execute("DELETE FROM ensembles WHERE id = ?1", params![ensemble_id])?;
         for node_id in &all_owned {
             tx.execute("DELETE FROM graph_nodes WHERE id = ?1", params![node_id])?;
         }
-        // The `ensembles` row is typically already gone here: its
-        // `join_node_id` foreign key is `ON DELETE CASCADE`, so deleting the
-        // owned nodes above cascades to the row itself (existence was verified
-        // up front by `tx_ensemble_graph_scope`). The entry/exit FKs
-        // (`entry_from_node`/`on_pass_to`/`on_fail_to`) are CB52 `ON DELETE
-        // RESTRICT` — they name nodes this unit does not own, so they never
-        // fire here. Delete explicitly anyway for the case where a foreign
-        // key was deferred — affecting zero rows is fine.
-        tx.execute("DELETE FROM ensembles WHERE id = ?1", params![ensemble_id])?;
         tx.commit()?;
         Ok(DeletedEnsembleUnit {
             ensemble_id: ensemble_id.to_string(),

@@ -94,6 +94,11 @@ impl Database {
             .filter(|(node, _)| node == from_node)
             .map(|(_, condition)| condition.clone())
             .collect();
+        let row_entry: String = tx.query_row(
+            "SELECT entry_from_node FROM ensembles WHERE id = ?1",
+            params![ensemble_id],
+            |row| row.get(0),
+        )?;
         if conditions.is_empty() {
             insert_missing_entry_fan_out(
                 &tx,
@@ -103,6 +108,15 @@ impl Database {
                 condition,
                 &member_ids,
             )?;
+            // The row may sit in the `tx_detach_kept_ensemble_entries`
+            // fallback (primary entry is its own join, no edge sources):
+            // a freshly added real source becomes the primary entry.
+            if row_entry == join_node_id {
+                tx.execute(
+                    "UPDATE ensembles SET entry_from_node = ?1, entry_condition = ?2 WHERE id = ?3",
+                    params![from_node, condition.as_single_column(), ensemble_id],
+                )?;
+            }
         } else {
             for existing_condition in conditions {
                 insert_missing_entry_fan_out(
@@ -240,6 +254,72 @@ impl Database {
     }
 }
 
+/// Detach every kept ensemble whose primary entry names a node the deleted
+/// unit owns, before those nodes are deleted: with the entry/exit FKs
+/// `ON DELETE RESTRICT`, deleting the node would otherwise fail — and
+/// before CB52 it silently deleted the kept row instead. Each kept row is
+/// repointed at another live entry source, or — when the deleted unit was
+/// its only entry — at its own join, a valid `NOT NULL` FK that a later
+/// [`Database::add_ensemble_entry_source`] promotes away from.
+pub(super) fn tx_detach_kept_ensemble_entries(
+    tx: &rusqlite::Transaction<'_>,
+    deleted_id: &str,
+    deleted_nodes: &[String],
+) -> Result<()> {
+    if deleted_nodes.is_empty() {
+        return Ok(());
+    }
+    let placeholders = deleted_nodes
+        .iter()
+        .map(|_| "?")
+        .collect::<Vec<_>>()
+        .join(",");
+    let sql = format!(
+        "SELECT id, join_node_id FROM ensembles WHERE id <> ?1 AND entry_from_node IN ({placeholders})"
+    );
+    let mut params: Vec<&dyn rusqlite::ToSql> = Vec::with_capacity(deleted_nodes.len() + 1);
+    params.push(&deleted_id);
+    for id in deleted_nodes {
+        params.push(id);
+    }
+    let kept: Vec<(String, String)> = {
+        let mut stmt = tx.prepare(&sql)?;
+        let rows = stmt
+            .query_map(params.as_slice(), |row| {
+                Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
+            })?
+            .collect::<rusqlite::Result<Vec<_>>>()?;
+        rows
+    };
+    for (kept_id, kept_join_id) in kept {
+        let mut member_stmt = tx.prepare(
+            "SELECT node_id FROM ensemble_members WHERE ensemble_id = ?1 ORDER BY position ASC",
+        )?;
+        let member_ids = member_stmt
+            .query_map(params![kept_id], |row| row.get::<_, String>(0))?
+            .collect::<rusqlite::Result<Vec<_>>>()?;
+        let sources = tx_entry_sources(tx, &kept_id, &member_ids, &kept_join_id)?;
+        let live = sources
+            .into_iter()
+            .find(|(node, _)| !deleted_nodes.iter().any(|id| id == node));
+        match live {
+            Some((node, condition)) => {
+                tx.execute(
+                    "UPDATE ensembles SET entry_from_node = ?1, entry_condition = ?2 WHERE id = ?3",
+                    params![node, condition.as_single_column(), kept_id],
+                )?;
+            }
+            None => {
+                tx.execute(
+                    "UPDATE ensembles SET entry_from_node = ?1 WHERE id = ?2",
+                    params![kept_join_id, kept_id],
+                )?;
+            }
+        }
+    }
+    Ok(())
+}
+
 /// Distinct `(from_node, condition)` entry wirings into an ensemble's members,
 /// derived from the graph's edges rather than the `ensembles` row: every edge
 /// into a member from outside the unit (not from a fellow member, not from
@@ -317,14 +397,19 @@ pub(super) fn tx_entry_sources(
     // The row's primary entry names the first source even when no edge
     // materializes it yet — a crew-bound ensemble's members are supplied
     // later, so its entry fan-out has nothing to derive from until then.
+    // A primary entry pointing at the ensemble's own join is the fallback
+    // `tx_detach_kept_ensemble_entries` leaves behind, not a real source,
+    // so it is skipped here.
     let (row_entry, row_condition_raw): (String, String) = tx.query_row(
         "SELECT entry_from_node, entry_condition FROM ensembles WHERE id = ?1",
         params![ensemble_id],
         |row| Ok((row.get(0)?, row.get(1)?)),
     )?;
-    if let Some(row_condition) = GraphEdgeCondition::from_single_column(&row_condition_raw) {
-        if seen.insert((row_entry.clone(), row_condition.clone())) {
-            sources.push((row_entry, row_condition));
+    if row_entry != join_node_id {
+        if let Some(row_condition) = GraphEdgeCondition::from_single_column(&row_condition_raw) {
+            if seen.insert((row_entry.clone(), row_condition.clone())) {
+                sources.push((row_entry, row_condition));
+            }
         }
     }
 
