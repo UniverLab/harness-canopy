@@ -474,7 +474,7 @@ WebSocket — the CLI never writes the shelf itself. `file_id` is the
 | `canopy remote on [--yes]` / `off` | Turn the relay connection on or off (`[remote] enabled`); the daemon picks the change up without a restart. `on` goes through the running daemon and asks `Type 'yes' to confirm` unless `--yes` is passed (for scripts); `off` stays local |
 | `canopy remote pair [--yes]` | Create a one-time code, print it with its `<relay_url>/pair#<code>` link and expiry, and draw the link as a terminal QR code. Refuses with the fix (exit 1, no code) while signed out, while remote is off, or while the relay is not connected. Asks `Type 'yes' to confirm` unless `--yes` is passed |
 | `canopy remote devices [--json]` | List paired browsers (`id`, `label`, `paired_at`, `last_seen`) |
-| `canopy remote revoke <device_id> [--yes]` | Delete a paired browser and close its live connection at once. Asks `Type 'yes' to confirm` unless `--yes` is passed |
+| `canopy remote revoke <device_id> [--yes]` | Delete a paired browser and close its live connection at once, deleting its push subscription too. Asks `Type 'yes' to confirm` unless `--yes` is passed |
 | `canopy remote disconnect <device_id>` | Close a paired browser's live connection at once, keeping the pairing so it may reconnect |
 | `canopy remote invite <login> [--days N]` | Issue a single-use guest invite code for a GitHub login, printed once with its guest link and expiry (default 7 days; stored as a hash only) |
 | `canopy remote invites [--json]` | List guest invites (`login`, expiry, `live`/`used`/`expired`) |
@@ -739,7 +739,8 @@ Once the data channel is open, the browser speaks the same protocol v2 as
 `/sessions/ws`, with owner-only frames: `spawn`, `kill`, `graphs`,
 `graph_watch`, `graph_control`, `catalog`, `compose`, `resumable_list`,
 `session_resume`, `dir_list`, `resize`,
-`resize_release`, `host.metrics` and `host.metrics.watch` answer only the
+`resize_release`, `host.metrics`, `host.metrics.watch`, `push_key`,
+`push_subscribe` and `push_unsubscribe` answer only the
 host owner's own paired device. A guest
 inside its grant answers `error{code:"forbidden"}` naming the frame —
 `spawn is only available to the host owner's devices`, and so on — `kill`
@@ -845,9 +846,24 @@ and at most three uploads run per device — a fourth `begin` answers
 target session receives one automatic `📎 the user attached NAME (N.N MB) →
 SHELF_PATH` line. `hello` carries `proto: 2` and
 `features: ["shelf", "shelf_upload"]` — plus `"graph_control"`,
-`"session_resume"` and `"dir_list"` for the host owner's own paired device; a client offers
+`"session_resume"`, `"dir_list"` and `"push"` for the host owner's own paired device; a client offers
 upload only when `shelf_upload` is listed, so an older host without it
 stays usable.
+
+Push notifications let a paired owner device hear about graphs without
+keeping the remote open. `push_key{req}` answers `push_key{req,key}` with
+the host's VAPID public key; `push_subscribe{req,endpoint,p256dh,auth}`
+stores that device's subscription (replacing a previous one), answers
+`ok{req}`, and sends the device one `push_enabled` confirmation;
+`push_unsubscribe{req}` deletes it and answers `ok{req}` even when nothing
+was stored. The endpoint must be `https` on a known push service
+(`fcm.googleapis.com`, `*.push.apple.com`,
+`*.push.services.mozilla.com`, `*.notify.windows.com`) — anything else, or
+malformed keys, answers `error{code:"bad_request"}` — while a guest's push
+frame, or any push frame on the local socket, answers
+`error{code:"forbidden"}` naming the frame. What the host sends on these
+subscriptions, and what the push service learns, is described under
+[Web Push notifications](network-and-privacy.md#web-push-notifications-to-paired-phones).
 
 Graphs ride the same channel: watched read-only, and paused, continued,
 approved or rejected by one owner-only frame. `graphs{req}` answers
