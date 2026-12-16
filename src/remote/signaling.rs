@@ -274,13 +274,19 @@ pub fn answer_body(host: &HostKey, device_id: &str, offer_sig_b64: &str, sdp: &s
     json!({"t": "answer", "sdp": sdp, "sig": encode_b64(&sig)})
 }
 
-/// `answer{sdp,sig}` for a guest offer: the signed payload keeps an empty
-/// offer-signature slot. A keyed guest's signature authenticates the offer,
-/// not the answer, so the slot stays empty either way.
+/// `answer{sdp,sig,host_spki}` for a guest offer: the signed payload keeps an
+/// empty offer-signature slot. A keyed guest's signature authenticates the
+/// offer, not the answer, so the slot stays empty either way. A guest never
+/// paired, so the answer carries the host key it verifies against.
 pub fn guest_answer_body(host: &HostKey, guest_key: &str, sdp: &str) -> Value {
     let message = answer_message(guest_key, "", sdp);
     let sig = host.sign(message.as_bytes());
-    json!({"t": "answer", "sdp": sdp, "sig": encode_b64(&sig)})
+    json!({
+        "t": "answer",
+        "sdp": sdp,
+        "sig": encode_b64(&sig),
+        "host_spki": host.spki_b64(),
+    })
 }
 
 /// One trickled ICE candidate: the object form (`RTCIceCandidateInit`) is
