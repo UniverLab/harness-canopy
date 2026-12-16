@@ -176,8 +176,9 @@ pub struct GraphUpdateParams {
     pub trigger: Option<GraphTriggerParams>,
     /// Optional prompt a cron tick feeds a spec-less graph as its idea, or
     /// null to clear it. Only valid when the graph has (or is being given) a
-    /// cron trigger: setting it on a manual/watch graph, or removing/changing
-    /// the cron trigger of a graph that has one, is refused. Omit to leave it
+    /// cron trigger: setting it on a manual/watch graph, or removing
+    /// the cron trigger of a graph that keeps one, is refused. Changing one
+    /// cron schedule for another is allowed. Omit to leave it
     /// unchanged.
     #[serde(default, deserialize_with = "double_option")]
     pub trigger_prompt: Option<Option<String>>,

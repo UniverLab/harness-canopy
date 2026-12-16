@@ -371,7 +371,7 @@ impl GraphEngine {
 
     /// Fire `lp`'s `on_failed` hooks, naming the ending node (with its dirty
     /// note when the spec ended dirty) as the blocker's node.
-    async fn fire_on_failed_hooks(
+    pub(crate) async fn fire_on_failed_hooks(
         &self,
         lp: &Graph,
         spec_id: Option<&str>,

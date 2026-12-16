@@ -168,7 +168,9 @@ const EXPECTED_TOOL_NAMES: &[&str] = &[
 /// re-pinned when it gained the `approve_review` action (description +
 /// action specs changed). The `graph_edit` and `node` rows were re-pinned
 /// when catalogue `ref` field docs dropped the `draft:<id>` alternative
-/// (field docs are part of the input schema).
+/// (field docs are part of the input schema). The `graph_edit` row was
+/// re-pinned when the `trigger_prompt` field docs began allowing a cron
+/// schedule change (field docs are part of the input schema).
 const EXPECTED_TOOL_ROWS: &[&str] = &[
     "agent|d8f9c6d2e27d78721e0e68301793b430eb079a49d68e003c0a36062ade4326c2|381ef2db3d433b5fab56193a363b0299256d4428ec4456736a9455f74b75c4b1",
     "agent_edit|9f9d97739be8934e8023b86d6ed35d9acf9209d18d42a8cafd8ffc99154965cf|22538e67a66e525e8bcc4f9f593c1148ca7253585ca93538b386506a6b825a9c",
@@ -182,7 +184,7 @@ const EXPECTED_TOOL_ROWS: &[&str] = &[
     "graph_complete_node|cd65852e0bb702902c8fc61858fb514f0f75d749de39d9014f2ae037d39a5a24|174f4383731a376d4ffd07080c26cbc61bd66839093939ea3f6defaebd64cd5e",
     "graph_control|f647c8917c90702cc4ad5728bbecff75b5e3d9712bb9d1a83d61f6f0a9dda216|5abfcff4aaeec272c6757a7993583ceec3e566c32ceefe61eee436359ad7e5ea",
     "graph_edge|dc837b1ca327d911a1f60b27d4546747dcb70411b35c7a51d4954256e73987de|726bec72fa10dbb9173f180202cec84965c94b85c54639f21fafa66457beef1f",
-    "graph_edit|8249beac55595850ee6e3331bfe612da04fcd03e6b367a2e0606e3ce5d416ee9|c908798f3200dbd8fefcbeff7cad7b90018eaa0a675852d9fb49a22274ec4628",
+    "graph_edit|8249beac55595850ee6e3331bfe612da04fcd03e6b367a2e0606e3ce5d416ee9|f2a99ec0c3a5dd8a06c92abca2e4e12b9ae8c6a8915aaf5780c5a230c5022b2c",
     "graph_enqueue_idea|8f1ff729d67d55f72eb8c43568e8c24c46050d43ba3c708d202979c03f5b89b5|15f7f3dad7a0f557dc3220a530189eee81f3b48bf86dd3cd40889306593a89eb",
     "graph_ensemble|37df53df29a35fbecb10bb0fcc0764b2ae29a1a8d887035022e45878d8ae49fc|bd9f817fea97501d9996d061d65a34439e2340a072181d74e8042a83432eee78",
     "graph_node|a0015606086f7cac6541ce0707c99bd5c221820f86616c3b18adcb2f5ec96a5e|1cb57b1391d8761d576af4fa97615d441a5c4b2bcb985bfd61233fe70c19ab37",
