@@ -272,5 +272,6 @@ codegen-units = 16
 opt-level = 3
 lto = true
 codegen-units = 1
-debug = "line-tables-only"
+# No debug info: the binary is stripped of it anyway, and with fat LTO it made
+# the Linux release build run out of memory on the 16 GB runner.
 strip = "debuginfo"
