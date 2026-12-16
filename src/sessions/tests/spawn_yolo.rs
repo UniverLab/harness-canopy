@@ -92,6 +92,7 @@ async fn ws_spawns_a_terminal_without_cli() {
     let mut client = connect_client(addr, Some("token")).await;
     assert_eq!(recv_json(&mut client, "hello").await["t"], "hello");
 
+    let mut killed: Option<String> = None;
     for (req, frame) in [
         (
             "t-missing",
@@ -116,6 +117,11 @@ async fn ws_spawns_a_terminal_without_cli() {
                 assert_eq!(answer["req"], req);
                 break answer["id"].as_str().expect("spawned id").to_string();
             }
+            // The previous session's exit and removal race each other, so one
+            // of its pushes may still be in flight.
+            if killed.is_some() && answer["id"].as_str() == killed.as_deref() {
+                continue;
+            }
             assert_eq!(
                 answer["t"], "session_added",
                 "only the arrival precedes the answer: {answer}"
@@ -129,14 +135,14 @@ async fn ws_spawns_a_terminal_without_cli() {
             "a default shell fills the missing cli"
         );
         hub.kill(&id);
-        // Drain the kill's own pushes so the next spawn starts clean.
-        for _ in 0..2 {
+        // The kill reaches the client: wait for this session's removal.
+        loop {
             let pushed = recv_json(&mut client, "the kill pushes").await;
-            assert!(
-                pushed["t"] == "exited" || pushed["t"] == "session_removed",
-                "only the kill pushes follow: {pushed}"
-            );
+            if pushed["t"] == "session_removed" && pushed["id"] == id.as_str() {
+                break;
+            }
         }
+        killed = Some(id);
     }
     server.abort();
 }
