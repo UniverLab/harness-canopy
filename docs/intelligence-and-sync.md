@@ -36,7 +36,13 @@ Canopy persists what agents learn, scoped to projects.
   dependents via `dependency_impact`.
 - **Context retrieval** — `intelligence_get_context` auto-detects the
   project and returns a curated mix of session knowledge, project facts
-  and related-project summaries.
+  and related-project summaries (`scope`: `light` or `full`). In `light`
+  scope, output stays under 12,000 characters: nodes return a 300-char
+  `body_excerpt` (with `metadata` omitted and `title` capped at 120 chars),
+  `knowledge` and `project_knowledge` are capped at 5 nodes, `activity`
+  trims `message` (200 chars) and `payload` (300 chars), any
+  dropped items are counted in `truncated`, and `hint` points to
+  `intelligence_search` for full node bodies; `full` returns complete nodes.
 
 A typical agent session starts with `intelligence_get_context` and ends
 with an `intelligence_upsert` of a session summary — so the next session
@@ -56,17 +62,23 @@ via project deletion / `canopy clean`, and `project` `remap` moves a project
 
 The multi-agent sync protocol (mission declaration, workspace status,
 broadcast messaging, active context) is retired: the live broadcast channels
-and their MCP tools are gone. What remains is the durable history — past
-missions and chatter stay in the database, where `intelligence_get_context`
-surfaces them and the TUI renders them. Sessions coordinate through
+and their MCP tools are gone, and `intelligence_get_context` no longer
+returns the old `sync_messages` feed. What remains is the durable history —
+past missions and chatter stay in the database, still counted and removed
+by `canopy clean`. Sessions coordinate through
 `session_list` (see every live session), `scheduled_prompts` (wake a
 session later instead of polling), and `intelligence_upsert` /
 `intelligence_search` (persist and find shared findings).
 
+Recent workspace activity is still surfaced: `intelligence_get_context`
+returns the latest activity-log entries under `activity` in both scopes,
+and prompts sent from the TUI carry an `active missions` block built from
+the same log.
+
 The graph engine narrates itself into this same history: graph lifecycle
 transitions, spec starts/completions, node and ensemble terminal states, and
-hook firings are written directly into the activity log the TUI's activity
-panel already reads, attributed as `graph:<name>`.
+hook firings are written directly into the activity log, attributed as
+`graph:<name>`.
 
 ## Action protocol advisor
 

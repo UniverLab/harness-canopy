@@ -24,7 +24,11 @@ pub const DEFAULT_SAFETY_MARGIN: ChronoDuration = ChronoDuration::minutes(2);
 /// A computed reset instant further than this from `now` is treated as
 /// implausible for a same-day CLI quota message and rejected rather than
 /// scheduled — this is a same-day-reset parser, not a general date parser.
-const MAX_FUTURE_WINDOW: ChronoDuration = ChronoDuration::hours(24);
+/// The bound is 24h plus the safety margin (plus slack): the next occurrence
+/// of a daily reset time can legitimately sit just under 24h out, and the
+/// margin is added on top, so a flat 24h bound would reject genuine resets
+/// observed just after the stated time.
+const MAX_FUTURE_WINDOW: ChronoDuration = ChronoDuration::hours(25);
 
 static RESET_PATTERN: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(r"(?i)resets\s+(\d{1,2})(?::(\d{2}))?\s*(am|pm)\s*\(([^)]+)\)")
@@ -58,7 +62,7 @@ impl std::error::Error for QuotaResetError {}
 ///
 /// Rejects a message with no recognizable `resets <time> (<tz>)` fragment,
 /// an unrecognized timezone name, or a computed instant that isn't strictly
-/// after `now` or that lands more than 24h out (a parse that drifted onto
+/// after `now` or that lands more than a day out (a parse that drifted onto
 /// the wrong day rather than a genuine same-day reset).
 pub fn parse_quota_reset_instant(
     message: &str,
@@ -88,7 +92,7 @@ pub fn parse_quota_reset_instant(
     }
     if at - now > MAX_FUTURE_WINDOW {
         return Err(QuotaResetError(format!(
-            "computed reset instant {at} is more than 24h from now ({now}); refusing to schedule"
+            "computed reset instant {at} is more than a day from now ({now}); refusing to schedule"
         )));
     }
 

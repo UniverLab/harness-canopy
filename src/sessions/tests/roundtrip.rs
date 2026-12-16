@@ -175,14 +175,13 @@ fn agent_spawn_preserves_dialog_launch_fields() {
         model_flag: Some("-m".to_string()),
         id: Some("sess-resume-1".to_string()),
         harness_conversation_id: None,
-        seed_id: Some("seed-1".to_string()),
         accent: Some("1,2,3".to_string()),
         yolo: false,
         preserve_args: false,
     };
     let (session, _guard) = KillGuard::spawn(&hub, &req);
     assert_eq!(session.id, "sess-resume-1");
-    assert_eq!(session.name, "resume-name");
+    assert_eq!(session.name(), "resume-name");
     let args = db
         .get_interactive_session_args(&session.id)
         .expect("db read")
@@ -235,14 +234,13 @@ fn hub_spawn_from_the_resume_step_keeps_the_source_id_and_name() {
         model_flag: None,
         id: Some("sess-resume-2".to_string()),
         harness_conversation_id: Some("conv-abc".to_string()),
-        seed_id: None,
         accent: None,
         yolo: false,
         preserve_args: false,
     };
     let (session, _guard) = KillGuard::spawn(&hub, &req);
     assert_eq!(session.id, "sess-resume-2");
-    assert_eq!(session.name, "marasmius");
+    assert_eq!(session.name(), "marasmius");
     assert_eq!(
         db.count_interactive_sessions().expect("count rows"),
         1,

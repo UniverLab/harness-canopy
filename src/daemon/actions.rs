@@ -132,6 +132,7 @@ impl ToolSpec {
             .map(String::as_str)
             .filter(|key| *key != "action")
             .filter(|key| !spec.required.contains(key) && !spec.optional.contains(key))
+            .filter(|key| !object.get(*key).is_some_and(is_tolerated_undeclared))
             .collect();
         if !undeclared.is_empty() {
             return Err(self.refusal(&format!(
@@ -171,17 +172,55 @@ impl ToolSpec {
 /// struct: `action` is the dispatch key and is removed before deserialization
 /// (a struct field named `action` would otherwise always receive the
 /// dispatch value — the reason `GraphContinueParams` renamed its own to
-/// `mode`). Shapes and enrichment (field path, received value, minimal
-/// example) come from the same `deserialize_params` every typed tool uses.
+/// `mode`). Undeclared empty keys are stripped first (see
+/// [`strip_undeclared_empties`]), so the typed struct never sees the unused
+/// placeholders some models send on every call. Shapes and enrichment (field path,
+/// received value, minimal example) come from the same
+/// `deserialize_params` every typed tool uses.
 pub(crate) fn action_params<T: DeserializeOwned + rmcp::schemars::JsonSchema>(
     params: &Value,
+    action: &ActionSpec,
 ) -> Result<T, McpError> {
+    let mut stripped = strip_undeclared_empties(params, action);
+    if let Value::Object(map) = &mut stripped {
+        map.remove("action");
+    }
+    crate::daemon::params_extract::deserialize_params(&stripped)
+}
+
+/// Drop every tolerated-empty key the validated action does not declare, so
+/// a per-action typed struct never sees the unused placeholders some models
+/// send on every call. Declared parameters are untouched: a declared
+/// optional empty keeps its current meaning, and a required empty is still
+/// reported missing by [`ToolSpec::validate`].
+pub(crate) fn strip_undeclared_empties(params: &Value, action: &ActionSpec) -> Value {
     let mut map = match params {
         Value::Object(map) => map.clone(),
         _ => Map::new(),
     };
-    map.remove("action");
-    crate::daemon::params_extract::deserialize_params(&Value::Object(map))
+    map.retain(|key, value| {
+        key == "action" || is_declared(action, key) || !is_tolerated_undeclared(value)
+    });
+    Value::Object(map)
+}
+
+/// An undeclared parameter is tolerated when its value is an empty
+/// placeholder — `null`, `""`, `[]` or `{}` — which strict clients send for
+/// every property of the flat schema; any non-empty undeclared value is
+/// still refused.
+fn is_tolerated_undeclared(value: &Value) -> bool {
+    match value {
+        Value::Null => true,
+        Value::String(text) => text.is_empty(),
+        Value::Array(items) => items.is_empty(),
+        Value::Object(map) => map.is_empty(),
+        _ => false,
+    }
+}
+
+/// A parameter name the action declares as required or optional.
+fn is_declared(action: &ActionSpec, key: &str) -> bool {
+    action.required.contains(&key) || action.optional.contains(&key)
 }
 
 // ── Typed per-tool input schemas (FR1) ───────────────────────────────
@@ -225,6 +264,78 @@ pub(crate) fn union_shape(shapes: &[Value]) -> Value {
     } else {
         serde_json::json!({ "anyOf": shapes })
     }
+}
+
+/// Whether every action of the tool declares `name` (required or
+/// optional). A parameter only some actions declare is action-specific:
+/// strict clients that fill every schema property send `null` for it on
+/// the actions that do not, so its published shape must accept `null`.
+pub(crate) fn declared_by_every_action(actions: &[ActionSpec], name: &str) -> bool {
+    actions.iter().all(|action| {
+        action
+            .required
+            .iter()
+            .chain(action.optional.iter())
+            .any(|param| *param == name)
+    })
+}
+
+/// Widen one merged parameter shape to also accept `null`: a `"type"`
+/// string or list gains `"null"`, an `anyOf`/`oneOf` union gains a
+/// `{"type": "null"}` variant, and any other shape is wrapped in an `anyOf`
+/// whose first variant is the shape itself (annotation keys stay at the
+/// top level so field docs survive).
+pub(crate) fn nullable_shape(shape: Value) -> Value {
+    let mut shape = shape;
+    match shape.get("type") {
+        Some(Value::String(single)) => {
+            let single = single.clone();
+            if single == "null" {
+                return shape;
+            }
+            shape["type"] = serde_json::json!([single, "null"]);
+        }
+        Some(Value::Array(types)) => {
+            let mut types = types.clone();
+            if !types.iter().any(|ty| ty.as_str() == Some("null")) {
+                types.push(serde_json::json!("null"));
+            }
+            shape["type"] = Value::Array(types);
+        }
+        _ => {
+            for combinator in ["anyOf", "oneOf"] {
+                if let Some(variants) = shape.get_mut(combinator).and_then(Value::as_array_mut) {
+                    if !variants
+                        .iter()
+                        .any(|variant| variant.get("type").and_then(Value::as_str) == Some("null"))
+                    {
+                        variants.push(serde_json::json!({ "type": "null" }));
+                    }
+                    return shape;
+                }
+            }
+            let mut outer = Map::new();
+            outer.insert(
+                "anyOf".to_string(),
+                serde_json::json!([shape.clone(), { "type": "null" }]),
+            );
+            for key in [
+                "title",
+                "description",
+                "default",
+                "examples",
+                "deprecated",
+                "readOnly",
+                "writeOnly",
+            ] {
+                if let Some(value) = shape.get(key) {
+                    outer.insert(key.to_string(), value.clone());
+                }
+            }
+            return Value::Object(outer);
+        }
+    }
+    shape
 }
 
 /// Coerce stringified non-string parameters (FR3, module doc): a string
@@ -406,7 +517,19 @@ macro_rules! resource_action_object {
                     }),
                 );
                 for (name, shapes) in Self::parameter_shapes() {
-                    properties.insert(name.clone(), crate::daemon::actions::union_shape(shapes));
+                    let union = crate::daemon::actions::union_shape(shapes);
+                    // A parameter only some actions declare accepts `null`:
+                    // strict clients send every schema property on every
+                    // call and null out the ones the action does not use.
+                    let shape = if crate::daemon::actions::declared_by_every_action(
+                        $tool.actions,
+                        name,
+                    ) {
+                        union
+                    } else {
+                        crate::daemon::actions::nullable_shape(union)
+                    };
+                    properties.insert(name.clone(), shape);
                 }
                 serde_json::from_value(serde_json::json!({
                     "type": "object",
@@ -433,9 +556,10 @@ fn json_kind(value: &Value) -> &'static str {
 }
 
 /// A required parameter counts as present when its key exists and is not
-/// explicit `null`.
+/// `null` or an empty string — an empty string is a placeholder, not a
+/// value, and reads as missing.
 fn is_present(value: Option<&Value>) -> bool {
-    value.is_some_and(|value| !value.is_null())
+    value.is_some_and(|value| !value.is_null() && value.as_str() != Some(""))
 }
 
 #[cfg(test)]
@@ -572,7 +696,8 @@ mod tests {
             id: String,
         }
         let params = json!({ "action": "get", "id": "x" });
-        let parsed: Demo = action_params(&params).expect("deserializes");
+        let get = TOOL.action("get").expect("get declared");
+        let parsed: Demo = action_params(&params, get).expect("deserializes");
         assert_eq!(parsed.id, "x");
     }
 
@@ -738,26 +863,63 @@ mod tests {
             .get("anyOf")
             .and_then(Value::as_array)
             .unwrap_or_else(|| panic!("id must be an anyOf union: {id}"));
-        assert_eq!(variants.len(), 2, "both shapes, deduped: {id}");
+        assert_eq!(
+            variants.len(),
+            3,
+            "both shapes deduped, plus the null variant `list` requires: {id}"
+        );
         assert!(id.get("type").is_none(), "one declaration only: {id}");
+    }
+
+    #[test]
+    fn macro_schema_marks_action_specific_params_nullable() {
+        let props = &demo_object_schema()["properties"];
+        // `name` is required only by `rename`: a strict client sends null
+        // for it on `list`/`get`, so the merged shape must accept null.
+        assert_eq!(
+            props["name"]["type"],
+            json!(["string", "null"]),
+            "action-specific `name` must accept null: {}",
+            props["name"]
+        );
+        // `id` merges a required string (`get`) with an optional string
+        // (`rename`) into an anyOf union; the null variant joins it.
+        let id = &props["id"];
+        let variants = id
+            .get("anyOf")
+            .and_then(Value::as_array)
+            .unwrap_or_else(|| panic!("id must be an anyOf union: {id}"));
+        assert!(
+            variants
+                .iter()
+                .any(|variant| variant.get("type").and_then(Value::as_str) == Some("null")),
+            "action-specific `id` union must include a null variant: {id}"
+        );
     }
 
     #[test]
     fn macro_newtype_deserializes_into_action_params_structs() {
         // Reading every demo field here keeps the fixtures honest and pins
         // the newtype still dispatches into the same typed structs.
-        let list: DemoListParams =
-            action_params(&json!({ "action": "list", "workdir": "/w", "limit": 3 }))
-                .expect("list params");
+        let list_action = TOOL.action("list").expect("list declared");
+        let list: DemoListParams = action_params(
+            &json!({ "action": "list", "workdir": "/w", "limit": 3 }),
+            list_action,
+        )
+        .expect("list params");
         assert_eq!(list.workdir.as_deref(), Some("/w"));
         assert_eq!(list.limit, Some(3));
+        let get_action = TOOL.action("get").expect("get declared");
         let get: DemoGetParams =
-            action_params(&json!({ "action": "get", "id": "x" })).expect("get params");
+            action_params(&json!({ "action": "get", "id": "x" }), get_action).expect("get params");
         assert_eq!(get.id, "x");
         assert!(!get.compact.unwrap_or(false));
-        let rename: DemoRenameParams =
-            action_params(&json!({ "action": "rename", "id": "y", "name": "z" }))
-                .expect("rename params");
+        let rename_action = TOOL.action("rename").expect("rename declared");
+        let rename: DemoRenameParams = action_params(
+            &json!({ "action": "rename", "id": "y", "name": "z" }),
+            rename_action,
+        )
+        .expect("rename params");
         assert_eq!(rename.id.as_deref(), Some("y"));
         assert_eq!(rename.name, "z");
     }
@@ -772,5 +934,237 @@ mod tests {
             params.as_object().cloned().expect("object"),
         )));
         assert_eq!(parsed["limit"], json!(5));
+    }
+
+    // ── undeclared null tolerance (FR1/FR2) ──────────────────────
+
+    /// Every ToolSpec static in the daemon, so the table test below covers
+    /// all multi-action tools, not just the fifteen named in the spec.
+    fn all_tool_specs() -> Vec<&'static ToolSpec> {
+        vec![
+            &crate::daemon::handler_graph_tools::GRAPH,
+            &crate::daemon::handler_graph_tools::GRAPH_EDIT,
+            &crate::daemon::handler_graph_tools::GRAPH_NODE,
+            &crate::daemon::handler_graph_tools::GRAPH_EDGE,
+            &crate::daemon::handler_graph_tools::GRAPH_ENSEMBLE,
+            &crate::daemon::handler_graph_control::GRAPH_CONTROL,
+            &crate::daemon::handler_resource_tools::SPEC,
+            &crate::daemon::handler_resource_tools::SPEC_EDIT,
+            &crate::daemon::handler_resource_tools::QUEUE,
+            &crate::daemon::handler_resource_tools::AGENT,
+            &crate::daemon::handler_resource_tools::AGENT_EDIT,
+            &crate::daemon::handler_resource_tools::HARNESS,
+            &crate::daemon::handler_resource_tools::CONFIG,
+            &crate::daemon::handler_resource_tools::CREW,
+            &crate::daemon::handler_resource_tools_final::NODE,
+            &crate::daemon::handler_resource_tools_final::INTELLIGENCE_ADMIN,
+            &crate::daemon::handler_resource_tools_final::PROJECT,
+            &crate::daemon::handler_resource_tools_final::SCHEDULED_PROMPTS,
+            &crate::daemon::handler_resource_tools_final::SUBAGENT,
+            &crate::daemon::handler_resource_tools_final::RAG,
+            &crate::daemon::handler_resource_tools_final::CATALOGUE,
+            &crate::daemon::handler_sandbox::SANDBOX,
+            &crate::daemon::handler_remote::REMOTE,
+            &crate::daemon::handler_calendar::CALENDAR,
+        ]
+    }
+
+    /// Every parameter name any action of this tool declares.
+    fn tool_param_names(tool: &ToolSpec) -> Vec<&'static str> {
+        let mut names: Vec<&'static str> = tool
+            .actions
+            .iter()
+            .flat_map(|action| action.required.iter().chain(action.optional.iter()))
+            .copied()
+            .collect();
+        names.sort_unstable();
+        names.dedup();
+        names
+    }
+
+    /// A valid call for one action: its required params set to placeholders,
+    /// plus every other tool-wide param as null. Required placeholders stay
+    /// meaningful (a null required param is still missing).
+    fn base_call_with_tool_nulls(tool: &ToolSpec, action: &ActionSpec) -> Value {
+        let mut map = Map::new();
+        map.insert("action".to_string(), Value::String(action.name.to_string()));
+        for name in tool_param_names(tool) {
+            if action.required.contains(&name) {
+                map.insert(name.to_string(), Value::String("x".to_string()));
+            } else {
+                map.insert(name.to_string(), Value::Null);
+            }
+        }
+        Value::Object(map)
+    }
+
+    /// A call where every parameter this action does not declare carries
+    /// `value` — the shape a strict client sends when it fills every
+    /// property of the flat schema.
+    fn call_with_undeclared(tool: &ToolSpec, action: &ActionSpec, value: &Value) -> Value {
+        let mut map = Map::new();
+        map.insert("action".to_string(), Value::String(action.name.to_string()));
+        for name in tool_param_names(tool) {
+            if action.required.contains(&name) {
+                map.insert(name.to_string(), json!("x"));
+            } else if !action.optional.contains(&name) {
+                map.insert(name.to_string(), value.clone());
+            }
+        }
+        Value::Object(map)
+    }
+
+    #[test]
+    fn undeclared_null_params_validate_for_every_action() {
+        for tool in all_tool_specs() {
+            for action in tool.actions {
+                let params = base_call_with_tool_nulls(tool, action);
+                assert!(
+                    tool.validate(&params).is_ok(),
+                    "tool `{}` action `{}` with tool-wide nulls must validate: {}",
+                    tool.name,
+                    action.name,
+                    params
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn undeclared_non_null_param_is_still_refused() {
+        for tool in all_tool_specs() {
+            for action in tool.actions {
+                let mut params = base_call_with_tool_nulls(tool, action);
+                params
+                    .as_object_mut()
+                    .expect("object")
+                    .insert("__bogus__".to_string(), json!(1));
+                match tool.validate(&params) {
+                    Ok(_) => panic!(
+                        "tool `{}` action `{}` must refuse undeclared `__bogus__`",
+                        tool.name, action.name
+                    ),
+                    Err(err) => assert!(
+                        err.message.contains("__bogus__"),
+                        "tool `{}` action `{}` refusal must name `__bogus__`: {}",
+                        tool.name,
+                        action.name,
+                        err.message
+                    ),
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn null_required_param_is_still_reported_missing() {
+        let tool = &crate::daemon::handler_resource_tools::SPEC_EDIT;
+        let params = json!({ "action": "note_write", "body": null, "spec_id": "s" });
+        match tool.validate(&params) {
+            Ok(action) => panic!("expected a missing-required refusal, got Ok({action})"),
+            Err(err) => assert!(
+                err.message.contains("missing required parameter(s): body"),
+                "null required param must read as missing: {}",
+                err.message
+            ),
+        }
+    }
+
+    #[test]
+    fn undeclared_empty_values_validate_for_every_action() {
+        for tool in all_tool_specs() {
+            for action in tool.actions {
+                for value in [Value::Null, json!(""), json!([]), json!({})] {
+                    let params = call_with_undeclared(tool, action, &value);
+                    assert!(
+                        tool.validate(&params).is_ok(),
+                        "tool `{}` action `{}` must tolerate undeclared {}: {}",
+                        tool.name,
+                        action.name,
+                        params,
+                        serde_json::to_string(&value).expect("value serializes")
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn empty_string_required_param_counts_as_missing() {
+        // `get` requires `id`; an empty string is a placeholder, not a value.
+        let message = refusal_message(&json!({ "action": "get", "id": "" }));
+        assert!(
+            message.contains("missing required parameter(s): id"),
+            "{message}"
+        );
+    }
+
+    #[test]
+    fn spec_edit_note_write_strips_undeclared_empty_strings() {
+        use crate::daemon::params::SpecNoteWriteParams;
+        let tool = &crate::daemon::handler_resource_tools::SPEC_EDIT;
+        let params = json!({
+            "action": "note_write",
+            "body": "b",
+            "spec_id": "s",
+            "reason": "",
+            "status": "",
+        });
+        assert_eq!(
+            tool.validate(&params)
+                .expect("note_write with empty undeclared strings validates"),
+            "note_write"
+        );
+        let action = tool.action("note_write").expect("note_write declared");
+        let parsed: SpecNoteWriteParams =
+            action_params(&params, action).expect("note_write deserializes");
+        assert_eq!(parsed.body, "b");
+        assert_eq!(parsed.spec_id.as_deref(), Some("s"));
+        assert!(parsed.run_id.is_none());
+    }
+
+    #[test]
+    fn spec_edit_note_write_still_refuses_non_empty_undeclared() {
+        let tool = &crate::daemon::handler_resource_tools::SPEC_EDIT;
+        let params = json!({
+            "action": "note_write",
+            "body": "b",
+            "spec_id": "s",
+            "reason": "",
+            "status": "completed",
+        });
+        match tool.validate(&params) {
+            Ok(action) => panic!("expected a refusal, got Ok({action})"),
+            Err(err) => assert!(
+                err.message
+                    .contains("does not declare parameter(s): status"),
+                "non-empty undeclared value must be refused: {}",
+                err.message
+            ),
+        }
+    }
+
+    #[test]
+    fn spec_edit_note_write_ignores_undeclared_nulls() {
+        use crate::daemon::params::SpecNoteWriteParams;
+        let tool = &crate::daemon::handler_resource_tools::SPEC_EDIT;
+        let params = json!({
+            "action": "note_write",
+            "body": "b",
+            "spec_id": "s",
+            "reason": null,
+            "status": null,
+        });
+        assert_eq!(
+            tool.validate(&params)
+                .expect("note_write with nulls validates"),
+            "note_write"
+        );
+        let action = tool.action("note_write").expect("note_write declared");
+        let parsed: SpecNoteWriteParams =
+            action_params(&params, action).expect("note_write deserializes");
+        assert_eq!(parsed.body, "b");
+        assert_eq!(parsed.spec_id.as_deref(), Some("s"));
+        assert!(parsed.run_id.is_none());
     }
 }

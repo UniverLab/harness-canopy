@@ -1,6 +1,6 @@
 ---
 title: The TUI — Canopy Hub
-description: The full-screen terminal interface — agents, split views, dashboard, transfers.
+description: The full-screen terminal interface — agents, dashboard, transfers.
 order: 4
 ---
 
@@ -12,29 +12,59 @@ time.
 
 ## Creating agents
 
-`Ctrl+N` / `n` opens the **NewAgentDialog** with three modes:
+`Ctrl+N` / `n` opens the **NewAgentDialog** (`New Session`), a single unified
+launch dialog that preselects last time's choices and shares the same
+frame, working-directory picker, and keyboard/mouse flow across both tabs.
+When an interactive agent or terminal is selected, the directory picker
+starts in that session's working directory; otherwise it uses the last launch
+directory, falling back to the process's current directory:
 
-1. **Interactive** — PTY session with full vt100 emulation, 24-bit color
-   and support for interactive applications.
-2. **Background** — cron-scheduled or file-watcher-triggered agent.
-3. **Terminal** — raw shell session with per-session command history
-   (TOML-backed), cross-session autocomplete search, and a Warp-like
-   input mode.
+1. **Agent tab** — pick the harness (ordered deterministically by
+   last-used, then 7-day launch count descending, then config order),
+   yolo toggle (preselected from last time when supported), and sandbox
+   toggle across one-line controls (`Harness → Yolo → Sandbox`), then
+   pick the working directory in the browser below. Pressing `Enter`
+   refreshes the resumable sessions for that harness *and* directory
+   (up to 20 finished sessions newest first, deduplicated by harness
+   conversation id, with a `●` marker where a conversation id is
+   recorded): with none, it enters the harness directly without opening
+   the prompt builder; with one or more, it moves to step 2.
+2. **Terminal tab** — pick the shell and the working directory, then
+   press `Enter` to open a plain shell in that directory.
 
-The dialog includes a CLI picker, model picker, seed identity selector
-(`◀ None / SeedName ▶`), directory browser, and a yolo-mode toggle.
+Step 2 is a clean `New vs Resume` picker: `+ Start new session` first,
+then each resumable session for the chosen harness and directory.
+`↑`/`↓` moves, `Enter` on `+ Start new session` starts fresh, `Enter`
+on a session relaunches it resumed, and `Esc` or `Backspace` returns to
+step 1 keeping every selection. `Ctrl+Enter` on the `Agent` tab skips step 2 and
+launches new immediately even when resumable sessions exist.
 
-For **Interactive**, `Enter` on the finished form opens a second **Mode**
-step instead of launching straight away:
+`Shift+←`/`Shift+→` switches the `Agent`/`Terminal` tabs from any
+field, `Tab`/`Shift+Tab` and `↑`/`↓` move across Harness → Yolo →
+Sandbox → Directory (or Shell → Directory), `←`/`→` cycle the harness
+or shell and toggle the checkboxes (`Space` toggles Yolo/Sandbox), while
+`Space` or typing on Harness opens the filterable harness list (`↑`/`↓`
+moves, `Enter` confirms, `Esc` closes), and in the folder browser `↑`/`↓`
+scrolls, `→` enters, `←` ascends keeping the selection on the
+directory just left, typing filters, and `↑` at the top
+row returns focus to the field above. `Esc` cancels the dialog. Background work
+stays available through graphs and the CLI, but it is no longer offered
+in this dialog.
 
-- **New session** — exactly the launch the form always did: the launchpad
-  opens (or the session starts directly when a new seed is being planted).
-- **Resume a session** — lists the finished sessions that belong to the
-  selected harness *and* directory, or the harness's own `session_list_cmd`
-  output when it defines one. `Enter` on a session launches it resumed,
-  skipping the mission step; a harness with nothing to resume shows
-  `No sessions to resume for <harness> in <dir>` and `New session` stays
-  usable.
+- **Resume a session** — for a harness with `session_resume_cmd`, the
+  finished sessions for the selected harness *and* directory listed
+  in the step-2 picker; `Enter` on one relaunches it resumed. For `antigravity`,
+  Canopy reads `~/.gemini/antigravity-cli/` (`history.jsonl` and
+  `conversations/*.db`) together with finished Canopy sessions that have
+  a recorded conversation UUID, filters to the selected directory,
+  excludes any conversation UUID already attached to a live Canopy
+  session, and launches `agy --conversation <uuid>` without `other…` or
+  `--continue`. A harness with `session_list_cmd` but no
+  `session_resume_cmd` offers its finished Canopy sessions for that
+  harness and directory in the step-2 picker instead of opening the
+  harness's own list. A harness with nothing resumable skips step 2:
+  `Enter` on the `Agent` tab starts a fresh session directly, and the
+  `Terminal` tab stays one `Shift+←/→` away.
   - Picking a finished canopy session relaunches that same session: it keeps
     its id and its name — even when canopy never recorded the harness's own
     conversation id — so hooks and scheduled sends addressed to it still
@@ -45,32 +75,59 @@ step instead of launching straight away:
     list that canopy has never seen starts a fresh session with a new id and
     a new generated name, as before.
   - When canopy recorded the harness's own conversation id, the relaunch
-    resumes that exact conversation (`muse resume <id>`); otherwise it
-    falls back to the harness's most-recent resume, and only one session
-    per harness and directory may take that fallback at a restart — the
-    rest fail with an explanation instead of colliding on one
-    conversation. A resume whose harness exits immediately keeps its
-    session row as an error card with the harness's output tail attached
-    until dismissed, so the failure is never silent. Closing a session
+    resumes that exact conversation (`muse resume <id>`,
+    `agy --conversation <id>`, `claude --resume <id>`). Fresh interactive
+    sessions record that id automatically for `muse` and `antigravity`
+    (by process discovery, with history fallback), for `claude` (by
+    process discovery from `~/.claude/sessions/<pid>.json`), and for harnesses whose `[[clis]]` entry sets both
+    `session_id_set_flag` and `session_resume_cmd` (by pre-assigning a
+    UUID at spawn, except `muse`), so multiple concurrent sessions of
+    the same harness in one directory each resume their own conversation
+    cleanly. While a `claude` or `antigravity` session is alive, the daemon
+    re-syncs the recorded id from the running process about once a minute
+    (and once more at shutdown), so switching conversations inside the
+    harness — such as `/resume` in `claude` — is picked up, and a restart
+    resumes the conversation the session was actually on. Otherwise, when `resume_args` equals `session_resume_cmd`
+    (such as `claude`'s bare `--resume`), an id-less session opens the
+    harness's conversation picker for its workdir; a Claude session whose
+    saved id no longer exists on disk does the same, after its stale id is
+    cleared and never passed to `--resume`. For other harnesses, relaunch
+    falls back to the harness's most-recent resume, and only one session per
+    harness and
+    directory may take that fallback at a restart — except
+    for `antigravity`, where `agy --continue` is global across all
+    directories, so at most one id-less `antigravity` session globally may
+    use `--continue` at a restart. Any additional id-less session is kept
+    in `error` status with an actionable explanation (for `antigravity`,
+    noting that another session used global `--continue` and to resume by
+    UUID or relaunch fresh) instead of colliding on one conversation. A
+    resume whose harness exits immediately keeps its
+    session row as an error card with the harness's failure detail attached
+    (the first lines naming the error, the last lines of output) until
+    dismissed, so the failure is never silent. A launch flag the session
+    already carries is never passed twice (repeated whole-token flags,
+    such as `yolo_flag` and `session_resume_cmd`, are deduplicated to
+    their first occurrence across relaunches). Closing a session
     yourself never leaves such a card.
-  - `↑↓` selects, `Enter` confirms, and `Esc` returns to the form with every
-  value kept. **Background** and **Terminal** launch from the form as
-  before — the Mode step is Interactive-only.
-
-> **Note:** The Session/Mode choice is no longer a row on the form itself.
-> Resume is handled entirely on the separate Mode step, so the form never
-> shows a "Resume <dir>" entry that could be mistaken for the launch button.
 
 ## Interactive sessions
 
+- **Inserting a newline** — `Shift+Enter`, `Ctrl+Enter`, and `Alt+Enter` insert a newline in agent sessions without submitting; terminals without modified-Enter reporting can use `Alt+Enter`.
 - **Copying text** — drag inside a focused session pane to select and copy;
   the key-hint row shows `drag to copy`, so no keyboard modifier is needed.
   A `Ctrl+C` within 3 s of that copy is taken as the copy reflex and
-  swallowed, and the pane shows `already copied`.
-- **Sizing the side panel** — drag the activity panel's left border to make
-  it wider or narrower (between 24 columns and the terminal width minus 40).
-  The border takes the accent colour while dragged, and the session resizes
-  once on release.
+  swallowed, and the pane shows `already copied`. Under WSL a copy is written
+  to both the Linux and the Windows clipboard, so it pastes in Windows apps
+  even when the terminal session has no display server.
+- **Sizing the side panel** — the activity panel is always shown when there
+  is room (64 columns or more) and hides automatically on narrower terminals.
+  Drag the panel's left border to resize it (between 24 and
+  `min(terminal width - 40, 120)` columns); the border takes the accent
+  colour while dragged, the session resizes once on release, and the width
+  is kept between runs via `activity_panel_width` (`0` = automatic).
+  The dragged width is saved to `config.toml` through the daemon, is kept
+  when other settings change, and is saved again later when the daemon was
+  unreachable at the moment of the drag.
   While a paired device sizes the session narrower, the panel fills the freed
   strip on its own and cannot be dragged; when the device lets go or
   disconnects, the panel returns to the TUI's own layout.
@@ -83,6 +140,19 @@ step instead of launching straight away:
 - **Scrolling up** — the scrollback keeps everything the session wrote,
   including output an inline TUI scrolled off the top of the screen, so
   scrolling up shows the transcript instead of stale rows.
+- **Scrolling sidebar lists** — on the **Live** tab, turning the mouse
+  wheel over the **interactive**, **terminal**, or **groups** list scrolls
+  only that section's view by 1 row per notch (3 rows with `Shift`), leaving
+  the current selection untouched. Overflowing lists show scroll indicators;
+  keyboard navigation still scrolls a section to keep the selected row in
+  view, and adding or closing a session clamps the offset to the remaining
+  rows.
+- **Renaming a session** — with a live session card focused on the **Live**
+  tab, `r` opens a picker of unused names from Canopy's curated botanical
+  and mycological pool. Type to filter, use `↑`/`↓` to select, press `Enter`
+  to rename, or `Esc` to cancel. Arbitrary names are not accepted. The new
+  name appears at once in the sidebar and session cards, resolves through
+  `session_list` and live session-name lookups, and survives daemon restarts.
 - **Overlays keep the panel live behind them** — opening the prompt
   builder, the knowledge list or viewer, context transfer, RAG transfer, the
   launchpad or the new-agent form never replaces the panel behind it: a
@@ -98,7 +168,10 @@ step instead of launching straight away:
   (`canopy daemon restart`) does end its sessions — they are its children —
   but the new daemon respawns every session the database still lists as
   active as soon as it starts, under the same id and name, resuming the
-  harness conversation where the platform supports it. A terminal comes back
+  harness conversation where the platform supports it. That includes a
+  systemd stop or machine restart: every session comes back after the
+  restart in its own harness conversation, and `canopy setup` upgrades an
+  old unit file so the stop does not end them in the first place. A terminal comes back
   in its working directory with a clean pane and a fresh prompt — no stored
   output is replayed into it.
   While the TUI runs, a dropped daemon connection is retried on its own
@@ -109,11 +182,17 @@ step instead of launching straight away:
   daemon (canopy daemon restart)` and nothing attaches until the restarted
   daemon matches.
 - **Failed launches stay in the TUI** — when opening a session fails (the
-  daemon is down or restarting, the hub is unreachable, the mission write
-  fails), the footer shows `Could not open session: <cause>` and the TUI
-  keeps running instead of exiting; the same error is appended to
-  `~/.canopy/logs/tui.log`. Fix the cause and reopen the dialog to try
+  daemon is down or restarting, the hub is unreachable, the session list
+  cannot be refreshed), the footer shows `Could not open session: <cause>`
+  and the TUI keeps running instead of exiting; the same error is appended
+  to `~/.canopy/logs/tui.log`. Fix the cause and reopen the dialog to try
   again.
+- **A busy database never blocks the open** — the launchpad's mission
+  bookkeeping row is not required for the session to run: when the database
+  stays locked past the 5 s busy timeout the session still opens, selected
+  and focused, and the failed row is skipped instead of failing the open.
+  That mission is missing from the launchpad's recent-mission list the next
+  time it opens.
 
 ## Startup checks and diagnostics
 
@@ -125,8 +204,18 @@ step instead of launching straight away:
   notice for this run.
 - **Panic log** — if the TUI itself panics, the terminal is restored (raw
   mode off, alternate screen left, mouse capture and bracketed paste
-  disabled) and the panic, with its backtrace, is appended to
-  `~/.canopy/logs/tui-panic.log`.
+  disabled) and the panic, with its file:line:col location and its
+  backtrace, is appended to `~/.canopy/logs/tui-panic.log`.
+- **Performance log** — opt-in via `tui.perf_log` (Settings tab, applied at
+  once) or `CANOPY_TUI_PERF=1`. While on, the TUI appends one line per slow
+  event to `~/.canopy/logs/tui-perf.log` (mode `0600`): a frame draw over
+  16 ms (with the slowest panel name), a fast refresh over 5 ms, a slow
+  refresh over 100 ms, or an input dispatch over 20 ms — each with the
+  session count and terminal size — plus one summary line every 60 s
+  (frame count, p50/p95 draw ms, fingerprint skips, slow refreshes). At
+  5 MiB the log rotates to `tui-perf.log.1`. Only panel names and numbers
+  are recorded, never screen text. `canopy doctor` prints the log path and
+  whether the log is enabled.
 
 ## Terminal sessions
 
@@ -153,8 +242,6 @@ step instead of launching straight away:
   covers the text there. When the panel is too narrow for both, the pill is
   dropped and the name stays. The `classic` (bordered) theme is unchanged:
   the label keeps its place in the border title.
-- **Split groups** — side-by-side horizontal/vertical views to watch
-  multiple agents simultaneously.
 - **System dashboard** — CPU, memory, disk, GPU (NVIDIA/Linux/macOS) and
   temperatures with amber/red alert thresholds. Under WSL, metrics come
   from the Windows host via PowerShell. With no reading the CPU row
@@ -163,13 +250,40 @@ step instead of launching straight away:
   Windows/WSL, `canopy doctor` notes (informational): run
   LibreHardwareMonitor (WMI on) to expose CPU temperature.
 - **Live graph view** — real-time graph rendering of the running graph's
-  current spec, auto-following the active node. When the engine moves to a
-  new node, the view centres that node's whole box (a tall collapsed
-  ensemble included) in the panel; your own scroll is left alone until the
-  next node change. Manual node inspection shows per-node run info (status,
+  current spec, auto-following the active node. Switching graphs immediately
+  restores that graph's cached view when available; while an uncached graph
+  loads, the last view stays visible until its snapshot arrives. When the
+  engine moves to a new node, the view centres that node's whole box (a tall
+  collapsed ensemble included) in the panel; your own scroll is left alone
+  until the next node change. Manual node inspection shows per-node run info (status,
   elapsed time, iteration; a node parked on a named mutex shows `waiting`
   with a `waiting for:` line naming each resource and who holds it).
-  `Esc` toggles between auto-follow and manual mode.
+  `Esc` toggles between auto-follow and manual mode. Nodes are drawn as
+  role-colored cards (16–44 columns wide to fit available panel width) in
+  top-to-bottom horizontal ranks, joined by orthogonal connectors with
+  separate gutter rails, dedicated arrival arrowheads, and color-coded
+  condition labels (`fail`, `error`, `always`, and route names) on non-`pass`
+  edges. `fail`/`error` edges and edges returning to an earlier rank are
+  return edges: they render as dotted rails (`┄ return / failure` in the
+  legend) that share one lane per target and enter the target box through a
+  side arrow on its first body row instead of the top `▼`. The labels of all
+  edges arriving at one target merge into a single grouped label — the
+  distinct conditions in the order `error`, `fail`, route names
+  alphabetically, `always`,
+  each ` ×N` when repeated, joined by ` · ` — shortened with `…` when it
+  does not fit. Standalone joins render as `[join]` (ensemble-owned quorum
+  nodes keep
+  `[quorum]`). Wide ranks wrap to additional rows. The spec strip, the `Graph`
+  heading, and a compact color legend (agent, check, router, join, approval,
+  ensemble, and the dotted return style; shown when the graph has nodes and the
+  panel is at least 20 columns wide) stay pinned at the top while the diagram
+  scrolls beneath them. Panels narrower than 20 columns and graphs
+  with more than 40 cards fall back to the vertical list. The active node gets
+  a pulsing running badge and border, with a `•` dot and short `··` trail
+  travelling along incoming or outgoing connectors. Passed and failed current
+  nodes show green `✓ done` and red `✗ failed` badges; pending node titles are
+  dimmed. When animations are off or paused, the running highlight stays static
+  with no travelling dot.
 - **Output pane** — `t` opens a read-only viewer beside the live graph that
   streams the highlighted node's stdout/stderr as the engine writes it (agent
   nodes and check nodes alike). In auto-follow the pane retargets node by
@@ -209,7 +323,7 @@ step instead of launching straight away:
 
 ## Gamification
 
-Canopy tracks 28 achievement-style missions across six categories:
+Canopy tracks 24 achievement-style missions across five categories:
 
 | Category | Missions | Examples |
 |---|---|---|
@@ -217,7 +331,6 @@ Canopy tracks 28 achievement-style missions across six categories:
 | **Intelligence** | 6 | World Connector, Data Architect, Deep Searcher, Digital Archeologist |
 | **Projects** | 3 | Project Polyglot, The Gardener, Data Hoarder |
 | **Graph** | 4 | Automation Engineer, Pipeline Pilot, Parallel Vision, Graph Survivor |
-| **Seeds** | 4 | First Bloom, Identity Evolved, The Orchard, Deep Roots |
 | **SysInfo** | 7 | Full Throttle, Nuclear Winter, VRAM Squeezer, YOLO Pilot |
 
 Missions are checked automatically during normal TUI operation — no
@@ -237,14 +350,33 @@ Press **F1** to open the **Canopy hub**, a centered tabbed dialog:
 mode and status), **Keys** is a grouped reference of every shortcut the TUI
 handles, **Missions & stats** lists all the missions above — unlocked
 ones in full colour, locked ones dimmed — **Shelf** lists the files
-agents have sent (see below), and **Remote** is everything `canopy remote`
-does (see below). `Shift+←`/`Shift+→`
-switch tabs, as everywhere else in Canopy; `Tab`/`Shift+Tab` and `1`/`2`/`3`/`4`/`5`
-also switch. `F1` closes the hub from any state; `Esc` closes it from the top
+agents have sent (see below), **Remote** is everything `canopy remote`
+does (see below), **Calendar** merges personal events, read-only `.ics`
+feeds, schedules, missed runs, and milestones (see below), and **Help**
+is the full shortcut reference — sessions and navigation, prompting, and
+hub and tools — scrolling with `↑`/`↓` (or `j`/`k`) when it overflows,
+explains graphs in one
+line, and resets the first-run hints (`r` or click). `Shift+←`/`Shift+→`
+switch tabs, as everywhere else in Canopy; `Tab`/`Shift+Tab` and `1`–`7`
+also switch, so every tab (Help included) stays reachable on narrow
+terminals where the tab bar hides and the title names the tab instead.
+`F1` closes the hub from any state; `Esc` closes it from the top
 level of every tab. `F1` works everywhere — including inside a focused
 interactive session whose harness has claimed the keyboard (alternate screen
 or the Kitty protocol) — the key opens the hub instead of being forwarded to
-the session.
+the session, and when a hint is showing its tip opens alongside the hub in
+its own stacked popover (clicking the `[?]` marker does the same). The two
+dismiss independently: `Esc` (or clicking `Esc: close`) closes the tip
+first and a second `Esc` closes the hub, while `F1` closes both at once.
+Hints appear one at a time as a pulsing `[?]` marker under
+the empty start banner (`Ctrl+N`), beside the top-right quick-prompt tiles in
+an open session (`F5`), and in the hub header (`?`). Each tip's `Got it`
+(`y`/`Enter` outside the hub, or click) and `Hide all hints` (`n` or click)
+actions persist
+in `~/.canopy/usage.toml` (`hints_dismissed` and `hints_hidden`); hints stay
+hidden on terminals under 80×20. Using a hinted action retires its hint:
+opening the new-session dialog dismisses `Ctrl+N`, opening the `F5` menu
+dismisses `F5`, and visiting the Help tab dismisses the hub hint.
 
 In **Settings**, the `↑`/`↓` keys move within the focused column and `→` or
 `Enter` step from the category list into its properties (`←` goes back, keeping
@@ -266,7 +398,8 @@ out); Relay only reports the phase (`connected`, `connecting`,
 `token rejected: sign in again`, `relay rejected: see remote status`,
 `off`); `Enter` on Pair a device shows the
 fresh code with its link, QR and countdown in an overlay (`Esc` hides it,
-the code stays valid). Each device row shows its label, id, paired time,
+the code stays valid); while signed out, switched off, or not connected,
+the overlay shows the refusal and its fix instead of a code. Each device row shows its label, id, paired time,
 last seen time and `live` while a peer is open; `d` disconnects its live peer at once
 (the pairing stays), `r` revokes it behind a `y`/`n`
 confirmation (`Enter` also confirms, `Esc` cancels); both report success
@@ -280,10 +413,43 @@ confirmation — removing or narrowing a grant kicks the login's live guest
 peers at once. While any device is
 live the sidebar header shows `⇄ n`.
 
+In **Calendar** (`F1`, then `6`), `←`/`→` (or `h`/`l`, `m`, or clicking the
+**Timeline** / **Milestones** pills) switches between the unified 14-day
+**Timeline** and per-project **Milestones** grouped by project — the footer
+names the `←/→` switch. `↑`/`↓` (or `j`/`k`, or a click) select a
+row. The Timeline merges personal events, cached `.ics` feed items, next
+`cron` graph runs, pending and missed one-shot `at` graph runs, and pending
+scheduled prompts — tagged `[event]`, `[ics:<feed>]`, `[cron]`, `[graph-at]`,
+`[missed]`, and `[prompt]` — over the next 14 days; missed runs stay pinned at
+the top. External feeds are read-only and configured in
+`~/.canopy/config.toml`:
+
+```toml
+[[calendar.feeds]]
+name = "Work"
+source = "https://example.com/calendar.ics" # or a local path
+refresh_minutes = 15 # optional; defaults to 15
+```
+
+The daemon refreshes each feed at startup and on its interval; if a feed
+cannot be fetched, it logs a warning and keeps the last cached entries.
+
+In Timeline, `d` dismisses an event or feed item, `s` snoozes it
+for 5 minutes, `r` runs a `[missed]` one-shot `at` graph run immediately via the
+daemon, and `a` opens the inline add form. In Milestones, `Space` cycles status
+(`planned` → `active` → `done`) and `a` opens the inline add-milestone form.
+The add form uses `Tab`/`Up`/`Down` to move fields, `Enter` to save, and `Esc`
+to cancel.
+
 ### Session shelf
 
 - **Sending** — an agent delivers files to its session with the MCP tool
   `session_send_file`: 1..10 absolute paths per call, up to 20 MiB each.
+  Only files inside the sending session's own workdir, the target session's
+  workdir when `session_id` names a resolvable session, or the shelf
+  directory are accepted — paths outside them, secret-looking names (`daemon.token`,
+  `*.key`, `*.pem`, `id_*`), and files under the canopy data directory
+  outside the shelf are refused with code `forbidden`.
   Any type is accepted; PNG, JPEG, WebP, GIF and SVG are recognised from the
   file's content (never its extension) for display. A trusted remote guest
   with the `upload` grant sends files into its granted sessions through the
@@ -362,23 +528,33 @@ row: `/` filters, `n` creates, `e` edits and `F4` deletes.
   at a chosen hour instead of immediately. Falls back to `Ctrl+S` on
   terminals without Kitty protocol. Schedules can also be made from the remote.
 - **Context transfer** — a two-step modal (preview → agent picker)
-  transfers conversation context, prompts and output between agents while
-  preserving session state and scrollback.
+  transfers a bounded summary (up to 12,000 characters) between agents while
+  preserving session state and scrollback. In the preview step, toggle any
+  combination of the three parts — header, visible screen tail (up to 120
+  lines), and last user prompt (up to 1,500 characters) — with `↑↓` and
+  `Space`.
 - **RAG transfer** — send semantic search results to another agent as
   injected context.
 - **Prompt builder** — structured prompt templates with configurable
   sections (instruction, context, resources, examples) and @-mention
   agent references. Press `Ctrl+L` to recall the last prompt you sent
-  in the current project, restoring the full prompt text, tools, and
-  preset selection. The Tools picker (opened from the `Tools` section in
+  in the current project, restoring the full prompt text and tools.
+  A new agent session opens directly in its harness — the prompt
+  builder no longer opens on its own (`Ctrl+B` opens it on demand).
+  The Tools picker (opened from the `Tools` section in
   the section-add menu) lists on-disk `[skill]:`/`[global]:` skills first,
   then canopy's dynamic skills as `[canopy]:<name>` (name-sorted, local
   cache only — no network). A name present both on disk and in canopy's
   store appears under both prefixes, so you pick which one to reference.
   Selecting a `[canopy]:` entry renders
-  `canopy skill <name> — load it with the skill tool's get action (name="<name>")` in the
-  built prompt's tools block, so the agent fetches it over MCP; on-disk
-  skills keep their plain `skill:<name>` entry. `Ctrl+V` (or `Alt+V`, for
+  `canopy skill <name> — load it with \`canopy skill get <name>\`` in the
+  built prompt's tools block, so the agent fetches it via the CLI; on-disk
+  skills keep their plain `skill:<name>` entry. Pasting text (including
+  multi-line or long text) inserts directly at the cursor in the focused
+  section — or into the **Raw** tab's buffer when the Raw tab is active —
+  with line endings normalized to `\n`, so arrow keys, `Home`/`End`
+  (jumping to the start or end of the current logical line), `Enter`,
+  and `Backspace` keep editing the full text immediately. `Ctrl+V` (or `Alt+V`, for
   terminals that bind `Ctrl+V` to text paste) attaches the clipboard image,
   and pasting or dropping image-file paths attaches those files instead of
   inserting text; attachments ride along as `<image path="…"/>` lines in a
@@ -389,7 +565,39 @@ row: `/` filters, `n` creates, `e` edits and `F4` deletes.
   attaches. They render as `[img 1 · 120 KB]` chips under the sections:
   `Tab` reaches the row, `←`/`→` move along it and `Backspace`/`Delete`
   removes the focused chip (the shelf copy stays). Attachments persist with
-  the draft across close/reopen, recall and scheduled sends.
+  the draft across close/reopen, recall and scheduled sends. When the selected
+  session has pending scheduled sends, `Ctrl+P` browses the list: `Enter`
+  loads an entry for in-place editing (preserved across `Esc`/reopen while
+  still pending), and `d`, `Delete`, `Backspace`, or `Ctrl+K` cancels and
+  deletes it.
+- **Ready prompts** — a passive vertical column of single-character
+  letter tiles (`C` `S` `A` …) sits on the top-right edge of the
+  focused session's border, outside the work area: hovering a tile
+  shows its name and one-line description to the left of the tile
+  column (clamped inside the screen and above any warp input box,
+  hiding when the pointer leaves, without stealing focus or keystrokes),
+  and hovering the `+` overflow tile shows `more prompts`. A mouse
+  click inserts that prompt into the session's input box via bracketed
+  paste, without submitting. The set is canopy's built-in prompts
+  (`context`, `schedule`, `save`, `graph`, `tutor`, `recap`, `handoff`)
+  plus every `*.md` file in `~/.canopy/prompts/quick/` (named by file
+  stem, sorted; a file whose stem matches a built-in overrides that
+  built-in's description and body). Each prompt is chosen by the first
+  free letter of its own name (`c` for context, `s` for schedule, `a`
+  for save, `g` for graph, `t` for tutor, `r` for recap, `h` for
+  handoff): names are scanned in set order, an already-taken letter is
+  skipped for the next free one, and `y`/`n` are never assigned. A
+  prompt with no free letter shows `•` and is reached with the arrows.
+  User files may declare an optional `description:` line inside
+  `---` front-matter (the front-matter block is stripped from the
+  inserted body), or fall back to the first non-empty line of the body.
+  `F5` opens the same set as a menu dialog listing each letter, name
+  and one-line description: pressing a letter chooses that prompt,
+  `↑`/`↓` + `Enter` (or a click) picks any row, `Esc` closes. There is
+  no builder tile; `Ctrl+B` opens the prompt builder. When
+  there are more than 9 items or fewer rows than items the last tile is
+  a `+` overflow marker (which opens the menu); when no column fits
+  outside the work area the tiles hide entirely.
 - **Canopy protocol — once per session** — the builder prepends the
   `[CANOPY]` session-start protocol to the *first* prompt of an
   interactive session, never to the ones that follow. That fact is stored
@@ -397,13 +605,7 @@ row: `/` filters, `n` creates, `e` edits and `F4` deletes.
   and resuming the session: a conversation that already carries the
   protocol does not receive it again, and a resumed conversation keeps its
   session id, so the flag travels with it. When the protocol is
-  *not* due, the builder shows nothing extra about it — to resend the
-  block on purpose, add the **Canopy protocol** section from the section
-  picker (`Ctrl+A`): it inserts a locked, read-only section holding the
-  protocol text, the prompt then carries the block exactly once at the
-  very top (before the per-turn workspace context), and that send counts
-  as the session's one delivery. The section can be taken out again with
-  the remove-section picker (`Ctrl+X`) like any other section.
+  *not* due, the builder shows nothing extra about it.
 - **Launchpad** — start new sessions with previous-mission recovery and
   auto-injected context.
 
@@ -412,19 +614,69 @@ row: `/` filters, `n` creates, `e` edits and `F4` deletes.
 The graph editor allows inline editing of node config JSON with
 validation. See [Graphs](graphs.md) for the engine itself.
 
-Wherever a spec is named — the live graph view, the sync panel's graph
-face, Activity lines and the node-tail waiting line — a spec with a type
-shows its code first (`[FIX-7] name`), like the Backlog badge above.
-Legacy specs without a type show the name alone.
+The right **Activity** panel stacks running or blocked graph cards with
+subagent cards, upcoming calendar and scheduled items, and recent Canopy
+events. Empty sections are
+omitted so the remaining activity uses the available height; on short panels
+the graph section takes priority. Upcoming items include calendar events and
+`.ics` meetings, scheduled prompts, cron and one-shot graph runs, and missed
+runs. Recent rows include spec and graph outcomes, session starts and renames,
+and fired calendar reminders. Graph cards remain clickable to open the
+selected graph's live view.
+
+The right (graph-face) panel shows one card per running, pausing,
+or awaiting-approval graph — every active graph visible at once — ordered by
+most recent activity, followed by one card per uncollected, unexpired
+subagent run (newest first). Each graph card shows the graph name with its
+status icon (`▶` running, `‖` pausing, `?` awaiting approval with an
+`awaiting approval` badge), the last two segments of its workdir, a
+spec-queue counter (`done/total` specs) with a progress bar, and the
+current spec's code and intent (`CODE intent`, the intent alone when the
+spec has no code). The counter is the queue; the bar is the running
+spec's progress through the graph's expected path — the nodes a spec is
+defined to pass through. Only `pass`/`always`/router-route edges count
+toward the path (fail and error edges, retry-back edges and verdict nodes
+stay off it), an ensemble counts as a single step (its join), and a
+retried node never moves the bar back — it fills as each path node
+records a passed run, holds at `total - 1` while the spec runs, and
+reads full once every spec has completed. With no spec running the bar
+rests empty at `0/total` of the next spec's path, and a graph with no
+nodes shows the counter alone.
+Each subagent card shows its status icon (`▶` running, `✓` finished, `✗`
+failed) with the `subagent platform/model` label, the last two segments of
+its workdir, the elapsed or total duration, and the first line of its
+prompt. Clicking a graph card selects that graph and previews its live
+view; subagent cards are display-only and not clickable. When no graph is
+active, the face shows the selected graph's card, or `no graphs yet` when
+there are neither graph nor subagent cards; when the
+cards do not all fit, the last row shows which ones are visible (`a-b of N`).
+
+With an `awaiting_approval` graph selected in the **Automation → Graphs**
+list, `a` opens the **Approval Review** modal with **Approve** focused and
+`R` opens it with **Reject** focused (`x` still resets). Inside the modal,
+`↑`/`↓`/`PageUp`/`PageDown` scroll the rendered summary prompt. The body scrolls with the arrow keys, Page Up/Down, Home/End and the mouse wheel. `Tab` switches
+between `[Approve]` and `[Reject]`, typing edits the optional comment (the
+input wraps by display width, grows up to 5 rows while keeping the prompt and
+buttons visible, and scrolls internally so the latest text and cursor stay in
+view), `Enter` submits via the daemon, and `Esc` cancels without changing graph
+state. `U` opens the autorun scheduler for any live graph. The live graph view
+shows the same pending gate under the node detail — a `? Awaiting approval:
+<node>` line with the rendered prompt and artifact paths.
+
+Wherever a spec is named — the live graph view and the node-tail waiting
+line — a spec with a type shows its code first
+(`[FIX-7] name`), like the Backlog badge above. The graph-face card
+shows the same code without brackets (`FIX-7 name`). Legacy specs
+without a type show the name alone.
 
 ## Notifications
 
 Native desktop notifications for task completions, failures, watcher
-triggers, and graph lifecycle events (graph started, spec completed with
-progress, graph finished with outcome, blocker reported, completion hook
-failure). Platform auto-detected: WSL (PowerShell toasts), macOS
-(`osascript`), Linux (`notify-send`). Set `notifications.enabled = false`
-to silence them.
+triggers, calendar reminders, and graph lifecycle events (graph started,
+spec completed with progress, graph finished with outcome, blocker
+reported, completion hook failure). Platform auto-detected: WSL
+(PowerShell toasts), macOS (`osascript`), Linux (`notify-send`). Set
+`notifications.enabled = false` to silence them.
 
 A message delivered into this session by a graph hook or by an agent's
 `send_to_session` trigger raises one too, naming the sender instead of
@@ -433,7 +685,37 @@ message delivered to this session` (for example `canopy-tui-polish ·
 on_completed: message delivered to this session`); `Agent message
 delivered` reads `<agent id> (<trigger>): message delivered to this
 session`. When the graph or agent no longer exists, the first 8
-characters of its id stand in for the name.
+characters of its id stand in for the name. A send held because the user
+is typing in the target session raises one `Scheduled send held`
+notification naming that session once it has been held for over a minute.
+The hold ends when the line clears, or after `scheduler.max_hold_s`
+seconds without a keystroke (`0` disables the cap), so an idle session
+never holds a send indefinitely.
+
+### Calendar reminder toasts
+
+When a personal calendar event or cached `.ics` feed item reaches its alert
+time (`at - lead_minutes`, or `snoozed_until` after a snooze), the daemon
+fires both a native OS notification and a non-blocking TUI toast over every
+connected session. The notification is `Canopy Calendar: <title>` — feed
+items show `[<feed>] <title>` — with the local event time and optional notes:
+
+- **Placement & stacking** — toasts render at the top-right corner above
+  any active view (Home, Agent session, Terminal, or Hub) without stealing
+  keyboard focus from a running PTY. Up to **3** toasts stack oldest-first;
+  each shows the title, event time/notes, and `[Dismiss]` / `[Snooze 5m]`
+  buttons.
+- **Controls** (always act on the clicked toast, or the oldest visible
+  toast for keyboard shortcuts):
+  - **Mouse** — click `[Dismiss]` or `[Snooze 5m]` from anywhere.
+  - **`Alt+D` / `Alt+S`** — dismiss or snooze for 5 minutes globally over
+    any active view, including a focused agent or terminal PTY and the Hub.
+  - **`d` / `s`** — dismiss or snooze for 5 minutes when focused on Home
+    or Preview with no modal, Hub, or text input active.
+- **Behaviour** — dismissing a non-recurring calendar item marks it dismissed;
+  dismissing a recurring item advances `at` to its next occurrence and
+  clears its snooze and notification state. Snoozing reschedules the
+  reminder 5 minutes from now.
 
 ## Colour and tinting
 
@@ -491,6 +773,7 @@ value's apply mode.
 | `tui.scroll_step` | 3 | Terminal scroll step, in lines. |
 | `tui.page_step` | 15 | Terminal page step, in lines. |
 | `tui.animations` | `reduced` | Animation budget: `full` (20 fps), `reduced` (8 fps, pauses on focus loss or 45 s idle), `off` (static frame). |
+| `tui.perf_log` | false | Append slow-frame/slow-refresh lines and 60 s summaries to `~/.canopy/logs/tui-perf.log` (also enabled by `CANOPY_TUI_PERF=1`). |
 
 Both animation toggles off is the master switch: the header spinner, sweep,
 dialog waves and pulse indicators freeze, and an idle TUI performs no

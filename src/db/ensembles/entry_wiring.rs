@@ -63,7 +63,7 @@ impl Database {
         )?;
         tx.execute(
             "UPDATE ensembles SET entry_from_node = ?1, entry_condition = ?2 WHERE id = ?3",
-            params![new_from_node, new_condition.as_str(), ensemble_id],
+            params![new_from_node, new_condition.as_single_column(), ensemble_id],
         )?;
         tx.commit()?;
         Ok(())
@@ -94,6 +94,11 @@ impl Database {
             .filter(|(node, _)| node == from_node)
             .map(|(_, condition)| condition.clone())
             .collect();
+        let row_entry: String = tx.query_row(
+            "SELECT entry_from_node FROM ensembles WHERE id = ?1",
+            params![ensemble_id],
+            |row| row.get(0),
+        )?;
         if conditions.is_empty() {
             insert_missing_entry_fan_out(
                 &tx,
@@ -103,6 +108,15 @@ impl Database {
                 condition,
                 &member_ids,
             )?;
+            // The row may sit in the `tx_detach_kept_ensemble_entries`
+            // fallback (primary entry is its own join, no edge sources):
+            // a freshly added real source becomes the primary entry.
+            if row_entry == join_node_id {
+                tx.execute(
+                    "UPDATE ensembles SET entry_from_node = ?1, entry_condition = ?2 WHERE id = ?3",
+                    params![from_node, condition.as_single_column(), ensemble_id],
+                )?;
+            }
         } else {
             for existing_condition in conditions {
                 insert_missing_entry_fan_out(
@@ -164,7 +178,7 @@ impl Database {
                 .expect("at least two sources were verified above");
             tx.execute(
                 "UPDATE ensembles SET entry_from_node = ?1, entry_condition = ?2 WHERE id = ?3",
-                params![next_node, next_condition.as_str(), ensemble_id],
+                params![next_node, next_condition.as_single_column(), ensemble_id],
             )?;
         }
         tx.commit()?;
@@ -238,6 +252,72 @@ impl Database {
         tx.commit()?;
         Ok(())
     }
+}
+
+/// Detach every kept ensemble whose primary entry names a node the deleted
+/// unit owns, before those nodes are deleted: with the entry/exit FKs
+/// `ON DELETE RESTRICT`, deleting the node would otherwise fail — and
+/// before CB52 it silently deleted the kept row instead. Each kept row is
+/// repointed at another live entry source, or — when the deleted unit was
+/// its only entry — at its own join, a valid `NOT NULL` FK that a later
+/// [`Database::add_ensemble_entry_source`] promotes away from.
+pub(super) fn tx_detach_kept_ensemble_entries(
+    tx: &rusqlite::Transaction<'_>,
+    deleted_id: &str,
+    deleted_nodes: &[String],
+) -> Result<()> {
+    if deleted_nodes.is_empty() {
+        return Ok(());
+    }
+    let placeholders = deleted_nodes
+        .iter()
+        .map(|_| "?")
+        .collect::<Vec<_>>()
+        .join(",");
+    let sql = format!(
+        "SELECT id, join_node_id FROM ensembles WHERE id <> ?1 AND entry_from_node IN ({placeholders})"
+    );
+    let mut params: Vec<&dyn rusqlite::ToSql> = Vec::with_capacity(deleted_nodes.len() + 1);
+    params.push(&deleted_id);
+    for id in deleted_nodes {
+        params.push(id);
+    }
+    let kept: Vec<(String, String)> = {
+        let mut stmt = tx.prepare(&sql)?;
+        let rows = stmt
+            .query_map(params.as_slice(), |row| {
+                Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
+            })?
+            .collect::<rusqlite::Result<Vec<_>>>()?;
+        rows
+    };
+    for (kept_id, kept_join_id) in kept {
+        let mut member_stmt = tx.prepare(
+            "SELECT node_id FROM ensemble_members WHERE ensemble_id = ?1 ORDER BY position ASC",
+        )?;
+        let member_ids = member_stmt
+            .query_map(params![kept_id], |row| row.get::<_, String>(0))?
+            .collect::<rusqlite::Result<Vec<_>>>()?;
+        let sources = tx_entry_sources(tx, &kept_id, &member_ids, &kept_join_id)?;
+        let live = sources
+            .into_iter()
+            .find(|(node, _)| !deleted_nodes.iter().any(|id| id == node));
+        match live {
+            Some((node, condition)) => {
+                tx.execute(
+                    "UPDATE ensembles SET entry_from_node = ?1, entry_condition = ?2 WHERE id = ?3",
+                    params![node, condition.as_single_column(), kept_id],
+                )?;
+            }
+            None => {
+                tx.execute(
+                    "UPDATE ensembles SET entry_from_node = ?1 WHERE id = ?2",
+                    params![kept_join_id, kept_id],
+                )?;
+            }
+        }
+    }
+    Ok(())
 }
 
 /// Distinct `(from_node, condition)` entry wirings into an ensemble's members,
@@ -317,14 +397,19 @@ pub(super) fn tx_entry_sources(
     // The row's primary entry names the first source even when no edge
     // materializes it yet — a crew-bound ensemble's members are supplied
     // later, so its entry fan-out has nothing to derive from until then.
+    // A primary entry pointing at the ensemble's own join is the fallback
+    // `tx_detach_kept_ensemble_entries` leaves behind, not a real source,
+    // so it is skipped here.
     let (row_entry, row_condition_raw): (String, String) = tx.query_row(
         "SELECT entry_from_node, entry_condition FROM ensembles WHERE id = ?1",
         params![ensemble_id],
         |row| Ok((row.get(0)?, row.get(1)?)),
     )?;
-    if let Some(row_condition) = GraphEdgeCondition::from_str(&row_condition_raw) {
-        if seen.insert((row_entry.clone(), row_condition.clone())) {
-            sources.push((row_entry, row_condition));
+    if row_entry != join_node_id {
+        if let Some(row_condition) = GraphEdgeCondition::from_single_column(&row_condition_raw) {
+            if seen.insert((row_entry.clone(), row_condition.clone())) {
+                sources.push((row_entry, row_condition));
+            }
         }
     }
 
@@ -342,7 +427,7 @@ pub(super) fn tx_entry_sources(
         if member_ids.iter().any(|id| id == &from_node) || from_node == join_node_id {
             continue;
         }
-        let Some(condition) = GraphEdgeCondition::from_str(&condition_raw) else {
+        let Some(condition) = GraphEdgeCondition::from_single_column(&condition_raw) else {
             continue;
         };
         if seen.insert((from_node.clone(), condition.clone())) {
@@ -351,19 +436,23 @@ pub(super) fn tx_entry_sources(
     }
 
     let mut stmt = tx.prepare(
-        "SELECT DISTINCT from_node, condition FROM graph_edges WHERE to_node IN (
+        "SELECT DISTINCT from_node, condition, route FROM graph_edges WHERE to_node IN (
              SELECT node_id FROM ensemble_members WHERE ensemble_id = ?1
          )",
     )?;
     let rows = stmt.query_map(params![ensemble_id], |row| {
-        Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
+        Ok((
+            row.get::<_, String>(0)?,
+            row.get::<_, String>(1)?,
+            row.get::<_, Option<String>>(2)?,
+        ))
     })?;
     for row in rows {
-        let (from_node, condition_raw) = row?;
+        let (from_node, condition_raw, route_label) = row?;
         if member_ids.iter().any(|id| id == &from_node) || from_node == join_node_id {
             continue;
         }
-        let Some(condition) = GraphEdgeCondition::from_str(&condition_raw) else {
+        let Some(condition) = GraphEdgeCondition::from_parts(&condition_raw, route_label) else {
             continue;
         };
         if seen.insert((from_node.clone(), condition.clone())) {
@@ -412,8 +501,8 @@ pub(super) fn insert_entry_fan_out(
 ) -> Result<()> {
     for member_id in member_ids {
         tx.execute(
-            "INSERT INTO graph_edges (id, spec_id, graph_id, from_node, to_node, condition)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+            "INSERT INTO graph_edges (id, spec_id, graph_id, from_node, to_node, condition, route)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
             params![
                 uuid::Uuid::new_v4().to_string(),
                 spec_id,
@@ -421,6 +510,7 @@ pub(super) fn insert_entry_fan_out(
                 from_node,
                 member_id,
                 condition.as_str(),
+                condition.route_label(),
             ],
         )?;
     }
@@ -438,8 +528,8 @@ pub(super) fn insert_missing_entry_fan_out(
 ) -> Result<()> {
     for member_id in member_ids {
         tx.execute(
-            "INSERT INTO graph_edges (id, spec_id, graph_id, from_node, to_node, condition)
-             SELECT ?1, ?2, ?3, ?4, ?5, ?6
+            "INSERT INTO graph_edges (id, spec_id, graph_id, from_node, to_node, condition, route)
+             SELECT ?1, ?2, ?3, ?4, ?5, ?6, ?7
              WHERE NOT EXISTS (
                  SELECT 1 FROM graph_edges
                  WHERE from_node = ?4 AND to_node = ?5 AND condition = ?6
@@ -451,6 +541,7 @@ pub(super) fn insert_missing_entry_fan_out(
                 from_node,
                 member_id,
                 condition.as_str(),
+                condition.route_label(),
             ],
         )?;
     }

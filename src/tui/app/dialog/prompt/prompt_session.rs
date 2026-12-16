@@ -12,7 +12,6 @@ pub struct PromptBuilderSession {
     pub section_counters: HashMap<String, usize>,
     pub section_cursors: HashMap<String, usize>,
     pub section_scrolls: HashMap<String, usize>,
-    pub collapsed_pastes: HashMap<String, String>,
     pub locked_sections: HashSet<String>,
     pub send_choice: SendChoice,
     pub send_at: Option<chrono::NaiveDateTime>,
@@ -22,6 +21,10 @@ pub struct PromptBuilderSession {
     /// Attached images: the shelf paths survive with the draft (the bytes
     /// live on the shelf, not here).
     pub attachments: Vec<BuilderAttachment>,
+    /// Scheduled send currently being edited, if any — preserved across
+    /// Esc/reopen so resuming the edit updates the row instead of
+    /// duplicating it.
+    pub editing_scheduled_id: Option<String>,
 }
 
 impl PromptBuilderSession {
@@ -32,12 +35,12 @@ impl PromptBuilderSession {
             section_counters: dialog.section_counters.clone(),
             section_cursors: dialog.section_cursors.clone(),
             section_scrolls: dialog.section_scrolls.clone(),
-            collapsed_pastes: dialog.collapsed_pastes.clone(),
             locked_sections: dialog.locked_sections.clone(),
             send_choice: dialog.send_choice,
             send_at: dialog.send_at,
             active_tab: dialog.active_tab,
             attachments: dialog.attachments.clone(),
+            editing_scheduled_id: dialog.editing_scheduled_id.clone(),
         }
     }
 
@@ -47,12 +50,15 @@ impl PromptBuilderSession {
         dialog.section_counters = self.section_counters.clone();
         dialog.section_cursors = self.section_cursors.clone();
         dialog.section_scrolls = self.section_scrolls.clone();
-        dialog.collapsed_pastes = self.collapsed_pastes.clone();
         dialog.locked_sections = self.locked_sections.clone();
         dialog.send_choice = self.send_choice;
         dialog.send_at = self.send_at;
         dialog.active_tab = self.active_tab;
         dialog.attachments = self.attachments.clone();
+        // `editing_scheduled_id` IS restored here: Esc/reopen resumes the
+        // edit. The open path (`open_simple_prompt_dialog`) clears it when
+        // the row is no longer a pending scheduled send.
+        dialog.editing_scheduled_id = self.editing_scheduled_id.clone();
         dialog.attachment_focus = None;
         dialog.attach_error = None;
         // A reopened builder always starts in the first section, regardless of
@@ -72,7 +78,6 @@ impl PromptBuilderSession {
         dialog.send_error = None;
         dialog.raw_preview = None; // recomputed when the Raw tab is shown
         dialog.scheduled_list_selected = None; // list focus never persists
-        dialog.editing_scheduled_id = None; // a reopened builder isn't mid-edit
     }
 }
 
@@ -93,6 +98,10 @@ pub struct PersistedBuilderState {
     pub section_counters: HashMap<String, usize>,
     pub section_cursors: HashMap<String, usize>,
     pub section_scrolls: HashMap<String, usize>,
+    /// Collapsed-paste leftovers from older stored states: never written and
+    /// never read back into the dialog, kept only so pre-migration states
+    /// still deserialize.
+    #[serde(default, skip_serializing)]
     pub collapsed_pastes: HashMap<String, String>,
     pub locked_sections: HashSet<String>,
     /// Attached images, so recall and scheduled-send editing restore the
@@ -140,7 +149,7 @@ impl PersistedBuilderState {
             section_counters: dialog.section_counters.clone(),
             section_cursors: dialog.section_cursors.clone(),
             section_scrolls: dialog.section_scrolls.clone(),
-            collapsed_pastes: dialog.collapsed_pastes.clone(),
+            collapsed_pastes: HashMap::new(),
             locked_sections: dialog.locked_sections.clone(),
             attachments: dialog.attachments.clone(),
         }
@@ -152,7 +161,8 @@ impl PersistedBuilderState {
         dialog.section_counters = self.section_counters.clone();
         dialog.section_cursors = self.section_cursors.clone();
         dialog.section_scrolls = self.section_scrolls.clone();
-        dialog.collapsed_pastes = self.collapsed_pastes.clone();
+        // `collapsed_pastes` is intentionally not restored: it only carries
+        // leftovers from pre-migration states and the dialog no longer reads it.
         dialog.locked_sections = self.locked_sections.clone();
         dialog.attachments = self.attachments.clone();
         dialog.attachment_focus = None;

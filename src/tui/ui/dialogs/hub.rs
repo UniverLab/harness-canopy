@@ -8,24 +8,33 @@ use ratatui::widgets::{Block, Clear, Paragraph};
 use ratatui::Frame;
 
 use super::{
-    centered_rect, draw_dialog_left_wave, hub_keys, hub_legend, hub_remote, hub_settings, hub_shelf,
+    draw_dialog_left_wave, hub_calendar, hub_help, hub_keys, hub_legend, hub_remote, hub_settings,
+    hub_shelf,
 };
 use crate::tui::app::hub::{HubTab, HUB_TABS};
+use crate::tui::app::hub_calendar::CalendarSubView;
 use crate::tui::app::hub_settings::SettingsFocus;
 use crate::tui::app::types::App;
 use crate::tui::ui::effective_animation_tick;
 use crate::tui::ui::theme::Theme;
 
 /// Draw the hub as a centered dialog (requirement 1): 80% of the frame's
-/// width and height, cleared only within its own area.
+/// width and height, cleared only within its own area. The rect comes from
+/// the shared hub-and-tip geometry so an open hint tip stacks below the
+/// hub instead of under it. When the hub dialog is under 80 columns the
+/// tab bar hides, so the title names the tab and its digit shortcut instead.
 pub fn draw_hub(frame: &mut Frame, app: &mut App, theme: &Theme) {
     let frame_area = frame.area();
-    let height = frame_area.height * 4 / 5;
-    let area = centered_rect(80, height, frame_area);
+    let (area, _) = crate::tui::ui::hint_overlay::hub_and_tip_rects(frame_area, app);
     frame.render_widget(Clear, area);
 
+    let title = if area.width >= 80 {
+        " Canopy Hub ".to_string()
+    } else {
+        format!(" Canopy Hub — {} (1-7) ", app.hub.tab.label())
+    };
     let block = Block::default()
-        .title(" Canopy Hub ")
+        .title(title)
         .borders(crate::tui::ui::dialog_borders_for(theme))
         .border_style(Style::default().fg(theme.header_color))
         .style(Style::default().bg(theme.dialog_bg));
@@ -58,7 +67,7 @@ pub fn draw_hub(frame: &mut Frame, app: &mut App, theme: &Theme) {
     }
 }
 
-fn draw_tab_bar(frame: &mut Frame, app: &App, theme: &Theme, area: Rect) {
+fn draw_tab_bar(frame: &mut Frame, app: &mut App, theme: &Theme, area: Rect) {
     let mut spans: Vec<Span> = Vec::new();
     for tab in HUB_TABS {
         let active = tab == app.hub.tab;
@@ -76,6 +85,13 @@ fn draw_tab_bar(frame: &mut Frame, app: &App, theme: &Theme, area: Rect) {
         spans.push(Span::raw(" "));
     }
     frame.render_widget(Paragraph::new(Line::from(spans)), area);
+    if matches!(
+        crate::tui::hints::active_hint(app),
+        Some(hint) if hint.anchor == crate::tui::hints::HintAnchor::HubHeader
+    ) {
+        let marker = Rect::new(area.x + area.width.saturating_sub(4), area.y, 3, 1);
+        crate::tui::ui::hint_overlay::draw_marker(frame, app, theme, marker);
+    }
 }
 
 fn draw_body(frame: &mut Frame, app: &mut App, theme: &Theme, area: Rect) {
@@ -85,6 +101,8 @@ fn draw_body(frame: &mut Frame, app: &mut App, theme: &Theme, area: Rect) {
         HubTab::Missions => hub_legend::draw_missions_tab(frame, app, theme, area),
         HubTab::Shelf => hub_shelf::draw_shelf_tab(frame, app, theme, area),
         HubTab::Remote => hub_remote::draw_remote_tab(frame, app, theme, area),
+        HubTab::Calendar => hub_calendar::draw_calendar_tab(frame, app, theme, area),
+        HubTab::Help => hub_help::draw_help_tab(frame, app, theme, area),
     }
 }
 
@@ -109,6 +127,15 @@ fn footer_hint(app: &App) -> &'static str {
         HubTab::Missions => "↑↓ mission · Shift+←→ tab · Esc close",
         HubTab::Shelf => "Enter open   d delete   c copy path",
         HubTab::Remote => "↑↓ move · Enter select · d disconnect · r revoke · t trust · Esc close",
+        HubTab::Calendar => match app.hub.calendar.sub_view {
+            CalendarSubView::Timeline => {
+                "↑↓ select · ←/→ sub-view · m milestones · d dismiss · s snooze 5m · r run missed · a add · Esc close"
+            }
+            CalendarSubView::Milestones => {
+                "↑↓ select · ←/→ sub-view · m timeline · Space status · a add · Esc close"
+            }
+        },
+        HubTab::Help => "↑↓ scroll · r reset hints · Shift+←→ tab · Esc close",
     }
 }
 
@@ -123,9 +150,7 @@ mod tests {
     use std::sync::Arc;
 
     fn test_app() -> App {
-        let tmp = tempfile::NamedTempFile::new().unwrap();
-        let path = tmp.path().to_path_buf();
-        std::mem::forget(tmp);
+        let path = crate::test_support::temp_db_path();
         let db = Arc::new(Database::new(&path).unwrap());
         let data_dir = tempfile::tempdir().unwrap();
         App::new(
@@ -327,6 +352,22 @@ mod tests {
         let text = draw(&mut app, 100, 24);
         assert!(text.contains("r reset"), "properties footer: {text}");
         assert!(text.contains("← back"), "properties footer: {text}");
+    }
+
+    /// Both Calendar sub-view footers name the ←/→ sub-view switch.
+    #[test]
+    fn calendar_footer_shows_sub_view_switch_hint() {
+        let mut app = test_app();
+        app.hub_open = true;
+        app.hub.tab = HubTab::Calendar;
+
+        app.hub.calendar.sub_view = CalendarSubView::Timeline;
+        let hint = footer_hint(&app);
+        assert!(hint.contains("←/→"), "timeline footer: {hint}");
+
+        app.hub.calendar.sub_view = CalendarSubView::Milestones;
+        let hint = footer_hint(&app);
+        assert!(hint.contains("←/→"), "milestones footer: {hint}");
     }
 
     /// The focused column's header and selected row carry header_color on

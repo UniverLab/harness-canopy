@@ -3,23 +3,64 @@ use super::*;
 use crate::db::intelligence::{IntelligenceNodeInput, IntelligenceRelationInput};
 use crate::domain::graphs::{
     Graph, GraphEdge, GraphEdgeCondition, GraphNode, GraphNodeKind, GraphNodeRun, GraphRunStatus,
-    GraphSpec, GraphSpecStatus, GraphStatus, SpecAdminStatusOutcome,
+    GraphSpec, GraphSpecStatus, GraphStatus,
 };
 use crate::domain::models::{Agent, Cli, RunLog, RunStatus, Trigger, TriggerType, WatchEvent};
 use crate::domain::queues::Queue;
 use crate::domain::spec_type::SpecType;
-use crate::domain::sync::{
-    IntentPayload, MessageKind, MissionImpact, StatusPayload, WorkspaceStatus,
-};
+use crate::domain::sync::MessageKind;
 use chrono::{Duration, TimeZone, Utc};
-use tempfile::{tempdir, NamedTempFile};
+use tempfile::tempdir;
 
 /// Create an in-memory-like DB backed by a temp file (`SQLite` needs a real file for WAL).
 fn test_db() -> Database {
-    let tmp = NamedTempFile::new().expect("create temp file");
-    let path = tmp.path().to_path_buf();
-    std::mem::forget(tmp);
+    let path = crate::test_support::temp_db_path();
     Database::new(&path).expect("create test db")
+}
+
+#[test]
+fn legacy_review_tier_column_is_ignored_when_reopening_database() {
+    let dir = tempdir().unwrap();
+    let path = dir.path().join("legacy-review-tier.db");
+    {
+        let db = Database::new(&path).expect("create fresh db");
+        let has_legacy_column: i64 = db
+            .conn
+            .lock()
+            .unwrap()
+            .query_row(
+                "SELECT COUNT(*) FROM pragma_table_info('graph_specs') WHERE name = 'review_tier'",
+                [],
+                |row| row.get(0),
+            )
+            .unwrap();
+        assert_eq!(has_legacy_column, 0);
+
+        db.insert_graph_spec(&sample_standalone_spec("legacy-review", None))
+            .unwrap();
+        db.conn
+            .lock()
+            .unwrap()
+            .execute_batch(
+                "ALTER TABLE graph_specs ADD COLUMN review_tier TEXT;
+                 UPDATE graph_specs
+                 SET review_state = 'rejected',
+                     review_tier = 'trivial',
+                     review_findings = '[{\"severity\":\"high\",\"text\":\"missing constraint\"}]'
+                 WHERE id = 'legacy-review';",
+            )
+            .unwrap();
+    }
+
+    let db = Database::new(&path).expect("reopen db with legacy review_tier column");
+    let spec = db.get_graph_spec("legacy-review").unwrap().unwrap();
+    assert_eq!(
+        spec.review_state,
+        crate::domain::graphs::SpecReviewState::Rejected
+    );
+    assert_eq!(spec.review_findings.unwrap()[0].text, "missing constraint");
+    db.insert_graph_spec(&sample_standalone_spec("new-review", None))
+        .unwrap();
 }
 
 fn sample_cron_agent(id: &str) -> Agent {
@@ -100,11 +141,13 @@ fn sample_manual_agent(id: &str) -> Agent {
 
 fn sample_graph(id: &str) -> Graph {
     Graph {
+        trigger_prompt: None,
         archived: false,
         paused_by_reconciliation: false,
         allow_dirty_start: false,
         infra_node_id: None,
         require_spec_type: false,
+        spec_review_mode: Default::default(),
         id: id.to_string(),
         name: "Auth graph".to_string(),
         description: Some("Implements auth in ordered specs".to_string()),
@@ -119,11 +162,15 @@ fn sample_graph(id: &str) -> Graph {
         auto_continue_action: None,
         active_run_queue_id: None,
         hooks: std::collections::BTreeMap::new(),
+        enabled: true,
+        enable_at: None,
+        expires_at: None,
     }
 }
 
 fn sample_graph_spec(graph_id: &str, id: &str, position: i64) -> GraphSpec {
     GraphSpec {
+        intent: None,
         id: id.to_string(),
         graph_id: Some(graph_id.to_string()),
         name: format!("Spec {position}"),
@@ -145,6 +192,9 @@ fn sample_graph_spec(graph_id: &str, id: &str, position: i64) -> GraphSpec {
         spec_type: None,
         spec_scope: None,
         spec_code: None,
+        review_state: crate::domain::graphs::SpecReviewState::Approved,
+        review_findings: None,
+        created_by_session: None,
     }
 }
 
@@ -166,6 +216,7 @@ fn sample_graph_node(spec_id: &str, id: &str, position: i64) -> GraphNode {
 
 fn sample_standalone_spec(id: &str, workdir: Option<&str>) -> GraphSpec {
     GraphSpec {
+        intent: None,
         id: id.to_string(),
         graph_id: None,
         name: format!("Backlog {id}"),
@@ -189,11 +240,15 @@ fn sample_standalone_spec(id: &str, workdir: Option<&str>) -> GraphSpec {
         spec_type: None,
         spec_scope: None,
         spec_code: None,
+        review_state: crate::domain::graphs::SpecReviewState::Approved,
+        review_findings: None,
+        created_by_session: None,
     }
 }
 
 fn graph_with_trigger(id: &str, trigger: Option<Trigger>) -> Graph {
     Graph {
+        trigger_prompt: None,
         trigger,
         ..sample_graph(id)
     }
@@ -267,46 +322,6 @@ fn rs3_fixture() -> Database {
 }
 
 // ── B36: interrupted-run marking (no git stash) ──────────────────────────
-
-fn init_git_repo(path: &std::path::Path) {
-    let run = |args: &[&str]| {
-        let status = std::process::Command::new("git")
-            .args(args)
-            .current_dir(path)
-            .env("GIT_AUTHOR_NAME", "Test")
-            .env("GIT_AUTHOR_EMAIL", "test@example.com")
-            .env("GIT_COMMITTER_NAME", "Test")
-            .env("GIT_COMMITTER_EMAIL", "test@example.com")
-            .status()
-            .expect("git command failed to run");
-        assert!(status.success(), "git {:?} failed", args);
-    };
-    run(&["init", "-q"]);
-    run(&["config", "user.name", "Test"]);
-    run(&["config", "user.email", "test@example.com"]);
-    std::fs::write(path.join("README.md"), "test").unwrap();
-    run(&["add", "."]);
-    run(&["commit", "-q", "-m", "init"]);
-}
-
-fn git_head(path: &std::path::Path) -> String {
-    let output = std::process::Command::new("git")
-        .args(["rev-parse", "HEAD"])
-        .current_dir(path)
-        .output()
-        .expect("git rev-parse failed to run");
-    assert!(output.status.success(), "git rev-parse HEAD failed");
-    String::from_utf8_lossy(&output.stdout).trim().to_string()
-}
-
-fn git_is_clean(path: &std::path::Path) -> bool {
-    let output = std::process::Command::new("git")
-        .args(["status", "--porcelain"])
-        .current_dir(path)
-        .output()
-        .expect("git status failed to run");
-    output.stdout.is_empty()
-}
 
 // ── CM9: typed project graph ──────────────────────────────────────────
 
@@ -448,16 +463,20 @@ fn find_matching_paren(s: &str, open_pos: usize) -> usize {
     panic!("unbalanced parens starting at byte {open_pos}");
 }
 
+mod crew_includes_tests;
 mod graph_crew_tests;
+mod graph_crew_unbound_tests;
 #[cfg(test)]
 mod hooks_tests;
 mod mutex_tests;
 mod part01_tests;
 mod part02_tests;
 mod part03_tests;
-mod part04_tests;
 mod part05_tests;
 mod part06_tests;
 mod part07_tests;
 mod part08_tests;
 mod snapshot_query_tests;
+mod spec_intent_tests;
+mod spec_name_repair_tests;
+mod spec_review_mode_tests;

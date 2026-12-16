@@ -155,6 +155,16 @@ impl GraphEngine {
         if has_idea && !self.db.list_graph_nodes_for_graph(graph_id)?.is_empty() {
             return Ok(None);
         }
+        // Queued ideas supply content the same way an explicit one does: a
+        // spec-less graph with top-level nodes is runnable whenever its
+        // `graph_ideas` queue holds pending work or a running item (resume),
+        // even with no explicit `idea` on this launch.
+        if !self.db.list_graph_nodes_for_graph(graph_id)?.is_empty()
+            && (self.db.has_pending_graph_ideas(graph_id)?
+                || self.db.running_graph_idea(graph_id)?.is_some())
+        {
+            return Ok(None);
+        }
 
         Ok(Some(self.empty_spec_set_message(&lp, None)?))
     }

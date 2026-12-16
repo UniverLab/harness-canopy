@@ -21,7 +21,10 @@ mod rag_view;
 use rag_view::*;
 mod playground;
 use playground::*;
+mod activity_sections;
 mod crews;
+pub(crate) mod graph_cards;
+mod subagent_cards;
 
 pub mod background_agent;
 pub mod details;
@@ -33,7 +36,7 @@ pub mod vt100;
 pub mod warp;
 
 pub(crate) use background_agent::draw_background_agent_panel;
-pub use details::{draw_agent_details, draw_group_details};
+pub use details::draw_agent_details;
 use graph_live::draw_graph_live_view;
 pub(crate) use home::draw_brians_brain;
 pub use log_fallback::draw_log_text;
@@ -157,17 +160,13 @@ fn pane_selection(app: &App, is_terminal: bool, idx: usize) -> Option<vt100::Pan
 }
 
 /// Splits the terminal-warp panel into the PTY output area and the input
-/// box, with a 1-row gap between them. `input_text` is the current buffer
+/// box directly below it, with no gap. `input_text` is the current buffer
 /// contents (used to size the input box for wrapped/multiline content).
 fn split_warp_areas(area: Rect, input_text: &str) -> (Rect, Rect) {
     let input_height = warp::input_height(input_text, area.width);
-    let chunks = Layout::vertical([
-        Constraint::Min(0),
-        Constraint::Length(1),
-        Constraint::Length(input_height),
-    ])
-    .split(area);
-    (chunks[0], chunks[2])
+    let chunks =
+        Layout::vertical([Constraint::Min(0), Constraint::Length(input_height)]).split(area);
+    (chunks[0], chunks[1])
 }
 
 fn warp_input_text(app: &App, idx: usize) -> String {
@@ -374,6 +373,25 @@ fn draw_home_panel(frame: &mut Frame, area: Rect, app: &mut App, theme: &Theme) 
         draw_brians_brain(frame, area, brain, theme.panel_bg);
     }
     draw_canopy_banner_animation(frame, area, app);
+    if matches!(
+        crate::tui::hints::active_hint(app),
+        Some(hint) if hint.anchor == crate::tui::hints::HintAnchor::HomeBanner
+    ) {
+        let total = crate::shared::banner::BANNER
+            .trim_matches('\n')
+            .lines()
+            .count() as u16;
+        let top_pad = if area.height > total {
+            (area.height - total) / 2
+        } else {
+            0
+        };
+        let y = area.y + top_pad + total + 1;
+        if y < area.y + area.height && area.width >= 3 {
+            let x = area.x + area.width / 2 - 1;
+            crate::tui::ui::hint_overlay::draw_marker(frame, app, theme, Rect::new(x, y, 3, 1));
+        }
+    }
 }
 
 /// Renders a corrupt agent row's detail panel: id and parse error, no
@@ -396,6 +414,15 @@ fn draw_corrupt_agent_panel(
 }
 
 pub(super) fn draw_log_panel(frame: &mut Frame, area: Rect, app: &mut App, theme: &Theme) {
+    app.quick_tab_click_map.clear();
+    app.warp_input_rect = None;
+    draw_log_panel_inner(frame, area, app, theme);
+    if app.quick_tab_click_map.is_empty() {
+        app.quick_tab_hover = None;
+    }
+}
+
+fn draw_log_panel_inner(frame: &mut Frame, area: Rect, app: &mut App, theme: &Theme) {
     if area.width == 0 || area.height == 0 {
         return;
     }
@@ -448,158 +475,6 @@ pub(super) fn draw_log_panel(frame: &mut Frame, area: Rect, app: &mut App, theme
     render_focus_indicator(frame, area, inner, app, theme, indicator_label);
 }
 
-// ── Split panel ─────────────────────────────────────────────────
-
-/// Render one half of a split view — finds the session by name and draws its PTY.
-pub(super) fn draw_split_panel(
-    frame: &mut Frame,
-    area: Rect,
-    app: &mut App,
-    session_name: &str,
-    focused: bool,
-    theme: &Theme,
-) {
-    if area.width == 0 || area.height == 0 {
-        return;
-    }
-
-    let found = find_session_by_name(app, session_name);
-    let border_color = if focused {
-        found.map_or(theme.border_color, |session| session.accent(app))
-    } else {
-        theme.border_color
-    };
-    let title = Span::styled(
-        if focused {
-            format!(" ● {session_name} ")
-        } else {
-            format!("   {session_name} ")
-        },
-        Style::default()
-            .fg(border_color)
-            .add_modifier(Modifier::BOLD),
-    );
-
-    let inner = render_panel_block(frame, area, border_color, Some(title), theme);
-    if inner.width == 0 || inner.height == 0 {
-        return;
-    }
-
-    if focused {
-        app.last_panel_inner = (inner.width, inner.height);
-        app.last_panel_x = inner.x;
-        app.last_panel_y = inner.y;
-    }
-
-    let Some(session) = found else {
-        render_missing_session(frame, inner, session_name, theme);
-        return;
-    };
-
-    if let Some(terminal_idx) = session.warp_terminal_idx(app) {
-        let snapshot = session.snapshot(app);
-        draw_split_warp_panel(frame, inner, app, terminal_idx, snapshot.as_ref(), focused);
-        return;
-    }
-
-    let Some(snap) = session.snapshot(app) else {
-        return;
-    };
-
-    render_snapshot(
-        frame,
-        inner,
-        &snap,
-        app,
-        false,
-        focused && matches!(app.focus, Focus::Agent),
-        None,
-    );
-}
-
-fn draw_split_warp_panel(
-    frame: &mut Frame,
-    area: Rect,
-    app: &mut App,
-    terminal_idx: usize,
-    snap: Option<&ScreenSnapshot>,
-    focused: bool,
-) {
-    let (pty_area, input_area) = split_warp_areas(area, &warp_input_text(app, terminal_idx));
-
-    if let Some(snap) = snap {
-        render_snapshot(frame, pty_area, snap, app, false, false, None);
-    }
-
-    if focused && matches!(app.focus, Focus::Agent) {
-        draw_warp_input_box(frame, input_area, app, terminal_idx);
-    }
-
-    if focused {
-        app.last_panel_inner = (pty_area.width, pty_area.height);
-        app.last_panel_x = pty_area.x;
-        app.last_panel_y = pty_area.y;
-    }
-}
-
-fn render_missing_session(frame: &mut Frame, area: Rect, session_name: &str, theme: &Theme) {
-    let message = Paragraph::new(format!("  Session '{session_name}' not found"))
-        .style(Style::default().fg(theme.dim_text));
-    frame.render_widget(message, area);
-}
-
-#[derive(Clone, Copy)]
-enum SessionRef {
-    Interactive(usize),
-    Terminal(usize),
-}
-
-impl SessionRef {
-    fn accent(self, app: &App) -> Color {
-        match self {
-            SessionRef::Interactive(idx) => app.interactive_agents[idx].accent_color,
-            SessionRef::Terminal(idx) => app.terminal_agents[idx].accent_color,
-        }
-    }
-
-    fn snapshot(self, app: &App) -> Option<ScreenSnapshot> {
-        match self {
-            SessionRef::Interactive(idx) => app.interactive_agents[idx].screen_snapshot(),
-            SessionRef::Terminal(idx) => app.terminal_agents[idx].screen_snapshot(),
-        }
-    }
-
-    fn warp_terminal_idx(self, app: &App) -> Option<usize> {
-        match self {
-            SessionRef::Terminal(idx)
-                if app.terminal_agents[idx].warp_mode
-                    && !app.terminal_agents[idx].should_bypass_warp_input() =>
-            {
-                Some(idx)
-            }
-            _ => None,
-        }
-    }
-}
-
-fn find_session_by_name(app: &App, name: &str) -> Option<SessionRef> {
-    if let Some(idx) = app
-        .interactive_agents
-        .iter()
-        .position(|agent| agent.name == name)
-    {
-        return Some(SessionRef::Interactive(idx));
-    }
-    if let Some(idx) = app
-        .terminal_agents
-        .iter()
-        .position(|agent| agent.name == name)
-    {
-        return Some(SessionRef::Terminal(idx));
-    }
-    None
-}
-
 #[cfg(test)]
 mod tests {
     use super::super::theme::Theme;
@@ -649,11 +524,10 @@ mod tests {
         use crate::domain::graphs::{GraphSpec, GraphSpecStatus};
         use std::sync::Arc;
 
-        let tmp = tempfile::NamedTempFile::new().unwrap();
-        let path = tmp.path().to_path_buf();
-        std::mem::forget(tmp);
+        let path = crate::test_support::temp_db_path();
         let db = Arc::new(Database::new(&path).unwrap());
         db.insert_graph_spec(&GraphSpec {
+            intent: None,
             id: "spec-1".to_string(),
             graph_id: None,
             name: "Add retry backoff".to_string(),
@@ -675,6 +549,9 @@ mod tests {
             spec_code: None,
             spec_scope: None,
             spec_type: None,
+            review_state: crate::domain::graphs::SpecReviewState::Approved,
+            review_findings: None,
+            created_by_session: None,
         })
         .unwrap();
 
@@ -718,9 +595,7 @@ mod tests {
 
     fn app_with_test_entries(count: usize) -> App {
         use crate::db::Database;
-        let tmp = tempfile::NamedTempFile::new().unwrap();
-        let path = tmp.path().to_path_buf();
-        std::mem::forget(tmp);
+        let path = crate::test_support::temp_db_path();
         let db = Arc::new(Database::new(&path).unwrap());
         let data_dir = tempfile::tempdir().unwrap();
         let mut app = App::new(
@@ -772,16 +647,16 @@ mod tests {
         );
     }
 
-    /// FR4: the Overview tab's three section labels are headings in the
+    /// FR4: the Overview tab's two section labels are headings in the
     /// header colour with BOLD, each preceded by a blank line, and the
     /// metadata keys are dim with the value in the normal ink.
     #[test]
     fn overview_sections_render_as_headings() {
         let theme = Theme::classic();
         let project = crate::domain::project::Project::new("/tmp/x");
-        let lines = build_project_overview_lines(&project, None, &[], &theme, "%Y-%m-%d");
+        let lines = build_project_overview_lines(&project, &[], &theme, "%Y-%m-%d");
 
-        for heading in ["Description", "Workspace context", "Recent sessions"] {
+        for heading in ["Description", "Recent sessions"] {
             let idx = lines
                 .iter()
                 .position(|l| l.spans.iter().any(|s| s.content == heading))
@@ -871,47 +746,101 @@ mod tests {
     }
 
     #[test]
-    fn split_warp_areas_reserves_four_rows_for_empty_input() {
+    fn split_warp_areas_reserves_one_row_for_empty_input() {
         let area = Rect::new(0, 0, 80, 20);
         let (pty_area, input_area) = split_warp_areas(area, "");
-        assert_eq!(input_area.height, 4);
-        // 1 row gap + 4 row input box.
-        assert_eq!(pty_area.height, 15);
+        assert_eq!(input_area.height, 1);
+        assert_eq!(pty_area.height, 19);
     }
 
     #[test]
-    fn split_warp_areas_leaves_one_row_gap_above_input() {
+    fn split_warp_areas_places_input_directly_below_output() {
         let area = Rect::new(0, 0, 80, 20);
         let (pty_area, input_area) = split_warp_areas(area, "hello");
-        assert_eq!(input_area.y, pty_area.y + pty_area.height + 1);
+        assert_eq!(input_area.y, pty_area.y + pty_area.height);
     }
 
     #[test]
     fn warp_input_height_short_text_stays_at_base() {
-        // 100 chars at 40 cols wraps to 3 lines, which fits within the
-        // base box without growing it.
+        assert_eq!(warp::input_height("hello", 40), 1);
+    }
+
+    #[test]
+    fn warp_input_height_hundred_chars_at_forty_cols_is_three_rows() {
         let text = "a".repeat(100);
-        assert_eq!(warp::input_height(&text, 40), 4);
+        assert_eq!(warp::input_height(&text, 40), 3);
     }
 
     #[test]
     fn warp_input_height_long_text_grows() {
-        // 200 chars at 40 cols wraps to 5 lines: 2 lines beyond the
-        // 3-line base capacity, so the box grows from 4 to 6 rows.
         let text = "a".repeat(200);
-        let height = warp::input_height(&text, 40);
-        assert!((5..=6).contains(&height), "height was {height}");
+        assert_eq!(warp::input_height(&text, 40), 5);
     }
 
     #[test]
     fn warp_input_height_explicit_newlines_grow_and_cap_at_max() {
         let text = "a\nb\nc\nd\ne\nf\ng"; // 7 lines
+        assert_eq!(warp::input_height(text, 40), 7);
+        let text = "a\nb\nc\nd\ne\nf\ng\nh\ni"; // 9 lines
         assert_eq!(warp::input_height(text, 40), 8);
     }
 
     #[test]
     fn warp_input_height_empty_is_base() {
-        assert_eq!(warp::input_height("", 40), 4);
+        assert_eq!(warp::input_height("", 40), 1);
+    }
+
+    #[test]
+    fn warp_input_box_renders_single_line_with_default_background() {
+        let path = crate::test_support::temp_db_path();
+        let db = Arc::new(crate::db::Database::new(&path).unwrap());
+        let data_dir = tempfile::tempdir().unwrap();
+        let mut app = App::new(
+            db,
+            data_dir.path(),
+            &crate::domain::canopy_config::CanopyConfig::default(),
+        )
+        .unwrap();
+        let mut agent = crate::tui::agent::InteractiveAgent::spawn_terminal(
+            "cat",
+            "/tmp",
+            80,
+            24,
+            Some("t"),
+            &[],
+            Color::White,
+        )
+        .expect("spawn");
+        agent.warp_mode = true;
+        app.terminal_agents.push(agent);
+        crate::test_support::hold(data_dir);
+        let area = Rect::new(0, 0, 80, 5);
+        let (pty_area, input_area) = split_warp_areas(area, "");
+        assert_eq!(input_area.height, 1);
+        assert_eq!(input_area.y, pty_area.y + pty_area.height);
+        let backend = TestBackend::new(area.width, area.height);
+        let mut terminal = Terminal::new(backend).unwrap();
+        terminal
+            .draw(|frame| draw_warp_input_box(frame, input_area, &app, 0))
+            .unwrap();
+        let buffer = terminal.backend().buffer().clone();
+        for x in 0..input_area.width {
+            assert_eq!(
+                buffer[(input_area.x + x, input_area.y)].bg,
+                Color::Reset,
+                "input cell {x} must use the default background"
+            );
+        }
+        for y in 0..area.height {
+            for x in 0..area.width {
+                assert_eq!(
+                    buffer[(x, y)].bg,
+                    Color::Reset,
+                    "cell ({x},{y}) must use the default background"
+                );
+            }
+        }
+        app.terminal_agents[0].kill();
     }
 
     #[test]
@@ -1098,9 +1027,7 @@ mod tests {
 
     #[test]
     fn panel_mode_label_preview() {
-        let tmp = tempfile::NamedTempFile::new().unwrap();
-        let path = tmp.path().to_path_buf();
-        std::mem::forget(tmp);
+        let path = crate::test_support::temp_db_path();
         let db = Arc::new(crate::db::Database::new(&path).unwrap());
         let data_dir = tempfile::tempdir().unwrap();
         let mut app = App::new(
@@ -1115,9 +1042,7 @@ mod tests {
 
     #[test]
     fn panel_mode_label_agent() {
-        let tmp = tempfile::NamedTempFile::new().unwrap();
-        let path = tmp.path().to_path_buf();
-        std::mem::forget(tmp);
+        let path = crate::test_support::temp_db_path();
         let db = Arc::new(crate::db::Database::new(&path).unwrap());
         let data_dir = tempfile::tempdir().unwrap();
         let mut app = App::new(
@@ -1145,9 +1070,7 @@ mod tests {
     }
 
     fn focus_pill_test_app() -> App {
-        let tmp = tempfile::NamedTempFile::new().unwrap();
-        let path = tmp.path().to_path_buf();
-        std::mem::forget(tmp);
+        let path = crate::test_support::temp_db_path();
         let db = Arc::new(crate::db::Database::new(&path).unwrap());
         let data_dir = tempfile::tempdir().unwrap();
         let mut app = App::new(
@@ -1174,7 +1097,7 @@ mod tests {
             .push(crate::tui::app::types::AgentEntry::Interactive(0));
         app.selected = 0;
         app.log_content = String::new();
-        std::mem::forget(data_dir);
+        crate::test_support::hold(data_dir);
         app
     }
 
@@ -1221,9 +1144,7 @@ mod tests {
 
     #[test]
     fn panel_mode_label_home() {
-        let tmp = tempfile::NamedTempFile::new().unwrap();
-        let path = tmp.path().to_path_buf();
-        std::mem::forget(tmp);
+        let path = crate::test_support::temp_db_path();
         let db = Arc::new(crate::db::Database::new(&path).unwrap());
         let data_dir = tempfile::tempdir().unwrap();
         let mut app = App::new(
@@ -1238,9 +1159,7 @@ mod tests {
 
     #[test]
     fn focus_preview_is_evident_in_modern_buffer_without_border_title() {
-        let tmp = tempfile::NamedTempFile::new().unwrap();
-        let path = tmp.path().to_path_buf();
-        std::mem::forget(tmp);
+        let path = crate::test_support::temp_db_path();
         let db = Arc::new(crate::db::Database::new(&path).unwrap());
         let data_dir = tempfile::tempdir().unwrap();
         let mut app = App::new(
@@ -1279,9 +1198,7 @@ mod tests {
 
     #[test]
     fn draw_log_panel_modern_renders_rail_and_hides_border_title() {
-        let tmp = tempfile::NamedTempFile::new().unwrap();
-        let path = tmp.path().to_path_buf();
-        std::mem::forget(tmp);
+        let path = crate::test_support::temp_db_path();
         let db = Arc::new(crate::db::Database::new(&path).unwrap());
         let data_dir = tempfile::tempdir().unwrap();
         let mut app = App::new(
@@ -1357,9 +1274,7 @@ mod tests {
 
     #[test]
     fn show_home_fallback_empty_agents_and_projects() {
-        let tmp = tempfile::NamedTempFile::new().unwrap();
-        let path = tmp.path().to_path_buf();
-        std::mem::forget(tmp);
+        let path = crate::test_support::temp_db_path();
         let db = Arc::new(crate::db::Database::new(&path).unwrap());
         let data_dir = tempfile::tempdir().unwrap();
         let mut app = App::new(
@@ -1374,9 +1289,7 @@ mod tests {
 
     #[test]
     fn show_home_fallback_not_when_dialog_open() {
-        let tmp = tempfile::NamedTempFile::new().unwrap();
-        let path = tmp.path().to_path_buf();
-        std::mem::forget(tmp);
+        let path = crate::test_support::temp_db_path();
         let db = Arc::new(crate::db::Database::new(&path).unwrap());
         let data_dir = tempfile::tempdir().unwrap();
         let mut app = App::new(
@@ -1391,9 +1304,7 @@ mod tests {
 
     #[test]
     fn draw_log_panel_zero_area_no_panic() {
-        let tmp = tempfile::NamedTempFile::new().unwrap();
-        let path = tmp.path().to_path_buf();
-        std::mem::forget(tmp);
+        let path = crate::test_support::temp_db_path();
         let db = Arc::new(crate::db::Database::new(&path).unwrap());
         let data_dir = tempfile::tempdir().unwrap();
         let mut app = App::new(
@@ -1409,30 +1320,6 @@ mod tests {
             .draw(|frame| {
                 let area = Rect::new(0, 0, 0, 0);
                 draw_log_panel(frame, area, &mut app, &theme);
-            })
-            .unwrap();
-    }
-
-    #[test]
-    fn draw_split_panel_zero_area_no_panic() {
-        let tmp = tempfile::NamedTempFile::new().unwrap();
-        let path = tmp.path().to_path_buf();
-        std::mem::forget(tmp);
-        let db = Arc::new(crate::db::Database::new(&path).unwrap());
-        let data_dir = tempfile::tempdir().unwrap();
-        let mut app = App::new(
-            db,
-            data_dir.path(),
-            &crate::domain::canopy_config::CanopyConfig::default(),
-        )
-        .unwrap();
-        let backend = TestBackend::new(20, 10);
-        let mut terminal = Terminal::new(backend).unwrap();
-        let theme = Theme::classic();
-        terminal
-            .draw(|frame| {
-                let area = Rect::new(0, 0, 0, 0);
-                draw_split_panel(frame, area, &mut app, "test-session", true, &theme);
             })
             .unwrap();
     }
@@ -1469,9 +1356,7 @@ mod tests {
 
     #[test]
     fn draw_home_panel_renders() {
-        let tmp = tempfile::NamedTempFile::new().unwrap();
-        let path = tmp.path().to_path_buf();
-        std::mem::forget(tmp);
+        let path = crate::test_support::temp_db_path();
         let db = Arc::new(crate::db::Database::new(&path).unwrap());
         let data_dir = tempfile::tempdir().unwrap();
         let mut app = App::new(
@@ -1588,9 +1473,7 @@ mod tests {
 
     #[test]
     fn playground_scope_label_global() {
-        let tmp = tempfile::NamedTempFile::new().unwrap();
-        let path = tmp.path().to_path_buf();
-        std::mem::forget(tmp);
+        let path = crate::test_support::temp_db_path();
         let db = Arc::new(crate::db::Database::new(&path).unwrap());
         let data_dir = tempfile::tempdir().unwrap();
         let app = App::new(
@@ -1618,9 +1501,7 @@ mod tests {
 
     #[test]
     fn rag_status_lines_empty_queue() {
-        let tmp = tempfile::NamedTempFile::new().unwrap();
-        let path = tmp.path().to_path_buf();
-        std::mem::forget(tmp);
+        let path = crate::test_support::temp_db_path();
         let db = Arc::new(crate::db::Database::new(&path).unwrap());
         let data_dir = tempfile::tempdir().unwrap();
         let mut app = App::new(
@@ -1637,9 +1518,7 @@ mod tests {
 
     #[test]
     fn rag_status_lines_with_queue() {
-        let tmp = tempfile::NamedTempFile::new().unwrap();
-        let path = tmp.path().to_path_buf();
-        std::mem::forget(tmp);
+        let path = crate::test_support::temp_db_path();
         let db = Arc::new(crate::db::Database::new(&path).unwrap());
         let data_dir = tempfile::tempdir().unwrap();
         let app = App::new(
@@ -1662,9 +1541,7 @@ mod tests {
     #[test]
     #[cfg(not(feature = "local-embeddings"))]
     fn rag_status_reports_unavailable_for_local_model_without_feature() {
-        let tmp = tempfile::NamedTempFile::new().unwrap();
-        let path = tmp.path().to_path_buf();
-        std::mem::forget(tmp);
+        let path = crate::test_support::temp_db_path();
         let db = Arc::new(crate::db::Database::new(&path).unwrap());
         let data_dir = tempfile::tempdir().unwrap();
         let mut app = App::new(
@@ -1684,9 +1561,7 @@ mod tests {
 
     #[test]
     fn rag_status_reports_downloading_and_not_ready() {
-        let tmp = tempfile::NamedTempFile::new().unwrap();
-        let path = tmp.path().to_path_buf();
-        std::mem::forget(tmp);
+        let path = crate::test_support::temp_db_path();
         let db = Arc::new(crate::db::Database::new(&path).unwrap());
         let data_dir = tempfile::tempdir().unwrap();
         let mut app = App::new(
@@ -1708,9 +1583,7 @@ mod tests {
 
     #[test]
     fn rag_status_reports_preparing() {
-        let tmp = tempfile::NamedTempFile::new().unwrap();
-        let path = tmp.path().to_path_buf();
-        std::mem::forget(tmp);
+        let path = crate::test_support::temp_db_path();
         let db = Arc::new(crate::db::Database::new(&path).unwrap());
         let data_dir = tempfile::tempdir().unwrap();
         let mut app = App::new(
@@ -1730,9 +1603,7 @@ mod tests {
 
     #[test]
     fn rag_status_reports_download_failed() {
-        let tmp = tempfile::NamedTempFile::new().unwrap();
-        let path = tmp.path().to_path_buf();
-        std::mem::forget(tmp);
+        let path = crate::test_support::temp_db_path();
         let db = Arc::new(crate::db::Database::new(&path).unwrap());
         let data_dir = tempfile::tempdir().unwrap();
         let mut app = App::new(
@@ -1762,6 +1633,7 @@ mod tests {
             watch_path: None,
             autorun_at: None,
             pause_waiting_for: Vec::new(),
+            pending_approval: None,
             spec_queue: vec![],
             done_count: 0,
             total_count: 0,
@@ -1778,9 +1650,7 @@ mod tests {
     }
 
     fn graph_app(follow: bool) -> App {
-        let db_file = tempfile::NamedTempFile::new().unwrap();
-        let db_path: std::path::PathBuf = db_file.path().to_path_buf();
-        std::mem::forget(db_file);
+        let db_path = crate::test_support::temp_db_path();
         let mut app = App::new(
             Arc::new(crate::db::Database::new(&db_path).unwrap()),
             tempfile::tempdir().unwrap().path(),
@@ -1896,9 +1766,7 @@ mod tests {
 
     #[test]
     fn prompt_builder_keeps_session_pty_colours_behind_dialog() {
-        let tmp = tempfile::NamedTempFile::new().unwrap();
-        let path = tmp.path().to_path_buf();
-        std::mem::forget(tmp);
+        let path = crate::test_support::temp_db_path();
         let db = Arc::new(crate::db::Database::new(&path).unwrap());
         let data_dir = tempfile::tempdir().unwrap();
         let mut app = App::new(
@@ -1924,7 +1792,9 @@ mod tests {
         app.sidebar_layer = SidebarLayer::Live;
         app.focus = Focus::Agent;
         app.log_content = "FALLBACK_MARKER_SHOULD_NOT_APPEAR".to_string();
-        app.interactive_agents[0]
+        app.interactive_agents
+            .first()
+            .expect("interactive agent")
             .vt
             .lock()
             .expect("lock vt")
@@ -1977,9 +1847,7 @@ mod tests {
 
     #[test]
     fn knowledge_viewer_keeps_project_card_behind_dialog() {
-        let tmp = tempfile::NamedTempFile::new().unwrap();
-        let path = tmp.path().to_path_buf();
-        std::mem::forget(tmp);
+        let path = crate::test_support::temp_db_path();
         let db = Arc::new(crate::db::Database::new(&path).unwrap());
         let data_dir = tempfile::tempdir().unwrap();
         let mut app = App::new(
@@ -2021,9 +1889,7 @@ mod tests {
 
     #[test]
     fn panel_background_focus_follows_prev_focus_and_defaults_to_preview() {
-        let tmp = tempfile::NamedTempFile::new().unwrap();
-        let path = tmp.path().to_path_buf();
-        std::mem::forget(tmp);
+        let path = crate::test_support::temp_db_path();
         let db = Arc::new(crate::db::Database::new(&path).unwrap());
         let data_dir = tempfile::tempdir().unwrap();
         let mut app = App::new(
@@ -2086,11 +1952,7 @@ mod tests {
         assert!(panel_background_focus(&app) == Focus::Agent);
 
         app.focus = Focus::ContextTransfer;
-        let mut transfer = crate::tui::context_transfer::ContextTransferModal::new(
-            0,
-            crate::tui::context_transfer::ContextCaptureKind::Prompts,
-            1,
-        );
+        let mut transfer = crate::tui::context_transfer::ContextTransferModal::new(0);
         transfer.prev_focus = Some(Focus::Agent);
         app.context_transfer_modal = Some(transfer);
         assert!(panel_background_focus(&app) == Focus::Agent);
@@ -2114,7 +1976,6 @@ mod tests {
             new_mission: String::new(),
             cursor: 0,
             submit_blocked: false,
-            active_missions: Vec::new(),
             prev_focus: Some(Focus::Agent),
         });
         assert!(panel_background_focus(&app) == Focus::Agent);

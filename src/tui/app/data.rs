@@ -36,10 +36,20 @@ impl App {
     }
 
     pub(super) fn refresh_agents(&mut self) -> Result<()> {
-        let agents = self.db.list_agents()?;
-        // Corrupt rows (e.g. malformed trigger_config) never fail this
-        // refresh — they're shown as degraded cards instead.
-        let corrupt = self.db.list_corrupt_agents().unwrap_or_default();
+        let agents_result = self.db.list_agents();
+        let corrupt_result = agents_result
+            .as_ref()
+            .ok()
+            .map(|_| self.db.list_corrupt_agents())
+            .transpose();
+
+        let (agents, corrupt) = match (agents_result, corrupt_result) {
+            (Ok(agents), Ok(corrupt)) => (agents, corrupt.unwrap_or_default()),
+            (Err(e), _) | (Ok(_), Err(e)) => {
+                self.reindex_sessions();
+                return Err(e);
+            }
+        };
 
         self.agents.clear();
         // Background agents first (they are rendered at the top of the sidebar)
@@ -60,10 +70,6 @@ impl App {
         // Orphaned sessions (can be revived or dismissed)
         for i in 0..self.orphaned_sessions.len() {
             self.agents.push(AgentEntry::Orphaned(i));
-        }
-        // Then split groups
-        for i in 0..self.split_groups.len() {
-            self.agents.push(AgentEntry::Group(i));
         }
 
         let total = self.agents.len();
@@ -149,45 +155,28 @@ impl App {
 
         match agent {
             AgentEntry::Interactive(idx) => {
-                if *idx >= self.interactive_agents.len() {
+                let Some(agent) = self.interactive_agents.get(*idx) else {
                     self.log_content = String::from("Agent removed");
                     return;
-                }
-                let output = self.interactive_agents[*idx].output();
+                };
+                let output = agent.output();
                 self.log_content = if output.is_empty() {
-                    format!(
-                        "Agent '{}' — waiting for output...",
-                        self.interactive_agents[*idx].id
-                    )
+                    format!("Agent '{}' — waiting for output...", agent.id)
                 } else {
                     output
                 };
             }
             AgentEntry::Terminal(idx) => {
-                if *idx >= self.terminal_agents.len() {
+                let Some(agent) = self.terminal_agents.get(*idx) else {
                     self.log_content = String::from("Terminal removed");
                     return;
-                }
-                let output = self.terminal_agents[*idx].output();
+                };
+                let output = agent.output();
                 self.log_content = if output.is_empty() {
-                    format!(
-                        "Terminal '{}' — waiting for output...",
-                        self.terminal_agents[*idx].name
-                    )
+                    format!("Terminal '{}' — waiting for output...", agent.name)
                 } else {
                     output
                 };
-            }
-            AgentEntry::Group(idx) => {
-                if let Some(group) = self.split_groups.get(*idx) {
-                    self.log_content = format!(
-                        "Split Group: {}\n{} · {}\nOrientation: {}",
-                        group.id,
-                        group.session_a,
-                        group.session_b,
-                        group.orientation.as_str(),
-                    );
-                }
             }
             _ => {
                 let id = agent.id(self).to_string();
@@ -220,7 +209,7 @@ impl App {
     }
 
     /// The log pane draws whenever the sidebar is visible and no modal owns
-    /// the frame. Mirrors the draw path (`draw_split_or_log` is reached for
+    /// the frame. Mirrors the draw path (`draw_log_panel` is reached for
     /// every body frame); conservative on modals — copying while one is open
     /// costs nothing visible but keeps `log_content` fresh underneath.
     fn log_panel_visible(&self) -> bool {
@@ -246,12 +235,10 @@ mod tests {
     use crate::application::ports::AgentRepository;
     use crate::db::Database;
     use std::sync::Arc;
-    use tempfile::{tempdir, NamedTempFile};
+    use tempfile::tempdir;
 
     fn test_app() -> (App, tempfile::TempDir) {
-        let tmp = NamedTempFile::new().expect("create temp file");
-        let path = tmp.path().to_path_buf();
-        std::mem::forget(tmp);
+        let path = crate::test_support::temp_db_path();
         let db = Arc::new(Database::new(&path).expect("create test db"));
         let data_dir = tempdir().expect("create data dir");
         let app = App::new(

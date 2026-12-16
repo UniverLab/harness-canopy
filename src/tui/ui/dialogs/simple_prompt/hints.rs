@@ -19,15 +19,15 @@ pub(super) fn active_send_shortcut_label(
 }
 
 /// One entry in the prompt builder's shortcut/help bar.
-pub(super) struct ShortcutHint {
+pub(crate) struct ShortcutHint {
     /// Dim key label, includes its trailing space (e.g. `"Ctrl+A "`).
-    pub(super) key: String,
+    pub(crate) key: String,
     /// White description, includes trailing padding (e.g. `"add section  "`).
-    pub(super) desc: String,
+    pub(crate) desc: String,
     /// Keep-priority: lower is more important. On a narrow window the
     /// highest-priority-number entries are dropped first. `Ctrl+S send` (1)
     /// and `Esc hide` (2) are never dropped.
-    pub(super) priority: u8,
+    pub(crate) priority: u8,
 }
 
 impl ShortcutHint {
@@ -38,9 +38,10 @@ impl ShortcutHint {
 
 /// All shortcut hints in left-to-right DISPLAY order. Priority (keep→drop):
 /// Ctrl+S send, Esc hide, Shift+↑↓ navigate, Ctrl+L recall, Ctrl+P scheduled,
-/// @ file, Ctrl+A add section, Ctrl+X remove. The `Ctrl+P scheduled` hint only
-/// appears when the selected session actually has pending scheduled sends.
-pub(super) fn all_shortcut_hints(
+/// d/Del delete, @ file, Ctrl+A add section, Ctrl+X remove. The
+/// `Ctrl+P scheduled` and `d/Del delete` hints only appear when the selected
+/// session actually has pending scheduled sends.
+pub(crate) fn all_shortcut_hints(
     send_label: &str,
     send_hint: &str,
     has_scheduled: bool,
@@ -90,6 +91,8 @@ pub(super) fn all_shortcut_hints(
     ];
     // Advertise the scheduled-list entry point only when it does something —
     // inserted just before the send/hide pair so it reads next to recall.
+    // The list's delete shortcut rides along so the operator can discover it
+    // without opening the list first.
     if has_scheduled {
         let insert_at = hints.len().saturating_sub(2);
         hints.insert(
@@ -98,6 +101,14 @@ pub(super) fn all_shortcut_hints(
                 key: "Ctrl+P ".to_string(),
                 desc: "scheduled  ".to_string(),
                 priority: 4,
+            },
+        );
+        hints.insert(
+            insert_at + 1,
+            ShortcutHint {
+                key: "d/Del ".to_string(),
+                desc: "delete  ".to_string(),
+                priority: 5,
             },
         );
     }

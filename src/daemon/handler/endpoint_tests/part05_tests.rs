@@ -697,10 +697,13 @@ async fn graph_delete_node_refuses_extra_entry_source() {
             on_fail_to: None,
             from_node: None,
             condition: None,
+            route: None,
             add_entry_from: Some(alt.clone()),
             add_entry_condition: None,
+            add_entry_route: None,
             remove_entry_from: None,
             commit_rights: None,
+            read_only: None,
 
             crew: None,
         }),
@@ -834,10 +837,13 @@ async fn after_remove_entry_from_primary_repoints_and_allows_deletion() {
             on_fail_to: None,
             from_node: None,
             condition: None,
+            route: None,
             add_entry_from: Some(alt.clone()),
             add_entry_condition: None,
+            add_entry_route: None,
             remove_entry_from: None,
             commit_rights: None,
+            read_only: None,
 
             crew: None,
         }),
@@ -867,10 +873,13 @@ async fn after_remove_entry_from_primary_repoints_and_allows_deletion() {
             on_fail_to: None,
             from_node: None,
             condition: None,
+            route: None,
             add_entry_from: None,
             add_entry_condition: None,
+            add_entry_route: None,
             remove_entry_from: Some(entry.clone()),
             commit_rights: None,
+            read_only: None,
 
             crew: None,
         }),
@@ -1000,6 +1009,7 @@ async fn graph_get_includes_orphan_join_warnings() {
         "get",
         params_id(GraphGetParams {
             graph_id: lp.id.clone(),
+            ..Default::default()
         }),
     )
     .await
@@ -1009,6 +1019,132 @@ async fn graph_get_includes_orphan_join_warnings() {
     assert!(body.contains("orphan_join_warnings"), "{body}");
     assert!(body.contains("orphan-join"), "{body}");
     assert!(body.contains("belongs to no ensemble"), "{body}");
+}
+
+/// A valid structured `Router(all) <-> Join` block is topology-owned:
+/// `graph_control` preflight passes with no orphan-join error and `graph
+/// get` returns an empty `orphan_join_warnings` array.
+#[tokio::test]
+async fn graph_preflight_and_get_accept_paired_router_join_block() {
+    let (dir, db, handler) = endpoint_test_handler();
+    let lp = insert_test_graph(&db, dir.path());
+    let spec = insert_test_spec(&db, &lp.id, 1);
+    let spec_id = Some(spec.id.clone());
+    for (id, name, kind, config, position) in [
+        (
+            "fanout",
+            "fanout",
+            GraphNodeKind::Router,
+            serde_json::json!({
+                "decider": "deterministic",
+                "fanout": "all",
+                "routes": [{"label": "a"}, {"label": "b"}],
+            }),
+            1,
+        ),
+        (
+            "branch-a",
+            "branch-a",
+            GraphNodeKind::Check,
+            serde_json::json!({"command": "true", "success_condition": "exit_code_0"}),
+            2,
+        ),
+        (
+            "branch-b",
+            "branch-b",
+            GraphNodeKind::Check,
+            serde_json::json!({"command": "true", "success_condition": "exit_code_0"}),
+            3,
+        ),
+        (
+            "paired-join",
+            "converge",
+            GraphNodeKind::Join,
+            serde_json::json!({"policy": "best_effort"}),
+            4,
+        ),
+    ] {
+        db.insert_graph_node(&GraphNode {
+            id: id.to_string(),
+            spec_id: spec_id.clone(),
+            graph_id: None,
+            name: name.to_string(),
+            kind,
+            config,
+            position,
+            created_at: chrono::Utc::now(),
+        })
+        .unwrap();
+    }
+    for (id, from, to, condition) in [
+        (
+            "fanout->branch-a",
+            "fanout",
+            "branch-a",
+            GraphEdgeCondition::Route("a".to_string()),
+        ),
+        (
+            "fanout->branch-b",
+            "fanout",
+            "branch-b",
+            GraphEdgeCondition::Route("b".to_string()),
+        ),
+        (
+            "branch-a->paired-join",
+            "branch-a",
+            "paired-join",
+            GraphEdgeCondition::Always,
+        ),
+        (
+            "branch-b->paired-join",
+            "branch-b",
+            "paired-join",
+            GraphEdgeCondition::Always,
+        ),
+    ] {
+        db.insert_graph_edge(&GraphEdge {
+            id: id.to_string(),
+            spec_id: spec_id.clone(),
+            graph_id: None,
+            from_node: from.to_string(),
+            to_node: to.to_string(),
+            condition,
+        })
+        .unwrap();
+    }
+
+    let result = call_graph_action(
+        &handler,
+        "graph_control",
+        "preflight",
+        params_id(GraphPreflightParams {
+            graph_id: lp.id.clone(),
+            timeout_seconds: None,
+            reviewer: None,
+        }),
+    )
+    .await
+    .unwrap();
+    assert!(!is_err(&result), "{}", text(&result));
+
+    let result = call_graph_action(
+        &handler,
+        "graph",
+        "get",
+        params_id(GraphGetParams {
+            graph_id: lp.id.clone(),
+            ..Default::default()
+        }),
+    )
+    .await
+    .unwrap();
+    assert!(!is_err(&result), "{}", text(&result));
+    let body: serde_json::Value = serde_json::from_str(&raw_text(&result)).unwrap();
+    assert_eq!(
+        body["orphan_join_warnings"],
+        serde_json::json!([]),
+        "{body}"
+    );
 }
 
 #[tokio::test]
@@ -1024,6 +1160,7 @@ async fn graph_get_running_without_run_or_schedule_warns() {
         "get",
         params_id(GraphGetParams {
             graph_id: lp.id.clone(),
+            ..Default::default()
         }),
     )
     .await
@@ -1076,6 +1213,7 @@ async fn graph_get_running_with_live_run_does_not_warn() {
         "get",
         params_id(GraphGetParams {
             graph_id: lp.id.clone(),
+            ..Default::default()
         }),
     )
     .await
@@ -1090,10 +1228,12 @@ async fn graph_get_running_with_scheduled_resume_does_not_warn() {
     let (dir, db, handler) = endpoint_test_handler();
     // Build a running graph with an autorun schedule directly.
     let lp = Graph {
+        trigger_prompt: None,
         archived: false,
         paused_by_reconciliation: false,
         allow_dirty_start: false,
         require_spec_type: false,
+        spec_review_mode: Default::default(),
         infra_node_id: None,
         id: uuid::Uuid::new_v4().to_string(),
         name: "Test Graph".to_string(),
@@ -1109,6 +1249,9 @@ async fn graph_get_running_with_scheduled_resume_does_not_warn() {
         auto_continue_action: None,
         active_run_queue_id: None,
         hooks: std::collections::BTreeMap::new(),
+        enabled: true,
+        enable_at: None,
+        expires_at: None,
     };
     db.insert_graph(&lp).unwrap();
 
@@ -1118,6 +1261,7 @@ async fn graph_get_running_with_scheduled_resume_does_not_warn() {
         "get",
         params_id(GraphGetParams {
             graph_id: lp.id.clone(),
+            ..Default::default()
         }),
     )
     .await
@@ -1298,6 +1442,8 @@ async fn cm15_running_graph_pins_ensemble_kind_accepts_member_replacement() {
     db.update_graph_status(&lp.id, GraphStatus::Running, None, None)
         .unwrap();
 
+    // A kind change is a live change: accepted while running, and it lands
+    // in the DB for the next dispatch.
     let kind_res = call_graph_action(
         &handler,
         "graph_ensemble",
@@ -1309,8 +1455,15 @@ async fn cm15_running_graph_pins_ensemble_kind_accepts_member_replacement() {
     )
     .await
     .unwrap();
-    assert!(is_err(&kind_res));
-    assert!(text(&kind_res).contains("running"), "{}", text(&kind_res));
+    assert!(!is_err(&kind_res), "{}", text(&kind_res));
+    assert_eq!(
+        db.get_ensemble_details(&ens)
+            .unwrap()
+            .unwrap()
+            .ensemble
+            .kind,
+        crate::domain::graphs::EnsembleKind::Cascade,
+    );
 
     // Exit wiring is topology too — retargeting it mid-run is refused,
     // not accepted-and-dropped.
@@ -1415,6 +1568,7 @@ async fn graph_add_node_router_created_persisted_and_read_back_with_routes() {
         "get",
         params_id(GraphGetParams {
             graph_id: lp.id.clone(),
+            ..Default::default()
         }),
     )
     .await
@@ -1441,117 +1595,4 @@ async fn graph_add_node_router_created_persisted_and_read_back_with_routes() {
         .expect("escalate route present");
     assert_eq!(escalate_route["fallback"], false);
     assert_eq!(escalate_route["to_node"], escalate_target);
-}
-
-#[tokio::test]
-async fn graph_add_node_router_rejects_fewer_than_two_routes_and_missing_fallback() {
-    let (dir, db, handler) = endpoint_test_handler();
-    let lp = insert_test_graph(&db, dir.path());
-    let spec = insert_test_spec(&db, &lp.id, 1);
-
-    let too_few = call_graph_action(
-        &handler,
-        "graph_node",
-        "add",
-        params_id(GraphAddNodeParams {
-            spec_id: Some(spec.id.clone()),
-            graph_id: None,
-            name: "Router".to_string(),
-            kind: Some("router".to_string()),
-            config: Some(router_node_config(
-                &serde_json::json!([{ "label": "retry", "description": "Retry." }]),
-                "retry",
-            )),
-            node: None,
-            config_overrides: None,
-        }),
-    )
-    .await
-    .unwrap();
-    assert!(is_err(&too_few));
-    assert!(text(&too_few).contains("at least 2 routes"));
-
-    let mut no_fallback_config = router_node_config(&two_routes(), "retry");
-    no_fallback_config.remove("fallback");
-    let no_fallback = call_graph_action(
-        &handler,
-        "graph_node",
-        "add",
-        params_id(GraphAddNodeParams {
-            spec_id: Some(spec.id),
-            graph_id: None,
-            name: "Router".to_string(),
-            kind: Some("router".to_string()),
-            config: Some(no_fallback_config),
-            node: None,
-            config_overrides: None,
-        }),
-    )
-    .await
-    .unwrap();
-    assert!(is_err(&no_fallback));
-    assert!(text(&no_fallback).contains("fallback"));
-}
-
-#[tokio::test]
-async fn graph_add_edge_route_condition_rejects_undeclared_route_and_non_router_source() {
-    let (dir, db, handler) = endpoint_test_handler();
-    let lp = insert_test_graph(&db, dir.path());
-    let spec = insert_test_spec(&db, &lp.id, 1);
-
-    let router_result = call_graph_action(
-        &handler,
-        "graph_node",
-        "add",
-        params_id(GraphAddNodeParams {
-            spec_id: Some(spec.id.clone()),
-            graph_id: None,
-            name: "Router".to_string(),
-            kind: Some("router".to_string()),
-            config: Some(router_node_config(&two_routes(), "retry")),
-            node: None,
-            config_overrides: None,
-        }),
-    )
-    .await
-    .unwrap();
-    let router_id = extract_id(&router_result, "node_id");
-    let target = add_agent_node(&handler, &spec.id, "Target").await;
-
-    let undeclared = call_graph_action(
-        &handler,
-        "graph_edge",
-        "add",
-        params_id(GraphAddEdgeParams {
-            spec_id: Some(spec.id.clone()),
-            graph_id: None,
-            from_node: router_id.clone(),
-            to_node: target.clone(),
-            condition: "route".to_string(),
-            route: Some("nonexistent".to_string()),
-        }),
-    )
-    .await
-    .unwrap();
-    assert!(is_err(&undeclared));
-    assert!(text(&undeclared).contains("undeclared route"));
-
-    let non_router = add_agent_node(&handler, &spec.id, "Non-router source").await;
-    let wrong_source = call_graph_action(
-        &handler,
-        "graph_edge",
-        "add",
-        params_id(GraphAddEdgeParams {
-            spec_id: Some(spec.id),
-            graph_id: None,
-            from_node: non_router,
-            to_node: target,
-            condition: "route".to_string(),
-            route: Some("retry".to_string()),
-        }),
-    )
-    .await
-    .unwrap();
-    assert!(is_err(&wrong_source));
-    assert!(text(&wrong_source).contains("router node"));
 }

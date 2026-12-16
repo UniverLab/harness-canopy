@@ -28,6 +28,7 @@ pub(crate) fn graph_fixture() -> Result<(TempDir, Arc<Database>, GraphEngine, St
     let dir = tempdir()?;
     let db = Arc::new(Database::new(&dir.path().join(TEST_DB_FILENAME))?);
     let lp = crate::domain::graphs::Graph {
+        trigger_prompt: None,
         archived: false,
         paused_by_reconciliation: false,
         allow_dirty_start: false,
@@ -47,8 +48,13 @@ pub(crate) fn graph_fixture() -> Result<(TempDir, Arc<Database>, GraphEngine, St
         active_run_queue_id: None,
         hooks: std::collections::BTreeMap::new(),
         require_spec_type: false,
+        spec_review_mode: Default::default(),
+        enabled: true,
+        enable_at: None,
+        expires_at: None,
     };
     let spec = crate::domain::graphs::GraphSpec {
+        intent: None,
             id: "spec-test".to_string(),
             graph_id: Some(lp.id.clone()),
             name: "Spec".to_string(),
@@ -72,6 +78,9 @@ pub(crate) fn graph_fixture() -> Result<(TempDir, Arc<Database>, GraphEngine, St
             spec_code: None,
             spec_scope: None,
             spec_type: None,
+            review_state: crate::domain::graphs::SpecReviewState::Approved,
+            review_findings: None,
+        created_by_session: None,
         };
 
     db.insert_graph(&lp)?;
@@ -87,7 +96,7 @@ pub(crate) fn graph_fixture() -> Result<(TempDir, Arc<Database>, GraphEngine, St
 }
 
 #[derive(Debug, Clone, PartialEq)]
-enum RecordedNotification {
+pub(crate) enum RecordedNotification {
     GraphStarted {
         graph_name: String,
         spec_count: usize,
@@ -119,15 +128,19 @@ enum RecordedNotification {
         graph_name: String,
         error: String,
     },
+    Announcement {
+        title: String,
+        body: String,
+    },
 }
 
 #[derive(Default)]
-struct MockNotificationService {
+pub(crate) struct MockNotificationService {
     events: std::sync::Mutex<Vec<RecordedNotification>>,
 }
 
 impl MockNotificationService {
-    fn events(&self) -> Vec<RecordedNotification> {
+    pub(crate) fn events(&self) -> Vec<RecordedNotification> {
         self.events.lock().unwrap().clone()
     }
 }
@@ -137,7 +150,6 @@ impl NotificationService for MockNotificationService {
     fn notify_task_failed(&self, _task_id: &str, _exit_code: i32, _error_msg: &str) {}
     fn notify_watcher_triggered(&self, _watcher_id: &str, _path: &str, _event: &str) {}
     fn notify_agent_failed(&self, _agent_id: &str, _cli: &str, _exit_code: i32, _output: &str) {}
-    fn notify_nursery_failed(&self, _error_msg: &str) {}
 
     fn notify_graph_started(
         &self,
@@ -211,10 +223,18 @@ impl NotificationService for MockNotificationService {
             });
     }
 
-    fn notify_announcement(&self, _title: &str, _body: &str) {}
+    fn notify_announcement(&self, title: &str, body: &str) {
+        self.events
+            .lock()
+            .unwrap()
+            .push(RecordedNotification::Announcement {
+                title: title.to_string(),
+                body: body.to_string(),
+            });
+    }
 }
 
-type MockGraphFixture = (
+pub(crate) type MockGraphFixture = (
     TempDir,
     Arc<Database>,
     GraphEngine,
@@ -223,10 +243,11 @@ type MockGraphFixture = (
     String,
 );
 
-fn graph_fixture_with_mock() -> Result<MockGraphFixture> {
+pub(crate) fn graph_fixture_with_mock() -> Result<MockGraphFixture> {
     let dir = tempdir()?;
     let db = Arc::new(Database::new(&dir.path().join("test.db"))?);
     let lp = crate::domain::graphs::Graph {
+        trigger_prompt: None,
         archived: false,
         paused_by_reconciliation: false,
         allow_dirty_start: false,
@@ -246,8 +267,13 @@ fn graph_fixture_with_mock() -> Result<MockGraphFixture> {
         active_run_queue_id: None,
         hooks: std::collections::BTreeMap::new(),
         require_spec_type: false,
+        spec_review_mode: Default::default(),
+        enabled: true,
+        enable_at: None,
+        expires_at: None,
     };
     let spec = crate::domain::graphs::GraphSpec {
+        intent: None,
         id: "spec-test".to_string(),
         graph_id: Some(lp.id.clone()),
         name: "Spec".to_string(),
@@ -269,6 +295,9 @@ fn graph_fixture_with_mock() -> Result<MockGraphFixture> {
         spec_code: None,
         spec_scope: None,
         spec_type: None,
+        review_state: crate::domain::graphs::SpecReviewState::Approved,
+        review_findings: None,
+        created_by_session: None,
     };
 
     db.insert_graph(&lp)?;
@@ -358,6 +387,7 @@ fn commit_line(path: &std::path::Path, rev: &str, subject: &str) -> String {
 /// having to actually run anything through it.
 fn dirty_predecessor_spec(id: &str, workdir: &str, status: GraphSpecStatus) -> GraphSpec {
     GraphSpec {
+        intent: None,
         id: id.to_string(),
         graph_id: None,
         name: "Predecessor".to_string(),
@@ -379,6 +409,9 @@ fn dirty_predecessor_spec(id: &str, workdir: &str, status: GraphSpecStatus) -> G
         spec_code: None,
         spec_scope: None,
         spec_type: None,
+        review_state: crate::domain::graphs::SpecReviewState::Approved,
+        review_findings: None,
+        created_by_session: None,
     }
 }
 
@@ -390,6 +423,8 @@ fn dirty_predecessor_spec_named(
 ) -> GraphSpec {
     let mut spec = dirty_predecessor_spec(id, workdir, status);
     spec.name = name.to_string();
+    spec.review_state = crate::domain::graphs::SpecReviewState::Approved;
+    spec.review_findings = None;
     spec
 }
 
@@ -790,6 +825,7 @@ fn ensemble_details_fixture(
         ensemble: crate::domain::graphs::Ensemble {
             mutex: Vec::new(),
             commit_rights: false,
+            read_only: false,
             id: ensemble_id.to_string(),
             spec_id: Some("spec".to_string()),
             graph_id: None,
@@ -836,6 +872,7 @@ fn ensemble_details_fixture(
 
 fn second_spec(graph_id: &str, id: &str, position: i64) -> GraphSpec {
     GraphSpec {
+        intent: None,
             id: id.to_string(),
             graph_id: Some(graph_id.to_string()),
             name: format!("Spec {id}"),
@@ -859,6 +896,9 @@ fn second_spec(graph_id: &str, id: &str, position: i64) -> GraphSpec {
             spec_code: None,
             spec_scope: None,
             spec_type: None,
+            review_state: crate::domain::graphs::SpecReviewState::Approved,
+            review_findings: None,
+        created_by_session: None,
         }
 }
 
@@ -871,6 +911,7 @@ fn bare_graph_fixture() -> Result<(TempDir, Arc<Database>, GraphEngine, String)>
     let dir = tempdir()?;
     let db = Arc::new(Database::new(&dir.path().join(TEST_DB_FILENAME))?);
     let lp = crate::domain::graphs::Graph {
+        trigger_prompt: None,
         archived: false,
         paused_by_reconciliation: false,
         allow_dirty_start: false,
@@ -890,6 +931,10 @@ fn bare_graph_fixture() -> Result<(TempDir, Arc<Database>, GraphEngine, String)>
         active_run_queue_id: None,
         hooks: std::collections::BTreeMap::new(),
         require_spec_type: false,
+        spec_review_mode: Default::default(),
+        enabled: true,
+        enable_at: None,
+        expires_at: None,
     };
     db.insert_graph(&lp)?;
     Ok((
@@ -904,6 +949,7 @@ fn bare_graph_fixture() -> Result<(TempDir, Arc<Database>, GraphEngine, String)>
 /// queue membership never binds the spec to a graph.
 fn standalone_spec(id: &str, position: i64) -> GraphSpec {
     GraphSpec {
+        intent: None,
             id: id.to_string(),
             graph_id: None,
             name: id.to_string(),
@@ -927,6 +973,9 @@ fn standalone_spec(id: &str, position: i64) -> GraphSpec {
             spec_code: None,
             spec_scope: None,
             spec_type: None,
+            review_state: crate::domain::graphs::SpecReviewState::Approved,
+            review_findings: None,
+        created_by_session: None,
         }
 }
 
@@ -1010,6 +1059,8 @@ async fn run_resume_agent_node(
         None,
         &HashMap::new(),
         &[],
+        false,
+        &FireCtx::default(),
     )
     .await
     .unwrap();
@@ -1225,6 +1276,21 @@ fn test_crew_member(platform: &str) -> crate::domain::crews::CrewMember {
         position: 0,
         platform: platform.to_string(),
         model: None,
+        model_ref: None,
+        timeout_minutes: None,
+        infra_retry_limit: None,
+        infra_crash_max_seconds: None,
+        infra_backoff_seconds: None,
+    }
+}
+
+/// A literal (untracked) crew member update: the resolving write path takes
+/// unresolved members, so tests wrap literals in this.
+fn test_unresolved_crew_member(platform: &str) -> crate::domain::crews::UnresolvedCrewMember {
+    crate::domain::crews::UnresolvedCrewMember {
+        platform: Some(platform.to_string()),
+        model: None,
+        model_ref: None,
         timeout_minutes: None,
         infra_retry_limit: None,
         infra_crash_max_seconds: None,

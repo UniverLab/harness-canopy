@@ -1,0 +1,536 @@
+//! Two-dimensional ranked diagram layout for the live graph view.
+//!
+//! Lays out collapsed nodes (and ensembles) in horizontal rank bands joined
+//! by orthogonal box-drawing connectors. Returns `None` when the graph or
+//! panel falls outside the diagram's bounds so the caller can fall back to the
+//! vertical list in `lines.rs`.
+
+use std::collections::{HashMap, HashSet, VecDeque};
+
+use ratatui::style::Style;
+use ratatui::text::{Line, Span};
+
+use super::lines::{
+    collapse_edges, collapse_key, collapse_nodes, condition_label, ensemble_box_lines,
+    ensemble_index, find_entry_key, fit_row, is_collapsed_highlighted, node_box_lines, Collapsed,
+    GraphLinesResult,
+};
+use crate::domain::graphs::{GraphEdgeCondition, GraphRunStatus};
+use crate::tui::app::graph_live_state::GraphLiveState;
+use crate::tui::ui::theme::Theme;
+
+mod compose;
+mod connectors;
+use compose::compose_canvas;
+pub(super) use compose::legend_line;
+use connectors::{
+    connector_char, draw_connectors, EdgePath, NonBackEdges, DIR_ARROW, DIR_DOWN, DIR_UP,
+};
+#[cfg(test)]
+use connectors::{route_long_edge, DIR_LEFT, DIR_RIGHT};
+
+const COL_GAP: usize = 2;
+const CONNECTOR_ROWS: usize = 3;
+const MAX_DIAGRAM_BOXES: usize = 40;
+const MIN_DIAGRAM_WIDTH: u16 = 20;
+
+pub(super) struct DiagramAnim<'a> {
+    pub running_node_id: Option<&'a str>,
+    pub tick: Option<u32>,
+}
+
+struct DfsAnalysis {
+    /// `from -> [(to, label, is_fail_or_error)]` for edges the DFS walk did
+    /// not classify as back edges; the bool marks return edges.
+    non_back_edges: NonBackEdges,
+    /// `from -> [(to, label, is_fail_or_error)]` for DFS back edges: they
+    /// always point at an earlier rank, so they render as dotted return
+    /// edges entering the target's side, never through a top `▼`.
+    back_edges: NonBackEdges,
+    back_edges_by_target: HashMap<String, Vec<String>>,
+    dfs_order: HashMap<String, usize>,
+}
+
+pub(super) struct PlacedBox {
+    key: String,
+    x: usize,
+    y: usize,
+    rank: usize,
+    lines: Vec<Line<'static>>,
+}
+
+struct RankLayout {
+    placed: Vec<PlacedBox>,
+    total_height: usize,
+    highlighted_offset: Option<u16>,
+    highlighted_span: Option<u16>,
+    box_width: usize,
+}
+
+#[derive(Clone, Copy)]
+struct RankOptions<'a> {
+    back_edges_by_target: &'a HashMap<String, Vec<String>>,
+    current_key: Option<&'a str>,
+    highlighted_node_id: Option<&'a str>,
+    follow: bool,
+    area_width: usize,
+    theme: &'a Theme,
+}
+
+#[derive(Clone, Copy)]
+struct BoxOptions {
+    highlighted: bool,
+    follow: bool,
+    pending: bool,
+    width: usize,
+}
+
+pub(super) fn diagram_lines(
+    state: &GraphLiveState,
+    highlighted_node_id: Option<&str>,
+    follow: bool,
+    area_width: u16,
+    theme: &Theme,
+    anim: &DiagramAnim<'_>,
+) -> Option<GraphLinesResult<'static>> {
+    if area_width < MIN_DIAGRAM_WIDTH {
+        return None;
+    }
+
+    let index = ensemble_index(state);
+    let (collapsed_nodes, collapsed_pos) = collapse_nodes(state, &index);
+    if collapsed_nodes.len() > MAX_DIAGRAM_BOXES {
+        return None;
+    }
+    if collapsed_nodes.is_empty() {
+        return Some(GraphLinesResult {
+            lines: Vec::new(),
+            highlighted_offset: None,
+            highlighted_span: None,
+            anim_drawn: false,
+        });
+    }
+
+    let collapsed_edges = collapse_edges(state, &index, &collapsed_nodes);
+    let entry_key = find_entry_key(&collapsed_nodes, &collapsed_edges, &collapsed_pos);
+    let analysis = analyze_dfs(
+        &entry_key,
+        &collapsed_nodes,
+        &collapsed_edges,
+        &collapsed_pos,
+    );
+    let ranks = compute_ranks(&collapsed_nodes, &analysis)?;
+    let current_key = state
+        .current_node_id
+        .as_deref()
+        .or(anim.running_node_id)
+        .and_then(|id| collapse_key(id, &index, &collapsed_nodes));
+
+    let mut layout = layout_ranks(
+        &ranks,
+        &collapsed_nodes,
+        RankOptions {
+            back_edges_by_target: &analysis.back_edges_by_target,
+            current_key: current_key.as_deref(),
+            highlighted_node_id,
+            follow,
+            area_width: area_width as usize,
+            theme,
+        },
+    )?;
+
+    if let (Some(node_id), Some(status)) =
+        (state.current_node_id.as_deref(), state.current_node_status)
+    {
+        if let Some(key) = collapse_key(node_id, &index, &collapsed_nodes) {
+            let badge = match status {
+                GraphRunStatus::Pass => Some(("✓", "done", theme.status_ok)),
+                GraphRunStatus::Fail | GraphRunStatus::Error | GraphRunStatus::Interrupted => {
+                    Some(("✗", "failed", theme.status_fail))
+                }
+                _ => None,
+            };
+            if let (Some((glyph, label, color)), Some(placed)) =
+                (badge, layout.placed.iter_mut().find(|b| b.key == key))
+            {
+                let last = placed.lines.len() - 1;
+                placed.lines[last] =
+                    compose::status_badge_line(layout.box_width, glyph, label, color);
+            }
+        }
+    }
+
+    let running_key = anim
+        .running_node_id
+        .and_then(|id| collapse_key(id, &index, &collapsed_nodes));
+    let (grid, edge_paths) = draw_connectors(
+        &layout.placed,
+        &analysis.non_back_edges,
+        &analysis.back_edges,
+        area_width as usize,
+        layout.total_height,
+        layout.box_width,
+    );
+    let (lines, anim_drawn) = compose_canvas(
+        layout.placed,
+        &grid,
+        &edge_paths,
+        compose::CanvasLayout {
+            total_height: layout.total_height,
+            box_width: layout.box_width,
+        },
+        theme,
+        running_key.as_deref(),
+        anim.tick,
+    );
+
+    Some(GraphLinesResult {
+        lines,
+        highlighted_offset: layout.highlighted_offset,
+        highlighted_span: layout.highlighted_span,
+        anim_drawn,
+    })
+}
+
+fn analyze_dfs(
+    entry_key: &str,
+    nodes: &HashMap<String, Collapsed<'_>>,
+    edges: &HashMap<String, Vec<(String, GraphEdgeCondition)>>,
+    positions: &HashMap<String, i64>,
+) -> DfsAnalysis {
+    let mut roots: Vec<String> = Vec::with_capacity(nodes.len());
+    roots.push(entry_key.to_string());
+    let mut rest: Vec<String> = nodes
+        .keys()
+        .filter(|k| k.as_str() != entry_key)
+        .cloned()
+        .collect();
+    rest.sort_by(|a, b| {
+        let pa = positions.get(a.as_str()).copied().unwrap_or(i64::MAX);
+        let pb = positions.get(b.as_str()).copied().unwrap_or(i64::MAX);
+        pa.cmp(&pb).then_with(|| a.cmp(b))
+    });
+    roots.extend(rest);
+
+    let mut visited = HashSet::new();
+    let mut on_stack = HashSet::new();
+    let mut analysis = DfsAnalysis {
+        non_back_edges: HashMap::new(),
+        back_edges: HashMap::new(),
+        back_edges_by_target: HashMap::new(),
+        dfs_order: HashMap::new(),
+    };
+
+    for root in &roots {
+        if !visited.contains(root.as_str()) {
+            dfs_walk(root, edges, &mut visited, &mut on_stack, &mut analysis);
+        }
+    }
+    analysis
+}
+
+fn dfs_walk(
+    key: &str,
+    edges: &HashMap<String, Vec<(String, GraphEdgeCondition)>>,
+    visited: &mut HashSet<String>,
+    on_stack: &mut HashSet<String>,
+    analysis: &mut DfsAnalysis,
+) {
+    visited.insert(key.to_string());
+    on_stack.insert(key.to_string());
+    let next_idx = analysis.dfs_order.len();
+    analysis.dfs_order.insert(key.to_string(), next_idx);
+
+    if let Some(adj) = edges.get(key) {
+        for (target, condition) in adj {
+            let label = condition_label(condition);
+            let flag = matches!(
+                condition,
+                GraphEdgeCondition::Fail | GraphEdgeCondition::Error
+            );
+            if on_stack.contains(target.as_str()) {
+                let back_list = analysis
+                    .back_edges_by_target
+                    .entry(target.clone())
+                    .or_default();
+                if !back_list.iter().any(|s| s == key) {
+                    back_list.push(key.to_string());
+                }
+                push_condensed_edge(
+                    analysis.back_edges.entry(key.to_string()).or_default(),
+                    target,
+                    label,
+                    flag,
+                );
+            } else {
+                push_condensed_edge(
+                    analysis.non_back_edges.entry(key.to_string()).or_default(),
+                    target,
+                    label,
+                    flag,
+                );
+                if !visited.contains(target.as_str()) {
+                    dfs_walk(target, edges, visited, on_stack, analysis);
+                }
+            }
+        }
+    }
+
+    on_stack.remove(key);
+}
+
+/// Records one `(target, label, flag)` edge in a condensed adjacency
+/// list, deduplicated by target: the first label wins, and a later edge
+/// only fills in when the earlier one carried no label.
+fn push_condensed_edge(
+    list: &mut Vec<(String, Option<String>, bool)>,
+    target: &str,
+    label: Option<String>,
+    flag: bool,
+) {
+    match list.iter().position(|(t, _, _)| t == target) {
+        None => list.push((target.to_string(), label, flag)),
+        Some(pos) if list[pos].1.is_none() => {
+            list[pos].1 = label;
+            list[pos].2 = flag;
+        }
+        Some(_) => {}
+    }
+}
+
+fn compute_ranks(
+    nodes: &HashMap<String, Collapsed<'_>>,
+    analysis: &DfsAnalysis,
+) -> Option<Vec<Vec<String>>> {
+    let mut in_degree: HashMap<&str, usize> = nodes.keys().map(|k| (k.as_str(), 0)).collect();
+    for targets in analysis.non_back_edges.values() {
+        for (target, _, _) in targets {
+            if let Some(deg) = in_degree.get_mut(target.as_str()) {
+                *deg += 1;
+            }
+        }
+    }
+
+    let mut rank0: Vec<String> = in_degree
+        .iter()
+        .filter(|(_, deg)| **deg == 0)
+        .map(|(k, _)| (*k).to_string())
+        .collect();
+    rank0.sort_by_key(|k| {
+        analysis
+            .dfs_order
+            .get(k.as_str())
+            .copied()
+            .unwrap_or(usize::MAX)
+    });
+
+    let mut rank: HashMap<String, usize> = HashMap::with_capacity(nodes.len());
+    let mut topo_queue: VecDeque<String> = VecDeque::new();
+    for r in &rank0 {
+        rank.insert(r.clone(), 0);
+        topo_queue.push_back(r.clone());
+    }
+
+    while let Some(u) = topo_queue.pop_front() {
+        let u_rank = rank[&u];
+        let Some(targets) = analysis.non_back_edges.get(&u) else {
+            continue;
+        };
+        for (v, _, _) in targets {
+            let entry = rank.entry(v.clone()).or_insert(0);
+            *entry = (*entry).max(u_rank + 1);
+            let Some(deg) = in_degree.get_mut(v.as_str()) else {
+                continue;
+            };
+            *deg -= 1;
+            if *deg == 0 {
+                topo_queue.push_back(v.clone());
+            }
+        }
+    }
+
+    let max_rank = rank.values().copied().max().unwrap_or(0);
+    let mut ranks: Vec<Vec<String>> = vec![Vec::new(); max_rank + 1];
+    let mut bfs_visited = HashSet::new();
+    let mut bfs_queue: VecDeque<String> = VecDeque::new();
+    for r in rank0 {
+        if bfs_visited.insert(r.clone()) {
+            bfs_queue.push_back(r);
+        }
+    }
+    while let Some(u) = bfs_queue.pop_front() {
+        ranks[rank[&u]].push(u.clone());
+        if let Some(targets) = analysis.non_back_edges.get(&u) {
+            for (v, _, _) in targets {
+                if bfs_visited.insert(v.clone()) {
+                    bfs_queue.push_back(v.clone());
+                }
+            }
+        }
+    }
+
+    Some(ranks)
+}
+
+fn layout_ranks(
+    ranks: &[Vec<String>],
+    nodes: &HashMap<String, Collapsed<'_>>,
+    options: RankOptions<'_>,
+) -> Option<RankLayout> {
+    let RankOptions {
+        back_edges_by_target,
+        current_key,
+        highlighted_node_id,
+        follow,
+        area_width,
+        theme,
+    } = options;
+    let max_cols = ((area_width + COL_GAP) / (16 + COL_GAP)).max(1);
+    let widest_row = ranks
+        .iter()
+        .map(|rank| rank.len().min(max_cols))
+        .max()
+        .unwrap_or(1);
+    let box_width = ((area_width.saturating_sub(COL_GAP * widest_row.saturating_sub(1)))
+        / widest_row.max(1))
+    .clamp(16, 44);
+    let mut placed = Vec::new();
+    let mut cur_y = 0usize;
+    let mut highlighted_offset = None;
+    let mut highlighted_span = None;
+
+    let row_count = ranks
+        .iter()
+        .map(|rank| rank.len().div_ceil(max_cols))
+        .sum::<usize>();
+    let mut rendered_rows = 0usize;
+    for (rank_idx, rank_keys) in ranks.iter().enumerate() {
+        for sub_row in rank_keys.chunks(max_cols) {
+            let count = sub_row.len();
+            let group_width = count * box_width + count.saturating_sub(1) * COL_GAP;
+            let left_offset = (area_width - group_width) / 2;
+            let mut rank_height = 0usize;
+
+            for (i, key) in sub_row.iter().enumerate() {
+                let entry = nodes.get(key.as_str())?;
+                let is_hl = is_collapsed_highlighted(nodes, highlighted_node_id, key);
+                let lines = build_box_lines(
+                    entry,
+                    nodes,
+                    back_edges_by_target.get(key.as_str()),
+                    BoxOptions {
+                        highlighted: is_hl,
+                        follow,
+                        pending: current_key != Some(key.as_str()),
+                        width: box_width,
+                    },
+                    theme,
+                );
+                let box_h = lines.len();
+                rank_height = rank_height.max(box_h);
+                if is_hl && highlighted_offset.is_none() {
+                    highlighted_offset = Some(cur_y as u16);
+                    highlighted_span = Some(box_h as u16);
+                }
+                placed.push(PlacedBox {
+                    key: key.clone(),
+                    x: left_offset + i * (box_width + COL_GAP),
+                    y: cur_y,
+                    rank: rank_idx,
+                    lines,
+                });
+            }
+            cur_y += rank_height;
+            rendered_rows += 1;
+            if rendered_rows < row_count {
+                cur_y += CONNECTOR_ROWS;
+            }
+        }
+    }
+
+    Some(RankLayout {
+        placed,
+        total_height: cur_y,
+        highlighted_offset,
+        highlighted_span,
+        box_width,
+    })
+}
+
+fn build_box_lines(
+    entry: &Collapsed<'_>,
+    nodes: &HashMap<String, Collapsed<'_>>,
+    back_sources: Option<&Vec<String>>,
+    options: BoxOptions,
+    theme: &Theme,
+) -> Vec<Line<'static>> {
+    let BoxOptions {
+        highlighted: is_highlighted,
+        follow,
+        pending: is_pending,
+        width: box_width,
+    } = options;
+    let inner = box_width.saturating_sub(2);
+    let mut lines = match entry {
+        Collapsed::Node(node) => node_box_lines(node, is_highlighted, follow, inner, theme, 0),
+        Collapsed::Ensemble(ens) => {
+            ensemble_box_lines(ens, is_highlighted, follow, inner, theme, 0)
+        }
+    };
+
+    if let Some(sources) = back_sources {
+        let mut extra = Vec::with_capacity(sources.len());
+        for src_key in sources {
+            let src_name = match nodes.get(src_key.as_str()) {
+                Some(Collapsed::Node(n)) => n.name.as_str(),
+                Some(Collapsed::Ensemble(e)) => e.name.as_str(),
+                None => src_key.as_str(),
+            };
+            let content = fit_row(&format!("↺ {src_name}"), inner, 2);
+            extra.push(Line::from(Span::styled(
+                format!("│  {content}│"),
+                Style::default().fg(theme.dim_text),
+            )));
+        }
+        lines.splice(2..2, extra);
+    }
+
+    if is_pending {
+        lines[1] = compose::dim_content_line(lines[1].clone(), theme.dim_text);
+    }
+
+    let border_color = match entry {
+        Collapsed::Node(node) => match node.kind {
+            crate::domain::graphs::GraphNodeKind::Agent => theme.status_running,
+            crate::domain::graphs::GraphNodeKind::Check
+            | crate::domain::graphs::GraphNodeKind::Gate => theme.status_ok,
+            crate::domain::graphs::GraphNodeKind::Router => theme.kind_router,
+            crate::domain::graphs::GraphNodeKind::Join => theme.success,
+            crate::domain::graphs::GraphNodeKind::Approval => theme.warning,
+            _ => theme.border_color,
+        },
+        Collapsed::Ensemble(_) => theme.success,
+    };
+    let last_idx = lines.len() - 1;
+    for (idx, line) in lines.iter_mut().enumerate() {
+        *line = if idx == 0 || idx == last_idx {
+            compose::recolor_all(line.clone(), border_color)
+        } else {
+            compose::recolor_vertical_edges(line.clone(), border_color)
+        };
+    }
+
+    lines
+}
+
+#[cfg(test)]
+#[path = "diagram/tests.rs"]
+mod tests;
+
+#[cfg(test)]
+#[path = "diagram/return_edges_tests.rs"]
+mod return_edges_tests;
+
+#[cfg(test)]
+#[path = "diagram_anim_tests.rs"]
+mod anim_tests;

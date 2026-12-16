@@ -1,79 +1,627 @@
 //! Delivering due scheduled sends from the daemon.
 //!
 //! Moved here from `tui::app::data`: with the hub owning every PTY, a schedule
-//! fires on the daemon's scheduler tick whether or not a TUI is attached. A
-//! send whose target session is gone keeps the prompt recoverable and says so,
-//! exactly as `preserve_dead_scheduled_prompt` did in the TUI.
+//! fires on the daemon's dedicated delivery task whether or not a TUI is
+//! attached. A send whose target session is gone keeps the prompt recoverable
+//! and says so, exactly as `preserve_dead_scheduled_prompt` did in the TUI.
 
+use std::collections::{HashMap, HashSet};
+use std::sync::Arc;
+use std::time::Duration;
+
+use tokio::sync::Notify;
+use tokio_util::sync::CancellationToken;
+
+use super::delivery_merge::{self, ResolvedPart};
+use super::held_sends::{hold_sleep, HeldTracker, MergeWindows};
 use crate::application::ports::AgentRepository;
 use crate::db::scheduled_prompts::{is_target_alive, ScheduledPrompt, ScheduledPromptProvenance};
 use crate::db::Database;
 use crate::domain::notification::{send_notification, NotificationLevel};
+use crate::sessions::compose_guard::Delivery;
 use crate::sessions::{SessionHub, SessionKind, SessionStatus};
 
-/// Deliver every send whose `fire_at` has passed: to its live target session,
-/// or — when that session is gone — to the failed-sends table plus a desktop
-/// notification. Either way the schedule is consumed once.
-pub fn deliver_due_scheduled_prompts(db: &Database, hub: &SessionHub) {
-    let now = chrono::Utc::now();
-    let due = match db.list_due_scheduled_prompts(now) {
-        Ok(due) => due,
-        Err(e) => {
-            tracing::warn!("Failed to list due scheduled sends: {e}");
-            return;
-        }
-    };
-    if due.is_empty() {
-        return;
-    }
+mod pre_escape;
+mod raw_sends;
+mod terminal;
 
-    let live_session_ids = live_agent_ids(hub);
-    for send in &due {
-        if is_target_alive(&send.target_session_id, &live_session_ids) {
-            deliver_live_scheduled_prompt(db, hub, send);
-        } else {
-            preserve_dead_scheduled_prompt(db, send, now);
-        }
-        if let Err(e) = db.delete_scheduled_prompt(&send.id) {
-            tracing::warn!("Failed to delete scheduled send '{}': {e}", send.id);
+use pre_escape::PassEscape;
+pub use pre_escape::{deliver_due_scheduled_prompts_with_options, DeliveryOptions};
+
+/// Longest the delivery task sleeps between iterations. Sends created by
+/// another process (the TUI, which cannot reach the daemon's notifier) are
+/// picked up on this ceiling instead of a creation wake.
+pub(crate) const MAX_DELIVERY_WAIT: Duration = Duration::from_secs(2);
+
+/// Dedicated delivery task, spawned by [`super::CronScheduler::start`] when
+/// a hub is present. Each iteration delivers everything due off the async
+/// executor, then waits for the earliest of a creation wake, the next
+/// `fire_at`, and the 2-second ceiling. Stops on the scheduler's
+/// cancellation token.
+pub(crate) async fn run_delivery_loop(
+    db: Arc<Database>,
+    hub: SessionHub,
+    notify: Arc<Notify>,
+    cancel: CancellationToken,
+    opts: DeliveryOptions,
+    held_tracker: Arc<std::sync::Mutex<HeldTracker>>,
+) {
+    loop {
+        deliver_once(&db, &hub, &held_tracker, opts).await;
+        let held_nonempty = held_tracker.lock().map(|h| !h.is_empty()).unwrap_or(false);
+        let sleep = next_delivery_sleep(&db, held_nonempty, opts.window_s);
+        tokio::select! {
+            _ = cancel.cancelled() => break,
+            _ = notify.notified() => {},
+            _ = tokio::time::sleep(sleep) => {},
         }
     }
 }
 
-/// Ids of the hub sessions a send can be delivered to: live agent sessions
-/// only (a terminal or an exited child cannot take a prompt).
-fn live_agent_ids(hub: &SessionHub) -> Vec<String> {
+/// One delivery pass, off the async executor: delivery writes to a PTY and
+/// waits out the target CLI's paste-settle window. The shared held tracker is
+/// updated inside the blocking pass so handlers can report hold state.
+async fn deliver_once(
+    db: &Arc<Database>,
+    hub: &SessionHub,
+    held_tracker: &Arc<std::sync::Mutex<HeldTracker>>,
+    opts: DeliveryOptions,
+) {
+    let db = Arc::clone(db);
+    let hub = hub.clone();
+    let held_tracker = Arc::clone(held_tracker);
+    let joined = tokio::task::spawn_blocking(move || {
+        let mut tracker = held_tracker.lock().unwrap_or_else(|e| e.into_inner());
+        deliver_due_scheduled_prompts_with_options(&db, &hub, &mut tracker, opts);
+    })
+    .await;
+    if joined.is_err() {
+        tracing::warn!("Scheduled-send delivery task failed");
+    }
+}
+
+/// How long the delivery task sleeps before its next pass: the time until
+/// the next send is due, capped at the 2-second ceiling — or at the 500 ms
+/// hold retry while sends are held, so a held send is retried promptly
+/// without spinning. Anything else — no pending sends, a send already due
+/// (the pass just above handled it), or a failed query — sleeps the full
+/// cap, so a persistently failing query retries on a bounded interval
+/// instead of spinning.
+pub(crate) fn next_delivery_sleep(db: &Database, held: bool, merge_window_s: u64) -> Duration {
+    let cap = if held {
+        hold_sleep().min(MAX_DELIVERY_WAIT)
+    } else {
+        MAX_DELIVERY_WAIT
+    };
+    let now = chrono::Utc::now();
+    let mut sleep = match db.next_scheduled_prompt_at() {
+        Ok(Some(fire_at)) => {
+            if fire_at > now {
+                (fire_at - now).to_std().unwrap_or(cap).min(cap)
+            } else {
+                cap
+            }
+        }
+        _ => cap,
+    };
+    if merge_window_s > 0 {
+        sleep = sleep.min(pre_escape::window_close_wake(db, now, merge_window_s).unwrap_or(cap));
+    }
+    sleep
+}
+
+/// Deliver every send whose `fire_at` has passed: to its live target session
+/// (unless the user is typing there, in which case the send stays queued),
+/// or — when that session is gone — to the failed-sends table plus a desktop
+/// notification.
+///
+/// Test-only shorthand for [`deliver_due_scheduled_prompts_with_window`]
+/// with the registry default: production always threads the configured
+/// window through, so the shorthand has no non-test caller.
+#[cfg(test)]
+pub fn deliver_due_scheduled_prompts(db: &Database, hub: &SessionHub, held: &mut HeldTracker) {
+    deliver_due_scheduled_prompts_with_window(
+        db,
+        hub,
+        held,
+        delivery_merge::default_merge_window_s(),
+        crate::domain::settings::default_int("scheduler.max_hold_s") as u64,
+    );
+}
+
+/// `deliver_due_scheduled_prompts` with an explicit merge window, in seconds.
+/// `0` restores today's per-send behaviour exactly; otherwise due sends for
+/// one session that fall inside one window arrive as a single message.
+/// `max_hold_s` caps a hold from the session's last keystroke; `0` disables it.
+#[cfg(test)]
+pub fn deliver_due_scheduled_prompts_with_window(
+    db: &Database,
+    hub: &SessionHub,
+    held: &mut HeldTracker,
+    window_s: u64,
+    max_hold_s: u64,
+) {
+    deliver_due_scheduled_prompts_with_options(
+        db,
+        hub,
+        held,
+        DeliveryOptions {
+            window_s,
+            max_hold_s,
+            pre_escape_quiet_s: crate::domain::settings::default_int("scheduler.pre_escape_quiet_s")
+                as u64,
+        },
+    );
+}
+
+/// Deliver due sends grouped by target session: each session's group goes
+/// out as one merged message once its window closes, in `fire_at` order.
+fn deliver_grouped_sends(
+    ctx: &GroupCtx<'_>,
+    due: &[&ScheduledPrompt],
+    held: &mut HeldTracker,
+    window_s: u64,
+) {
+    let mut groups: HashMap<String, Vec<&ScheduledPrompt>> = HashMap::new();
+    for &send in due {
+        groups
+            .entry(send.target_session_id.clone())
+            .or_default()
+            .push(send);
+    }
+    let mut ordered: Vec<Vec<&ScheduledPrompt>> = groups.into_values().collect();
+    ordered.sort_by(|a, b| {
+        (earliest_fire_at(a), &a[0].target_session_id)
+            .cmp(&(earliest_fire_at(b), &b[0].target_session_id))
+    });
+    let mut windows = MergeWindows::new();
+    windows.seed(
+        &ordered
+            .iter()
+            .map(|group| (group[0].target_session_id.clone(), earliest_fire_at(group)))
+            .collect(),
+        Duration::from_secs(window_s),
+    );
+    let mut held_sessions: HashSet<String> = HashSet::new();
+    for group in &ordered {
+        deliver_group(ctx, group, held, &mut held_sessions, &windows);
+    }
+}
+
+/// Read-only per-pass context for delivering one session's group.
+struct GroupCtx<'a> {
+    db: &'a Database,
+    hub: &'a SessionHub,
+    now: chrono::DateTime<chrono::Utc>,
+    live_session_ids: &'a [String],
+    max_hold_s: u64,
+    escape: &'a PassEscape,
+}
+
+/// The earliest `fire_at` in a non-empty group: the window's anchor.
+fn earliest_fire_at(group: &[&ScheduledPrompt]) -> chrono::DateTime<chrono::Utc> {
+    group
+        .iter()
+        .map(|send| send.fire_at)
+        .min()
+        .expect("a delivery group is never empty")
+}
+
+/// Deliver one session's group: dead targets fail per row as today, an open
+/// window waits, a lone send follows today's path exactly, and several sends
+/// go out as one merged message.
+fn deliver_group(
+    ctx: &GroupCtx<'_>,
+    group: &[&ScheduledPrompt],
+    held: &mut HeldTracker,
+    held_sessions: &mut HashSet<String>,
+    windows: &MergeWindows,
+) {
+    let session_id = group[0].target_session_id.clone();
+    if held_sessions.contains(&session_id) {
+        hold_group(ctx.hub, group, held);
+        return;
+    }
+    if !is_target_alive(&session_id, ctx.live_session_ids) {
+        for send in group {
+            preserve_dead_scheduled_prompt(ctx.db, send, ctx.now);
+            held.record_delivered(&send.id);
+            delete_send_row(ctx.db, send);
+        }
+        return;
+    }
+    if windows.is_open(&session_id, ctx.now) {
+        return;
+    }
+    if group.len() == 1 {
+        deliver_one_send(ctx, group[0], held, held_sessions);
+        return;
+    }
+    deliver_merged_group(ctx, group, held, held_sessions);
+}
+
+/// Hold every send of a group, keeping each send's original hold time.
+fn hold_group(hub: &SessionHub, group: &[&ScheduledPrompt], held: &mut HeldTracker) {
+    for send in group {
+        hold_send(hub, send, held, "session already held this pass");
+    }
+}
+
+/// One send plus the display names its origin line needs.
+fn resolve_part<'a>(
+    db: &Database,
+    hub: &SessionHub,
+    send: &'a ScheduledPrompt,
+) -> ResolvedPart<'a> {
+    let provenance = send.provenance.as_ref();
+    let graph_name = provenance
+        .filter(|provenance| !provenance.graph_id.is_empty())
+        .and_then(|provenance| hook_graph_name(db, provenance));
+    let session_name = provenance
+        .and_then(|provenance| provenance.session_id.as_deref())
+        .and_then(|id| hub.get(id).map(|session| session.name()));
+    let agent_name = provenance.and_then(|provenance| trigger_agent_name(db, provenance));
+    ResolvedPart {
+        send,
+        graph_name,
+        session_name,
+        agent_name,
+    }
+}
+
+/// Write one session's group as consecutive merged messages, in order. Each
+/// message goes through the same paste-and-submit path a single send uses;
+/// rows are consumed only after their message's write succeeds, and a write
+/// failure leaves every remaining row queued for the next pass.
+fn deliver_merged_group(
+    ctx: &GroupCtx<'_>,
+    group: &[&ScheduledPrompt],
+    held: &mut HeldTracker,
+    held_sessions: &mut HashSet<String>,
+) {
+    let session_id = group[0].target_session_id.clone();
+    let Some(session) = ctx.hub.get(&session_id) else {
+        // Raced with the liveness check above: preserve, never drop.
+        for send in group {
+            preserve_dead_scheduled_prompt(ctx.db, send, chrono::Utc::now());
+            held.record_delivered(&send.id);
+            delete_send_row(ctx.db, send);
+        }
+        return;
+    };
+    let mut parts: Vec<ResolvedPart<'_>> = group
+        .iter()
+        .map(|send| resolve_part(ctx.db, ctx.hub, send))
+        .collect();
+    delivery_merge::sort_parts(&mut parts);
+    let total = parts.len();
+    let blocks: Vec<String> = parts
+        .iter()
+        .enumerate()
+        .map(|(index, part)| delivery_merge::render_block(index, total, part))
+        .collect();
+    let packed = delivery_merge::pack_blocks(&blocks);
+    let ready = PackedGroup {
+        parts,
+        blocks,
+        packed,
+    };
+    write_merged_chunks(ctx, &session, &ready, held, held_sessions);
+}
+
+/// One session's merged group ready to write: parts in delivery order, their
+/// rendered blocks, and the size-capped chunking.
+struct PackedGroup<'a> {
+    parts: Vec<ResolvedPart<'a>>,
+    blocks: Vec<String>,
+    packed: Vec<Vec<usize>>,
+}
+
+/// Write each packed chunk; the first held or failed chunk stops the group
+/// with the rest untouched.
+fn write_merged_chunks(
+    ctx: &GroupCtx<'_>,
+    session: &crate::sessions::HubSession,
+    ready: &PackedGroup<'_>,
+    held: &mut HeldTracker,
+    held_sessions: &mut HashSet<String>,
+) {
+    let session_id = ready.parts[0].send.target_session_id.as_str();
+    let mut position = 0;
+    while position < ready.packed.len() {
+        let selected: Vec<String> = ready.packed[position]
+            .iter()
+            .map(|index| ready.blocks[*index].clone())
+            .collect();
+        let text = delivery_merge::render_message(&selected);
+        let decision = hold_decision_for_chunk(ready, ctx.hub, session, ctx.max_hold_s);
+        // Only the first chunk of the pass may pre-escape: once its prompt
+        // is submitted, the session is no longer on an overlay.
+        let pre_escape = position == 0
+            && pre_escape::should_pre_escape(
+                session,
+                ctx.escape.quiet_s(),
+                ctx.now,
+                &ctx.escape.pre_escaped(),
+            );
+        let attempt = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| match decision {
+            HoldDecision::Deliver(HoldReleaseReason::MaxHoldPassed) => session
+                .prompt(&text)
+                .map(|()| (Delivery::Delivered, Some(HoldReleaseReason::MaxHoldPassed))),
+            HoldDecision::Deliver(HoldReleaseReason::LineCleared) => session
+                .prompt_if_idle_with_pre_escape(&text, pre_escape)
+                .map(|d| (d, None)),
+            HoldDecision::Hold => Ok((Delivery::Held, None)),
+        }));
+        match attempt {
+            Ok(Ok((Delivery::Delivered, forced_reason))) => {
+                ctx.escape.mark_written(session_id);
+                for index in &ready.packed[position] {
+                    let send = ready.parts[*index].send;
+                    let reason = forced_reason.unwrap_or(HoldReleaseReason::LineCleared);
+                    log_send_delivered(send, reason);
+                    held.record_delivered(&send.id);
+                    delete_send_row(ctx.db, send);
+                    notify_hook_delivery(ctx.db, send);
+                }
+                position += 1;
+            }
+            Ok(Ok((Delivery::Held, _))) => {
+                held_sessions.insert(session_id.to_owned());
+                for rest in &ready.packed[position..] {
+                    for index in rest {
+                        hold_send(ctx.hub, ready.parts[*index].send, held, "user is typing");
+                    }
+                }
+                return;
+            }
+            Ok(Err(error)) => {
+                tracing::warn!(
+                    "Merged send to session '{session_id}' failed: {error}; leaving it queued"
+                );
+                return;
+            }
+            Err(_) => {
+                tracing::warn!("Merged send to session '{session_id}' panicked; leaving it queued");
+                return;
+            }
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum HoldReleaseReason {
+    LineCleared,
+    MaxHoldPassed,
+}
+
+impl HoldReleaseReason {
+    fn as_str(self) -> &'static str {
+        match self {
+            Self::LineCleared => "line_cleared",
+            Self::MaxHoldPassed => "max_hold_passed",
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum HoldDecision {
+    Hold,
+    Deliver(HoldReleaseReason),
+}
+
+fn max_hold_exceeded(
+    hub: &SessionHub,
+    session_id: &str,
+    max_hold_s: u64,
+) -> Option<HoldReleaseReason> {
+    if max_hold_s == 0 {
+        return None;
+    }
+    let session = hub.get(session_id)?;
+    let last = session.last_keystroke()?;
+    if last.elapsed() >= Duration::from_secs(max_hold_s) {
+        Some(HoldReleaseReason::MaxHoldPassed)
+    } else {
+        None
+    }
+}
+
+fn log_send_held(send: &ScheduledPrompt, held: &mut HeldTracker, reason: &str) {
+    if held.is_new_hold(&send.id) {
+        tracing::info!(
+            "Scheduled send '{}' held for session '{}': {}",
+            send.id,
+            send.target_session_id,
+            reason
+        );
+    }
+}
+
+fn log_send_delivered(send: &ScheduledPrompt, reason: HoldReleaseReason) {
+    tracing::info!(
+        "Scheduled send '{}' delivered to session '{}': {}",
+        send.id,
+        send.target_session_id,
+        reason.as_str()
+    );
+}
+
+fn hold_decision_for_chunk(
+    ready: &PackedGroup<'_>,
+    hub: &SessionHub,
+    session: &crate::sessions::HubSession,
+    max_hold_s: u64,
+) -> HoldDecision {
+    let session_id = &ready.parts[0].send.target_session_id;
+    // As above: the cap only forces delivery while composing, so an idle
+    // session's delivery is logged as `line_cleared`.
+    if session.user_is_composing() {
+        if let Some(reason) = max_hold_exceeded(hub, session_id, max_hold_s) {
+            return HoldDecision::Deliver(reason);
+        }
+        return HoldDecision::Hold;
+    }
+    HoldDecision::Deliver(HoldReleaseReason::LineCleared)
+}
+
+/// Deliver one due send and consume its schedule — unless the user is
+/// typing, in which case the row is kept untouched for a later pass. A
+/// failure — error or panic — is logged and never stops the loop or drops
+/// the sends behind it.
+fn deliver_one_send(
+    ctx: &GroupCtx<'_>,
+    send: &ScheduledPrompt,
+    held: &mut HeldTracker,
+    held_sessions: &mut HashSet<String>,
+) {
+    if held_sessions.contains(&send.target_session_id) {
+        hold_send(ctx.hub, send, held, "session already held this pass");
+        return;
+    }
+    match attempt_delivery(ctx, send) {
+        Ok(Delivery::Delivered) => {
+            held.record_delivered(&send.id);
+            delete_send_row(ctx.db, send);
+        }
+        Ok(Delivery::Held) => {
+            held_sessions.insert(send.target_session_id.clone());
+            hold_send(ctx.hub, send, held, "user is typing");
+        }
+        Err(_) => {
+            tracing::warn!(
+                "Scheduled send '{}' delivery panicked; continuing with the rest",
+                send.id
+            );
+            delete_send_row(ctx.db, send);
+        }
+    }
+}
+
+/// Run one delivery attempt, catching panics so one bad send never stops
+/// the loop or drops the sends behind it.
+fn attempt_delivery(ctx: &GroupCtx<'_>, send: &ScheduledPrompt) -> std::thread::Result<Delivery> {
+    std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        if is_target_alive(&send.target_session_id, ctx.live_session_ids) {
+            deliver_live_scheduled_prompt(ctx, send)
+        } else {
+            preserve_dead_scheduled_prompt(ctx.db, send, ctx.now);
+            Delivery::Delivered
+        }
+    }))
+}
+
+/// Delete a consumed schedule row, logging instead of failing.
+fn delete_send_row(db: &Database, send: &ScheduledPrompt) {
+    if let Err(e) = db.delete_scheduled_prompt(&send.id) {
+        tracing::warn!("Failed to delete scheduled send '{}': {e}", send.id);
+    }
+}
+
+/// Ids of the hub sessions a send can be delivered to: live agent and
+/// terminal sessions (an exited child cannot take a prompt).
+fn live_session_ids(hub: &SessionHub) -> Vec<String> {
     hub.list()
         .iter()
         .filter(|session| {
-            session.kind == SessionKind::Agent && session.status() == SessionStatus::Running
+            matches!(session.kind, SessionKind::Agent | SessionKind::Terminal)
+                && session.status() == SessionStatus::Running
         })
         .map(|session| session.id.clone())
         .collect()
 }
 
-fn deliver_live_scheduled_prompt(db: &Database, hub: &SessionHub, send: &ScheduledPrompt) {
+/// Deliver one due send to its live target session — unless the user is
+/// typing there, in which case nothing is written and the send stays queued.
+/// Returns whether the schedule row is consumed.
+fn deliver_live_scheduled_prompt(ctx: &GroupCtx<'_>, send: &ScheduledPrompt) -> Delivery {
+    let db = ctx.db;
+    let hub = ctx.hub;
+    let max_hold_s = ctx.max_hold_s;
     let Some(session) = hub.get(&send.target_session_id) else {
-        return;
+        return Delivery::Delivered;
     };
-    if let Err(e) = session.prompt(&send.prompt) {
-        tracing::warn!("Scheduled send '{}' delivery failed: {e}", send.id);
-        send_notification(
-            "Scheduled send failed",
-            &format!("Could not deliver prompt: {e}"),
-            NotificationLevel::Error,
-        );
-        return;
+    // Terminal targets always take the raw path, whatever the provenance
+    // flag says: the text is written followed by the submit key.
+    let raw_target = terminal::is_raw_target(hub, send);
+    // The cap only forces delivery while the session is actually composing:
+    // an idle session takes the idle path below so its delivery is logged
+    // as `line_cleared`, never `max_hold_passed`.
+    if session.user_is_composing() {
+        if let Some(reason) = max_hold_exceeded(hub, &send.target_session_id, max_hold_s) {
+            let result = if raw_target {
+                session.prompt_raw(&send.prompt)
+            } else {
+                session.prompt(&send.prompt)
+            };
+            match result {
+                Ok(()) => {
+                    ctx.escape.mark_written(&send.target_session_id);
+                    log_send_delivered(send, reason);
+                    notify_hook_delivery(db, send);
+                    return Delivery::Delivered;
+                }
+                Err(e) => {
+                    tracing::warn!("Scheduled send '{}' delivery failed: {e}", send.id);
+                    send_notification(
+                        "Scheduled send failed",
+                        &format!("Could not deliver prompt: {e}"),
+                        NotificationLevel::Error,
+                    );
+                    return Delivery::Delivered;
+                }
+            }
+        }
     }
-    tracing::info!(
-        "Scheduled send '{}' delivered to session '{}'",
-        send.id,
-        send.target_session_id
+    let pre_escape = pre_escape::should_pre_escape(
+        &session,
+        ctx.escape.quiet_s(),
+        ctx.now,
+        &ctx.escape.pre_escaped(),
     );
-    notify_hook_delivery(db, send);
+    let result = if raw_target {
+        session.prompt_raw_if_idle_with_pre_escape(&send.prompt, pre_escape)
+    } else {
+        session.prompt_if_idle_with_pre_escape(&send.prompt, pre_escape)
+    };
+    match result {
+        Ok(Delivery::Delivered) => {
+            ctx.escape.mark_written(&send.target_session_id);
+            log_send_delivered(send, HoldReleaseReason::LineCleared);
+            notify_hook_delivery(db, send);
+            Delivery::Delivered
+        }
+        Ok(Delivery::Held) => Delivery::Held,
+        Err(e) => {
+            tracing::warn!("Scheduled send '{}' delivery failed: {e}", send.id);
+            send_notification(
+                "Scheduled send failed",
+                &format!("Could not deliver prompt: {e}"),
+                NotificationLevel::Error,
+            );
+            Delivery::Delivered
+        }
+    }
 }
 
-fn notify_hook_delivery(db: &Database, send: &ScheduledPrompt) -> bool {
+/// Keep a held send queued; after a minute of holding, tell the user once.
+fn hold_send(hub: &SessionHub, send: &ScheduledPrompt, held: &mut HeldTracker, reason: &str) {
+    log_send_held(send, held, reason);
+    held.record_held(&send.id);
+    if held.held_overdue(&send.id) {
+        let name = hub
+            .get(&send.target_session_id)
+            .map(|session| session.name())
+            .unwrap_or_else(|| send.target_session_id.clone());
+        send_notification(
+            "Scheduled send held",
+            &format!("Delivery held: you are typing in {name}"),
+            NotificationLevel::Info,
+        );
+    }
+}
+
+pub(crate) fn notify_hook_delivery(db: &Database, send: &ScheduledPrompt) -> bool {
     let Some(provenance) = send.provenance.as_ref() else {
         return false;
     };
@@ -101,7 +649,10 @@ fn notify_hook_delivery(db: &Database, send: &ScheduledPrompt) -> bool {
 }
 
 /// Name of the graph behind a hook delivery; `None` once it is gone.
-fn hook_graph_name(db: &Database, provenance: &ScheduledPromptProvenance) -> Option<String> {
+pub(crate) fn hook_graph_name(
+    db: &Database,
+    provenance: &ScheduledPromptProvenance,
+) -> Option<String> {
     db.get_graph(&provenance.graph_id)
         .ok()
         .flatten()
@@ -110,7 +661,10 @@ fn hook_graph_name(db: &Database, provenance: &ScheduledPromptProvenance) -> Opt
 
 /// Name of the agent behind an agent-trigger delivery; `None` once it is
 /// gone. An agent's name is its id, so the id is what the user sees.
-fn trigger_agent_name(db: &Database, provenance: &ScheduledPromptProvenance) -> Option<String> {
+pub(crate) fn trigger_agent_name(
+    db: &Database,
+    provenance: &ScheduledPromptProvenance,
+) -> Option<String> {
     provenance
         .agent_id
         .as_deref()
@@ -177,7 +731,10 @@ fn display_name<'a>(resolved: Option<&'a str>, id: &'a str) -> &'a str {
         .unwrap_or_else(|| id.get(..8).unwrap_or(id))
 }
 
-fn hook_delivery_body(provenance: &ScheduledPromptProvenance, name: Option<&str>) -> String {
+pub(crate) fn hook_delivery_body(
+    provenance: &ScheduledPromptProvenance,
+    name: Option<&str>,
+) -> String {
     format!(
         "{} · {}: message delivered to this session",
         display_name(name, &provenance.graph_id),
@@ -185,7 +742,7 @@ fn hook_delivery_body(provenance: &ScheduledPromptProvenance, name: Option<&str>
     )
 }
 
-fn agent_trigger_delivery_body(
+pub(crate) fn agent_trigger_delivery_body(
     provenance: &ScheduledPromptProvenance,
     name: Option<&str>,
 ) -> String {
@@ -194,337 +751,4 @@ fn agent_trigger_delivery_body(
         display_name(name, provenance.agent_id.as_deref().unwrap_or("")),
         provenance.trigger.as_deref().unwrap_or("trigger")
     )
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use std::sync::Arc;
-    use std::time::{Duration, Instant};
-
-    use crate::db::scheduled_prompts::ScheduledPromptProvenance;
-    use crate::sessions::{SessionHub, SpawnRequest};
-    use tempfile::TempDir;
-
-    fn test_db() -> (Arc<Database>, TempDir) {
-        let dir = tempfile::tempdir().expect("tempdir");
-        let db = Database::new(&dir.path().join("test.db")).expect("test database");
-        (Arc::new(db), dir)
-    }
-
-    fn test_hub(db: &Arc<Database>) -> SessionHub {
-        SessionHub::with_broadcast_capacity(Arc::clone(db), "test-host".to_string(), 256)
-    }
-
-    fn agent_spawn(cli: &str) -> SpawnRequest {
-        SpawnRequest {
-            kind: SessionKind::Agent,
-            cli: cli.to_string(),
-            model: None,
-            workdir: "/tmp".to_string(),
-            name: None,
-            prompt: None,
-            interactive_args: None,
-            fallback_args: None,
-            model_flag: None,
-            id: None,
-            harness_conversation_id: None,
-            seed_id: None,
-            accent: None,
-            yolo: false,
-            preserve_args: false,
-        }
-    }
-
-    /// Poll the session's parsed screen until `needle` shows up, failing the
-    /// test if it never does.
-    fn wait_for_output(session: &crate::sessions::HubSession, needle: &str) -> String {
-        let deadline = Instant::now() + Duration::from_secs(10);
-        loop {
-            let contents = session.test_contents().unwrap_or_default();
-            if contents.contains(needle) {
-                return contents;
-            }
-            assert!(
-                Instant::now() < deadline,
-                "output never arrived: expected {needle:?} in {contents:?}"
-            );
-            std::thread::sleep(Duration::from_millis(50));
-        }
-    }
-
-    /// FR4: with no TUI client anywhere, the daemon delivers a due send to the
-    /// live session that owns the target id.
-    #[test]
-    fn due_send_is_delivered_to_a_live_session_without_a_tui() {
-        let (db, _dir) = test_db();
-        let hub = test_hub(&db);
-        // `cat` stands in for a chat CLI: whatever is written to its PTY comes
-        // back on the screen.
-        let session = hub.spawn(&agent_spawn("cat")).expect("spawn cat session");
-
-        db.insert_scheduled_prompt(
-            "ss-live",
-            "deliver me from the daemon",
-            &session.id,
-            Some("/tmp"),
-            chrono::Utc::now() - chrono::Duration::minutes(1),
-            None,
-            None,
-        )
-        .expect("insert scheduled send");
-
-        deliver_due_scheduled_prompts(&db, &hub);
-
-        wait_for_output(&session, "deliver me from the daemon");
-        assert!(
-            db.list_due_scheduled_prompts(chrono::Utc::now())
-                .expect("list due")
-                .is_empty(),
-            "a delivered send is consumed"
-        );
-        assert!(
-            db.list_failed_scheduled_prompts_for_workdir("/tmp")
-                .expect("list failed")
-                .is_empty(),
-            "a delivered send is never preserved as failed"
-        );
-        let _ = hub.kill(&session.id);
-    }
-
-    /// FR4: a send whose target is gone is preserved for recall, recorded as
-    /// the project's last prompt, and never silently dropped.
-    #[test]
-    fn due_send_to_a_dead_target_is_preserved_and_notified() {
-        let (db, _dir) = test_db();
-        let hub = test_hub(&db);
-        let workdir = "/tmp/scheduled-send-dead-target";
-
-        db.insert_scheduled_prompt(
-            "ss-dead",
-            "please recover me",
-            "session-that-no-longer-exists",
-            Some(workdir),
-            chrono::Utc::now() - chrono::Duration::minutes(1),
-            None,
-            None,
-        )
-        .expect("insert scheduled send");
-
-        deliver_due_scheduled_prompts(&db, &hub);
-
-        assert!(
-            db.list_due_scheduled_prompts(chrono::Utc::now())
-                .expect("list due")
-                .is_empty(),
-            "the send fired once, whether delivered or preserved"
-        );
-        let failed = db
-            .list_failed_scheduled_prompts_for_workdir(workdir)
-            .expect("list failed");
-        assert_eq!(failed.len(), 1);
-        assert_eq!(failed[0].prompt, "please recover me");
-        let last = db
-            .get_last_prompt_for_workdir(workdir)
-            .expect("query last prompt")
-            .expect("the dead target's prompt stays recallable");
-        assert_eq!(last.prompt_text, "please recover me");
-        assert!(last.builder_state.is_none());
-    }
-
-    /// A send targeting a session that exited is as dead as a missing one.
-    #[test]
-    fn due_send_to_an_exited_session_is_preserved() {
-        let (db, _dir) = test_db();
-        let hub = test_hub(&db);
-        let workdir = "/tmp/scheduled-send-exited";
-
-        db.insert_scheduled_prompt(
-            "ss-exited",
-            "nobody is listening",
-            "exited-session",
-            Some(workdir),
-            chrono::Utc::now() - chrono::Duration::minutes(1),
-            None,
-            None,
-        )
-        .expect("insert scheduled send");
-
-        deliver_due_scheduled_prompts(&db, &hub);
-
-        assert_eq!(
-            db.list_failed_scheduled_prompts_for_workdir(workdir)
-                .expect("list failed")
-                .len(),
-            1
-        );
-    }
-
-    #[test]
-    fn next_scheduled_prompt_at_is_the_earliest_fire_time() {
-        let (db, _dir) = test_db();
-        assert_eq!(db.next_scheduled_prompt_at().expect("query"), None);
-
-        let earlier = chrono::DateTime::from_timestamp(chrono::Utc::now().timestamp() + 300, 0)
-            .expect("whole-second timestamp");
-        let later = chrono::DateTime::from_timestamp(chrono::Utc::now().timestamp() + 1800, 0)
-            .expect("whole-second timestamp");
-        db.insert_scheduled_prompt("ss-later", "b", "sess", None, later, None, None)
-            .unwrap();
-        db.insert_scheduled_prompt("ss-earlier", "a", "sess", None, earlier, None, None)
-            .unwrap();
-
-        assert_eq!(db.next_scheduled_prompt_at().expect("query"), Some(earlier));
-    }
-
-    // ── notification text (moved from `tui::app::data`) ─────────────
-
-    #[test]
-    fn hook_delivery_body_names_the_graph() {
-        let prov = ScheduledPromptProvenance::hook("g-canopy", "on_completed");
-        assert_eq!(
-            hook_delivery_body(&prov, Some("canopy-next")),
-            "canopy-next · on_completed: message delivered to this session"
-        );
-    }
-
-    #[test]
-    fn hook_delivery_body_falls_back_to_short_id() {
-        let prov =
-            ScheduledPromptProvenance::hook("969ee102-0138-4054-95fd-2946ef237431", "on_completed");
-        assert_eq!(
-            hook_delivery_body(&prov, None),
-            "969ee102 · on_completed: message delivered to this session"
-        );
-    }
-
-    #[test]
-    fn agent_trigger_delivery_body_names_the_agent() {
-        let prov = ScheduledPromptProvenance::agent_trigger("nudger", "cron");
-        assert_eq!(
-            agent_trigger_delivery_body(&prov, Some("nudger")),
-            "nudger (cron): message delivered to this session"
-        );
-    }
-
-    #[test]
-    fn hook_delivery_names_an_existing_graph_from_the_db() {
-        use crate::domain::graphs::{Graph, GraphStatus};
-        let (db, _dir) = test_db();
-        db.insert_graph(&Graph {
-            archived: false,
-            paused_by_reconciliation: false,
-            allow_dirty_start: false,
-            infra_node_id: None,
-            id: "g-canopy-next".into(),
-            name: "canopy-next".into(),
-            description: None,
-            workdir: "/tmp".into(),
-            status: GraphStatus::Draft,
-            trigger: None,
-            created_at: chrono::Utc::now(),
-            started_at: None,
-            completed_at: None,
-            autorun_at: None,
-            auto_continue_at: None,
-            auto_continue_action: None,
-            active_run_queue_id: None,
-            hooks: std::collections::BTreeMap::new(),
-            require_spec_type: false,
-        })
-        .expect("insert graph");
-
-        let prov = ScheduledPromptProvenance::hook("g-canopy-next", "on_completed");
-        let name = hook_graph_name(&db, &prov);
-        assert_eq!(
-            hook_delivery_body(&prov, name.as_deref()),
-            "canopy-next · on_completed: message delivered to this session"
-        );
-
-        let unknown =
-            ScheduledPromptProvenance::hook("969ee102-0138-4054-95fd-2946ef237431", "on_completed");
-        assert_eq!(hook_graph_name(&db, &unknown), None);
-    }
-
-    #[test]
-    fn agent_trigger_delivery_names_an_existing_agent_from_the_db() {
-        use crate::domain::models::{Agent, AgentAction, Cli, Trigger};
-        let (db, _dir) = test_db();
-        db.upsert_agent(&Agent {
-            id: "nudger".into(),
-            prompt: "test".into(),
-            trigger: Some(Trigger::Cron {
-                schedule_expr: "0 9 * * *".into(),
-            }),
-            cli: Cli::new("claude"),
-            model: None,
-            effort: None,
-            working_dir: None,
-            enabled: true,
-            enable_at: None,
-            created_at: chrono::Utc::now(),
-            log_path: "/tmp/test.log".into(),
-            timeout_minutes: 15,
-            expires_at: None,
-            last_run_at: None,
-            last_run_ok: None,
-            last_triggered_at: None,
-            trigger_count: 0,
-            action: AgentAction::Headless,
-        })
-        .expect("insert agent");
-
-        let prov = ScheduledPromptProvenance::agent_trigger("nudger", "cron");
-        let name = trigger_agent_name(&db, &prov);
-        assert_eq!(
-            agent_trigger_delivery_body(&prov, name.as_deref()),
-            "nudger (cron): message delivered to this session"
-        );
-
-        let unknown = ScheduledPromptProvenance::agent_trigger(
-            "969ee102-0138-4054-95fd-2946ef237431",
-            "cron",
-        );
-        assert_eq!(trigger_agent_name(&db, &unknown), None);
-    }
-
-    #[test]
-    fn notify_hook_delivery_is_true_for_hook_and_agent_trigger_provenance() {
-        let (db, _dir) = test_db();
-        let send = |provenance: Option<ScheduledPromptProvenance>| ScheduledPrompt {
-            id: "ss".into(),
-            prompt: "test".into(),
-            target_session_id: "sess".into(),
-            workdir: None,
-            fire_at: chrono::Utc::now(),
-            created_at: chrono::Utc::now(),
-            builder_state: None,
-            provenance,
-        };
-
-        assert!(notify_hook_delivery(
-            &db,
-            &send(Some(ScheduledPromptProvenance::hook(
-                "graph-1",
-                "on_failed"
-            )))
-        ));
-        assert!(notify_hook_delivery(
-            &db,
-            &send(Some(ScheduledPromptProvenance::agent_trigger(
-                "nudger", "cron"
-            )))
-        ));
-        let other = ScheduledPromptProvenance {
-            kind: "other".into(),
-            graph_id: "graph-1".into(),
-            event: "on_failed".into(),
-            session_id: None,
-            agent_id: None,
-            trigger: None,
-            target_session_name: None,
-        };
-        assert!(!notify_hook_delivery(&db, &send(Some(other))));
-        assert!(!notify_hook_delivery(&db, &send(None)));
-    }
 }

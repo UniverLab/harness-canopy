@@ -335,6 +335,7 @@ mod tests {
             kind,
             round_robin_index: Some(0),
             commit_rights: false,
+            read_only: false,
             created_at: chrono::Utc::now(),
 
             crew_id: None,
@@ -615,6 +616,7 @@ mod tests {
             position: 0,
             platform: platform.to_string(),
             model: None,
+            model_ref: None,
             timeout_minutes: None,
             infra_retry_limit: None,
             infra_crash_max_seconds: None,
@@ -652,6 +654,7 @@ mod tests {
             "impl",
             None,
             &[crew_member("opencode-go"), crew_member("claude")],
+            &[],
         )
         .unwrap();
         // `claude` is available -> no block.

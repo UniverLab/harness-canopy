@@ -193,9 +193,7 @@ mod tests {
     }
 
     fn test_db() -> Database {
-        let tmp = tempfile::NamedTempFile::new().expect("create temp file");
-        let path = tmp.path().to_path_buf();
-        std::mem::forget(tmp);
+        let path = crate::test_support::temp_db_path();
         Database::new(&path).expect("create test db")
     }
 
@@ -290,11 +288,13 @@ mod tests {
                 position: 1,
                 platform: "ghost".to_string(),
                 model: None,
+                model_ref: None,
                 timeout_minutes: None,
                 infra_retry_limit: None,
                 infra_crash_max_seconds: None,
                 infra_backoff_seconds: None,
             }],
+            &[],
         )
         .unwrap();
         let mut config = CanopyConfig {
@@ -346,6 +346,7 @@ mod tests {
         };
         let db = test_db();
         db.insert_graph(&Graph {
+            trigger_prompt: None,
             id: "g1".to_string(),
             name: "refs-graph".to_string(),
             description: None,
@@ -365,9 +366,14 @@ mod tests {
             infra_node_id: None,
             allow_dirty_start: false,
             require_spec_type: false,
+            spec_review_mode: Default::default(),
+            enabled: true,
+            enable_at: None,
+            expires_at: None,
         })
         .unwrap();
         db.insert_graph_spec(&GraphSpec {
+            intent: None,
             id: "s1".to_string(),
             graph_id: Some("g1".to_string()),
             name: "refs-spec".to_string(),
@@ -389,6 +395,9 @@ mod tests {
             spec_type: None,
             spec_scope: None,
             spec_code: None,
+            review_state: crate::domain::graphs::SpecReviewState::Approved,
+            review_findings: None,
+            created_by_session: None,
         })
         .unwrap();
         db.insert_graph_node(&GraphNode {
@@ -416,6 +425,7 @@ mod tests {
         use crate::domain::graphs::{Graph, GraphHookEvent, GraphStatus};
         let db = test_db();
         let mut graph = Graph {
+            trigger_prompt: None,
             id: "g1".to_string(),
             name: "refs-graph".to_string(),
             description: None,
@@ -435,6 +445,10 @@ mod tests {
             infra_node_id: None,
             allow_dirty_start: false,
             require_spec_type: false,
+            spec_review_mode: Default::default(),
+            enabled: true,
+            enable_at: None,
+            expires_at: None,
         };
         graph.hooks.insert(
             GraphHookEvent::OnCompleted,
@@ -442,6 +456,7 @@ mod tests {
                 platform: Some("ghost".to_string()),
                 crew: None,
                 spec_ids: None,
+                raw: None,
                 model: None,
                 effort: None,
                 prompt: Some("done".to_string()),

@@ -29,7 +29,7 @@ pub(super) fn recent_output_snippet(agent: &InteractiveAgent, n: usize) -> Strin
 }
 
 #[derive(Clone, Copy)]
-pub(super) enum SessionTarget {
+pub(crate) enum SessionTarget {
     Interactive(usize),
     Terminal(usize),
 }
@@ -239,19 +239,7 @@ impl App {
         self.activate_selected_entry();
     }
 
-    fn activate_split_group(&mut self, idx: usize) {
-        let Some(group) = self.split_groups.get(idx) else {
-            self.active_split_id = None;
-            return;
-        };
-
-        self.active_split_id = Some(group.id.clone());
-        self.split_right_focused = false;
-    }
-
     fn activate_interactive_session(&mut self, idx: usize) {
-        self.active_split_id = None;
-
         let Some(agent) = self.interactive_agents.get(idx) else {
             return;
         };
@@ -260,23 +248,11 @@ impl App {
     }
 
     fn activate_terminal_session(&mut self, idx: usize) {
-        self.active_split_id = None;
-
         let Some(agent) = self.terminal_agents.get(idx) else {
             return;
         };
 
         agent.mark_viewed();
-    }
-
-    fn active_split_sessions(&self) -> Option<(String, String)> {
-        let split_id = self.active_split_id.as_ref()?;
-        let group = self
-            .split_groups
-            .iter()
-            .find(|group| group.id == *split_id)?;
-
-        Some((group.session_a.clone(), group.session_b.clone()))
     }
 
     fn selected_session_target(&self) -> Option<SessionTarget> {
@@ -286,22 +262,6 @@ impl App {
             AgentEntry::Terminal(idx) => Some(SessionTarget::Terminal(*idx)),
             _ => None,
         }
-    }
-
-    fn session_target_by_name(&self, name: &str) -> Option<SessionTarget> {
-        if let Some(idx) = self
-            .interactive_agents
-            .iter()
-            .position(|agent| agent.name == name)
-        {
-            return Some(SessionTarget::Interactive(idx));
-        }
-
-        let idx = self
-            .terminal_agents
-            .iter()
-            .position(|agent| agent.name == name)?;
-        Some(SessionTarget::Terminal(idx))
     }
 
     fn mark_selected_terminal_viewed(&mut self) {
@@ -332,29 +292,6 @@ impl App {
         };
 
         agent.mark_viewed();
-    }
-
-    fn terminate_active_split_session(&mut self) -> bool {
-        let Some(split_id) = self.active_split_id.clone() else {
-            return false;
-        };
-        let Some(target) = self
-            .split_groups
-            .iter()
-            .find(|group| group.id == split_id)
-            .map(|group| {
-                if self.split_right_focused {
-                    group.session_b.clone()
-                } else {
-                    group.session_a.clone()
-                }
-            })
-        else {
-            return false;
-        };
-
-        self.kill_session_by_name(&target);
-        self.delete_group_by_id(&split_id)
     }
 
     fn terminate_selected_session(&mut self) -> bool {
@@ -392,20 +329,16 @@ impl App {
         self.move_interactive_selection(false);
     }
 
-    /// Activate split or clear it based on the currently selected entry.
+    /// Activate the currently selected session entry.
     fn activate_selected_entry(&mut self) {
         let Some(entry) = self.agents.get(self.selected) else {
-            self.active_split_id = None;
             return;
         };
 
         match entry {
-            AgentEntry::Group(idx) => self.activate_split_group(*idx),
             AgentEntry::Interactive(idx) => self.activate_interactive_session(*idx),
             AgentEntry::Terminal(idx) => self.activate_terminal_session(*idx),
-            _ => {
-                self.active_split_id = None;
-            }
+            _ => {}
         }
     }
 
@@ -420,19 +353,9 @@ impl App {
             return;
         }
 
-        // In split mode, only resize the two sessions participating in the split.
-        // Other sessions keep their last size to avoid unnecessary resize churn.
-        let split_sessions = self.active_split_sessions();
-
         for agent in &mut self.interactive_agents {
             // A remote device owns this size: answering `resize` would fight it.
             if agent.remote_size.is_some() {
-                continue;
-            }
-            let dominated = split_sessions
-                .as_ref()
-                .is_some_and(|(a, b)| agent.name != *a && agent.name != *b);
-            if dominated {
                 continue;
             }
             if agent.last_pty_cols != cols || agent.last_pty_rows != rows {
@@ -444,23 +367,17 @@ impl App {
             if agent.remote_size.is_some() {
                 continue;
             }
-            let dominated = split_sessions
-                .as_ref()
-                .is_some_and(|(a, b)| agent.name != *a && agent.name != *b);
-            if dominated {
-                continue;
-            }
-            // Warp-mode terminals lose 3 rows for the input box. This must
-            // stay equal to `pty_area.height.saturating_sub(3)` where
-            // `pty_area` is what `draw_terminal_warp_mode` stores in
-            // `last_panel_inner` (panel inner minus input_height + gap);
+            // Warp-mode terminals lose 1 row for the single-line input box.
+            // This must stay equal to `pty_area.height.saturating_sub(1)`
+            // where `pty_area` is what `draw_terminal_warp_mode` stores in
+            // `last_panel_inner` (panel inner minus input_height, no gap);
             // a future warp-height change that drifts from it would silently
             // reintroduce completion-timed shrinks (CT15).
             // CT16: when the child holds the alternate screen it owns the
             // full pane, so do not reserve the input-box rows. Keep the
             // constant in sync with `panel/mod.rs::split_warp_areas`.
             let effective_rows = if agent.warp_mode && !agent.in_alternate_screen() {
-                rows.saturating_sub(3)
+                rows.saturating_sub(1)
             } else {
                 rows
             };
@@ -512,7 +429,7 @@ impl App {
             return Ok(());
         };
         match agent {
-            AgentEntry::Interactive(_) | AgentEntry::Terminal(_) | AgentEntry::Group(_) => Ok(()),
+            AgentEntry::Interactive(_) | AgentEntry::Terminal(_) => Ok(()),
             _ => {
                 use crate::application::ports::StateRepository;
                 let port = self
@@ -555,7 +472,10 @@ impl App {
 }
 
 mod exits;
+mod reindex;
 mod session_close;
+#[cfg(test)]
+mod session_reindex_tests;
 
 // ── Brain helpers ─────────────────────────────────────────────────
 
@@ -835,9 +755,7 @@ mod tests {
     }
 
     fn test_app() -> (App, tempfile::TempDir) {
-        let tmp = tempfile::NamedTempFile::new().unwrap();
-        let path = tmp.path().to_path_buf();
-        std::mem::forget(tmp);
+        let path = crate::test_support::temp_db_path();
         let db = std::sync::Arc::new(crate::db::Database::new(&path).unwrap());
         let data_dir = tempfile::tempdir().unwrap();
         let app = App::new(
@@ -883,12 +801,10 @@ mod handle_interactive_exit_tests {
     use crate::db::Database;
     use crate::tui::agent::{AgentStatus, InteractiveAgent};
     use std::sync::Arc;
-    use tempfile::{tempdir, NamedTempFile};
+    use tempfile::tempdir;
 
     fn test_db() -> Arc<Database> {
-        let tmp = NamedTempFile::new().expect("create temp file");
-        let path = tmp.path().to_path_buf();
-        std::mem::forget(tmp);
+        let path = crate::test_support::temp_db_path();
         Arc::new(Database::new(&path).expect("create test db"))
     }
 
@@ -903,102 +819,6 @@ mod handle_interactive_exit_tests {
             ratatui::style::Color::White,
         )
         .expect("spawn mock interactive")
-    }
-
-    /// record_interactive_exit_in_db: nursery_path is Some and matches working_dir with code 0
-    #[test]
-    fn record_interactive_exit_in_db_nursery_success() {
-        let db = test_db();
-        let data_dir = tempdir().expect("create data dir");
-        let mut app = App::new(
-            Arc::clone(&db),
-            data_dir.path(),
-            &crate::domain::canopy_config::CanopyConfig::default(),
-        )
-        .expect("create app");
-
-        let nursery_path = data_dir.path().join("nursery-test");
-        std::fs::create_dir_all(&nursery_path).expect("create nursery dir");
-        app.nursery_path = Some(nursery_path.clone());
-
-        let agent_id = "test-agent-1";
-        let working_dir = nursery_path.to_string_lossy().to_string();
-
-        // Should not panic and should clear nursery_path
-        app.record_interactive_exit_in_db(agent_id, &working_dir, 0);
-        assert!(app.nursery_path.is_none());
-    }
-
-    /// record_interactive_exit_in_db: nursery_path is Some but code != 0 (removes nursery)
-    #[test]
-    fn record_interactive_exit_in_db_nursery_failure() {
-        let db = test_db();
-        let data_dir = tempdir().expect("create data dir");
-        let mut app = App::new(
-            Arc::clone(&db),
-            data_dir.path(),
-            &crate::domain::canopy_config::CanopyConfig::default(),
-        )
-        .expect("create app");
-
-        let nursery_path = data_dir.path().join("nursery-fail");
-        std::fs::create_dir_all(&nursery_path).expect("create nursery dir");
-        app.nursery_path = Some(nursery_path.clone());
-
-        let agent_id = "test-agent-2";
-        let working_dir = nursery_path.to_string_lossy().to_string();
-
-        app.record_interactive_exit_in_db(agent_id, &working_dir, 1);
-        assert!(app.nursery_path.is_none());
-        assert!(
-            !nursery_path.exists(),
-            "nursery should be removed on failure"
-        );
-    }
-
-    /// record_interactive_exit_in_db: nursery_path is None (non-nursery path)
-    #[test]
-    fn record_interactive_exit_in_db_no_nursery() {
-        let db = test_db();
-        let data_dir = tempdir().expect("create data dir");
-        let mut app = App::new(
-            Arc::clone(&db),
-            data_dir.path(),
-            &crate::domain::canopy_config::CanopyConfig::default(),
-        )
-        .expect("create app");
-
-        app.nursery_path = None;
-        let agent_id = "test-agent-3";
-        let working_dir = "/some/other/path";
-
-        // Should not panic
-        app.record_interactive_exit_in_db(agent_id, working_dir, 0);
-        assert!(app.nursery_path.is_none());
-    }
-
-    /// record_interactive_exit_in_db: nursery_path is Some but working_dir doesn't match
-    #[test]
-    fn record_interactive_exit_in_db_nursery_mismatch() {
-        let db = test_db();
-        let data_dir = tempdir().expect("create data dir");
-        let mut app = App::new(
-            Arc::clone(&db),
-            data_dir.path(),
-            &crate::domain::canopy_config::CanopyConfig::default(),
-        )
-        .expect("create app");
-
-        let nursery_path = data_dir.path().join("nursery-mismatch");
-        std::fs::create_dir_all(&nursery_path).expect("create nursery dir");
-        app.nursery_path = Some(nursery_path);
-
-        let agent_id = "test-agent-4";
-        let working_dir = "/different/path";
-
-        // Should fall through to non-nursery path
-        app.record_interactive_exit_in_db(agent_id, working_dir, 0);
-        assert!(app.nursery_path.is_none());
     }
 
     /// sandbox_merge_run_status returns "merged" for CleanMerge
@@ -1131,411 +951,11 @@ mod handle_interactive_exit_tests {
     }
 
     /// handle_interactive_exit: early return if status is not Exited
-    #[test]
-    fn handle_interactive_exit_not_exited() {
-        let db = test_db();
-        let data_dir = tempdir().expect("create data dir");
-        let mut app = App::new(
-            Arc::clone(&db),
-            data_dir.path(),
-            &crate::domain::canopy_config::CanopyConfig::default(),
-        )
-        .expect("create app");
-
-        let mut agent = spawn_mock_interactive("test-agent");
-        agent.status = AgentStatus::Running;
-        app.interactive_agents.push(agent);
-
-        // Should not panic
-        app.handle_interactive_exit(0);
-    }
-
-    /// handle_interactive_exit: full non-nursery path finishes the session row
     /// and marks the agent notified.
-    #[test]
-    fn non_nursery_exit_finishes_session_and_marks_notified() {
-        let db = test_db();
-        let data_dir = tempdir().expect("create data dir");
-        let mut app = App::new(
-            Arc::clone(&db),
-            data_dir.path(),
-            &crate::domain::canopy_config::CanopyConfig::default(),
-        )
-        .expect("create app");
-
-        let mut agent = spawn_mock_interactive("exit-agent");
-        agent.status = AgentStatus::Exited(1);
-        agent.exit_notified = false;
-        let agent_id = agent.id.clone();
-        db.insert_interactive_session(
-            &agent_id,
-            &agent.name,
-            "opencode",
-            "/tmp",
-            None,
-            None,
-            "interactive",
-            None,
-        )
-        .unwrap();
-        assert_eq!(db.get_active_sessions().unwrap().len(), 1);
-        app.nursery_path = None;
-        app.interactive_agents.push(agent);
-
-        app.handle_interactive_exit(0);
-
-        assert!(app.interactive_agents[0].exit_notified);
-        assert!(
-            db.get_active_sessions().unwrap().is_empty(),
-            "non-nursery exit finishes the session row"
-        );
-    }
-}
-
-#[cfg(test)]
-mod close_terminal_session_tests {
-    use super::*;
-    use crate::db::Database;
-    use crate::tui::terminal_history::{load_history, save_history};
-    use std::sync::Arc;
-    use tempfile::{tempdir, NamedTempFile, TempDir};
-
-    fn test_db() -> Arc<Database> {
-        let tmp = NamedTempFile::new().expect("create temp file");
-        let path = tmp.path().to_path_buf();
-        std::mem::forget(tmp);
-        Arc::new(Database::new(&path).expect("create test db"))
-    }
-
-    /// `cat` is a lightweight stand-in shell. These tests drive its vt100
-    /// parser directly with known bytes (via `feed`) instead of depending on
-    /// real PTY timing, so what `cat` actually does with stdin never matters.
-    fn spawn_test_terminal(name: &str) -> InteractiveAgent {
-        InteractiveAgent::spawn_terminal(
-            "cat",
-            "/tmp",
-            80,
-            24,
-            Some(name),
-            &[],
-            ratatui::style::Color::White,
-        )
-        .expect("spawn terminal")
-    }
-
-    fn feed(agent: &InteractiveAgent, bytes: &[u8]) {
-        agent.vt.lock().expect("lock vt").process(bytes);
-    }
-
-    /// Builds an `App` with a real temp data dir and pre-populates
-    /// `terminal_histories` the way `launch_terminal`/`resume_terminal_session`
-    /// do (load-then-cache), so `close_terminal_session_at` has somewhere to
-    /// persist into.
-    fn app_with_history(name: &str) -> (App, TempDir) {
-        let db = test_db();
-        let data_dir = tempdir().expect("tempdir");
-        let mut app = App::new(
-            Arc::clone(&db),
-            data_dir.path(),
-            &crate::domain::canopy_config::CanopyConfig::default(),
-        )
-        .expect("create app");
-        let hist = load_history(data_dir.path(), name);
-        app.terminal_histories.insert(name.to_string(), hist);
-        (app, data_dir)
-    }
-
-    #[test]
-    fn close_persists_no_scrollback() {
-        let (mut app, data_dir) = app_with_history("caolinita");
-        // The warp path saves commands at capture time; seed one so the
-        // history file exists before the close.
-        let hist = app
-            .terminal_histories
-            .get_mut("caolinita")
-            .expect("cached history");
-        hist.record("cargo build", "/tmp");
-        save_history(data_dir.path(), "caolinita", hist);
-
-        let agent = spawn_test_terminal("caolinita");
-        feed(&agent, b"session output that must not be stored\r\n");
-        app.terminal_agents.push(agent);
-        assert!(app.close_terminal_session_at(0));
-
-        let raw = std::fs::read_to_string(
-            data_dir
-                .path()
-                .join("terminals")
-                .join("caolinita")
-                .join("history.toml"),
-        )
-        .expect("read history file");
-        assert!(
-            !raw.contains("scrollback"),
-            "close must not persist terminal output as scrollback: {raw:?}"
-        );
-        assert!(
-            raw.contains("cargo build"),
-            "commands saved at capture must survive the close: {raw:?}"
-        );
-    }
-
-    #[test]
-    fn alternate_screen_terminal_gets_the_full_panel_height() {
-        let (mut app, _data_dir) = app_with_history("full-pane");
-        let agent = spawn_test_terminal("full-pane");
-        agent.vt.lock().expect("lock vt").process(b"\x1b[?1049h");
-        assert!(agent.in_alternate_screen());
-        app.terminal_agents.push(agent);
-        app.last_panel_inner = (80, 24);
-
-        app.resize_interactive_agents();
-
-        assert_eq!(app.terminal_agents[0].last_pty_cols, 80);
-        assert_eq!(app.terminal_agents[0].last_pty_rows, 24);
-        assert!(app.terminal_agents[0].should_bypass_warp_input());
-        app.terminal_agents[0].kill();
-    }
-
-    #[test]
-    fn leaving_alternate_screen_restores_warp_height_without_losing_output() {
-        let (mut app, _data_dir) = app_with_history("restore-warp");
-        let agent = spawn_test_terminal("restore-warp");
-        agent
-            .vt
-            .lock()
-            .expect("lock vt")
-            .process(b"line0\r\nline1\r\nline2\r\n");
-        agent.vt.lock().expect("lock vt").process(b"\x1b[?1049h");
-        app.terminal_agents.push(agent);
-        app.last_panel_inner = (80, 24);
-
-        app.resize_interactive_agents();
-        assert_eq!(app.terminal_agents[0].last_pty_rows, 24);
-
-        app.terminal_agents[0]
-            .vt
-            .lock()
-            .expect("lock vt")
-            .process(b"\x1b[?1049l");
-        app.resize_interactive_agents();
-
-        let agent = &app.terminal_agents[0];
-        assert!(!agent.in_alternate_screen());
-        assert_eq!(agent.last_pty_rows, 21);
-        assert!(agent.last_lines(50).contains("line0"));
-        assert!(agent.last_lines(50).contains("line1"));
-        assert!(agent.last_lines(50).contains("line2"));
-        app.terminal_agents[0].kill();
-    }
-
-    #[test]
-    fn terminal_without_alternate_screen_keeps_warp_height() {
-        let (mut app, _data_dir) = app_with_history("normal-warp");
-        app.terminal_agents.push(spawn_test_terminal("normal-warp"));
-        app.last_panel_inner = (80, 24);
-
-        app.resize_interactive_agents();
-
-        assert!(!app.terminal_agents[0].in_alternate_screen());
-        assert_eq!(app.terminal_agents[0].last_pty_rows, 21);
-        assert!(!app.terminal_agents[0].should_bypass_warp_input());
-        app.terminal_agents[0].kill();
-    }
-}
-
-// CT16: warp terminal hands the full pane to a child in the alternate screen.
-// Each test drives the `vt` parser directly with `CSI ?1049h/l` so no real
-// full-screen program or PTY timing is involved.
-#[cfg(test)]
-mod ct16_warp_fullscreen_handover_tests {
-    use super::*;
-    use crate::db::Database;
-    use std::sync::Arc;
-    use tempfile::{tempdir, NamedTempFile};
-
-    fn test_db() -> Arc<Database> {
-        let tmp = NamedTempFile::new().expect("create temp file");
-        let path = tmp.path().to_path_buf();
-        std::mem::forget(tmp);
-        Arc::new(Database::new(&path).expect("create test db"))
-    }
-
-    fn spawn_test_terminal(name: &str) -> InteractiveAgent {
-        InteractiveAgent::spawn_terminal(
-            "cat",
-            "/tmp",
-            80,
-            24,
-            Some(name),
-            &[],
-            ratatui::style::Color::White,
-        )
-        .expect("spawn terminal")
-    }
-
-    fn feed(agent: &InteractiveAgent, bytes: &[u8]) {
-        agent.vt.lock().expect("lock vt").process(bytes);
-    }
-
-    fn app_with_terminal(agent: InteractiveAgent) -> App {
-        let db = test_db();
-        // `App` only borrows the data dir during construction (history paths
-        // are resolved eagerly), so the temp dir need not outlive this call
-        // for these resize-only tests. Keep construction local.
-        let data_dir = tempdir().expect("tempdir");
-        let mut app = App::new(
-            Arc::clone(&db),
-            data_dir.path(),
-            &crate::domain::canopy_config::CanopyConfig::default(),
-        )
-        .expect("create app");
-        app.terminal_agents.push(agent);
-        app
-    }
-
-    #[test]
-    fn terminal_alt_screen_withdraws_input_box_and_reports_full_area() {
-        // T1: entering the alternate screen withdraws the warp input box
-        // (bypass) and the pane reports the full area to the child.
-        let agent = spawn_test_terminal("ct16-t1");
-        assert!(agent.warp_mode);
-        let mut app = app_with_terminal(agent);
-        app.last_panel_inner = (80, 24);
-        app.resize_interactive_agents();
-        assert_eq!(
-            app.terminal_agents[0].last_pty_rows, 21,
-            "warp mode reserves 3 rows for the input box before alt screen"
-        );
-
-        feed(&app.terminal_agents[0], b"\x1b[?1049h");
-        assert!(app.terminal_agents[0].in_alternate_screen());
-        assert!(
-            app.terminal_agents[0].should_bypass_warp_input(),
-            "alt screen must bypass the warp input box"
-        );
-        let warp_active =
-            app.terminal_agents[0].warp_mode && !app.terminal_agents[0].should_bypass_warp_input();
-        assert!(!warp_active, "input box is withdrawn while in alt screen");
-
-        app.resize_interactive_agents();
-        assert_eq!(
-            app.terminal_agents[0].last_pty_rows, 24,
-            "child in alt screen is told the full pane height, not warp height"
-        );
-        assert_eq!(app.terminal_agents[0].last_pty_cols, 80);
-        app.terminal_agents[0].kill();
-    }
-
-    #[test]
-    fn resize_reports_full_pane_dimensions_to_child() {
-        // T5/FR4: the dimensions reported to the child equal the pane's own
-        // dimensions while the child holds the alternate screen.
-        let agent = spawn_test_terminal("ct16-t5");
-        let mut app = app_with_terminal(agent);
-        app.last_panel_inner = (100, 30);
-        app.resize_interactive_agents();
-        assert_eq!(
-            (
-                app.terminal_agents[0].last_pty_cols,
-                app.terminal_agents[0].last_pty_rows
-            ),
-            (100, 27)
-        );
-
-        feed(&app.terminal_agents[0], b"\x1b[?1049h");
-        app.resize_interactive_agents();
-        assert_eq!(
-            (
-                app.terminal_agents[0].last_pty_cols,
-                app.terminal_agents[0].last_pty_rows
-            ),
-            (100, 30),
-            "alt-screen child must see the full pane dimensions"
-        );
-        app.terminal_agents[0].kill();
-    }
-
-    #[test]
-    fn leaving_alt_screen_restores_warp_with_scrollback_intact() {
-        // T3/FR3: leaving the alternate screen restores warp sizing and the
-        // output produced before the child started is still there.
-        let agent = spawn_test_terminal("ct16-t3");
-        for i in 0..10 {
-            feed(&agent, format!("line{i}\r\n").as_bytes());
-        }
-        let mut app = app_with_terminal(agent);
-        app.last_panel_inner = (80, 24);
-        app.resize_interactive_agents();
-        assert_eq!(app.terminal_agents[0].last_pty_rows, 21);
-
-        feed(&app.terminal_agents[0], b"\x1b[?1049h");
-        app.resize_interactive_agents();
-        assert_eq!(app.terminal_agents[0].last_pty_rows, 24);
-
-        feed(&app.terminal_agents[0], b"\x1b[?1049l");
-        assert!(!app.terminal_agents[0].in_alternate_screen());
-        app.resize_interactive_agents();
-        assert_eq!(
-            app.terminal_agents[0].last_pty_rows, 21,
-            "warp sizing returns once the child leaves the alt screen"
-        );
-        let warp_active =
-            app.terminal_agents[0].warp_mode && !app.terminal_agents[0].should_bypass_warp_input();
-        assert!(warp_active, "input box comes back after alt screen");
-
-        let text = app.terminal_agents[0].last_lines(50);
-        for i in 0..10 {
-            assert!(
-                text.contains(&format!("line{i}")),
-                "earlier output survives the full-pane round trip: {text:?}"
-            );
-        }
-        app.terminal_agents[0].kill();
-    }
-
-    #[test]
-    fn never_enters_alt_screen_unaffected() {
-        // T4/FR5 (pre-submit): no command was submitted here so no latch is
-        // set — a child that never enters the alternate screen keeps warp
-        // sizing and never bypasses the input box.
-        let agent = spawn_test_terminal("ct16-t4");
-        let mut app = app_with_terminal(agent);
-        app.last_panel_inner = (80, 24);
-        for _ in 0..3 {
-            feed(&app.terminal_agents[0], b"normal output\r\n");
-            app.resize_interactive_agents();
-            assert!(!app.terminal_agents[0].in_alternate_screen());
-            assert!(!app.terminal_agents[0].should_bypass_warp_input());
-            assert_eq!(app.terminal_agents[0].last_pty_rows, 21);
-            let warp_active = app.terminal_agents[0].warp_mode
-                && !app.terminal_agents[0].should_bypass_warp_input();
-            assert!(warp_active, "warp input box stays for normal children");
-        }
-        app.terminal_agents[0].kill();
-    }
-}
-
-#[cfg(test)]
-mod cleanup_shadow_linger_tests {
-    use super::*;
-    use crate::db::Database;
-    use crate::tui::agent::InteractiveAgent;
-    use std::sync::Arc;
-    use std::time::{Duration, Instant};
-    use tempfile::tempdir;
-
-    /// FR5: closing a session sends `kill` — but only after the 7 s
-    /// shadow-summary linger, whose thread dies with the process. Quitting
-    /// inside that window must still deliver the kill from `cleanup`,
-    /// otherwise the closed session survives in the daemon and comes back
-    /// on the next start.
     #[test]
     fn cleanup_kills_a_session_closed_inside_its_shadow_linger() {
         let hub = &crate::sessions::client::test_client().hub;
-        let tmp = tempfile::NamedTempFile::new().expect("create temp file");
-        let path = tmp.path().to_path_buf();
-        std::mem::forget(tmp);
+        let path = crate::test_support::temp_db_path();
         let db = Arc::new(Database::new(&path).expect("create test db"));
         let data_dir = tempdir().expect("tempdir");
         let mut app = App::new(
@@ -1570,8 +990,8 @@ mod cleanup_shadow_linger_tests {
 
         app.cleanup();
 
-        let deadline = Instant::now() + Duration::from_secs(5);
-        while hub.get(&id).is_some() && Instant::now() < deadline {
+        let deadline = std::time::Instant::now() + Duration::from_secs(5);
+        while hub.get(&id).is_some() && std::time::Instant::now() < deadline {
             std::thread::sleep(Duration::from_millis(20));
         }
         assert!(

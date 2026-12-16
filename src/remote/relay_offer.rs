@@ -10,6 +10,7 @@ use std::sync::Arc;
 use serde_json::Value;
 
 use super::connection::{self, PeerSession};
+use super::guest::{GuestOffer, GuestVerify};
 use super::peer;
 use super::relay::{RelayRuntime, SignalTx};
 use super::signaling::{self, Refusal};
@@ -64,12 +65,18 @@ impl RelayRuntime {
         let devices = self.devices.clone();
         let peers = self.peers.clone();
         let connections = self.connections.clone();
+        // Read fresh per offer so a setting change applies to the next
+        // connection; moved into the spawn below.
+        let stun_fallback = crate::domain::canopy_config::CanopyConfig::load(&self.data_dir)
+            .remote
+            .stun_fallback;
         let relay_url = self.relay_url.clone();
         let bearer = self.bearer.clone();
         let signal = signal.clone();
         let from = from.to_string();
         tokio::spawn(async move {
-            let servers = peer::fetch_ice_servers_or_fallback(&relay_url, &bearer).await;
+            let servers =
+                peer::fetch_ice_servers_or_fallback(&relay_url, &bearer, &stun_fallback).await;
             let answered = peer::Peer::answer_offer(servers, &offer.sdp).await;
             let Ok((sdp, peer)) = answered else {
                 peers.remove(&device_id, &token);
@@ -99,22 +106,41 @@ impl RelayRuntime {
     }
 
     /// Verify a guest offer, refuse it, or build the answer off the socket
-    /// loop. The guest path needs no device row and no replay registry
-    /// (there is no signature to key on): injected identity plus a live
-    /// grant. The peer is keyed `guest-{uid}` and skips the `last_seen`
-    /// touch, which belongs to the device registry.
+    /// loop. The guest path needs no device row: relay-attested identity
+    /// plus a live grant, and — for a login with a registered key — a
+    /// signature over the offer checked against the replay registry. A
+    /// keyless login is refused unless the offer redeems a live invite with
+    /// a valid binding proof. The peer is keyed `guest-{uid}` and skips the
+    /// `last_seen` touch, which belongs to the device registry. A refused
+    /// offer burns nothing; an accepted redeeming offer binds the guest's
+    /// key first and then burns the invite, in this same step.
     pub(crate) fn start_guest_offer(&self, body: &Value, now: i64, from: &str, signal: &SignalTx) {
-        let offer = match self
-            .guests
-            .verify_guest_offer(&self.db, &self.github_login, body, from)
-        {
+        let host_id = self.host.host_id();
+        let mut seen = self
+            .seen_offers
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        let offer = match self.guests.verify_guest_offer(
+            &self.db,
+            &self.github_login,
+            body,
+            from,
+            GuestVerify {
+                host_id: &host_id,
+                now,
+                seen: &mut seen,
+            },
+        ) {
             Ok(offer) => offer,
             Err(refusal) => {
                 let _ = signal.send((from.to_string(), signaling::connect_fail(refusal)));
                 return;
             }
         };
-        // The first accepted offer redeems the invite: single-use from here.
+        drop(seen);
+        // The accepted offer binds first and redeems second: a refused
+        // offer above never reached this step, so refusals burn nothing.
+        self.register_guest_key(&host_id, &offer, body, now);
         let _ = self.db.consume_invites_for_uid(offer.uid, now);
         let Some(sessions) = self.sessions.clone() else {
             let _ = signal.send((from.to_string(), signaling::connect_fail(Refusal::Busy)));
@@ -123,10 +149,17 @@ impl RelayRuntime {
         let guest_key = format!("guest-{}", offer.uid);
         let token = self.connections.register(&guest_key);
         let (control_tx, control_rx) = tokio::sync::mpsc::unbounded_channel();
-        if !self
-            .peers
-            .register(&guest_key, from, Arc::clone(&token), control_tx)
-        {
+        if !self.peers.register_guest(
+            &guest_key,
+            from,
+            Arc::clone(&token),
+            control_tx,
+            connection::GuestMeta {
+                login: offer.login.clone(),
+                grant: offer.grant.clone(),
+                upload: offer.upload,
+            },
+        ) {
             self.connections.release(&guest_key, &token);
             let _ = signal.send((from.to_string(), signaling::connect_fail(Refusal::Busy)));
             return;
@@ -134,12 +167,18 @@ impl RelayRuntime {
         let host = Arc::clone(&self.host);
         let peers = self.peers.clone();
         let connections = self.connections.clone();
+        // Read fresh per offer so a setting change applies to the next
+        // connection; moved into the spawn below.
+        let stun_fallback = crate::domain::canopy_config::CanopyConfig::load(&self.data_dir)
+            .remote
+            .stun_fallback;
         let relay_url = self.relay_url.clone();
         let bearer = self.bearer.clone();
         let signal = signal.clone();
         let from = from.to_string();
         tokio::spawn(async move {
-            let servers = peer::fetch_ice_servers_or_fallback(&relay_url, &bearer).await;
+            let servers =
+                peer::fetch_ice_servers_or_fallback(&relay_url, &bearer, &stun_fallback).await;
             let answered = peer::Peer::answer_offer(servers, &offer.sdp).await;
             let Ok((sdp, peer)) = answered else {
                 peers.remove(&guest_key, &token);
@@ -166,5 +205,40 @@ impl RelayRuntime {
                 max_frame: connection::peer_frame_cap(&offer.sdp),
             });
         });
+    }
+
+    /// Bind the guest's key on its redeeming offer only: when the login has
+    /// no key yet and the body carries a `pubkey` whose binding MAC verifies
+    /// against a live invite's secret and whose proof of possession
+    /// verifies, store it. A `pubkey` without a valid `bind` binds nothing.
+    /// A registered key is never overwritten; any other `pubkey` field is
+    /// ignored. Failures log the login only, never the secret, the MAC, the
+    /// signature or the key.
+    fn register_guest_key(&self, host_id: &str, offer: &GuestOffer, body: &Value, now: i64) {
+        let keyed = self
+            .db
+            .get_trust(&offer.login)
+            .ok()
+            .flatten()
+            .is_some_and(|profile| profile.guest_pubkey.is_some());
+        if keyed {
+            return;
+        }
+        let Some(pubkey) = body.get("pubkey").and_then(Value::as_str) else {
+            return;
+        };
+        if !super::guest_bind::redeeming_proof_ok(
+            &self.db,
+            host_id,
+            &offer.login,
+            offer.uid,
+            body,
+            now,
+        ) {
+            return;
+        }
+        if self.db.set_guest_pubkey(&offer.login, pubkey).is_ok() {
+            tracing::info!("remote: guest key registered for {}", offer.login);
+        }
     }
 }

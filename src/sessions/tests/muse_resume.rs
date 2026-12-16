@@ -373,6 +373,118 @@ fn output_tail_returns_the_newest_text_capped() {
     );
 }
 
+// ── exit detail: head plus omission plus tail ────────────────
+
+#[test]
+fn failing_detail_keeps_the_head_names_the_error_and_stays_capped() {
+    use crate::sessions::hub_command::format_exit_detail;
+    let lines: Vec<String> = (1..=60).map(|i| format!("line {i:02}")).collect();
+    let full = lines.join("\n");
+
+    let detail = format_exit_detail(&full);
+
+    let detail_lines: Vec<&str> = detail.lines().collect();
+    for i in 1..=10 {
+        assert!(
+            detail_lines
+                .iter()
+                .any(|line| *line == format!("line {i:02}")),
+            "the first 10 lines survive: {detail:?}"
+        );
+    }
+    for i in 41..=60 {
+        assert!(
+            detail_lines
+                .iter()
+                .any(|line| *line == format!("line {i:02}")),
+            "the last 20 lines survive: {detail:?}"
+        );
+    }
+    assert!(
+        detail.contains("[... 30 lines omitted ...]"),
+        "the omission line names the dropped count: {detail:?}"
+    );
+    assert!(
+        detail.len() <= super::super::hub::EXIT_DETAIL_MAX_BYTES,
+        "the detail stays capped: {} bytes",
+        detail.len()
+    );
+}
+
+#[test]
+fn short_failing_output_stays_whole_with_no_omission_line() {
+    use crate::sessions::hub_command::format_exit_detail;
+    let full = "error: the argument '--yolo' cannot be used multiple times\nusage: muse [OPTIONS]";
+
+    let detail = format_exit_detail(full);
+
+    assert_eq!(detail, full);
+    assert!(
+        !detail.contains("omitted"),
+        "short output keeps no omission line: {detail:?}"
+    );
+}
+
+#[test]
+fn long_single_lines_still_cap_at_bytes_with_the_head_surviving() {
+    use crate::sessions::hub_command::format_exit_detail;
+    let full = format!("{}\n{}", "e".repeat(3000), "tail-line");
+
+    let detail = format_exit_detail(&full);
+
+    assert!(
+        detail.starts_with('e'),
+        "the head — the error line — survives: {detail:?}"
+    );
+    assert!(
+        !detail.contains("tail-line"),
+        "capping cuts the tail, never the head: {detail:?}"
+    );
+    assert!(
+        detail.len() <= super::super::hub::EXIT_DETAIL_MAX_BYTES,
+        "the detail stays capped: {} bytes",
+        detail.len()
+    );
+}
+
+#[test]
+fn capped_long_output_keeps_the_whole_head_and_the_omission_line() {
+    use crate::sessions::hub_command::format_exit_detail;
+    let lines: Vec<String> = (1..=60)
+        .map(|i| format!("line {i:02} {}", "x".repeat(100)))
+        .collect();
+    let full = lines.join("\n");
+    assert!(
+        full.len() > super::super::hub::EXIT_DETAIL_MAX_BYTES,
+        "the fixture must actually exceed the byte cap"
+    );
+
+    let detail = format_exit_detail(&full);
+
+    let detail_lines: Vec<&str> = detail.lines().collect();
+    for i in 1..=10 {
+        assert!(
+            detail_lines
+                .iter()
+                .any(|line| line.starts_with(&format!("line {i:02} "))),
+            "every head line survives the byte cap: {detail:?}"
+        );
+    }
+    assert!(
+        detail.contains("[... 30 lines omitted ...]"),
+        "the omission line survives the byte cap: {detail:?}"
+    );
+    assert!(
+        detail_lines.iter().any(|line| line.starts_with("line 60 ")),
+        "the newest tail line survives the byte cap: {detail:?}"
+    );
+    assert!(
+        detail.len() <= super::super::hub::EXIT_DETAIL_MAX_BYTES,
+        "the detail stays capped: {} bytes",
+        detail.len()
+    );
+}
+
 // ── kill clears, natural failures record ─────────────────────────
 
 #[test]
@@ -437,7 +549,7 @@ fn hub_spawn_command_never_carries_a_session_id_flag() {
     req.interactive_args = Some("--provider echo resume uuid-aaa".to_string());
     req.harness_conversation_id = Some("uuid-aaa".to_string());
 
-    let (_, args) = build_spawn_command(&req, "sess-1", "one");
+    let (_, args, _) = build_spawn_command(&req, "sess-1", "one");
     let args = args.expect("agent args");
     assert!(
         !args.contains("session-id") && !args.contains("session_id"),
@@ -650,6 +762,20 @@ fn poll_until(timeout: Duration, mut done: impl FnMut() -> bool) -> bool {
     done()
 }
 
+fn wait_for_argv_lines(
+    scratch: &ScratchMuse,
+    timeout: Duration,
+    expected: impl Fn(&[String]) -> bool,
+) -> Vec<String> {
+    let mut lines = Vec::new();
+    let found = poll_until(timeout, || {
+        lines = scratch.argv_lines();
+        expected(&lines)
+    });
+    assert!(found, "timed out waiting for muse argv lines: {lines:?}");
+    lines
+}
+
 /// A canopy data dir whose config carries the muse resume machinery.
 fn write_muse_config(data_dir: &std::path::Path) {
     std::fs::write(
@@ -742,12 +868,17 @@ fn real_muse_restart_resumes_each_session_by_its_own_id() {
     );
     insert_muse_row(&db, "s1", "one", &scratch.work_str(), Some(&id_a));
     insert_muse_row(&db, "s2", "two", &scratch.work_str(), Some(&id_b));
+    let resume_needles = [format!("resume {id_a}"), format!("resume {id_b}")];
 
     // First restart.
     let hub = test_hub(&db);
     reconcile_at_startup(&hub, db_dir.path());
 
-    let lines = scratch.argv_lines();
+    let lines = wait_for_argv_lines(&scratch, Duration::from_secs(10), |lines| {
+        resume_needles
+            .iter()
+            .all(|needle| lines.iter().any(|line| line.contains(needle)))
+    });
     assert!(
         lines
             .iter()
@@ -806,7 +937,11 @@ fn real_muse_restart_resumes_each_session_by_its_own_id() {
     let hub = test_hub(&db);
     reconcile_at_startup(&hub, db_dir.path());
 
-    let lines = scratch.argv_lines();
+    let lines = wait_for_argv_lines(&scratch, Duration::from_secs(10), |lines| {
+        resume_needles
+            .iter()
+            .all(|needle| lines.iter().filter(|line| line.contains(needle)).count() == 2)
+    });
     for id in [&id_a, &id_b] {
         let relaunches = lines
             .iter()
@@ -846,8 +981,15 @@ fn real_muse_last_fallback_resumes_at_most_one_idless_session() {
 
     let hub = test_hub(&db);
     reconcile_at_startup(&hub, db_dir.path());
+    assert_eq!(
+        hub.list().len(),
+        1,
+        "only one id-less session may take the shared fallback"
+    );
 
-    let lines = scratch.argv_lines();
+    let lines = wait_for_argv_lines(&scratch, Duration::from_secs(10), |lines| {
+        lines.iter().any(|line| line.contains("resume --last"))
+    });
     assert_eq!(
         lines.len(),
         1,
@@ -952,7 +1094,11 @@ fn real_muse_interactive_spawn_records_its_conversation_id() {
     let hub = test_hub(&db);
     reconcile_at_startup(&hub, db_dir.path());
 
-    let lines = scratch.argv_lines();
+    let lines = wait_for_argv_lines(&scratch, Duration::from_secs(10), |lines| {
+        lines
+            .iter()
+            .any(|line| line.contains(&format!("resume {recorded}")))
+    });
     assert!(
         lines
             .iter()
@@ -1122,7 +1268,7 @@ fn real_muse_cmd_without_fallback_resumes_every_idless_session() {
             "{id} stays active"
         );
     }
-    let lines = scratch.argv_lines();
+    let lines = wait_for_argv_lines(&scratch, Duration::from_secs(10), |lines| lines.len() == 2);
     assert_eq!(lines.len(), 2, "both sessions spawn: {lines:?}");
     assert!(
         lines.iter().all(|line| !line.contains("resume")),
@@ -1148,7 +1294,11 @@ fn real_muse_failed_resume_records_error_with_tail() {
     let hub = test_hub(&db);
     reconcile_at_startup(&hub, db_dir.path());
 
-    let lines = scratch.argv_lines();
+    let lines = wait_for_argv_lines(&scratch, Duration::from_secs(10), |lines| {
+        lines
+            .iter()
+            .any(|line| line.contains(&format!("resume {bogus}")))
+    });
     assert!(
         lines
             .iter()

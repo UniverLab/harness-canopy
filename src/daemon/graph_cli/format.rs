@@ -3,7 +3,7 @@ use chrono::{DateTime, Utc};
 
 use crate::db::Database;
 use crate::domain::graphs::{
-    Graph, GraphCrewRow, GraphCrewSummary, GraphNodeRun, GraphRunStatus, GraphSpec,
+    CrewRowKind, Graph, GraphCrewRow, GraphCrewSummary, GraphNodeRun, GraphRunStatus, GraphSpec,
     GraphSpecStatus, GraphStatus,
 };
 
@@ -19,6 +19,29 @@ pub(super) fn commit_rights_note(output: Option<&serde_json::Value>) -> String {
         "  \x1b[31m(no commit rights — HEAD moved to {})\x1b[0m",
         head_after.chars().take(8).collect::<String>()
     )
+}
+
+pub(super) fn read_only_note(output: Option<&serde_json::Value>) -> String {
+    if let Some(violation) = output.and_then(|o| o.get("read_only_violation")) {
+        let count = violation
+            .get("paths")
+            .and_then(|v| v.as_array())
+            .map(|a| a.len())
+            .unwrap_or(0);
+        return format!(
+            "  \x1b[31m(read-only violation — {} path{} changed)\x1b[0m",
+            count,
+            if count == 1 { "" } else { "s" }
+        );
+    }
+    if output
+        .and_then(|o| o.get("read_only"))
+        .and_then(|v| v.as_str())
+        == Some("read_only not enforced: not a git workdir")
+    {
+        return "  \x1b[33m(read_only not enforced: not a git workdir)\x1b[0m".to_string();
+    }
+    String::new()
 }
 
 /// The `graph info` annotation for a run cut short by a daemon restart/kill
@@ -171,6 +194,7 @@ pub(super) fn status_icon(status: GraphStatus) -> &'static str {
         GraphStatus::Paused => "\x1b[33m‖\x1b[0m",
         GraphStatus::Completed => "\x1b[32m✓\x1b[0m",
         GraphStatus::Failed => "\x1b[31m✗\x1b[0m",
+        GraphStatus::AwaitingApproval => "\x1b[35m?\x1b[0m",
         GraphStatus::Draft => "\x1b[90m●\x1b[0m",
     }
 }
@@ -317,6 +341,29 @@ fn availability_cell(row: &GraphCrewRow) -> String {
     }
 }
 
+/// The Crew column: `-` when the row names no crew, `crew <name> v<applied>`
+/// when the applied version is current, and
+/// `crew <name> v<applied> -> v<current> (applies at next dispatch)` when a
+/// bound ensemble lags its crew.
+fn crew_cell(row: &GraphCrewRow) -> String {
+    let Some(name) = row.crew.as_deref().filter(|name| !name.is_empty()) else {
+        return "-".to_string();
+    };
+    if row.kind != CrewRowKind::EnsembleMember {
+        return name.to_string();
+    }
+    if row.crew_pending.is_some() {
+        if let Some(current) = row.crew_version_current {
+            let applied = row.crew_version_applied.unwrap_or(0);
+            return format!("crew {name} v{applied} -> v{current} (applies at next dispatch)");
+        }
+    }
+    match row.crew_version_applied {
+        Some(applied) => format!("crew {name} v{applied}"),
+        None => name.to_string(),
+    }
+}
+
 /// `canopy graph crew`'s per-graph table: kind, name, pair, timeout, and
 /// the CM49 crew / CM48 availability columns when a row carries them.
 pub(crate) fn format_graph_crew_table(rows: &[GraphCrewRow]) -> String {
@@ -343,7 +390,7 @@ pub(crate) fn format_graph_crew_table(rows: &[GraphCrewRow]) -> String {
                 row.timeout_minutes
                     .map(|minutes| format!("{minutes}m"))
                     .unwrap_or_else(|| "-".to_string()),
-                cell(row.crew.as_deref().unwrap_or_default()),
+                crew_cell(row),
                 availability_cell(row),
             ]
         })
@@ -381,4 +428,26 @@ pub(super) fn format_graph_crew_summary_table(summaries: &[GraphCrewSummary]) ->
         })
         .collect();
     render_table(&headers, &body)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn awaiting_approval_status_icon_is_question_mark_and_distinct() {
+        let icon = status_icon(GraphStatus::AwaitingApproval);
+        assert!(icon.contains('?'), "got {icon:?}");
+        assert_eq!(GraphStatus::AwaitingApproval.as_str(), "awaiting_approval");
+        for other in [
+            GraphStatus::Draft,
+            GraphStatus::Running,
+            GraphStatus::Pausing,
+            GraphStatus::Paused,
+            GraphStatus::Completed,
+            GraphStatus::Failed,
+        ] {
+            assert_ne!(icon, status_icon(other));
+        }
+    }
 }

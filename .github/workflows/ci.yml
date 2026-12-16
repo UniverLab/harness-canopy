@@ -11,7 +11,7 @@ permissions:
 
 jobs:
   ci:
-    uses: UniverLab/workflows/.github/workflows/rust-ci.yml@main
+    uses: UniverLab/workflows/.github/workflows/rust-ci.yml@00d844d828a9bb76c0a6cd22f0c0123c2f9b8b5c # main
     with:
       system-packages: protobuf-compiler
       # Default features only. `--all-features` turns on local-embeddings,
@@ -39,4 +39,99 @@ jobs:
       # Trunk-based (decision 10eadef1): the release binaries are built by
       # release.yml when a release is cut.
       release-build: false
+      # cargo-deny gates every PR; keep on
+      run-deny: true
     secrets: inherit
+
+  pins:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - run: bash scripts/check-workflow-pins.sh
+
+  mcp-registry-scripts:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - name: Test MCP registry packaging scripts
+        run: |
+          set -euo pipefail
+          work=$(mktemp -d)
+          trap 'rm -rf "$work"' EXIT
+
+          tag="v3.3.0"
+          target="x86_64-unknown-linux-gnu"
+          mkdir -p "$work/pkg" "$work/out" "$work/unzip"
+          printf '#!/bin/sh\necho "fake canopy"\n' > "$work/pkg/canopy"
+          chmod 0755 "$work/pkg/canopy"
+          archive="$work/canopy-${tag}-${target}.tar.gz"
+          tar -czf "$archive" -C "$work/pkg" canopy
+
+          sha=$(bash scripts/mcp-registry/build-mcpb.sh "$tag" "$target" "$archive" "$work/out" | tail -n 1)
+          mcpb="$work/out/canopy-mcp-${tag}-${target}.mcpb"
+          test -f "$mcpb"
+          case "$(basename "$mcpb")" in
+            *mcp*) ;;
+            *) echo "error: mcpb filename does not contain mcp: $mcpb" >&2; exit 1 ;;
+          esac
+          expected_sha=$(sha256sum "$mcpb" | awk '{print $1}')
+          test "$sha" = "$expected_sha"
+
+          unzip -q "$mcpb" -d "$work/unzip"
+          test -f "$work/unzip/manifest.json"
+          test -x "$work/unzip/server/canopy"
+          mode=$(stat -c '%a' "$work/unzip/server/canopy")
+          test "$mode" = "755"
+
+          jq -e '
+            .manifest_version == "0.3" and
+            .name == "canopy" and
+            .display_name == "Canopy" and
+            .version == "3.3.0" and
+            .description == "Agent operations center over MCP: graphs, specs, queues, sessions and schedules for Claude Code, Codex and OpenCode." and
+            .author == {"name": "UniverLab"} and
+            .repository == {"type": "git", "url": "https://github.com/UniverLab/harness-canopy"} and
+            .license == "MIT OR Apache-2.0" and
+            .server.type == "binary" and
+            .server.entry_point == "server/canopy" and
+            .server.mcp_config.command == "${__dirname}/server/canopy" and
+            .server.mcp_config.args == ["bridge"]
+          ' "$work/unzip/manifest.json" > /dev/null
+
+          server_json="$work/server.json"
+          bash scripts/mcp-registry/render-server-json.sh "$tag" "$server_json" "${target}:${sha}"
+          jq -e --arg sha "$sha" '
+            ."$schema" == "https://static.modelcontextprotocol.io/schemas/2025-12-11/server.schema.json" and
+            .name == "io.github.univerlab/canopy" and
+            .title == "Canopy" and
+            .description == "Agent operations center over MCP: graphs, specs, queues, sessions and schedules across AI CLIs." and
+            (.description | length <= 100) and
+            .repository == {"url": "https://github.com/UniverLab/harness-canopy", "source": "github"} and
+            .version == "3.3.0" and
+            .websiteUrl == "https://univerlab.org" and
+            (.packages | length == 1) and
+            .packages[0].registryType == "mcpb" and
+            .packages[0].identifier == "https://github.com/UniverLab/harness-canopy/releases/download/v3.3.0/canopy-mcp-v3.3.0-x86_64-unknown-linux-gnu.mcpb" and
+            .packages[0].fileSha256 == $sha and
+            .packages[0].transport == {"type": "stdio"}
+          ' "$server_json" > /dev/null
+
+          multi_json="$work/server-multi.json"
+          sha2="0000000000000000000000000000000000000000000000000000000000000002"
+          sha3="0000000000000000000000000000000000000000000000000000000000000003"
+          bash scripts/mcp-registry/render-server-json.sh "$tag" "$multi_json" \
+            "${target}:${sha}" \
+            "aarch64-apple-darwin:${sha2}" \
+            "x86_64-apple-darwin:${sha3}"
+          jq -e '
+            (.packages | length == 3) and
+            ([.packages[].identifier] == [
+              "https://github.com/UniverLab/harness-canopy/releases/download/v3.3.0/canopy-mcp-v3.3.0-x86_64-unknown-linux-gnu.mcpb",
+              "https://github.com/UniverLab/harness-canopy/releases/download/v3.3.0/canopy-mcp-v3.3.0-aarch64-apple-darwin.mcpb",
+              "https://github.com/UniverLab/harness-canopy/releases/download/v3.3.0/canopy-mcp-v3.3.0-x86_64-apple-darwin.mcpb"
+            ])
+          ' "$multi_json" > /dev/null

@@ -3,7 +3,7 @@
 //! picker. Split out of `new_agent.rs` to keep every production file within
 //! the file-size gate.
 
-use super::{BackgroundTrigger, NewAgentDialog, NewTaskType};
+use super::{BackgroundTrigger, LaunchMode, NewAgentDialog, NewTaskType};
 
 impl NewAgentDialog {
     pub fn refresh_dir_entries(&mut self) {
@@ -51,6 +51,7 @@ impl NewAgentDialog {
         if self.current_path == "/" {
             return;
         }
+        let leaving_path = self.current_path.clone();
         // Remember the directory name we're leaving
         let leaving_name = self.current_path.rfind('/').and_then(|pos| {
             let name = &self.current_path[pos + 1..];
@@ -70,20 +71,26 @@ impl NewAgentDialog {
             return;
         };
         self.current_path = new_path;
-        self.working_dir = self.current_path.clone();
-        if self.task_type == NewTaskType::Background
-            && self.background_trigger == BackgroundTrigger::Watch
-        {
-            self.watch_path = self.current_path.clone();
-        }
         self.dir_filter.clear();
         self.refresh_dir_entries();
-        // Position cursor on the directory we came from
-        if let Some(name) = leaving_name {
+        // Position cursor on the directory we came from and keep it selected.
+        let selected_dir = if let Some(name) = leaving_name {
             let target = format!("{name}/");
             if let Some(idx) = self.dir_entries.iter().position(|e| e == &target) {
                 self.dir_selected = idx;
             }
+            leaving_path
+        } else {
+            self.current_path.clone()
+        };
+        self.working_dir = selected_dir.clone();
+        if self.task_type == NewTaskType::Background
+            && self.background_trigger == BackgroundTrigger::Watch
+        {
+            self.watch_path = selected_dir;
+        }
+        if self.launch_mode() == LaunchMode::ResumeSession {
+            self.refresh_resume_candidates(true);
         }
     }
 
@@ -94,13 +101,15 @@ impl NewAgentDialog {
         if self.dir_selected >= filtered.len() {
             // Nothing selected, use current_path
             self.working_dir = self.current_path.clone();
-            return;
+        } else {
+            let selected = filtered[self.dir_selected].clone();
+            let name = selected.strip_suffix('/').unwrap_or(selected.as_str());
+            let full_path = format!("{}/{}", self.current_path.trim_end_matches('/'), name);
+            self.working_dir = full_path;
         }
-
-        let selected = filtered[self.dir_selected].clone();
-        let name = selected.strip_suffix('/').unwrap_or(selected.as_str());
-        let full_path = format!("{}/{}", self.current_path.trim_end_matches('/'), name);
-        self.working_dir = full_path;
+        if self.launch_mode() == LaunchMode::ResumeSession {
+            self.refresh_resume_candidates(false);
+        }
     }
 
     /// Navigate into the selected directory entry (→ key).
@@ -127,6 +136,9 @@ impl NewAgentDialog {
             }
             self.dir_filter.clear();
             self.refresh_dir_entries();
+            if self.launch_mode() == LaunchMode::ResumeSession {
+                self.refresh_resume_candidates(true);
+            }
         } else {
             // File selected (Watcher only) — set watch_path, stay in current dir
             self.watch_path = full_path;

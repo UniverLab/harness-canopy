@@ -3,23 +3,24 @@
 //! outputs the synchronous refresh reads.
 use std::sync::Arc;
 
-use tempfile::{tempdir, NamedTempFile};
+use tempfile::tempdir;
 
 use crate::application::ports::{AgentRepository, RunRepository, StateRepository};
 use crate::db::connection::guard::with_ui_tick;
-use crate::db::Database;
+use crate::db::{Database, NewSubagentRun, SubagentCardInfo};
 use crate::domain::canopy_config::CanopyConfig;
 use crate::domain::graphs::{Graph, GraphSpec, GraphSpecStatus, GraphStatus};
 use crate::domain::models::{Agent, AgentAction, Cli, RunLog, RunStatus, TriggerType};
+use crate::tui::app::graph_live_state::{self, GraphLiveState};
 use crate::tui::app::hub::HubTab;
 use crate::tui::app::snapshot::{SlowSnapshot, SnapshotWorker, WorkerState};
 use crate::tui::app::snapshot_build::build_snapshot;
-use crate::tui::app::types::{AgentEntry, App, PanelFace};
+use crate::tui::app::types::{AgentEntry, App, GraphSidebarMeta, PanelFace};
+use crate::tui::ui::panel::graph_cards::draw_graph_cards;
+use crate::tui::ui::theme::Theme;
 
 fn test_db() -> Arc<Database> {
-    let tmp = NamedTempFile::new().expect("create temp file");
-    let path = tmp.path().to_path_buf();
-    std::mem::forget(tmp);
+    let path = crate::test_support::temp_db_path();
     Arc::new(Database::new(&path).expect("create test db"))
 }
 
@@ -28,6 +29,25 @@ fn test_app(db: &Arc<Database>) -> (App, tempfile::TempDir) {
     let app =
         App::new(Arc::clone(db), data_dir.path(), &CanopyConfig::default()).expect("create app");
     (app, data_dir)
+}
+
+/// The retired sync board leaves the panel in place for the graph cards:
+/// a selected workdir always has panel state.
+#[test]
+fn activity_panel_available_for_selected_workdir() {
+    let db = test_db();
+    let (mut app, _dir) = test_app(&db);
+    let mut agent = make_agent("bg-panel");
+    agent.working_dir = Some("/tmp/snap-panel".to_string());
+    app.agents = vec![AgentEntry::Agent(agent)];
+    app.selected = 0;
+
+    app.activity_panel_state()
+        .expect("panel available for selected workdir");
+    assert_eq!(app.selected_activity_workdir(), Some("/tmp/snap-panel"));
+    assert!(app
+        .activity_panel_state_for_workdir("/tmp/snap-panel")
+        .is_some());
 }
 
 fn make_agent(id: &str) -> Agent {
@@ -71,6 +91,7 @@ fn make_run(id: &str, agent_id: &str, status: RunStatus) -> RunLog {
 
 fn make_graph(id: &str) -> Graph {
     Graph {
+        trigger_prompt: None,
         id: id.to_string(),
         name: format!("{id} name"),
         description: None,
@@ -90,11 +111,109 @@ fn make_graph(id: &str) -> Graph {
         infra_node_id: None,
         allow_dirty_start: false,
         require_spec_type: false,
+        spec_review_mode: Default::default(),
+        enabled: true,
+        enable_at: None,
+        expires_at: None,
     }
+}
+
+fn live_state_for(db: &Database, id: &str) -> GraphLiveState {
+    db.insert_graph(&make_graph(id)).expect("insert graph");
+    let mut spec = make_standalone_spec(&format!("spec-{id}"));
+    spec.graph_id = Some(id.to_string());
+    db.insert_graph_spec(&spec).expect("insert graph spec");
+    let details = db
+        .get_graph_details(id)
+        .expect("load graph details")
+        .expect("graph details exist");
+    graph_live_state::assemble_graph_live_state(db, &details).expect("assemble graph live state")
+}
+
+#[test]
+fn selecting_cached_graph_swaps_live_snapshot_immediately() {
+    let db_a = test_db();
+    let state_a = live_state_for(&db_a, "graph-a");
+    let (mut app, _dir) = test_app(&db_a);
+    let cached_b = live_state_for(&test_db(), "graph-b");
+    app.graphs = vec![make_graph("graph-a"), make_graph("graph-b")];
+    app.selected_graph_id = Some("graph-a".to_string());
+    app.graph_live_state = Some(state_a);
+    app.graph_live_cache.insert("graph-b".to_string(), cached_b);
+
+    app.select_graph("graph-b");
+
+    assert_eq!(app.selected_graph_id.as_deref(), Some("graph-b"));
+    assert_eq!(
+        app.graph_live_state
+            .as_ref()
+            .map(|state| state.graph_id.as_str()),
+        Some("graph-b")
+    );
+}
+
+#[test]
+fn uncached_graph_selection_keeps_prior_view_and_discards_stale_snapshot() {
+    let db = test_db();
+    let state_a = live_state_for(&db, "graph-a");
+    let (mut app, _dir) = test_app(&db);
+    app.graphs = vec![make_graph("graph-a"), make_graph("graph-b")];
+    app.selected_graph_id = Some("graph-a".to_string());
+    let prior_queue: Vec<_> = state_a
+        .spec_queue
+        .iter()
+        .map(|entry| entry.spec_id.clone())
+        .collect();
+    app.graph_live_state = Some(state_a.clone());
+    app.graph_live_cache
+        .insert("graph-a".to_string(), state_a.clone());
+
+    app.select_graph("graph-b");
+    assert!(!app.graph_live_cache.contains_key("graph-b"));
+    assert_eq!(app.selected_graph_id.as_deref(), Some("graph-b"));
+    assert_eq!(
+        app.graph_live_state
+            .as_ref()
+            .map(|state| state.graph_id.as_str()),
+        Some("graph-a")
+    );
+
+    let mut stale_state_a = state_a;
+    stale_state_a.spec_queue[0].spec_id = "stale-spec-graph-a".to_string();
+
+    app.apply_snapshot(SlowSnapshot {
+        graphs: app.graphs.clone(),
+        selected_graph_id: Some("graph-a".to_string()),
+        graph_live_state: Some(stale_state_a),
+        ..SlowSnapshot::default()
+    })
+    .expect("apply stale snapshot");
+
+    assert_eq!(
+        app.graph_live_cache["graph-a"].spec_queue[0].spec_id,
+        "stale-spec-graph-a"
+    );
+    assert_eq!(app.selected_graph_id.as_deref(), Some("graph-b"));
+    assert_eq!(
+        app.graph_live_state
+            .as_ref()
+            .map(|state| state.graph_id.as_str()),
+        Some("graph-a")
+    );
+    let active_queue: Vec<_> = app
+        .graph_live_state
+        .as_ref()
+        .expect("active graph state remains displayed")
+        .spec_queue
+        .iter()
+        .map(|entry| entry.spec_id.clone())
+        .collect();
+    assert_eq!(active_queue, prior_queue);
 }
 
 fn make_standalone_spec(id: &str) -> GraphSpec {
     GraphSpec {
+        intent: None,
         id: id.to_string(),
         graph_id: None,
         name: format!("{id} name"),
@@ -116,6 +235,9 @@ fn make_standalone_spec(id: &str) -> GraphSpec {
         spec_type: None,
         spec_scope: None,
         spec_code: None,
+        review_state: crate::domain::graphs::SpecReviewState::Approved,
+        review_findings: None,
+        created_by_session: None,
     }
 }
 
@@ -322,4 +444,166 @@ fn fast_tick_reports_a_fresh_snapshot() {
     assert!(app.snapshot_dirty);
     assert!(app.refresh_fast());
     assert!(!app.snapshot_dirty);
+}
+
+fn render_graph_face(app: &mut App, width: u16, height: u16) -> String {
+    let theme = Theme::classic();
+    let backend = ratatui::backend::TestBackend::new(width, height);
+    let mut terminal = ratatui::Terminal::new(backend).unwrap();
+    terminal
+        .draw(|frame| {
+            let area = frame.area();
+            draw_graph_cards(frame, area, app, &theme);
+        })
+        .unwrap();
+    let buffer = terminal.backend().buffer().clone();
+    let mut out = String::new();
+    for y in 0..buffer.area.height {
+        for x in 0..buffer.area.width {
+            out.push_str(buffer[(x, y)].symbol());
+        }
+        out.push('\n');
+    }
+    out
+}
+
+fn running_subagent(id: &str, status: &str) -> SubagentCardInfo {
+    SubagentCardInfo {
+        id: id.to_string(),
+        platform: "opencode".to_string(),
+        model: Some("opus".to_string()),
+        prompt_head: "reason about caching".to_string(),
+        workdir: "/tmp/proj/alpha".to_string(),
+        status: status.to_string(),
+        started_at: chrono::Utc::now().to_rfc3339(),
+        finished_at: None,
+    }
+}
+
+/// A running subagent card renders after the graph cards, in the same
+/// style, without joining the click map.
+#[test]
+fn graph_face_shows_running_subagent_card_with_graphs() {
+    let db = test_db();
+    let (mut app, _dir) = test_app(&db);
+    let mut graph = make_graph("g1");
+    graph.name = "Alpha".to_string();
+    graph.status = GraphStatus::Running;
+    app.graphs = vec![graph];
+    app.graph_sidebar_meta.insert(
+        "g1".into(),
+        GraphSidebarMeta {
+            last_activity: chrono::Utc::now(),
+            ..Default::default()
+        },
+    );
+    app.subagent_cards = vec![running_subagent("sub-1", "running")];
+
+    let text = render_graph_face(&mut app, 40, 18);
+    assert!(text.contains("▶ Alpha"), "missing graph card:\n{text}");
+    assert!(
+        text.contains("subagent opencode/opus"),
+        "missing subagent header:\n{text}"
+    );
+    assert!(text.contains("proj/alpha"), "missing workdir tail:\n{text}");
+    assert!(
+        text.contains("reason about caching"),
+        "missing prompt head:\n{text}"
+    );
+    assert_eq!(
+        app.graph_card_click_map.len(),
+        1,
+        "subagent cards are not clickable:\n{text}"
+    );
+    assert_eq!(app.graph_face_total_lines, 12);
+}
+
+/// With no graphs the subagent card still renders and the "no graphs
+/// yet" placeholder stays hidden; a finished run shows its total
+/// duration as the compact label.
+#[test]
+fn graph_face_shows_subagent_card_without_graphs() {
+    let db = test_db();
+    let (mut app, _dir) = test_app(&db);
+    app.graphs = Vec::new();
+    app.subagent_cards = vec![SubagentCardInfo {
+        status: "finished".to_string(),
+        finished_at: Some("2026-01-01T00:05:00+00:00".to_string()),
+        started_at: "2026-01-01T00:00:00+00:00".to_string(),
+        model: None,
+        ..running_subagent("sub-9", "finished")
+    }];
+
+    let text = render_graph_face(&mut app, 40, 12);
+    assert!(
+        !text.contains("no graphs yet"),
+        "placeholder must hide when subagent cards exist:\n{text}"
+    );
+    assert!(
+        text.contains("✓") && text.contains("subagent opencode"),
+        "missing finished subagent card:\n{text}"
+    );
+    assert!(text.contains("5m"), "missing total duration:\n{text}");
+    assert!(
+        app.graph_card_click_map.is_empty(),
+        "subagent cards are not clickable"
+    );
+    assert_eq!(app.graph_face_total_lines, 6);
+}
+
+/// The placeholder appears only when there are neither graph cards nor
+/// subagent cards.
+#[test]
+fn graph_face_placeholder_only_when_no_graphs_and_no_subagents() {
+    let db = test_db();
+    let (mut app, _dir) = test_app(&db);
+    app.graphs = Vec::new();
+    app.subagent_cards = Vec::new();
+
+    let text = render_graph_face(&mut app, 40, 12);
+    assert!(
+        text.contains("no graphs yet"),
+        "missing placeholder:\n{text}"
+    );
+    assert_eq!(app.graph_face_total_lines, 0);
+}
+
+/// Both data paths carry the cards: the worker snapshot and the
+/// synchronous refresh the snapshot apply path mirrors.
+#[test]
+fn snapshot_and_sync_refresh_carry_subagent_cards() {
+    let db = test_db();
+    let now = chrono::Utc::now();
+    db.insert_subagent_run(NewSubagentRun {
+        id: "sub-1",
+        platform: "opencode",
+        model: None,
+        prompt: "do things\nmore detail",
+        workdir: "/tmp/snap-test",
+        started_at: &now.to_rfc3339(),
+        expires_at: &(now + chrono::Duration::hours(1)).to_rfc3339(),
+    })
+    .unwrap();
+
+    let (mut app, _dir) = test_app(&db);
+    assert_eq!(
+        app.subagent_cards.len(),
+        1,
+        "sync refresh fills subagent cards"
+    );
+    assert_eq!(app.subagent_cards[0].prompt_head, "do things");
+
+    let request = app.build_snapshot_request();
+    let snapshot = build_snapshot(&db, &mut WorkerState::default(), &request);
+    assert_eq!(
+        snapshot.subagent_runs.len(),
+        1,
+        "worker snapshot fills subagent runs"
+    );
+    app.apply_snapshot(snapshot).expect("apply snapshot");
+    assert_eq!(
+        app.subagent_cards.len(),
+        1,
+        "applied snapshot fills subagent cards"
+    );
 }

@@ -1,13 +1,37 @@
 ---
 title: MCP Tools
-description: All 36 MCP tools exposed by the canopy daemon, by category.
+description: All 40 MCP tools exposed by the canopy daemon, by category.
 order: 17
 ---
 
 # MCP Tools
 
-The daemon exposes **36 MCP tools** over Streamable HTTP (port 7755) and
-stdio. Connect any MCP-capable AI CLI with `canopy mcp`.
+The daemon exposes **40 MCP tools** over Streamable HTTP (port 7755) and
+stdio. Connect any MCP-capable AI CLI with `canopy mcp`. Canopy is also
+listed in the official MCP Registry (`registry.modelcontextprotocol.io`) as
+`io.github.univerlab/canopy` with `.mcpb` release bundles that launch
+`canopy bridge` over stdio (see
+[Installation: MCP registry](installation.md#mcp-registry)).
+
+Every HTTP request under `/mcp` must present the daemon token as an
+`Authorization: Bearer <token>` header, where the token is the content of
+`~/.canopy/daemon.token` (created at daemon start, mode 0600). Requests
+with no header, a wrong token or a malformed header get `401` with
+`WWW-Authenticate: Bearer realm="canopy"` and the body
+`{"error":"missing or invalid daemon token"}` — the body is never read
+before authentication. `canopy bridge`, the TUI and the `canopy graph` /
+`canopy spec` CLI paths send the header automatically; external MCP
+clients configured over HTTP must add it themselves. Existing harness MCP
+configs that still use the old unauthenticated URL form are rewritten to
+the stdio `canopy bridge` form by `canopy setup` and `canopy mcp`, with a
+one-time `<config>.canopy-bak` backup before the first rewrite.
+
+HTTP sessions are bounded: a session with no request for 30 minutes is closed,
+and at most 64 live sessions are kept — when a 65th client initializes, the
+least recently used session is closed and the daemon logs one
+`mcp session evicted: cap (live=64)` INFO line. A request on an expired or
+evicted session gets the session-not-found `404`; `canopy bridge` replays its
+captured `initialize` on that 404, so it reconnects on its own.
 
 Writes wait up to 5 seconds for a concurrent writer. If the database is still
 busy after that, the call fails with `<tool>: database busy after 5 s — nothing
@@ -23,10 +47,14 @@ and is listed in the tool description (and in every refusal message). As a
 tolerance for clients that stringify arguments, a string that parses to a
 declared object, array, integer, number or boolean (e.g. `"5"` for a
 `limit`) is coerced back to that type before validation; anything else is
-refused with the usual per-field error.
+refused with the usual per-field error. A parameter an action does not
+declare is ignored when its value is an empty placeholder — `null`, `""`,
+`[]` or `{}`; any other undeclared value is refused. In the published
+schema, a parameter that only some actions declare also accepts `null`, so
+a strict client can send every property on every call.
 
 Graph-node sessions (agent and ensemble nodes launched by the graph engine) get
-a fixed node profile of 12 tools in `tools/list` (`CANOPY_MCP_PROFILE=node`), so
+a fixed node profile of 11 tools in `tools/list` (`CANOPY_MCP_PROFILE=node`), so
 every node stays under the 128-tool cap of OpenAI-compatible providers. Calls to
 any other tool still work. All other sessions keep the full list.
 
@@ -37,13 +65,13 @@ any other tool still work. All other sessions keep the full list.
 | `agent` | Read agents, logs, and daemon health. Actions: `list`, `get` (needs `id` — the full stored definition as JSON, including the untruncated prompt), `logs` (`id`, optional `lines`/`since`), `status` — pass `action` plus the params the refusal/table lists |
 | `agent_edit` | Create, change, and run agents. Actions: `add` (`id`, `prompt`, `schedule` — a 5-field cron expression), `watch` (`id`, `path`, `events`, `prompt`), `update`, `remove`, `enable`, `disable`, `schedule` (`id`, `at` — a one-shot enable at a future ISO 8601 time), `run` — the old one-operation agent tools, now one tool with an `action` parameter and the same per-action params, except `action` itself, renamed `delivery_action` (`headless` or `send_to_session`) |
 | `agent_report` | Report execution status for scheduled tasks — the only way to report a run |
-| `subagent` | Launch ephemeral subagents and collect their results. Actions: `spawn` (`prompt`, optional `cli`/`workdir`/`model`/`effort`/`mcp_servers`/`timeout_minutes`/`ttl_minutes`/`blocking` — async by default, or `blocking: true` to wait and return the result directly), `collect` (`id`) — pass `action` plus the params the refusal/table lists |
+| `subagent` | Launch ephemeral subagents and collect their results. Actions: `spawn` (`prompt`, optional `cli`/`workdir`/`model`/`effort`/`mcp_servers`/`timeout_minutes`/`ttl_minutes`/`blocking` — async by default, or `blocking: true` to wait and return the result directly; optional `notify_session`, a live interactive session id or name to notify when a non-blocking subagent ends — omitted from a live session defaults to that session, omitted from anywhere else notifies nobody, and `blocking: true` with `notify_session` is refused), `collect` (`id`) — pass `action` plus the params the refusal/table lists. An async `spawn` response carries `"notify"` (the notified session's name, or `"none"`). The completion notice arrives as a scheduled prompt — `[subagent <id>] status: <finished\|failed\|timed_out> (<elapsed>s)`, the first 2,000 chars of output (stdout on success, else stderr, falling back to stdout when stderr is empty), and `full result: subagent collect <id>` — through the same delivery rules as every other automated message; the full result stays collectable until its TTL. A notify target in another workdir is refused at spawn time naming both workdirs |
 
 ## Harness (1)
 
 | Tool | Description |
 |---|---|
-| `harness` | Inspect model catalogs, probe platform liveness, refresh the platform registry, and manage the availability roster. Actions: `models` (optional `platform`/`refresh`/`full` — every returned model id copies verbatim into a model field), `probe` (test platform+model liveness before a `graph_control` `run`; the verdict reads the response content, not the exit code), `probe_recent` (sweep recently-used platform+model pairs before a run), `refresh_registry` (fetch the platform registry and apply it to config.toml now, ignoring the 24-hour interval; takes no parameters and returns the report as JSON — `changed` and `kept` per platform, the `added`, `updated` and `deleted` platform names, and `up_to_date`), `roster_list`, `roster_set`, `roster_clear`, `roster_check` — pass `action` plus the params the refusal/table lists. Probes spend real tokens/quota: call them explicitly, never automatically or on a schedule |
+| `harness` | Inspect model catalogs, probe platform liveness, refresh the platform registry, and manage the availability roster. Actions: `models` (optional `platform`/`refresh`/`full` — every returned model id copies verbatim into a model field), `probe` (test platform+model liveness before a `graph_control` `run`; the verdict reads the response content, not the exit code), `probe_recent` (sweep recently-used platform+model pairs before a run), `refresh_registry` (fetch the platform registry and apply metadata/new-CLI updates to config.toml now, ignoring the 24-hour interval; takes no parameters and returns the report as JSON — `changed` and `kept` per platform, the `added`, `updated` and `deleted` platform names, `pending` executable changes held for human approval via `canopy registry apply`, `up_to_date`, and `source` naming where the registry was read from), `roster_list`, `roster_set`, `roster_clear`, `roster_check` — pass `action` plus the params the refusal/table lists. Probes spend real tokens/quota: call them explicitly, never automatically or on a schedule |
 
 The roster declares which platform/model pairs may run. The engine consults
 it at dispatch — an unavailable member is skipped, an unavailable single node
@@ -51,15 +79,26 @@ or agent hook blocks the spec — and never infers availability from failures,
 exit codes or quota messages. Only the `roster_*` actions (and the CLI, which calls them)
 write the table.
 
-The most specific entry wins: exact model, then the longest `*` prefix, then the
-platform-wide entry. An `unavailable` entry past its `until` reads as available
-(expired) — expiry is evaluated at read time, never by a timer.
+The most specific entry that has not expired wins: exact model, then the
+longest `*` prefix, then the platform-wide entry; expired entries are
+skipped. An `unavailable` entry past its `until` reads as available
+(expired) — when every matching entry is expired the most specific one is
+reported with `expired: true`, and expiry is evaluated at read time, never
+by a timer.
+
+When `harness` `models` is called with `platform`, it runs that platform's
+`models_list_cmd` if declared in the registry (accepting both one-id-per-line
+and `<id><TAB><label>` listings while skipping status lines that contain
+spaces) and falls back to the `models.dev` catalogue if no ids are returned.
+If the platform has neither a `models_list_cmd` nor a catalogue provider
+mapping, the error names both gaps and suggests omitting `platform` to list
+all providers.
 
 ## Intelligence (4)
 
 | Tool | Description |
 |---|---|
-| `intelligence_get_context` | Curated project context for session start |
+| `intelligence_get_context` | Curated project context for session start (`scope`: `light` or `full`). `light` stays under 12,000 characters: replaces `body` with a 300-char `body_excerpt`, drops `metadata`, caps `knowledge` and `project_knowledge` at 5 nodes, trims `activity` `message` (200 chars) and `payload` (300 chars), adds a `truncated` count when items are dropped, and includes a `hint` to read full nodes with `intelligence_search`; `full` returns complete nodes |
 | `intelligence_upsert` | Persist a fact, pattern or session summary |
 | `intelligence_search` | Full-text search across nodes |
 | `intelligence_admin` | Prune and link the knowledge graph. Actions: `delete_node` (`node_id`, optional `project_hash`), `delete_relation` (`edge_id`, optional `project_hash`), `walk` (`node_id`, optional `depth`/`compact`), `list_projects` (optional `query`/`limit`), `link_projects` (`from_project_hash`, `to_project_hash`, optional `relation`/`weight`) — pass `action` plus the params the refusal/table lists |
@@ -69,30 +108,19 @@ The multi-agent sync tools are retired: coordination now goes through
 session later instead of polling), and `intelligence_upsert` /
 `intelligence_search` (persist and find shared findings).
 
-## Identity (1)
+## Graph engine (10)
 
 | Tool | Description |
 |---|---|
-| `identity` | Read and evolve the agent identity, and manage seed identities. Actions: `get` (the agent's own structured identity contract), `evolve` (optional `new_directives`/`new_traits`), `list_seeds`, `create_seed` (`name`, optional `directives`/`traits`), `remove_seed` (`seed_id`) — pass `action` plus the params the refusal/table lists |
-
-## Skills (1)
-
-| Tool | Description |
-|---|---|
-| `skill` | Discover and fetch skills from the dynamic skill store. Actions: `list` (skills available from the store and configured catalogs; an installed skill that its git source no longer lists is marked `orphaned`, and its description starts with `[removed upstream]`), `get` (a skill's full instructions by name, cloning or refreshing it on demand) — pass `action` plus the params the refusal/table lists |
-
-## Graph engine (9)
-
-| Tool | Description |
-|---|---|
-| `graph` | Read graphs, specs, node runs, and events. Actions: `list`, `get`, `export`, `validate`, `audit`, `events`, `node_runs`, `node_run` — pass `action` plus the params the refusal/table lists (e.g. `get` needs `graph_id`; `node_run` needs `run_id`). `get` also reports the graph's newest sandbox as `{id, status}` (`null` when it never ran sandboxed) |
-| `graph_edit` | Create, change, and archive graphs and their specs. Actions: `create`, `update`, `archive`, `restore`, `import`, `install` (with `as`/`replace` for bundled presets owned by another source), `attach_spec`, `detach_spec`, `update_spec` — the old one-operation graph authoring tools, now one tool with an `action` parameter and the same per-action params |
+| `graph` | Read graphs, specs, node runs, events, and metrics. Actions: `list`, `get`, `export`, `validate`, `audit`, `events`, `node_runs`, `node_run`, `metrics`, `ideas` — pass `action` plus the params the refusal/table lists (e.g. `get` needs `graph_id`; `node_run` needs `run_id`). `audit` reports `flagged_nodes`, `commit_rights_nodes`, `commit_rights_ensembles`, `infra_config_overrides`, and `unbound_to_crew`/`unbound_to_crew_total` (non-archived agent nodes, ensembles, and agent hooks not bound to a crew). `get` also accepts `compact` — a summary sized for agent context: counts, hook fields, and one-line node/ensemble/spec listings with no configs or prompts — and `node_id`/`ensemble`, which return the full record of one node (by id or unique id prefix) or ensemble (by id, unique id prefix, or exact name); `compact` cannot be combined with `node_id` or `ensemble`, and the two selectors are mutually exclusive. `get` and `list` also return trigger lifecycle fields `enabled`, `enable_at`, `expires_at`, the derived `log_path` (`~/.canopy/logs/graph-<id>.log`), and derived `last_run_at`/`last_run_ok` for the newest run (any launch source). `get` also reports the graph's newest sandbox as `{id, status}` (`null` when it never ran sandboxed). `get` and `list` report `pending_approval` — the parked approval (`run_id`, `node_id`, `node_name`, `spec_id`, `prompt`, `artifacts`, `requested_at`) when the graph is `awaiting_approval`, else `null`. `get` and `list` also report `spec_review_mode` (`inherit`|`enabled`|`disabled`) and the resolved `spec_review_effective` ([Per-graph override](graphs-hooks-and-queues.md)). `metrics` (optional: `since` default `7d`, `graph_id`, `by` default `graph`) aggregates run counts, pass rate, and durations over `graph_runs` without loading `input`/`output`, returning `{window:{since,until}, by, groups:[{key,runs,passed,failed,interrupted,waiting,error,running,pass_rate,duration_s:{avg,p95,max}}]}. `ideas` (required `graph_id`, optional `status`) lists a spec-less graph's queued ideas in FIFO order — see [Idea queue](graphs-hooks-and-queues.md#idea-queue) |
+| `graph_edit` | Create, change, and archive graphs and their specs. Actions: `create`, `update`, `archive`, `restore`, `import`, `install` (with `as`/`replace` for bundled presets owned by another source), `attach_spec`, `detach_spec`, `update_spec` — the old one-operation graph authoring tools, now one tool with an `action` parameter and the same per-action params. `create` accepts `enabled` (default `true`), `enable_at` and `expires_at` (RFC3339). `update` accepts `enabled`, and `enable_at`/`expires_at` as tri-state fields (omit to leave unchanged, `null` to clear, value to set). `create`/`update` also accept `spec_review_mode` (`inherit` default, `enabled`, `disabled` — any other value is refused; `enabled` is refused while no usable reviewer is configured, and switching a graph to an effectively-off mode approves its pending specs). `attach_spec` and `update_spec` parse a conventional name and enforce the same subject rules as `spec_edit` (empty, multi-line, or repeated-header subjects are refused). When spec review is effectively on for the owning graph, `attach_spec` creates a spec queued for review (it may be unreviewed) and content changes through `update_spec` reset its review state; when the validation queue for your session drains, you receive exactly one message with the verdict and findings (only when at least one drained spec ended `rejected` or `review_error`) |
 | `graph_node` | Author graph nodes. Actions: `add` (kind+config, or node document + `config_overrides`), `update`, `delete`, `copy`. Never completes a node or reports a blocker — node sessions keep using `graph_complete_node` / `graph_report_blocker` |
 | `graph_edge` | Wire graph nodes. Actions: `add`, `update`, `delete` (params unchanged: `from_node`/`to_node`/`condition`/`route`, `edge_id`, …) |
-| `graph_ensemble` | Author multi-member ensembles. Actions: `add`, `update`, `delete`, `copy` (params unchanged: `members`, `min_pass`, `on_pass_to`, …) |
-| `graph_control` | Run and manage graph execution. Actions: `run` (optional `workdir` override for the run), `pause`, `continue` (required `mode`: retry_current_node / skip_next_spec / run_from_node; optional `workdir` to replace the run's workdir), `reset`, `preflight`, `schedule_continue` (optional `mode`: retry_current_node / skip_next_spec), `schedule_autorun`. The workdir a run is launched with is persisted with the run and every continuation of it keeps using it; `graph` `get`/`list` show it as `run_workdir` when it differs from the stored workdir |
+| `graph_ensemble` | Author multi-member ensembles (parallel, cascade, round_robin, random). Actions: `add`, `update`, `delete`, `copy`; `add`/`update` accept `read_only` (fingerprint the workdir on every member run and fail with `read_only_violation` on changes; refused together with `commit_rights`). Other params: `members`, `min_pass`, `on_pass_to`, … |
+| `graph_control` | Run and manage graph execution. Actions: `run` (optional `workdir` override for the run), `pause`, `continue` (required `mode`: retry_current_node / skip_next_spec / run_from_node; if the current node is an ensemble member or join, `retry_current_node` restarts the ensemble; optional `workdir` to replace the run's workdir), `approve` (required `graph_id`, optional `comment` — approve a graph parked in `awaiting_approval`: settles the pending approval run pass and resumes along the `pass`/`always` edge), `reject` (required `graph_id`, optional `comment` — reject a graph parked in `awaiting_approval`: settles the pending run fail and resumes along the `fail`/`always` edge, or fails the spec when no fail edge matches), `reset` (allowed on an `awaiting_approval` graph; `run`/`continue`/`pause` refuse one and name the pending approval node; also ends an idea left `running` by an interrupted or paused run, naming it in the reply, so the next run does not resume the stale brief), `preflight`, `schedule_continue` (optional `mode`: retry_current_node / skip_next_spec), `schedule_autorun`, `schedule_run` (required `graph_id`, `at` RFC 3339; optional `idea`, `queue_id`, `workdir`, `on_miss`: `skip`\|`run` default `skip`), `list_scheduled_runs` (optional `graph_id`, `status`), `cancel_scheduled_run` (`id`), `run_scheduled_run` (`id` — manually launch a `missed` or `pending` scheduled run), `enqueue_idea` (required `graph_id`, `idea`; optional `title`, `auto_start` default true — queues a plain-text idea for a spec-less graph: a busy graph stays queued with `started: false` for its live dispatch to drain, an idle one starts draining in the background with `started: true`), `skip_idea` (required `graph_id`, `idea_id` — marks a pending idea skipped), `remove_idea` (required `graph_id`, `idea_id` — deletes a non-running idea row), `cancel_idea` (required `graph_id`, `idea_id`; optional `reason` — interrupts a running idea's run and marks it skipped with the reason, so the queue moves on to the next pending idea), `edit_idea` (required `graph_id`, `idea_id`; optional `idea`/`title` — edits a pending idea's text and/or title before it starts). Manual `run`/`continue` still work for a disabled trigger graph and never append to the per-graph log. The workdir a run is launched with is persisted with the run and every continuation of it keeps using it; `graph` `get`/`list` show it as `run_workdir` when it differs from the stored workdir. A bound-spec run (no `queue_id`) refuses if a pending bound spec is not review-approved |
 | `graph_complete_node` | Complete an active graph node. `run_id`/`node_id` may be omitted inside a node run — they resolve from the `CANOPY_NODE_RUN_ID`/`CANOPY_NODE_ID` environment the engine sets on every agent process; a supplied id with the right 8-char prefix but a wrong tail is corrected to the environment's run (the reply says `Corrected ...`), while any other unknown id fails naming the env run id |
 | `graph_report_blocker` | Report a blocker for an active graph node (same optional-ids resolution and prefix correction as `graph_complete_node`) |
+| `graph_enqueue_idea` | Queue one plain-text idea into another spec-less graph by id; the target drains it by itself. Node-profile tool: call once per item with that item's text; cannot pause, approve, reset, or pass run options |
 | `sandbox` | List, inspect, land and discard the sandbox worktrees a sandboxed graph run leaves behind. Actions: `list` (optional `graph_id`/`status` — every sandbox with its id, path, graph, branch, base branch, original workdir, status, whether its branch holds unique commits, how far behind its base it is, and whether its worktree is still registered), `get` (`id` — one sandbox by id or unambiguous prefix), `land` (`id` — merges onto the base branch, marks it `merged` and removes the worktree; refuses rather than forcing when the base checkout is on another branch, has uncommitted changes, or the merge conflicts, naming the conflicting paths, and leaves the sandbox untouched), `discard` (`id`, optional `force` — removes the worktree and branch, marks it `discarded`; refuses unique commits unless `force: true`) — pass `action` plus the params the refusal/table lists. The same operations as `canopy sandbox`, which is the CLI form ([Sandboxes](cli-reference.md#sandboxes)) |
 
 A `graph_control` `pause` while a node runs records a pending pause instead
@@ -106,13 +134,13 @@ pending`, and `continue`/`run` cancel it — see
 
 | Tool | Description |
 |---|---|
-| `crew` | Manage crews and read every graph's harness/model assignments. Actions: `list` (every crew with version, ordered members and binding counts), `get` (one crew and every binding of it), `create` (from an ordered member list, or seeded from an ensemble's members — pass exactly one of `members` or `from_ensemble`), `update` (replace the member list, set the description, and/or rename; bound ensembles pick it up at their next dispatch), `delete` (refused while any ensemble, node or hook still binds it), `assignments` (every graph's harness/model assignments with platform, model, timeout, crew and availability; `group_by: "pair"` summarises per platform/model pair — no prompt text is returned) — pass `action` plus the params the refusal/table lists |
+| `crew` | Manage crews and read every graph's harness/model assignments. Actions: `list` (every crew with version, effective members with `from`, own members, includes and binding counts), `get` (one crew and every binding of it), `create` (from an ordered member list, seeded from an ensemble's members, or composed from other crews — pass exactly one of `members`, `from_ensemble` or `includes` alone, or `members` plus `includes`; each member passes exactly one of `platform` or `model_ref`, and `get`/`list` show `model_ref` on tracking members and `from` on every effective member), `update` (replace the member list, the include list, the description, and/or rename — an empty `includes` list clears it; bound ensembles pick it up at their next dispatch — the reply's `sync` array names each bound ensemble, a `running`/`pausing` graph's as `DeferredRunningGraph`, "applies at next dispatch"), `delete` (refused while any ensemble, node or hook still binds it, or another crew includes it), `model_set` (create or replace a named `platform`/`model` entry; rewrites every tracking member and bumps each touched crew and its includers once — the reply's `crews_updated` names them and `sync` follows the same `DeferredRunningGraph` rule as `update`), `model_list` (every entry with the crews referencing it), `model_delete` (refused while any crew references it, naming every crew), `assignments` (every graph's harness/model assignments with platform, model, timeout, crew, `crew_version_current`/`crew_pending` — the latter marks an ensemble member applying a newer crew version at its next dispatch — and availability; `unbound: true` returns only agent nodes, ensemble members and hooks carrying a literal platform/model instead of a crew; `group_by: "pair"` summarises per platform/model pair — no prompt text is returned) — pass `action` plus the params the refusal/table lists |
 
 ## Configuration (1)
 
 | Tool | Description |
 |---|---|
-| `config` | Read and change canopy settings. Actions: `get` (one setting by its dotted key, e.g. `clean.retention_days`), `list` (every setting with group, kind, default, effective value, source, apply mode and status; optional `group` filter), `set` (validated against the setting's type and range first — nothing is written on refusal; returns the new effective value and what the user must do: `applied`, `applies on next run`, `restart the daemon`, or `restart the TUI`), `reset` (one setting back to its registry default) — pass `action` plus the params the refusal/table lists |
+| `config` | Read and change canopy settings. Actions: `get` (one setting by its dotted key, e.g. `clean.retention_days`), `list` (every setting with group, kind, default, effective value, source, apply mode and status; optional `group` filter), `set` (validated against the setting's type and range first — nothing is written on refusal; returns the new effective value and what the user must do: `applied`, `applies on next run`, `restart the daemon`, or `restart the TUI`), `reset` (one setting back to its registry default) — pass `action` plus the params the refusal/table lists. The built-in adversarial spec review is configured here through `spec_review.enabled` (default `true`), `spec_review.crew`, `spec_review.platform`, `spec_review.model`, `spec_review.max_parallel` and `spec_review.timeout_seconds` (30-1800, default 300); the review runs only while a reviewer (`crew` or `platform`) is configured, and enabling it is refused while neither is set, the crew is missing, the platform is not in the platform registry, or its platform/model pair is unavailable in the roster ([Settings reference](cli-reference.md#settings-reference)) |
 
 Every authoring tool that stores prompt text — `graph_node` `add`,
 `graph_node` `update`, `graph_ensemble` `add`, `graph_ensemble` `update`,
@@ -131,7 +159,7 @@ See [Graphs](graphs.md).
 
 Kept callable for the whole 3.x line, but excluded from tool listings
 (`tools/list`) so nothing new adopts them — call the 3.x name instead. Not
-counted in the 36 tools above.
+counted in the 40 tools above.
 
 | Deprecated name | Renamed to (3.0.0) |
 |---|---|
@@ -162,8 +190,9 @@ shell quoting. A known marker with no value for the event renders `(none)` in
 all hook modes. Unknown marker names are rejected during `graph_edit` `update`, so a
 hook never fires with a marker left literal.
 
-An interactive hook targets a session by `target_session_id` or by
-`target_session_name` (exactly one) — see [Graphs](graphs-hooks-and-queues.md#event-keyed-hooks)
+An interactive hook targets a session by `target_session_id`, by
+`target_session_name`, or by both when they resolve to the same session (a
+`target_session_id` holding no live UUID falls back to a name lookup) — see [Graphs](graphs-hooks-and-queues.md#event-keyed-hooks)
 for how name resolution and its failure modes work. `session_list` remains
 the way to see both the names and ids of every live session a hook can
 target.
@@ -185,8 +214,8 @@ resolved within the caller's or the graph's workdir.
 
 | Tool | Description |
 |---|---|
-| `spec` | Read specs, sections, and notes. Actions: `list` (filterable by workdir, status, and `spec_type`, with limit/offset pagination), `get` (one spec with its full description), `section` (one canonical section from a spec body), `notes` (every note of a spec, newest first, with owner, author model, `updated_at` and body) — pass `action` plus the params the refusal/table lists |
-| `spec_edit` | Create, change, and transition specs. Actions: `create` (a standalone spec — supports `spec_type`/`spec_scope` for automatic code generation and deterministic commit messages; a conventional name such as `fix(tui): open F1` sets the type and scope and stores the subject alone, while an untyped create still succeeds but returns a `warning`), `update`, `delete` (refused while bound to a graph), `set_status` (admin transition: complete, skip, or reopen), `note_write` (`run_id` + `body`, or `spec_id` + `body` for the `operator` note; body ≤ 2 500 chars) — the old one-operation spec tools, now one tool with an `action` parameter and the same per-action params |
+| `spec` | Read specs, sections, and notes. Actions: `list` (filterable by workdir, status, and `spec_type`, with limit/offset pagination; each spec carries its `intent`, `review_state`, and `review_findings`), `get` (one spec with its full description, `intent`, `review_state`, and `review_findings`), `section` (one canonical section from a spec body), `notes` (every note of a spec, newest first, with owner, author model, `updated_at` and body) — pass `action` plus the params the refusal/table lists |
+| `spec_edit` | Create, change, and transition specs. Actions: `create` (a standalone spec — supports `spec_type`/`spec_scope` for automatic code generation and deterministic commit messages; a conventional name such as `fix(tui): open F1` sets the type and scope and stores the subject alone, while an untyped create still succeeds but returns a `warning`; a create without a `workdir` adds a `warning_workdir` line because its code was drawn from the empty-workdir counter), `update` (a conventional name is parsed exactly like `create`: explicit `spec_type`/`spec_scope` win, the stored name is the subject alone, and a type change never re-codes a spec that already has a code; setting or changing `workdir` on an unbound spec with no run re-codes it from the new workdir's counter, while a graph-bound or already-run spec keeps its code), `delete` (refused while bound to a graph), `set_status` (admin transition: complete, skip, or reopen), `approve_review` (operator override: approve a spec whose review is open, rejected or errored, with a mandatory `reason` recorded as the finding `approved by operator: <reason>`; the spec is enqueued into its pending `queue_id` like a normal approval — refused for node sessions), `note_write` (`run_id` + `body`, or `spec_id` + `body` for the `operator` note — `spec_id` is for the operator only: a caller bound to an active node run is refused and told to write its own note with `run_id`; body ≤ 2 500 chars). The stored subject is refused when it is empty, contains a line break, or still begins with a Conventional Commits header (the repeated `fix(tui): fix(tui): ...` prefix), naming the corrected subject — the same shared rule as `graph_edit` `attach_spec`/`update_spec`. `create` and `update` accept a short `intent` (≤ 500 chars) describing what the spec must achieve: required while spec review is effectively on (the global `spec_review.enabled` switch for standalone specs, the owning graph's resolved `spec_review_mode` for bound ones), optional otherwise. When spec review is effectively on, `create` queues the spec for review and content changes through `update` reset its review state; `review_state` and `review_findings` are read-only. `create` also accepts an optional `queue_id`: the spec is appended to that queue once its review turns `approved` (never on `rejected` or `review_error`), or immediately while review is inactive. The built-in reviewer is a universal gate and returns an `approved` or `rejected` verdict with findings, without assigning a tier. When the validation queue for your session drains, you receive exactly one message carrying the verdict and findings — but only if at least one drained spec ended `rejected` or `review_error`; an all-`approved` batch stays silent (specs with no recorded session produce no message) |
 
 Spec bodies use the tagged `<spec>` format with all seven canonical section
 tags — `<objective>`, `<functional_requirements>`,
@@ -199,7 +228,7 @@ readable.
 
 | Tool | Description |
 |---|---|
-| `queue` | Author ordered spec queues. Actions: `create`, `list` (a queue's members, or all queues), `add_spec` (a grouped add lands after the group's last pending member), `remove_spec`, `reorder` (full replacement of the order), `set_group` — pass `action` plus the params the refusal/table lists |
+| `queue` | Author ordered spec queues. Actions: `create`, `list` (a queue's members, or all queues), `add_spec` (a grouped add lands after the group's last pending member, and is refused if the spec is not review-approved), `remove_spec`, `reorder` (full replacement of the order), `set_group` — pass `action` plus the params the refusal/table lists |
 
 ## Node documents (1)
 
@@ -216,6 +245,12 @@ ensembles — a crew.
 | Tool | Description |
 |---|---|
 | `catalogue` | Search the community graphs catalogue before building your own. Actions: `search` (`q`, optional `sort`/`page`/`limit` — free-text search over community graphs and nodes; `sort` is `top` (default) or `new`, `page` starts at 1, `limit` (default 10, max 50) truncates the returned page client-side and deeper access uses `page`; returns `items` with `q`/`sort`/`page`/`total`/`truncated`, each item carrying kind, slug, `repo` (owner/repo), `official`, stars and description — the install ref is the bare slug when official, else `repo/slug` — plus the model verdict when the catalogue exposes it) — pass `action` plus the params the refusal/table lists |
+
+## Calendar (1)
+
+| Tool | Description |
+|---|---|
+| `calendar` | Manage personal calendar events and per-project roadmap milestones. Actions: `list_events` (optional `from`, `to`, `include_dismissed` default `false`), `create_event` (`title`, `at`, optional `notes`, `recurrence` `none` (default)/`daily`/`weekly`/`monthly`, `lead_minutes` >= 0 default `10`), `update_event` (`id`, optional `title`, `notes`, `at`, `recurrence`, `lead_minutes`, `snoozed_until`, `dismissed_at`), `delete_event` (`id`), `list_milestones` (optional `project_path`, `status` `planned`/`active`/`done`), `create_milestone` (`project_path`, `title`, optional `notes`, `due_at`, `status` default `planned`), `update_milestone` (`id`, optional `title`, `notes`, `due_at`, `status`), `delete_milestone` (`id`), `export_ics` (optional `include_milestones` default `false`) — timestamps are RFC 3339; pass `action` plus the params the refusal/table lists |
 
 ## Project (1)
 
@@ -235,23 +270,27 @@ ensembles — a crew.
 |---|---|
 | `get_tools` | Scope-sensitive action protocols with recommended tool sets; the `session_start` scope also returns the caller's own session id |
 
-## Interactive sessions (1)
+## Interactive sessions (5)
 
 | Tool | Description |
 |---|---|
 | `session_list` | List live interactive sessions with the exact ids an interactive graph hook's `target_session_id` accepts, each with platform, workdir, name, and `attached` — whether the session's CLI process is still alive on this host, which stays `yes` for a daemon-hosted session even while no TUI is open; pass `session_id` to look one up. A resumed session appears once, with the id and name it already had — never a dead row plus a freshly-named one; only a name held by another live session mints a fresh name, keeping the id |
+| `session_open` | Open an interactive agent session in an absolute workdir or a path starting with `~`. Required: `cli` (harness name) and `workdir`; optional: `model`, `name`, and `prompt` (the first task delivered after startup). Blank optional values are ignored. Only agent sessions are supported, approval prompts cannot be bypassed, and opening is refused when 32 sessions are live. Returns `session_id`, `name`, `cli`, and validated `workdir`; use `session_list` to find it later and `scheduled_prompts` to send it a message |
+| `session_rename` | Rename a live interactive session. `target` accepts a live session id or name; a terminal session is refused (rename applies to interactive sessions only). `new_name` must be 1-32 chars of lowercase `a-z`, digits, or `-`, and must not be held by another live session. Returns `id`, `old_name`, and `new_name`. |
+| `session_set_conversation` | Set the harness conversation id of a stored interactive session (including non-live sessions; bridge sessions are excluded). `target` accepts a session id or exact name (ambiguous names are refused), and `conversation_id` must be an on-disk UUID for `claude` or any non-empty whitespace-free id for other CLIs. Returns `id`, `name`, `cli`, `old_conversation_id`, and `new_conversation_id`. On a live `claude` or `antigravity` session the running process stays the source of truth: the daemon re-syncs the stored id from the process about once a minute, so a manual change is overwritten while the session is alive |
+| `session_screen` | Read the current terminal screen of one live session — an interactive agent session or a terminal session — as plain text (`session` accepts a live session id or name). Read-only: nothing is written to the session and it is not woken. Returns `session_id`, `name`, `cli` (the shell binary for a terminal), `kind` (`agent` or `terminal`), `status`, `cols`, `rows`, and `screen`. |
 
 ## Scheduled prompts (1)
 
 | Tool | Description |
 |---|---|
-| `scheduled_prompts` | Schedule a prompt for future delivery to a session (own session by default), and list and cancel pending scheduled sends. Actions: `create` (`prompt`, exactly one of `at`/`in_seconds`, optional `target_session_id`), `list` (a session's pending sends, soonest first; optional `session_id`), `cancel` (`id`) — pass `action` plus the params the refusal/table lists |
+| `scheduled_prompts` | Schedule a prompt for future delivery to a session (own session by default), and list and cancel pending scheduled sends. Actions: `create` (`prompt`, exactly one of `at`/`in_seconds`, optional `target_session_id` or `target_session_name`, optional `raw`; `target_session_id` may also carry a live session name when no live session has that UUID; if both are given they must resolve to the same session; when `raw: true`, the prompt is delivered exact-as-typed with no paste envelope and never merged with other sends so slash commands run, single-line only — e.g. `{"action":"create","prompt":"/compact","raw":true,"in_seconds":5}`), `list` (a session's pending sends, soonest first; optional `session_id`; a held send shows `| held:<Ns>` for how long it has waited), `cancel` (`id`) — pass `action` plus the params the refusal/table lists. `create` also accepts a live terminal session as the target (by id or name): the text is delivered as a command line the shell runs as if typed, and delivery to a terminal is always raw whatever `raw` says — no paste envelope, never grouped with other sends — with the same typing hold as agent sessions. Name resolution is deterministic: an ambiguous name is refused listing `name (id)` matches sorted by id (a name held by both an agent session and a terminal lists every id), an unknown name is refused listing live session names sorted alphabetically (or `none`). |
 
 ## Session shelf (3)
 
 | Tool | Description |
 |---|---|
-| `session_send_file` | Copy 1 to 10 files onto the session shelf (own session by default, `session_id` to target another, host shelf when the caller has no session). Any file type is accepted — content sniffing only decides how it is displayed — and each file is at most 20 MiB. One bad path never blocks the others: the result lists `items` (`file_id`, `name`, `mime`, `size`) and per-path `errors` (`path`, `code`, `message`), with codes `not_found`, `not_a_file`, `too_large`, `io`. An optional `caption` (at most 500 characters) is stored with every file of the call and shown in the TUI |
+| `session_send_file` | Copy 1 to 10 files onto the session shelf (own session by default, `session_id` to target another, host shelf when the caller has no session). Any file type is accepted — content sniffing only decides how it is displayed — and each file is at most 20 MiB. Only files inside the calling session's workdir, the target session's workdir when `session_id` names a resolvable session, or the shelf directory are accepted (a caller with no session and no explicit target may only send from the shelf directory); anything else is refused with code `forbidden` (`path is outside this session's workdir`). Secret-looking names (`daemon.token`, `*.key`, `*.pem`, `id_*`) and files under the canopy data directory outside the shelf are always refused, even inside the workdir. One bad path never blocks the others: the result lists `items` (`file_id`, `name`, `mime`, `size`) and per-path `errors` (`path`, `code`, `message`), with codes `not_found`, `not_a_file`, `too_large`, `forbidden`, `io`. An optional `caption` (at most 500 characters) is stored with every file of the call and shown in the TUI |
 | `session_list_files` | List one session shelf newest first (own session by default, `session_id` to target another, host shelf when the caller has no session). Each item carries `file_id`, `name`, `size`, `mime`, `origin` (`agent` or `user`) and `created_at` |
 | `session_read_file` | Read one shelf file by `file_id`: `file_id`, `name`, `mime`, `size`, `enc` (`text` or `b64`), `content` and `truncated`. Text files come back as UTF-8; binary files as base64 capped at 1 MiB, with `truncated: true` past the cap |
 
@@ -259,4 +298,4 @@ ensembles — a crew.
 
 | Tool | Description |
 |---|---|
-| `remote` | Remote control of this hub from the browser. Actions: `status` (sign-in state, whether remote is enabled, the relay URL, the relay phase — `connected`, `connecting`, `token rejected: sign in again`, `relay rejected: see remote status`, `off` — the live device ids and every paired device with its paired-at and last-seen times and live flag), `pair` (a one-time pairing code with its link, expiry and QR, replacing any live one — the same code `canopy remote pair` prints), `set_enabled` (`enabled`: turn the relay connection on or off; the daemon picks the change up without a restart), `revoke` (`device_id`: delete the paired device and close its live connection at once), `disconnect` (`device_id`: close the paired device's live peer at once, keeping the pairing so it may reconnect), `trust_add` (`login`, `all_sessions`, optional `sessions`, optional `upload`: trust a GitHub profile with every session or a named set and optionally let it upload files into those sessions; narrowing kicks its live guest peers), `trust_remove` (`login`: forget a GitHub profile and kick its live guest peers at once) |
+| `remote` | Remote control of this hub from the browser. Actions: `status` (sign-in state, whether remote is enabled, the relay URL, the relay phase — `connected`, `connecting`, `token rejected: sign in again`, `relay rejected: see remote status`, `off` — the live device ids and every paired device with its paired-at and last-seen times and live flag), `disconnect` (`device_id`: close the paired device's live peer at once, keeping the pairing so it may reconnect), `trust_remove` (`login`: forget a GitHub profile and close its live guest peers at once; returns `{ "removed": "<login>", "closed": <n> }` where `n` is the number of guest peers closed). Pairing a device, trusting a guest, revoking a device and switching remote on are not agent actions: use the CLI or the TUI |

@@ -61,6 +61,7 @@ async fn on_completed_hook_edit_mid_run_fires_the_new_hook() {
 
         crew: None,
         spec_ids: None,
+        raw: None,
     };
     let mut hooks = std::collections::BTreeMap::new();
     hooks.insert(GraphHookEvent::OnCompleted, vec![hook_v1]);
@@ -85,6 +86,7 @@ async fn on_completed_hook_edit_mid_run_fires_the_new_hook() {
 
         crew: None,
         spec_ids: None,
+        raw: None,
     };
     let mut hooks = std::collections::BTreeMap::new();
     hooks.insert(GraphHookEvent::OnCompleted, vec![hook_v2.clone()]);
@@ -139,6 +141,7 @@ async fn on_spec_completed_hook_edit_between_specs_fires_new_version() {
 
         crew: None,
         spec_ids: None,
+        raw: None,
     };
     let mut hooks = std::collections::BTreeMap::new();
     hooks.insert(GraphHookEvent::OnSpecCompleted, vec![v1]);
@@ -164,6 +167,7 @@ async fn on_spec_completed_hook_edit_between_specs_fires_new_version() {
 
         crew: None,
         spec_ids: None,
+        raw: None,
     };
     let mut hooks = std::collections::BTreeMap::new();
     hooks.insert(GraphHookEvent::OnSpecCompleted, vec![v2.clone()]);

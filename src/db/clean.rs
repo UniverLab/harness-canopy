@@ -192,7 +192,6 @@ impl Database {
     /// `graph_nodes` / `graph_edges` / `graph_runs` /
     /// `graph_completion_hook_runs` / `ensembles` / `ensemble_members` /
     /// `queue_members`; deleting `interactive_sessions` cascades through
-    /// `seed_sessions`; deleting `intelligence_nodes` cascades through
     /// `intelligence_edges`. Those follow-on rows are therefore never
     /// deleted by an explicit statement here — issuing one *after* the
     /// cascade already ran would always affect zero rows, silently
@@ -233,7 +232,6 @@ impl Database {
             "DELETE FROM terminal_sessions WHERE working_dir = ?1",
             params![workdir],
         )?;
-        // CASCADEs to seed_sessions.
         tx.execute(
             "DELETE FROM interactive_sessions WHERE working_dir = ?1",
             params![workdir],
@@ -432,7 +430,6 @@ fn count_hard_cascade(
         ensembles: follow_on.ensembles,
         ensemble_members: follow_on.ensemble_members,
         queue_members: follow_on.queue_members,
-        seed_sessions: follow_on.seed_sessions,
         intelligence_edges: follow_on.intelligence_edges,
     })
 }
@@ -594,12 +591,6 @@ fn count_follow_on_cascade_targets(
             params![workdir],
             |row| row.get(0),
         )?;
-    let seed_sessions: i64 = tx.query_row(
-        "SELECT COUNT(*) FROM seed_sessions
-              WHERE session_id IN (SELECT id FROM interactive_sessions WHERE working_dir = ?1)",
-        params![workdir],
-        |row| row.get(0),
-    )?;
     let intelligence_edges: i64 = tx.query_row(
         "SELECT COUNT(*) FROM intelligence_edges
               WHERE from_node_id IN (SELECT id FROM intelligence_nodes WHERE project_hash = ?1)
@@ -617,7 +608,6 @@ fn count_follow_on_cascade_targets(
         ensembles,
         ensemble_members,
         queue_members,
-        seed_sessions,
         intelligence_edges,
     })
 }
@@ -644,7 +634,6 @@ struct FollowOnCascadeTargets {
     ensembles: i64,
     ensemble_members: i64,
     queue_members: i64,
-    seed_sessions: i64,
     intelligence_edges: i64,
 }
 
@@ -656,10 +645,10 @@ mod tests {
 
     fn test_db() -> Database {
         let dir = tempdir().unwrap();
-        // Leak the tempdir so the backing file survives for the DB's lifetime
-        // within the test (mirrors the pattern used elsewhere in this crate).
+        // Hold the tempdir so the backing file survives for the DB's lifetime
+        // within the test; it is released when the test thread ends.
         let path = dir.path().join("test.db");
-        std::mem::forget(dir);
+        crate::test_support::hold(dir);
         Database::new(&path).unwrap()
     }
 
@@ -799,6 +788,7 @@ mod tests {
         status: crate::domain::graphs::GraphStatus,
     ) -> crate::domain::graphs::Graph {
         crate::domain::graphs::Graph {
+            trigger_prompt: None,
             archived: false,
             paused_by_reconciliation: false,
             allow_dirty_start: false,
@@ -818,6 +808,10 @@ mod tests {
             active_run_queue_id: None,
             hooks: std::collections::BTreeMap::new(),
             require_spec_type: false,
+            spec_review_mode: Default::default(),
+            enabled: true,
+            enable_at: None,
+            expires_at: None,
         }
     }
 
@@ -860,6 +854,7 @@ mod tests {
 
         // Cascade children attached to the graph.
         let spec = crate::domain::graphs::GraphSpec {
+            intent: None,
             id: "spec-1".to_string(),
             graph_id: Some("graph-1".to_string()),
             name: "spec".to_string(),
@@ -881,6 +876,9 @@ mod tests {
             spec_code: None,
             spec_scope: None,
             spec_type: None,
+            review_state: crate::domain::graphs::SpecReviewState::Approved,
+            review_findings: None,
+            created_by_session: None,
         };
         db.insert_graph_spec(&spec).unwrap();
         let node = crate::domain::graphs::GraphNode {
@@ -900,6 +898,7 @@ mod tests {
         // never deletes (spec C2: "standalone specs ... are NOT deleted"),
         // so it must not inflate the printed plan either.
         db.insert_graph_spec(&crate::domain::graphs::GraphSpec {
+            intent: None,
             id: "spec-standalone".to_string(),
             graph_id: None,
             name: "standalone".to_string(),
@@ -921,6 +920,9 @@ mod tests {
             spec_code: None,
             spec_scope: None,
             spec_type: None,
+            review_state: crate::domain::graphs::SpecReviewState::Approved,
+            review_findings: None,
+            created_by_session: None,
         })
         .unwrap();
 
@@ -1034,6 +1036,7 @@ mod tests {
         db.insert_graph(&make_graph("graph-c", workdir, GraphStatus::Completed))
             .unwrap();
         let spec = crate::domain::graphs::GraphSpec {
+            intent: None,
             id: "spec-c".to_string(),
             graph_id: Some("graph-c".to_string()),
             name: "spec".to_string(),
@@ -1055,6 +1058,9 @@ mod tests {
             spec_code: None,
             spec_scope: None,
             spec_type: None,
+            review_state: crate::domain::graphs::SpecReviewState::Approved,
+            review_findings: None,
+            created_by_session: None,
         };
         db.insert_graph_spec(&spec).unwrap();
         let node = crate::domain::graphs::GraphNode {
@@ -1242,7 +1248,6 @@ mod tests {
             "ensembles",
             "ensemble_members",
             "queue_members",
-            "seed_sessions",
             "intelligence_edges",
         ];
         for field in &fields {
@@ -1266,7 +1271,6 @@ mod tests {
                 "ensembles" => counts.ensembles = 1,
                 "ensemble_members" => counts.ensemble_members = 1,
                 "queue_members" => counts.queue_members = 1,
-                "seed_sessions" => counts.seed_sessions = 1,
                 "intelligence_edges" => counts.intelligence_edges = 1,
                 _ => unreachable!(),
             }
@@ -1340,6 +1344,7 @@ mod tests {
         let doomed_spec_id = "spec-p-1";
         let safe_spec_id = "spec-p-2";
         db.insert_graph_spec(&crate::domain::graphs::GraphSpec {
+            intent: None,
             id: doomed_spec_id.to_string(),
             graph_id: Some("graph-p".to_string()),
             name: "d".to_string(),
@@ -1361,9 +1366,13 @@ mod tests {
             spec_code: None,
             spec_scope: None,
             spec_type: None,
+            review_state: crate::domain::graphs::SpecReviewState::Approved,
+            review_findings: None,
+            created_by_session: None,
         })
         .unwrap();
         db.insert_graph_spec(&crate::domain::graphs::GraphSpec {
+            intent: None,
             id: safe_spec_id.to_string(),
             graph_id: None,
             name: "s".to_string(),
@@ -1385,6 +1394,9 @@ mod tests {
             spec_code: None,
             spec_scope: None,
             spec_type: None,
+            review_state: crate::domain::graphs::SpecReviewState::Approved,
+            review_findings: None,
+            created_by_session: None,
         })
         .unwrap();
         let queue = crate::domain::queues::Queue {

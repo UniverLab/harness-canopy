@@ -1,15 +1,14 @@
 use anyhow::Result;
 use ratatui::crossterm::event::{KeyCode, KeyModifiers};
 
-use crate::tui::app::dialog::{BackgroundTrigger, DialogStep, NewAgentDialog, NewTaskType};
+use crate::tui::app::dialog::{BackgroundTrigger, NewAgentDialog, NewTaskType};
 use crate::tui::app::types::App;
 use crate::tui::ui::dialogs::new_agent_dialog::SESSION_RESUME_PICKER_VISIBLE;
 
+pub(crate) mod create_flow;
 mod prompt_text;
 
 use prompt_text::handle_prompt_field;
-
-use crate::tui::app::dialog::new_agent::mode_step;
 
 use super::handler_errors::report_handler_error;
 
@@ -23,31 +22,22 @@ use prompt_text::{
     visual_line_of_char,
 };
 
-// ── Dialog: new agent creation ──────────────────────────────────────
-//
-// Flow: ↑↓ switch fields, ←→ choose CLI/type, ↑↓ in dir browser,
-//       Space enter directory, Enter confirm — an Interactive create form
-//       then opens the Mode step (New / Resume), Esc cancel.
-
-/// Raw row count fetched from the DB before the Mode step filters it down
-/// to the sessions that apply to the chosen harness and directory (FR 4).
-const RESUME_CANDIDATE_FETCH_LIMIT: usize = 200;
+// ── Dialog: unified new session creation & background agent editing ─────────
 
 pub fn handle_dialog_key(app: &mut App, code: KeyCode, modifiers: KeyModifiers) -> Result<()> {
-    // The Mode step owns every key until it hands control back (FR 2).
-    if app
-        .new_agent_dialog
-        .as_ref()
-        .is_some_and(|d| matches!(d.step, DialogStep::Mode))
-    {
-        return crate::tui::event::new_agent_mode_step::handle_mode_step_key(app, code);
+    let is_edit = match app.new_agent_dialog.as_ref() {
+        Some(d) => d.is_edit_mode(),
+        None => return Ok(()),
+    };
+
+    if !is_edit {
+        return handle_unified_create_key(app, code, modifiers);
     }
 
     {
         let Some(dialog) = app.new_agent_dialog.as_mut() else {
             return Ok(());
         };
-
         if handle_picker_key(dialog, code) {
             return Ok(());
         }
@@ -68,13 +58,16 @@ pub fn handle_dialog_key(app: &mut App, code: KeyCode, modifiers: KeyModifiers) 
     Ok(())
 }
 
+fn handle_unified_create_key(app: &mut App, code: KeyCode, modifiers: KeyModifiers) -> Result<()> {
+    create_flow::handle_create_key(app, code, modifiers)
+}
+
 #[derive(Clone, Copy)]
 struct DialogFields {
     is_interactive: bool,
     is_terminal: bool,
     is_background: bool,
     cli_field: usize,
-    identity_field: usize,
     model_field: usize,
     prompt_field: usize,
     extra_field: usize,
@@ -90,7 +83,7 @@ impl DialogFields {
         let is_background = matches!(dialog.task_type, NewTaskType::Background);
 
         // Interactive (CT34: the Mode row is gone, its step follows the form):
-        // 0 Type · 1 Harness · 2 Identity · 3 Yolo · 4 Sandbox · 5 Dir.
+        // 0 Type · 1 Harness · 2 Yolo · 3 Sandbox · 4 Dir.
         // Terminal/Background keep their own numbering.
         Self {
             is_interactive,
@@ -103,19 +96,18 @@ impl DialogFields {
             } else {
                 0
             },
-            identity_field: if is_interactive { 2 } else { 0 },
             model_field: 3,
             prompt_field: 4,
             extra_field: 5,
             dir_field: if is_interactive {
-                5
+                4
             } else if is_terminal {
                 1
             } else {
                 6
             },
-            yolo_field: if is_interactive { 3 } else { 4 },
-            sandbox_field: if is_interactive { 4 } else { 0 },
+            yolo_field: if is_interactive { 2 } else { 4 },
+            sandbox_field: if is_interactive { 3 } else { 0 },
         }
     }
 
@@ -263,24 +255,6 @@ fn confirm_cli_picker(dialog: &mut NewAgentDialog) {
 }
 
 fn handle_dialog_enter(app: &mut App) {
-    // An Interactive create-mode form confirms into the Mode step (New or
-    // Resume) instead of launching; the resumable sessions are fetched once,
-    // here, so the Resume row already knows what it can offer (FR 2, 4).
-    let opens_mode_step = app
-        .new_agent_dialog
-        .as_ref()
-        .is_some_and(mode_step::can_open_mode_step);
-    if opens_mode_step {
-        let sessions = app
-            .db
-            .get_resumable_sessions(RESUME_CANDIDATE_FETCH_LIMIT)
-            .unwrap_or_default();
-        if let Some(dialog) = app.new_agent_dialog.as_mut() {
-            mode_step::open_mode_step(dialog, sessions);
-        }
-        return;
-    }
-
     if let Err(e) = app.launch_new_agent() {
         report_handler_error(app, "Could not open session", &e);
         // The failed launch consumed the dialog; without this the focus
@@ -301,9 +275,6 @@ fn handle_dialog_field_key(
         0 => handle_type_field(dialog, code),
         1 if fields.is_background => handle_trigger_field(dialog, code, fields),
         n if n == fields.cli_field && !fields.is_terminal => handle_cli_field(dialog, code, fields),
-        n if n == fields.identity_field && fields.is_interactive => {
-            handle_identity_field(dialog, code, fields);
-        }
         n if n == fields.model_field && fields.is_background => {
             handle_model_field(dialog, code, fields);
         }
@@ -402,7 +373,7 @@ fn handle_cli_field(dialog: &mut NewAgentDialog, code: KeyCode, fields: DialogFi
         }
         KeyCode::Down => {
             dialog.field = if fields.is_interactive {
-                fields.identity_field
+                fields.yolo_field
             } else {
                 fields.model_field
             };
@@ -552,7 +523,7 @@ fn handle_yolo_field(dialog: &mut NewAgentDialog, code: KeyCode, fields: DialogF
             dialog.yolo_mode = !dialog.yolo_mode;
         }
         KeyCode::Char(' ') => {}
-        KeyCode::Up | KeyCode::BackTab => dialog.field = fields.identity_field,
+        KeyCode::Up | KeyCode::BackTab => dialog.field = fields.cli_field,
         KeyCode::Down | KeyCode::Tab => dialog.field = fields.sandbox_field,
         _ => {}
     }
@@ -569,26 +540,11 @@ fn handle_sandbox_field(dialog: &mut NewAgentDialog, code: KeyCode, fields: Dial
     }
 }
 
-fn handle_identity_field(dialog: &mut NewAgentDialog, code: KeyCode, fields: DialogFields) {
-    match code {
-        KeyCode::Left => step_seed_selection(dialog, false),
-        KeyCode::Right => step_seed_selection(dialog, true),
-        KeyCode::Up | KeyCode::BackTab => dialog.field = fields.cli_field,
-        KeyCode::Down | KeyCode::Tab => dialog.field = fields.yolo_field,
-        _ => {}
-    }
-}
-
-fn step_seed_selection(dialog: &mut NewAgentDialog, forward: bool) {
-    let next =
-        crate::tui::selection::move_index(dialog.seed_index, dialog.seed_options.len(), forward);
-    dialog.seed_index = next;
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::tui::app::dialog::new_agent::NewAgentDialog;
+    use crate::tui::app::dialog::LaunchMode;
 
     fn dialog_with(prompt: &str) -> NewAgentDialog {
         let mut d = NewAgentDialog::new(Some("."));
@@ -996,7 +952,7 @@ mod tests {
         assert_eq!(start, 6); // after the '\n'
     }
 
-    // ── Mode step (CT34) ─────────────────────────────────────────
+    // ── Unified launch dialog ─────────────────────────────────────
 
     fn interactive_form(dir: &str) -> NewAgentDialog {
         let mut d = NewAgentDialog::new(Some(dir));
@@ -1012,9 +968,7 @@ mod tests {
     }
 
     fn app_with(dialog: NewAgentDialog) -> App {
-        let db_file = tempfile::NamedTempFile::new().unwrap();
-        let path = db_file.path().to_path_buf();
-        std::mem::forget(db_file); // keep the sqlite file alive for the test
+        let path = crate::test_support::temp_db_path();
         let db = std::sync::Arc::new(crate::db::Database::new(&path).unwrap());
         let data_dir = tempfile::tempdir().unwrap();
         let mut app = App::new(
@@ -1048,78 +1002,102 @@ mod tests {
         }
     }
 
-    /// FR 7: Enter on an Interactive create form opens the Mode step and
-    /// launches nothing.
     #[test]
-    fn enter_on_interactive_form_opens_mode_step_without_launching() {
+    fn tab_and_backtab_cycle_agent_then_terminal_fields() {
         let mut app = app_with(interactive_form("/tmp/proj"));
 
-        handle_dialog_key(&mut app, KeyCode::Enter, KeyModifiers::NONE).unwrap();
-
-        let dialog = app.new_agent_dialog.as_ref().expect("form stays open");
-        assert_eq!(dialog.step, DialogStep::Mode);
-        assert!(
-            app.launchpad_dialog.is_none(),
-            "the mission step must not open yet"
-        );
-        assert!(app.pending_launch_dialog.is_none());
-        assert!(app.interactive_agents.is_empty(), "nothing launched");
-    }
-
-    /// FR 7: Esc from the Mode step returns to the form with every value —
-    /// the directory above all — unchanged.
-    #[test]
-    fn esc_from_mode_step_returns_to_form_with_directory_kept() {
-        let mut form = interactive_form("/tmp/proj");
-        form.prompt = "keep me".to_string();
-        let mut app = app_with(form);
-
-        handle_dialog_key(&mut app, KeyCode::Enter, KeyModifiers::NONE).unwrap();
-        crate::tui::event::new_agent_mode_step::handle_mode_step_key(&mut app, KeyCode::Esc)
-            .unwrap();
-
-        let dialog = app.new_agent_dialog.as_ref().expect("still open");
-        assert_eq!(dialog.step, DialogStep::Form);
-        assert_eq!(
-            dialog.working_dir, "/tmp/proj",
-            "directory survives the round trip"
-        );
-        assert_eq!(dialog.prompt, "keep me", "form values survive too");
-    }
-
-    /// FR 3: New session continues to the mission step (launchpad) exactly
-    /// as today's Interactive create path does.
-    #[test]
-    fn new_session_opens_the_launchpad() {
-        let mut app = app_with(interactive_form("/tmp/proj"));
-
-        handle_dialog_key(&mut app, KeyCode::Enter, KeyModifiers::NONE).unwrap();
-
-        // FR 2: first Enter opens the Mode step — the form stays open.
-        {
-            let d = app
-                .new_agent_dialog
-                .as_ref()
-                .expect("form stays open as Mode step");
-            assert_eq!(d.step, DialogStep::Mode, "first Enter opens the Mode step");
+        // Agent tab: 0 Harness · 1 Yolo · 2 Sandbox · 3 Directory, then wrap.
+        for expected in [1, 2, 3, 0] {
+            handle_dialog_key(&mut app, KeyCode::Tab, KeyModifiers::NONE).unwrap();
+            assert_eq!(app.new_agent_dialog.as_ref().unwrap().field, expected);
         }
+        handle_dialog_key(&mut app, KeyCode::BackTab, KeyModifiers::NONE).unwrap();
+        assert_eq!(app.new_agent_dialog.as_ref().unwrap().field, 3);
 
-        crate::tui::event::new_agent_mode_step::handle_mode_step_key(&mut app, KeyCode::Enter)
-            .unwrap();
-
-        assert!(
-            app.launchpad_dialog.is_some(),
-            "New session must open the mission step"
-        );
-        assert!(app.pending_launch_dialog.is_some());
-        assert!(app.new_agent_dialog.is_none());
-        assert!(app.interactive_agents.is_empty(), "no session spawned yet");
+        // Terminal tab: 0 Shell · 1 Directory, then wrap.
+        app.new_agent_dialog
+            .as_mut()
+            .unwrap()
+            .set_tab(crate::tui::app::dialog::CreateTab::Terminal);
+        for expected in [1, 0] {
+            handle_dialog_key(&mut app, KeyCode::Tab, KeyModifiers::NONE).unwrap();
+            assert_eq!(app.new_agent_dialog.as_ref().unwrap().field, expected);
+        }
     }
 
-    /// FR 7: two native sessions in the chosen dir and one in another dir
-    /// (or another harness) — the Resume list shows exactly the two.
     #[test]
-    fn resume_lists_exactly_the_sessions_for_harness_and_directory() {
+    fn up_and_down_scroll_dir_and_return_to_field_above() {
+        let root = tempfile::tempdir().unwrap();
+        std::fs::create_dir(root.path().join("alpha")).unwrap();
+        std::fs::create_dir(root.path().join("bravo")).unwrap();
+        let mut d = interactive_form(root.path().to_string_lossy().as_ref());
+        d.field = 3;
+        d.dir_selected = 0;
+        let mut app = app_with(d);
+
+        // Down scrolls inside the dir list without leaving the field
+        handle_dialog_key(&mut app, KeyCode::Down, KeyModifiers::NONE).unwrap();
+        assert_eq!(app.new_agent_dialog.as_ref().unwrap().field, 3);
+        assert_eq!(app.new_agent_dialog.as_ref().unwrap().dir_selected, 1);
+
+        // Down at the end wraps inside the list, still on the Directory field
+        handle_dialog_key(&mut app, KeyCode::Down, KeyModifiers::NONE).unwrap();
+        assert_eq!(app.new_agent_dialog.as_ref().unwrap().field, 3);
+        assert_eq!(app.new_agent_dialog.as_ref().unwrap().dir_selected, 0);
+
+        // Up at entry 0 returns focus to Sandbox (field 2 on Agent)
+        handle_dialog_key(&mut app, KeyCode::Up, KeyModifiers::NONE).unwrap();
+        assert_eq!(app.new_agent_dialog.as_ref().unwrap().field, 2);
+    }
+
+    #[test]
+    fn shift_arrows_switch_tabs_and_preserve_directory() {
+        let mut app = app_with(interactive_form("/tmp/shared-dir"));
+        app.new_agent_dialog.as_mut().unwrap().field = 3;
+
+        handle_dialog_key(&mut app, KeyCode::Right, KeyModifiers::SHIFT).unwrap();
+        let d = app.new_agent_dialog.as_ref().unwrap();
+        assert_eq!(d.tab, crate::tui::app::dialog::CreateTab::Terminal);
+        assert_eq!(d.field, 0);
+        assert_eq!(d.working_dir, "/tmp/shared-dir");
+
+        handle_dialog_key(&mut app, KeyCode::Left, KeyModifiers::SHIFT).unwrap();
+        let d = app.new_agent_dialog.as_ref().unwrap();
+        assert_eq!(d.tab, crate::tui::app::dialog::CreateTab::Agent);
+        assert_eq!(d.field, 0);
+        assert_eq!(d.working_dir, "/tmp/shared-dir");
+    }
+
+    #[test]
+    fn esc_closes_the_dialog() {
+        let mut app = app_with(interactive_form("/tmp/proj"));
+
+        handle_dialog_key(&mut app, KeyCode::Esc, KeyModifiers::NONE).unwrap();
+        assert!(app.new_agent_dialog.is_none());
+    }
+
+    #[test]
+    fn harness_keys_cycle_and_space_opens_picker() {
+        let mut app = app_with(interactive_form("/tmp/proj"));
+
+        // Left/Right cycles harness inline without opening the picker.
+        handle_dialog_key(&mut app, KeyCode::Right, KeyModifiers::NONE).unwrap();
+        let dialog = app.new_agent_dialog.as_ref().unwrap();
+        assert_eq!(dialog.selected_cli().as_str(), "codex");
+        assert!(!dialog.cli_picker_open);
+
+        // Space opens the harness picker list and Esc closes it.
+        handle_dialog_key(&mut app, KeyCode::Char(' '), KeyModifiers::NONE).unwrap();
+        let dialog = app.new_agent_dialog.as_ref().unwrap();
+        assert!(dialog.cli_picker_open);
+
+        handle_dialog_key(&mut app, KeyCode::Esc, KeyModifiers::NONE).unwrap();
+        let dialog = app.new_agent_dialog.as_ref().unwrap();
+        assert!(!dialog.cli_picker_open);
+    }
+
+    #[test]
+    fn enter_lists_matching_sessions_in_resume_choice_and_esc_returns() {
         let sessions = vec![
             session_in("s1", "claude", "/tmp/proj", "2026-10-01T10:00:00Z"),
             session_in("s2", "claude", "/tmp/proj/", "2026-10-01T09:00:00Z"),
@@ -1127,102 +1105,101 @@ mod tests {
             session_in("s4", "claude", "/tmp/other", "2026-10-01T12:00:00Z"),
         ];
         let mut d = interactive_form("/tmp/proj");
-        mode_step::open_mode_step(&mut d, sessions);
-        d.mode_index = 1;
+        d.resume_sessions = sessions;
         let mut app = app_with(d);
 
-        crate::tui::event::new_agent_mode_step::handle_mode_step_key(&mut app, KeyCode::Enter)
-            .unwrap();
-
-        let dialog = app.new_agent_dialog.as_ref().expect("still choosing");
-        assert_eq!(dialog.step, DialogStep::Mode, "the list shows on the step");
-        let picker = dialog
-            .session_resume_picker
-            .as_ref()
-            .expect("the resume list opens");
-        let ids: Vec<&str> = picker.sessions.iter().map(|s| s.id.as_str()).collect();
-        assert_eq!(ids, vec!["s1", "s2"], "only harness + directory match");
-        assert!(
-            app.interactive_agents.is_empty(),
-            "Enter only opened the list"
+        handle_dialog_key(&mut app, KeyCode::Enter, KeyModifiers::NONE).unwrap();
+        let dialog = app.new_agent_dialog.as_ref().unwrap();
+        assert_eq!(
+            dialog.step,
+            crate::tui::app::dialog::CreateStep::ResumeChoice
         );
-        assert!(app.launchpad_dialog.is_none());
+        assert_eq!(dialog.resume_choice_index, 0);
+        let ids: Vec<&str> = dialog
+            .mode_candidates
+            .iter()
+            .map(|s| s.id.as_str())
+            .collect();
+        assert_eq!(ids, vec!["s1", "s2"], "only harness + directory match");
+
+        // Down moves across + Start new (0) into the sessions.
+        handle_dialog_key(&mut app, KeyCode::Down, KeyModifiers::NONE).unwrap();
+        assert_eq!(
+            app.new_agent_dialog.as_ref().unwrap().resume_choice_index,
+            1
+        );
+
+        // Esc returns to Configure keeping the dialog open and intact.
+        handle_dialog_key(&mut app, KeyCode::Esc, KeyModifiers::NONE).unwrap();
+        let dialog = app.new_agent_dialog.as_ref().expect("dialog stays open");
+        assert_eq!(dialog.step, crate::tui::app::dialog::CreateStep::Configure);
+        assert_eq!(dialog.selected_cli().as_str(), "claude");
+        assert_eq!(dialog.working_dir, "/tmp/proj");
     }
 
-    /// FR 7 + FR 5: nothing to resume → the Resume row is empty, Enter
-    /// launches nothing and the dialog stays put.
     #[test]
-    fn resume_with_nothing_to_resume_enter_launches_nothing() {
-        let sessions = vec![session_in(
+    fn enter_without_matching_sessions_decides_a_direct_launch() {
+        let mut d = interactive_form("/tmp/proj");
+        d.resume_sessions = vec![session_in(
             "s1",
             "claude",
             "/tmp/other",
             "2026-10-01T10:00:00Z",
         )];
-        let mut d = interactive_form("/tmp/proj");
-        mode_step::open_mode_step(&mut d, sessions);
-        assert!(mode_step::resume_row_is_empty(&d), "no session applies");
-        d.mode_index = 1;
-        let mut app = app_with(d);
-
-        crate::tui::event::new_agent_mode_step::handle_mode_step_key(&mut app, KeyCode::Enter)
-            .unwrap();
-
-        let dialog = app.new_agent_dialog.as_ref().expect("dialog stays open");
-        assert!(dialog.session_resume_picker.is_none(), "no list to show");
-        assert!(!dialog.session_picker_open, "and no list left open");
-        assert_eq!(
-            dialog.task_mode,
-            crate::tui::app::dialog::new_agent::NewTaskMode::Interactive
-        );
-        assert!(
-            app.launchpad_dialog.is_none(),
-            "the mission step must not open"
-        );
-        assert!(app.interactive_agents.is_empty(), "nothing launched");
+        // No session applies: Enter decides a direct new-session launch and
+        // never enters the choice step (the App-level launch itself runs in
+        // the dedicated create-flow tests without spawning processes).
+        let action = create_flow::configure_key(&mut d, KeyCode::Enter, KeyModifiers::NONE);
+        assert_eq!(action, create_flow::ConfigureAction::LaunchNew);
+        assert_eq!(d.step, crate::tui::app::dialog::CreateStep::Configure);
     }
 
-    /// FR 7: a harness with its own `session_list_cmd` gets that list on
-    /// Resume, not the native one (FR 4's first branch).
     #[test]
     fn resume_uses_the_cli_own_session_list_when_the_harness_has_one() {
         let mut d = interactive_form("/tmp");
         d.cli_configs = vec![Some(crate::domain::cli_config::CliConfig {
             name: "claude".into(),
             binary: "echo".into(),
-            // `echo` prints its args, so the parser sees one real session id.
             session_list_cmd: Some("ses_abcdef123 --list".into()),
             ..Default::default()
         })];
-        mode_step::open_mode_step(&mut d, Vec::new());
-        d.mode_index = 1;
-        let mut app = app_with(d);
+        d.set_launch_mode(LaunchMode::ResumeSession);
+        d.set_resume_data(Vec::new(), std::collections::HashSet::new(), None);
 
-        crate::tui::event::new_agent_mode_step::handle_mode_step_key(&mut app, KeyCode::Enter)
-            .unwrap();
-
-        let dialog = app.new_agent_dialog.as_ref().expect("still choosing");
-        assert!(dialog.session_picker_open, "the CLI's own list opens");
-        assert!(
-            dialog.session_resume_picker.is_none(),
-            "not the native list"
-        );
-        assert_eq!(dialog.session_entries.len(), 1);
-        assert!(app.interactive_agents.is_empty());
+        assert!(d.session_picker_open, "the CLI's own list opens inline");
+        assert!(d.session_resume_picker.is_none());
+        assert_eq!(d.session_entries.len(), 1);
     }
 
-    /// FR 7: Terminal (and Background) never open the Mode step.
     #[test]
-    fn terminal_form_skips_the_mode_step() {
-        let mut d = interactive_form("/tmp/proj");
-        d.task_type = NewTaskType::Terminal;
-        assert!(!mode_step::can_open_mode_step(&d));
+    fn new_agent_enter_skips_launchpad_and_terminal_saves_last_launch() {
+        let data_dir = tempfile::tempdir().unwrap();
+        let work_dir = tempfile::tempdir().unwrap();
+        let work_str = work_dir.path().to_string_lossy().to_string();
 
-        d.task_type = NewTaskType::Background;
-        assert!(!mode_step::can_open_mode_step(&d));
+        let path = crate::test_support::temp_db_path();
+        let db = std::sync::Arc::new(crate::db::Database::new(&path).unwrap());
+        let mut app = App::new(
+            db,
+            data_dir.path(),
+            &crate::domain::canopy_config::CanopyConfig::default(),
+        )
+        .unwrap();
 
-        d.task_type = NewTaskType::Interactive;
-        d.edit_id = Some("agent-1".into());
-        assert!(!mode_step::can_open_mode_step(&d), "edit mode skips it too");
+        let mut d = NewAgentDialog::new(Some(&work_str));
+        d.set_launch_mode(LaunchMode::Terminal);
+        app.new_agent_dialog = Some(d);
+
+        handle_dialog_key(&mut app, KeyCode::Enter, KeyModifiers::NONE).unwrap();
+
+        assert!(app.new_agent_dialog.is_none());
+        assert!(app.launchpad_dialog.is_none());
+        assert_eq!(app.cli_usage.last_launch.kind.as_deref(), Some("terminal"));
+        assert_eq!(
+            app.cli_usage.last_launch.workdir.as_deref(),
+            Some(work_str.as_str())
+        );
+        let reloaded = crate::domain::usage_stats::CliUsage::load(data_dir.path());
+        assert_eq!(reloaded.last_launch.kind.as_deref(), Some("terminal"));
     }
 }

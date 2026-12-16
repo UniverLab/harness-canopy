@@ -9,7 +9,9 @@ use serde_json::Value;
 
 use crate::domain::canopy_config::CanopyConfig;
 
-use super::{encode_b64, SessionItem, ShelfItem, SpawnExt, ERR_NOT_FOUND, PROTO_VERSION};
+use super::{
+    encode_b64, SessionItem, ShelfItem, SpawnExt, ToastNotification, ERR_NOT_FOUND, PROTO_VERSION,
+};
 
 /// Names of the configured CLIs whose binary resolves right now, sorted
 /// ascending. Resolution is the hub's own lookup
@@ -116,6 +118,11 @@ pub fn session_removed_frame(id: &str) -> String {
     serde_json::json!({"t": "session_removed", "id": id}).to_string()
 }
 
+/// `session_renamed{id,name}`, broadcast to every connection.
+pub fn session_renamed_frame(id: &str, name: &str) -> String {
+    serde_json::json!({"t": "session_renamed", "id": id, "name": name}).to_string()
+}
+
 /// `spawned{req,id}`, the answer to `spawn`.
 pub fn spawned_frame(req: &str, id: &str) -> String {
     serde_json::json!({"t": "spawned", "req": req, "id": id}).to_string()
@@ -207,11 +214,11 @@ pub fn resize_frame(id: &str, cols: u16, rows: u16) -> String {
     serde_json::json!({"t": "resize", "id": id, "cols": cols, "rows": rows}).to_string()
 }
 
-/// `spawn{req,kind,cli?,model?,workdir,name?,prompt?,interactive_args?,fallback_args?,model_flag?,id?,seed_id?,accent?,harness_conversation_id?,yolo?,preserve_args?}`:
+/// `spawn{req,kind,cli?,model?,workdir,name?,prompt?,interactive_args?,fallback_args?,model_flag?,id??,accent?,harness_conversation_id?,yolo?,preserve_args?}`:
 /// spawn a hub session. `cli` may be absent or `null` for `kind:"terminal"`
 /// (the default shell opens); agents still require it. The agent launch fields mirror what the TUI passes to
 /// `InteractiveAgent::spawn` today: explicit args (resume/yolo included),
-/// the resume identity, the seed, the accent (`"r,g,b"`) and the harness's
+/// the resume identity, the accent (`"r,g,b"`), and the harness's
 /// own conversation identifier. `yolo` (default
 /// `false`) asks the hub to append the harness's registry `yolo_flag` to the
 /// interactive args; it is refused for `kind:"terminal"` and for a harness
@@ -259,7 +266,7 @@ pub fn spawn_frame_full(args: &SpawnFrameArgs<'_>) -> String {
         "t": "spawn", "req": args.req, "kind": args.kind, "cli": args.cli,
         "model": args.model, "workdir": args.workdir, "name": args.name, "prompt": args.prompt,
         "interactive_args": ext.interactive_args, "fallback_args": ext.fallback_args,
-        "model_flag": ext.model_flag, "id": ext.id, "seed_id": ext.seed_id, "accent": ext.accent,
+        "model_flag": ext.model_flag, "id": ext.id, "accent": ext.accent,
         "harness_conversation_id": ext.harness_conversation_id,
         "yolo": ext.yolo, "preserve_args": ext.preserve_args,
     })
@@ -298,4 +305,35 @@ pub fn resumable_list_frame(req: &str) -> String {
 #[cfg(test)]
 pub fn session_resume_frame(req: &str, id: &str) -> String {
     serde_json::json!({"t": "session_resume", "req": req, "id": id}).to_string()
+}
+
+/// `toast{id,event_id,title,body,event_at,snooze_minutes}`: global calendar
+/// reminder toast pushed by the daemon.
+pub fn toast_frame(toast: &ToastNotification) -> String {
+    serde_json::json!({
+        "t": "toast",
+        "id": toast.id,
+        "event_id": toast.event_id,
+        "title": toast.title,
+        "body": toast.body,
+        "event_at": toast.event_at,
+        "snooze_minutes": toast.snooze_minutes,
+    })
+    .to_string()
+}
+
+/// `toast_dismiss{req,event_id}`: dismiss a calendar reminder toast.
+pub fn toast_dismiss_frame(req: &str, event_id: &str) -> String {
+    serde_json::json!({"t": "toast_dismiss", "req": req, "event_id": event_id}).to_string()
+}
+
+/// `toast_snooze{req,event_id,minutes}`: snooze a calendar reminder toast.
+pub fn toast_snooze_frame(req: &str, event_id: &str, minutes: Option<u32>) -> String {
+    serde_json::json!({
+        "t": "toast_snooze",
+        "req": req,
+        "event_id": event_id,
+        "minutes": minutes,
+    })
+    .to_string()
 }

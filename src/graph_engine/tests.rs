@@ -1,5 +1,13 @@
 //! Graph-engine tests (split from `src/graph_engine/mod.rs`, pure move).
+mod approval_tests;
+mod deliver_migrated_tests;
+mod deliver_tests;
+mod ensemble_pause_tests;
 mod fixtures_a;
+mod idea_queue_tests;
 mod mutex_gate_tests;
+mod parallel_block_tests;
+mod parallel_block_unit_tests;
 // Re-export helpers other modules reached as `graph_engine::tests::{…}`.
 pub(crate) use fixtures_a::{graph_fixture, insert_run_row, HomeGuard};
+mod spec_review_tests;

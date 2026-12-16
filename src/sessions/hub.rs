@@ -7,33 +7,28 @@
 //! receive snapshots plus the chunks after them.
 
 use std::collections::HashMap;
-use std::io::{Read, Write};
+use std::io::Write;
 use std::sync::{Arc, Mutex};
+#[cfg(test)]
 use std::time::Duration;
 
 use chrono::{DateTime, Utc};
 use portable_pty::{native_pty_system, PtySize};
 use tokio::sync::broadcast;
 
-use crate::db::session::SessionRegistration;
 use crate::db::Database;
 use crate::domain::models::Cli;
 
 #[cfg(unix)]
 use crate::tui::agent::pty::install_signal_handlers;
 
-/// Send `SIGHUP` to the child process group the way closing a session in
-/// the TUI does, so the shell and its children all observe the hangup.
-#[cfg(unix)]
-fn send_sighup_to_group(child: &mut dyn portable_pty::Child) {
-    let Some(pid) = child.process_id().map(|pid| pid as i32) else {
-        return;
-    };
-    let _ = crate::daemon::process::send_signal_to_group(pid, libc::SIGHUP);
-}
-
+use super::compose_guard::{ComposeState, Delivery};
+use super::hub_shutdown::HubShutdown;
 use super::protocol::SessionItem;
 use super::{preserve_rows_on_shrink, spawn_identity, write_submitted_prompt, VT_SCROLLBACK_LINES};
+mod pre_escape;
+mod raw_prompt;
+mod screen_text;
 
 /// Hub parser: vt100 with the unit no-op callbacks (the daemon forwards
 /// nothing to any clipboard; attached clients handle OSC 52 themselves).
@@ -54,24 +49,8 @@ const DEFAULT_BROADCAST_CAPACITY: usize = 256;
 /// Hub lifecycle event broadcast capacity.
 const EVENT_BROADCAST_CAPACITY: usize = 128;
 
-/// How long `kill` waits for the child to exit before falling back.
-const KILL_WAIT_POLLS: u32 = 100;
-const KILL_WAIT_INTERVAL: Duration = Duration::from_millis(20);
-
-/// Bytes of harness output a failed session row keeps as its `exit_detail`.
-const EXIT_DETAIL_MAX_BYTES: usize = 2048;
-
-/// The last `max_bytes` of `text`, cut on a char boundary.
-fn tail_chars(text: &str, max_bytes: usize) -> String {
-    if text.len() <= max_bytes {
-        return text.to_string();
-    }
-    let start = text.len() - max_bytes;
-    let boundary = (start..=text.len())
-        .find(|at| text.is_char_boundary(*at))
-        .unwrap_or(text.len());
-    text[boundary..].to_string()
-}
+/// Bytes of a harness's output a failed session row keeps as its `exit_detail`.
+pub(crate) const EXIT_DETAIL_MAX_BYTES: usize = 2048;
 
 /// What a hub session runs: an AI CLI (`agent`) or a plain shell (`terminal`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -139,7 +118,7 @@ struct OutputState {
 /// One daemon-owned PTY session.
 pub struct HubSession {
     pub id: String,
-    pub name: String,
+    name: Mutex<String>,
     pub kind: SessionKind,
     pub cli: String,
     pub model: Option<String>,
@@ -148,6 +127,7 @@ pub struct HubSession {
     pub pid: Option<i64>,
     state: Mutex<OutputState>,
     status: Mutex<SessionStatus>,
+    compose: Mutex<ComposeState>,
     writer: Mutex<Box<dyn Write + Send>>,
     child: Mutex<Box<dyn portable_pty::Child + Send>>,
     master: Mutex<Box<dyn portable_pty::MasterPty + Send>>,
@@ -182,7 +162,6 @@ pub struct SpawnRequest {
     /// launcher knows it. Recorded on the session row so the next resume of
     /// the same conversation resolves back to this session.
     pub harness_conversation_id: Option<String>,
-    pub seed_id: Option<String>,
     /// Canopy accent as `"r,g,b"`.
     pub accent: Option<String>,
     /// Skip the harness's approval prompts: append its registry `yolo_flag`
@@ -196,6 +175,18 @@ pub struct SpawnRequest {
 }
 
 impl HubSession {
+    /// Current display name. Mutable at runtime via rename.
+    pub fn name(&self) -> String {
+        self.name.lock().ok().map(|n| n.clone()).unwrap_or_default()
+    }
+
+    /// Update the display name (used by session rename).
+    pub fn set_name(&self, name: String) {
+        if let Ok(mut guard) = self.name.lock() {
+            *guard = name;
+        }
+    }
+
     /// Ingest one PTY output chunk: feed the parser, bump `seq`, stamp
     /// `last_output_at`, and publish `(seq, chunk)` — all under the parser
     /// lock. The reader thread calls this per chunk; tests call it directly
@@ -234,6 +225,9 @@ impl HubSession {
 
     /// Send raw bytes to the session's PTY stdin.
     pub fn write_to_pty(&self, data: &[u8]) -> anyhow::Result<()> {
+        if let Ok(mut compose) = self.compose.lock() {
+            compose.observe(data);
+        }
         if let Ok(mut w) = self.writer.lock() {
             w.write_all(data)?;
             w.flush()?;
@@ -260,6 +254,39 @@ impl HubSession {
             .map_err(|_| anyhow::anyhow!("pty writer lock poisoned"))?;
         write_submitted_prompt(&mut *writer, text, bracketed, spec)?;
         Ok(())
+    }
+
+    /// Whether the user is composing a prompt: a dirty line, or any
+    /// keystroke in the last two seconds.
+    pub fn user_is_composing(&self) -> bool {
+        self.compose
+            .lock()
+            .map(|state| state.is_composing())
+            .unwrap_or(false)
+    }
+
+    /// Instant of the most recent keystroke seen on this session.
+    pub fn last_keystroke(&self) -> Option<std::time::Instant> {
+        self.compose
+            .lock()
+            .ok()
+            .and_then(|state| state.last_keystroke())
+    }
+
+    /// Deliver `text` only while the user is idle (else [`Delivery::Held`]);
+    /// explicit prompts stay on [`Self::prompt`].
+    pub fn prompt_if_idle(&self, text: &str) -> anyhow::Result<Delivery> {
+        let bracketed = self.bracketed_paste_enabled();
+        let spec = Cli::new(self.cli.as_str()).paste_submit_spec();
+        let mut writer = self
+            .writer
+            .lock()
+            .map_err(|_| anyhow::anyhow!("pty writer lock poisoned"))?;
+        if self.user_is_composing() {
+            return Ok(Delivery::Held);
+        }
+        write_submitted_prompt(&mut *writer, text, bracketed, spec)?;
+        Ok(Delivery::Delivered)
     }
 
     /// Resize the PTY and the parser through the same shrink-safe path the
@@ -313,7 +340,7 @@ impl HubSession {
         let status = self.status();
         SessionItem {
             id: self.id.clone(),
-            name: self.name.clone(),
+            name: self.name(),
             kind: self.kind.as_str().to_string(),
             cli: self.cli.clone(),
             model: self.model.clone(),
@@ -329,17 +356,17 @@ impl HubSession {
     }
 
     /// Mark this session's database row finished, the way the TUI does when
-    /// a session of the same kind ends.
-    fn finish_db_row(&self, db: &Database) {
+    /// a session of the same kind ends. The status flip and the failure
+    /// detail commit in one update: a reader polling the row can never
+    /// observe `error` ahead of its explanation. The caller passes the exit
+    /// code it transitioned the status with while holding the status lock,
+    /// so the recorded code always matches the transition.
+    fn finish_db_row(&self, db: &Database, code: i32) {
         match self.kind {
             SessionKind::Agent => {
-                let code = self.status().exit_code().unwrap_or(-1);
-                let _ = db.finish_interactive_session(&self.id, code);
-                if code == 0 {
-                    let _ = db.clear_session_exit_detail(&self.id);
-                } else {
-                    let _ = db.set_session_exit_detail(&self.id, &self.exit_detail_text(code));
-                }
+                let detail = (code != 0).then(|| self.exit_detail_text(code));
+                let _ =
+                    db.finish_interactive_session_with_detail(&self.id, code, detail.as_deref());
             }
             SessionKind::Terminal => {
                 let _ = db.finish_terminal_session(&self.id);
@@ -350,13 +377,14 @@ impl HubSession {
     /// Mark this session's database row finished after an explicit `kill`:
     /// the user closed it, so no failure detail is recorded or kept — a
     /// killed session reads as closed, never as a failure with a tail, and
-    /// the TUI drops it instead of retaining an error card for it.
-    fn finish_db_row_killed(&self, db: &Database) {
+    /// the TUI drops it instead of retaining an error card for it. The
+    /// caller passes the exit code while holding the status lock, so a
+    /// concurrent natural exit cannot interleave a failure tail after this
+    /// clear (see `record_natural_exit`).
+    fn finish_db_row_killed(&self, db: &Database, code: i32) {
         match self.kind {
             SessionKind::Agent => {
-                let code = self.status().exit_code().unwrap_or(-1);
-                let _ = db.finish_interactive_session(&self.id, code);
-                let _ = db.clear_session_exit_detail(&self.id);
+                let _ = db.finish_interactive_session_with_detail(&self.id, code, None);
             }
             SessionKind::Terminal => {
                 let _ = db.finish_terminal_session(&self.id);
@@ -364,21 +392,15 @@ impl HubSession {
         }
     }
 
-    /// The failure detail a nonzero agent exit records: the harness's
-    /// stderr tail, or the bare exit code when the session died silent so
-    /// no failed row is ever unexplained.
+    /// This session's nonzero-exit detail: its output's head and tail,
+    /// or the bare code when it died silent (see the free function).
     fn exit_detail_text(&self, code: i32) -> String {
-        let tail = self.output_tail(EXIT_DETAIL_MAX_BYTES).unwrap_or_default();
-        if tail.trim().is_empty() {
-            format!("exited with code {code}")
-        } else {
-            tail
-        }
+        exit_detail_text(&self.state, code)
     }
 
-    /// The last `max_bytes` of the session's live screen as plain text (no
-    /// escape sequences): the harness's stderr tail at exit time. `None`
-    /// only when the output lock is poisoned.
+    /// Test pin for the tail helper (production detail goes through
+    /// `exit_detail_text`). `None` only when the output lock is poisoned.
+    #[cfg(test)]
     pub(crate) fn output_tail(&self, max_bytes: usize) -> Option<String> {
         self.state.lock().ok().map(|out| {
             let contents = out.parser.screen().contents();
@@ -399,6 +421,13 @@ impl HubSession {
 #[path = "hub_snapshot.rs"]
 mod snapshot;
 use snapshot::snapshot_locked;
+#[path = "hub_process.rs"]
+mod child;
+#[cfg(unix)]
+use child::send_sighup_to_group;
+#[cfg(test)]
+use child::tail_chars;
+use child::{exit_detail_text, spawn_reader_thread, wait_for_exit_code};
 #[cfg(test)]
 pub(crate) use snapshot::{scrollback_formatted, SNAPSHOT_SCROLLBACK_LINES};
 
@@ -420,6 +449,15 @@ struct HubInner {
     /// the live store ([`super::muse_conversation::muse_store_dir`]). Tests
     /// point it at a scratch store.
     muse_store_override: std::sync::OnceLock<std::path::PathBuf>,
+    /// Where fresh antigravity spawns look for history fallback; unset means
+    /// [`super::antigravity_conversation::default_history_path`]. Tests point
+    /// it at a scratch file.
+    antigravity_history_override: std::sync::OnceLock<std::path::PathBuf>,
+    #[cfg(test)]
+    command_override: std::sync::OnceLock<String>,
+    /// Set when the daemon's stop signal arrives: child exits from then on
+    /// keep their rows resumable instead of finishing them.
+    shutdown: Arc<HubShutdown>,
 }
 
 impl SessionHub {
@@ -442,8 +480,24 @@ impl SessionHub {
                 host_label,
                 shelf: super::hub_shelf::ShelfLink::default(),
                 muse_store_override: std::sync::OnceLock::new(),
+                antigravity_history_override: std::sync::OnceLock::new(),
+                #[cfg(test)]
+                command_override: std::sync::OnceLock::new(),
+                shutdown: Arc::new(HubShutdown::new()),
             }),
         }
+    }
+
+    /// Mark the daemon as shutting down: a session child that exits from now
+    /// on keeps its row resumable (the next start brings it back) instead of
+    /// finishing it.
+    pub fn set_shutting_down(&self) {
+        self.inner.shutdown.set();
+    }
+
+    /// Whether the daemon's stop signal has arrived.
+    pub fn is_shutting_down(&self) -> bool {
+        self.inner.shutdown.is_set()
     }
     pub fn wire_shelf(&self, shelf: Arc<super::shelf::ShelfStore>) {
         self.inner.shelf.wire(self.inner.events.clone(), shelf);
@@ -453,24 +507,25 @@ impl SessionHub {
         &self.inner.host_label
     }
 
+    /// Override the spawned executable in unit tests so tests never invoke
+    /// external binaries from `~/.canopy/config.toml`.
+    #[cfg(test)]
+    pub(crate) fn set_command_override(&self, command: &str) {
+        let _ = self.inner.command_override.set(command.to_string());
+    }
+
     /// The database the hub records its session rows in. Startup
     /// reconciliation reads the rows it resumes through this.
     pub fn db(&self) -> &Arc<Database> {
         &self.inner.db
     }
 
-    /// Spawn a hub session: build the child exactly like the TUI does, open
-    /// its PTY, record its database row, start its reader thread, and announce
-    /// it. `prompt`, when given, is delivered through the paste path.
-    pub fn spawn(&self, req: &SpawnRequest) -> anyhow::Result<Arc<HubSession>> {
-        #[cfg(unix)]
-        install_signal_handlers();
-
+    fn resolve_spawn_identity(&self, req: &SpawnRequest) -> (String, String) {
         let existing: Vec<String> = self
             .inner
             .sessions
             .lock()
-            .map(|map| map.values().map(|s| s.name.clone()).collect())
+            .map(|map| map.values().map(|s| s.name()).collect())
             .unwrap_or_default();
         let existing_refs: Vec<&str> = existing.iter().map(String::as_str).collect();
         let live_ids: std::collections::HashSet<String> = self
@@ -480,7 +535,7 @@ impl SessionHub {
             .map(|map| map.keys().cloned().collect())
             .unwrap_or_default();
         let wanted_id = req.id.as_deref().filter(|id| !live_ids.contains(*id));
-        let (id, name) = match req.kind {
+        match req.kind {
             SessionKind::Agent => spawn_identity(wanted_id, req.name.as_deref(), &existing_refs),
             SessionKind::Terminal => {
                 let name = req.name.clone().unwrap_or_else(|| {
@@ -491,9 +546,36 @@ impl SessionHub {
                     .unwrap_or_else(|| uuid::Uuid::new_v4().to_string());
                 (id, name)
             }
-        };
+        }
+    }
 
-        let (cmd, args) = super::hub_command::build_spawn_command(req, &id, &name);
+    /// Spawn a hub session: build the child exactly like the TUI does, open
+    /// its PTY, record its database row, start its reader thread, and announce
+    /// it. `prompt`, when given, is delivered through the paste path.
+    pub fn spawn(&self, req: &SpawnRequest) -> anyhow::Result<Arc<HubSession>> {
+        #[cfg(unix)]
+        install_signal_handlers();
+
+        let (id, name) = self.resolve_spawn_identity(req);
+
+        if req.kind == SessionKind::Agent {
+            let home = std::env::var_os("CANOPY_HOME_OVERRIDE")
+                .map(std::path::PathBuf::from)
+                .or_else(dirs::home_dir);
+            if let Some(home) = home {
+                crate::domain::instruction_file::ensure_skill_line(&req.cli, &home);
+            }
+        }
+
+        #[cfg(not(test))]
+        let (cmd, args, generated_cid) = super::hub_command::build_spawn_command(req, &id, &name);
+        #[cfg(test)]
+        let (cmd, args, generated_cid) = super::hub_command::build_spawn_command_with_command(
+            req,
+            &id,
+            &name,
+            self.inner.command_override.get().map(String::as_str),
+        );
         // Sampled before the child exists: its conversation lock is newer.
         let spawn_since = std::time::SystemTime::now();
         let pty_system = native_pty_system();
@@ -517,7 +599,7 @@ impl SessionHub {
         let now = Utc::now();
         let session = Arc::new(HubSession {
             id: id.clone(),
-            name,
+            name: Mutex::new(name),
             kind: req.kind,
             cli: req.cli.clone(),
             model: req.model.clone(),
@@ -537,6 +619,7 @@ impl SessionHub {
                 rows: DEFAULT_ROWS,
             }),
             status: Mutex::new(SessionStatus::Running),
+            compose: Mutex::new(ComposeState::new()),
             writer: Mutex::new(writer),
             child: Mutex::new(child),
             master: Mutex::new(master),
@@ -546,8 +629,23 @@ impl SessionHub {
         if let Ok(mut map) = self.inner.sessions.lock() {
             map.insert(id.clone(), Arc::clone(&session));
         }
-        self.insert_db_row(req, &session, args.as_deref());
-        self.record_muse_conversation(req, &session, spawn_since);
+        child::insert_db_row(
+            &self.inner.db,
+            req,
+            &session,
+            args.as_deref(),
+            generated_cid.as_deref(),
+        );
+        if generated_cid.is_none() {
+            child::record_harness_conversation(
+                Arc::clone(&self.inner.db),
+                req,
+                &session,
+                spawn_since,
+                self.inner.muse_store_override.get().cloned(),
+                self.inner.antigravity_history_override.get().cloned(),
+            );
+        }
         spawn_reader_thread(self.clone(), Arc::clone(&session), reader);
         self.emit(HubEvent::SessionAdded(Box::new(session.item())));
 
@@ -557,68 +655,6 @@ impl SessionHub {
             }
         }
         Ok(session)
-    }
-
-    /// Write the `interactive_sessions` / `terminal_sessions` row the TUI
-    /// writes for the same kind of launch.
-    fn insert_db_row(&self, req: &SpawnRequest, session: &HubSession, args: Option<&str>) {
-        match req.kind {
-            SessionKind::Agent => {
-                let boot_id = crate::system::boot_id();
-                let registration = SessionRegistration {
-                    id: &session.id,
-                    name: &session.name,
-                    cli: req.cli.as_str(),
-                    working_dir: req.workdir.as_str(),
-                    args,
-                    pid: session.pid,
-                    session_type: "interactive",
-                    boot_id: boot_id.as_deref(),
-                    harness_conversation_id: req.harness_conversation_id.as_deref(),
-                    preserve_args: req.preserve_args,
-                };
-                if let Err(e) = self.inner.db.register_interactive_session(&registration) {
-                    tracing::warn!("Failed to register hub session: {e}");
-                }
-            }
-            SessionKind::Terminal => {
-                let _ = self.inner.db.insert_terminal_session(
-                    &session.id,
-                    &session.name,
-                    req.cli.as_str(),
-                    req.workdir.as_str(),
-                );
-            }
-        }
-    }
-
-    /// A fresh muse spawn is a new conversation: discover the harness's own
-    /// id for it on a background thread, so a later restart resumes this
-    /// conversation. Done here, not by each launcher, so every spawn path
-    /// (TUI, remote, scheduler) records it.
-    fn record_muse_conversation(
-        &self,
-        req: &SpawnRequest,
-        session: &HubSession,
-        since: std::time::SystemTime,
-    ) {
-        if !super::muse_conversation::hub_spawn_records_conversation(req) {
-            return;
-        }
-        let store = self
-            .inner
-            .muse_store_override
-            .get()
-            .cloned()
-            .or_else(super::muse_conversation::muse_store_dir);
-        super::muse_conversation::record_fresh_conversation(
-            Arc::clone(&self.inner.db),
-            session.id.clone(),
-            req.workdir.clone(),
-            since,
-            session.pid,
-            store,
-        );
     }
 
     /// Resize `session` and, when its size really changed, tell every
@@ -665,7 +701,13 @@ impl SessionHub {
     /// Record a natural child exit: mark the session exited and its row
     /// finished, tell attached connections, drop it from the list, and tell
     /// every connection it is gone. A no-op when `kill` already recorded
-    /// the exit, so the events are sent once.
+    /// the exit, so the events are sent once. The status lock is held across
+    /// the transition AND the row finish so a concurrent `kill` — which
+    /// finishes the same row with no detail under this same lock — strictly
+    /// orders with this write: the transition winner finishes its row
+    /// before the loser observes the status, and `kill` always finishes
+    /// with no detail, so a killed session can never keep a failure tail
+    /// written after the kill's clear.
     pub(crate) fn record_natural_exit(&self, session: &HubSession, code: i32) {
         let Ok(mut status) = session.status.lock() else {
             return;
@@ -674,11 +716,19 @@ impl SessionHub {
             return;
         }
         *status = SessionStatus::Exited(code);
-        drop(status);
+        // During a daemon stop the child dies because the daemon is going
+        // away, not because the session ended: leave the row as it was so
+        // the next start resumes it (agent `active`, terminal `idle`).
+        if !self.is_shutting_down() {
+            session.finish_db_row(&self.inner.db, code);
+        }
+        // Drop from the list only after the row write commits: a concurrent
+        // `kill` that finds no session still clears the failure tail, and
+        // that clear must land after this write, never before it.
         if let Ok(mut sessions) = self.inner.sessions.lock() {
             sessions.remove(session.id.as_str());
         }
-        session.finish_db_row(&self.inner.db);
+        drop(status);
         self.emit(HubEvent::Exited {
             id: session.id.clone(),
             code,
@@ -707,15 +757,24 @@ impl SessionHub {
         }
         let code = match session.status() {
             SessionStatus::Exited(code) => code,
-            SessionStatus::Running => {
-                let code = wait_for_exit_code(&session).unwrap_or(-9);
-                if let Ok(mut status) = session.status.lock() {
-                    *status = SessionStatus::Exited(code);
-                }
-                code
-            }
+            SessionStatus::Running => wait_for_exit_code(&session).unwrap_or(-9),
         };
-        session.finish_db_row_killed(&self.inner.db);
+        // Finish under the same status lock `record_natural_exit` holds
+        // across its transition and row write: the lock is held across this
+        // path's transition AND its row write too, so the two writes are
+        // strictly ordered and this path — which always finishes with no
+        // detail — wins whenever it raced a natural exit. The wait above
+        // stays outside the lock; the reader thread needs the lock to make
+        // progress while this waits for the child.
+        if let Ok(mut status) = session.status.lock() {
+            if *status == SessionStatus::Running {
+                *status = SessionStatus::Exited(code);
+            }
+            let final_code = status.exit_code().unwrap_or(code);
+            session.finish_db_row_killed(&self.inner.db, final_code);
+        } else {
+            session.finish_db_row_killed(&self.inner.db, code);
+        }
         self.emit(HubEvent::Exited {
             id: id.to_string(),
             code,
@@ -727,42 +786,66 @@ impl SessionHub {
     }
 }
 
-/// PTY reader thread: ingest chunks until EOF, then wait for the child to
-/// exit and record the natural exit.
-fn spawn_reader_thread(
-    hub: SessionHub,
-    session: Arc<HubSession>,
-    mut reader: Box<dyn Read + Send>,
-) {
-    std::thread::spawn(move || {
-        let mut tmp = [0u8; 4096];
-        loop {
-            match reader.read(&mut tmp) {
-                Ok(0) | Err(_) => break,
-                Ok(n) => session.ingest_chunk(&tmp[..n]),
-            }
-        }
-        let code = loop {
-            if let Some(code) = session.status().exit_code() {
-                break code;
-            }
-            if let Some(code) = session.poll_exit_code() {
-                break code;
-            }
-            std::thread::sleep(Duration::from_millis(20));
-        };
-        hub.record_natural_exit(&session, code);
-    });
-}
+#[cfg(test)]
+mod tests {
+    use super::*;
 
-/// Poll the child for its exit code up to the kill grace; `None` if it is
-/// somehow still alive afterwards.
-fn wait_for_exit_code(session: &HubSession) -> Option<i32> {
-    for _ in 0..KILL_WAIT_POLLS {
-        if let Some(code) = session.poll_exit_code() {
-            return Some(code);
-        }
-        std::thread::sleep(KILL_WAIT_INTERVAL);
+    fn test_db() -> (Arc<Database>, tempfile::TempDir) {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let db = Database::new(&dir.path().join("test.db")).expect("test database");
+        (Arc::new(db), dir)
     }
-    session.poll_exit_code()
+
+    fn agent_spawn() -> SpawnRequest {
+        SpawnRequest {
+            kind: SessionKind::Agent,
+            cli: "cat".to_string(),
+            model: None,
+            workdir: "/tmp".to_string(),
+            name: None,
+            prompt: None,
+            interactive_args: None,
+            fallback_args: None,
+            model_flag: None,
+            id: None,
+            harness_conversation_id: None,
+            accent: None,
+            yolo: false,
+            preserve_args: false,
+        }
+    }
+
+    /// A keystroke parked behind the writer lock must already count as
+    /// composing: `prompt_if_idle` checks under that same lock, so observing
+    /// after writing would let a delivery slip through ahead of the parked
+    /// keystroke and mix with the user's line.
+    #[test]
+    fn parked_keystroke_counts_as_composing_before_reaching_the_pty() {
+        let (db, _dir) = test_db();
+        let hub =
+            SessionHub::with_broadcast_capacity(Arc::clone(&db), "test-host".to_string(), 256);
+        let session = hub.spawn(&agent_spawn()).expect("spawn cat session");
+        assert!(!session.user_is_composing());
+
+        // Hold the writer so a concurrent keystroke parks before writing.
+        let writer_guard = session.writer.lock().expect("writer lock");
+        let parked = Arc::clone(&session);
+        let handle = std::thread::spawn(move || parked.write_to_pty(b"x"));
+        // The parked keystroke is observed before it reaches the PTY.
+        let deadline = std::time::Instant::now() + Duration::from_secs(5);
+        while !session.user_is_composing() {
+            assert!(
+                std::time::Instant::now() < deadline,
+                "parked keystroke never marked the session composing"
+            );
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        drop(writer_guard);
+        handle
+            .join()
+            .expect("keystroke thread")
+            .expect("write_to_pty");
+        assert!(session.user_is_composing());
+        let _ = hub.kill(&session.id);
+    }
 }

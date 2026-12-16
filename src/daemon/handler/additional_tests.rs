@@ -12,6 +12,7 @@ use tempfile::tempdir;
 
 fn standalone_spec(id: &str) -> GraphSpec {
     GraphSpec {
+        intent: None,
         id: id.to_string(),
         graph_id: None,
         name: id.to_string(),
@@ -33,15 +34,20 @@ fn standalone_spec(id: &str) -> GraphSpec {
         spec_type: None,
         spec_scope: None,
         spec_code: None,
+        review_state: crate::domain::graphs::SpecReviewState::Approved,
+        review_findings: None,
+        created_by_session: None,
     }
 }
 
 fn insert_test_graph(db: &Database, id: &str) {
     db.insert_graph(&Graph {
+        trigger_prompt: None,
         archived: false,
         paused_by_reconciliation: false,
         allow_dirty_start: false,
         require_spec_type: false,
+        spec_review_mode: Default::default(),
         infra_node_id: None,
         id: id.to_string(),
         name: id.to_string(),
@@ -57,6 +63,9 @@ fn insert_test_graph(db: &Database, id: &str) {
         auto_continue_action: None,
         active_run_queue_id: None,
         hooks: std::collections::BTreeMap::new(),
+        enabled: true,
+        enable_at: None,
+        expires_at: None,
     })
     .unwrap();
 }

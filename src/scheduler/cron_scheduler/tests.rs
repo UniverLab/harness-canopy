@@ -1,8 +1,7 @@
 //! `tests` tests (split from `src/scheduler/cron_scheduler.rs`, pure move).
 use super::*;
 use crate::application::notification_service::DefaultNotificationService;
-use crate::application::ports::{AgentRepository, RunRepository};
-use crate::domain::models::{Agent, Cli, Trigger};
+use crate::domain::models::{Agent, Cli};
 
 fn manual_agent(id: &str, enabled: bool) -> Agent {
     Agent {
@@ -30,7 +29,7 @@ fn manual_agent(id: &str, enabled: bool) -> Agent {
 fn test_scheduler() -> (Arc<Database>, CronScheduler) {
     let dir = tempfile::tempdir().unwrap();
     let db = Arc::new(Database::new(&dir.path().join("test.db")).unwrap());
-    std::mem::forget(dir);
+    crate::test_support::hold(dir);
     let executor = Arc::new(Executor::new(
         db.clone(),
         Arc::new(DefaultNotificationService),
@@ -42,7 +41,7 @@ fn test_scheduler() -> (Arc<Database>, CronScheduler) {
 fn test_scheduler_with_graphs() -> (Arc<Database>, CronScheduler) {
     let dir = tempfile::tempdir().unwrap();
     let db = Arc::new(Database::new(&dir.path().join("test.db")).unwrap());
-    std::mem::forget(dir);
+    crate::test_support::hold(dir);
     let executor = Arc::new(Executor::new(
         db.clone(),
         Arc::new(DefaultNotificationService),
@@ -63,7 +62,7 @@ fn test_scheduler_with_graphs() -> (Arc<Database>, CronScheduler) {
 fn test_scheduler_and_engine() -> (Arc<Database>, CronScheduler, Arc<GraphEngine>) {
     let dir = tempfile::tempdir().unwrap();
     let db = Arc::new(Database::new(&dir.path().join("test.db")).unwrap());
-    std::mem::forget(dir);
+    crate::test_support::hold(dir);
     let executor = Arc::new(Executor::new(
         db.clone(),
         Arc::new(DefaultNotificationService),
@@ -81,6 +80,7 @@ fn sample_graph(
     status: crate::domain::graphs::GraphStatus,
 ) -> crate::domain::graphs::Graph {
     crate::domain::graphs::Graph {
+        trigger_prompt: None,
         archived: false,
         paused_by_reconciliation: false,
         allow_dirty_start: false,
@@ -100,6 +100,10 @@ fn sample_graph(
         active_run_queue_id: None,
         hooks: std::collections::BTreeMap::new(),
         require_spec_type: false,
+        spec_review_mode: Default::default(),
+        enabled: true,
+        enable_at: None,
+        expires_at: None,
     }
 }
 
@@ -126,3 +130,10 @@ fn init_git_repo(path: &std::path::Path) {
 
 mod part01_tests;
 mod part02_tests;
+mod part03_tests;
+mod part04_delivery_merge_tests;
+mod part05_scheduled_prompts_tests;
+mod part06_raw_sends_tests;
+mod part06_scheduled_runs_tests;
+mod part07_pre_escape_tests;
+mod part07_terminal_sends_tests;

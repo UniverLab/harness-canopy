@@ -163,7 +163,9 @@ fn format_version_first_key_in_serialized_json() {
     let doc = build_export_document(&lp, &nodes, &edges, &[]).unwrap();
     let raw = serde_json::to_string(&doc).unwrap();
     // struct field order drives serde_json's key order.
-    assert!(raw.starts_with("{\"format_version\":6"));
+    assert!(raw.starts_with(&format!(
+        "{{\"format_version\":{GRAPH_EXPORT_FORMAT_VERSION}"
+    )));
 }
 
 #[test]
@@ -185,8 +187,8 @@ fn import_rejects_unsupported_format_version() {
 }
 
 #[test]
-fn import_accepts_format_versions_1_through_6() {
-    for version in [1, 2, 3, 4, 5, 6] {
+fn import_accepts_format_versions_1_through_7() {
+    for version in [1, 2, 3, 4, 5, 6, 7] {
         let value = serde_json::json!({
             "format_version": version, "name": "x", "nodes": [], "edges": [], "ensembles": []
         });
@@ -251,7 +253,7 @@ fn import_v2_break_condition_is_error() {
         ..document
     })
     .unwrap();
-    assert_eq!(exported["format_version"], 6);
+    assert_eq!(exported["format_version"], GRAPH_EXPORT_FORMAT_VERSION);
     assert_eq!(exported["edges"][0]["condition"], "error");
 }
 
@@ -277,32 +279,73 @@ fn import_plan_rejects_edge_naming_nonexistent_node() {
         infra_node: None,
 
         hooks: Default::default(),
+        enabled: true,
+        enable_at: None,
+        expires_at: None,
+        spec_review_mode: Default::default(),
     };
     let err = build_import_plan(&doc, "new-graph").unwrap_err();
     assert!(err.contains("ghost"));
 }
 
 #[test]
-fn import_plan_rejects_join_kind_node() {
+fn import_plan_accepts_edgeless_structured_join_node() {
+    // A standalone join with no edges yet is authoring-in-progress, not an
+    // orphan block: it imports cleanly and keeps its config.
     let doc = GraphExportDocument {
         prompt_presets: Vec::new(),
         format_version: 1,
         name: "x".to_string(),
         description: None,
         nodes: vec![GraphExportNode {
-            name: "sneaky".to_string(),
+            name: "converge".to_string(),
             kind: GraphNodeKind::Join,
             position: 1,
-            config: serde_json::json!({}),
+            config: serde_json::json!({"policy": "quorum", "min_pass": 2}),
         }],
         edges: vec![],
         ensembles: vec![],
         infra_node: None,
 
         hooks: Default::default(),
+        enabled: true,
+        enable_at: None,
+        expires_at: None,
+        spec_review_mode: Default::default(),
+    };
+    let plan = build_import_plan(&doc, "new-graph").unwrap();
+    assert_eq!(plan.nodes.len(), 1);
+    assert_eq!(
+        plan.nodes[0].config,
+        serde_json::json!({"policy": "quorum", "min_pass": 2})
+    );
+}
+
+#[test]
+fn import_plan_rejects_structured_join_with_bad_config() {
+    let doc = GraphExportDocument {
+        prompt_presets: Vec::new(),
+        format_version: 1,
+        name: "x".to_string(),
+        description: None,
+        nodes: vec![GraphExportNode {
+            name: "converge".to_string(),
+            kind: GraphNodeKind::Join,
+            position: 1,
+            config: serde_json::json!({"policy": "quorum"}),
+        }],
+        edges: vec![],
+        ensembles: vec![],
+        infra_node: None,
+
+        hooks: Default::default(),
+        enabled: true,
+        enable_at: None,
+        expires_at: None,
+        spec_review_mode: Default::default(),
     };
     let err = build_import_plan(&doc, "new-graph").unwrap_err();
-    assert!(err.contains("join"));
+    assert!(err.contains("min_pass"), "{err}");
 }
 
 #[test]
@@ -364,6 +407,10 @@ fn agent_nodes_missing_platform_reports_unbound_v1_nodes() {
         infra_node: None,
 
         hooks: Default::default(),
+        enabled: true,
+        enable_at: None,
+        expires_at: None,
+        spec_review_mode: Default::default(),
     };
     let plan = build_import_plan(&doc, "graph-2").unwrap();
     let missing = agent_nodes_missing_platform(&plan);
@@ -725,6 +772,7 @@ fn import_refuses_duplicate_extra_entry_source() {
         ensembles: vec![GraphExportEnsemble {
             mutex: Vec::new(),
             commit_rights: false,
+            read_only: false,
             name: "Committer".to_string(),
             kind: None,
             prompt_template: "review".to_string(),
@@ -760,6 +808,10 @@ fn import_refuses_duplicate_extra_entry_source() {
         infra_node: None,
 
         hooks: Default::default(),
+        enabled: true,
+        enable_at: None,
+        expires_at: None,
+        spec_review_mode: Default::default(),
     };
 
     let error = build_import_plan(&document, "graph-1").unwrap_err();
@@ -795,6 +847,7 @@ fn import_refuses_extra_entry_source_naming_unknown_node() {
         ensembles: vec![GraphExportEnsemble {
             mutex: Vec::new(),
             commit_rights: false,
+            read_only: false,
             name: "Committer".to_string(),
             kind: None,
             prompt_template: "review".to_string(),
@@ -830,6 +883,10 @@ fn import_refuses_extra_entry_source_naming_unknown_node() {
         infra_node: None,
 
         hooks: Default::default(),
+        enabled: true,
+        enable_at: None,
+        expires_at: None,
+        spec_review_mode: Default::default(),
     };
 
     let error = build_import_plan(&document, "graph-1").unwrap_err();
@@ -994,6 +1051,7 @@ fn import_rejects_unknown_ensemble_target() {
         ensembles: vec![GraphExportEnsemble {
             mutex: Vec::new(),
             commit_rights: false,
+            read_only: false,
             name: "Reviewer 1".to_string(),
             kind: None,
             prompt_template: "review".to_string(),
@@ -1028,9 +1086,68 @@ fn import_rejects_unknown_ensemble_target() {
         infra_node: None,
 
         hooks: Default::default(),
+        enabled: true,
+        enable_at: None,
+        expires_at: None,
+        spec_review_mode: Default::default(),
     };
     let error = build_import_plan(&document, "graph-1").unwrap_err();
     assert!(error.contains("unknown ensemble") && error.contains("Ghost"));
+}
+
+/// A deliver node survives export → import → export field for field: its
+/// kind, single target and prompt template travel through the kind string
+/// and the config object, so a graph carrying one round-trips like any
+/// other node.
+#[test]
+fn deliver_node_round_trips_through_export_import_export() {
+    let lp = make_graph("news-graph");
+    let kick = make_node(
+        "kick",
+        "kick",
+        GraphNodeKind::Check,
+        serde_json::json!({"command": "true"}),
+        1,
+    );
+    let herald = make_node(
+        "herald",
+        "herald",
+        GraphNodeKind::Deliver,
+        serde_json::json!({
+            "target_session_name": "orch",
+            "prompt_template": "news for {{spec_name}}: {{previous_output}}",
+        }),
+        2,
+    );
+    let done = make_node(
+        "done",
+        "done",
+        GraphNodeKind::Check,
+        serde_json::json!({"command": "true"}),
+        3,
+    );
+    let nodes = vec![kick, herald, done];
+    let edges = vec![
+        make_edge("e1", "kick", "herald", GraphEdgeCondition::Always),
+        make_edge("e2", "herald", "done", GraphEdgeCondition::Always),
+    ];
+
+    let first_export = build_export_document(&lp, &nodes, &edges, &[]).unwrap();
+    let exported = first_export
+        .nodes
+        .iter()
+        .find(|node| node.name == "herald")
+        .expect("herald node exported");
+    assert_eq!(exported.kind, GraphNodeKind::Deliver);
+    assert_eq!(exported.config["target_session_name"], "orch");
+
+    let plan = build_import_plan(&first_export, "graph-2").unwrap();
+    let mut lp2 = make_graph("news-graph");
+    lp2.id = "graph-2".to_string();
+    let second_export = build_export_document(&lp2, &plan.nodes, &plan.edges, &[]).unwrap();
+
+    assert_eq!(first_export.nodes, second_export.nodes);
+    assert_eq!(first_export.edges, second_export.edges);
 }
 
 /// Requirement 5's full statement: export -> import -> export again
@@ -1179,6 +1296,10 @@ fn import_v2_with_unconfigured_platform_succeeds() {
         infra_node: None,
 
         hooks: Default::default(),
+        enabled: true,
+        enable_at: None,
+        expires_at: None,
+        spec_review_mode: Default::default(),
     };
     let plan =
         build_import_plan(&doc, "new-graph").expect("unconfigured platform must import, not error");
@@ -1335,6 +1456,7 @@ fn import_plan_rejects_ensemble_with_too_few_members() {
         ensembles: vec![GraphExportEnsemble {
             mutex: Vec::new(),
             commit_rights: false,
+            read_only: false,
             name: "solo".to_string(),
             kind: None,
             prompt_template: "go".to_string(),
@@ -1359,6 +1481,10 @@ fn import_plan_rejects_ensemble_with_too_few_members() {
         infra_node: None,
 
         hooks: Default::default(),
+        enabled: true,
+        enable_at: None,
+        expires_at: None,
+        spec_review_mode: Default::default(),
     };
     let err = build_import_plan(&doc, "new-graph").unwrap_err();
     assert!(err.contains("2-8 members"));
@@ -1381,4 +1507,49 @@ fn import_parallel_rejects_9_members() {
     let err = build_import_plan(&doc, "g").unwrap_err();
     assert!(err.contains("2-8 members"), "{err}");
     assert!(err.contains("parallel"), "{err}");
+}
+
+#[test]
+fn export_import_round_trips_trigger_graph_lifecycle_fields() {
+    let (mut lp, nodes, edges) = simple_graph();
+    lp.enabled = false;
+    lp.enable_at = Some(
+        chrono::DateTime::parse_from_rfc3339("2026-11-20T12:00:00Z")
+            .unwrap()
+            .with_timezone(&chrono::Utc),
+    );
+    lp.expires_at = Some(
+        chrono::DateTime::parse_from_rfc3339("2026-11-21T12:00:00Z")
+            .unwrap()
+            .with_timezone(&chrono::Utc),
+    );
+
+    let doc = build_export_document(&lp, &nodes, &edges, &[]).unwrap();
+    assert_eq!(doc.format_version, GRAPH_EXPORT_FORMAT_VERSION);
+    assert!(!doc.enabled);
+    assert_eq!(doc.enable_at, lp.enable_at);
+    assert_eq!(doc.expires_at, lp.expires_at);
+
+    let raw = serde_json::to_value(&doc).unwrap();
+    assert_eq!(raw["enabled"], serde_json::json!(false));
+    assert_eq!(raw["enable_at"], serde_json::json!("2026-11-20T12:00:00Z"));
+    assert_eq!(raw["expires_at"], serde_json::json!("2026-11-21T12:00:00Z"));
+
+    let parsed = parse_export_document_value(&raw).unwrap();
+    assert!(!parsed.enabled);
+    assert_eq!(parsed.enable_at, lp.enable_at);
+    assert_eq!(parsed.expires_at, lp.expires_at);
+
+    // Older documents default enabled and omit schedule/expiry fields.
+    let legacy = serde_json::json!({
+        "format_version": 6,
+        "name": "legacy",
+        "nodes": [],
+        "edges": [],
+        "ensembles": []
+    });
+    let legacy = parse_export_document_value(&legacy).unwrap();
+    assert!(legacy.enabled);
+    assert!(legacy.enable_at.is_none());
+    assert!(legacy.expires_at.is_none());
 }

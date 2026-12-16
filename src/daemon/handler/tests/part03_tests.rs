@@ -220,10 +220,12 @@ fn graph_copy_node_auto_wires_error_edge_when_graph_has_infra_node() {
     let dir = tempdir().unwrap();
     let db = Database::new(&dir.path().join("t.db")).unwrap();
     db.insert_graph(&Graph {
+        trigger_prompt: None,
         archived: false,
         paused_by_reconciliation: false,
         allow_dirty_start: false,
         require_spec_type: false,
+        spec_review_mode: Default::default(),
         infra_node_id: Some("infra".to_string()),
         id: "graph-1".to_string(),
         name: "graph-1".to_string(),
@@ -239,6 +241,9 @@ fn graph_copy_node_auto_wires_error_edge_when_graph_has_infra_node() {
         auto_continue_action: None,
         active_run_queue_id: None,
         hooks: std::collections::BTreeMap::new(),
+        enabled: true,
+        enable_at: None,
+        expires_at: None,
     })
     .unwrap();
     db.insert_graph_node(&u10_agent(
@@ -719,6 +724,7 @@ fn build_graph_completion_hook_rejects_empty_platform() {
 
         crew: None,
         spec_ids: None,
+        raw: None,
     };
     let err = build_graph_completion_hook(&params).unwrap_err();
     assert!(err.contains("must have either"), "{err}");
@@ -742,6 +748,7 @@ fn build_graph_completion_hook_rejects_whitespace_platform() {
 
         crew: None,
         spec_ids: None,
+        raw: None,
     };
     let err = build_graph_completion_hook(&params).unwrap_err();
     assert!(err.contains("must have either"), "{err}");
@@ -765,6 +772,7 @@ fn build_graph_completion_hook_rejects_empty_prompt() {
 
         crew: None,
         spec_ids: None,
+        raw: None,
     };
     let err = build_graph_completion_hook(&params).unwrap_err();
     assert!(err.contains("prompt"), "{err}");
@@ -788,6 +796,7 @@ fn build_graph_completion_hook_rejects_whitespace_prompt() {
 
         crew: None,
         spec_ids: None,
+        raw: None,
     };
     let err = build_graph_completion_hook(&params).unwrap_err();
     assert!(err.contains("prompt"), "{err}");
@@ -811,6 +820,7 @@ fn build_graph_completion_hook_accepts_valid_config() {
 
         crew: None,
         spec_ids: None,
+        raw: None,
     };
     let hook = build_graph_completion_hook(&params).unwrap();
     assert_eq!(hook.platform.as_deref(), Some("claude"));
@@ -827,6 +837,7 @@ fn build_graph_completion_hook_crew_is_the_platform_alternative() {
         platform: None,
         crew: Some("reviewers".to_string()),
         spec_ids: None,
+        raw: None,
         model: None,
         effort: None,
         prompt: Some("review the diff".to_string()),
@@ -848,6 +859,7 @@ fn build_graph_completion_hook_crew_is_the_platform_alternative() {
         platform: Some("claude".to_string()),
         crew: Some("reviewers".to_string()),
         spec_ids: None,
+        raw: None,
         model: None,
         effort: None,
         prompt: Some("review the diff".to_string()),
@@ -867,6 +879,7 @@ fn build_graph_completion_hook_crew_is_the_platform_alternative() {
         platform: None,
         crew: Some("reviewers".to_string()),
         spec_ids: None,
+        raw: None,
         model: None,
         effort: None,
         prompt: None,
@@ -901,6 +914,7 @@ fn build_graph_completion_hook_rejects_unknown_placeholder() {
 
         crew: None,
         spec_ids: None,
+        raw: None,
     };
     let err = build_graph_completion_hook(&params).unwrap_err();
     assert!(err.contains("nodee"), "{err}");
@@ -927,6 +941,7 @@ fn build_graph_completion_hook_strips_whitespace() {
 
         crew: None,
         spec_ids: None,
+        raw: None,
     };
     let hook = build_graph_completion_hook(&params).unwrap();
     assert_eq!(hook.platform.as_deref(), Some("claude"));
@@ -952,6 +967,7 @@ fn build_graph_completion_hook_empty_model_becomes_none() {
 
         crew: None,
         spec_ids: None,
+        raw: None,
     };
     let hook = build_graph_completion_hook(&params).unwrap();
     assert!(hook.model.is_none());
@@ -977,6 +993,7 @@ fn build_graph_completion_hook_rejects_both_command_and_agent() {
 
         crew: None,
         spec_ids: None,
+        raw: None,
     };
     let err = build_graph_completion_hook(&params).unwrap_err();
     assert!(err.contains("command"), "{err}");
@@ -1001,6 +1018,7 @@ fn build_graph_completion_hook_rejects_neither_command_nor_agent() {
 
         crew: None,
         spec_ids: None,
+        raw: None,
     };
     let err = build_graph_completion_hook(&params).unwrap_err();
     assert!(err.contains("either"), "{err}");
@@ -1024,6 +1042,7 @@ fn build_graph_completion_hook_accepts_command_only() {
 
         crew: None,
         spec_ids: None,
+        raw: None,
     };
     let hook = build_graph_completion_hook(&params).unwrap();
     assert_eq!(hook.command.as_deref(), Some("echo hello"));
@@ -1050,6 +1069,7 @@ fn build_graph_completion_hook_command_strips_whitespace() {
 
         crew: None,
         spec_ids: None,
+        raw: None,
     };
     let hook = build_graph_completion_hook(&params).unwrap();
     assert_eq!(hook.command.as_deref(), Some("echo hello"));
@@ -1073,6 +1093,7 @@ fn build_graph_completion_hook_accepts_interactive_config() {
 
         crew: None,
         spec_ids: None,
+        raw: None,
     };
     let hook = build_graph_completion_hook(&params).unwrap();
     assert!(hook.is_interactive());
@@ -1101,6 +1122,7 @@ fn build_graph_completion_hook_rejects_mixed_interactive_modes() {
 
         crew: None,
         spec_ids: None,
+        raw: None,
     };
     assert!(build_graph_completion_hook(&params).is_err());
 
@@ -1121,6 +1143,7 @@ fn build_graph_completion_hook_rejects_mixed_interactive_modes() {
 
         crew: None,
         spec_ids: None,
+        raw: None,
     };
     assert!(build_graph_completion_hook(&params).is_err());
 
@@ -1141,6 +1164,7 @@ fn build_graph_completion_hook_rejects_mixed_interactive_modes() {
 
         crew: None,
         spec_ids: None,
+        raw: None,
     };
     assert!(build_graph_completion_hook(&params).is_err());
 
@@ -1161,6 +1185,7 @@ fn build_graph_completion_hook_rejects_mixed_interactive_modes() {
 
         crew: None,
         spec_ids: None,
+        raw: None,
     };
     assert!(build_graph_completion_hook(&params).is_err());
 
@@ -1181,6 +1206,7 @@ fn build_graph_completion_hook_rejects_mixed_interactive_modes() {
 
         crew: None,
         spec_ids: None,
+        raw: None,
     };
     let err = build_graph_completion_hook(&params).unwrap_err();
     assert!(err.contains("prompt"), "{err}");
@@ -1204,6 +1230,7 @@ fn build_graph_completion_hook_accepts_name_based_interactive_config() {
 
         crew: None,
         spec_ids: None,
+        raw: None,
     };
     let hook = build_graph_completion_hook(&params).unwrap();
     assert!(hook.is_interactive());
@@ -1229,6 +1256,7 @@ fn build_graph_completion_hook_rejects_both_target_id_and_name() {
 
         crew: None,
         spec_ids: None,
+        raw: None,
     };
     let err = build_graph_completion_hook(&params).unwrap_err();
     assert!(err.contains("target_session_id"), "{err}");
@@ -1253,6 +1281,7 @@ fn build_graph_completion_hook_rejects_bare_prompt_with_no_target() {
 
         crew: None,
         spec_ids: None,
+        raw: None,
     };
     let err = build_graph_completion_hook(&params).unwrap_err();
     assert!(err.contains("target_session_id"), "{err}");
@@ -1277,6 +1306,7 @@ fn build_graph_completion_hook_rejects_target_graph_id_with_target_session_name(
 
         crew: None,
         spec_ids: None,
+        raw: None,
     };
     let err = build_graph_completion_hook(&params).unwrap_err();
     assert!(err.contains("target_session_name"), "{err}");
@@ -1417,4 +1447,82 @@ fn validate_route_edge_target_rejects_non_router_from_node() {
     )
     .unwrap_err();
     assert!(err.contains("router node"), "{err}");
+}
+
+// ── hook `raw` option ─────────────────────────────────────────────
+
+fn raw_hook_params(prompt: &str) -> GraphCompletionHookParams {
+    GraphCompletionHookParams {
+        platform: None,
+        model: None,
+        effort: None,
+        prompt: Some(prompt.to_string()),
+        command: None,
+        target_session_id: Some("session-7".to_string()),
+        target_session_name: None,
+        timeout_minutes: None,
+        target_graph_id: None,
+        queue_id: None,
+        workdir_override: None,
+        idea: None,
+
+        crew: None,
+        spec_ids: None,
+        raw: Some(true),
+    }
+}
+
+#[test]
+fn build_graph_completion_hook_accepts_raw_on_interactive_hook() {
+    let hook = build_graph_completion_hook(&raw_hook_params("/compact")).unwrap();
+    assert!(hook.is_interactive());
+    assert_eq!(hook.raw, Some(true));
+}
+
+#[test]
+fn build_graph_completion_hook_rejects_raw_on_agent_hook() {
+    let mut params = raw_hook_params("/compact");
+    params.platform = Some("claude".to_string());
+    params.target_session_id = None;
+    let err = build_graph_completion_hook(&params).unwrap_err();
+    assert_eq!(
+        err,
+        "Hook 'raw' applies only to interactive hooks (prompt + target_session_id or target_session_name)."
+    );
+}
+
+#[test]
+fn build_graph_completion_hook_rejects_raw_on_command_hook() {
+    let params = GraphCompletionHookParams {
+        platform: None,
+        model: None,
+        effort: None,
+        prompt: None,
+        command: Some("printf ok".to_string()),
+        target_session_id: None,
+        target_session_name: None,
+        timeout_minutes: Some(1),
+        target_graph_id: None,
+        queue_id: None,
+        workdir_override: None,
+        idea: None,
+
+        crew: None,
+        spec_ids: None,
+        raw: Some(true),
+    };
+    let err = build_graph_completion_hook(&params).unwrap_err();
+    assert_eq!(
+        err,
+        "Hook 'raw' applies only to interactive hooks (prompt + target_session_id or target_session_name)."
+    );
+}
+
+#[test]
+fn build_graph_completion_hook_rejects_multiline_raw_template() {
+    let err = build_graph_completion_hook(&raw_hook_params("line one\nline two")).unwrap_err();
+    assert_eq!(
+        err,
+        "Hook 'raw' prompts must be a single line: a line break would submit the text early. Remove the line breaks or turn raw off."
+    );
 }

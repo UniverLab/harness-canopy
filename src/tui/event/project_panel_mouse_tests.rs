@@ -4,17 +4,16 @@ use crate::domain::graphs::{GraphSpec, GraphSpecStatus};
 use crate::domain::project::Project;
 use crate::tui::app::types::ProjectTab;
 use std::sync::Arc;
-use tempfile::{tempdir, NamedTempFile};
+use tempfile::tempdir;
 
 fn test_db() -> Arc<Database> {
-    let tmp = NamedTempFile::new().expect("create temp file");
-    let path = tmp.path().to_path_buf();
-    std::mem::forget(tmp);
+    let path = crate::test_support::temp_db_path();
     Arc::new(Database::new(&path).expect("create test db"))
 }
 
 fn backlog_spec(id: &str, name: &str) -> GraphSpec {
     GraphSpec {
+        intent: None,
         id: id.to_string(),
         graph_id: None,
         name: name.to_string(),
@@ -36,6 +35,9 @@ fn backlog_spec(id: &str, name: &str) -> GraphSpec {
         spec_code: None,
         spec_scope: None,
         spec_type: None,
+        review_state: crate::domain::graphs::SpecReviewState::Approved,
+        review_findings: None,
+        created_by_session: None,
     }
 }
 

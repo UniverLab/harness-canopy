@@ -23,7 +23,7 @@ use crate::remote::signaling::MAX_DEVICE_PEERS;
 fn test_db() -> Database {
     let dir = tempfile::tempdir().expect("tempdir");
     let db = Database::new(&dir.path().join("test.db")).expect("database");
-    std::mem::forget(dir);
+    crate::test_support::hold(dir);
     db
 }
 
@@ -190,6 +190,7 @@ async fn http_401_stops_without_reconnecting() {
         db.clone(),
         test_sessions(&db),
         Arc::clone(&live),
+        ConnectionRegistry::default(),
     ));
     // Longer than the slowest first backoff (1200 ms): a 401 misclassified
     // as transient would have retried by now.
@@ -906,6 +907,7 @@ async fn supervise_reports_off_while_signed_out_or_disabled() {
         db.clone(),
         test_sessions(&db),
         Arc::clone(&live),
+        ConnectionRegistry::default(),
     ));
     tokio::time::sleep(Duration::from_millis(300)).await;
     running.abort();
@@ -930,6 +932,7 @@ async fn supervise_reports_off_while_signed_out_or_disabled() {
         db.clone(),
         test_sessions(&db),
         Arc::clone(&live),
+        ConnectionRegistry::default(),
     ));
     tokio::time::sleep(Duration::from_millis(300)).await;
     running.abort();
@@ -996,6 +999,7 @@ async fn a_held_open_socket_reports_connected_while_it_serves() {
         db.clone(),
         test_sessions(&db),
         Arc::clone(&live),
+        ConnectionRegistry::default(),
     ));
     tokio::time::sleep(Duration::from_millis(1000)).await;
     assert_eq!(
@@ -1085,6 +1089,7 @@ async fn a_killed_relay_socket_reconnects_within_the_minute_and_status_shows_it(
         db.clone(),
         test_sessions(&db),
         Arc::clone(&live),
+        ConnectionRegistry::default(),
     ));
 
     wait_until(Duration::from_secs(10), "the first connection", || {
@@ -1185,6 +1190,7 @@ async fn disabled_stays_quiet_without_a_reconnect_storm() {
         db.clone(),
         test_sessions(&db),
         Arc::clone(&live),
+        ConnectionRegistry::default(),
     ));
     wait_until(Duration::from_secs(10), "the first connection", || {
         counter.load(Ordering::SeqCst) >= 1
@@ -1288,6 +1294,7 @@ async fn http_400_records_the_reason_without_reconnecting() {
         db.clone(),
         test_sessions(&db),
         Arc::clone(&live),
+        ConnectionRegistry::default(),
     ));
     // Longer than the slowest first backoff (1200 ms): a 400 misclassified
     // as transient would have retried by now.
@@ -1447,5 +1454,51 @@ fn proxy_url_precedence() {
         crate::remote::proxy::proxy_url_for(dest, &env),
         Some("http://lower-proxy:8080".to_string()),
         "lowercase scheme proxy is used when uppercase is unset"
+    );
+}
+
+#[test]
+fn stored_invalid_relay_url_blocks_connect_and_records_error() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let db = test_db();
+    let mut config = CanopyConfig::default();
+    config.remote.enabled = true;
+    config.remote.relay_url = "http://evil.example".to_string();
+    config.save_for_tests(dir.path()).expect("config");
+    crate::remote::auth::save_identity(
+        dir.path(),
+        &crate::remote::auth::GitHubIdentity {
+            token: "gho_test".to_string(),
+            login: "octocat".to_string(),
+            id: 1,
+        },
+    )
+    .expect("identity");
+    let live = crate::remote::live::RemoteLive::new();
+    let next = next_action(
+        dir.path(),
+        &db,
+        None,
+        None,
+        &ConnectionRegistry::default(),
+        &test_sessions(&db),
+        live.peers(),
+    );
+    assert!(matches!(next, Next::Wait(Wait::InvalidRelayUrl)));
+    let recorded = crate::application::ports::StateRepository::get_state(&db, REMOTE_ERROR_KEY)
+        .expect("state")
+        .unwrap_or_default();
+    assert_eq!(
+        recorded,
+        "remote.relay_url must use https; plain http is allowed only for localhost"
+    );
+    assert_eq!(
+        websocket_url("http://localhost:8787"),
+        "ws://localhost:8787/ws/host"
+    );
+    assert_eq!(websocket_url("ws://127.0.0.1"), "ws://127.0.0.1/ws/host");
+    assert_eq!(
+        websocket_url("wss://relay.example.com/"),
+        "wss://relay.example.com/ws/host"
     );
 }

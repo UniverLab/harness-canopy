@@ -9,6 +9,11 @@ use super::daemon_config::DaemonConfig;
 pub use super::remote_config::RemoteConfig;
 use super::settings;
 
+mod spec_review;
+pub use spec_review::SpecReviewConfig;
+mod retention;
+pub use retention::{CleanConfig, RetentionConfig};
+
 /// Top-level canopy configuration.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct CanopyConfig {
@@ -84,7 +89,11 @@ pub struct CanopyConfig {
     #[serde(default)]
     pub clean: CleanConfig,
 
-    /// `[skills]` settings for the dynamic skill store (`~/.canopy/skills/`).
+    /// `[retention]` settings for the daemon health routine's prune pass.
+    #[serde(default)]
+    pub retention: RetentionConfig,
+
+    /// `[skills]` settings for the dynamic skill store (`~/.canopy/cache/skills/`).
     #[serde(default)]
     pub skills: SkillsConfig,
 
@@ -126,10 +135,9 @@ pub struct CanopyConfig {
     #[serde(default = "default_rag_vector_cache_entries")]
     pub rag_vector_cache_entries: u32,
 
-    /// Defaults to enabled for both a fresh install (no config file yet)
-    /// and an installation whose config.toml predates this field —
-    /// announcements are on by default and not something setup asks
-    /// about (CB60).
+    /// Defaults to disabled for a fresh install (no recorded answer yet);
+    /// the setup wizard asks explicitly, and existing installs keep their
+    /// pinned pre-upgrade value (see `domain::config_pin`).
     #[serde(default = "default_announcements_enabled")]
     pub announcements_enabled: bool,
 
@@ -140,12 +148,21 @@ pub struct CanopyConfig {
     #[serde(default)]
     pub pinned_panel_face: Option<String>,
 
+    #[serde(default)]
+    pub activity_panel_width: u16,
     /// CM46: how long a graph durable event log is kept
     /// before `canopy clean` prunes it, in days. Separate from
     /// `clean.retention_days` (which governs sessions and files) so the two
     /// histories age independently.
     #[serde(default = "default_graph_event_retention_days")]
     pub graph_event_retention_days: u64,
+
+    /// Days of per-10-second host-metrics JSONL history kept in
+    /// `~/.canopy/metrics/host-YYYY-MM-DD.jsonl`. The recorder re-reads it
+    /// from `config.toml` every hour, so a change applies without a daemon
+    /// restart. Out-of-range hand edits fall back to the default at use.
+    #[serde(default = "default_metrics_retention_days")]
+    pub metrics_retention_days: u64,
 
     /// `[scheduler]` settings for the cron scheduler's retry policy.
     /// `CANOPY_RETRY_ENABLED`, `CANOPY_RETRY_DELAY_MINUTES` and
@@ -156,6 +173,10 @@ pub struct CanopyConfig {
     /// `[graphs]` settings for the graph engine.
     #[serde(default)]
     pub graphs: GraphsConfig,
+
+    /// `[spec_review]` settings for the built-in adversarial spec review.
+    #[serde(default)]
+    pub spec_review: SpecReviewConfig,
 
     /// `[agents]` settings for agents and harnesses.
     #[serde(default)]
@@ -184,12 +205,17 @@ pub struct CanopyConfig {
     /// `[daemon]` settings for the daemon's own resource footprint.
     #[serde(default)]
     pub daemon: DaemonConfig,
+
+    /// `[calendar]` settings for read-only external `.ics` feeds.
+    #[serde(default)]
+    pub calendar: CalendarConfig,
 }
 
-/// Retry policy of the cron scheduler, read from the `[scheduler]` table in
-/// `config.toml`. A failed scheduled run (e.g. a CLI hitting its quota) is
-/// re-attempted after `retry_delay_minutes`, up to `retry_max` times,
-/// instead of waiting for its next cron slot.
+pub use super::ics::{CalendarConfig, CalendarFeedConfig};
+
+/// Retry policy of the cron scheduler, read from the `[scheduler]` table in `config.toml`. A failed
+/// scheduled run (e.g. a CLI hitting its quota) is re-attempted after `retry_delay_minutes`, up to
+/// `retry_max` times, instead of waiting for its next cron slot.
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
 pub struct SchedulerConfig {
     #[serde(default = "default_retry_enabled")]
@@ -198,6 +224,18 @@ pub struct SchedulerConfig {
     pub retry_delay_minutes: u64,
     #[serde(default = "default_retry_max")]
     pub retry_max: u32,
+    /// Seconds a due scheduled send waits for later sends to the same session so they arrive as one
+    /// message. `CANOPY_DELIVERY_MERGE_WINDOW_S` still overrides this when set.
+    #[serde(default = "default_delivery_merge_window_s")]
+    pub delivery_merge_window_s: u64,
+    /// Seconds a held send may wait from the session's last keystroke before it is delivered anyway.
+    /// `0` disables the cap. `CANOPY_MAX_HOLD_S` still overrides this when set.
+    #[serde(default = "default_max_hold_s")]
+    pub max_hold_s: u64,
+    /// Seconds an agent session's PTY must be quiet (no output) before a scheduled send writes
+    /// Escape to dismiss idle overlays (`0` disables pre-escape; `CANOPY_PRE_ESCAPE_QUIET_S` overrides).
+    #[serde(default = "default_pre_escape_quiet_s")]
+    pub pre_escape_quiet_s: u64,
 }
 
 impl Default for SchedulerConfig {
@@ -206,6 +244,9 @@ impl Default for SchedulerConfig {
             retry_enabled: default_retry_enabled(),
             retry_delay_minutes: default_retry_delay_minutes(),
             retry_max: default_retry_max(),
+            delivery_merge_window_s: default_delivery_merge_window_s(),
+            max_hold_s: default_max_hold_s(),
+            pre_escape_quiet_s: default_pre_escape_quiet_s(),
         }
     }
 }
@@ -220,6 +261,18 @@ fn default_retry_delay_minutes() -> u64 {
 
 fn default_retry_max() -> u32 {
     settings::default_int("scheduler.retry_max") as u32
+}
+
+fn default_delivery_merge_window_s() -> u64 {
+    settings::default_int("scheduler.delivery_merge_window_s") as u64
+}
+
+fn default_max_hold_s() -> u64 {
+    settings::default_int("scheduler.max_hold_s") as u64
+}
+
+fn default_pre_escape_quiet_s() -> u64 {
+    settings::default_int("scheduler.pre_escape_quiet_s") as u64
 }
 
 /// Settings for the graph engine. Read from the `[graphs]` table in
@@ -412,6 +465,8 @@ pub struct TuiConfig {
     pub page_step: usize,
     #[serde(default = "default_animations")]
     pub animations: AnimationsMode,
+    #[serde(default = "default_perf_log")]
+    pub perf_log: bool,
 }
 
 impl Default for TuiConfig {
@@ -425,6 +480,7 @@ impl Default for TuiConfig {
             scroll_step: default_scroll_step(),
             page_step: default_page_step(),
             animations: default_animations(),
+            perf_log: default_perf_log(),
         }
     }
 }
@@ -463,21 +519,23 @@ fn default_animations() -> AnimationsMode {
         .unwrap_or_default()
 }
 
-/// Highest per-file indexing cap a user may configure, in MB. Text/PDF
-/// extraction loads the whole file into memory, so an unbounded (or merely
-/// very large) cap risks exhausting memory on a single oversized file —
-/// this is the ceiling `validate_rag_max_file_mb` enforces.
+fn default_perf_log() -> bool {
+    settings::default_bool("tui.perf_log")
+}
+
+/// Highest per-file indexing cap a user may configure, in MB. Text/PDF extraction loads the whole file
+/// into memory, so an unbounded (or merely very large) cap risks exhausting memory on a single oversized
+/// file — this is the ceiling `validate_rag_max_file_mb` enforces.
 pub const RAG_MAX_FILE_MB_CEILING: u32 = 100;
 
 fn default_rag_max_file_mb() -> u32 {
     settings::default_int("rag_max_file_mb") as u32
 }
 
-/// Kept equal to `rag::vector_store::DEFAULT_INDEX_CACHE_ENTRIES` (see that
-/// constant for the measurement behind the value). Not referenced directly
-/// across the module boundary because the standalone RAG search example mounts
-/// `vector_store` at its own crate root via `#[path]`, without a `rag`
-/// module wrapping it — `crate::rag::vector_store` doesn't resolve there.
+/// Kept equal to `rag::vector_store::DEFAULT_INDEX_CACHE_ENTRIES` (see that constant for the measurement
+/// behind the value). Not referenced directly across the module boundary because the standalone RAG search
+/// example mounts `vector_store` at its own crate root via `#[path]`, without a `rag` module wrapping it —
+/// `crate::rag::vector_store` doesn't resolve there.
 fn default_rag_vector_cache_entries() -> u32 {
     settings::default_int("rag_vector_cache_entries") as u32
 }
@@ -486,9 +544,8 @@ fn default_announcements_enabled() -> bool {
     settings::default_bool("announcements_enabled")
 }
 
-/// Validates a configured (or user-entered) per-file indexing size cap.
-/// Shared by the setup wizard's input validator and doctor's config-health
-/// check, so "what counts as a valid limit" has one definition.
+/// Validates a configured (or user-entered) per-file indexing size cap, shared by the setup wizard's input
+/// validator and doctor's config-health check, so "what counts as a valid limit" has one definition.
 pub fn validate_rag_max_file_mb(mb: u32) -> Result<(), String> {
     if mb == 0 {
         return Err("Indexing size limit must be at least 1 MB".to_string());
@@ -515,10 +572,9 @@ pub struct SkillSourceConfig {
 /// Settings for the dynamic skill store, read from the `[skills]` table in
 /// `config.toml`.
 ///
-/// Sources are checked in list order for a skill; when two sources publish a
-/// skill with the same name, the *later* source in this list wins — both for
-/// `skill` `list`'s merged catalog and for which source a not-yet-installed
-/// skill is fetched from by `skill` `get`.
+/// Sources are checked in list order for a skill; when two sources publish a skill with the same name, the
+/// *later* source in this list wins — both for the merged store catalog shown by `canopy skill list` and for
+/// which source a not-yet-installed skill is fetched from by `canopy skill get`.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct SkillsConfig {
     #[serde(default = "default_skill_sources")]
@@ -549,34 +605,6 @@ fn default_skill_ttl_minutes() -> u64 {
     settings::default_duration_units("skills.ttl_minutes")
 }
 
-/// Settings for `canopy clean` (soft cleanup). Read from the `[clean]` table
-/// in `config.toml`.
-#[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct CleanConfig {
-    /// Days of retention before orphaned/error/completed
-    /// `interactive_sessions` rows and orphaned log/terminal/RAG-residue
-    /// artifacts become eligible for removal. Overridable per-run with
-    /// `canopy clean --older-than <days>`.
-    #[serde(default = "default_retention_days")]
-    pub retention_days: u64,
-    /// Minimum deleted rows to trigger VACUUM during clean.
-    #[serde(default = "default_reclaim_min_deleted_rows")]
-    pub reclaim_min_deleted_rows: usize,
-}
-
-impl Default for CleanConfig {
-    fn default() -> Self {
-        Self {
-            retention_days: default_retention_days(),
-            reclaim_min_deleted_rows: default_reclaim_min_deleted_rows(),
-        }
-    }
-}
-
-fn default_reclaim_min_deleted_rows() -> usize {
-    settings::default_int("clean.reclaim_min_deleted_rows") as usize
-}
-
 /// Settings for the `harness models` catalog cache. Read from the `[models]`
 /// table in `config.toml`.
 ///
@@ -591,12 +619,10 @@ fn default_reclaim_min_deleted_rows() -> usize {
 /// refresh: true` or `canopy models refresh`.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ModelsConfig {
-    /// Minutes the models.dev catalog cache is served before a refresh is
-    /// attempted.
+    /// Minutes the models.dev catalog cache is served before a refresh is attempted.
     #[serde(default = "default_catalog_ttl_minutes")]
     pub catalog_ttl_minutes: u64,
-    /// Minutes a platform's native CLI model enumeration is served before
-    /// re-running it.
+    /// Minutes a platform's native CLI model enumeration is served before re-running it.
     #[serde(default = "default_native_ttl_minutes")]
     pub native_ttl_minutes: u64,
 }
@@ -631,10 +657,6 @@ impl ModelsConfig {
     }
 }
 
-fn default_retention_days() -> u64 {
-    settings::default_duration_units("clean.retention_days")
-}
-
 /// Preferred unit for temperature display.
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, Default, PartialEq, Eq)]
 #[serde(rename_all = "lowercase")]
@@ -666,6 +688,10 @@ fn default_spec_attempt_limit() -> usize {
 
 fn default_graph_event_retention_days() -> u64 {
     settings::default_duration_units("graph_event_retention_days")
+}
+
+fn default_metrics_retention_days() -> u64 {
+    settings::default_int("metrics_retention_days") as u64
 }
 
 fn default_theme() -> String {
@@ -745,6 +771,7 @@ impl Default for CanopyConfig {
             ensemble_concurrency_cap: default_ensemble_concurrency_cap(),
             spec_attempt_limit: default_spec_attempt_limit(),
             clean: CleanConfig::default(),
+            retention: RetentionConfig::default(),
             skills: SkillsConfig::default(),
             models: ModelsConfig::default(),
             theme: default_theme(),
@@ -752,9 +779,12 @@ impl Default for CanopyConfig {
             rag_vector_cache_entries: default_rag_vector_cache_entries(),
             announcements_enabled: default_announcements_enabled(),
             pinned_panel_face: None,
+            activity_panel_width: 0,
             graph_event_retention_days: default_graph_event_retention_days(),
+            metrics_retention_days: default_metrics_retention_days(),
             scheduler: SchedulerConfig::default(),
             graphs: GraphsConfig::default(),
+            spec_review: SpecReviewConfig::default(),
             agents: AgentsConfig::default(),
             activity: ActivityConfig::default(),
             update: UpdateConfig::default(),
@@ -762,6 +792,7 @@ impl Default for CanopyConfig {
             tui: TuiConfig::default(),
             remote: RemoteConfig::default(),
             daemon: DaemonConfig::default(),
+            calendar: CalendarConfig::default(),
         }
     }
 }
@@ -829,6 +860,26 @@ mod tests {
         let loaded = CanopyConfig::load(&canopy_dir);
         assert_eq!(loaded.rag_max_file_mb, 25);
         assert_eq!(loaded.rag_max_file_bytes(), 25 * 1024 * 1024);
+    }
+
+    #[test]
+    fn retention_graph_runs_days_defaults_to_60_and_round_trips() {
+        assert_eq!(CanopyConfig::default().retention.graph_runs_days, 60);
+
+        let dir = TempDir::new().unwrap();
+        let canopy_dir = dir.path().join(".canopy");
+        std::fs::create_dir_all(&canopy_dir).unwrap();
+
+        let config = CanopyConfig {
+            retention: RetentionConfig {
+                graph_runs_days: 30,
+            },
+            ..Default::default()
+        };
+        config.save_for_tests(&canopy_dir).unwrap();
+
+        let loaded = CanopyConfig::load(&canopy_dir);
+        assert_eq!(loaded.retention.graph_runs_days, 30);
     }
 
     #[test]
@@ -1148,9 +1199,22 @@ mod tests {
     }
 
     #[test]
-    fn announcements_enabled_defaults_to_true() {
+    fn announcements_enabled_defaults_to_false() {
         let config = CanopyConfig::default();
-        assert!(config.announcements_enabled);
+        assert!(!config.announcements_enabled);
+    }
+
+    #[test]
+    fn fresh_install_without_config_leaves_announcements_off() {
+        let dir = TempDir::new().unwrap();
+        let canopy_dir = dir.path().join(".canopy");
+        std::fs::create_dir_all(&canopy_dir).unwrap();
+
+        let loaded = CanopyConfig::load(&canopy_dir);
+        assert!(
+            !loaded.announcements_enabled,
+            "a fresh install without a terminal, or any config that never recorded an answer, keeps announcements off"
+        );
     }
 
     #[test]
@@ -1186,7 +1250,7 @@ mod tests {
     }
 
     #[test]
-    fn config_without_announcements_field_defaults_to_true() {
+    fn config_without_announcements_field_defaults_to_false() {
         let dir = TempDir::new().unwrap();
         let canopy_dir = dir.path().join(".canopy");
         std::fs::create_dir_all(&canopy_dir).unwrap();
@@ -1194,7 +1258,7 @@ mod tests {
         std::fs::write(canopy_dir.join("config.toml"), toml).unwrap();
 
         let loaded = CanopyConfig::load(&canopy_dir);
-        assert!(loaded.announcements_enabled);
+        assert!(!loaded.announcements_enabled);
     }
 
     #[test]
@@ -1269,6 +1333,12 @@ mod tests {
     }
 
     #[test]
+    fn remote_stun_fallback_defaults_to_empty() {
+        assert_eq!(RemoteConfig::default().stun_fallback, "");
+        assert_eq!(CanopyConfig::default().remote.stun_fallback, "");
+    }
+
+    #[test]
     fn remote_section_round_trips_via_config_toml() {
         let dir = TempDir::new().unwrap();
         let canopy_dir = dir.path().join(".canopy");
@@ -1280,6 +1350,7 @@ mod tests {
                 github_client_id: "custom-id".to_string(),
                 host_label: "home-server".to_string(),
                 shelf_max_file_mb: 20,
+                stun_fallback: "stun:custom.example:3478".to_string(),
             },
             ..CanopyConfig::default()
         };
@@ -1290,5 +1361,31 @@ mod tests {
         assert_eq!(loaded.remote.relay_url, "https://relay.example");
         assert_eq!(loaded.remote.github_client_id, "custom-id");
         assert_eq!(loaded.remote.host_label, "home-server");
+        assert_eq!(loaded.remote.stun_fallback, "stun:custom.example:3478");
+    }
+
+    #[test]
+    fn calendar_feeds_parse_with_default_refresh_minutes() {
+        let dir = TempDir::new().unwrap();
+        let canopy_dir = dir.path().join(".canopy");
+        std::fs::create_dir_all(&canopy_dir).unwrap();
+        let toml = r#"
+[[calendar.feeds]]
+name = "Work"
+source = "https://example.com/work.ics"
+
+[[calendar.feeds]]
+name = "Local"
+source = "/tmp/local.ics"
+refresh_minutes = 30
+"#;
+        std::fs::write(canopy_dir.join("config.toml"), toml).unwrap();
+
+        let loaded = CanopyConfig::load(&canopy_dir);
+        assert_eq!(loaded.calendar.feeds.len(), 2);
+        assert_eq!(loaded.calendar.feeds[0].name, "Work");
+        assert_eq!(loaded.calendar.feeds[0].refresh_minutes, 15);
+        assert_eq!(loaded.calendar.feeds[1].name, "Local");
+        assert_eq!(loaded.calendar.feeds[1].refresh_minutes, 30);
     }
 }

@@ -22,10 +22,41 @@ to install)).
 | `canopy daemon stop` | Stop the daemon |
 | `canopy daemon status` | Show daemon status and version; warns when the running daemon is not this CLI's version |
 | `canopy daemon restart` | Restart the daemon |
-| `canopy daemon logs` | Show the daemon log |
+| `canopy daemon logs` | Show the last 50 lines of the running daemon's own log — the systemd journal (`journalctl --user -u canopy.service`) under the installed unit, the log file under launchd or a detached spawn |
 | `canopy daemon install-service` | Register as a system service |
 | `canopy daemon uninstall-service` | Remove the system service |
 | `canopy daemon health-check` | Run the daily database integrity check and backup now, instead of waiting for the daemon to find an idle moment (see [Installation](installation.md#health-check)) |
+
+After a crash the pid file can name a pid the OS has since reused for an
+unrelated program. `daemon start`, `daemon stop` and `daemon status` believe
+the pid file only when that pid is alive **and** listening on the daemon's
+port. A stale file is removed by `start` (`removed a stale pid file (pid N)`)
+and by a `stop` that finds nothing to signal (`Daemon is not running
+(removed a stale pid file, pid N)`); `stop` never signals an unbelieved pid.
+An `INCONSISTENT` `daemon status` adds a `Stale pid file` line naming the
+fix. `daemon start` prints `Daemon started on port N` only once something
+listens on the port: a directly spawned daemon that dies during start fails
+with `daemon exited during start: <line>` plus the lines it wrote since the
+spawn, and one that never listens within 20 s fails with
+`daemon did not become ready in 20 s`. When the port is held by a process
+this daemon did not start, `daemon start` (and a managed `daemon restart`)
+fails without signalling it: `port N is held by pid P (...), which this
+daemon did not start; ...` — stop it with `canopy daemon stop` or pick
+another port with `--port`. If the database is damaged, `daemon start`
+fails before any spawn or pid-file handling, names the backup (or that none
+exists) and the restore command, and leaves the damaged file untouched; see
+[Health check](installation.md#health-check).
+
+`daemon logs`, the `Logs:` line after `daemon start`, the TUI's failed-start
+"Check logs" hint and failed-start diagnostics all name the log the running
+daemon actually writes. Under the installed systemd user unit that is the
+journal (`journalctl --user -u canopy.service`, read with `-n 50 --no-pager`);
+under launchd or a detached spawn it is `~/.canopy/daemon.log`. The choice
+comes from the service-manager state, never from a file's age. When
+`~/.canopy/daemon.log` exists but is not the running daemon's log,
+`daemon logs` prints a `Note:` naming it as an old log with its last-modified
+time and shows none of its contents; if the journal cannot be read it reports
+that error and does not fall back to the old file.
 
 ## Updates
 
@@ -45,34 +76,71 @@ command to run later.
 
 Plain `canopy update` exits 2 on the same lookup errors.
 
+Before replacing the executable, `canopy update` verifies the release: the
+`SHA256SUMS.txt.minisig` minisign signature must be valid for
+`SHA256SUMS.txt` under the release public key compiled into the binary (with
+trusted comment `canopy <tag>`), and the archive's SHA-256 must match its
+checksums entry. A failure aborts with an error naming the check
+(`signature invalid:`, `trusted comment mismatch:`, `checksum entry
+missing:`, `checksum mismatch:`, or `signature missing:`). Releases before
+`v3.3.0` predate signing and install with `warning: release <tag> is
+unsigned; installing without signature verification`. There is no override
+for `canopy update`. See
+[Signature verification](installation.md#signature-verification).
+
 ## Setup & diagnostics
 
 | Command | Description |
 |---|---|
-| `canopy setup` | Interactive setup wizard — detects AI CLIs, generates `~/.canopy/config.toml`. An uninstalled harness (binary no longer on PATH) is dropped from the config on its own; one still referenced by a crew, graph node, graph hook or scheduled agent is kept and `canopy doctor` warns about it once |
+| `canopy setup` | Interactive setup wizard — shows every registry harness with install status, login status, and a dated free-tier fact, pre-selects installed harnesses for configuration, and generates `~/.canopy/config.toml`. An uninstalled harness (binary no longer on PATH) is dropped from the config on its own; one still referenced by a crew, graph node, graph hook or scheduled agent is kept and `canopy doctor` warns about it once |
 | `canopy setup --local-registry <path>` | Use a local registry directory (for registry development) |
-| `canopy setup --force-skills` | Overwrite local skill files that diverge from the sync source, even when they were edited locally (default: skip them with a warning) |
+| `canopy setup --force-skills` | Also remove legacy skill copies that were edited locally when cleaning up copies earlier versions installed (default: edited copies are kept with a notice) |
+| `canopy setup --list-harnesses` | List every registry harness non-interactively, one row each: `installed` / `not installed` / `installed (not responding)`, the dated `free tier` fact, and `docs_url` when not installed; installed harnesses are the ones the wizard pre-selects |
+| `canopy setup --list-harnesses --json` | Same list as JSON (`name`, `installed`, `binary_path`, `free_tier`, `free_tier_checked_at`, `free_tier_source`, `docs_url`), for scripts |
+| `canopy setup --install <platform>` | Install a missing harness using its vendor's official installer after showing the exact command, `source_url`, and confirmation prompt |
+| `canopy setup --install <platform> --yes` | Skip the interactive `[y/N]` prompt (still prints the exact command and `source_url` before running; required non-interactively) |
+| `canopy setup --login <platform>` | Run a harness's vendor login command in a local PTY and verify authentication (requires an interactive terminal) |
+| `canopy setup --check-logins` | Check authentication status for every installed harness; prints one line per harness and exits 1 if any verifiable harness is not authenticated |
 | `canopy mcp` | MCP wizard — sync/add/remove canopy's MCP entry across platforms |
 | `canopy mcp --local-registry <path>` | Run the MCP wizard against a local registry directory instead of GitHub (same flag as `canopy setup --local-registry`) |
 | `canopy mcp` → Add | Add a server via pasted README JSON, local stdio command (with args + env), or remote URL (with headers); previews entries, marks `(replaces existing)` overwrites, then asks `Install on N platform(s)?` |
-| `canopy uninstall --dry-run` | Preview removal: stop daemon, remove service unit + `canopy.service.d/` drop-ins, revert platform configs, remove skill symlinks (changes nothing) |
+| `canopy uninstall --dry-run` | Preview removal: stop daemon, remove service unit + `canopy.service.d/` drop-ins, revert platform configs, remove installed `canopy` skill directories, remove user-instruction skill pointer blocks (changes nothing) |
 | `canopy uninstall --keep-shared-servers` | Only remove canopy's own `canopy` server entry; leave shared `fetch`/`filesystem` entries in place |
-| `canopy doctor` | Full health diagnostics (installed harnesses list with versions; an uninstalled harness stays silent unless something still references it) |
+| `canopy doctor` | Full health diagnostics (installed harnesses list with versions; an uninstalled harness stays silent unless something still references it; one `Retention:` line with `graph_runs` / session row counts and the active retention settings; one `TUI perf log` line with the log path and whether `tui.perf_log` is enabled) |
 | `canopy doctor --verbose` | Same, plus the searched PATH for missing harnesses (hidden otherwise) |
+| `canopy doctor --restore [--from <file>]` | Restore the verified backup over a damaged database (the damaged file is kept as `<name>.damaged-<UTC>`), then verify the restored file; refuses while the daemon is running |
+
+Both `canopy setup` and `canopy mcp` also rewrite legacy unauthenticated canopy MCP entries (the old URL form, with or without headers) to the stdio `canopy bridge` form, so existing harness configs keep working with the authenticated daemon. Before the first rewrite of a file, canopy creates a one-time `<config>.canopy-bak` backup; already-current bridge entries, missing files and unparsable files are left untouched.
 
 ## Platform registry
 
 | Command | Description |
 |---|---|
-| `canopy registry refresh` | Fetch the platform registry and apply it now, ignoring the 24-hour interval the TUI's background refresh uses; prints one line per affected platform (`<platform>: changed <fields>`, `<platform>: kept local override <fields>`, `<platform>: added`, `<platform>: updated`, `<platform>: removed`), or `registry already up to date` when nothing changed. Rewrites only `config.toml` and the baseline file — never starts the TUI, wizard or daemon, safe while graphs run |
-| `canopy registry refresh --json` | Print the same report as JSON (`changed`, `kept`, `added`, `updated`, `deleted`, `up_to_date`) |
+| `canopy registry refresh` | Fetch the platform registry and apply it now, ignoring the 24-hour interval the TUI's background refresh uses; prints one line per affected platform (`<platform>: changed <fields>`, `<platform>: kept local override <fields>`, `<platform>: added`, `<platform>: updated`, `<platform>: removed`), or `registry already up to date` when nothing changed, always ending with a `source: <commit <sha7> \| branch main (…) \| local registry <path>>` line naming where the registry was read from. Rewrites only `config.toml` and the baseline file — never starts the TUI, wizard or daemon, safe while graphs run |
+| `canopy registry refresh --json` | Print the same report as JSON (`changed`, `kept`, `added`, `updated`, `deleted`, `pending`, `up_to_date`, `source`) |
 | `canopy registry refresh --local-registry <path>` | Apply a local registry directory instead of fetching from GitHub (same flag as `canopy setup --local-registry`) |
+| `canopy registry pending` | Show the registry changes waiting for approval (`<cli>.<field>: <old> -> <new>` per change), or `no registry changes waiting for approval` |
+| `canopy registry pending --json` | Print the staged file content as JSON (`{"changes":[]}` when none) |
+| `canopy registry apply [<cli>] [--yes]` | Approve staged changes (all, or one CLI's) and write them — vendor installer updates to the registry baseline, the rest to `config.toml`; without `--yes` it asks `Apply <N> change(s)? [y/N]` and needs a terminal |
+| `canopy registry discard [<cli>]` | Drop staged changes without applying them; the next refresh stages them again while the registry still differs |
 
-Registry-owned CLI fields — binary path, model flag, headless mode,
-environment variables — are rewritten from the registry. A field you edited
+Registry-owned CLI metadata fields — display name, accent color,
+instruction file, retry settings — are rewritten from the registry. A field you edited
 yourself is kept as it is; when the registry changed that same field, the
 refresh reports it as a local override, so a refresh never overwrites your
-choice. The command needs an existing `~/.canopy/config.toml` — on a machine
+choice. Executable fields (anything that changes what the daemon runs:
+binary, flags, argv templates) are never rewritten unattended: the refresh
+keeps your value, stages the registry value in `registry-pending.json`, and
+reports `<cli>: held <field> (waiting for approval)`. Changed vendor
+installer commands (`install_commands`) and login commands
+(`login_command`, `login_check_command`) are held the same way: the
+approved value stays in the baseline, the new one waits in
+`registry-pending.json`, and setup refuses to run a staged command until
+it is approved. The refresh is not
+`up_to_date` while anything is staged. `canopy registry pending` shows the
+diff, `canopy registry apply` writes it after you confirm, and
+`canopy registry discard` drops it (the next refresh stages it again).
+Applying is a human step on purpose: there is no MCP action for it. The command needs an existing `~/.canopy/config.toml` — on a machine
 that has not run setup it fails with ``run `canopy setup` first``. The refresh
 time is recorded where the TUI's background refresh records it, so a manual
 refresh also restarts that 24-hour window. A harness whose binary is gone is
@@ -89,8 +157,8 @@ grace-gated check on every startup (and reinstalls re-appear on their own).
 | `canopy graph list --workdir <path>` | Filter graphs by workdir |
 | `canopy graph list --json` | Print one JSON array on stdout (keys: `id`, `name`, `status`, `workdir`, `current_spec`, `current_node`, the last two null when absent) instead of the table |
 | `canopy graph list --running` | Only graphs whose status is `running` (combinable with `--workdir` and `--json`); prints a compact one-line JSON array unless combined with `--json` |
-| `canopy graph info <id-or-name>` | Detailed status for a single graph (specs, runs, hooks) |
-| `canopy graph crew [id-or-name]` | List harness/model assignments — agent nodes outside ensembles, ensemble members and agent hooks, each with platform, model, timeout, crew and availability. Omit the graph for every graph |
+| `canopy graph info <id-or-name>` | Detailed status for a single graph (specs, runs, hooks, plus an `Idea queue` counts line when the graph has queued ideas) |
+| `canopy graph crew [id-or-name]` | List harness/model assignments — agent nodes outside ensembles, ensemble members and agent hooks, each with platform, model, timeout, crew and availability. A member row bound to a crew shows `crew <name> v<applied>`, or `crew <name> v<applied> -> v<current> (applies at next dispatch)` when a newer crew version is pending. Omit the graph for every graph |
 | `canopy graph crew --platform <p> --model <m>` | Filter by exact platform and case-insensitive model substring |
 | `canopy graph crew --all` | Include archived graphs |
 | `canopy graph crew --group-by-pair` | Summarise per platform/model pair: graph, ensemble, node and hook counts plus the graph names |
@@ -137,6 +205,40 @@ a builtin of the same name.
 `canopy node` runs entirely locally — no daemon needed. See
 [Graphs](graphs-nodes.md#nodes).
 
+## Skills
+
+Read skills from the configured `[skills]` sources (default:
+`https://github.com/UniverLab/skills`). `list`/`get` print to stdout.
+`canopy` with no subcommand prints the embedded `canopy` skill — the
+protocol, the capability map, and the rule to list and load the other
+skills — which travels inside the binary and is never older than it.
+`install` writes that skill as a regular file to
+`<skills_dir>/canopy/SKILL.md` for every registry harness whose skills
+directory exists; it rewrites only missing or outdated copies (tracked by
+the `canopy_version` frontmatter marker) and is refreshed automatically by
+`canopy setup`, after `canopy update`, and on every daemon start (which
+only refreshes harnesses that already have the file). Files
+without a `canopy_version` marker are hand-written and left untouched
+(`skipped: not managed by canopy`). The repository also publishes the
+same skill without the `canopy_version` marker at `skills/canopy/SKILL.md`
+so any agent can install it with `npx skills add UniverLab/harness-canopy`.
+The other skills are read live with `canopy skill list` / `canopy skill get <name>`
+and never copied into a skills directory.
+
+| Command | Description |
+|---|---|
+| `canopy skill` | Print the embedded `canopy` skill to stdout |
+| `canopy skill list` | List skills, one `<name> - <description>` per line |
+| `canopy skill list --json` | Print the same list as a JSON array of `{name, description, source_url}` objects |
+| `canopy skill get <name>` | Print a skill's `SKILL.md` followed by every file under its `references/` directory, each headed `=== references/<path> ===` |
+| `canopy skill install` | Write the embedded `canopy` skill into every harness skills directory and clean up legacy skill copies (`~/.agents/skills/` symlinks and matching directories, and `~/.canopy/skills/` store entries); prints one line per harness (`installed`, `updated from <old>`, `current`, `skipped: not managed by canopy`) plus cleanup summaries |
+
+```sh
+canopy skill list
+canopy skill get code-review
+canopy skill install
+```
+
 ## Graph control
 
 Mirrors the `graph_control` actions `run`/`pause`/`continue`/`reset`/
@@ -150,16 +252,24 @@ missing.
 
 | Command | Description |
 |---|---|
-| `canopy graph run <id-or-name>` | Run a graph in the background, spec by spec |
+| `canopy graph run <id-or-name>` | Run a graph in the background, spec by spec. A spec-less graph with a cron trigger and a `trigger_prompt` runs on that prompt with no `--idea` and no `--queue` ([Cron triggers and trigger prompts](graphs-operations.md#cron-triggers-and-trigger-prompts)) |
 | `canopy graph run <id-or-name> --queue <queue-id>` | Run the queue's pending specs through the graph instead |
 | `canopy graph run <id-or-name> --workdir <path>` | Override the graph's workdir for this run only (the stored workdir is unchanged; every continuation of the run keeps using the override) |
 | `canopy graph run <id-or-name> --from <node>` | Start the first spec this run executes at a chosen node (id, id prefix, node name, or ensemble name), reusing the recorded outputs of upstream nodes; refused, naming the node, if an upstream node's latest run failed, errored or was interrupted |
 | `canopy graph run <id-or-name> --idea <text>` | Run a spec-less idea graph: the text is fed to nodes as `{{spec_content}}` (mutually exclusive with `--queue`; the graph must have no bound specs and no queue) |
+| `canopy graph enqueue <id-or-name> <idea> [--title <text>] [--no-start]` | Queue a plain-text idea for a spec-less graph (no `<spec>` syntax); starts background draining when idle unless `--no-start` |
+| `canopy graph ideas <id-or-name> [--status <status>] [--json]` | List the graph's queued ideas in FIFO order, optionally filtered by status (reads the local database, no daemon required) |
+| `canopy graph skip-idea <id-or-name> <idea-id>` | Mark a pending idea skipped |
+| `canopy graph remove-idea <id-or-name> <idea-id>` | Delete a non-running idea row |
+| `canopy graph cancel-idea <id-or-name> <idea-id> [--reason <text>]` | Interrupt a running idea's run and mark it skipped with the reason; the queue moves on to the next pending idea |
+| `canopy graph edit-idea <id-or-name> <idea-id> [--idea <text>] [--title <text>]` | Edit a pending idea's text and/or title before it starts |
+| `canopy graph approve <id-or-name> [--comment <text>]` | Approve a graph parked in `awaiting_approval` at an `approval` node: settles the pending run `pass` and resumes along the `pass`/`always` edge (an optional comment is recorded on the decision and reaches downstream nodes as `{{previous_output}}`/`{{previous_feedback}}`) |
+| `canopy graph reject <id-or-name> [--comment <text>]` | Reject a graph parked in `awaiting_approval`: settles the pending run `fail` and resumes along the `fail`/`always` edge — or fails the spec when no fail edge matches |
 | `canopy graph pause <id-or-name>` | Pause a running graph after the current node finishes |
-| `canopy graph continue <id-or-name> --retry-current-node` | Resume a paused or failed graph by retrying the current node (also resumes a paused graph whose current spec is pending with a recorded node; clears that spec's execution count and the reply says so). On an idea-driven graph (one run with `--idea`), it resumes that idea run; an idea graph that has never run is refused, naming `graph run --idea` as the way to start one |
+| `canopy graph continue <id-or-name> --retry-current-node` | Resume a paused or failed graph by retrying the current node (or the owning ensemble when the current node is an ensemble member or join) (also resumes a paused graph whose current spec is pending with a recorded node; clears that spec's execution count and the reply says so). On an idea-driven graph (one run with `--idea`), it resumes that idea run; an idea graph that has never run is refused, naming `graph run --idea` as the way to start one |
 | `canopy graph continue <id-or-name> --skip-next-spec` | Resume a paused or failed graph by skipping to the next spec |
 | `canopy graph continue <id-or-name> --from <node> [--spec <spec>]` | Start a spec at a chosen node, reusing the recorded outputs of upstream nodes (refused, naming the node, if one failed, errored or was interrupted; defaults to the graph's current spec: a running/interrupted member, else a failed one, else the next pending one). On an idea-driven graph it resumes that idea run with the stored idea as `{{spec_content}}` and no `--spec` to give |
-| `canopy graph reset <id-or-name>` | Reset a completed/failed graph back to pending (prompts for confirmation) |
+| `canopy graph reset <id-or-name>` | Reset a completed/failed graph back to pending (prompts for confirmation); an idea left `running` by an interrupted or paused run is ended as skipped and named in the reply |
 | `canopy graph reset <id-or-name> --specs <id>...` | Reset specific spec ids, even if already completed |
 | `canopy graph reset <id-or-name> --yes` | Skip the confirmation prompt |
 | `canopy graph reset <id-or-name> --clear-notes` | Also delete the reset specs' spec notes (default keeps them) |
@@ -200,21 +310,90 @@ Read-only inspection of registered agents, served from the local database
 
 ## Missions
 
-Read-only listing of the 28 gamification missions (see [TUI](tui.md#gamification)),
+Read-only listing of the 24 gamification missions (see [TUI](tui.md#gamification)),
 served from the local database — no daemon required.
 
 | Command | Description |
 |---|---|
-| `canopy missions` | List every mission: icon, title, category, `unlocked <date>` or `locked: <challenge>`, plus `N / 28 unlocked` |
+| `canopy missions` | List every mission: icon, title, category, `unlocked <date>` or `locked: <challenge>`, plus `N / 24 unlocked` |
 | `canopy missions --json` | Print the same report as one JSON object (`unlocked`, `total`, `missions` with `id`, `title`, `icon`, `category`, `challenge`, `unlocked_at` as RFC 3339 UTC or null) |
+
+<!-- RETIRED-VOCAB-BEGIN: `loop_lag_ms` below is a live metric key (event-loop lag), not the retired `loop:` attribution — the guard regex cannot tell the prefix apart, so this section is exempt. -->
+
+## Metrics
+
+Read-only host usage history from `~/.canopy/metrics/` — no daemon required.
+A missing directory, a missing day file and a malformed line (a power-off can
+leave a truncated last line) never fail: an empty window prints
+"no samples in this window" (with `--json`, the same shape with an empty
+`samples` array).
+
+| Command | Description |
+|---|---|
+| `canopy metrics host` | Summary of the last hour: samples count, and for `cpu_usage`, `memory_used_mb`, `swap_used_mb`, `load1`, `daemon_cpu`, `daemon_rss_mb`, `running_nodes` and `loop_lag_ms` the average, p95 and maximum with the time of the maximum; the highest `cpu_temperature_c` when present; the three process names most often seen in `top_procs` with their share of samples |
+| `canopy metrics host --since 6h --until <RFC3339>` | Summary of a window (`--since` is an RFC 3339 instant or a duration like `30m`, `6h`, `1d` before `--until`, which defaults to now) |
+| `canopy metrics host --json` | The same report as one JSON object: `window` holds the resolved `since`/`until` instants and the sample count, `summary` holds per-key `{avg, p95, max, max_at}` plus `temp_max` and `top_procs`, and `samples` holds the raw lines of the window |
+| `canopy metrics host --json --no-samples` | JSON without the `samples` array |
+| `canopy metrics host --at <RFC3339>` | Samples within 60 seconds of the instant, each with its `top_procs` — what the machine was doing at that minute |
+
+Examples:
+
+```sh
+canopy metrics host --since 6h
+canopy metrics host --at 2026-03-02T11:32:00+00:00
+```
+
+### Graph metrics
+
+Read-only graph run metrics from the daemon's graph surface (no SQLite access
+from the CLI). The window filters on `started_at`; a run still `running` counts
+in `running` and is excluded from durations.
+
+| Command | Description |
+|---|---|
+| `canopy metrics graphs` | Run, pass/fail, and duration metrics for the last 7 days, grouped by graph |
+| `canopy metrics graphs --since <duration\|RFC3339>` | Window start (`7d`, `30m`, `6h`, `1d`, or an RFC 3339 instant). Defaults to `7d` |
+| `canopy metrics graphs --graph <name\|id>` | Narrow to one graph (exact id, unambiguous prefix, or exact name) |
+| `canopy metrics graphs --by <graph\|node\|model>` | Group by `graph` (default), `node` (`<graph>/<node>`), or `model` (`<platform>/<model>`; a missing platform or model renders as `unknown`) |
+| `canopy metrics graphs --json` | Print `{window:{since,until}, by, groups:[{key,runs,passed,failed,interrupted,waiting,error,running,pass_rate,duration_s:{avg,p95,max}}]}` |
+
+`pass_rate` is `passed / (passed+failed+interrupted+error)`, or `null` when no
+runs completed. Durations use integer seconds; `p95` is nearest-rank.
+
+```sh
+canopy metrics graphs --since 30d --by node
+canopy metrics graphs --graph my-graph --by model --json
+```
+
+<!-- RETIRED-VOCAB-END -->
+
+### Harness metrics
+
+Read-only harness launch counts from `~/.canopy/usage.toml` (no daemon
+required, writes nothing). One row per harness in the file — the union of
+the `[counts]` and `[last_used]` tables — sorted by launch count descending
+with ties broken by harness name ascending. `launches` is `0` when the key
+is only in `[last_used]`; `last_used` is null when never recorded.
+`first_run_at` is null when unset, and `missions` holds the `unlocked` /
+`total` mission counts from the same source as `canopy missions`.
+
+| Command | Description |
+|---|---|
+| `canopy metrics harnesses` | Table of `HARNESS`, `LAUNCHES` and `LAST_USED` (`never` when unrecorded), then `first run: <ts\|unknown>` and `<unlocked> / <total> unlocked` |
+| `canopy metrics harnesses --json` | Print `{harnesses:[{harness,launches,last_used}],first_run_at,missions:{unlocked,total}}` |
+
+```sh
+canopy metrics harnesses
+canopy metrics harnesses --json
+```
 
 ## Spec backlog
 
 | Command | Description |
 |---|---|
 | `canopy spec create --name <name> --description <text>` | Create a standalone spec (a backlog item) |
-| `canopy spec create ... --workdir <path>` | Tag the new spec with a workdir, for backlog filtering |
-| `canopy spec create ... --spec-type <type>` | Set the Conventional Commits type (`feat`, `fix`, `docs`, `style`, `refactor`, `perf`, `test`, `build`, `ci`, `chore`, `revert`). Optional — when omitted and the name is a conventional title, the type and scope are parsed from the name |
+| `canopy spec create ... --workdir <path>` | Tag the new spec with a workdir, for backlog filtering. Omitting it draws the code from the empty-workdir counter (and the CLI prints a `no workdir: ...` line); setting or changing the workdir on an unbound spec that has no run re-codes it from the new workdir's counter (the old number is never reused) so the code is final before queueing |
+| `canopy spec create ... --spec-type <type>` | Set the Conventional Commits type (`feat`, `fix`, `docs`, `style`, `refactor`, `perf`, `test`, `build`, `ci`, `chore`, `revert`). Optional — when omitted and the name is a conventional title, the type and scope are parsed from the name. The same parsing applies when a `spec_edit update` (or `graph_edit update_spec`) name is a conventional title: the stored name is the subject alone, an explicit type/scope wins, and the code never changes on a type change through the name. A subject that is empty, multi-line, or itself begins with a conventional header (the repeated `fix(tui): fix(tui): ...` prefix) is refused, naming the corrected subject |
 | `canopy spec create ... --spec-scope <scope>` | Set the optional scope (e.g. `tui`). Part of the deterministic commit message |
 | `canopy spec create ... --queue <queue-id>` | Also append the new spec to an existing queue |
 | `canopy spec create ... --queue <queue-id> --group <group>` | Add it to the queue within a context group |
@@ -252,10 +431,27 @@ agent node or hook — it never edits a graph.
 | `canopy crew show <name>` | Show one crew and every binding of it |
 | `canopy crew create <name> --from-ensemble <id> [--description <text>]` | Create a crew seeded from an ensemble's current members |
 | `canopy crew delete <name>` | Delete a crew (refused while any ensemble, node or hook binds it) |
+| `canopy crew model set <name> <platform> [<model>]` | Create or replace a named model entry; every crew member tracking it is rewritten to the entry's pair |
+| `canopy crew model list` | List every named model entry with the crews referencing it |
+| `canopy crew model delete <name>` | Delete a named model entry (refused while any crew references it) |
 
 A crew is a named, ordered member list ensembles and agent nodes/hooks bind
 to; member editing is MCP/TUI only (see
-[MCP tools](mcp-tools.md)).
+[MCP tools](mcp-tools.md)). A model entry names a `platform`/`model` pair
+once so crews can track it by `model_ref` instead of repeating it: changing
+the entry is one edit that reaches every tracking crew and, through the
+usual version sync, every bound ensemble. A crew can also include other
+crews by name (composition is managed through the MCP `crew` tool's
+`includes` field; `get`/`show` report the effective `members` with `from`
+plus `own_members` and `includes`), and `delete` is additionally refused
+while another crew includes the crew.
+
+## Sessions
+
+| Command | Description |
+|---|---|
+| `canopy session rename <id-or-name> <new-name>` | Rename a live interactive session (via the running daemon, or the local database when the daemon is offline). `new-name` must be 1–32 chars of lowercase `a-z`, digits, or `-`, and not held by another live session; prints `<old_name> -> <new_name>` |
+| `canopy session set-conversation <id-or-name> <conversation_id>` | Set the harness conversation id of a stored interactive session (including non-live sessions; via the running daemon, or the local database when the daemon is offline). For `claude`, `conversation_id` must be a valid UUID on disk (any non-empty whitespace-free id for other CLIs); prints `<name>: <old or none> -> <new>`. On a live `claude` or `antigravity` session the running process stays the source of truth: the daemon re-syncs the stored id from the process about once a minute, so a manual change is overwritten while the session is alive |
 
 ## Shelf
 
@@ -274,11 +470,11 @@ WebSocket — the CLI never writes the shelf itself. `file_id` is the
 |---|---|
 | `canopy remote login` | Sign in to GitHub with the OAuth device flow (identity only, no scopes) |
 | `canopy remote logout` | Delete the stored GitHub identity |
-| `canopy remote status [--json]` | Show the sign-in state, whether remote is enabled, the relay URL, the last relay error and reconnect time, and a `config invalid, ...; config.toml: <reason>` line while `config.toml` fails to parse (the last valid config stays live, and `enabled`/`relay_url` show those effective values); `--json` prints `{signed_in, login, enabled, relay_url, last_error, last_reconnect}` plus `config_fault` when invalid (`last_error`/`last_reconnect` are `null` when unrecorded; `config_fault` is omitted while the file parses; a successful reconnect clears `last_error`) |
-| `canopy remote on` / `off` | Turn the relay connection on or off (`[remote] enabled`); the daemon picks the change up without a restart |
-| `canopy remote pair` | Create a one-time code, print it with its `<relay_url>/pair#<code>` link and expiry, and draw the link as a terminal QR code |
+| `canopy remote status [--json]` | Show the sign-in state, whether remote is enabled, the relay URL, the STUN fallback (`stun_fallback:`, the configured URL or `none`), the relay phase (`relay:`), the last relay error and reconnect time, and a `config invalid, ...; config.toml: <reason>` line while `config.toml` fails to parse (the last valid config stays live, and `enabled`/`relay_url` show those effective values); `--json` prints `{signed_in, login, enabled, relay_url, stun_fallback, relay, last_error, last_reconnect}` plus `config_fault` when invalid (`stun_fallback` is `null` when no fallback is configured; `relay` is the daemon's live phase when it answers, else a local fallback; `last_error`/`last_reconnect` are `null` when unrecorded; `config_fault` is omitted while the file parses; a successful reconnect clears `last_error`) |
+| `canopy remote on [--yes]` / `off` | Turn the relay connection on or off (`[remote] enabled`); the daemon picks the change up without a restart. `on` goes through the running daemon and asks `Type 'yes' to confirm` unless `--yes` is passed (for scripts); `off` stays local |
+| `canopy remote pair [--yes]` | Create a one-time code, print it with its `<relay_url>/pair#<code>` link and expiry, and draw the link as a terminal QR code. Refuses with the fix (exit 1, no code) while signed out, while remote is off, or while the relay is not connected. Asks `Type 'yes' to confirm` unless `--yes` is passed |
 | `canopy remote devices [--json]` | List paired browsers (`id`, `label`, `paired_at`, `last_seen`) |
-| `canopy remote revoke <device_id>` | Delete a paired browser and close its live connection at once |
+| `canopy remote revoke <device_id> [--yes]` | Delete a paired browser and close its live connection at once. Asks `Type 'yes' to confirm` unless `--yes` is passed |
 | `canopy remote disconnect <device_id>` | Close a paired browser's live connection at once, keeping the pairing so it may reconnect |
 | `canopy remote invite <login> [--days N]` | Issue a single-use guest invite code for a GitHub login, printed once with its guest link and expiry (default 7 days; stored as a hash only) |
 | `canopy remote invites [--json]` | List guest invites (`login`, expiry, `live`/`used`/`expired`) |
@@ -312,11 +508,16 @@ this host, authenticated by the code, so later connections need no code
 and the relay never learns anything that lets it impersonate either side.
 The exchange rides the daemon's relay connection, so pairing completes
 only while the daemon is running, `remote status` shows a login, and
-remote is on. A failed exchange tells the browser only `no_code`,
+remote is on. `canopy remote pair` refuses before minting a code that
+could not work: `not signed in: run 'canopy remote login'` while signed
+out, `remote is off: run 'canopy remote on'` while remote is off, and
+`remote is on but not connected to the relay yet (state: <state>); wait a few seconds and retry, or check 'canopy remote status'`
+while the relay is not connected — each names its fix and writes no
+pairing row. A failed exchange tells the browser only `no_code`,
 `expired` or `bad_code`: run `canopy remote pair` again for a fresh code.
 A guest browser — one signed in as a GitHub login other than the owner's —
 pairs only while that login holds a trust grant (add one from the TUI
-Remote tab with `t`, or with the `remote` tool's `trust_add`); without it
+Remote tab with `t`); without it
 the exchange fails as `bad_code`, so trust the profile before handing out
 the code.
 
@@ -324,11 +525,17 @@ the code.
 `last_seen` (`never` when the registry has no time), one line per device
 or as a JSON array; `no paired devices` when there are none. `canopy
 remote revoke <device_id>` deletes the device and closes its live
-connection within a second, printing `revoked <device_id>`, and refuses
+connection at once, printing `revoked <device_id>` followed by `closed 1
+live connection` (`no live connection` when nothing was live), and refuses
 an unknown id with `no paired device with id <device_id>`. `canopy
 remote disconnect <device_id>` closes the live connection the same way
 but keeps the pairing, printing `disconnected <device_id>` and refusing
-an unknown id the same way. Re-pairing the
+an unknown id the same way. `pair`, `on` and `revoke` ask
+`Type 'yes' to confirm` first — pass `--yes` in scripts, where stdin is
+not a terminal and the command refuses without it. All three go through
+the running daemon, so when it is down they fail with `the daemon is not
+running: start it with 'canopy daemon start'` and there is no local
+fallback. Re-pairing the
 same browser updates its label, `paired_at` and `last_seen` instead of
 adding a row.
 
@@ -343,15 +550,17 @@ over their own key.
 ### Inviting a guest
 
 A guest has no paired device, so it cannot pair: the host hands it an
-invite code instead. The code is `CNR-` plus 16 Crockford base32 characters
-(80-bit random), works once, and lives 7 days unless `--days N` says
-otherwise (at least 1 day). `canopy remote invite <login>` needs a signed-in
-host, resolves the login to its GitHub uid, stores only the code's SHA256
-hash, and prints the code once with the guest link and its expiry:
+invite code instead. The code has two parts joined by a dot: the door,
+`CNR-` plus 16 Crockford base32 characters (80-bit random), and a binding
+secret of 26 Crockford symbols (130-bit random). The code works once and
+lives 7 days unless `--days N` says otherwise (at least 1 day).
+`canopy remote invite <login>` needs a signed-in host, resolves the login
+to its GitHub uid, stores only the door's SHA256 hash plus the secret, and
+prints the code once with the guest link and its expiry:
 
 ```text
-Invite code for octocat: CNR-7K3Q-HM9P-2XAB-CDEF
-Guest link: https://remote.univerlab.org/g/1001/76805a63a6980c18#invite=CNR-7K3Q-HM9P-2XAB-CDEF
+Invite code for octocat: CNR-7K3Q-HM9P-2XAB-CDEF.ABCDABCDABCDABCDABCDABCDAB
+Guest link: https://remote.univerlab.org/g/1001/76805a63a6980c18#invite=CNR-7K3Q-HM9P-2XAB-CDEF.ABCDABCDABCDABCDABCDABCDAB
 Expires: 2026-11-11 15:04:05 UTC
 Send octocat the link: it works once, after octocat signs in with GitHub.
 ```
@@ -361,25 +570,31 @@ signed-in owner's GitHub uid names the room, this host's id names the
 host, and the code rides the fragment, which the browser never sends to
 the relay or in a `Referer`. Send it to the guest yourself (v1 has no
 delivery). The guest page signs the guest in with GitHub, keeps the code
-for that tab only, strips it from the address bar and opens the relay's
-guest door with it; a guest who got only the code opens
-`<relay_url>/g/<owner_uid>/<host_id>` and types it into the form there.
+for that tab only, strips it from the address bar, sends the door to the
+relay's guest door and keeps the secret for its redeeming offer; a guest
+who got only the code opens `<relay_url>/g/<owner_uid>/<host_id>` and
+types the whole code, dot and secret included, into the form there.
+The door alone opens nothing: without the secret no key can bind.
 A host with no host key yet (never paired or connected) prints the code
 with a hint instead of the link: turn remote on, let the daemon connect,
 and invite again. A note follows when remote is off, or when the login
 holds no trust grant: the code alone does not admit the guest, the login
-must also hold one (add it from the TUI Remote tab with `t`, or with the
-`remote` tool's `trust_add`), or its offer is refused. The host publishes
-only hashes to the room, and the first accepted guest offer burns every
-live invite for that login, so a shared code opens nothing afterwards —
+must also hold one (add it from the TUI Remote tab with `t`),
+or its offer is refused. The host publishes
+only door hashes to the room, and the first accepted guest offer burns every
+live invite for that login and forgets its secret, so a shared code opens
+nothing afterwards —
 nor does it reopen the door for the same guest: once that guest's relay
 socket closes (a reload, a dropped connection), it needs a fresh invite.
+Guests invited before this binding existed have no key on file: their next
+offer is refused, and they need a fresh invite after upgrading.
 `canopy remote invites [--json]` lists each invite's login, expiry and
 `live`/`used`/`expired` state (`no invites` when there are none), and
 `canopy remote uninvite <code-or-login>` revokes one code or every live
 invite for a login, refusing with `no live invite for <target>` when there
 is nothing to revoke. A typed code ignores case, dashes and spaces, reads
-`I`/`L` as `1` and `O` as `0`, and may drop the `CNR-` prefix.
+`I`/`L` as `1` and `O` as `0`, and may drop the `CNR-` prefix — but it must
+include the part after the dot, or the guest cannot bind its key.
 
 Logins resolve to uids through `https://api.github.com/users/<login>`,
 both for `canopy remote invite` and for the daemon's guest allowlist. As a
@@ -388,6 +603,53 @@ replaces that base, but only when it is a local `http://` origin
 (`http://127.0.0.1[:port]` or `http://[::1][:port]`, no path); any other
 value is ignored with a warning, so the host's GitHub token never leaves
 the machine through it. Set it for both the CLI and the daemon.
+
+### Guest sessions and the relay
+
+A guest without a registered key is refused: every offer from a login
+with no key on file reads `bad_signature` unless it redeems a live invite
+of that login with a valid binding proof (see below). Trusting a login
+from before key binding existed leaves it keyless, so its next offer is
+refused until it redeems a fresh invite. A guest that registered a key at
+invite redemption is verified by signature on every offer — ECDSA P-256
+over SHA-256, the same crypto as the device path — and the relay cannot
+impersonate it: a missing, malformed or invalid signature refuses the
+offer as `bad_signature`, and an offer timestamp more than 120 seconds
+off refuses as `stale`. Registration binds the key only when the redeeming
+offer proves it holds the invite's binding secret (a MAC the relay cannot
+forge, since the secret never reaches the relay) plus a signature proving
+possession of the matching private key; a public key without a valid
+binding MAC binds nothing, and the host stores the key only then. The key
+is never overwritten afterwards. Forgetting the login (from the
+Remote tab) deletes the trust row and the key with it, so re-trusting a
+login starts keyless again.
+
+### The guest offer wire contract
+
+A guest `offer` carries `login`, `uid`, `ts`, `sdp` and `sig` like a device
+offer, plus `pubkey` (the guest's P-256 public key, standard-base64 SPKI
+DER) and `bind` on its redeeming offer. `bind` is the standard-base64
+HMAC-SHA256 whose key is the UTF-8 bytes of the 26-symbol binding secret
+in canonical uppercase, and whose message is these lines joined by `\n`,
+with no trailing newline:
+
+```text
+canopy-guest-bind-v1
+<host id>
+<normalized login>
+<uid in decimal>
+<ts string exactly as sent>
+<SDP exactly as sent>
+<pubkey string exactly as sent>
+```
+
+Worked example: secret `ABCDABCDABCDABCDABCDABCDAB`, host
+`76805a63a6980c18`, login `octocat`, uid `7`, ts `"1800000000"`, SDP
+`v=0`, pubkey `c3BpaS1leGFtcGxl` — the message above with those lines
+MACs to `+oZj1BxazuIcAEQ5iXFlw5dGbAmxpbkGYfzrIrNxTZo=`. The host test
+asserts this byte for byte, so the guest page can reproduce it exactly.
+A `pubkey` without a valid `bind` binds nothing: the offer is refused as
+`bad_signature` and burns no invite.
 
 ### The relay connection
 
@@ -403,14 +665,21 @@ nothing comes back — no Pong, no frame — for 45 seconds, so a dead relay
 link is noticed within a minute instead of leaving the relay listing the
 host as online. A dropped socket is retried after one second, doubling to
 thirty seconds, with jitter.
-`canopy remote off` closes the socket and `on` reconnects within a second
-— neither needs a daemon restart. If the relay answers HTTP 401, the
+`canopy remote off` closes the socket and every live connection within a
+second, and `on` reconnects within a second — neither needs a daemon
+restart. If the relay answers HTTP 401, the
 daemon stops retrying that token and logs `github token rejected: run
 canopy remote login` (see `canopy daemon logs`); a fresh `canopy remote
 login` makes it connect again. If the relay answers HTTP 400, the daemon
 stops retrying that label, records `relay rejected the handshake: HTTP 400
 <reason>` for `remote status` (the Remote tab reads `relay rejected: see
 remote status`), and waits: fixing the label reconnects without a restart.
+A `remote.relay_url` with a plain `http://` or `ws://` scheme for any host
+but `localhost`, `127.x`, or `::1` is never dialed: `canopy config set`
+refuses it with `remote.relay_url must use https; plain http is allowed
+only for localhost`, and an already stored bad value keeps the relay
+`connecting` with that message as the last error in `remote status` until
+the URL is fixed.
 Behind a corporate proxy the daemon tunnels the socket with an HTTP `CONNECT`:
 `ws://` relays read `HTTP_PROXY`, `wss://` relays read `HTTPS_PROXY`
 (uppercase wins over lowercase, empty counts as unset, `ALL_PROXY` is the
@@ -431,7 +700,9 @@ denied code stops with a one-line message — and ends with `Signed in to
 GitHub as <login>.` It stores `{token, login, id}` in
 `~/.canopy/remote/github.json` (mode 0600, directory 0700); the token never
 appears in logs, errors, or status output. `logout` deletes that file and
-succeeds when it is already gone. `status` prints `login: <login>` (or
+succeeds when it is already gone, printing `live connections close within
+a second while the daemon runs` — the daemon's reaper closes every live
+peer once the identity is gone. `status` prints `login: <login>` (or
 `not signed in`), `enabled: …`, `relay_url: …`, and — once the daemon has
 recorded them — `last_reconnect: <RFC 3339>` and `last_error: <message>`,
 so a dropped relay link is visible without reading the daemon log; the
@@ -467,8 +738,9 @@ shape — is logged and ignored, and the connection stays up.
 Once the data channel is open, the browser speaks the same protocol v2 as
 `/sessions/ws`, with owner-only frames: `spawn`, `kill`, `graphs`,
 `graph_watch`, `graph_control`, `catalog`, `compose`, `resumable_list`,
-`session_resume`, `dir_list`, `resize` and
-`resize_release` answer only the host owner's own paired device. A guest
+`session_resume`, `dir_list`, `resize`,
+`resize_release`, `host.metrics` and `host.metrics.watch` answer only the
+host owner's own paired device. A guest
 inside its grant answers `error{code:"forbidden"}` naming the frame —
 `spawn is only available to the host owner's devices`, and so on — `kill`
 outside its grant stays `not_found`, and `graph_unwatch` stays a silent
@@ -502,8 +774,9 @@ files never, sorted case-insensitively, capped at 500 with
 `error{code:"not_found"}` and one that cannot be read answers
 `forbidden`. The `yolo` field (default `false`) launches the
 harness with its approval prompts off — the switch the TUI's New dialog
-offers — by appending that harness's registry `yolo_flag` after whatever
-interactive args the frame sent; a harness with no `yolo_flag` refuses it
+offers — by adding that harness's registry `yolo_flag` when it is not
+already present after whatever interactive args the frame sent; a harness
+with no `yolo_flag` refuses it
 with `spawn: harness '<cli>' has no yolo mode`, and a `terminal` spawn with
 `spawn: field 'yolo' is not allowed for kind 'terminal'`. Each `catalog` CLI
 row carries `yolo: true|false`, so the browser only offers the switch where
@@ -576,12 +849,14 @@ SHELF_PATH` line. `hello` carries `proto: 2` and
 upload only when `shelf_upload` is listed, so an older host without it
 stays usable.
 
-Graphs ride the same channel: watched read-only, and paused or continued
-by one owner-only frame. `graphs{req}` answers
-`graphs{req,graphs}` with the non-archived running, paused and failed
-graphs plus completed graphs active within the last 24 hours — running
-first, then paused, failed, completed, most recent activity first, at
-most 50 — each row carrying `id`, `name`, `status`, `workdir` as a
+Graphs ride the same channel: watched read-only, and paused, continued,
+approved or rejected by one owner-only frame. `graphs{req}` answers
+`graphs{req,graphs}` with the non-archived running, awaiting-approval,
+paused and failed graphs plus completed graphs active within the last 24
+hours — running and awaiting-approval first, then paused, failed,
+completed, most recent activity first within each group, at most 50 —
+each row carrying `id`, `name`, `status` (`awaiting_approval` while a
+graph is parked on an approval gate), `workdir` as a
 basename (never the host's absolute path), `current_spec` (the current
 spec's name), `current_node` (the node's *name*, never its id),
 `done`/`total` over the graph's queue or specs, `blocked` and
@@ -603,8 +878,11 @@ every 2 seconds. `state` carries `status`, `blocked`/`blocker`,
 `current_spec_id`, the `current_node` name, the `nodes` map of the
 current spec's latest iteration (`"running"`, `"pass"` or `"fail"`, a
 node with no run absent), the queue-ordered `specs` (each `id`, `code`
-such as `FEAT-12` or null, `name`, `status`, `attempts`) and
-`updated_at`:
+such as `FEAT-12` or null, `name`, `status`, `attempts`), an optional
+`pending_approval` and `updated_at`. `pending_approval` appears only
+while `status` is `"awaiting_approval"` and carries `run_id`,
+`node_name`, the rendered `prompt`, the `artifacts` paths and
+`requested_at` (RFC3339) of the gate waiting on a decision:
 
 ```json
 {"t": "graph_watch", "req": "w1", "id": "7c1e4b2a-9d3f-4a6e-8b5c-2f0d1e3a4b6c"}
@@ -622,14 +900,19 @@ id answers `error{code:"not_found"}` and starts no watch either, and
 every watch ends with the connection — or as soon as its graph is
 deleted, which stops the pushes and frees the slot for another watch.
 
-`graph_control{req,id,action}` pauses (`"pause"`) or continues
-(`"continue"`, retrying the node that was mid-flight) one graph through
-the daemon's `graph_control` tool — the same contract `canopy graph
-pause` and `canopy graph continue` call, so the engine's rules stay in
-one place. It is the only graph frame that changes anything: an unknown
-or archived id answers `error{code:"not_found"}`, a tool refusal answers
-`error{code:"busy"}` with the tool's text verbatim, a missing field or
-an `action` other than `"pause"`/`"continue"` answers
+`graph_control{req,id,action}` pauses (`"pause"`), continues
+(`"continue"`, retrying the node that was mid-flight) or decides a
+pending approval (`"approve"` / `"reject"`, each taking an optional
+string `comment` recorded on the decision — a blank or missing comment
+is sent as none, a non-string `comment` answers `bad_request`) one graph
+through the daemon's `graph_control` tool — the same contract `canopy
+graph pause`, `canopy graph continue` and `canopy graph approve` /
+`reject` call, so the engine's rules stay in one place. It is the only
+graph frame that changes anything: an unknown or archived id answers
+`error{code:"not_found"}`, a tool refusal answers
+`error{code:"busy"}` with the tool's text verbatim, a missing field, a
+non-string `comment` or an `action` other than
+`"pause"`/`"continue"`/`"approve"`/`"reject"` answers
 `error{code:"bad_request"}`, and success answers `ok{req}` — the state
 change itself reaches watchers through the `graph_state` poll, with no
 new push frame:
@@ -646,7 +929,10 @@ the host owner's devices only. `resumable_list{req}` answers
 id was recorded, so a resume lands on that conversation rather than the
 harness's newest). The list drops a session already live on the host, a
 harness with neither `resume_args` nor `session_resume_cmd` configured (it
-could only start fresh), and a conversation already listed by a newer row:
+could only start fresh), a conversation already listed by a newer row, and
+an `antigravity` row with no recorded conversation id (`agy --continue` is
+global across working directories, so it has no safe resume here — resume
+it by UUID from the TUI picker or relaunch it fresh):
 
 ```json
 {"t": "resumable_list", "req": "r1"}
@@ -657,13 +943,15 @@ and scheduled sends; success answers `spawned{req,id}` and the hub's
 `session_added` announces it. Resuming a session that is already live
 answers `spawned` and starts nothing, so a double tap is harmless; an id
 that is not a finished non-bridge session answers `error{code:"not_found"}`
-and a launch that starts no process answers `error{code:"spawn_failed"}`:
+(same for an id-less `antigravity` row, which cannot resume without a
+conversation UUID) and a launch that starts no process answers
+`error{code:"spawn_failed"}`:
 
 ```json
 {"t": "session_resume", "req": "r2", "id": "7c1e4b2a-9d3f-4a6e-8b5c-2f0d1e3a4b6c"}
 ```
 
-Host metrics ride the same channel, read-only. `host.metrics{req}`
+Host metrics ride the same channel, read-only, owner-only (guests get `forbidden`). `host.metrics{req}`
 answers `host.metrics{req,metrics}` with one sample — `cpu_usage`,
 `cpu_temperature_c`, `cpu_temp_source`, `memory_used_mb`,
 `memory_total_mb`, `gpu` (`name`, `usage`, `temperature_c`,
@@ -791,6 +1079,7 @@ it came from. **Apply** says when a change takes effect: `applied` (at once),
 | `temperature_unit` | `celsius` | `celsius`, `fahrenheit` | restart the TUI | Temperature unit for the TUI's system widgets |
 | `theme` | `classic` | `classic`, `modern` | applied | TUI colour theme: bordered or borderless |
 | `pinned_panel_face` | `auto` | `auto`, `activity`, `knowledge`, `graph`, `crews` | applied | Pinned right-panel face; `auto` lets the panel switch on its own |
+| `activity_panel_width` | `0` | 0–120 | applied | Activity panel width in columns; 0 sizes it automatically |
 | `tui.datetime_format` | `%Y-%m-%d %H:%M` | chrono format | applied | Dates and times in the TUI (validated by formatting a fixed instant) |
 | `tui.time_format` | `%H:%M` | chrono format | applied | Time-only labels in the TUI |
 | `tui.panel_dwell_seconds` | 10 | 0–300 | applied | Seconds a panel event holds the right panel; 0 disables the dwell |
@@ -799,10 +1088,11 @@ it came from. **Apply** says when a change takes effect: `applied` (at once),
 | `tui.scroll_step` | 3 | 1–20 | applied | Lines per scroll event |
 | `tui.page_step` | 15 | 5–100 | applied | Lines per page-up/down |
 | `tui.animations` | `reduced` | `full`, `reduced`, `off` | applied | Animation budget: 20 fps, 8 fps with focus/idle pause, or static |
+| `tui.perf_log` | `false` | bool | applied | Append slow-frame/slow-refresh lines to `tui-perf.log` (`CANOPY_TUI_PERF=1`) |
 | `notifications.enabled` | `true` | bool | applied | Desktop notifications |
 | `update.check_enabled` | `true` | bool | applied | Automatic update checks |
 | `update.check_interval_hours` | 24 | 1–720 | applied | Hours between automatic update checks |
-| `announcements_enabled` | `true` | bool | next run | Upgrade and tip announcements |
+| `announcements_enabled` | `false` | bool | next run | Upgrade and tip announcements (asked at setup; hourly HTTPS read of https://announcements.univerlab.org) |
 | `embeddings_model` | empty | — | restart the daemon | Embedding model used by the knowledge layer |
 | `embeddings_idle_unload_secs` | 600 | 1–86400 s | restart the daemon | Idle time before the embedding model is unloaded |
 | `similarity_threshold` | 0.25 | 0.0–1.0 | next run | Lexical-cohesion threshold for semantic chunk merging |
@@ -817,30 +1107,123 @@ it came from. **Apply** says when a change takes effect: `applied` (at once),
 | `scheduler.retry_enabled` | `true` | bool | next run | Retry a failed scheduled run after a delay |
 | `scheduler.retry_delay_minutes` | 60 | 1–1440 | next run | Wait before a scheduled run is retried |
 | `scheduler.retry_max` | 3 | 0–20 | next run | Retries of a failed scheduled run |
+| `scheduler.delivery_merge_window_s` | 60 | 0–300 s | next run | Seconds a due scheduled send waits for later sends to the same session so they arrive as one message (`0` disables merging) |
+| `scheduler.max_hold_s` | 600 | 0–86400 s | next run | Seconds a held send may wait from the session's last keystroke before it is delivered anyway; a fresh keystroke restarts the count (`0` disables the cap) |
+| `scheduler.pre_escape_quiet_s` | 5 | 0–300 s | next run | Seconds an agent session's PTY must be quiet (no output) before a scheduled send writes Escape to dismiss idle overlays before delivering the prompt (`0` disables pre-escape; `CANOPY_PRE_ESCAPE_QUIET_S` overrides) |
 | `spec_attempt_limit` | 3 | 1–20 | restart the daemon | Separate graph executions a spec may fail with a verdict before it is blocked |
+| `spec_review.enabled` | `true` | bool | next run | Switch on the built-in adversarial spec review; while active, `spec_edit` requires a non-empty `intent` (`CANOPY_SPEC_REVIEW_ENABLED=true/false`) |
+| `spec_review.crew` | empty | — | next run | Crew the spec review runs on; resolved per attempt with rotation on failures, takes precedence over `spec_review.platform` |
+| `spec_review.platform` | empty | — | next run | Platform the spec review uses; enabling the review requires a crew that exists or a platform from the platform registry |
+| `spec_review.model` | empty | — | next run | Model the spec review uses; empty takes the platform-wide roster entry |
+| `spec_review.max_parallel` | 2 | 1–8 | next run | Spec reviews that may run at once |
+| `spec_review.timeout_seconds` | 300 | 30-1800 s | next run | Seconds a spec review run may take; bounds one review, not a probe |
 | `ensemble_concurrency_cap` | 4 | 1–64 | restart the daemon | Ensemble members that run at once across every graph |
 | `graphs.*` | see [Tuning the engine](graphs-operations.md#tuning-the-engine) | see there | see there | Graph engine retry budgets, ensemble member caps, check output, and the graph catalogue URL |
 | `clean.retention_days` | 7 | 1–3650 days | next run | Days kept before `canopy clean` removes sessions and files |
+| `retention.graph_runs_days` | 60 | 0–3650 days | next run | Days a graph run's payload is kept before the health routine strips then deletes it; `0` disables pruning |
+| `metrics_retention_days` | 1 | 1–30 days | applied | Days of `host-*.jsonl` kept in `~/.canopy/metrics` |
 | `graph_event_retention_days` | 90 | 1–3650 days | next run | Days a graph's event log is kept before `canopy clean` prunes it |
-| `clean.reclaim_min_deleted_rows` | 50 | 0–100000 | applied | Deleted rows that trigger VACUUM during `canopy clean` |
+| `clean.reclaim_min_deleted_rows` | 50 | 0–100000 | applied | Deleted rows that trigger VACUUM during `canopy clean` and the daemon health routine's prune pass |
 | `activity.retention_per_workdir` | 500 | 50–100000 | applied | Activity-log entries kept per workdir |
 | `remote.enabled` | `false` | bool | applied | Whether this host accepts owner-only remote control via the relay |
-| `remote.relay_url` | `https://remote.univerlab.org` | — | next run | Relay URL for owner-only remote control |
+| `remote.relay_url` | `https://remote.univerlab.org` | — | next run | Relay URL for owner-only remote control; `https://`/`wss://`, or plain `http://`/`ws://` only for localhost, 127.x, or ::1 |
 | `remote.github_client_id` | `Ov23liVCfE58kUb3ssDy` | — | next run | Public Client ID of UniverLab's "Canopy Remote" OAuth App (identity only; empty disables `remote login`) |
 | `remote.host_label` | empty | — | next run | Label shown for this host; empty means the hostname |
+| `remote.stun_fallback` | empty | `stun:`/`stuns:` URL | applied | STUN fallback server used when the relay returns no ICE servers; empty means no fallback |
 | `daemon.cpu_quota_percent` | half the host's logical CPUs | 0–25600 | applied | CPU cap for every agent and gate the daemon spawns, in percent of one core (600 = 6 cores); `0` disables the cap ([CPU quota cap](graphs-isolation.md#cpu-quota-cap)) |
+| `calendar.feeds` | `[]` | list of tables | restart the daemon | Read-only external `.ics` feeds as `[[calendar.feeds]]` entries with `name`, `source` (HTTP(S) URL or local path), and `refresh_minutes` (default 15); edit by hand |
 
-`scheduler.retry_*` and `spec_attempt_limit` are not in `graphs.*`, which is
-why they are listed here.
+`scheduler.retry_*`, `spec_attempt_limit` and `spec_review.*` are not in
+`graphs.*`, which is why they are listed here.
+
+When two or more scheduled sends (graph hooks and prompt-builder sends)
+become due for the same session within `scheduler.delivery_merge_window_s`
+seconds of each other, the session receives one message gathering them in
+`fire_at` order instead of several messages back to back. The window opens
+when the session's first pending send becomes due and closes that many
+seconds later; a lone send is delivered when its window closes, and `0`
+restores one-message-per-send. Each part keeps its prompt text unchanged,
+preceded by `--- delivery <n> of <total> ---` and one origin line (`from:
+graph hook <graph> (<event>)`, `from: session <name>`, `from: background
+agent <agent> (<trigger>)`, `from: spec review (graph <graph>)`, `from:
+deliver (graph <graph>)`, or `from: you (scheduled <fire_at>)`). One merged
+message holds at most 20 parts and 64 KiB; the rest follows in consecutive
+messages, and a single part over 64 KiB goes alone, never split. A send
+created through `scheduled_prompts` with `raw: true` is exempt: it is
+written to the session exactly as typed — no paste envelope, no separator,
+no origin line — and never merged, so a slash command such as `/compact`
+runs (single line only; see `scheduled_prompts`). A send
+whose target session is being typed in stays held until the line is
+submitted or cleared; `scheduler.max_hold_s` caps that hold from the
+session's last keystroke, and `scheduled_prompts list` shows a held send
+as `| held:<Ns>`. When the target is an idle agent session whose PTY has
+emitted no output for `scheduler.pre_escape_quiet_s` seconds, the delivery
+first writes a lone Escape byte (dismissing idle overlays or menus) and,
+after a short settle, the prompt — never while the user is composing,
+never to terminal sessions, and at most once per session per delivery pass.
+
+`spec_review.*` configures the built-in adversarial spec review, on by
+default but inactive until a reviewer is configured (`spec_review.crew` or
+`spec_review.platform`): while inactive, nothing about spec creation changes
+and `intent` stays optional. Opt out with `spec_review.enabled = false`.
+Enabling it is refused while neither reviewer is configured, while
+`spec_review.crew` names a missing crew, while the platform names
+a platform missing from the platform registry (`canopy registry refresh` or
+`harness` `refresh_registry` updates it), or its platform/model pair is
+unavailable in the roster; an empty `spec_review.model` means that platform's
+roster-wide entry. While the review is active, `spec_edit` `create` refuses a
+spec whose `intent` is empty and `spec_edit` `update` refuses one that would
+leave the spec without an intent; otherwise the `intent` stays optional and
+is capped at 500 characters. A pair that becomes unavailable after the review
+is on does not block writes to other settings. When the review is active, each
+spec carries `review_state` (`unreviewed`, `in_review`, `approved`,
+`rejected`, `review_error`) and `review_findings` (`[{severity, text}]`).
+The reviewer is a universal quality gate and reports only an approval verdict
+and findings. Only approved specs can run; value routers can read `spec_type`,
+`spec_scope` or `previous_output`. `spec_edit` `create` accepts an optional
+`queue_id`: while the review is active the spec is appended to that queue
+once its review turns `approved` (never on `rejected` or `review_error`),
+and while inactive it is appended immediately. When the validation queue for
+a session drains — none of that session's specs still `unreviewed` or
+`in_review` — the session that created them receives exactly one message,
+but only if at least one drained spec ended `rejected` or `review_error`;
+an all-`approved` batch stays silent. Specs with no recorded session produce
+no message. A review
+that runs longer than `spec_review.timeout_seconds` ends in `review_error`,
+and the error names the limit it hit so the operator knows which setting
+to raise. Each graph can override the global switch with its own
+`spec_review_mode` (`inherit` | `enabled` | `disabled`, default `inherit`),
+set via `graph_edit` `create`/`update`; `graph` `get`/`list` report
+`spec_review_mode` and the resolved `spec_review_effective`, and
+`canopy graph info` prints `Spec review: <mode> (effective: on|off)` for a
+non-`inherit` graph. The `CANOPY_SPEC_REVIEW_ENABLED` environment variable
+overrides the global `spec_review.enabled` switch.
 
 ## Spec queues
+
+## Calendar
+
+| Command | Description |
+|---|---|
+| `canopy calendar list [--from <rfc3339>] [--to <rfc3339>] [--json]` | List personal calendar events |
+| `canopy calendar add <title> --at <rfc3339> [--notes <text>] [--recurrence none\|daily\|weekly\|monthly] [--lead <minutes>]` | Add a personal calendar event |
+| `canopy calendar remove <id>` | Remove a personal calendar event |
+| `canopy calendar milestones [--project <path>] [--status planned\|active\|done] [--json]` | List per-project roadmap milestones |
+| `canopy calendar milestone add <title> --project <path> [--due <rfc3339>] [--notes <text>] [--status planned\|active\|done]` | Add a project milestone |
+| `canopy calendar milestone set <id> --status planned\|active\|done [--due <rfc3339>]` | Update a milestone's status and optional due date |
+| `canopy calendar milestone remove <id>` | Remove a project milestone |
+| `canopy calendar export [--out <path>] [--include-milestones]` | Export calendar events (and optionally milestones with `due_at`) as RFC 5545 `.ics` to stdout, or to `--out` |
+
+All `canopy calendar` subcommands delegate to the running daemon's `calendar`
+MCP tool. For events, `--recurrence` defaults to `none` and `--lead` defaults to
+`10` minutes; for milestones, `--status` defaults to `planned`.
 
 ## Plumbing
 
 | Command | Description |
 |---|---|
 | `canopy stdio` | Run the MCP server over stdio |
-| `canopy bridge --id <session>` | Stdio sidecar proxy that injects canopy identity headers |
+| `canopy bridge --id <session>` | Stdio sidecar proxy that injects canopy session and agent headers |
 
 ## Global flags
 

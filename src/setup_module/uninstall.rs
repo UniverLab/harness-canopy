@@ -13,7 +13,8 @@ pub struct UninstallPlan {
     pub service: ServicePlan,
     pub canopy_dir: PathBuf,
     pub platform_edits: Vec<PlatformEdit>,
-    pub skills_symlinks: Vec<PathBuf>,
+    pub canopy_dirs: Vec<PathBuf>,
+    pub user_instruction_files: Vec<PathBuf>,
     pub daemon_running: bool,
     pub agents_skills_dir: PathBuf,
     pub keep_shared_servers: bool,
@@ -53,7 +54,7 @@ pub fn build_uninstall_plan_with_home(
     let agents_skills_dir = home.join(".agents").join("skills");
 
     let registry = match fetch_registry() {
-        Ok(reg) => reg,
+        Ok((reg, _)) => reg,
         Err(e) => {
             // The registry is the source of truth for where setup wrote
             // (config_path + mcp_servers_key). When it is unreachable, fall
@@ -120,13 +121,15 @@ pub fn build_uninstall_plan_with_home(
     let (port_pid, orphan_pid) = detect_uninstall_orphan();
     let daemon_running = check_daemon_running(&canopy_dir)
         || port_pid.is_some_and(crate::daemon::process::is_process_running);
-    let skills_symlinks = collect_skills_symlinks(&registry.platforms, home, &agents_skills_dir);
+    let canopy_dirs = collect_canopy_dirs(&registry.platforms, home);
+    let user_instruction_files = collect_user_instruction_files(&registry.platforms, home);
 
     Ok(UninstallPlan {
         service,
         canopy_dir,
         platform_edits,
-        skills_symlinks,
+        canopy_dirs,
+        user_instruction_files,
         daemon_running,
         agents_skills_dir,
         keep_shared_servers,
@@ -173,7 +176,9 @@ fn build_service_plan(home: &Path) -> ServicePlan {
 }
 
 /// Pure rule: Some(orphan_pid) iff a port occupant exists AND a unit is installed
-/// AND occupant != manager MainPID. Mirrors process::orphan_needs_kill but returns the pid.
+/// AND occupant != manager MainPID. Same shape as the former start-time
+/// orphan rule (removed under F-13: start/refusal paths never signal), but
+/// returns the pid so the explicit `uninstall` path can stop it.
 pub(crate) fn diagnose_uninstall_orphan(
     unit_installed: bool,
     manager_pid: Option<u32>,
@@ -208,43 +213,51 @@ fn check_daemon_running(canopy_dir: &Path) -> bool {
     false
 }
 
-fn collect_skills_symlinks(
-    platforms: &[Platform],
-    home: &Path,
-    agents_skills_dir: &Path,
-) -> Vec<PathBuf> {
-    let mut symlinks = Vec::new();
+/// Every harness's installed `canopy` skill directory. Setup and
+/// `canopy skill install` write it as a regular directory, so uninstall
+/// removes the whole directory instead of the Essential Pack symlinks it
+/// used to list.
+fn collect_canopy_dirs(platforms: &[Platform], home: &Path) -> Vec<PathBuf> {
+    let mut dirs = Vec::new();
     for platform in platforms {
         let Some(ref skills_dir_rel) = platform.skills_dir else {
             continue;
         };
-        let skills_dir = home.join(skills_dir_rel);
-        if !skills_dir.is_dir() {
-            continue;
-        }
-        if let Ok(entries) = std::fs::read_dir(&skills_dir) {
-            for entry in entries.flatten() {
-                let path = entry.path();
-                if is_symlink_pointing_into(&path, agents_skills_dir) {
-                    symlinks.push(path);
-                }
-            }
+        let candidate = home.join(skills_dir_rel).join("canopy");
+        if candidate.exists() || candidate.is_symlink() {
+            dirs.push(candidate);
         }
     }
-    symlinks
+    dirs.sort();
+    dirs
 }
 
-fn is_symlink_pointing_into(path: &Path, target_dir: &Path) -> bool {
-    let Ok(meta) = std::fs::symlink_metadata(path) else {
-        return false;
-    };
-    if !meta.file_type().is_symlink() {
-        return false;
+fn collect_user_instruction_files(platforms: &[Platform], home: &Path) -> Vec<PathBuf> {
+    let mut files = Vec::new();
+    for platform in platforms {
+        let Some(ref rel) = platform.user_instruction_file else {
+            continue;
+        };
+        let Some(path) = crate::domain::instruction_file::resolve_user_instruction_path(home, rel)
+        else {
+            continue;
+        };
+        let Ok(meta) = std::fs::symlink_metadata(&path) else {
+            continue;
+        };
+        if meta.file_type().is_symlink() || !meta.file_type().is_file() {
+            continue;
+        }
+        let Ok(content) = std::fs::read_to_string(&path) else {
+            continue;
+        };
+        if crate::domain::instruction_file::remove_skill_block(&content).is_some()
+            && !files.contains(&path)
+        {
+            files.push(path);
+        }
     }
-    match std::fs::read_link(path) {
-        Ok(target) => target.starts_with(target_dir),
-        Err(_) => false,
-    }
+    files
 }
 
 pub fn print_dry_run(plan: &UninstallPlan) {
@@ -288,11 +301,22 @@ pub fn print_dry_run(plan: &UninstallPlan) {
         }
     }
 
-    if plan.skills_symlinks.is_empty() {
-        println!("  [skip]  No skills symlinks found");
+    if plan.canopy_dirs.is_empty() {
+        println!("  [skip]  No canopy skill directories found");
     } else {
-        for link in &plan.skills_symlinks {
-            println!("  [remove] Skills symlink: {}", link.display());
+        for dir in &plan.canopy_dirs {
+            println!("  [remove] Canopy skill: {}", dir.display());
+        }
+    }
+
+    if plan.user_instruction_files.is_empty() {
+        println!("  [skip]  No user instruction files contain canopy skill block");
+    } else {
+        for file in &plan.user_instruction_files {
+            println!(
+                "  [edit]  Remove canopy skill block from: {}",
+                file.display()
+            );
         }
     }
 
@@ -339,23 +363,28 @@ pub(crate) fn format_platform_edit_line(edit: &PlatformEdit, keep_shared: bool) 
     }
 }
 
-pub fn execute_uninstall(plan: &UninstallPlan, purge_data: bool) -> Result<()> {
-    if plan.daemon_running {
-        println!("  Stopping daemon...");
-        let _ = crate::setup_module::daemon_service::stop_daemon();
-        if let Some(pid) = plan.orphan_pid {
-            #[cfg(unix)]
-            unsafe {
-                libc::kill(pid as i32, libc::SIGTERM);
-            }
-            for _ in 0..12 {
-                std::thread::sleep(std::time::Duration::from_millis(250));
-                if !crate::daemon::process::is_process_running(pid) {
-                    break;
-                }
+fn stop_running_daemon(plan: &UninstallPlan) {
+    if !plan.daemon_running {
+        return;
+    }
+    println!("  Stopping daemon...");
+    let _ = crate::setup_module::daemon_service::stop_daemon();
+    if let Some(pid) = plan.orphan_pid {
+        #[cfg(unix)]
+        unsafe {
+            libc::kill(pid as i32, libc::SIGTERM);
+        }
+        for _ in 0..12 {
+            std::thread::sleep(std::time::Duration::from_millis(250));
+            if !crate::daemon::process::is_process_running(pid) {
+                break;
             }
         }
     }
+}
+
+pub fn execute_uninstall(plan: &UninstallPlan, purge_data: bool) -> Result<()> {
+    stop_running_daemon(plan);
 
     if plan.service.exists {
         println!(
@@ -395,10 +424,21 @@ pub fn execute_uninstall(plan: &UninstallPlan, purge_data: bool) -> Result<()> {
             skills_dir: None,
             instruction_file: None,
             instruction_precedence: vec![],
+            user_instruction_file: None,
             cli: None,
 
             provider: None,
             tool_name: None,
+            project_paths: Vec::new(),
+            docs_url: None,
+            free_tier: None,
+            free_tier_checked_at: None,
+            free_tier_source: None,
+            install_paths: Vec::new(),
+            install_commands: Vec::new(),
+            login_command: None,
+            login_check_command: None,
+            login_checked_at: None,
         };
         let removed =
             revert_platform_config(&platform, &edit.config_path, &edit.servers_to_remove)?;
@@ -413,10 +453,12 @@ pub fn execute_uninstall(plan: &UninstallPlan, purge_data: bool) -> Result<()> {
         }
     }
 
-    for link in &plan.skills_symlinks {
-        println!("  Removing symlink: {}", link.display());
-        let _ = std::fs::remove_file(link);
+    for dir in &plan.canopy_dirs {
+        println!("  Removing canopy skill dir: {}", dir.display());
+        remove_canopy_dir(dir);
     }
+
+    revert_user_instruction_files(&plan.user_instruction_files)?;
 
     if purge_data {
         if plan.canopy_dir.exists() {
@@ -434,6 +476,29 @@ pub fn execute_uninstall(plan: &UninstallPlan, purge_data: bool) -> Result<()> {
         );
     }
 
+    Ok(())
+}
+
+/// Remove one installed `canopy` skill directory: a legacy symlink is
+/// unlinked, a regular directory is removed wholesale.
+fn remove_canopy_dir(dir: &Path) {
+    let is_link = std::fs::symlink_metadata(dir).is_ok_and(|meta| meta.file_type().is_symlink());
+    if is_link {
+        let _ = std::fs::remove_file(dir);
+    } else {
+        let _ = std::fs::remove_dir_all(dir);
+    }
+}
+
+fn revert_user_instruction_files(files: &[PathBuf]) -> Result<()> {
+    for path in files {
+        if let Ok(content) = std::fs::read_to_string(path) {
+            if let Some(stripped) = crate::domain::instruction_file::remove_skill_block(&content) {
+                println!("  Removing canopy skill block from: {}", path.display());
+                atomic_write(path, &stripped)?;
+            }
+        }
+    }
     Ok(())
 }
 
@@ -558,10 +623,21 @@ mod tests {
             skills_dir: None,
             instruction_file: None,
             instruction_precedence: vec![],
+            user_instruction_file: None,
             cli: None,
 
             provider: None,
             tool_name: None,
+            project_paths: Vec::new(),
+            docs_url: None,
+            free_tier: None,
+            free_tier_checked_at: None,
+            free_tier_source: None,
+            install_paths: Vec::new(),
+            install_commands: Vec::new(),
+            login_command: None,
+            login_check_command: None,
+            login_checked_at: None,
         }
     }
 
@@ -581,10 +657,21 @@ mod tests {
             skills_dir: None,
             instruction_file: None,
             instruction_precedence: vec![],
+            user_instruction_file: None,
             cli: None,
 
             provider: None,
             tool_name: None,
+            project_paths: Vec::new(),
+            docs_url: None,
+            free_tier: None,
+            free_tier_checked_at: None,
+            free_tier_source: None,
+            install_paths: Vec::new(),
+            install_commands: Vec::new(),
+            login_command: None,
+            login_check_command: None,
+            login_checked_at: None,
         }
     }
 
@@ -604,10 +691,21 @@ mod tests {
             skills_dir: None,
             instruction_file: None,
             instruction_precedence: vec![],
+            user_instruction_file: None,
             cli: None,
 
             provider: None,
             tool_name: None,
+            project_paths: Vec::new(),
+            docs_url: None,
+            free_tier: None,
+            free_tier_checked_at: None,
+            free_tier_source: None,
+            install_paths: Vec::new(),
+            install_commands: Vec::new(),
+            login_command: None,
+            login_check_command: None,
+            login_checked_at: None,
         }
     }
 
@@ -750,45 +848,43 @@ mod tests {
         assert!(removed.is_empty());
     }
 
-    #[test]
-    fn test_is_symlink_pointing_into_true() {
-        let dir = tempfile::tempdir().unwrap();
-        let target_dir = dir.path().join("targets");
-        std::fs::create_dir_all(&target_dir).unwrap();
-        let target_file = target_dir.join("skill.md");
-        std::fs::write(&target_file, "content").unwrap();
-
-        let link = dir.path().join("link");
-        std::os::unix::fs::symlink(&target_file, &link).unwrap();
-
-        assert!(is_symlink_pointing_into(&link, &target_dir));
+    fn skills_platform(name: &str, skills_dir: &str) -> Platform {
+        let mut platform = json_platform(vec!["mcpServers".to_string()]);
+        platform.name = name.to_string();
+        platform.skills_dir = Some(skills_dir.to_string());
+        platform
     }
 
     #[test]
-    fn test_is_symlink_pointing_into_false_for_external() {
+    fn test_collect_canopy_dirs_finds_installed_skill_and_skips_missing() {
         let dir = tempfile::tempdir().unwrap();
-        let target_dir = dir.path().join("targets");
-        std::fs::create_dir_all(&target_dir).unwrap();
+        let home = dir.path();
+        std::fs::create_dir_all(home.join("alpha/.skills/canopy")).unwrap();
+        std::fs::create_dir_all(home.join("beta/.skills")).unwrap();
 
-        let external = dir.path().join("external");
-        std::fs::write(&external, "content").unwrap();
+        let platforms = vec![
+            skills_platform("alpha", "alpha/.skills"),
+            skills_platform("beta", "beta/.skills"),
+            skills_platform("gamma", "gamma/.skills"),
+        ];
+        let found = collect_canopy_dirs(&platforms, home);
 
-        let link = dir.path().join("link");
-        std::os::unix::fs::symlink(&external, &link).unwrap();
-
-        assert!(!is_symlink_pointing_into(&link, &target_dir));
+        assert_eq!(found, vec![home.join("alpha/.skills/canopy")]);
     }
 
     #[test]
-    fn test_is_symlink_pointing_into_false_for_regular_file() {
+    fn test_execute_removes_canopy_skill_directory() {
         let dir = tempfile::tempdir().unwrap();
-        let target_dir = dir.path().join("targets");
-        std::fs::create_dir_all(&target_dir).unwrap();
+        let home = dir.path();
+        let canopy = home.join("alpha/.skills/canopy");
+        std::fs::create_dir_all(&canopy).unwrap();
+        std::fs::write(canopy.join("SKILL.md"), "skill").unwrap();
 
-        let regular = dir.path().join("regular");
-        std::fs::write(&regular, "content").unwrap();
+        let mut plan = empty_plan(home.join(".canopy"), home.join(".agents/skills"));
+        plan.canopy_dirs = vec![canopy.clone()];
+        execute_uninstall(&plan, false).unwrap();
 
-        assert!(!is_symlink_pointing_into(&regular, &target_dir));
+        assert!(!canopy.exists());
     }
 
     #[test]
@@ -972,7 +1068,8 @@ mod tests {
             },
             canopy_dir,
             platform_edits: vec![],
-            skills_symlinks: vec![],
+            canopy_dirs: vec![],
+            user_instruction_files: vec![],
             daemon_running: false,
             agents_skills_dir,
             keep_shared_servers: false,
@@ -1004,5 +1101,32 @@ mod tests {
         execute_uninstall(&plan, true).unwrap();
 
         assert!(!canopy_dir.exists());
+    }
+
+    #[test]
+    fn uninstall_removes_skill_block_and_restores_original_content() {
+        let dir = tempfile::tempdir().unwrap();
+        let home = dir.path();
+        let user_file = home.join(".test_harness/USER.md");
+        std::fs::create_dir_all(user_file.parent().unwrap()).unwrap();
+        let original = "# User Instructions\nKeep this.\n";
+        let amended = crate::domain::instruction_file::amend_with_skill_line(
+            original,
+            crate::domain::instruction_file::SKILL_LINE,
+        );
+        std::fs::write(&user_file, &amended).unwrap();
+
+        let mut p = json_platform(vec![]);
+        p.name = "test_harness".to_string();
+        p.user_instruction_file = Some(".test_harness/USER.md".to_string());
+
+        let found = collect_user_instruction_files(&[p], home);
+        assert_eq!(found, vec![user_file.clone()]);
+
+        let mut plan = empty_plan(home.join(".canopy"), home.join(".agents/skills"));
+        plan.user_instruction_files = found;
+        execute_uninstall(&plan, false).unwrap();
+
+        assert_eq!(std::fs::read_to_string(&user_file).unwrap(), original);
     }
 }

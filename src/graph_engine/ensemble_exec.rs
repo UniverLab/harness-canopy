@@ -13,6 +13,9 @@ pub(crate) struct ParallelSpawnCtx<'a> {
     pub(crate) all_node_names: &'a [String],
     pub(crate) resumable_sessions: &'a HashMap<String, String>,
     pub(crate) straggler_minutes: u64,
+    /// Whether the ensemble holds commit rights (CM28): a committing
+    /// member never spawns on a malformed prebuilt message.
+    pub(crate) may_commit: bool,
 }
 
 impl GraphEngine {
@@ -22,9 +25,9 @@ impl GraphEngine {
     ///
     /// `available_members` is the roster verdict for this dispatch (CM48):
     /// the members whose platform/model pair is effectively unavailable right
-    /// now. `parallel` and `cascade` dispatch only those; `round_robin` walks
-    /// the full `details` list and steps over the rest, so the rotation's
-    /// index space never changes with availability.
+    /// now. `parallel`, `cascade` and `random` dispatch only those;
+    /// `round_robin` walks the full `details` list and steps over the rest, so
+    /// the rotation's index space never changes with availability.
     ///
     /// Every member receives the exact same `previous_output` (the same
     /// input, in parallel — the defining shape of an ensemble). Concurrency
@@ -47,9 +50,24 @@ impl GraphEngine {
         resumable_sessions: &mut HashMap<String, String>,
         round_robin_pins: &mut HashMap<String, i64>,
     ) -> Result<NodeExecution> {
-        let ensemble = &details.ensemble;
-        match ensemble.kind {
-            EnsembleKind::Parallel => {}
+        match details.ensemble.kind {
+            EnsembleKind::Parallel => {
+                return self
+                    .execute_ensemble_parallel(
+                        lp,
+                        spec,
+                        details,
+                        available_members,
+                        previous_output,
+                        iteration,
+                        workdir,
+                        enforce_commit_rights,
+                        node_outputs,
+                        all_node_names,
+                        resumable_sessions,
+                    )
+                    .await;
+            }
             EnsembleKind::Cascade => {
                 // CM48: the cascade walks only the available members, in
                 // member order.
@@ -90,7 +108,49 @@ impl GraphEngine {
                     )
                     .await;
             }
+            EnsembleKind::Random => {
+                // A fresh draw per dispatch (no persistent cursor), seeded
+                // only by a test; every dispatch walks the available members
+                // in a uniformly shuffled order.
+                let mut rng = random_source(self.random_seed);
+                return self
+                    .execute_ensemble_random(
+                        lp,
+                        spec,
+                        details,
+                        available_members,
+                        previous_output,
+                        iteration,
+                        workdir,
+                        enforce_commit_rights,
+                        node_outputs,
+                        all_node_names,
+                        resumable_sessions,
+                        &mut rng,
+                    )
+                    .await;
+            }
         }
+    }
+
+    /// Run a `parallel` ensemble dispatch: spawn every available member
+    /// concurrently, wait for the whole quorum, and consolidate the results.
+    #[expect(clippy::too_many_arguments)]
+    async fn execute_ensemble_parallel(
+        &self,
+        lp: &crate::domain::graphs::Graph,
+        spec: &GraphSpec,
+        details: &EnsembleDetails,
+        available_members: &[EnsembleMember],
+        previous_output: Option<&Value>,
+        iteration: usize,
+        workdir: &str,
+        enforce_commit_rights: bool,
+        node_outputs: &HashMap<String, Value>,
+        all_node_names: &[String],
+        resumable_sessions: &mut HashMap<String, String>,
+    ) -> Result<NodeExecution> {
+        let ensemble = &details.ensemble;
         // CM48: the parallel quorum spawns only the available members.
         let dispatch = EnsembleDetails {
             ensemble: details.ensemble.clone(),
@@ -124,6 +184,7 @@ impl GraphEngine {
             all_node_names,
             resumable_sessions,
             straggler_minutes,
+            may_commit: details.ensemble.commit_rights,
         };
         let mut set = self.spawn_parallel_members(&spawn_ctx)?;
 
@@ -196,6 +257,12 @@ impl GraphEngine {
                 },
             );
             let mutex_resources = union_mutex_resources(&node, &ctx.details.ensemble.mutex);
+            let read_only_enforced = ctx.details.ensemble.read_only
+                || node
+                    .config
+                    .get("read_only")
+                    .and_then(serde_json::Value::as_bool)
+                    == Some(true);
             let task = ParallelMemberTask {
                 db: Arc::clone(&self.db),
                 lp: ctx.lp.clone(),
@@ -214,7 +281,9 @@ impl GraphEngine {
                 iteration: ctx.iteration,
                 straggler_minutes: ctx.straggler_minutes,
                 mutex_resources,
+                may_commit: ctx.may_commit,
                 shutdown: Arc::clone(&self.shutdown),
+                read_only_enforced,
             };
             set.spawn(run_parallel_member_task(task));
         }

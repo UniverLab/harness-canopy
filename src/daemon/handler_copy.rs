@@ -23,7 +23,7 @@ use rmcp::model::CallToolResult;
 use rmcp::tool_router;
 use rmcp::ErrorData as McpError;
 
-#[tool_router(router = tool_router_copy, vis = "pub(crate)")]
+#[tool_router(router = tool_router_copy, vis = "pub(crate)", allow_empty)]
 impl TaskTriggerHandler {
     pub(crate) async fn graph_copy_node_impl(
         &self,
@@ -233,7 +233,11 @@ pub(crate) fn resolve_node_copy_source(
         .map_err(|e| e.to_string())?
         .ok_or_else(|| format!("Node '{raw_source_id}' not found."))?;
     let source = validate_node_exists(db, &source_id)?;
-    if source.kind == GraphNodeKind::Join {
+    // Only ensemble-owned quorum nodes refuse a direct copy; standalone
+    // structured joins copy like any other node (checked below).
+    if source.kind == GraphNodeKind::Join
+        && validate_node_not_ensemble_owned(db, &source_id).is_err()
+    {
         return Err(
             "Cannot copy a quorum node directly; copy its ensemble with graph_ensemble copy."
                 .to_string(),
@@ -657,6 +661,7 @@ pub(crate) fn build_ensemble_copy_unit(
         // would create two committers by accident. Set explicitly afterward
         // via graph_ensemble if the copy should also commit.
         commit_rights: false,
+        read_only: false,
         // Unlike commit rights, the mutex list is ordinary config: the copy
         // guards the same resources as its source.
         mutex: source.mutex.clone(),

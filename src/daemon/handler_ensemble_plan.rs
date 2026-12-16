@@ -44,6 +44,7 @@ pub(crate) struct EnsembleUnitSpec<'a> {
     pub(crate) start_position: i64,
     pub(crate) kind: EnsembleKind,
     pub(crate) commit_rights: bool,
+    pub(crate) read_only: bool,
     pub(crate) mutex: Vec<String>,
 }
 
@@ -139,6 +140,7 @@ pub(crate) fn build_ensemble_unit(spec: &EnsembleUnitSpec) -> BuiltEnsembleUnit 
             None
         },
         commit_rights: spec.commit_rights,
+        read_only: spec.read_only,
         mutex: spec.mutex.clone(),
         created_at: now,
 
@@ -381,7 +383,7 @@ pub(crate) fn resolve_chained_exit_ensemble(
 /// Every update field `graph_ensemble` accepts, as presence flags —
 /// one list shared by the empty-update refusal and the crew-combination
 /// refusal, so the two can never drift apart.
-fn ensemble_update_field_flags(params: &GraphUpdateEnsembleParams) -> [bool; 20] {
+fn ensemble_update_field_flags(params: &GraphUpdateEnsembleParams) -> [bool; 23] {
     [
         params.kind.is_some(),
         params.prompt_template.is_some(),
@@ -397,10 +399,13 @@ fn ensemble_update_field_flags(params: &GraphUpdateEnsembleParams) -> [bool; 20]
         params.on_fail_to.is_some(),
         params.from_node.is_some(),
         params.condition.is_some(),
+        params.route.is_some(),
         params.add_entry_from.is_some(),
         params.add_entry_condition.is_some(),
+        params.add_entry_route.is_some(),
         params.remove_entry_from.is_some(),
         params.commit_rights.is_some(),
+        params.read_only.is_some(),
         params.crew.is_some(),
         params.mutex.is_some(),
     ]
@@ -483,18 +488,16 @@ pub(crate) fn refuse_ensemble_kind_change(
     params: &GraphUpdateEnsembleParams,
     effective_kind: EnsembleKind,
 ) -> Result<(), String> {
-    // CM15 / FR5: the ensemble's execution strategy (`kind`) selects the
-    // fan-out path (`execute_ensemble` match on `ensemble.kind`) from the
-    // per-run snapshot and is not re-read mid-run. Its members, shared
-    // prompt and quorum config ARE read fresh per dispatch, so those stay
-    // editable on a running graph — repairing a dead member mid-run is the
-    // whole point. `kind` is refused here; entry and exit wiring (also
-    // topology, also snapshot-pinned) are refused further down, each next
-    // to the code that applies it. Every refusal names the graph's state.
+    // CM15 / FR5: the ensemble's KIND, member set, shared prompt, crew
+    // binding and quorum config are all re-read from the database at each
+    // dispatch, so they stay editable on a running graph — repairing a
+    // dead member mid-run is the whole point, and a kind/crew change lands
+    // on the next dispatch. Entry and exit wiring (topology,
+    // snapshot-pinned) are refused further down, each next to the code
+    // that applies it. Every refusal names the graph's state.
     //
-    // A `kind` change itself is refused later in the tool body, once the
-    // running-graph topology check has run — this helper only guards the
-    // kind-dependent scalar fields below, so it takes the *effective* kind
+    // This helper only guards the kind-dependent scalar fields below, so
+    // it takes the *effective* kind
     // (the value that would result after the update) rather than the raw
     // `params.kind` Option.
 
@@ -527,8 +530,9 @@ pub(crate) fn parse_ensemble_kind(
         Some("parallel") => Ok(Some(EnsembleKind::Parallel)),
         Some("cascade") => Ok(Some(EnsembleKind::Cascade)),
         Some("round_robin") => Ok(Some(EnsembleKind::RoundRobin)),
+        Some("random") => Ok(Some(EnsembleKind::Random)),
         Some(other) => Err(error_result(&format!(
-            "Invalid ensemble kind '{other}'. Must be one of: parallel, cascade, round_robin."
+            "Invalid ensemble kind '{other}'. Must be one of: parallel, cascade, round_robin, random."
         ))),
         None => Ok(None),
     }

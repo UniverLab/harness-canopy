@@ -5,7 +5,7 @@ use std::sync::Arc;
 use anyhow::{anyhow, bail, Context, Result};
 use serde_json::Value;
 use tokio::process::Command;
-use tokio::sync::Semaphore;
+use tokio::sync::{Notify, Semaphore};
 
 use crate::application::notification_service::{GraphFinishOutcome, NotificationService};
 use crate::daemon::process::KILL_GRACE;
@@ -13,25 +13,33 @@ use crate::db::scheduled_prompts::ScheduledPromptProvenance;
 use crate::db::Database;
 use crate::domain::activity;
 use crate::domain::graphs::{
-    EnsembleDetails, EnsembleKind, EnsembleMember, Graph, GraphCompletionHook,
-    GraphCompletionHookRun, GraphEdge, GraphEdgeCondition, GraphHookEvent, GraphNode,
-    GraphNodeKind, GraphNodeRun, GraphRunStatus, GraphSpec, GraphSpecDetails, GraphSpecStatus,
-    GraphStatus, RouterRoute,
+    validate_parallel_blocks, validate_structured_join_config, EnsembleDetails, EnsembleKind,
+    EnsembleMember, Graph, GraphCompletionHook, GraphCompletionHookRun, GraphEdge,
+    GraphEdgeCondition, GraphHookEvent, GraphIdeaStatus, GraphNode, GraphNodeKind, GraphNodeRun,
+    GraphRunStatus, GraphSpec, GraphSpecDetails, GraphSpecReviewMode, GraphSpecStatus, GraphStatus,
+    JoinOutputMode, JoinPolicy, ParallelBlock, RouterRoute, StructuredJoinConfig,
 };
 use crate::domain::models::Cli;
 use crate::domain::sandbox::Sandbox;
 use crate::domain::spec_type::{commit_message, SpecType};
 
 mod agent_exec;
+mod agent_legacy;
 mod agent_spawn;
+mod approval;
 mod check;
 mod check_command;
+mod check_quote;
 mod check_render;
+mod cold_start;
+mod commit_guard;
 mod crew_resolve;
 mod decision;
+mod deliver;
 mod directed;
 mod dirty_commit;
 mod dispatch;
+mod dispatch_bound;
 mod dispatch_finish;
 mod ensemble_attempt;
 mod ensemble_cascade;
@@ -39,38 +47,66 @@ mod ensemble_exec;
 mod ensemble_member;
 mod ensemble_member_settle;
 mod ensemble_parallel;
+mod ensemble_pause_stop;
+mod ensemble_random;
 mod gate_router;
+mod graph_run_log;
 mod hooks_fire;
 mod hooks_graph;
 mod hooks_interactive;
 mod hooks_render;
+mod idea_queue;
 mod idea_run;
 mod infra;
 mod launch_check;
 mod lifecycle;
+#[cfg(test)]
+mod lifecycle_tests;
 mod mutex_gate;
 mod node_attempt;
 mod node_dispatch;
 mod output_tee;
+mod parallel_block;
+mod parallel_branch;
 mod progress;
 mod prompts;
+mod read_only;
+#[cfg(test)]
+mod read_only_tests;
 mod roster_filter;
+mod router_subset;
 mod routing;
 mod run_spec;
+mod run_spec_node;
 mod shell_utils;
 mod spawn_identity;
+mod spec_progress;
+#[cfg(test)]
+mod spec_progress_tests;
+mod spec_publish;
+pub mod spec_review;
+pub mod spec_review_drain;
 mod spec_step;
+mod value_router;
 mod verdict_shutdown;
 
 pub(crate) use agent_exec::*;
+pub(crate) use agent_legacy::*;
 pub(crate) use agent_spawn::*;
+// `approval` items are reached through the `approval::` path only.
 pub(crate) use check::*;
+pub(crate) use check_quote::*;
 pub(crate) use check_render::*;
+pub(crate) use cold_start::*;
+pub(crate) use commit_guard::*;
 pub(crate) use decision::*;
+#[allow(unused_imports)]
+pub(crate) use deliver::*;
 pub(crate) use directed::*;
 pub(crate) use dirty_commit::*;
 #[allow(unused_imports)]
 pub(crate) use dispatch::*;
+pub(crate) use dispatch_bound::*;
 pub(crate) use ensemble_attempt::*;
 pub(crate) use ensemble_cascade::*;
 #[allow(unused_imports)]
@@ -78,7 +114,10 @@ pub(crate) use ensemble_exec::*;
 #[allow(unused_imports)]
 pub(crate) use ensemble_member::*;
 pub(crate) use ensemble_parallel::*;
+#[allow(unused_imports)]
+pub(crate) use ensemble_random::*;
 pub(crate) use gate_router::*;
+pub(crate) use graph_run_log::GraphRunTrigger;
 #[allow(unused_imports)]
 pub(crate) use hooks_fire::*;
 #[allow(unused_imports)]
@@ -86,6 +125,7 @@ pub(crate) use hooks_graph::*;
 #[allow(unused_imports)]
 pub(crate) use hooks_interactive::*;
 pub(crate) use hooks_render::*;
+pub(crate) use idea_queue::*;
 pub(crate) use infra::*;
 #[allow(unused_imports)]
 pub(crate) use launch_check::*;
@@ -95,17 +135,22 @@ pub(crate) use mutex_gate::*;
 pub(crate) use node_attempt::*;
 #[allow(unused_imports)]
 pub(crate) use node_dispatch::*;
+pub(crate) use parallel_block::*;
 #[allow(unused_imports)]
 pub(crate) use progress::*;
 pub(crate) use prompts::*;
+pub(crate) use read_only::*;
 pub(crate) use roster_filter::*;
+pub(crate) use router_subset::*;
 pub(crate) use routing::*;
 #[allow(unused_imports)]
 pub(crate) use run_spec::*;
 pub(crate) use shell_utils::*;
 pub(crate) use spawn_identity::*;
+pub(crate) use spec_progress::*;
 #[allow(unused_imports)]
 pub(crate) use spec_step::*;
+pub(crate) use value_router::*;
 
 impl GraphEngine {
     pub fn new(db: Arc<Database>, notification_service: Arc<dyn NotificationService>) -> Self {
@@ -117,9 +162,20 @@ impl GraphEngine {
             ) as usize)),
             dynamic_skills: None,
             spec_attempt_limit: crate::domain::settings::default_int("spec_attempt_limit") as usize,
+            random_seed: None,
             shutdown: Arc::new(AtomicBool::new(false)),
             canopy_dir: crate::domain::prompts::canopy_dir(),
+            scheduled_prompt_notify: Arc::new(Notify::new()),
+            #[cfg(test)]
+            panic_at_dispatch: None,
         }
+    }
+
+    /// Share the scheduler's scheduled-send wake handle with this engine, so
+    /// an interactive hook enqueue wakes the delivery task.
+    pub fn with_scheduled_prompt_notify(mut self, notify: Arc<Notify>) -> Self {
+        self.scheduled_prompt_notify = notify;
+        self
     }
 
     /// Override the default ensemble concurrency cap (F1) — e.g. from
@@ -140,9 +196,17 @@ impl GraphEngine {
         self
     }
 
+    /// Fix the `random` ensemble kind's draws to a seed (tests only): every
+    /// dispatch then replays the same draw order.
+    #[cfg(test)]
+    pub(crate) fn with_random_seed(mut self, seed: u64) -> Self {
+        self.random_seed = Some(seed);
+        self
+    }
+
     /// Give this engine the dynamic skill store (S1) it resolves pinned
     /// `skills` (S2) through at spawn time — e.g. the same store instance
-    /// the daemon's `skill` MCP tool (`list`/`get`) uses, so there is only
+    /// the daemon handler uses, so there is only
     /// ever one fetch/TTL-cache path for a given skill.
     pub fn with_dynamic_skills(mut self, store: Arc<crate::dynamic_skills::SkillStore>) -> Self {
         self.dynamic_skills = Some(store);
@@ -211,6 +275,10 @@ pub struct GraphEngine {
     /// Cross-run attempt budget (C19) — see the settings registry key
     /// `spec_attempt_limit`.
     spec_attempt_limit: usize,
+    /// Test-only seed for the `random` ensemble kind's dispatch draws.
+    /// Production leaves it `None`, so each dispatch seeds a fresh `StdRng`
+    /// from the thread RNG; a test sets it to replay a fixed draw order.
+    random_seed: Option<u64>,
     /// Process-wide daemon-shutdown flag (CB82): set once, as the first step
     /// of graceful shutdown, before any node process is SIGTERMed. Guards in
     /// `run_spec`/`spec_step`/ensemble loops check it before routing any edge
@@ -221,6 +289,13 @@ pub struct GraphEngine {
     /// value, so `NextRun`/`Hot` settings stay live. Tests override it with
     /// [`GraphEngine::with_canopy_dir`].
     canopy_dir: std::path::PathBuf,
+    /// Wakes the scheduler's scheduled-send delivery task after an
+    /// interactive hook enqueues a send.
+    scheduled_prompt_notify: Arc<Notify>,
+    /// Test-only hook called at the very start of every dispatch, letting a
+    /// test make a run panic and exercise `run_guarded`'s failure path.
+    #[cfg(test)]
+    pub(crate) panic_at_dispatch: Option<fn()>,
 }
 
 /// Where a spec's sequential graph cursor currently is: at a single ordinary
@@ -242,6 +317,16 @@ pub(crate) enum SpecExecutionOutcome {
     /// summary" [`render_completion_hook_prompt`]'s `{{completed_specs}}`
     /// placeholder reports for this spec.
     Completed {
+        summary: String,
+        /// Whether any agent node ran in this spec's execution — the "worked"
+        /// half of FR5's idle/worked distinction for a tick run.
+        ran_agent: bool,
+    },
+    /// FR5: this spec was a tick run of a spec-less graph and ended on a
+    /// check failure with no outgoing Fail edge, with no agent node having
+    /// run. The spec row is `completed` and the dispatch completes with
+    /// `outcome: idle`; no failure hook or attempt counter is touched.
+    Idle {
         summary: String,
     },
     Paused,
@@ -274,8 +359,16 @@ pub(crate) enum SpecExecutionOutcome {
     /// the blocker text, and the graph is paused with exactly one `on_blocked`
     /// firing per transition.
     Blocked(String),
+    /// An `approval` node parked the run: the graph sits in
+    /// `awaiting_approval` with a `waiting` run row until a human settles
+    /// it via `graph_control approve`/`reject`. The dispatch exits cleanly
+    /// without finalizing the graph — `handle_spec_outcome` maps this to
+    /// `SpecOutcomeAction::Pause` so no `Completed`/`Failed`/`Paused`
+    /// transition or sandbox teardown runs.
+    AwaitingApproval,
 }
 
+#[derive(Clone)]
 pub(crate) struct NodeExecution {
     status: GraphRunStatus,
     output: Value,
@@ -331,6 +424,15 @@ fn current_previous_output(state: &SpecRunState) -> Option<Value> {
 fn build_nodes_by_id(nodes: &[GraphNode]) -> HashMap<&str, &GraphNode> {
     nodes.iter().map(|node| (node.id.as_str(), node)).collect()
 }
+/// FR5 run-scoped activity for a tick dispatch, shared by every spec the
+/// dispatch executes: whether any agent node ran and whether any `Fail`
+/// edge routed — anywhere in the run, not just the spec that is ending.
+/// The idle rule keys on the run, so a spec bound mid-run cannot reset it.
+#[derive(Default)]
+pub(crate) struct RunActivity {
+    pub(crate) agent_ran: AtomicBool,
+    pub(crate) fail_edge_routed: AtomicBool,
+}
 /// Immutable per-call inputs of one spec run.
 pub(crate) struct SpecStepCtx<'a> {
     lp: &'a Graph,
@@ -344,6 +446,18 @@ pub(crate) struct SpecStepCtx<'a> {
     all_node_names: &'a [String],
     spec_start_head: Option<&'a str>,
     spec_group: Option<&'a str>,
+    /// FR5: this spec runs inside a cron tick of a spec-less graph, so a
+    /// check-failure dead end with no agent run completes idle instead of
+    /// failing. `false` for every other dispatch, including a manual run
+    /// of the same graph.
+    idle_run: bool,
+    /// FR5: run-scoped activity shared across every spec of this dispatch
+    /// (see [`RunActivity`]). Only consulted when `idle_run` is set.
+    run_activity: &'a RunActivity,
+    /// What a node render needs to reproduce a migrated legacy agent
+    /// firing: the daemon trigger (manual when `None`) plus the watch
+    /// context of a watch fire.
+    fire: FireCtx,
 }
 /// Mutable cursor/loop state carried across spec iterations.
 pub(crate) struct SpecRunState {
@@ -355,6 +469,9 @@ pub(crate) struct SpecRunState {
     spec_committed_head: Option<String>,
     resumable_sessions: HashMap<String, String>,
     round_robin_pins: HashMap<String, i64>,
+    /// FR5: whether any agent node executed in this spec's run — the
+    /// "worked" half of the tick run's idle/worked distinction.
+    ran_agent: bool,
 }
 /// Settled result of one cursor step: the execution plus routing inputs.
 pub(crate) struct NodeStepResult {

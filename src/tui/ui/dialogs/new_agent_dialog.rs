@@ -6,15 +6,18 @@ use ratatui::Frame;
 
 use super::{centered_rect, draw_dialog_left_wave, truncate_str};
 use crate::tui::app::{
-    dialog::new_agent::{BackgroundTrigger, DialogStep, NewAgentDialog, NewTaskType, SeedOption},
+    dialog::new_agent::{BackgroundTrigger, NewAgentDialog, NewTaskType},
     types::App,
 };
 use crate::tui::ui::effective_animation_tick;
 use crate::tui::ui::theme::Theme;
 
 mod fields;
-mod mode_step;
 mod pickers;
+mod resume_step;
+mod unified;
+
+pub(crate) use unified::UnifiedHitMap;
 
 #[cfg(test)]
 use fields::prompt_visual_line_range;
@@ -30,7 +33,6 @@ const TERMINAL_SHELL_FIELD: usize = 2;
 
 const CLI_PICKER_VISIBLE: usize = 6;
 const MODEL_PICKER_VISIBLE: usize = 5;
-const SESSION_PICKER_VISIBLE: usize = 6;
 const DIR_BROWSER_VISIBLE: usize = 10;
 /// Floor for the folder list when the frame is too short for the whole dialog:
 /// the list shrinks first, and never below this many rows, before any other
@@ -41,7 +43,6 @@ pub(crate) const SESSION_RESUME_PICKER_VISIBLE: usize = 6;
 #[derive(Clone, Copy)]
 struct FieldLayout {
     cli: usize,
-    identity: usize,
     model: usize,
     prompt: usize,
     extra: usize,
@@ -53,21 +54,19 @@ struct FieldLayout {
 impl FieldLayout {
     fn for_task(task_type: NewTaskType) -> Self {
         match task_type {
-            // Interactive (CT34: no Mode row): 0 Type · 1 Harness · 2 Identity
-            // · 3 Yolo · 4 Sandbox · 5 Dir (model/prompt are unused here).
+            // Interactive (CT34: no Mode row): 0 Type · 1 Harness · 2 Yolo ·
+            // 3 Sandbox · 4 Dir (model/prompt are unused here).
             NewTaskType::Interactive => Self {
                 cli: 1,
-                identity: 2,
                 model: 3,
                 prompt: 4,
                 extra: 5,
-                dir: 5,
-                yolo: 3,
-                sandbox: 4,
+                dir: 4,
+                yolo: 2,
+                sandbox: 3,
             },
             NewTaskType::Terminal => Self {
                 cli: 0,
-                identity: 0,
                 model: 3,
                 prompt: 4,
                 extra: 5,
@@ -77,7 +76,6 @@ impl FieldLayout {
             },
             NewTaskType::Background => Self {
                 cli: 2,
-                identity: 0,
                 model: 3,
                 prompt: 4,
                 extra: 5,
@@ -107,34 +105,36 @@ impl PickerWindow {
     }
 }
 
-pub fn draw_new_agent_dialog(frame: &mut Frame, app: &App, theme: &Theme) {
+pub fn draw_new_agent_dialog(frame: &mut Frame, app: &mut App, theme: &Theme) {
     let Some(dialog) = &app.new_agent_dialog else {
+        app.last_new_agent_inner_rect = None;
+        app.new_agent_hit_map = UnifiedHitMap::default();
         return;
     };
 
-    let lines = match dialog.step {
-        DialogStep::Mode => mode_step::build_dialog_lines(dialog, theme),
-        DialogStep::Form => {
-            let accent = theme.header_color;
-            let filtered_clis = dialog.filtered_cli_indices();
-            let field_width = prompt_field_width(frame.area());
-            let dir_visible = visible_dir_rows(
-                dialog,
-                accent,
-                &filtered_clis,
-                field_width,
-                theme,
-                frame.area(),
-            );
-            build_dialog_lines(
-                dialog,
-                accent,
-                &filtered_clis,
-                field_width,
-                theme,
-                dir_visible,
-            )
-        }
+    let (lines, hit_map) = if dialog.is_edit_mode() {
+        let accent = theme.header_color;
+        let filtered_clis = dialog.filtered_cli_indices();
+        let field_width = prompt_field_width(frame.area());
+        let dir_visible = visible_dir_rows(
+            dialog,
+            accent,
+            &filtered_clis,
+            field_width,
+            theme,
+            frame.area(),
+        );
+        let lines = build_dialog_lines(
+            dialog,
+            accent,
+            &filtered_clis,
+            field_width,
+            theme,
+            dir_visible,
+        );
+        (lines, UnifiedHitMap::default())
+    } else {
+        unified::build_unified_lines(dialog, theme, frame.area())
     };
     let height = dialog_height(&lines, frame.area());
 
@@ -149,6 +149,8 @@ pub fn draw_new_agent_dialog(frame: &mut Frame, app: &App, theme: &Theme) {
         .style(Style::default().bg(theme.dialog_bg));
 
     let inner = block.inner(area);
+    app.last_new_agent_inner_rect = Some(inner);
+    app.new_agent_hit_map = hit_map;
     frame.render_widget(block, area);
     frame.render_widget(Paragraph::new(lines), inner);
 }
@@ -191,12 +193,7 @@ pub(super) fn visible_dir_rows(
 
 fn dialog_title(dialog: &NewAgentDialog) -> &'static str {
     if !dialog.is_edit_mode() {
-        // CT34: the dialog names the step it is showing; the Mode step is the
-        // New-or-Resume choice that follows the setup form.
-        return match dialog.step {
-            DialogStep::Form => " New Session · Setup ",
-            DialogStep::Mode => " New Session · Mode ",
-        };
+        return " New Session ";
     }
 
     match dialog.task_type {
@@ -223,16 +220,15 @@ fn background_trigger_label(trigger: BackgroundTrigger) -> &'static str {
 
 fn help_text(dialog: &NewAgentDialog) -> String {
     let enter_label = match dialog.task_type {
-        NewTaskType::Interactive if dialog.is_edit_mode() => "Enter: launch",
-        NewTaskType::Interactive => "Enter: next (Mode)",
         NewTaskType::Background => "Enter: create",
-        NewTaskType::Terminal => "Enter: launch",
+        NewTaskType::Interactive | NewTaskType::Terminal => "Enter: launch",
     };
     format!(
         "  ↑↓: fields · Shift+↑↓: navigate  (in dirs: → enter  ← up) · {enter_label} · Esc: cancel"
     )
 }
 
+#[cfg(test)]
 pub(super) fn truncate_with_ellipsis(value: &str, max_chars: usize) -> String {
     let mut chars = value.chars();
     let shortened: String = chars.by_ref().take(max_chars).collect();
@@ -458,14 +454,6 @@ pub(super) fn cron_value(dialog: &NewAgentDialog) -> String {
     }
 }
 
-pub(super) fn identity_label(dialog: &NewAgentDialog) -> String {
-    match dialog.seed_options.get(dialog.seed_index) {
-        Some(SeedOption::Seed { name, .. }) => truncate_with_ellipsis(name, 30),
-        Some(SeedOption::PlantNewSeed) => "🌱 New".to_string(),
-        _ => "None".to_string(),
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -597,12 +585,13 @@ mod tests {
     }
 
     #[test]
-    fn dialog_title_names_the_setup_form_in_create_mode() {
+    fn dialog_title_is_new_session_in_create_mode() {
         let mut d = NewAgentDialog::new(Some("."));
-        d.task_type = NewTaskType::Interactive;
-        assert_eq!(dialog_title(&d), " New Session · Setup ");
-        d.step = DialogStep::Mode;
-        assert_eq!(dialog_title(&d), " New Session · Mode ");
+        assert_eq!(dialog_title(&d), " New Session ");
+        d.set_launch_mode(crate::tui::app::dialog::LaunchMode::ResumeSession);
+        assert_eq!(dialog_title(&d), " New Session ");
+        d.set_launch_mode(crate::tui::app::dialog::LaunchMode::Terminal);
+        assert_eq!(dialog_title(&d), " New Session ");
     }
 
     #[test]
@@ -690,7 +679,7 @@ mod tests {
         let mut d = NewAgentDialog::new(Some("."));
         d.task_type = NewTaskType::Interactive;
         let text = help_text(&d);
-        assert!(text.contains("next (Mode)"));
+        assert!(text.contains("launch"));
     }
 
     #[test]
@@ -735,57 +724,25 @@ mod tests {
     }
 
     #[test]
-    fn identity_label_with_seed() {
-        use crate::tui::app::dialog::new_agent::SeedOption;
-        let mut d = NewAgentDialog::new(Some("."));
-        d.seed_options = vec![SeedOption::Seed {
-            name: "My Seed".to_string(),
-            id: "seed-1".to_string(),
-        }];
-        let label = identity_label(&d);
-        assert_eq!(label, "My Seed");
-    }
-
-    #[test]
-    fn identity_label_plant_new() {
-        use crate::tui::app::dialog::new_agent::SeedOption;
-        let mut d = NewAgentDialog::new(Some("."));
-        d.seed_options = vec![SeedOption::PlantNewSeed];
-        let label = identity_label(&d);
-        assert!(label.contains("New"));
-    }
-
-    #[test]
-    fn identity_label_none() {
-        let mut d = NewAgentDialog::new(Some("."));
-        d.seed_options = vec![];
-        let label = identity_label(&d);
-        assert_eq!(label, "None");
-    }
-
-    #[test]
     fn field_layout_for_interactive() {
         // CT34: the Mode row is gone, so every interactive field shifts up.
         let layout = FieldLayout::for_task(NewTaskType::Interactive);
         assert_eq!(layout.cli, 1);
-        assert_eq!(layout.identity, 2);
-        assert_eq!(layout.yolo, 3);
-        assert_eq!(layout.sandbox, 4);
-        assert_eq!(layout.dir, 5);
+        assert_eq!(layout.yolo, 2);
+        assert_eq!(layout.sandbox, 3);
+        assert_eq!(layout.dir, 4);
     }
 
     #[test]
     fn field_layout_for_terminal() {
         let layout = FieldLayout::for_task(NewTaskType::Terminal);
         assert_eq!(layout.cli, 0);
-        assert_eq!(layout.identity, 0);
     }
 
     #[test]
     fn field_layout_for_background() {
         let layout = FieldLayout::for_task(NewTaskType::Background);
         assert_eq!(layout.cli, 2);
-        assert_eq!(layout.identity, 0);
     }
 
     #[test]
@@ -1088,7 +1045,7 @@ mod tests {
     /// A rendered dialog row: its text, and the bg color of every cell.
     type RenderedRow = (String, Vec<Option<Color>>);
 
-    fn render_dialog(width: u16, height: u16, app: &App) -> Vec<RenderedRow> {
+    fn render_dialog(width: u16, height: u16, app: &mut App) -> Vec<RenderedRow> {
         let backend = TestBackend::new(width, height);
         let mut terminal = Terminal::new(backend).unwrap();
         let theme = Theme::classic();
@@ -1117,7 +1074,7 @@ mod tests {
             .join("\n")
     }
 
-    fn cell_grid(width: u16, height: u16, app: &App) -> Vec<Vec<(Color, Color)>> {
+    fn cell_grid(width: u16, height: u16, app: &mut App) -> Vec<Vec<(Color, Color)>> {
         let backend = TestBackend::new(width, height);
         let mut terminal = Terminal::new(backend).unwrap();
         let theme = Theme::classic();
@@ -1138,9 +1095,7 @@ mod tests {
     }
 
     fn app_with_dialog(dialog: NewAgentDialog) -> App {
-        let db_file = tempfile::NamedTempFile::new().unwrap();
-        let path = db_file.path().to_path_buf();
-        std::mem::forget(db_file); // keep the sqlite file alive for the test
+        let path = crate::test_support::temp_db_path();
         let db = Arc::new(Database::new(&path).unwrap());
         let data_dir = tempdir().unwrap();
         let mut app = App::new(db, data_dir.path(), &CanopyConfig::default()).unwrap();
@@ -1161,8 +1116,8 @@ mod tests {
         let names = ["Academic", "Projects", "bin", "go", "nltk_data", "temp"];
         let root = root_with_dirs(&names);
         let dialog = NewAgentDialog::new(Some(root.path().to_string_lossy().as_ref()));
-        let app = app_with_dialog(dialog);
-        let rows = render_dialog(200, 50, &app);
+        let mut app = app_with_dialog(dialog);
+        let rows = render_dialog(200, 50, &mut app);
         let text = join_rows(&rows);
         for n in names {
             assert!(
@@ -1185,8 +1140,8 @@ mod tests {
         // 9× ↓ from 0: the list handler ends in selection index 9.
         dialog.dir_selected = 9;
         let accent = Theme::classic().header_color;
-        let app = app_with_dialog(dialog);
-        let rows = render_dialog(200, 50, &app);
+        let mut app = app_with_dialog(dialog);
+        let rows = render_dialog(200, 50, &mut app);
         let text = join_rows(&rows);
         assert!(
             text.contains("dir09/"),
@@ -1213,8 +1168,8 @@ mod tests {
         let root = root_with_dirs(&refs);
         let mut dialog = NewAgentDialog::new(Some(root.path().to_string_lossy().as_ref()));
         dialog.dir_selected = 5; // selection must stay on a drawn row even at the floor
-        let app = app_with_dialog(dialog);
-        let rows = render_dialog(200, 24, &app);
+        let mut app = app_with_dialog(dialog);
+        let rows = render_dialog(200, 24, &mut app);
         let text = join_rows(&rows);
         // 200x24 fits exactly: 15 chrome lines + filter + 3 entries + footer + blank
         // + help = 22 content lines, +2 borders = 24 (visible_dir_rows shrinks 10→3).
@@ -1241,8 +1196,8 @@ mod tests {
         let root = root_with_dirs(&["alpha", "bravo"]);
         let mut dialog = NewAgentDialog::new(Some(root.path().to_string_lossy().as_ref()));
         dialog.cli_picker_open = true; // the harness picker's filter row shares the glyph
-        let app = app_with_dialog(dialog);
-        let text = join_rows(&render_dialog(200, 50, &app));
+        let mut app = app_with_dialog(dialog);
+        let text = join_rows(&render_dialog(200, 50, &mut app));
         assert!(
             !text.contains('📁'),
             "no folder emoji may be rendered: {text}"
@@ -1269,17 +1224,19 @@ mod tests {
             ..Default::default()
         })];
         dialog.cli_index = 0;
-        dialog.cli_picker_open = true;
-        dialog.field = FieldLayout::for_task(dialog.task_type).cli; // harness focused: name fills with its accent
+        // The create flow never opens the dropdown picker: the single-line
+        // ◂ ▸ row is the only harness control, focused on field 0.
+        dialog.cli_picker_open = false;
+        dialog.field = 0; // harness focused: name fills with its accent
         let label = dialog.cli_display_label(0);
-        let app = app_with_dialog(dialog);
+        let mut app = app_with_dialog(dialog);
         let theme = Theme::classic();
         let header = theme.header_color;
         let harness = Color::Rgb(255, 0, 0);
         assert_ne!(harness, header);
 
-        let rows = render_dialog(200, 50, &app);
-        let grid = cell_grid(200, 50, &app);
+        let rows = render_dialog(200, 50, &mut app);
+        let grid = cell_grid(200, 50, &mut app);
         const BOX_GLYPHS: [char; 11] = ['┌', '┐', '└', '┘', '─', '│', '├', '┤', '┬', '┴', '┼'];
 
         let mut border_cells = 0;
@@ -1307,8 +1264,8 @@ mod tests {
             }
         }
 
-        // The harness value and the selected picker row are both drawn as a
-        // solid block of the accent, so at least two rows carry that background.
+        // The focused single-line harness row is drawn as a solid block of
+        // the accent, and no other row may carry that background.
         let mut block_rows = std::collections::BTreeSet::new();
         for (row, (text, _)) in rows.iter().enumerate() {
             for (x, _) in text.chars().enumerate() {
@@ -1316,14 +1273,15 @@ mod tests {
                     block_rows.insert(row);
                     assert!(
                         text.contains(&label),
-                        "harness block is only for the harness name rows, found on: {text:?}"
+                        "harness block is only for the harness name row, found on: {text:?}"
                     );
                 }
             }
         }
-        assert!(
-            block_rows.len() >= 2,
-            "the harness name must fill the value row and the picker row \
+        assert_eq!(
+            block_rows.len(),
+            1,
+            "the harness name must fill exactly the focused value row \
              (label {label:?}), found on rows {block_rows:?}"
         );
     }

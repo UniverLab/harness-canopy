@@ -152,13 +152,13 @@ fn validate_spec_workdir_root_path() {
     assert!(validate_spec_workdir("/").is_ok());
 }
 
-// ── validate_not_join_kind edge cases ─────────────────────────
+// ── structured `join` edge cases ────────────────────────────────
 
 #[test]
-fn validate_not_join_kind_join_returns_error_with_actionable_message() {
-    let err = validate_not_join_kind(GraphNodeKind::Join).unwrap_err();
-    assert!(err.contains("engine-managed"), "{err}");
-    assert!(err.contains("graph_ensemble"), "{err}");
+fn validate_node_config_join_rejects_unknown_keys() {
+    let config = serde_json::json!({"policy": "all", "platform": "claude"});
+    let err = validate_node_config(GraphNodeKind::Join, &config).unwrap_err();
+    assert!(err.contains("platform"), "{err}");
 }
 
 // ── validate_edge_condition edge cases ────────────────────────
@@ -351,6 +351,7 @@ fn build_graph_completion_hook_none_model_becomes_none() {
 
         crew: None,
         spec_ids: None,
+        raw: None,
     };
     let hook = build_graph_completion_hook(&params).unwrap();
     assert!(hook.model.is_none());
@@ -374,6 +375,7 @@ fn build_graph_completion_hook_timeout_passthrough() {
 
         crew: None,
         spec_ids: None,
+        raw: None,
     };
     let hook = build_graph_completion_hook(&params).unwrap();
     assert_eq!(hook.timeout_minutes, Some(45));
@@ -517,6 +519,7 @@ fn graph_run_status_guard_completed_error_names_reset() {
 #[test]
 fn validate_spec_deletable_standalone_spec_ok() {
     let spec = GraphSpec {
+        intent: None,
         id: "spec-1".to_string(),
         graph_id: None,
         name: "test".to_string(),
@@ -538,6 +541,9 @@ fn validate_spec_deletable_standalone_spec_ok() {
         spec_type: None,
         spec_scope: None,
         spec_code: None,
+        review_state: crate::domain::graphs::SpecReviewState::Approved,
+        review_findings: None,
+        created_by_session: None,
     };
     assert!(validate_spec_deletable(&spec).is_ok());
 }
@@ -649,6 +655,7 @@ fn build_spec_update_response_text() {
 #[test]
 fn spec_summary_json_with_null_fields() {
     let spec = GraphSpec {
+        intent: None,
         id: "s1".to_string(),
         graph_id: None,
         name: "spec".to_string(),
@@ -670,6 +677,9 @@ fn spec_summary_json_with_null_fields() {
         spec_type: None,
         spec_scope: None,
         spec_code: None,
+        review_state: crate::domain::graphs::SpecReviewState::Approved,
+        review_findings: None,
+        created_by_session: None,
     };
     let json = spec_summary_json(&spec, true);
     assert!(json["graph_id"].is_null());
@@ -947,26 +957,20 @@ fn validate_node_kind_with_whitespace() {
     ));
 }
 
-// ── validate_not_join_kind ────────────────────────────────────
+// ── structured `join` is a first-class kind ─────────────────────
 
 #[test]
-fn validate_not_join_kind_rejects_join() {
-    assert!(validate_not_join_kind(GraphNodeKind::Join).is_err());
+fn validate_node_kind_accepts_join_form() {
+    assert!(matches!(
+        validate_node_kind("join").unwrap(),
+        GraphNodeKind::Join
+    ));
 }
 
 #[test]
-fn validate_not_join_kind_accepts_agent() {
-    assert!(validate_not_join_kind(GraphNodeKind::Agent).is_ok());
-}
-
-#[test]
-fn validate_not_join_kind_accepts_check() {
-    assert!(validate_not_join_kind(GraphNodeKind::Check).is_ok());
-}
-
-#[test]
-fn validate_not_join_kind_accepts_gate() {
-    assert!(validate_not_join_kind(GraphNodeKind::Gate).is_ok());
+fn structured_join_config_defaults_cover_all_collect() {
+    let config = serde_json::json!({});
+    assert!(validate_node_config(GraphNodeKind::Join, &config).is_ok());
 }
 
 // ── validate_spec_status ──────────────────────────────────────
@@ -1196,10 +1200,12 @@ fn graph_run_status_guard_draft() {
 #[test]
 fn graph_trigger_json_manual() {
     let lp = Graph {
+        trigger_prompt: None,
         archived: false,
         paused_by_reconciliation: false,
         allow_dirty_start: false,
         require_spec_type: false,
+        spec_review_mode: Default::default(),
         infra_node_id: None,
         id: "l1".to_string(),
         name: "l1".to_string(),
@@ -1215,6 +1221,9 @@ fn graph_trigger_json_manual() {
         auto_continue_action: None,
         active_run_queue_id: None,
         hooks: std::collections::BTreeMap::new(),
+        enabled: true,
+        enable_at: None,
+        expires_at: None,
     };
     let json = graph_trigger_json(&lp);
     assert_eq!(json["type"], "manual");
@@ -1224,10 +1233,12 @@ fn graph_trigger_json_manual() {
 #[test]
 fn graph_trigger_json_cron() {
     let lp = Graph {
+        trigger_prompt: None,
         archived: false,
         paused_by_reconciliation: false,
         allow_dirty_start: false,
         require_spec_type: false,
+        spec_review_mode: Default::default(),
         infra_node_id: None,
         id: "l1".to_string(),
         name: "l1".to_string(),
@@ -1245,6 +1256,9 @@ fn graph_trigger_json_cron() {
         auto_continue_action: None,
         active_run_queue_id: None,
         hooks: std::collections::BTreeMap::new(),
+        enabled: true,
+        enable_at: None,
+        expires_at: None,
     };
     let json = graph_trigger_json(&lp);
     assert_eq!(json["type"], "cron");

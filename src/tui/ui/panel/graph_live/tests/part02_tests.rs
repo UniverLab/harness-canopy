@@ -178,6 +178,9 @@ fn ct8_auto_follow_user_scroll_survives_when_current_node_unchanged() {
                     selected_spec_id: None,
                     spec_scroll: 0,
                     scroll: 0,
+
+                    running_node_id: None,
+                    anim_tick: None,
                 },
             );
             anchor = r.follow_anchor;
@@ -210,6 +213,9 @@ fn ct8_auto_follow_user_scroll_survives_when_current_node_unchanged() {
                     selected_spec_id: None,
                     spec_scroll: 0,
                     scroll: 10,
+
+                    running_node_id: None,
+                    anim_tick: None,
                 },
             );
             clamped = Some(r.clamped_scroll);
@@ -251,6 +257,9 @@ fn ct8_auto_follow_recentres_when_current_node_changes() {
                 selected_spec_id: None,
                 spec_scroll: 0,
                 scroll: 0,
+
+                running_node_id: None,
+                anim_tick: None,
             },
         );
     });
@@ -265,10 +274,10 @@ fn ct8_auto_follow_recentres_when_current_node_changes() {
 #[test]
 fn ct27_auto_follow_centres_a_tall_ensemble_box_in_the_panel() {
     // The 2026-10-08 regression, replayed: on the transition
-    // "Lock repo + clear scratch" -> "Designer [8 models]" the panel
-    // scrolled just far enough to park the box's first three lines on the
-    // last visible rows, leaving the remaining six members below the
-    // bottom edge. Auto-follow must bring the whole box into view.
+    // "Lock repo + clear scratch" -> the collapsed ensemble summary box the
+    // panel scrolled just far enough to park the box's first lines on the
+    // last visible rows, leaving the rest below the bottom edge.
+    // Auto-follow must bring the whole box into view.
     let mut state = running_state();
     state.effective_nodes = vec![
         GraphNode {
@@ -379,18 +388,30 @@ fn ct27_auto_follow_centres_a_tall_ensemble_box_in_the_panel() {
                 selected_spec_id: None,
                 spec_scroll: 0,
                 scroll: 0,
+
+                running_node_id: None,
+                anim_tick: None,
             },
         );
     });
 
-    // The collapsed box is titled with its member count...
+    // The collapsed box shows a compact summary — header plus the
+    // `kind · count` line — instead of one row per member.
     assert!(
-        text.contains("Implementer [8 models]"),
+        text.contains("Implementer"),
         "ensemble box title missing in:\n{text}"
     );
-    // ...and EVERY member row is on screen, not only the first three.
+    assert!(
+        text.contains("[ensemble]"),
+        "ensemble box tag missing in:\n{text}"
+    );
+    assert!(
+        text.contains("parallel · 8"),
+        "ensemble summary missing in:\n{text}"
+    );
+    // ...and NO member row is on screen: idle members stay hidden.
     for label in [
-        "openrouter/deepseek",
+        "openrouter/deepsee",
         "openrouter/qwen",
         "openrouter/llama",
         "openrouter/mistral",
@@ -400,30 +421,25 @@ fn ct27_auto_follow_centres_a_tall_ensemble_box_in_the_panel() {
         "openrouter/grok",
     ] {
         assert!(
-            text.contains(label),
-            "member {label} of the followed ensemble is below the bottom edge:\n{text}"
+            !text.contains(label),
+            "idle member {label} must stay hidden in the collapsed box:\n{text}"
         );
     }
     // The box is complete on screen: its closing border renders directly
-    // under the last member row, and the node that follows it is visible
-    // below that border.
+    // under the summary row.
     let rows: Vec<&str> = text.lines().collect();
-    let last_member_row = rows
+    let summary_row = rows
         .iter()
-        .position(|row| row.contains("openrouter/grok"))
-        .expect("last member row must be on screen");
+        .position(|row| row.contains("parallel · 8"))
+        .expect("summary row must be on screen");
     assert!(
-        rows[last_member_row + 1].contains('└'),
-        "ensemble box bottom border must sit under the last member row:\n{text}"
-    );
-    assert!(
-        text.contains("Arbiter"),
-        "the node after the followed ensemble must be visible below it:\n{text}"
+        rows[summary_row + 1].contains('└'),
+        "ensemble box bottom border must sit under the summary row:\n{text}"
     );
 }
 // Breaks if: auto-follow returns to the span-3 `ensure_visible` (only the
-// title and the first two member rows would be on the last visible
-// lines), or if `highlighted_span` stops measuring the ensemble box.
+// header and the summary row would be on the last visible lines), or if
+// `highlighted_span` stops measuring the ensemble box.
 
 #[test]
 fn ct8_auto_follow_ignores_status_or_elapsed_change_for_same_node() {
@@ -460,6 +476,9 @@ fn ct8_auto_follow_ignores_status_or_elapsed_change_for_same_node() {
                     selected_spec_id: None,
                     spec_scroll: 0,
                     scroll: 0,
+
+                    running_node_id: None,
+                    anim_tick: None,
                 },
             );
         })
@@ -492,6 +511,9 @@ fn ct8_auto_follow_ignores_status_or_elapsed_change_for_same_node() {
                     selected_spec_id: None,
                     spec_scroll: 0,
                     scroll: 12,
+
+                    running_node_id: None,
+                    anim_tick: None,
                 },
             );
             clamped = Some(r.clamped_scroll);
@@ -531,6 +553,9 @@ fn ct8_manual_navigation_keeps_selection_below_viewport_on_screen() {
                 selected_spec_id: None,
                 spec_scroll: 0,
                 scroll: 0,
+
+                running_node_id: None,
+                anim_tick: None,
             },
         );
     });
@@ -568,6 +593,9 @@ fn ct8_manual_navigation_keeps_selection_above_viewport_on_screen() {
                 selected_spec_id: None,
                 spec_scroll: 0,
                 scroll: 250,
+
+                running_node_id: None,
+                anim_tick: None,
             },
         );
     });
@@ -600,6 +628,9 @@ fn strip_absent_after_ct11() {
                 selected_spec_id: None,
                 spec_scroll: 0,
                 scroll: 0,
+
+                running_node_id: None,
+                anim_tick: None,
             },
         );
     });
@@ -625,6 +656,9 @@ fn strip_absent_after_ct11() {
                 selected_spec_id: None,
                 spec_scroll: 0,
                 scroll: 0,
+
+                running_node_id: None,
+                anim_tick: None,
             },
         );
     });
@@ -659,6 +693,9 @@ fn header_shows_single_width_glyphs_for_paused_pausing_and_blocked() {
                     selected_spec_id: None,
                     spec_scroll: 0,
                     scroll: 0,
+
+                    running_node_id: None,
+                    anim_tick: None,
                 },
             );
         })
@@ -727,6 +764,9 @@ fn pausing_header_names_the_nodes_it_waits_for() {
                 selected_spec_id: None,
                 spec_scroll: 0,
                 scroll: 0,
+
+                running_node_id: None,
+                anim_tick: None,
             },
         );
     });
@@ -766,6 +806,9 @@ fn header_shows_single_width_glyph_for_autorun() {
                 selected_spec_id: None,
                 spec_scroll: 0,
                 scroll: 0,
+
+                running_node_id: None,
+                anim_tick: None,
             },
         );
     });
@@ -784,3 +827,46 @@ fn header_shows_single_width_glyph_for_autorun() {
 }
 // Breaks if: the autorun header regresses to the double-width alarm-clock
 // glyph or picks up a second space after the glyph.
+
+#[test]
+fn awaiting_approval_renders_warning_icon_prompt_and_artifacts() {
+    let mut state = running_state();
+    state.graph_status = crate::domain::graphs::GraphStatus::AwaitingApproval;
+    state.pending_approval = Some(crate::db::graphs::PendingApproval {
+        run_id: "r1".to_string(),
+        node_id: "n1".to_string(),
+        node_name: "Release Gate".to_string(),
+        spec_id: "s1".to_string(),
+        prompt: "Approve deployment to prod?".to_string(),
+        artifacts: vec!["target/report.md".to_string()],
+        requested_at: Utc::now(),
+    });
+    let node_info = NodeRunInfo::default();
+    let text = render_to_text(80, 40, |frame, area| {
+        render_graph_live_view(
+            frame,
+            area,
+            &LiveViewContext {
+                state: &state,
+                follow: true,
+                follow_anchor: None,
+                highlighted_node_id: Some("n1"),
+                node_info: &node_info,
+                blocked: false,
+                now: Utc::now(),
+                theme: &Theme::classic(),
+                time_format: "%H:%M",
+                selected_spec_id: None,
+                spec_scroll: 0,
+                scroll: 0,
+                running_node_id: None,
+                anim_tick: None,
+            },
+        );
+    });
+    assert!(text.contains("? "), "{text}");
+    assert!(text.contains("awaiting approval"), "{text}");
+    assert!(text.contains("Release Gate"), "{text}");
+    assert!(text.contains("Approve deployment to prod?"), "{text}");
+    assert!(text.contains("target/report.md"), "{text}");
+}

@@ -79,7 +79,7 @@ pub fn run_mcp_wizard() -> Result<()> {
     clear_screen()?;
     print_mcp_banner();
 
-    let registry = fetch_registry()?;
+    let (registry, _) = fetch_registry()?;
     let detected = detect_available_platforms(&registry.platforms);
 
     if detected.is_empty() {
@@ -88,6 +88,7 @@ pub fn run_mcp_wizard() -> Result<()> {
     }
 
     print_detected_platforms(&detected);
+    report_migration_results(&home, &detected);
     let pre_configs = collect_all_platform_configs(&home, &detected);
     print_mcp_table(&detected, &pre_configs);
 
@@ -104,16 +105,16 @@ pub fn run_mcp_wizard() -> Result<()> {
 
 // ── Helpers ────────────────────────────────────────────────────────────────
 
-fn fetch_registry() -> Result<crate::setup_module::models::RegistryRaw> {
+fn fetch_registry() -> Result<(crate::setup_module::models::RegistryRaw, String)> {
     print!("  Fetching platform registry… ");
     io::stdout().flush()?;
-    let registry = setup::fetch_registry_raw().context("Failed to fetch registry")?;
+    let (registry, source) = setup::fetch_registry_raw().context("Failed to fetch registry")?;
     // CB65: show which registry the wizard actually used — a silent GitHub
     // fetch after `--local-registry` was once indistinguishable from success.
     let label =
         registry_source_label(setup::registry_fetch::local_registry_path().map(|p| p.as_path()));
-    println!("\x1b[32m✓\x1b[0m ({})", label);
-    Ok(registry)
+    println!("\x1b[32m✓\x1b[0m ({label}, {source})");
+    Ok((registry, source))
 }
 
 fn detect_available_platforms(platforms: &[Platform]) -> Vec<&Platform> {
@@ -132,6 +133,27 @@ fn print_no_supported_platforms(platforms: &[Platform]) {
             .collect::<Vec<_>>()
             .join(", ")
     );
+}
+
+fn report_migration_results(home: &Path, detected: &[&Platform]) {
+    let outcomes = crate::setup_module::mcp_migrate::migrate_canopy_entries(home, detected);
+    for (platform, outcome) in detected.iter().zip(outcomes) {
+        let path = platform_config::resolve_platform_config_path(home, platform);
+        match outcome {
+            crate::setup_module::mcp_migrate::MigrationOutcome::Legacy => println!(
+                "  {}: rewritten to canopy bridge (backup {}.canopy-bak)",
+                platform.name,
+                path.display()
+            ),
+            crate::setup_module::mcp_migrate::MigrationOutcome::Unparsable => println!(
+                "  {}: needs attention: cannot parse {}",
+                platform.name,
+                path.display()
+            ),
+            crate::setup_module::mcp_migrate::MigrationOutcome::Current
+            | crate::setup_module::mcp_migrate::MigrationOutcome::NoEntry => {}
+        }
+    }
 }
 
 fn print_detected_platforms(detected: &[&Platform]) {
@@ -257,10 +279,21 @@ mod tests {
             skills_dir: None,
             instruction_file: None,
             instruction_precedence: vec![],
+            user_instruction_file: None,
             cli: None,
 
             provider: None,
             tool_name: None,
+            project_paths: Vec::new(),
+            docs_url: None,
+            free_tier: None,
+            free_tier_checked_at: None,
+            free_tier_source: None,
+            install_paths: Vec::new(),
+            install_commands: Vec::new(),
+            login_command: None,
+            login_check_command: None,
+            login_checked_at: None,
         }
     }
 

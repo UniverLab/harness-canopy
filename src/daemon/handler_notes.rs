@@ -16,6 +16,8 @@ use crate::db::graphs::notes::{NewSpecNote, SPEC_NOTE_MAX_CHARS};
 use crate::db::Database;
 use crate::domain::activity::{self, GraphEvent, GraphEventKind};
 use crate::domain::graphs::GraphRunStatus;
+use crate::shared::sync_identity::graph_identity;
+use axum::http::request::Parts;
 use rmcp::model::CallToolResult;
 use rmcp::ErrorData as McpError;
 
@@ -101,6 +103,7 @@ impl TaskTriggerHandler {
     pub(crate) async fn spec_edit_note_write_impl(
         &self,
         params: SpecNoteWriteParams,
+        parts: Option<&Parts>,
     ) -> Result<CallToolResult, McpError> {
         match (params.run_id.as_deref(), params.spec_id.as_deref()) {
             (Some(_), Some(_)) => Ok(error_result("Pass exactly one of run_id or spec_id.")),
@@ -111,9 +114,36 @@ impl TaskTriggerHandler {
                 spec_note_write_from_run(&self.db, run_id, &params.body).map_err(internal_error)
             }
             (None, Some(spec_id)) => {
+                if let Some(message) = Self::active_node_run_spec_id_refusal(&self.db, parts)
+                    .map_err(internal_error)?
+                {
+                    return Ok(error_result(&message));
+                }
                 spec_note_write_operator(&self.db, spec_id, &params.body).map_err(internal_error)
             }
         }
+    }
+
+    fn active_node_run_spec_id_refusal(
+        db: &Database,
+        parts: Option<&Parts>,
+    ) -> anyhow::Result<Option<String>> {
+        let Some(identity) = graph_identity(parts) else {
+            return Ok(None);
+        };
+        let resolved_run_id = db
+            .resolve_run_id_by_prefix(identity.run_id.trim())?
+            .unwrap_or_else(|| identity.run_id.trim().to_string());
+        let Some(run) = db.get_graph_run(&resolved_run_id)? else {
+            return Ok(None);
+        };
+        if run.status != GraphRunStatus::Running {
+            return Ok(None);
+        }
+        Ok(Some(format!(
+        "the operator note belongs to the operator; write your note with run_id. The run id this process carries in CANOPY_NODE_RUN_ID is '{}'.",
+        identity.run_id
+    )))
     }
 
     pub(crate) async fn spec_notes_impl(
@@ -272,6 +302,7 @@ mod tests {
     fn seed_graph(db: &Database) {
         use crate::domain::graphs::{Graph, GraphStatus};
         db.insert_graph(&Graph {
+            trigger_prompt: None,
             archived: false,
             paused_by_reconciliation: false,
             allow_dirty_start: false,
@@ -291,12 +322,17 @@ mod tests {
             active_run_queue_id: None,
             hooks: std::collections::BTreeMap::new(),
             require_spec_type: false,
+            spec_review_mode: Default::default(),
+            enabled: true,
+            enable_at: None,
+            expires_at: None,
         })
         .unwrap();
     }
 
     fn spec(id: &str) -> GraphSpec {
         GraphSpec {
+            intent: None,
             id: id.to_string(),
             graph_id: None,
             name: id.to_string(),
@@ -318,6 +354,9 @@ mod tests {
             spec_code: None,
             spec_scope: None,
             spec_type: None,
+            review_state: crate::domain::graphs::SpecReviewState::Approved,
+            review_findings: None,
+            created_by_session: None,
         }
     }
 
@@ -430,6 +469,7 @@ mod tests {
                 kind: EnsembleKind::RoundRobin,
                 round_robin_index: Some(0),
                 commit_rights: false,
+                read_only: false,
                 created_at: chrono::Utc::now(),
 
                 crew_id: None,

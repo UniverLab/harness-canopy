@@ -15,7 +15,7 @@ use rmcp::model::CallToolResult;
 use rmcp::tool_router;
 use rmcp::ErrorData as McpError;
 
-#[tool_router(router = tool_router_transfer, vis = "pub(crate)")]
+#[tool_router(router = tool_router_transfer, vis = "pub(crate)", allow_empty)]
 impl TaskTriggerHandler {
     pub(crate) async fn graph_export_impl(
         &self,
@@ -275,6 +275,7 @@ impl TaskTriggerHandler {
             crate::domain::graph_transfer::resolve_unique_graph_name(&existing_names, desired_name);
 
         let lp = Graph {
+            trigger_prompt: None,
             archived: false,
             paused_by_reconciliation: false,
             allow_dirty_start: false,
@@ -297,6 +298,10 @@ impl TaskTriggerHandler {
             active_run_queue_id: None,
             hooks: std::collections::BTreeMap::new(),
             require_spec_type: false,
+            spec_review_mode: document.spec_review_mode,
+            enabled: document.enabled,
+            enable_at: document.enable_at,
+            expires_at: document.expires_at,
         };
 
         let missing_crews = match self.db.import_graph(&lp, &plan) {
@@ -324,7 +329,7 @@ impl TaskTriggerHandler {
 
 /// The per-node config checks import runs before building its plan: known
 /// keys for the kind, plus the `mutex` shape.
-fn check_import_node_configs(
+pub(crate) fn check_import_node_configs(
     document: &crate::domain::graph_transfer::GraphExportDocument,
 ) -> Result<(), String> {
     for node in &document.nodes {
@@ -332,6 +337,42 @@ fn check_import_node_configs(
             validate_known_config_keys(node.kind, map)?;
         }
         crate::daemon::handler_validate::validate_node_mutex_config(&node.name, &node.config)?;
+        if node.kind == crate::domain::graphs::GraphNodeKind::Check {
+            if let Some(command) = node.config.get("command").and_then(|value| value.as_str()) {
+                if let Some(message) = crate::graph_engine::quoted_marker_error(command) {
+                    return Err(format!("node '{}': {message}", node.name));
+                }
+            }
+        }
+        if node.kind == crate::domain::graphs::GraphNodeKind::Router {
+            let (decider, fanout) =
+                crate::domain::graphs::validate_router_axes_config(&node.config)?;
+            if decider == crate::domain::graphs::RouterDecider::Stochastic
+                && fanout == crate::domain::graphs::RouterFanout::One
+            {
+                continue;
+            }
+            let labels = crate::domain::graphs::router_declared_route_labels(&node.config)?;
+            let routes: Vec<crate::domain::graphs::RouterRoute> = labels
+                .into_iter()
+                .map(|label| crate::domain::graphs::RouterRoute {
+                    label,
+                    description: String::new(),
+                })
+                .collect();
+            crate::domain::graphs::validate_value_router_route_coverage(
+                &routes,
+                &node.name,
+                document
+                    .edges
+                    .iter()
+                    .map(|edge| (edge.from_node.as_str(), edge.condition.route_label())),
+            )?;
+        }
+        if node.kind == crate::domain::graphs::GraphNodeKind::Join {
+            crate::domain::graphs::validate_structured_join_config(&node.config)
+                .map_err(|message| format!("node '{}': {message}", node.name))?;
+        }
     }
     Ok(())
 }

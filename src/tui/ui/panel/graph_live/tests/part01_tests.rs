@@ -29,6 +29,9 @@ fn running_graph_renders_header_queue_graph_and_footer_with_current_node_highlig
                 selected_spec_id: None,
                 spec_scroll: 0,
                 scroll: 0,
+
+                running_node_id: None,
+                anim_tick: None,
             },
         );
     });
@@ -50,8 +53,14 @@ fn running_graph_renders_header_queue_graph_and_footer_with_current_node_highlig
     ] {
         assert!(text.contains(name), "missing node {name} in:\n{text}");
     }
-    assert!(text.contains("pass →"), "{text}");
-    assert!(text.contains("fail →"), "{text}");
+    assert!(
+        text.contains('│'),
+        "expected diagram connectors in:\n{text}"
+    );
+    assert!(
+        text.contains('↺'),
+        "expected retry back-edge marker in:\n{text}"
+    );
     // The auto-followed current node (Implement/n0) uses the solid
     // follow marker.
     assert!(text.contains("●"), "expected follow marker in:\n{text}");
@@ -88,6 +97,9 @@ fn manual_selection_switches_footer_to_the_picked_node() {
                 selected_spec_id: None,
                 spec_scroll: 0,
                 scroll: 0,
+
+                running_node_id: None,
+                anim_tick: None,
             },
         );
     });
@@ -133,6 +145,9 @@ fn spec_strip_shows_distinct_markers_and_selected_detail_with_failure_reason() {
                 selected_spec_id: Some("s3"),
                 spec_scroll: 0,
                 scroll: 0,
+
+                running_node_id: None,
+                anim_tick: None,
             },
         );
     });
@@ -192,6 +207,9 @@ fn spec_strip_wraps_across_multiple_lines_when_many_specs_fit() {
                 selected_spec_id: None,
                 spec_scroll: 0,
                 scroll: 0,
+
+                running_node_id: None,
+                anim_tick: None,
             },
         );
     });
@@ -237,11 +255,11 @@ fn spec_strip_wraps_21_specs_across_rows_and_click_map_tracks_row() {
         "21 chips at 10/line needs 3 lines"
     );
     // First 10 on row 0, next 10 on row 1, last on row 2.
-    for i in 0..10 {
-        assert_eq!(layout.click_map[i].1, 0, "spec s{i} should be on row 0");
+    for (i, entry) in layout.click_map.iter().enumerate().take(10) {
+        assert_eq!(entry.1, 0, "spec s{i} should be on row 0");
     }
-    for i in 10..20 {
-        assert_eq!(layout.click_map[i].1, 1, "spec s{i} should be on row 1");
+    for (i, entry) in layout.click_map.iter().enumerate().take(20).skip(10) {
+        assert_eq!(entry.1, 1, "spec s{i} should be on row 1");
     }
     assert_eq!(layout.click_map[20].1, 2);
 
@@ -273,6 +291,9 @@ fn spec_strip_wraps_21_specs_across_rows_and_click_map_tracks_row() {
                 selected_spec_id: None,
                 spec_scroll: 0,
                 scroll: 0,
+
+                running_node_id: None,
+                anim_tick: None,
             },
         );
     });
@@ -331,6 +352,9 @@ fn spec_strip_falls_back_to_scroll_when_height_is_tight() {
                 selected_spec_id: None,
                 spec_scroll: 0,
                 scroll: 0,
+
+                running_node_id: None,
+                anim_tick: None,
             },
         );
     });
@@ -377,6 +401,9 @@ fn spec_strip_single_line_when_few_specs() {
                 selected_spec_id: None,
                 spec_scroll: 0,
                 scroll: 0,
+
+                running_node_id: None,
+                anim_tick: None,
             },
         );
     });
@@ -409,6 +436,9 @@ fn spec_strip_click_map_matches_rendered_chip_positions() {
                     selected_spec_id: None,
                     spec_scroll: 0,
                     scroll: 0,
+
+                    running_node_id: None,
+                    anim_tick: None,
                 },
             ));
         })
@@ -475,6 +505,9 @@ fn narrow_width_render_does_not_panic() {
         selected_spec_id: None,
         spec_scroll: 0,
         scroll: 0,
+
+        running_node_id: None,
+        anim_tick: None,
     };
     render_to_text(1, 5, |frame, area| {
         render_graph_live_view(frame, area, &ctx);
@@ -517,6 +550,9 @@ fn completed_graph_renders_statically_with_completed_icon() {
                 selected_spec_id: None,
                 spec_scroll: 0,
                 scroll: 0,
+
+                running_node_id: None,
+                anim_tick: None,
             },
         );
     });
@@ -615,38 +651,32 @@ fn ensemble_renders_as_one_collapsed_box_with_per_member_status() {
     state.ensembles = vec![ensemble_live_fixture()];
     state.current_node_id = Some("kickoff".to_string());
 
-    let node_info = NodeRunInfo::default();
-    let text = render_to_text(80, 40, |frame, area| {
-        render_graph_live_view(
-            frame,
-            area,
-            &LiveViewContext {
-                state: &state,
-                follow: true,
-                follow_anchor: None,
-                highlighted_node_id: state.current_node_id.as_deref(),
-                node_info: &node_info,
-                blocked: false,
-                now: Utc::now(),
-                theme: &Theme::classic(),
-                time_format: "%H:%M",
-                selected_spec_id: None,
-                spec_scroll: 0,
-                scroll: 0,
-            },
-        );
-    });
+    let text = graph_lines(
+        &state,
+        state.current_node_id.as_deref(),
+        true,
+        80,
+        &Theme::classic(),
+    )
+    .lines
+    .into_iter()
+    .map(|l| l.to_string())
+    .collect::<Vec<_>>()
+    .join("\n");
 
-    // Collapsed to one box with the member count, not three separate
-    // member boxes or a fourth box for the join.
-    assert!(text.contains("Proposers [3 models]"), "{text}");
+    // Collapsed to one summary box, not three separate member boxes or a
+    // fourth box for the join.
+    assert!(text.contains("Proposers"), "{text}");
+    assert!(text.contains("[ensemble]"), "{text}");
+    assert!(text.contains("parallel · 3"), "{text}");
     assert!(!text.contains("Proposers [1]"), "{text}");
     assert!(!text.contains("Proposers [2]"), "{text}");
     assert!(!text.contains("Proposers (quorum)"), "{text}");
-    // Per-member live status inside the collapsed box.
-    assert!(text.contains("[pass]"), "{text}");
+    // Only the active member earns a row: running shows, pass/pending stay
+    // hidden.
+    assert!(!text.contains("[pass]"), "{text}");
     assert!(text.contains("[running]"), "{text}");
-    assert!(text.contains("[pending]"), "{text}");
+    assert!(!text.contains("[pending]"), "{text}");
     // The fan-out from kickoff collapses to one edge, and the join's own
     // routing to the arbiter still renders.
     assert!(text.contains("Kickoff"), "{text}");
@@ -660,8 +690,8 @@ fn ensemble_box_rows_share_one_width_with_a_trailing_blank_column() {
     let inner = 20;
     let lines = ensemble_box_lines(&ensemble, false, false, inner, &Theme::classic(), 0);
 
-    // top border, title, 4 members, bottom border
-    assert_eq!(lines.len(), 7);
+    // top border, header, summary, bottom border — idle members earn no rows
+    assert_eq!(lines.len(), 4);
     let expected_width = lines[0].width();
     for (i, line) in lines.iter().enumerate() {
         assert_eq!(
@@ -672,7 +702,7 @@ fn ensemble_box_rows_share_one_width_with_a_trailing_blank_column() {
     }
     // Every content row (not the pure border rows) has a space just before
     // the closing │.
-    for (i, line) in lines.iter().enumerate().skip(1).take(5) {
+    for (i, line) in lines.iter().enumerate().skip(1).take(2) {
         let text = line.to_string();
         let before_border = text.chars().rev().nth(1);
         assert_eq!(
@@ -695,6 +725,70 @@ fn ensemble_box_rows_equal_width_with_wide_characters() {
             line.width(),
             expected_width,
             "line {i} width mismatch: {line}"
+        );
+    }
+}
+
+#[test]
+fn pending_cascade_ensemble_with_crew_renders_four_line_summary() {
+    let ensemble = EnsembleLiveInfo {
+        ensemble_id: "ens1".to_string(),
+        name: "Everyday".to_string(),
+        join_node_id: "join1".to_string(),
+        kind: crate::domain::graphs::EnsembleKind::Cascade,
+        crew_name: Some("social-everyday".to_string()),
+        straggler_timeout_minutes: None,
+        quorum_grace_minutes: None,
+        members: (0..11)
+            .map(
+                |i| crate::tui::app::graph_live_state::EnsembleMemberLiveInfo {
+                    node_id: format!("m{i}"),
+                    label: format!("model-{i}"),
+                    status: None,
+                },
+            )
+            .collect(),
+    };
+    let inner = 46;
+    let lines = ensemble_box_lines(&ensemble, false, false, inner, &Theme::classic(), 0);
+
+    // top border, header, summary, bottom border — no rows for pending members
+    assert_eq!(lines.len(), 4);
+    let text: Vec<String> = lines.iter().map(|l| l.to_string()).collect();
+    assert!(text[1].contains("Everyday"), "{}", text[1]);
+    assert!(text[1].contains("[ensemble]"), "{}", text[1]);
+    assert!(
+        text[2].contains("cascade · 11 · crew social-everyday"),
+        "{}",
+        text[2]
+    );
+    for (i, line) in text.iter().enumerate() {
+        assert!(
+            !line.contains("model-"),
+            "line {i} lists a pending member: {line:?}"
+        );
+    }
+}
+
+#[test]
+fn ensemble_with_one_running_member_shows_only_that_member() {
+    let mut ensemble = ensemble_fixture_with_labels(&["idle-a", "idle-b", "busy", "idle-c"]);
+    for member in &mut ensemble.members {
+        member.status = None;
+    }
+    ensemble.members[2].status = Some(GraphRunStatus::Running);
+    let inner = 30;
+    let lines = ensemble_box_lines(&ensemble, false, false, inner, &Theme::classic(), 0);
+
+    // top border, header, summary, the running member, bottom border
+    assert_eq!(lines.len(), 5);
+    let text: Vec<String> = lines.iter().map(|l| l.to_string()).collect();
+    assert!(text[3].contains("busy"), "{}", text[3]);
+    assert!(text[3].contains("[running]"), "{}", text[3]);
+    for idle in ["idle-a", "idle-b", "idle-c"] {
+        assert!(
+            !text.join("\n").contains(idle),
+            "idle member {idle} must stay hidden"
         );
     }
 }
@@ -741,7 +835,7 @@ fn node_box_rows_equal_width_with_wide_characters() {
 }
 
 #[test]
-fn router_node_renders_distinctly_with_every_route_legible_at_real_width() {
+fn router_diagram_renders_all_targets_and_shows_the_chosen_route() {
     let mut state = running_state();
     state.effective_nodes = vec![
         GraphNode {
@@ -837,9 +931,7 @@ fn router_node_renders_distinctly_with_every_route_legible_at_real_width() {
         chosen_route: Some("technical".to_string()),
         ..NodeRunInfo::default()
     };
-    // A "real" panel width — wider than the box's own clamp — so a
-    // router with 4 routes has plenty of room; nothing here should ever
-    // need to wrap or truncate.
+    // At this width the four route targets share one horizontal rank.
     let text = render_to_text(100, 40, |frame, area| {
         render_graph_live_view(
             frame,
@@ -857,6 +949,9 @@ fn router_node_renders_distinctly_with_every_route_legible_at_real_width() {
                 selected_spec_id: None,
                 spec_scroll: 0,
                 scroll: 0,
+
+                running_node_id: None,
+                anim_tick: None,
             },
         );
     });
@@ -865,24 +960,12 @@ fn router_node_renders_distinctly_with_every_route_legible_at_real_width() {
     // routes to.
     assert!(text.contains("[router]"), "{text}");
     assert!(text.contains("[agent]"), "{text}");
-    // Every one of the 4 declared routes is fully legible: its label,
-    // arrow, and target name all appear intact — none truncated with
-    // "…" or split by an unwanted wrap.
-    for (route, target) in [
-        ("billing", "Billing specialist"),
-        ("technical", "Technical specialist"),
-        ("sales", "Sales specialist"),
-        ("escalation", "Human escalation"),
-    ] {
-        let expected = format!("{route} → {target}");
-        assert!(text.contains(&expected), "missing {expected:?} in:\n{text}");
+    // All four cards are present on the same rendered row, with titles
+    // shortened to fit their adaptive card widths.
+    for target in ["Billing sp…", "Technical …", "Sales spec…", "Human esca…"] {
+        assert!(text.contains(target), "missing {target:?} in:\n{text}");
     }
-    // The route the completed run actually took is marked distinctly
-    // from the other three.
-    assert!(
-        text.contains("✓ technical → Technical specialist"),
-        "{text}"
-    );
+    // The route the run took remains visible in the detail footer.
     assert!(text.contains("route → technical"), "{text}");
 }
 
@@ -913,6 +996,9 @@ fn graph_taller_than_panel_is_clipped_with_indicators() {
                 selected_spec_id: None,
                 spec_scroll: 0,
                 scroll: 0,
+
+                running_node_id: None,
+                anim_tick: None,
             },
         );
     });
@@ -934,7 +1020,7 @@ fn graph_taller_than_panel_is_clipped_with_indicators() {
                 state: &state,
                 follow: false,
                 follow_anchor: None,
-                highlighted_node_id: Some("m0"),
+                highlighted_node_id: Some("m2"),
                 node_info: &node_info,
                 blocked: false,
                 now: Utc::now(),
@@ -943,6 +1029,9 @@ fn graph_taller_than_panel_is_clipped_with_indicators() {
                 selected_spec_id: None,
                 spec_scroll: 0,
                 scroll: 10,
+
+                running_node_id: None,
+                anim_tick: None,
             },
         );
     });
@@ -977,11 +1066,20 @@ fn graph_that_fits_has_no_indicators() {
                 selected_spec_id: None,
                 spec_scroll: 0,
                 scroll: 0,
+
+                running_node_id: None,
+                anim_tick: None,
             },
         );
     });
-    assert!(!text.contains('▲'), "no ▲ when graph fits:\n{text}");
-    assert!(!text.contains('▼'), "no ▼ when graph fits:\n{text}");
+    assert!(
+        text.lines().all(|line| line.chars().nth(78) != Some('▲')),
+        "no upper scroll indicator in the right-edge column when graph fits:\n{text}"
+    );
+    assert!(
+        text.lines().all(|line| line.chars().nth(78) != Some('▼')),
+        "no lower scroll indicator in the right-edge column when graph fits:\n{text}"
+    );
 }
 
 #[test]
@@ -1012,6 +1110,9 @@ fn scroll_clamped_to_valid_range() {
                     selected_spec_id: None,
                     spec_scroll: 0,
                     scroll: 1000,
+
+                    running_node_id: None,
+                    anim_tick: None,
                 },
             );
             clamped = Some((result.clamped_scroll, result.total_lines));
@@ -1055,6 +1156,9 @@ fn auto_follow_keeps_highlighted_node_visible() {
                 selected_spec_id: None,
                 spec_scroll: 0,
                 scroll: 0,
+
+                running_node_id: None,
+                anim_tick: None,
             },
         );
     });
@@ -1119,27 +1223,18 @@ fn dfs_layout_renders_children_immediately_after_edges() {
     ];
     state.ensembles = Vec::new();
     state.current_node_id = Some("a".to_string());
-    let node_info = NodeRunInfo::default();
-    let text = render_to_text(80, 40, |frame, area| {
-        render_graph_live_view(
-            frame,
-            area,
-            &LiveViewContext {
-                state: &state,
-                follow: true,
-                follow_anchor: None,
-                highlighted_node_id: state.current_node_id.as_deref(),
-                node_info: &node_info,
-                blocked: false,
-                now: Utc::now(),
-                theme: &Theme::classic(),
-                time_format: "%H:%M",
-                selected_spec_id: None,
-                spec_scroll: 0,
-                scroll: 0,
-            },
-        );
-    });
+    let text = graph_lines(
+        &state,
+        state.current_node_id.as_deref(),
+        true,
+        80,
+        &Theme::classic(),
+    )
+    .lines
+    .into_iter()
+    .map(|l| l.to_string())
+    .collect::<Vec<_>>()
+    .join("\n");
     // Ensure B appears after A and C after B
     // For robustness, just check order of node names in rendered text
     let ai = text.find("A").unwrap();
@@ -1206,27 +1301,18 @@ fn dfs_layout_shows_back_reference_for_cycles() {
     ];
     state.ensembles = Vec::new();
     state.current_node_id = Some("a".to_string());
-    let node_info = NodeRunInfo::default();
-    let text = render_to_text(80, 40, |frame, area| {
-        render_graph_live_view(
-            frame,
-            area,
-            &LiveViewContext {
-                state: &state,
-                follow: true,
-                follow_anchor: None,
-                highlighted_node_id: state.current_node_id.as_deref(),
-                node_info: &node_info,
-                blocked: false,
-                now: Utc::now(),
-                theme: &Theme::classic(),
-                time_format: "%H:%M",
-                selected_spec_id: None,
-                spec_scroll: 0,
-                scroll: 0,
-            },
-        );
-    });
+    let text = graph_lines(
+        &state,
+        state.current_node_id.as_deref(),
+        true,
+        80,
+        &Theme::classic(),
+    )
+    .lines
+    .into_iter()
+    .map(|l| l.to_string())
+    .collect::<Vec<_>>()
+    .join("\n");
     assert!(
         text.contains("↩"),
         "cycle back-edge should render with ↩ marker, got:\n{text}"
@@ -1291,27 +1377,18 @@ fn dfs_layout_pass_before_fail() {
     ];
     state.ensembles = Vec::new();
     state.current_node_id = Some("a".to_string());
-    let node_info = NodeRunInfo::default();
-    let text = render_to_text(80, 40, |frame, area| {
-        render_graph_live_view(
-            frame,
-            area,
-            &LiveViewContext {
-                state: &state,
-                follow: true,
-                follow_anchor: None,
-                highlighted_node_id: state.current_node_id.as_deref(),
-                node_info: &node_info,
-                blocked: false,
-                now: Utc::now(),
-                theme: &Theme::classic(),
-                time_format: "%H:%M",
-                selected_spec_id: None,
-                spec_scroll: 0,
-                scroll: 0,
-            },
-        );
-    });
+    let text = graph_lines(
+        &state,
+        state.current_node_id.as_deref(),
+        true,
+        80,
+        &Theme::classic(),
+    )
+    .lines
+    .into_iter()
+    .map(|l| l.to_string())
+    .collect::<Vec<_>>()
+    .join("\n");
     let pass_idx = text.find("pass → B").expect("pass edge missing");
     let fail_idx = text.find("fail → C").expect("fail edge missing");
     assert!(
@@ -1352,6 +1429,9 @@ fn graph_canvas_sits_on_info_bg() {
                     selected_spec_id: None,
                     spec_scroll: 0,
                     scroll: 0,
+
+                    running_node_id: None,
+                    anim_tick: None,
                 },
             );
         })
@@ -1368,5 +1448,58 @@ fn graph_canvas_sits_on_info_bg() {
     assert!(
         tinted >= 1,
         "graph canvas must paint cells on info_bg, found none"
+    );
+}
+
+#[test]
+fn footer_lines_reports_join_for_standalone_and_quorum_for_ensemble() {
+    let mut state = running_state();
+    state.effective_nodes = vec![
+        GraphNode {
+            id: "standalone-join".to_string(),
+            spec_id: Some("spec-1".to_string()),
+            graph_id: None,
+            name: "Converge".to_string(),
+            kind: GraphNodeKind::Join,
+            config: json!({"policy": "quorum", "min_pass": 2}),
+            position: 0,
+            created_at: Utc::now(),
+        },
+        GraphNode {
+            id: "join1".to_string(),
+            spec_id: Some("spec-1".to_string()),
+            graph_id: None,
+            name: "Proposers (quorum)".to_string(),
+            kind: GraphNodeKind::Join,
+            config: json!({}),
+            position: 1,
+            created_at: Utc::now(),
+        },
+    ];
+    state.ensembles = vec![ensemble_live_fixture()];
+
+    let info = NodeRunInfo::default();
+    let theme = Theme::classic();
+    let now = Utc::now();
+
+    let standalone_text =
+        chrome::footer_lines(&state, Some("standalone-join"), &info, true, now, &theme)
+            .into_iter()
+            .map(|l| l.to_string())
+            .collect::<Vec<_>>()
+            .join("\n");
+    assert!(
+        standalone_text.contains("[join]") && !standalone_text.contains("[quorum]"),
+        "standalone join footer must show [join], got:\n{standalone_text}"
+    );
+
+    let ensemble_text = chrome::footer_lines(&state, Some("join1"), &info, true, now, &theme)
+        .into_iter()
+        .map(|l| l.to_string())
+        .collect::<Vec<_>>()
+        .join("\n");
+    assert!(
+        ensemble_text.contains("[quorum]") && !ensemble_text.contains("[join]"),
+        "ensemble join footer must show [quorum], got:\n{ensemble_text}"
     );
 }

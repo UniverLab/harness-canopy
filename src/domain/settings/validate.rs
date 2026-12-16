@@ -121,6 +121,12 @@ fn require_string(key: &str, value: &toml_edit::Value) -> Result<(), String> {
     if key == "remote.host_label" {
         return require_host_label(key, text);
     }
+    if key == "remote.stun_fallback" {
+        return require_stun_fallback(key, text);
+    }
+    if key == "remote.relay_url" {
+        return crate::domain::remote_config::validate_relay_url(text);
+    }
     Ok(())
 }
 
@@ -142,6 +148,22 @@ fn require_host_label(key: &str, label: &str) -> Result<(), String> {
         ));
     }
     Ok(())
+}
+
+/// A STUN fallback is empty (no fallback) or a `stun:`/`stuns:` URL with
+/// a non-empty host.
+fn require_stun_fallback(key: &str, text: &str) -> Result<(), String> {
+    if text.is_empty() {
+        return Ok(());
+    }
+    for prefix in ["stun:", "stuns:"] {
+        if let Some(rest) = text.strip_prefix(prefix) {
+            if !rest.is_empty() {
+                return Ok(());
+            }
+        }
+    }
+    Err(format!("{key} must be empty or a stun: / stuns: URL"))
 }
 
 fn require_chrono_format(key: &str, value: &toml_edit::Value) -> Result<(), String> {
@@ -290,6 +312,76 @@ mod tests {
         assert!(validate_value(def, &value("10")).is_ok());
         assert!(validate_value(def, &value("0")).is_err());
         assert!(validate_value(def, &value("101")).is_err());
+    }
+
+    #[test]
+    fn stun_fallback_accepts_empty_and_stun_urls() {
+        let def = find("remote.stun_fallback").unwrap();
+        assert!(validate_value(def, &value("\"\"")).is_ok());
+        assert!(validate_value(def, &value("\"stun:host:3478\"")).is_ok());
+        assert!(validate_value(def, &value("\"stuns:host\"")).is_ok());
+    }
+
+    #[test]
+    fn stun_fallback_rejects_non_stun_urls_and_bare_scheme() {
+        let def = find("remote.stun_fallback").unwrap();
+        for raw in ["\"http://x\"", "\"stun:\""] {
+            let error = validate_value(def, &value(raw)).unwrap_err();
+            assert_eq!(
+                error, "remote.stun_fallback must be empty or a stun: / stuns: URL",
+                "{error}"
+            );
+        }
+    }
+
+    #[test]
+    fn relay_url_accepts_https_wss_and_loopback_only() {
+        let def = find("remote.relay_url").unwrap();
+        for valid in [
+            "\"https://x\"",
+            "\"wss://x\"",
+            "\"http://localhost:8787\"",
+            "\"http://127.0.0.1/\"",
+            "\"ws://127.0.0.1\"",
+            "\"http://[::1]/\"",
+        ] {
+            assert!(
+                validate_value(def, &value(valid)).is_ok(),
+                "expected {valid} to be accepted"
+            );
+        }
+        let expected = "remote.relay_url must use https; plain http is allowed only for localhost";
+        for invalid in [
+            "\"http://evil.example\"",
+            "\"ws://evil\"",
+            "\"http://localhost.evil.com\"",
+            "\"ftp://x\"",
+            "\"x\"",
+        ] {
+            let error = validate_value(def, &value(invalid)).unwrap_err();
+            assert_eq!(error, expected, "for {invalid}: {error}");
+        }
+    }
+
+    /// The spec review timeout accepts 30..=1800 seconds and rejects
+    /// anything outside, naming the key in the error.
+    #[test]
+    fn spec_review_timeout_range_is_enforced() {
+        let def = find("spec_review.timeout_seconds").expect("timeout setting exists");
+
+        for valid in ["30", "1800", "300"] {
+            let parsed = parse_cli_value(def, valid).expect(valid);
+            assert_eq!(parsed.as_integer(), valid.parse::<i64>().ok());
+            assert!(validate_value(def, &parsed).is_ok(), "{valid} accepted");
+        }
+        for invalid in ["29", "1801"] {
+            let parsed = parse_cli_value(def, invalid).expect(invalid);
+            let error = validate_value(def, &parsed).unwrap_err();
+            assert!(
+                error.contains("spec_review.timeout_seconds"),
+                "error names the key for {invalid}: {error}"
+            );
+        }
     }
 
     #[test]

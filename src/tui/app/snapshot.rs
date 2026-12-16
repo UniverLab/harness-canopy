@@ -18,6 +18,7 @@ use std::time::Instant;
 use crate::application::ports::StateRepository;
 use crate::db::project::{ProjectHistoryEntry, RagInfoSummary, RagPerFileStatus, RagQueueItem};
 use crate::db::Database;
+use crate::db::SubagentCardInfo;
 use crate::domain::graphs::{Graph, GraphDetails, GraphNodeRun, GraphSpec};
 use crate::domain::models::{Agent, CorruptAgent, RunLog};
 use crate::domain::project::Project;
@@ -49,9 +50,11 @@ pub(crate) struct SlowSnapshot {
     pub archived_graphs: Vec<Graph>,
     pub archived_graph_count: usize,
     pub graph_sidebar_meta: HashMap<String, GraphSidebarMeta>,
+    pub subagent_runs: Vec<SubagentCardInfo>,
     pub graph_details: Option<GraphDetails>,
     pub graph_runs: Vec<GraphNodeRun>,
     pub graph_live_state: Option<GraphLiveState>,
+    pub selected_graph_id: Option<String>,
     pub graph_whim: HashMap<String, GraphWhimInfo>,
     pub project_graph_edges: Vec<crate::tui::app::types::ProjectGraphEdge>,
     pub project_graph_trees: Vec<Vec<String>>,
@@ -88,6 +91,7 @@ pub(crate) struct FinishedRunInfo {
 pub(crate) struct GraphWhimInfo {
     pub node: Option<String>,
     pub done_specs: Vec<String>,
+    pub failed_specs: Vec<String>,
 }
 
 /// Database-side mission inputs. Memory-side inputs (`cli_usage`,
@@ -100,7 +104,6 @@ pub(crate) struct MissionDbCounters {
     pub completed_graph_runs: i64,
     pub total_graph_node_runs: i64,
     pub has_parallel_graph: bool,
-    pub max_seed_session_bindings: i64,
     pub intelligence_nodes: i64,
     pub cross_project_links: i64,
     pub max_cpu_frequency_seen: Option<u64>,
@@ -159,7 +162,7 @@ impl SnapshotWorker {
     pub(crate) fn fake() -> (Self, mpsc::Sender<SlowSnapshot>) {
         let (req_tx, req_rx) = mpsc::channel::<SnapshotRequest>();
         let (snap_tx, snap_rx) = mpsc::channel::<SlowSnapshot>();
-        std::mem::forget(req_rx);
+        std::mem::forget(req_rx); // forget-ok: channel receiver, not a file
         (
             Self {
                 req_tx,
@@ -356,8 +359,10 @@ impl App {
             snapshot.archived_graphs,
             snapshot.archived_graph_count,
             snapshot.graph_sidebar_meta,
+            snapshot.subagent_runs,
         );
         self.apply_snapshot_graph_detail(
+            snapshot.selected_graph_id.as_deref(),
             snapshot.graph_details,
             snapshot.graph_runs,
             snapshot.graph_live_state,
@@ -421,9 +426,6 @@ impl App {
         }
         for i in 0..self.orphaned_sessions.len() {
             self.agents.push(AgentEntry::Orphaned(i));
-        }
-        for i in 0..self.split_groups.len() {
-            self.agents.push(AgentEntry::Group(i));
         }
         let total = self.agents.len();
         if total > 0 && self.selected >= total {
@@ -512,6 +514,7 @@ impl App {
         archived_graphs: Vec<crate::domain::graphs::Graph>,
         archived_graph_count: usize,
         graph_sidebar_meta: std::collections::HashMap<String, GraphSidebarMeta>,
+        subagent_runs: Vec<crate::db::SubagentCardInfo>,
     ) {
         self.graphs = graphs;
         self.archived_graph_count = archived_graph_count;
@@ -521,6 +524,7 @@ impl App {
             self.archived_graphs.clear();
         }
         self.graph_sidebar_meta = graph_sidebar_meta;
+        self.subagent_cards = subagent_runs;
     }
 
     /// Swap the selected graph's detail — mirrors the selection, default-node
@@ -529,16 +533,16 @@ impl App {
     /// queries.
     fn apply_snapshot_graph_detail(
         &mut self,
+        response_graph_id: Option<&str>,
         graph_details: Option<crate::domain::graphs::GraphDetails>,
         graph_runs: Vec<crate::domain::graphs::GraphNodeRun>,
         graph_live_state: Option<GraphLiveState>,
     ) {
-        let visible_ids: Vec<String> = self
-            .visible_graphs()
-            .iter()
-            .map(|lp| lp.id.clone())
-            .collect();
-        if visible_ids.is_empty() {
+        if let Some(state) = graph_live_state.as_ref() {
+            self.graph_live_cache
+                .insert(state.graph_id.clone(), state.clone());
+        }
+        if self.visible_graphs().is_empty() {
             self.selected_graph_id = None;
             self.graph_details = None;
             self.graph_runs.clear();
@@ -546,6 +550,11 @@ impl App {
             self.graph_live_state = None;
             return;
         }
+        let visible_ids: Vec<String> = self
+            .visible_graphs()
+            .iter()
+            .map(|lp| lp.id.clone())
+            .collect();
         let previous_selected = self.selected_graph_id.clone();
         if self
             .selected_graph_id
@@ -555,6 +564,17 @@ impl App {
             self.selected_graph_id = Some(visible_ids[0].clone());
         }
         let selected_changed = previous_selected != self.selected_graph_id;
+        if response_graph_id != self.selected_graph_id.as_deref() {
+            if selected_changed {
+                self.graph_details = None;
+                self.graph_runs.clear();
+                self.reset_graph_live_selection();
+                if let Some(id) = self.selected_graph_id.clone() {
+                    self.swap_cached_graph_state(&id);
+                }
+            }
+            return;
+        }
         self.graph_details = graph_details;
         if selected_changed {
             self.graph_selected_spec = self.default_graph_spec_index();
@@ -564,7 +584,11 @@ impl App {
         }
         self.graph_runs = graph_runs;
         self.select_default_graph_node_if_needed(selected_changed);
-        self.graph_live_state = graph_live_state;
+        if let Some(state) = graph_live_state
+            .filter(|state| self.selected_graph_id.as_deref() == Some(state.graph_id.as_str()))
+        {
+            self.graph_live_state = Some(state);
+        }
         self.retire_stale_graph_live_selection();
         self.normalize_automation_kind();
     }

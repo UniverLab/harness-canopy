@@ -166,7 +166,7 @@ impl Database {
         let mut out: HashMap<String, Vec<(String, GraphEdgeCondition)>> = HashMap::new();
         for row in rows {
             let (ensemble_id, from_node, condition_raw) = row?;
-            let Some(condition) = GraphEdgeCondition::from_str(&condition_raw) else {
+            let Some(condition) = GraphEdgeCondition::from_single_column(&condition_raw) else {
                 continue;
             };
             out.entry(ensemble_id)
@@ -213,8 +213,8 @@ fn insert_ensemble_unit_tx(
 ) -> Result<()> {
     let ensemble = &ensemble_plan.ensemble;
     tx.execute(
-        "INSERT INTO ensembles (id, spec_id, graph_id, name, prompt_template, join_node_id, entry_from_node, entry_condition, min_pass, straggler_timeout_minutes, quorum_grace_minutes, timeout_minutes, infra_retry_limit, infra_crash_max_seconds, infra_backoff_seconds, on_pass_to, on_fail_to, kind, round_robin_index, commit_rights, created_at, crew_id, crew_name, crew_version_applied, mutex)
-         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?19, ?20, ?21, ?22, ?23, ?24, ?25)",
+        "INSERT INTO ensembles (id, spec_id, graph_id, name, prompt_template, join_node_id, entry_from_node, entry_condition, min_pass, straggler_timeout_minutes, quorum_grace_minutes, timeout_minutes, infra_retry_limit, infra_crash_max_seconds, infra_backoff_seconds, on_pass_to, on_fail_to, kind, round_robin_index, commit_rights, read_only, created_at, crew_id, crew_name, crew_version_applied, mutex)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?19, ?20, ?21, ?22, ?23, ?24, ?25, ?26)",
         params![
             &ensemble.id,
             &ensemble.spec_id,
@@ -223,7 +223,7 @@ fn insert_ensemble_unit_tx(
             &ensemble.prompt_template,
             &ensemble.join_node_id,
             &ensemble.entry_from_node,
-            ensemble.entry_condition.as_str(),
+            ensemble.entry_condition.as_single_column(),
             ensemble.min_pass,
             ensemble.straggler_timeout_minutes,
             ensemble.quorum_grace_minutes,
@@ -236,6 +236,7 @@ fn insert_ensemble_unit_tx(
             ensemble.kind.as_str(),
             ensemble.round_robin_index,
             ensemble.commit_rights,
+            ensemble.read_only,
             ensemble.created_at.timestamp(),
             crew_id,
             &ensemble.crew_name,
@@ -278,7 +279,7 @@ fn insert_pending_entry_sources_tx(
             params![
                 &ensemble_plan.ensemble.id,
                 from_node,
-                condition.as_str()
+                condition.as_single_column()
             ],
         )?;
     }
@@ -321,6 +322,9 @@ fn insert_graph_edge_tx(tx: &Transaction, edge: &GraphEdge) -> Result<()> {
 }
 
 #[cfg(test)]
+mod spec_intent_tests;
+
+#[cfg(test)]
 mod tests {
     use super::*;
     use crate::domain::graph_transfer::{
@@ -331,7 +335,7 @@ mod tests {
         Ensemble, EnsembleDetails, EnsembleKind, GraphEdgeCondition, GraphNodeKind, GraphStatus,
     };
     use crate::domain::validation::{
-        validate_ensembles_in_graph, validate_graph, GraphEdgeView, GraphNodeView,
+        validate_ensembles_in_graph, validate_graph_with_ensembles, GraphEdgeView, GraphNodeView,
     };
     use chrono::Utc;
     use tempfile::tempdir;
@@ -343,6 +347,7 @@ mod tests {
 
     fn draft_graph(id: &str, name: &str, workdir: &str) -> Graph {
         Graph {
+            trigger_prompt: None,
             archived: false,
             paused_by_reconciliation: false,
             allow_dirty_start: false,
@@ -362,6 +367,10 @@ mod tests {
             active_run_queue_id: None,
             hooks: std::collections::BTreeMap::new(),
             require_spec_type: false,
+            spec_review_mode: Default::default(),
+            enabled: true,
+            enable_at: None,
+            expires_at: None,
         }
     }
 
@@ -395,6 +404,10 @@ mod tests {
             infra_node: None,
 
             hooks: Default::default(),
+            enabled: true,
+            enable_at: None,
+            expires_at: None,
+            spec_review_mode: Default::default(),
         }
     }
 
@@ -472,6 +485,7 @@ mod tests {
             ensembles: vec![GraphExportEnsemble {
                 mutex: Vec::new(),
                 commit_rights: false,
+                read_only: false,
                 name: "Proposers".to_string(),
                 kind: None,
                 prompt_template: "draft it".to_string(),
@@ -504,6 +518,10 @@ mod tests {
             infra_node: None,
 
             hooks: Default::default(),
+            enabled: true,
+            enable_at: None,
+            expires_at: None,
+            spec_review_mode: Default::default(),
         };
         let lp = draft_graph("graph-1", "ensemble-graph", "/tmp/project");
         let plan = build_import_plan(&document, &lp.id).unwrap();
@@ -562,6 +580,7 @@ mod tests {
             ensembles: vec![GraphExportEnsemble {
                 mutex: vec!["skills-repo".to_string()],
                 commit_rights: false,
+                read_only: false,
                 name: "Proposers".to_string(),
                 kind: None,
                 prompt_template: "draft it".to_string(),
@@ -594,6 +613,10 @@ mod tests {
             infra_node: None,
 
             hooks: Default::default(),
+            enabled: true,
+            enable_at: None,
+            expires_at: None,
+            spec_review_mode: Default::default(),
         };
         let lp = draft_graph("graph-1", "mutex-graph", "/tmp/project");
         let plan = build_import_plan(&document, &lp.id).unwrap();
@@ -645,6 +668,10 @@ mod tests {
             infra_node: Some("B".to_string()),
 
             hooks: Default::default(),
+            enabled: true,
+            enable_at: None,
+            expires_at: None,
+            spec_review_mode: Default::default(),
         };
         let mut lp = draft_graph("graph-1", "infra-graph", "/tmp/project");
         let plan = build_import_plan(&document, &lp.id).unwrap();
@@ -705,6 +732,7 @@ mod tests {
                 GraphExportEnsemble {
                     mutex: Vec::new(),
                     commit_rights: false,
+                    read_only: false,
                     name: "Cascade Team".to_string(),
                     kind: Some("cascade".to_string()),
                     prompt_template: "go".to_string(),
@@ -724,6 +752,7 @@ mod tests {
                 GraphExportEnsemble {
                     mutex: Vec::new(),
                     commit_rights: false,
+                    read_only: false,
                     name: "RR Team".to_string(),
                     kind: Some("round_robin".to_string()),
                     prompt_template: "go".to_string(),
@@ -744,6 +773,10 @@ mod tests {
             infra_node: None,
 
             hooks: Default::default(),
+            enabled: true,
+            enable_at: None,
+            expires_at: None,
+            spec_review_mode: Default::default(),
         };
         let lp = draft_graph("graph-1", "kinds-graph", "/tmp/project");
         let plan = build_import_plan(&document, &lp.id).unwrap();
@@ -805,6 +838,7 @@ mod tests {
             ensembles: vec![GraphExportEnsemble {
                 mutex: Vec::new(),
                 commit_rights: true,
+                read_only: false,
                 name: "Committer".to_string(),
                 kind: Some("cascade".to_string()),
                 prompt_template: "commit".to_string(),
@@ -842,6 +876,10 @@ mod tests {
             infra_node: None,
 
             hooks: Default::default(),
+            enabled: true,
+            enable_at: None,
+            expires_at: None,
+            spec_review_mode: Default::default(),
         };
         let lp = draft_graph("graph-1", "cb71-committer", "/tmp/project");
         let plan = build_import_plan(&document, &lp.id).unwrap();
@@ -950,6 +988,7 @@ mod tests {
                 GraphExportEnsemble {
                     mutex: Vec::new(),
                     commit_rights: true,
+                    read_only: false,
                     name: "Alpha".to_string(),
                     kind: Some("cascade".to_string()),
                     prompt_template: "go".to_string(),
@@ -989,6 +1028,7 @@ mod tests {
                 GraphExportEnsemble {
                     mutex: Vec::new(),
                     commit_rights: false,
+                    read_only: true,
                     name: "Beta".to_string(),
                     kind: Some("round_robin".to_string()),
                     prompt_template: "review".to_string(),
@@ -1022,6 +1062,10 @@ mod tests {
             infra_node: Some("final".to_string()),
 
             hooks: Default::default(),
+            enabled: true,
+            enable_at: None,
+            expires_at: None,
+            spec_review_mode: Default::default(),
         };
         let lp = draft_graph("graph-1", "cb62-full", "/tmp/project");
         let plan = build_import_plan(&doc, &lp.id).unwrap();
@@ -1045,6 +1089,10 @@ mod tests {
             first_value["ensembles"], second_value["ensembles"],
             "CB62: every ensemble field must survive the DB round trip"
         );
+        assert_eq!(
+            second_value["ensembles"][1]["read_only"], true,
+            "read_only must survive export/import"
+        );
         assert_eq!(first_value["nodes"], second_value["nodes"]);
         assert_eq!(first_value["edges"], second_value["edges"]);
         assert_eq!(first_value["infra_node"], second_value["infra_node"]);
@@ -1062,6 +1110,7 @@ mod tests {
             "two",
             None,
             &[crew_member("openrouter"), crew_member("opencode-go")],
+            &[],
         )
         .unwrap();
         let document = crew_bound_document("two");
@@ -1116,6 +1165,7 @@ mod tests {
             "two",
             None,
             &[crew_member("openrouter"), crew_member("opencode-go")],
+            &[],
         )
         .unwrap();
         db.sync_ensemble_with_crew(&ensembles[0].ensemble.id)
@@ -1129,6 +1179,7 @@ mod tests {
             position: 0,
             platform: platform.to_string(),
             model: None,
+            model_ref: None,
             timeout_minutes: None,
             infra_retry_limit: None,
             infra_crash_max_seconds: None,
@@ -1163,6 +1214,7 @@ mod tests {
             ensembles: vec![GraphExportEnsemble {
                 mutex: Vec::new(),
                 commit_rights: false,
+                read_only: false,
                 name: "Proposers".to_string(),
                 kind: None,
                 prompt_template: "draft it".to_string(),
@@ -1181,6 +1233,10 @@ mod tests {
             infra_node: None,
 
             hooks: Default::default(),
+            enabled: true,
+            enable_at: None,
+            expires_at: None,
+            spec_review_mode: Default::default(),
         }
     }
 
@@ -1207,6 +1263,7 @@ mod tests {
                 platform: None,
                 crew: Some(crew.to_string()),
                 spec_ids: None,
+                raw: None,
                 model: None,
                 effort: None,
                 prompt: Some("hi".to_string()),
@@ -1220,6 +1277,9 @@ mod tests {
                 idea: None,
             }],
         );
+        document.enabled = true;
+        document.enable_at = None;
+        document.expires_at = None;
         document
     }
 
@@ -1230,7 +1290,7 @@ mod tests {
     fn crew_bound_hook_and_node_round_trip() {
         use crate::domain::graphs::GraphHookEvent;
         let db = test_db();
-        db.crew_create("crewhook", None, &[crew_member("claude")])
+        db.crew_create("crewhook", None, &[crew_member("claude")], &[])
             .unwrap();
         let document = crew_hook_document("crewhook");
         let lp = draft_graph("graph-1", "crew-hook-graph", "/tmp/project");
@@ -1312,6 +1372,7 @@ mod tests {
             "reviewers",
             None,
             &[crew_member("openrouter"), crew_member("opencode-go")],
+            &[],
         )
         .unwrap();
 
@@ -1341,6 +1402,7 @@ mod tests {
                 kind,
                 round_robin_index: (kind == EnsembleKind::RoundRobin).then_some(0),
                 commit_rights: false,
+                read_only: false,
                 created_at: now,
                 crew_id: None,
                 crew_name: Some("reviewers".to_string()),
@@ -1424,7 +1486,7 @@ mod tests {
                 condition: &edge.condition,
             })
             .collect();
-        if let Err(e) = validate_graph(&node_views, &edge_views) {
+        if let Err(e) = validate_graph_with_ensembles(&node_views, &edge_views, &[]) {
             panic!("imported graph must report no entry-point error: {e}");
         }
         validate_ensembles_in_graph(ensembles, nodes, edges)
@@ -1583,6 +1645,7 @@ mod tests {
                 "reviewers",
                 None,
                 &[crew_member("openrouter"), crew_member("opencode-go")],
+                &[],
             )
             .unwrap();
         for details in &target.list_ensembles_for_graph("graph-2").unwrap() {

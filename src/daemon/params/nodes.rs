@@ -11,9 +11,11 @@ pub struct GraphAddNodeParams {
     pub graph_id: Option<String>,
     /// Human-readable node name.
     pub name: String,
-    /// Node kind: agent, check, or gate. Optional when `node` is given —
-    /// the document's own kind applies. Never pass it with `node`: the node
-    /// document already declares its kind.
+    /// Node kind: agent, check, gate, router, deliver, approval, or join
+    /// (a standalone structured convergence node). Optional
+    /// when `node`
+    /// is given — the document's own kind applies. Never pass it with `node`:
+    /// the node document already declares its kind.
     pub kind: Option<String>,
     /// Kind-specific configuration object. Alternative to `node`; provide
     /// exactly one of `config`/`node`.
@@ -37,16 +39,17 @@ pub struct GraphAddEnsembleParams {
     pub graph_id: Option<String>,
     /// Human-readable ensemble name.
     pub name: String,
-    /// Ensemble execution strategy: "parallel" (default), "cascade", or
-    /// "round_robin". Parallel runs all members concurrently and counts
-    /// passes against min_pass. Cascade tries members in order; the first
-    /// usable result wins. Round_robin rotates across members.
+    /// Ensemble execution strategy: "parallel" (default), "cascade",
+    /// "round_robin", or "random". Parallel runs all members concurrently and
+    /// counts passes against min_pass. Cascade tries members in order; the
+    /// first usable result wins. Round_robin rotates across members. Random
+    /// draws members uniformly, falling through to untried ones on failure.
     pub kind: Option<String>,
     /// The one shared prompt every member renders — supports the same
     /// placeholders as an agent node's `prompt_template`. Required unless a
     /// `node` document supplies one.
     pub prompt_template: Option<String>,
-    /// Members (2–8 for parallel, 2–16 for cascade/round_robin): proposer/
+    /// Members (2–8 for parallel, 2–16 for cascade/round_robin/random): proposer/
     /// reviewer variants that differ by
     /// platform/model and, optionally, per-member `prompt_override`.
     /// Always required: a `node` document carries no harnesses, so pass a
@@ -61,8 +64,12 @@ pub struct GraphAddEnsembleParams {
     /// Existing node ID this ensemble is wired from. Every member gets an
     /// incoming edge from this node with `condition`.
     pub from_node: String,
-    /// Entry routing condition from `from_node`: pass, fail, or always.
+    /// Entry routing condition from `from_node`: pass, fail, always, or route.
     pub condition: String,
+    /// Route label this entry serves — required when `condition` is
+    /// `"route"`, and must name one of `from_node`'s declared routes (see
+    /// `graph_node add`'s router `config.routes`). Ignored otherwise.
+    pub route: Option<String>,
     /// Members required to pass for the quorum to report `pass`. Defaults to
     /// every member, or the node document's own `min_pass`.
     pub min_pass: Option<i64>,
@@ -96,6 +103,10 @@ pub struct GraphAddEnsembleParams {
     /// for that dispatch — never set per-member. Defaults to false, same as
     /// an ordinary node with no `commit_rights` key.
     pub commit_rights: Option<bool>,
+    /// Runs every member under read-only enforcement: the engine fingerprints
+    /// the workdir at the start and end of each member run and fails it with
+    /// `read_only_violation` if the tree changed. Defaults to false.
+    pub read_only: Option<bool>,
     /// CM49: a crew name to bind instead of `members` — mutually exclusive
     /// with `members`. The crew's ordered
     /// members become this ensemble's members, and later `crew update` calls

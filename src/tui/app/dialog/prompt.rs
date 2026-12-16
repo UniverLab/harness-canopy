@@ -50,24 +50,14 @@ pub enum SectionPickerMode {
         /// `None` → create a new tools section on confirm; `Some(id)` → replace content of that section
         replace_id: Option<String>,
     },
-    /// `selected`/`scroll` index into the FILTERED list (mirroring
-    /// `PresetPicker`), so typing narrows `entries` in place without a
-    /// re-query while the highlighted row and scroll window stay in sync.
+    /// `selected`/`scroll` index into the FILTERED list, so typing narrows
+    /// `entries` in place without a re-query while the highlighted row and
+    /// scroll window stay in sync.
     ProjectPicker {
         selected: usize,
         entries: Vec<ProjectPickerEntry>,
         filter: String,
         scroll: usize,
-    },
-    /// Prompt-preset picker (P2): entries are read fresh from
-    /// `~/.canopy/prompts/*.md` (P1) each time the picker opens — `(name,
-    /// preview, full content)`. `filter` is the user's typed substring
-    /// filter; `selected` indexes into the FILTERED list, mirroring
-    /// `NewAgentDialog`'s CLI picker (`cli_picker_idx`).
-    PresetPicker {
-        selected: usize,
-        entries: Vec<(String, String, String)>,
-        filter: String,
     },
 }
 
@@ -149,9 +139,6 @@ pub struct SimplePromptDialog {
     pub section_scrolls: HashMap<String, usize>,
     /// Active `@`-file picker (inline dropdown), if open.
     pub at_picker: Option<AtPicker>,
-    /// Collapsed paste content: placeholder text is stored in `sections`,
-    /// the real pasted content lives here and is used for building the prompt.
-    pub collapsed_pastes: HashMap<String, String>,
     /// Section IDs that are read-only (auto-filled, cannot be edited).
     pub locked_sections: HashSet<String>,
     /// Invisible per-turn system block (workspace/intents context) rendered
@@ -160,11 +147,10 @@ pub struct SimplePromptDialog {
     /// omit.
     pub system_content: Option<String>,
     /// Whether this send should carry the one-time session-start protocol
-    /// block. `system_text()` prepends the block when this is true or the
-    /// manual `Canopy protocol` section is enabled; read by `submit_prompt`
-    /// to decide whether to mark the session's protocol as delivered. Decided
-    /// when the dialog opens (see `App::open_simple_prompt_dialog`); never
-    /// persisted across openings.
+    /// block. `system_text()` prepends the block when this is true; read by
+    /// `submit_prompt` to decide whether to mark the session's protocol as
+    /// delivered. Decided when the dialog opens (see
+    /// `App::open_simple_prompt_dialog`); never persisted across openings.
     pub protocol_included: bool,
     /// Send-timing selector (U11): `now` sends immediately, `date`
     /// schedules the delivery at `send_at`.
@@ -239,7 +225,6 @@ impl SimplePromptDialog {
             section_cursors: cursors,
             section_scrolls: scrolls,
             at_picker: None,
-            collapsed_pastes: HashMap::new(),
             locked_sections: HashSet::new(),
             system_content: None,
             protocol_included: false,
@@ -282,7 +267,6 @@ impl SimplePromptDialog {
         self.enabled_sections.clear();
         self.section_cursors.clear();
         self.section_scrolls.clear();
-        self.collapsed_pastes.clear();
         self.locked_sections.clear();
         self.section_counters.clear();
         self.section_counters.insert("instruction".to_string(), 2);
@@ -370,7 +354,6 @@ impl SimplePromptDialog {
         self.sections.insert(unique_id.clone(), content);
         self.section_cursors.insert(unique_id.clone(), cursor_pos);
         self.section_scrolls.insert(unique_id.clone(), 0);
-        self.collapsed_pastes.remove(&unique_id);
         // Focus the newly added section: enabled_sections index (len-1) maps to
         // focus index (len) because focus 0 is the virtual send control.
         self.focused_section = self.enabled_sections.len();
@@ -400,7 +383,6 @@ impl SimplePromptDialog {
         self.sections.remove(section_id);
         self.section_cursors.remove(section_id);
         self.section_scrolls.remove(section_id);
-        self.collapsed_pastes.remove(section_id);
         if self.focused_section > 0 {
             self.focused_section = self.focused_section.saturating_sub(1);
         }
@@ -427,10 +409,6 @@ impl SimplePromptDialog {
             sections.push(("rag", "RAG Search"));
         }
         sections.extend([("constraints", "Constraints"), ("tools", "Tools")]);
-        // The manual resend path: a locked, read-only section holding the
-        // canonical protocol block (see `prompt_protocol`).
-        sections.push(("canopy_protocol", "Canopy protocol"));
-        sections.push(("preset", "Preset"));
         sections
     }
 
@@ -456,41 +434,10 @@ impl SimplePromptDialog {
         if let Some(s) = store {
             for skill in s.list_local() {
                 let label = format!("canopy:{}", skill.name);
-                entries.push((label, skill.name.clone(), "canopy".to_string()));
+                entries.push((label, skill.name, "canopy".to_string()));
             }
         }
         entries
-    }
-
-    /// Collect prompt presets for the Preset picker (P2): every `*.md` file
-    /// under `dir` (typically `~/.canopy/prompts/`, see
-    /// `domain::prompts::prompts_dir`), sorted by name. Returns `(name,
-    /// preview, full content)` where `preview` is the file's first
-    /// non-empty line. Read fresh at picker-open time — no caching — so an
-    /// external edit shows up immediately (spec P2). A missing directory
-    /// yields an empty list rather than an error; an unreadable file is
-    /// skipped rather than aborting the whole listing.
-    pub fn collect_presets_for_picker(dir: &std::path::Path) -> Vec<(String, String, String)> {
-        crate::domain::prompt_catalog::collect_preset_entries(dir)
-            .into_iter()
-            .map(|entry| (entry.name, entry.preview, entry.content))
-            .collect()
-    }
-
-    /// Indices into `entries` whose name matches `filter` as a
-    /// case-insensitive substring — the same "fuzzy" filter convention
-    /// `NewAgentDialog::filtered_cli_indices` uses for the CLI picker.
-    pub fn filtered_preset_indices(
-        entries: &[(String, String, String)],
-        filter: &str,
-    ) -> Vec<usize> {
-        let query = filter.trim().to_lowercase();
-        entries
-            .iter()
-            .enumerate()
-            .filter(|(_, (name, _, _))| query.is_empty() || name.to_lowercase().contains(&query))
-            .map(|(idx, _)| idx)
-            .collect()
     }
 
     pub fn collect_projects_for_picker(db: &Database) -> Result<Vec<ProjectPickerEntry>> {
@@ -508,9 +455,10 @@ impl SimplePromptDialog {
     }
 
     /// Indices into `entries` whose name or path match `filter` as a
-    /// case-insensitive substring — same convention as
-    /// [`Self::filtered_preset_indices`], extended to path since a project's
-    /// path is often what a user remembers about it.
+    /// case-insensitive substring — the same "fuzzy" filter convention
+    /// `NewAgentDialog::filtered_cli_indices` uses for its picker, extended
+    /// to path since a project's path is often what a user remembers about
+    /// it.
     pub fn filtered_project_indices(entries: &[ProjectPickerEntry], filter: &str) -> Vec<usize> {
         let query = filter.trim().to_lowercase();
         entries
@@ -575,14 +523,8 @@ impl SimplePromptDialog {
     }
 
     /// Get section types available to add (can always add more instances).
-    /// `Canopy protocol` is single-instance: hidden from this list once a
-    /// `canopy_protocol` section is already enabled, so the picker only
-    /// offers it while a resend is still possible.
     pub fn get_addable_sections(&self) -> Vec<(&'static str, &'static str)> {
         Self::get_available_sections()
-            .into_iter()
-            .filter(|(name, _)| *name != "canopy_protocol" || !self.has_canopy_protocol_section())
-            .collect()
     }
 
     fn section_display_name(section_id: &str) -> String {
@@ -622,12 +564,10 @@ impl SimplePromptDialog {
         self.sections.insert(section_name.to_string(), content);
     }
 
-    /// Get the real content for a section, resolving any collapsed paste.
+    /// Get the content for a section as the prompt build sees it. Pasted
+    /// text lives in `sections` verbatim, so this is a direct lookup.
     pub fn section_content_for_build(&self, section_id: &str) -> Option<&str> {
-        self.collapsed_pastes
-            .get(section_id)
-            .map(|s| s.as_str())
-            .or_else(|| self.sections.get(section_id).map(|s| s.as_str()))
+        self.sections.get(section_id).map(|s| s.as_str())
     }
 
     pub fn migrate_legacy_sections(&mut self, current_project_path: Option<&str>) {

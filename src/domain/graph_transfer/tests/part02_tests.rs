@@ -48,6 +48,7 @@ fn import_plan_rejects_negative_quorum_grace() {
         ensembles: vec![GraphExportEnsemble {
             mutex: Vec::new(),
             commit_rights: false,
+            read_only: false,
             name: "team".to_string(),
             kind: None,
             prompt_template: "go".to_string(),
@@ -80,6 +81,10 @@ fn import_plan_rejects_negative_quorum_grace() {
         infra_node: None,
 
         hooks: Default::default(),
+        enabled: true,
+        enable_at: None,
+        expires_at: None,
+        spec_review_mode: Default::default(),
     };
     let err = build_import_plan(&doc, "new-graph").unwrap_err();
     assert!(
@@ -116,6 +121,7 @@ fn import_plan_round_trips_quorum_grace_minutes() {
         ensembles: vec![GraphExportEnsemble {
             mutex: Vec::new(),
             commit_rights: false,
+            read_only: false,
             name: "team".to_string(),
             kind: None,
             prompt_template: "go".to_string(),
@@ -148,6 +154,10 @@ fn import_plan_round_trips_quorum_grace_minutes() {
         infra_node: None,
 
         hooks: Default::default(),
+        enabled: true,
+        enable_at: None,
+        expires_at: None,
+        spec_review_mode: Default::default(),
     };
     let plan = build_import_plan(&doc, "new-graph").unwrap();
     assert_eq!(plan.ensembles[0].ensemble.quorum_grace_minutes, Some(0));
@@ -182,6 +192,7 @@ fn import_plan_bakes_member_timeout_override_into_node_config() {
         ensembles: vec![GraphExportEnsemble {
             mutex: Vec::new(),
             commit_rights: false,
+            read_only: false,
             name: "team".to_string(),
             kind: None,
             prompt_template: "go".to_string(),
@@ -214,6 +225,10 @@ fn import_plan_bakes_member_timeout_override_into_node_config() {
         infra_node: None,
 
         hooks: Default::default(),
+        enabled: true,
+        enable_at: None,
+        expires_at: None,
+        spec_review_mode: Default::default(),
     };
     let plan = build_import_plan(&doc, "new-graph").unwrap();
     let ensemble_plan = &plan.ensembles[0];
@@ -273,6 +288,10 @@ fn import_plan_rejects_unreachable_node() {
         infra_node: None,
 
         hooks: Default::default(),
+        enabled: true,
+        enable_at: None,
+        expires_at: None,
+        spec_review_mode: Default::default(),
     };
     let err = build_import_plan(&doc, "new-graph").unwrap_err();
     assert!(err.contains('C'), "err should name C: {err}");
@@ -319,6 +338,10 @@ fn import_plan_rejects_multiple_entry_points() {
         infra_node: None,
 
         hooks: Default::default(),
+        enabled: true,
+        enable_at: None,
+        expires_at: None,
+        spec_review_mode: Default::default(),
     };
     let err = build_import_plan(&doc, "new-graph").unwrap_err();
     assert!(err.to_lowercase().contains("entry"), "err: {err}");
@@ -358,6 +381,10 @@ fn import_plan_accepts_agent_missing_fail_edge_as_terminal() {
         infra_node: None,
 
         hooks: Default::default(),
+        enabled: true,
+        enable_at: None,
+        expires_at: None,
+        spec_review_mode: Default::default(),
     };
     let plan =
         build_import_plan(&doc, "new-graph").expect("missing fail is a terminal, not an error");
@@ -391,6 +418,10 @@ fn build_import_plan_rejects_unknown_node_reference() {
         infra_node: None,
 
         hooks: Default::default(),
+        enabled: true,
+        enable_at: None,
+        expires_at: None,
+        spec_review_mode: Default::default(),
     };
     let err = build_import_plan(&doc, "new-graph").unwrap_err();
     assert!(
@@ -455,6 +486,10 @@ fn build_import_plan_accepts_valid_node_reference() {
         infra_node: None,
 
         hooks: Default::default(),
+        enabled: true,
+        enable_at: None,
+        expires_at: None,
+        spec_review_mode: Default::default(),
     };
     let result = build_import_plan(&doc, "new-graph");
     assert!(
@@ -655,6 +690,74 @@ fn import_restores_each_ensemble_kind() {
     let plan = import_kind_fixture(Some("round_robin"));
     assert_eq!(plan.ensembles[0].ensemble.kind, EnsembleKind::RoundRobin);
     assert_eq!(plan.ensembles[0].ensemble.round_robin_index, Some(0));
+    let plan = import_kind_fixture(Some("random"));
+    assert_eq!(plan.ensembles[0].ensemble.kind, EnsembleKind::Random);
+    assert_eq!(plan.ensembles[0].ensemble.round_robin_index, None);
+}
+
+/// A `random` ensemble survives export (its kind is written as `random`,
+/// not omitted like `parallel`) and import.
+#[test]
+fn random_ensemble_round_trips_through_export_and_import() {
+    let lp = make_graph("random-roundtrip");
+    let nodes = vec![
+        make_node(
+            "kickoff",
+            "kickoff",
+            GraphNodeKind::Check,
+            serde_json::json!({"command": "true"}),
+            1,
+        ),
+        make_node(
+            "rm1",
+            "Random [1]",
+            GraphNodeKind::Agent,
+            serde_json::json!({"platform": "claude", "prompt_template": "go", "timeout_minutes": 30}),
+            2,
+        ),
+        make_node(
+            "rm2",
+            "Random [2]",
+            GraphNodeKind::Agent,
+            serde_json::json!({"platform": "copilot", "prompt_template": "go", "timeout_minutes": 30}),
+            3,
+        ),
+        make_node(
+            "rj",
+            "Random (quorum)",
+            GraphNodeKind::Join,
+            serde_json::json!({"ensemble_id": "ens1"}),
+            4,
+        ),
+        make_node(
+            "final",
+            "final",
+            GraphNodeKind::Check,
+            serde_json::json!({"command": "true"}),
+            5,
+        ),
+    ];
+    let edges = vec![
+        make_edge("e1", "kickoff", "rm1", GraphEdgeCondition::Always),
+        make_edge("e2", "kickoff", "rm2", GraphEdgeCondition::Always),
+        make_edge("e3", "rm1", "rj", GraphEdgeCondition::Always),
+        make_edge("e4", "rm2", "rj", GraphEdgeCondition::Always),
+        make_edge("e5", "rj", "final", GraphEdgeCondition::Pass),
+    ];
+    let mut details = make_ensemble_details("ens1", "rj", "kickoff", "final", &["rm1", "rm2"]);
+    details.ensemble.kind = EnsembleKind::Random;
+    details.ensemble.min_pass = 1;
+
+    let doc = build_export_document(&lp, &nodes, &edges, &[details]).unwrap();
+    assert_eq!(
+        doc.ensembles[0].kind.as_deref(),
+        Some("random"),
+        "random must be written, unlike the parallel default"
+    );
+
+    let plan = build_import_plan(&doc, "graph-2").unwrap();
+    assert_eq!(plan.ensembles[0].ensemble.kind, EnsembleKind::Random);
+    assert_eq!(plan.ensembles[0].ensemble.round_robin_index, None);
 }
 
 #[test]
@@ -682,6 +785,7 @@ fn import_rejects_unknown_ensemble_kind() {
         ensembles: vec![GraphExportEnsemble {
             mutex: Vec::new(),
             commit_rights: false,
+            read_only: false,
             name: "Reviewers".to_string(),
             kind: Some("hyper".to_string()),
             prompt_template: "go".to_string(),
@@ -714,6 +818,10 @@ fn import_rejects_unknown_ensemble_kind() {
         infra_node: None,
 
         hooks: Default::default(),
+        enabled: true,
+        enable_at: None,
+        expires_at: None,
+        spec_review_mode: Default::default(),
     };
     let err = build_import_plan(&doc, "new-graph").unwrap_err();
     assert!(err.contains("kind"), "err must name the field: {err}");
@@ -890,7 +998,6 @@ fn round_trip_keeps_mutex() {
 
     let doc = build_export_document(&lp, &nodes, &edges, &[details]).unwrap();
     assert_eq!(doc.format_version, GRAPH_EXPORT_FORMAT_VERSION);
-    assert_eq!(doc.format_version, 6);
     let exported_node = doc.nodes.iter().find(|n| n.name == "kickoff").unwrap();
     assert_eq!(exported_node.config["mutex"], serde_json::json!(["cpu"]));
     assert_eq!(doc.ensembles.len(), 1);

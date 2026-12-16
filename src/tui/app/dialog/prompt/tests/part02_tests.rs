@@ -590,72 +590,19 @@ fn set_section_content_round_trip() {
     assert_eq!(dialog.get_section_content("instruction_1"), "hello");
 }
 
-// ── section_content_for_build with collapsed paste ────────────
+// ── section_content_for_build mirrors the section text ───────────
 
 #[test]
-fn section_content_for_build_returns_collapsed_paste() {
+fn section_content_for_build_returns_section_text() {
     let mut dialog = SimplePromptDialog::new();
-    dialog.set_section_content("instruction_1", "[Pasted ~3 lines]".to_string());
-    dialog.collapsed_pastes.insert(
-        "instruction_1".to_string(),
+    dialog.set_section_content(
+        "instruction_1",
         "real content\nmore lines\nfinal".to_string(),
     );
     assert_eq!(
         dialog.section_content_for_build("instruction_1"),
         Some("real content\nmore lines\nfinal")
     );
-}
-
-// ── should_collapse_paste ────────────────────────────────────
-
-#[test]
-fn should_collapse_paste_single_short_line() {
-    assert!(!SimplePromptDialog::should_collapse_paste("hello"));
-}
-
-#[test]
-fn should_collapse_paste_multiline() {
-    assert!(SimplePromptDialog::should_collapse_paste("line1\nline2"));
-}
-
-#[test]
-fn should_collapse_paste_long_line() {
-    assert!(SimplePromptDialog::should_collapse_paste(&"a".repeat(201)));
-}
-
-#[test]
-fn should_collapse_paste_exactly_200_chars() {
-    assert!(!SimplePromptDialog::should_collapse_paste(&"a".repeat(200)));
-}
-
-// ── expand_collapsed_paste ───────────────────────────────────
-
-#[test]
-fn expand_collapsed_paste_restores_content() {
-    let mut dialog = SimplePromptDialog::new();
-    dialog.set_section_content("instruction_1", "[Pasted ~2 lines]".to_string());
-    dialog
-        .collapsed_pastes
-        .insert("instruction_1".to_string(), "real\ncontent".to_string());
-    dialog.expand_collapsed_paste("instruction_1");
-    assert_eq!(dialog.get_section_content("instruction_1"), "real\ncontent");
-    assert!(!dialog.has_collapsed_paste("instruction_1"));
-}
-
-#[test]
-fn expand_collapsed_paste_noop_without_paste() {
-    let mut dialog = SimplePromptDialog::new();
-    dialog.set_section_content("instruction_1", "normal".to_string());
-    dialog.expand_collapsed_paste("instruction_1");
-    assert_eq!(dialog.get_section_content("instruction_1"), "normal");
-}
-
-// ── cursor_in_collapsed_placeholder ───────────────────────────
-
-#[test]
-fn cursor_in_collapsed_placeholder_no_paste() {
-    let dialog = SimplePromptDialog::new();
-    assert!(!dialog.cursor_in_collapsed_placeholder("instruction_1"));
 }
 
 // ── scroll_raw_preview ───────────────────────────────────────
@@ -687,26 +634,6 @@ fn load_flat_text_resets_counters() {
     dialog.load_flat_text("recovered");
     assert_eq!(dialog.enabled_sections.len(), 1);
     assert_eq!(dialog.get_section_content("instruction_1"), "recovered");
-}
-
-// ── insert_collapsed_paste_at_cursor short text ──────────────
-
-#[test]
-fn insert_collapsed_paste_short_text_not_collapsed() {
-    let mut dialog = SimplePromptDialog::new();
-    dialog.insert_collapsed_paste_at_cursor("instruction_1", "short", 80);
-    assert_eq!(dialog.get_section_content("instruction_1"), "short");
-    assert!(!dialog.has_collapsed_paste("instruction_1"));
-}
-
-// ── backspace_collapsed_paste without paste ───────────────────
-
-#[test]
-fn backspace_collapsed_paste_noop_without_paste() {
-    let mut dialog = SimplePromptDialog::new();
-    dialog.set_section_content("instruction_1", "normal text".to_string());
-    dialog.backspace_collapsed_paste("instruction_1", 80);
-    assert_eq!(dialog.get_section_content("instruction_1"), "normal text");
 }
 
 // ── add_resource_reference ───────────────────────────────────
@@ -1055,7 +982,7 @@ fn get_available_sections_has_core_types() {
     assert!(names.contains(&"resources"));
     assert!(names.contains(&"constraints"));
     assert!(names.contains(&"tools"));
-    assert!(names.contains(&"preset"));
+    assert!(!names.contains(&"preset"));
 }
 
 // ── focused_section_name edge cases ─────────────────────────

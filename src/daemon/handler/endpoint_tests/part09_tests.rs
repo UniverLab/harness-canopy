@@ -582,6 +582,14 @@ async fn intelligence_get_context_light_and_full() {
         .unwrap();
     assert!(!is_err(&light), "{}", text(&light));
     assert!(raw_text(&light).contains("\"scope\": \"light\""));
+    assert!(
+        !raw_text(&light).contains("\"sync_messages\""),
+        "sync board is retired from light context"
+    );
+    assert!(
+        !raw_text(&light).contains("sync message(s)"),
+        "summary must not count sync messages"
+    );
 
     let full = handler
         .intelligence_get_context(
@@ -596,6 +604,14 @@ async fn intelligence_get_context_light_and_full() {
         .unwrap();
     assert!(!is_err(&full), "{}", text(&full));
     assert!(raw_text(&full).contains("\"scope\": \"full\""));
+    assert!(
+        !raw_text(&full).contains("\"sync_messages\""),
+        "sync board is retired from full context"
+    );
+    assert!(
+        !raw_text(&full).contains("sync message(s)"),
+        "summary must not count sync messages"
+    );
 }
 
 // ── intelligence_list_projects / intelligence_link_projects ────
@@ -1140,29 +1156,6 @@ async fn project_remap_refuses_missing_path_without_force() {
     assert!(db.get_project(&project.hash).unwrap().is_some());
 }
 
-// ── skill_list / skill_get ──
-
-#[tokio::test]
-async fn skill_list_empty_and_skill_get_unknown() {
-    let (_dir, _db, handler) = endpoint_test_handler();
-
-    let listed = call_resource_action(&handler, "skill", "list", ())
-        .await
-        .unwrap();
-    assert!(!is_err(&listed));
-
-    let missing = call_resource_action(
-        &handler,
-        "skill",
-        "get",
-        params_id(SkillGetParams {
-            name: "unknown-skill".to_string(),
-        }),
-    )
-    .await;
-    assert!(missing.is_err());
-}
-
 // ── intelligence prefix resolution + created field ──────────────
 
 #[tokio::test]
@@ -1479,4 +1472,96 @@ async fn intelligence_graph_walk_with_prefix() {
         body.contains(full_id),
         "walk response should contain the full UUID: {body}"
     );
+}
+
+#[tokio::test]
+async fn intelligence_get_context_has_no_seed_identity_injection() {
+    let (_dir, _db, handler) = endpoint_test_handler();
+    let out = handler
+        .intelligence_get_context(
+            crate::daemon::params_extract::Parameters(IntelligenceGetContextParams {
+                scope: "full".to_string(),
+                project_hash: None,
+                depth: None,
+            }),
+            OptionalExtension(None),
+        )
+        .await
+        .unwrap();
+    assert!(!is_err(&out), "{}", text(&out));
+    let body = raw_text(&out);
+    let v: serde_json::Value = serde_json::from_str(&body).expect("json");
+    assert!(
+        v.get("seed_identity").is_none(),
+        "context must not inject seed_identity: {body}"
+    );
+}
+
+#[tokio::test]
+async fn resume_without_injection() {
+    let (dir, db, handler) = endpoint_test_handler();
+    let config_dir = tempdir().unwrap();
+    std::fs::write(
+        config_dir.path().join("config.toml"),
+        "[[clis]]\nname = \"cat\"\n",
+    )
+    .expect("write config");
+    let config = crate::domain::canopy_config::CanopyConfig::load(config_dir.path());
+    let hub = crate::sessions::SessionHub::with_broadcast_capacity(
+        Arc::clone(&db),
+        "test-host".to_string(),
+        256,
+    );
+
+    db.insert_interactive_session(
+        "resume-no-seed",
+        "resume-no-seed",
+        "cat",
+        dir.path().to_str().unwrap(),
+        None,
+        None,
+        "interactive",
+        None,
+    )
+    .unwrap();
+    db.mark_session_closed("resume-no-seed").unwrap();
+    let row = db
+        .get_interactive_session("resume-no-seed")
+        .unwrap()
+        .expect("finished row exists");
+
+    crate::sessions::resume::resume_recorded_session(&hub, &row, &config, None)
+        .expect("resume starts a process");
+
+    let resumed = hub.get("resume-no-seed").expect("session resumed");
+    assert_eq!(resumed.name(), "resume-no-seed");
+    assert_eq!(
+        db.get_interactive_session_status("resume-no-seed")
+            .unwrap()
+            .as_deref(),
+        Some("active")
+    );
+
+    let out = handler
+        .intelligence_get_context(
+            crate::daemon::params_extract::Parameters(IntelligenceGetContextParams {
+                scope: "full".to_string(),
+                project_hash: None,
+                depth: None,
+            }),
+            OptionalExtension(None),
+        )
+        .await
+        .unwrap();
+    assert!(!is_err(&out), "{}", text(&out));
+    let body = raw_text(&out);
+    let v: serde_json::Value = serde_json::from_str(&body).expect("json");
+    for key in ["seed_identity", "identity", "seed_name", "seed_prompt"] {
+        assert!(
+            v.get(key).is_none(),
+            "resumed session must not inject {key}: {body}"
+        );
+    }
+
+    let _ = hub.kill("resume-no-seed");
 }

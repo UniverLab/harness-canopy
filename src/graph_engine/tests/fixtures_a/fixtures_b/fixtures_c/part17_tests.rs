@@ -561,8 +561,12 @@ async fn no_verdict_block_is_resumable_via_retry_current_node() {
     db.update_graph_spec_details(&designer_id, Some("Designer"), None, Some(1), None)
         .unwrap();
     let implementer = GraphSpec {
+        intent: None,
         graph_id: Some(graph_id.clone()),
         name: "Implementer".to_string(),
+        review_state: crate::domain::graphs::SpecReviewState::Approved,
+        review_findings: None,
+        created_by_session: None,
         ..standalone_spec("spec-implementer", 2)
     };
     db.insert_graph_spec(&implementer).unwrap();
@@ -978,6 +982,7 @@ fn run_self_reported_is_the_only_report_check() {
 #[test]
 fn resolve_dispatch_workdir_prefers_sandbox_then_override_then_graph() {
     let lp = crate::domain::graphs::Graph {
+        trigger_prompt: None,
         archived: false,
         paused_by_reconciliation: false,
         allow_dirty_start: false,
@@ -997,6 +1002,10 @@ fn resolve_dispatch_workdir_prefers_sandbox_then_override_then_graph() {
         active_run_queue_id: None,
         hooks: std::collections::BTreeMap::new(),
         require_spec_type: false,
+        spec_review_mode: Default::default(),
+        enabled: true,
+        enable_at: None,
+        expires_at: None,
     };
     assert_eq!(
         GraphEngine::resolve_dispatch_workdir(&lp, None, &None),
@@ -1040,6 +1049,7 @@ fn hook_kind_label_covers_all_four_kinds() {
 
         crew: None,
         spec_ids: None,
+        raw: None,
     };
     let mut interactive = base();
     interactive.target_session_id = Some("sess".to_string());
@@ -1244,6 +1254,7 @@ async fn shutdown_check_kill_traverses_no_edge_and_marks_interrupted() {
     let edges: Vec<GraphEdge> = Vec::new();
     let ensembles: Vec<EnsembleDetails> = Vec::new();
     let names: Vec<String> = Vec::new();
+    let run_activity = RunActivity::default();
     let ctx = SpecStepCtx {
         lp: &lp,
         spec: &spec,
@@ -1256,6 +1267,9 @@ async fn shutdown_check_kill_traverses_no_edge_and_marks_interrupted() {
         all_node_names: &names,
         spec_start_head: None,
         spec_group: None,
+        idle_run: false,
+        run_activity: &run_activity,
+        fire: FireCtx::default(),
     };
     let mut state = SpecRunState {
         cursor: SpecCursor::Node("check-a".to_string()),
@@ -1266,6 +1280,7 @@ async fn shutdown_check_kill_traverses_no_edge_and_marks_interrupted() {
         spec_committed_head: None,
         resumable_sessions: HashMap::new(),
         round_robin_pins: HashMap::new(),
+        ran_agent: false,
     };
     let step = NodeStepResult {
         execution: NodeExecution {
@@ -1335,7 +1350,7 @@ fn reconcile_then_retry_reruns_interrupted_check_not_fail_edge() {
     db.update_graph_spec_status(&spec_id, GraphSpecStatus::Running, None, None)
         .unwrap();
 
-    let reconciled = db.reconcile_orphaned_graphs(dir.path()).unwrap();
+    let reconciled = db.reconcile_orphaned_graphs(dir.path(), 0).unwrap();
     assert_eq!(reconciled.len(), 1);
     let lp = db.get_graph(&graph_id).unwrap().unwrap();
     assert_eq!(lp.status, GraphStatus::Paused);

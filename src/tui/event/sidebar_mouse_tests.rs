@@ -2,13 +2,12 @@ use super::*;
 use crate::db::Database;
 use crate::domain::models::{Agent, Cli, Trigger};
 use chrono::Utc;
+use ratatui::layout::Rect;
 use std::sync::Arc;
-use tempfile::{tempdir, NamedTempFile};
+use tempfile::tempdir;
 
 fn test_db() -> Arc<Database> {
-    let tmp = NamedTempFile::new().expect("create temp file");
-    let path = tmp.path().to_path_buf();
-    std::mem::forget(tmp);
+    let path = crate::test_support::temp_db_path();
     Arc::new(Database::new(&path).expect("create test db"))
 }
 
@@ -187,20 +186,11 @@ fn f2_cycles_sidebar_layer_skipping_empty_layers() {
 
 #[test]
 fn f2_cycles_through_all_three_tabs_when_all_have_content() {
-    use crate::domain::models::{SplitGroup, SplitOrientation};
-
-    // 3 background agents (Automation) from `app_with_agents`, plus a
-    // split group (Live) and a project (Knowledge) so every tab has
+    // 3 background agents (Automation) from `app_with_agents`, plus an
+    // interactive entry (Live) and a project (Knowledge) so every tab has
     // something to land on and the ring wraps all the way around.
     let mut app = app_with_agents(3);
-    app.agents.push(AgentEntry::Group(0));
-    app.split_groups.push(SplitGroup {
-        id: "g1".to_string(),
-        orientation: SplitOrientation::Horizontal,
-        session_a: "a".to_string(),
-        session_b: "b".to_string(),
-        created_at: Utc::now(),
-    });
+    app.agents.push(AgentEntry::Interactive(0));
     app.projects
         .push(crate::domain::project::Project::new("/tmp/proj"));
 
@@ -307,10 +297,10 @@ fn unshifted_arrows_do_not_switch_sidebar_tabs() {
 }
 
 #[test]
-fn shift_arrows_step_sidebar_tab_inside_a_focused_agent_without_a_split() {
+fn shift_arrows_step_sidebar_tab_inside_a_focused_agent() {
     // Functional requirement 1: the sidebar tab strip must be reachable
     // from focus, not only from Home/Preview, as long as nothing else
-    // (a split) already owns Shift+←/→ there. Shift+arrows are frame
+    // already owns Shift+←/→ there. Shift+arrows are frame
     // navigation: they select the tab and land at sidebar level, like a
     // click — entering the tab's panel is Enter's job.
     let mut app = app_with_agents(3);
@@ -331,20 +321,26 @@ fn shift_arrows_step_sidebar_tab_inside_a_focused_agent_without_a_split() {
 }
 
 #[test]
-fn shift_arrows_defer_to_split_focus_when_a_split_is_active() {
-    // With a split active, Shift+←/→ keeps meaning split-pane focus —
-    // the established binding that would otherwise be shadowed by
-    // widening the sidebar-tab-step scope into Focus::Agent.
+fn shift_arrows_in_agent_focus_step_sidebar_tab_strip() {
     let mut app = app_with_agents(3);
     app.focus = Focus::Agent;
-    app.active_split_id = Some("split-1".to_string());
 
-    assert!(!handle_global_key(
+    assert!(handle_global_key(
         &mut app,
         KeyCode::Right,
         KeyModifiers::SHIFT
     ));
+    assert_eq!(app.sidebar_layer, crate::tui::app::SidebarLayer::Automation);
+    assert!(matches!(app.focus, Focus::Preview));
+
+    app.focus = Focus::Agent;
+    assert!(handle_global_key(
+        &mut app,
+        KeyCode::Left,
+        KeyModifiers::SHIFT
+    ));
     assert_eq!(app.sidebar_layer, crate::tui::app::SidebarLayer::Live);
+    assert!(matches!(app.focus, Focus::Preview));
 }
 
 #[test]
@@ -427,4 +423,203 @@ fn f6_no_longer_opens_a_panel_picker_in_preview_or_agent_focus() {
         matches!(agent.focus, Focus::Agent),
         "F6 must leave the focused session untouched"
     );
+}
+
+#[test]
+fn f3_is_not_handled_and_reaches_focused_session() {
+    let mut app = app_with_agents(1);
+    let term = spawn_live_session("f3-forward");
+    app.terminal_agents.push(term);
+    app.reindex_sessions();
+    app.selected = app
+        .agents
+        .iter()
+        .position(|e| matches!(e, AgentEntry::Terminal(_)))
+        .expect("terminal entry");
+    app.focus = Focus::Agent;
+
+    assert!(
+        !handle_global_key(&mut app, KeyCode::F(3), KeyModifiers::NONE),
+        "F3 must not be claimed by the global handler"
+    );
+    handle_key(&mut app, KeyCode::F(3), KeyModifiers::NONE).unwrap();
+    assert!(matches!(app.focus, Focus::Agent));
+    app.terminal_agents[0].kill();
+}
+
+// ── Per-section wheel scrolling (interactive / terminal / groups) ──
+
+fn spawn_live_session(name: &str) -> crate::tui::agent::InteractiveAgent {
+    crate::tui::agent::InteractiveAgent::spawn_terminal(
+        "cat",
+        "/tmp",
+        80,
+        24,
+        Some(name),
+        &[],
+        ratatui::style::Color::White,
+    )
+    .expect("spawn test session")
+}
+
+/// Builds an App with `count` live interactive sessions, mirroring the
+/// order `refresh_agents` produces (background rows first, then sessions).
+fn app_with_live_sessions(count: usize) -> App {
+    let db = test_db();
+    let data_dir = tempdir().expect("create data dir");
+    let mut app = App::new(
+        Arc::clone(&db),
+        data_dir.path(),
+        &crate::domain::canopy_config::CanopyConfig::default(),
+    )
+    .expect("create app");
+    for i in 0..count {
+        app.interactive_agents
+            .push(spawn_live_session(&format!("live-{i}")));
+        app.agents.push(AgentEntry::Interactive(i));
+    }
+    app.sidebar_visible = true;
+    app.selected = 0;
+    app.focus = Focus::Preview;
+    app
+}
+
+fn kill_all_sessions(app: &mut App) {
+    for agent in app.interactive_agents.iter_mut() {
+        agent.kill();
+    }
+    for agent in app.terminal_agents.iter_mut() {
+        agent.kill();
+    }
+}
+
+fn wheel_at(column: u16, row: u16, down: bool, shift: bool) -> MouseEvent {
+    MouseEvent {
+        kind: if down {
+            MouseEventKind::ScrollDown
+        } else {
+            MouseEventKind::ScrollUp
+        },
+        column,
+        row,
+        modifiers: if shift {
+            KeyModifiers::SHIFT
+        } else {
+            KeyModifiers::NONE
+        },
+    }
+}
+
+#[test]
+fn wheel_over_interactive_scrolls_to_end_and_stops() {
+    let mut app = app_with_live_sessions(12);
+    // Inner height 19 shows 5 cards: ((19 - 3) / 4) + 1.
+    app.interactive_rect = Some(Rect::new(0, 1, 30, 19));
+    let selected = app.selected;
+
+    for _ in 0..30 {
+        assert!(handle_sidebar_mouse(&mut app, &wheel_at(5, 5, true, false)));
+    }
+    assert_eq!(
+        app.interactive_off,
+        12 - 5,
+        "wheel down stops at len - visible"
+    );
+    assert_eq!(
+        app.selected, selected,
+        "the wheel moves the view, never the cursor"
+    );
+    assert_eq!(app.terminal_off, 0);
+
+    for _ in 0..30 {
+        handle_sidebar_mouse(&mut app, &wheel_at(5, 5, false, false));
+    }
+    assert_eq!(app.interactive_off, 0);
+
+    kill_all_sessions(&mut app);
+}
+
+#[test]
+fn shift_wheel_over_interactive_scrolls_three_rows_per_notch() {
+    let mut app = app_with_live_sessions(12);
+    app.interactive_rect = Some(Rect::new(0, 1, 30, 19));
+
+    handle_sidebar_mouse(&mut app, &wheel_at(5, 5, true, true));
+    assert_eq!(app.interactive_off, 3);
+
+    handle_sidebar_mouse(&mut app, &wheel_at(5, 5, false, true));
+    assert_eq!(app.interactive_off, 0);
+
+    kill_all_sessions(&mut app);
+}
+
+#[test]
+fn wheel_over_terminal_scrolls_only_terminal_sessions() {
+    let mut app = app_with_live_sessions(2);
+    for i in 0..4 {
+        app.terminal_agents
+            .push(spawn_live_session(&format!("term-{i}")));
+        app.agents.push(AgentEntry::Terminal(i));
+    }
+    app.interactive_rect = Some(Rect::new(0, 1, 30, 19));
+    // Inner height 7 shows 2 cards: ((7 - 3) / 4) + 1.
+    app.terminal_rect = Some(Rect::new(0, 30, 30, 7));
+
+    for _ in 0..10 {
+        assert!(handle_sidebar_mouse(
+            &mut app,
+            &wheel_at(5, 31, true, false)
+        ));
+    }
+    assert_eq!(app.terminal_off, 4 - 2);
+    assert_eq!(app.interactive_off, 0, "other sections stay put");
+
+    kill_all_sessions(&mut app);
+}
+
+#[test]
+fn keyboard_past_visible_window_bumps_interactive_offset() {
+    let mut app = app_with_live_sessions(12);
+    // Inner height 19 shows 5 cards.
+    app.interactive_rect = Some(Rect::new(0, 1, 30, 19));
+
+    for _ in 0..6 {
+        app.select_next();
+    }
+    assert_eq!(app.selected, 6);
+    assert_eq!(
+        app.interactive_off, 2,
+        "row 5 slides the window to 1, row 6 to 2"
+    );
+
+    kill_all_sessions(&mut app);
+}
+
+#[test]
+fn closing_last_row_clamps_interactive_offset() {
+    let mut app = app_with_live_sessions(12);
+    app.interactive_rect = Some(Rect::new(0, 1, 30, 19));
+    app.interactive_off = 7;
+    app.selected = 11;
+
+    app.terminate_focused_session();
+
+    assert_eq!(app.interactive_agents.len(), 11);
+    assert_eq!(app.interactive_off, 11 - 5);
+
+    kill_all_sessions(&mut app);
+}
+
+#[test]
+fn wheel_outside_section_rects_keeps_legacy_behavior() {
+    let mut app = app_with_agents(20);
+    app.sidebar_visible_capacity = 8;
+    app.interactive_rect = Some(Rect::new(0, 1, 30, 3));
+
+    let consumed = handle_sidebar_mouse(&mut app, &wheel_at(5, 50, true, false));
+
+    assert!(consumed);
+    assert_eq!(app.sidebar_scroll_offset, 1);
+    assert_eq!(app.interactive_off, 0);
+    assert_eq!(app.terminal_off, 0);
 }

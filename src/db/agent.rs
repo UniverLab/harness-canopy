@@ -6,6 +6,14 @@ use crate::application::ports::AgentRepository;
 use crate::db::Database;
 use crate::domain::models::{Agent, AgentAction, Cli, CorruptAgent, Trigger};
 
+#[cfg(test)]
+static FAIL_LIST_AGENTS: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+#[cfg(test)]
+pub(crate) fn set_fail_list_agents(fail: bool) {
+    FAIL_LIST_AGENTS.store(fail, std::sync::atomic::Ordering::SeqCst);
+}
+
 const AGENT_COLUMNS: &str = "id, prompt, trigger_type, trigger_config, cli, model, effort, working_dir, \
                              enabled, enable_at, created_at, log_path, timeout_minutes, expires_at, last_run_at, \
                              last_run_ok, last_triggered_at, trigger_count, action, target_session_id, \
@@ -88,19 +96,33 @@ impl AgentRepository for Database {
     }
 
     fn list_agents(&self) -> Result<Vec<Agent>> {
+        #[cfg(test)]
+        if FAIL_LIST_AGENTS.load(std::sync::atomic::Ordering::SeqCst) {
+            anyhow::bail!("injected list_agents failure");
+        }
         self.list_agents_where("")
     }
 
     fn list_cron_agents(&self) -> Result<Vec<Agent>> {
-        self.list_agents_where("WHERE trigger_type = 'cron' AND enabled = 1")
+        // Migrated rows belong to their backing graph now: the graph trigger
+        // fires them, never this path.
+        self.list_agents_where(
+            "WHERE trigger_type = 'cron' AND enabled = 1 AND migrated_to_graph = 0",
+        )
     }
 
     fn list_watch_agents(&self) -> Result<Vec<Agent>> {
-        self.list_agents_where("WHERE trigger_type = 'watch' AND enabled = 1")
+        // Same ownership rule as `list_cron_agents`: migrated rows fire
+        // through their backing graph's watch trigger.
+        self.list_agents_where(
+            "WHERE trigger_type = 'watch' AND enabled = 1 AND migrated_to_graph = 0",
+        )
     }
 
     fn list_pending_enable_agents(&self) -> Result<Vec<Agent>> {
-        self.list_agents_where("WHERE enabled = 0 AND enable_at IS NOT NULL")
+        self.list_agents_where(
+            "WHERE enabled = 0 AND enable_at IS NOT NULL AND migrated_to_graph = 0",
+        )
     }
 
     fn delete_agent(&self, id: &str) -> Result<bool> {
@@ -273,7 +295,7 @@ impl Database {
     /// `trigger_config` (or other fields) fails to decode. Healthy agents are
     /// never affected; a corrupt row is simply absent here — callers that
     /// need visibility into corrupt rows use [`AgentRepository::list_corrupt_agents`].
-    fn list_agents_where(&self, where_clause: &str) -> Result<Vec<Agent>> {
+    pub(in crate::db) fn list_agents_where(&self, where_clause: &str) -> Result<Vec<Agent>> {
         let conn = self
             .conn
             .lock()

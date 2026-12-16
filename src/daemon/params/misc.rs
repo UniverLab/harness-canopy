@@ -1,39 +1,5 @@
 use super::*;
 
-// ── Seed Identity tool parameter types ─────────────────────────────
-
-#[derive(Debug, Serialize, Deserialize, schemars::JsonSchema)]
-pub struct EvolveIdentityParams {
-    /// New directives list (replaces existing).
-    pub new_directives: Option<Vec<String>>,
-    /// New traits map (updates existing keys).
-    pub new_traits: Option<std::collections::HashMap<String, String>>,
-}
-
-#[derive(Debug, Serialize, Deserialize, schemars::JsonSchema)]
-pub struct CreateSeedParams {
-    /// Unique display name (enforced case-insensitive across all seeds).
-    pub name: String,
-    /// Behavioral directives injected into prompts.
-    pub directives: Option<crate::domain::seeds::SeedDirectives>,
-    /// Personality/style traits.
-    pub traits: Option<crate::domain::seeds::SeedTraits>,
-}
-
-#[derive(Debug, Serialize, Deserialize, schemars::JsonSchema)]
-pub struct RemoveSeedParams {
-    /// Seed ID to remove.
-    pub seed_id: String,
-}
-
-// ── Dynamic skill store tool parameter types ──────────────────────────
-
-#[derive(Debug, Serialize, Deserialize, schemars::JsonSchema)]
-pub struct SkillGetParams {
-    /// Skill directory name, as reported by `skill` `list` (e.g. "code-review").
-    pub name: String,
-}
-
 // ── Ephemeral subagent tool parameter types ───────────────────────────
 
 #[derive(Debug, Serialize, Deserialize, schemars::JsonSchema)]
@@ -64,6 +30,12 @@ pub struct SubagentSpawnParams {
     /// Default false (async, today's behaviour).
     #[serde(default)]
     pub blocking: Option<bool>,
+    /// Notify this live interactive session (id or name) with a scheduled
+    /// prompt when a non-blocking subagent ends. Omitted from a live
+    /// interactive session defaults to that session; omitted from anywhere
+    /// else notifies nobody. Refused with `blocking: true`.
+    #[serde(default)]
+    pub notify_session: Option<String>,
 }
 
 #[derive(Debug, Serialize, Deserialize, schemars::JsonSchema)]

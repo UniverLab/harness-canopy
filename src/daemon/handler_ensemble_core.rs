@@ -8,7 +8,8 @@ use crate::daemon::handler_ensemble_add::{
 };
 use crate::daemon::handler_formatting::{build_id_result, internal_error};
 use crate::daemon::handler_validate::{
-    resolve_prefix_or_error, validate_edge_condition, validate_topology_mutation_allowed,
+    resolve_prefix_or_error, validate_edge_condition_with_route, validate_route_edge_target,
+    validate_topology_mutation_allowed,
 };
 use crate::daemon::helpers::{error_result, success_result};
 use crate::daemon::params::*;
@@ -25,7 +26,7 @@ pub(crate) use crate::daemon::handler_ensemble_plan::{
     EnsembleUnitSpec,
 };
 
-#[tool_router(router = tool_router_ensemble_core, vis = "pub(crate)")]
+#[tool_router(router = tool_router_ensemble_core, vis = "pub(crate)", allow_empty)]
 impl TaskTriggerHandler {
     pub(crate) async fn graph_add_ensemble_impl(
         &self,
@@ -39,12 +40,38 @@ impl TaskTriggerHandler {
         let plan = or_early_return!(resolve_ensemble_build_plan(
             &self.db, &params, &sources, &graphs, caps
         ));
-        let condition = match validate_edge_condition(params.condition.trim()) {
+        let wiring = or_early_return!(resolve_ensemble_wiring(&self.db, &params));
+        let condition = match validate_edge_condition_with_route(
+            params.condition.trim(),
+            params.route.as_deref(),
+        ) {
             Ok(c) => c,
             Err(e) => return Ok(error_result(&e)),
         };
-        let wiring = or_early_return!(resolve_ensemble_wiring(&self.db, &params));
+        if let Err(e) = validate_route_edge_target(&self.db, &wiring.from_node, &condition) {
+            return Ok(error_result(&e));
+        }
+        if let Err(e) = validate_topology_mutation_allowed(
+            &self.db,
+            wiring.spec_id.as_deref(),
+            wiring.graph_id.as_deref(),
+        ) {
+            return Ok(error_result(&e));
+        }
         let exits = exit_row_targets(&wiring.on_pass_target, &wiring.on_fail_target);
+        let commit_rights = params
+            .commit_rights
+            .or_else(|| ensemble_node_config.and_then(|config| config.commit_rights))
+            .unwrap_or(false);
+        let read_only = params
+            .read_only
+            .or_else(|| ensemble_node_config.and_then(|config| config.read_only))
+            .unwrap_or(false);
+        if commit_rights && read_only {
+            return Ok(error_result(
+                "Ensemble cannot set both 'read_only' and 'commit_rights' to true.",
+            ));
+        }
         let built = build_ensemble_unit(&EnsembleUnitSpec {
             spec_id: wiring.spec_id,
             graph_id: wiring.graph_id,
@@ -66,10 +93,8 @@ impl TaskTriggerHandler {
             infra_backoff_seconds: plan.timeouts.infra_backoff_seconds,
             start_position: wiring.start_position,
             kind: plan.kind,
-            commit_rights: params
-                .commit_rights
-                .or_else(|| ensemble_node_config.and_then(|config| config.commit_rights))
-                .unwrap_or(false),
+            commit_rights,
+            read_only,
             mutex: plan.timeouts.mutex,
         });
         let () = or_early_return!(check_ensemble_templates(

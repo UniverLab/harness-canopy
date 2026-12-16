@@ -70,7 +70,8 @@ const BASE_SCHEMA_BATCHES: &[&str] = &[
                 last_run_ok BOOLEAN,
                 last_triggered_at TEXT,
                 trigger_count INTEGER NOT NULL DEFAULT 0,
-                notify_on_success BOOLEAN NOT NULL DEFAULT 0
+                notify_on_success BOOLEAN NOT NULL DEFAULT 0,
+                migrated_to_graph BOOLEAN NOT NULL DEFAULT 0
             );
 
             CREATE TABLE IF NOT EXISTS runs (
@@ -271,7 +272,11 @@ const BASE_SCHEMA_BATCHES: &[&str] = &[
                 on_completed TEXT,
                 auto_continue_at INTEGER,
                 auto_continue_action TEXT,
-                hooks TEXT
+                hooks TEXT,
+                enabled INTEGER NOT NULL DEFAULT 1,
+                enable_at INTEGER,
+                expires_at INTEGER,
+                spec_review_mode TEXT NOT NULL DEFAULT 'inherit'
             );
 
             CREATE INDEX IF NOT EXISTS idx_graphs_workdir_created
@@ -282,6 +287,7 @@ const BASE_SCHEMA_BATCHES: &[&str] = &[
                 graph_id TEXT REFERENCES graphs(id) ON DELETE CASCADE,
                 name TEXT NOT NULL,
                 description TEXT,
+                intent TEXT,
                 position INTEGER NOT NULL,
                 parallelizable INTEGER NOT NULL DEFAULT 0,
                 status TEXT NOT NULL,
@@ -307,7 +313,9 @@ const BASE_SCHEMA_BATCHES: &[&str] = &[
                 -- free — millis make same-tick edits distinguishable where
                 -- seconds would tie. Legacy rows backfilled below hold
                 -- seconds-scale values and are always smaller.
-                updated_at INTEGER NOT NULL DEFAULT 0
+                updated_at INTEGER NOT NULL DEFAULT 0,
+                review_state TEXT NOT NULL DEFAULT 'approved',
+                review_findings TEXT, created_by_session TEXT, review_queue_id TEXT
             );
 
             CREATE UNIQUE INDEX IF NOT EXISTS idx_graph_specs_position
@@ -426,7 +434,7 @@ const BASE_SCHEMA_BATCHES: &[&str] = &[
                 infra_backoff_seconds INTEGER,
                 on_pass_to TEXT NOT NULL REFERENCES graph_nodes(id) ON DELETE RESTRICT,
                 on_fail_to TEXT REFERENCES graph_nodes(id) ON DELETE RESTRICT,
-                commit_rights INTEGER NOT NULL DEFAULT 0,
+                commit_rights INTEGER NOT NULL DEFAULT 0, read_only INTEGER NOT NULL DEFAULT 0,
                 created_at INTEGER NOT NULL,
                 mutex TEXT,
                 CHECK ((spec_id IS NULL) <> (graph_id IS NULL))
@@ -472,15 +480,7 @@ const BASE_SCHEMA_BATCHES: &[&str] = &[
             CREATE UNIQUE INDEX IF NOT EXISTS idx_queue_members_position
                 ON queue_members(queue_id, position);
 
-            CREATE TABLE IF NOT EXISTS seed_sessions (
-                session_id TEXT PRIMARY KEY,
-                seed_id TEXT NOT NULL,
-                bound_at TEXT NOT NULL,
-                FOREIGN KEY(session_id) REFERENCES interactive_sessions(id) ON DELETE CASCADE
-            );
-
-            CREATE INDEX IF NOT EXISTS idx_seed_sessions_seed
-                ON seed_sessions(seed_id);
+            CREATE TABLE IF NOT EXISTS spec_review_drains (session_id TEXT PRIMARY KEY, drained_at_ms INTEGER NOT NULL);
 
             CREATE TABLE IF NOT EXISTS scheduled_prompts (
                 id TEXT PRIMARY KEY,
@@ -615,8 +615,16 @@ const BASE_SCHEMA_BATCHES: &[&str] = &[
                 infra_retry_limit INTEGER,
                 infra_crash_max_seconds INTEGER,
                 infra_backoff_seconds INTEGER,
+                model_ref TEXT,
                 PRIMARY KEY (crew_id, position)
+            );
+            CREATE TABLE IF NOT EXISTS crew_models (
+                name TEXT PRIMARY KEY,
+                platform TEXT NOT NULL,
+                model TEXT,
+                updated_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ','now'))
             );",
+    schema::crew_includes::CREW_INCLUDES_SCHEMA,
     "
             -- CM49 import: entry sources of a crew-bound ensemble whose member
             -- nodes are not materialized yet (see
@@ -637,6 +645,12 @@ const BASE_SCHEMA_BATCHES: &[&str] = &[
     remote_devices::REMOTE_DEVICES_SCHEMA,
     // Trusted GitHub profiles and their session grants (remote guests).
     remote_trust::REMOTE_TRUST_SCHEMA,
+    // One-shot scheduled graph runs.
+    graph_scheduled_runs::GRAPH_SCHEDULED_RUNS_SCHEMA,
+    // Personal calendar events and per-project milestones.
+    calendar::CALENDAR_SCHEMA,
+    // Cached read-only external .ics feed items.
+    calendar_feeds::CALENDAR_FEEDS_SCHEMA,
 ];
 
 impl Database {
@@ -662,7 +676,10 @@ impl Database {
         Self::migrate_interactive_harness_column(&conn)?;
         Self::migrate_interactive_exit_detail_column(&conn)?;
         Self::migrate_agent_optin_columns(&conn)?;
+        Self::migrate_agent_migrated_to_graph_column(&conn)?;
         Self::migrate_graph_trigger_columns(&conn)?;
+        Self::migrate_graph_trigger_prompt_column(&conn)?;
+        Self::migrate_graph_spec_review_mode_column(&conn)?;
         Self::migrate_graph_schedule_columns(&conn)?;
         Self::migrate_spec_start_columns(&conn)?;
         Self::migrate_graph_specs_nullable_graph_id(&conn)?;
@@ -682,6 +699,7 @@ impl Database {
         Self::migrate_spec_commit_evidence_columns(&conn)?;
         Self::migrate_spec_cross_run_attempts_column(&conn)?;
         Self::migrate_spec_type_columns(&conn)?;
+        Self::migrate_strip_repeated_spec_prefix(&conn)?;
         Self::migrate_intelligence_touch_columns(&conn)?;
         Self::migrate_ensemble_execution_columns(&conn)?;
         Self::migrate_graph_run_output_tails(&conn)?;
@@ -695,15 +713,24 @@ impl Database {
         Self::migrate_spec_notes_table(&conn)?;
         Self::migrate_roster_entries_table(&conn)?;
         Self::migrate_crews_tables(&conn)?;
+        schema::crew_includes::migrate_crew_includes_table(&conn)?;
+        Self::migrate_crew_models(&conn)?;
         Self::migrate_remote_devices(&conn)?;
         Self::migrate_remote_trust(&conn)?;
         Self::migrate_agent_action_columns(&conn)?;
         Self::migrate_ensemble_mutex_column(&conn)?;
         Self::migrate_graph_events_mutex_kinds(&conn)?;
         Self::migrate_graph_events_pause_kinds(&conn)?;
+        Self::migrate_graph_events_ensemble_changed_kind(&conn)?;
+        Self::migrate_graph_events_approval_kinds(&conn)?;
         Self::migrate_drop_blueprint_tables(&conn)?;
         Self::migrate_sandbox_intelligence_attribution(&conn)?;
         Self::migrate_shelf_files(&conn)?;
+        Self::migrate_graph_enabled_columns(&conn)?;
+        Self::migrate_graph_scheduled_runs(&conn)?;
+        Self::migrate_calendar_tables(&conn)?;
+        Self::migrate_calendar_feeds(&conn)?;
+        Self::migrate_graph_ideas_table(&conn)?;
 
         Self::set_schema_version(&conn)?;
 
@@ -711,50 +738,25 @@ impl Database {
     }
 }
 
-#[derive(Debug, Clone)]
-#[allow(dead_code)]
-pub struct SubagentRunRecord {
-    pub id: String,
-    pub platform: String,
-    pub model: Option<String>,
-    pub prompt: String,
-    pub workdir: String,
-    pub mcp_surface: Option<String>,
-    pub status: String,
-    pub exit_code: Option<i32>,
-    pub stdout: Option<String>,
-    pub stderr: Option<String>,
-    pub started_at: String,
-    pub finished_at: Option<String>,
-    pub collected_at: Option<String>,
-    pub expires_at: String,
-}
-
-/// Parameters for [`Database::insert_subagent_run`]: bundled so the insert
-/// stays within the argument-count lint without changing the row it writes.
-#[derive(Debug, Clone, Copy)]
-pub struct NewSubagentRun<'a> {
-    pub id: &'a str,
-    pub platform: &'a str,
-    pub model: Option<&'a str>,
-    pub prompt: &'a str,
-    pub workdir: &'a str,
-    pub started_at: &'a str,
-    pub expires_at: &'a str,
-}
+pub use subagent_runs::{NewSubagentRun, SubagentCardInfo, SubagentRunRecord};
 
 pub mod achievements;
 pub mod activity_log;
 pub mod agent;
+pub mod agent_backing;
+pub mod calendar;
+pub mod calendar_feeds;
 pub mod clean;
 pub(crate) mod connection;
 pub mod crew_binding;
 pub mod crew_bindings;
 pub(crate) mod crew_member_config;
+pub mod crew_models;
 pub mod crews;
 pub mod ensembles;
 pub mod gamification;
 pub mod graph_crew;
+pub mod graph_scheduled_runs;
 pub mod graph_transfer;
 pub mod graphs;
 pub mod group;
@@ -768,25 +770,30 @@ pub mod project;
 pub mod queues;
 pub mod remote_devices;
 pub mod remote_trust;
+pub mod retention;
 pub(crate) mod roster_entries;
 pub mod run;
 pub mod sandbox;
+pub mod scheduled_prompt_provenance;
 pub mod scheduled_prompts;
 pub mod scheduled_prompts_agent;
 mod schema;
-pub mod seeds;
+mod schema_spec_review;
 pub mod session;
+mod session_conversation;
+pub mod session_finish;
 pub mod session_target;
 pub mod shelf;
+mod spec_intent_migration;
+mod spec_name_repair;
+mod spec_review_drains;
 pub mod state;
-mod subagent_runs;
+pub(crate) mod subagent_runs;
 pub mod sync;
 
 #[cfg(test)]
 pub use crate::application::ports::{AgentRepository, RunRepository, StateRepository};
-
 #[cfg(test)]
 mod agent_action_tests;
-
 #[cfg(test)]
 mod tests;

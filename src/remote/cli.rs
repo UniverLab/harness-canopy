@@ -13,9 +13,6 @@ use serde_json::json;
 use super::auth::{self, RemoteEndpoints};
 use super::devices::RemoteDevices;
 use super::hostkey::HostKey;
-use super::pairing::PairingState;
-use super::qr;
-use super::relay;
 use crate::db::Database;
 use crate::domain::canopy_config::CanopyConfig;
 
@@ -33,11 +30,19 @@ pub enum RemoteAction {
         json: bool,
     },
     /// Enable the relay connection (`[remote] enabled = true`).
-    On,
+    On {
+        /// Skip the `Type 'yes' to confirm` prompt (for scripts).
+        #[arg(long)]
+        yes: bool,
+    },
     /// Disable the relay connection (`[remote] enabled = false`).
     Off,
     /// Create a one-time pairing code, its link and a terminal QR code.
-    Pair,
+    Pair {
+        /// Skip the `Type 'yes' to confirm` prompt (for scripts).
+        #[arg(long)]
+        yes: bool,
+    },
     /// List paired browsers.
     Devices {
         /// Print the list as JSON.
@@ -48,6 +53,9 @@ pub enum RemoteAction {
     Revoke {
         /// Device id (first 16 hex chars of SHA-256 over the browser key).
         device_id: String,
+        /// Skip the `Type 'yes' to confirm` prompt (for scripts).
+        #[arg(long)]
+        yes: bool,
     },
     /// Disconnect a paired browser by device id, keeping the pairing.
     Disconnect {
@@ -82,11 +90,11 @@ pub async fn handle_remote_action(action: RemoteAction) -> Result<()> {
         RemoteAction::Login => handle_login().await,
         RemoteAction::Logout => handle_logout(),
         RemoteAction::Status { json } => handle_status(json),
-        RemoteAction::On => handle_switch(true),
-        RemoteAction::Off => handle_switch(false),
-        RemoteAction::Pair => handle_pair(),
+        RemoteAction::On { yes } => handle_switch(true, yes),
+        RemoteAction::Off => handle_switch(false, false),
+        RemoteAction::Pair { yes } => handle_pair(yes),
         RemoteAction::Devices { json } => handle_devices(json),
-        RemoteAction::Revoke { device_id } => handle_revoke(&device_id),
+        RemoteAction::Revoke { device_id, yes } => handle_revoke(&device_id, yes),
         RemoteAction::Disconnect { device_id } => handle_disconnect(&device_id),
         RemoteAction::Invite { login, days } => handle_invite(&login, days).await,
         RemoteAction::Invites { json } => handle_invites(json),
@@ -120,6 +128,7 @@ fn handle_logout() -> Result<()> {
     let data_dir = crate::ensure_data_dir()?;
     auth::logout(&data_dir)?;
     println!("Signed out of GitHub.");
+    println!("live connections close within a second while the daemon runs");
     Ok(())
 }
 
@@ -134,6 +143,12 @@ fn handle_status(json: bool) -> Result<()> {
     let db = open_db(&data_dir).ok();
     let mut status = auth::build_remote_status(&config, identity.as_ref(), db.as_ref());
     status.config_fault = crate::domain::config_cache::read_fault_message(&data_dir);
+    // The daemon's live phase when it answers; otherwise the local
+    // fallback already in `status.relay` (off, a rejected phase, or
+    // connecting). This is the state the pair guard checks.
+    if let Some(relay) = daemon_relay(crate::resolve_port(None)) {
+        status.relay = relay;
+    }
     if json {
         println!("{}", serde_json::to_string_pretty(&status)?);
         return Ok(());
@@ -144,6 +159,8 @@ fn handle_status(json: bool) -> Result<()> {
     }
     println!("enabled: {}", status.enabled);
     println!("relay_url: {}", status.relay_url);
+    println!("{}", stun_status_line(status.stun_fallback.as_deref()));
+    println!("relay: {}", status.relay);
     if let Some(at) = &status.last_reconnect {
         println!("last_reconnect: {at}");
     }
@@ -156,31 +173,106 @@ fn handle_status(json: bool) -> Result<()> {
     Ok(())
 }
 
-fn handle_switch(enabled: bool) -> Result<()> {
-    let data_dir = crate::ensure_data_dir()?;
-    crate::domain::settings::writer::write_keys(
-        &data_dir,
-        &[("remote.enabled", Some(toml_edit::Value::from(enabled)))],
+/// The `stun_fallback:` line `remote status` prints: the URL, or `none`
+/// when no fallback is configured.
+fn stun_status_line(stun_fallback: Option<&str>) -> String {
+    match stun_fallback {
+        Some(url) => format!("stun_fallback: {url}"),
+        None => "stun_fallback: none".to_string(),
+    }
+}
+
+/// `off` stays local (it only reduces access); `on` goes through the
+/// daemon's admin route so the human confirmation is on record.
+fn handle_switch(enabled: bool, yes: bool) -> Result<()> {
+    if !enabled {
+        let data_dir = crate::ensure_data_dir()?;
+        crate::domain::settings::writer::write_keys(
+            &data_dir,
+            &[("remote.enabled", Some(toml_edit::Value::from(false)))],
+        )?;
+        println!("remote: off");
+        return Ok(());
+    }
+    confirm_privileged(yes, "switch remote on")?;
+    let _ = admin_post(
+        &serde_json::json!({ "action": "set_enabled", "enabled": true, "confirm": true }),
     )?;
-    println!("remote: {}", if enabled { "on" } else { "off" });
+    println!("remote: on");
     Ok(())
 }
 
-fn handle_pair() -> Result<()> {
-    let data_dir = crate::ensure_data_dir()?;
-    let config = CanopyConfig::load(&data_dir);
-    let host = HostKey::load_or_create(&data_dir)?;
-    let state = PairingState::new(&data_dir);
-    let created = state.create(&host.host_id(), chrono::Utc::now().timestamp())?;
-    let link = relay::pair_link(&config.remote.relay_url, &created.code);
-    let expires = chrono::DateTime::<chrono::Utc>::from_timestamp(created.expires_at, 0)
+/// The relay phase from the running daemon's `remote status`, or `None`
+/// when the daemon is down or its answer is unreadable (the caller keeps
+/// the local fallback). A refused connection answers at once; only a
+/// half-open socket waits out the client's timeout.
+fn daemon_relay(port: u16) -> Option<String> {
+    let outcome = crate::tui::mcp_client::call_daemon_tool(
+        &port.to_string(),
+        "remote",
+        &serde_json::json!({ "action": "status" }),
+    )
+    .ok()?;
+    if outcome.is_error {
+        return None;
+    }
+    serde_json::from_str::<super::panel::RemoteView>(&outcome.text)
+        .ok()
+        .map(|view| view.relay)
+}
+
+/// POST one body to the daemon's admin route, mapping its refusal onto the
+/// CLI's error shape (message printed, non-zero exit).
+fn admin_post(body: &serde_json::Value) -> Result<serde_json::Value> {
+    super::admin_client::admin_remote_post(&crate::resolve_port(None).to_string(), body)
+        .map_err(anyhow::Error::msg)
+}
+
+fn handle_pair(yes: bool) -> Result<()> {
+    confirm_privileged(yes, "create a pairing code")?;
+    let body = admin_post(&serde_json::json!({ "action": "pair", "confirm": true }))?;
+    let pair: super::panel::PairView = serde_json::from_value(body).map_err(|error| {
+        anyhow::Error::msg(format!("daemon returned an unreadable pairing: {error}"))
+    })?;
+    let expires = chrono::DateTime::<chrono::Utc>::from_timestamp(pair.expires_at, 0)
         .map(|at| at.format("%Y-%m-%d %H:%M:%S UTC").to_string())
-        .unwrap_or_else(|| created.expires_at.to_string());
-    println!("Pairing code: {}", created.code);
-    println!("Link: {link}");
+        .unwrap_or_else(|| pair.expires_at.to_string());
+    println!("Pairing code: {}", pair.code);
+    println!("Link: {}", pair.link);
     println!("Expires: {expires}");
-    print!("{}", qr::render(&link)?);
+    print!("{}", pair.qr);
     Ok(())
+}
+
+/// Ask `Type 'yes' to confirm` on a terminal. With `--yes` there is no
+/// prompt; when stdin is not a terminal the command refuses without
+/// `--yes` (scripts must pass it).
+fn confirm_privileged(yes: bool, what: &str) -> Result<()> {
+    confirm_privileged_on(
+        yes,
+        what,
+        std::io::IsTerminal::is_terminal(&std::io::stdin()),
+    )
+}
+
+/// The testable gate: `terminal` stands in for stdin being a terminal.
+fn confirm_privileged_on(yes: bool, what: &str, terminal: bool) -> Result<()> {
+    if yes {
+        return Ok(());
+    }
+    if !terminal {
+        bail!("refusing to {what} without --yes: stdin is not a terminal");
+    }
+    use std::io::Write as _;
+    print!("Type 'yes' to confirm {what}: ");
+    std::io::stdout().flush()?;
+    let mut line = String::new();
+    std::io::stdin().read_line(&mut line)?;
+    if line.trim() == "yes" {
+        Ok(())
+    } else {
+        bail!("cancelled")
+    }
 }
 
 fn handle_devices(json_output: bool) -> Result<()> {
@@ -218,15 +310,21 @@ fn handle_devices(json_output: bool) -> Result<()> {
     Ok(())
 }
 
-fn handle_revoke(device_id: &str) -> Result<()> {
-    let data_dir = crate::ensure_data_dir()?;
-    let db = open_db(&data_dir)?;
-    // The daemon reads the queued id on its next tick and closes the
-    // device's live connection at once.
-    if !super::panel::revoke(&db, device_id)? {
-        bail!("no paired device with id {device_id}");
+fn handle_revoke(device_id: &str, yes: bool) -> Result<()> {
+    confirm_privileged(yes, &format!("revoke device {device_id}"))?;
+    let body = admin_post(
+        &serde_json::json!({ "action": "revoke", "device_id": device_id, "confirm": true }),
+    )?;
+    let revoked = body
+        .get("revoked")
+        .and_then(|revoked| revoked.as_str())
+        .unwrap_or(device_id);
+    println!("revoked {revoked}");
+    if body.get("closed").and_then(|closed| closed.as_u64()) == Some(1) {
+        println!("closed 1 live connection");
+    } else {
+        println!("no live connection");
     }
-    println!("revoked {device_id}");
     Ok(())
 }
 
@@ -295,7 +393,7 @@ async fn handle_invite(login: &str, days: i64) -> Result<()> {
     {
         println!(
             "Note: {login} holds no trust grant, so the host refuses the guest: add one from \
-             the TUI Remote tab (t) or with the remote tool's trust_add."
+             the TUI Remote tab (t)."
         );
     }
     Ok(())
@@ -345,10 +443,10 @@ fn handle_uninvite(target: &str) -> Result<()> {
     let data_dir = crate::ensure_data_dir()?;
     let db = open_db(&data_dir)?;
     let now = chrono::Utc::now().timestamp();
-    if let Some(canonical) = super::invite::normalize_code_input(target) {
-        let hash = super::invite::code_hash(&canonical);
+    if let Some(parsed) = super::invite::parse_code_input(target) {
+        let hash = super::invite::code_hash(&parsed.door);
         if db.revoke_invite(&hash)? {
-            println!("revoked invite {canonical}");
+            println!("revoked invite {}", parsed.door);
             return Ok(());
         }
         // A code-shaped login falls through to the login path below.
@@ -418,7 +516,13 @@ mod tests {
     fn on_off_pair_parse() {
         assert!(matches!(
             TestCli::try_parse_from(["test", "on"]).expect("on").action,
-            RemoteAction::On
+            RemoteAction::On { yes: false }
+        ));
+        assert!(matches!(
+            TestCli::try_parse_from(["test", "on", "--yes"])
+                .expect("on yes")
+                .action,
+            RemoteAction::On { yes: true }
         ));
         assert!(matches!(
             TestCli::try_parse_from(["test", "off"])
@@ -430,7 +534,13 @@ mod tests {
             TestCli::try_parse_from(["test", "pair"])
                 .expect("pair")
                 .action,
-            RemoteAction::Pair
+            RemoteAction::Pair { yes: false }
+        ));
+        assert!(matches!(
+            TestCli::try_parse_from(["test", "pair", "--yes"])
+                .expect("pair yes")
+                .action,
+            RemoteAction::Pair { yes: true }
         ));
     }
 
@@ -440,15 +550,48 @@ mod tests {
         assert!(matches!(cli.action, RemoteAction::Devices { json: true }));
         let cli = TestCli::try_parse_from(["test", "revoke", "bfcba2b742a807bb"]).expect("revoke");
         match cli.action {
-            RemoteAction::Revoke { device_id } => assert_eq!(device_id, "bfcba2b742a807bb"),
+            RemoteAction::Revoke { device_id, yes } => {
+                assert_eq!(device_id, "bfcba2b742a807bb");
+                assert!(!yes);
+            }
             _ => panic!("expected revoke"),
         }
+        let cli = TestCli::try_parse_from(["test", "revoke", "bfcba2b742a807bb", "--yes"])
+            .expect("revoke yes");
+        assert!(matches!(cli.action, RemoteAction::Revoke { yes: true, .. }));
         let cli = TestCli::try_parse_from(["test", "disconnect", "bfcba2b742a807bb"])
             .expect("disconnect");
         match cli.action {
             RemoteAction::Disconnect { device_id } => assert_eq!(device_id, "bfcba2b742a807bb"),
             _ => panic!("expected disconnect"),
         }
+    }
+
+    #[test]
+    fn status_stun_line_shows_the_url_or_none() {
+        assert_eq!(
+            stun_status_line(Some("stun:custom.example:3478")),
+            "stun_fallback: stun:custom.example:3478"
+        );
+        assert_eq!(stun_status_line(None), "stun_fallback: none");
+    }
+
+    #[test]
+    fn relay_falls_back_when_the_daemon_is_down() {
+        // Nothing listens here, so the connection is refused at once: the
+        // status keeps its local fallback instead of the live phase.
+        let port = crate::remote::admin_client::test_support::unused_port();
+        let port: u16 = port.parse().expect("port");
+        assert_eq!(daemon_relay(port), None);
+    }
+
+    #[test]
+    fn privileged_gate_refuses_without_yes_off_a_terminal() {
+        assert!(confirm_privileged_on(false, "switch remote on", false)
+            .expect_err("non-terminal stdin refuses without --yes")
+            .to_string()
+            .contains("--yes"));
+        assert!(confirm_privileged_on(true, "switch remote on", false).is_ok());
     }
 
     #[test]

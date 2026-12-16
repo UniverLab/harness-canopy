@@ -15,7 +15,9 @@ use std::collections::BTreeSet;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
-use crate::daemon::handler_nodes::validate_known_config_keys;
+use crate::daemon::handler_nodes::{
+    validate_known_config_keys, validate_read_only_commit_rights_conflict,
+};
 use crate::daemon::handler_templates::{check_node_templates, check_template_bindings};
 use crate::daemon::handler_validate::validate_node_mutex_config;
 use crate::domain::graph_transfer::{
@@ -23,11 +25,14 @@ use crate::domain::graph_transfer::{
     parse_export_document_value, validate_entry as validate_preset_entry, GraphExportDocument,
     GraphImportPlan, GRAPH_EXPORT_FORMAT_VERSION,
 };
-use crate::domain::graphs::GraphNodeKind;
+use crate::domain::graphs::{
+    resolve_router_axes, validate_router_axes_config, validate_structured_join_config,
+    validate_value_router_route_coverage, GraphNodeKind, RouterDecider, RouterFanout,
+};
 
 /// One validation failure: where in the document, and why.
 #[derive(Debug, Clone, Serialize)]
-struct Problem {
+pub(crate) struct Problem {
     path: String,
     message: String,
 }
@@ -106,6 +111,8 @@ fn validate_graph_document(value: &Value) -> Value {
 
     let mut problems = Vec::new();
     validate_graph_node_configs(&document, &mut problems);
+    validate_graph_value_router_edges(&document, &mut problems);
+    validate_deliver_edges(&document, &mut problems);
     validate_bundled_preset_entries(&document, &mut problems);
     validate_shared_presets(&document, &mut problems);
 
@@ -172,7 +179,90 @@ fn validate_graph_node_configs(document: &GraphExportDocument, problems: &mut Ve
             }
         }
         if let Err(message) = validate_node_mutex_config(&node.name, &node.config) {
-            problems.push(problem(path, message));
+            problems.push(problem(path.clone(), message));
+        }
+        if node.kind == GraphNodeKind::Router {
+            if let Err(message) = validate_router_axes_config(&node.config) {
+                problems.push(problem(path.clone(), message));
+            }
+        }
+        if node.kind == GraphNodeKind::Join {
+            if let Err(message) = validate_structured_join_config(&node.config) {
+                problems.push(problem(path, message));
+            }
+        }
+    }
+}
+
+/// Every router except the stochastic exclusive arm must wire each declared
+/// route to exactly one outgoing edge — same rule `graph_node` update and
+/// import apply. The stochastic exclusive arm keeps its at-least-one rule,
+/// enforced on live graphs.
+fn validate_graph_value_router_edges(document: &GraphExportDocument, problems: &mut Vec<Problem>) {
+    for (index, node) in document.nodes.iter().enumerate() {
+        if node.kind != GraphNodeKind::Router {
+            continue;
+        }
+        let Ok((decider, fanout)) = resolve_router_axes(&node.config) else {
+            // The config shape problem is reported by
+            // `validate_graph_node_configs`; no edges to pair with a config
+            // that cannot be parsed.
+            continue;
+        };
+        if decider == RouterDecider::Stochastic && fanout == RouterFanout::One {
+            continue;
+        }
+        let Ok(labels) = crate::domain::graphs::router_declared_route_labels(&node.config) else {
+            continue;
+        };
+        let routes: Vec<crate::domain::graphs::RouterRoute> = labels
+            .into_iter()
+            .map(|label| crate::domain::graphs::RouterRoute {
+                label,
+                description: String::new(),
+            })
+            .collect();
+        let coverage = validate_value_router_route_coverage(
+            &routes,
+            &node.name,
+            document
+                .edges
+                .iter()
+                .map(|edge| (edge.from_node.as_str(), edge.condition.route_label())),
+        );
+        if let Err(message) = coverage {
+            problems.push(problem(format!("nodes[{index}].config.routes"), message));
+        }
+    }
+}
+
+/// A deliver node routes exactly one step onward — the document must wire
+/// each one to exactly one outgoing edge carrying a verdict (`error` edges
+/// never do, so they do not count). The same invariant the shared graph
+/// validator enforces on live graphs (see
+/// `domain::validation`'s deliver rule, surfaced through the import plan
+/// below) — reported here at the node's own path.
+fn validate_deliver_edges(document: &GraphExportDocument, problems: &mut Vec<Problem>) {
+    for (index, node) in document.nodes.iter().enumerate() {
+        if node.kind != GraphNodeKind::Deliver {
+            continue;
+        }
+        let count = document
+            .edges
+            .iter()
+            .filter(|edge| {
+                edge.from_node == node.name
+                    && edge.condition != crate::domain::graphs::GraphEdgeCondition::Error
+            })
+            .count();
+        if count != 1 {
+            problems.push(problem(
+                format!("nodes[{index}]"),
+                format!(
+                    "Deliver node '{}' must have exactly one outgoing edge, got {}.",
+                    node.name, count
+                ),
+            ));
         }
     }
 }
@@ -446,18 +536,14 @@ fn validate_node_kind(raw: &str, problems: &mut Vec<Problem>) -> Option<GraphNod
             problems.push(problem(
                 "kind",
                 format!(
-                    "Node document has unknown kind '{raw}'. Expected one of: agent, check, gate, router, ensemble."
+                    "Node document has unknown kind '{raw}'. Expected one of: agent, check, gate, router, deliver, approval, join, ensemble."
                 ),
             ));
             None
         }
-        Some(GraphNodeKind::Join) => {
-            problems.push(problem(
-                "kind",
-                "Node document has kind 'join', which is engine-managed and can only be created via an ensemble — it can never be authored directly.",
-            ));
-            None
-        }
+        // A standalone `join` node document is a user-authored structured
+        // join; its config is validated by `validate_node_config` below.
+        Some(GraphNodeKind::Join) => Some(GraphNodeKind::Join),
         Some(kind) => Some(kind),
     }
 }
@@ -484,7 +570,11 @@ fn validate_ensemble_node_config(document: &NodeDocument, problems: &mut Vec<Pro
 
 /// The config must be an object with keys known for the kind, and must not
 /// carry harness bindings anywhere inside it — not even nested.
-fn validate_node_config(kind: GraphNodeKind, config: &Value, problems: &mut Vec<Problem>) {
+pub(crate) fn validate_node_config(
+    kind: GraphNodeKind,
+    config: &Value,
+    problems: &mut Vec<Problem>,
+) {
     let Some(map) = config.as_object() else {
         problems.push(problem(
             "config",
@@ -494,6 +584,26 @@ fn validate_node_config(kind: GraphNodeKind, config: &Value, problems: &mut Vec<
     };
     if let Err(message) = validate_known_config_keys(kind, map) {
         problems.push(problem("config", message));
+    }
+    if let Err(message) = validate_read_only_commit_rights_conflict(kind, map) {
+        problems.push(problem("config", message));
+    }
+    if kind == GraphNodeKind::Router {
+        if let Err(message) = validate_router_axes_config(config) {
+            problems.push(problem("config", message));
+        }
+    }
+    if kind == GraphNodeKind::Join {
+        if let Err(message) = validate_structured_join_config(config) {
+            problems.push(problem("config", message));
+        }
+    }
+    if kind == GraphNodeKind::Check {
+        if let Some(command) = config.get("command").and_then(Value::as_str) {
+            if let Some(message) = crate::graph_engine::quoted_marker_error(command) {
+                problems.push(problem("config", message));
+            }
+        }
     }
     collect_harness_key_problems(config, "config", problems);
 }
@@ -991,12 +1101,19 @@ mod tests {
     }
 
     #[test]
-    fn node_with_join_kind_reports_kind() {
+    fn node_with_join_kind_validates_structured_config() {
         let mut doc = valid_node();
         doc["kind"] = json!("join");
+        doc["config"] = json!({"policy": "quorum", "min_pass": 2});
         let report = validate_document_value(&doc);
+        assert_eq!(report["ok"], true, "{report}");
+
+        let mut bad = valid_node();
+        bad["kind"] = json!("join");
+        bad["config"] = json!({"policy": "quorum"});
+        let report = validate_document_value(&bad);
         assert_eq!(report["ok"], false);
-        assert_eq!(first_path(&report), "kind");
+        assert_eq!(first_path(&report), "config");
     }
 
     #[test]
@@ -1111,5 +1228,180 @@ mod tests {
             .map(|p| p["path"].as_str().expect("path"))
             .collect();
         assert_eq!(paths, vec!["name", "kind"]);
+    }
+
+    fn valid_deliver_graph() -> Value {
+        json!({
+            "format_version": 6,
+            "name": "news",
+            "nodes": [
+                {"name": "kick", "kind": "check", "position": 1,
+                 "config": {"command": "true"}},
+                {"name": "herald", "kind": "deliver", "position": 2,
+                 "config": {"target_session_name": "orch",
+                            "prompt_template": "news {{spec_name}}"}},
+                {"name": "done", "kind": "check", "position": 3,
+                 "config": {"command": "true"}},
+            ],
+            "edges": [
+                {"from_node": "kick", "to_node": "herald", "condition": "always"},
+                {"from_node": "herald", "to_node": "done", "condition": "always"},
+            ],
+            "ensembles": [],
+        })
+    }
+
+    #[test]
+    fn deliver_graph_validates_platformless_with_one_edge() {
+        let report = validate_document_value(&valid_deliver_graph());
+        assert_eq!(report["ok"], true);
+        assert_eq!(report["needs_harness"], json!([]));
+    }
+
+    #[test]
+    fn deliver_node_without_outgoing_edge_reports_node() {
+        let mut doc = valid_deliver_graph();
+        doc["edges"] = json!([
+            {"from_node": "kick", "to_node": "herald", "condition": "always"},
+        ]);
+        let report = validate_document_value(&doc);
+        assert_eq!(report["ok"], false);
+        assert_eq!(first_path(&report), "nodes[1]");
+        let message = report["problems"][0]["message"].as_str().expect("message");
+        assert!(
+            message.contains("exactly one outgoing edge"),
+            "got: {message}"
+        );
+    }
+
+    #[test]
+    fn deliver_node_with_two_outgoing_edges_reports_node() {
+        let mut doc = valid_deliver_graph();
+        doc["edges"] = json!([
+            {"from_node": "kick", "to_node": "herald", "condition": "always"},
+            {"from_node": "herald", "to_node": "done", "condition": "always"},
+            {"from_node": "herald", "to_node": "done", "condition": "fail"},
+        ]);
+        let report = validate_document_value(&doc);
+        assert_eq!(report["ok"], false);
+        assert_eq!(first_path(&report), "nodes[1]");
+        let message = report["problems"][0]["message"].as_str().expect("message");
+        assert!(
+            message.contains("exactly one outgoing edge"),
+            "got: {message}"
+        );
+    }
+
+    #[test]
+    fn deliver_node_with_unbindable_marker_reports_config() {
+        let mut doc = valid_deliver_graph();
+        doc["nodes"][1]["config"]["prompt_template"] = json!("news {{bogus}}");
+        let report = validate_document_value(&doc);
+        assert_eq!(report["ok"], false);
+        assert_eq!(first_path(&report), "nodes[1].config");
+    }
+
+    #[test]
+    fn deliver_node_with_harness_key_reports_config() {
+        let mut doc = valid_deliver_graph();
+        doc["nodes"][1]["config"]["platform"] = json!("claude");
+        let report = validate_document_value(&doc);
+        assert_eq!(report["ok"], false);
+        assert_eq!(first_path(&report), "nodes[1].config");
+    }
+
+    #[test]
+    fn deliver_document_round_trips_through_kind_string() {
+        let report = validate_document_value(&valid_deliver_graph());
+        assert_eq!(report["ok"], true);
+        let document =
+            crate::domain::graph_transfer::parse_export_document_value(&valid_deliver_graph())
+                .expect("valid deliver document parses");
+        let herald = document
+            .nodes
+            .iter()
+            .find(|node| node.name == "herald")
+            .expect("herald node");
+        assert_eq!(herald.kind, GraphNodeKind::Deliver);
+        let raw = serde_json::to_value(&document).expect("document serializes");
+        assert_eq!(raw["nodes"][1]["kind"], json!("deliver"));
+    }
+
+    fn valid_deliver_node() -> Value {
+        json!({
+            "format_version": 1,
+            "name": "herald",
+            "kind": "deliver",
+            "description": "Hands the news to the agent session.",
+            "config": {"target_session_name": "orch",
+                       "prompt_template": "news {{spec_name}}"},
+        })
+    }
+
+    #[test]
+    fn deliver_node_document_validates_with_kind() {
+        let report = validate_document_value(&valid_deliver_node());
+        assert_eq!(report["ok"], true);
+        assert_eq!(report["kind"], "node");
+        assert_eq!(report["node_kind"], "deliver");
+        assert_eq!(report["needs_harness"], json!([]));
+    }
+
+    fn valid_approval_graph() -> Value {
+        json!({
+            "format_version": 6,
+            "name": "deploy-gate",
+            "nodes": [
+                {"name": "dry-run", "kind": "check", "position": 1,
+                 "config": {"command": "true"}},
+                {"name": "human-gate", "kind": "approval", "position": 2,
+                 "config": {"prompt_template": "Approve {{spec_name}}?",
+                            "artifacts": ["dry-run.log"]}},
+                {"name": "publish", "kind": "check", "position": 3,
+                 "config": {"command": "true"}},
+            ],
+            "edges": [
+                {"from_node": "dry-run", "to_node": "human-gate", "condition": "always"},
+                {"from_node": "human-gate", "to_node": "publish", "condition": "pass"},
+            ],
+            "ensembles": [],
+        })
+    }
+
+    #[test]
+    fn approval_document_round_trips_through_kind_string() {
+        let report = validate_document_value(&valid_approval_graph());
+        assert_eq!(report["ok"], true, "{report}");
+        assert_eq!(report["needs_harness"], json!([]));
+        let document =
+            crate::domain::graph_transfer::parse_export_document_value(&valid_approval_graph())
+                .expect("valid approval document parses");
+        let gate = document
+            .nodes
+            .iter()
+            .find(|node| node.name == "human-gate")
+            .expect("human-gate node");
+        assert_eq!(gate.kind, GraphNodeKind::Approval);
+        let raw = serde_json::to_value(&document).expect("document serializes");
+        assert_eq!(raw["nodes"][1]["kind"], json!("approval"));
+    }
+
+    #[test]
+    fn approval_node_document_validates_with_kind() {
+        let doc = json!({
+            "format_version": 1,
+            "name": "human-gate",
+            "kind": "approval",
+            "description": "Pause for human review.",
+            "config": {
+                "prompt_template": "Approve {{spec_name}}?",
+                "artifacts": ["dry-run.log"]
+            },
+        });
+        let report = validate_document_value(&doc);
+        assert_eq!(report["ok"], true, "{report}");
+        assert_eq!(report["kind"], "node");
+        assert_eq!(report["node_kind"], "approval");
+        assert_eq!(report["needs_harness"], json!([]));
     }
 }

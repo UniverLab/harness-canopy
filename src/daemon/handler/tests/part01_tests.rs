@@ -383,6 +383,7 @@ fn validate_node_not_ensemble_owned_rejects_member_and_join_nodes() {
     let dir = tempdir().unwrap();
     let db = Database::new(&dir.path().join("test.db")).unwrap();
     db.insert_graph_spec(&GraphSpec {
+        intent: None,
         id: "spec-1".to_string(),
         graph_id: None,
         name: "spec-1".to_string(),
@@ -404,6 +405,9 @@ fn validate_node_not_ensemble_owned_rejects_member_and_join_nodes() {
         spec_type: None,
         spec_scope: None,
         spec_code: None,
+        review_state: crate::domain::graphs::SpecReviewState::Approved,
+        review_findings: None,
+        created_by_session: None,
     })
     .unwrap();
     let now = chrono::Utc::now();
@@ -506,6 +510,7 @@ fn validate_node_not_ensemble_owned_rejects_member_and_join_nodes() {
     let ensemble = Ensemble {
         mutex: Vec::new(),
         commit_rights: false,
+        read_only: false,
         id: "ens1".to_string(),
         spec_id: Some("spec-1".to_string()),
         graph_id: None,
@@ -714,6 +719,7 @@ fn graph_reset_blanket_preserves_admin_skipped_specs() {
     let (_dir, db, graph_id) = graph_reset_fixture(GraphStatus::Failed);
     // Administrative skip — must survive blanket reset.
     db.insert_graph_spec(&GraphSpec {
+        intent: None,
         id: "spec-admin-skipped".to_string(),
         graph_id: Some(graph_id.clone()),
         name: "admin-skipped".to_string(),
@@ -735,6 +741,9 @@ fn graph_reset_blanket_preserves_admin_skipped_specs() {
         spec_type: None,
         spec_scope: None,
         spec_code: None,
+        review_state: crate::domain::graphs::SpecReviewState::Approved,
+        review_findings: None,
+        created_by_session: None,
     })
     .unwrap();
     db.insert_graph_spec(&spec_with_status(
@@ -797,6 +806,7 @@ fn graph_reset_blanket_resets_engine_skipped_spec() {
 fn graph_reset_explicit_specs_resets_skipped_spec_and_clears_provenance() {
     let (_dir, db, graph_id) = graph_reset_fixture(GraphStatus::Failed);
     db.insert_graph_spec(&GraphSpec {
+        intent: None,
         id: "spec-admin-skipped".to_string(),
         graph_id: Some(graph_id.clone()),
         name: "admin-skipped".to_string(),
@@ -818,6 +828,9 @@ fn graph_reset_explicit_specs_resets_skipped_spec_and_clears_provenance() {
         spec_type: None,
         spec_scope: None,
         spec_code: None,
+        review_state: crate::domain::graphs::SpecReviewState::Approved,
+        review_findings: None,
+        created_by_session: None,
     })
     .unwrap();
 
@@ -848,6 +861,63 @@ fn graph_reset_explicit_specs_resets_skipped_spec_and_clears_provenance() {
         spec.completed_via_at.is_none(),
         "explicit reset must clear completed_via_at"
     );
+}
+
+/// A paused graph with an idea still `running` from an interrupted run must
+/// not resume the stale brief: `graph_control` ends the idea as `skipped`
+/// (with its live placeholder) and names it in the reply — on a blanket
+/// reset and on a specs-filtered one alike.
+#[test]
+fn graph_reset_ends_stranded_running_idea_and_names_it() {
+    use crate::domain::graphs::GraphIdeaStatus;
+    let (_dir, db, graph_id) = graph_reset_fixture(GraphStatus::Paused);
+    let idea = db
+        .insert_graph_idea(&graph_id, "stale brief", None)
+        .unwrap();
+    db.update_graph_idea_status(&idea.id, GraphIdeaStatus::Running, None, None, None)
+        .unwrap();
+    db.insert_graph_spec(&GraphSpec {
+        intent: None,
+        id: "placeholder-stranded".to_string(),
+        graph_id: Some(graph_id.clone()),
+        name: String::new(),
+        description: Some("stale brief".to_string()),
+        position: 0,
+        parallelizable: false,
+        status: GraphSpecStatus::Running,
+        started_at: None,
+        completed_at: None,
+        spec_start_head: None,
+        spec_start_dirty: None,
+        spec_end_dirty: None,
+        spec_end_dirty_paths: None,
+        spec_committed_head: None,
+        workdir: None,
+        completed_via: None,
+        completed_via_reason: None,
+        completed_via_at: None,
+        spec_type: None,
+        spec_scope: None,
+        spec_code: None,
+        review_state: crate::domain::graphs::SpecReviewState::Approved,
+        review_findings: None,
+        created_by_session: None,
+    })
+    .unwrap();
+
+    let result = perform_graph_reset(&db, &graph_id, None, false).unwrap();
+    assert!(!result.is_error.unwrap_or(false));
+    let text = format!("{:?}", result.content);
+    assert!(
+        text.contains(&format!("Ended running idea '{}' as skipped", idea.id)),
+        "{text}"
+    );
+    let row = db.get_graph_idea(&idea.id).unwrap().unwrap();
+    assert_eq!(row.status, GraphIdeaStatus::Skipped);
+    let spec = db.get_graph_spec("placeholder-stranded").unwrap().unwrap();
+    assert_eq!(spec.status, GraphSpecStatus::Skipped);
+    let lp = db.get_graph(&graph_id).unwrap().unwrap();
+    assert_eq!(lp.status, GraphStatus::Draft);
 }
 
 #[test]
@@ -882,10 +952,12 @@ fn graph_reset_queue_run_resets_pending_queue_members_and_reports_count() {
     let db = Database::new(&dir.path().join("test.db")).unwrap();
     let graph_id = "graph-queue-reset-test".to_string();
     db.insert_graph(&Graph {
+        trigger_prompt: None,
         archived: false,
         paused_by_reconciliation: false,
         allow_dirty_start: false,
         require_spec_type: false,
+        spec_review_mode: Default::default(),
         infra_node_id: None,
         id: graph_id.clone(),
         name: "Graph".to_string(),
@@ -901,10 +973,14 @@ fn graph_reset_queue_run_resets_pending_queue_members_and_reports_count() {
         auto_continue_action: None,
         active_run_queue_id: Some("queue-1".to_string()),
         hooks: std::collections::BTreeMap::new(),
+        enabled: true,
+        enable_at: None,
+        expires_at: None,
     })
     .unwrap();
 
     let standalone = |id: &str, position: i64, status: GraphSpecStatus| GraphSpec {
+        intent: None,
         id: id.to_string(),
         graph_id: None,
         name: id.to_string(),
@@ -926,6 +1002,9 @@ fn graph_reset_queue_run_resets_pending_queue_members_and_reports_count() {
         spec_type: None,
         spec_scope: None,
         spec_code: None,
+        review_state: crate::domain::graphs::SpecReviewState::Approved,
+        review_findings: None,
+        created_by_session: None,
     };
     db.insert_graph_spec(&standalone("queue-done", 1, GraphSpecStatus::Completed))
         .unwrap();
@@ -1360,8 +1439,17 @@ fn validate_node_config_agent_without_prompt_template_or_preset_is_still_valid()
 }
 
 #[test]
-fn unknown_config_keys_is_empty_for_join_regardless_of_content() {
-    let config = serde_json::json!({ "anything": "goes", "ensemble_id": "e1" });
-    let map = config.as_object().unwrap();
-    assert!(unknown_config_keys(GraphNodeKind::Join, map).is_empty());
+fn unknown_config_keys_for_join_only_allows_structured_fields() {
+    let valid = serde_json::json!({
+        "policy": "all",
+        "fail_fast": true,
+        "output": "collect",
+    });
+    assert!(unknown_config_keys(GraphNodeKind::Join, valid.as_object().unwrap()).is_empty());
+
+    let invalid = serde_json::json!({ "anything": "goes", "ensemble_id": "e1" });
+    assert_eq!(
+        unknown_config_keys(GraphNodeKind::Join, invalid.as_object().unwrap()),
+        vec!["anything".to_string(), "ensemble_id".to_string()]
+    );
 }

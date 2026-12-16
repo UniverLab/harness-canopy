@@ -12,6 +12,8 @@
 
 use crate::daemon::actions::{action_params, resource_action_object, ActionSpec, ToolSpec};
 use crate::daemon::handler::{OptionalExtension, TaskTriggerHandler};
+
+pub(crate) use crate::daemon::handler_resource_tables::{CONFIG, CREW};
 use crate::daemon::params::*;
 use crate::daemon::params_extract::Parameters;
 use axum::http::request::Parts;
@@ -62,12 +64,19 @@ pub(crate) static SPEC_EDIT: ToolSpec = ToolSpec {
         ActionSpec {
             name: "create",
             required: &["name", "description"],
-            optional: &["workdir", "spec_type", "spec_scope"],
+            optional: &["workdir", "spec_type", "spec_scope", "intent", "queue_id"],
         },
         ActionSpec {
             name: "update",
             required: &["spec_id"],
-            optional: &["name", "description", "workdir", "spec_type", "spec_scope"],
+            optional: &[
+                "name",
+                "description",
+                "workdir",
+                "spec_type",
+                "spec_scope",
+                "intent",
+            ],
         },
         ActionSpec {
             name: "delete",
@@ -77,6 +86,11 @@ pub(crate) static SPEC_EDIT: ToolSpec = ToolSpec {
         ActionSpec {
             name: "set_status",
             required: &["spec_id", "status", "reason"],
+            optional: &[],
+        },
+        ActionSpec {
+            name: "approve_review",
+            required: &["spec_id", "reason"],
             optional: &[],
         },
         ActionSpec {
@@ -279,74 +293,6 @@ pub(crate) static HARNESS: ToolSpec = ToolSpec {
     ],
 };
 
-pub(crate) static CONFIG: ToolSpec = ToolSpec {
-    name: "config",
-    actions: &[
-        ActionSpec {
-            name: "get",
-            required: &["key"],
-            optional: &[],
-        },
-        ActionSpec {
-            name: "list",
-            required: &[],
-            optional: &["group"],
-        },
-        ActionSpec {
-            name: "set",
-            required: &["key", "value"],
-            optional: &[],
-        },
-        ActionSpec {
-            name: "reset",
-            required: &["key"],
-            optional: &[],
-        },
-    ],
-};
-
-pub(crate) static CREW: ToolSpec = ToolSpec {
-    name: "crew",
-    actions: &[
-        ActionSpec {
-            name: "list",
-            required: &[],
-            optional: &[],
-        },
-        ActionSpec {
-            name: "get",
-            required: &["name"],
-            optional: &[],
-        },
-        ActionSpec {
-            name: "create",
-            required: &["name"],
-            optional: &["description", "members", "from_ensemble"],
-        },
-        ActionSpec {
-            name: "update",
-            required: &["name"],
-            optional: &["members", "description", "rename"],
-        },
-        ActionSpec {
-            name: "delete",
-            required: &["name"],
-            optional: &[],
-        },
-        ActionSpec {
-            name: "assignments",
-            required: &[],
-            optional: &[
-                "graph_id",
-                "platform",
-                "model",
-                "include_archived",
-                "group_by",
-            ],
-        },
-    ],
-};
-
 // ── Typed input schemas, one newtype per tool (FR1) ─────────────────
 
 resource_action_object!(
@@ -368,6 +314,7 @@ resource_action_object!(
         ("update", SpecUpdateParams),
         ("delete", SpecDeleteParams),
         ("set_status", SpecSetStatusParams),
+        ("approve_review", SpecApproveReviewParams),
         ("note_write", SpecNoteWriteParams),
     ]
 );
@@ -439,6 +386,8 @@ resource_action_object!(
         ("create", CrewCreateParams),
         ("update", CrewUpdateParams),
         ("delete", CrewDeleteParams),
+        ("model_set", CrewModelSetParams),
+        ("model_delete", CrewModelDeleteParams),
         ("assignments", GraphCrewParams),
     ]
 );
@@ -463,11 +412,12 @@ impl TaskTriggerHandler {
         let mut params = params.into_value();
         SpecObject::coerce(&mut params);
         let action = SPEC.validate(&params)?;
+        let spec = SPEC.action(action).expect("validated action");
         match action {
-            "list" => self.spec_list_impl(action_params(&params)?).await,
-            "get" => self.spec_get_impl(action_params(&params)?).await,
-            "section" => self.spec_section_impl(action_params(&params)?).await,
-            "notes" => self.spec_notes_impl(action_params(&params)?).await,
+            "list" => self.spec_list_impl(action_params(&params, spec)?).await,
+            "get" => self.spec_get_impl(action_params(&params, spec)?).await,
+            "section" => self.spec_section_impl(action_params(&params, spec)?).await,
+            "notes" => self.spec_notes_impl(action_params(&params, spec)?).await,
             _ => unreachable!("validated action"),
         }
     }
@@ -476,29 +426,46 @@ impl TaskTriggerHandler {
         name = "spec_edit",
         description = "Create, change, delete, and administratively transition specs, and write spec notes. Pass `action` plus the parameters listed for it. \
         Actions (required params; optional params): \
-        `create` (required: name, description; optional: workdir, spec_type, spec_scope) — create a standalone spec. \
-        `update` (required: spec_id; optional: name, description, workdir, spec_type, spec_scope) — update a spec's name, description, and/or workdir tag. \
+        `create` (required: name, description; optional: workdir, spec_type, spec_scope, intent, queue_id) — create a standalone spec. `intent` is a short (max 500 characters) human-approved sentence of what the spec must achieve. `queue_id` auto-enqueues the spec into that queue: immediately while spec review is inactive, or once its review is `approved` while active. \
+        `update` (required: spec_id; optional: name, description, workdir, spec_type, spec_scope, intent) — update a spec's name, description, workdir tag, and/or intent. \
+        While spec review is active (`spec_review.enabled` on with a `crew` or `platform` configured), create and update refuse a spec whose intent is empty; while it is inactive, intent stays optional. \
         `delete` (required: spec_id; optional: none) — delete a standalone spec; refused while it is bound to a graph. \
         `set_status` (required: spec_id, status, reason; optional: none) — administratively complete, skip, or reopen a standalone spec. \
-        `note_write` (required: body; optional: run_id, spec_id) — write or replace the caller's note; pass exactly one of run_id (your note) or spec_id (the operator note)."
+        `approve_review` (required: spec_id, reason; optional: none) — operator override: approve a spec whose review is open, rejected or errored, recording the reason as the finding `approved by operator: <reason>`; the spec is enqueued into its pending queue_id like a normal approval. Refused for node sessions. \
+        `note_write` (required: body; optional: run_id, spec_id) — write or replace the caller's note; pass exactly one of run_id (your note) or spec_id (the operator note). `spec_id` is for the operator; a node agent must pass `run_id`."
     )]
     pub(crate) async fn spec_edit(
         &self,
         Parameters(params): Parameters<SpecEditObject>,
+        OptionalExtension(parts): OptionalExtension<Parts>,
     ) -> Result<CallToolResult, McpError> {
         let mut params = params.into_value();
         SpecEditObject::coerce(&mut params);
         let action = SPEC_EDIT.validate(&params)?;
+        let spec = SPEC_EDIT.action(action).expect("validated action");
         match action {
-            "create" => self.spec_edit_create_impl(action_params(&params)?).await,
-            "update" => self.spec_edit_update_impl(action_params(&params)?).await,
-            "delete" => self.spec_edit_delete_impl(action_params(&params)?).await,
+            "create" => {
+                self.spec_edit_create_impl(action_params(&params, spec)?, parts.as_ref())
+                    .await
+            }
+            "update" => {
+                self.spec_edit_update_impl(action_params(&params, spec)?, parts.as_ref())
+                    .await
+            }
+            "delete" => {
+                self.spec_edit_delete_impl(action_params(&params, spec)?)
+                    .await
+            }
             "set_status" => {
-                self.spec_edit_set_status_impl(action_params(&params)?)
+                self.spec_edit_set_status_impl(action_params(&params, spec)?)
+                    .await
+            }
+            "approve_review" => {
+                self.spec_edit_approve_review_impl(action_params(&params, spec)?, parts.as_ref())
                     .await
             }
             "note_write" => {
-                self.spec_edit_note_write_impl(action_params(&params)?)
+                self.spec_edit_note_write_impl(action_params(&params, spec)?, parts.as_ref())
                     .await
             }
             _ => unreachable!("validated action"),
@@ -523,13 +490,23 @@ impl TaskTriggerHandler {
         let mut params = params.into_value();
         QueueObject::coerce(&mut params);
         let action = QUEUE.validate(&params)?;
+        let spec = QUEUE.action(action).expect("validated action");
         match action {
-            "create" => self.queue_create_impl(action_params(&params)?).await,
-            "list" => self.queue_list_impl(action_params(&params)?).await,
-            "add_spec" => self.queue_add_spec_impl(action_params(&params)?).await,
-            "remove_spec" => self.queue_remove_spec_impl(action_params(&params)?).await,
-            "reorder" => self.queue_reorder_impl(action_params(&params)?).await,
-            "set_group" => self.queue_set_group_impl(action_params(&params)?).await,
+            "create" => self.queue_create_impl(action_params(&params, spec)?).await,
+            "list" => self.queue_list_impl(action_params(&params, spec)?).await,
+            "add_spec" => {
+                self.queue_add_spec_impl(action_params(&params, spec)?)
+                    .await
+            }
+            "remove_spec" => {
+                self.queue_remove_spec_impl(action_params(&params, spec)?)
+                    .await
+            }
+            "reorder" => self.queue_reorder_impl(action_params(&params, spec)?).await,
+            "set_group" => {
+                self.queue_set_group_impl(action_params(&params, spec)?)
+                    .await
+            }
             _ => unreachable!("validated action"),
         }
     }
@@ -550,10 +527,11 @@ impl TaskTriggerHandler {
         let mut params = params.into_value();
         AgentObject::coerce(&mut params);
         let action = AGENT.validate(&params)?;
+        let spec = AGENT.action(action).expect("validated action");
         match action {
             "list" => self.agent_list_impl().await,
-            "get" => self.agent_get_impl(action_params(&params)?).await,
-            "logs" => self.agent_logs_impl(action_params(&params)?).await,
+            "get" => self.agent_get_impl(action_params(&params, spec)?).await,
+            "logs" => self.agent_logs_impl(action_params(&params, spec)?).await,
             "status" => self.agent_status_impl().await,
             _ => unreachable!("validated action"),
         }
@@ -581,24 +559,40 @@ impl TaskTriggerHandler {
         let mut params = params.into_value();
         AgentEditObject::coerce(&mut params);
         let action = AGENT_EDIT.validate(&params)?;
+        let spec = AGENT_EDIT.action(action).expect("validated action");
         match action {
             "add" => {
-                self.agent_edit_add_impl(action_params(&params)?, parts.as_ref())
+                self.agent_edit_add_impl(action_params(&params, spec)?, parts.as_ref())
                     .await
             }
             "watch" => {
-                self.agent_edit_watch_impl(action_params(&params)?, parts.as_ref())
+                self.agent_edit_watch_impl(action_params(&params, spec)?, parts.as_ref())
                     .await
             }
             "update" => {
-                self.agent_edit_update_impl(action_params(&params)?, parts.as_ref())
+                self.agent_edit_update_impl(action_params(&params, spec)?, parts.as_ref())
                     .await
             }
-            "remove" => self.agent_edit_remove_impl(action_params(&params)?).await,
-            "enable" => self.agent_edit_enable_impl(action_params(&params)?).await,
-            "disable" => self.agent_edit_disable_impl(action_params(&params)?).await,
-            "schedule" => self.agent_edit_schedule_impl(action_params(&params)?).await,
-            "run" => self.agent_edit_run_impl(action_params(&params)?).await,
+            "remove" => {
+                self.agent_edit_remove_impl(action_params(&params, spec)?)
+                    .await
+            }
+            "enable" => {
+                self.agent_edit_enable_impl(action_params(&params, spec)?)
+                    .await
+            }
+            "disable" => {
+                self.agent_edit_disable_impl(action_params(&params, spec)?)
+                    .await
+            }
+            "schedule" => {
+                self.agent_edit_schedule_impl(action_params(&params, spec)?)
+                    .await
+            }
+            "run" => {
+                self.agent_edit_run_impl(action_params(&params, spec)?)
+                    .await
+            }
             _ => unreachable!("validated action"),
         }
     }
@@ -623,22 +617,32 @@ impl TaskTriggerHandler {
         let mut params = params.into_value();
         HarnessObject::coerce(&mut params);
         let action = HARNESS.validate(&params)?;
+        let spec = HARNESS.action(action).expect("validated action");
         match action {
-            "models" => self.harness_models_impl(action_params(&params)?).await,
-            "probe" => self.harness_probe_impl(action_params(&params)?).await,
+            "models" => {
+                self.harness_models_impl(action_params(&params, spec)?)
+                    .await
+            }
+            "probe" => self.harness_probe_impl(action_params(&params, spec)?).await,
             "probe_recent" => {
-                self.harness_probe_recent_impl(action_params(&params)?)
+                self.harness_probe_recent_impl(action_params(&params, spec)?)
                     .await
             }
             "refresh_registry" => self.harness_refresh_registry_impl().await,
-            "roster_list" => self.harness_roster_list_impl(action_params(&params)?).await,
-            "roster_set" => self.harness_roster_set_impl(action_params(&params)?).await,
+            "roster_list" => {
+                self.harness_roster_list_impl(action_params(&params, spec)?)
+                    .await
+            }
+            "roster_set" => {
+                self.harness_roster_set_impl(action_params(&params, spec)?)
+                    .await
+            }
             "roster_clear" => {
-                self.harness_roster_clear_impl(action_params(&params)?)
+                self.harness_roster_clear_impl(action_params(&params, spec)?)
                     .await
             }
             "roster_check" => {
-                self.harness_roster_check_impl(action_params(&params)?)
+                self.harness_roster_check_impl(action_params(&params, spec)?)
                     .await
             }
             _ => unreachable!("validated action"),
@@ -652,7 +656,8 @@ impl TaskTriggerHandler {
         `get` (required: key; optional: none) — read one setting by its dotted key. \
         `list` (required: none; optional: group) — list every setting with its group, kind, default, effective value, source, apply mode and status. \
         `set` (required: key, value; optional: none) — change one setting; validated against its type and range first, and nothing is written if it is refused. \
-        `reset` (required: key; optional: none) — reset one setting to its registry default."
+        `reset` (required: key; optional: none) — reset one setting to its registry default. \
+        The built-in adversarial spec review is configured here through spec_review.enabled (bool, default true), spec_review.crew, spec_review.platform, spec_review.model and spec_review.max_parallel (1-8, default 2), spec_review.timeout_seconds (30-1800, default 300); the review only runs while a reviewer (crew or platform) is configured, and enabling it requires a crew that exists or a platform from the platform registry whose platform/model pair is available in the roster."
     )]
     pub(crate) async fn config(
         &self,
@@ -661,11 +666,12 @@ impl TaskTriggerHandler {
         let mut params = params.into_value();
         ConfigObject::coerce(&mut params);
         let action = CONFIG.validate(&params)?;
+        let spec = CONFIG.action(action).expect("validated action");
         match action {
-            "get" => self.config_get_impl(action_params(&params)?).await,
-            "list" => self.config_list_impl(action_params(&params)?).await,
-            "set" => self.config_set_impl(action_params(&params)?).await,
-            "reset" => self.config_reset_impl(action_params(&params)?).await,
+            "get" => self.config_get_impl(action_params(&params, spec)?).await,
+            "list" => self.config_list_impl(action_params(&params, spec)?).await,
+            "set" => self.config_set_impl(action_params(&params, spec)?).await,
+            "reset" => self.config_reset_impl(action_params(&params, spec)?).await,
             _ => unreachable!("validated action"),
         }
     }
@@ -674,12 +680,15 @@ impl TaskTriggerHandler {
         name = "crew",
         description = "Manage crews and read every graph's harness/model assignments. Pass `action` plus the parameters listed for it. \
         Actions (required params; optional params): \
-        `list` (required: none; optional: none) — list every crew with its version, ordered members and binding counts. \
-        `get` (required: name; optional: none) — show one crew and every binding of it. \
-        `create` (required: name; optional: description, members, from_ensemble) — create a crew from an ordered member list or by seeding from an ensemble; pass exactly one of members or from_ensemble. \
-        `update` (required: name; optional: members, description, rename) — replace the member list, set the description, and/or rename. \
-        `delete` (required: name; optional: none) — delete a crew; refused while anything still binds it. \
-        `assignments` (required: none; optional: graph_id, platform, model, include_archived, group_by) — every graph's harness/model assignments, without prompt text; group_by \"pair\" summarises per platform/model pair."
+        `list` (required: none; optional: none) — list every crew with its version, effective members (each with `from`), own members, includes and binding counts. \
+        `get` (required: name; optional: none) — show one crew (effective members with `from`, own members, includes) and every binding of it. \
+        `create` (required: name; optional: description, members, from_ensemble, includes) — create a crew from an ordered member list, by seeding from an ensemble, or by including other crews; pass exactly one of members, from_ensemble or includes alone, or members plus includes. \
+        `update` (required: name; optional: members, description, rename, includes) — replace the member list, the include list, the description, and/or rename. \
+        `delete` (required: name; optional: none) — delete a crew; refused while anything still binds it or another crew includes it. \
+        `model_set` (required: name, platform; optional: model) — create or replace a named model entry; rewrites every tracking member and bumps each touched crew once. \
+        `model_list` (required: none; optional: none) — list every entry with the crews referencing it. \
+        `model_delete` (required: name; optional: none) — delete an entry; refused while any crew references it. \
+        `assignments` (required: none; optional: graph_id, platform, model, include_archived, group_by, unbound) — every graph's harness/model assignments, without prompt text; group_by \"pair\" summarises per platform/model pair; unbound: only the agent nodes, ensemble members and hooks that carry a literal platform/model instead of a crew. `crew_pending` marks an ensemble that applies a newer crew version at its next dispatch."
     )]
     pub(crate) async fn crew(
         &self,
@@ -688,13 +697,26 @@ impl TaskTriggerHandler {
         let mut params = params.into_value();
         CrewObject::coerce(&mut params);
         let action = CREW.validate(&params)?;
+        let spec = CREW.action(action).expect("validated action");
         match action {
             "list" => self.crew_list_impl().await,
-            "get" => self.crew_get_impl(action_params(&params)?).await,
-            "create" => self.crew_create_impl(action_params(&params)?).await,
-            "update" => self.crew_update_impl(action_params(&params)?).await,
-            "delete" => self.crew_delete_impl(action_params(&params)?).await,
-            "assignments" => self.crew_assignments_impl(action_params(&params)?).await,
+            "get" => self.crew_get_impl(action_params(&params, spec)?).await,
+            "create" => self.crew_create_impl(action_params(&params, spec)?).await,
+            "update" => self.crew_update_impl(action_params(&params, spec)?).await,
+            "delete" => self.crew_delete_impl(action_params(&params, spec)?).await,
+            "model_set" => {
+                self.crew_model_set_impl(action_params(&params, spec)?)
+                    .await
+            }
+            "model_list" => self.crew_model_list_impl().await,
+            "model_delete" => {
+                self.crew_model_delete_impl(action_params(&params, spec)?)
+                    .await
+            }
+            "assignments" => {
+                self.crew_assignments_impl(action_params(&params, spec)?)
+                    .await
+            }
             _ => unreachable!("validated action"),
         }
     }

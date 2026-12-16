@@ -193,6 +193,7 @@ mod tests {
 
         let db = test_db();
         db.insert_graph(&crate::domain::graphs::Graph {
+            trigger_prompt: None,
             archived: false,
             paused_by_reconciliation: false,
             allow_dirty_start: false,
@@ -212,6 +213,10 @@ mod tests {
             active_run_queue_id: None,
             hooks: std::collections::BTreeMap::new(),
             require_spec_type: false,
+            spec_review_mode: Default::default(),
+            enabled: true,
+            enable_at: None,
+            expires_at: None,
         })
         .unwrap();
         let now_ts = chrono::Utc::now();
@@ -250,6 +255,7 @@ mod tests {
         let ensemble = Ensemble {
             mutex: Vec::new(),
             commit_rights: false,
+            read_only: false,
             id: "ens-dead".to_string(),
             spec_id: None,
             graph_id: Some("g1".to_string()),
@@ -300,6 +306,7 @@ mod tests {
         // through the same roster filter as the graph-level one, so a
         // roster that would stop it must count toward `would_fail` too.
         db.insert_graph_spec(&crate::domain::graphs::GraphSpec {
+            intent: None,
             id: "spec-1".to_string(),
             graph_id: Some("g1".to_string()),
             name: "Spec One".to_string(),
@@ -321,11 +328,15 @@ mod tests {
             spec_code: None,
             spec_scope: None,
             spec_type: None,
+            review_state: crate::domain::graphs::SpecReviewState::Approved,
+            review_findings: None,
+            created_by_session: None,
         })
         .unwrap();
         let spec_ensemble = Ensemble {
             mutex: Vec::new(),
             commit_rights: false,
+            read_only: false,
             id: "ens-spec".to_string(),
             spec_id: Some("spec-1".to_string()),
             graph_id: None,

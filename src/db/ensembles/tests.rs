@@ -1,17 +1,16 @@
 //! `tests` tests (split from `src/db/ensembles/mod.rs`, pure move).
 use super::*;
 use crate::domain::graphs::{GraphNodeKind, GraphSpec, GraphSpecStatus};
-use tempfile::{tempdir, NamedTempFile};
+use tempfile::tempdir;
 
 fn test_db() -> Database {
-    let tmp = NamedTempFile::new().expect("create temp file");
-    let path = tmp.path().to_path_buf();
-    std::mem::forget(tmp);
+    let path = crate::test_support::temp_db_path();
     Database::new(&path).expect("create test db")
 }
 
 fn insert_spec(db: &Database, id: &str) {
     db.insert_graph_spec(&GraphSpec {
+        intent: None,
         id: id.to_string(),
         graph_id: None,
         name: id.to_string(),
@@ -33,6 +32,9 @@ fn insert_spec(db: &Database, id: &str) {
         spec_code: None,
         spec_scope: None,
         spec_type: None,
+        review_state: crate::domain::graphs::SpecReviewState::Approved,
+        review_findings: None,
+        created_by_session: None,
     })
     .unwrap();
 }
@@ -132,6 +134,7 @@ fn insert_cb52_ensemble(db: &Database) {
     let ensemble = Ensemble {
         mutex: Vec::new(),
         commit_rights: false,
+        read_only: false,
         id: "ens1".to_string(),
         spec_id: Some("spec-1".to_string()),
         graph_id: None,

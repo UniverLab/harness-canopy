@@ -31,11 +31,10 @@ fn sidebar_brain_reaches_the_right_edge_of_its_area() {
     use ratatui::backend::TestBackend;
     use ratatui::Terminal;
 
-    let tmp = tempfile::NamedTempFile::new().unwrap();
-    let path = tmp.path().to_path_buf();
-    std::mem::forget(tmp);
+    let path = crate::test_support::temp_db_path();
     let db = Arc::new(Database::new(&path).unwrap());
     db.insert_graph(&Graph {
+        trigger_prompt: None,
         archived: false,
         paused_by_reconciliation: false,
         allow_dirty_start: false,
@@ -55,6 +54,10 @@ fn sidebar_brain_reaches_the_right_edge_of_its_area() {
         active_run_queue_id: None,
         hooks: std::collections::BTreeMap::new(),
         require_spec_type: false,
+        spec_review_mode: Default::default(),
+        enabled: true,
+        enable_at: None,
+        expires_at: None,
     })
     .unwrap();
     let data_dir = tempfile::tempdir().unwrap();
@@ -115,9 +118,7 @@ fn sidebar_has_tab_to_list_gap() {
     use ratatui::backend::TestBackend;
     use ratatui::Terminal;
 
-    let tmp = tempfile::NamedTempFile::new().unwrap();
-    let path = tmp.path().to_path_buf();
-    std::mem::forget(tmp);
+    let path = crate::test_support::temp_db_path();
     let db = Arc::new(Database::new(&path).unwrap());
     let data_dir = tempfile::tempdir().unwrap();
     let mut app = App::new(
@@ -149,9 +150,7 @@ fn sidebar_has_gaps_between_all_sections() {
     use ratatui::backend::TestBackend;
     use ratatui::Terminal;
 
-    let tmp = tempfile::NamedTempFile::new().unwrap();
-    let path = tmp.path().to_path_buf();
-    std::mem::forget(tmp);
+    let path = crate::test_support::temp_db_path();
     let db = Arc::new(Database::new(&path).unwrap());
     let data_dir = tempfile::tempdir().unwrap();
     let mut app = App::new(
@@ -203,9 +202,8 @@ fn sidebar_has_gaps_between_all_sections() {
     assert!((0..buffer.area.width)
         .all(|x| { buffer[(x, 1)].symbol() == " " && buffer[(x, 1)].bg == theme.sidebar_bg }));
     // After the first titled panel (interactive) there must be another blank gap
-    // before the terminal panel, and likewise between terminal and groups.
-    // Count blank rows inside the Live body to ensure the rule is applied between
-    // every section, not just tabs->list.
+    // before the terminal panel. Count blank rows inside the Live body to
+    // ensure the rule is applied between every section, not just tabs->list.
     let blank_gap_rows = (0..buffer.area.height)
         .filter(|&y| {
             (0..buffer.area.width)
@@ -213,8 +211,8 @@ fn sidebar_has_gaps_between_all_sections() {
         })
         .count();
     assert!(
-            blank_gap_rows >= 3,
-            "expected at least 3 breathing gaps (tab->interactive, interactive->terminal, terminal->groups), found {blank_gap_rows}"
+            blank_gap_rows >= 2,
+            "expected at least 2 breathing gaps (tab->interactive, interactive->terminal), found {blank_gap_rows}"
         );
 }
 
@@ -275,9 +273,7 @@ fn sidebar_lists_every_status_ordered_by_recency_and_visually_distinguishable() 
     use ratatui::backend::TestBackend;
     use ratatui::Terminal;
 
-    let tmp = tempfile::NamedTempFile::new().unwrap();
-    let path = tmp.path().to_path_buf();
-    std::mem::forget(tmp);
+    let path = crate::test_support::temp_db_path();
     let db = Arc::new(Database::new(&path).unwrap());
 
     // Staggered `created_at`, oldest first, so recency ordering is
@@ -398,6 +394,20 @@ fn blocked_indicator_still_renders_for_paused_graph_with_blocker() {
 }
 
 #[test]
+fn awaiting_approval_graph_shows_warning_question_icon_and_label() {
+    let text =
+        render_automation_text_for(&bare_graph("wait1", GraphStatus::AwaitingApproval), |_| {});
+    assert!(
+        text.contains('?'),
+        "awaiting approval graph must show '?' icon: {text}"
+    );
+    assert!(
+        text.contains("awaiting approval"),
+        "awaiting approval graph must show label: {text}"
+    );
+}
+
+#[test]
 fn inactive_tabs_bodies_are_not_rendered() {
     // The whole point of tabs over stacked layers: exactly one body is
     // visible at a time. A project ("only-in-knowledge") and the
@@ -487,9 +497,7 @@ fn drawing_the_knowledge_layer_populates_project_click_map() {
     use ratatui::Terminal;
     use std::sync::Arc;
 
-    let tmp = tempfile::NamedTempFile::new().unwrap();
-    let path = tmp.path().to_path_buf();
-    std::mem::forget(tmp);
+    let path = crate::test_support::temp_db_path();
     let db = Arc::new(Database::new(&path).unwrap());
     for i in 0..2 {
         db.upsert_project(&crate::domain::project::Project {
@@ -653,9 +661,7 @@ fn exited_0_and_exited_1_sidebar_cards_render_different_colors() {
     use ratatui::backend::TestBackend;
     use ratatui::Terminal;
 
-    let tmp = tempfile::NamedTempFile::new().unwrap();
-    let path = tmp.path().to_path_buf();
-    std::mem::forget(tmp);
+    let path = crate::test_support::temp_db_path();
     let db = Arc::new(Database::new(&path).unwrap());
     let data_dir = tempfile::tempdir().unwrap();
     let mut app = App::new(
@@ -837,9 +843,7 @@ fn draw_sidebar_tab_bar_registers_three_equal_click_cells_spanning_the_full_widt
     use ratatui::Terminal;
     use std::sync::Arc;
 
-    let tmp = tempfile::NamedTempFile::new().unwrap();
-    let path = tmp.path().to_path_buf();
-    std::mem::forget(tmp);
+    let path = crate::test_support::temp_db_path();
     let db = Arc::new(Database::new(&path).unwrap());
     let data_dir = tempfile::tempdir().unwrap();
     let mut app = App::new(
@@ -890,9 +894,7 @@ fn draw_sidebar_tab_bar_paints_the_sidebar_surface_in_every_theme() {
     use std::sync::Arc;
 
     for theme in [Theme::classic(), Theme::modern()] {
-        let tmp = tempfile::NamedTempFile::new().unwrap();
-        let path = tmp.path().to_path_buf();
-        std::mem::forget(tmp);
+        let path = crate::test_support::temp_db_path();
         let db = Arc::new(Database::new(&path).unwrap());
         let data_dir = tempfile::tempdir().unwrap();
         let mut app = App::new(
@@ -1056,7 +1058,7 @@ fn fair_section_heights_no_focus_unchanged() {
     // With no focused section and a zero floor the function must
     // behave exactly as it did before the floor was added: the small
     // sections cap at their demand, the large one takes the rest.
-    let demands = [needed_agents(6), needed_agents(1), groups_list_demand(1)];
+    let demands = [needed_agents(6), needed_agents(1), 4];
     assert_eq!(fair_section_heights(&demands, 20, None, 0), vec![10, 6, 4]);
 }
 
@@ -1065,7 +1067,7 @@ fn fair_section_heights_focus_no_effect_when_budget_is_ample() {
     // Tall screen: everything fits. The focused-section floor must not
     // change what any section gets -- no visible difference from the
     // pre-floor behaviour on screens with sufficient height.
-    let demands = [needed_agents(3), needed_agents(2), groups_list_demand(2)];
+    let demands = [needed_agents(3), needed_agents(2), 6];
     let ample = demands.iter().sum::<u16>() + 10;
     assert_eq!(
         fair_section_heights(&demands, ample, Some(0), 6),
@@ -1090,21 +1092,6 @@ fn card_list_demand_one() {
 #[test]
 fn card_list_demand_many() {
     assert_eq!(card_list_demand(5), 22);
-}
-
-#[test]
-fn groups_list_demand_empty() {
-    assert_eq!(groups_list_demand(0), 0);
-}
-
-#[test]
-fn groups_list_demand_one() {
-    assert_eq!(groups_list_demand(1), 4);
-}
-
-#[test]
-fn groups_list_demand_many() {
-    assert_eq!(groups_list_demand(3), 8);
 }
 
 #[test]
@@ -1210,46 +1197,6 @@ fn render_sidebar_card_line_beyond_height() {
 }
 
 #[test]
-fn group_row_style_selected_and_active() {
-    let theme = Theme::classic();
-    let style = group_row_style(true, true, &theme);
-    assert_eq!(style.bg, theme.selected_bg);
-    assert_eq!(style.fg, theme.header_color);
-    assert!(style.modifier.contains(Modifier::BOLD));
-    assert_eq!(style.prefix_color, theme.success);
-    assert_eq!(style.active_tag, " ●");
-}
-
-#[test]
-fn group_row_style_not_selected_not_active() {
-    let theme = Theme::classic();
-    let style = group_row_style(false, false, &theme);
-    assert_eq!(style.bg, theme.sidebar_bg);
-    assert_eq!(style.fg, theme.text_primary);
-    assert!(style.modifier.is_empty());
-    assert_eq!(style.prefix_color, theme.dim_text);
-    assert_eq!(style.active_tag, "");
-}
-
-#[test]
-fn group_row_style_selected_not_active() {
-    let theme = Theme::classic();
-    let style = group_row_style(true, false, &theme);
-    assert_eq!(style.bg, theme.selected_bg);
-    assert_eq!(style.fg, theme.header_color);
-    assert!(style.modifier.contains(Modifier::BOLD));
-}
-
-#[test]
-fn group_row_style_active_not_selected() {
-    let theme = Theme::classic();
-    let style = group_row_style(false, true, &theme);
-    assert_eq!(style.bg, theme.sidebar_bg);
-    assert_eq!(style.fg, theme.success);
-    assert!(style.modifier.contains(Modifier::BOLD));
-}
-
-#[test]
 fn project_title_style_selected_and_focused() {
     let theme = Theme::classic();
     let style = project_title_style(true, true, &theme);
@@ -1291,9 +1238,7 @@ fn project_meta_style_not_selected() {
 #[test]
 fn rag_info_title_when_paused() {
     use crate::db::Database;
-    let tmp = tempfile::NamedTempFile::new().unwrap();
-    let path = tmp.path().to_path_buf();
-    std::mem::forget(tmp);
+    let path = crate::test_support::temp_db_path();
     let db = Arc::new(Database::new(&path).unwrap());
     let data_dir = tempfile::tempdir().unwrap();
     let mut app = App::new(
@@ -1309,9 +1254,7 @@ fn rag_info_title_when_paused() {
 #[test]
 fn rag_info_title_when_not_paused() {
     use crate::db::Database;
-    let tmp = tempfile::NamedTempFile::new().unwrap();
-    let path = tmp.path().to_path_buf();
-    std::mem::forget(tmp);
+    let path = crate::test_support::temp_db_path();
     let db = Arc::new(Database::new(&path).unwrap());
     let data_dir = tempfile::tempdir().unwrap();
     let mut app = App::new(
@@ -1327,9 +1270,7 @@ fn rag_info_title_when_not_paused() {
 #[test]
 fn rag_status_line_when_paused() {
     use crate::db::Database;
-    let tmp = tempfile::NamedTempFile::new().unwrap();
-    let path = tmp.path().to_path_buf();
-    std::mem::forget(tmp);
+    let path = crate::test_support::temp_db_path();
     let db = Arc::new(Database::new(&path).unwrap());
     let data_dir = tempfile::tempdir().unwrap();
     let mut app = App::new(
@@ -1348,9 +1289,7 @@ fn rag_status_line_when_paused() {
 #[test]
 fn rag_queue_text_with_items() {
     use crate::db::Database;
-    let tmp = tempfile::NamedTempFile::new().unwrap();
-    let path = tmp.path().to_path_buf();
-    std::mem::forget(tmp);
+    let path = crate::test_support::temp_db_path();
     let db = Arc::new(Database::new(&path).unwrap());
     let data_dir = tempfile::tempdir().unwrap();
     let mut app = App::new(
@@ -1366,9 +1305,7 @@ fn rag_queue_text_with_items() {
 #[test]
 fn rag_queue_text_zero_items() {
     use crate::db::Database;
-    let tmp = tempfile::NamedTempFile::new().unwrap();
-    let path = tmp.path().to_path_buf();
-    std::mem::forget(tmp);
+    let path = crate::test_support::temp_db_path();
     let db = Arc::new(Database::new(&path).unwrap());
     let data_dir = tempfile::tempdir().unwrap();
     let mut app = App::new(
@@ -1408,9 +1345,7 @@ fn failed_card_with_exit_detail_shows_error_and_tail() {
     use ratatui::backend::TestBackend;
     use ratatui::Terminal;
 
-    let tmp = tempfile::NamedTempFile::new().unwrap();
-    let path = tmp.path().to_path_buf();
-    std::mem::forget(tmp);
+    let path = crate::test_support::temp_db_path();
     let db = Arc::new(Database::new(&path).unwrap());
     let data_dir = tempfile::tempdir().unwrap();
     let mut app = App::new(

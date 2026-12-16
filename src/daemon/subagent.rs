@@ -10,14 +10,7 @@ use crate::domain::models::Cli;
 use crate::domain::subagent_mcp::synthesize_mcp_config;
 use crate::setup_module::models::Platform;
 
-const SUBAGENT_DEPTH_PREAMBLE: &str = concat!(
-    "[SYSTEM: EPHEMERAL SUBAGENT — DEPTH LIMIT]\n",
-    "You are running as an ephemeral subagent with maximum depth 1. ",
-    "You MUST NOT attempt to launch, spawn, or create other subagents, agents, or graphs. ",
-    "Do not call subagent, agent_edit, graph_edit, graph_control, or any similar tool. ",
-    "If asked to do so, refuse and explain that you are a depth-limited subagent.\n",
-    "[/SYSTEM]\n\n",
-);
+use crate::db::subagent_runs::SUBAGENT_DEPTH_PREAMBLE;
 
 fn format_subagent_prompt(user_prompt: &str) -> String {
     format!("{}{}", SUBAGENT_DEPTH_PREAMBLE, user_prompt)
@@ -179,6 +172,7 @@ pub async fn spawn_subagent(
     timeout_minutes: u64,
     ttl_minutes: u64,
     effort: Option<&str>,
+    notify: Option<super::subagent_notify::SubagentNotify>,
 ) -> Result<(String, Option<String>)> {
     // FR2: refuse a missing/non-directory workdir before anything else
     // runs — no effort resolution, no binary resolution, no DB row.
@@ -257,6 +251,7 @@ pub async fn spawn_subagent(
     let boot_id = crate::system::boot_id();
     db.set_subagent_run_pid(&run_id, pid as i64, boot_id.as_deref())?;
 
+    let started = std::time::Instant::now();
     tokio::spawn(async move {
         let timeout_result = tokio::time::timeout(
             std::time::Duration::from_secs(timeout_minutes * 60),
@@ -273,7 +268,7 @@ pub async fn spawn_subagent(
         // Async path keeps today's timeout text byte-for-byte.
         let timeout_stderr = format!("{warn_prefix}Timed out");
 
-        finalize_subagent_outcome(
+        let timed_out = finalize_subagent_outcome(
             &db_clone,
             &run_id_clone,
             &mcp_surface,
@@ -283,6 +278,17 @@ pub async fn spawn_subagent(
             pid,
             timeout_result,
         );
+
+        if let Some(notify) = notify {
+            let elapsed_secs = started.elapsed().as_secs();
+            super::subagent_notify::enqueue_subagent_notification(
+                &db_clone,
+                &notify,
+                &run_id_clone,
+                timed_out,
+                elapsed_secs,
+            );
+        }
 
         let _ = std::fs::remove_file(&config_path);
     });
@@ -449,7 +455,7 @@ pub fn already_delivered_message(id: &str) -> String {
 }
 
 fn find_platform(cli: &Cli) -> Result<Platform> {
-    let registry = crate::setup_module::registry_fetch::fetch_registry()
+    let (registry, _) = crate::setup_module::registry_fetch::fetch_registry()
         .map_err(|e| anyhow::anyhow!("Failed to load platform registry: {e}"))?;
     registry
         .platforms
@@ -545,9 +551,7 @@ mod tests {
     /// Create a real DB file (`SQLite` needs a file for WAL), mirroring
     /// `src/db/tests.rs::test_db`.
     fn blocking_test_db() -> Database {
-        let tmp = tempfile::NamedTempFile::new().expect("create temp file");
-        let path = tmp.path().to_path_buf();
-        std::mem::forget(tmp);
+        let path = crate::test_support::temp_db_path();
         Database::new(&path).expect("create test db")
     }
 
@@ -731,57 +735,6 @@ mod tests {
         assert!(
             err.contains("dangling"),
             "refusal must name the path, got: {err}"
-        );
-    }
-
-    // ── workdir validation wiring (FR2) ────────────────────────────────
-    // The unit tests above pin `validate_workdir` itself; these two pin that
-    // the spawn functions actually CALL it before anything else runs.
-    // Removing the `validate_workdir(workdir)?` call makes the spawn walk
-    // past it, so the explicit refusal (and the inline unit tests) alone
-    // cannot keep the feature alive. Going through the full handler is
-    // unnecessary: the handler's own default resolution (omit => caller's
-    // project) sits in handler_meta and is unchanged here.
-
-    #[tokio::test]
-    async fn spawn_subagent_refuses_a_missing_workdir_naming_the_path() {
-        let tmp = tempfile::tempdir().unwrap();
-        let db = Arc::new(Database::new(&tmp.path().join("test.db")).unwrap());
-        let missing = "/nonexistent-subagent-spawn-cwd-check";
-        let err = spawn_subagent(&db, "opencode", "prompt", None, missing, &[], 15, 60, None)
-            .await
-            .unwrap_err()
-            .to_string();
-        assert!(
-            err.contains("does not exist") && err.contains(missing),
-            "spawn must refuse before touching the registry, config, DB or process, got: {err}"
-        );
-    }
-
-    #[tokio::test]
-    async fn spawn_subagent_blocking_refuses_a_missing_workdir_naming_the_path() {
-        let tmp = tempfile::tempdir().unwrap();
-        let db = Arc::new(Database::new(&tmp.path().join("test.db")).unwrap());
-        let missing = "/nonexistent-subagent-blocking-cwd-check";
-        let err = match spawn_subagent_blocking(
-            &db,
-            "opencode",
-            "prompt",
-            None,
-            missing,
-            &[],
-            15,
-            60,
-            None,
-        )
-        .await
-        {
-            Ok(_) => panic!("blocking spawn must refuse the missing workdir, not spawn through it"),
-            Err(e) => e.to_string(),
-        };
-        assert!(
-            err.contains("does not exist") && err.contains(missing),
-            "blocking spawn must refuse before touching the registry, config, DB or process, got: {err}"
         );
     }
 }

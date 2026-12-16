@@ -143,6 +143,7 @@ async fn no_idea_no_graph_still_errors() {
 #[test]
 fn render_agent_prompt_preserves_tagged_spec_body_verbatim() {
     let lp = crate::domain::graphs::Graph {
+        trigger_prompt: None,
         archived: false,
         paused_by_reconciliation: false,
         allow_dirty_start: false,
@@ -162,9 +163,14 @@ fn render_agent_prompt_preserves_tagged_spec_body_verbatim() {
         active_run_queue_id: None,
         hooks: std::collections::BTreeMap::new(),
         require_spec_type: false,
+        spec_review_mode: Default::default(),
+        enabled: true,
+        enable_at: None,
+        expires_at: None,
     };
     let tagged_body = "<spec>\n  <objective>Ship it.</objective>\n  <functional_requirements>Does thing.</functional_requirements>\n  <non_functional_requirements>Fast.</non_functional_requirements>\n  <constraints>None.</constraints>\n  <guidelines>Style.</guidelines>\n  <in_scope>This.</in_scope>\n  <out_of_scope>Nothing.</out_of_scope>\n</spec>";
     let spec = GraphSpec {
+        intent: None,
         id: "spec".to_string(),
         graph_id: Some("wf".to_string()),
         name: "Spec".to_string(),
@@ -186,6 +192,9 @@ fn render_agent_prompt_preserves_tagged_spec_body_verbatim() {
         spec_code: None,
         spec_scope: None,
         spec_type: None,
+        review_state: crate::domain::graphs::SpecReviewState::Approved,
+        review_findings: None,
+        created_by_session: None,
     };
     let node = GraphNode {
         id: "node-1".to_string(),
@@ -366,14 +375,33 @@ async fn graph_hook_with_idea_launches_and_target_runs() {
     let runs = db.list_graph_completion_hook_runs("source-idea2").unwrap();
     assert_eq!(runs.len(), 1);
     assert_eq!(runs[0].status, GraphRunStatus::Pass);
+    // Decoupled enqueue: a spec-less idea target is queued and drained in
+    // the background, reporting `enqueued_idea_id`/`started` instead of the
+    // legacy direct-launch `launched_graph_id`.
     assert_eq!(
         runs[0]
             .output
             .as_ref()
-            .and_then(|o| o.get("launched_graph_id"))
+            .and_then(|o| o.get("started"))
+            .and_then(|v| v.as_bool()),
+        Some(true),
+        "idle idea target launches background draining"
+    );
+    assert_eq!(
+        runs[0]
+            .output
+            .as_ref()
+            .and_then(|o| o.get("target_graph_id"))
             .and_then(|v| v.as_str()),
         Some(target_id.as_str()),
-        "accepted launch still reports launched_graph_id"
+        "hook run names the queued target"
+    );
+    assert!(
+        runs[0].output.as_ref().is_some_and(|o| o
+            .get("enqueued_idea_id")
+            .and_then(|v| v.as_str())
+            .is_some_and(|id| !id.is_empty())),
+        "hook run reports the queued idea id"
     );
 }
 
@@ -435,10 +463,12 @@ async fn graph_hook_depth_cap_refuses_second_launch() {
 
         crew: None,
         spec_ids: None,
+        raw: None,
     };
     let mut b_hooks = std::collections::BTreeMap::new();
     b_hooks.insert(GraphHookEvent::OnCompleted, vec![b_hook]);
     let lp_b = crate::domain::graphs::Graph {
+        trigger_prompt: None,
         archived: false,
         paused_by_reconciliation: false,
         allow_dirty_start: false,
@@ -458,6 +488,10 @@ async fn graph_hook_depth_cap_refuses_second_launch() {
         active_run_queue_id: None,
         hooks: b_hooks,
         require_spec_type: false,
+        spec_review_mode: Default::default(),
+        enabled: true,
+        enable_at: None,
+        expires_at: None,
     };
     db.insert_graph(&lp_b).unwrap();
     // Add a Check node so graph B can actually run specs.
@@ -474,6 +508,7 @@ async fn graph_hook_depth_cap_refuses_second_launch() {
     db.insert_graph_node(&b_node).unwrap();
     // Add a spec so graph B has something to run.
     let b_spec = crate::domain::graphs::GraphSpec {
+        intent: None,
         id: "graph-b-spec".to_string(),
         graph_id: Some("graph-b".to_string()),
         name: "Spec".to_string(),
@@ -495,6 +530,9 @@ async fn graph_hook_depth_cap_refuses_second_launch() {
         spec_code: None,
         spec_scope: None,
         spec_type: None,
+        review_state: crate::domain::graphs::SpecReviewState::Approved,
+        review_findings: None,
+        created_by_session: None,
     };
     db.insert_graph_spec(&b_spec).unwrap();
 
@@ -763,6 +801,7 @@ fn graph_hook_spec_is_queryable() {
     let dir = tempdir().unwrap();
     let db = Arc::new(Database::new(&dir.path().join("test.db")).unwrap());
     let lp = crate::domain::graphs::Graph {
+        trigger_prompt: None,
         archived: false,
         paused_by_reconciliation: false,
         allow_dirty_start: false,
@@ -782,9 +821,14 @@ fn graph_hook_spec_is_queryable() {
         active_run_queue_id: None,
         hooks: std::collections::BTreeMap::new(),
         require_spec_type: false,
+        spec_review_mode: Default::default(),
+        enabled: true,
+        enable_at: None,
+        expires_at: None,
     };
     db.insert_graph(&lp).unwrap();
     let spec = crate::domain::graphs::GraphSpec {
+        intent: None,
         id: "test-spec".to_string(),
         graph_id: Some("test-graph".to_string()),
         name: "Spec".to_string(),
@@ -806,6 +850,9 @@ fn graph_hook_spec_is_queryable() {
         spec_code: None,
         spec_scope: None,
         spec_type: None,
+        review_state: crate::domain::graphs::SpecReviewState::Approved,
+        review_findings: None,
+        created_by_session: None,
     };
     db.insert_graph_spec(&spec).unwrap();
     let specs = db.list_graph_specs("test-graph").unwrap();
@@ -837,10 +884,12 @@ async fn graph_hook_runs_on_completion() {
 
         crew: None,
         spec_ids: None,
+        raw: None,
     };
     let mut hooks = std::collections::BTreeMap::new();
     hooks.insert(GraphHookEvent::OnCompleted, vec![hook]);
     let lp = crate::domain::graphs::Graph {
+        trigger_prompt: None,
         archived: false,
         paused_by_reconciliation: false,
         allow_dirty_start: false,
@@ -860,11 +909,16 @@ async fn graph_hook_runs_on_completion() {
         active_run_queue_id: None,
         hooks,
         require_spec_type: false,
+        spec_review_mode: Default::default(),
+        enabled: true,
+        enable_at: None,
+        expires_at: None,
     };
     db.insert_graph(&lp).unwrap();
 
     // Verify spec exists before running
     let spec = crate::domain::graphs::GraphSpec {
+        intent: None,
         id: "spec-compl".to_string(),
         graph_id: Some("source-compl".to_string()),
         name: "Spec".to_string(),
@@ -886,6 +940,9 @@ async fn graph_hook_runs_on_completion() {
         spec_code: None,
         spec_scope: None,
         spec_type: None,
+        review_state: crate::domain::graphs::SpecReviewState::Approved,
+        review_findings: None,
+        created_by_session: None,
     };
     db.insert_graph_spec(&spec).unwrap();
 

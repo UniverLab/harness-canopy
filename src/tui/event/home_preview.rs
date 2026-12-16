@@ -1,11 +1,10 @@
 use anyhow::Result;
 use ratatui::crossterm::event::{KeyCode, KeyModifiers};
 
+use crate::tui::app::dialog::GraphApprovalDecision::{Approve, Reject};
 use crate::tui::app::types::{AgentEntry, App, Focus, GraphLiveFocus, ProjectTab, SidebarLayer};
 
 use super::project_filter::preview_project_filter_key;
-
-// ── Home: screensaver — arrows enter Preview ────────────────────────
 
 // ── Home: screensaver — arrows enter Preview ────────────────────────
 
@@ -44,7 +43,7 @@ pub fn handle_home_key(app: &mut App, code: KeyCode, _modifiers: KeyModifiers) -
             }
         }
         KeyCode::F(1) => {
-            app.open_hub();
+            crate::tui::hints::handle_f1(app);
         }
         KeyCode::Down | KeyCode::Char('j') if has_sidebar_preview => {
             app.dismiss_brain();
@@ -122,6 +121,9 @@ pub fn handle_preview_key(app: &mut App, code: KeyCode, modifiers: KeyModifiers)
     if preview_graph_control_key(app, code, on_graph) {
         return Ok(());
     }
+    if app.open_session_rename_if_focused(code, modifiers) {
+        return Ok(());
+    }
     if preview_agent_misc_key(app, code, on_graph) {
         return Ok(());
     }
@@ -144,6 +146,10 @@ fn preview_modal_intercept(
     code: KeyCode,
     modifiers: KeyModifiers,
 ) -> Option<Result<()>> {
+    if app.session_rename_input.is_some() {
+        app.session_rename_key(code, modifiers);
+        return Some(Ok(()));
+    }
     if app.delete_project_confirm {
         return Some(preview_delete_project_confirm_key(app, code));
     }
@@ -158,6 +164,10 @@ fn preview_modal_intercept(
     }
     if app.graph_autorun_dialog.is_some() {
         return Some(preview_graph_autorun_dialog_key(app, code, modifiers));
+    }
+    if app.graph_approval_dialog.is_some() {
+        app.handle_graph_approval_dialog_key(code, modifiers);
+        return Some(Ok(()));
     }
     None
 }
@@ -379,16 +389,6 @@ fn preview_enter_key(app: &mut App, code: KeyCode, on_graph: bool) -> bool {
         let _ = app.open_graph_editor_dialog();
         return true;
     }
-    if let Some(AgentEntry::Group(idx)) = app.selected_agent() {
-        let idx = *idx;
-        if let Some(group) = app.split_groups.get(idx) {
-            let id = group.id.clone();
-            app.active_split_id = Some(id);
-            app.split_right_focused = false;
-        }
-        app.focus = Focus::Agent;
-        return true;
-    }
     app.log_scroll = 0;
     app.focus = Focus::Agent;
     true
@@ -541,7 +541,9 @@ fn preview_graph_control_key(app: &mut App, code: KeyCode, on_graph: bool) -> bo
         KeyCode::Char('c') => app.continue_selected_graph_retry(),
         KeyCode::Char('C') => app.continue_selected_graph_skip(),
         KeyCode::Char('x') => app.open_graph_reset_confirm(),
-        KeyCode::Char('a') => app.open_graph_autorun_dialog(),
+        KeyCode::Char('U') => app.open_graph_autorun_dialog(),
+        KeyCode::Char('a') => app.open_graph_approval_dialog(Approve),
+        KeyCode::Char('R') if !app.graph_view_archived => app.open_graph_approval_dialog(Reject),
         _ => return false,
     }
     true
@@ -640,7 +642,9 @@ fn preview_function_key(
             }
         }
         KeyCode::F(10) => app.focus = Focus::Home,
-        KeyCode::F(1) => app.open_hub(),
+        KeyCode::F(1) => {
+            crate::tui::hints::handle_f1(app);
+        }
         _ => return false,
     }
     true

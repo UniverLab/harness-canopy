@@ -6,6 +6,7 @@
 //! revoke|invite|invites|uninvite` surface plus the daemon's relay client;
 //! trusted GitHub profiles grant guests some or all of the hub's sessions.
 
+pub mod admin_client;
 pub mod auth;
 pub mod bridge;
 pub mod cli;
@@ -14,6 +15,7 @@ mod connection_registry;
 pub mod devices;
 pub mod guest;
 mod guest_allow;
+pub mod guest_bind;
 pub mod hostkey;
 pub mod invite;
 pub mod label;
@@ -25,6 +27,7 @@ pub mod peer;
 pub mod peer_ice;
 pub mod proxy;
 pub mod qr;
+pub mod reaper;
 #[cfg(test)]
 #[path = "reconnect_tests.rs"]
 mod reconnect_tests;

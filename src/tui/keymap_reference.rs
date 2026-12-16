@@ -42,7 +42,7 @@ pub static KEY_REFS: &[KeyRef] = &[
     KeyRef {
         key: "F1",
         context: "Global",
-        action: "open the Canopy hub",
+        action: "open the hub (the hint tip shows alongside when one is open)",
         code: "F1",
     },
     KeyRef {
@@ -52,10 +52,10 @@ pub static KEY_REFS: &[KeyRef] = &[
         code: "F2",
     },
     KeyRef {
-        key: "F3",
+        key: "F5",
         context: "Global",
-        action: "toggle the activity panel",
-        code: "F3",
+        action: "open the ready-prompt menu (focused agent session)",
+        code: "F5",
     },
     KeyRef {
         key: "Ctrl+N",
@@ -91,7 +91,7 @@ pub static KEY_REFS: &[KeyRef] = &[
     KeyRef {
         key: "F1",
         context: "Home and sidebar",
-        action: "open the Canopy hub",
+        action: "open the hub (the hint tip shows alongside when one is open)",
         code: "F1",
     },
     KeyRef {
@@ -109,7 +109,7 @@ pub static KEY_REFS: &[KeyRef] = &[
     KeyRef {
         key: "a",
         context: "Home and sidebar",
-        action: "archive the selected graph",
+        action: "approve / review awaiting graph",
         code: "Char('a')",
     },
     KeyRef {
@@ -173,6 +173,12 @@ pub static KEY_REFS: &[KeyRef] = &[
         code: "Char('r')",
     },
     KeyRef {
+        key: "r",
+        context: "Home and sidebar",
+        action: "open the curated unused-name picker for the focused Live session",
+        code: "Char('r')",
+    },
+    KeyRef {
         key: "t",
         context: "Home and sidebar",
         action: "open the tail pane",
@@ -217,8 +223,14 @@ pub static KEY_REFS: &[KeyRef] = &[
     KeyRef {
         key: "R",
         context: "Home and sidebar",
-        action: "restore archived graph",
+        action: "reject awaiting graph / restore archived graph",
         code: "Char('R')",
+    },
+    KeyRef {
+        key: "U",
+        context: "Home and sidebar",
+        action: "schedule graph autorun",
+        code: "Char('U')",
     },
     KeyRef {
         key: "[",
@@ -266,7 +278,7 @@ pub static KEY_REFS: &[KeyRef] = &[
     KeyRef {
         key: "F1",
         context: "Graph live",
-        action: "open the Canopy hub",
+        action: "open the hub (the hint tip shows alongside when one is open)",
         code: "F1",
     },
     KeyRef {
@@ -339,7 +351,7 @@ pub static KEY_REFS: &[KeyRef] = &[
     KeyRef {
         key: "F1",
         context: "Agent focus",
-        action: "open the Canopy hub",
+        action: "open the hub (the hint tip shows alongside when one is open)",
         code: "F1",
     },
     KeyRef {
@@ -351,7 +363,7 @@ pub static KEY_REFS: &[KeyRef] = &[
     KeyRef {
         key: "F10",
         context: "Agent focus",
-        action: "leave focus (reserved)",
+        action: "leave agent focus and return to the sidebar",
         code: "F10",
     },
     KeyRef {
@@ -480,6 +492,18 @@ pub static KEY_REFS: &[KeyRef] = &[
         context: "Dialogs",
         action: "toggle / select",
         code: "Char(' ')",
+    },
+    KeyRef {
+        key: "Shift+←→",
+        context: "Dialogs",
+        action: "switch the New Session Agent/Terminal tabs",
+        code: "Left",
+    },
+    KeyRef {
+        key: "Ctrl+Enter",
+        context: "Dialogs",
+        action: "launch a new agent now, skipping the resume picker",
+        code: "Enter",
     },
     KeyRef {
         key: "5",
@@ -747,5 +771,25 @@ mod tests {
             }
         }
         lines[..cut].join("\n")
+    }
+
+    #[test]
+    fn key_refs_has_no_split_action() {
+        for entry in KEY_REFS {
+            assert!(
+                !entry.action.to_lowercase().contains("split"),
+                "KEY_REFS entry {:?} still mentions split: {:?}",
+                entry.key,
+                entry.action
+            );
+        }
+    }
+
+    #[test]
+    fn key_refs_has_no_f3_entry() {
+        for entry in KEY_REFS {
+            assert_ne!(entry.key, "F3");
+            assert_ne!(entry.code, "F3");
+        }
     }
 }

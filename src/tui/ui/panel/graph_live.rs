@@ -12,16 +12,20 @@ use ratatui::widgets::Paragraph;
 use ratatui::Frame;
 
 use super::super::theme::Theme;
+use crate::domain::graphs::{GraphRunStatus, GraphStatus};
 use crate::tui::app::graph_live_state::{GraphLiveState, NodeRunInfo};
 use crate::tui::app::types::App;
 
+mod chrome;
+mod diagram;
 mod lines;
 mod render;
+mod spec_strip;
 
 use render::render_graph_live_view;
 
 #[cfg(test)]
-use crate::domain::graphs::{GraphEdgeCondition, GraphRunStatus};
+use crate::domain::graphs::GraphEdgeCondition;
 #[cfg(test)]
 use crate::tui::app::graph_live_state::{EnsembleLiveInfo, SpecQueueEntry};
 #[cfg(test)]
@@ -64,6 +68,15 @@ pub(crate) fn draw_graph_live_view(frame: &mut Frame, area: Rect, app: &mut App,
         (area, Rect::default())
     };
 
+    let running_node_id = (state.graph_status == GraphStatus::Running
+        && state.current_node_status == Some(GraphRunStatus::Running))
+    .then_some(state.current_node_id.as_deref())
+    .flatten();
+    let anim_tick = live_animation_tick(
+        running_node_id,
+        crate::tui::ui::animations_enabled(app),
+        app.animation_tick,
+    );
     let result = render_graph_live_view(
         frame,
         graph_area,
@@ -80,6 +93,8 @@ pub(crate) fn draw_graph_live_view(frame: &mut Frame, area: Rect, app: &mut App,
             selected_spec_id: selected_spec_id.as_deref(),
             spec_scroll,
             scroll: app.graph_live_view_scroll,
+            running_node_id,
+            anim_tick,
         },
     );
 
@@ -88,12 +103,20 @@ pub(crate) fn draw_graph_live_view(frame: &mut Frame, area: Rect, app: &mut App,
     app.graph_live_view_total_lines = result.total_lines;
     app.graph_live_view_scroll = result.clamped_scroll;
     app.graph_live_follow_anchor = result.follow_anchor;
+    app.graph_anim_seen = result.anim_drawn.then_some((
+        app.animation_tick,
+        (app.animation_tick / 3, app.animation_tick / 8),
+    ));
 
     // CT28: live-tail pane renders beside the graph. Read-only viewer.
     if let Some(dialog) = app.node_tail_dialog.as_ref() {
         super::super::dialogs::draw_node_tail_pane(frame, pane_area, dialog, theme, Utc::now());
     }
     app.node_tail_pane_body_height = pane_area.height.saturating_sub(2) as usize;
+}
+
+fn live_animation_tick(running_node_id: Option<&str>, enabled: bool, tick: u32) -> Option<u32> {
+    (running_node_id.is_some() && enabled).then_some(tick)
 }
 
 /// CT28: split `area` into (graph, pane). Width ≥ 140 → horizontal (50/50);
@@ -137,6 +160,8 @@ struct LiveViewContext<'a> {
     /// First visible index into `state.spec_queue` for the marker strip.
     spec_scroll: usize,
     scroll: u16,
+    running_node_id: Option<&'a str>,
+    anim_tick: Option<u32>,
 }
 
 /// What [`render_graph_live_view`] hands back to its `App`-owning caller:
@@ -151,6 +176,7 @@ struct LiveViewRenderResult {
     /// current node id (adopted whether or not we re-centred this frame); in
     /// manual it is carried through unchanged.
     follow_anchor: Option<String>,
+    anim_drawn: bool,
 }
 
 #[cfg(test)]

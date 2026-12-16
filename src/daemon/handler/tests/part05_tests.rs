@@ -6,10 +6,12 @@ use super::*;
 /// wait-for-completion pause observes.
 fn insert_running_graph_with_node(db: &Database, id: &str, workdir: &str) {
     db.insert_graph(&Graph {
+        trigger_prompt: None,
         archived: false,
         paused_by_reconciliation: false,
         allow_dirty_start: false,
         require_spec_type: false,
+        spec_review_mode: Default::default(),
         infra_node_id: None,
         id: id.to_string(),
         name: id.to_string(),
@@ -25,6 +27,9 @@ fn insert_running_graph_with_node(db: &Database, id: &str, workdir: &str) {
         auto_continue_action: None,
         active_run_queue_id: None,
         hooks: std::collections::BTreeMap::new(),
+        enabled: true,
+        enable_at: None,
+        expires_at: None,
     })
     .unwrap();
     let mut spec = standalone_spec(&format!("{id}-spec"));
@@ -74,10 +79,12 @@ fn insert_pausing_graph(db: &Database, id: &str, workdir: &str) {
 /// state a lost pause-race compare-and-set leaves behind.
 fn insert_bare_graph(db: &Database, id: &str, workdir: &str, status: GraphStatus) {
     db.insert_graph(&Graph {
+        trigger_prompt: None,
         archived: false,
         paused_by_reconciliation: false,
         allow_dirty_start: false,
         require_spec_type: false,
+        spec_review_mode: Default::default(),
         infra_node_id: None,
         id: id.to_string(),
         name: id.to_string(),
@@ -93,6 +100,9 @@ fn insert_bare_graph(db: &Database, id: &str, workdir: &str, status: GraphStatus
         auto_continue_action: None,
         active_run_queue_id: None,
         hooks: std::collections::BTreeMap::new(),
+        enabled: true,
+        enable_at: None,
+        expires_at: None,
     })
     .unwrap();
 }

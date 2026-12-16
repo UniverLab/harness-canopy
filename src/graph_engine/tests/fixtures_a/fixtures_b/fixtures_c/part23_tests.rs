@@ -309,6 +309,7 @@ async fn dirty_start_check_ignores_other_graphs_overlapping_dirty_record() {
 
     // G1: another graph on the same git workdir, carrying spec A.
     db.insert_graph(&Graph {
+        trigger_prompt: None,
         id: "g1".to_string(),
         name: "Graph1".to_string(),
         description: None,
@@ -328,6 +329,10 @@ async fn dirty_start_check_ignores_other_graphs_overlapping_dirty_record() {
         infra_node_id: None,
         allow_dirty_start: false,
         require_spec_type: false,
+        spec_review_mode: Default::default(),
+        enabled: true,
+        enable_at: None,
+        expires_at: None,
     })
     .unwrap();
     let mut spec_a =

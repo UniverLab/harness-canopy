@@ -42,8 +42,8 @@ impl App {
     }
 
     /// Indices into `app.agents` that render inside the `Live` layer
-    /// (interactive sessions, terminals, orphaned sessions, split groups —
-    /// everything with a PTY right now), in rendering order.
+    /// (interactive sessions, terminals, orphaned sessions — everything
+    /// with a PTY right now), in rendering order.
     pub(crate) fn live_indices(&self) -> Vec<usize> {
         self.agents
             .iter()
@@ -51,10 +51,7 @@ impl App {
             .filter(|(_, a)| {
                 matches!(
                     a,
-                    AgentEntry::Interactive(_)
-                        | AgentEntry::Terminal(_)
-                        | AgentEntry::Orphaned(_)
-                        | AgentEntry::Group(_)
+                    AgentEntry::Interactive(_) | AgentEntry::Terminal(_) | AgentEntry::Orphaned(_)
                 )
             })
             .map(|(i, _)| i)
@@ -97,6 +94,7 @@ impl App {
         self.normalize_agent_section_focus();
         let indices = self.live_indices();
         if indices.is_empty() {
+            self.clamp_live_section_offsets();
             return;
         }
         let current = indices.iter().position(|&i| i == self.selected);
@@ -104,6 +102,7 @@ impl App {
             let prev = self.selected;
             self.selected = indices[0];
             self.update_agent_section_focus_on_change(prev);
+            self.ensure_live_selection_visible();
             return;
         };
         let next_pos = if forward {
@@ -123,6 +122,7 @@ impl App {
         let prev = self.selected;
         self.selected = indices[next_pos];
         self.update_agent_section_focus_on_change(prev);
+        self.ensure_live_selection_visible();
     }
 
     /// Automation is one flat ring for arrow-key purposes, agents rendered
@@ -179,8 +179,7 @@ impl App {
             self.update_agent_section_focus_on_change(prev);
         } else {
             self.automation_kind = AutomationKind::Graph;
-            self.selected_graph_id = Some(graph_ids[pos - agent_indices.len()].clone());
-            self.refresh_graphs_selection();
+            self.select_graph(&graph_ids[pos - agent_indices.len()]);
         }
     }
 
@@ -273,13 +272,11 @@ impl App {
                         self.update_agent_section_focus_on_change(prev);
                     } else {
                         self.automation_kind = AutomationKind::Graph;
-                        self.selected_graph_id = Some(graph_ids[0].clone());
-                        self.refresh_graphs_selection();
+                        self.select_graph(&graph_ids[0]);
                     }
                 } else if !graph_ids.is_empty() {
                     self.automation_kind = AutomationKind::Graph;
-                    self.selected_graph_id = Some(graph_ids.last().unwrap().clone());
-                    self.refresh_graphs_selection();
+                    self.select_graph(graph_ids.last().unwrap());
                 } else {
                     self.automation_kind = AutomationKind::Agent;
                     let prev = self.selected;
@@ -388,10 +385,6 @@ impl App {
                     self.sidebar_layer = SidebarLayer::Live;
                     self.agent_section_focus = AgentSectionFocus::Terminal;
                 }
-                AgentEntry::Group(_) => {
-                    self.sidebar_layer = SidebarLayer::Live;
-                    self.agent_section_focus = AgentSectionFocus::Groups;
-                }
             };
         }
     }
@@ -433,6 +426,7 @@ impl App {
         if self.sidebar_scroll_offset > max_offset {
             self.sidebar_scroll_offset = max_offset;
         }
+        self.clamp_live_section_offsets();
     }
 
     /// CT14 (selection bug): if `automation_kind` points at an empty sub-list
@@ -453,6 +447,9 @@ impl App {
                     .is_some_and(|id| self.sidebar_graphs().iter().any(|lp| lp.id == id));
                 if !valid {
                     self.selected_graph_id = self.sidebar_graphs().first().map(|lp| lp.id.clone());
+                    if let Some(id) = self.selected_graph_id.clone() {
+                        self.swap_cached_graph_state(&id);
+                    }
                 }
             }
             AutomationKind::Graph if !has_graphs && has_agents => {
@@ -478,11 +475,9 @@ impl App {
             .agents
             .iter()
             .any(|a| matches!(a, AgentEntry::Terminal(_)));
-        let has_groups = !self.split_groups.is_empty();
         let empty = match self.agent_section_focus {
             AgentSectionFocus::Interactive => !has_interactive,
             AgentSectionFocus::Terminal => !has_terminal,
-            AgentSectionFocus::Groups => !has_groups,
             AgentSectionFocus::Brain => false,
         };
         if !empty {
@@ -492,8 +487,6 @@ impl App {
             self.agent_section_focus = AgentSectionFocus::Interactive;
         } else if has_terminal {
             self.agent_section_focus = AgentSectionFocus::Terminal;
-        } else if has_groups {
-            self.agent_section_focus = AgentSectionFocus::Groups;
         }
     }
 
@@ -514,6 +507,7 @@ impl App {
         self.agents_rag_focused = false;
         self.update_agent_section_focus_on_change(prev);
         self.reset_log_scroll();
+        self.ensure_live_selection_visible();
     }
 
     pub fn scroll_log_down(&mut self) {

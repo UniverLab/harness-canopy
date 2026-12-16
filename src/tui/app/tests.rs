@@ -13,12 +13,10 @@ use crate::tui::app::types::{
 };
 use std::collections::HashMap;
 use std::sync::Arc;
-use tempfile::{tempdir, NamedTempFile};
+use tempfile::tempdir;
 
 fn test_db() -> Arc<Database> {
-    let tmp = NamedTempFile::new().expect("create temp file");
-    let path = tmp.path().to_path_buf();
-    std::mem::forget(tmp);
+    let path = crate::test_support::temp_db_path();
     Arc::new(Database::new(&path).expect("create test db"))
 }
 
@@ -42,6 +40,7 @@ fn make_graph(
     status: crate::domain::graphs::GraphStatus,
 ) -> crate::domain::graphs::Graph {
     crate::domain::graphs::Graph {
+        trigger_prompt: None,
         archived: false,
         paused_by_reconciliation: false,
         allow_dirty_start: false,
@@ -61,6 +60,10 @@ fn make_graph(
         active_run_queue_id: None,
         hooks: std::collections::BTreeMap::new(),
         require_spec_type: false,
+        spec_review_mode: Default::default(),
+        enabled: true,
+        enable_at: None,
+        expires_at: None,
     }
 }
 
@@ -70,6 +73,7 @@ fn make_backlog_spec(
     workdir: Option<&str>,
 ) -> crate::domain::graphs::GraphSpec {
     crate::domain::graphs::GraphSpec {
+        intent: None,
         id: id.to_string(),
         graph_id: None,
         name: name.to_string(),
@@ -91,6 +95,9 @@ fn make_backlog_spec(
         spec_code: None,
         spec_scope: None,
         spec_type: None,
+        review_state: crate::domain::graphs::SpecReviewState::Approved,
+        review_findings: None,
+        created_by_session: None,
     }
 }
 
@@ -148,6 +155,7 @@ fn app_with_spec_queue(ids: &[&str]) -> App {
         watch_path: None,
         autorun_at: None,
         pause_waiting_for: Vec::new(),
+        pending_approval: None,
         spec_queue: ids
             .iter()
             .map(|id| spec_queue_entry(id, GraphSpecStatus::Pending))
@@ -180,6 +188,7 @@ fn seed_plain_edge_graph(db: &Database) {
     };
 
     db.insert_graph(&Graph {
+        trigger_prompt: None,
         archived: false,
         paused_by_reconciliation: false,
         allow_dirty_start: false,
@@ -199,9 +208,14 @@ fn seed_plain_edge_graph(db: &Database) {
         active_run_queue_id: None,
         hooks: std::collections::BTreeMap::new(),
         require_spec_type: false,
+        spec_review_mode: Default::default(),
+        enabled: true,
+        enable_at: None,
+        expires_at: None,
     })
     .unwrap();
     db.insert_graph_spec(&GraphSpec {
+        intent: None,
         id: "ps1".to_string(),
         graph_id: Some("plp1".to_string()),
         name: "spec one".to_string(),
@@ -223,6 +237,9 @@ fn seed_plain_edge_graph(db: &Database) {
         spec_code: None,
         spec_scope: None,
         spec_type: None,
+        review_state: crate::domain::graphs::SpecReviewState::Approved,
+        review_findings: None,
+        created_by_session: None,
     })
     .unwrap();
     for (id, name, position) in [("node_a", "A", 0), ("node_b", "B", 1), ("node_c", "C", 2)] {
@@ -274,6 +291,7 @@ fn seed_router_graph(db: &Database) {
     };
 
     db.insert_graph(&Graph {
+        trigger_prompt: None,
         archived: false,
         paused_by_reconciliation: false,
         allow_dirty_start: false,
@@ -293,9 +311,14 @@ fn seed_router_graph(db: &Database) {
         active_run_queue_id: None,
         hooks: std::collections::BTreeMap::new(),
         require_spec_type: false,
+        spec_review_mode: Default::default(),
+        enabled: true,
+        enable_at: None,
+        expires_at: None,
     })
     .unwrap();
     db.insert_graph_spec(&GraphSpec {
+        intent: None,
         id: "rs1".to_string(),
         graph_id: Some("rlp1".to_string()),
         name: "spec one".to_string(),
@@ -317,6 +340,9 @@ fn seed_router_graph(db: &Database) {
         spec_code: None,
         spec_scope: None,
         spec_type: None,
+        review_state: crate::domain::graphs::SpecReviewState::Approved,
+        review_findings: None,
+        created_by_session: None,
     })
     .unwrap();
 
@@ -434,6 +460,7 @@ fn graph_state(
         total_count: 0,
         current_spec_id: Some("s1".to_string()),
         pause_waiting_for: Vec::new(),
+        pending_approval: None,
         effective_nodes,
         effective_edges,
         ensembles: Vec::new(),

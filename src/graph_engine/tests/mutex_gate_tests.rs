@@ -15,11 +15,13 @@ fn insert_second_graph(
     let graph_id = format!("graph-{tag}");
     let spec_id = format!("spec-{tag}");
     db.insert_graph(&Graph {
+        trigger_prompt: None,
         archived: false,
         paused_by_reconciliation: false,
         allow_dirty_start: false,
         infra_node_id: None,
         require_spec_type: false,
+        spec_review_mode: Default::default(),
         id: graph_id.clone(),
         name: format!("Graph {tag}"),
         description: None,
@@ -34,8 +36,12 @@ fn insert_second_graph(
         auto_continue_action: None,
         active_run_queue_id: None,
         hooks: std::collections::BTreeMap::new(),
+        enabled: true,
+        enable_at: None,
+        expires_at: None,
     })?;
     db.insert_graph_spec(&GraphSpec {
+        intent: None,
         id: spec_id.clone(),
         graph_id: Some(graph_id.clone()),
         name: format!("Spec {tag}"),
@@ -60,6 +66,9 @@ fn insert_second_graph(
         spec_code: None,
         spec_scope: None,
         spec_type: None,
+        review_state: crate::domain::graphs::SpecReviewState::Approved,
+        review_findings: None,
+        created_by_session: None,
     })?;
     Ok((graph_id, spec_id))
 }

@@ -3,8 +3,8 @@ use chrono::Utc;
 
 use super::format::{
     commit_rights_note, current_running_run, distinct_spec_ids_in_order, format_dt, format_elapsed,
-    format_relative_duration, interrupted_note, no_verdict_note, run_status_icon, spec_status_icon,
-    status_icon,
+    format_relative_duration, interrupted_note, no_verdict_note, read_only_note, run_status_icon,
+    spec_status_icon, status_icon,
 };
 use super::resolve::resolve_graph;
 use crate::daemon::handler::{active_graph_spec_context, ActiveGraphSpec};
@@ -52,6 +52,7 @@ pub(super) fn handle_graph_info(db: &Database, id_or_name: &str) -> Result<()> {
     let lp = resolve_graph(&graphs, id_or_name)?;
 
     print_graph_info_header(lp);
+    print_graph_info_pending_approval(db, lp)?;
     print_graph_info_legacy_completion_hook(lp);
     print_graph_info_event_hooks(lp);
 
@@ -59,6 +60,7 @@ pub(super) fn handle_graph_info(db: &Database, id_or_name: &str) -> Result<()> {
     let hook_runs = db.list_graph_completion_hook_runs(&lp.id)?;
 
     print_graph_info_specs(db, lp, &all_runs)?;
+    print_graph_info_idea_queue(db, lp)?;
     print_graph_info_current_node(db, lp, &all_runs)?;
     print_graph_info_recent_runs(db, lp, &all_runs)?;
     print_graph_info_hook_runs(&hook_runs);
@@ -78,7 +80,10 @@ pub(super) fn print_graph_info_header(lp: &Graph) {
     println!(" workdir: {}", lp.workdir);
     print!(" trigger: {}", lp.trigger_type_label());
     if let Some(expr) = lp.schedule_expr() {
-        print!(" ({expr})");
+        print!(
+            " ({expr}, {})",
+            crate::domain::cron_timezone::cron_timezone_label()
+        );
     }
     if let Some(path) = lp.watch_path() {
         print!(" ({path})");
@@ -91,6 +96,43 @@ pub(super) fn print_graph_info_header(lp: &Graph) {
             format_relative_duration(at - Utc::now())
         );
     }
+    if lp.spec_review_mode != crate::domain::graphs::GraphSpecReviewMode::Inherit {
+        let global =
+            crate::domain::canopy_config::CanopyConfig::load(&crate::domain::prompts::canopy_dir())
+                .spec_review
+                .is_active();
+        let effective = if lp.spec_review_mode.resolves_enabled(global) {
+            "on"
+        } else {
+            "off"
+        };
+        println!(
+            " Spec review: {} (effective: {effective})",
+            lp.spec_review_mode.as_str()
+        );
+    }
+}
+
+/// Section: the pending human approval gate (FEAT-98). Shown only while the
+/// graph is `awaiting_approval`; prints the rendered prompt, artifacts, and
+/// the exact approve/reject commands.
+pub(super) fn print_graph_info_pending_approval(db: &Database, lp: &Graph) -> Result<()> {
+    let Some(pending) = db.pending_approval_for_graph(&lp.id)? else {
+        return Ok(());
+    };
+    println!("\n\x1b[1m── Pending approval ───────────────────────────────────────────\x1b[0m");
+    println!(" node:    {} ({})", pending.node_name, pending.node_id);
+    println!(" prompt:");
+    for line in pending.prompt.lines() {
+        println!("   {line}");
+    }
+    for artifact in &pending.artifacts {
+        println!(" artifact: {artifact}");
+    }
+    let short_id = &lp.id[..lp.id.len().min(8)];
+    println!(" decide:  canopy graph approve {short_id}");
+    println!("          canopy graph reject {short_id} --comment \"...\"");
+    Ok(())
 }
 
 /// Section: the legacy singular `on_completed:` line. Event-keyed hooks are
@@ -255,6 +297,25 @@ pub(super) fn print_graph_info_queue_member_specs(
     Ok(())
 }
 
+/// Section: the idea queue, shown only when the graph has any
+/// `graph_ideas` rows — pending/running/completed/failed counts.
+pub(super) fn print_graph_info_idea_queue(db: &Database, lp: &Graph) -> Result<()> {
+    use crate::domain::graphs::GraphIdeaStatus;
+    let ideas = db.list_graph_ideas(&lp.id, None)?;
+    if ideas.is_empty() {
+        return Ok(());
+    }
+    let count = |status: GraphIdeaStatus| ideas.iter().filter(|idea| idea.status == status).count();
+    println!(
+        "\n Idea queue: {} pending, {} running, {} completed, {} failed",
+        count(GraphIdeaStatus::Pending),
+        count(GraphIdeaStatus::Running),
+        count(GraphIdeaStatus::Completed),
+        count(GraphIdeaStatus::Failed),
+    );
+    Ok(())
+}
+
 /// Section: the run the engine is on right now.
 ///
 /// A `running`-status run row can outlive its graph (e.g. a run left over
@@ -332,6 +393,7 @@ pub(super) fn print_graph_info_recent_runs(
         // by the engine, not by its own verdict — say so, otherwise the run
         // reads as an ordinary fail and the operator hunts the wrong cause.
         let commit_note = commit_rights_note(run.output.as_ref());
+        let read_only_note_str = read_only_note(run.output.as_ref());
         // B36: a run the daemon marked `fail` only because it was cut short
         // by a restart/kill must never read as "the node failed" — flag it
         // with its own icon and note, including how to recover any
@@ -339,13 +401,14 @@ pub(super) fn print_graph_info_recent_runs(
         let interrupted_note = interrupted_note(run.output.as_ref());
         let no_verdict = no_verdict_note(run.output.as_ref());
         println!(
-            " {} {}  {}{}{}{}{}{}",
+            " {} {}  {}{}{}{}{}{}{}",
             run_status_icon(run.status, run.output.as_ref()),
             node_name,
             format_dt(run.started_at),
             sid,
             group_note,
             commit_note,
+            read_only_note_str,
             interrupted_note,
             no_verdict
         );
@@ -370,5 +433,187 @@ pub(super) fn print_graph_info_hook_runs(
             run.hook_index,
             format_dt(run.started_at)
         );
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::super::ideas::handle_graph_ideas;
+    use super::super::tests::{make_graph, StdoutCapture};
+    use super::*;
+    use crate::daemon::test_stdout::lock_test_stdout;
+    use crate::domain::graphs::{
+        GraphIdeaStatus, GraphNode, GraphNodeKind, GraphRunStatus, GraphSpec, GraphSpecStatus,
+        SpecReviewState,
+    };
+
+    fn seed_pending_approval_graph() -> (tempfile::TempDir, Database, Graph) {
+        let dir = tempfile::tempdir().unwrap();
+        let db = Database::new(&dir.path().join("t.db")).unwrap();
+        let lp = make_graph("abcdef123456", "deploy-gate", GraphStatus::AwaitingApproval);
+        db.insert_graph(&lp).unwrap();
+        db.insert_graph_spec(&GraphSpec {
+            intent: None,
+            id: "spec-1".to_string(),
+            graph_id: Some(lp.id.clone()),
+            name: "Publish".to_string(),
+            description: None,
+            position: 1,
+            parallelizable: false,
+            status: GraphSpecStatus::Running,
+            started_at: None,
+            completed_at: None,
+            spec_start_head: None,
+            spec_start_dirty: None,
+            spec_end_dirty: None,
+            spec_end_dirty_paths: None,
+            spec_committed_head: None,
+            workdir: None,
+            completed_via: None,
+            completed_via_reason: None,
+            completed_via_at: None,
+            spec_code: None,
+            spec_scope: None,
+            spec_type: None,
+            review_state: SpecReviewState::Approved,
+            review_findings: None,
+            created_by_session: None,
+        })
+        .unwrap();
+        db.insert_graph_node(&GraphNode {
+            id: "node-appr".to_string(),
+            spec_id: Some("spec-1".to_string()),
+            graph_id: None,
+            name: "Manual Check".to_string(),
+            kind: GraphNodeKind::Approval,
+            config: serde_json::json!({}),
+            position: 1,
+            created_at: Utc::now(),
+        })
+        .unwrap();
+        db.insert_graph_run(&GraphNodeRun {
+            id: "run-appr".to_string(),
+            graph_id: lp.id.clone(),
+            spec_id: "spec-1".to_string(),
+            node_id: "node-appr".to_string(),
+            status: GraphRunStatus::Waiting,
+            input: None,
+            output: Some(serde_json::json!({
+                "kind": "approval",
+                "state": "pending",
+                "prompt": "Review dry-run before publish\nsecond line",
+                "artifacts": ["dry-run.log", "plan.md"],
+                "requested_at": Utc::now().to_rfc3339(),
+            })),
+            started_at: Utc::now(),
+            completed_at: None,
+            iteration: 1,
+            pid: None,
+            boot_id: None,
+            session_id: None,
+            executed_platform: None,
+            executed_model: None,
+        })
+        .unwrap();
+        (dir, db, lp)
+    }
+
+    #[test]
+    fn handle_graph_info_renders_pending_approval_section_and_commands() {
+        let _stdout_guard = lock_test_stdout();
+        let (_dir, db, lp) = seed_pending_approval_graph();
+
+        let cap = StdoutCapture::start();
+        handle_graph_info(&db, "deploy-gate").expect("info must print");
+        let out = cap.stop();
+
+        assert!(out.contains("awaiting_approval"), "{out}");
+        assert!(out.contains("Pending approval"), "{out}");
+        assert!(out.contains("Manual Check (node-appr)"), "{out}");
+        assert!(out.contains("Review dry-run before publish"), "{out}");
+        assert!(out.contains("   second line"), "{out}");
+        assert!(out.contains("artifact: dry-run.log"), "{out}");
+        assert!(out.contains("artifact: plan.md"), "{out}");
+        assert!(
+            out.contains(&format!("canopy graph approve {}", &lp.id[..8])),
+            "{out}"
+        );
+        assert!(
+            out.contains(&format!(
+                "canopy graph reject {} --comment \"...\"",
+                &lp.id[..8]
+            )),
+            "{out}"
+        );
+    }
+
+    #[test]
+    fn handle_graph_info_omits_pending_approval_when_not_awaiting() {
+        let _stdout_guard = lock_test_stdout();
+        let dir = tempfile::tempdir().unwrap();
+        let db = Database::new(&dir.path().join("t.db")).unwrap();
+        let lp = make_graph("draft-1234", "draft-graph", GraphStatus::Draft);
+        db.insert_graph(&lp).unwrap();
+
+        let cap = StdoutCapture::start();
+        handle_graph_info(&db, "draft-graph").expect("info must print");
+        let out = cap.stop();
+
+        assert!(!out.contains("Pending approval"), "{out}");
+    }
+
+    #[test]
+    fn handle_graph_info_shows_idea_queue_counts() {
+        let _stdout_guard = lock_test_stdout();
+        let dir = tempfile::tempdir().unwrap();
+        let db = Database::new(&dir.path().join("t.db")).unwrap();
+        let lp = make_graph("idea-1234", "idea-graph", GraphStatus::Draft);
+        db.insert_graph(&lp).unwrap();
+        let first = db.insert_graph_idea(&lp.id, "alpha", None).unwrap();
+        db.insert_graph_idea(&lp.id, "beta", None).unwrap();
+        db.update_graph_idea_status(
+            &first.id,
+            GraphIdeaStatus::Running,
+            Some(chrono::Utc::now()),
+            None,
+            None,
+        )
+        .unwrap();
+
+        let cap = StdoutCapture::start();
+        handle_graph_info(&db, "idea-graph").expect("info must print");
+        let out = cap.stop();
+
+        assert!(out.contains("Idea queue:"), "{out}");
+        assert!(out.contains("1 pending"), "{out}");
+        assert!(out.contains("1 running"), "{out}");
+    }
+
+    #[test]
+    fn handle_graph_ideas_lists_fifo_rows() {
+        let _stdout_guard = lock_test_stdout();
+        let dir = tempfile::tempdir().unwrap();
+        let db = Database::new(&dir.path().join("t.db")).unwrap();
+        let lp = make_graph("idea-5678", "idea-list", GraphStatus::Draft);
+        db.insert_graph(&lp).unwrap();
+        db.insert_graph_idea(&lp.id, "alpha thought", None).unwrap();
+        db.insert_graph_idea(&lp.id, "beta thought", None).unwrap();
+
+        let cap = StdoutCapture::start();
+        handle_graph_ideas(&db, "idea-list", None, false).expect("ideas must print");
+        let out = cap.stop();
+
+        assert!(out.contains("alpha thought"), "{out}");
+        assert!(out.contains("beta thought"), "{out}");
+        assert!(
+            out.find("alpha thought").unwrap() < out.find("beta thought").unwrap(),
+            "{out}"
+        );
+
+        let cap = StdoutCapture::start();
+        handle_graph_ideas(&db, "idea-list", Some("pending"), true).expect("json must print");
+        let out = cap.stop();
+        let parsed: serde_json::Value = serde_json::from_str(&out).unwrap();
+        assert_eq!(parsed.as_array().unwrap().len(), 2);
     }
 }

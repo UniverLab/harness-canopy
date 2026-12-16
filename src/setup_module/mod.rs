@@ -1,12 +1,19 @@
 pub mod config_manip;
 pub mod daemon_service;
 pub mod dir_browser;
+pub mod harness_list;
 pub mod harness_prune;
+pub mod install;
+pub mod login;
+pub mod mcp_migrate;
 pub mod models;
 pub mod platform_adapter;
 pub mod public_api;
 pub mod registry_cli;
 pub mod registry_fetch;
+pub mod registry_pending;
+pub mod registry_platforms;
+pub(crate) mod registry_source;
 pub mod sync_and_skills;
 pub mod uninstall;
 pub mod wizard;
@@ -14,6 +21,7 @@ pub mod wizard;
 // Re-export public types and functions for backward compatibility
 pub use config_manip::strip_jsonc_comments;
 pub use daemon_service::needs_setup;
+pub use harness_list::run_list_harnesses;
 pub use models::{is_platform_available, Platform, PlatformWithCli};
 pub use platform_adapter::adapt_config;
 pub use public_api::{
@@ -21,4 +29,4 @@ pub use public_api::{
     upsert_toml_key_pub,
 };
 pub use registry_fetch::{fetch_registry_raw, maybe_refresh_registry};
-pub use wizard::run_setup;
+pub use wizard::{run_setup, SetupOutcome};

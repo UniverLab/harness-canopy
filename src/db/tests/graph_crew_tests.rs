@@ -6,7 +6,7 @@ use super::*;
 use crate::daemon::graph_cli::format::format_graph_crew_table;
 use crate::db::graph_crew::GraphCrewDbParams;
 use crate::db::roster_entries::{NewRosterEntry, RosterState};
-use crate::domain::crews::CrewMember;
+use crate::domain::crews::{CrewMember, UnresolvedCrewMember};
 use crate::domain::graphs::{
     ArchiveGraphOutcome, CrewRowKind, Ensemble, EnsembleKind, EnsembleMember, GraphCompletionHook,
     GraphCrewGroup, GraphCrewRow, GraphHookEvent,
@@ -92,12 +92,26 @@ fn member(
     }
 }
 
+/// One unresolved (literal) crew member for the fixture's crew updates.
+fn unresolved_crew_member(platform: &str, model: Option<&str>) -> UnresolvedCrewMember {
+    UnresolvedCrewMember {
+        platform: Some(platform.to_string()),
+        model: model.map(str::to_string),
+        model_ref: None,
+        timeout_minutes: None,
+        infra_retry_limit: None,
+        infra_crash_max_seconds: None,
+        infra_backoff_seconds: None,
+    }
+}
+
 /// One crew member (CM49) for the fixture's crew creation.
 fn crew_member(position: i64, platform: &str, model: Option<&str>) -> CrewMember {
     CrewMember {
         position,
         platform: platform.to_string(),
         model: model.map(str::to_string),
+        model_ref: None,
         timeout_minutes: None,
         infra_retry_limit: None,
         infra_crash_max_seconds: None,
@@ -144,6 +158,7 @@ fn insert_ensemble(
         kind: EnsembleKind::Parallel,
         round_robin_index: None,
         commit_rights: false,
+        read_only: false,
         created_at: Utc::now(),
         crew_id: crew.map(|(id, _, _)| id.to_string()),
         crew_name: crew.map(|(_, name, _)| name.to_string()),
@@ -202,6 +217,7 @@ fn agent_hook(platform: &str, model: &str, prompt: &str) -> GraphCompletionHook 
         platform: Some(platform.to_string()),
         crew: None,
         spec_ids: None,
+        raw: None,
         model: Some(model.to_string()),
         effort: None,
         prompt: Some(prompt.to_string()),
@@ -672,10 +688,21 @@ fn graph_crew_reports_crew_bindings() {
         crew_member(0, "claude", Some("opus")),
         crew_member(1, "opencode-go", Some("gpt-5")),
     ];
-    let crew = db.crew_create("reviewers", None, &crew_members).unwrap();
+    let crew = db
+        .crew_create("reviewers", None, &crew_members, &[])
+        .unwrap();
     for _ in 0..2 {
-        db.crew_update("reviewers", Some(&crew_members), None, None)
-            .unwrap();
+        db.crew_update_resolved(
+            "reviewers",
+            Some(&[
+                unresolved_crew_member("claude", Some("opus")),
+                unresolved_crew_member("opencode-go", Some("gpt-5")),
+            ]),
+            None,
+            None,
+            None,
+        )
+        .unwrap();
     }
     insert_ensemble(
         &db,
@@ -736,4 +763,146 @@ fn graph_crew_cli_table_format() {
         format_graph_crew_table(&[]),
         "No matching crew assignments found."
     );
+}
+
+/// A crew at version 2 whose ensemble still applies version 1, plus a
+/// crew-bound node and an unbound literal node.
+fn lagging_crew_db() -> Database {
+    let db = test_db();
+    let mut lp = sample_graph("graph-crew-pending");
+    lp.name = "Pending".to_string();
+    db.insert_graph(&lp).unwrap();
+    let spec = sample_graph_spec(&lp.id, "spec-crew-pending", 1);
+    db.insert_graph_spec(&spec).unwrap();
+
+    let members = [
+        crew_member(0, "claude", Some("opus")),
+        crew_member(1, "opencode-go", Some("gpt-5")),
+    ];
+    let crew = db.crew_create("lagging", None, &members, &[]).unwrap();
+    insert_ensemble(
+        &db,
+        &spec.id,
+        "ens-lagging",
+        "Lagging reviewers",
+        Some((crew.id.as_str(), crew.name.as_str(), 1)),
+    );
+    db.insert_graph_node(&agent_node(
+        &spec.id,
+        "node-crew",
+        "Crew bound",
+        5,
+        serde_json::json!({ "crew": "lagging" }),
+    ))
+    .unwrap();
+    db.insert_graph_node(&agent_node(
+        &spec.id,
+        "node-literal",
+        "Literal",
+        6,
+        serde_json::json!({ "platform": "claude", "model": "opus" }),
+    ))
+    .unwrap();
+
+    // A second crew write moves the crew to version 2 while the ensemble
+    // still applies version 1.
+    db.crew_update_resolved(
+        "lagging",
+        Some(&[
+            unresolved_crew_member("claude", Some("opus")),
+            unresolved_crew_member("opencode-go", Some("gpt-5")),
+        ]),
+        None,
+        None,
+        None,
+    )
+    .unwrap();
+    db
+}
+
+/// A lagging ensemble's member rows carry the applied version, the current
+/// version and the pending marker; a crew-bound node row carries the current
+/// version but no marker; unbound rows carry none of the three (omitted from
+/// the JSON); the CLI table shows the pending `v1 -> v2` text.
+#[test]
+fn graph_crew_reports_pending_crew_version() {
+    let db = lagging_crew_db();
+    let groups = db.graph_crew(GraphCrewDbParams::default()).unwrap();
+    assert_eq!(groups.len(), 1);
+    let rows = flat(&groups);
+
+    let member = rows
+        .iter()
+        .find(|r| r.kind == CrewRowKind::EnsembleMember)
+        .expect("ensemble member row");
+    assert_eq!(member.crew.as_deref(), Some("lagging"));
+    assert_eq!(member.crew_version_applied, Some(1));
+    assert_eq!(member.crew_version_current, Some(2));
+    assert_eq!(
+        member.crew_pending.as_deref(),
+        Some("applies at next dispatch")
+    );
+
+    let node = rows
+        .iter()
+        .find(|r| r.name == "Crew bound")
+        .expect("crew-bound node row");
+    assert_eq!(node.crew_version_current, Some(2));
+    assert_eq!(node.crew_pending, None);
+    assert_eq!(node.crew_version_applied, None);
+
+    let value = serde_json::to_value(&groups[0].rows).unwrap();
+    let items = value.as_array().unwrap();
+    let pending_json = items
+        .iter()
+        .find(|v| v["kind"] == "ensemble_member")
+        .expect("member JSON");
+    assert_eq!(pending_json["crew_pending"], "applies at next dispatch");
+    let bound_json = items
+        .iter()
+        .find(|v| v["name"] == "Crew bound")
+        .expect("bound node JSON");
+    assert!(bound_json.get("crew_pending").is_none(), "{bound_json}");
+    let literal_json = items
+        .iter()
+        .find(|v| v["name"] == "Literal")
+        .expect("unbound node JSON");
+    for key in [
+        "crew",
+        "crew_version_applied",
+        "crew_version_current",
+        "crew_pending",
+    ] {
+        assert!(literal_json.get(key).is_none(), "{literal_json}");
+    }
+
+    let owned: Vec<GraphCrewRow> = rows.into_iter().cloned().collect();
+    let table = format_graph_crew_table(&owned);
+    assert!(
+        table.contains("crew lagging v1 -> v2 (applies at next dispatch)"),
+        "{table}"
+    );
+}
+
+/// After `sync_ensemble_with_crew` the pending marker clears and the CLI
+/// table shows the current version with no pending text.
+#[test]
+fn graph_crew_clears_pending_crew_version_after_sync() {
+    let db = lagging_crew_db();
+    db.sync_ensemble_with_crew("ens-lagging").unwrap();
+
+    let groups = db.graph_crew(GraphCrewDbParams::default()).unwrap();
+    let rows = flat(&groups);
+    let member = rows
+        .iter()
+        .find(|r| r.kind == CrewRowKind::EnsembleMember)
+        .expect("ensemble member row");
+    assert_eq!(member.crew_version_applied, Some(2));
+    assert_eq!(member.crew_version_current, Some(2));
+    assert_eq!(member.crew_pending, None);
+
+    let owned: Vec<GraphCrewRow> = rows.into_iter().cloned().collect();
+    let table = format_graph_crew_table(&owned);
+    assert!(table.contains("crew lagging v2"), "{table}");
+    assert!(!table.contains("applies at next dispatch"), "{table}");
 }

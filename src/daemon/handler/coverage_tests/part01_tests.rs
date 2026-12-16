@@ -192,7 +192,7 @@ fn node_json_agent() {
         position: 5,
         created_at: chrono::Utc::now(),
     };
-    let json = super::graph_node_json(&node, &[]);
+    let json = super::graph_node_json(&node, &[], &std::collections::HashSet::new());
     assert_eq!(json["id"], "n1");
     assert_eq!(json["spec_id"], "s1");
     assert!(json["graph_id"].is_null());
@@ -201,7 +201,24 @@ fn node_json_agent() {
 }
 
 #[test]
-fn node_json_join_displays_quorum() {
+fn node_json_standalone_join_displays_join() {
+    let node = GraphNode {
+        id: "j1".into(),
+        spec_id: None,
+        graph_id: Some("l1".into()),
+        name: "converge".into(),
+        kind: GraphNodeKind::Join,
+        config: serde_json::json!({}),
+        position: 10,
+        created_at: chrono::Utc::now(),
+    };
+    let empty = std::collections::HashSet::new();
+    let json = super::graph_node_json(&node, &[], &empty);
+    assert_eq!(json["kind"], "join");
+}
+
+#[test]
+fn node_json_ensemble_join_keeps_quorum() {
     let node = GraphNode {
         id: "j1".into(),
         spec_id: None,
@@ -212,8 +229,20 @@ fn node_json_join_displays_quorum() {
         position: 10,
         created_at: chrono::Utc::now(),
     };
-    let json = super::graph_node_json(&node, &[]);
+    let ensemble_ids: std::collections::HashSet<String> = ["j1".to_string()].into_iter().collect();
+    let json = super::graph_node_json(&node, &[], &ensemble_ids);
     assert_eq!(json["kind"], "quorum");
+    assert_eq!(
+        crate::daemon::handler_read::graph_node_kind_label(&node, &ensemble_ids),
+        "quorum"
+    );
+    assert_eq!(
+        crate::daemon::handler_read::graph_node_kind_label(
+            &node,
+            &std::collections::HashSet::new()
+        ),
+        "join"
+    );
 }
 
 // ── graph_edge_json ─────────────────────────────────────────────
@@ -334,6 +363,7 @@ fn ensemble_json_full() {
         ensemble: Ensemble {
             mutex: Vec::new(),
             commit_rights: false,
+            read_only: true,
             id: "ens1".into(),
             spec_id: Some("s1".into()),
             graph_id: None,
@@ -391,6 +421,7 @@ fn ensemble_json_full() {
     assert_eq!(json["min_pass"], 2);
     assert_eq!(json["effective_straggler_timeout_minutes"], 10);
     assert_eq!(json["on_fail_to"], "cleanup");
+    assert_eq!(json["read_only"], true);
     assert_eq!(json["members"].as_array().unwrap().len(), 2);
     let members = json["members"].as_array().unwrap();
     assert_eq!(members[0]["prompt_source"], "override");
@@ -408,6 +439,7 @@ fn ensemble_json_no_straggler() {
         ensemble: Ensemble {
             mutex: Vec::new(),
             commit_rights: false,
+            read_only: false,
             id: "ens2".into(),
             spec_id: None,
             graph_id: Some("l1".into()),
@@ -471,6 +503,7 @@ fn hook_json_full() {
 
         crew: None,
         spec_ids: None,
+        raw: None,
     };
     let json = super::graph_completion_hook_json(&hook);
     assert_eq!(json["platform"], "claude");
@@ -496,6 +529,7 @@ fn hook_json_no_model() {
 
         crew: None,
         spec_ids: None,
+        raw: None,
     };
     let json = super::graph_completion_hook_json(&hook);
     assert!(json["model"].is_null());
@@ -695,6 +729,7 @@ fn ensemble_unit_with_fail_to() {
         start_position: 1,
         kind: EnsembleKind::Parallel,
         commit_rights: false,
+        read_only: false,
     });
     assert_eq!(built.ensemble.on_fail_to.as_deref(), Some("cleanup"));
     assert_eq!(built.ensemble.straggler_timeout_minutes, Some(10));
@@ -732,6 +767,7 @@ fn ensemble_unit_no_fail_to() {
         start_position: 5,
         kind: EnsembleKind::Parallel,
         commit_rights: false,
+        read_only: false,
     });
     assert!(built.ensemble.on_fail_to.is_none());
     let fail_edges: Vec<_> = built
@@ -772,6 +808,7 @@ fn ensemble_unit_positions_sequential() {
         start_position: 10,
         kind: EnsembleKind::Parallel,
         commit_rights: false,
+        read_only: false,
     });
     for (i, member) in built.members.iter().enumerate() {
         assert_eq!(member.position, i as i64);

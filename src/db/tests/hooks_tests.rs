@@ -22,16 +22,19 @@ fn hook_fixture(platform: &str, prompt: &str) -> GraphCompletionHook {
 
         crew: None,
         spec_ids: None,
+        raw: None,
     }
 }
 
 fn graph_with_hooks(id: &str, hooks: BTreeMap<GraphHookEvent, Vec<GraphCompletionHook>>) -> Graph {
     Graph {
+        trigger_prompt: None,
         archived: false,
         paused_by_reconciliation: false,
         allow_dirty_start: false,
         infra_node_id: None,
         require_spec_type: false,
+        spec_review_mode: Default::default(),
         id: id.to_string(),
         name: format!("Graph {id}"),
         description: None,
@@ -46,6 +49,9 @@ fn graph_with_hooks(id: &str, hooks: BTreeMap<GraphHookEvent, Vec<GraphCompletio
         auto_continue_action: None,
         active_run_queue_id: None,
         hooks,
+        enabled: true,
+        enable_at: None,
+        expires_at: None,
     }
 }
 

@@ -147,6 +147,65 @@ fn create_pairing_returns_code_link_qr_and_expiry() {
 }
 
 #[test]
+fn ensure_pairable_refuses_signed_out_first() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let live = RemoteLive::new();
+    live.set_phase(RelayPhase::Connected);
+    let error = super::ensure_pairable(dir.path(), &live).expect_err("signed out refuses");
+    assert_eq!(
+        error.to_string(),
+        "not signed in: run 'canopy remote login'"
+    );
+}
+
+#[test]
+fn ensure_pairable_refuses_while_remote_is_off() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    auth::save_identity(dir.path(), &signed_in_identity()).expect("identity");
+    let live = RemoteLive::new();
+    live.set_phase(RelayPhase::Connected);
+    let error = super::ensure_pairable(dir.path(), &live).expect_err("switched off refuses");
+    assert_eq!(error.to_string(), "remote is off: run 'canopy remote on'");
+}
+
+#[test]
+fn ensure_pairable_refuses_each_non_connected_phase() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    auth::save_identity(dir.path(), &signed_in_identity()).expect("identity");
+    set_enabled(dir.path(), true).expect("on");
+    for (phase, state) in [
+        (RelayPhase::Off, "off"),
+        (RelayPhase::Connecting, "connecting"),
+        (RelayPhase::TokenRejected, "token rejected: sign in again"),
+        (
+            RelayPhase::RelayRejected,
+            "relay rejected: see remote status",
+        ),
+    ] {
+        let live = RemoteLive::new();
+        live.set_phase(phase);
+        let error = super::ensure_pairable(dir.path(), &live).expect_err("no relay refuses");
+        assert_eq!(
+            error.to_string(),
+            format!(
+                "remote is on but not connected to the relay yet (state: {state}); wait a few seconds and retry, or check 'canopy remote status'"
+            ),
+            "phase {phase:?}"
+        );
+    }
+}
+
+#[test]
+fn ensure_pairable_passes_only_when_signed_in_enabled_and_connected() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    auth::save_identity(dir.path(), &signed_in_identity()).expect("identity");
+    set_enabled(dir.path(), true).expect("on");
+    let live = RemoteLive::new();
+    live.set_phase(RelayPhase::Connected);
+    super::ensure_pairable(dir.path(), &live).expect("pairable");
+}
+
+#[test]
 fn set_enabled_flips_the_switch_both_ways() {
     use crate::domain::canopy_config::CanopyConfig;
 
@@ -189,6 +248,74 @@ fn revoke_deletes_the_row_and_queues_the_id() {
         id,
         "the daemon picks the id up on its next tick"
     );
+}
+
+#[test]
+fn trust_remove_queues_the_normalized_login() {
+    use crate::remote::relay::REMOTE_TRUST_REVOKE_KEY;
+
+    let dir = tempfile::tempdir().expect("tempdir");
+    let db = test_db(&dir);
+    trust_add(&db, "Bob", false, &["a".to_string()], false).expect("trust");
+
+    assert!(
+        !trust_remove(&db, "nobody").expect("unknown"),
+        "an unknown login removes nothing"
+    );
+    assert_eq!(
+        db.get_state(REMOTE_TRUST_REVOKE_KEY).expect("state"),
+        None,
+        "an unknown login queues nothing"
+    );
+
+    assert!(trust_remove(&db, "BOB").expect("removed"));
+    assert_eq!(
+        db.get_state(REMOTE_TRUST_REVOKE_KEY)
+            .expect("state")
+            .unwrap_or_default(),
+        "bob",
+        "the daemon picks the normalized login up on its next tick"
+    );
+}
+
+#[test]
+fn trust_add_queues_only_narrowing_rewrites() {
+    use crate::remote::relay::REMOTE_TRUST_REVOKE_KEY;
+
+    let dir = tempfile::tempdir().expect("tempdir");
+    let db = test_db(&dir);
+    let queued = || {
+        db.get_state(REMOTE_TRUST_REVOKE_KEY)
+            .expect("state")
+            .unwrap_or_default()
+    };
+    let clear = || db.set_state(REMOTE_TRUST_REVOKE_KEY, "").expect("clear");
+
+    trust_add(&db, "fresh", false, &["a".to_string()], false).expect("fresh");
+    assert_eq!(queued(), "", "a fresh grant kicks nothing");
+
+    trust_add(&db, "full", true, &[], false).expect("full");
+    trust_add(&db, "full", false, &["a".to_string()], false).expect("narrowed");
+    assert_eq!(queued(), "full", "all to scoped kicks the live peer");
+    clear();
+
+    trust_add(&db, "full", true, &[], false).expect("widened back");
+    assert_eq!(queued(), "", "scoped to all kicks nothing");
+    trust_add(&db, "other", false, &["a".to_string()], true).expect("upload");
+    trust_add(&db, "other", false, &["a".to_string()], false).expect("withdrawn");
+    assert_eq!(queued(), "other", "withdrawing upload kicks the live peer");
+    clear();
+
+    trust_add(&db, "shrink", false, &["a".to_string()], false).expect("scoped");
+    trust_add(
+        &db,
+        "shrink",
+        false,
+        &["a".to_string(), "b".to_string()],
+        false,
+    )
+    .expect("grown");
+    assert_eq!(queued(), "", "adding a session kicks nothing");
 }
 
 #[test]

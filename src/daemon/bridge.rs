@@ -1,8 +1,8 @@
 //! `canopy bridge` — stdio sidecar proxy between an MCP harness and the daemon.
 //!
 //! Reads JSON-RPC lines from stdin and forwards them to the daemon's
-//! Streamable HTTP endpoint with identity headers (`x-canopy-agent-id`,
-//! `x-canopy-seed-id`), writing responses back to stdout. This keeps a
+//! Streamable HTTP endpoint with identity headers (`x-canopy-agent-id`),
+//! writing responses back to stdout. This keeps a
 //! single daemon owning the scheduler, watchers, RAG ingestion, and sync
 //! state, while each harness session carries its own identity in
 //! `argv`/env.
@@ -27,14 +27,14 @@ use anyhow::{Context, Result};
 use reqwest::Client;
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
 
+use super::bridge_auth::{bridge_token, init_bridge_token, with_daemon_auth};
 use crate::application::ports::StateRepository;
 use crate::db::Database;
 use crate::domain::db_paths::database_path;
 use crate::shared::sync_identity::{
     CANOPY_AGENT_ID_ENV, CANOPY_AGENT_ID_HEADER, CANOPY_GRAPH_ID_ENV, CANOPY_GRAPH_ID_HEADER,
     CANOPY_MCP_PROFILE_ENV, CANOPY_MCP_PROFILE_HEADER, CANOPY_NODE_ID_ENV, CANOPY_NODE_ID_HEADER,
-    CANOPY_NODE_RUN_ID_ENV, CANOPY_NODE_RUN_ID_HEADER, CANOPY_SEED_ID_ENV, CANOPY_SEED_ID_HEADER,
-    CANOPY_WORKDIR_ENV,
+    CANOPY_NODE_RUN_ID_ENV, CANOPY_NODE_RUN_ID_HEADER, CANOPY_WORKDIR_ENV,
 };
 
 const MCP_SESSION_HEADER: &str = "mcp-session-id";
@@ -289,8 +289,8 @@ enum ServeError {
 
 async fn run_proxy_graph(port: u16, agent_id: &str) -> Result<()> {
     let endpoint = format!("http://127.0.0.1:{port}/mcp");
+    init_bridge_token();
     let client = Client::new();
-    let seed_id = non_empty_env(CANOPY_SEED_ID_ENV);
 
     let stdin = tokio::io::stdin();
     let mut lines = BufReader::new(stdin).lines();
@@ -343,15 +343,7 @@ async fn run_proxy_graph(port: u16, agent_id: &str) -> Result<()> {
         }
 
         match serve_one_request(
-            &client,
-            &endpoint,
-            port,
-            agent_id,
-            seed_id.as_deref(),
-            &policy,
-            &mut state,
-            &line,
-            &method,
+            &client, &endpoint, port, agent_id, &policy, &mut state, &line, &method,
         )
         .await
         {
@@ -397,7 +389,6 @@ async fn forward_request(
     client: &Client,
     endpoint: &str,
     agent_id: &str,
-    seed_id: Option<&str>,
     line: &str,
     session_id: Option<&str>,
 ) -> Result<DaemonReply> {
@@ -410,10 +401,6 @@ async fn forward_request(
             "application/json, text/event-stream",
         )
         .body(line.to_string());
-
-    if let Some(sid) = seed_id {
-        request = request.header(CANOPY_SEED_ID_HEADER, sid);
-    }
     if let Some(profile) = non_empty_env(CANOPY_MCP_PROFILE_ENV) {
         request = request.header(CANOPY_MCP_PROFILE_HEADER, profile);
     }
@@ -431,6 +418,7 @@ async fn forward_request(
     if let Some(sid) = session_id {
         request = request.header(MCP_SESSION_HEADER, sid);
     }
+    request = with_daemon_auth(request, bridge_token());
 
     let response = match request.send().await {
         Ok(response) => response,
@@ -513,12 +501,15 @@ async fn close_daemon_session(client: &Client, endpoint: &str, session_id: Optio
     let Some(sid) = session_id else {
         return;
     };
-    let _ = client
-        .delete(endpoint)
-        .header(MCP_SESSION_HEADER, sid)
-        .timeout(Duration::from_secs(2))
-        .send()
-        .await;
+    let _ = with_daemon_auth(
+        client
+            .delete(endpoint)
+            .header(MCP_SESSION_HEADER, sid)
+            .timeout(Duration::from_secs(2)),
+        bridge_token(),
+    )
+    .send()
+    .await;
 }
 
 fn build_jsonrpc_transport_error(raw_request: &str, message: &str) -> String {
@@ -579,11 +570,10 @@ async fn reestablish_session(
     client: &Client,
     endpoint: &str,
     agent_id: &str,
-    seed_id: Option<&str>,
     init_request: &str,
     initialized_notification: Option<&str>,
 ) -> Result<String> {
-    let reply = forward_request(client, endpoint, agent_id, seed_id, init_request, None)
+    let reply = forward_request(client, endpoint, agent_id, init_request, None)
         .await
         .context("re-initializing the MCP session with the daemon failed")?;
 
@@ -593,7 +583,7 @@ async fn reestablish_session(
 
     if let Some(note) = initialized_notification {
         // Best-effort: rmcp already marks the session usable on `initialize`.
-        let _ = forward_request(client, endpoint, agent_id, seed_id, note, Some(&session_id)).await;
+        let _ = forward_request(client, endpoint, agent_id, note, Some(&session_id)).await;
     }
 
     Ok(session_id)
@@ -608,7 +598,6 @@ async fn serve_one_request(
     endpoint: &str,
     port: u16,
     agent_id: &str,
-    seed_id: Option<&str>,
     policy: &ReconnectPolicy,
     state: &mut ProxyState,
     line: &str,
@@ -624,7 +613,6 @@ async fn serve_one_request(
             client,
             endpoint,
             agent_id,
-            seed_id,
             line,
             state.session_id.as_deref(),
         )
@@ -654,7 +642,6 @@ async fn serve_one_request(
                 client,
                 endpoint,
                 agent_id,
-                seed_id,
                 &init_line,
                 state.initialized_notification.as_deref(),
             )
@@ -663,8 +650,7 @@ async fn serve_one_request(
                 Ok(new_sid) => {
                     state.session_id = Some(new_sid.clone());
                     result =
-                        forward_request(client, endpoint, agent_id, seed_id, line, Some(&new_sid))
-                            .await;
+                        forward_request(client, endpoint, agent_id, line, Some(&new_sid)).await;
                 }
                 Err(err) => result = Err(err),
             }
@@ -824,6 +810,7 @@ mod tests {
         init_count: usize,
         got_initialized_notification: bool,
         omit_session_header: bool,
+        seen_seed_header: bool,
     }
 
     #[derive(Clone)]
@@ -839,6 +826,7 @@ mod tests {
                 init_count: 0,
                 got_initialized_notification: false,
                 omit_session_header: false,
+                seen_seed_header: false,
             })),
         }
     }
@@ -872,7 +860,11 @@ mod tests {
                 .and_then(|v| v.to_str().ok())
                 .map(str::to_string);
 
+            let saw_seed = parts.headers.get("x-canopy-seed-id").is_some();
             let mut inner = fake.inner.lock().unwrap();
+            if saw_seed {
+                inner.seen_seed_header = true;
+            }
             match method.as_str() {
                 "initialize" => {
                     inner.init_count += 1;
@@ -1088,7 +1080,6 @@ mod tests {
             &client,
             &endpoint,
             "agent",
-            None,
             r#"{"jsonrpc":"2.0","id":1,"method":"tools/list"}"#,
             Some("dead-session"),
         )
@@ -1149,7 +1140,6 @@ mod tests {
             &client,
             &endpoint,
             "sess-boletus",
-            None,
             r#"{"jsonrpc":"2.0","id":1,"method":"tools/list"}"#,
             None,
         )
@@ -1160,6 +1150,72 @@ mod tests {
             !saw_client_name_header.load(Ordering::SeqCst),
             "forward_request must not send x-canopy-client-name; the daemon \
              resolves the display name from the session itself"
+        );
+
+        server.abort();
+    }
+
+    /// The bridge attaches the daemon token it read at startup to every
+    /// forwarded `/mcp` request, via the shared helper — without it the
+    /// gate answers 401. The fake daemon records the header it receives.
+    /// (The token cell is process-wide: setting it here is one-way, and
+    /// the other fakes ignore the extra header, so no test interferes.)
+    #[tokio::test]
+    async fn forward_request_sends_daemon_bearer_token() {
+        use axum::extract::Request;
+        use axum::response::IntoResponse;
+        use std::sync::Arc;
+
+        crate::daemon::bridge_auth::set_bridge_token("bridge-test-token".to_string());
+
+        let seen: Arc<Mutex<Option<String>>> = Arc::new(Mutex::new(None));
+        let flag = Arc::clone(&seen);
+
+        async fn handle_mcp(
+            axum::extract::State(flag): axum::extract::State<Arc<Mutex<Option<String>>>>,
+            request: Request,
+        ) -> axum::response::Response {
+            let authorization = request
+                .headers()
+                .get(axum::http::header::AUTHORIZATION)
+                .and_then(|v| v.to_str().ok())
+                .map(str::to_string);
+            *flag.lock().unwrap() = authorization;
+            (
+                axum::http::StatusCode::OK,
+                [(axum::http::header::CONTENT_TYPE, "application/json")],
+                r#"{"jsonrpc":"2.0","id":1,"result":{}}"#,
+            )
+                .into_response()
+        }
+
+        let router = axum::Router::new()
+            .route("/mcp", axum::routing::post(handle_mcp))
+            .with_state(flag);
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let server = tokio::spawn(async move {
+            let _ = axum::serve(listener, router).await;
+        });
+        tokio::time::sleep(Duration::from_millis(50)).await;
+
+        let endpoint = format!("http://127.0.0.1:{port}/mcp");
+        let client = Client::new();
+        forward_request(
+            &client,
+            &endpoint,
+            "sess-boletus",
+            r#"{"jsonrpc":"2.0","id":1,"method":"tools/list"}"#,
+            None,
+        )
+        .await
+        .expect("forward_request should succeed against the fake daemon");
+
+        let expected = ["Bearer", "bridge-test-token"].join(" ");
+        assert_eq!(
+            seen.lock().unwrap().as_deref(),
+            Some(expected.as_str()),
+            "forward_request must send the daemon bearer token via the shared helper"
         );
 
         server.abort();
@@ -1223,7 +1279,6 @@ mod tests {
             &client,
             &endpoint,
             "sess-boletus",
-            None,
             r#"{"jsonrpc":"2.0","id":1,"method":"tools/list"}"#,
             None,
         )
@@ -1261,7 +1316,6 @@ mod tests {
             &client,
             &endpoint,
             "agent",
-            None,
             r#"{"jsonrpc":"2.0","id":1,"method":"tools/list"}"#,
             None,
         )
@@ -1746,7 +1800,6 @@ mod tests {
             &endpoint,
             port,
             "agent",
-            None,
             &policy,
             &mut state,
             INIT_LINE,
@@ -1764,7 +1817,6 @@ mod tests {
             &endpoint,
             port,
             "agent",
-            None,
             &policy,
             &mut state,
             INITIALIZED_LINE,
@@ -1779,7 +1831,6 @@ mod tests {
             &endpoint,
             port,
             "agent",
-            None,
             &policy,
             &mut state,
             TOOLS_LIST_LINE,
@@ -1804,7 +1855,6 @@ mod tests {
             &endpoint,
             port,
             "agent",
-            None,
             &policy,
             &mut state,
             TOOLS_LIST_LINE,
@@ -1900,7 +1950,6 @@ mod tests {
             &endpoint,
             port,
             "agent",
-            None,
             &policy,
             &mut state,
             TOOLS_LIST_LINE,
@@ -1944,7 +1993,6 @@ mod tests {
             &endpoint,
             port,
             "agent",
-            None,
             &policy,
             &mut state,
             TOOLS_LIST_LINE,
@@ -1996,7 +2044,6 @@ mod tests {
                 &endpoint,
                 port,
                 "agent",
-                None,
                 &policy,
                 &mut ProxyState::default(),
                 TOOLS_LIST_LINE,
@@ -2027,7 +2074,6 @@ mod tests {
                 &endpoint,
                 port,
                 "agent",
-                None,
                 &policy,
                 &mut ProxyState::default(),
                 TOOLS_LIST_LINE,
@@ -2067,7 +2113,6 @@ mod tests {
             &endpoint,
             port,
             "agent",
-            None,
             &policy,
             &mut ProxyState::default(),
             TOOLS_LIST_LINE,
@@ -2118,7 +2163,6 @@ mod tests {
             &client,
             &endpoint,
             "agent",
-            None,
             INIT_LINE,
             Some(INITIALIZED_LINE),
         )
@@ -2135,9 +2179,31 @@ mod tests {
         let (port, fake, _handle) = spawn_stateful_fake_daemon().await;
         fake.inner.lock().unwrap().omit_session_header = true;
         let endpoint = format!("http://127.0.0.1:{port}/mcp");
-        let err = reestablish_session(&Client::new(), &endpoint, "agent", None, INIT_LINE, None)
+        let err = reestablish_session(&Client::new(), &endpoint, "agent", INIT_LINE, None)
             .await
             .expect_err("no mcp-session-id header must be an error, not a silent empty session");
         assert!(format!("{err:#}").to_lowercase().contains("session"));
+    }
+    #[tokio::test]
+    async fn forwarded_request_carries_no_seed_header() {
+        let fake = new_fake_daemon();
+        let app = fake_daemon_router(fake.clone());
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        tokio::spawn(async move {
+            axum::serve(listener, app).await.unwrap();
+        });
+        let endpoint = format!("http://127.0.0.1:{port}/mcp");
+        let client = reqwest::Client::new();
+        let line = r#"{"jsonrpc":"2.0","id":1,"method":"initialize","params":{}}"#;
+        let reply = forward_request(&client, &endpoint, "agent-1", line, None)
+            .await
+            .expect("forward should succeed");
+        assert!(reply.session_id.is_some());
+        let inner = fake.inner.lock().unwrap();
+        assert!(
+            !inner.seen_seed_header,
+            "bridge must not forward x-canopy-seed-id"
+        );
     }
 }

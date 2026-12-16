@@ -24,9 +24,9 @@ use crate::rag::status::AcquisitionState;
 pub(crate) struct SlowFingerprint {
     agents: u64,
     orphaned_sessions: u64,
-    split_groups: u64,
     graphs: u64,
     graphs_meta: u64,
+    subagent_cards: u64,
     archived_graphs: u64,
     daemon_running: bool,
     daemon_version: String,
@@ -152,9 +152,6 @@ fn agents_digest(app: &App) -> u64 {
             AgentEntry::Orphaned(idx) => {
                 let _ = writeln!(summary, "orphaned|{idx}");
             }
-            AgentEntry::Group(idx) => {
-                let _ = writeln!(summary, "group|{idx}");
-            }
         }
     }
     calculate_log_hash(&summary)
@@ -174,23 +171,6 @@ fn orphaned_sessions_digest(app: &App) -> u64 {
     calculate_log_hash(&summary)
 }
 
-/// Split groups render their id, orientation and both member names.
-fn split_groups_digest(app: &App) -> u64 {
-    use std::fmt::Write as _;
-    let mut summary = String::new();
-    for group in &app.split_groups {
-        let _ = writeln!(
-            summary,
-            "{}|{}|{}|{}",
-            group.id,
-            group.orientation.as_str(),
-            group.session_a,
-            group.session_b,
-        );
-    }
-    calculate_log_hash(&summary)
-}
-
 /// Per-graph sidebar meta: the raw last-activity instant (the sort key)
 /// and the blocker flag (‖ vs ⊘). The precomputed relative labels are
 /// deliberately excluded: they drift with wall-clock time, and hashing
@@ -201,11 +181,36 @@ fn graphs_meta_digest(app: &App) -> u64 {
     for (id, meta) in sorted_entries(&app.graph_sidebar_meta) {
         let _ = writeln!(
             summary,
-            "{}|{}|{}",
+            "{}|{}|{}|{}|{}|{}|{}|{}|{}",
             id,
             meta.last_activity.timestamp(),
             meta.blocked,
+            meta.done,
+            meta.total,
+            meta.specs_done,
+            meta.specs_total,
+            meta.current_spec_code,
+            meta.current_spec_intent,
         );
+    }
+    calculate_log_hash(&summary)
+}
+
+/// Subagent cards: identity plus status per card, sorted — a launch or a
+/// `running` → `finished`/`failed` flip redraws. Elapsed times are
+/// deliberately excluded: they drift with wall-clock time, and hashing
+/// them would dirty an idle tick.
+fn subagent_cards_digest(app: &App) -> u64 {
+    use std::fmt::Write as _;
+    let mut cards: Vec<(&str, &str)> = app
+        .subagent_cards
+        .iter()
+        .map(|card| (card.id.as_str(), card.status.as_str()))
+        .collect();
+    cards.sort();
+    let mut summary = String::new();
+    for (id, status) in cards {
+        let _ = writeln!(summary, "{id}|{status}");
     }
     calculate_log_hash(&summary)
 }
@@ -437,9 +442,9 @@ impl SlowFingerprint {
         Self {
             agents: agents_digest(app),
             orphaned_sessions: orphaned_sessions_digest(app),
-            split_groups: split_groups_digest(app),
             graphs: calculate_log_hash(&format!("{:?}", app.graphs)),
             graphs_meta: graphs_meta_digest(app),
+            subagent_cards: subagent_cards_digest(app),
             archived_graphs: calculate_log_hash(&format!("{:?}", app.archived_graphs)),
             daemon_running: app.daemon_running,
             daemon_version: app.daemon_version.clone(),
@@ -520,9 +525,7 @@ mod cadence_tests {
     use crate::tui::app::types::{AgentEntry, GraphSidebarMeta, PanelFace};
 
     fn test_app() -> (App, tempfile::TempDir) {
-        let tmp = tempfile::NamedTempFile::new().unwrap();
-        let path = tmp.path().to_path_buf();
-        std::mem::forget(tmp);
+        let path = crate::test_support::temp_db_path();
         let db = std::sync::Arc::new(crate::db::Database::new(&path).unwrap());
         let data_dir = tempfile::tempdir().unwrap();
         let app = App::new(
@@ -588,6 +591,7 @@ mod cadence_tests {
                 last_run_label: "never".to_string(),
                 blocked: false,
                 autorun_label: None,
+                ..Default::default()
             },
         );
         let before = SlowFingerprint::capture(&app);
@@ -599,6 +603,29 @@ mod cadence_tests {
             before,
             SlowFingerprint::capture(&app),
             "a blocker flip must move the fingerprint"
+        );
+    }
+
+    #[test]
+    fn fingerprint_sees_graph_card_done_change() {
+        let (mut app, _dir) = test_app();
+        app.graph_sidebar_meta.insert(
+            "g1".to_string(),
+            GraphSidebarMeta {
+                last_activity: chrono::Utc::now(),
+                last_run_label: "running".to_string(),
+                ..Default::default()
+            },
+        );
+        let before = SlowFingerprint::capture(&app);
+        app.graph_sidebar_meta
+            .get_mut("g1")
+            .expect("fixture meta must exist")
+            .done = 1;
+        assert_ne!(
+            before,
+            SlowFingerprint::capture(&app),
+            "a done count change must move the fingerprint"
         );
     }
 
@@ -641,6 +668,40 @@ mod cadence_tests {
         assert!(
             app.panel_baselines_init,
             "refresh_slow must run the panel-face tick"
+        );
+    }
+
+    /// A launch or a `running` → `finished` flip moves the fingerprint, but
+    /// elapsed-time drift alone (same id, same status) never dirties the
+    /// tick — the digest hashes `id|status` per card, never the elapsed
+    /// label the card renders.
+    #[test]
+    fn fingerprint_sees_subagent_status_change_not_elapsed() {
+        use crate::db::SubagentCardInfo;
+        let (mut app, _dir) = test_app();
+        app.subagent_cards.push(SubagentCardInfo {
+            id: "sub-1".to_string(),
+            platform: "opencode".to_string(),
+            model: None,
+            prompt_head: "reason about caching".to_string(),
+            workdir: "/tmp/proj/alpha".to_string(),
+            status: "running".to_string(),
+            started_at: "2026-01-01T00:00:00+00:00".to_string(),
+            finished_at: None,
+        });
+        let before = SlowFingerprint::capture(&app);
+        app.subagent_cards[0].started_at = "2026-01-01T00:05:00+00:00".to_string();
+        assert_eq!(
+            before,
+            SlowFingerprint::capture(&app),
+            "elapsed drift must not dirty the tick"
+        );
+        app.subagent_cards[0].status = "finished".to_string();
+        app.subagent_cards[0].finished_at = Some("2026-01-01T00:05:00+00:00".to_string());
+        assert_ne!(
+            before,
+            SlowFingerprint::capture(&app),
+            "a status flip must move the fingerprint"
         );
     }
 

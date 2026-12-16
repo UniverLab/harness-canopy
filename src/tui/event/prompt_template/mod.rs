@@ -1,6 +1,5 @@
 use anyhow::Result;
 use ratatui::crossterm::event::{KeyCode, KeyModifiers};
-use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 
 use crate::db::Database;
@@ -125,14 +124,6 @@ pub fn handle_prompt_template_key(
         // Determine the focused section name (None when send_at is focused).
         let section_name = focused_section_name(dialog);
 
-        // Only expand collapsed pastes when entering text or doing edit
-        // operations (not for navigation keys like arrows, tab, etc.)
-        if should_expand_on_key(code, modifiers) {
-            if let Some(ref name) = section_name {
-                dialog.expand_collapsed_paste(name);
-            }
-        }
-
         if let Some(ref name) = section_name {
             if handle_at_picker_key(dialog, code, modifiers, name, field_width) {
                 return Ok(());
@@ -214,24 +205,6 @@ fn focused_section_name(dialog: &mut SimplePromptDialog) -> Option<String> {
     let section_idx = (dialog.focused_section - 1).min(last_index);
     dialog.focused_section = section_idx + 1; // keep the offset
     dialog.enabled_sections.get(section_idx).cloned()
-}
-
-/// Determine if a key press should trigger expansion of a collapsed paste.
-/// Only text input and specific edit operations should expand; navigation keys should not.
-fn should_expand_on_key(code: KeyCode, modifiers: KeyModifiers) -> bool {
-    match code {
-        // Text input characters should expand
-        KeyCode::Char(_) => true,
-        // Backspace and Delete should expand (to handle edit operations)
-        KeyCode::Backspace | KeyCode::Delete => true,
-        // Enter should expand for instruction sections
-        KeyCode::Enter => !modifiers.is_empty(),
-        // Navigation keys should NOT expand
-        KeyCode::Up | KeyCode::Down | KeyCode::Left | KeyCode::Right => false,
-        KeyCode::Tab | KeyCode::BackTab => false,
-        // Everything else: don't expand
-        _ => false,
-    }
 }
 
 /// The send control (focus index 0) key handling, shared by both tabs. When
@@ -446,6 +419,16 @@ fn handle_raw_tab_key(
             dialog.raw_edit_scroll = None;
             PromptAction::None
         }
+        KeyCode::Home => {
+            dialog.move_cursor_line_edge(raw, false, field_width);
+            dialog.raw_edit_scroll = None;
+            PromptAction::None
+        }
+        KeyCode::End => {
+            dialog.move_cursor_line_edge(raw, true, field_width);
+            dialog.raw_edit_scroll = None;
+            PromptAction::None
+        }
 
         // Text input.
         KeyCode::Char(c) => {
@@ -532,31 +515,14 @@ fn handle_dialog_key(
             Ok(PromptAction::None)
         }
 
-        // Cursor movement within the section.
-        KeyCode::Left => {
-            if let Some(name) = dialog.focused_section_name().map(str::to_string) {
-                dialog.move_cursor_left(&name, field_width);
-            }
-            Ok(PromptAction::None)
-        }
-        KeyCode::Right => {
-            if let Some(name) = dialog.focused_section_name().map(str::to_string) {
-                dialog.move_cursor_right(&name, field_width);
-            }
-            Ok(PromptAction::None)
-        }
-        KeyCode::Up => {
-            if let Some(name) = dialog.focused_section_name().map(str::to_string) {
-                dialog.move_cursor_up(&name, field_width);
-            }
-            Ok(PromptAction::None)
-        }
-        KeyCode::Down => {
-            if let Some(name) = dialog.focused_section_name().map(str::to_string) {
-                dialog.move_cursor_down(&name, field_width);
-            }
-            Ok(PromptAction::None)
-        }
+        // Cursor movement within the section (arrows plus Home/End,
+        // which jump to the edges of the current logical line).
+        KeyCode::Left
+        | KeyCode::Right
+        | KeyCode::Up
+        | KeyCode::Down
+        | KeyCode::Home
+        | KeyCode::End => Ok(handle_section_cursor_key(dialog, code, field_width)),
 
         // Section management.
         KeyCode::Char('a') if modifiers.contains(KeyModifiers::CONTROL) => {
@@ -591,6 +557,28 @@ fn handle_dialog_key(
         }
         _ => Ok(PromptAction::None),
     }
+}
+
+/// Cursor movement within the focused section: arrows move by char or visual
+/// line, Home/End jump to the edges of the current logical line.
+fn handle_section_cursor_key(
+    dialog: &mut SimplePromptDialog,
+    code: KeyCode,
+    field_width: usize,
+) -> PromptAction {
+    let Some(name) = dialog.focused_section_name().map(str::to_string) else {
+        return PromptAction::None;
+    };
+    match code {
+        KeyCode::Left => dialog.move_cursor_left(&name, field_width),
+        KeyCode::Right => dialog.move_cursor_right(&name, field_width),
+        KeyCode::Up => dialog.move_cursor_up(&name, field_width),
+        KeyCode::Down => dialog.move_cursor_down(&name, field_width),
+        KeyCode::Home => dialog.move_cursor_line_edge(&name, false, field_width),
+        KeyCode::End => dialog.move_cursor_line_edge(&name, true, field_width),
+        _ => {}
+    }
+    PromptAction::None
 }
 
 /// Whether Enter should act as "send" rather than a plain keypress.
@@ -658,8 +646,8 @@ pub(super) fn build_prompt_action(
 
 fn submit_prompt(app: &mut App, prompt: &str) {
     // Capture whether this send carries the session-start protocol block
-    // before discarding the dialog — the automatic first turn OR the manual
-    // `Canopy protocol` section; a verbatim Raw send carries neither.
+    // before discarding the dialog — the automatic first turn; a verbatim
+    // Raw send carries no block.
     let sends_protocol = app
         .simple_prompt_dialog
         .as_ref()
@@ -727,9 +715,6 @@ fn selected_interactive_index(app: &App) -> Option<usize> {
 mod tests;
 
 #[cfg(test)]
-mod preset_picker_tests;
-
-#[cfg(test)]
 mod recall_last_prompt_tests;
 
 #[cfg(test)]
@@ -740,9 +725,6 @@ mod keyboard_capability_tests;
 
 #[cfg(test)]
 mod send_at_tests;
-
-#[cfg(test)]
-mod should_expand_tests;
 
 #[cfg(test)]
 mod focused_section_name_tests;

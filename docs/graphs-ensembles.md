@@ -1,17 +1,19 @@
 ---
 title: Ensembles
-description: Parallel, cascade and round-robin member groups, crews, and availability.
+description: Parallel, cascade, round-robin and random member groups, crews, and availability.
 order: 9
 ---
 
 # Ensembles
 
 An **ensemble** is a group of `agent` nodes that receive the same prompt,
-plus a quorum that waits for every member before routing onward. A
-`parallel` ensemble runs 2–8 members at once by default (up to 16 if you
-raise `graphs.ensemble_max_members_parallel`). A `cascade` or `round_robin`
-ensemble runs its members one at a time, so it takes 2–16 by default (up to
-32 with `graphs.ensemble_max_members_sequential`). Both caps are listed in
+plus a quorum that waits for every member before routing onward. Set `kind`
+on `graph_ensemble` `add` (or `update`) to choose the strategy: `parallel`
+(the default), `cascade`, `round_robin`, or `random`. A `parallel` ensemble
+runs 2–8 members at once by default (up to 16 if you raise
+`graphs.ensemble_max_members_parallel`). A `cascade`, `round_robin` or
+`random` ensemble runs its members one at a time, so it takes 2–16 by default
+(up to 32 with `graphs.ensemble_max_members_sequential`). Both caps are listed in
 [Tuning the engine](graphs-operations.md#tuning-the-engine). It replaces what would otherwise be N member
 nodes, N prompts, and 2N+2 edges wired by hand — `graph_ensemble` `add`
 creates the whole unit in one call:
@@ -31,6 +33,10 @@ graph_ensemble {
   on_pass_to, on_fail_to                # exit wiring
 }
 ```
+
+For direct router wiring, set `condition: "route"` and `route` to a label
+declared by the source router's `config.routes`. The route edge fans out to
+every ensemble member.
 
 Canonical uses: (a) N cheap/free models draft a solution in parallel,
 the quorum consolidates their proposals, and an arbiter (or the
@@ -58,14 +64,39 @@ quorum config (`min_pass`, `straggler_timeout_minutes`,
 quorums with no intermediate node), and entry wiring (`from_node` replaces
 every entry; `add_entry_from`/`remove_entry_from` add or detach one source so
 several nodes can enter with no relay), all without touching member nodes
-directly. Every entry source fans out to every member after a member-list
+directly. For `from_node`, set `condition: "route"` and `route` to bind the
+replacement entry to a declared label on its source router. To add a routed
+entry without replacing existing entries, use `add_entry_from` with
+`add_entry_condition: "route"` and `add_entry_route`. In either case, the
+label must be declared in the source router's `config.routes`, and the route
+edge fans out to every member. This avoids an intermediate pass-through node.
+Every entry source fans out to every member after a member-list
 growth or shrink, and that replacement is atomic. `add_entry_from` completes
 missing edges when the source already exists, so it does not require a
 remove-then-add cycle. `graph_control` `preflight` reports incomplete source reachability
 with the source and member counts before `graph_control` `run` spends probe quota.
-`graph_ensemble` `delete` removes the whole unit. `graph` `get` returns the
+`graph_ensemble` `delete` removes only the named ensemble's row, its members,
+its quorum and the edges that name any of them (refusing if another ensemble's
+`on_pass_to` or `on_fail_to` still routes into it). Any downstream ensemble it
+was chained into (through `on_pass_to`, `on_fail_to` or an entry edge) is kept
+with its members and quorum: its primary entry moves to another live entry
+source if one exists, or falls back to its own quorum (`join_node_id`) until an
+entry source is added via `from_node` or `add_entry_from`. `graph` `get` returns the
 ensemble as one unit (`ensemble_id`, members, quorum config, every entry
 source) alongside its expanded nodes.
+
+An ensemble's `kind` and crew binding are live changes: `graph_ensemble`
+`update` accepts them while the graph runs, with no pause, and they apply
+at the ensemble's next dispatch — a dispatch already in flight finishes
+with the configuration it started with. Each accepted live change writes
+one `ensemble_changed` event (payload: `old_kind`, `new_kind`, `old_crew`,
+`new_crew`) plus one activity-log line. The round-robin cursor survives a
+kind change away and back (switching to `random` or `cascade` simply
+ignores it). A change that lands outside the new kind's member bounds is
+refused with the usual member-count message and changes nothing. Still
+refused while running, with the pause-first message: adding or removing
+nodes or edges, changing an ensemble's entry wiring, and changing a node's
+kind or position.
 
 `on_fail_to = null` (the default when an ensemble is created without one)
 ends the spec when the quorum fails: a member that reports FAIL — even with
@@ -98,16 +129,28 @@ keeps the wait-for-all behaviour.
 
 `straggler_timeout_minutes` and `quorum_grace_minutes` are both
 **parallel-only** — `graph_ensemble` `add`/`graph_ensemble` `update` refuse
-to set either on a `cascade` or `round_robin` ensemble, and switching
-an ensemble's `kind` to one of those clears both fields automatically.
-The reason: a **cascade** or **round_robin** ensemble runs its members
-one at a time, never concurrently, so there is no "quorum" to wait for
-stragglers around and no ensemble-wide deadline is ever armed. Each
-member attempt there is bounded only by its own effective timeout —
-its own `timeout_minutes` override, or else the ensemble's shared
+to set either on a `cascade`, `round_robin` or `random` ensemble, and
+switching an ensemble's `kind` to one of those clears both fields
+automatically. The reason: a **cascade**, **round_robin** or **random**
+ensemble runs its members one at a time, never concurrently, so there is no
+"quorum" to wait for stragglers around and no ensemble-wide deadline is ever
+armed. Each member attempt there is bounded only by its own effective
+timeout — its own `timeout_minutes` override, or else the ensemble's shared
 `timeout_minutes` — timed from that attempt's own start, and every
 infra retry of that attempt gets that same timeout fresh. A member that
 hangs can never eat into a later member's (or its own retry's) budget.
+
+A **random** ensemble picks its first member uniformly at random from the
+members the roster leaves available, runs it, and on failure draws the next
+candidate from the members it has not tried yet — until one passes or every
+candidate was tried. Both an infrastructure crash and a real `fail` verdict
+fall through; unlike a cascade, a member that files a failure is not the
+ensemble's verdict when another member might still pass. Each dispatch draws
+afresh, including a bounce back into the ensemble: there is no rotation index
+and no resumed walk start. When every candidate fails, the join fails and its
+output carries a `members` entry with a cause for each tried member (an
+`error` alongside them when at least one member filed a real verdict, or
+`no_verdict` when they all crashed).
 
 Members are agent nodes only, and nested ensembles (an ensemble wired
 into another ensemble's members or quorum) are rejected. A bounce back
@@ -118,10 +161,13 @@ failed, including a terminated straggler, cold-starts); a round-robin
 bounce after a pass re-invokes the same member resumed, and after a
 failure moves on to the next member cold and stays there for the rest of
 the spec; a cascade bounce resumes the member that last passed, falling
-through to the next member cold only if the resumed one fails again. A
+through to the next member cold only if the resumed one fails again; a
+random bounce draws a fresh order with no resumed counterpart. A
 member's own `resume: false` still forces a cold start. The TUI graph view renders an ensemble
-collapsed as one box (`name [N models]` + quorum) with live per-member
-state while running, expandable on inspect.
+collapsed as one compact summary box: a header with the ensemble name and
+an `[ensemble]` tag, a `kind · N` summary line (`kind · N · crew {name}`
+when bound to a crew), and at most one row for the currently active or
+failing member — idle members stay hidden.
 
 ## Availability at dispatch
 
@@ -130,7 +176,8 @@ The roster (`harness` `roster_set`, or `canopy roster set` — see the
 platform/model pair — or a whole platform — out for a while. At dispatch an
 ensemble simply skips members whose pair is effectively unavailable: a
 `parallel` quorum spawns (and counts) only the available members, a
-`cascade` falls through them in order, and a `round_robin` rotation steps
+`cascade` falls through them in order, a `random` ensemble draws only from
+them, and a `round_robin` rotation steps
 over them without leaving the full member list's index space, so a member
 that comes back is picked up where the rotation already is. Nothing is
 edited — the member list stays as written, the filter is re-evaluated at
@@ -154,35 +201,69 @@ counts an ensemble the roster would block as `would_fail`.
 A **crew** is a named, ordered list of members — `(platform, model, timeout,
 infra-retry budget)` — kept in one place, so the same "designer crew" or
 "implementer crew" is written once instead of copied into every graph. The
-tool is `crew` with actions `list`, `get`, `create` (`members` or
-`from_ensemble`), `update` and `delete`; the CLI mirrors them as
-`canopy crew list | show | create --from-ensemble | delete` (member editing
-is MCP/TUI only). `from_ensemble` refuses an ensemble whose members carry a
+tool is `crew` with actions `list`, `get`, `create` (`members`,
+`from_ensemble` or `includes`), `update`, `delete`, `model_set`, `model_list`,
+`model_delete` and `assignments`; the CLI mirrors them as
+`canopy crew list | show | create --from-ensemble | delete` and
+`canopy crew model set | list | delete` (member editing is MCP/TUI only).
+A named model entry (`model_set`) stores a `(platform, model)` pair once
+so crew members can reference it by `model_ref` instead of passing
+`platform` (exactly one of `platform` or `model_ref` per member); updating
+an entry rewrites every tracking member, bumps each touched crew's version
+(and every crew that includes it) once, and syncs bound ensembles through
+the same path as `crew update`,
+while `model_delete` is refused while any crew references the entry. `from_ensemble` refuses an ensemble whose members carry a
 per-member `prompt_override` — a review panel with its own angles stays
-literal.
+literal. A crew can also include other crews by name (`includes`, ordered,
+at most 8 direct includes and at most 4 levels deep, no cycles or
+self-includes): its effective members are its own members followed by each
+included crew's effective members in order, de-duplicated by
+`(platform, model)` keeping the first occurrence. A crew with no own
+members is valid when its includes supply members. `create` takes exactly
+one of `members`, `from_ensemble` or `includes` alone, or `members` plus
+`includes` (`from_ensemble` never combines with `includes`); `update` with
+`includes` replaces the whole include list (an empty list clears it) and
+never copies included members into the crew's own rows. `get`/`list`
+report `members` as the effective list (each member with `from`, the owning
+crew's name) plus `own_members` and `includes`. Editing a base crew bumps
+every crew that includes it and syncs their bound ensembles the same way,
+and `delete` is refused while another crew includes it, naming every
+including crew.
 
 An ensemble binds to a crew with `graph_ensemble` `add` (`crew`) or
 `graph_ensemble` `update` (`crew: "name"`); `crew: null` unbinds and keeps the
-current member rows as literal members. A crew change is its own call — it
+current member rows as literal members. Binding or unbinding while the
+graph runs is allowed and takes effect at the next dispatch; a crew whose
+size is outside the ensemble kind's bounds is refused with the usual
+member-count message. A crew change is its own call — it
 is never combined with a literal `members` list (or any other ensemble
 field) in one update. A bound ensemble renders the shared
 `prompt_template` for every member. Binding replaces the member rows through
 the one sync path and clamps `min_pass` to the crew size. Member order is
 meaningful: `cascade` tries it in order, `round_robin` rotates through it,
+a `random` ensemble draws from it uniformly (order only sets the tie-break
+of the draw, not a preference),
 and a crew-bound `agent` node takes the first member the roster reports
 available.
 
 Editing a crew reaches every bound ensemble at its next dispatch: the engine
 re-syncs a bound ensemble's members just before it dispatches (never while a
 member is in flight), and `crew` `update` also syncs every bound ensemble whose
-graph is not `running`/`pausing` immediately. A node or hook names a crew in
+graph is not `running`/`pausing` immediately. The `update` reply's `sync`
+array names every bound ensemble: one whose graph is still `running` or
+`pausing` comes back as `DeferredRunningGraph` with the note
+`"applies at next dispatch"` instead of being skipped silently, and
+`crew` `assignments` (and `canopy graph crew`) shows the lag — a row naming a
+crew carries `crew_version_current` next to the applied `crew_version_applied`,
+and an ensemble-member row whose applied version is behind also carries
+`crew_pending` (`"applies at next dispatch"`). A node or hook names a crew in
 its config (`{"crew": "name"}`) instead of `platform`; `crew` `delete` is
 refused while anything still binds the crew and the error lists every
 binding.
 
 ## No-verdict blocks
 
-A parallel or round-robin ensemble that exits with no verdict and no
+A parallel, round-robin or random ensemble that exits with no verdict and no
 outgoing `Error` edge cannot route — every member infra-failed or walked
 off without filing a verdict. Rather than failing the spec, the graph
 pauses with a blocker that names the ensemble and the member reasons,

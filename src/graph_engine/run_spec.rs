@@ -16,7 +16,13 @@ fn directed_start_message(
     } else {
         format!(" [{}]", target.skipped_nodes.join(", "))
     };
-    let reused = reused_output_records(nodes, edges, &target.start_node_ids, existing_runs);
+    let reused = reused_output_records(
+        nodes,
+        edges,
+        &target.start_node_ids,
+        &target.entry,
+        existing_runs,
+    );
     let reused = if reused.is_empty() {
         "none".to_string()
     } else {
@@ -74,7 +80,74 @@ fn record_directed_start(
     );
 }
 
+/// Everything [`GraphEngine::begin_spec_dispatch`] needs from a spec's
+/// loaded graph to record the dispatch start.
+struct SpecDispatchStart<'a> {
+    lp: &'a Graph,
+    spec: &'a GraphSpec,
+    spec_details: &'a GraphSpecDetails,
+    workdir: &'a str,
+    is_resume: bool,
+    directed: Option<&'a DirectedStart>,
+    nodes: &'a [GraphNode],
+    edges: &'a [GraphEdge],
+    ensembles: &'a [EnsembleDetails],
+    existing_runs: &'a [GraphNodeRun],
+}
+
 impl GraphEngine {
+    /// Resolve the spec's git baseline, record `spec_started`, flip the
+    /// spec to `running`, and log the directed start on the activity feed.
+    /// Returns `(spec_start_head, spec_committed_head)`.
+    async fn begin_spec_dispatch(
+        &self,
+        input: &SpecDispatchStart<'_>,
+    ) -> Result<(Option<String>, Option<String>)> {
+        let is_directed = input.directed.is_some();
+        let (spec_start_head, spec_start_dirty, spec_committed_head) = self
+            .resolve_spec_baseline(
+                &input.lp.id,
+                input.spec,
+                input.spec_details,
+                input.workdir,
+                input.is_resume,
+                is_directed,
+            )
+            .await?;
+        self.record_spec_started(
+            input.lp,
+            input.spec,
+            input.workdir,
+            spec_start_head.as_deref(),
+            spec_start_dirty,
+        );
+
+        let _ = persist_bookkeeping("update_graph_spec_status", || {
+            self.db.update_graph_spec_status(
+                &input.spec.id,
+                GraphSpecStatus::Running,
+                Some(chrono::Utc::now()),
+                None,
+            )
+        })?;
+
+        // record the directed start on the run's activity feed —
+        // the start node, the nodes skipped between Start and it, the
+        // outputs reused (by node and run id), and the counter restart.
+        if let Some(start) = input.directed {
+            record_directed_start(
+                &self.db,
+                input.lp,
+                input.workdir,
+                input.spec,
+                (input.nodes, input.edges, input.ensembles),
+                input.existing_runs,
+                start,
+            );
+        }
+        Ok((spec_start_head, spec_committed_head))
+    }
+
     /// Run one spec's node graph to completion, pause, or failure.
     ///
     /// `is_resume` (see [`Self::run_graph_dispatch`]) governs whether
@@ -85,13 +158,18 @@ impl GraphEngine {
     /// prior attempt).
     pub(crate) async fn run_spec(
         &self,
-        lp: &crate::domain::graphs::Graph,
+        ctx: &DispatchCtx<'_>,
         spec: &GraphSpec,
-        workdir: &str,
-        is_resume: bool,
         queue_id: Option<&str>,
-        directed: Option<&DirectedStart>,
     ) -> Result<SpecExecutionOutcome> {
+        let lp = ctx.lp;
+        let workdir = ctx.workdir;
+        let is_resume = ctx.is_resume;
+        // A directed run names one spec: every other spec this dispatch
+        // executes runs normally, exactly as the per-call filter at each
+        // former call site ensured.
+        let directed = ctx.directed.filter(|d| d.spec_id == spec.id);
+        let idle_run = ctx.idle_run;
         let spec_details = self
             .db
             .get_graph_spec_details(&spec.id)?
@@ -118,7 +196,12 @@ impl GraphEngine {
         let enforce_commit_rights = graph_enforces_commit_rights(nodes, &ensembles);
         let existing_runs = self.db.list_graph_runs_for_spec(&spec.id)?;
         let all_node_names: Vec<String> = nodes.iter().map(|n| n.name.clone()).collect();
-        let (cursor, node_outputs, resume_previous_output, iterations) = resolve_spec_start(
+        // FEAT-98: `resolve_spec_start_with_approval` layers the
+        // resume-after-approval routing on top of the normal start
+        // resolution — a settled `approval` gate's verdict routes down the
+        // matching `pass`/`fail` edge, or terminates the spec when none
+        // matches.
+        let start = approval::resolve_spec_start_with_approval(
             nodes,
             edges,
             spec,
@@ -127,41 +210,28 @@ impl GraphEngine {
             is_resume,
             directed,
         )?;
-        let is_directed = directed.is_some();
-        let (spec_start_head, spec_start_dirty, spec_committed_head) = self
-            .resolve_spec_baseline(&lp.id, spec, &spec_details, workdir, is_resume, is_directed)
-            .await?;
-        self.record_spec_started(
-            lp,
-            spec,
-            workdir,
-            spec_start_head.as_deref(),
-            spec_start_dirty,
-        );
-
-        let _ = persist_bookkeeping("update_graph_spec_status", || {
-            self.db.update_graph_spec_status(
-                &spec.id,
-                GraphSpecStatus::Running,
-                Some(chrono::Utc::now()),
-                None,
-            )
-        })?;
-
-        // record the directed start on the run's activity feed —
-        // the start node, the nodes skipped between Start and it, the
-        // outputs reused (by node and run id), and the counter restart.
-        if let Some(start) = directed.filter(|d| d.spec_id == spec.id) {
-            record_directed_start(
-                &self.db,
+        let approval::SpecStartResolution {
+            cursor,
+            node_outputs,
+            previous_output: resume_previous_output,
+            iterations,
+            approval_terminal,
+            approval_routed_node_name,
+        } = start;
+        let (spec_start_head, spec_committed_head) = self
+            .begin_spec_dispatch(&SpecDispatchStart {
                 lp,
-                workdir,
                 spec,
-                (nodes, edges, &ensembles),
-                &existing_runs,
-                start,
-            );
-        }
+                spec_details: &spec_details,
+                workdir,
+                is_resume,
+                directed,
+                nodes,
+                edges,
+                ensembles: &ensembles,
+                existing_runs: &existing_runs,
+            })
+            .await?;
 
         // RS2: session ids captured for each node during THIS dispatch, so a
         // fail-edge bounce back to a node can resume its prior session instead
@@ -178,10 +248,11 @@ impl GraphEngine {
             node_outputs,
             resume_previous_output,
             iterations,
-            previous_node_name: None,
+            previous_node_name: approval_routed_node_name,
             spec_committed_head,
             resumable_sessions: HashMap::new(),
             round_robin_pins: HashMap::new(),
+            ran_agent: false,
         };
         let ctx = SpecStepCtx {
             lp,
@@ -195,8 +266,19 @@ impl GraphEngine {
             all_node_names: &all_node_names,
             spec_start_head: spec_start_head.as_deref(),
             spec_group: spec_group.as_deref(),
+            idle_run,
+            run_activity: &ctx.run_activity,
+            fire: dispatch_fire_ctx(ctx),
         };
 
+        // FEAT-98: a settled approval gate with no matching outgoing edge
+        // terminates the spec on the recorded verdict without running any
+        // downstream node.
+        if let Some(terminal) = approval_terminal {
+            return self
+                .run_settled_approval_terminal(&ctx, &mut state, terminal)
+                .await;
+        }
         self.run_spec_loop(&ctx, &mut state).await
     }
 
@@ -241,6 +323,23 @@ impl GraphEngine {
             }
 
             let stepped_cursor = state.cursor.clone();
+            if let SpecCursor::Node(node_id) = &stepped_cursor {
+                if is_block_router(ctx, node_id) {
+                    match self
+                        .step_parallel_block(
+                            ctx,
+                            state,
+                            node_id,
+                            iteration_value,
+                            previous_output.as_ref(),
+                        )
+                        .await?
+                    {
+                        SpecLoopFlow::Continue => continue,
+                        SpecLoopFlow::Done(outcome) => return Ok(outcome),
+                    }
+                }
+            }
             let flow = match stepped_cursor {
                 SpecCursor::Node(node_id) => busy_backstop_flow(
                     self.run_spec_node_step(
@@ -283,161 +382,6 @@ impl GraphEngine {
         }
     }
 
-    pub(crate) async fn run_spec_node_step(
-        &self,
-        ctx: &SpecStepCtx<'_>,
-        state: &mut SpecRunState,
-        node_id: &str,
-        previous_output: Option<&Value>,
-        iteration_value: usize,
-    ) -> Result<SpecStepFlow> {
-        // CM48: a single agent node whose pair is declared unavailable blocks
-        // here, before any run row is inserted or attempt counted — the
-        // existing `block_graph` path (via `SpecExecutionOutcome::Blocked`)
-        // pauses the graph and fires the `on_blocked` hooks.
-        if let Some(node) = self.db.get_graph_node(node_id)? {
-            if let Some(blocker) = self.node_availability_blocker(&node) {
-                return Ok(SpecStepFlow::Done(SpecExecutionOutcome::Blocked(blocker)));
-            }
-        }
-        let attempt_setup = self
-            .prepare_node_attempt(
-                ctx,
-                &state.resumable_sessions,
-                node_id,
-                previous_output,
-                iteration_value,
-            )
-            .await?;
-        let node = &attempt_setup.node;
-        activity::record(
-            &self.db,
-            activity::GraphEvent {
-                graph_id: &ctx.lp.id,
-                graph_name: &ctx.lp.name,
-                workdir: ctx.workdir,
-                spec_id: Some(&ctx.spec.id),
-                node_id: Some(&node.id),
-                run_id: Some(&attempt_setup.run_id),
-                kind: activity::GraphEventKind::NodeStarted,
-                message: format!("Node '{}' started.", node.name),
-                payload: None,
-            },
-        );
-        let mut retry = NodeRetryCtx {
-            node,
-            previous_output,
-            run_id: attempt_setup.run_id.clone(),
-            resume_candidate: attempt_setup.resume_candidate.clone(),
-            resume_crosses_spec: attempt_setup.resume_crosses_spec,
-            iteration_value,
-            crew: attempt_setup.crew.clone(),
-            crew_index: attempt_setup.crew_index,
-        };
-        let (execution, run, had_infra_crash) = self
-            .run_node_with_infra_retries(ctx, state, &mut retry)
-            .await?;
-        let run_id = retry.run_id;
-
-        tracing::info!(
-            run_id = %run_id,
-            status = ?run.status,
-            node = %node.name,
-            "node run completed"
-        );
-
-        // CB82: the daemon began graceful shutdown while this node ran (its
-        // process was or will be SIGTERMed). Finalize as interrupted and
-        // route no edge — never the fail edge a nonzero exit would take.
-        if self.is_shutting_down() {
-            return Ok(SpecStepFlow::Done(
-                self.finalize_shutdown_interrupted(&run_id),
-            ));
-        }
-
-        // B42/2026-08-05: something terminated this run out from
-        // under us — a newer attempt at this node, a concurrent
-        // `graph_control`, `graph_control`, or budget/`fail_graph`
-        // sweep (see `run_was_terminated_out_of_band`). That is
-        // engine bookkeeping, not a node failure — so this
-        // dispatch stops here: it evaluates NO edge (never the
-        // fail edge to a resilience node), fails nothing, and
-        // leaves the graph to whichever dispatch now owns it.
-        // Checked before any routing so the termination can
-        // never be routed as a fail (the runaway that
-        // manufactured a resilience run per killed implementer,
-        // and the incident where a stale dispatch's late
-        // completion failed a graph out from under a healthy
-        // sibling dispatch).
-        if run_was_terminated_out_of_band(&run) {
-            return Ok(SpecStepFlow::Done(SpecExecutionOutcome::Superseded));
-        }
-
-        // RS2: remember this node's captured session so a later
-        // fail-edge bounce back to it resumes instead of cold
-        // starting. A resumed run recorded the same id it continued;
-        // a cold run recorded whatever it captured (or nothing).
-        if let Some(sid) = run.session_id.clone() {
-            state.resumable_sessions.insert(node.id.clone(), sid);
-        }
-
-        let execution = self.resolve_running_node_execution(&run_id, execution, &run)?;
-
-        // B37: applied AFTER the node's own verdict is settled,
-        // so it overrides every way a node can report success —
-        // a clean exit code, or a `graph_complete_node` self-report
-        // of `pass`. A node that moved history without the right
-        // to fails, and the fail is persisted on the run row so
-        // `canopy graph info` shows it.
-        let execution = self
-            .apply_commit_rights_violation(ctx, &attempt_setup, &run_id, execution)
-            .await?;
-
-        // CB39: verify spec_start_head is still an ancestor of
-        // HEAD after a committing node's turn. Runs whether the
-        // node reported pass or fail. Skipped when there is no
-        // spec_start_head (non-git workdir) — the engine stays
-        // usable outside git.
-        let (execution, had_infra_crash) = self
-            .enforce_commit_ancestry(
-                ctx,
-                state,
-                &attempt_setup,
-                &run_id,
-                execution,
-                had_infra_crash,
-            )
-            .await?;
-
-        self.publish_node_outcome(ctx, node, &execution, &run_id);
-
-        // CB31: a wait-for-completion pause was requested while this
-        // node was running. It ran to its own completion and its
-        // verdict is now recorded normally; flag that run so
-        // `graph_control` re-executing this node does not spend one
-        // of its iterations (the pause is not an attempt), then
-        // transition to paused and stop before the next node.
-        if let Some(outcome) = self
-            .pause_after_step_if_requested(ctx, state, iteration_value)
-            .await?
-        {
-            return Ok(SpecStepFlow::Done(outcome));
-        }
-
-        if should_advance_to_next_spec(node, execution.status) {
-            return Ok(SpecStepFlow::Done(
-                self.finish_advanced_spec(ctx, state, execution).await?,
-            ));
-        }
-
-        Ok(SpecStepFlow::Routed(NodeStepResult {
-            execution,
-            from_node_id: node.id.clone(),
-            run_id: Some(run_id),
-            had_infra_crash,
-        }))
-    }
-
     pub(crate) async fn run_spec_ensemble_step(
         &self,
         ctx: &SpecStepCtx<'_>,
@@ -446,15 +390,16 @@ impl GraphEngine {
         previous_output: Option<&Value>,
         iteration_value: usize,
     ) -> Result<SpecStepFlow> {
-        // CM15: the ensemble's MEMBER SET and shared prompt are read
-        // from the database HERE, once per dispatch of this ensemble
-        // step (NFR3: the whole set in one read, never member-by-member
-        // across an await), so a graph_ensemble applied between
-        // two dispatches lands on the second (FR2). The launch-time
-        // `ensembles` snapshot stays authoritative for the ensemble's
-        // WIRING (entry/exit edges, used by cursor_node_ids /
-        // select_next_step) and its `kind`, which graph_ensemble
-        // refuses to change while the graph is `running` (FR5).
+        // CM15: the ensemble's KIND, MEMBER SET, shared prompt and crew
+        // binding are read from the database HERE, once per dispatch of
+        // this ensemble step (NFR3: the whole set in one read, never
+        // member-by-member across an await), so a graph_ensemble applied
+        // between two dispatches lands on the second (FR2). The
+        // launch-time `ensembles` snapshot stays authoritative only for
+        // the ensemble's WIRING (entry/exit edges, used by cursor_node_ids
+        // / select_next_step), which graph_ensemble still refuses to
+        // change while the graph is `running` (FR5). A dispatch already
+        // in flight finishes with the configuration it started with.
         let details_fresh = self
             .db
             .get_ensemble_details(ensemble_id)
@@ -508,6 +453,13 @@ impl GraphEngine {
                 &mut state.round_robin_pins,
             )
             .await?;
+
+        // FR5: ensemble members are agent nodes — a dispatched ensemble
+        // ran an agent in this run, so a later check-failure dead end in
+        // this run is a failure, never idle. Mirrors the single-node
+        // step's `ran_agent` mark in `run_spec_node.rs`.
+        state.ran_agent = true;
+        ctx.run_activity.agent_ran.store(true, Ordering::SeqCst);
 
         // CB82: as in the single-node step, for the ensemble join — stamp the
         // join row interrupted and route no edge, starting no further member.
@@ -566,6 +518,22 @@ impl GraphEngine {
         })
     }
 
+    /// Post-verdict enforcement, both before routing: commit rights first,
+    /// then the read-only fingerprint comparison.
+    pub(crate) async fn apply_post_verdict_guards(
+        &self,
+        ctx: &SpecStepCtx<'_>,
+        setup: &NodeAttemptSetup,
+        run_id: &str,
+        execution: NodeExecution,
+    ) -> Result<NodeExecution> {
+        let execution = self
+            .apply_commit_rights_violation(ctx, setup, run_id, execution)
+            .await?;
+        self.apply_read_only_violation(ctx, setup, run_id, execution)
+            .await
+    }
+
     pub(crate) async fn apply_commit_rights_violation(
         &self,
         ctx: &SpecStepCtx<'_>,
@@ -596,6 +564,60 @@ impl GraphEngine {
             "node without commit rights: HEAD moved during its run"
         );
         settle_node_verdict(&self.db, run_id, violation, "update_graph_run_result")
+    }
+
+    pub(crate) async fn apply_read_only_violation(
+        &self,
+        ctx: &SpecStepCtx<'_>,
+        setup: &NodeAttemptSetup,
+        run_id: &str,
+        execution: NodeExecution,
+    ) -> Result<NodeExecution> {
+        if let Some(watch) = setup.read_only_watch.as_ref() {
+            let platform = crate::graph_engine::read_only::node_platform_name(&setup.node);
+            if let Some(touched) = watch.violation(platform.as_deref(), ctx.workdir).await? {
+                let violation = crate::graph_engine::read_only::read_only_failure(
+                    &format!("Node '{}'", setup.node.name),
+                    &setup.node.id,
+                    &touched,
+                    execution.output,
+                );
+                tracing::warn!(
+                    node = %setup.node.name,
+                    touched = ?touched.iter().map(|(p, _)| p).collect::<Vec<_>>(),
+                    "read-only node changed the working tree"
+                );
+                return settle_node_verdict(&self.db, run_id, violation, "update_graph_run_result");
+            }
+            return Ok(execution);
+        }
+        if setup.read_only_unenforced_non_git {
+            let mut output = execution.output.clone();
+            if let Value::Object(map) = &mut output {
+                map.insert(
+                    "read_only".to_string(),
+                    Value::String(
+                        crate::graph_engine::read_only::read_only_not_enforced_message()
+                            .to_string(),
+                    ),
+                );
+            } else {
+                output = serde_json::json!({
+                    "node_output": execution.output,
+                    "read_only": crate::graph_engine::read_only::read_only_not_enforced_message(),
+                });
+            }
+            return settle_node_verdict(
+                &self.db,
+                run_id,
+                NodeExecution {
+                    output,
+                    ..execution
+                },
+                "update_graph_run_result",
+            );
+        }
+        Ok(execution)
     }
 
     pub(crate) async fn enforce_commit_ancestry(
@@ -675,261 +697,8 @@ impl GraphEngine {
             }
         }
     }
-
-    pub(crate) fn publish_node_outcome(
-        &self,
-        ctx: &SpecStepCtx<'_>,
-        node: &GraphNode,
-        execution: &NodeExecution,
-        run_id: &str,
-    ) {
-        match node.kind {
-            GraphNodeKind::Agent => {
-                self.publish_agent_node_outcome(ctx, node, execution, run_id);
-            }
-            GraphNodeKind::Check | GraphNodeKind::Gate
-                if execution.status != GraphRunStatus::Pass =>
-            {
-                self.publish_check_node_outcome(ctx, node, execution, run_id);
-            }
-            _ => {}
-        }
-    }
-
-    /// CM46: the `node_finished` payload — verdict, executed platform/model and
-    /// wall-clock duration, the fields a reader scans for.
-    fn node_finished_payload(
-        &self,
-        node: &GraphNode,
-        execution: &NodeExecution,
-        run_id: &str,
-    ) -> Value {
-        let (platform, model) = executed_pair_for_node(node);
-        let duration_s = self
-            .db
-            .get_graph_run(run_id)
-            .ok()
-            .flatten()
-            .and_then(|run| {
-                run.completed_at
-                    .map(|done| (done - run.started_at).num_seconds())
-            });
-        serde_json::json!({
-            "verdict": execution.status.as_str(),
-            "platform": platform,
-            "model": model,
-            "duration_s": duration_s,
-        })
-    }
-
-    pub(crate) fn publish_agent_node_outcome(
-        &self,
-        ctx: &SpecStepCtx<'_>,
-        node: &GraphNode,
-        execution: &NodeExecution,
-        run_id: &str,
-    ) {
-        let reason = if execution.status == GraphRunStatus::Pass {
-            None
-        } else {
-            failure_reason_text(&execution.output, &execution.summary)
-        };
-        activity::record(
-            &self.db,
-            activity::GraphEvent {
-                graph_id: &ctx.lp.id,
-                graph_name: &ctx.lp.name,
-                workdir: ctx.workdir,
-                spec_id: Some(&ctx.spec.id),
-                node_id: Some(&node.id),
-                run_id: Some(run_id),
-                kind: activity::GraphEventKind::NodeFinished,
-                message: match (execution.status, &reason) {
-                    (GraphRunStatus::Pass, _) => format!("Node '{}' passed.", node.name),
-                    (_, Some(reason)) => format!("Node '{}' failed: {reason}", node.name),
-                    (_, None) => format!("Node '{}' failed.", node.name),
-                },
-                payload: Some(self.node_finished_payload(node, execution, run_id)),
-            },
-        );
-    }
-
-    pub(crate) fn publish_check_node_outcome(
-        &self,
-        ctx: &SpecStepCtx<'_>,
-        node: &GraphNode,
-        execution: &NodeExecution,
-        run_id: &str,
-    ) {
-        let exit_code = execution
-            .output
-            .get("exit_code")
-            .and_then(serde_json::Value::as_i64);
-        activity::record(
-            &self.db,
-            activity::GraphEvent {
-                graph_id: &ctx.lp.id,
-                graph_name: &ctx.lp.name,
-                workdir: ctx.workdir,
-                spec_id: Some(&ctx.spec.id),
-                node_id: Some(&node.id),
-                run_id: Some(run_id),
-                kind: activity::GraphEventKind::NodeFinished,
-                message: match exit_code {
-                    Some(code) => format!(
-                        "Node '{}' ({}) failed: exit {code}.",
-                        node.name,
-                        node.kind.as_str()
-                    ),
-                    None => format!("Node '{}' ({}) failed.", node.name, node.kind.as_str()),
-                },
-                payload: Some(self.node_finished_payload(node, execution, run_id)),
-            },
-        );
-    }
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    /// Two-node chain (`first` -> `second`) with a directed start at
-    /// `second`, so the recorded line names one skipped node and no reused
-    /// outputs.
-    fn directed_label_fixture(
-        code: Option<&str>,
-    ) -> (
-        tempfile::TempDir,
-        Database,
-        Graph,
-        GraphSpec,
-        Vec<GraphNode>,
-        Vec<GraphEdge>,
-        DirectedStart,
-    ) {
-        let dir = tempfile::tempdir().unwrap();
-        let db = Database::new(&dir.path().join("test.db")).unwrap();
-        let lp = Graph {
-            id: "g1".to_string(),
-            name: "Graph".to_string(),
-            description: None,
-            workdir: "/tmp/directed-label".to_string(),
-            status: GraphStatus::Draft,
-            trigger: None,
-            created_at: chrono::Utc::now(),
-            started_at: None,
-            completed_at: None,
-            autorun_at: None,
-            auto_continue_at: None,
-            auto_continue_action: None,
-            active_run_queue_id: None,
-            hooks: std::collections::BTreeMap::new(),
-            archived: false,
-            paused_by_reconciliation: false,
-            infra_node_id: None,
-            allow_dirty_start: false,
-            require_spec_type: false,
-        };
-        let spec = GraphSpec {
-            id: "s1".to_string(),
-            graph_id: Some(lp.id.clone()),
-            name: "Add retry".to_string(),
-            description: None,
-            position: 1,
-            parallelizable: false,
-            status: GraphSpecStatus::Pending,
-            started_at: None,
-            completed_at: None,
-            spec_start_head: None,
-            spec_start_dirty: None,
-            spec_end_dirty: None,
-            spec_end_dirty_paths: None,
-            spec_committed_head: None,
-            workdir: None,
-            completed_via: None,
-            completed_via_reason: None,
-            completed_via_at: None,
-            spec_type: None,
-            spec_scope: None,
-            spec_code: code.map(str::to_string),
-        };
-        let nodes = vec![
-            GraphNode {
-                id: "n-a".to_string(),
-                spec_id: None,
-                graph_id: Some(lp.id.clone()),
-                name: "first".to_string(),
-                kind: GraphNodeKind::Check,
-                config: serde_json::json!({}),
-                position: 1,
-                created_at: chrono::Utc::now(),
-            },
-            GraphNode {
-                id: "n-b".to_string(),
-                spec_id: None,
-                graph_id: Some(lp.id.clone()),
-                name: "second".to_string(),
-                kind: GraphNodeKind::Check,
-                config: serde_json::json!({}),
-                position: 2,
-                created_at: chrono::Utc::now(),
-            },
-        ];
-        let edges = vec![GraphEdge {
-            id: "e1".to_string(),
-            spec_id: None,
-            graph_id: Some(lp.id.clone()),
-            from_node: "n-a".to_string(),
-            to_node: "n-b".to_string(),
-            condition: GraphEdgeCondition::Pass,
-        }];
-        let start = DirectedStart {
-            spec_id: spec.id.clone(),
-            node_arg: "n-b".to_string(),
-        };
-        (dir, db, lp, spec, nodes, edges, start)
-    }
-
-    fn directed_activity_message(code: Option<&str>) -> String {
-        let (_dir, db, lp, spec, nodes, edges, start) = directed_label_fixture(code);
-        let ensembles: Vec<EnsembleDetails> = Vec::new();
-        let runs: Vec<GraphNodeRun> = Vec::new();
-        record_directed_start(
-            &db,
-            &lp,
-            "/tmp/directed-label",
-            &spec,
-            (&nodes, &edges, &ensembles),
-            &runs,
-            &start,
-        );
-        let activity = db
-            .list_activity_log_entries("/tmp/directed-label", 10)
-            .unwrap();
-        assert_eq!(activity.len(), 1);
-        activity.into_iter().next().unwrap().message
-    }
-
-    #[test]
-    fn directed_start_activity_shows_code_before_name() {
-        let message = directed_activity_message(Some("FIX-7"));
-        assert!(
-            message.contains("[FIX-7] 'Add retry'"),
-            "code before name: {message}"
-        );
-        assert!(
-            !message.contains("''"),
-            "the label carries its own quotes: {message}"
-        );
-    }
-
-    #[test]
-    fn directed_start_activity_keeps_legacy_text_without_code() {
-        assert_eq!(
-            directed_activity_message(None),
-            "Directed run: spec 'Add retry' starts at node 'second'; \
-             skipped 1 node(s) [first]; reused outputs: none; \
-             iteration counters restarted at 1."
-        );
-    }
-}
+#[path = "run_spec_tests.rs"]
+mod tests;

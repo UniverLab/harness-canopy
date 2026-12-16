@@ -50,44 +50,6 @@ fn set_cli_index_valid_index() {
 // ── detect_available_shells ──────────────────────────────────
 
 #[test]
-fn detect_available_shells_returns_at_least_bash() {
-    let shells = detect_available_shells();
-    assert!(!shells.is_empty());
-    // bash should be present (it's a fallback)
-    assert!(shells.iter().any(|s| s == "bash"));
-}
-
-// ── load_seed_options: count >= 2 ───────────────────────────
-
-#[test]
-fn load_seed_options_at_least_two() {
-    let options = load_seed_options();
-    assert!(options.len() >= 2);
-}
-
-// ── SeedOption Clone and Debug ──────────────────────────────
-
-#[test]
-fn seed_option_clone() {
-    let opt = SeedOption::Seed {
-        id: "id".to_string(),
-        name: "name".to_string(),
-    };
-    let other = opt.clone();
-    match other {
-        SeedOption::Seed { id, name } => {
-            assert_eq!(id, "id");
-            assert_eq!(name, "name");
-        }
-        _ => panic!("expected Seed variant"),
-    }
-    // Verify original still usable
-    assert!(matches!(opt, SeedOption::Seed { .. }));
-}
-
-// ── NewTaskType / BackgroundTrigger / NewTaskMode ────────────
-
-#[test]
 fn new_task_type_eq() {
     assert!(NewTaskType::Interactive == NewTaskType::Interactive);
     assert!(NewTaskType::Interactive != NewTaskType::Terminal);
@@ -225,4 +187,215 @@ fn selected_args_for_resume_choice_without_id_keeps_the_last_fallback() {
 
     let args = dialog.selected_args().expect("resume args");
     assert_eq!(args, "--provider echo resume --last");
+}
+
+#[test]
+fn new_with_usage_preselects_last_launch_prefs_and_respects_yolo_support() {
+    let usage = crate::domain::usage_stats::CliUsage {
+        last_launch: crate::domain::usage_stats::LastLaunchPrefs {
+            workdir: Some("/tmp/prev-dir".to_string()),
+            kind: Some("terminal".to_string()),
+            yolo: true,
+            sandbox: true,
+        },
+        ..Default::default()
+    };
+
+    let dialog = NewAgentDialog::new_with_usage(Some("/tmp/fallback"), &usage);
+    assert_eq!(dialog.launch_mode(), LaunchMode::Terminal);
+    assert_eq!(dialog.working_dir, "/tmp/fallback");
+    assert_eq!(dialog.current_path, "/tmp/fallback");
+    assert_eq!(dialog.watch_path, "/tmp/fallback");
+    assert!(matches!(dialog.task_type, NewTaskType::Terminal));
+    assert!(dialog.sandbox_mode);
+    // yolo_mode is true only when the top harness has yolo_flag configured
+    assert_eq!(dialog.yolo_mode, dialog.selected_yolo_flag().is_some());
+}
+
+#[test]
+fn new_with_usage_uses_last_launch_directory_when_start_dir_is_missing() {
+    let usage = crate::domain::usage_stats::CliUsage {
+        last_launch: crate::domain::usage_stats::LastLaunchPrefs {
+            workdir: Some("/tmp/prev-dir".to_string()),
+            ..Default::default()
+        },
+        ..Default::default()
+    };
+
+    let dialog = NewAgentDialog::new_with_usage(None, &usage);
+    assert_eq!(dialog.working_dir, "/tmp/prev-dir");
+    assert_eq!(dialog.current_path, "/tmp/prev-dir");
+    assert_eq!(dialog.watch_path, "/tmp/prev-dir");
+}
+
+#[test]
+fn new_with_usage_uses_process_directory_when_paths_are_empty() {
+    let cwd = std::env::current_dir()
+        .expect("current directory")
+        .to_string_lossy()
+        .to_string();
+    let usage = crate::domain::usage_stats::CliUsage {
+        last_launch: crate::domain::usage_stats::LastLaunchPrefs {
+            workdir: Some(String::new()),
+            ..Default::default()
+        },
+        ..Default::default()
+    };
+
+    let dialog = NewAgentDialog::new_with_usage(None, &usage);
+    assert_eq!(dialog.working_dir, cwd);
+    assert_eq!(dialog.current_path, cwd);
+    assert_eq!(dialog.watch_path, cwd);
+}
+
+#[test]
+fn new_with_usage_round_trips_resume_and_agent_kinds() {
+    let mut usage = crate::domain::usage_stats::CliUsage::default();
+    usage.last_launch.kind = Some("resume".to_string());
+    let resume_dialog = NewAgentDialog::new_with_usage(Some("/tmp/proj"), &usage);
+    assert_eq!(resume_dialog.launch_mode(), LaunchMode::ResumeSession);
+
+    usage.last_launch.kind = Some("agent".to_string());
+    let agent_dialog = NewAgentDialog::new_with_usage(Some("/tmp/proj"), &usage);
+    assert_eq!(agent_dialog.launch_mode(), LaunchMode::NewAgent);
+}
+
+#[test]
+fn antigravity_selected_args_never_falls_back_to_continue() {
+    let mut dialog = NewAgentDialog::new(None);
+    dialog.task_mode = NewTaskMode::Resume;
+    dialog.available_clis = vec![Cli::new("antigravity")];
+    dialog.cli_configs = vec![Some(cli_config_with_session_list(None))];
+    dialog.cli_index = 0;
+
+    // Generic resume without a selected conversation must not emit --continue.
+    assert_eq!(dialog.selected_args(), None);
+
+    // Selected session without a conversation id must not emit --continue either.
+    dialog.apply_resume_choice(resumable_session("antigravity", "/proj", None));
+    assert_eq!(dialog.selected_args(), None);
+
+    // Selected session with a UUID emits `--conversation <uuid>`.
+    let mut picked = resumable_session("antigravity", "/proj", None);
+    picked.harness_conversation_id = Some("11111111-1111-4111-8111-111111111111".to_string());
+    dialog.apply_resume_choice(picked);
+    assert_eq!(
+        dialog.selected_args().as_deref(),
+        Some("--conversation 11111111-1111-4111-8111-111111111111")
+    );
+}
+
+// ── dir_browser go_up selection ───────────────────────────────
+
+#[test]
+fn go_up_from_child_selects_child_and_keeps_working_dir() {
+    let tmp = tempdir().unwrap();
+    let parent = tmp.path();
+    let child = parent.join("child");
+    std::fs::create_dir(parent.join("alpha")).unwrap();
+    std::fs::create_dir(&child).unwrap();
+    std::fs::create_dir(parent.join("omega")).unwrap();
+
+    let parent_str = parent.to_string_lossy().to_string();
+    let child_str = child.to_string_lossy().to_string();
+
+    let mut dialog = NewAgentDialog::new(Some(&child_str));
+    dialog.watch_path = "/keep-watch".to_string();
+    dialog.go_up();
+
+    assert_eq!(dialog.current_path, parent_str);
+    assert_eq!(dialog.working_dir, child_str);
+    assert_eq!(dialog.watch_path, "/keep-watch");
+    assert_eq!(
+        dialog
+            .dir_entries
+            .get(dialog.dir_selected)
+            .map(String::as_str),
+        Some("child/")
+    );
+}
+
+#[test]
+fn go_up_at_root_is_noop() {
+    let mut dialog = NewAgentDialog::new(None);
+    dialog.current_path = "/".to_string();
+    dialog.working_dir = "/keep-working".to_string();
+    dialog.watch_path = "/keep-watch".to_string();
+    dialog.dir_selected = 3;
+
+    dialog.go_up();
+
+    assert_eq!(dialog.current_path, "/");
+    assert_eq!(dialog.working_dir, "/keep-working");
+    assert_eq!(dialog.watch_path, "/keep-watch");
+    assert_eq!(dialog.dir_selected, 3);
+}
+
+#[test]
+fn go_up_twice_lands_on_grandparent_with_parent_selected() {
+    let tmp = tempdir().unwrap();
+    let grandparent = tmp.path();
+    let parent = grandparent.join("parent");
+    let child = parent.join("child");
+    std::fs::create_dir(grandparent.join("alpha")).unwrap();
+    std::fs::create_dir_all(&child).unwrap();
+    std::fs::create_dir(parent.join("aaa")).unwrap();
+
+    let grandparent_str = grandparent.to_string_lossy().to_string();
+    let parent_str = parent.to_string_lossy().to_string();
+    let child_str = child.to_string_lossy().to_string();
+
+    let mut dialog = NewAgentDialog::new(Some(&child_str));
+
+    dialog.go_up();
+    assert_eq!(dialog.current_path, parent_str);
+    assert_eq!(dialog.working_dir, child_str);
+    assert_eq!(
+        dialog
+            .dir_entries
+            .get(dialog.dir_selected)
+            .map(String::as_str),
+        Some("child/")
+    );
+
+    dialog.go_up();
+    assert_eq!(dialog.current_path, grandparent_str);
+    assert_eq!(dialog.working_dir, parent_str);
+    assert_eq!(
+        dialog
+            .dir_entries
+            .get(dialog.dir_selected)
+            .map(String::as_str),
+        Some("parent/")
+    );
+}
+
+#[test]
+fn go_up_background_watch_updates_watch_path_to_leaving_dir() {
+    let tmp = tempdir().unwrap();
+    let parent = tmp.path();
+    let child = parent.join("child");
+    std::fs::create_dir(parent.join("alpha")).unwrap();
+    std::fs::create_dir(&child).unwrap();
+
+    let parent_str = parent.to_string_lossy().to_string();
+    let child_str = child.to_string_lossy().to_string();
+
+    let mut dialog = NewAgentDialog::new(Some(&child_str));
+    dialog.task_type = NewTaskType::Background;
+    dialog.background_trigger = BackgroundTrigger::Watch;
+    dialog.watch_path = "/stale".to_string();
+
+    dialog.go_up();
+
+    assert_eq!(dialog.current_path, parent_str);
+    assert_eq!(dialog.working_dir, child_str);
+    assert_eq!(dialog.watch_path, child_str);
+    assert_eq!(
+        dialog
+            .dir_entries
+            .get(dialog.dir_selected)
+            .map(String::as_str),
+        Some("child/")
+    );
 }

@@ -1627,6 +1627,7 @@ mod tests {
             );
         }
         crate::domain::graphs::Graph {
+            trigger_prompt: None,
             archived: false,
             paused_by_reconciliation: false,
             allow_dirty_start: false,
@@ -1646,6 +1647,10 @@ mod tests {
             active_run_queue_id: None,
             hooks,
             require_spec_type: false,
+            spec_review_mode: Default::default(),
+            enabled: true,
+            enable_at: None,
+            expires_at: None,
         }
     }
 
@@ -1705,6 +1710,7 @@ mod tests {
 
             crew: None,
             spec_ids: None,
+            raw: None,
         };
         let details = GraphDetails {
             lp: sample_graph(Some(hook)),
@@ -1743,6 +1749,7 @@ mod tests {
 
                 crew: None,
                 spec_ids: None,
+                raw: None,
             }],
         );
         hooks.insert(
@@ -1763,6 +1770,7 @@ mod tests {
 
                 crew: None,
                 spec_ids: None,
+                raw: None,
             }],
         );
         hooks.insert(
@@ -1783,6 +1791,7 @@ mod tests {
 
                 crew: None,
                 spec_ids: None,
+                raw: None,
             }],
         );
         let mut lp = sample_graph(None);

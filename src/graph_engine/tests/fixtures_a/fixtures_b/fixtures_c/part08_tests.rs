@@ -405,6 +405,7 @@ async fn crew_bound_node_picks_first_available_member() {
         "impl",
         None,
         &[test_crew_member("crew-a"), test_crew_member("crew-b")],
+        &[],
     )
     .unwrap();
     // `crew-a` (the first member) is unavailable on the roster, so the
@@ -480,6 +481,7 @@ async fn crew_node_infra_retry_rotates_to_next_member() {
         "impl",
         None,
         &[test_crew_member("crew-a"), test_crew_member("crew-b")],
+        &[],
     )
     .unwrap();
     db.insert_graph_node(&GraphNode {
@@ -582,6 +584,7 @@ async fn crew_lazy_sync_at_dispatch_picks_up_a_mid_run_edit() {
         "impl",
         None,
         &[test_crew_member("seed-a"), test_crew_member("seed-b")],
+        &[],
     )
     .unwrap();
     db.bind_ensemble_to_crew("ens1", "impl").unwrap();
@@ -589,9 +592,13 @@ async fn crew_lazy_sync_at_dispatch_picks_up_a_mid_run_edit() {
     // A mid-run crew edit: the DB layer is used directly, so the eager
     // sync (which lives in the `crew_update` MCP tool) does NOT run —
     // exactly the state a running graph is left in.
-    db.crew_update(
+    db.crew_update_resolved(
         "impl",
-        Some(&[test_crew_member("new-a"), test_crew_member("new-b")]),
+        Some(&[
+            test_unresolved_crew_member("new-a"),
+            test_unresolved_crew_member("new-b"),
+        ]),
+        None,
         None,
         None,
     )
@@ -1054,6 +1061,7 @@ async fn graph_engine_on_completed_hook_fires_on_completion() {
 
         crew: None,
         spec_ids: None,
+        raw: None,
     };
     db.update_graph_completion_hook(&graph_id, Some(&hook))
         .unwrap();
@@ -1115,6 +1123,7 @@ async fn graph_engine_on_completed_hook_does_not_fire_on_failure() {
 
         crew: None,
         spec_ids: None,
+        raw: None,
     };
     db.update_graph_completion_hook(&graph_id, Some(&hook))
         .unwrap();
@@ -1175,6 +1184,7 @@ async fn graph_engine_on_completed_hook_fires_again_after_reset_and_recomplete()
 
         crew: None,
         spec_ids: None,
+        raw: None,
     };
     db.update_graph_completion_hook(&graph_id, Some(&hook))
         .unwrap();

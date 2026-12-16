@@ -23,6 +23,7 @@ fn interactive_hook_fixture(
 
         crew: None,
         spec_ids: None,
+        raw: None,
     }
 }
 
@@ -46,6 +47,7 @@ fn interactive_hook_name_fixture(
 
         crew: None,
         spec_ids: None,
+        raw: None,
     }
 }
 
@@ -182,7 +184,7 @@ async fn run_grouped_queue(
 
     // Keep `dir` alive until after the run (workdir + argv log live in it).
     let argv_file = std::fs::canonicalize(&argv_file).unwrap_or(argv_file);
-    std::mem::forget(dir);
+    crate::test_support::hold(dir);
     (db, argv_file)
 }
 
@@ -427,6 +429,7 @@ fn insert_test_ensemble(
     let ensemble = crate::domain::graphs::Ensemble {
         mutex: Vec::new(),
         commit_rights: false,
+        read_only: false,
         id: ensemble_id.to_string(),
         spec_id: Some(spec_id.to_string()),
         graph_id: None,
@@ -582,6 +585,7 @@ fn insert_bouncing_ensemble(
     let ensemble = crate::domain::graphs::Ensemble {
         mutex: Vec::new(),
         commit_rights: false,
+        read_only: false,
         id: "ens1".to_string(),
         spec_id: Some(spec_id.to_string()),
         graph_id: None,
@@ -818,6 +822,7 @@ fn insert_infra_ensemble(
     let ensemble = crate::domain::graphs::Ensemble {
         mutex: Vec::new(),
         commit_rights: false,
+        read_only: false,
         id: "ens1".to_string(),
         spec_id: Some(spec_id.to_string()),
         graph_id: None,
@@ -986,6 +991,7 @@ fn insert_kind_ensemble(
     let ensemble = crate::domain::graphs::Ensemble {
         mutex: Vec::new(),
         commit_rights: false,
+        read_only: false,
         id: "ens1".to_string(),
         spec_id: Some(spec_id.to_string()),
         graph_id: None,
@@ -1170,6 +1176,7 @@ fn insert_kind_ensemble_with_timeout(
     let ensemble = crate::domain::graphs::Ensemble {
         mutex: Vec::new(),
         commit_rights: false,
+        read_only: false,
         id: "ens1".to_string(),
         spec_id: Some(spec_id.to_string()),
         graph_id: None,

@@ -29,29 +29,9 @@ pub(crate) static REMOTE: ToolSpec = ToolSpec {
             optional: &[],
         },
         ActionSpec {
-            name: "pair",
-            required: &[],
-            optional: &[],
-        },
-        ActionSpec {
-            name: "set_enabled",
-            required: &["enabled"],
-            optional: &[],
-        },
-        ActionSpec {
-            name: "revoke",
-            required: &["device_id"],
-            optional: &[],
-        },
-        ActionSpec {
             name: "disconnect",
             required: &["device_id"],
             optional: &[],
-        },
-        ActionSpec {
-            name: "trust_add",
-            required: &["login", "all_sessions"],
-            optional: &["sessions", "upload"],
         },
         ActionSpec {
             name: "trust_remove",
@@ -67,10 +47,7 @@ resource_action_object!(
     RemoteObject,
     REMOTE,
     [
-        ("set_enabled", RemoteSetEnabledParams),
-        ("revoke", RemoteRevokeParams),
         ("disconnect", RemoteDisconnectParams),
-        ("trust_add", RemoteTrustAddParams),
         ("trust_remove", RemoteTrustRemoveParams),
     ]
 );
@@ -82,12 +59,9 @@ impl TaskTriggerHandler {
         description = "Remote control of this hub from the browser. Pass `action` plus the parameters listed for it. \
         Actions (required params; optional params): \
         `status` (required: none; optional: none) — sign-in state, whether remote is enabled, the relay URL, the relay phase (connected, connecting, token rejected: sign in again, relay rejected: see remote status, off), the live device ids and every paired device with its live flag. \
-        `pair` (required: none; optional: none) — create a one-time pairing code with its link, expiry and QR, replacing any live one; the same code `canopy remote pair` prints. \
-        `set_enabled` (required: enabled; optional: none) — turn the relay connection on or off (`[remote] enabled`); the daemon picks the change up without a restart. \
-        `revoke` (required: device_id; optional: none) — revoke a paired device: delete the row and close its live connection at once. \
         `disconnect` (required: device_id; optional: none) — disconnect a paired device: close its live peer at once, keeping the pairing so it may reconnect. \
-        `trust_add` (required: login, all_sessions; optional: sessions, upload) — trust a GitHub profile with every session or a named set, optionally letting it upload files into those sessions; narrowing kicks its live guest peers. \
-        `trust_remove` (required: login; optional: none) — forget a GitHub profile and kick its live guest peers at once."
+        `trust_remove` (required: login; optional: none) — forget a GitHub profile and kick its live guest peers at once. \
+        Pairing, trusting, revoking and switching remote on are not agent actions: use the CLI or the TUI."
     )]
     pub(crate) async fn remote(
         &self,
@@ -96,34 +70,15 @@ impl TaskTriggerHandler {
         let mut params = params.into_value();
         RemoteObject::coerce(&mut params);
         let action = REMOTE.validate(&params)?;
+        let spec = REMOTE.action(action).expect("validated action");
         match action {
             "status" => self.remote_status_impl(),
-            "pair" => remote_pair_impl(),
-            "set_enabled" => {
-                let params: RemoteSetEnabledParams = action_params(&params)?;
-                remote_set_enabled_impl(params.enabled)
-            }
-            "revoke" => {
-                let params: RemoteRevokeParams = action_params(&params)?;
-                self.remote_revoke_impl(params.device_id.trim())
-            }
             "disconnect" => {
-                let params: RemoteDisconnectParams = action_params(&params)?;
+                let params: RemoteDisconnectParams = action_params(&params, spec)?;
                 self.remote_disconnect_impl(params.device_id.trim())
             }
-            "trust_add" => {
-                let params: RemoteTrustAddParams = action_params(&params)?;
-                let sessions = params.sessions.unwrap_or_default();
-                let upload = params.upload.unwrap_or(false);
-                self.remote_trust_add_impl(
-                    params.login.trim(),
-                    params.all_sessions,
-                    &sessions,
-                    upload,
-                )
-            }
             "trust_remove" => {
-                let params: RemoteTrustRemoveParams = action_params(&params)?;
+                let params: RemoteTrustRemoveParams = action_params(&params, spec)?;
                 self.remote_trust_remove_impl(params.login.trim())
             }
             _ => unreachable!("validated action"),
@@ -141,9 +96,18 @@ impl TaskTriggerHandler {
         }
     }
 
-    fn remote_revoke_impl(&self, device_id: &str) -> Result<CallToolResult, McpError> {
+    pub(crate) fn remote_revoke_impl(&self, device_id: &str) -> Result<CallToolResult, McpError> {
         match panel::revoke(&self.db, device_id) {
-            Ok(true) => to_json(&json!({ "revoked": device_id })),
+            Ok(true) => {
+                // Close the live peer at once so the reply reflects it; the
+                // peer shares its connection token with the registry, so one
+                // cancel ends both. The reaper drains the queued id right
+                // after for every other holder.
+                let live = live::shared();
+                let closed = u8::from(live.live_devices().iter().any(|id| id == device_id));
+                live.peers().close_revoked(device_id);
+                to_json(&json!({ "revoked": device_id, "closed": closed }))
+            }
             Ok(false) => Ok(error_result(&format!(
                 "no paired device with id {device_id}"
             ))),
@@ -161,7 +125,7 @@ impl TaskTriggerHandler {
         }
     }
 
-    fn remote_trust_add_impl(
+    pub(crate) fn remote_trust_add_impl(
         &self,
         login: &str,
         all_sessions: bool,
@@ -174,27 +138,51 @@ impl TaskTriggerHandler {
         }
     }
 
-    fn remote_trust_remove_impl(&self, login: &str) -> Result<CallToolResult, McpError> {
+    pub(crate) fn remote_trust_remove_impl(&self, login: &str) -> Result<CallToolResult, McpError> {
         match panel::trust_remove(&self.db, login) {
-            Ok(true) => to_json(&json!({ "removed": login })),
+            Ok(true) => {
+                // Close live guest peers at once so the reply reflects it;
+                // the reaper drains the queued login right after for every
+                // other holder, and the 5 s sweep covers direct row edits.
+                let closed = live::shared().peers().close_guests_of(login);
+                to_json(&json!({ "removed": login, "closed": closed }))
+            }
             Ok(false) => Ok(error_result(&format!("no trusted profile for '{login}'"))),
             Err(error) => Ok(error_result(&format!("remote trust_remove: {error:#}"))),
         }
     }
 }
 
-fn remote_pair_impl() -> Result<CallToolResult, McpError> {
+pub(crate) fn remote_pair_impl() -> Result<CallToolResult, McpError> {
     let dir = data_dir()?;
+    // The one guard for every pair caller (CLI, TUI, direct admin route):
+    // a refusal writes no pairing row and keeps the exact fix text.
+    if let Err(error) = panel::ensure_pairable(&dir, &live::shared()) {
+        return Ok(error_result(&format!("{error:#}")));
+    }
     match panel::create_pairing(&dir) {
         Ok(pair) => to_json(&pair),
         Err(error) => Ok(error_result(&format!("remote pair: {error:#}"))),
     }
 }
 
-fn remote_set_enabled_impl(enabled: bool) -> Result<CallToolResult, McpError> {
+pub(crate) fn remote_set_enabled_impl(enabled: bool) -> Result<CallToolResult, McpError> {
     let dir = data_dir()?;
     match panel::set_enabled(&dir, enabled) {
-        Ok(()) => to_json(&json!({ "enabled": enabled })),
+        Ok(()) => {
+            if !enabled {
+                // Close every live peer at once so the reply reflects it;
+                // the reaper repeats the pass within a second.
+                let live = live::shared();
+                let ids = live.live_devices();
+                for id in &ids {
+                    live.peers().close(id);
+                }
+                to_json(&json!({ "enabled": false, "closed": ids.len() }))
+            } else {
+                to_json(&json!({ "enabled": true }))
+            }
+        }
         Err(error) => Ok(error_result(&format!("remote set_enabled: {error:#}"))),
     }
 }

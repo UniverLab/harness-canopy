@@ -2,6 +2,10 @@
 //! Moved verbatim; tool names, schemas, and behaviour unchanged.
 
 use crate::application::ports::{AgentRepository, RunRepository};
+use crate::daemon::agent_graph_migration::{
+    remove_agent_backing_graph, sync_agent_backing, sync_backing_after_update,
+    with_backing_run_stats,
+};
 use crate::daemon::cpu_quota;
 use crate::daemon::handler::{TaskTriggerHandler, SESSION_LIST_DEFAULT_LIMIT};
 use crate::daemon::handler_formatting::{
@@ -12,7 +16,7 @@ use crate::daemon::handler_formatting::{
 use crate::daemon::handler_helpers::{
     apply_scalar_updates, apply_trigger_updates, handle_timed_out_run, new_agent_base,
     parse_report_status, prepare_cron_task, prepare_watch_task, update_agent_last_run,
-    validate_report_summary, validate_run_transition, watcher_restart_needed,
+    validate_report_summary, validate_run_transition,
 };
 use crate::daemon::handler_send_session::{
     build_send_action, caller_session_id, classify_action, AddAction,
@@ -23,7 +27,6 @@ use crate::daemon::params_extract::Parameters;
 use crate::daemon::process::RealRunner;
 use crate::domain::canopy_config::CanopyConfig;
 use crate::domain::daemon_config::DaemonConfig;
-use crate::domain::models::Agent;
 use crate::domain::models::Trigger;
 use crate::domain::models::{AgentAction, Cli};
 use crate::domain::validation::validate_id;
@@ -90,6 +93,7 @@ impl TaskTriggerHandler {
         agent.expires_at = prepared.expires_at;
 
         self.db.upsert_agent(&agent).map_err(internal_error)?;
+        sync_agent_backing(&self.db, &agent);
         if let Some(workdir) = agent.working_dir.as_deref() {
             if crate::domain::project::should_auto_register(std::path::Path::new(workdir)) {
                 if let Err(e) = self.db.register_project_path(std::path::Path::new(workdir)) {
@@ -156,8 +160,15 @@ impl TaskTriggerHandler {
         });
 
         self.db.upsert_agent(&agent).map_err(internal_error)?;
+        sync_agent_backing(&self.db, &agent);
 
-        if let Err(e) = self.watcher_engine.start_watcher(&agent).await {
+        // Watch agents fire through their backing graph (id == agent id).
+        let backing = self
+            .db
+            .get_graph(&agent.id)
+            .map_err(internal_error)?
+            .ok_or_else(|| internal_error(format!("Agent '{}' backing graph missing", agent.id)))?;
+        if let Err(e) = self.watcher_engine.start_graph_watcher(&backing).await {
             tracing::warn!("Watcher '{}' saved but failed to start: {}", agent.id, e);
             return Ok(CallToolResult::success(vec![ContentBlock::text(format!(
                 "Watcher '{}' registered but could not start watching '{}': {}. It will be retried on daemon restart.",
@@ -197,7 +208,8 @@ impl TaskTriggerHandler {
         )];
 
         for a in &agents {
-            let mut info = format_agent_info(a);
+            let a = with_backing_run_stats(&self.db, a.clone());
+            let mut info = format_agent_info(&a);
 
             if a.is_watch() {
                 let runtime_active = self.watcher_engine.is_active(&a.id).await;
@@ -232,6 +244,7 @@ impl TaskTriggerHandler {
         let Some(agent) = self.db.get_agent(&id).map_err(internal_error)? else {
             return Ok(error_result(&format!("agent '{}' not found", id)));
         };
+        let agent = with_backing_run_stats(&self.db, agent);
         let notify = self
             .db
             .agent_notify_on_success(&id)
@@ -290,6 +303,63 @@ impl TaskTriggerHandler {
         )]))
     }
 
+    /// Rename a live interactive session.
+    #[tool(
+        name = "session_rename",
+        description = "Rename a live interactive session. target accepts a live session id or name; new_name must be 1-32 chars of lowercase a-z, digits, or '-'."
+    )]
+    pub(crate) async fn session_rename(
+        &self,
+        Parameters(params): Parameters<SessionRenameParams>,
+    ) -> Result<CallToolResult, McpError> {
+        let target = params.target.trim();
+        if target.is_empty() {
+            return Ok(error_result("Target session id or name must not be empty."));
+        }
+        match crate::sessions::rename::rename_live_session(
+            &self.db,
+            self.hub.as_deref(),
+            target,
+            &params.new_name,
+        ) {
+            Ok(result) => Ok(build_json_result(&serde_json::json!({
+                "id": result.id,
+                "old_name": result.old_name,
+                "new_name": result.new_name,
+            }))),
+            Err(err) => Ok(error_result(&err)),
+        }
+    }
+
+    /// Set the harness conversation id of a stored interactive session.
+    #[tool(
+        name = "session_set_conversation",
+        description = "Set the harness conversation id of a stored interactive session. target accepts a session id or name (including non-live sessions); for claude the id must be a UUID present on disk, and for other CLIs any non-empty id without whitespace."
+    )]
+    pub(crate) async fn session_set_conversation(
+        &self,
+        Parameters(params): Parameters<SessionSetConversationParams>,
+    ) -> Result<CallToolResult, McpError> {
+        let target = params.target.trim();
+        if target.is_empty() {
+            return Ok(error_result("Target session id or name must not be empty."));
+        }
+        match crate::sessions::conversation_id::set_session_conversation(
+            &self.db,
+            target,
+            &params.conversation_id,
+        ) {
+            Ok(result) => Ok(build_json_result(&serde_json::json!({
+                "id": result.id,
+                "name": result.name,
+                "cli": result.cli,
+                "old_conversation_id": result.old_conversation_id,
+                "new_conversation_id": result.new_conversation_id,
+            }))),
+            Err(err) => Ok(error_result(&err)),
+        }
+    }
+
     /// Remove an agent completely.
     pub(crate) async fn agent_edit_remove_impl(
         &self,
@@ -308,6 +378,10 @@ impl TaskTriggerHandler {
 
         if !deleted {
             return Ok(error_result(&format!("No agent found with ID '{}'", id)));
+        }
+
+        if let Err(e) = remove_agent_backing_graph(&self.db, &id) {
+            tracing::warn!("Agent '{id}' backing graph removal skipped: {e:#}");
         }
 
         self.scheduler_notify.notify_one();
@@ -340,10 +414,17 @@ impl TaskTriggerHandler {
             .update_agent_enabled(&id, true)
             .map_err(|e| McpError::internal_error(e.to_string(), None))?;
 
+        if let Ok(Some(refreshed)) = self.db.get_agent(&id) {
+            sync_agent_backing(&self.db, &refreshed);
+        }
+
         self.scheduler_notify.notify_one();
 
         if existing.is_watch() {
-            let _ = self.watcher_engine.start_watcher(&existing).await;
+            // Watch agents fire through their backing graph.
+            if let Ok(Some(backing)) = self.db.get_graph(&id) {
+                let _ = self.watcher_engine.start_graph_watcher(&backing).await;
+            }
         }
 
         Ok(success_result(&format!("Agent '{}' enabled", id)))
@@ -377,6 +458,10 @@ impl TaskTriggerHandler {
             .schedule_agent_enable(&id, at)
             .map_err(|e| McpError::internal_error(e.to_string(), None))?;
 
+        if let Ok(Some(refreshed)) = self.db.get_agent(&id) {
+            sync_agent_backing(&self.db, &refreshed);
+        }
+
         self.scheduler_notify.notify_one();
 
         Ok(success_result(&format!(
@@ -403,6 +488,10 @@ impl TaskTriggerHandler {
         self.db
             .update_agent_enabled(&id, false)
             .map_err(|e| McpError::internal_error(e.to_string(), None))?;
+
+        if let Ok(Some(refreshed)) = self.db.get_agent(&id) {
+            sync_agent_backing(&self.db, &refreshed);
+        }
 
         if existing.is_watch() {
             let _ = self.watcher_engine.stop_watcher(&id).await;
@@ -632,6 +721,7 @@ impl TaskTriggerHandler {
         }
 
         self.db.upsert_agent(&agent).map_err(internal_error)?;
+        sync_backing_after_update(&self.db, &params.id, params.new_id.as_deref(), &agent);
         // Success-notification opt-in (B27) lives outside the agent row's
         // upserted columns, so set it separately when the caller provided it.
         if let Some(notify_on_success) = params.notify_on_success {
@@ -699,40 +789,5 @@ impl TaskTriggerHandler {
             "Run '{}' status updated to '{}'.",
             params.run_id, status
         )))
-    }
-}
-
-impl TaskTriggerHandler {
-    pub(crate) async fn restart_updated_watcher(
-        &self,
-        params: &TaskUpdateParams,
-        agent: &Agent,
-    ) -> Result<Option<CallToolResult>, McpError> {
-        // A rename always needs the watcher to end up running under the new
-        // id, even if no other watch-related field changed.
-        let renamed = agent.id != params.id;
-        if !agent.is_watch() || (!watcher_restart_needed(params) && !renamed) {
-            return Ok(None);
-        }
-
-        // The watcher for a renamed agent may already have been stopped
-        // under the old id before the rename; stopping it again here is a
-        // harmless no-op.
-        let _ = self.watcher_engine.stop_watcher(&params.id).await;
-        if !agent.enabled {
-            return Ok(None);
-        }
-
-        let Err(e) = self.watcher_engine.start_watcher(agent).await else {
-            return Ok(Some(success_result(&format!(
-                "Agent '{}' updated successfully. Watcher restarted with new configuration.",
-                agent.id
-            ))));
-        };
-
-        Ok(Some(CallToolResult::success(vec![ContentBlock::text(format!(
-            "Agent '{}' updated but watcher failed to restart: {}. It will be retried on daemon restart.",
-            agent.id, e
-        ))])))
     }
 }

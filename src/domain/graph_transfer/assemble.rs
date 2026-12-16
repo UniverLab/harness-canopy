@@ -124,7 +124,7 @@ pub fn assemble_import_plan(
     let terminals = if has_crew_binding {
         Vec::new()
     } else {
-        collect_import_terminals(&all_nodes, &edges)?
+        collect_import_terminals(&all_nodes, &edges, &ensemble_details)?
     };
 
     let infra_node_id = document

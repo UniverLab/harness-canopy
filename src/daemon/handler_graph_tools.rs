@@ -1,4 +1,4 @@
-//! The six graph resource tools: one `#[tool]` method per resource, each
+//! The five graph resource tools: one `#[tool]` method per resource, each
 //! dispatching on `action` through the shared [`ToolSpec`] contract in
 //! [`crate::daemon::actions`]. Every action validates first (one refusal
 //! listing the whole action table), then deserializes the same JSON — minus
@@ -7,9 +7,10 @@
 //! here; the logic is the old tools' own.
 
 use crate::daemon::actions::{action_params, resource_action_object, ActionSpec, ToolSpec};
-use crate::daemon::handler::TaskTriggerHandler;
+use crate::daemon::handler::{OptionalExtension, TaskTriggerHandler};
 use crate::daemon::params::*;
 use crate::daemon::params_extract::Parameters;
+use axum::http::request::Parts;
 use rmcp::model::CallToolResult;
 use rmcp::tool;
 use rmcp::tool_router;
@@ -28,7 +29,7 @@ pub(crate) static GRAPH: ToolSpec = ToolSpec {
         ActionSpec {
             name: "get",
             required: &["graph_id"],
-            optional: &[],
+            optional: &["compact", "node_id", "ensemble"],
         },
         ActionSpec {
             name: "export",
@@ -67,6 +68,16 @@ pub(crate) static GRAPH: ToolSpec = ToolSpec {
             required: &["run_id"],
             optional: &[],
         },
+        ActionSpec {
+            name: "metrics",
+            required: &[],
+            optional: &["since", "graph_id", "by"],
+        },
+        ActionSpec {
+            name: "ideas",
+            required: &["graph_id"],
+            optional: &["status"],
+        },
     ],
 };
 
@@ -79,9 +90,14 @@ pub(crate) static GRAPH_EDIT: ToolSpec = ToolSpec {
             optional: &[
                 "description",
                 "trigger",
+                "trigger_prompt",
                 "infra_node_id",
                 "allow_dirty_start",
                 "require_spec_type",
+                "spec_review_mode",
+                "enabled",
+                "enable_at",
+                "expires_at",
             ],
         },
         ActionSpec {
@@ -92,11 +108,16 @@ pub(crate) static GRAPH_EDIT: ToolSpec = ToolSpec {
                 "description",
                 "workdir",
                 "trigger",
+                "trigger_prompt",
                 "on_completed",
                 "hooks",
                 "infra_node_id",
                 "allow_dirty_start",
                 "require_spec_type",
+                "spec_review_mode",
+                "enabled",
+                "enable_at",
+                "expires_at",
             ],
         },
         ActionSpec {
@@ -229,8 +250,10 @@ pub(crate) static GRAPH_ENSEMBLE: ToolSpec = ToolSpec {
                 "infra_backoff_seconds",
                 "on_fail_to",
                 "commit_rights",
+                "read_only",
                 "crew",
                 "mutex",
+                "route",
             ],
         },
         ActionSpec {
@@ -252,10 +275,13 @@ pub(crate) static GRAPH_ENSEMBLE: ToolSpec = ToolSpec {
                 "on_fail_to",
                 "from_node",
                 "condition",
+                "route",
                 "add_entry_from",
                 "add_entry_condition",
+                "add_entry_route",
                 "remove_entry_from",
                 "commit_rights",
+                "read_only",
                 "mutex",
             ],
         },
@@ -286,47 +312,6 @@ pub(crate) static GRAPH_ENSEMBLE: ToolSpec = ToolSpec {
     ],
 };
 
-pub(crate) static GRAPH_CONTROL: ToolSpec = ToolSpec {
-    name: "graph_control",
-    actions: &[
-        ActionSpec {
-            name: "run",
-            required: &["graph_id"],
-            optional: &["queue_id", "workdir", "idea", "sandbox", "start_node_id"],
-        },
-        ActionSpec {
-            name: "pause",
-            required: &["graph_id"],
-            optional: &["interrupt"],
-        },
-        ActionSpec {
-            name: "continue",
-            required: &["graph_id", "mode"],
-            optional: &["node_id", "spec_id", "workdir"],
-        },
-        ActionSpec {
-            name: "reset",
-            required: &["graph_id"],
-            optional: &["specs", "clear_notes"],
-        },
-        ActionSpec {
-            name: "preflight",
-            required: &["graph_id"],
-            optional: &["timeout_seconds", "reviewer"],
-        },
-        ActionSpec {
-            name: "schedule_continue",
-            required: &["graph_id"],
-            optional: &["at", "mode"],
-        },
-        ActionSpec {
-            name: "schedule_autorun",
-            required: &["graph_id"],
-            optional: &["at", "quota_reset_message"],
-        },
-    ],
-};
-
 // ── Typed input schemas, one newtype per tool (FR1) ─────────────────
 
 resource_action_object!(
@@ -340,6 +325,8 @@ resource_action_object!(
         ("events", GraphEventsParams),
         ("node_runs", GraphNodeRunsListParams),
         ("node_run", GraphNodeRunGetParams),
+        ("metrics", GraphMetricsParams),
+        ("ideas", GraphIdeasListParams),
     ]
 );
 
@@ -391,21 +378,7 @@ resource_action_object!(
     ]
 );
 
-resource_action_object!(
-    GraphControlObject,
-    GRAPH_CONTROL,
-    [
-        ("run", GraphRunParams),
-        ("pause", GraphPauseParams),
-        ("continue", GraphContinueParams),
-        ("reset", GraphResetParams),
-        ("preflight", GraphPreflightParams),
-        ("schedule_continue", GraphScheduleContinueParams),
-        ("schedule_autorun", GraphScheduleAutorunParams),
-    ]
-);
-
-// ── The six resource tools ───────────────────────────────────────────
+// ── The five resource tools ───────────────────────────────────────────
 
 /// Test seam: the `graph` tool's action table (so callers can assert the
 /// wire contract of e.g. the `validate` action without an MCP round trip).
@@ -424,16 +397,18 @@ pub(crate) fn graph_edit_action(name: &str) -> Option<&'static crate::daemon::ac
 impl TaskTriggerHandler {
     #[tool(
         name = "graph",
-        description = "Read graphs, specs, node runs, and events. Pass `action` plus the parameters listed for it. \
+        description = "Read graphs, specs, node runs, events, and metrics. Pass `action` plus the parameters listed for it. \
         Actions (required params; optional params): \
         `list` (required: none; optional: workdir, include_archived) — list graphs, optionally filtered by workdir. \
-        `get` (required: graph_id; optional: none) — return a graph with its ordered specs, nodes, and edges. \
+        `get` (required: graph_id; optional: compact, node_id, ensemble) — return a graph with its ordered specs, nodes, and edges; `compact` returns a summary, `node_id` or `ensemble` returns the full record of one node or ensemble. \
         `export` (required: graph_id; optional: none) — export the graph as a portable document. \
         `validate` (required: none; optional: path, document) — validate a graph or node JSON document. \
-        `audit` (required: none; optional: none) — audit every node config for known misconfigurations. \
+        `audit` (required: none; optional: none) — audit every node config for known misconfigurations, commit-rights, infra overrides, and `unbound_to_crew`/`unbound_to_crew_total` (agent nodes, ensembles, and hooks not bound to a crew). \
         `events` (required: graph_id; optional: since_id, since_ts, spec_id, kinds, limit, include_payload) — read the graph's durable event log. \
         `node_runs` (required: graph_id; optional: spec_id, node_id, limit, offset, compact) — list the graph's node runs. \
         `node_run` (required: run_id; optional: none) — read one node run in full. \
+        `metrics` (required: none; optional: since, graph_id, by) — aggregate run counts, pass rate, and durations by graph, node, or model. \
+        `ideas` (required: graph_id; optional: status) — list a spec-less graph's queued ideas in FIFO order, optionally filtered by status. \
         Hooks are not retroactive — a hook registered after its event has already happened does not fire."
     )]
     pub(crate) async fn graph(
@@ -443,18 +418,27 @@ impl TaskTriggerHandler {
         let mut params = params.into_value();
         GraphObject::coerce(&mut params);
         let action = GRAPH.validate(&params)?;
+        let spec = GRAPH.action(action).expect("validated action");
         match action {
-            "list" => self.graph_list_impl(action_params(&params)?).await,
-            "get" => self.graph_get_impl(action_params(&params)?).await,
-            "export" => self.graph_export_impl(action_params(&params)?).await,
-            "validate" => self.graph_validate_impl(action_params(&params)?).await,
-            "audit" => self.graph_audit_node_configs_impl().await,
-            "events" => self.graph_events_impl(action_params(&params)?).await,
-            "node_runs" => {
-                self.graph_node_runs_list_impl(action_params(&params)?)
+            "list" => self.graph_list_impl(action_params(&params, spec)?).await,
+            "get" => self.graph_get_impl(action_params(&params, spec)?).await,
+            "export" => self.graph_export_impl(action_params(&params, spec)?).await,
+            "validate" => {
+                self.graph_validate_impl(action_params(&params, spec)?)
                     .await
             }
-            "node_run" => self.graph_node_run_get_impl(action_params(&params)?).await,
+            "audit" => self.graph_audit_node_configs_impl().await,
+            "events" => self.graph_events_impl(action_params(&params, spec)?).await,
+            "node_runs" => {
+                self.graph_node_runs_list_impl(action_params(&params, spec)?)
+                    .await
+            }
+            "node_run" => {
+                self.graph_node_run_get_impl(action_params(&params, spec)?)
+                    .await
+            }
+            "metrics" => self.graph_metrics_impl(action_params(&params, spec)?).await,
+            "ideas" => self.graph_ideas_impl(action_params(&params, spec)?).await,
             _ => unreachable!("validated action"),
         }
     }
@@ -463,8 +447,8 @@ impl TaskTriggerHandler {
         name = "graph_edit",
         description = "Create, change, and archive graphs and their specs. Pass `action` plus the parameters listed for it. \
         Actions (required params; optional params): \
-        `create` (required: name, workdir; optional: description, trigger, infra_node_id, allow_dirty_start, require_spec_type) — create a graph container. \
-        `update` (required: graph_id; optional: name, description, workdir, trigger, on_completed, hooks, infra_node_id, allow_dirty_start, require_spec_type) — update graph metadata and hooks. \
+        `create` (required: name, workdir; optional: description, trigger, trigger_prompt, infra_node_id, allow_dirty_start, require_spec_type) — create a graph container. \
+        `update` (required: graph_id; optional: name, description, workdir, trigger, trigger_prompt, on_completed, hooks, infra_node_id, allow_dirty_start, require_spec_type) — update graph metadata and hooks. \
         `archive` (required: graph_id; optional: none) — archive a graph out of the main list (restorable). \
         `restore` (required: graph_id; optional: none) — restore an archived graph to the main list. \
         `import` (required: document, workdir; optional: name) — import an exported graph document. \
@@ -477,20 +461,31 @@ impl TaskTriggerHandler {
     pub(crate) async fn graph_edit(
         &self,
         Parameters(params): Parameters<GraphEditObject>,
+        OptionalExtension(parts): OptionalExtension<Parts>,
     ) -> Result<CallToolResult, McpError> {
         let mut params = params.into_value();
         GraphEditObject::coerce(&mut params);
         let action = GRAPH_EDIT.validate(&params)?;
+        let spec = GRAPH_EDIT.action(action).expect("validated action");
         match action {
-            "create" => self.graph_create_impl(action_params(&params)?).await,
-            "update" => self.graph_update_impl(action_params(&params)?).await,
-            "archive" => self.graph_archive_impl(action_params(&params)?).await,
-            "restore" => self.graph_restore_impl(action_params(&params)?).await,
-            "import" => self.graph_import_impl(action_params(&params)?).await,
-            "install" => self.graph_install_impl(action_params(&params)?).await,
-            "attach_spec" => self.graph_add_spec_impl(action_params(&params)?).await,
-            "detach_spec" => self.graph_remove_spec_impl(action_params(&params)?).await,
-            "update_spec" => self.graph_update_spec_impl(action_params(&params)?).await,
+            "create" => self.graph_create_impl(action_params(&params, spec)?).await,
+            "update" => self.graph_update_impl(action_params(&params, spec)?).await,
+            "archive" => self.graph_archive_impl(action_params(&params, spec)?).await,
+            "restore" => self.graph_restore_impl(action_params(&params, spec)?).await,
+            "import" => self.graph_import_impl(action_params(&params, spec)?).await,
+            "install" => self.graph_install_impl(action_params(&params, spec)?).await,
+            "attach_spec" => {
+                self.graph_add_spec_impl(action_params(&params, spec)?, parts.as_ref())
+                    .await
+            }
+            "detach_spec" => {
+                self.graph_remove_spec_impl(action_params(&params, spec)?)
+                    .await
+            }
+            "update_spec" => {
+                self.graph_update_spec_impl(action_params(&params, spec)?, parts.as_ref())
+                    .await
+            }
             _ => unreachable!("validated action"),
         }
     }
@@ -503,6 +498,8 @@ impl TaskTriggerHandler {
         `update` (required: node_id; optional: name, kind, config, config_replace, position) — update a node's name, kind, or config. \
         `delete` (required: node_id; optional: none) — delete a node and cascade its edges. \
         `copy` (required: source_node_id; optional: spec_id, graph_id, name, config_overrides, entry_from_node, entry_condition, on_pass_to, on_fail_to) — copy a node's config to a new node. \
+        Kinds: agent, check, gate, router, deliver, approval, join (a standalone join is a structured convergence node with policy/min_pass/fail_fast/output config, paired with one Router(subset|all)). \
+        Router config takes orthogonal decider (deterministic|stochastic, default from legacy mode) and fanout (one|subset|all, default one) keys. \
         No `graph_node` action completes a node or reports a blocker — graph node sessions keep using graph_complete_node / graph_report_blocker."
     )]
     pub(crate) async fn graph_node(
@@ -512,11 +509,24 @@ impl TaskTriggerHandler {
         let mut params = params.into_value();
         GraphNodeObject::coerce(&mut params);
         let action = GRAPH_NODE.validate(&params)?;
+        let spec = GRAPH_NODE.action(action).expect("validated action");
         match action {
-            "add" => self.graph_add_node_impl(action_params(&params)?).await,
-            "update" => self.graph_update_node_impl(action_params(&params)?).await,
-            "delete" => self.graph_delete_node_impl(action_params(&params)?).await,
-            "copy" => self.graph_copy_node_impl(action_params(&params)?).await,
+            "add" => {
+                self.graph_add_node_impl(action_params(&params, spec)?)
+                    .await
+            }
+            "update" => {
+                self.graph_update_node_impl(action_params(&params, spec)?)
+                    .await
+            }
+            "delete" => {
+                self.graph_delete_node_impl(action_params(&params, spec)?)
+                    .await
+            }
+            "copy" => {
+                self.graph_copy_node_impl(action_params(&params, spec)?)
+                    .await
+            }
             _ => unreachable!("validated action"),
         }
     }
@@ -536,20 +546,30 @@ impl TaskTriggerHandler {
         let mut params = params.into_value();
         GraphEdgeObject::coerce(&mut params);
         let action = GRAPH_EDGE.validate(&params)?;
+        let spec = GRAPH_EDGE.action(action).expect("validated action");
         match action {
-            "add" => self.graph_add_edge_impl(action_params(&params)?).await,
-            "update" => self.graph_update_edge_impl(action_params(&params)?).await,
-            "delete" => self.graph_delete_edge_impl(action_params(&params)?).await,
+            "add" => {
+                self.graph_add_edge_impl(action_params(&params, spec)?)
+                    .await
+            }
+            "update" => {
+                self.graph_update_edge_impl(action_params(&params, spec)?)
+                    .await
+            }
+            "delete" => {
+                self.graph_delete_edge_impl(action_params(&params, spec)?)
+                    .await
+            }
             _ => unreachable!("validated action"),
         }
     }
 
     #[tool(
         name = "graph_ensemble",
-        description = "Author multi-member ensembles (parallel, cascade, round_robin). Pass `action` plus the parameters listed for it. \
+        description = "Author multi-member ensembles (parallel, cascade, round_robin, random). Pass `action` plus the parameters listed for it. \
         Actions (required params; optional params): \
-        `add` (required: name, from_node, condition, on_pass_to; optional: spec_id, graph_id, kind, prompt_template, members, node, min_pass, straggler_timeout_minutes, quorum_grace_minutes, timeout_minutes, infra_retry_limit, infra_crash_max_seconds, infra_backoff_seconds, on_fail_to, commit_rights, crew, mutex) — add an ensemble wired from a node. \
-        `update` (required: ensemble_id; optional: kind, prompt_template, members, crew, min_pass, straggler_timeout_minutes, quorum_grace_minutes, timeout_minutes, infra_retry_limit, infra_crash_max_seconds, infra_backoff_seconds, on_pass_to, on_fail_to, from_node, condition, add_entry_from, add_entry_condition, remove_entry_from, commit_rights, mutex) — update an ensemble's config and wiring. \
+        `add` (required: name, from_node, condition, on_pass_to; optional: spec_id, graph_id, kind, prompt_template, members, node, min_pass, straggler_timeout_minutes, quorum_grace_minutes, timeout_minutes, infra_retry_limit, infra_crash_max_seconds, infra_backoff_seconds, on_fail_to, commit_rights, read_only, crew, mutex, route) — add an ensemble wired from a node. \
+        `update` (required: ensemble_id; optional: kind, prompt_template, members, crew, min_pass, straggler_timeout_minutes, quorum_grace_minutes, timeout_minutes, infra_retry_limit, infra_crash_max_seconds, infra_backoff_seconds, on_pass_to, on_fail_to, from_node, condition, route, add_entry_from, add_entry_condition, add_entry_route, remove_entry_from, commit_rights, read_only, mutex) — update an ensemble's config and wiring. \
         `delete` (required: ensemble_id; optional: none) — delete an ensemble as one unit. \
         `copy` (required: source_ensemble_id; optional: spec_id, graph_id, name, prompt_template, members, min_pass, timeout_minutes, straggler_timeout_minutes, quorum_grace_minutes, from_node, condition, on_pass_to, on_fail_to) — copy an ensemble's config to a new ensemble."
     )]
@@ -560,52 +580,22 @@ impl TaskTriggerHandler {
         let mut params = params.into_value();
         GraphEnsembleObject::coerce(&mut params);
         let action = GRAPH_ENSEMBLE.validate(&params)?;
+        let spec = GRAPH_ENSEMBLE.action(action).expect("validated action");
         match action {
-            "add" => self.graph_add_ensemble_impl(action_params(&params)?).await,
+            "add" => {
+                self.graph_add_ensemble_impl(action_params(&params, spec)?)
+                    .await
+            }
             "update" => {
-                self.graph_update_ensemble_impl(action_params(&params)?)
+                self.graph_update_ensemble_impl(action_params(&params, spec)?)
                     .await
             }
             "delete" => {
-                self.graph_delete_ensemble_impl(action_params(&params)?)
+                self.graph_delete_ensemble_impl(action_params(&params, spec)?)
                     .await
             }
-            "copy" => self.graph_copy_ensemble_impl(action_params(&params)?).await,
-            _ => unreachable!("validated action"),
-        }
-    }
-
-    #[tool(
-        name = "graph_control",
-        description = "Run, pause, continue, reset, preflight, and schedule graphs. Pass `action` plus the parameters listed for it. \
-        Actions (required params; optional params): \
-        `run` (required: graph_id; optional: queue_id, workdir, idea, sandbox, start_node_id) — launch a graph run. The run's workdir is the `workdir` override when given, else the graph's stored workdir; it is persisted with the run and every continuation of that run keeps using it. \
-        `pause` (required: graph_id; optional: interrupt) — pause a running graph. \
-        `continue` (required: graph_id, mode; optional: node_id, spec_id, workdir) — continue a paused/failed graph (mode: retry_current_node, skip_next_spec, or run_from_node). Without `workdir` the continued run keeps the workdir it was launched with; an explicit `workdir` replaces it. \
-        `reset` (required: graph_id; optional: specs, clear_notes) — reset a completed/failed graph back to pending. \
-        `preflight` (required: graph_id; optional: timeout_seconds, reviewer) — probe a graph's platforms and audit its design. \
-        `schedule_continue` (required: graph_id; optional: at, mode) — schedule a one-shot deferred continue for a paused graph (mode: retry_current_node or skip_next_spec, default retry_current_node), or cancel a pending one. \
-        `schedule_autorun` (required: graph_id; optional: at, quota_reset_message) — schedule a one-shot resume for a graph, or cancel a pending one."
-    )]
-    pub(crate) async fn graph_control(
-        &self,
-        Parameters(params): Parameters<GraphControlObject>,
-    ) -> Result<CallToolResult, McpError> {
-        let mut params = params.into_value();
-        GraphControlObject::coerce(&mut params);
-        let action = GRAPH_CONTROL.validate(&params)?;
-        match action {
-            "run" => self.graph_run_impl(action_params(&params)?).await,
-            "pause" => self.graph_pause_impl(action_params(&params)?).await,
-            "continue" => self.graph_continue_impl(action_params(&params)?).await,
-            "reset" => self.graph_reset_impl(action_params(&params)?).await,
-            "preflight" => self.graph_preflight_impl(action_params(&params)?).await,
-            "schedule_continue" => {
-                self.graph_schedule_continue_impl(action_params(&params)?)
-                    .await
-            }
-            "schedule_autorun" => {
-                self.graph_schedule_autorun_impl(action_params(&params)?)
+            "copy" => {
+                self.graph_copy_ensemble_impl(action_params(&params, spec)?)
                     .await
             }
             _ => unreachable!("validated action"),

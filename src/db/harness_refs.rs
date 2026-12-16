@@ -163,12 +163,9 @@ mod tests {
         Graph, GraphHookEvent, GraphNode, GraphNodeKind, GraphSpec, GraphSpecStatus,
     };
     use crate::domain::models::{Agent, AgentAction, Cli};
-    use tempfile::NamedTempFile;
 
     fn test_db() -> Database {
-        let tmp = NamedTempFile::new().expect("create temp file");
-        let path = tmp.path().to_path_buf();
-        std::mem::forget(tmp);
+        let path = crate::test_support::temp_db_path();
         Database::new(&path).expect("create test db")
     }
 
@@ -177,6 +174,7 @@ mod tests {
             position: 0,
             platform: platform.to_string(),
             model: None,
+            model_ref: None,
             timeout_minutes: None,
             infra_retry_limit: None,
             infra_crash_max_seconds: None,
@@ -209,6 +207,7 @@ mod tests {
 
     fn sample_graph(id: &str) -> Graph {
         Graph {
+            trigger_prompt: None,
             id: id.to_string(),
             name: "refs-graph".to_string(),
             description: None,
@@ -228,11 +227,16 @@ mod tests {
             infra_node_id: None,
             allow_dirty_start: false,
             require_spec_type: false,
+            spec_review_mode: Default::default(),
+            enabled: true,
+            enable_at: None,
+            expires_at: None,
         }
     }
 
     fn sample_spec(id: &str, graph_id: &str) -> GraphSpec {
         GraphSpec {
+            intent: None,
             id: id.to_string(),
             graph_id: Some(graph_id.to_string()),
             name: "refs-spec".to_string(),
@@ -254,6 +258,9 @@ mod tests {
             spec_type: None,
             spec_scope: None,
             spec_code: None,
+            review_state: crate::domain::graphs::SpecReviewState::Approved,
+            review_findings: None,
+            created_by_session: None,
         }
     }
 
@@ -280,6 +287,7 @@ mod tests {
                 platform: Some("qwen".to_string()),
                 crew: None,
                 spec_ids: None,
+                raw: None,
                 model: None,
                 effort: None,
                 prompt: Some("done".to_string()),
@@ -309,7 +317,7 @@ mod tests {
     #[test]
     fn crew_member_platform_is_referenced_with_position() {
         let db = test_db();
-        db.crew_create("lab-general", None, &[crew_member("qwen")])
+        db.crew_create("lab-general", None, &[crew_member("qwen")], &[])
             .unwrap();
         let refs = db.harness_references();
         assert_eq!(refs.len(), 1);
@@ -320,7 +328,7 @@ mod tests {
     #[test]
     fn crew_member_platform_is_trimmed_before_matching() {
         let db = test_db();
-        db.crew_create("lab-general", None, &[crew_member("  qwen  ")])
+        db.crew_create("lab-general", None, &[crew_member("  qwen  ")], &[])
             .unwrap();
         let refs = db.harness_references();
         assert_eq!(refs.len(), 1);
@@ -352,13 +360,13 @@ mod tests {
 
     #[test]
     fn same_harness_twice_yields_one_ref_per_position() {
+        // Effective members de-duplicate by `(platform, model)`, so the two
+        // positions must differ by model to stay two members.
         let db = test_db();
-        db.crew_create(
-            "lab-general",
-            None,
-            &[crew_member("qwen"), crew_member("qwen")],
-        )
-        .unwrap();
+        let mut second = crew_member("qwen");
+        second.model = Some("large".to_string());
+        db.crew_create("lab-general", None, &[crew_member("qwen"), second], &[])
+            .unwrap();
         let refs = db.harness_references();
         assert_eq!(refs.len(), 2);
         assert!(refs.iter().all(|r| r.harness == "qwen"));

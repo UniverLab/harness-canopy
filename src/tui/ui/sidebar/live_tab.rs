@@ -1,4 +1,5 @@
 use super::*;
+use crate::tui::event::sidebar_scroll::Section;
 
 /// CT14 (C32 follow-on): the guaranteed floor must track the section holding
 /// the cursor, derived from where `selected` actually lives — not from the
@@ -13,15 +14,12 @@ pub(crate) fn live_section_floor_index(
         Some(0)
     } else if terminal_indices.contains(&app.selected) {
         Some(1)
-    } else if matches!(app.agents.get(app.selected), Some(AgentEntry::Group(_))) {
-        Some(2)
     } else {
         None
     };
     cursor_idx.or(match app.agent_section_focus {
         AgentSectionFocus::Interactive => Some(0),
         AgentSectionFocus::Terminal => Some(1),
-        AgentSectionFocus::Groups => Some(2),
         AgentSectionFocus::Brain => None,
     })
 }
@@ -62,7 +60,6 @@ pub(super) fn draw_live_body(
     let demands = [
         card_list_demand(interactive_indices.len()),
         card_list_demand(terminal_indices.len()),
-        groups_list_demand(app.split_groups.len()),
     ];
     // CT14: the guaranteed floor tracks the section holding the cursor
     // (C32 follow-on) — see `live_section_floor_index`.
@@ -70,15 +67,24 @@ pub(super) fn draw_live_body(
     let alloc = fair_section_heights(&demands, area.height, focused_idx, 6);
     let mut remaining = area;
 
+    // Sections that get no rows this frame record no rect, so the wheel
+    // handler falls back to today's behaviour instead of hit-testing a
+    // stale rect from an earlier frame.
+    app.interactive_rect = None;
+    app.terminal_rect = None;
+
     if let Some(sub) = take_top(&mut remaining, alloc[0]) {
         let border_style = agent_section_border_style(app, AgentSectionFocus::Interactive, theme);
         render_agent_list_panel(
             frame,
             Some(sub),
-            " interactive ",
-            interactive_indices,
+            AgentListPanel {
+                title: " interactive ",
+                indices: interactive_indices,
+                border_style,
+                sec: Some(Section::Interactive),
+            },
             app,
-            border_style,
             theme,
         );
     }
@@ -88,16 +94,15 @@ pub(super) fn draw_live_body(
         render_agent_list_panel(
             frame,
             Some(sub),
-            " terminal ",
-            terminal_indices,
+            AgentListPanel {
+                title: " terminal ",
+                indices: terminal_indices,
+                border_style,
+                sec: Some(Section::Terminal),
+            },
             app,
-            border_style,
             theme,
         );
-    }
-    draw_sidebar_gap(frame, &mut remaining, theme);
-    if let Some(sub) = take_top(&mut remaining, alloc[2]) {
-        render_groups_panel(frame, Some(sub), app, AgentSectionFocus::Groups, theme);
     }
 
     remaining
@@ -128,10 +133,13 @@ pub(super) fn draw_automation_body(
         render_agent_list_panel(
             frame,
             Some(sub),
-            " agents ",
-            background_indices,
+            AgentListPanel {
+                title: " agents ",
+                indices: background_indices,
+                border_style,
+                sec: None,
+            },
             app,
-            border_style,
             theme,
         );
     }
@@ -183,6 +191,9 @@ pub(super) fn graph_status_icon(
         GraphStatus::Draft => ("○", theme.dim_text),
         GraphStatus::Completed => ("✓", STATUS_OK),
         GraphStatus::Failed => ("✗", STATUS_FAIL),
+        // Parked on a human approval gate — warning `?` flags it needs
+        // an operator decision (`a` review/approve, `R` reject).
+        GraphStatus::AwaitingApproval => ("?", theme.warning),
     }
 }
 
@@ -219,7 +230,10 @@ pub(super) fn draw_active_graph_card(
 
     let last_run_style = if lp.status == GraphStatus::Running {
         Style::default().fg(STATUS_RUNNING)
-    } else if lp.status == GraphStatus::Pausing {
+    } else if matches!(
+        lp.status,
+        GraphStatus::Pausing | GraphStatus::AwaitingApproval
+    ) {
         Style::default().fg(theme.warning)
     } else {
         meta_style
@@ -319,7 +333,7 @@ pub(super) fn automation_border_style(app: &App, kind: AutomationKind, theme: &T
 }
 
 /// Border style for the Automation layer's `agents` sub-panel — distinct
-/// from `agent_section_border_style` (Live's Interactive/Terminal/Groups)
+/// from `agent_section_border_style` (Live's Interactive/Terminal)
 /// since Automation tracks its active sub-list via `automation_kind`.
 pub(super) fn automation_agents_border_style(app: &App, theme: &Theme) -> Style {
     automation_border_style(app, AutomationKind::Agent, theme)

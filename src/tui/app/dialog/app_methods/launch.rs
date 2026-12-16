@@ -57,21 +57,17 @@ impl App {
         }
 
         // ── Create mode ───────────────────────────────────────────────────
+        self.record_last_launch(&dialog);
+
         if matches!(dialog.task_type, NewTaskType::Interactive) {
-            // New (the mission step) is the launchpad; resuming and nursery
-            // sessions go straight to the PTY as they always have (CT34).
-            if dialog.is_planting_new_seed() || matches!(dialog.task_mode, NewTaskMode::Resume) {
-                self.launch_interactive(&dialog)?;
-                let name = self.take_new_interactive_name();
-                self.new_agent_dialog = None;
-                self.refresh_agents()?;
-                self.select_agent_by_name(&name);
-                self.focus = crate::tui::app::types::Focus::Agent;
-                return Ok(());
-            } else {
-                self.open_launchpad_dialog(dialog)?;
-                return Ok(());
-            }
+            // Both New and Resume enter the harness directly (no prompt builder).
+            self.launch_interactive(&dialog)?;
+            let name = self.take_new_interactive_name();
+            self.new_agent_dialog = None;
+            self.refresh_agents()?;
+            self.select_agent_by_name(&name);
+            self.focus = crate::tui::app::types::Focus::Agent;
+            return Ok(());
         }
 
         // Track the name of the newly created agent to select it after refresh
@@ -140,7 +136,8 @@ impl App {
         }
     }
 
-    pub(super) fn open_launchpad_dialog(&mut self, dialog: NewAgentDialog) -> Result<()> {
+    #[allow(dead_code)]
+    pub fn open_launchpad_dialog(&mut self, dialog: NewAgentDialog) -> Result<()> {
         // The launchpad opens nested over the new-agent dialog, so the panel
         // behind it must keep the focus from before that dialog opened.
         let prev_focus = dialog.prev_focus.or(Some(self.focus));
@@ -179,36 +176,24 @@ impl App {
         // `continues` edge to previous node is dropped — operational
         // sessions have no edges (CM8, out of scope schema).
 
-        let _launchpad_node_id = Self::record_launchpad_session(
+        // Bookkeeping only: the session must open even when the database
+        // is busy, so a failure here is logged and the open continues.
+        if let Err(e) = Self::record_launchpad_session(
             self,
             &mission_title,
             mission_context.as_deref(),
             mode,
             &dialog.working_dir,
-        )?;
+        ) {
+            tracing::warn!("Failed to record launchpad session: {e}");
+        }
 
-        let is_nursery = dialog.is_planting_new_seed();
         self.launch_interactive(&dialog)?;
         let name = self.take_new_interactive_name();
         self.refresh_agents()?;
         self.select_agent_by_name(&name);
 
-        if is_nursery {
-            self.focus = crate::tui::app::types::Focus::Agent;
-            return Ok(());
-        }
-
-        let initial_content = Self::launchpad_initial_content(
-            self,
-            &dialog.working_dir,
-            &mission_title,
-            mission_context.as_deref(),
-            &launchpad,
-        );
         self.focus = crate::tui::app::types::Focus::Agent;
-        if !dialog.is_planting_new_seed() {
-            self.open_simple_prompt_dialog(Some(initial_content));
-        }
         Ok(())
     }
 
@@ -260,37 +245,6 @@ impl App {
         Ok(launchpad_node_id)
     }
 
-    pub(super) fn launchpad_initial_content(
-        &self,
-        workdir: &str,
-        mission_title: &str,
-        mission_context: Option<&str>,
-        launchpad: &LaunchpadDialog,
-    ) -> std::collections::HashMap<String, String> {
-        let mut initial_content = std::collections::HashMap::new();
-        let mut launchpad_context = format!("mission: {mission_title}");
-        if let Some(context) = mission_context {
-            if !context.trim().is_empty() {
-                launchpad_context.push_str("\n\nprevious_summary:\n");
-                launchpad_context.push_str(context.trim());
-            }
-        }
-        if !launchpad.active_missions.is_empty() {
-            launchpad_context.push_str("\n\nactive_peer_missions:\n");
-            for m in &launchpad.active_missions {
-                launchpad_context.push_str(&format!(
-                    "- {} [{}]: {}\n",
-                    m.agent_name, m.impact, m.mission
-                ));
-            }
-        }
-        initial_content.insert("context".to_string(), launchpad_context);
-        if let Ok(Some(project)) = self.db.get_project_by_path_or_ancestor(Path::new(workdir)) {
-            initial_content.insert("project_context".to_string(), project.path);
-        }
-        initial_content
-    }
-
     pub(super) fn update_scheduled(
         &self,
         dialog: &NewAgentDialog,
@@ -305,6 +259,9 @@ impl App {
         };
         apply_scheduled_edit(&mut agent, dialog, model);
         self.db.upsert_agent(&agent)?;
+        // Agents fire through their backing graphs: keep the backing graph
+        // in sync (best-effort; the daemon startup migration repairs misses).
+        let _ = crate::daemon::agent_graph_migration::sync_agent_backing_graph(&self.db, &agent);
         Ok(())
     }
 
@@ -322,6 +279,9 @@ impl App {
         };
         apply_watcher_edit(&mut agent, dialog, model);
         self.db.upsert_agent(&agent)?;
+        // Agents fire through their backing graphs: keep the backing graph
+        // in sync (best-effort; the daemon startup migration repairs misses).
+        let _ = crate::daemon::agent_graph_migration::sync_agent_backing_graph(&self.db, &agent);
         Ok(())
     }
 
@@ -330,15 +290,7 @@ impl App {
         let cli = dialog.selected_cli();
         self.record_cli_usage(cli.as_str());
 
-        // Check if planting a new seed via Nursery
-        let (dir, is_nursery) = if dialog.is_planting_new_seed() {
-            let nursery_dir = crate::domain::nursery::create_nursery(cli.as_str(), None)
-                .map_err(|e| anyhow::anyhow!(e))?;
-            let d = nursery_dir.to_string_lossy().to_string();
-            // Store nursery path for finalization on session end
-            self.nursery_path = Some(nursery_dir);
-            (d, true)
-        } else if dialog.sandbox_mode {
+        let dir = if dialog.sandbox_mode && !matches!(dialog.task_mode, NewTaskMode::Resume) {
             let protocol = crate::domain::sandbox::canopy_protocol_block();
             let workdir = dialog.working_dir.clone();
             let cli_name = cli.as_str().to_string();
@@ -352,14 +304,10 @@ impl App {
                 .db
                 .insert_sandbox_run(&sb, "interactive", &agent_id_placeholder);
             self.active_sandbox = Some(sb.clone());
-            (sb.worktree_path.to_string_lossy().to_string(), false)
+            sb.worktree_path.to_string_lossy().to_string()
         } else {
-            (dialog.working_dir.clone(), false)
+            dialog.working_dir.clone()
         };
-
-        // The nursery instruction file is written only inside the ephemeral
-        // nursery temp dir by `create_nursery`; normal sessions must never get
-        // the Gardener instructions written into their working directory.
 
         let args = yolo_launch_args(dialog);
         let fallback = dialog.selected_fallback_args();
@@ -381,17 +329,7 @@ impl App {
             .iter()
             .map(|a| a.name.as_str())
             .collect();
-        // For nursery sessions, don't pass seed_id (it gets bound on finalization)
-        let seed_id = if is_nursery {
-            None
-        } else {
-            dialog.selected_seed_id()
-        };
-        let agent_name = if is_nursery { Some("Gardener") } else { None };
-        let spawn_name = known_session
-            .as_ref()
-            .map(|session| session.name.clone())
-            .or_else(|| agent_name.map(str::to_string));
+        let spawn_name = known_session.as_ref().map(|session| session.name.clone());
         let spawn_id = known_session.as_ref().map(|session| session.id.clone());
         // The name this launch asked the hub for: a resume whose source name
         // is held by another live session lands under a fresh name instead
@@ -417,12 +355,11 @@ impl App {
             &existing_refs,
             model.as_deref(),
             model_flag.as_deref(),
-            seed_id,
             harness_conversation_id.as_deref(),
             is_resume,
         )?;
         // Persist session in registry
-        let session_type = if is_nursery { "nursery" } else { "interactive" };
+        let session_type = "interactive";
         self.persist_launched_session(
             &agent,
             &dir,
@@ -431,8 +368,7 @@ impl App {
             harness_conversation_id.as_deref(),
             is_resume,
         );
-        // Don't register nursery temp dir as a project — it's ephemeral
-        if !is_nursery && crate::domain::project::should_auto_register(Path::new(&dir)) {
+        if crate::domain::project::should_auto_register(Path::new(&dir)) {
             let _ = self.db.register_project_path(Path::new(&dir));
         }
         self.announce_spawned_agent(agent, is_resume, requested_name.as_deref());
@@ -453,6 +389,7 @@ impl App {
         let spawned_name = agent.name.clone();
         let renamed_from = resume_rename_notice(is_resume, requested_name, &spawned_name);
         self.interactive_agents.push(agent);
+        self.reindex_sessions();
         self.whimsg.notify_event(WhimEvent::new(
             EventKind::AgentSpawned,
             spawned_name.clone(),
@@ -591,6 +528,9 @@ impl App {
             action: crate::domain::models::AgentAction::Headless,
         };
         self.db.upsert_agent(&agent)?;
+        // Agents fire through their backing graphs: create the backing graph
+        // (best-effort; the daemon startup migration repairs misses).
+        let _ = crate::daemon::agent_graph_migration::sync_agent_backing_graph(&self.db, &agent);
         if let Some(workdir) = agent.working_dir.as_deref() {
             if crate::domain::project::should_auto_register(Path::new(workdir)) {
                 let _ = self.db.register_project_path(Path::new(workdir));
@@ -645,6 +585,9 @@ impl App {
             action: crate::domain::models::AgentAction::Headless,
         };
         self.db.upsert_agent(&agent)?;
+        // Agents fire through their backing graphs: create the backing graph
+        // (best-effort; the daemon startup migration repairs misses).
+        let _ = crate::daemon::agent_graph_migration::sync_agent_backing_graph(&self.db, &agent);
         Ok(())
     }
 
@@ -680,6 +623,7 @@ impl App {
         self.terminal_histories.insert(agent.name.clone(), hist);
         let spawned_name = agent.name.clone();
         self.terminal_agents.push(agent);
+        self.reindex_sessions();
         self.whimsg
             .notify_event(crate::tui::whimsg::events::WhimEvent::new(
                 crate::tui::whimsg::events::EventKind::AgentSpawned,
@@ -707,12 +651,16 @@ fn resume_rename_notice<'a>(
 /// Launch args for an interactive agent: the dialog's base args, with the yolo
 /// flag appended when yolo mode is on.
 fn yolo_launch_args(dialog: &NewAgentDialog) -> Option<String> {
+    use crate::tui::app::session_resume::args_contain_flag;
     let base_args = dialog.selected_args();
     if !dialog.yolo_mode {
         return base_args;
     }
     match dialog.selected_yolo_flag() {
         Some(flag) => Some(match base_args {
+            // Resume args already carry the flag the session launched with;
+            // appending it again makes the harness refuse the launch.
+            Some(a) if args_contain_flag(&a, &flag) => a,
             Some(a) => format!("{a} {flag}"),
             None => flag,
         }),
@@ -723,17 +671,19 @@ fn yolo_launch_args(dialog: &NewAgentDialog) -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::domain::models::Cli;
     use crate::tui::app::dialog::new_agent::NewAgentDialog;
     use crate::tui::app::session_resume::ResumableSession;
+    use crate::tui::app::types::AgentEntry;
+    use std::path::PathBuf;
     use std::sync::Arc;
+    use std::time::Duration;
     use tempfile::tempdir;
 
     fn app_with_known_session() -> (App, Arc<crate::db::Database>, tempfile::TempDir) {
         // Same file pattern as `tui::app::tests::test_db` (forget the named
         // temp file so the path survives for the connection).
-        let tmp = tempfile::NamedTempFile::new().expect("create temp file");
-        let path = tmp.path().to_path_buf();
-        std::mem::forget(tmp);
+        let path = crate::test_support::temp_db_path();
         let db = Arc::new(crate::db::Database::new(&path).expect("create test db"));
         db.insert_interactive_session(
             "sess-orch",
@@ -885,5 +835,314 @@ mod tests {
             resume_rename_notice(false, Some("paulownia"), "platanus"),
             None
         );
+    }
+
+    fn yolo_dialog(cli: &str, base_args: Option<&str>, yolo: bool) -> NewAgentDialog {
+        use crate::domain::cli_config::CliConfig;
+        let mut dialog = NewAgentDialog::new(None);
+        dialog.available_clis = vec![Cli::new(cli)];
+        dialog.cli_configs = vec![Some(CliConfig {
+            name: cli.to_string(),
+            binary: cli.to_string(),
+            yolo_flag: Some("--yolo".to_string()),
+            interactive_args: base_args.map(str::to_string),
+            ..Default::default()
+        })];
+        dialog.cli_index = 0;
+        dialog.yolo_mode = yolo;
+        dialog
+    }
+
+    /// The Resume step for a row whose args already carry `--yolo` launches
+    /// `--yolo resume <uuid>` with exactly one `--yolo`, even with yolo mode
+    /// on: the recorded launch flag plus the dialog's append must not double
+    /// it (muse exits 2 on a repeated `--yolo`).
+    #[test]
+    fn resume_yolo_args_launch_the_flag_exactly_once_with_yolo_on() {
+        use crate::tui::app::dialog::new_agent::NewTaskMode;
+        let mut dialog = yolo_dialog("muse", None, false);
+        dialog.task_mode = NewTaskMode::Resume;
+        dialog.selected_resume_session = Some(ResumableSession {
+            id: "row-id".to_string(),
+            name: "platanus".to_string(),
+            cli: "muse".to_string(),
+            last_active: "2026-11-18T21:01:00Z".to_string(),
+            working_dir: "/tmp/proj".to_string(),
+            args: Some("--yolo".to_string()),
+            harness_conversation_id: Some("uuid-resume".to_string()),
+        });
+        dialog.cli_configs[0]
+            .as_mut()
+            .expect("cli config")
+            .session_resume_cmd = Some("resume".to_string());
+        dialog.yolo_mode = true;
+
+        let args = yolo_launch_args(&dialog).expect("launch args");
+        assert_eq!(args.matches("--yolo").count(), 1, "doubled flag: {args:?}");
+        assert_eq!(args, "--yolo resume uuid-resume");
+    }
+
+    /// Same resume with yolo mode off: the recorded flag still survives
+    /// through the resume rebuild, exactly once.
+    #[test]
+    fn resume_yolo_args_launch_the_flag_exactly_once_with_yolo_off() {
+        use crate::tui::app::dialog::new_agent::NewTaskMode;
+        let mut dialog = yolo_dialog("muse", None, false);
+        dialog.task_mode = NewTaskMode::Resume;
+        dialog.selected_resume_session = Some(ResumableSession {
+            id: "row-id".to_string(),
+            name: "platanus".to_string(),
+            cli: "muse".to_string(),
+            last_active: "2026-11-18T21:01:00Z".to_string(),
+            working_dir: "/tmp/proj".to_string(),
+            args: Some("--yolo".to_string()),
+            harness_conversation_id: Some("uuid-resume".to_string()),
+        });
+        dialog.cli_configs[0]
+            .as_mut()
+            .expect("cli config")
+            .session_resume_cmd = Some("resume".to_string());
+
+        let args = yolo_launch_args(&dialog).expect("launch args");
+        assert_eq!(args.matches("--yolo").count(), 1, "dropped flag: {args:?}");
+        assert_eq!(args, "--yolo resume uuid-resume");
+    }
+
+    /// A new muse session with yolo mode on gains the flag once.
+    #[test]
+    fn new_session_with_yolo_on_gains_the_flag_once() {
+        let dialog = yolo_dialog("muse", None, true);
+
+        let args = yolo_launch_args(&dialog).expect("launch args");
+        assert_eq!(args, "--yolo");
+    }
+
+    /// A stub harness whose binary rejects a repeated flag succeeds through
+    /// the Resume step: the launch line carries `--yolo` exactly once.
+    #[test]
+    fn stub_harness_rejecting_a_repeated_flag_succeeds_through_resume() {
+        use crate::sessions::hub_command::build_spawn_command;
+        use crate::sessions::{SessionKind, SpawnRequest};
+        let dir = tempdir().expect("stub dir");
+        let bin = dir.path().join("muse-stub");
+        std::fs::write(
+            &bin,
+            "#!/bin/sh\nseen=\nfor a in \"$@\"; do\n  if [ \"$a\" = \"--yolo\" ]; then\n    if [ -n \"$seen\" ]; then echo duplicate >&2; exit 2; fi\n    seen=1\n  fi\ndone\nexit 0\n",
+        )
+        .expect("stub harness");
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt as _;
+            std::fs::set_permissions(&bin, std::fs::Permissions::from_mode(0o755)).expect("chmod");
+        }
+        let mut dialog = yolo_dialog("muse", None, true);
+        {
+            use crate::tui::app::dialog::new_agent::NewTaskMode;
+            dialog.task_mode = NewTaskMode::Resume;
+        }
+        dialog.cli_configs[0]
+            .as_mut()
+            .expect("cli config")
+            .session_resume_cmd = Some("resume".to_string());
+        dialog.selected_resume_session = Some(ResumableSession {
+            id: "row-id".to_string(),
+            name: "platanus".to_string(),
+            cli: "muse".to_string(),
+            last_active: "2026-11-18T21:01:00Z".to_string(),
+            working_dir: "/tmp/proj".to_string(),
+            args: Some("--yolo".to_string()),
+            harness_conversation_id: Some("uuid-resume".to_string()),
+        });
+        let launch_args = yolo_launch_args(&dialog).expect("launch args");
+        assert_eq!(launch_args.matches("--yolo").count(), 1);
+
+        let req = SpawnRequest {
+            kind: SessionKind::Agent,
+            cli: bin.to_string_lossy().to_string(),
+            model: None,
+            workdir: dir.path().to_string_lossy().to_string(),
+            name: Some("platanus".to_string()),
+            prompt: None,
+            interactive_args: Some(launch_args),
+            fallback_args: None,
+            model_flag: None,
+            id: None,
+            harness_conversation_id: None,
+            accent: None,
+            yolo: false,
+            preserve_args: false,
+        };
+        let (cmd, _, _) = build_spawn_command(&req, "sess-stub", "platanus");
+        let argv: Vec<String> = cmd
+            .get_argv()
+            .iter()
+            .map(|arg| arg.to_string_lossy().into_owned())
+            .collect();
+        let out = std::process::Command::new(&bin)
+            .args(&argv[1..])
+            .current_dir(dir.path())
+            .output()
+            .expect("stub harness runs");
+        assert!(
+            out.status.success(),
+            "the stub harness rejects a repeated flag: {}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+    }
+
+    fn app_with_db_path() -> (App, Arc<crate::db::Database>, PathBuf, tempfile::TempDir) {
+        // Same file pattern as `app_with_known_session`, with no seeded
+        // rows: the path survives for the second connection's lock.
+        let path = crate::test_support::temp_db_path();
+        let db = Arc::new(crate::db::Database::new(&path).expect("create test db"));
+        let data_dir = tempdir().unwrap();
+        let app = App::new(
+            Arc::clone(&db),
+            data_dir.path(),
+            &crate::domain::canopy_config::CanopyConfig::default(),
+        )
+        .expect("create app");
+        (app, db, path, data_dir)
+    }
+
+    /// Point `$HOME` at `path` for the test body. A launch persists CLI
+    /// usage stats under the real home (`App::record_cli_usage`), and a test
+    /// must never touch the developer's `~/.canopy`. Same guard as
+    /// `daemon::handler::endpoint_tests`: safe under nextest's one process
+    /// per test, which is how the gates run.
+    struct HomeVar {
+        prev: Option<std::ffi::OsString>,
+    }
+
+    impl HomeVar {
+        fn set(path: &std::path::Path) -> Self {
+            let prev = std::env::var_os("HOME");
+            unsafe { std::env::set_var("HOME", path) };
+            HomeVar { prev }
+        }
+    }
+
+    impl Drop for HomeVar {
+        fn drop(&mut self) {
+            match &self.prev {
+                Some(value) => unsafe { std::env::set_var("HOME", value) },
+                None => unsafe { std::env::remove_var("HOME") },
+            }
+        }
+    }
+
+    /// A scratch database plus the launchpad already open on a new mission
+    /// named `mission` — index 0 (`New mission`) is the confirmable row, and
+    /// `cat` is a CLI that always spawns. The returned path is the file a
+    /// second connection can lock.
+    fn app_with_open_launchpad(
+        mission: &str,
+    ) -> (App, Arc<crate::db::Database>, PathBuf, tempfile::TempDir) {
+        let (mut app, db, path, data_dir) = app_with_db_path();
+        let mut dialog = NewAgentDialog::new(Some(env!("CARGO_MANIFEST_DIR")));
+        dialog.available_clis = vec![Cli::new("cat")];
+        dialog.cli_configs = vec![None];
+        dialog.cli_index = 0;
+        app.open_launchpad_dialog(dialog).unwrap();
+        app.launchpad_dialog.as_mut().unwrap().new_mission = mission.to_string();
+        (app, db, path, data_dir)
+    }
+
+    /// The open completed: one interactive session, both dialogs consumed,
+    /// no prompt builder (the harness opens directly), and the session
+    /// selected in the sidebar.
+    fn assert_session_opened(app: &App) {
+        assert_eq!(app.interactive_agents.len(), 1);
+        assert!(app.launchpad_dialog.is_none());
+        assert!(app.pending_launch_dialog.is_none());
+        assert!(app.simple_prompt_dialog.is_none());
+        assert!(matches!(
+            app.agents.get(app.selected),
+            Some(AgentEntry::Interactive(0))
+        ));
+        assert!(matches!(app.focus, crate::tui::app::types::Focus::Agent));
+    }
+
+    fn kill_spawned_agents(app: &mut App) {
+        for agent in &mut app.interactive_agents {
+            agent.kill();
+        }
+    }
+
+    /// Hold a write lock on the test database from a second connection:
+    /// `BEGIN IMMEDIATE` (its own 30 s busy timeout absorbs any engine
+    /// write in flight), signal once held, `ROLLBACK` at the end. A write
+    /// that starts during the hold waits out `DB_BUSY_TIMEOUT` and fails
+    /// busy unless the hold ends first. Uses `std::sync::mpsc`: this module
+    /// runs sync tests.
+    fn spawn_write_holder(
+        db_path: PathBuf,
+        hold: Duration,
+    ) -> (std::sync::mpsc::Receiver<()>, std::thread::JoinHandle<()>) {
+        let (held_tx, held_rx) = std::sync::mpsc::channel();
+        let handle = std::thread::spawn(move || {
+            let conn = rusqlite::Connection::open(&db_path).unwrap();
+            conn.busy_timeout(Duration::from_secs(30)).unwrap();
+            conn.execute_batch("BEGIN IMMEDIATE").unwrap();
+            let _ = held_tx.send(());
+            std::thread::sleep(hold);
+            conn.execute_batch("ROLLBACK").unwrap();
+        });
+        (held_rx, handle)
+    }
+
+    /// FR3: with the database free the open is unchanged — the mission row
+    /// is still written and the session launches, selected and focused.
+    /// Without this the busy test would stay green if the bookkeeping write
+    /// were dropped altogether.
+    #[test]
+    fn confirm_records_the_mission_when_the_write_succeeds() {
+        let (mut app, db, _path, data_dir) = app_with_open_launchpad("quiet mission");
+        let _home = HomeVar::set(data_dir.path());
+
+        app.confirm_launchpad_dialog()
+            .expect("the session opens when the write succeeds");
+
+        assert_session_opened(&app);
+        let rows = db
+            .search_operational_sessions("quiet mission", 10)
+            .expect("search operational sessions");
+        assert!(
+            rows.iter().any(|row| row.title == "quiet mission"),
+            "the bookkeeping row must still be written"
+        );
+        kill_spawned_agents(&mut app);
+    }
+
+    /// FR2: a launchpad confirm with the bookkeeping write lock held past
+    /// `DB_BUSY_TIMEOUT` still launches the session and returns Ok — the
+    /// failed write is logged, not propagated.
+    #[test]
+    fn confirm_opens_the_session_when_the_bookkeeping_write_is_busy() {
+        let (mut app, db, path, data_dir) = app_with_open_launchpad("busy mission");
+        let _home = HomeVar::set(data_dir.path());
+
+        let (held_rx, holder) =
+            spawn_write_holder(path, crate::db::DB_BUSY_TIMEOUT + Duration::from_secs(2));
+        // The confirm must land while the lock is held; without this wait
+        // the test would pass vacuously.
+        held_rx.recv().unwrap();
+
+        let result = app.confirm_launchpad_dialog();
+        holder.join().unwrap();
+
+        assert!(
+            result.is_ok(),
+            "a busy bookkeeping write must not fail the open"
+        );
+        assert_session_opened(&app);
+        let rows = db
+            .search_operational_sessions("busy mission", 10)
+            .expect("search operational sessions");
+        assert!(
+            !rows.iter().any(|row| row.title == "busy mission"),
+            "the bookkeeping write must have failed while the lock was held"
+        );
+        kill_spawned_agents(&mut app);
     }
 }

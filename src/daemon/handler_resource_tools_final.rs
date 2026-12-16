@@ -107,7 +107,7 @@ pub(crate) static SCHEDULED_PROMPTS: ToolSpec = ToolSpec {
         ActionSpec {
             name: "create",
             required: &["prompt"],
-            optional: &["at", "in_seconds", "target_session_id"],
+            optional: &["at", "in_seconds", "target_session_id", "raw"],
         },
         ActionSpec {
             name: "list",
@@ -117,22 +117,6 @@ pub(crate) static SCHEDULED_PROMPTS: ToolSpec = ToolSpec {
         ActionSpec {
             name: "cancel",
             required: &["id"],
-            optional: &[],
-        },
-    ],
-};
-
-pub(crate) static SKILL: ToolSpec = ToolSpec {
-    name: "skill",
-    actions: &[
-        ActionSpec {
-            name: "list",
-            required: &[],
-            optional: &[],
-        },
-        ActionSpec {
-            name: "get",
-            required: &["name"],
             optional: &[],
         },
     ],
@@ -188,37 +172,6 @@ pub(crate) static CATALOGUE: ToolSpec = ToolSpec {
     }],
 };
 
-pub(crate) static IDENTITY: ToolSpec = ToolSpec {
-    name: "identity",
-    actions: &[
-        ActionSpec {
-            name: "get",
-            required: &[],
-            optional: &[],
-        },
-        ActionSpec {
-            name: "evolve",
-            required: &[],
-            optional: &["new_directives", "new_traits"],
-        },
-        ActionSpec {
-            name: "list_seeds",
-            required: &[],
-            optional: &[],
-        },
-        ActionSpec {
-            name: "create_seed",
-            required: &["name"],
-            optional: &["directives", "traits"],
-        },
-        ActionSpec {
-            name: "remove_seed",
-            required: &["seed_id"],
-            optional: &[],
-        },
-    ],
-};
-
 // ── Typed input schemas, one newtype per tool (FR1) ─────────────────
 
 resource_action_object!(
@@ -264,8 +217,6 @@ resource_action_object!(
     ]
 );
 
-resource_action_object!(SkillObject, SKILL, [("get", SkillGetParams)]);
-
 resource_action_object!(
     SubagentObject,
     SUBAGENT,
@@ -276,16 +227,6 @@ resource_action_object!(
 );
 
 resource_action_object!(RagObject, RAG, [("search", RagSearchParams)]);
-
-resource_action_object!(
-    IdentityObject,
-    IDENTITY,
-    [
-        ("evolve", EvolveIdentityParams),
-        ("create_seed", CreateSeedParams),
-        ("remove_seed", RemoveSeedParams),
-    ]
-);
 
 resource_action_object!(
     CatalogueObject,
@@ -313,11 +254,12 @@ impl TaskTriggerHandler {
         let mut params = params.into_value();
         NodeObject::coerce(&mut params);
         let action = NODE.validate(&params)?;
+        let spec = NODE.action(action).expect("validated action");
         match action {
             "list" => self.node_list_impl().await,
-            "get" => self.node_get_impl(action_params(&params)?).await,
-            "install" => self.node_install_impl(action_params(&params)?).await,
-            "remove" => self.node_remove_impl(action_params(&params)?).await,
+            "get" => self.node_get_impl(action_params(&params, spec)?).await,
+            "install" => self.node_install_impl(action_params(&params, spec)?).await,
+            "remove" => self.node_remove_impl(action_params(&params, spec)?).await,
             _ => unreachable!("validated action"),
         }
     }
@@ -340,28 +282,32 @@ impl TaskTriggerHandler {
         let mut params = params.into_value();
         IntelligenceAdminObject::coerce(&mut params);
         let action = INTELLIGENCE_ADMIN.validate(&params)?;
+        let spec = INTELLIGENCE_ADMIN.action(action).expect("validated action");
         match action {
             "delete_node" => {
-                self.intelligence_admin_delete_node_impl(action_params(&params)?, parts.as_ref())
-                    .await
+                self.intelligence_admin_delete_node_impl(
+                    action_params(&params, spec)?,
+                    parts.as_ref(),
+                )
+                .await
             }
             "delete_relation" => {
                 self.intelligence_admin_delete_relation_impl(
-                    action_params(&params)?,
+                    action_params(&params, spec)?,
                     parts.as_ref(),
                 )
                 .await
             }
             "walk" => {
-                self.intelligence_admin_walk_impl(action_params(&params)?)
+                self.intelligence_admin_walk_impl(action_params(&params, spec)?)
                     .await
             }
             "list_projects" => {
-                self.intelligence_admin_list_projects_impl(action_params(&params)?)
+                self.intelligence_admin_list_projects_impl(action_params(&params, spec)?)
                     .await
             }
             "link_projects" => {
-                self.intelligence_admin_link_projects_impl(action_params(&params)?)
+                self.intelligence_admin_link_projects_impl(action_params(&params, spec)?)
                     .await
             }
             _ => unreachable!("validated action"),
@@ -384,11 +330,21 @@ impl TaskTriggerHandler {
         let mut params = params.into_value();
         ProjectObject::coerce(&mut params);
         let action = PROJECT.validate(&params)?;
+        let spec = PROJECT.action(action).expect("validated action");
         match action {
-            "register" => self.project_register_impl(action_params(&params)?).await,
-            "remap" => self.project_remap_impl(action_params(&params)?).await,
-            "search" => self.project_search_impl(action_params(&params)?).await,
-            "update" => self.project_update_impl(action_params(&params)?).await,
+            "register" => {
+                self.project_register_impl(action_params(&params, spec)?)
+                    .await
+            }
+            "remap" => self.project_remap_impl(action_params(&params, spec)?).await,
+            "search" => {
+                self.project_search_impl(action_params(&params, spec)?)
+                    .await
+            }
+            "update" => {
+                self.project_update_impl(action_params(&params, spec)?)
+                    .await
+            }
             _ => unreachable!("validated action"),
         }
     }
@@ -397,7 +353,7 @@ impl TaskTriggerHandler {
         name = "scheduled_prompts",
         description = "Schedule prompts for future delivery to a session, and list and cancel pending ones. Pass `action` plus the parameters listed for it. \
         Actions (required params; optional params): \
-        `create` (required: prompt; optional: at, in_seconds, target_session_id) — schedule a prompt for delivery to an interactive session at a future time — the way to have an agent wake itself (or another session) later instead of polling on a cron. Omit `target_session_id` to target your own session. Give exactly one of `at` (ISO 8601, e.g. \"2026-07-10T09:00:00Z\") or `in_seconds` (relative delay, e.g. 2400 for \"in 40 minutes\"). Delivery happens on the target's next TUI refresh tick — if no TUI is attached when the time arrives, the send waits rather than being lost. Refused immediately if the target session does not exist. Returns the new scheduled send's id. \
+        `create` (required: prompt; optional: at, in_seconds, target_session_id, raw) — schedule a prompt for delivery to an interactive session at a future time — the way to have an agent wake itself (or another session) later instead of polling on a cron. Omit `target_session_id` to target your own session. Give exactly one of `at` (ISO 8601, e.g. \"2026-07-10T09:00:00Z\") or `in_seconds` (relative delay, e.g. 2400 for \"in 40 minutes\"). Pass `raw: true` to deliver the prompt exact-as-typed (no paste envelope), single line only, and never merged with other deliveries — so slash commands such as `/compact` run. Delivery happens on the target's next TUI refresh tick — if no TUI is attached when the time arrives, the send waits rather than being lost. Refused immediately if the target session does not exist. Returns the new scheduled send's id. \
         `list` (required: none; optional: session_id) — list pending (not yet fired) scheduled sends for a session, soonest first; omit session_id for your own session. \
         `cancel` (required: id; optional: none) — cancel a pending scheduled send by id before it fires."
     )]
@@ -409,40 +365,20 @@ impl TaskTriggerHandler {
         let mut params = params.into_value();
         ScheduledPromptObject::coerce(&mut params);
         let action = SCHEDULED_PROMPTS.validate(&params)?;
+        let spec = SCHEDULED_PROMPTS.action(action).expect("validated action");
         match action {
             "create" => {
-                self.scheduled_prompt_create_impl(action_params(&params)?, parts.as_ref())
+                self.scheduled_prompt_create_impl(action_params(&params, spec)?, parts.as_ref())
                     .await
             }
             "list" => {
-                self.scheduled_prompt_list_impl(action_params(&params)?, parts.as_ref())
+                self.scheduled_prompt_list_impl(action_params(&params, spec)?, parts.as_ref())
                     .await
             }
             "cancel" => {
-                self.scheduled_prompt_cancel_impl(action_params(&params)?)
+                self.scheduled_prompt_cancel_impl(action_params(&params, spec)?)
                     .await
             }
-            _ => unreachable!("validated action"),
-        }
-    }
-
-    #[tool(
-        name = "skill",
-        description = "Discover and fetch skills from the dynamic skill store. Pass `action` plus the parameters listed for it. \
-        Actions (required params; optional params): \
-        `list` (required: none; optional: none) — list skills available to this agent, each with name, description, source, and whether it is installed or merely available. \
-        `get` (required: name; optional: none) — fetch a skill's full instructions by name, cloning or refreshing it on demand."
-    )]
-    pub(crate) async fn skill(
-        &self,
-        Parameters(params): Parameters<SkillObject>,
-    ) -> Result<CallToolResult, McpError> {
-        let mut params = params.into_value();
-        SkillObject::coerce(&mut params);
-        let action = SKILL.validate(&params)?;
-        match action {
-            "list" => self.skill_list_impl().await,
-            "get" => self.skill_get_impl(action_params(&params)?).await,
             _ => unreachable!("validated action"),
         }
     }
@@ -462,12 +398,16 @@ impl TaskTriggerHandler {
         let mut params = params.into_value();
         SubagentObject::coerce(&mut params);
         let action = SUBAGENT.validate(&params)?;
+        let spec = SUBAGENT.action(action).expect("validated action");
         match action {
             "spawn" => {
-                self.subagent_spawn_impl(action_params(&params)?, parts.as_ref())
+                self.subagent_spawn_impl(action_params(&params, spec)?, parts.as_ref())
                     .await
             }
-            "collect" => self.subagent_collect_impl(action_params(&params)?).await,
+            "collect" => {
+                self.subagent_collect_impl(action_params(&params, spec)?)
+                    .await
+            }
             _ => unreachable!("validated action"),
         }
     }
@@ -487,49 +427,13 @@ impl TaskTriggerHandler {
         let mut params = params.into_value();
         RagObject::coerce(&mut params);
         let action = RAG.validate(&params)?;
+        let spec = RAG.action(action).expect("validated action");
         match action {
             "search" => {
-                self.rag_search_impl(action_params(&params)?, parts.as_ref())
+                self.rag_search_impl(action_params(&params, spec)?, parts.as_ref())
                     .await
             }
             "compact" => self.rag_compact_impl().await,
-            _ => unreachable!("validated action"),
-        }
-    }
-
-    #[tool(
-        name = "identity",
-        description = "Read and evolve the agent's identity, and manage seed identities. Pass `action` plus the parameters listed for it. \
-        Actions (required params; optional params): \
-        `get` (required: none; optional: none) — read the agent's own structured identity contract. \
-        `evolve` (required: none; optional: new_directives, new_traits) — suggest refinements to directives or traits from the current session's learnings. \
-        `list_seeds` (required: none; optional: none) — list all seed identities. \
-        `create_seed` (required: name; optional: directives, traits) — create a new seed identity. \
-        `remove_seed` (required: seed_id; optional: none) — remove a seed identity by ID."
-    )]
-    pub(crate) async fn identity(
-        &self,
-        Parameters(params): Parameters<IdentityObject>,
-        OptionalExtension(parts): OptionalExtension<Parts>,
-    ) -> Result<CallToolResult, McpError> {
-        let mut params = params.into_value();
-        IdentityObject::coerce(&mut params);
-        let action = IDENTITY.validate(&params)?;
-        match action {
-            "get" => self.identity_get_impl(parts.as_ref()).await,
-            "evolve" => {
-                self.identity_evolve_impl(action_params(&params)?, parts.as_ref())
-                    .await
-            }
-            "list_seeds" => self.identity_list_seeds_impl().await,
-            "create_seed" => {
-                self.identity_create_seed_impl(action_params(&params)?, parts.as_ref())
-                    .await
-            }
-            "remove_seed" => {
-                self.identity_remove_seed_impl(action_params(&params)?)
-                    .await
-            }
             _ => unreachable!("validated action"),
         }
     }
@@ -547,8 +451,12 @@ impl TaskTriggerHandler {
         let mut params = params.into_value();
         CatalogueObject::coerce(&mut params);
         let action = CATALOGUE.validate(&params)?;
+        let spec = CATALOGUE.action(action).expect("validated action");
         match action {
-            "search" => self.catalogue_search_impl(action_params(&params)?).await,
+            "search" => {
+                self.catalogue_search_impl(action_params(&params, spec)?)
+                    .await
+            }
             _ => unreachable!("validated action"),
         }
     }

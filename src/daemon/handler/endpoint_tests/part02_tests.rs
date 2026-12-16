@@ -710,6 +710,14 @@ async fn catalogue_platform_without_provider_mapping_says_so_not_network_error()
         "must name the real cause (no provider mapping): {out}"
     );
     assert!(
+        out.contains("models_list_cmd"),
+        "must mention missing models_list_cmd remedy: {out}"
+    );
+    assert!(
+        out.contains("Omit platform to list all providers."),
+        "must mention omitting platform remedy: {out}"
+    );
+    assert!(
         !out.contains("could not reach models.dev"),
         "must NOT blame the network when the catalog is reachable: {out}"
     );
@@ -1004,9 +1012,14 @@ async fn graph_create_and_update_round_trip() {
             description: None,
             workdir: workdir.clone(),
             trigger: None,
+            trigger_prompt: None,
             infra_node_id: None,
             allow_dirty_start: false,
             require_spec_type: false,
+            spec_review_mode: Default::default(),
+            enabled: true,
+            enable_at: None,
+            expires_at: None,
         }),
     )
     .await
@@ -1025,11 +1038,16 @@ async fn graph_create_and_update_round_trip() {
             description: None,
             workdir: None,
             trigger: None,
+            trigger_prompt: None,
             on_completed: None,
             hooks: None,
             infra_node_id: None,
             allow_dirty_start: None,
             require_spec_type: None,
+            spec_review_mode: None,
+            enabled: None,
+            enable_at: None,
+            expires_at: None,
         }),
     )
     .await
@@ -1039,6 +1057,134 @@ async fn graph_create_and_update_round_trip() {
         db.get_graph(&graph_id).unwrap().unwrap().name,
         "Renamed Graph"
     );
+}
+
+fn timestamp_of(value: &str) -> i64 {
+    chrono::DateTime::parse_from_rfc3339(value)
+        .unwrap()
+        .timestamp()
+}
+
+fn rfc3339_seconds(json: &serde_json::Value, key: &str) -> i64 {
+    timestamp_of(
+        json[key]
+            .as_str()
+            .unwrap_or_else(|| panic!("missing RFC3339 field '{key}' in {json}")),
+    )
+}
+
+/// `graph_edit create/update` accept the trigger lifecycle fields, and both
+/// `graph get` and `graph list` report them with the derived log path.
+#[tokio::test]
+async fn graph_trigger_lifecycle_fields_round_trip_through_create_update_and_get() {
+    let (dir, db, handler) = endpoint_test_handler();
+    let workdir = dir.path().to_string_lossy().to_string();
+    let enable_at = (chrono::Utc::now() + chrono::Duration::hours(1)).to_rfc3339();
+    let expires_at = (chrono::Utc::now() + chrono::Duration::hours(2)).to_rfc3339();
+
+    let created = call_graph_action(
+        &handler,
+        "graph_edit",
+        "create",
+        params_id(GraphCreateParams {
+            name: "Lifecycle Graph".to_string(),
+            description: None,
+            workdir,
+            trigger: None,
+            trigger_prompt: None,
+            infra_node_id: None,
+            allow_dirty_start: false,
+            require_spec_type: false,
+            spec_review_mode: Default::default(),
+            enabled: false,
+            enable_at: Some(enable_at.clone()),
+            expires_at: Some(expires_at.clone()),
+        }),
+    )
+    .await
+    .unwrap();
+    assert!(!is_err(&created), "{}", text(&created));
+    let graph_id = extract_id(&created, "graph_id");
+
+    let got = call_graph_action(
+        &handler,
+        "graph",
+        "get",
+        params_id(GraphGetParams {
+            graph_id: graph_id.clone(),
+            ..Default::default()
+        }),
+    )
+    .await
+    .unwrap();
+    assert!(!is_err(&got), "{}", text(&got));
+    let details: serde_json::Value = serde_json::from_str(&raw_text(&got)).unwrap();
+    assert_eq!(details["enabled"], serde_json::json!(false));
+    assert_eq!(
+        rfc3339_seconds(&details, "enable_at"),
+        timestamp_of(&enable_at)
+    );
+    assert_eq!(
+        rfc3339_seconds(&details, "expires_at"),
+        timestamp_of(&expires_at)
+    );
+    assert!(details["log_path"]
+        .as_str()
+        .unwrap()
+        .ends_with(&format!("graph-{graph_id}.log")));
+    assert!(details["last_run_at"].is_null());
+    assert!(details["last_run_ok"].is_null());
+
+    let listed = call_graph_action(
+        &handler,
+        "graph",
+        "list",
+        params_id(GraphListParams {
+            workdir: None,
+            include_archived: None,
+        }),
+    )
+    .await
+    .unwrap();
+    assert!(!is_err(&listed), "{}", text(&listed));
+    let list: serde_json::Value = serde_json::from_str(&raw_text(&listed)).unwrap();
+    let entry = list
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|entry| entry["id"] == serde_json::json!(graph_id))
+        .expect("created graph must appear in the list");
+    assert_eq!(entry["enabled"], serde_json::json!(false));
+    assert_eq!(
+        rfc3339_seconds(entry, "enable_at"),
+        timestamp_of(&enable_at)
+    );
+    assert_eq!(
+        rfc3339_seconds(entry, "expires_at"),
+        timestamp_of(&expires_at)
+    );
+    assert!(entry["log_path"].is_string());
+
+    // Explicit nulls (not the typed `None`, which the ported helper drops as
+    // "omit") clear the one-shot fields; `enabled` turns the trigger back on.
+    let updated = call_graph_action_value(
+        &handler,
+        "graph_edit",
+        "update",
+        serde_json::json!({
+            "graph_id": graph_id.clone(),
+            "enabled": true,
+            "enable_at": serde_json::Value::Null,
+            "expires_at": serde_json::Value::Null,
+        }),
+    )
+    .await
+    .unwrap();
+    assert!(!is_err(&updated), "{}", text(&updated));
+    let stored = db.get_graph(&graph_id).unwrap().unwrap();
+    assert!(stored.enabled);
+    assert!(stored.enable_at.is_none(), "update must clear enable_at");
+    assert!(stored.expires_at.is_none(), "update must clear expires_at");
 }
 
 #[tokio::test]
@@ -1054,9 +1200,14 @@ async fn graph_update_response_names_remaining_events_when_run_active() {
             description: None,
             workdir,
             trigger: None,
+            trigger_prompt: None,
             infra_node_id: None,
             allow_dirty_start: false,
             require_spec_type: false,
+            spec_review_mode: Default::default(),
+            enabled: true,
+            enable_at: None,
+            expires_at: None,
         }),
     )
     .await
@@ -1092,6 +1243,7 @@ async fn graph_update_response_names_remaining_events_when_run_active() {
 
                 crew: None,
                 spec_ids: None,
+                raw: None,
             }],
         );
     }
@@ -1105,11 +1257,16 @@ async fn graph_update_response_names_remaining_events_when_run_active() {
             description: None,
             workdir: None,
             trigger: None,
+            trigger_prompt: None,
             on_completed: None,
             hooks: Some(hooks),
             infra_node_id: None,
             allow_dirty_start: None,
             require_spec_type: None,
+            spec_review_mode: None,
+            enabled: None,
+            enable_at: None,
+            expires_at: None,
         }),
     )
     .await
@@ -1134,9 +1291,14 @@ async fn graph_update_response_has_no_hook_note_without_active_run() {
             description: None,
             workdir,
             trigger: None,
+            trigger_prompt: None,
             infra_node_id: None,
             allow_dirty_start: false,
             require_spec_type: false,
+            spec_review_mode: Default::default(),
+            enabled: true,
+            enable_at: None,
+            expires_at: None,
         }),
     )
     .await
@@ -1163,6 +1325,7 @@ async fn graph_update_response_has_no_hook_note_without_active_run() {
 
             crew: None,
             spec_ids: None,
+            raw: None,
         }],
     );
     let updated = call_graph_action(
@@ -1175,11 +1338,16 @@ async fn graph_update_response_has_no_hook_note_without_active_run() {
             description: None,
             workdir: None,
             trigger: None,
+            trigger_prompt: None,
             on_completed: None,
             hooks: Some(hooks),
             infra_node_id: None,
             allow_dirty_start: None,
             require_spec_type: None,
+            spec_review_mode: None,
+            enabled: None,
+            enable_at: None,
+            expires_at: None,
         }),
     )
     .await
@@ -1201,9 +1369,14 @@ async fn graph_update_rejects_unknown_hook_placeholder_before_persisting() {
             description: None,
             workdir,
             trigger: None,
+            trigger_prompt: None,
             infra_node_id: None,
             allow_dirty_start: false,
             require_spec_type: false,
+            spec_review_mode: Default::default(),
+            enabled: true,
+            enable_at: None,
+            expires_at: None,
         }),
     )
     .await
@@ -1229,6 +1402,7 @@ async fn graph_update_rejects_unknown_hook_placeholder_before_persisting() {
 
             crew: None,
             spec_ids: None,
+            raw: None,
         }],
     );
     let updated = call_graph_action(
@@ -1241,11 +1415,16 @@ async fn graph_update_rejects_unknown_hook_placeholder_before_persisting() {
             description: None,
             workdir: None,
             trigger: None,
+            trigger_prompt: None,
             on_completed: None,
             hooks: Some(valid_hooks),
             infra_node_id: None,
             allow_dirty_start: None,
             require_spec_type: None,
+            spec_review_mode: None,
+            enabled: None,
+            enable_at: None,
+            expires_at: None,
         }),
     )
     .await
@@ -1272,6 +1451,7 @@ async fn graph_update_rejects_unknown_hook_placeholder_before_persisting() {
 
             crew: None,
             spec_ids: None,
+            raw: None,
         }],
     );
     let rejected = call_graph_action(
@@ -1284,11 +1464,16 @@ async fn graph_update_rejects_unknown_hook_placeholder_before_persisting() {
             description: None,
             workdir: None,
             trigger: None,
+            trigger_prompt: None,
             on_completed: None,
             hooks: Some(invalid_hooks),
             infra_node_id: None,
             allow_dirty_start: None,
             require_spec_type: None,
+            spec_review_mode: None,
+            enabled: None,
+            enable_at: None,
+            expires_at: None,
         }),
     )
     .await
@@ -1319,9 +1504,14 @@ async fn graph_create_rejects_empty_name_and_relative_workdir() {
             description: None,
             workdir: "/tmp".to_string(),
             trigger: None,
+            trigger_prompt: None,
             infra_node_id: None,
             allow_dirty_start: false,
             require_spec_type: false,
+            spec_review_mode: Default::default(),
+            enabled: true,
+            enable_at: None,
+            expires_at: None,
         }),
     )
     .await
@@ -1337,9 +1527,14 @@ async fn graph_create_rejects_empty_name_and_relative_workdir() {
             description: None,
             workdir: "relative/dir".to_string(),
             trigger: None,
+            trigger_prompt: None,
             infra_node_id: None,
             allow_dirty_start: false,
             require_spec_type: false,
+            spec_review_mode: Default::default(),
+            enabled: true,
+            enable_at: None,
+            expires_at: None,
         }),
     )
     .await
@@ -1381,7 +1576,7 @@ async fn graph_export_always_includes_platform_and_model() {
     .unwrap();
     assert!(!is_err(&exported), "{}", text(&exported));
     let doc: serde_json::Value = serde_json::from_str(&raw_text(&exported)).unwrap();
-    assert_eq!(doc["format_version"], 6);
+    assert_eq!(doc["format_version"], 7);
     let implementer = doc["nodes"]
         .as_array()
         .unwrap()
@@ -1411,9 +1606,14 @@ async fn graph_export_rejects_duplicate_node_names() {
             description: None,
             workdir,
             trigger: None,
+            trigger_prompt: None,
             infra_node_id: None,
             allow_dirty_start: false,
             require_spec_type: false,
+            spec_review_mode: Default::default(),
+            enabled: true,
+            enable_at: None,
+            expires_at: None,
         }),
     )
     .await

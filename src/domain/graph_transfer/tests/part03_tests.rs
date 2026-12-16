@@ -36,6 +36,10 @@ fn doc_with_agent_preset(preset: &str) -> GraphExportDocument {
         ensembles: vec![],
         infra_node: None,
         hooks: Default::default(),
+        enabled: true,
+        enable_at: None,
+        expires_at: None,
+        spec_review_mode: Default::default(),
     }
 }
 
@@ -176,6 +180,10 @@ fn nodes_without_a_preset_are_not_checked() {
         ensembles: vec![],
         infra_node: None,
         hooks: Default::default(),
+        enabled: true,
+        enable_at: None,
+        expires_at: None,
+        spec_review_mode: Default::default(),
     };
 
     build_import_plan_with_prompts(&doc, "g", dir.path()).expect("no preset referenced");
@@ -215,6 +223,7 @@ fn export_import_round_trips_hook_spec_ids() {
         idea: None,
         crew: None,
         spec_ids: Some(vec!["spec-a".to_string()]),
+        raw: None,
     };
     graph.hooks.insert(
         crate::domain::graphs::GraphHookEvent::OnSpecCompleted,

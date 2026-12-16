@@ -1,5 +1,4 @@
 use super::*;
-use std::collections::VecDeque;
 
 /// The workdir's current `git rev-parse HEAD`, or `None` if it isn't a git
 /// repo (or the command otherwise fails). Never errors the caller — a check
@@ -345,7 +344,9 @@ pub(crate) fn ensemble_owning_node(node_id: &str, ensembles: &[EnsembleDetails])
 /// so `""` can never collide with one. Never created for a no-idea launch —
 /// those are refused before reaching the dispatch body.
 pub(crate) fn no_spec_placeholder(graph_id: &str) -> GraphSpec {
+    use crate::domain::graphs::SpecReviewState;
     GraphSpec {
+        intent: None,
         id: uuid::Uuid::new_v4().to_string(),
         graph_id: Some(graph_id.to_string()),
         name: String::new(),
@@ -367,6 +368,9 @@ pub(crate) fn no_spec_placeholder(graph_id: &str) -> GraphSpec {
         spec_code: None,
         spec_scope: None,
         spec_type: None,
+        review_state: SpecReviewState::Approved,
+        review_findings: None,
+        created_by_session: None,
     }
 }
 
@@ -377,7 +381,7 @@ pub(crate) fn no_spec_placeholder(graph_id: &str) -> GraphSpec {
 /// terminal bookkeeping row without touching a still-live resume row or any
 /// real user-authored spec (`graph_edit` rejects an empty name).
 pub(crate) fn is_no_spec_placeholder(spec: &GraphSpec) -> bool {
-    spec.name.trim().is_empty()
+    spec.is_no_spec_placeholder()
 }
 
 #[expect(clippy::type_complexity)]
@@ -404,8 +408,15 @@ pub(crate) fn resolve_spec_start(
         // Only nodes upstream of the resolved cursor reuse recorded outputs.
         // The cursor's own node (and everything downstream) is executed
         // fresh, so its prior output/input is never seeded.
-        let upstream_ids = directed_upstream_node_ids(edges, &target.start_node_ids);
-        check_upstream_prerequisites(nodes, &upstream_ids, existing_runs, ensembles)?;
+        let upstream_ids = directed_upstream_node_ids(edges, &target.start_node_ids, &target.entry);
+        check_upstream_prerequisites(
+            nodes,
+            edges,
+            &upstream_ids,
+            &target.start_node_ids,
+            existing_runs,
+            ensembles,
+        )?;
         let node_outputs = upstream_node_outputs(nodes, &upstream_ids, existing_runs);
         return Ok((target.cursor, node_outputs, None, HashMap::new()));
     }
@@ -417,6 +428,31 @@ pub(crate) fn resolve_spec_start(
     let should_resume = spec.status == GraphSpecStatus::Running
         || (spec.status == GraphSpecStatus::Interrupted && is_resume);
     if should_resume {
+        // A parallel block whose router already fanned out but whose join
+        // never settled resumes at the router: the recorded routes are
+        // reused (a stochastic router is never re-invoked) and every
+        // already-settled branch is replayed from its run rows.
+        if let Some(resume) = resolve_parallel_block_resume(nodes, edges, ensembles, existing_runs)
+        {
+            let mut iterations = HashMap::<String, usize>::new();
+            let mut seen = HashSet::<(String, i64)>::new();
+            for run in existing_runs {
+                let key = match ensemble_owning_node(&run.node_id, ensembles) {
+                    Some(ensemble_id) => format!("ensemble:{ensemble_id}"),
+                    None => run.node_id.clone(),
+                };
+                if seen.insert((key.clone(), run.iteration)) {
+                    *iterations.entry(key).or_insert(0) += 1;
+                }
+            }
+            let node_outputs = retained_node_outputs(nodes, existing_runs);
+            return Ok((
+                SpecCursor::Node(resume.router_id),
+                node_outputs,
+                resume.previous_output,
+                iterations,
+            ));
+        }
         if let Some(last_run) = existing_runs.last() {
             // An ensemble's N members (+ its join) each get their own
             // `graph_runs` row sharing the same `iteration` number — dedupe
@@ -457,32 +493,6 @@ pub(crate) fn resolve_spec_start(
     ))
 }
 
-/// Node ids upstream of a directed cursor's start nodes: every node that can
-/// reach one of the start nodes (walking edges backwards), excluding the
-/// start nodes themselves and everything downstream of them.
-pub(crate) fn directed_upstream_node_ids(
-    edges: &[GraphEdge],
-    start_node_ids: &[String],
-) -> HashSet<String> {
-    let start: HashSet<&str> = start_node_ids.iter().map(String::as_str).collect();
-    let mut can_reach_start: HashSet<String> = HashSet::new();
-    let mut back: VecDeque<String> = start_node_ids.iter().cloned().collect();
-    while let Some(id) = back.pop_front() {
-        if !can_reach_start.insert(id.clone()) {
-            continue;
-        }
-        for edge in edges.iter().filter(|e| e.to_node == id) {
-            if !can_reach_start.contains(&edge.from_node) {
-                back.push_back(edge.from_node.clone());
-            }
-        }
-    }
-    can_reach_start
-        .into_iter()
-        .filter(|id| !start.contains(id.as_str()))
-        .collect()
-}
-
 /// FR1/FR2: what a directed start judges an upstream `node` by. A plain node
 /// is judged by its own latest run; a node owned by an ensemble — a member
 /// or the join itself — is judged by the ensemble's quorum verdict, never by
@@ -501,6 +511,30 @@ enum PrerequisiteJudge<'a> {
     },
 }
 
+/// Recency by completion, not list position: in-place stamps (an interrupt,
+/// a settle) keep the row's original `started_at` while advancing its
+/// `completed_at`, and a lingering earlier attempt can complete after a
+/// later row was already stamped — the latest result is the one that
+/// completed last. Ties break by list position, mirroring the run list's
+/// `(started_at, iteration, rowid)` order.
+fn latest_run_for_node<'a>(
+    runs: &'a [GraphNodeRun],
+    node_id: &str,
+    min_iteration: Option<i64>,
+) -> Option<&'a GraphNodeRun> {
+    runs.iter()
+        .enumerate()
+        .filter(|(_, run)| run.node_id == node_id)
+        .filter(|(_, run)| min_iteration.is_none_or(|min| run.iteration >= min))
+        .max_by(|left, right| {
+            left.1
+                .completed_at
+                .cmp(&right.1.completed_at)
+                .then(left.0.cmp(&right.0))
+        })
+        .map(|(_, run)| run)
+}
+
 /// FR1: the judge for one upstream node. `None` means the node has no runs
 /// and is skipped, as today. The covering join is the latest join run at the
 /// member's iteration or later — one pass runs members and join under the
@@ -513,7 +547,7 @@ fn prerequisite_judge<'a>(
     runs: &'a [GraphNodeRun],
     ensembles: &'a [EnsembleDetails],
 ) -> Option<PrerequisiteJudge<'a>> {
-    let own = runs.iter().rev().find(|run| run.node_id == node.id);
+    let own = latest_run_for_node(runs, &node.id, None);
     let Some(owner_id) = ensemble_owning_node(&node.id, ensembles) else {
         return own.map(|run| PrerequisiteJudge::Plain { run });
     };
@@ -528,41 +562,120 @@ fn prerequisite_judge<'a>(
         });
     }
     let own = own?;
-    let covering = runs
-        .iter()
-        .rev()
-        .find(|run| run.node_id == details.ensemble.join_node_id)
-        .filter(|join| join.iteration >= own.iteration);
+    let covering = latest_run_for_node(runs, &details.ensemble.join_node_id, Some(own.iteration));
     Some(PrerequisiteJudge::Ensemble {
         details,
         verdict: covering,
     })
 }
 
+/// Mirrors [`crate::graph_engine::routing::select_next_step`]: a `Fail` run is
+/// routed by `fail` and `always` edges, an `Error` run by `error` edges only.
+/// `Pass` is never judged here and `Interrupted` never routes this way.
+fn routes_status(status: GraphRunStatus, condition: &GraphEdgeCondition) -> bool {
+    match status {
+        GraphRunStatus::Fail => matches!(
+            condition,
+            GraphEdgeCondition::Fail | GraphEdgeCondition::Always
+        ),
+        GraphRunStatus::Error => matches!(condition, GraphEdgeCondition::Error),
+        _ => false,
+    }
+}
+
+/// Whether `from_id`'s `status` is routed toward the directed start: one
+/// outgoing edge whose condition routes that status and whose destination is
+/// another upstream node or one of the start nodes. Existential on purpose —
+/// one matching edge into the upstream cone is enough, even beside a second
+/// matching edge to a dead end that live routing would call ambiguous.
+fn failure_routes_to_start(
+    from_id: &str,
+    status: GraphRunStatus,
+    edges: &[GraphEdge],
+    targets: &HashSet<String>,
+) -> bool {
+    edges.iter().any(|edge| {
+        edge.from_node == from_id
+            && edge.to_node != from_id
+            && routes_status(status, &edge.condition)
+            && targets.contains(&edge.to_node)
+    })
+}
+
+/// The label refusals name the directed start by: a plain target names its
+/// node; an ensemble target (members plus join) names the ensemble.
+fn start_target_label(
+    start_node_ids: &[String],
+    nodes: &[GraphNode],
+    ensembles: &[EnsembleDetails],
+) -> String {
+    if start_node_ids.len() == 1 {
+        let id = &start_node_ids[0];
+        return nodes
+            .iter()
+            .find(|n| &n.id == id)
+            .map(|n| n.name.clone())
+            .unwrap_or_else(|| id.clone());
+    }
+    let start: HashSet<&str> = start_node_ids.iter().map(String::as_str).collect();
+    for details in ensembles {
+        let member_set: HashSet<&str> = details
+            .members
+            .iter()
+            .map(|m| m.node_id.as_str())
+            .chain(std::iter::once(details.ensemble.join_node_id.as_str()))
+            .collect();
+        if member_set == start {
+            return details.ensemble.name.clone();
+        }
+    }
+    nodes
+        .iter()
+        .find(|n| start.contains(n.id.as_str()))
+        .map(|n| n.name.clone())
+        .unwrap_or_else(|| start_node_ids.join(","))
+}
+
 /// Refuses a directed start when one upstream prerequisite is unmet: a plain
 /// node whose latest run is Fail, Error or Interrupted, an ensemble whose
 /// verdict is, or an ensemble with no verdict for the latest attempt.
-/// Skipping any of those as if it had passed would route on work that never
-/// cleared its gates. Refusals name the ensemble, never a member or the join.
+/// A Fail or Error verdict is met when the graph's own edges route that
+/// status toward the start node (the join's edges for a quorum verdict);
+/// Interrupted never is. Skipping any other unmet gate as if it had passed
+/// would route on work that never cleared its gates. Refusals name the
+/// ensemble, never a member or the join.
 fn check_one_prerequisite(
     node: &GraphNode,
     runs: &[GraphNodeRun],
     ensembles: &[EnsembleDetails],
+    edges: &[GraphEdge],
+    targets: &HashSet<String>,
+    start_label: &str,
 ) -> anyhow::Result<()> {
     let Some(judge) = prerequisite_judge(node, runs, ensembles) else {
         return Ok(());
     };
     match judge {
         PrerequisiteJudge::Plain { run } => {
-            if matches!(
-                run.status,
-                GraphRunStatus::Fail | GraphRunStatus::Error | GraphRunStatus::Interrupted
-            ) {
+            if matches!(run.status, GraphRunStatus::Interrupted) {
                 bail!(
                     "Directed run refused: prerequisite node '{}' last run was {} ({}). Re-run it first or start at an earlier node.",
                     node.name,
                     run.status.as_str(),
                     run.id
+                );
+            }
+            if matches!(run.status, GraphRunStatus::Fail | GraphRunStatus::Error) {
+                if failure_routes_to_start(&node.id, run.status, edges, targets) {
+                    return Ok(());
+                }
+                bail!(
+                    "Directed run refused: prerequisite node '{}' last run was {} ({}); no {} edge leads from it toward the start node '{}'. Re-run it first or start at an earlier node.",
+                    node.name,
+                    run.status.as_str(),
+                    run.id,
+                    run.status.as_str(),
+                    start_label
                 );
             }
         }
@@ -573,15 +686,30 @@ fn check_one_prerequisite(
                     details.ensemble.name
                 );
             };
-            if matches!(
-                latest.status,
-                GraphRunStatus::Fail | GraphRunStatus::Error | GraphRunStatus::Interrupted
-            ) {
+            if matches!(latest.status, GraphRunStatus::Interrupted) {
                 bail!(
                     "Directed run refused: prerequisite ensemble '{}' last run was {} ({}). Re-run it first or start at an earlier node.",
                     details.ensemble.name,
                     latest.status.as_str(),
                     latest.id
+                );
+            }
+            if matches!(latest.status, GraphRunStatus::Fail | GraphRunStatus::Error) {
+                if failure_routes_to_start(
+                    &details.ensemble.join_node_id,
+                    latest.status,
+                    edges,
+                    targets,
+                ) {
+                    return Ok(());
+                }
+                bail!(
+                    "Directed run refused: prerequisite ensemble '{}' last run was {} ({}); no {} edge leads from it toward the start node '{}'. Re-run it first or start at an earlier node.",
+                    details.ensemble.name,
+                    latest.status.as_str(),
+                    latest.id,
+                    latest.status.as_str(),
+                    start_label
                 );
             }
         }
@@ -590,15 +718,27 @@ fn check_one_prerequisite(
 }
 
 /// Refuses a directed start when an upstream prerequisite (one whose output
-/// would be reused) is unmet — see [`check_one_prerequisite`].
+/// would be reused) is unmet — see [`check_one_prerequisite`]. A failed or
+/// errored upstream node is met when the graph's own edges route that status
+/// toward the start node ([`select_next_step`]'s table).
+///
+/// [`select_next_step`]: crate::graph_engine::routing::select_next_step
 pub(crate) fn check_upstream_prerequisites(
     nodes: &[GraphNode],
+    edges: &[GraphEdge],
     upstream_ids: &HashSet<String>,
+    start_node_ids: &[String],
     runs: &[GraphNodeRun],
     ensembles: &[EnsembleDetails],
 ) -> anyhow::Result<()> {
+    let targets: HashSet<String> = upstream_ids
+        .iter()
+        .cloned()
+        .chain(start_node_ids.iter().cloned())
+        .collect();
+    let start_label = start_target_label(start_node_ids, nodes, ensembles);
     for node in nodes.iter().filter(|n| upstream_ids.contains(&n.id)) {
-        check_one_prerequisite(node, runs, ensembles)?;
+        check_one_prerequisite(node, runs, ensembles, edges, &targets, &start_label)?;
     }
     Ok(())
 }

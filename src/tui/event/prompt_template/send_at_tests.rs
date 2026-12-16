@@ -1,5 +1,12 @@
 use crate::tui::app::dialog::{SendChoice, SimplePromptDialog};
 
+use super::handle_prompt_template_key;
+use crate::db::Database;
+use crate::tui::app::types::{AgentEntry, App};
+use ratatui::crossterm::event::{KeyCode, KeyModifiers};
+use std::sync::Arc;
+use tempfile::tempdir;
+
 #[test]
 fn send_control_starts_on_now() {
     let dialog = SimplePromptDialog::new();
@@ -239,4 +246,179 @@ fn typing_full_date_time_sequence_fills_every_field() {
             .and_hms_opt(14, 35, 0)
             .unwrap()
     );
+}
+
+// ── Scheduled-prompt edit identity + Ctrl+P list delete ─────────────────
+
+fn scheduled_test_app() -> (App, tempfile::TempDir) {
+    let path = crate::test_support::temp_db_path();
+    let db = Arc::new(Database::new(&path).expect("create test db"));
+    let data_dir = tempdir().expect("create data dir");
+    let app = App::new(
+        db,
+        data_dir.path(),
+        &crate::domain::canopy_config::CanopyConfig::default(),
+    )
+    .expect("create app");
+    (app, data_dir)
+}
+
+/// A `cat` PTY standing in for a real harness session, selected so the
+/// prompt session key resolves to `interactive:<id>`.
+fn attach_scheduled_session(app: &mut App) -> String {
+    let workdir = app.current_workdir().to_string_lossy().to_string();
+    let agent = crate::tui::agent::InteractiveAgent::spawn_terminal(
+        "cat",
+        &workdir,
+        80,
+        24,
+        Some("session-under-test"),
+        &[],
+        ratatui::style::Color::Reset,
+    )
+    .expect("spawn cat as a stand-in harness session");
+    app.interactive_agents.push(agent);
+    app.agents.push(AgentEntry::Interactive(0));
+    app.selected = 0;
+    app.interactive_agents[0].id.clone()
+}
+
+fn kill_scheduled_sessions(app: &mut App) {
+    for agent in app.interactive_agents.iter_mut() {
+        agent.kill();
+    }
+}
+
+fn insert_pending_row(app: &App, id: &str, session_id: &str, prompt: &str, in_hours: i64) {
+    let fire = chrono::Utc::now() + chrono::Duration::hours(in_hours);
+    app.db
+        .insert_scheduled_prompt(id, prompt, session_id, None, fire, None, None)
+        .expect("insert scheduled row");
+}
+
+fn pending_rows(app: &App) -> Vec<crate::db::scheduled_prompts::ScheduledPrompt> {
+    app.db
+        .list_all_pending_scheduled_prompts()
+        .expect("list pending")
+}
+
+fn press_key(app: &mut App, code: KeyCode, modifiers: KeyModifiers) {
+    handle_prompt_template_key(app, code, modifiers).expect("key handled");
+}
+
+fn editing_id(app: &App) -> Option<String> {
+    app.simple_prompt_dialog
+        .as_ref()
+        .and_then(|d| d.editing_scheduled_id.clone())
+}
+
+#[test]
+fn esc_reopen_preserves_edit_and_reschedule_replaces_row() {
+    let (mut app, _dir) = scheduled_test_app();
+    let session_id = attach_scheduled_session(&mut app);
+    insert_pending_row(&app, "ss-edit-1", &session_id, "original later", 2);
+
+    // Ctrl+P into the list, Enter loads the row for in-place editing.
+    app.open_simple_prompt_dialog(None);
+    press_key(&mut app, KeyCode::Char('p'), KeyModifiers::CONTROL);
+    assert_eq!(
+        app.simple_prompt_dialog
+            .as_ref()
+            .unwrap()
+            .scheduled_list_selected,
+        Some(0)
+    );
+    press_key(&mut app, KeyCode::Enter, KeyModifiers::NONE);
+    assert_eq!(editing_id(&app).as_deref(), Some("ss-edit-1"));
+
+    // Esc hides the builder; reopening resumes the same edit.
+    press_key(&mut app, KeyCode::Esc, KeyModifiers::NONE);
+    assert!(app.simple_prompt_dialog.is_none());
+    app.open_simple_prompt_dialog(None);
+    assert_eq!(editing_id(&app).as_deref(), Some("ss-edit-1"));
+
+    // Re-scheduling via Ctrl+S replaces the row instead of duplicating it.
+    press_key(&mut app, KeyCode::Char('!'), KeyModifiers::NONE);
+    press_key(&mut app, KeyCode::Char('s'), KeyModifiers::CONTROL);
+    assert!(app.simple_prompt_dialog.is_none());
+    let pending = pending_rows(&app);
+    assert_eq!(pending.len(), 1, "reschedule must replace, not duplicate");
+    assert_ne!(pending[0].id, "ss-edit-1");
+    assert_eq!(pending[0].prompt, "original later!");
+
+    kill_scheduled_sessions(&mut app);
+}
+
+#[test]
+fn reopen_drops_editing_id_when_row_no_longer_pending() {
+    let (mut app, _dir) = scheduled_test_app();
+    let session_id = attach_scheduled_session(&mut app);
+    insert_pending_row(&app, "ss-gone", &session_id, "doomed", 2);
+
+    app.open_simple_prompt_dialog(None);
+    app.simple_prompt_dialog
+        .as_mut()
+        .unwrap()
+        .editing_scheduled_id = Some("ss-gone".to_string());
+    app.close_simple_prompt_dialog();
+
+    // The row fires (or is canceled) while the builder is hidden.
+    assert!(app.db.delete_scheduled_prompt("ss-gone").expect("delete"));
+
+    app.open_simple_prompt_dialog(None);
+    assert!(
+        editing_id(&app).is_none(),
+        "a stale edit target must not survive reopen"
+    );
+
+    kill_scheduled_sessions(&mut app);
+}
+
+#[test]
+fn list_delete_keys_cancel_selected_send_and_clear_edit_target() {
+    for code in [KeyCode::Char('d'), KeyCode::Delete, KeyCode::Backspace] {
+        let (mut app, _dir) = scheduled_test_app();
+        let session_id = attach_scheduled_session(&mut app);
+        insert_pending_row(&app, "ss-a", &session_id, "first", 1);
+        insert_pending_row(&app, "ss-b", &session_id, "second", 2);
+
+        app.open_simple_prompt_dialog(None);
+        // The builder is mid-edit of the soonest row.
+        app.simple_prompt_dialog
+            .as_mut()
+            .unwrap()
+            .editing_scheduled_id = Some("ss-a".to_string());
+
+        // Ctrl+P focuses the list on the soonest row; the delete key cancels it.
+        press_key(&mut app, KeyCode::Char('p'), KeyModifiers::CONTROL);
+        press_key(&mut app, code, KeyModifiers::NONE);
+
+        let pending = pending_rows(&app);
+        assert_eq!(pending.len(), 1, "one row must remain after {code:?}");
+        assert_eq!(pending[0].id, "ss-b");
+        assert!(
+            editing_id(&app).is_none(),
+            "deleting the edited row must clear the edit target ({code:?})"
+        );
+
+        kill_scheduled_sessions(&mut app);
+    }
+}
+
+#[test]
+fn ctrl_k_still_cancels_selected_send() {
+    let (mut app, _dir) = scheduled_test_app();
+    let session_id = attach_scheduled_session(&mut app);
+    insert_pending_row(&app, "ss-a", &session_id, "first", 1);
+    insert_pending_row(&app, "ss-b", &session_id, "second", 2);
+
+    app.open_simple_prompt_dialog(None);
+    press_key(&mut app, KeyCode::Char('p'), KeyModifiers::CONTROL);
+    press_key(&mut app, KeyCode::Char('k'), KeyModifiers::CONTROL);
+
+    let pending = pending_rows(&app);
+    assert_eq!(pending.len(), 1);
+    assert_eq!(pending[0].id, "ss-b");
+
+    kill_scheduled_sessions(&mut app);
 }

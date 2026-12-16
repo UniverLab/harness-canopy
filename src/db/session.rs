@@ -31,7 +31,7 @@ pub struct InteractiveSession {
 
 /// Every column [`InteractiveSession`] needs, in the order
 /// `session_from_row` reads them.
-const SESSION_COLUMNS: &str = "id, name, cli, working_dir, args, started_at, status, \
+pub(super) const SESSION_COLUMNS: &str = "id, name, cli, working_dir, args, started_at, status, \
      session_type, pid, boot_id, harness_conversation_id";
 
 /// Ids of `active`/`resumed` rows whose process is already gone, per
@@ -63,7 +63,7 @@ fn stale_interactive_session_ids(
         .collect())
 }
 
-fn session_from_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<InteractiveSession> {
+pub(super) fn session_from_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<InteractiveSession> {
     Ok(InteractiveSession {
         id: row.get(0)?,
         name: row.get(1)?,
@@ -265,37 +265,6 @@ impl Database {
         }
     }
 
-    /// Record the harness's own conversation identifier on a session row.
-    /// Best-effort by design (the caller never fails on it) and never
-    /// overwrites an identifier already recorded for that row: the first
-    /// identifier a session reports is the conversation it belongs to.
-    pub fn set_session_harness_conversation_id(
-        &self,
-        session_id: &str,
-        harness_id: &str,
-    ) -> Result<()> {
-        let conn = self.conn.lock().map_err(|e| anyhow::anyhow!("{e}"))?;
-        conn.execute(
-            "UPDATE interactive_sessions SET harness_conversation_id = ?1
-              WHERE id = ?2
-                AND (harness_conversation_id IS NULL OR harness_conversation_id = '')",
-            params![harness_id, session_id],
-        )?;
-        Ok(())
-    }
-
-    /// Forget the recorded harness conversation id: a fresh fallback after a
-    /// failed resume is a NEW conversation, and the no-overwrite recorder can
-    /// only store its id once the stale one is gone.
-    pub fn clear_session_harness_conversation_id(&self, session_id: &str) -> Result<()> {
-        let conn = self.conn.lock().map_err(|e| anyhow::anyhow!("{e}"))?;
-        conn.execute(
-            "UPDATE interactive_sessions SET harness_conversation_id = NULL WHERE id = ?1",
-            params![session_id],
-        )?;
-        Ok(())
-    }
-
     /// Read a session row's exit code, if it finished (`None` while active or
     /// when the row is gone).
     pub fn get_session_exit_code(&self, session_id: &str) -> Result<Option<i32>> {
@@ -308,6 +277,10 @@ impl Database {
     /// Attach the failure detail to a session row: the harness's stderr
     /// tail on a nonzero exit, or the resume guard's explanation. Overwrites
     /// unconditionally — the latest failure is the one the row shows.
+    /// Test-only: production finishes go through
+    /// [`Self::finish_interactive_session_with_detail`], which writes the
+    /// status flip and the detail in one update.
+    #[cfg(test)]
     pub fn set_session_exit_detail(&self, session_id: &str, detail: &str) -> Result<()> {
         let conn = self.conn.lock().map_err(|e| anyhow::anyhow!("{e}"))?;
         conn.execute(
@@ -467,9 +440,9 @@ impl Database {
     /// NOTE: `status = 'active'` does NOT mean a TUI is attached right now —
     /// attachment lives in TUI-process memory, not in this table, and a row
     /// stays `active` with no TUI running. The hook contract already promises
-    /// an enqueued send is delivered when a TUI later starts, so such rows
-    /// are legitimate targets and are listed with `hook_target: yes` by the
-    /// `session_list` surface.
+    /// an enqueued send is delivered by the daemon whether or not a TUI is
+    /// attached, so such rows are legitimate targets and are listed with
+    /// `hook_target: yes` by the `session_list` surface.
     pub fn list_hookable_sessions(&self, limit: i64) -> Result<Vec<InteractiveSession>> {
         let conn = self.conn.lock().map_err(|e| anyhow::anyhow!("{e}"))?;
         let mut stmt = conn.prepare(&format!(
@@ -743,25 +716,6 @@ impl Database {
         Ok(())
     }
 
-    /// Get the session_type for an interactive session by id.
-    pub fn get_session_type(&self, session_id: &str) -> Result<Option<String>> {
-        let conn = self.conn.lock().map_err(|e| anyhow::anyhow!("{e}"))?;
-        let mut stmt =
-            conn.prepare("SELECT session_type FROM interactive_sessions WHERE id = ?1")?;
-        let result = stmt.query_row(params![session_id], |row| row.get(0)).ok();
-        Ok(result)
-    }
-
-    /// Remove an interactive session record entirely (used for nursery cleanup).
-    pub fn remove_interactive_session(&self, id: &str) -> Result<()> {
-        let conn = self.conn.lock().map_err(|e| anyhow::anyhow!("{e}"))?;
-        conn.execute(
-            "DELETE FROM interactive_sessions WHERE id = ?1",
-            params![id],
-        )?;
-        Ok(())
-    }
-
     pub fn count_interactive_sessions(&self) -> Result<i64> {
         let conn = self.conn.lock().map_err(|e| anyhow::anyhow!("{e}"))?;
         let count: i64 =
@@ -877,6 +831,49 @@ mod tests {
 
         let status = db.get_interactive_session_status(session_id).unwrap();
         assert_eq!(status, Some("completed".to_string()));
+    }
+
+    #[test]
+    fn finish_with_detail_writes_status_and_detail_together() {
+        let db = test_db();
+        let session_id = "test-session-detail";
+        db.insert_interactive_session(
+            session_id,
+            "detail",
+            "muse",
+            "/tmp",
+            None,
+            None,
+            "interactive",
+            None,
+        )
+        .unwrap();
+
+        db.finish_interactive_session_with_detail(session_id, 1, Some("tail"))
+            .unwrap();
+        assert_eq!(
+            db.get_interactive_session_status(session_id)
+                .unwrap()
+                .as_deref(),
+            Some("error")
+        );
+        assert_eq!(
+            db.get_session_exit_detail(session_id).unwrap().as_deref(),
+            Some("tail")
+        );
+
+        // A clean finish clears any earlier detail in the same write.
+        db.reactivate_interactive_session(session_id, None, "/tmp", None, None)
+            .unwrap();
+        db.finish_interactive_session_with_detail(session_id, 0, None)
+            .unwrap();
+        assert_eq!(
+            db.get_interactive_session_status(session_id)
+                .unwrap()
+                .as_deref(),
+            Some("completed")
+        );
+        assert_eq!(db.get_session_exit_detail(session_id).unwrap(), None);
     }
 
     #[test]
@@ -1280,12 +1277,13 @@ mod tests {
                 name: Some("marasmius".to_string()),
             }
         );
-        // ...and so does one addressed to its id.
+        // ...and so does one addressed to its id, which resolves the live
+        // session name consistently.
         assert_eq!(
             db.resolve_target_session_id("sess-orch").unwrap(),
             SessionTarget::Found {
                 id: "sess-orch".to_string(),
-                name: None,
+                name: Some("marasmius".to_string()),
             }
         );
         // The name that was never minted resolves to nothing.

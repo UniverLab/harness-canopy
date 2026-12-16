@@ -34,6 +34,9 @@ pub struct GraphCreateParams {
     pub workdir: String,
     /// Optional automatic trigger (cron/watch). Omit for a manual graph.
     pub trigger: Option<GraphTriggerParams>,
+    /// Optional prompt a cron tick feeds a spec-less graph as its idea. Only
+    /// valid together with a cron trigger; refused on a manual or watch graph.
+    pub trigger_prompt: Option<String>,
     /// Optional pre-wired target for infrastructure failures (`Error` edges).
     /// When set, every new agent/check/gate node auto-creates a `Error` edge
     /// to this node.
@@ -47,6 +50,25 @@ pub struct GraphCreateParams {
     /// a type, named. Default false — never enforced until asked.
     #[serde(default)]
     pub require_spec_type: bool,
+    /// Whether this graph's automatic trigger is active. Defaults to true.
+    #[serde(default = "default_graph_create_enabled")]
+    pub enabled: bool,
+    /// One-shot enable schedule (RFC3339). When set while `enabled` is false,
+    /// the scheduler enables the graph and clears this field once due.
+    #[serde(default)]
+    pub enable_at: Option<String>,
+    /// Trigger expiry (RFC3339). After this time cron/watch triggers must not fire.
+    #[serde(default)]
+    pub expires_at: Option<String>,
+    /// Per-graph spec-review override: "inherit" (default, follows the global
+    /// `spec_review.enabled`), "enabled" (always review), or "disabled"
+    /// (never review).
+    #[serde(default)]
+    pub spec_review_mode: Option<String>,
+}
+
+fn default_graph_create_enabled() -> bool {
+    true
 }
 
 /// Config for a graph hook — an agent-node-style payload
@@ -72,8 +94,9 @@ pub struct GraphCompletionHookParams {
     /// Hook prompt template (agent and interactive hooks). Supports {{graph_name}} and
     /// {{workdir}} on every event, plus event-specific markers:
     /// {{completed_specs}} on on_completed, {{spec_name}} and {{spec_id}} on
-    /// on_spec_completed, {{blocker}} and {{node}} on on_failed and
-    /// on_blocked. A marker its event cannot bind is refused and recorded as
+    /// on_spec_completed and on_approval_requested, {{blocker}} and {{node}}
+    /// on on_failed, on_blocked and on_approval_requested. A marker its event
+    /// cannot bind is refused and recorded as
     /// a failed hook run.
     pub prompt: Option<String>,
     /// Shell command to run directly (command hooks only). Mutually exclusive
@@ -134,6 +157,8 @@ pub struct GraphCompletionHookParams {
     /// the hook fires for every spec of the event.
     #[serde(default)]
     pub spec_ids: Option<Vec<String>>,
+    /// Interactive hooks only. When true, the rendered prompt is delivered exactly as typed: no paste envelope and never grouped with other deliveries, so a slash command such as /compact runs. The rendered prompt must be a single line.
+    pub raw: Option<bool>,
 }
 
 #[derive(Debug, Serialize, Deserialize, schemars::JsonSchema)]
@@ -149,6 +174,13 @@ pub struct GraphUpdateParams {
     /// New automatic trigger. Provide kind = "manual" to clear it. Omit to
     /// leave the current trigger unchanged.
     pub trigger: Option<GraphTriggerParams>,
+    /// Optional prompt a cron tick feeds a spec-less graph as its idea, or
+    /// null to clear it. Only valid when the graph has (or is being given) a
+    /// cron trigger: setting it on a manual/watch graph, or removing/changing
+    /// the cron trigger of a graph that has one, is refused. Omit to leave it
+    /// unchanged.
+    #[serde(default, deserialize_with = "double_option")]
+    pub trigger_prompt: Option<Option<String>>,
     /// New `on_completed` post-completion hook config, or null to clear it.
     /// Omit to leave the current hook unchanged. This is a compatibility
     /// alias — prefer `hooks` for event-keyed hook management. Legacy update
@@ -156,7 +188,8 @@ pub struct GraphUpdateParams {
     pub on_completed: Option<Option<GraphCompletionHookParams>>,
     /// Event-keyed hooks. Replace the full hooks map with this map. Each key
     /// is an event name (`on_completed`, `on_failed`, `on_blocked`,
-    /// `on_spec_completed`), and each value is an ordered array of hook
+    /// `on_spec_completed`, `on_approval_requested`), and each value is an
+    /// ordered array of hook
     /// configs. On `on_spec_completed` and `on_failed` each hook may set
     /// `spec_ids` — the full spec ids (or unambiguous id prefixes resolved
     /// against the graph's bound specs and its active run's queue members)
@@ -175,6 +208,19 @@ pub struct GraphUpdateParams {
     /// (graph_edit attach_spec, queue add_spec) and graph_control run refuse a spec without
     /// a type, named. Default false — never enforced until asked.
     pub require_spec_type: Option<bool>,
+    /// Whether this graph's automatic trigger is active. Omit to leave unchanged.
+    pub enabled: Option<bool>,
+    /// One-shot enable schedule (RFC3339), or null to clear. Omit to leave unchanged.
+    #[serde(default, deserialize_with = "double_option")]
+    pub enable_at: Option<Option<String>>,
+    /// Trigger expiry (RFC3339), or null to clear. Omit to leave unchanged.
+    #[serde(default, deserialize_with = "double_option")]
+    pub expires_at: Option<Option<String>>,
+    /// Per-graph spec-review override: "inherit" (follows the global
+    /// `spec_review.enabled`), "enabled" (always review), or "disabled"
+    /// (never review). Omit to leave unchanged.
+    #[serde(default)]
+    pub spec_review_mode: Option<String>,
 }
 
 #[derive(Debug, Serialize, Deserialize, schemars::JsonSchema)]
@@ -250,6 +296,14 @@ pub struct SpecCreateParams {
     /// SPECCODE: optional scope of that type; overridable even when the
     /// scope was parsed from a conventional title.
     pub spec_scope: Option<String>,
+    /// A short (max 500 characters) human-approved sentence of what this spec
+    /// must achieve. Optional while spec review is inactive; required
+    /// while it is active.
+    pub intent: Option<String>,
+    /// Optional queue to auto-enqueue into: while spec review is active the
+    /// spec is appended once its review transitions to `approved` (never on
+    /// `rejected` or `error`); while inactive it is appended immediately.
+    pub queue_id: Option<String>,
 }
 
 #[derive(Debug, Serialize, Deserialize, schemars::JsonSchema)]
@@ -291,6 +345,11 @@ pub struct SpecUpdateParams {
     /// SPECCODE: set (or clear with null) the scope part of the commit
     /// message.
     pub spec_scope: Option<Option<String>>,
+    /// Set the short human-approved sentence of what this spec must achieve;
+    /// an empty string clears it. Omit to leave it unchanged. Required while
+    /// spec review is active: an update that would leave the spec without an
+    /// intent is refused while the review is active.
+    pub intent: Option<String>,
 }
 
 #[derive(Debug, Serialize, Deserialize, schemars::JsonSchema)]
@@ -300,6 +359,16 @@ pub struct SpecSetStatusParams {
     /// Target status: `completed`, `skipped`, or `pending` (reopen).
     pub status: String,
     /// Reason for the administrative transition.
+    pub reason: String,
+}
+
+#[derive(Debug, Serialize, Deserialize, schemars::JsonSchema)]
+pub struct SpecApproveReviewParams {
+    /// Existing spec ID whose open, rejected or errored review the operator
+    /// approves.
+    pub spec_id: String,
+    /// Mandatory reason recorded as the review finding
+    /// `approved by operator: <reason>`.
     pub reason: String,
 }
 
@@ -330,7 +399,8 @@ pub struct GraphUpdateNodeParams {
     pub node_id: String,
     /// New human-readable node name.
     pub name: Option<String>,
-    /// New node kind: agent, check, or gate.
+    /// New node kind: agent, check, gate, router, deliver, approval, or join
+    /// (a standalone structured convergence node).
     pub kind: Option<String>,
     /// Config payload. By default merges with the stored config (partial update):
     /// keys present are changed, keys absent are left as-is.
@@ -480,22 +550,34 @@ pub struct GraphUpdateEnsembleParams {
     /// this call the ensemble is entered only from `from_node`. Never names
     /// member nodes — the fan-out to every member is rebuilt as one unit.
     pub from_node: Option<String>,
-    /// Entry routing condition for `from_node`: pass, fail, or always.
+    /// Entry routing condition for `from_node`: pass, fail, always, or route.
     /// Omit to keep the ensemble's current entry condition.
     pub condition: Option<String>,
+    /// Route label the replaced entry serves — required when `condition` is
+    /// `"route"`, and must name one of `from_node`'s declared routes (see
+    /// `graph_node add`'s router `config.routes`). Ignored otherwise.
+    pub route: Option<String>,
     /// Another entry source node ID. Adds entry edges from this node to
     /// every member while keeping the existing entries, so the ensemble can
     /// be entered from several places (e.g. a designer, a failing gate, and
     /// a reviewer bouncing back) with no relay node.
     pub add_entry_from: Option<String>,
-    /// Entry routing condition for `add_entry_from`. Defaults to always.
+    /// Entry routing condition for `add_entry_from`: pass, fail, always, or
+    /// route. Defaults to always.
     pub add_entry_condition: Option<String>,
+    /// Route label the added entry serves — required when
+    /// `add_entry_condition` is `"route"`, and must name one of
+    /// `add_entry_from`'s declared routes (see `graph_node add`'s router
+    /// `config.routes`). Ignored otherwise.
+    pub add_entry_route: Option<String>,
     /// An entry source node ID to detach. Removes its entry edges to every
     /// member. Refused when it is the ensemble's last entry source — an
     /// ensemble always keeps at least one entry.
     pub remove_entry_from: Option<String>,
     /// New commit_rights value, or omit to leave unchanged.
     pub commit_rights: Option<bool>,
+    /// New read_only value, or omit to leave unchanged.
+    pub read_only: Option<bool>,
     /// New named mutex list (`["cpu"]`), `[]` to clear, or omit to leave
     /// unchanged. Each name must match `^[a-z][a-z0-9-]{0,31}$`.
     pub mutex: Option<Vec<String>>,
@@ -583,77 +665,19 @@ pub struct GraphCopyEnsembleParams {
     pub on_fail_to: Option<String>,
 }
 
-#[derive(Debug, Serialize, Deserialize, schemars::JsonSchema)]
-pub struct QueueCreateParams {
-    /// Human-readable queue name.
-    pub name: String,
-}
-
-#[derive(Debug, Serialize, Deserialize, schemars::JsonSchema)]
-pub struct QueueAddSpecParams {
-    /// Existing queue ID.
-    pub queue_id: String,
-    /// Existing spec ID to add to the queue.
-    pub spec_id: String,
-    /// Optional context group. Specs sharing a group in the same queue reuse
-    /// one warm harness session: a grouped spec resumes the session captured
-    /// by the previous successfully-completed sibling in the group instead of
-    /// re-analyzing the repo from cold. Omit for an independent, ungrouped
-    /// member.
-    #[serde(default)]
-    pub group: Option<String>,
-}
-
-#[derive(Debug, Serialize, Deserialize, schemars::JsonSchema)]
-pub struct QueueListParams {
-    /// Existing queue ID. Omit to list every queue (summary only, no members).
-    pub queue_id: Option<String>,
-    /// Include full spec descriptions in queue member listings. Default: false (compact — id, name, status, position, group only).
-    pub include_descriptions: Option<bool>,
-}
-
-#[derive(Debug, Serialize, Deserialize, schemars::JsonSchema)]
-pub struct QueueRemoveSpecParams {
-    /// Existing queue ID.
-    pub queue_id: String,
-    /// Spec ID to remove from the queue.
-    pub spec_id: String,
-}
-
-#[derive(Debug, Serialize, Deserialize, schemars::JsonSchema)]
-pub struct GraphRemoveSpecParams {
-    /// Existing graph ID.
-    pub graph_id: String,
-    /// Spec ID to unbind from the graph.
-    pub spec_id: String,
-}
-
-#[derive(Debug, Serialize, Deserialize, schemars::JsonSchema)]
-pub struct QueueReorderParams {
-    /// Existing queue ID.
-    pub queue_id: String,
-    /// Full list of spec IDs currently in the queue, in the desired final
-    /// order. Must be a total permutation of the queue's current members —
-    /// every spec id exactly once.
-    pub spec_ids: Vec<String>,
-}
-
-#[derive(Debug, Serialize, Deserialize, schemars::JsonSchema)]
-pub struct QueueSetGroupParams {
-    /// Existing queue ID.
-    pub queue_id: String,
-    /// Existing queue member's spec ID.
-    pub spec_id: String,
-    /// Context group to assign. Omit or pass `null` to clear (ungroup) the
-    /// member.
-    #[serde(default)]
-    pub group: Option<String>,
-}
-
-#[derive(Debug, Serialize, Deserialize, schemars::JsonSchema)]
+#[derive(Debug, Default, Serialize, Deserialize, schemars::JsonSchema)]
 pub struct GraphGetParams {
     /// Graph ID.
     pub graph_id: String,
+    /// Return a compact summary instead of the full graph.
+    #[serde(default)]
+    pub compact: Option<bool>,
+    /// Return the full record of one node by id or unique id prefix.
+    #[serde(default)]
+    pub node_id: Option<String>,
+    /// Return the full record of one ensemble by id, unique id prefix, or exact name.
+    #[serde(default)]
+    pub ensemble: Option<String>,
 }
 
 #[derive(Debug, Serialize, Deserialize, schemars::JsonSchema)]

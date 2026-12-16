@@ -81,15 +81,33 @@ pub(crate) struct TickState {
 /// mouse, resize, paste): input always dirties the tick.
 pub(crate) fn tick(app: &mut App, state: &mut TickState, input: bool) -> Result<(bool, bool)> {
     let mut dirty = input;
+    let fast_start = app.perf_logger.is_enabled().then(std::time::Instant::now);
     dirty |= app.refresh_fast();
+    if let Some(start) = fast_start {
+        let sessions = app.interactive_agents.len() + app.terminal_agents.len();
+        let size = ratatui::crossterm::terminal::size().unwrap_or((0, 0));
+        app.perf_logger
+            .record_refresh_fast(start.elapsed(), sessions, size);
+    }
     dirty |= pty_seq_changed(app, &mut state.pty_seqs);
     dirty |= activity_changed(app, &mut state.activity);
     let mut slow_ran = false;
     if app.slow_refresh_due() {
         let before = SlowFingerprint::capture(app);
+        let slow_start = app.perf_logger.is_enabled().then(std::time::Instant::now);
         app.refresh_slow()?;
+        if let Some(start) = slow_start {
+            let sessions = app.interactive_agents.len() + app.terminal_agents.len();
+            let size = ratatui::crossterm::terminal::size().unwrap_or((0, 0));
+            app.perf_logger
+                .record_refresh_slow(start.elapsed(), sessions, size);
+        }
         slow_ran = true;
-        dirty |= before != SlowFingerprint::capture(app);
+        let changed = before != SlowFingerprint::capture(app);
+        if !changed {
+            app.perf_logger.record_fingerprint_skip();
+        }
+        dirty |= changed;
     }
     dirty |= animation_on_screen(app, state);
     Ok((dirty, slow_ran))
@@ -97,11 +115,10 @@ pub(crate) fn tick(app: &mut App, state: &mut TickState, input: bool) -> Result<
 
 // ── PTY output ──────────────────────────────────────────────────────
 
-/// Ids of the sessions drawn right now: the focused or previewed session
-/// plus both members of the active split (resolved by name, mirroring
-/// `ui::panel`'s session lookup). Output from any other session must not
-/// dirty the frame (FR4) — the sidebar activity pulse still updates through
-/// [`activity_changed`], which diffs its own state.
+/// Ids of the sessions drawn right now: the focused or previewed session.
+/// Output from any other session must not dirty the frame (FR4) — the
+/// sidebar activity pulse still updates through [`activity_changed`], which
+/// diffs its own state.
 fn visible_session_ids(app: &App) -> HashSet<String> {
     let mut visible = HashSet::new();
     if matches!(app.focus, Focus::Agent | Focus::Preview) {
@@ -117,26 +134,6 @@ fn visible_session_ids(app: &App) -> HashSet<String> {
                 }
             }
             _ => {}
-        }
-    }
-    if let Some(split_id) = app.active_split_id.as_deref() {
-        if let Some(group) = app.split_groups.iter().find(|g| g.id == *split_id) {
-            for name in [&group.session_a, &group.session_b] {
-                let id = app
-                    .interactive_agents
-                    .iter()
-                    .find(|agent| &agent.name == name)
-                    .map(|agent| agent.id.clone())
-                    .or_else(|| {
-                        app.terminal_agents
-                            .iter()
-                            .find(|agent| &agent.name == name)
-                            .map(|agent| agent.id.clone())
-                    });
-                if let Some(id) = id {
-                    visible.insert(id);
-                }
-            }
         }
     }
     visible
@@ -292,9 +289,7 @@ mod redraw_tests {
     use ratatui::style::Color;
 
     fn test_app() -> (App, tempfile::TempDir) {
-        let tmp = tempfile::NamedTempFile::new().unwrap();
-        let path = tmp.path().to_path_buf();
-        std::mem::forget(tmp);
+        let path = crate::test_support::temp_db_path();
         let db = std::sync::Arc::new(crate::db::Database::new(&path).unwrap());
         let data_dir = tempfile::tempdir().unwrap();
         let app = App::new(
@@ -342,7 +337,6 @@ mod redraw_tests {
             Some("redraw-test-agent"),
             None,
             &[],
-            None,
             None,
             None,
             None,
@@ -490,7 +484,6 @@ mod redraw_tests {
             None,
             None,
             None,
-            None,
             false,
         )
         .expect("spawn cat as a stand-in interactive child");
@@ -525,7 +518,6 @@ mod redraw_tests {
             Some("redraw-test-activity"),
             None,
             &[],
-            None,
             None,
             None,
             None,

@@ -9,6 +9,11 @@ pub enum GraphStatus {
     /// Pause requested, waiting for the current node to finish naturally.
     Pausing,
     Paused,
+    /// Execution reached an `approval` node and is parked until an operator
+    /// approves or rejects it. Survives daemon restarts: reconciliation only
+    /// reclaims `running`/`pausing` graphs, so the pending `waiting` approval
+    /// run stays intact for `settle_graph_approval` to settle.
+    AwaitingApproval,
     Completed,
     Failed,
 }
@@ -20,6 +25,7 @@ impl GraphStatus {
             Self::Running => "running",
             Self::Pausing => "pausing",
             Self::Paused => "paused",
+            Self::AwaitingApproval => "awaiting_approval",
             Self::Completed => "completed",
             Self::Failed => "failed",
         }
@@ -30,6 +36,7 @@ impl GraphStatus {
             "running" => Self::Running,
             "pausing" => Self::Pausing,
             "paused" => Self::Paused,
+            "awaiting_approval" => Self::AwaitingApproval,
             "completed" => Self::Completed,
             "failed" => Self::Failed,
             _ => Self::Draft,

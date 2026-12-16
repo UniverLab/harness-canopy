@@ -4,8 +4,9 @@ pub(crate) mod brand;
 pub(crate) mod dialogs;
 mod footer;
 mod header;
+pub(super) mod hint_overlay;
 pub(crate) use header::{header_frame_id, HeaderFrameId};
-mod panel;
+pub(crate) mod panel;
 mod sidebar;
 mod system_dashboard;
 pub(crate) mod theme;
@@ -60,8 +61,26 @@ const MODERN_USES_SEPARATOR_COLUMN: bool = false;
 
 // ── Main draw entry point ───────────────────────────────────────
 
+#[cfg(test)]
 pub fn draw(frame: &mut Frame, app: &mut App) {
+    draw_timed(frame, app, false);
+}
+
+/// Render the full UI, optionally timing `draw_sidebar` vs `draw_log_panel`
+/// and returning the slower panel name for the perf logger.
+pub(crate) fn draw_timed(frame: &mut Frame, app: &mut App, measure: bool) -> &'static str {
     let theme = app.theme;
+    // Hint hit-boxes are re-recorded by every draw; clear them first so a
+    // dismissed or hidden marker leaves no clickable ghost behind.
+    app.hint_marker = None;
+    app.hint_tip_got_it = None;
+    app.hint_tip_hide_all = None;
+    app.hint_tip_close = None;
+    app.hub.help_reset_rect = None;
+    app.hub.calendar.timeline_rect = None;
+    app.hub.calendar.milestones_rect = None;
+    app.hub.calendar.list_rect = None;
+    app.toast.clear_rects();
     let full = frame.area();
     frame.render_widget(
         ratatui::widgets::Paragraph::new("").style(Style::default().bg(theme.panel_bg)),
@@ -75,32 +94,44 @@ pub fn draw(frame: &mut Frame, app: &mut App) {
     ])
     .areas(frame.area());
 
-    let body_area = draw_body(frame, app, &theme, header_area, body);
+    let (body_area, sidebar_dur) = draw_body(frame, app, &theme, header_area, body, measure);
     let panel_area = draw_panel_and_sync(frame, app, &theme, body_area);
-    draw_split_or_log(frame, app, &theme, panel_area);
+    let panel_start = measure.then(std::time::Instant::now);
+    panel::draw_log_panel(frame, panel_area, app, &theme);
+    let panel_dur = panel_start.map_or(std::time::Duration::ZERO, |t| t.elapsed());
     footer::draw_footer(frame, footer_area, app, &theme);
     draw_ctrl_c_notice(frame, body, app, &theme);
     draw_modal_dialogs(frame, app, &theme);
     draw_picker_overlays(frame, app, &theme, panel_area);
     draw_top_overlays(frame, app, &theme);
+
+    if sidebar_dur > panel_dur {
+        "sidebar"
+    } else {
+        "log_panel"
+    }
 }
 
-/// Draw the header and sidebar, returning the area left for the content face.
+/// Draw the header and sidebar, returning the area left for the content face
+/// and the sidebar draw duration when `measure` is true.
 fn draw_body(
     frame: &mut Frame,
     app: &mut App,
     theme: &Theme,
     header_area: Rect,
     body: Rect,
-) -> Rect {
+    measure: bool,
+) -> (Rect, std::time::Duration) {
     if !app.sidebar_visible {
         header::draw_header(frame, header_area, app, theme);
-        return body;
+        return (body, std::time::Duration::ZERO);
     }
     let [sidebar, content] =
         Layout::horizontal([Constraint::Length(SIDEBAR_WIDTH), Constraint::Min(0)]).areas(body);
     header::draw_header(frame, header_area, app, theme);
+    let sidebar_start = measure.then(std::time::Instant::now);
     sidebar::draw_sidebar(frame, sidebar, app, theme);
+    let sidebar_dur = sidebar_start.map_or(std::time::Duration::ZERO, |t| t.elapsed());
     if !theme.show_borders && MODERN_USES_SEPARATOR_COLUMN {
         let separator = Rect::new(sidebar.x + sidebar.width, sidebar.y, 1, sidebar.height);
         frame.render_widget(
@@ -108,7 +139,7 @@ fn draw_body(
             separator,
         );
     }
-    content
+    (content, sidebar_dur)
 }
 
 /// CT1 multi-face right panel: the visible face decides, and the face
@@ -135,49 +166,6 @@ fn draw_panel_and_sync(frame: &mut Frame, app: &mut App, theme: &Theme, body_are
     panel
 }
 
-/// Split view: render two panels side-by-side (or stacked) when a split is active.
-fn draw_split_or_log(frame: &mut Frame, app: &mut App, theme: &Theme, panel_area: Rect) {
-    let Some(ref split_id) = app.active_split_id.clone() else {
-        panel::draw_log_panel(frame, panel_area, app, theme);
-        return;
-    };
-    let Some(group) = app.split_groups.iter().find(|g| g.id == *split_id) else {
-        // Group no longer exists — clear stale reference
-        app.active_split_id = None;
-        panel::draw_log_panel(frame, panel_area, app, theme);
-        return;
-    };
-    let session_a = group.session_a.clone();
-    let session_b = group.session_b.clone();
-    let areas = match group.orientation {
-        crate::domain::models::SplitOrientation::Horizontal => {
-            Layout::horizontal([Constraint::Percentage(50), Constraint::Percentage(50)])
-                .areas(panel_area)
-        }
-        crate::domain::models::SplitOrientation::Vertical => {
-            Layout::vertical([Constraint::Percentage(50), Constraint::Percentage(50)])
-                .areas(panel_area)
-        }
-    };
-    let [area_a, area_b]: [Rect; 2] = areas;
-    panel::draw_split_panel(
-        frame,
-        area_a,
-        app,
-        &session_a,
-        !app.split_right_focused,
-        theme,
-    );
-    panel::draw_split_panel(
-        frame,
-        area_b,
-        app,
-        &session_b,
-        app.split_right_focused,
-        theme,
-    );
-}
-
 /// The exclusive confirm chain — only one confirmation can be on screen.
 fn draw_confirm_dialogs(frame: &mut Frame, app: &App, theme: &Theme) {
     if app.quit_confirm {
@@ -197,6 +185,8 @@ fn draw_confirm_dialogs(frame: &mut Frame, app: &App, theme: &Theme) {
 fn draw_modal_dialogs(frame: &mut Frame, app: &mut App, theme: &Theme) {
     if app.new_agent_dialog.is_some() {
         dialogs::draw_new_agent_dialog(frame, app, theme);
+    } else {
+        app.last_new_agent_inner_rect = None;
     }
 
     if app.launchpad_dialog.is_some() {
@@ -207,6 +197,10 @@ fn draw_modal_dialogs(frame: &mut Frame, app: &mut App, theme: &Theme) {
 
     if app.graph_autorun_dialog.is_some() {
         dialogs::draw_graph_autorun_dialog(frame, app, theme);
+    }
+
+    if app.graph_approval_dialog.is_some() {
+        dialogs::draw_graph_approval_dialog(frame, app, theme);
     }
 
     if app.graph_action_message.is_some() {
@@ -249,12 +243,12 @@ fn draw_modal_dialogs(frame: &mut Frame, app: &mut App, theme: &Theme) {
         dialogs::draw_knowledge_viewer(frame, app, theme);
     }
 
-    if app.split_picker_open {
-        dialogs::draw_split_picker(frame, app, theme);
-    }
-
     if app.version_notice.is_some() {
         dialogs::draw_version_notice_dialog(frame, app, theme);
+    }
+
+    if app.quick_menu.is_some() {
+        crate::tui::app::dialog::quick_menu::draw_quick_menu(frame, app, theme);
     }
 }
 
@@ -419,11 +413,13 @@ fn draw_top_overlays(frame: &mut Frame, app: &mut App, theme: &Theme) {
         draw_copied_badge(frame, theme);
     }
     draw_shelf_toast(frame, app, theme);
+    crate::tui::toast::draw_toasts(frame, app, theme);
 
     // Atmosphere particles — absolute top layer, drawn last over everything.
     // CM52: `tui.atmosphere = false` skips both the scene tick and the draw.
     // FR2/FR3: while paused or off the scene holds its last state — the
     // frame renders frozen instead of advancing on unrelated draws.
+    hint_overlay::draw_tip_overlay(frame, app, theme);
     if atmosphere_active(app) {
         let area = frame.area();
         if animations_enabled(app) {
@@ -928,9 +924,7 @@ mod tests {
 
     /// A bare `App` over a temp database and data dir, for render tests.
     fn test_app() -> (App, tempfile::TempDir) {
-        let tmp = tempfile::NamedTempFile::new().unwrap();
-        let path = tmp.path().to_path_buf();
-        std::mem::forget(tmp);
+        let path = crate::test_support::temp_db_path();
         let db = std::sync::Arc::new(crate::db::Database::new(&path).unwrap());
         let data_dir = tempfile::tempdir().unwrap();
         let app = App::new(

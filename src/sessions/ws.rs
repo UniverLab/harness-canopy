@@ -17,7 +17,7 @@ use axum::http::header::AUTHORIZATION;
 use axum::http::{HeaderMap, Request, StatusCode};
 use axum::response::{IntoResponse, Response};
 use futures::{SinkExt as _, StreamExt as _};
-use tokio::sync::broadcast;
+use tokio::sync::{broadcast, Notify};
 use tokio::task::JoinHandle;
 
 use crate::db::Database;
@@ -26,15 +26,14 @@ use crate::sessions::outbound::{self, ConnTx, PushOut, SessionCoal};
 use super::auth::{bearer_token, ensure_token, token_valid};
 use super::catalog::{handle_catalog, handle_compose, handle_prompt_draft, handle_schedule_frame};
 use super::dir_list::handle_dir_list;
-use super::graphs::{
-    handle_graph_control, handle_graph_unwatch, handle_graph_watch, handle_graphs,
-};
+use super::graphs::handle_graph_frame;
 use super::protocol::{
     error_frame, exited_frame, file_frame, hello_frame, installed_harnesses, ok_frame, out_frame,
-    parse_client_frame, resized_frame, session_added_frame, session_removed_frame, sessions_frame,
-    shelf_added_frame, shelf_frame, shelf_removed_frame, size_released_frame, snapshot_frame,
-    spawned_frame, ClientFrame, SessionItem, ERR_BAD_REQUEST, ERR_DELIVERY_FAILED, ERR_FORBIDDEN,
-    ERR_INTERNAL, ERR_NOT_FOUND, ERR_SPAWN_FAILED,
+    parse_client_frame, resized_frame, session_added_frame, session_removed_frame,
+    session_renamed_frame, sessions_frame, shelf_added_frame, shelf_frame, shelf_removed_frame,
+    size_released_frame, snapshot_frame, spawned_frame, toast_frame, ClientFrame, SessionItem,
+    ERR_BAD_REQUEST, ERR_DELIVERY_FAILED, ERR_FORBIDDEN, ERR_INTERNAL, ERR_NOT_FOUND,
+    ERR_SPAWN_FAILED,
 };
 use super::protocol_resume::{handle_resumable_list, handle_session_resume};
 use super::shelf::{ShelfStore, READ_CHUNK_BYTES};
@@ -51,12 +50,15 @@ mod ws_shelf_put;
 pub struct SessionsState {
     pub hub: SessionHub,
     pub shelf: std::sync::Arc<ShelfStore>,
-    token: String,
+    /// Wakes the scheduler's scheduled-send delivery task after a remote
+    /// `prompt_schedule` frame stores a send.
+    pub scheduled_prompt_notify: Arc<Notify>,
+    pub(crate) token: String,
     /// Live `graph_watch` poll tasks across this state's connections:
     /// bumped when a watch registers and dropped with its task (abort on
     /// `graph_unwatch` or socket close, or the watch's own exit), so a test
     /// can show a closed socket ended every watch it held.
-    live_graph_watches: std::sync::atomic::AtomicUsize,
+    pub(crate) live_graph_watches: std::sync::atomic::AtomicUsize,
 }
 
 impl SessionsState {
@@ -66,7 +68,11 @@ impl SessionsState {
     /// directory and run the startup lifecycle checks (retention, cap,
     /// orphans — FR1/FR4). Fails when the token cannot be read or created —
     /// the daemon must never serve without auth.
-    pub fn ensure(data_dir: &Path, db: Arc<Database>) -> anyhow::Result<Arc<Self>> {
+    pub fn ensure(
+        data_dir: &Path,
+        db: Arc<Database>,
+        scheduled_prompt_notify: Arc<Notify>,
+    ) -> anyhow::Result<Arc<Self>> {
         let token = ensure_token(data_dir)?;
         let config = crate::domain::canopy_config::CanopyConfig::load(data_dir);
         let hub = SessionHub::new(db.clone(), host_label(data_dir));
@@ -78,6 +84,7 @@ impl SessionsState {
         Ok(Arc::new(Self {
             hub,
             shelf,
+            scheduled_prompt_notify,
             token,
             live_graph_watches: std::sync::atomic::AtomicUsize::new(0),
         }))
@@ -85,15 +92,7 @@ impl SessionsState {
 
     #[cfg(test)]
     pub fn for_test(hub: SessionHub, token: String) -> Arc<Self> {
-        let shelf = ShelfStore::for_test(hub.db());
-        hub.wire_shelf(shelf.clone());
-        shelf.maintenance();
-        Arc::new(Self {
-            hub,
-            shelf,
-            token,
-            live_graph_watches: std::sync::atomic::AtomicUsize::new(0),
-        })
+        Self::for_test_with_scheduled_prompt_notify(hub, token, Arc::new(Notify::new()))
     }
 
     /// Count one `graph_watch` starting; paired with
@@ -314,7 +313,6 @@ async fn handle_client_text(
                     model_flag: ext.model_flag,
                     id: ext.id,
                     harness_conversation_id: ext.harness_conversation_id,
-                    seed_id: ext.seed_id,
                     accent: ext.accent,
                     yolo: ext.yolo,
                     preserve_args: ext.preserve_args,
@@ -343,6 +341,19 @@ async fn handle_client_text(
         | ClientFrame::GraphControl { .. }) => {
             handle_graph_frame(state, out_tx, watches, frame).await;
         }
+        frame @ (ClientFrame::ResumableList { .. }
+        | ClientFrame::SessionResume { .. }
+        | ClientFrame::DirList { .. }
+        | ClientFrame::HostMetrics { .. }
+        | ClientFrame::HostMetricsWatch { .. }
+        | ClientFrame::HostMetricsUnwatch
+        | ClientFrame::ToastDismiss { .. }
+        | ClientFrame::ToastSnooze { .. }) => handle_misc_client_frame(state, out_tx, frame),
+    }
+}
+
+fn handle_misc_client_frame(state: &Arc<SessionsState>, out_tx: &OutTx, frame: ClientFrame) {
+    match frame {
         ClientFrame::ResumableList { req } => handle_resumable_list(state, out_tx, req),
         ClientFrame::SessionResume { req, id } => handle_session_resume(state, out_tx, req, id),
         ClientFrame::DirList { req, path } => handle_dir_list(state, out_tx, req, path),
@@ -350,32 +361,11 @@ async fn handle_client_text(
         ClientFrame::HostMetricsWatch { .. } | ClientFrame::HostMetricsUnwatch => {
             reject_host_metrics(out_tx, None);
         }
-    }
-}
-
-/// Graph plates over the local socket: the list, one watch's first answer
-/// and push task, unwatch, and the owner-agnostic `graph_control` pause or
-/// continue — the local socket answers every peer, so there is no gate.
-async fn handle_graph_frame(
-    state: &Arc<SessionsState>,
-    out_tx: &OutTx,
-    watches: &mut HashMap<String, JoinHandle<()>>,
-    frame: ClientFrame,
-) {
-    match frame {
-        ClientFrame::Graphs { req } => {
-            handle_graphs(state, out_tx, req);
+        frame @ (ClientFrame::ToastDismiss { .. } | ClientFrame::ToastSnooze { .. }) => {
+            let reply = super::ws_toast::handle(state.hub.db(), frame);
+            let _ = out_tx.send(reply);
         }
-        ClientFrame::GraphWatch { req, id } => {
-            handle_graph_watch(state, out_tx, watches, req, id).await;
-        }
-        ClientFrame::GraphUnwatch { id } => {
-            handle_graph_unwatch(watches, &id);
-        }
-        ClientFrame::GraphControl { req, id, action } => {
-            handle_graph_control(state, out_tx, req, id, action).await;
-        }
-        _ => unreachable!("non-graph frames never route to handle_graph_frame"),
+        _ => {}
     }
 }
 
@@ -687,6 +677,9 @@ fn handle_hub_event(out_tx: &OutTx, attached: &mut Attached, event: HubEvent) {
             }
             let _ = out_tx.send(session_removed_frame(&id));
         }
+        HubEvent::SessionRenamed { id, name } => {
+            let _ = out_tx.send(session_renamed_frame(&id, &name));
+        }
         HubEvent::Exited { id, code, to_all } => {
             if to_all || attached.contains_key(&id) {
                 let _ = out_tx.send(exited_frame(&id, code));
@@ -707,6 +700,9 @@ fn handle_hub_event(out_tx: &OutTx, attached: &mut Attached, event: HubEvent) {
         }
         HubEvent::ShelfRemoved { file_id } => {
             let _ = out_tx.send(shelf_removed_frame(&file_id));
+        }
+        HubEvent::Toast(toast) => {
+            let _ = out_tx.send(toast_frame(&toast));
         }
     }
 }

@@ -45,6 +45,15 @@ pub enum GraphEventKind {
     /// A pending pause was cancelled by a resume while node(s) were still
     /// running; the graph keeps running.
     PauseCancelled,
+    /// An ensemble's kind or crew binding changed while its graph runs.
+    /// The change applies at the ensemble's next dispatch; the dispatch in
+    /// flight keeps the configuration it started with.
+    EnsembleChanged,
+    /// Execution reached an `approval` node; the graph is now
+    /// `awaiting_approval` for a human decision.
+    ApprovalRequested,
+    /// An operator approved or rejected a pending approval.
+    ApprovalDecided,
 }
 
 impl GraphEventKind {
@@ -69,6 +78,9 @@ impl GraphEventKind {
             Self::MutexAcquired => "mutex_acquired",
             Self::PauseRequested => "pause_requested",
             Self::PauseCancelled => "pause_cancelled",
+            Self::EnsembleChanged => "ensemble_changed",
+            Self::ApprovalRequested => "approval_requested",
+            Self::ApprovalDecided => "approval_decided",
         }
     }
 
@@ -196,6 +208,7 @@ mod tests {
 
     fn test_spec(name: &str, code: Option<&str>) -> GraphSpec {
         GraphSpec {
+            intent: None,
             id: "s1".to_string(),
             graph_id: None,
             name: name.to_string(),
@@ -217,6 +230,9 @@ mod tests {
             spec_code: code.map(str::to_string),
             spec_scope: None,
             spec_type: None,
+            review_state: crate::domain::graphs::SpecReviewState::Approved,
+            review_findings: None,
+            created_by_session: None,
         }
     }
 

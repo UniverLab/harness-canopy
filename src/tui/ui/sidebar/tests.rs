@@ -57,9 +57,7 @@ fn render_sidebar_text_with(
     use ratatui::Terminal;
     use std::sync::Arc;
 
-    let tmp = tempfile::NamedTempFile::new().unwrap();
-    let path = tmp.path().to_path_buf();
-    std::mem::forget(tmp);
+    let path = crate::test_support::temp_db_path();
     let db = Arc::new(Database::new(&path).unwrap());
     for i in 0..project_count {
         db.upsert_project(&Project {
@@ -74,6 +72,7 @@ fn render_sidebar_text_with(
         .unwrap();
     }
     db.insert_graph(&Graph {
+        trigger_prompt: None,
         archived: false,
         paused_by_reconciliation: false,
         allow_dirty_start: false,
@@ -93,6 +92,10 @@ fn render_sidebar_text_with(
         active_run_queue_id: None,
         hooks: std::collections::BTreeMap::new(),
         require_spec_type: false,
+        spec_review_mode: Default::default(),
+        enabled: true,
+        enable_at: None,
+        expires_at: None,
     })
     .unwrap();
 
@@ -163,9 +166,7 @@ fn render_automation_text_for(
     use ratatui::backend::TestBackend;
     use ratatui::Terminal;
 
-    let tmp = tempfile::NamedTempFile::new().unwrap();
-    let path = tmp.path().to_path_buf();
-    std::mem::forget(tmp);
+    let path = crate::test_support::temp_db_path();
     let db = Arc::new(Database::new(&path).unwrap());
     db.insert_graph(lp).unwrap();
     seed(&db);
@@ -193,6 +194,7 @@ fn render_automation_text_for(
 
 fn bare_graph(id: &str, status: GraphStatus) -> Graph {
     Graph {
+        trigger_prompt: None,
         archived: false,
         paused_by_reconciliation: false,
         allow_dirty_start: false,
@@ -212,6 +214,10 @@ fn bare_graph(id: &str, status: GraphStatus) -> Graph {
         active_run_queue_id: None,
         hooks: std::collections::BTreeMap::new(),
         require_spec_type: false,
+        spec_review_mode: Default::default(),
+        enabled: true,
+        enable_at: None,
+        expires_at: None,
     }
 }
 
@@ -233,6 +239,7 @@ fn seed_queue_driven_run(
     let spec_id = format!("{graph_id}-spec");
     let node_id = format!("{graph_id}-node");
     db.insert_graph_spec(&GraphSpec {
+        intent: None,
         id: spec_id.clone(),
         graph_id: None,
         name: "queued spec".to_string(),
@@ -254,6 +261,9 @@ fn seed_queue_driven_run(
         spec_code: None,
         spec_scope: None,
         spec_type: None,
+        review_state: crate::domain::graphs::SpecReviewState::Approved,
+        review_findings: None,
+        created_by_session: None,
     })
     .unwrap();
     db.insert_graph_node(&GraphNode {
@@ -294,7 +304,7 @@ fn seed_queue_driven_run(
 fn status_icon_cell(buffer: &ratatui::buffer::Buffer, y: u16) -> (String, Color) {
     for x in 0..buffer.area.width {
         let cell = &buffer[(x, y)];
-        if matches!(cell.symbol(), "▶" | "‖" | "⊘" | "○" | "✓" | "✗") {
+        if matches!(cell.symbol(), "▶" | "‖" | "⊘" | "○" | "✓" | "✗" | "?") {
             return (cell.symbol().to_string(), cell.fg);
         }
     }

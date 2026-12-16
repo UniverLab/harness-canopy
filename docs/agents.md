@@ -1,6 +1,6 @@
 ---
 title: Agents
-description: Interactive PTY agents, background cron/watcher agents, terminal sessions and seed identities.
+description: Interactive PTY agents, background cron/watcher agents, and terminal sessions.
 order: 5
 ---
 
@@ -13,6 +13,8 @@ Canopy manages three kinds of agents.
 Each interactive agent runs your chosen AI CLI in a dedicated
 pseudo-terminal with full vt100 emulation, 24-bit color and cursor
 positioning — anything that works in a terminal works inside canopy.
+Agents can also open an interactive session through the `session_open`
+MCP tool; see [MCP tools](mcp-tools.md) for its parameters and limits.
 
 The daemon hosts those pseudo-terminals, so an interactive session outlives
 the TUI that started it: quitting the TUI (`F10` or closing the window) keeps
@@ -37,6 +39,12 @@ They support configurable timeouts, automatic retries, execution logging
 variables: `{{TIMESTAMP}}`, `{{TASK_ID}}`, `{{LOG_PATH}}`,
 `{{FILE_PATH}}`, `{{EVENT_TYPE}}`.
 
+Execution runs on the graph engine: each background agent owns one
+spec-less graph (named after the agent) with the same trigger, so
+scheduled and event-driven work share one execution path. The agent
+tools, CLI and TUI are unchanged — the backing graph is an
+implementation detail, and `agent list`/`get` report run data from it.
+
 Background agents are managed from the TUI or by other agents through the
 [agent MCP tools](mcp-tools.md) (`agent_edit` `add`, `agent_edit` `watch`,
 `agent_edit` `run`, `agent` `status`, …).
@@ -53,13 +61,28 @@ list that canopy has never seen starts a fresh session with a new id and a
 new generated name (see
 [Graphs](graphs-hooks-and-queues.md#event-keyed-hooks)). Every time the agent's cron or watch
 trigger fires, canopy enqueues the prompt as a scheduled send to that session,
-and the daemon delivers it on its next scheduler tick. Delivery does not need
-a TUI: a message that fires while nobody is watching still reaches a live
+and the daemon delivers it within seconds of its fire time. When two or more
+sends become due for the same session close together, they arrive as one
+message in `fire_at` order, each part preceded by its origin, instead of
+several messages back to back (see
+[Settings reference](cli-reference.md#settings-reference) for the window setting,
+layout, and size caps). Delivery does not
+need a TUI: a message that fires while nobody is watching still reaches a live
 session. If the target session is gone by the time it is due, the prompt is
 preserved for recall in that project (the same recall the schedule dialog
 offers) and a notification says the session was not found, rather than the
 message being dropped silently. If a fire is already waiting for the same
 target, a new fire replaces that message rather than piling up a second one.
+
+If the user is typing in the target session when the send fires, delivery
+waits until they submit or clear the line instead of cutting into what they
+typed; a held group stays unsplit and keeps collecting later sends. The
+hold is capped by `scheduler.max_hold_s` (default 600,
+`0` disables): once the session has gone that many seconds without a
+keystroke, the group is delivered anyway, even with unsubmitted text on the
+line, and a fresh keystroke restarts the count. A send held for
+over a minute raises one `Scheduled send held` notification naming the
+session.
 
 Cron example (MCP call):
 
@@ -81,51 +104,16 @@ deliver once now.
 Raw shell sessions with per-session command history (TOML-backed),
 cross-session autocomplete search and a Warp-like input mode.
 
-## Seed nursery
-
-The **seed nursery** is a collaborative workspace for creating new seed
-identities. When you select "Plant New Seed" in the TUI, Canopy creates
-a temporary directory containing:
-
-- A draft `identity.toml` with empty/default fields.
-- An instruction file (`AGENTS.md`, `GEMINI.md`, etc., per the platform
-  registry) with gardener instructions that guide the selected CLI to
-  interview the user about the seed's name, directives, and traits.
-
-Once the agent finishes the interview and writes the final
-`identity.toml`, the nursery validates it (name uniqueness, field
-constraints, 4 KB size cap) and moves it to `~/.canopy/seeds/<id>/`.
-The temporary directory is cleaned up automatically.
-
-## Seed identities
-
-A **seed** is a persistent, evolvable agent identity stored as structured
-TOML at `~/.canopy/seeds/<id>/identity.toml`:
-
-```toml
-name = "Quercus"
-created_at = "2026-01-01T00:00:00Z"
-
-[directives]
-general = [
-    "Prioritize type-safety",
-    "Explain structural changes before executing"
-]
-
-[traits]
-tone = "Concise, Technical"
-focus = "Refactoring, Architecture"
-```
-
-- Each seed has a unique name (case-insensitive), behavioral directives
-  and personality traits; identities are capped at 4 KB and validated.
-- Sessions bound to a seed receive its prompt injection automatically.
-- The `identity` MCP tool's `evolve` action lets agents refine their own identity
-  over time; its `create_seed`, `list_seeds` and `remove_seed` actions manage the
-  nursery.
+An agent can read a live terminal session's screen with the
+`session_screen` MCP tool (which reports `kind: "terminal"` and the
+shell binary as `cli`), and can send it a command line with
+`scheduled_prompts` `create` targeting the terminal by id or name —
+the text runs in the shell as if typed, always delivered raw with the
+same typing hold as agent sessions.
 
 ## Context transfer
 
-Conversation context, prompts and output can be transferred between
-agents while preserving session state and scrollback history — from the
-TUI or as part of automated flows.
+A bounded summary (up to 12,000 characters) — any combination of header,
+visible screen tail (up to 120 lines), and last user prompt (up to 1,500
+characters) — can be transferred between agents while preserving session
+state and scrollback history, from the TUI or as part of automated flows.

@@ -19,7 +19,7 @@ impl App {
         }
     }
 
-    pub(super) fn close_session_target(&mut self, target: SessionTarget, exit_code: i32) -> bool {
+    pub(crate) fn close_session_target(&mut self, target: SessionTarget, exit_code: i32) -> bool {
         match target {
             SessionTarget::Interactive(idx) => self.close_interactive_session_at(idx, exit_code),
             SessionTarget::Terminal(idx) => self.close_terminal_session_at(idx),
@@ -33,50 +33,17 @@ impl App {
         }
     }
 
-    pub(super) fn delete_group_at(&mut self, idx: usize) -> bool {
-        let Some(group_id) = self.split_groups.get(idx).map(|group| group.id.clone()) else {
-            return false;
-        };
-
-        self.delete_group_by_id(&group_id)
-    }
-
-    pub(super) fn delete_group_by_id(&mut self, id: &str) -> bool {
-        if !self.split_groups.iter().any(|group| group.id == id) {
-            return false;
-        }
-
-        let _ = self.db.delete_group(id);
-        self.split_groups.retain(|group| group.id != id);
-        if self.active_split_id.as_deref() == Some(id) {
-            self.active_split_id = None;
-        }
-        true
-    }
-
     pub fn terminate_focused_session(&mut self) {
-        let terminated = if self.active_split_id.is_some() {
-            self.terminate_active_split_session()
-        } else {
-            self.terminate_selected_session()
-        };
-        if !terminated {
+        if !self.terminate_selected_session() {
             return;
         }
 
         self.finish_session_mutation();
     }
 
-    pub(super) fn kill_session_by_name(&mut self, name: &str) {
-        let Some(target) = self.session_target_by_name(name) else {
-            return;
-        };
-
-        let _ = self.close_session_target(target, 0);
-    }
-
     pub(super) fn finish_session_mutation(&mut self) {
         let _ = self.refresh_agents();
+        self.reindex_sessions();
         self.sync_selection_after_session_mutation();
         self.reset_focus_after_session_mutation();
     }
@@ -89,6 +56,7 @@ impl App {
 
     pub(super) fn finish_session_mutation_preserving(&mut self, anchor: Option<&str>) {
         let _ = self.refresh_agents();
+        self.reindex_sessions();
         let ids: Vec<String> = self
             .agents
             .iter()
@@ -140,76 +108,69 @@ impl App {
     }
 
     pub(super) fn remove_interactive_session_entry(&mut self, idx: usize) -> bool {
-        let Some(agent_name) = remove_session_name(&mut self.interactive_agents, idx) else {
-            return false;
-        };
-
-        self.dissolve_groups_for_session(&agent_name);
-        true
+        remove_session_name(&mut self.interactive_agents, idx).is_some()
     }
 
     pub(super) fn remove_terminal_session_entry(&mut self, idx: usize) -> bool {
-        let Some(agent_name) = remove_session_name(&mut self.terminal_agents, idx) else {
-            return false;
-        };
-
-        self.dissolve_groups_for_session(&agent_name);
-        true
+        remove_session_name(&mut self.terminal_agents, idx).is_some()
     }
 
     pub fn delete_selected(&mut self) -> anyhow::Result<()> {
-        let Some(selected) = self.selected_agent() else {
+        enum DeleteAction {
+            Agent(String),
+            Corrupt(String),
+            Interactive(usize),
+            Terminal(usize),
+            Orphaned(usize),
+        }
+
+        let Some(action) = self.selected_agent().map(|selected| match selected {
+            AgentEntry::Agent(agent) => DeleteAction::Agent(agent.id.clone()),
+            AgentEntry::Corrupt(corrupt) => DeleteAction::Corrupt(corrupt.id.clone()),
+            AgentEntry::Interactive(idx) => DeleteAction::Interactive(*idx),
+            AgentEntry::Terminal(idx) => DeleteAction::Terminal(*idx),
+            AgentEntry::Orphaned(idx) => DeleteAction::Orphaned(*idx),
+        }) else {
             return Ok(());
         };
 
-        match selected {
-            AgentEntry::Agent(agent) => {
+        match action {
+            DeleteAction::Agent(id) => {
                 use crate::application::ports::AgentRepository;
-                self.db.delete_agent(&agent.id)?;
+                self.db.delete_agent(&id)?;
             }
-            AgentEntry::Corrupt(corrupt) => {
+            DeleteAction::Corrupt(id) => {
                 // Deletes by id without parsing the stored row — a corrupt
                 // row must always be removable.
                 use crate::application::ports::AgentRepository;
-                self.db.delete_agent(&corrupt.id)?;
+                self.db.delete_agent(&id)?;
             }
-            AgentEntry::Group(idx) => {
-                if !self.delete_group_at(*idx) {
+            DeleteAction::Interactive(idx) => {
+                if !self.close_session_target(SessionTarget::Interactive(idx), 0) {
                     return Ok(());
                 }
             }
-            AgentEntry::Interactive(idx) => {
-                if !self.close_session_target(SessionTarget::Interactive(*idx), 0) {
+            DeleteAction::Terminal(idx) => {
+                if !self.close_session_target(SessionTarget::Terminal(idx), 0) {
                     return Ok(());
                 }
             }
-            AgentEntry::Terminal(idx) => {
-                if !self.close_session_target(SessionTarget::Terminal(*idx), 0) {
-                    return Ok(());
-                }
-            }
-            AgentEntry::Orphaned(idx) => {
+            DeleteAction::Orphaned(idx) => {
                 // Orphaned sessions are DB-only; just drop the entry.
-                self.orphaned_sessions.remove(*idx);
+                if self.orphaned_sessions.get(idx).is_none() {
+                    self.reindex_sessions();
+                    self.sync_selection_after_session_mutation();
+                    self.reset_focus_after_session_mutation();
+                    return Ok(());
+                }
+                self.orphaned_sessions.remove(idx);
                 self.finish_session_mutation();
+                return Ok(());
             }
         }
 
         self.finish_session_mutation();
         Ok(())
-    }
-
-    pub(crate) fn dissolve_groups_for_session(&mut self, session_name: &str) {
-        let ids_to_dissolve: Vec<String> = self
-            .split_groups
-            .iter()
-            .filter(|group| group.session_a == session_name || group.session_b == session_name)
-            .map(|group| group.id.clone())
-            .collect();
-
-        for id in ids_to_dissolve {
-            let _ = self.delete_group_by_id(&id);
-        }
     }
 
     pub(crate) fn selected_session_is_exited(&self) -> bool {
@@ -240,11 +201,14 @@ impl App {
     /// Revive a selected orphaned session by re-launching its CLI with stored
     /// args in its stored workdir.
     pub(crate) fn revive_selected_orphaned_session(&mut self) {
-        let Some(AgentEntry::Orphaned(idx)) = self.selected_agent() else {
-            return;
+        let idx = match self.selected_agent() {
+            Some(AgentEntry::Orphaned(idx)) => *idx,
+            _ => return,
         };
-        let idx = *idx;
         let Some(session) = self.orphaned_sessions.get(idx).cloned() else {
+            self.reindex_sessions();
+            self.sync_selection_after_session_mutation();
+            self.reset_focus_after_session_mutation();
             return;
         };
 
@@ -255,6 +219,7 @@ impl App {
 
         // Remove from orphaned list first.
         self.orphaned_sessions.remove(idx);
+        self.reindex_sessions();
         self.resume_interactive_session(
             &session,
             &canopy_config,
@@ -267,10 +232,16 @@ impl App {
 
     /// Dismiss (remove) a selected orphaned session without reviving it.
     pub(crate) fn dismiss_selected_orphaned_session(&mut self) {
-        let Some(AgentEntry::Orphaned(idx)) = self.selected_agent() else {
-            return;
+        let idx = match self.selected_agent() {
+            Some(AgentEntry::Orphaned(idx)) => *idx,
+            _ => return,
         };
-        let idx = *idx;
+        if self.orphaned_sessions.get(idx).is_none() {
+            self.reindex_sessions();
+            self.sync_selection_after_session_mutation();
+            self.reset_focus_after_session_mutation();
+            return;
+        }
         self.orphaned_sessions.remove(idx);
         self.finish_session_mutation();
     }

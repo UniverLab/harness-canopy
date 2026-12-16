@@ -1,4 +1,4 @@
-use super::ensemble_member_settle::{RoundRobinSettle, RoundRobinWalkCtx};
+use super::ensemble_member_settle::{member_at, RoundRobinSettle};
 use super::*;
 
 /// Invariant inputs of a single ensemble-member run, gathered once by
@@ -20,9 +20,17 @@ pub(crate) struct EnsembleMemberContext {
     /// CB82: the engine's shutdown flag — `drive_ensemble_member` is a static
     /// method with no `&GraphEngine`, so the flag travels in the context.
     pub(crate) shutdown: Arc<AtomicBool>,
+    /// Whether this member's ensemble holds commit rights (CM28): a
+    /// committing member never spawns on a malformed prebuilt message.
+    pub(crate) may_commit: bool,
     /// Mutex set this member run acquires ahead of every attempt: its node's
     /// own plus the ensemble's.
     pub(crate) mutex_resources: Vec<String>,
+    /// Read-only enforcement watch for this member run.
+    pub(crate) read_only_watch: Option<crate::graph_engine::read_only::ReadOnlyWatch>,
+    /// A read-only member running in a non-git workdir runs unenforced and
+    /// must report that in its output.
+    pub(crate) read_only_unenforced_non_git: bool,
 }
 
 /// Record one member's `node_started` event (CM46: one per member
@@ -74,16 +82,10 @@ async fn settle_ensemble_member_attempt(
     )
     .await?;
     let settled_session_id = run.session_id.clone();
-    let final_execution = if matches!(
+    let mut final_execution = if matches!(
         run.status,
         GraphRunStatus::Running | GraphRunStatus::Waiting
     ) {
-        let _ = ctx.db.update_graph_run_result(
-            member_run_id,
-            execution.status,
-            Some(&execution.output),
-            Some(chrono::Utc::now()),
-        );
         execution
     } else {
         // A self-reported member keeps its own output; carry the
@@ -100,6 +102,31 @@ async fn settle_ensemble_member_attempt(
             summary: execution.summary,
         }
     };
+    final_execution = crate::graph_engine::read_only::apply_to_execution(
+        &ctx.node,
+        &format!("Node '{}'", ctx.node.name),
+        &ctx.workdir,
+        ctx.read_only_watch.as_ref(),
+        ctx.read_only_unenforced_non_git,
+        final_execution,
+    )
+    .await?;
+    // Persist when this drive still owns the row, or when read-only
+    // enforcement produced a violation/unforced annotation that must be
+    // reflected on the run record.
+    if matches!(
+        run.status,
+        GraphRunStatus::Running | GraphRunStatus::Waiting
+    ) || final_execution.status == GraphRunStatus::Fail && ctx.read_only_watch.is_some()
+        || ctx.read_only_unenforced_non_git
+    {
+        let _ = ctx.db.update_graph_run_result(
+            member_run_id,
+            final_execution.status,
+            Some(&final_execution.output),
+            Some(chrono::Utc::now()),
+        );
+    }
     Ok((final_execution, member_had_no_verdict, settled_session_id))
 }
 
@@ -120,6 +147,8 @@ impl GraphEngine {
         initial_resume_candidate: Option<String>,
         resumable_sessions: &mut HashMap<String, String>,
         ensemble_mutex: &[String],
+        may_commit: bool,
+        read_only_enforced: bool,
     ) -> Result<(NodeExecution, bool)> {
         let bound_minutes = member_timeout_minutes
             .map(|minutes| minutes.max(0) as u64)
@@ -157,6 +186,9 @@ impl GraphEngine {
 
         let member_run_id = run_id.clone();
         begin_ensemble_member_run(&self.db, lp, spec, node, workdir, &member_run_id);
+        let (read_only_watch, read_only_unenforced_non_git) =
+            crate::graph_engine::read_only::begin_for_run(read_only_enforced, node, workdir)
+                .await?;
         let ctx = EnsembleMemberContext {
             db: Arc::clone(&self.db),
             lp: lp.clone(),
@@ -171,7 +203,10 @@ impl GraphEngine {
             bound_minutes,
             member_timeout_minutes,
             shutdown: Arc::clone(&self.shutdown),
+            may_commit,
             mutex_resources,
+            read_only_watch,
+            read_only_unenforced_non_git,
         };
 
         let (result, member_had_no_verdict, settled_session_id) =
@@ -382,6 +417,11 @@ impl GraphEngine {
                     ),
                 ));
             }
+            if let Some(stop) =
+                self.ensemble_paused_stop(lp, &member.node_id, &ensemble.name, "cascade")?
+            {
+                return Ok(stop);
+            }
             let is_resume_start = offset == walk_start;
             let candidate = if is_resume_start {
                 initial_resume_candidate.clone()
@@ -404,6 +444,8 @@ impl GraphEngine {
                     candidate.clone(),
                     resumable_sessions,
                     &ensemble.mutex,
+                    details.ensemble.commit_rights,
+                    crate::graph_engine::read_only::member_is_read_only(details, &node),
                 )
                 .await?;
             let resumed_start_failed = cascade_is_resumed_start_failed(
@@ -423,32 +465,26 @@ impl GraphEngine {
                 let join_execution = cascade_winner_execution(
                     ensemble, details, member, &node, &execution, offset, walk_start,
                 );
-                let join_execution = apply_round_robin_commit_watch(
-                    join_execution,
-                    &commit_watch,
-                    workdir,
-                    format!("Ensemble '{}' (cascade member)", ensemble.name),
-                    &ensemble.join_node_id,
-                )
-                .await;
-                self.record_ensemble_join(&join_ctx, &join_execution)
-                    .await?;
-                return Ok(join_execution);
+                return self
+                    .finalize_cascade_join(
+                        &join_ctx,
+                        join_execution,
+                        &commit_watch,
+                        format!("Ensemble '{}' (cascade member)", ensemble.name),
+                    )
+                    .await;
             }
             log_cascade_fallthrough(&ensemble.id, &node, member, resumed_start_failed);
         }
         let execution =
             cascade_terminal_execution(ensemble, details, walk_start, saw_verdict, &tried_members);
-        let execution = apply_round_robin_commit_watch(
+        self.finalize_cascade_join(
+            &join_ctx,
             execution,
             &commit_watch,
-            workdir,
             format!("Ensemble '{}' (cascade)", ensemble.name),
-            &ensemble.join_node_id,
         )
-        .await;
-        self.record_ensemble_join(&join_ctx, &execution).await?;
-        Ok(execution)
+        .await
     }
 
     #[expect(clippy::too_many_arguments)]
@@ -492,7 +528,7 @@ impl GraphEngine {
         let mut skipped_unavailable = false;
         for offset in 0..setup.member_count {
             let current_index = (setup.start_index + offset).rem_euclid(setup.member_count);
-            let member = &details.members[current_index as usize];
+            let (current_index, member) = member_at(details, current_index)?;
             // CM48: an unavailable member is stepped over, not counted.
             if !setup.available_members.contains(member.node_id.as_str()) {
                 skipped_unavailable = true;
@@ -502,16 +538,22 @@ impl GraphEngine {
             // The rotation cursor is the member that actually ran, so a bounce
             // back into the ensemble continues past the roster's skips.
             if skipped_unavailable {
-                round_robin_pins.insert(ensemble.id.clone(), current_index);
+                round_robin_pins.insert(ensemble.id.clone(), current_index as i64);
             }
             // CB82: no further round-robin member starts during shutdown.
             if self.is_shutting_down() {
                 return Ok(self.shutdown_member_interruption(ensemble, member));
             }
+            if let Some(stop) =
+                self.ensemble_paused_stop(lp, &member.node_id, &ensemble.name, "round-robin")?
+            {
+                return Ok(stop);
+            }
             let node = ensemble_member_node(&setup.member_nodes, member)?;
-            let resume_candidate = (offset == 0)
-                .then(|| setup.initial_resume_candidate.clone())
-                .flatten();
+            let resume_candidate = setup
+                .initial_resume_candidate
+                .clone()
+                .filter(|_| offset == 0);
             let (execution, member_had_no_verdict) = self
                 .run_ensemble_member(
                     lp,
@@ -527,6 +569,8 @@ impl GraphEngine {
                     resume_candidate,
                     resumable_sessions,
                     &ensemble.mutex,
+                    details.ensemble.commit_rights,
+                    crate::graph_engine::read_only::member_is_read_only(details, &node),
                 )
                 .await?;
             if member_had_no_verdict {
@@ -549,48 +593,37 @@ impl GraphEngine {
                     execution,
                     members_ran,
                     skipped_unavailable,
-                    next_after_winner: (current_index + 1).rem_euclid(setup.member_count),
+                    next_after_winner: (current_index as i64 + 1).rem_euclid(setup.member_count),
                     next_index: setup.next_index,
                     commit_watch: &setup.commit_watch,
                     workdir,
                 })
                 .await;
         }
-        self.settle_round_robin_no_verdict(
-            &RoundRobinWalkCtx {
-                join_ctx: &join_ctx,
-                commit_watch: &setup.commit_watch,
-                workdir,
-                ensemble,
-            },
-            details,
-            &tried_no_verdict,
-            setup.next_index,
-        )
-        .await
+        self.settle_round_robin_walk(&join_ctx, &setup, details, workdir, &tried_no_verdict)
+            .await
     }
 
     pub(crate) fn resolve_round_robin_start(
         &self,
         details: &EnsembleDetails,
-        member_count: i64,
         round_robin_pins: &mut HashMap<String, i64>,
         resumable_sessions: &HashMap<String, String>,
     ) -> Result<(i64, Option<String>, i64)> {
         let ensemble = &details.ensemble;
         if !round_robin_pins.contains_key(&ensemble.id) {
-            return self.resolve_round_robin_first_visit(details, member_count, round_robin_pins);
+            return self.resolve_round_robin_first_visit(details, round_robin_pins);
         }
-        self.resolve_round_robin_bounce(details, member_count, round_robin_pins, resumable_sessions)
+        self.resolve_round_robin_bounce(details, round_robin_pins, resumable_sessions)
     }
 
     pub(crate) fn resolve_round_robin_first_visit(
         &self,
         details: &EnsembleDetails,
-        member_count: i64,
         round_robin_pins: &mut HashMap<String, i64>,
     ) -> Result<(i64, Option<String>, i64)> {
         let ensemble = &details.ensemble;
+        let member_count = details.members.len() as i64;
         let persisted_index = self
             .db
             .get_ensemble(&ensemble.id)
@@ -599,7 +632,8 @@ impl GraphEngine {
             .and_then(|e| e.round_robin_index)
             .or(ensemble.round_robin_index)
             .unwrap_or(0);
-        let start = persisted_index.rem_euclid(member_count);
+        let (start_index, _) = member_at(details, persisted_index)?;
+        let start = start_index as i64;
         let next = (start + 1).rem_euclid(member_count);
         self.db
             .update_ensemble_kind(&ensemble.id, None, Some(Some(next)))?;
@@ -610,14 +644,24 @@ impl GraphEngine {
     pub(crate) fn resolve_round_robin_bounce(
         &self,
         details: &EnsembleDetails,
-        member_count: i64,
         round_robin_pins: &mut HashMap<String, i64>,
         resumable_sessions: &HashMap<String, String>,
     ) -> Result<(i64, Option<String>, i64)> {
         let ensemble = &details.ensemble;
-        let pinned = round_robin_pins[&ensemble.id];
-        let pinned_node_id = details.members[pinned as usize].node_id.clone();
+        let member_count = details.members.len() as i64;
+        let raw = round_robin_pins[&ensemble.id];
+        let (reduced, member) = member_at(details, raw)?;
+        let pinned = reduced as i64;
+        if pinned != raw {
+            tracing::warn!(
+                "round-robin index {raw} out of range for ensemble '{}' ({} members); wrapped",
+                ensemble.name,
+                details.members.len()
+            );
+        }
+        let pinned_node_id = member.node_id.clone();
         if let Some(sid) = resumable_sessions.get(&pinned_node_id).cloned() {
+            round_robin_pins.insert(ensemble.id.clone(), pinned);
             return Ok((pinned, Some(sid), pinned));
         }
         let next = (pinned + 1).rem_euclid(member_count);

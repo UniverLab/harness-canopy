@@ -127,6 +127,110 @@ fn cb52_ensemble_fk_migration_rebuilds_entry_exit_to_restrict() {
     assert_eq!(remaining, 0);
 }
 
+/// CB52 on a database that carried the ensemble tables through the
+/// loop-to-graph rename: SQLite rewrote the FKs to the quoted form
+/// `REFERENCES "graph_nodes"(id)`, which the migration must match and
+/// replace exactly like the unquoted form — data preserved, idempotent,
+/// and afterwards a direct SQL delete of a referenced node fails.
+#[test]
+fn cb52_ensemble_fk_migration_rebuilds_quoted_entry_exit_to_restrict() {
+    let conn = rusqlite::Connection::open_in_memory().unwrap();
+    conn.execute_batch(
+        "PRAGMA foreign_keys = ON;
+         CREATE TABLE graphs (id TEXT PRIMARY KEY);
+         CREATE TABLE graph_specs (id TEXT PRIMARY KEY);
+         CREATE TABLE graph_nodes (id TEXT PRIMARY KEY);
+         CREATE TABLE ensembles (
+             id TEXT PRIMARY KEY,
+             spec_id TEXT REFERENCES graph_specs(id) ON DELETE CASCADE,
+             graph_id TEXT REFERENCES graphs(id) ON DELETE CASCADE,
+             name TEXT NOT NULL,
+             prompt_template TEXT NOT NULL,
+             join_node_id TEXT NOT NULL REFERENCES graph_nodes(id) ON DELETE CASCADE,
+             entry_from_node TEXT NOT NULL REFERENCES \"graph_nodes\"(id) ON DELETE CASCADE,
+             entry_condition TEXT NOT NULL,
+             min_pass INTEGER NOT NULL,
+             timeout_minutes INTEGER NOT NULL,
+             on_pass_to TEXT NOT NULL REFERENCES \"graph_nodes\"(id) ON DELETE CASCADE,
+             on_fail_to TEXT REFERENCES \"graph_nodes\"(id) ON DELETE SET NULL,
+             created_at INTEGER NOT NULL,
+             CHECK ((spec_id IS NULL) <> (graph_id IS NULL))
+         );
+         CREATE INDEX idx_ensembles_join_node ON ensembles(join_node_id);
+         INSERT INTO graphs VALUES ('g1');
+         INSERT INTO graph_nodes VALUES ('kickoff'), ('join1'), ('arbiter'), ('loner');
+         INSERT INTO ensembles VALUES ('ens1', NULL, 'g1', 'Ens', 'tmpl', 'join1', 'kickoff', 'always', 2, 30, 'arbiter', NULL, 0);",
+    )
+    .unwrap();
+
+    Database::migrate_cb52_ensemble_fk(&conn).unwrap();
+    // Idempotent: a second run is a no-op.
+    Database::migrate_cb52_ensemble_fk(&conn).unwrap();
+
+    let ddl: String = conn
+        .query_row(
+            "SELECT sql FROM sqlite_master WHERE type = 'table' AND name = 'ensembles'",
+            [],
+            |row| row.get(0),
+        )
+        .unwrap();
+    assert!(
+        ddl.contains("entry_from_node TEXT NOT NULL REFERENCES graph_nodes(id) ON DELETE RESTRICT"),
+        "{ddl}"
+    );
+    assert!(
+        ddl.contains("on_pass_to TEXT NOT NULL REFERENCES graph_nodes(id) ON DELETE RESTRICT"),
+        "{ddl}"
+    );
+    assert!(
+        ddl.contains("on_fail_to TEXT REFERENCES graph_nodes(id) ON DELETE RESTRICT"),
+        "{ddl}"
+    );
+    assert!(
+        !ddl.contains("\"graph_nodes\""),
+        "quoted references must be gone: {ddl}"
+    );
+    // The ensemble still owns its join: that cascade stays.
+    assert!(
+        ddl.contains("join_node_id TEXT NOT NULL REFERENCES graph_nodes(id) ON DELETE CASCADE"),
+        "{ddl}"
+    );
+
+    // Data survived the rebuild.
+    let entry: String = conn
+        .query_row(
+            "SELECT entry_from_node FROM ensembles WHERE id = 'ens1'",
+            [],
+            |row| row.get(0),
+        )
+        .unwrap();
+    assert_eq!(entry, "kickoff");
+
+    // RESTRICT now bites: deleting a referenced node fails instead of
+    // silently deleting the ensemble row.
+    assert!(conn
+        .execute("DELETE FROM graph_nodes WHERE id = 'kickoff'", [])
+        .is_err());
+    assert!(conn
+        .execute("DELETE FROM graph_nodes WHERE id = 'arbiter'", [])
+        .is_err());
+    let remaining: i64 = conn
+        .query_row(
+            "SELECT COUNT(*) FROM ensembles WHERE id = 'ens1'",
+            [],
+            |row| row.get(0),
+        )
+        .unwrap();
+    assert_eq!(remaining, 1);
+
+    // An unreferenced node still deletes fine.
+    assert_eq!(
+        conn.execute("DELETE FROM graph_nodes WHERE id = 'loner'", [])
+            .unwrap(),
+        1
+    );
+}
+
 // RETIRED-SCHEMA-NAME-BEGIN (CC3 loop → graph migration: the old names below
 // are the pre-migration schema this test simulates, so they are exempt from
 // the retired-vocabulary guard by design)
@@ -412,37 +516,6 @@ fn scheduled_prompts_for_closed_session_are_dropped_on_missing_target_restore() 
         .is_empty());
 }
 
-// ── Sync message lifecycle ───────────────────────────────────────
-
-#[test]
-fn test_list_sync_messages_returns_chronological_order() {
-    let db = test_db();
-    db.insert_sync_message(
-        "/tmp/project",
-        "agent-a",
-        "copilot",
-        MessageKind::Info,
-        "one",
-        None,
-    )
-    .unwrap();
-    db.insert_sync_message(
-        "/tmp/project",
-        "agent-b",
-        "claude",
-        MessageKind::Query,
-        "two",
-        None,
-    )
-    .unwrap();
-
-    let messages = db.list_sync_messages("/tmp/project", 10).unwrap();
-
-    assert_eq!(messages.len(), 2);
-    assert_eq!(messages[0].message, "one");
-    assert_eq!(messages[1].message, "two");
-}
-
 #[test]
 fn test_list_active_sync_agent_ids_includes_live_sessions_and_running_background_agents() {
     let db = test_db();
@@ -482,84 +555,6 @@ fn test_list_active_sync_agent_ids_includes_live_sessions_and_running_background
         ids,
         vec!["bg-1".to_string(), "ix-1".to_string(), "term-1".to_string()]
     );
-}
-
-#[test]
-fn test_sync_message_payload_roundtrip() {
-    let db = test_db();
-    let payload = serde_json::to_string(&IntentPayload {
-        mission: "Refactor auth".to_string(),
-        impact: MissionImpact::High,
-        description: "touching login flow".to_string(),
-    })
-    .unwrap();
-    db.insert_sync_message(
-        "/tmp/project",
-        "agent-a",
-        "copilot",
-        MessageKind::Intent,
-        "copilot: Refactor auth",
-        Some(&payload),
-    )
-    .unwrap();
-    let status_payload = serde_json::to_string(&StatusPayload {
-        status: WorkspaceStatus::Testing,
-        message: "running smoke tests".to_string(),
-    })
-    .unwrap();
-    db.insert_sync_message(
-        "/tmp/project",
-        "agent-a",
-        "copilot",
-        MessageKind::Status,
-        "running smoke tests",
-        Some(&status_payload),
-    )
-    .unwrap();
-
-    let messages = db.list_sync_messages("/tmp/project", 10).unwrap();
-
-    assert_eq!(messages[0].kind, MessageKind::Intent);
-    assert_eq!(messages[1].kind, MessageKind::Status);
-    assert!(messages[0]
-        .payload
-        .as_deref()
-        .unwrap_or_default()
-        .contains("Refactor auth"));
-    assert!(messages[1]
-        .payload
-        .as_deref()
-        .unwrap_or_default()
-        .contains("testing"));
-}
-
-#[test]
-fn test_recent_sync_messages_returns_global_order() {
-    let db = test_db();
-    db.insert_sync_message(
-        "/tmp/project-a",
-        "agent-a",
-        "copilot",
-        MessageKind::Info,
-        "one",
-        None,
-    )
-    .unwrap();
-    db.insert_sync_message(
-        "/tmp/project-b",
-        "agent-b",
-        "claude",
-        MessageKind::Info,
-        "two",
-        None,
-    )
-    .unwrap();
-
-    let messages = db.list_recent_sync_messages(10).unwrap();
-
-    assert_eq!(messages.len(), 2);
-    assert_eq!(messages[0].message, "one");
-    assert_eq!(messages[1].message, "two");
 }
 
 #[test]
@@ -1020,9 +1015,7 @@ fn graph_migration_adds_graph_id_and_is_idempotent_across_reopen() {
     // (SQLite can't relax NOT NULL via ALTER TABLE ADD COLUMN) without
     // losing the existing rows, and running it again on an already-migrated
     // database must be a no-op.
-    let tmp = NamedTempFile::new().expect("create temp file");
-    let path = tmp.path().to_path_buf();
-    std::mem::forget(tmp);
+    let path = crate::test_support::temp_db_path();
 
     {
         let conn = rusqlite::Connection::open(&path).expect("open raw legacy db");
@@ -1128,9 +1121,7 @@ fn graph_specs_migration_relaxes_graph_id_and_adds_workdir_and_is_idempotent() {
     // relax NOT NULL via ALTER TABLE ADD COLUMN) without losing existing
     // (graph-bound) rows, and running it again on an already-migrated
     // database must be a no-op.
-    let tmp = NamedTempFile::new().expect("create temp file");
-    let path = tmp.path().to_path_buf();
-    std::mem::forget(tmp);
+    let path = crate::test_support::temp_db_path();
 
     {
         let conn = rusqlite::Connection::open(&path).expect("open raw legacy db");
@@ -1188,6 +1179,7 @@ fn graph_specs_migration_relaxes_graph_id_and_adds_workdir_and_is_idempotent() {
 
     // The rebuilt table now supports standalone specs (no graph) too.
     db.insert_graph_spec(&GraphSpec {
+        intent: None,
         id: "standalone-spec".to_string(),
         graph_id: None,
         name: "Backlog item".to_string(),
@@ -1209,6 +1201,9 @@ fn graph_specs_migration_relaxes_graph_id_and_adds_workdir_and_is_idempotent() {
         spec_type: None,
         spec_scope: None,
         spec_code: None,
+        review_state: crate::domain::graphs::SpecReviewState::Approved,
+        review_findings: None,
+        created_by_session: None,
     })
     .unwrap();
     let standalone = db.get_graph_spec("standalone-spec").unwrap().unwrap();
@@ -1221,9 +1216,7 @@ fn graph_specs_migration_carries_spec_end_dirty_columns() {
     // Same pre-R3 legacy shape as the sibling migration test above, missing
     // every column CM29 adds — `spec_end_dirty`/`spec_end_dirty_paths` on
     // `graph_specs` and `allow_dirty_start` on `graphs`.
-    let tmp = NamedTempFile::new().expect("create temp file");
-    let path = tmp.path().to_path_buf();
-    std::mem::forget(tmp);
+    let path = crate::test_support::temp_db_path();
 
     {
         let conn = rusqlite::Connection::open(&path).expect("open raw legacy db");

@@ -6,9 +6,7 @@ use tempfile::tempdir;
 /// An app with a selected terminal session and a drawn layout: body 120,
 /// sync panel 30 wide at `x = 90`, pane inner `(88, 24)` (chrome 2).
 fn drag_app() -> App {
-    let tmp = tempfile::NamedTempFile::new().expect("create temp file");
-    let path = tmp.path().to_path_buf();
-    std::mem::forget(tmp);
+    let path = crate::test_support::temp_db_path();
     let db = Arc::new(Database::new(&path).expect("create test db"));
     let data_dir = tempdir().expect("create data dir");
     let mut app = App::new(
@@ -136,13 +134,13 @@ fn drag_does_not_resize_until_release() {
     assert!(handle_panel_border_drag(&mut app, &release(80, 5)));
     assert!(!app.activity_panel_dragging);
     // Body 120, user 40, chrome 2: the pane inner is 78. The warp-mode
-    // terminal keeps 3 rows for its input box.
+    // terminal keeps 1 row for its input box.
     assert_eq!(
         (
             app.terminal_agents[0].last_pty_cols,
             app.terminal_agents[0].last_pty_rows
         ),
-        (78, 21),
+        (78, 23),
         "release resizes the PTY once, to the dragged width"
     );
     app.terminal_agents[0].kill();
@@ -156,4 +154,88 @@ fn drag_is_ignored_while_a_remote_owns_the_size() {
     assert!(!app.activity_panel_dragging);
     assert!(app.activity_panel_user_width.is_none());
     app.terminal_agents[0].kill();
+}
+
+#[test]
+fn drag_release_saves_width_via_daemon_config_set() {
+    use crate::application::ports::StateRepository;
+    use crate::tui::mcp_client::test_support::spawn_fake_daemon;
+
+    let fake = spawn_fake_daemon(serde_json::json!({
+        "content": [{ "type": "text", "text": "{}" }],
+        "isError": false
+    }));
+    let mut app = drag_app();
+    app.db.set_state("port", &fake.port).unwrap();
+
+    assert!(handle_panel_border_drag(&mut app, &press(90, 5)));
+    assert!(handle_panel_border_drag(&mut app, &drag_to(80, 5)));
+    assert!(handle_panel_border_drag(&mut app, &release(80, 5)));
+
+    let calls = fake.recorded_calls();
+    assert_eq!(calls.len(), 1, "exactly one daemon call: {calls:?}");
+    assert_eq!(calls[0]["name"], "config");
+    assert_eq!(
+        calls[0]["arguments"],
+        serde_json::json!({ "action": "set", "key": "activity_panel_width", "value": "40" })
+    );
+    app.terminal_agents[0].kill();
+}
+
+#[test]
+fn drag_release_rpc_error_banner_names_the_error() {
+    use crate::application::ports::StateRepository;
+    use crate::tui::mcp_client::test_support::spawn_fake_daemon_rpc_error;
+
+    let fake = spawn_fake_daemon_rpc_error(-32602, "invalid type: integer 40, expected a string");
+    let mut app = drag_app();
+    app.db.set_state("port", &fake.port).unwrap();
+
+    assert!(handle_panel_border_drag(&mut app, &press(90, 5)));
+    assert!(handle_panel_border_drag(&mut app, &drag_to(80, 5)));
+    assert!(handle_panel_border_drag(&mut app, &release(80, 5)));
+
+    let banner = app
+        .graph_action_message
+        .as_ref()
+        .expect("an answered RPC error must set the banner");
+    assert!(banner.is_error);
+    assert!(
+        banner.text.contains("invalid type"),
+        "banner must name the real error: {}",
+        banner.text
+    );
+    assert!(
+        !banner.text.contains("unreachable"),
+        "an answered error must not say unreachable: {}",
+        banner.text
+    );
+    app.terminal_agents[0].kill();
+}
+
+#[test]
+fn drag_release_closed_port_banner_says_unreachable() {
+    use crate::application::ports::StateRepository;
+    use crate::tui::mcp_client::test_support::unused_port;
+
+    // `unused_port()` frees the port before returning it, so another test's
+    // fake daemon could rarely claim it first; retry with a fresh app then.
+    for _ in 0..5 {
+        let port = unused_port();
+        let mut app = drag_app();
+        app.db.set_state("port", &port).unwrap();
+
+        assert!(handle_panel_border_drag(&mut app, &press(90, 5)));
+        assert!(handle_panel_border_drag(&mut app, &drag_to(80, 5)));
+        assert!(handle_panel_border_drag(&mut app, &release(80, 5)));
+
+        let unreachable = app.graph_action_message.as_ref().is_some_and(|banner| {
+            banner.is_error && banner.text == "activity panel width not saved: daemon unreachable"
+        });
+        app.terminal_agents[0].kill();
+        if unreachable {
+            return;
+        }
+    }
+    panic!("closed port kept getting claimed by another test after 5 attempts");
 }

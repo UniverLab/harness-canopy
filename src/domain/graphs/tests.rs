@@ -8,6 +8,7 @@ use super::{
 
 fn graph_with_trigger(status: GraphStatus, trigger: Option<super::Trigger>) -> super::Graph {
     super::Graph {
+        trigger_prompt: None,
         archived: false,
         paused_by_reconciliation: false,
         allow_dirty_start: false,
@@ -27,6 +28,10 @@ fn graph_with_trigger(status: GraphStatus, trigger: Option<super::Trigger>) -> s
         active_run_queue_id: None,
         hooks: std::collections::BTreeMap::new(),
         require_spec_type: false,
+        spec_review_mode: Default::default(),
+        enabled: true,
+        enable_at: None,
+        expires_at: None,
     }
 }
 
@@ -58,5 +63,6 @@ fn route_edge(id: &str, from_node: &str, label: &str) -> GraphEdge {
     }
 }
 
+mod parallel_block_tests;
 mod part01_tests;
 mod part02_tests;

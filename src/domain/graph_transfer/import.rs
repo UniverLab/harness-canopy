@@ -210,7 +210,9 @@ pub(super) fn reject_duplicate_import_names(document: &GraphExportDocument) -> R
 }
 
 /// Allocate a fresh id per document node and build the name → id map the
-/// later phases resolve against; refuses an authorable `join` kind.
+/// later phases resolve against. Standalone `join` nodes are user-authored
+/// structured joins and import like any other node (validated as such);
+/// engine-managed ensemble quorums still arrive only via ensembles.
 pub(super) fn build_import_nodes<'a>(
     document: &'a GraphExportDocument,
     graph_id: &str,
@@ -220,10 +222,13 @@ pub(super) fn build_import_nodes<'a>(
     let mut nodes = Vec::with_capacity(document.nodes.len());
     for doc_node in &document.nodes {
         if doc_node.kind == GraphNodeKind::Join {
-            return Err(format!(
-                "Node '{}' has kind 'join', which is engine-managed and can only be created via an ensemble — it can never be authored directly.",
-                doc_node.name
-            ));
+            if let Err(e) = crate::domain::graphs::validate_structured_join_config(&doc_node.config)
+            {
+                return Err(format!(
+                    "Node '{}' has an invalid join config: {e}.",
+                    doc_node.name
+                ));
+            }
         }
         let id = uuid::Uuid::new_v4().to_string();
         name_to_id.insert(doc_node.name.as_str(), id.clone());
@@ -396,7 +401,7 @@ pub(super) fn parse_import_ensemble_kind(
         None => Ok(EnsembleKind::Parallel),
         Some(value) => EnsembleKind::from_str(value).ok_or_else(|| {
             format!(
-                "Ensemble '{}' has unknown kind '{value}'. Expected one of: parallel, cascade, round_robin.",
+                "Ensemble '{}' has unknown kind '{value}'. Expected one of: parallel, cascade, round_robin, random.",
                 doc_ensemble.name
             )
         }),
@@ -582,6 +587,7 @@ pub(super) fn import_ensemble_record(
             None
         },
         commit_rights: doc_ensemble.commit_rights,
+        read_only: doc_ensemble.read_only,
         mutex: doc_ensemble.mutex.clone(),
         created_at: now,
         // CM49: the crew reference travels by name. `crew_id` and the applied
@@ -603,6 +609,7 @@ pub(super) fn import_ensemble_record(
 pub(super) fn collect_import_terminals(
     all_nodes: &[GraphNode],
     edges: &[GraphEdge],
+    ensembles: &[EnsembleDetails],
 ) -> Result<Vec<String>, String> {
     let router_labels: Vec<Vec<String>> = all_nodes
         .iter()
@@ -631,7 +638,16 @@ pub(super) fn collect_import_terminals(
             condition: &e.condition,
         })
         .collect();
-    match validate_graph(&node_views, &edge_views) {
+    let quorum_views: Vec<EnsembleQuorumView> = ensembles
+        .iter()
+        .map(|details| EnsembleQuorumView {
+            ensemble_id: &details.ensemble.id,
+            ensemble_name: &details.ensemble.name,
+            join_node_id: &details.ensemble.join_node_id,
+            on_fail_to: details.ensemble.on_fail_to.as_deref(),
+        })
+        .collect();
+    match validate_graph_with_ensembles(&node_views, &edge_views, &quorum_views) {
         Ok(report) => Ok(report
             .terminals
             .into_iter()

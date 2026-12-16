@@ -383,9 +383,14 @@ async fn graph_add_node_from_a_node_document_carries_the_overrides() {
             description: None,
             workdir,
             trigger: None,
+            trigger_prompt: None,
             infra_node_id: None,
             allow_dirty_start: false,
             require_spec_type: false,
+            spec_review_mode: Default::default(),
+            enabled: true,
+            enable_at: None,
+            expires_at: None,
         }),
     )
     .await
@@ -442,9 +447,14 @@ async fn graph_add_node_from_a_node_document_without_harness_is_refused() {
             description: None,
             workdir,
             trigger: None,
+            trigger_prompt: None,
             infra_node_id: None,
             allow_dirty_start: false,
             require_spec_type: false,
+            spec_review_mode: Default::default(),
+            enabled: true,
+            enable_at: None,
+            expires_at: None,
         }),
     )
     .await
@@ -493,9 +503,14 @@ async fn graph_add_ensemble_from_ensemble_proposers() {
             description: None,
             workdir,
             trigger: None,
+            trigger_prompt: None,
             infra_node_id: None,
             allow_dirty_start: false,
             require_spec_type: false,
+            spec_review_mode: Default::default(),
+            enabled: true,
+            enable_at: None,
+            expires_at: None,
         }),
     )
     .await
@@ -549,6 +564,7 @@ async fn graph_add_ensemble_from_ensemble_proposers() {
         params_id(GraphAddEnsembleParams {
             mutex: None,
             commit_rights: None,
+            read_only: None,
             spec_id: None,
             graph_id: Some(graph_id.clone()),
             kind: None,
@@ -557,6 +573,7 @@ async fn graph_add_ensemble_from_ensemble_proposers() {
             node: Some("ensemble-proposers".to_string()),
             members: Some(members.clone()),
             condition: "always".to_string(),
+            route: None,
             from_node: kickoff_id,
             on_pass_to: downstream_id,
             on_fail_to: None,
@@ -600,6 +617,7 @@ async fn graph_add_ensemble_from_ensemble_proposers() {
         params_id(GraphAddEnsembleParams {
             mutex: None,
             commit_rights: None,
+            read_only: None,
             spec_id: None,
             graph_id: Some(graph_id),
             kind: None,
@@ -608,6 +626,7 @@ async fn graph_add_ensemble_from_ensemble_proposers() {
             node: Some("ensemble-proposers".to_string()),
             members: None,
             condition: "always".to_string(),
+            route: None,
             from_node: extract_id(&kickoff, "node_id"),
             on_pass_to: extract_id(&downstream, "node_id"),
             on_fail_to: None,
@@ -828,9 +847,14 @@ async fn node_install_as_installs_both_and_each_resolves_in_a_graph() {
             description: None,
             workdir,
             trigger: None,
+            trigger_prompt: None,
             infra_node_id: None,
             allow_dirty_start: false,
             require_spec_type: false,
+            spec_review_mode: Default::default(),
+            enabled: true,
+            enable_at: None,
+            expires_at: None,
         }),
     )
     .await

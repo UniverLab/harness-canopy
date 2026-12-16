@@ -196,6 +196,10 @@ fn graph_hook_event_as_str_roundtrip() {
         super::GraphHookEvent::OnSpecCompleted.as_str(),
         "on_spec_completed"
     );
+    assert_eq!(
+        super::GraphHookEvent::OnApprovalRequested.as_str(),
+        "on_approval_requested"
+    );
 }
 
 #[test]
@@ -216,6 +220,10 @@ fn graph_hook_event_from_str() {
         super::GraphHookEvent::from_str("on_spec_completed"),
         Some(super::GraphHookEvent::OnSpecCompleted)
     );
+    assert_eq!(
+        super::GraphHookEvent::from_str("on_approval_requested"),
+        Some(super::GraphHookEvent::OnApprovalRequested)
+    );
     assert_eq!(super::GraphHookEvent::from_str("invalid"), None);
 }
 
@@ -226,6 +234,7 @@ fn graph_hook_event_serde_roundtrip() {
         super::GraphHookEvent::OnFailed,
         super::GraphHookEvent::OnBlocked,
         super::GraphHookEvent::OnSpecCompleted,
+        super::GraphHookEvent::OnApprovalRequested,
     ];
     for event in events {
         let json = serde_json::to_string(&event).unwrap();

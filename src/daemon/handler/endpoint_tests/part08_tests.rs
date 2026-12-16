@@ -57,6 +57,7 @@ async fn graph_get_reports_infra_config_with_source() {
         "get",
         params_id(GraphGetParams {
             graph_id: lp.id.clone(),
+            ..Default::default()
         }),
     )
     .await
@@ -196,6 +197,7 @@ async fn graph_update_ensemble_shrink_below_min_pass_is_refused() {
         params_id(GraphAddEnsembleParams {
             mutex: None,
             commit_rights: None,
+            read_only: None,
             spec_id: Some(spec.id.clone()),
             graph_id: None,
             name: "Shrink Ensemble".to_string(),
@@ -205,6 +207,7 @@ async fn graph_update_ensemble_shrink_below_min_pass_is_refused() {
             node: None,
             from_node: entry,
             condition: "always".to_string(),
+            route: None,
             min_pass: Some(3),
             straggler_timeout_minutes: None,
             quorum_grace_minutes: None,
@@ -230,6 +233,7 @@ async fn graph_update_ensemble_shrink_below_min_pass_is_refused() {
         params_id(GraphUpdateEnsembleParams {
             mutex: None,
             commit_rights: None,
+            read_only: None,
             ensemble_id: ensemble_id.clone(),
             kind: None,
             prompt_template: None,
@@ -245,8 +249,10 @@ async fn graph_update_ensemble_shrink_below_min_pass_is_refused() {
             on_fail_to: None,
             from_node: None,
             condition: None,
+            route: None,
             add_entry_from: None,
             add_entry_condition: None,
+            add_entry_route: None,
             remove_entry_from: None,
 
             crew: None,
@@ -289,6 +295,7 @@ async fn graph_update_ensemble_raise_min_pass_above_count_is_refused() {
         params_id(GraphAddEnsembleParams {
             mutex: None,
             commit_rights: None,
+            read_only: None,
             spec_id: Some(spec.id.clone()),
             graph_id: None,
             name: "Raise Ensemble".to_string(),
@@ -298,6 +305,7 @@ async fn graph_update_ensemble_raise_min_pass_above_count_is_refused() {
             node: None,
             from_node: entry,
             condition: "always".to_string(),
+            route: None,
             min_pass: Some(2),
             straggler_timeout_minutes: None,
             quorum_grace_minutes: None,
@@ -323,6 +331,7 @@ async fn graph_update_ensemble_raise_min_pass_above_count_is_refused() {
         params_id(GraphUpdateEnsembleParams {
             mutex: None,
             commit_rights: None,
+            read_only: None,
             ensemble_id: ensemble_id.clone(),
             kind: None,
             prompt_template: None,
@@ -338,8 +347,10 @@ async fn graph_update_ensemble_raise_min_pass_above_count_is_refused() {
             on_fail_to: None,
             from_node: None,
             condition: None,
+            route: None,
             add_entry_from: None,
             add_entry_condition: None,
+            add_entry_route: None,
             remove_entry_from: None,
 
             crew: None,
@@ -382,6 +393,7 @@ async fn graph_update_ensemble_shrink_with_adjusted_min_pass_succeeds() {
         params_id(GraphAddEnsembleParams {
             mutex: None,
             commit_rights: None,
+            read_only: None,
             spec_id: Some(spec.id.clone()),
             graph_id: None,
             name: "Adjust Ensemble".to_string(),
@@ -391,6 +403,7 @@ async fn graph_update_ensemble_shrink_with_adjusted_min_pass_succeeds() {
             node: None,
             from_node: entry,
             condition: "always".to_string(),
+            route: None,
             min_pass: Some(2),
             straggler_timeout_minutes: None,
             quorum_grace_minutes: None,
@@ -416,6 +429,7 @@ async fn graph_update_ensemble_shrink_with_adjusted_min_pass_succeeds() {
         params_id(GraphUpdateEnsembleParams {
             mutex: None,
             commit_rights: None,
+            read_only: None,
             ensemble_id: ensemble_id.clone(),
             kind: None,
             prompt_template: None,
@@ -431,8 +445,10 @@ async fn graph_update_ensemble_shrink_with_adjusted_min_pass_succeeds() {
             on_fail_to: None,
             from_node: None,
             condition: None,
+            route: None,
             add_entry_from: None,
             add_entry_condition: None,
+            add_entry_route: None,
             remove_entry_from: None,
 
             crew: None,
@@ -472,6 +488,7 @@ async fn graph_preflight_reports_ensemble_with_invalid_min_pass() {
         params_id(GraphAddEnsembleParams {
             mutex: None,
             commit_rights: None,
+            read_only: None,
             spec_id: Some(spec.id.clone()),
             graph_id: None,
             name: "Stale Ensemble".to_string(),
@@ -481,6 +498,7 @@ async fn graph_preflight_reports_ensemble_with_invalid_min_pass() {
             node: None,
             from_node: entry,
             condition: "always".to_string(),
+            route: None,
             min_pass: Some(2),
             straggler_timeout_minutes: None,
             quorum_grace_minutes: None,
@@ -720,6 +738,7 @@ async fn graph_preflight_warns_on_stale_loop_complete_node_in_ensemble_prompt() 
         params_id(GraphAddEnsembleParams {
             mutex: None,
             commit_rights: None,
+            read_only: None,
             spec_id: Some(spec.id.clone()),
             graph_id: None,
             name: "Stale Ensemble".to_string(),
@@ -729,6 +748,7 @@ async fn graph_preflight_warns_on_stale_loop_complete_node_in_ensemble_prompt() 
             node: None,
             from_node: entry,
             condition: "always".to_string(),
+            route: None,
             min_pass: Some(2),
             straggler_timeout_minutes: None,
             quorum_grace_minutes: None,
@@ -834,6 +854,7 @@ async fn graph_preflight_hook_warning_names_the_firing_event() {
 
             crew: None,
             spec_ids: None,
+            raw: None,
         }],
     );
     db.update_graph_hooks(&lp.id, &hooks).unwrap();
@@ -994,6 +1015,7 @@ async fn graph_update_ensemble_multi_source_entry_reaches_every_member() {
         "get",
         params_id(GraphGetParams {
             graph_id: lp.id.clone(),
+            ..Default::default()
         }),
     )
     .await
@@ -1248,6 +1270,7 @@ async fn graph_preflight_refuses_partial_multi_source_ensemble() {
         params_id(GraphAddEnsembleParams {
             mutex: None,
             commit_rights: None,
+            read_only: None,
             spec_id: Some(spec.id.clone()),
             graph_id: None,
             name: "Proposers".to_string(),
@@ -1257,6 +1280,7 @@ async fn graph_preflight_refuses_partial_multi_source_ensemble() {
             node: None,
             from_node: entry.clone(),
             condition: "always".to_string(),
+            route: None,
             min_pass: None,
             straggler_timeout_minutes: None,
             quorum_grace_minutes: None,

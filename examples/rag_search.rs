@@ -90,6 +90,8 @@ mod setup_module {
             #[serde(default)]
             pub instruction_file: Option<String>,
             #[serde(default)]
+            pub user_instruction_file: Option<String>,
+            #[serde(default)]
             pub instruction_precedence: Vec<String>,
             #[serde(default)]
             pub cli: Option<serde_json::Value>,
@@ -134,6 +136,19 @@ mod daemon {
         }
         pub fn terminate_process_group_async(_pid: i64, _grace: std::time::Duration) {}
         pub const KILL_GRACE: std::time::Duration = std::time::Duration::from_secs(0);
+        pub fn resolve_port_pid(_port: u16) -> Option<u32> {
+            None
+        }
+    }
+    pub mod pid_truth {
+        pub fn pid_file_is_live(
+            _data_dir: &std::path::Path,
+            _port: u16,
+            _alive: &dyn Fn(u32) -> bool,
+            _port_pid: &dyn Fn(u16) -> Option<u32>,
+        ) -> Option<u32> {
+            None
+        }
     }
 }
 
@@ -176,6 +191,25 @@ mod dynamic_skills {
 mod skills_module {
     pub fn find_skill_instructions(_skill_dir: &std::path::Path) -> Option<std::path::PathBuf> {
         None
+    }
+}
+
+// Stub for `db::session_target`'s session-kind tag: the example never
+// resolves a session target, so this only needs to typecheck.
+mod sessions {
+    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+    pub enum SessionKind {
+        Agent,
+        Terminal,
+    }
+}
+
+// Stub for the legacy STUN URL `domain::config_pin` pins for
+// already-configured installs: the example never pins a config, so this
+// only needs to typecheck (the value is `peer_ice::LEGACY_STUN_URL`).
+mod remote {
+    pub mod peer_ice {
+        pub const LEGACY_STUN_URL: &str = "stun:stun.l.google.com:19302";
     }
 }
 

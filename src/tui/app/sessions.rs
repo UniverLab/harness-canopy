@@ -39,9 +39,17 @@ impl App {
         rows: u16,
         current_boot_id: Option<&str>,
     ) {
+        // A dead stored Claude conversation id is forgotten before the
+        // relaunch (warned once, cleared from the row), exactly like the
+        // daemon's own resume: the spawn below then carries no dead id and
+        // the relaunch reopens Claude's conversation picker.
+        let forgotten =
+            crate::sessions::claude_conversation::forget_dead_claude_id(&self.db, session);
+        let session = forgotten.as_ref().unwrap_or(session);
         let cli = crate::domain::models::Cli::from_str(&session.cli);
         let cli_config = canopy_config.get_cli(cli.as_str());
-        let resume_args = build_resumed_session_args(
+        let resume_args = build_session_resume_args(
+            &session.cli,
             session.args.as_deref(),
             cli_config.and_then(|config| config.interactive_args.as_deref()),
             cli_config.and_then(|config| config.resume_args.as_deref()),
@@ -54,6 +62,15 @@ impl App {
         else {
             return;
         };
+        if forgotten.is_some() {
+            crate::sessions::claude_conversation::record_picked_conversation(
+                std::sync::Arc::clone(&self.db),
+                session.id.clone(),
+                agent.pid(),
+                None,
+                None,
+            );
+        }
         self.finalize_resumed_session(session, agent, current_boot_id);
     }
 
@@ -82,7 +99,6 @@ impl App {
                 &existing_ids,
                 None,
                 cli_config.and_then(|config| config.model_flag.as_deref()),
-                None,
                 session.harness_conversation_id.as_deref(),
                 true,
             )
@@ -170,6 +186,7 @@ impl App {
             ));
         }
         self.interactive_agents.push(agent);
+        self.reindex_sessions();
     }
 
     /// Reap bridge sidecar rows left `active` by a process that died without

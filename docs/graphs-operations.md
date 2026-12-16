@@ -50,7 +50,7 @@ table — the engine writes one row per event as the run happens:
 | Node | `node_started`, `node_finished` (payload: `verdict`, `platform`, `model`, `duration_s`) |
 | Mutex | `mutex_waiting` (payload: `resources`, `waiting_for`), `mutex_acquired` (payload: `resources`) |
 | Hooks | `hook_fired` (payload: `event`, `mode`, `ok`, `error`) |
-| Config | `config_changed` (a node, ensemble or hook edit made while the graph runs) |
+| Config | `config_changed` (a node, ensemble or hook edit made while the graph runs), `ensemble_changed` (payload: `old_kind`, `new_kind`, `old_crew`, `new_crew`) |
 | Notes | `note` (reserved for the CM47 spec-note mechanism; payload: `owner_name`, `chars`) |
 
 Read it from the CLI:
@@ -85,6 +85,103 @@ the TUI shows `pausing — waiting for <node>` instead of the running
 indicator. Requesting pause again while one is pending is a no-op answering
 `pause already pending`, and `continue`/`run` while one is pending cancels
 it — one `pause_cancelled` event, then the graph keeps running.
+Within a sequential (`cascade`, `round_robin`, or `random`) ensemble, a
+non-interrupting pause is also honored between member attempts once the graph
+is `paused`: an in-flight member is allowed to finish, but the next member is
+not started. Continue with `retry_current_node` to retry the ensemble.
+
+## Cron triggers and trigger prompts
+
+A cron expression is evaluated in the host's local timezone, not UTC:
+`30 8 * * 1-6` on a host in America/Bogota fires at 08:30 Bogota time,
+13:30 UTC. See [Cron trigger timezone](graphs-hooks-and-queues.md#cron-trigger-timezone).
+
+A graph with a cron trigger can run on its own on every tick with no
+specs bound: `graph_edit` `create`/`update` accept `trigger_prompt`
+alongside a cron `trigger`, and each tick launches the graph with the
+prompt as its idea (`{{spec_content}}` renders it). The prompt stands in
+for the idea everywhere: `graph_control` `run` (`canopy graph run`) on
+that graph needs no `idea` and no `queue_id` either. On a graph that
+also has bound, non-blank specs the prompt is ignored — those specs run
+as they always have.
+
+`trigger_prompt` is part of the trigger, not of the graph document:
+setting it on a manual or watch graph is refused (`set a cron trigger,
+or clear trigger_prompt`), and so is removing or changing the cron
+trigger of a graph that keeps one. `graph` `export` never carries it and
+`graph_edit` `import` never sets it. `graph` `get`/`list` report it as
+`trigger_prompt`. A tick never starts a second run while the previous
+one is still running — it logs `tick skipped: previous run still
+running` and moves on.
+
+The intended shape is check-then-agent: a `check` node whose exit code 0
+means "news found" routes `pass` to the `agent` node and has no `fail`
+edge, while any other outcome means "nothing to do". On a cron tick of a
+spec-less graph only, a `check` node that ends the run with no outgoing
+`fail` edge, no `fail` edge having routed earlier in that run and no
+agent having run, completes it as `completed` — with `graph_completed`
+payload `{"outcome": "idle"}` — instead of failing it: no failure hook
+fires and the attempt budget is untouched. A non-zero exit, a timeout
+and an unfillable `{{…}}` marker in the command all count as that quiet
+check failure. A tick run that reaches and runs its agent node records
+`{"outcome": "worked"}` when it then completes. Every other failure — a
+failing agent, a `fail` edge leading to a failing node, an infrastructure
+error, a check dead end after an agent already ran — fails exactly as
+before, as does the same graph run manually via `graph_control` (only a
+tick run can be idle).
+
+Copy-paste example over MCP (a per-minute inbox sweep; the check exits
+non-zero when there is nothing to do):
+
+```json
+{ "tool": "graph_edit", "action": "create",
+  "name": "inbox-sweep", "workdir": "/srv/inbox",
+  "trigger": { "kind": "cron", "schedule": "* * * * *" },
+  "trigger_prompt": "Fetch new messages and hand the new ones to the agent." }
+{ "tool": "graph_node", "action": "add",
+  "graph_id": "<graph_id>", "name": "sweep", "kind": "check",
+  "config": { "command": "fetch-new-messages", "success_condition": "exit_code_0" } }
+{ "tool": "graph_node", "action": "add",
+  "graph_id": "<graph_id>", "name": "worker", "kind": "agent",
+  "config": { "platform": "opencode", "prompt_template": "{{spec_content}}" } }
+{ "tool": "graph_edge", "action": "add",
+  "graph_id": "<graph_id>",
+  "from_node": "<sweep node id>", "to_node": "<worker node id>",
+  "condition": "pass" }
+```
+
+Each `graph_node` `add` answers with the new `node_id`; edge endpoints
+take a node id (or an unambiguous prefix), not a name. Note there is
+deliberately no `fail` edge out of `sweep`: that is what makes a quiet
+tick complete idle instead of failing the graph.
+
+## One-shot scheduled runs
+
+To run a graph once at a specific future time rather than on a repeating
+cron schedule, use `graph_control` `schedule_run` with `graph_id` and an
+RFC 3339 timestamp `at` (must be in the future). Optional parameters:
+`idea` or `queue_id` (mutually exclusive), `workdir`, and `on_miss`
+(`"skip"` by default, or `"run"`).
+
+`CronScheduler` wakes at the earliest `pending` `fire_at`. When `fire_at`
+is reached:
+
+- Within 60 seconds of `fire_at` (or with `on_miss: "run"`), the engine
+  launches the graph with the stored `idea`, `queue_id`, and `workdir`,
+  and marks the scheduled run `fired` (or `error` if the graph is
+  missing, blocked by status, or already has an in-flight run).
+- More than 60 seconds past `fire_at` (for example, while the daemon was
+  offline) with `on_miss: "skip"`, the entry is marked `missed` without
+  launching.
+
+Inspect, cancel, or manually launch scheduled runs with `graph_control`:
+
+- `list_scheduled_runs` (optional `graph_id`, `status`) — lists one-shot
+  scheduled runs ordered by `fire_at` ascending.
+- `cancel_scheduled_run` (`id`) — cancels a `pending` or `missed` entry
+  (refuses already `fired` entries).
+- `run_scheduled_run` (`id`) — launches a `missed` or `pending` entry
+  immediately and marks it `fired`.
 
 ## Tuning the engine
 
@@ -99,7 +196,7 @@ retry budgets and caps. Each keeps its default until you set it.
 | `graphs.infra_backoff_seconds` | 30 | Backoff between infra retries. |
 | `graphs.straggler_timeout_minutes` | 30 | Default timeout (1–480) for a **new** ensemble; existing ensembles keep theirs. |
 | `graphs.ensemble_max_members_parallel` | 8 (range 2–16) | Largest member count a `parallel` ensemble may have. Lowering it never edits an existing ensemble. |
-| `graphs.ensemble_max_members_sequential` | 16 (range 2–32) | Largest member count for a `cascade`/`round_robin` ensemble, and the largest crew. |
+| `graphs.ensemble_max_members_sequential` | 16 (range 2–32) | Largest member count for a `cascade`/`round_robin`/`random` ensemble, and the largest crew. |
 | `graphs.check_output_max_kib` | 64 (range 16–4096) | Check-output tail kept, in KiB. |
 | `graphs.verdict_grace_seconds` | 15 (range 0–300) | Seconds an agent has to exit after filing its verdict before canopy terminates it. 0 disables the shutdown. |
 | `graphs.catalogue_url` | `https://graphs.univerlab.org` | Base URL of the catalogue `canopy graph install` and `canopy node install` fetch from. |

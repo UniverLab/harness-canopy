@@ -60,21 +60,23 @@ thing to check before running an imported graph:
 `nodes_missing_platform` in the MCP response, or the same list
 printed by the CLI.
 
-An ensemble's `kind` is carried in the document for `cascade` and
-`round_robin`; export omits it for `parallel`, which is what an
+An ensemble's `kind` is carried in the document for `cascade`,
+`round_robin` and `random`; export omits it for `parallel`, which is what an
 absent `kind` means on import. Import refuses a `kind` value it does
 not know — naming the ensemble and the value — and refuses a document
 that carries any field it does not know how to restore, as part of
-its all-or-nothing contract. `format_version` 6 remains the newest
-accepted version (it also carries the bundled `prompt_presets`, below);
-1, 2, 3, 4 and 5 documents import unchanged (they carry
-fewer fields, never more).
+its all-or-nothing contract. `format_version` 7 remains the newest
+accepted version (it also carries the graph trigger lifecycle fields
+`enabled`, `enable_at` and `expires_at`); 1 through 6 documents
+import unchanged (they carry fewer fields, never more — a document
+without the fields imports with the trigger active and no schedules).
 
 A node's `prompt_preset` names a preset that must exist on the
-importing machine: a file `<canopy_dir>/prompts/<name>.md` (the same
-file the engine reads at spawn time) or one of the builtins (`implementer`,
-`reviewer`, `resilience`, which are seeded on daemon start and fall back
-to embedded constants). Since version 6 the document **bundles** every
+importing machine: a file `<canopy_dir>/prompts/<name>.md` or
+`<canopy_dir>/prompts/nodes/<name>.md` (the same files the engine reads
+at spawn time, literal path first) or one of the builtins (`implementer`,
+`reviewer`, `resilience`, which fall back to embedded constants when no
+file exists). Since version 6 the document **bundles** every
 custom preset its agent nodes reference — a `prompt_presets` array of
 `{"name", "content"}` entries carrying the full text, so a shared
 recipe arrives with everything its nodes need. On import, each bundled
@@ -88,7 +90,7 @@ preset and writing nothing — rather than importing a graph whose agent
 would silently run on an empty prompt:
 
 ```
-Unknown prompt preset(s): my-auditor, my-reviewer. Add file(s) under /home/you/.canopy/prompts or use a builtin (implementer, reviewer, resilience).
+Unknown prompt preset(s): my-auditor, my-reviewer. Add file(s) under /home/you/.canopy/prompts/nodes or use a builtin (implementer, reviewer, resilience).
 ```
 
 Ensemble members are not checked — a member
@@ -96,7 +98,11 @@ carries no preset of its own. Nothing else about prompt resolution
 changes: at spawn time an explicit `prompt_template` still wins, then
 `prompt_preset`, then the fallback template, and a blank
 `prompt_preset` names no preset and takes that fallback exactly as
-before.
+before. Layout: graph-node prompts live under
+`<canopy_dir>/prompts/nodes/`; a daemon start or `canopy setup` moves
+any `*.md` files still sitting directly under `prompts/` there (never
+overwriting an existing file). Interactive quick prompts live
+separately under `prompts/quick/` — see Ready prompts in [the TUI docs](tui.md).
 
 A [crew](graphs-ensembles.md#crews)-bound design travels by name, never by its members:
 `graph` `export` writes `crew: "<name>"` on a bound ensemble (with no
@@ -248,7 +254,7 @@ A node document is one shareable node:
 ```
 
 Its rules: `format_version` is `1`, `name` is a slug (`[a-z0-9-]{1,48}`),
-`kind` is a known authorable kind (`join` is engine-managed and refused),
+`kind` is a known authorable kind (a standalone `join` is a structured convergence node; only ensemble-owned quorum nodes stay engine-managed and never appear in `nodes`),
 the config holds only keys that kind reads, no `platform`, `model`, or
 `cli` key appears anywhere in the config (harnesses are chosen by the
 installer, never the author), and a bundled `preset` carries the same
@@ -257,7 +263,7 @@ name as the config's `prompt_preset` when both are present.
 On success the report carries `ok`, the kind, the name, the
 node/edge/ensemble counts, and the agent nodes that will still need a
 harness (`needs_harness`); a node document also carries `node_kind`
-(`agent`, `check`, `gate`, `router`) and reports one node, no edges and
+(`agent`, `check`, `gate`, `router`, `join`, `deliver`) and reports one node, no edges and
 no ensembles. On failure it carries every problem found — not only the
 first — each with a JSON path (`nodes[3].config.prompt_preset`) and a
 message. The CLI exits 0 on success and 1 on failure; `--json` prints

@@ -39,11 +39,13 @@ impl App {
         self.theme = crate::tui::ui::theme::Theme::resolve(&config.theme);
         self.temperature_unit = config.temperature_unit;
         self.panel_pinned = App::load_panel_pinned_face(&config.pinned_panel_face);
+        self.apply_file_activity_panel_width(config.activity_panel_width);
         // CT26: a registry refresh that flips `ctrl_c_exits` publishes a
         // revision; re-deriving here means the guard picks it up without a
         // restart, exactly like theme and the pinned face.
         self.ctrl_c_exits_clis = crate::tui::app::types::ctrl_c_exits_clis(&config);
         self.tui_settings = config.tui;
+        self.perf_logger.set_enabled(self.tui_settings.perf_log);
     }
 
     pub(crate) fn interpolate_system_info(&mut self) {
@@ -274,6 +276,7 @@ impl App {
 
     pub(crate) fn refresh_graphs(&mut self) -> Result<()> {
         self.graphs = self.db.list_graphs(None, false)?;
+        self.subagent_cards = self.db.list_subagent_runs_for_panel().unwrap_or_default();
         self.archived_graph_count = self.db.count_archived_graphs().unwrap_or(0) as usize;
         if self.graph_view_archived {
             self.archived_graphs = self.db.list_graphs(None, true)?;
@@ -311,6 +314,8 @@ impl App {
                 )
             } else if running {
                 "running".to_string()
+            } else if lp.status == GraphStatus::AwaitingApproval {
+                "awaiting approval".to_string()
             } else {
                 match last_run_at {
                     Some(at) => utils::relative_time_compact(&at),
@@ -328,6 +333,15 @@ impl App {
             let autorun_label = lp
                 .autorun_at
                 .map(|at| format!("resumes {}", utils::relative_time_until_compact(&at)));
+            let fields = if matches!(
+                lp.status,
+                GraphStatus::Running | GraphStatus::Pausing | GraphStatus::AwaitingApproval
+            ) || self.selected_graph_id.as_deref() == Some(lp.id.as_str())
+            {
+                super::graph_card_data::graph_card_fields(&self.db, lp)
+            } else {
+                super::graph_card_data::GraphCardFields::default()
+            };
             meta.insert(
                 lp.id.clone(),
                 GraphSidebarMeta {
@@ -335,6 +349,12 @@ impl App {
                     last_run_label,
                     blocked,
                     autorun_label,
+                    done: fields.node_done,
+                    total: fields.node_total,
+                    specs_done: fields.specs_done,
+                    specs_total: fields.specs_total,
+                    current_spec_code: fields.code,
+                    current_spec_intent: fields.intent,
                 },
             );
         }
@@ -403,6 +423,11 @@ impl App {
         let Some(selected_id) = self.selected_graph_id.clone() else {
             return;
         };
+        if selected_changed {
+            if let Some(state) = self.graph_live_cache.get(&selected_id).cloned() {
+                self.graph_live_state = Some(state);
+            }
+        }
         self.graph_details = self.db.get_graph_details(&selected_id).ok().flatten();
         if selected_changed {
             self.graph_selected_spec = self.default_graph_spec_index();
@@ -428,10 +453,19 @@ impl App {
     /// Assemble a fresh [`GraphLiveState`] snapshot for the currently selected
     /// graph. Zero cost when no graph is selected (no queries).
     pub(crate) fn refresh_graph_live_state(&mut self) {
-        self.graph_live_state = self
+        let Some(state) = self
             .graph_details
             .as_ref()
-            .and_then(|details| graph_live_state::assemble_graph_live_state(&self.db, details));
+            .and_then(|details| graph_live_state::assemble_graph_live_state(&self.db, details))
+        else {
+            return;
+        };
+        self.graph_live_cache
+            .insert(state.graph_id.clone(), state.clone());
+        if self.selected_graph_id.as_deref() != Some(state.graph_id.as_str()) {
+            return;
+        }
+        self.graph_live_state = Some(state);
 
         // A manually-highlighted node that no longer exists in the
         // (possibly just-advanced) effective graph falls back to
@@ -513,11 +547,12 @@ impl App {
     }
 
     pub(crate) fn auto_hide_sidebar(&mut self) {
-        let Ok((tw, _th)) = ratatui::crossterm::terminal::size() else {
+        let Ok((tw, th)) = ratatui::crossterm::terminal::size() else {
             return;
         };
 
         self.term_width = tw;
+        self.term_height = th;
         let should_hide =
             self.focus == Focus::Agent && self.selected_live_agent().is_some() && tw < 80;
         let should_show = tw >= 80 && !self.sidebar_visible;
@@ -734,15 +769,13 @@ mod tests {
     use crate::db::Database;
     use crate::tui::ui::theme::Theme;
     use std::sync::Arc;
-    use tempfile::{tempdir, NamedTempFile};
+    use tempfile::tempdir;
 
     /// A `settings_changed` revision for `theme` must swap the in-memory
     /// theme on the next poll, without a restart (CT31 hot apply).
     #[test]
     fn settings_changed_swaps_the_theme_next_frame() {
-        let tmp = NamedTempFile::new().unwrap();
-        let path = tmp.path().to_path_buf();
-        std::mem::forget(tmp);
+        let path = crate::test_support::temp_db_path();
         let db = Arc::new(Database::new(&path).unwrap());
         let data_dir = tempdir().unwrap();
         std::fs::write(data_dir.path().join("config.toml"), "theme = \"modern\"\n").unwrap();

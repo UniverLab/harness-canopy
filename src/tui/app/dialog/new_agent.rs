@@ -8,22 +8,14 @@ use crate::domain::models_db::{self, ModelCatalog, ModelEntry};
 use crate::tui::app::types::Focus;
 use crate::tui::ui::theme::Theme;
 
+pub(crate) mod create_state;
 pub(crate) mod dir_browser;
-pub(crate) mod mode_step;
+pub(crate) mod resume;
 
-/// Seed identity option for the agent creation dialog.
-#[derive(Clone, Debug)]
-pub enum SeedOption {
-    /// No seed identity — default behavior.
-    None,
-    /// Bind to an existing seed identity.
-    Seed { id: String, name: String },
-    /// Create a new seed via the Nursery graph.
-    PlantNewSeed,
-}
+pub(crate) use create_state::{CreateStep, CreateTab};
 
 /// Type of background_agent to create.
-#[derive(Clone, Copy, PartialEq, Eq)]
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum NewTaskType {
     Interactive,
     Terminal,
@@ -46,30 +38,36 @@ pub enum NewTaskMode {
     Resume,
 }
 
-/// Which screen of the new-session dialog is on show (CT34). The Mode step
-/// follows a confirmed Interactive create-mode form and asks New or Resume.
+/// Top-level mode of the unified Ctrl+N launch dialog.
+///
+/// Kept for the background-agent edit dialog and for callers that open the
+/// create dialog with a preselected mode; the create flow itself is driven
+/// by [`CreateTab`] and [`CreateStep`].
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
-pub enum DialogStep {
-    /// The form: type, harness, identity, directory and the rest.
-    Form,
-    /// The New session / Resume a session choice after the form.
-    Mode,
+pub enum LaunchMode {
+    NewAgent,
+    ResumeSession,
+    Terminal,
 }
 
-/// State for the "new agent" dialog.
+/// State for the unified "new session" launch dialog.
 pub struct NewAgentDialog {
     /// When `Some(id)`, the dialog is in edit mode for an existing agent.
     pub edit_id: Option<String>,
     pub task_type: NewTaskType,
     pub task_mode: NewTaskMode,
-    /// Which step of the dialog flow is showing.
-    pub step: DialogStep,
-    /// Selection on the Mode step: 0 = New session, 1 = Resume a session.
-    pub mode_index: usize,
-    /// Resumable sessions the Mode step's Resume row offers, filtered to the
-    /// harness and directory chosen on the form (no dedupe — every matching
-    /// session stays listable).
+    /// Resumable sessions offered for the active harness and directory
+    /// (filtered from `resume_sessions`, no dedupe on missing IDs — every
+    /// matching session stays listable).
     pub mode_candidates: Vec<crate::db::session::InteractiveSession>,
+    /// Raw list of resumable DB sessions loaded when the dialog opens.
+    pub resume_sessions: Vec<crate::db::session::InteractiveSession>,
+    /// Conversation UUIDs currently claimed by active live Canopy sessions.
+    pub resume_live_claimed: std::collections::HashSet<String>,
+    /// Optional override / default Antigravity data dir for disk conversations.
+    pub resume_agy_dir: Option<std::path::PathBuf>,
+    /// `(cli_slug, working_dir)` for which `session_list_cmd` was already run.
+    pub cli_sessions_loaded_for: Option<(String, String)>,
     pub background_trigger: BackgroundTrigger,
     pub cli_index: usize,
     pub available_clis: Vec<Cli>,
@@ -123,6 +121,14 @@ pub struct NewAgentDialog {
     /// The canopy session resolved via the picker, or set directly when
     /// exactly one resumable session existed. Its `cli` is the harness.
     pub selected_resume_session: Option<crate::tui::app::session_resume::ResumableSession>,
+    /// Hub-style pill tab of the Ctrl+N create dialog (`Agent` | `Terminal`).
+    /// Editing background agents (`is_edit_mode()`) never reads this.
+    pub tab: CreateTab,
+    /// Step of the `Agent`-tab launch flow.
+    pub step: CreateStep,
+    /// Selected row of the `ResumeChoice` step: `0` is `+ Start new session`,
+    /// `1..=N` are the filtered `mode_candidates`.
+    pub resume_choice_index: usize,
     /// Whether to launch the agent in yolo (autonomous) mode.
     pub yolo_mode: bool,
     /// Whether to launch in a sandbox (git worktree with instruction file).
@@ -135,20 +141,40 @@ pub struct NewAgentDialog {
     /// Live session names offered as `send_to_session` targets, populated when
     /// the dialog opens from the app's interactive session list.
     pub send_target_names: Vec<String>,
-    /// Index into `seed_options` for the selected seed identity.
-    pub seed_index: usize,
-    /// Available seed identity options.
-    pub seed_options: Vec<SeedOption>,
 }
 
 impl NewAgentDialog {
     pub fn new(start_dir: Option<&str>) -> Self {
-        let (available, configs) = available_clis_for_catalog();
-        let cwd = start_dir.map(|s| s.to_string()).unwrap_or_else(|| {
-            std::env::current_dir()
-                .map(|p| p.to_string_lossy().to_string())
-                .unwrap_or_default()
-        });
+        Self::new_with_usage(start_dir, &crate::domain::usage_stats::CliUsage::default())
+    }
+
+    /// Construct the Ctrl+N dialog preselecting `usage.last_launch` preferences
+    /// and ordering harnesses deterministically via `usage.ordered_clis`.
+    pub fn new_with_usage(
+        start_dir: Option<&str>,
+        usage: &crate::domain::usage_stats::CliUsage,
+    ) -> Self {
+        let (available, configs) = available_clis_for_catalog_with_usage(usage);
+        let cwd = start_dir
+            .map(str::to_string)
+            .or_else(|| {
+                usage
+                    .last_launch
+                    .workdir
+                    .as_deref()
+                    .filter(|s| !s.trim().is_empty())
+                    .map(str::to_string)
+            })
+            .unwrap_or_else(|| {
+                std::env::current_dir()
+                    .map(|p| p.to_string_lossy().to_string())
+                    .unwrap_or_default()
+            });
+        let (task_type, task_mode) = match usage.last_launch.kind.as_deref() {
+            Some("terminal") => (NewTaskType::Terminal, NewTaskMode::Interactive),
+            Some("resume") => (NewTaskType::Interactive, NewTaskMode::Resume),
+            _ => (NewTaskType::Interactive, NewTaskMode::Interactive),
+        };
         let catalog_ttl = dirs::home_dir()
             .map(|home| {
                 crate::domain::canopy_config::CanopyConfig::load(&home.join(".canopy"))
@@ -157,14 +183,21 @@ impl NewAgentDialog {
             })
             .unwrap_or(models_db::DEFAULT_CATALOG_TTL);
         let catalog = models_db::load_catalog_nonblocking(catalog_ttl);
-        let seed_options = load_seed_options();
         let mut dialog = Self {
             edit_id: None,
-            task_type: NewTaskType::Interactive,
-            task_mode: NewTaskMode::Interactive,
-            step: DialogStep::Form,
-            mode_index: 0,
+            task_type,
+            task_mode,
+            tab: match task_type {
+                NewTaskType::Terminal => CreateTab::Terminal,
+                _ => CreateTab::Agent,
+            },
+            step: CreateStep::Configure,
+            resume_choice_index: 0,
             mode_candidates: Vec::new(),
+            resume_sessions: Vec::new(),
+            resume_live_claimed: std::collections::HashSet::new(),
+            resume_agy_dir: None,
+            cli_sessions_loaded_for: None,
             background_trigger: BackgroundTrigger::Cron,
             cli_index: 0,
             available_clis: available,
@@ -179,7 +212,7 @@ impl NewAgentDialog {
             watch_events: vec!["create".to_string(), "modify".to_string()],
             available_shells: detect_available_shells(),
             shell_index: 0,
-            field: 1,
+            field: 0,
             dir_entries: Vec::new(),
             dir_selected: 0,
             dir_scroll: 0,
@@ -200,13 +233,12 @@ impl NewAgentDialog {
             session_resume_picker: None,
             selected_resume_session: None,
             yolo_mode: false,
-            sandbox_mode: false,
+            sandbox_mode: usage.last_launch.sandbox,
             background_action: super::background_action::BackgroundAction::Headless,
             send_target_idx: 0,
             send_target_names: Vec::new(),
-            seed_index: 0,
-            seed_options,
         };
+        dialog.yolo_mode = usage.last_launch.yolo && dialog.selected_yolo_flag().is_some();
         dialog.refresh_dir_entries();
         dialog.refresh_model_suggestions();
         dialog
@@ -220,26 +252,9 @@ impl NewAgentDialog {
             .unwrap_or("bash")
     }
 
-    pub fn selected_seed_id(&self) -> Option<&str> {
-        match self.seed_options.get(self.seed_index) {
-            Some(SeedOption::Seed { id, .. }) => Some(id),
-            _ => None,
-        }
-    }
-
-    /// Returns true if the user selected "Plant New Seed".
-    pub fn is_planting_new_seed(&self) -> bool {
-        matches!(
-            self.seed_options.get(self.seed_index),
-            Some(SeedOption::PlantNewSeed)
-        )
-    }
-
-    fn load_available_clis() -> (Vec<Cli>, Vec<Option<crate::domain::cli_config::CliConfig>>) {
-        let usage = dirs::home_dir()
-            .map(|h| crate::domain::usage_stats::CliUsage::load(&h.join(".canopy")))
-            .unwrap_or_default();
-
+    fn load_available_clis_with_usage(
+        usage: &crate::domain::usage_stats::CliUsage,
+    ) -> (Vec<Cli>, Vec<Option<crate::domain::cli_config::CliConfig>>) {
         // Try configured CLIs first; fall back to auto-detected ones.
         let pairs = Self::configured_cli_pairs().unwrap_or_else(|| {
             Cli::detect_available()
@@ -247,7 +262,7 @@ impl NewAgentDialog {
                 .map(|cli| (cli, None))
                 .collect()
         });
-        Self::sort_clis_by_usage(pairs, &usage)
+        Self::sort_clis_by_usage(pairs, usage)
     }
 
     fn configured_cli_pairs() -> Option<Vec<(Cli, Option<crate::domain::cli_config::CliConfig>)>> {
@@ -272,17 +287,21 @@ impl NewAgentDialog {
         }
     }
 
-    /// Sort CLI-config pairs by usage count descending (most-used first).
+    /// Sort CLI-config pairs deterministically using [`CliUsage::ordered_clis`].
     fn sort_clis_by_usage(
         mut pairs: Vec<(Cli, Option<crate::domain::cli_config::CliConfig>)>,
         usage: &crate::domain::usage_stats::CliUsage,
     ) -> (Vec<Cli>, Vec<Option<crate::domain::cli_config::CliConfig>>) {
-        pairs.sort_by(|a, b| {
-            let count_a = usage.get(a.0.as_str());
-            let count_b = usage.get(b.0.as_str());
-            count_b.cmp(&count_a)
-        });
-        pairs.into_iter().unzip()
+        let cfg_slugs: Vec<String> = pairs.iter().map(|(c, _)| c.as_str().to_string()).collect();
+        let ordered = usage.ordered_clis(&cfg_slugs, chrono::Utc::now());
+        let mut sorted = Vec::with_capacity(pairs.len());
+        for slug in ordered {
+            if let Some(pos) = pairs.iter().position(|(c, _)| c.as_str() == slug) {
+                sorted.push(pairs.remove(pos));
+            }
+        }
+        sorted.extend(pairs);
+        sorted.into_iter().unzip()
     }
 
     pub fn selected_cli(&self) -> Cli {
@@ -327,6 +346,12 @@ impl NewAgentDialog {
             return inter;
         }
 
+        let is_antigravity =
+            self.selected_cli().as_str() == "antigravity" || config.name == "antigravity";
+        let fallback_resume_args = (!is_antigravity)
+            .then_some(config.resume_args.as_deref())
+            .flatten();
+
         // Session-specific resume: interactive_args + session_resume_cmd + id.
         // Takes precedence over the canopy-native picker below (decision 10):
         // it's a different, unrelated feature that keeps working as today.
@@ -343,10 +368,11 @@ impl NewAgentDialog {
         // command line the same way auto-resume does (decision 8), so its
         // original flags survive and resume args are never duplicated.
         if let Some(session) = self.selected_resume_session.as_ref() {
-            return crate::tui::app::session_resume::build_resumed_session_args(
+            return crate::tui::app::session_resume::build_session_resume_args(
+                &session.cli,
                 session.args.as_deref(),
                 inter.as_deref(),
-                config.resume_args.as_deref(),
+                fallback_resume_args,
                 config.session_resume_cmd.as_deref(),
                 config.yolo_flag.as_deref(),
                 session.harness_conversation_id.as_deref(),
@@ -354,7 +380,8 @@ impl NewAgentDialog {
         }
 
         // Generic resume: interactive_args + resume_args (each optional).
-        match (inter, config.resume_args.clone()) {
+        // `antigravity` never falls back to blind global `--continue`.
+        match (inter, fallback_resume_args.map(str::to_string)) {
             (Some(i), Some(r)) => Some(format!("{i} {r}")),
             (Some(i), None) => Some(i),
             (None, Some(r)) => Some(r),
@@ -365,6 +392,16 @@ impl NewAgentDialog {
     /// Returns true when the current CLI has no dedicated resume_args configured.
     pub fn is_edit_mode(&self) -> bool {
         self.edit_id.is_some()
+    }
+
+    /// Returns true when the current CLI has a `session_resume_cmd` configured
+    /// so individual conversations can be resumed directly by recorded id.
+    pub fn has_session_resume_cmd(&self) -> bool {
+        self.cli_configs
+            .get(self.cli_index)
+            .and_then(|c| c.as_ref())
+            .and_then(|c| c.session_resume_cmd.as_deref())
+            .is_some_and(|cmd| !cmd.trim().is_empty())
     }
 
     /// Returns true when the current CLI has a dedicated session list command
@@ -465,14 +502,24 @@ impl NewAgentDialog {
     }
 
     pub fn set_cli_index(&mut self, idx: usize) {
-        if idx >= self.available_clis.len() {
+        if !self.apply_cli_index(idx) {
             return;
+        }
+        if self.launch_mode() == LaunchMode::ResumeSession {
+            self.refresh_resume_candidates(true);
+        }
+    }
+
+    fn apply_cli_index(&mut self, idx: usize) -> bool {
+        if idx >= self.available_clis.len() {
+            return false;
         }
         self.cli_index = idx;
         self.refresh_model_suggestions();
         if self.selected_yolo_flag().is_none() {
             self.yolo_mode = false;
         }
+        true
     }
 
     /// Apply a session chosen via the canopy-native resume picker (or the
@@ -491,7 +538,7 @@ impl NewAgentDialog {
             .iter()
             .position(|cli| cli.as_str() == session.cli)
         {
-            self.set_cli_index(idx);
+            self.apply_cli_index(idx);
         }
         self.working_dir = session.working_dir.clone();
         self.selected_resume_session = Some(session);
@@ -607,11 +654,20 @@ impl NewAgentDialog {
 }
 
 /// The New dialog's CLI list with configs, for the hub catalog: configured
-/// CLIs (or auto-detected ones), most-used first — with the same three
-/// fallback slugs the dialog shows when nothing is detected.
+/// CLIs (or auto-detected ones), ordered with `usage.toml` — with the same
+/// three fallback slugs the dialog shows when nothing is detected.
 pub(crate) fn available_clis_for_catalog(
 ) -> (Vec<Cli>, Vec<Option<crate::domain::cli_config::CliConfig>>) {
-    let (available, configs) = NewAgentDialog::load_available_clis();
+    let usage = dirs::home_dir()
+        .map(|h| crate::domain::usage_stats::CliUsage::load(&h.join(".canopy")))
+        .unwrap_or_default();
+    available_clis_for_catalog_with_usage(&usage)
+}
+
+pub(crate) fn available_clis_for_catalog_with_usage(
+    usage: &crate::domain::usage_stats::CliUsage,
+) -> (Vec<Cli>, Vec<Option<crate::domain::cli_config::CliConfig>>) {
+    let (available, configs) = NewAgentDialog::load_available_clis_with_usage(usage);
     if available.is_empty() {
         (
             vec![Cli::new("opencode"), Cli::new("kiro"), Cli::new("qwen")],
@@ -705,24 +761,6 @@ pub fn detect_available_shells() -> Vec<String> {
     }
 
     found
-}
-
-fn load_seed_options() -> Vec<SeedOption> {
-    let mut options = vec![SeedOption::None];
-    let seeds = crate::domain::seeds::list_seeds()
-        .unwrap_or_default()
-        .into_iter()
-        .filter_map(|id| {
-            crate::domain::seeds::load_seed(&id)
-                .ok()
-                .map(|identity| SeedOption::Seed {
-                    id,
-                    name: identity.name,
-                })
-        });
-    options.extend(seeds);
-    options.push(SeedOption::PlantNewSeed);
-    options
 }
 
 #[cfg(test)]

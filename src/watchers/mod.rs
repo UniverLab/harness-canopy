@@ -14,41 +14,35 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 use tokio::sync::Mutex;
 
-use crate::application::ports::AgentRepository;
+use crate::daemon::handler_run_exec::find_in_flight_run;
 use crate::db::Database;
-use crate::domain::graphs::Graph;
-use crate::domain::models::{Agent, Trigger, WatchEvent};
+use crate::domain::activity::{record, GraphEvent, GraphEventKind};
+use crate::domain::graphs::{Graph, GraphStatus};
+use crate::domain::models::{Trigger, WatchEvent};
 use crate::executor::Executor;
 use crate::graph_engine::GraphEngine;
 
 /// Manages all active file system watchers.
 pub struct WatcherEngine {
     db: Arc<Database>,
+    #[allow(dead_code)]
     executor: Arc<Executor>,
     /// Graph engine used to launch watch-triggered graphs.
     graph_engine: Arc<GraphEngine>,
-    /// Active notify watchers keyed by agent ID.
-    active: Arc<Mutex<HashMap<String, ActiveWatcher>>>,
-    /// Active notify watchers for graphs, keyed by graph ID.
+    /// Active notify watchers for graphs, keyed by graph ID. Backing
+    /// graphs of migrated watch agents are keyed by the agent id (the
+    /// backing graph id is the agent id), so the legacy per-agent map is
+    /// deleted: there is one watcher map.
     active_graphs: Arc<Mutex<HashMap<String, RecommendedWatcher>>>,
 }
 
-struct ActiveWatcher {
-    /// The notify watcher handle — dropping this stops the watcher.
-    _watcher: RecommendedWatcher,
-    #[allow(dead_code)]
-    agent: Agent,
-}
-
-/// What a watcher launches when its debounced event fires.
+/// What a watcher launches when its debounced event fires: the backing
+/// graph of a migrated watch agent. The legacy agent fire target
+/// (`FireTarget::Agent` / `fire_watch_agent`, which executed the CLI with
+/// event context) is deleted: watch agents fire through their backing
+/// graphs since the agent-to-graph migration.
 #[derive(Clone)]
 enum FireTarget {
-    Agent {
-        // Boxed: `Agent` is large relative to the graph variant, so keep the
-        // enum small (clippy::large_enum_variant).
-        agent: Box<Agent>,
-        executor: Arc<Executor>,
-    },
     Graph {
         graph_id: String,
         db: Arc<Database>,
@@ -59,19 +53,15 @@ enum FireTarget {
 impl FireTarget {
     fn id(&self) -> &str {
         match self {
-            FireTarget::Agent { agent, .. } => &agent.id,
             FireTarget::Graph { graph_id, .. } => graph_id,
         }
     }
 
-    /// Run the target. For agents this executes the CLI with event context;
-    /// for graphs it launches the graph fire-and-forget (skipping graphs
+    /// Run the target: launch the graph fire-and-forget (skipping graphs
     /// that are already running/paused so an event does not double-launch).
-    async fn fire(self, file_path: String, evt_str: String) {
+    /// Returns true iff the engine accepted the launch.
+    async fn fire(self, file_path: String, evt_str: String) -> bool {
         match self {
-            FireTarget::Agent { agent, executor } => {
-                fire_watch_agent(*agent, executor, file_path, evt_str).await;
-            }
             FireTarget::Graph {
                 graph_id,
                 db,
@@ -81,49 +71,125 @@ impl FireTarget {
     }
 }
 
-/// Execute a watch agent's CLI with the triggering event's context, logging
-/// (never propagating) execution failures.
-async fn fire_watch_agent(
-    agent: Agent,
-    executor: Arc<Executor>,
-    file_path: String,
-    evt_str: String,
+/// Record one skipped watch event in the graph's event log (`note` kind,
+/// readable through `graph events` with `kinds: ["note"]`). Never fails the
+/// caller: [`record`] only logs a warning on error.
+fn record_watch_skip(
+    db: &Database,
+    graph_id: &str,
+    graph_name: &str,
+    workdir: &str,
+    reason: &str,
+    evt_str: &str,
+    file_path: &str,
 ) {
-    tracing::info!(
-        "Watcher '{}' triggered: {} on {}",
-        agent.id,
-        evt_str,
-        file_path
+    record(
+        db,
+        GraphEvent {
+            graph_id,
+            graph_name,
+            workdir,
+            spec_id: None,
+            node_id: None,
+            run_id: None,
+            kind: GraphEventKind::Note,
+            message: format!("watch trigger skipped: {reason} ({evt_str} on {file_path})"),
+            payload: None,
+        },
     );
-    if let Err(e) = executor
-        .execute_agent_with_context(&agent, &file_path, &evt_str)
-        .await
-    {
-        tracing::error!("Watcher '{}' execution failed: {}", agent.id, e);
-    }
 }
 
 /// Launch a watch-triggered graph fire-and-forget, skipping graphs that are
-/// already running/paused so an event does not double-launch.
+/// disabled/expired or already running/paused so an event does not double-launch.
+/// Every skip writes one `note` event to the graph's event log and returns
+/// false; an accepted launch returns true. The checks run in order and the
+/// first that applies gives the reason.
 fn fire_watch_graph(
     graph_id: String,
     db: &Database,
     graph_engine: Arc<GraphEngine>,
     file_path: &str,
     evt_str: &str,
-) {
+) -> bool {
     match db.get_graph(&graph_id) {
-        Ok(Some(lp)) if lp.is_fireable() => {
-            launch_watch_graph(graph_engine, graph_id, evt_str, file_path);
+        Ok(Some(lp)) => {
+            let skip_reason: Option<String> = if !lp.enabled {
+                Some("graph is disabled".to_string())
+            } else if lp.is_expired() {
+                Some("graph trigger expired".to_string())
+            } else if matches!(lp.status, GraphStatus::Running) {
+                Some("graph is running".to_string())
+            } else if matches!(lp.status, GraphStatus::Pausing) {
+                Some("graph is pausing".to_string())
+            } else if matches!(lp.status, GraphStatus::Paused) {
+                Some("graph is paused".to_string())
+            } else if find_in_flight_run(db, &graph_id).ok().flatten().is_some() {
+                Some("a run is already in flight".to_string())
+            } else {
+                None
+            };
+            if let Some(reason) = skip_reason {
+                // Busy reuses the in-flight run lookup on the backing graph
+                // (`find_in_flight_run`): a busy graph records `Missed` and
+                // skips the event — running/waiting only, no stale threshold.
+                // `record_agent_backing_missed` re-checks the same predicate and
+                // records the skip against the backing agent.
+                let _ = db.record_agent_backing_missed(
+                    &graph_id,
+                    crate::domain::models::TriggerType::Watch,
+                );
+                trace_watch_graph_already_running(&graph_id);
+                record_watch_skip(
+                    db,
+                    &lp.id,
+                    &lp.name,
+                    &lp.workdir,
+                    &reason,
+                    evt_str,
+                    file_path,
+                );
+                false
+            } else {
+                launch_watch_graph(db, graph_engine, graph_id, evt_str, file_path);
+                true
+            }
         }
-        Ok(Some(_)) => trace_watch_graph_already_running(&graph_id),
-        Ok(None) => trace_watch_graph_missing(&graph_id),
-        Err(e) => trace_watch_graph_lookup_failed(&graph_id, &e),
+        Ok(None) => {
+            trace_watch_graph_missing(&graph_id);
+            record_watch_skip(
+                db,
+                &graph_id,
+                &graph_id,
+                "",
+                "graph no longer exists",
+                evt_str,
+                file_path,
+            );
+            false
+        }
+        Err(e) => {
+            trace_watch_graph_lookup_failed(&graph_id, &e);
+            record_watch_skip(
+                db,
+                &graph_id,
+                &graph_id,
+                "",
+                &format!("graph lookup failed: {e}"),
+                evt_str,
+                file_path,
+            );
+            false
+        }
     }
 }
 
-/// Log the trigger and launch a fireable watch-triggered graph in the background.
+/// Log the trigger and launch a fireable watch-triggered graph in the
+/// background, carrying the watch graph's `trigger_prompt` as the run's
+/// idea (a spec-less graph cannot launch on an empty idea) plus the
+/// triggering path/event for legacy `{{FILE_PATH}}`/`{{EVENT_TYPE}}`
+/// rendering and the watch block.
 fn launch_watch_graph(
+    db: &Database,
     graph_engine: Arc<GraphEngine>,
     graph_id: String,
     evt_str: &str,
@@ -135,7 +201,19 @@ fn launch_watch_graph(
         evt_str,
         file_path
     );
-    graph_engine.start_background(graph_id);
+    let idea = db
+        .get_graph(&graph_id)
+        .ok()
+        .flatten()
+        .and_then(|lp| lp.trigger_prompt)
+        .map(|prompt| prompt.trim().to_string())
+        .filter(|prompt| !prompt.is_empty());
+    graph_engine.start_background_watch_fire(
+        graph_id,
+        idea,
+        file_path.to_string(),
+        evt_str.to_string(),
+    );
 }
 
 /// Log that the watched graph exists but is not fireable right now.
@@ -169,32 +247,15 @@ impl WatcherEngine {
             db,
             executor,
             graph_engine,
-            active: Arc::new(Mutex::new(HashMap::new())),
             active_graphs: Arc::new(Mutex::new(HashMap::new())),
         }
     }
 
-    /// Load and start all enabled watch agents and watch-triggered graphs from
-    /// the database.
+    /// Load and start all enabled watch-triggered graphs from the database.
+    /// Watch agents fire through their backing graphs since the
+    /// agent-to-graph migration: the legacy agent watcher loader is deleted.
     pub async fn reload_from_db(&self) -> Result<()> {
-        self.reload_watch_agents().await?;
         self.reload_watch_graphs().await?;
-        Ok(())
-    }
-
-    /// Start every enabled watch agent registered in the database, logging
-    /// (never propagating) per-agent start failures.
-    async fn reload_watch_agents(&self) -> Result<()> {
-        let agents = self.db.list_watch_agents()?;
-        tracing::info!(
-            "Reloading {} enabled watch agents from database",
-            agents.len()
-        );
-        for agent in agents {
-            if let Err(e) = self.start_watcher(&agent).await {
-                tracing::error!("Failed to start watcher for agent '{}': {}", agent.id, e);
-            }
-        }
         Ok(())
     }
 
@@ -207,6 +268,9 @@ impl WatcherEngine {
             graphs.len()
         );
         for lp in graphs {
+            if !lp.enabled || lp.is_expired() {
+                continue;
+            }
             if let Err(e) = self.start_graph_watcher(&lp).await {
                 tracing::error!("Failed to start watcher for graph '{}': {}", lp.id, e);
             }
@@ -214,55 +278,12 @@ impl WatcherEngine {
         Ok(())
     }
 
-    /// Start watching for a specific agent configuration.
-    pub async fn start_watcher(&self, agent: &Agent) -> Result<()> {
-        let Trigger::Watch {
-            path,
-            events,
-            debounce_seconds,
-            recursive,
-        } = agent
-            .trigger
-            .as_ref()
-            .ok_or_else(|| anyhow::anyhow!("Agent '{}' has no Watch trigger", agent.id))?
-        else {
-            return Err(anyhow::anyhow!("Agent '{}' trigger is not Watch", agent.id));
-        };
-
-        let target = resolve_watch_target(path);
-        let mode = watch_mode(*recursive, target.file_filter.is_some());
-
-        let mut watcher = build_notify_watcher(
-            FireTarget::Agent {
-                agent: Box::new(agent.clone()),
-                executor: Arc::clone(&self.executor),
-            },
-            events.clone(),
-            *debounce_seconds,
-            target.file_filter.clone(),
-        )?;
-
-        log_watcher_start(&agent.id, path, &target, events, *recursive);
-
-        if !target.path.exists() {
-            log_missing_path(&agent.id, path, target.file_filter.is_some());
-        }
-
-        watcher.watch(&target.path, mode)?;
-
-        self.active.lock().await.insert(
-            agent.id.clone(),
-            ActiveWatcher {
-                _watcher: watcher,
-                agent: agent.clone(),
-            },
-        );
-        Ok(())
-    }
-
     /// Start watching for a watch-triggered graph. On a matching event the graph
     /// engine launches the graph (unless it is already running).
     pub async fn start_graph_watcher(&self, lp: &Graph) -> Result<()> {
+        if !lp.enabled || lp.is_expired() {
+            return Ok(());
+        }
         let Some(Trigger::Watch {
             path,
             events,
@@ -293,7 +314,23 @@ impl WatcherEngine {
             log_missing_path(&lp.id, path, target.file_filter.is_some());
         }
 
-        watcher.watch(&target.path, mode)?;
+        if let Err(e) = watcher.watch(&target.path, mode) {
+            record(
+                &self.db,
+                GraphEvent {
+                    graph_id: &lp.id,
+                    graph_name: &lp.name,
+                    workdir: &lp.workdir,
+                    spec_id: None,
+                    node_id: None,
+                    run_id: None,
+                    kind: GraphEventKind::Note,
+                    message: format!("watch trigger could not start: {e:#}"),
+                    payload: None,
+                },
+            );
+            return Err(e.into());
+        }
 
         self.active_graphs
             .lock()
@@ -302,12 +339,10 @@ impl WatcherEngine {
         Ok(())
     }
 
-    /// Stop a specific watcher by ID.
+    /// Stop a specific watcher by ID. Backing graphs of migrated watch
+    /// agents are keyed by the agent id, so this stops the graph watcher.
     pub async fn stop_watcher(&self, id: &str) -> Result<()> {
-        if self.active.lock().await.remove(id).is_some() {
-            tracing::info!("Stopped watcher '{}'", id);
-        }
-        Ok(())
+        self.stop_graph_watcher(id).await
     }
 
     /// Stop a graph watcher by graph ID.
@@ -318,27 +353,20 @@ impl WatcherEngine {
         Ok(())
     }
 
-    /// Stop all active watchers (agents and graphs).
+    /// Stop all active watchers.
     pub async fn stop_all(&self) {
-        let mut active = self.active.lock().await;
-        let count = active.len();
-        active.clear();
         let mut active_graphs = self.active_graphs.lock().await;
         let graph_count = active_graphs.len();
         active_graphs.clear();
-        tracing::info!(
-            "Stopped {} agent watchers and {} graph watchers",
-            count,
-            graph_count
-        );
+        tracing::info!("Stopped {} graph watchers", graph_count);
     }
 
     pub async fn active_count(&self) -> usize {
-        self.active.lock().await.len()
+        self.active_graphs.lock().await.len()
     }
 
     pub async fn is_active(&self, id: &str) -> bool {
-        self.active.lock().await.contains_key(id)
+        self.active_graphs.lock().await.contains_key(id)
     }
 }
 
@@ -350,10 +378,20 @@ impl WatcherEngine {
 /// watch the parent directory and filter by filename.
 fn resolve_watch_target(path: &str) -> WatchTarget {
     let buf = PathBuf::from(path);
+    let missing_parent_is_dir = buf.parent().map(|p| p.is_dir()).unwrap_or(false);
+    // A dot-file (leading `.`, no extension per `Path::extension`) that is
+    // missing but whose parent exists is a file target: watch the parent
+    // directory with the filename filter, as for paths with an extension.
+    let is_dotfile_target = !buf.exists()
+        && missing_parent_is_dir
+        && buf
+            .file_name()
+            .map(|f| f.to_string_lossy().starts_with('.'))
+            .unwrap_or(false)
+        && buf.extension().is_none();
     let is_file_target = buf.is_file()
-        || (!buf.exists()
-            && buf.extension().is_some()
-            && buf.parent().map(|p| p.is_dir()).unwrap_or(false));
+        || (!buf.exists() && buf.extension().is_some() && missing_parent_is_dir)
+        || is_dotfile_target;
 
     if is_file_target {
         let parent = buf.parent().unwrap_or(&buf).to_path_buf();
@@ -472,17 +510,41 @@ fn handle_notify_event(
     let evt_str = evt.to_string();
 
     rt.spawn(async move {
+        // The debounce window opens only for an accepted launch: an event
+        // inside the window is skipped with a `note` event and leaves the
+        // timestamp untouched, so skipped events never consume the window.
+        let (db, gid) = match &target {
+            FireTarget::Graph { graph_id, db, .. } => (db.clone(), graph_id.clone()),
+        };
         {
-            let mut lt = last_trigger.lock().await;
-            if lt
+            let inside = last_trigger
+                .lock()
+                .await
                 .map(|t| t.elapsed() < Duration::from_secs(debounce_secs))
-                .unwrap_or(false)
-            {
+                .unwrap_or(false);
+            if inside {
+                let reason = format!("debounce window ({debounce_secs} s)");
+                match db.get_graph(&gid) {
+                    Ok(Some(lp)) => record_watch_skip(
+                        &db,
+                        &lp.id,
+                        &lp.name,
+                        &lp.workdir,
+                        &reason,
+                        &evt_str,
+                        &file_path,
+                    ),
+                    _ => {
+                        record_watch_skip(&db, &gid, &gid, "", &reason, &evt_str, &file_path);
+                    }
+                }
                 return;
             }
-            *lt = Some(Instant::now());
         }
-        target.fire(file_path, evt_str).await;
+        let accepted = target.fire(file_path, evt_str).await;
+        if accepted {
+            *last_trigger.lock().await = Some(Instant::now());
+        }
     });
 }
 
@@ -529,306 +591,7 @@ fn log_missing_path(id: &str, path: &str, is_file_filter: bool) {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-    use crate::domain::models::WatchEvent;
+mod tests;
 
-    #[test]
-    fn resolve_watch_target_directory() {
-        let target = resolve_watch_target("/tmp");
-        assert_eq!(target.path, PathBuf::from("/tmp"));
-        assert!(target.file_filter.is_none());
-    }
-
-    #[test]
-    fn resolve_watch_target_nonexistent_file_with_parent() {
-        let target = resolve_watch_target("/tmp/nonexistent_file.txt");
-        assert_eq!(target.path, PathBuf::from("/tmp"));
-        assert_eq!(target.file_filter.as_deref(), Some("nonexistent_file.txt"));
-    }
-
-    #[test]
-    fn resolve_watch_target_nonexistent_path_no_extension() {
-        let target = resolve_watch_target("/tmp/some_dir");
-        assert_eq!(target.path, PathBuf::from("/tmp/some_dir"));
-        assert!(target.file_filter.is_none());
-    }
-
-    #[test]
-    fn resolve_watch_target_root_path() {
-        let target = resolve_watch_target("/");
-        assert_eq!(target.path, PathBuf::from("/"));
-        assert!(target.file_filter.is_none());
-    }
-
-    #[test]
-    fn watch_mode_recursive_no_filter() {
-        assert_eq!(watch_mode(true, false), RecursiveMode::Recursive);
-    }
-
-    #[test]
-    fn watch_mode_non_recursive_no_filter() {
-        assert_eq!(watch_mode(false, false), RecursiveMode::NonRecursive);
-    }
-
-    #[test]
-    fn watch_mode_recursive_with_filter_forces_non_recursive() {
-        assert_eq!(watch_mode(true, true), RecursiveMode::NonRecursive);
-    }
-
-    #[test]
-    fn watch_mode_non_recursive_with_filter() {
-        assert_eq!(watch_mode(false, true), RecursiveMode::NonRecursive);
-    }
-
-    #[test]
-    fn event_matches_exact_match() {
-        assert!(event_matches(WatchEvent::Create, &[WatchEvent::Create]));
-    }
-
-    #[test]
-    fn event_matches_no_match() {
-        assert!(!event_matches(WatchEvent::Create, &[WatchEvent::Delete]));
-    }
-
-    #[test]
-    fn event_matches_modify_matches_create_config() {
-        // When "create" is configured, "modify" events also match (notify
-        // reports modifies as creates on some platforms).
-        assert!(event_matches(WatchEvent::Modify, &[WatchEvent::Create]));
-    }
-
-    #[test]
-    fn event_matches_modify_does_not_match_only_delete() {
-        assert!(!event_matches(WatchEvent::Modify, &[WatchEvent::Delete]));
-    }
-
-    #[test]
-    fn event_matches_in_list() {
-        let configured = vec![WatchEvent::Create, WatchEvent::Delete];
-        assert!(event_matches(WatchEvent::Create, &configured));
-        assert!(event_matches(WatchEvent::Delete, &configured));
-        // Modify matches because Create is in the list (line 337)
-        assert!(event_matches(WatchEvent::Modify, &configured));
-    }
-
-    #[test]
-    fn event_matches_move_exact() {
-        assert!(event_matches(WatchEvent::Move, &[WatchEvent::Move]));
-    }
-
-    #[test]
-    fn event_matches_move_not_in_create_list() {
-        assert!(!event_matches(WatchEvent::Move, &[WatchEvent::Create]));
-    }
-
-    #[test]
-    fn map_event_kind_returns_create_for_create() {
-        let kind = notify::EventKind::Create(notify::event::CreateKind::File);
-        assert_eq!(map_event_kind(&kind, "test"), Some(WatchEvent::Create));
-    }
-
-    #[test]
-    fn map_event_kind_returns_modify_for_data_change() {
-        let kind = notify::EventKind::Modify(notify::event::ModifyKind::Data(
-            notify::event::DataChange::Any,
-        ));
-        assert_eq!(map_event_kind(&kind, "test"), Some(WatchEvent::Modify));
-    }
-
-    #[test]
-    fn map_event_kind_returns_move_for_rename() {
-        let kind = notify::EventKind::Modify(notify::event::ModifyKind::Name(
-            notify::event::RenameMode::Any,
-        ));
-        assert_eq!(map_event_kind(&kind, "test"), Some(WatchEvent::Move));
-    }
-
-    #[test]
-    fn map_event_kind_returns_delete_for_remove() {
-        let kind = notify::EventKind::Remove(notify::event::RemoveKind::File);
-        assert_eq!(map_event_kind(&kind, "test"), Some(WatchEvent::Delete));
-    }
-
-    #[test]
-    fn map_event_kind_returns_none_for_access() {
-        let kind = notify::EventKind::Access(notify::event::AccessKind::Read);
-        assert_eq!(map_event_kind(&kind, "test"), None);
-    }
-
-    #[test]
-    fn map_event_kind_returns_none_for_other() {
-        let kind = notify::EventKind::Any;
-        assert_eq!(map_event_kind(&kind, "test"), None);
-    }
-
-    // ── Additional edge cases ────────────────────────────────────
-
-    #[test]
-    fn resolve_watch_target_file_with_extension() {
-        let dir = tempfile::tempdir().unwrap();
-        let file_path = dir.path().join("test.txt");
-        std::fs::write(&file_path, "content").unwrap();
-        let target = resolve_watch_target(file_path.to_str().unwrap());
-        assert_eq!(target.path, dir.path());
-        assert_eq!(target.file_filter.as_deref(), Some("test.txt"));
-    }
-
-    #[test]
-    fn resolve_watch_target_nested_dir() {
-        let target = resolve_watch_target("/tmp/nested/dir");
-        assert_eq!(target.path, PathBuf::from("/tmp/nested/dir"));
-        assert!(target.file_filter.is_none());
-    }
-
-    #[test]
-    fn watch_mode_recursive_with_file_filter() {
-        assert_eq!(watch_mode(true, true), RecursiveMode::NonRecursive);
-    }
-
-    #[test]
-    fn event_matches_empty_config() {
-        assert!(!event_matches(WatchEvent::Create, &[]));
-    }
-
-    #[test]
-    fn event_matches_all_event_types() {
-        let all = vec![
-            WatchEvent::Create,
-            WatchEvent::Modify,
-            WatchEvent::Delete,
-            WatchEvent::Move,
-        ];
-        assert!(event_matches(WatchEvent::Create, &all));
-        assert!(event_matches(WatchEvent::Modify, &all));
-        assert!(event_matches(WatchEvent::Delete, &all));
-        assert!(event_matches(WatchEvent::Move, &all));
-    }
-
-    #[test]
-    fn event_matches_only_modify_config() {
-        assert!(event_matches(WatchEvent::Modify, &[WatchEvent::Modify]));
-        assert!(!event_matches(WatchEvent::Create, &[WatchEvent::Modify]));
-    }
-
-    #[test]
-    fn event_matches_move_not_in_create_list_v2() {
-        assert!(!event_matches(WatchEvent::Move, &[WatchEvent::Create]));
-    }
-
-    #[test]
-    fn map_event_kind_create_folder() {
-        let kind = notify::EventKind::Create(notify::event::CreateKind::Folder);
-        assert_eq!(map_event_kind(&kind, "test"), Some(WatchEvent::Create));
-    }
-
-    #[test]
-    fn map_event_kind_modify_metadata() {
-        let kind = notify::EventKind::Modify(notify::event::ModifyKind::Metadata(
-            notify::event::MetadataKind::Any,
-        ));
-        assert_eq!(map_event_kind(&kind, "test"), Some(WatchEvent::Modify));
-    }
-
-    #[test]
-    fn map_event_kind_remove_folder() {
-        let kind = notify::EventKind::Remove(notify::event::RemoveKind::Folder);
-        assert_eq!(map_event_kind(&kind, "test"), Some(WatchEvent::Delete));
-    }
-
-    #[test]
-    fn resolve_watch_target_path_with_trailing_slash() {
-        let target = resolve_watch_target("/tmp/");
-        assert_eq!(target.path, PathBuf::from("/tmp"));
-        assert!(target.file_filter.is_none());
-    }
-
-    #[test]
-    fn event_matches_create_also_matches_modify() {
-        assert!(event_matches(WatchEvent::Modify, &[WatchEvent::Create]));
-    }
-
-    #[test]
-    fn event_matches_delete_does_not_match_create() {
-        assert!(!event_matches(WatchEvent::Delete, &[WatchEvent::Create]));
-    }
-
-    #[test]
-    fn map_event_kind_modify_name_to() {
-        let kind = notify::EventKind::Modify(notify::event::ModifyKind::Name(
-            notify::event::RenameMode::To,
-        ));
-        assert_eq!(map_event_kind(&kind, "test"), Some(WatchEvent::Move));
-    }
-
-    #[test]
-    fn map_event_kind_modify_name_from() {
-        let kind = notify::EventKind::Modify(notify::event::ModifyKind::Name(
-            notify::event::RenameMode::From,
-        ));
-        assert_eq!(map_event_kind(&kind, "test"), Some(WatchEvent::Move));
-    }
-
-    /// The extracted graph arm must ignore an unknown graph id (warn only,
-    /// no panic, no launch) — previously reachable only via a live watcher.
-    #[tokio::test]
-    async fn fire_watch_graph_missing_graph_is_ignored() {
-        let dir = tempfile::tempdir().unwrap();
-        let db = Arc::new(Database::new(&dir.path().join("test.db")).unwrap());
-        let graph_engine = Arc::new(GraphEngine::new(
-            Arc::clone(&db),
-            Arc::new(crate::application::notification_service::DefaultNotificationService),
-        ));
-
-        fire_watch_graph(
-            "missing-graph".to_string(),
-            &db,
-            graph_engine,
-            "/tmp/watched.md",
-            "modify",
-        );
-    }
-
-    /// An unfireable (paused) graph must take the "event ignored" arm: the
-    /// call returns without panicking and without touching the graph.
-    #[tokio::test]
-    async fn fire_watch_graph_refuses_unfireable_graph() {
-        let dir = tempfile::tempdir().unwrap();
-        let db = Arc::new(Database::new(&dir.path().join("test.db")).unwrap());
-        let graph_engine = Arc::new(GraphEngine::new(
-            Arc::clone(&db),
-            Arc::new(crate::application::notification_service::DefaultNotificationService),
-        ));
-        let paused = Graph {
-            archived: false,
-            paused_by_reconciliation: false,
-            allow_dirty_start: false,
-            infra_node_id: None,
-            id: "paused-watch-graph".to_string(),
-            name: "Paused watch graph".to_string(),
-            description: None,
-            workdir: "/tmp/watch-graph-test".to_string(),
-            status: crate::domain::graphs::GraphStatus::Paused,
-            trigger: None,
-            created_at: chrono::Utc::now(),
-            started_at: None,
-            completed_at: None,
-            autorun_at: None,
-            auto_continue_at: None,
-            auto_continue_action: None,
-            active_run_queue_id: None,
-            hooks: std::collections::BTreeMap::new(),
-            require_spec_type: false,
-        };
-        db.insert_graph(&paused).unwrap();
-
-        fire_watch_graph(paused.id, &db, graph_engine, "/tmp/watched.md", "modify");
-
-        let after = db.get_graph("paused-watch-graph").unwrap().unwrap();
-        assert_eq!(
-            after.status,
-            crate::domain::graphs::GraphStatus::Paused,
-            "an unfireable graph must not be launched by a watch event"
-        );
-    }
-}
+#[cfg(test)]
+mod tests_skips;

@@ -2,79 +2,15 @@
 use super::*;
 
 #[test]
-fn preset_is_discoverable_via_the_add_section_list_like_tools() {
+fn preset_is_absent_from_the_add_section_list() {
     let dialog = SimplePromptDialog::new();
     let names: Vec<&str> = dialog
         .get_addable_sections()
         .into_iter()
         .map(|(name, _)| name)
         .collect();
-    assert!(names.contains(&"preset"));
+    assert!(!names.contains(&"preset"));
     assert!(names.contains(&"tools"));
-}
-
-#[test]
-fn collect_presets_for_picker_lists_md_files_sorted_with_preview() {
-    let dir = tempdir().unwrap();
-    std::fs::write(
-        dir.path().join("reviewer.md"),
-        "You are the reviewer.\n\nMore text.",
-    )
-    .unwrap();
-    std::fs::write(
-        dir.path().join("implementer.md"),
-        "You are the implementer.",
-    )
-    .unwrap();
-    std::fs::write(dir.path().join("notes.txt"), "ignored, not .md").unwrap();
-
-    let entries = SimplePromptDialog::collect_presets_for_picker(dir.path());
-
-    assert_eq!(entries.len(), 2);
-    assert_eq!(entries[0].0, "implementer");
-    assert_eq!(entries[0].1, "You are the implementer.");
-    assert_eq!(entries[0].2, "You are the implementer.");
-    assert_eq!(entries[1].0, "reviewer");
-    assert_eq!(entries[1].1, "You are the reviewer.");
-}
-
-#[test]
-fn collect_presets_for_picker_returns_empty_for_missing_directory() {
-    let dir = tempdir().unwrap();
-    let missing = dir.path().join("does-not-exist");
-
-    assert!(SimplePromptDialog::collect_presets_for_picker(&missing).is_empty());
-}
-
-#[test]
-fn filtered_preset_indices_matches_case_insensitive_substring() {
-    let entries = vec![
-        (
-            "implementer".to_string(),
-            "preview".to_string(),
-            "content".to_string(),
-        ),
-        (
-            "reviewer".to_string(),
-            "preview".to_string(),
-            "content".to_string(),
-        ),
-        (
-            "resilience".to_string(),
-            "preview".to_string(),
-            "content".to_string(),
-        ),
-    ];
-
-    let filtered = SimplePromptDialog::filtered_preset_indices(&entries, "RE");
-    let names: Vec<&str> = filtered.iter().map(|&i| entries[i].0.as_str()).collect();
-    assert_eq!(names, vec!["reviewer", "resilience"]);
-
-    assert_eq!(
-        SimplePromptDialog::filtered_preset_indices(&entries, "").len(),
-        3
-    );
-    assert!(SimplePromptDialog::filtered_preset_indices(&entries, "zzz").is_empty());
 }
 
 #[test]
@@ -307,71 +243,97 @@ fn test_non_ascii_handling_does_not_panic() {
 }
 
 #[test]
-fn test_collapsed_placeholder_non_ascii_indices() {
-    let mut dialog = SimplePromptDialog::new();
-    dialog.set_section_content("instruction_1", "áéíóú [Pasted ~5 lines] extra".to_string());
-    dialog.collapsed_pastes.insert(
-        "instruction_1".to_string(),
-        "original content\nwith multiple lines".to_string(),
-    );
-
-    // Character indices:
-    // "áéíóú " is 6 characters.
-    // "[Pasted ~5 lines]" is 18 characters.
-    // "start" char of placeholder is 6.
-    // "end" char of placeholder is 6 + 18 = 24.
-
-    // Let's test cursor_in_collapsed_placeholder
-    // Cursor at 5 (on the space) -> false
-    dialog
-        .section_cursors
-        .insert("instruction_1".to_string(), 5);
-    assert!(!dialog.cursor_in_collapsed_placeholder("instruction_1"));
-
-    // Cursor at 7 (inside placeholder) -> true
-    dialog
-        .section_cursors
-        .insert("instruction_1".to_string(), 7);
-    assert!(dialog.cursor_in_collapsed_placeholder("instruction_1"));
-
-    // Cursor at 23 (on ']') -> true
-    dialog
-        .section_cursors
-        .insert("instruction_1".to_string(), 23);
-    assert!(dialog.cursor_in_collapsed_placeholder("instruction_1"));
-
-    // Cursor at 24 (after placeholder) -> false
-    dialog
-        .section_cursors
-        .insert("instruction_1".to_string(), 24);
-    assert!(!dialog.cursor_in_collapsed_placeholder("instruction_1"));
-
-    // Test backspace_collapsed_paste with cursor inside placeholder
-    dialog
-        .section_cursors
-        .insert("instruction_1".to_string(), 15);
-    dialog.backspace_collapsed_paste("instruction_1", 80);
-    // It should delete the placeholder "[Pasted ~5 lines]" and leave "áéíóú  extra"
-    assert_eq!(dialog.get_section_content("instruction_1"), "áéíóú  extra");
-    // Cursor should be at 6 (the start of deleted placeholder)
-    assert_eq!(dialog.cursor("instruction_1"), 6);
-}
-
-#[test]
-fn insert_collapsed_paste_at_cursor_collapses_multiline_paste() {
+fn insert_paste_at_cursor_stores_multiline_text_verbatim() {
     let mut dialog = SimplePromptDialog::new();
     let pasted = "line one\nline two\nline three";
 
-    dialog.insert_collapsed_paste_at_cursor("instruction_1", pasted, 80);
+    dialog.insert_paste_at_cursor("instruction_1", pasted, 80);
 
-    let displayed = dialog.get_section_content("instruction_1");
-    assert!(displayed.contains("[Pasted ~3 lines]"));
-    assert!(!displayed.contains("line one"));
-    // The full pasted text (all 3 lines) is still what gets sent to the CLI.
+    // The pasted text is the section text: no placeholder, nothing hidden.
+    assert_eq!(dialog.get_section_content("instruction_1"), pasted);
     assert_eq!(
         dialog.section_content_for_build("instruction_1"),
         Some(pasted)
     );
+    // The cursor sits at the end of the pasted text, ready to keep typing.
+    assert_eq!(dialog.cursor("instruction_1"), pasted.chars().count());
+}
+
+#[test]
+fn insert_paste_at_cursor_keeps_long_single_line_verbatim() {
+    let mut dialog = SimplePromptDialog::new();
+    let pasted = "x".repeat(250);
+
+    dialog.insert_paste_at_cursor("instruction_1", &pasted, 80);
+
+    assert_eq!(dialog.get_section_content("instruction_1"), pasted);
+    assert_eq!(dialog.cursor("instruction_1"), 250);
+}
+
+#[test]
+fn pasted_text_is_immediately_editable() {
+    let mut dialog = SimplePromptDialog::new();
+    // "line one" is chars 0..8, '\n' at 8, "line two" at 9..17, '\n' at
+    // 17, "line three" at 18..28.
+    dialog.insert_paste_at_cursor("instruction_1", "line one\nline two\nline three", 80);
+    assert_eq!(dialog.cursor("instruction_1"), 28);
+
+    // Left/Right move one char immediately — no re-entry needed.
+    dialog.move_cursor_left("instruction_1", 80);
+    assert_eq!(dialog.cursor("instruction_1"), 27);
+    dialog.move_cursor_right("instruction_1", 80);
+    assert_eq!(dialog.cursor("instruction_1"), 28);
+
+    // Up leaves the last line; Down preserves the column, so it lands at
+    // "line three" column 8 ("line two" is shorter and clamped the column).
+    dialog.move_cursor_up("instruction_1", 80);
+    assert!(dialog.cursor("instruction_1") < 18);
+    dialog.move_cursor_down("instruction_1", 80);
+    assert_eq!(dialog.cursor("instruction_1"), 26);
+    dialog.move_cursor_right("instruction_1", 80);
+    assert_eq!(dialog.cursor("instruction_1"), 27);
+    dialog.move_cursor_right("instruction_1", 80);
+    assert_eq!(dialog.cursor("instruction_1"), 28);
+
+    // Home/End jump to the edges of the current logical line.
+    dialog.move_cursor_line_edge("instruction_1", false, 80);
+    assert_eq!(dialog.cursor("instruction_1"), 18);
+    dialog.move_cursor_line_edge("instruction_1", true, 80);
+    assert_eq!(dialog.cursor("instruction_1"), 28);
+
+    // Plain Enter splits the pasted line and Backspace undoes it.
+    dialog.insert_newline_at_cursor("instruction_1", 80);
+    assert_eq!(
+        dialog.get_section_content("instruction_1"),
+        "line one\nline two\nline three\n"
+    );
+    dialog.backspace_at_cursor("instruction_1", 80);
+    assert_eq!(
+        dialog.get_section_content("instruction_1"),
+        "line one\nline two\nline three"
+    );
+
+    // Typing appends at the cursor without any expand step.
+    dialog.insert_char_at_cursor("instruction_1", '!', 80);
+    assert_eq!(
+        dialog.get_section_content("instruction_1"),
+        "line one\nline two\nline three!"
+    );
+    assert_eq!(dialog.cursor("instruction_1"), 29);
+}
+
+#[test]
+fn move_cursor_line_edge_stays_on_middle_lines() {
+    let mut dialog = SimplePromptDialog::new();
+    dialog.set_section_content("instruction_1", "aa\nbbb\ncc".to_string());
+    dialog
+        .section_cursors
+        .insert("instruction_1".to_string(), 5);
+
+    dialog.move_cursor_line_edge("instruction_1", false, 80);
+    assert_eq!(dialog.cursor("instruction_1"), 3);
+    dialog.move_cursor_line_edge("instruction_1", true, 80);
+    assert_eq!(dialog.cursor("instruction_1"), 6);
 }
 
 #[test]
@@ -479,9 +441,8 @@ fn for_instruction_prompt_restores_into_a_normal_tab_dialog() {
 
     assert_eq!(target.get_section_content("instruction_1"), prompt);
     assert_eq!(target.enabled_sections, vec!["instruction_1".to_string()]);
-    // Normal-tab structure: no schedule re-armed, empty collapse/lock maps.
+    // Normal-tab structure: no schedule re-armed, empty lock map.
     assert!(target.send_at.is_none());
-    assert!(target.collapsed_pastes.is_empty());
     assert!(target.locked_sections.is_empty());
     assert_eq!(target.active_tab, PromptTab::Normal);
 }
@@ -1093,7 +1054,7 @@ fn append_tool_skill_canopy_formats_with_skill_get() {
     let mut result = String::new();
     append_tool_skill(&mut result, "canopy:canopy-graph-design");
     assert!(result.contains("canopy skill canopy-graph-design"));
-    assert!(result.contains("the `skill` tool's `get` action (name=\"canopy-graph-design\")"));
+    assert!(result.contains("load it with `canopy skill get canopy-graph-design`"));
 }
 
 #[test]
@@ -1248,7 +1209,8 @@ fn build_body_renders_canopy_skill_with_skill_get_instruction() {
     let mut dialog = SimplePromptDialog::new();
     dialog.add_section_with_content("tools", "canopy:canopy-graph-design".to_string());
     let body = dialog.build_body();
-    let expected = "canopy skill canopy-graph-design \u{2014} load it with the `skill` tool's `get` action (name=\"canopy-graph-design\")";
+    let expected =
+        "canopy skill canopy-graph-design \u{2014} load it with `canopy skill get canopy-graph-design`";
     assert!(
         body.contains(expected),
         "build_body should render the canopy skill as a skill get fetch instruction; got: {body}"
@@ -1378,4 +1340,56 @@ fn is_tools_section_with_suffix() {
 fn is_tools_section_no_match() {
     assert!(!SimplePromptDialog::is_tools_section("context"));
     assert!(!SimplePromptDialog::is_tools_section("tool"));
+}
+
+// ── Scheduled-prompt edit identity across Esc/reopen ────────────────────
+
+#[test]
+fn session_round_trip_preserves_editing_scheduled_id() {
+    // Esc hides the builder (persisting the session); reopening must resume
+    // the same edit so the next schedule replaces the row (no duplicate).
+    let mut source = SimplePromptDialog::new();
+    source.editing_scheduled_id = Some("ss-keep".to_string());
+
+    let session = PromptBuilderSession::from_dialog(&source);
+    assert_eq!(session.editing_scheduled_id.as_deref(), Some("ss-keep"));
+
+    let mut target = SimplePromptDialog::new();
+    session.restore_into(&mut target);
+    assert_eq!(target.editing_scheduled_id.as_deref(), Some("ss-keep"));
+}
+
+#[test]
+fn session_round_trip_preserves_absent_editing_id() {
+    // A builder that isn't mid-edit reopens without an edit target.
+    let source = SimplePromptDialog::new();
+    assert!(source.editing_scheduled_id.is_none());
+
+    let session = PromptBuilderSession::from_dialog(&source);
+    let mut target = SimplePromptDialog::new();
+    target.editing_scheduled_id = Some("ss-stale".to_string());
+    session.restore_into(&mut target);
+    assert!(target.editing_scheduled_id.is_none());
+}
+
+// ── Scheduled-list delete keybinding hint ───────────────────────────────
+
+#[test]
+fn scheduled_hint_bar_advertises_delete_shortcut() {
+    use crate::tui::ui::dialogs::simple_prompt::hints::all_shortcut_hints;
+
+    let with_scheduled = all_shortcut_hints("Ctrl+S ", "send", true);
+    assert!(
+        with_scheduled
+            .iter()
+            .any(|hint| hint.key == "d/Del " && hint.desc.contains("delete")),
+        "hint bar should advertise the scheduled-list delete shortcut \
+         when pending sends exist"
+    );
+
+    let without_scheduled = all_shortcut_hints("Ctrl+S ", "send", false);
+    assert!(
+        !without_scheduled.iter().any(|hint| hint.key == "d/Del "),
+        "no delete shortcut without pending scheduled sends"
+    );
 }

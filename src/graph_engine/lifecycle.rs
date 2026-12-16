@@ -1,8 +1,17 @@
 use super::*;
 
 impl GraphEngine {
-    pub fn start_background(self: Arc<Self>, graph_id: String) {
-        Arc::clone(&self).start_background_run(graph_id, None, None, None, None, None);
+    /// Daemon-initiated background start with an explicit trigger source for logging.
+    pub fn start_background_with_trigger(
+        self: Arc<Self>,
+        graph_id: String,
+        trigger: Option<GraphRunTrigger>,
+    ) {
+        let mode = match trigger {
+            Some(trigger) => DispatchMode::fresh().with_daemon_trigger(trigger),
+            None => DispatchMode::fresh(),
+        };
+        self.spawn_dispatch(graph_id, None, None, None, None, mode);
     }
 
     /// Same as [`Self::start_background`], but optionally drives the graph's
@@ -27,15 +36,43 @@ impl GraphEngine {
         sandbox: Option<Sandbox>,
         directed: Option<DirectedStart>,
     ) {
+        let mode = match directed {
+            Some(directed) => DispatchMode::fresh_from(directed),
+            None => DispatchMode::fresh(),
+        };
+        self.spawn_dispatch(graph_id, queue_id, workdir_override, idea, sandbox, mode);
+    }
+
+    /// FR3/FR5: a cron tick launches a spec-less graph with its
+    /// `trigger_prompt` as the idea, through the same idea-run machinery as
+    /// every other launch. The tick flag is what enables the idle carve-out —
+    /// an operator's own `graph_control run` of the same graph never sets it.
+    pub(crate) fn start_background_tick(self: Arc<Self>, graph_id: String, idea: String) {
+        self.spawn_dispatch(graph_id, None, None, Some(idea), None, DispatchMode::tick());
+    }
+
+    /// Spawn a fire-and-forget dispatch in `mode`, translating a launch
+    /// refusal (`EmptySpecSetError`) and a real failure exactly as the
+    /// operator-facing launch paths always have.
+    pub(crate) fn spawn_dispatch(
+        self: Arc<Self>,
+        graph_id: String,
+        queue_id: Option<String>,
+        workdir_override: Option<String>,
+        idea: Option<String>,
+        sandbox: Option<Sandbox>,
+        mode: DispatchMode,
+    ) {
+        let trigger = mode.daemon_trigger;
         tokio::spawn(async move {
             if let Err(error) = self
-                .run_graph(
+                .run_graph_mode(
                     graph_id.clone(),
                     queue_id,
                     workdir_override,
                     idea,
                     sandbox,
-                    directed,
+                    mode,
                 )
                 .await
             {
@@ -47,7 +84,17 @@ impl GraphEngine {
                 } else {
                     tracing::error!("Graph '{}' failed to run: {error:#}", graph_id);
                     let _ = self
-                        .fail_graph(&graph_id, None, None, None, &error.to_string(), &[])
+                        .fail_graph(
+                            &graph_id,
+                            GraphFailure {
+                                dispatch_started_at: None,
+                                spec_name: None,
+                                spec_id: None,
+                                summary: &error.to_string(),
+                                completed_specs: &[],
+                                daemon_trigger: trigger,
+                            },
+                        )
                         .await;
                 }
             }
@@ -274,20 +321,50 @@ impl GraphEngine {
             Some(d) => DispatchMode::fresh_from(d),
             None => DispatchMode::fresh(),
         };
-        let result = self
-            .run_graph_dispatch(
-                graph_id.clone(),
-                queue_id,
-                workdir_override,
-                mode,
-                idea,
-                sandbox,
-            )
-            .await;
+        self.run_graph_mode(graph_id, queue_id, workdir_override, idea, sandbox, mode)
+            .await
+    }
+
+    /// [`Self::run_graph`] with the dispatch mode spelled out — the one body
+    /// every launch path (operator, hook, cron tick) shares.
+    pub(crate) async fn run_graph_mode(
+        &self,
+        graph_id: String,
+        queue_id: Option<String>,
+        workdir_override: Option<String>,
+        idea: Option<String>,
+        sandbox: Option<Sandbox>,
+        mode: DispatchMode,
+    ) -> Result<()> {
+        let trigger = mode.daemon_trigger;
+        let engine = self.clone();
+        let dispatch_graph_id = graph_id.clone();
+        let result = run_guarded(async move {
+            engine
+                .run_graph_dispatch(
+                    dispatch_graph_id,
+                    queue_id,
+                    workdir_override,
+                    mode,
+                    idea,
+                    sandbox,
+                )
+                .await
+        })
+        .await;
         // CH4: clear the hook-launched flag on ALL exit paths (success, failure,
         // pause, block, etc.). This must happen here, not in run_graph_dispatch,
         // because that function has multiple early returns.
         let _ = self.db.clear_graph_hook_launched(&graph_id);
+        if let (Some(trigger), Ok(())) = (trigger, &result) {
+            if let Ok(Some(graph)) = self.db.get_graph(&graph_id) {
+                if let Some(started_at) = graph.started_at {
+                    let _ = crate::graph_engine::graph_run_log::append_graph_run_block(
+                        &self.db, &graph_id, trigger, started_at,
+                    );
+                }
+            }
+        }
         result
     }
 
@@ -330,6 +407,17 @@ impl GraphEngine {
     }
 
     pub fn resume_background(self: Arc<Self>, graph_id: String, directed: Option<DirectedStart>) {
+        self.resume_background_with_trigger(graph_id, directed, None);
+    }
+
+    /// Resume a graph in the background, optionally marking the dispatch as a
+    /// daemon-initiated trigger for run logging.
+    pub fn resume_background_with_trigger(
+        self: Arc<Self>,
+        graph_id: String,
+        directed: Option<DirectedStart>,
+        trigger: Option<GraphRunTrigger>,
+    ) {
         let queue_id = self
             .db
             .get_graph(&graph_id)
@@ -347,20 +435,38 @@ impl GraphEngine {
                 tokio::spawn(async move {
                     tracing::error!("Graph '{graph_id}' resume refused: {msg}");
                     let _ = self
-                        .fail_graph(&graph_id, None, None, None, &msg, &[])
+                        .fail_graph(
+                            &graph_id,
+                            GraphFailure {
+                                dispatch_started_at: None,
+                                spec_name: None,
+                                spec_id: None,
+                                summary: &msg,
+                                completed_specs: &[],
+                                daemon_trigger: trigger,
+                            },
+                        )
                         .await;
                 });
                 return;
             }
         };
-        let mode = match directed {
+        let mut mode = match directed {
             Some(d) => DispatchMode::resume_from(d),
             None => DispatchMode::resume(),
         };
+        if let Some(trigger) = trigger {
+            mode = mode.with_daemon_trigger(trigger);
+        }
         tokio::spawn(async move {
-            let result = self
-                .run_graph_dispatch(graph_id.clone(), queue_id, None, mode, None, sandbox)
-                .await;
+            let engine = Arc::clone(&self);
+            let dispatch_graph_id = graph_id.clone();
+            let result = run_guarded(async move {
+                engine
+                    .run_graph_dispatch(dispatch_graph_id, queue_id, None, mode, None, sandbox)
+                    .await
+            })
+            .await;
             // CH4: clear the hook-launched flag on ALL exit paths.
             let _ = self.db.clear_graph_hook_launched(&graph_id);
             if let Err(error) = result {
@@ -369,11 +475,66 @@ impl GraphEngine {
                 } else {
                     tracing::error!("Graph '{}' failed to run: {error:#}", graph_id);
                     let _ = self
-                        .fail_graph(&graph_id, None, None, None, &error.to_string(), &[])
+                        .fail_graph(
+                            &graph_id,
+                            GraphFailure {
+                                dispatch_started_at: None,
+                                spec_name: None,
+                                spec_id: None,
+                                summary: &error.to_string(),
+                                completed_specs: &[],
+                                daemon_trigger: trigger,
+                            },
+                        )
                         .await;
                 }
             }
         });
+    }
+}
+
+/// Run `fut` in its own task so a panic inside it comes back as an `Err`
+/// instead of unwinding the caller.
+///
+/// Every production graph run awaits `run_graph_dispatch`; a panic there used
+/// to drop the task before any `Err` handling ran, leaving the graph
+/// `running` forever. Spawning the future and turning the `JoinError` into an
+/// `Err` hands the panic to the existing `Err` arms, which log and
+/// `fail_graph`. The panic's `file:line` is appended when the daemon's panic
+/// hook recorded one.
+pub(crate) async fn run_guarded<T, F>(fut: F) -> Result<T>
+where
+    F: std::future::Future<Output = Result<T>> + Send + 'static,
+    T: Send + 'static,
+{
+    match tokio::spawn(fut).await {
+        Ok(result) => result,
+        Err(error) if error.is_panic() => Err(anyhow!(
+            "graph task panicked: {}{}",
+            panic_payload(error),
+            panic_location_suffix()
+        )),
+        Err(_) => Err(anyhow!("graph task cancelled")),
+    }
+}
+
+/// The panic's payload as text, or `non-string panic` when it was not one.
+fn panic_payload(error: tokio::task::JoinError) -> String {
+    let payload = error.into_panic();
+    if let Some(text) = payload.downcast_ref::<&str>() {
+        (*text).to_string()
+    } else if let Some(text) = payload.downcast_ref::<String>() {
+        text.clone()
+    } else {
+        "non-string panic".to_string()
+    }
+}
+
+/// ` at <file:line>` when the panic hook recorded a location, empty otherwise.
+fn panic_location_suffix() -> String {
+    match crate::daemon::panic_hook::take_last_panic_location() {
+        Some(location) => format!(" at {location}"),
+        None => String::new(),
     }
 }
 
@@ -384,7 +545,7 @@ impl GraphEngine {
 /// own arms for those states, without writing a duplicate event. Anything
 /// else means the graph genuinely left `Running` (finished, failed, reset)
 /// and the pause is refused.
-fn lost_pause_race_accepted(status: Option<GraphStatus>) -> bool {
+pub(crate) fn lost_pause_race_accepted(status: Option<GraphStatus>) -> bool {
     matches!(status, Some(GraphStatus::Pausing | GraphStatus::Paused))
 }
 
@@ -412,90 +573,4 @@ pub(crate) fn resolve_resume_sandbox(
         sandbox.id,
         sandbox.worktree_path.display()
     ))
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    fn test_db() -> (tempfile::TempDir, Database) {
-        let dir = tempfile::tempdir().expect("create temp dir");
-        let db = Database::new(&dir.path().join("test.db")).expect("open db");
-        (dir, db)
-    }
-
-    fn test_sandbox(id: &str, worktree: &std::path::Path) -> Sandbox {
-        Sandbox {
-            id: id.to_string(),
-            project_hash: "abcd1234".to_string(),
-            base_branch: "main".to_string(),
-            sandbox_branch: "canopy/sandbox-test".to_string(),
-            worktree_path: worktree.to_path_buf(),
-            cli_name: "opencode".to_string(),
-            original_workdir: "/home/user/project".to_string(),
-            created_at: chrono::Utc::now(),
-        }
-    }
-
-    #[test]
-    fn none_without_row() {
-        let (_dir, db) = test_db();
-        assert!(resolve_resume_sandbox(&db, "graph-1").unwrap().is_none());
-    }
-
-    #[test]
-    fn lost_pause_race_accepts_pausing_and_paused_only() {
-        use GraphStatus::*;
-        for status in [Pausing, Paused] {
-            assert!(
-                lost_pause_race_accepted(Some(status)),
-                "{status:?} left behind by the race winner still accepts the pause"
-            );
-        }
-        for status in [
-            None,
-            Some(Draft),
-            Some(Running),
-            Some(Completed),
-            Some(Failed),
-        ] {
-            assert!(
-                !lost_pause_race_accepted(status),
-                "{status:?} after a lost pause race refuses the pause"
-            );
-        }
-    }
-
-    #[test]
-    fn finds_kept() {
-        let (_dir, db) = test_db();
-        let worktree = tempfile::tempdir().expect("worktree dir");
-        let sandbox = test_sandbox("sb-kept", worktree.path());
-        db.insert_sandbox_run(&sandbox, "graph", "graph-1")
-            .expect("insert sandbox run");
-        db.update_sandbox_run_status("sb-kept", "kept")
-            .expect("mark kept");
-
-        let found = resolve_resume_sandbox(&db, "graph-1")
-            .expect("kept sandbox resolves")
-            .expect("some sandbox");
-        assert_eq!(found.id, "sb-kept");
-        assert_eq!(found.worktree_path, worktree.path());
-    }
-
-    #[test]
-    fn refuses_missing_worktree() {
-        let (_dir, db) = test_db();
-        let dir = tempfile::tempdir().expect("parent dir");
-        let gone = dir.path().join("gone");
-        let sandbox = test_sandbox("sb-gone", &gone);
-        db.insert_sandbox_run(&sandbox, "graph", "graph-1")
-            .expect("insert sandbox run");
-
-        let err = resolve_resume_sandbox(&db, "graph-1").expect_err("missing worktree refuses");
-        assert!(
-            err.contains("sb-gone"),
-            "refusal must name the sandbox id: {err}"
-        );
-    }
 }

@@ -47,6 +47,8 @@ pub(crate) enum GraphControlAction {
     ContinueRetry,
     ContinueSkip,
     Reset,
+    Approve,
+    Reject,
 }
 
 impl GraphControlAction {
@@ -57,6 +59,8 @@ impl GraphControlAction {
             GraphControlAction::ContinueRetry => "c",
             GraphControlAction::ContinueSkip => "C",
             GraphControlAction::Reset => "x",
+            GraphControlAction::Approve => "a",
+            GraphControlAction::Reject => "R",
         }
     }
 
@@ -67,6 +71,8 @@ impl GraphControlAction {
             GraphControlAction::ContinueRetry => "continue (retry)",
             GraphControlAction::ContinueSkip => "continue (skip spec)",
             GraphControlAction::Reset => "reset",
+            GraphControlAction::Approve => "approve / review",
+            GraphControlAction::Reject => "reject",
         }
     }
 }
@@ -94,6 +100,11 @@ pub(crate) fn available_graph_actions(status: GraphStatus) -> Vec<GraphControlAc
         GraphStatus::Completed | GraphStatus::Failed => {
             vec![GraphControlAction::Reset, GraphControlAction::Run]
         }
+        GraphStatus::AwaitingApproval => vec![
+            GraphControlAction::Approve,
+            GraphControlAction::Reject,
+            GraphControlAction::Reset,
+        ],
         GraphStatus::Draft => vec![GraphControlAction::Run],
     }
 }
@@ -180,7 +191,7 @@ impl App {
     /// from the live (non-archived) list — an archived graph is inert until
     /// restored, so every control here is a no-op while browsing the
     /// archive.
-    fn actionable_selected_graph(&self) -> Option<&crate::domain::graphs::Graph> {
+    pub(crate) fn actionable_selected_graph(&self) -> Option<&crate::domain::graphs::Graph> {
         if self.graph_view_archived {
             return None;
         }
@@ -363,7 +374,7 @@ impl App {
     }
 
     /// Open the autorun-scheduling input for the graph currently focused in
-    /// the live view (`a`). Available regardless of the graph's status — the
+    /// the live view (`U`). Available regardless of the graph's status — the
     /// underlying `graph_control` tool imposes no status guard
     /// (cancelling in particular must work "regardless of the graph's current
     /// status", per its own description).
@@ -497,6 +508,18 @@ mod tests {
     }
 
     #[test]
+    fn available_actions_awaiting_approval_offers_approve_reject_and_reset() {
+        assert_eq!(
+            available_graph_actions(GraphStatus::AwaitingApproval),
+            vec![
+                GraphControlAction::Approve,
+                GraphControlAction::Reject,
+                GraphControlAction::Reset,
+            ]
+        );
+    }
+
+    #[test]
     fn action_keys_are_distinct() {
         let actions = [
             GraphControlAction::Run,
@@ -504,6 +527,8 @@ mod tests {
             GraphControlAction::ContinueRetry,
             GraphControlAction::ContinueSkip,
             GraphControlAction::Reset,
+            GraphControlAction::Approve,
+            GraphControlAction::Reject,
         ];
         let keys: std::collections::HashSet<&str> = actions.iter().map(|a| a.key()).collect();
         assert_eq!(keys.len(), actions.len());

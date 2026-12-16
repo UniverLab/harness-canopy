@@ -162,9 +162,15 @@ pub(super) fn draw_scheduled_list(
     } = *list;
     let editing = editing_id.is_some_and(|id| pending.iter().any(|send| send.id == id));
     let label = if editing {
-        format!(" Scheduled sends ({}) — editing ", pending.len())
+        format!(
+            " Scheduled sends ({}) — editing · d/Del delete ",
+            pending.len()
+        )
     } else {
-        format!(" Scheduled sends ({}) · Ctrl+P browse ", pending.len())
+        format!(
+            " Scheduled sends ({}) · Ctrl+P browse · d/Del delete ",
+            pending.len()
+        )
     };
     let label_style = Style::default().fg(accent).add_modifier(Modifier::BOLD);
     frame.render_widget(

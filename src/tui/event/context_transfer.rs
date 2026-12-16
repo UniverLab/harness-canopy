@@ -6,7 +6,7 @@ use crate::tui::context_transfer::ContextTransferStep;
 
 // ── Context Transfer modal ───────────────────────────────────────
 //
-// Step 1 (Preview):  ↑↓ / ←→ adjust capture range, Enter → Step 2, Esc → cancel.
+// Step 1 (Preview):  ↑↓ select part, Space toggle, Enter → Step 2, Esc → cancel.
 // Step 2 (Picker):   ↑↓ navigate agents, Enter → execute, Esc → back.
 
 /// Rebuild the payload_preview string from the current source agent state.
@@ -28,18 +28,16 @@ pub fn handle_context_transfer_key(app: &mut App, code: KeyCode) -> Result<()> {
             KeyCode::Enter => {
                 app.context_transfer_to_picker();
             }
-            KeyCode::Right | KeyCode::Up | KeyCode::Char('+') => {
-                let Some(history_len) = app.context_transfer_max_units() else {
-                    return Ok(());
-                };
+            KeyCode::Up | KeyCode::Down => {
+                let forward = matches!(code, KeyCode::Down);
                 if let Some(modal) = app.context_transfer_modal.as_mut() {
-                    modal.increment_field(history_len);
+                    modal.selected_part =
+                        crate::tui::selection::move_index(modal.selected_part, 3, forward);
                 }
-                ctx_rebuild_preview(app);
             }
-            KeyCode::Left | KeyCode::Down | KeyCode::Char('-') => {
+            KeyCode::Char(' ') => {
                 if let Some(modal) = app.context_transfer_modal.as_mut() {
-                    modal.decrement_field();
+                    modal.toggle_selected_part();
                 }
                 ctx_rebuild_preview(app);
             }
@@ -80,118 +78,106 @@ pub fn handle_context_transfer_key(app: &mut App, code: KeyCode) -> Result<()> {
     Ok(())
 }
 
-/// Resolve a session name to (vec_tag, index) for PTY input routing.
-pub fn resolve_session(app: &App, name: &str) -> (&'static str, usize) {
-    if let Some(idx) = app.interactive_agents.iter().position(|a| a.name == name) {
-        return ("interactive", idx);
-    }
-    if let Some(idx) = app.terminal_agents.iter().position(|a| a.name == name) {
-        return ("terminal", idx);
-    }
-    ("interactive", usize::MAX)
-}
-
-/// Name of the session shown in the currently focused half of the active
-/// split (session_b when the right/bottom panel is focused, session_a
-/// otherwise). `None` when no split is active or the group is stale.
-pub fn active_split_session_name(app: &App) -> Option<&str> {
-    let split_id = app.active_split_id.as_deref()?;
-    let group = app.split_groups.iter().find(|group| group.id == split_id)?;
-
-    Some(if app.split_right_focused {
-        group.session_b.as_str()
-    } else {
-        group.session_a.as_str()
-    })
-}
-
-/// Resolve the focused terminal-like agent as `(is_terminal, idx)`, aware of
-/// split layouts: when a split is active this follows the focused panel's
-/// session name instead of the sidebar selection.
-pub fn resolve_split_focused_terminal_like(app: &App) -> Option<(bool, usize)> {
-    let name = active_split_session_name(app)?;
-    let (vec, idx) = resolve_session(app, name);
-    if idx == usize::MAX {
-        return None;
-    }
-    Some((vec == "terminal", idx))
-}
-
 #[cfg(test)]
-mod split_focus_tests {
-    use super::*;
+mod tests {
+    use super::handle_context_transfer_key;
     use crate::db::Database;
-    use crate::domain::models::{SplitGroup, SplitOrientation};
-    use chrono::Utc;
+    use crate::tui::agent::InteractiveAgent;
+    use crate::tui::app::types::{AgentEntry, App};
+    use ratatui::crossterm::event::KeyCode;
+    use ratatui::style::Color;
     use std::sync::Arc;
-    use tempfile::{tempdir, NamedTempFile};
+    use tempfile::tempdir;
 
-    fn test_db() -> Arc<Database> {
-        let tmp = NamedTempFile::new().expect("create temp file");
-        let path = tmp.path().to_path_buf();
-        std::mem::forget(tmp);
-        Arc::new(Database::new(&path).expect("create test db"))
-    }
-
-    fn app_with_split_group(right_focused: bool) -> App {
-        let db = test_db();
-        let data_dir = tempdir().expect("create data dir");
+    fn app_with_modal() -> App {
+        let db = Arc::new(Database::new(&crate::test_support::temp_db_path()).expect("db"));
+        let data_dir = tempdir().expect("data dir");
         let mut app = App::new(
-            Arc::clone(&db),
+            db,
             data_dir.path(),
             &crate::domain::canopy_config::CanopyConfig::default(),
         )
-        .expect("create app");
-        app.split_groups.push(SplitGroup {
-            id: "split-1".to_string(),
-            orientation: SplitOrientation::Horizontal,
-            session_a: "left-term".to_string(),
-            session_b: "right-term".to_string(),
-            created_at: Utc::now(),
-        });
-        app.active_split_id = Some("split-1".to_string());
-        app.split_right_focused = right_focused;
+        .expect("app");
+        let agent = InteractiveAgent::spawn_terminal(
+            "cat",
+            "/tmp",
+            80,
+            10,
+            Some("src-term"),
+            &[],
+            Color::White,
+        )
+        .expect("spawn");
+        {
+            let mut vt = agent.vt.lock().unwrap();
+            vt.process(b"screen-line-one\r\n");
+        }
+        agent.record_prompt("last user prompt");
+        app.terminal_agents.push(agent);
+        app.agents = vec![AgentEntry::Terminal(0)];
+        app.selected = 0;
+        app.open_context_transfer_modal();
         app
     }
 
     #[test]
-    fn resolves_session_a_when_left_panel_focused() {
-        let app = app_with_split_group(false);
-        assert_eq!(active_split_session_name(&app), Some("left-term"));
-    }
+    fn preview_navigation_and_space_toggle_updates_payload_preview() {
+        let mut app = app_with_modal();
 
-    #[test]
-    fn resolves_session_b_when_right_panel_focused() {
-        let app = app_with_split_group(true);
-        assert_eq!(active_split_session_name(&app), Some("right-term"));
-    }
+        let initial = app
+            .context_transfer_modal
+            .as_ref()
+            .unwrap()
+            .payload_preview
+            .clone();
+        assert!(initial.contains("--- context from terminal: src-term"));
+        assert!(initial.contains("screen-line-one"));
+        assert!(initial.contains("> last user prompt"));
 
-    #[test]
-    fn none_when_no_split_is_active() {
-        let db = test_db();
-        let data_dir = tempdir().expect("create data dir");
-        let app = App::new(
-            Arc::clone(&db),
-            data_dir.path(),
-            &crate::domain::canopy_config::CanopyConfig::default(),
-        )
-        .expect("create app");
-        assert_eq!(active_split_session_name(&app), None);
-    }
+        // Toggle part 0 (Header) off
+        handle_context_transfer_key(&mut app, KeyCode::Char(' ')).unwrap();
+        let after_header_off = app.context_transfer_modal.as_ref().unwrap();
+        assert!(!after_header_off.parts.include_header);
+        assert!(!after_header_off
+            .payload_preview
+            .contains("--- context from"));
+        assert!(after_header_off.payload_preview.contains("screen-line-one"));
 
-    #[test]
-    fn none_when_split_group_is_stale() {
-        let mut app = app_with_split_group(false);
-        app.split_groups.clear();
-        assert_eq!(active_split_session_name(&app), None);
-    }
+        // Move Down to part 1 (Screen tail) and toggle off
+        handle_context_transfer_key(&mut app, KeyCode::Down).unwrap();
+        assert_eq!(
+            app.context_transfer_modal.as_ref().unwrap().selected_part,
+            1
+        );
+        handle_context_transfer_key(&mut app, KeyCode::Char(' ')).unwrap();
+        let after_screen_off = app.context_transfer_modal.as_ref().unwrap();
+        assert!(!after_screen_off.parts.include_screen);
+        assert!(!after_screen_off.payload_preview.contains("screen-line-one"));
+        assert!(after_screen_off
+            .payload_preview
+            .contains("> last user prompt"));
 
-    #[test]
-    fn focused_terminal_like_is_none_when_named_session_has_no_agent() {
-        // Neither `interactive_agents` nor `terminal_agents` has an entry
-        // named "left-term" here, so resolution must report "not found"
-        // instead of falling back to a bogus `usize::MAX` index.
-        let app = app_with_split_group(false);
-        assert_eq!(resolve_split_focused_terminal_like(&app), None);
+        // Move Down to part 2 (Last prompt) and toggle off -> empty payload
+        handle_context_transfer_key(&mut app, KeyCode::Down).unwrap();
+        assert_eq!(
+            app.context_transfer_modal.as_ref().unwrap().selected_part,
+            2
+        );
+        handle_context_transfer_key(&mut app, KeyCode::Char(' ')).unwrap();
+        let after_all_off = app.context_transfer_modal.as_ref().unwrap();
+        assert!(!after_all_off.parts.include_last_prompt);
+        assert!(after_all_off.payload_preview.is_empty());
+
+        // Wrap around with Down -> 0, Up -> 2
+        handle_context_transfer_key(&mut app, KeyCode::Down).unwrap();
+        assert_eq!(
+            app.context_transfer_modal.as_ref().unwrap().selected_part,
+            0
+        );
+        handle_context_transfer_key(&mut app, KeyCode::Up).unwrap();
+        assert_eq!(
+            app.context_transfer_modal.as_ref().unwrap().selected_part,
+            2
+        );
     }
 }

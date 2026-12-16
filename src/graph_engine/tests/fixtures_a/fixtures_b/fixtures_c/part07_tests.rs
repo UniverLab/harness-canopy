@@ -45,6 +45,7 @@ async fn graph_engine_queue_run_settles_completed_when_all_done() {
         idea: None,
         crew: None,
         spec_ids: None,
+        raw: None,
     };
     let mut hooks = std::collections::BTreeMap::new();
     hooks.insert(
@@ -309,6 +310,7 @@ async fn e2big_resilience_path_elision_stdin_and_spawn_failure() {
 
     // 2. Render the full prompt — elision must survive composition.
     let lp = crate::domain::graphs::Graph {
+        trigger_prompt: None,
         archived: false,
         paused_by_reconciliation: false,
         allow_dirty_start: false,
@@ -328,8 +330,13 @@ async fn e2big_resilience_path_elision_stdin_and_spawn_failure() {
         active_run_queue_id: None,
         hooks: std::collections::BTreeMap::new(),
         require_spec_type: false,
+        spec_review_mode: Default::default(),
+        enabled: true,
+        enable_at: None,
+        expires_at: None,
     };
     let spec = GraphSpec {
+        intent: None,
         id: "spec".to_string(),
         graph_id: Some("wf".to_string()),
         name: "Spec".to_string(),
@@ -351,6 +358,9 @@ async fn e2big_resilience_path_elision_stdin_and_spawn_failure() {
         spec_code: None,
         spec_scope: None,
         spec_type: None,
+        review_state: crate::domain::graphs::SpecReviewState::Approved,
+        review_findings: None,
+        created_by_session: None,
     };
     let node = GraphNode {
         id: "node-1".to_string(),
@@ -1243,11 +1253,14 @@ async fn fail_graph_from_stale_dispatch_never_touches_a_newer_dispatchs_runs() {
     engine
         .fail_graph(
             &graph_id,
-            Some(claim_a),
-            Some("spec"),
-            None,
-            "dispatch A's late failure",
-            &[],
+            crate::graph_engine::GraphFailure {
+                dispatch_started_at: Some(claim_a),
+                spec_name: Some("spec"),
+                spec_id: None,
+                summary: "dispatch A's late failure",
+                completed_specs: &[],
+                daemon_trigger: None,
+            },
         )
         .await
         .unwrap();
@@ -1308,11 +1321,14 @@ async fn fail_graph_from_current_dispatch_still_flips_status_and_sweeps() {
     engine
         .fail_graph(
             &graph_id,
-            Some(claim),
-            Some("spec"),
-            None,
-            "genuine failure",
-            &[],
+            crate::graph_engine::GraphFailure {
+                dispatch_started_at: Some(claim),
+                spec_name: Some("spec"),
+                spec_id: None,
+                summary: "genuine failure",
+                completed_specs: &[],
+                daemon_trigger: None,
+            },
         )
         .await
         .unwrap();

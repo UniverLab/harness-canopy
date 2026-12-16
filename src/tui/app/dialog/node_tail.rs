@@ -29,6 +29,9 @@ pub(crate) struct NodeTailDialog {
     pub status: Option<GraphRunStatus>,
     /// True when the finished run's output JSON carries `"error": "timed out"`.
     pub timed_out: bool,
+    /// Number of touched paths when the finished run's output carries
+    /// `read_only_violation`; `None` for every other run.
+    pub read_only_paths: Option<usize>,
     pub started_at: Option<DateTime<Utc>>,
     /// `(1-based index, count)` when the resolved run is an ensemble member.
     pub member_pos: Option<(usize, usize)>,
@@ -59,6 +62,7 @@ impl NodeTailDialog {
             stderr_lines: Vec::new(),
             status: None,
             timed_out: false,
+            read_only_paths: None,
             started_at: None,
             member_pos: None,
             platform: None,
@@ -244,6 +248,7 @@ impl App {
                 dialog.model = None;
                 dialog.started_at = None;
                 dialog.timed_out = false;
+                dialog.read_only_paths = None;
                 dialog.stdout_lines.clear();
                 dialog.stderr_lines.clear();
                 dialog.member_pos = None;
@@ -397,6 +402,14 @@ impl App {
                     .and_then(|v| v.as_str())
                     == Some("timed out")
             }),
+            read_only_paths: latest.as_ref().and_then(|r| {
+                r.output
+                    .as_ref()
+                    .and_then(|v| v.get("read_only_violation"))
+                    .and_then(|v| v.get("paths"))
+                    .and_then(|v| v.as_array())
+                    .map(Vec::len)
+            }),
             node_name,
             member_pos,
         })
@@ -414,6 +427,7 @@ struct ShowData {
     status: Option<GraphRunStatus>,
     started_at: Option<DateTime<Utc>>,
     timed_out: bool,
+    read_only_paths: Option<usize>,
     node_name: String,
     member_pos: Option<(usize, usize)>,
 }
@@ -452,6 +466,7 @@ fn node_tail_response_to_poll_data(
             status: show.status,
             started_at: show.started_at,
             timed_out: show.timed_out,
+            read_only_paths: show.read_only_paths,
             node_name: show.node_name,
             member_pos: show.member_pos,
         }),
@@ -481,6 +496,7 @@ fn apply_resolved_run(dialog: &mut NodeTailDialog, data: &ShowData) {
     dialog.status = data.status;
     dialog.started_at = data.started_at;
     dialog.timed_out = data.timed_out;
+    dialog.read_only_paths = data.read_only_paths;
     dialog.node_name = data.node_name.clone();
     dialog.member_pos = data.member_pos;
     if let Some((_, count)) = data.member_pos {
@@ -501,17 +517,16 @@ mod tests {
     };
     use chrono::Utc;
     use std::sync::Arc;
-    use tempfile::{tempdir, NamedTempFile};
+    use tempfile::tempdir;
 
     fn test_db() -> Arc<Database> {
-        let tmp = NamedTempFile::new().expect("create temp file");
-        let path = tmp.path().to_path_buf();
-        std::mem::forget(tmp);
+        let path = crate::test_support::temp_db_path();
         Arc::new(Database::new(&path).expect("create test db"))
     }
 
     fn seed_running_node(db: &Database) {
         db.insert_graph(&Graph {
+            trigger_prompt: None,
             archived: false,
             paused_by_reconciliation: false,
             allow_dirty_start: false,
@@ -531,9 +546,14 @@ mod tests {
             active_run_queue_id: None,
             hooks: std::collections::BTreeMap::new(),
             require_spec_type: false,
+            spec_review_mode: Default::default(),
+            enabled: true,
+            enable_at: None,
+            expires_at: None,
         })
         .unwrap();
         db.insert_graph_spec(&GraphSpec {
+            intent: None,
             id: "spec-tail".to_string(),
             graph_id: Some("lp-tail".to_string()),
             name: "Spec".to_string(),
@@ -555,6 +575,9 @@ mod tests {
             spec_code: None,
             spec_scope: None,
             spec_type: None,
+            review_state: crate::domain::graphs::SpecReviewState::Approved,
+            review_findings: None,
+            created_by_session: None,
         })
         .unwrap();
         db.insert_graph_node(&GraphNode {
@@ -591,7 +614,7 @@ mod tests {
     fn test_app(db: Arc<Database>) -> App {
         let data_dir = tempdir().expect("create data dir");
         let dir_path = data_dir.path().to_path_buf();
-        std::mem::forget(data_dir);
+        crate::test_support::hold(data_dir);
         App::new(
             db,
             &dir_path,
@@ -663,6 +686,7 @@ mod tests {
     /// given Agent nodes.
     fn seed_pane_graph(db: &Database, spec_id: &str, node_ids: &[&str]) {
         db.insert_graph(&Graph {
+            trigger_prompt: None,
             archived: false,
             paused_by_reconciliation: false,
             allow_dirty_start: false,
@@ -682,9 +706,14 @@ mod tests {
             active_run_queue_id: None,
             hooks: std::collections::BTreeMap::new(),
             require_spec_type: false,
+            spec_review_mode: Default::default(),
+            enabled: true,
+            enable_at: None,
+            expires_at: None,
         })
         .unwrap();
         db.insert_graph_spec(&GraphSpec {
+            intent: None,
             id: spec_id.to_string(),
             graph_id: Some("lp-pane".to_string()),
             name: "Pane spec".to_string(),
@@ -706,6 +735,9 @@ mod tests {
             spec_code: None,
             spec_scope: None,
             spec_type: None,
+            review_state: crate::domain::graphs::SpecReviewState::Approved,
+            review_findings: None,
+            created_by_session: None,
         })
         .unwrap();
         for (i, id) in node_ids.iter().enumerate() {
@@ -765,6 +797,7 @@ mod tests {
             watch_path: None,
             autorun_at: None,
             pause_waiting_for: Vec::new(),
+            pending_approval: None,
             spec_queue: vec![crate::tui::app::graph_live_state::SpecQueueEntry {
                 spec_id: spec_id.to_string(),
                 spec_name: "Pane spec".to_string(),
@@ -868,6 +901,8 @@ mod tests {
             ensemble_id: "e1".to_string(),
             name: "Ensemble".to_string(),
             join_node_id: "j1".to_string(),
+            kind: crate::domain::graphs::EnsembleKind::Parallel,
+            crew_name: None,
             members: vec![member("m1"), member("m2"), member("m3")],
             straggler_timeout_minutes: None,
             quorum_grace_minutes: None,
@@ -960,6 +995,8 @@ mod tests {
             ensemble_id: "e1".to_string(),
             name: "Ensemble".to_string(),
             join_node_id: "j1".to_string(),
+            kind: crate::domain::graphs::EnsembleKind::Parallel,
+            crew_name: None,
             members: vec![member("m1"), member("m2"), member("m3")],
             straggler_timeout_minutes: None,
             quorum_grace_minutes: None,
@@ -1009,6 +1046,8 @@ mod tests {
             ensemble_id: "e1".to_string(),
             name: "Ensemble".to_string(),
             join_node_id: "j1".to_string(),
+            kind: crate::domain::graphs::EnsembleKind::Parallel,
+            crew_name: None,
             members: vec![member("m1"), member("m2")],
             straggler_timeout_minutes: None,
             quorum_grace_minutes: None,

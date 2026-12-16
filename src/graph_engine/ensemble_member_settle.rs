@@ -30,6 +30,21 @@ pub(crate) struct RoundRobinSettle<'a> {
     pub(crate) workdir: &'a str,
 }
 
+/// The member at `index` in the CURRENT member list, with the index reduced
+/// into range. A stale persisted rotation index or pin computed against an
+/// earlier crew wraps instead of panicking; an empty list is an error.
+pub(crate) fn member_at(details: &EnsembleDetails, index: i64) -> Result<(usize, &EnsembleMember)> {
+    let count = details.members.len() as i64;
+    if count == 0 {
+        anyhow::bail!(
+            "Round-robin ensemble '{}' has no members to run.",
+            details.ensemble.id
+        );
+    }
+    let reduced = index.rem_euclid(count) as usize;
+    Ok((reduced, &details.members[reduced]))
+}
+
 /// The values the no-verdict tail of a round-robin walk needs to settle.
 pub(crate) struct RoundRobinWalkCtx<'a> {
     pub(crate) join_ctx: &'a EnsembleJoinCtx<'a>,
@@ -67,12 +82,8 @@ impl GraphEngine {
             .iter()
             .map(|member| member.node_id.as_str())
             .collect();
-        let (start_index, initial_resume_candidate, next_index) = self.resolve_round_robin_start(
-            details,
-            member_count,
-            round_robin_pins,
-            resumable_sessions,
-        )?;
+        let (start_index, initial_resume_candidate, next_index) =
+            self.resolve_round_robin_start(details, round_robin_pins, resumable_sessions)?;
         let member_nodes = load_ensemble_member_nodes(&self.db, details)?;
         let commit_watch = CommitRightsWatch::begin(
             enforce_commit_rights,
@@ -155,6 +166,29 @@ impl GraphEngine {
         Ok(next_reported)
     }
 
+    /// Settle a round-robin walk no member reported a verdict for.
+    pub(crate) async fn settle_round_robin_walk(
+        &self,
+        join_ctx: &EnsembleJoinCtx<'_>,
+        setup: &RoundRobinSetup<'_>,
+        details: &EnsembleDetails,
+        workdir: &str,
+        tried_no_verdict: &[(String, String, Value, String)],
+    ) -> Result<NodeExecution> {
+        self.settle_round_robin_no_verdict(
+            &RoundRobinWalkCtx {
+                join_ctx,
+                commit_watch: &setup.commit_watch,
+                workdir,
+                ensemble: &details.ensemble,
+            },
+            details,
+            tried_no_verdict,
+            setup.next_index,
+        )
+        .await
+    }
+
     /// Settle a round-robin walk that ran every member without a verdict.
     pub(crate) async fn settle_round_robin_no_verdict(
         &self,
@@ -174,6 +208,27 @@ impl GraphEngine {
         )
         .await;
         self.record_ensemble_join(walk.join_ctx, &execution).await?;
+        Ok(execution)
+    }
+
+    /// Settle a cascade join execution through the commit watch and persist
+    /// the join row.
+    pub(crate) async fn finalize_cascade_join(
+        &self,
+        join_ctx: &EnsembleJoinCtx<'_>,
+        execution: NodeExecution,
+        commit_watch: &Option<CommitRightsWatch>,
+        label: String,
+    ) -> Result<NodeExecution> {
+        let execution = apply_round_robin_commit_watch(
+            execution,
+            commit_watch,
+            join_ctx.workdir,
+            label,
+            join_ctx.join_node_id,
+        )
+        .await;
+        self.record_ensemble_join(join_ctx, &execution).await?;
         Ok(execution)
     }
 

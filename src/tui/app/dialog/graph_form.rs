@@ -309,12 +309,10 @@ mod tests {
     use crate::domain::models::WatchEvent;
     use crate::tui::mcp_client::test_support::{spawn_fake_daemon, unused_port};
     use std::sync::Arc;
-    use tempfile::{tempdir, NamedTempFile};
+    use tempfile::tempdir;
 
     fn test_db() -> Arc<Database> {
-        let tmp = NamedTempFile::new().expect("create temp file");
-        let path = tmp.path().to_path_buf();
-        std::mem::forget(tmp);
+        let path = crate::test_support::temp_db_path();
         Arc::new(Database::new(&path).expect("create test db"))
     }
 
@@ -331,6 +329,7 @@ mod tests {
 
     fn sample_graph(id: &str, trigger: Option<Trigger>) -> Graph {
         Graph {
+            trigger_prompt: None,
             archived: false,
             paused_by_reconciliation: false,
             allow_dirty_start: false,
@@ -350,6 +349,10 @@ mod tests {
             active_run_queue_id: None,
             hooks: std::collections::BTreeMap::new(),
             require_spec_type: false,
+            spec_review_mode: Default::default(),
+            enabled: true,
+            enable_at: None,
+            expires_at: None,
         }
     }
 

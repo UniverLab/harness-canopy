@@ -21,6 +21,7 @@ async fn graph_engine_spec_committed_head_scoped_per_spec_not_shared() {
     // A second spec in the same graph, with its own committer that also
     // commits.
     let spec_b = crate::domain::graphs::GraphSpec {
+        intent: None,
         id: "spec-b".to_string(),
         graph_id: Some(graph_id.clone()),
         name: "Spec B".to_string(),
@@ -42,6 +43,9 @@ async fn graph_engine_spec_committed_head_scoped_per_spec_not_shared() {
         spec_code: None,
         spec_scope: None,
         spec_type: None,
+        review_state: crate::domain::graphs::SpecReviewState::Approved,
+        review_findings: None,
+        created_by_session: None,
     };
     db.insert_graph_spec(&spec_b).unwrap();
     db.insert_graph_node(&rights_node(
@@ -461,6 +465,7 @@ async fn activity_publishes_hook_failure_with_exit_code() {
 
         crew: None,
         spec_ids: None,
+        raw: None,
     };
     let mut hooks = std::collections::BTreeMap::new();
     hooks.insert(GraphHookEvent::OnCompleted, vec![hook]);
@@ -503,6 +508,7 @@ async fn graph_events_records_ordered_history_for_failing_spec() {
     .unwrap();
     // Spec 2: never reached, because spec 1 fails first.
     db.insert_graph_spec(&GraphSpec {
+        intent: None,
         id: "spec-two".to_string(),
         graph_id: Some(graph_id.clone()),
         name: "Spec Two".to_string(),
@@ -524,6 +530,9 @@ async fn graph_events_records_ordered_history_for_failing_spec() {
         spec_code: None,
         spec_scope: None,
         spec_type: None,
+        review_state: crate::domain::graphs::SpecReviewState::Approved,
+        review_findings: None,
+        created_by_session: None,
     })
     .unwrap();
     // An `on_failed` command hook that itself fails, so the recorded
@@ -544,6 +553,7 @@ async fn graph_events_records_ordered_history_for_failing_spec() {
 
         crew: None,
         spec_ids: None,
+        raw: None,
     };
     let mut hooks = std::collections::BTreeMap::new();
     hooks.insert(GraphHookEvent::OnFailed, vec![hook]);
@@ -608,6 +618,7 @@ async fn graph_events_records_ordered_history_for_failing_spec() {
 #[test]
 fn resolve_spec_start_retries_last_running_node() {
     let spec = GraphSpec {
+        intent: None,
         id: "spec".to_string(),
         graph_id: Some("wf".to_string()),
         name: "Spec".to_string(),
@@ -629,6 +640,9 @@ fn resolve_spec_start_retries_last_running_node() {
         spec_code: None,
         spec_scope: None,
         spec_type: None,
+        review_state: crate::domain::graphs::SpecReviewState::Approved,
+        review_findings: None,
+        created_by_session: None,
     };
     let details = crate::domain::graphs::GraphSpecDetails {
         spec: spec.clone(),
@@ -703,6 +717,7 @@ fn resolve_spec_start_retries_last_running_node() {
 #[test]
 fn resolve_spec_start_resumes_interrupted_spec_at_cursor() {
     let spec = GraphSpec {
+        intent: None,
         id: "spec".to_string(),
         graph_id: Some("wf".to_string()),
         name: "Spec".to_string(),
@@ -724,6 +739,9 @@ fn resolve_spec_start_resumes_interrupted_spec_at_cursor() {
         spec_code: None,
         spec_scope: None,
         spec_type: None,
+        review_state: crate::domain::graphs::SpecReviewState::Approved,
+        review_findings: None,
+        created_by_session: None,
     };
     let nodes = vec![
         GraphNode {
@@ -812,6 +830,7 @@ fn resolve_spec_start_resumes_interrupted_spec_at_cursor() {
 #[test]
 fn resolve_spec_start_restarts_interrupted_spec_on_loop_run() {
     let spec = GraphSpec {
+        intent: None,
         id: "spec".to_string(),
         graph_id: Some("wf".to_string()),
         name: "Spec".to_string(),
@@ -833,6 +852,9 @@ fn resolve_spec_start_restarts_interrupted_spec_on_loop_run() {
         spec_code: None,
         spec_scope: None,
         spec_type: None,
+        review_state: crate::domain::graphs::SpecReviewState::Approved,
+        review_findings: None,
+        created_by_session: None,
     };
     let nodes = vec![
         GraphNode {
@@ -916,6 +938,7 @@ fn resolve_spec_start_restarts_interrupted_spec_on_loop_run() {
 #[test]
 fn resolve_spec_start_resets_iterations_for_fresh_spec() {
     let spec = GraphSpec {
+        intent: None,
         id: "spec".to_string(),
         graph_id: Some("wf".to_string()),
         name: "Spec".to_string(),
@@ -937,6 +960,9 @@ fn resolve_spec_start_resets_iterations_for_fresh_spec() {
         spec_code: None,
         spec_scope: None,
         spec_type: None,
+        review_state: crate::domain::graphs::SpecReviewState::Approved,
+        review_findings: None,
+        created_by_session: None,
     };
     let details = crate::domain::graphs::GraphSpecDetails {
         spec: spec.clone(),
@@ -996,6 +1022,7 @@ fn find_entry_node_picks_lowest_position_in_retry_cycle() {
     // edge, so there is no source node. The entry must be the designated
     // start (lowest position), not an error.
     let spec = GraphSpec {
+        intent: None,
         id: "spec".to_string(),
         graph_id: Some("wf".to_string()),
         name: "Spec".to_string(),
@@ -1017,6 +1044,9 @@ fn find_entry_node_picks_lowest_position_in_retry_cycle() {
         spec_code: None,
         spec_scope: None,
         spec_type: None,
+        review_state: crate::domain::graphs::SpecReviewState::Approved,
+        review_findings: None,
+        created_by_session: None,
     };
     let node = |id: &str, position: i64| GraphNode {
         id: id.to_string(),
@@ -1066,6 +1096,7 @@ fn find_entry_node_picks_lowest_position_in_retry_cycle() {
 #[test]
 fn render_agent_prompt_includes_reporting_contract() {
     let lp = crate::domain::graphs::Graph {
+        trigger_prompt: None,
         archived: false,
         paused_by_reconciliation: false,
         allow_dirty_start: false,
@@ -1085,8 +1116,13 @@ fn render_agent_prompt_includes_reporting_contract() {
         active_run_queue_id: None,
         hooks: std::collections::BTreeMap::new(),
         require_spec_type: false,
+        spec_review_mode: Default::default(),
+        enabled: true,
+        enable_at: None,
+        expires_at: None,
     };
     let spec = GraphSpec {
+        intent: None,
         id: "spec".to_string(),
         graph_id: Some("wf".to_string()),
         name: "Spec".to_string(),
@@ -1108,6 +1144,9 @@ fn render_agent_prompt_includes_reporting_contract() {
         spec_code: None,
         spec_scope: None,
         spec_type: None,
+        review_state: crate::domain::graphs::SpecReviewState::Approved,
+        review_findings: None,
+        created_by_session: None,
     };
     let node = GraphNode {
         id: "node-1".to_string(),
@@ -1147,6 +1186,7 @@ fn render_agent_prompt_includes_reporting_contract() {
 #[test]
 fn render_agent_prompt_places_spec_notes_before_reporting() {
     let lp = crate::domain::graphs::Graph {
+        trigger_prompt: None,
         archived: false,
         paused_by_reconciliation: false,
         allow_dirty_start: false,
@@ -1166,8 +1206,13 @@ fn render_agent_prompt_places_spec_notes_before_reporting() {
         active_run_queue_id: None,
         hooks: std::collections::BTreeMap::new(),
         require_spec_type: false,
+        spec_review_mode: Default::default(),
+        enabled: true,
+        enable_at: None,
+        expires_at: None,
     };
     let spec = GraphSpec {
+        intent: None,
         id: "spec".to_string(),
         graph_id: Some("wf".to_string()),
         name: "Spec".to_string(),
@@ -1189,6 +1234,9 @@ fn render_agent_prompt_places_spec_notes_before_reporting() {
         spec_code: None,
         spec_scope: None,
         spec_type: None,
+        review_state: crate::domain::graphs::SpecReviewState::Approved,
+        review_findings: None,
+        created_by_session: None,
     };
     let node = GraphNode {
         id: "node-1".to_string(),
@@ -1234,6 +1282,7 @@ fn render_agent_prompt_places_spec_notes_before_reporting() {
 #[test]
 fn render_agent_prompt_adds_continuation_notice_only_when_spec_interrupted() {
     let lp = crate::domain::graphs::Graph {
+        trigger_prompt: None,
         archived: false,
         paused_by_reconciliation: false,
         allow_dirty_start: false,
@@ -1253,8 +1302,13 @@ fn render_agent_prompt_adds_continuation_notice_only_when_spec_interrupted() {
         active_run_queue_id: None,
         hooks: std::collections::BTreeMap::new(),
         require_spec_type: false,
+        spec_review_mode: Default::default(),
+        enabled: true,
+        enable_at: None,
+        expires_at: None,
     };
     let mut spec = GraphSpec {
+        intent: None,
         id: "spec".to_string(),
         graph_id: Some("wf".to_string()),
         name: "Spec".to_string(),
@@ -1276,6 +1330,9 @@ fn render_agent_prompt_adds_continuation_notice_only_when_spec_interrupted() {
         spec_code: None,
         spec_scope: None,
         spec_type: None,
+        review_state: crate::domain::graphs::SpecReviewState::Approved,
+        review_findings: None,
+        created_by_session: None,
     };
     let node = GraphNode {
         id: "node-1".to_string(),
@@ -1421,6 +1478,7 @@ fn render_agent_prompt_elides_huge_previous_feedback() {
     // was a 65KB test log blowing up argv. The full text must never be
     // interpolated whole; the marker must show it was cut.
     let lp = crate::domain::graphs::Graph {
+        trigger_prompt: None,
         archived: false,
         paused_by_reconciliation: false,
         allow_dirty_start: false,
@@ -1440,8 +1498,13 @@ fn render_agent_prompt_elides_huge_previous_feedback() {
         active_run_queue_id: None,
         hooks: std::collections::BTreeMap::new(),
         require_spec_type: false,
+        spec_review_mode: Default::default(),
+        enabled: true,
+        enable_at: None,
+        expires_at: None,
     };
     let spec = GraphSpec {
+        intent: None,
         id: "spec".to_string(),
         graph_id: Some("wf".to_string()),
         name: "Spec".to_string(),
@@ -1463,6 +1526,9 @@ fn render_agent_prompt_elides_huge_previous_feedback() {
         spec_code: None,
         spec_scope: None,
         spec_type: None,
+        review_state: crate::domain::graphs::SpecReviewState::Approved,
+        review_findings: None,
+        created_by_session: None,
     };
     let node = GraphNode {
         id: "node-1".to_string(),

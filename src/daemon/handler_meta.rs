@@ -43,10 +43,6 @@ impl TaskTriggerHandler {
             ));
         }
 
-        if self.resolve_sync_agent_id(parts.as_ref()).is_ok() {
-            self.reject_if_nursery(parts.as_ref())?;
-        }
-
         let mut out = if scope == "file_write" {
             let mut result = build_get_tools_response(&scope);
             if let Some(obj) = result.as_object_mut() {
@@ -128,7 +124,7 @@ impl TaskTriggerHandler {
 
         if updated {
             // The Gardener mission counts distinct projects whose description
-            // or tags changed — same one-shot flag pattern as identity_evolved.
+            // or tags changed — same one-shot flag pattern as other gamification missions.
             if params.description.is_some() || params.tags.is_some() {
                 let _ = self.db.record_gardener_project(&params.project_hash);
             }
@@ -237,7 +233,6 @@ impl TaskTriggerHandler {
         params: RagSearchParams,
         parts: Option<&Parts>,
     ) -> Result<CallToolResult, McpError> {
-        self.reject_if_nursery(parts)?;
         self.record_harness_id(parts);
         if let Some(result) = self.check_rag_rate_limit(&params).await {
             return Ok(result);
@@ -306,24 +301,12 @@ impl TaskTriggerHandler {
         Ok(CallToolResult::success(vec![ContentBlock::text(report)]))
     }
 
-    pub(crate) async fn subagent_spawn_impl(
-        &self,
-        params: SubagentSpawnParams,
-        parts: Option<&Parts>,
-    ) -> Result<CallToolResult, McpError> {
-        // Block spawning mid seed-creation interview — but only for a synced
-        // agent caller. The `canopy subagent` CLI reaches this tool through
-        // the daemon with no sync identity, and `reject_if_nursery` would
-        // otherwise hard-fail it on identity resolution alone.
-        if self.resolve_sync_agent_id(parts).is_ok() {
-            self.reject_if_nursery(parts)?;
-        }
-        self.record_harness_id(parts);
-
-        let platform = params.cli.as_deref().unwrap_or("opencode");
-        let workdir = params
-            .workdir
-            .clone()
+    /// Workdir an async or blocking spawn runs in: the explicit value, else
+    /// the caller's project, else the process directory, else `/tmp`.
+    /// Unchanged by notify resolution, which only reads it.
+    fn resolve_spawn_workdir(&self, configured: Option<&str>, parts: Option<&Parts>) -> String {
+        configured
+            .map(str::to_string)
             .filter(|value| !value.trim().is_empty())
             .or_else(|| {
                 self.resolve_sync_agent_id(parts)
@@ -335,7 +318,18 @@ impl TaskTriggerHandler {
                     .ok()
                     .and_then(|p| p.to_str().map(String::from))
             })
-            .unwrap_or_else(|| "/tmp".to_string());
+            .unwrap_or_else(|| "/tmp".to_string())
+    }
+
+    pub(crate) async fn subagent_spawn_impl(
+        &self,
+        params: SubagentSpawnParams,
+        parts: Option<&Parts>,
+    ) -> Result<CallToolResult, McpError> {
+        self.record_harness_id(parts);
+
+        let platform = params.cli.as_deref().unwrap_or("opencode");
+        let workdir = self.resolve_spawn_workdir(params.workdir.as_deref(), parts);
 
         let mcp_servers = params.mcp_servers.unwrap_or_default();
         let timeout_minutes = params.timeout_minutes.unwrap_or(15);
@@ -347,6 +341,23 @@ impl TaskTriggerHandler {
         let model = params.model.clone();
         let effort = params.effort.clone();
         let workdir_clone = workdir.clone();
+
+        // Resolve the notify target before anything spawns: an explicit
+        // session must be live and share the spawn workdir (refused naming
+        // both otherwise); an omitted value defaults to the caller's own
+        // live session, or to nobody for non-interactive callers.
+        let caller_session_id = self.resolve_sync_agent_id(parts).ok();
+        let (notify, notify_name) = match crate::daemon::subagent_notify::prepare_spawn_notify(
+            &db,
+            params.notify_session.as_deref(),
+            blocking,
+            caller_session_id.as_deref(),
+            &workdir,
+            Arc::clone(&self.scheduled_prompt_notify),
+        ) {
+            Ok(prepared) => prepared,
+            Err(message) => return Ok(error_result(&message)),
+        };
 
         // CM18: blocking stays opt-in; absent/false is today's async path,
         // unchanged. The blocking wait holds no DB guard across its await
@@ -366,25 +377,7 @@ impl TaskTriggerHandler {
             .await
             {
                 Ok(blocking_result) => {
-                    // Identical shape to `subagent` `collect` (guideline), plus
-                    // the wait accounting FR3 requires on timeouts.
-                    let result = blocking_result.result;
-                    let mut json = serde_json::json!({
-                        "id": result.id,
-                        "status": result.status,
-                        "exit_code": result.exit_code,
-                        "stdout": result.stdout,
-                        "stderr": result.stderr,
-                        "mcp_surface": result.mcp_surface,
-                        "platform": result.platform,
-                        "model": result.model,
-                        "waited_secs": blocking_result.waited_secs,
-                        "waited_minutes": timeout_minutes,
-                        "timed_out": blocking_result.timed_out,
-                    });
-                    if let Some(reason) = blocking_result.effort_not_applied {
-                        json["effort_not_applied"] = serde_json::json!(reason);
-                    }
+                    let json = blocking_spawn_json(blocking_result, timeout_minutes);
                     Ok(CallToolResult::success(vec![ContentBlock::text(
                         serde_json::to_string_pretty(&json).unwrap_or_default(),
                     )]))
@@ -402,18 +395,16 @@ impl TaskTriggerHandler {
                 timeout_minutes,
                 ttl_minutes,
                 effort.as_deref(),
+                notify,
             )
             .await
             {
                 Ok((id, effort_not_applied)) => {
-                    let mut result = serde_json::json!({
-                        "id": id,
-                        "status": "running",
-                        "handle": id,
-                    });
-                    if let Some(reason) = effort_not_applied {
-                        result["effort_not_applied"] = serde_json::json!(reason);
-                    }
+                    let result = async_spawn_json(
+                        &id,
+                        notify_name.as_deref(),
+                        effort_not_applied.as_deref(),
+                    );
                     Ok(CallToolResult::success(vec![ContentBlock::text(
                         serde_json::to_string_pretty(&result).unwrap_or_default(),
                     )]))
@@ -463,6 +454,55 @@ impl TaskTriggerHandler {
     }
 }
 
+/// Async spawn response body: the running handle plus `"notify"` — the
+/// notified session's name, or `"none"` when nobody is notified (FR6).
+/// `notify_name` is the `prepare_spawn_notify` name resolved above.
+pub(crate) fn async_spawn_json(
+    id: &str,
+    notify_name: Option<&str>,
+    effort_not_applied: Option<&str>,
+) -> serde_json::Value {
+    let mut json = serde_json::json!({
+        "id": id,
+        "status": "running",
+        "handle": id,
+    });
+    json["notify"] = match notify_name {
+        Some(name) => serde_json::json!(name),
+        None => serde_json::json!("none"),
+    };
+    if let Some(reason) = effort_not_applied {
+        json["effort_not_applied"] = serde_json::json!(reason);
+    }
+    json
+}
+
+/// Blocking spawn response body: identical shape to `subagent` `collect`
+/// (guideline), plus the wait accounting FR3 requires on timeouts.
+fn blocking_spawn_json(
+    blocking_result: crate::daemon::subagent::BlockingSpawnResult,
+    timeout_minutes: u64,
+) -> serde_json::Value {
+    let result = blocking_result.result;
+    let mut json = serde_json::json!({
+        "id": result.id,
+        "status": result.status,
+        "exit_code": result.exit_code,
+        "stdout": result.stdout,
+        "stderr": result.stderr,
+        "mcp_surface": result.mcp_surface,
+        "platform": result.platform,
+        "model": result.model,
+        "waited_secs": blocking_result.waited_secs,
+        "waited_minutes": timeout_minutes,
+        "timed_out": blocking_result.timed_out,
+    });
+    if let Some(reason) = blocking_result.effort_not_applied {
+        json["effort_not_applied"] = serde_json::json!(reason);
+    }
+    json
+}
+
 impl TaskTriggerHandler {
     pub(crate) async fn check_rag_rate_limit(
         &self,
@@ -484,7 +524,7 @@ impl TaskTriggerHandler {
     }
 
     /// Flag one-shot RAG missions for the TUI to pick up via shared state,
-    /// mirroring the `gamification:identity_evolved` mechanism.
+    /// mirroring the one-shot gamification flag mechanism.
     pub(crate) fn record_rag_search_missions(
         &self,
         results: &[crate::rag::vector_store::SearchResult],
@@ -500,7 +540,7 @@ impl TaskTriggerHandler {
     }
 }
 
-/// The 36-tool map every `get_tools` scope serves: one line per tool,
+/// The 40-tool map every `get_tools` scope serves: one line per tool,
 /// each naming the tool, its actions, and what it is for. Alphabetical by
 /// tool name, matching the canonical listing. The sync protocol is retired,
 /// so every scope carries the same map — the scopes differ only in their
@@ -510,20 +550,21 @@ fn tool_map_entries() -> Vec<&'static str> {
         "agent — list, get, logs, status; read background agents, logs, and daemon health",
         "agent_edit — add, watch, update, remove, enable, disable, schedule, run; manage background agents",
         "agent_report — report a run's execution status (the only way to report a run)",
+        "calendar — list_events, create_event, update_event, delete_event, list_milestones, create_milestone, update_milestone, delete_milestone; manage personal calendar events and project milestones",
         "catalogue — search; search the community graphs catalogue before building your own",
         "config — get, list, set, reset; read and change canopy settings",
         "crew — list, get, create, update, delete, assignments; manage crews and read harness/model assignments",
         "get_tools — this map: the right tools and protocol per scope",
-        "graph — list, get, export, validate, audit, events, node_runs, node_run; read graphs, specs, runs, events",
+        "graph — list, get, export, validate, audit, events, node_runs, node_run, metrics; read graphs, specs, runs, events, metrics",
         "graph_complete_node — complete an active graph node",
-        "graph_control — run, pause, continue, reset, preflight, schedule_continue, schedule_autorun; run and manage graph execution",
+        "graph_control — run, pause, continue, reset, preflight, schedule_continue, schedule_autorun, schedule_run, list_scheduled_runs, cancel_scheduled_run, run_scheduled_run; run and manage graph execution",
         "graph_edge — add, update, delete; wire graph nodes",
         "graph_edit — create, update, archive, restore, import, install, attach_spec, detach_spec, update_spec; author graphs and specs",
+        "graph_enqueue_idea — queue one plain-text idea into another spec-less graph by id, which drains it by itself",
         "graph_ensemble — add, update, delete, copy; author multi-member ensembles",
         "graph_node — add, update, delete, copy; author graph nodes",
         "graph_report_blocker — report a blocker for an active graph node",
         "harness — models, probe, probe_recent, refresh_registry, roster_list, roster_set, roster_clear, roster_check; inspect catalogs, probe liveness, manage the roster",
-        "identity — get, evolve, list_seeds, create_seed, remove_seed; read and evolve the agent identity, manage seed identities",
         "intelligence_admin — delete_node, delete_relation, walk, list_projects, link_projects; prune the knowledge graph and link projects",
         "intelligence_get_context — curated project context for session start",
         "intelligence_search — full-text search across intelligence nodes",
@@ -532,14 +573,17 @@ fn tool_map_entries() -> Vec<&'static str> {
         "project — register, remap, search, update; manage the project registry",
         "queue — create, list, add_spec, remove_spec, reorder, set_group; author ordered spec queues",
         "rag — search, compact; semantic search over indexed content and vector-store maintenance",
-        "remote — status, pair, set_enabled, revoke; remote control of this hub from the browser",
+        "remote — status, disconnect, trust_remove; remote control of this hub from the browser",
         "sandbox — list, get, land, discard; deal with the worktrees sandboxed graph runs leave behind",
         "scheduled_prompts — create, list, cancel; schedule a prompt for future delivery, list and cancel pending scheduled sends",
         "session_list — list live interactive sessions",
         "session_list_files — list one session's shelf files with their origin",
+        "session_open — open an interactive agent session with a harness, workdir, and optional first prompt",
         "session_read_file — read one shelf file (text or base64, capped at 1 MiB)",
+        "session_rename — rename a live interactive session by id or name",
+        "session_screen — read the current terminal screen of one live interactive session as plain text",
         "session_send_file — copy any file type onto a session's shelf for the user to see",
-        "skill — list, get; discover and fetch skills",
+        "session_set_conversation — set the harness conversation id of a stored interactive session by id or name",
         "spec — list, get, section, notes; read specs, sections, and notes",
         "spec_edit — create, update, delete, set_status, note_write; author and transition specs",
         "subagent — spawn, collect; launch ephemeral subagents and collect their results",
@@ -620,7 +664,37 @@ pub(crate) fn rag_result_json(r: &crate::rag::vector_store::SearchResult) -> ser
 
 #[cfg(test)]
 mod tests {
-    use super::build_get_tools_response;
+    use super::{async_spawn_json, build_get_tools_response};
+
+    /// FR6: the async spawn response carries the notified session's name —
+    /// this is the `"notify"` contract `subagent_spawn_impl` serves, pinned
+    /// here without spawning a child (the success path needs a real
+    /// platform binary, so no handler test can reach it).
+    #[test]
+    fn async_spawn_json_reports_resolved_notify_name() {
+        let json = async_spawn_json("run-1", Some("orch"), None);
+        assert_eq!(json["notify"], serde_json::json!("orch"));
+        assert_eq!(json["status"], serde_json::json!("running"));
+        assert_eq!(json["handle"], serde_json::json!("run-1"));
+        assert!(json.get("effort_not_applied").is_none());
+    }
+
+    /// FR6/FR7: nothing to notify renders as `"none"`, never an absent key.
+    #[test]
+    fn async_spawn_json_reports_none_when_nobody_notified() {
+        let json = async_spawn_json("run-2", None, None);
+        assert_eq!(json["notify"], serde_json::json!("none"));
+    }
+
+    #[test]
+    fn async_spawn_json_carries_effort_not_applied() {
+        let json = async_spawn_json("run-3", Some("orch"), Some("no effort knob"));
+        assert_eq!(
+            json["effort_not_applied"],
+            serde_json::json!("no effort knob")
+        );
+        assert_eq!(json["notify"], serde_json::json!("orch"));
+    }
 
     /// Every `intelligence_upsert(kind="…")` named in any get_tools protocol
     /// string must be accepted by the same validation `intelligence_upsert`

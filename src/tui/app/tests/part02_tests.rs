@@ -55,20 +55,6 @@ fn agent_entry_id_for_corrupt() {
 }
 
 #[test]
-fn agent_entry_id_for_group_out_of_bounds() {
-    let db = test_db();
-    let data_dir = tempdir().expect("create data dir");
-    let app = App::new(
-        Arc::clone(&db),
-        data_dir.path(),
-        &crate::domain::canopy_config::CanopyConfig::default(),
-    )
-    .expect("create app");
-    let entry = AgentEntry::Group(99);
-    assert_eq!(entry.id(&app), "?");
-}
-
-#[test]
 fn agent_entry_id_for_interactive_out_of_bounds() {
     let db = test_db();
     let data_dir = tempdir().expect("create data dir");
@@ -312,6 +298,7 @@ fn duplicate_selected_graph_node_copies_config_and_opens_editor() {
     db.insert_graph(&make_graph("graph-1", "Graph", GraphStatus::Draft))
         .unwrap();
     db.insert_graph_spec(&GraphSpec {
+        intent: None,
         id: "spec-a".to_string(),
         graph_id: Some("graph-1".to_string()),
         name: "spec-a".to_string(),
@@ -333,6 +320,9 @@ fn duplicate_selected_graph_node_copies_config_and_opens_editor() {
         spec_code: None,
         spec_scope: None,
         spec_type: None,
+        review_state: crate::domain::graphs::SpecReviewState::Approved,
+        review_findings: None,
+        created_by_session: None,
     })
     .unwrap();
     db.insert_graph_node(&GraphNode {
@@ -469,8 +459,8 @@ fn step_sidebar_tab_restores_non_edge_selection_on_return() {
     )
     .expect("create app");
     app.agents = vec![
-        AgentEntry::Group(0),
-        AgentEntry::Group(1),
+        AgentEntry::Interactive(0),
+        AgentEntry::Interactive(1),
         AgentEntry::Agent(bg_agent("bg-1")),
     ];
     app.sidebar_layer = SidebarLayer::Live;
@@ -505,8 +495,8 @@ fn step_sidebar_tab_falls_back_to_edge_when_remembered_selection_is_gone() {
     )
     .expect("create app");
     app.agents = vec![
-        AgentEntry::Group(0),
-        AgentEntry::Group(1),
+        AgentEntry::Interactive(0),
+        AgentEntry::Interactive(1),
         AgentEntry::Agent(bg_agent("bg-1")),
     ];
     app.sidebar_layer = SidebarLayer::Live;
@@ -1196,6 +1186,7 @@ fn save_graph_editor_dialog_rejects_unknown_config_key_in_node_config_mode() {
 
     let db = test_db();
     db.insert_graph(&Graph {
+        trigger_prompt: None,
         archived: false,
         paused_by_reconciliation: false,
         allow_dirty_start: false,
@@ -1215,9 +1206,14 @@ fn save_graph_editor_dialog_rejects_unknown_config_key_in_node_config_mode() {
         active_run_queue_id: None,
         hooks: std::collections::BTreeMap::new(),
         require_spec_type: false,
+        spec_review_mode: Default::default(),
+        enabled: true,
+        enable_at: None,
+        expires_at: None,
     })
     .unwrap();
     db.insert_graph_spec(&GraphSpec {
+        intent: None,
         id: "cs1".to_string(),
         graph_id: Some("clp1".to_string()),
         name: "spec one".to_string(),
@@ -1239,6 +1235,9 @@ fn save_graph_editor_dialog_rejects_unknown_config_key_in_node_config_mode() {
         spec_code: None,
         spec_scope: None,
         spec_type: None,
+        review_state: crate::domain::graphs::SpecReviewState::Approved,
+        review_findings: None,
+        created_by_session: None,
     })
     .unwrap();
     db.insert_graph_node(&GraphNode {

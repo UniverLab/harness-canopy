@@ -76,24 +76,19 @@ fn prefix_of(pattern: &str) -> Option<&str> {
     pattern.strip_suffix('*')
 }
 
-/// Resolve the effective state of `(platform, model)` from `entries`.
-///
-/// Precedence: an exact model entry beats the longest `*` prefix entry, which
-/// beats the platform-wide (`model_pattern IS NULL`) entry. No matching entry
-/// means available. An `unavailable` entry whose `until` is at or before `now`
-/// is expired and counts as available — expiry is evaluated here, at read
-/// time, never by a timer.
-pub fn effective_state(
-    entries: &[RosterEntry],
-    platform: &str,
+/// The most specific entry in `entries` matching `model`: an exact model
+/// entry beats the longest `*` prefix entry, which beats the platform-wide
+/// (`model_pattern IS NULL`) entry. Among entries at the same specificity
+/// level the last one in `entries` wins.
+fn best_match<'a>(
+    entries: impl Iterator<Item = &'a RosterEntry>,
     model: Option<&str>,
-    now: &DateTime<Utc>,
-) -> Availability {
+) -> Option<&'a RosterEntry> {
     let mut platform_wide: Option<&RosterEntry> = None;
     let mut exact: Option<&RosterEntry> = None;
     let mut best_prefix: Option<(&str, &RosterEntry)> = None;
 
-    for entry in entries.iter().filter(|e| e.platform == platform) {
+    for entry in entries {
         match entry.model_pattern.as_deref() {
             None => platform_wide = Some(entry),
             Some(pattern) => {
@@ -102,7 +97,7 @@ pub fn effective_state(
                     exact = Some(entry);
                 } else if let Some(prefix) = prefix_of(pattern) {
                     if model.starts_with(prefix)
-                        && best_prefix.is_none_or(|(best, _)| prefix.len() > best.len())
+                        && best_prefix.is_none_or(|(best, _)| prefix.len() >= best.len())
                     {
                         best_prefix = Some((prefix, entry));
                     }
@@ -111,9 +106,41 @@ pub fn effective_state(
         }
     }
 
-    let winner = exact
+    exact
         .or_else(|| best_prefix.map(|(_, entry)| entry))
-        .or(platform_wide);
+        .or(platform_wide)
+}
+
+/// Resolve the effective state of `(platform, model)` from `entries`.
+///
+/// Precedence: an exact model entry beats the longest `*` prefix entry, which
+/// beats the platform-wide (`model_pattern IS NULL`) entry. The most specific
+/// matching entry that has not expired decides — an `unavailable` entry whose
+/// `until` is at or before `now` is expired and skipped, so a live less
+/// specific entry can win. When every matching entry is expired, the most
+/// specific expired one is reported with `expired: true` so the read surfaces
+/// still show the expiry. No matching entry means available. Expiry is
+/// evaluated here, at read time, never by a timer.
+pub fn effective_state(
+    entries: &[RosterEntry],
+    platform: &str,
+    model: Option<&str>,
+    now: &DateTime<Utc>,
+) -> Availability {
+    let winner = best_match(
+        entries
+            .iter()
+            .filter(|e| e.platform == platform && !entry_expired(e, now)),
+        model,
+    )
+    .or_else(|| {
+        best_match(
+            entries
+                .iter()
+                .filter(|e| e.platform == platform && entry_expired(e, now)),
+            model,
+        )
+    });
     match winner {
         Some(entry) => Availability::from_entry(entry, now),
         None => Availability::unlisted(),
@@ -243,5 +270,121 @@ mod tests {
         let got = effective_state(&entries, "opencode-go", None, &now());
         assert!(got.available);
         assert_eq!(got.matched_entry_id, None);
+    }
+
+    #[test]
+    fn expired_exact_lets_live_unavailable_platform_wide_decide() {
+        let entries = vec![
+            entry(
+                1,
+                "commandcode",
+                Some("deepseek/deepseek-v4.1-flash"),
+                RosterState::Unavailable,
+                Some("2026-05-01T00:00:00Z"),
+            ),
+            entry(
+                2,
+                "commandcode",
+                None,
+                RosterState::Unavailable,
+                Some("2027-01-01T00:00:00Z"),
+            ),
+        ];
+        let got = effective_state(
+            &entries,
+            "commandcode",
+            Some("deepseek/deepseek-v4.1-flash"),
+            &now(),
+        );
+        assert!(!got.available, "the live platform-wide entry decides");
+        assert!(
+            !got.expired,
+            "the expired exact entry is skipped, not reported"
+        );
+        assert_eq!(got.matched_entry_id, Some(2));
+        assert_eq!(got.until.as_deref(), Some("2027-01-01T00:00:00Z"));
+    }
+
+    #[test]
+    fn expired_exact_lets_live_available_platform_wide_decide() {
+        let entries = vec![
+            entry(
+                1,
+                "commandcode",
+                Some("deepseek/deepseek-v4.1-flash"),
+                RosterState::Unavailable,
+                Some("2026-05-01T00:00:00Z"),
+            ),
+            entry(2, "commandcode", None, RosterState::Available, None),
+        ];
+        let got = effective_state(
+            &entries,
+            "commandcode",
+            Some("deepseek/deepseek-v4.1-flash"),
+            &now(),
+        );
+        assert!(got.available);
+        assert!(!got.expired);
+        assert_eq!(got.matched_entry_id, Some(2));
+    }
+
+    #[test]
+    fn all_expired_reports_most_specific_expired() {
+        let entries = vec![
+            entry(
+                1,
+                "commandcode",
+                Some("deepseek/deepseek-v4.1-flash"),
+                RosterState::Unavailable,
+                Some("2026-05-01T00:00:00Z"),
+            ),
+            entry(
+                2,
+                "commandcode",
+                None,
+                RosterState::Unavailable,
+                Some("2026-04-01T00:00:00Z"),
+            ),
+        ];
+        let got = effective_state(
+            &entries,
+            "commandcode",
+            Some("deepseek/deepseek-v4.1-flash"),
+            &now(),
+        );
+        assert!(got.available, "an expired entry reads as available");
+        assert!(got.expired, "the expiry must stay visible");
+        assert_eq!(got.matched_entry_id, Some(1));
+        assert_eq!(got.until.as_deref(), Some("2026-05-01T00:00:00Z"));
+    }
+
+    #[test]
+    fn expired_longest_prefix_lets_live_shorter_prefix_decide() {
+        let entries = vec![
+            entry(
+                1,
+                "claude",
+                Some("claude-4*"),
+                RosterState::Unavailable,
+                Some("2026-05-01T00:00:00Z"),
+            ),
+            entry(2, "claude", Some("claude*"), RosterState::Unavailable, None),
+        ];
+        let got = effective_state(&entries, "claude", Some("claude-4-sonnet"), &now());
+        assert!(!got.available);
+        assert!(!got.expired);
+        assert_eq!(got.matched_entry_id, Some(2));
+    }
+
+    #[test]
+    fn live_exact_still_beats_live_platform_wide() {
+        let entries = vec![
+            entry(1, "claude", None, RosterState::Unavailable, None),
+            entry(2, "claude", Some("opus"), RosterState::Available, None),
+        ];
+        let got = effective_state(&entries, "claude", Some("opus"), &now());
+        assert!(got.available);
+        assert!(!got.expired);
+        assert_eq!(got.matched_entry_id, Some(2));
     }
 }

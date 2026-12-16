@@ -20,6 +20,7 @@ async fn blank_bound_spec_is_rejected_before_any_agent_executes() {
     let home = write_resume_cli_home(cli);
 
     db.insert_graph_spec(&GraphSpec {
+        intent: None,
         id: "blank-spec".to_string(),
         graph_id: Some(graph_id.clone()),
         name: String::new(),
@@ -41,6 +42,9 @@ async fn blank_bound_spec_is_rejected_before_any_agent_executes() {
         spec_code: None,
         spec_scope: None,
         spec_type: None,
+        review_state: crate::domain::graphs::SpecReviewState::Approved,
+        review_findings: None,
+        created_by_session: None,
     })
     .unwrap();
     db.insert_graph_node(&GraphNode {
@@ -96,6 +100,7 @@ async fn blank_bound_spec_is_rejected_before_any_agent_executes() {
 async fn whitespace_only_bound_spec_is_rejected() {
     let (_dir, db, engine, graph_id) = bare_graph_fixture().unwrap();
     db.insert_graph_spec(&GraphSpec {
+        intent: None,
         id: "ws-spec".to_string(),
         graph_id: Some(graph_id.clone()),
         name: "   ".to_string(),
@@ -117,6 +122,9 @@ async fn whitespace_only_bound_spec_is_rejected() {
         spec_code: None,
         spec_scope: None,
         spec_type: None,
+        review_state: crate::domain::graphs::SpecReviewState::Approved,
+        review_findings: None,
+        created_by_session: None,
     })
     .unwrap();
 
@@ -137,6 +145,7 @@ async fn whitespace_only_bound_spec_is_rejected() {
 async fn description_only_bound_spec_is_executable() {
     let (_dir, db, engine, graph_id) = bare_graph_fixture().unwrap();
     db.insert_graph_spec(&GraphSpec {
+        intent: None,
         id: "description-only".to_string(),
         graph_id: Some(graph_id.clone()),
         name: String::new(),
@@ -158,6 +167,9 @@ async fn description_only_bound_spec_is_executable() {
         spec_code: None,
         spec_scope: None,
         spec_type: None,
+        review_state: crate::domain::graphs::SpecReviewState::Approved,
+        review_findings: None,
+        created_by_session: None,
     })
     .unwrap();
     db.insert_graph_node(&GraphNode {
@@ -191,6 +203,7 @@ async fn description_only_bound_spec_is_executable() {
 async fn queue_run_ignores_unrelated_blank_bound_spec() {
     let (_dir, db, engine, graph_id) = bare_graph_fixture().unwrap();
     db.insert_graph_spec(&GraphSpec {
+        intent: None,
         id: "blank-bound".to_string(),
         graph_id: Some(graph_id.clone()),
         name: String::new(),
@@ -212,6 +225,9 @@ async fn queue_run_ignores_unrelated_blank_bound_spec() {
         spec_code: None,
         spec_scope: None,
         spec_type: None,
+        review_state: crate::domain::graphs::SpecReviewState::Approved,
+        review_findings: None,
+        created_by_session: None,
     })
     .unwrap();
 
@@ -256,6 +272,7 @@ async fn queue_run_ignores_unrelated_blank_bound_spec() {
 async fn blank_queue_member_is_rejected() {
     let (_dir, db, engine, graph_id) = bare_graph_fixture().unwrap();
     db.insert_graph_spec(&GraphSpec {
+        intent: None,
         id: "blank-member".to_string(),
         graph_id: None,
         name: String::new(),
@@ -277,6 +294,9 @@ async fn blank_queue_member_is_rejected() {
         spec_code: None,
         spec_scope: None,
         spec_type: None,
+        review_state: crate::domain::graphs::SpecReviewState::Approved,
+        review_findings: None,
+        created_by_session: None,
     })
     .unwrap();
     insert_queue_with_members(&db, "queue-1", &["blank-member"]);
@@ -454,6 +474,7 @@ async fn explicit_idea_run_executes_graph_and_rerun_picks_up_new_idea() {
 async fn completed_blank_bookkeeping_does_not_block_real_bound_spec() {
     let (_dir, db, engine, graph_id) = bare_graph_fixture().unwrap();
     db.insert_graph_spec(&GraphSpec {
+        intent: None,
         id: "legacy-blank".to_string(),
         graph_id: Some(graph_id.clone()),
         name: String::new(),
@@ -475,9 +496,13 @@ async fn completed_blank_bookkeeping_does_not_block_real_bound_spec() {
         spec_code: None,
         spec_scope: None,
         spec_type: None,
+        review_state: crate::domain::graphs::SpecReviewState::Approved,
+        review_findings: None,
+        created_by_session: None,
     })
     .unwrap();
     db.insert_graph_spec(&GraphSpec {
+        intent: None,
             id: "real-spec".to_string(),
             graph_id: Some(graph_id.clone()),
             name: "Real Work".to_string(),
@@ -501,6 +526,9 @@ async fn completed_blank_bookkeeping_does_not_block_real_bound_spec() {
             spec_code: None,
             spec_scope: None,
             spec_type: None,
+            review_state: crate::domain::graphs::SpecReviewState::Approved,
+            review_findings: None,
+        created_by_session: None,
         })
         .unwrap();
     db.insert_graph_node(&GraphNode {
@@ -541,6 +569,7 @@ async fn completed_blank_bookkeeping_does_not_block_real_bound_spec() {
 async fn only_terminal_blank_bookkeeping_is_refused_before_claim() {
     let (_dir, db, engine, graph_id) = bare_graph_fixture().unwrap();
     db.insert_graph_spec(&GraphSpec {
+        intent: None,
         id: "stale-bookkeeping".to_string(),
         graph_id: Some(graph_id.clone()),
         name: String::new(),
@@ -562,6 +591,9 @@ async fn only_terminal_blank_bookkeeping_is_refused_before_claim() {
         spec_code: None,
         spec_scope: None,
         spec_type: None,
+        review_state: crate::domain::graphs::SpecReviewState::Approved,
+        review_findings: None,
+        created_by_session: None,
     })
     .unwrap();
     db.insert_graph_node(&GraphNode {
@@ -765,6 +797,7 @@ async fn graph_engine_normal_queue_run_still_completes_and_fires_hook_once() {
 
         crew: None,
         spec_ids: None,
+        raw: None,
     };
     db.update_graph_completion_hook(&graph_id, Some(&hook))
         .unwrap();
@@ -828,6 +861,7 @@ async fn graph_engine_all_bound_specs_already_done_completes_without_firing_hook
 
         crew: None,
         spec_ids: None,
+        raw: None,
     };
     db.update_graph_completion_hook(&graph_id, Some(&hook))
         .unwrap();
@@ -861,6 +895,7 @@ async fn graph_engine_all_bound_specs_already_done_completes_without_firing_hook
 #[tokio::test]
 async fn render_completion_hook_prompt_substitutes_all_placeholders() {
     let lp = crate::domain::graphs::Graph {
+        trigger_prompt: None,
         archived: false,
         paused_by_reconciliation: false,
         allow_dirty_start: false,
@@ -880,6 +915,10 @@ async fn render_completion_hook_prompt_substitutes_all_placeholders() {
         active_run_queue_id: None,
         hooks: std::collections::BTreeMap::new(),
         require_spec_type: false,
+        spec_review_mode: Default::default(),
+        enabled: true,
+        enable_at: None,
+        expires_at: None,
     };
     let completed_specs = vec![
         ("Spec-A".to_string(), "summary A".to_string()),
@@ -904,6 +943,7 @@ async fn render_completion_hook_prompt_substitutes_all_placeholders() {
 #[tokio::test]
 async fn render_completion_hook_prompt_empty_specs_shows_none() {
     let lp = crate::domain::graphs::Graph {
+        trigger_prompt: None,
         archived: false,
         paused_by_reconciliation: false,
         allow_dirty_start: false,
@@ -923,6 +963,10 @@ async fn render_completion_hook_prompt_empty_specs_shows_none() {
         active_run_queue_id: None,
         hooks: std::collections::BTreeMap::new(),
         require_spec_type: false,
+        spec_review_mode: Default::default(),
+        enabled: true,
+        enable_at: None,
+        expires_at: None,
     };
 
     let result =
@@ -1192,6 +1236,7 @@ async fn graph_engine_hook_failure_does_not_alter_graph_status() {
 
         crew: None,
         spec_ids: None,
+        raw: None,
     };
     db.update_graph_completion_hook(&graph_id, Some(&hook))
         .unwrap();
@@ -1255,6 +1300,7 @@ async fn graph_engine_on_spec_completed_fires_once_with_spec_name() {
 
         crew: None,
         spec_ids: None,
+        raw: None,
     };
     let mut hooks = std::collections::BTreeMap::new();
     hooks.insert(
@@ -1324,6 +1370,7 @@ async fn graph_engine_on_spec_completed_fires_for_queue_member() {
 
         crew: None,
         spec_ids: None,
+        raw: None,
     };
     let mut hooks = std::collections::BTreeMap::new();
     hooks.insert(

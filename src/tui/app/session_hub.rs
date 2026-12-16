@@ -6,6 +6,7 @@
 //! disconnected and reconnects with backoff, then re-attaches.
 
 use std::collections::HashSet;
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use crate::application::ports::StateRepository;
@@ -48,6 +49,13 @@ impl Default for SessionHubState {
 }
 
 impl SessionHubState {
+    /// Send a raw protocol frame over the hub control connection if live.
+    pub(crate) fn send_frame(&self, frame: String) {
+        if let Some(client) = &self.client {
+            client.send(frame);
+        }
+    }
+
     /// True while the control connection is up. The slow tick reads daemon
     /// liveness from this instead of probing a TCP port every second.
     pub(crate) fn is_live(&self) -> bool {
@@ -142,6 +150,7 @@ impl App {
             self.session_hub.url.clone(),
             self.session_hub.token.clone(),
             client.clone(),
+            Arc::clone(&self.db),
         );
         self.session_hub.client = Some(client);
         self.session_hub.backoff = INITIAL_BACKOFF;
@@ -201,15 +210,20 @@ impl App {
         }
     }
 
-    fn handle_hub_frame(&mut self, frame: HostFrame) {
+    pub(crate) fn handle_hub_frame(&mut self, frame: HostFrame) {
         match frame {
             HostFrame::SessionAdded { item } => self.attach_hub_item(&item),
             HostFrame::SessionRemoved { id } => self.remove_hub_session(&id),
+            HostFrame::SessionRenamed { id, name } => self.rename_hub_session(&id, &name),
             HostFrame::Exited { id, code } => self.note_hub_session_exited(&id, code),
             HostFrame::Resized { id, cols, rows } => self.note_remote_resized(&id, cols, rows),
             HostFrame::SizeReleased { id } => self.note_remote_size_released(&id),
             HostFrame::ShelfAdded { item } => self.note_shelf_added(*item),
             HostFrame::ShelfRemoved { file_id } => self.note_shelf_removed(&file_id),
+            HostFrame::Toast(toast) => {
+                self.record_recent_activity(format!("calendar reminder: {}", toast.title));
+                self.toast.push(toast);
+            }
             HostFrame::Shelf { .. } | HostFrame::File { .. } | HostFrame::Unknown => {}
             HostFrame::Error {
                 req: None,
@@ -455,7 +469,7 @@ impl App {
             Self::resume_session_accent(config.get_cli(cli.as_str()))
         };
         let (cols, rows) = Self::session_panel_size();
-        match InteractiveAgent::attach_item(item, cli, accent, None, cols, rows) {
+        match InteractiveAgent::attach_item(item, cli, accent, cols, rows) {
             Ok(agent) => {
                 if is_terminal {
                     // The snapshot already carries the scrollback; only the
@@ -467,6 +481,7 @@ impl App {
                 } else {
                     self.interactive_agents.push(agent);
                 }
+                self.reindex_sessions();
                 self.slow_force = true;
             }
             Err(e) => tracing::warn!("Cannot attach to hub session '{}': {e}", item.name),
@@ -478,33 +493,62 @@ impl App {
             || self.terminal_agents.iter().any(|a| a.id == id)
     }
 
+    fn rename_hub_session(&mut self, id: &str, new_name: &str) {
+        let mut changed = false;
+        let mut old_name = None;
+        let mut old_terminal_name = None;
+        for agent in self
+            .interactive_agents
+            .iter_mut()
+            .chain(self.terminal_agents.iter_mut())
+        {
+            if agent.id != id {
+                continue;
+            }
+            if agent.is_terminal {
+                old_terminal_name = Some(agent.name.clone());
+            }
+            old_name = Some(agent.name.clone());
+            agent.name = new_name.to_string();
+            changed = true;
+            break;
+        }
+        if let Some(old_name) = old_terminal_name {
+            self.rename_terminal_history(&old_name, new_name);
+        }
+        if changed {
+            if let Some(old) = old_name {
+                self.record_recent_activity(format!("session renamed: {old} → {new_name}"));
+            }
+            self.reindex_sessions();
+            self.slow_force = true;
+        }
+    }
+
+    fn rename_terminal_history(&mut self, old_name: &str, new_name: &str) {
+        if let Some(hist) = self.terminal_histories.remove(old_name) {
+            self.terminal_histories.insert(new_name.to_string(), hist);
+        }
+    }
+
     /// Drop one hub session from the sidebar — unless it is a failed
     /// interactive session, which stays as an `error · <tail>` card until
     /// the user dismisses it. Without this the `exited` frame that carries
     /// the failure and the `session_removed` frame that drops the card land
     /// in the same tick, and no failure is ever visible. Terminals always
     /// drop: their poll reaps every exited terminal anyway.
-    fn remove_hub_session(&mut self, id: &str) {
+    pub(crate) fn remove_hub_session(&mut self, id: &str) {
         if self.retain_failed_hub_session(id) {
             return;
         }
-        let names: Vec<String> = self
-            .interactive_agents
-            .iter()
-            .chain(self.terminal_agents.iter())
-            .filter(|agent| agent.id == id)
-            .map(|agent| agent.name.clone())
-            .collect();
         self.interactive_agents.retain(|agent| agent.id != id);
         self.terminal_agents.retain(|agent| agent.id != id);
-        for name in &names {
-            self.dissolve_groups_for_session(name);
-        }
+        self.reindex_sessions();
         self.slow_force = true;
     }
 
     /// Keep a failed interactive session as its error card: fold the arrived
-    /// exit code into its status so the row reads `error · <first tail
+    /// exit code into its status so the row reads `error · <first detail
     /// line>` and the exit poll handles (but never reaps) it. True when the
     /// session was retained. Only a nonzero exit WITH a recorded detail is
     /// kept — an explicit `kill` clears the detail, so a user-closed session
@@ -530,7 +574,7 @@ impl App {
     /// Record an `exited` frame from the control connection. A natural exit
     /// also arrives on the session's own stream; both fold into the same
     /// exit code and `poll` picks it up on this tick. A nonzero exit also
-    /// loads the row's failure detail (the hub wrote the harness's stderr
+    /// loads the row's failure detail (the hub wrote the harness's head and
     /// tail there before emitting this frame) so the sidebar card shows
     /// *why* without opening logs.
     fn note_hub_session_exited(&mut self, id: &str, code: i32) {
@@ -778,6 +822,72 @@ mod tests {
 
     fn kill_test_hub_session(id: &str) {
         crate::sessions::client::test_client().hub.kill(id);
+    }
+
+    /// A resumed session whose child dies in its first seconds keeps its
+    /// error card in the sidebar — name, exit code, first detail line —
+    /// instead of dropping as if the user had closed it. Goes through the
+    /// Resume-step `spawn_on_hub` path, whose follow-up `list` lands after
+    /// the child is already gone.
+    #[test]
+    fn fast_failing_resume_step_launch_keeps_its_error_card() {
+        use crate::tui::agent::hub_spawn_for_test;
+        let (mut app, _dir) = retention_app();
+        let workdir = tempfile::tempdir().expect("workdir");
+        let item = hub_spawn_for_test::spawn_fast_failing_agent(
+            &workdir.path().to_string_lossy(),
+            "fast-fail",
+        );
+        let id = item.id.clone();
+        let code = item.exit_code.expect("the failed row carries an exit code");
+        assert_ne!(code, 0);
+        let hub_db = crate::sessions::client::test_client().hub.db();
+        let detail = hub_db.get_session_exit_detail(&id).unwrap_or(None);
+        assert!(
+            detail
+                .as_deref()
+                .is_some_and(|detail| !detail.trim().is_empty())
+                || code != 0,
+            "a nonzero exit always carries a reason"
+        );
+
+        let agent = crate::tui::agent::InteractiveAgent::attach_item(
+            &item,
+            crate::domain::models::Cli::new(item.cli.as_str()),
+            ratatui::style::Color::White,
+            80,
+            24,
+        )
+        .expect("a fast failure still attaches its card");
+        let name = agent.name.clone();
+        app.interactive_agents.push(agent);
+
+        app.remove_hub_session(&id);
+
+        let kept = app
+            .interactive_agents
+            .iter()
+            .find(|agent| agent.id == id)
+            .expect("the fast failure must stay as its error card");
+        assert_eq!(kept.name, name);
+        assert!(
+            matches!(kept.status, crate::tui::agent::AgentStatus::Exited(c) if c == code),
+            "the card folds the exit code into its status"
+        );
+        if let Some(detail) = detail {
+            assert_eq!(kept.exit_detail.as_deref(), Some(detail.as_str()));
+            assert!(
+                !detail.lines().next().unwrap_or_default().trim().is_empty(),
+                "the card shows the first line of the detail"
+            );
+        }
+        assert!(
+            crate::sessions::client::test_client()
+                .hub
+                .get(&id)
+                .is_none(),
+            "the dead session left the hub"
+        );
     }
 
     #[test]

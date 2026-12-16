@@ -4,10 +4,7 @@ use ratatui::text::{Line, Span};
 use ratatui::widgets::Paragraph;
 use ratatui::Frame;
 
-use super::content::{
-    attachment_chips_height, draw_attachment_chips, style_collapsed_paste_blocks,
-    wrap_styled_content,
-};
+use super::content::{attachment_chips_height, draw_attachment_chips, wrap_styled_content};
 use super::geometry::{generate_bottom_border, generate_top_border};
 use super::NormalContentCtx;
 use crate::tui::app::dialog::SimplePromptDialog;
@@ -95,7 +92,6 @@ pub(super) fn section_display_label(
             "resources",
             "rag",
             "constraints",
-            "canopy_protocol",
         ];
         known
             .iter()
@@ -147,11 +143,6 @@ pub(super) fn section_render_text(
         .get(section_name)
         .map(|s| s.as_str())
         .unwrap_or("");
-    let content_real = dialog
-        .collapsed_pastes
-        .get(section_name)
-        .map(|s| s.as_str())
-        .unwrap_or(content_raw);
 
     if is_tools {
         // Tools section: read-only, always 1 line — shows skill label or placeholder
@@ -163,15 +154,13 @@ pub(super) fn section_render_text(
         return (display, None, 1u16, 0u16);
     }
     if is_focused {
-        let cursor_idx = dialog
-            .cursor(section_name)
-            .min(content_real.chars().count());
+        let cursor_idx = dialog.cursor(section_name).min(content_raw.chars().count());
         let max_h = SimplePromptDialog::max_visible_lines(section_name);
-        let vis = SimplePromptDialog::visual_line_count(content_real, field_width);
+        let vis = SimplePromptDialog::visual_line_count(content_raw, field_width);
         // Clamp content height to available space
         let max_avail = inner_bottom.saturating_sub(y_pos).saturating_sub(2);
         return (
-            content_real.to_string(),
+            content_raw.to_string(),
             Some(cursor_idx),
             (vis as u16).clamp(1, max_h as u16).min(max_avail),
             dialog.scroll(section_name) as u16,
@@ -238,14 +227,9 @@ pub(super) fn draw_normal_section(
         y_pos,
     );
 
-    let styled_content = if ctx.dialog.has_collapsed_paste(section_name) {
-        // Use special styling for collapsed pastes to highlight with accent color
-        style_collapsed_paste_blocks(&render_text, ctx.accent, section_bg)
-    } else {
-        // Use default file reference styling
-        ctx.dialog
-            .get_file_reference_with_styling(&render_text, ctx.accent)
-    };
+    let styled_content = ctx
+        .dialog
+        .get_file_reference_with_styling(&render_text, ctx.accent);
     let wrapped_lines = wrap_styled_content(
         styled_content,
         cursor_idx_opt,

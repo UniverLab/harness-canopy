@@ -90,28 +90,25 @@ fn validate_node_kind_rejects_invalid() {
     assert!(err.contains("gate"), "{err}");
 }
 
-// ── validate_not_join_kind ──────────────────────────────────────
+// ── structured `join` kinds ─────────────────────────────────────
 
 #[test]
-fn validate_not_join_kind_rejects_join() {
-    let err = validate_not_join_kind(GraphNodeKind::Join).unwrap_err();
-    assert!(err.contains("engine-managed"), "{err}");
-    assert!(err.contains("graph_ensemble"), "{err}");
+fn validate_node_kind_lists_join() {
+    let err = validate_node_kind("wizard").unwrap_err();
+    assert!(err.contains("join"), "{err}");
 }
 
 #[test]
-fn validate_not_join_kind_accepts_agent() {
-    assert!(validate_not_join_kind(GraphNodeKind::Agent).is_ok());
+fn validate_node_config_accepts_structured_join() {
+    let config = serde_json::json!({"policy": "quorum", "min_pass": 2});
+    assert!(validate_node_config(GraphNodeKind::Join, &config).is_ok());
 }
 
 #[test]
-fn validate_not_join_kind_accepts_check() {
-    assert!(validate_not_join_kind(GraphNodeKind::Check).is_ok());
-}
-
-#[test]
-fn validate_not_join_kind_accepts_gate() {
-    assert!(validate_not_join_kind(GraphNodeKind::Gate).is_ok());
+fn validate_node_config_rejects_invalid_structured_join() {
+    let config = serde_json::json!({"policy": "quorum"});
+    let err = validate_node_config(GraphNodeKind::Join, &config).unwrap_err();
+    assert!(err.contains("min_pass"), "{err}");
 }
 
 // ── validate_spec_status ────────────────────────────────────────
@@ -321,6 +318,7 @@ fn validate_queue_reorder_rejects_unknown_id() {
 #[test]
 fn spec_summary_json_includes_required_fields() {
     let spec = GraphSpec {
+        intent: None,
         id: "spec-1".to_string(),
         graph_id: Some("graph-1".to_string()),
         name: "My Spec".to_string(),
@@ -342,6 +340,9 @@ fn spec_summary_json_includes_required_fields() {
         spec_type: None,
         spec_scope: None,
         spec_code: None,
+        review_state: crate::domain::graphs::SpecReviewState::Approved,
+        review_findings: None,
+        created_by_session: None,
     };
     let json = spec_summary_json(&spec, true);
     assert_eq!(json["id"], "spec-1");
@@ -353,11 +354,19 @@ fn spec_summary_json_includes_required_fields() {
     assert_eq!(json["status"], "pending");
     assert_eq!(json["workdir"], "/tmp/project");
     assert!(json.get("completed_via").is_none());
+    assert!(json.get("review_tier").is_none());
+
+    let compact = spec_summary_json(&spec, false);
+    assert!(compact.get("review_tier").is_none());
+    let mut details = serde_json::json!({});
+    crate::daemon::handler_specs_helpers::insert_spec_review_detail_fields(&mut details, &spec);
+    assert!(details.get("review_tier").is_none());
 }
 
 #[test]
 fn spec_summary_json_includes_completed_via_when_set() {
     let spec = GraphSpec {
+        intent: None,
         id: "spec-2".to_string(),
         graph_id: None,
         name: "Done".to_string(),
@@ -379,6 +388,9 @@ fn spec_summary_json_includes_completed_via_when_set() {
         spec_type: None,
         spec_scope: None,
         spec_code: None,
+        review_state: crate::domain::graphs::SpecReviewState::Approved,
+        review_findings: None,
+        created_by_session: None,
     };
     let json = spec_summary_json(&spec, true);
     assert_eq!(json["completed_via"], "graph_control");
@@ -442,6 +454,28 @@ fn graph_trigger_json_watch() {
     let events = json["events"].as_array().unwrap();
     assert!(events.contains(&serde_json::json!("create")));
     assert!(events.contains(&serde_json::json!("modify")));
+}
+
+#[test]
+fn graph_trigger_json_timezone() {
+    let cron = make_graph_with_trigger(Some(Trigger::Cron {
+        schedule_expr: "0 9 * * *".to_string(),
+    }));
+    let json = graph_trigger_json(&cron);
+    let timezone = json
+        .get("timezone")
+        .and_then(|value| value.as_str())
+        .unwrap_or_default();
+    assert!(!timezone.is_empty(), "{json}");
+
+    let watch = make_graph_with_trigger(Some(Trigger::Watch {
+        path: "/tmp/project".to_string(),
+        events: vec![crate::domain::models::WatchEvent::Modify],
+        debounce_seconds: 3,
+        recursive: true,
+    }));
+    let json = graph_trigger_json(&watch);
+    assert!(json.get("timezone").is_none(), "{json}");
 }
 
 // ── build_get_tools_response ────────────────────────────────────
@@ -717,7 +751,7 @@ use crate::daemon::handler::{
 use rmcp::model::ErrorCode;
 
 /// Every resource tool dispatched through a `ToolSpec`, with its action
-/// table (all 25 — the schema-coverage test walks this list, so a
+/// table (all 24 — the schema-coverage test walks this list, so a
 /// resource tool missing from it, or an action parameter missing from the
 /// published schema, fails there).
 const RESOURCE_TOOL_SPECS: &[(&str, &ToolSpec)] = &[
@@ -726,6 +760,7 @@ const RESOURCE_TOOL_SPECS: &[(&str, &ToolSpec)] = &[
         "agent_edit",
         &crate::daemon::handler_resource_tools::AGENT_EDIT,
     ),
+    ("calendar", &crate::daemon::handler_calendar::CALENDAR),
     (
         "catalogue",
         &crate::daemon::handler_resource_tools_final::CATALOGUE,
@@ -735,7 +770,7 @@ const RESOURCE_TOOL_SPECS: &[(&str, &ToolSpec)] = &[
     ("graph", &crate::daemon::handler_graph_tools::GRAPH),
     (
         "graph_control",
-        &crate::daemon::handler_graph_tools::GRAPH_CONTROL,
+        &crate::daemon::handler_graph_control::GRAPH_CONTROL,
     ),
     (
         "graph_edge",
@@ -755,10 +790,6 @@ const RESOURCE_TOOL_SPECS: &[(&str, &ToolSpec)] = &[
     ),
     ("harness", &crate::daemon::handler_resource_tools::HARNESS),
     (
-        "identity",
-        &crate::daemon::handler_resource_tools_final::IDENTITY,
-    ),
-    (
         "intelligence_admin",
         &crate::daemon::handler_resource_tools_final::INTELLIGENCE_ADMIN,
     ),
@@ -775,7 +806,6 @@ const RESOURCE_TOOL_SPECS: &[(&str, &ToolSpec)] = &[
         "scheduled_prompts",
         &crate::daemon::handler_resource_tools_final::SCHEDULED_PROMPTS,
     ),
-    ("skill", &crate::daemon::handler_resource_tools_final::SKILL),
     ("spec", &crate::daemon::handler_resource_tools::SPEC),
     (
         "spec_edit",
@@ -825,8 +855,8 @@ fn schema_covers_every_action_param_of_every_resource_tool() {
     let tools = TaskTriggerHandler::tool_router().list_all();
     assert_eq!(
         RESOURCE_TOOL_SPECS.len(),
-        25,
-        "all 25 resource tools listed"
+        24,
+        "all 24 resource tools listed"
     );
     for (name, spec) in RESOURCE_TOOL_SPECS {
         let tool = tools
@@ -890,6 +920,73 @@ fn schema_covers_every_action_param_of_every_resource_tool() {
                 );
             }
         }
+    }
+}
+
+/// A parameter only some actions declare is action-specific: strict clients
+/// send every schema property on every call and null out the ones the action
+/// does not use, so its published shape must accept `null`.
+#[test]
+fn action_specific_params_accept_null_in_every_resource_tool_schema() {
+    let tools = TaskTriggerHandler::tool_router().list_all();
+    for (name, spec) in RESOURCE_TOOL_SPECS {
+        let tool = tools
+            .iter()
+            .find(|tool| tool.name.as_ref() == *name)
+            .unwrap_or_else(|| panic!("resource tool `{name}` missing from tools/list"));
+        let schema = tool.input_schema.as_ref();
+        let properties = schema
+            .get("properties")
+            .and_then(serde_json::Value::as_object)
+            .unwrap_or_else(|| panic!("`{name}` schema must declare properties"));
+        for action_spec in spec.actions {
+            for param in action_spec.required.iter().chain(action_spec.optional) {
+                let declared_by_all = spec
+                    .actions
+                    .iter()
+                    .all(|other| other.required.contains(param) || other.optional.contains(param));
+                if declared_by_all {
+                    continue;
+                }
+                let shape = properties.get(*param).unwrap_or_else(|| {
+                    panic!("`{name}` parameter `{param}` missing from properties")
+                });
+                assert!(
+                    declared_type_names(shape).iter().any(|ty| ty == "null"),
+                    "`{name}` action-specific parameter `{param}` must accept null: {shape}"
+                );
+            }
+        }
+    }
+}
+
+/// The reported failure: `spec_edit` `note_write` was refused because a
+/// strict client sent `reason`/`status` (declared only by `set_status`) as
+/// empty strings. Their published shapes — like every action-specific
+/// `spec_edit` property — must accept `null`.
+#[test]
+fn spec_edit_schema_marks_action_specific_params_nullable() {
+    let tools = TaskTriggerHandler::tool_router().list_all();
+    let tool = tools
+        .iter()
+        .find(|tool| tool.name.as_ref() == "spec_edit")
+        .expect("spec_edit in tools/list");
+    let properties = tool
+        .input_schema
+        .as_ref()
+        .get("properties")
+        .and_then(serde_json::Value::as_object)
+        .expect("spec_edit properties");
+    for param in [
+        "reason", "status", "body", "name", "spec_id", "run_id", "workdir",
+    ] {
+        let shape = properties
+            .get(param)
+            .unwrap_or_else(|| panic!("spec_edit parameter `{param}` missing"));
+        assert!(
+            declared_type_names(shape).iter().any(|ty| ty == "null"),
+            "spec_edit `{param}` is action-specific and must accept null: {shape}"
+        );
     }
 }
 
@@ -1011,6 +1108,23 @@ async fn call_remote(
         .expect("the tool call succeeds")
 }
 
+/// Call the `remote` tool with an arbitrary action object, returning the
+/// refusal when validation rejects it.
+async fn call_remote_raw(
+    handler: &TaskTriggerHandler,
+    params: serde_json::Value,
+) -> Result<rmcp::model::CallToolResult, rmcp::ErrorData> {
+    use crate::daemon::actions::ActionObject;
+    use crate::daemon::handler_remote::RemoteObject;
+    use crate::daemon::params_extract::Parameters;
+
+    handler
+        .remote(Parameters(RemoteObject(ActionObject(
+            params.as_object().expect("object params").clone(),
+        ))))
+        .await
+}
+
 fn pair_remote_device(db: &Database, label: &str) -> String {
     crate::remote::devices::RemoteDevices::new(db.clone())
         .pair(
@@ -1023,28 +1137,71 @@ fn pair_remote_device(db: &Database, label: &str) -> String {
         .id
 }
 
+/// The four privileged actions left the MCP surface: `pair`,
+/// `set_enabled`, `revoke` and `trust_add` are refused by the existing
+/// `REMOTE.validate` unknown-action error — no custom message, just the
+/// action table. Revoking now happens through `POST /admin/remote`.
 #[tokio::test]
-async fn remote_revoke_deletes_the_row_and_answers_revoked() {
-    let (_dir, db, handler) = queue_test_handler();
-    let id = pair_remote_device(&db, "laptop");
+async fn remote_privileged_actions_are_rejected_over_mcp() {
+    let (_dir, _db, handler) = queue_test_handler();
+    for (action, params) in [
+        ("pair", serde_json::json!({})),
+        ("set_enabled", serde_json::json!({ "enabled": true })),
+        (
+            "revoke",
+            serde_json::json!({ "device_id": "bfcba2b742a807bb" }),
+        ),
+        (
+            "trust_add",
+            serde_json::json!({ "login": "octocat", "all_sessions": true }),
+        ),
+    ] {
+        let mut object = params.as_object().expect("object params").clone();
+        object.insert(
+            "action".to_string(),
+            serde_json::Value::String(action.to_string()),
+        );
+        let error = call_remote_raw(&handler, serde_json::Value::Object(object))
+            .await
+            .expect_err(&format!("{action} must be refused over MCP"));
+        assert!(
+            error
+                .message
+                .contains(&format!("Unknown action '{action}'")),
+            "the refusal names the action: {}",
+            error.message
+        );
+    }
+}
 
-    let result = call_remote(&handler, "revoke", &id).await;
+/// `status`, `disconnect` and `trust_remove` stay on the MCP tool: a paired
+/// device disconnects through it, and an unknown login is still refused as
+/// a tool-level error (not a validation error).
+#[tokio::test]
+async fn remote_disconnect_and_trust_remove_still_work_over_mcp() {
+    let (_dir, db, handler) = queue_test_handler();
+    let id = pair_remote_device(&db, "phone");
+
+    let result = call_remote(&handler, "disconnect", &id).await;
     assert!(!result.is_error.unwrap_or(false), "{:?}", result.content);
     let body: serde_json::Value =
         serde_json::from_str(&queue_raw_text(&result)).expect("json body");
-    assert_eq!(body, serde_json::json!({ "revoked": id }));
-    assert!(
-        crate::remote::devices::RemoteDevices::new(db.as_ref().clone())
-            .list()
-            .expect("list")
-            .is_empty(),
-        "the row is gone"
-    );
+    assert_eq!(body, serde_json::json!({ "disconnected": id }));
 
-    let result = call_remote(&handler, "revoke", "missingdevice0000").await;
-    assert!(result.is_error.unwrap_or(false), "unknown id errors");
+    let status = call_remote_raw(&handler, serde_json::json!({ "action": "status" }))
+        .await
+        .expect("status still dispatches");
+    assert!(!status.is_error.unwrap_or(false), "{:?}", status.content);
+
+    let result = call_remote_raw(
+        &handler,
+        serde_json::json!({ "action": "trust_remove", "login": "octocat" }),
+    )
+    .await
+    .expect("trust_remove still dispatches");
+    assert!(result.is_error.unwrap_or(false), "unknown login errors");
     assert!(
-        queue_raw_text(&result).contains("no paired device"),
+        queue_raw_text(&result).contains("no trusted profile"),
         "the error names the problem: {}",
         queue_raw_text(&result)
     );
@@ -1083,10 +1240,12 @@ async fn remote_disconnect_keeps_the_row_and_answers_disconnected() {
 
 fn insert_paused_graph(db: &Database, id: &str, workdir: &str) {
     db.insert_graph(&Graph {
+        trigger_prompt: None,
         archived: false,
         paused_by_reconciliation: false,
         allow_dirty_start: false,
         require_spec_type: false,
+        spec_review_mode: Default::default(),
         infra_node_id: None,
         id: id.to_string(),
         name: id.to_string(),
@@ -1102,6 +1261,9 @@ fn insert_paused_graph(db: &Database, id: &str, workdir: &str) {
         auto_continue_action: None,
         active_run_queue_id: None,
         hooks: std::collections::BTreeMap::new(),
+        enabled: true,
+        enable_at: None,
+        expires_at: None,
     })
     .unwrap();
     // The paused-mid-spec state: a spec left `running`, no active run.
@@ -1210,7 +1372,7 @@ async fn continue_workdir_replaces_and_is_kept_without_override() {
 /// the dispatch layer itself.
 #[test]
 fn graph_control_continue_declares_workdir() {
-    let table = &crate::daemon::handler_graph_tools::GRAPH_CONTROL;
+    let table = &crate::daemon::handler_graph_control::GRAPH_CONTROL;
     let spec = table.action("continue").expect("continue action declared");
     assert!(
         spec.optional.contains(&"workdir"),

@@ -9,14 +9,38 @@ use ratatui::crossterm::event::{KeyCode, KeyModifiers};
 use super::handler_errors::{report_handler_error, route_error, ErrorRoute, ErrorSource};
 use super::launchpad::handle_launchpad_key;
 use super::new_agent_dialog::handle_dialog_key;
-use super::new_agent_mode_step::handle_mode_step_key;
 use crate::db::Database;
 use crate::domain::models::Cli;
 use crate::tui::app::dialog::launchpad::LaunchpadDialog;
-use crate::tui::app::dialog::new_agent::mode_step::NEW_ROW;
-use crate::tui::app::dialog::{DialogStep, NewAgentDialog, NewTaskType};
+use crate::tui::app::dialog::{LaunchMode, NewAgentDialog, NewTaskType};
 use crate::tui::app::types::{App, Focus};
 use crate::tui::app::version_check::VersionNotice;
+
+/// Point `$HOME` at `path` for the test body: the launchpad path persists CLI
+/// usage stats under the real home (`App::record_cli_usage`), and a test must
+/// never touch the developer's `~/.canopy`. Same guard as
+/// `daemon::handler::endpoint_tests`: safe under nextest's one process per
+/// test, which is how the gates run.
+struct HomeVar {
+    prev: Option<std::ffi::OsString>,
+}
+
+impl HomeVar {
+    fn set(path: &std::path::Path) -> Self {
+        let prev = std::env::var_os("HOME");
+        unsafe { std::env::set_var("HOME", path) };
+        HomeVar { prev }
+    }
+}
+
+impl Drop for HomeVar {
+    fn drop(&mut self) {
+        match &self.prev {
+            Some(value) => unsafe { std::env::set_var("HOME", value) },
+            None => unsafe { std::env::remove_var("HOME") },
+        }
+    }
+}
 
 /// A bare `App` over a scratch database and data dir; the temp dir must stay
 /// alive while the app (and its database) is used.
@@ -85,9 +109,14 @@ fn report_writes_the_notice_to_the_tui_log() {
 #[test]
 fn launchpad_launch_failure_sets_the_notice_and_keeps_running() {
     let (mut app, dir) = test_app();
+    // The confirm reaches the real spawn path now, which records CLI usage
+    // under `$HOME`; keep that out of the developer's `~/.canopy`.
+    let _home = HomeVar::set(dir.path());
     let workdir = dir.path().to_string_lossy().to_string();
     let mut dialog = NewAgentDialog::new(Some(workdir.as_str()));
-    dialog.available_clis = vec![Cli::new("claude")];
+    // `cat` always spawns, so the launch itself succeeds and only the refresh
+    // below fails (a harness the machine lacks would fail the spawn first).
+    dialog.available_clis = vec![Cli::new("cat")];
     dialog.cli_configs = vec![None];
     dialog.cli_index = 0;
     app.pending_launch_dialog = Some(dialog);
@@ -98,15 +127,15 @@ fn launchpad_launch_failure_sets_the_notice_and_keeps_running() {
         new_mission: "test mission".to_string(),
         cursor: 12,
         submit_blocked: false,
-        active_missions: Vec::new(),
         prev_focus: None,
     });
     app.focus = Focus::LaunchpadDialog;
-    // Break the mission registration the confirm path writes first: the DB
-    // error stands in for the daemon-down failure of the original report.
+    // Break the refresh that runs after the launch: the DB error stands in for
+    // the daemon-down failure of the original report. The bookkeeping write is
+    // no longer a launch failure (it is logged and the open continues).
     app.db
-        .exec_test_sql("DROP TABLE operational_sessions;")
-        .expect("drop the mission table");
+        .exec_test_sql("DROP TABLE agents;")
+        .expect("drop the agents table");
 
     handle_launchpad_key(&mut app, KeyCode::Enter).expect("launch errors must stay in the loop");
 
@@ -120,13 +149,16 @@ fn launchpad_launch_failure_sets_the_notice_and_keeps_running() {
         "notice: {notice}"
     );
     assert!(
-        notice.contains("operational_sessions"),
+        notice.contains("agents"),
         "the notice must carry the cause: {notice}"
     );
     assert!(
         app.launchpad_dialog.is_none() && matches!(app.focus, Focus::Preview),
         "the consumed dialog must not leave a dangling focus"
     );
+    for agent in &mut app.interactive_agents {
+        agent.kill();
+    }
 }
 
 #[test]
@@ -185,19 +217,27 @@ fn version_notice_blocks_keys_until_esc_dismisses_it() {
 }
 
 #[test]
-fn mode_step_launch_failure_sets_the_notice_and_keeps_running() {
+fn unified_resume_launch_failure_sets_the_notice_and_keeps_running() {
     let (mut app, dir) = test_app();
     let workdir = dir.path().to_string_lossy().to_string();
     let mut dialog = background_dialog(&workdir);
-    dialog.step = DialogStep::Mode;
-    dialog.mode_index = NEW_ROW;
+    dialog.set_launch_mode(LaunchMode::ResumeSession);
+    dialog.task_type = NewTaskType::Background;
+    dialog.cli_configs = vec![Some(crate::domain::cli_config::CliConfig {
+        name: "claude".into(),
+        binary: "claude".into(),
+        session_resume_cmd: Some("--resume".into()),
+        ..Default::default()
+    })];
+    dialog.refresh_resume_candidates(true);
     app.new_agent_dialog = Some(dialog);
     app.focus = Focus::NewAgentDialog;
     app.db
         .exec_test_sql("DROP TABLE agents;")
         .expect("drop the agents table");
 
-    handle_mode_step_key(&mut app, KeyCode::Enter).expect("launch errors must stay in the loop");
+    handle_dialog_key(&mut app, KeyCode::Enter, KeyModifiers::empty())
+        .expect("launch errors must stay in the loop");
 
     assert!(app.running, "a failed launch must not stop the TUI");
     let notice = app

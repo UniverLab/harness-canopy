@@ -9,8 +9,8 @@ use ratatui::crossterm::event::{KeyModifiers, MouseButton, MouseEvent, MouseEven
 
 use super::prompt_template;
 use super::scroll::{
-    clamp_sidebar_scroll, focused_terminal_like, handle_scroll, scroll_sidebar,
-    with_selected_terminal_like, with_selected_terminal_like_mut, with_terminal_like_agent,
+    clamp_sidebar_scroll, focused_terminal_like, handle_scroll, with_selected_terminal_like,
+    with_selected_terminal_like_mut, with_terminal_like_agent,
 };
 use super::{cycle_sidebar_layer_and_normalize_focus, switch_sidebar_tab_and_normalize_focus};
 use crate::tui::agent::InteractiveAgent;
@@ -37,6 +37,10 @@ pub(super) fn handle_panel_border_drag(app: &mut App, mouse: &MouseEvent) -> boo
                 app.activity_panel_dragging = false;
                 app.apply_activity_panel_drag_size();
                 app.resize_interactive_agents();
+                if let Some(width) = app.activity_panel_user_width {
+                    app.activity_panel_width_unsaved = true;
+                    app.save_activity_panel_width(width);
+                }
                 return true;
             }
             _ => return false,
@@ -60,7 +64,7 @@ pub(super) fn handle_panel_border_drag(app: &mut App, mouse: &MouseEvent) -> boo
 
 /// A left-click inside the right panel claims its focus (automatic switches
 /// are dropped while focused); a left-click anywhere else releases it.
-fn handle_panel_mouse(app: &mut App, mouse: &MouseEvent) -> bool {
+pub(crate) fn handle_panel_mouse(app: &mut App, mouse: &MouseEvent) -> bool {
     if !matches!(mouse.kind, MouseEventKind::Down(MouseButton::Left)) {
         return false;
     }
@@ -71,6 +75,9 @@ fn handle_panel_mouse(app: &mut App, mouse: &MouseEvent) -> bool {
         return false;
     };
     if rect_contains_point(sync_area, mouse.column, mouse.row) {
+        if crate::tui::app::graph_card_data::graph_card_click(app, mouse.row) {
+            return true;
+        }
         app.on_panel_clicked(true);
         return true;
     }
@@ -81,11 +88,38 @@ fn handle_panel_mouse(app: &mut App, mouse: &MouseEvent) -> bool {
 }
 
 pub(super) fn handle_mouse(app: &mut App, mouse: MouseEvent) -> Result<()> {
+    if crate::tui::toast::handle_toast_mouse(app, &mouse) {
+        return Ok(());
+    }
+    // The Approval Review modal owns the mouse while open: the wheel
+    // scrolls its body and anything else is swallowed before the panels.
+    if super::approval_mouse::handle_approval_dialog_mouse(app, &mouse) {
+        return Ok(());
+    }
     // The prompt builder is a modal overlay: it owns the mouse while open.
     // Left-clicks on the tab bar switch the active tab; everything else is
     // swallowed so it doesn't leak to the panel/PTY underneath.
     if app.focus == Focus::PromptTemplateDialog {
+        app.quick_tab_hover = None;
         handle_prompt_dialog_mouse(app, &mouse);
+        return Ok(());
+    }
+    if app.focus == Focus::NewAgentDialog {
+        app.quick_tab_hover = None;
+        super::new_agent_mouse::handle_new_agent_dialog_mouse(app, &mouse);
+        return Ok(());
+    }
+    // Modal overlays own their clicks while open: the F5 menu, then the
+    // hint marker and the open tip's actions; anything else falls through.
+    if crate::tui::app::dialog::quick_menu::handle_quick_menu_mouse(app, &mouse)
+        || crate::tui::hints::handle_hint_mouse(app, &mouse)
+    {
+        return Ok(());
+    }
+    if app.hub_open
+        && app.hub.tab == crate::tui::app::hub::HubTab::Calendar
+        && super::hub_calendar::handle_hub_calendar_mouse(app, &mouse)
+    {
         return Ok(());
     }
 
@@ -96,11 +130,7 @@ pub(super) fn handle_mouse(app: &mut App, mouse: MouseEvent) -> Result<()> {
         return Ok(());
     }
 
-    if handle_sidebar_mouse(app, &mouse) {
-        return Ok(());
-    }
-
-    if handle_panel_mouse(app, &mouse) {
+    if handle_sidebar_mouse(app, &mouse) || handle_panel_mouse(app, &mouse) {
         return Ok(());
     }
 
@@ -236,14 +266,8 @@ pub(super) fn handle_sidebar_mouse(app: &mut App, mouse: &MouseEvent) -> bool {
             cycle_sidebar_layer_and_normalize_focus(app);
             true
         }
-        MouseEventKind::ScrollUp => {
-            scroll_sidebar(app, 1);
-            true
-        }
-        MouseEventKind::ScrollDown => {
-            scroll_sidebar(app, -1);
-            true
-        }
+        MouseEventKind::ScrollUp => super::sidebar_scroll::scroll_sidebar_wheel(app, mouse, 1),
+        MouseEventKind::ScrollDown => super::sidebar_scroll::scroll_sidebar_wheel(app, mouse, -1),
         _ => false,
     }
 }
@@ -268,8 +292,7 @@ fn handle_sidebar_left_click(app: &mut App, row: u16, col: u16) {
             && app.selected_graph_id.as_deref() == Some(graph_id.as_str());
         app.sidebar_layer = SidebarLayer::Automation;
         app.automation_kind = crate::tui::app::AutomationKind::Graph;
-        app.selected_graph_id = Some(graph_id);
-        app.refresh_graphs_selection();
+        app.select_graph(&graph_id);
         app.focus = Focus::Preview;
         let _ = reselect;
         return;
@@ -587,7 +610,7 @@ pub(super) fn handle_selection_mouse(app: &mut App, mouse: &MouseEvent) -> bool 
             if text.trim().is_empty() {
                 return true;
             }
-            crate::tui::clipboard::set_text(&text);
+            crate::tui::clipboard::copy_text_in_background(text);
             mark_copied(app);
             true
         }
@@ -597,8 +620,7 @@ pub(super) fn handle_selection_mouse(app: &mut App, mouse: &MouseEvent) -> bool 
 
 /// Pane-relative (col, row) for drag events, clamped to the panel bounds so
 /// dragging past an edge extends the selection to that edge. Uses the
-/// focused panel's last-rendered geometry, which tracks whichever half of a
-/// split (if any) is currently focused.
+/// focused panel's last-rendered geometry.
 pub(super) fn clamped_pty_position(app: &App, mouse: &MouseEvent) -> (u16, u16) {
     let (panel_w, panel_h) = app.last_panel_inner;
     let col = mouse
@@ -621,21 +643,7 @@ fn handle_mouse_scroll(app: &mut App, mouse: &MouseEvent) {
     app.terminal_selection = None;
 
     if app.hub_open {
-        match app.hub.tab {
-            crate::tui::app::hub::HubTab::Missions => {
-                let mission_count = crate::domain::gamification::MISSIONS.len();
-                if mission_count != 0 {
-                    let forward = dir < 0;
-                    app.legend_selected = crate::tui::selection::move_index(
-                        app.legend_selected,
-                        mission_count,
-                        forward,
-                    );
-                }
-            }
-            crate::tui::app::hub::HubTab::Shelf => app.move_shelf_selection(dir < 0),
-            _ => {}
-        }
+        super::hub::handle_hub_scroll(app, dir);
         return;
     }
 
@@ -782,7 +790,7 @@ fn handle_shift_click_copy(app: &mut App) {
         return;
     };
 
-    crate::tui::clipboard::set_text(&text);
+    crate::tui::clipboard::copy_text_in_background(text);
 }
 
 fn mark_copied(app: &mut App) {

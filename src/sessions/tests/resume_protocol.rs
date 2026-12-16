@@ -154,6 +154,30 @@ fn resumable_candidates_keep_the_newest_row_per_conversation() {
 }
 
 #[test]
+fn resumable_candidates_drop_idless_antigravity_rows() {
+    let (db, _dir) = test_db();
+    let (_config_dir, config) = config_with(
+        "[[clis]]\nname = \"antigravity\"\nresume_args = \"--continue\"\nsession_resume_cmd = \"--conversation\"\n",
+    );
+    let hub = test_hub(&db);
+    insert_finished(&db, "agy-idless", "antigravity", None);
+    insert_finished(
+        &db,
+        "agy-uuid",
+        "antigravity",
+        Some("11111111-1111-4111-8111-111111111111"),
+    );
+
+    let candidates = resumable_candidates(&hub, &config);
+
+    assert_eq!(
+        ids(&candidates),
+        vec!["agy-uuid".to_string()],
+        "an id-less antigravity row can only resume by UUID; '--continue' is global"
+    );
+}
+
+#[test]
 fn resumable_candidates_cap_the_list_at_fifty() {
     let (db, _dir) = test_db();
     let (_config_dir, config) = resumable_cat();
@@ -245,6 +269,29 @@ async fn session_resume_of_an_unknown_id_answers_not_found() {
     assert_eq!(answer["req"], "r2");
 }
 
+#[tokio::test]
+async fn session_resume_refuses_an_idless_antigravity_row() {
+    let (db, _dir) = test_db();
+    let hub = test_hub(&db);
+    insert_finished(&db, "agy-idless", "antigravity", None);
+    let state = state_with(hub.clone());
+
+    let answer = ask_resume(&state, "r9", "agy-idless").await;
+
+    assert_eq!(answer["t"], "error", "got {answer}");
+    assert_eq!(answer["code"], ERR_NOT_FOUND, "got {answer}");
+    assert!(
+        answer["message"]
+            .as_str()
+            .is_some_and(|m| m.contains("UUID")),
+        "the refusal names the safe way back: {answer}"
+    );
+    assert!(
+        hub.get("agy-idless").is_none(),
+        "no blind global '--continue' launch may happen"
+    );
+}
+
 #[test]
 fn resume_recorded_session_keeps_the_row_id_and_leaves_it_active() {
     let (db, _dir) = test_db();
@@ -272,7 +319,7 @@ fn resume_recorded_session_keeps_the_row_id_and_leaves_it_active() {
     resume_recorded_session(&hub, &row, &config, None).expect("the resume starts a process");
 
     let resumed = hub.get("keep-me").expect("the session came back");
-    assert_eq!(resumed.name, "kept-name", "the row keeps its name");
+    assert_eq!(resumed.name(), "kept-name", "the row keeps its name");
     assert_eq!(
         db.get_interactive_session_status("keep-me")
             .unwrap()

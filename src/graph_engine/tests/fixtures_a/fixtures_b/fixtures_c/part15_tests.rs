@@ -577,6 +577,7 @@ async fn check_node_large_output_tail_snapshot_stays_bounded() {
 #[test]
 fn render_agent_prompt_refuses_template_with_unbindable_placeholder() {
     let lp = crate::domain::graphs::Graph {
+        trigger_prompt: None,
         archived: false,
         paused_by_reconciliation: false,
         allow_dirty_start: false,
@@ -596,8 +597,13 @@ fn render_agent_prompt_refuses_template_with_unbindable_placeholder() {
         active_run_queue_id: None,
         hooks: std::collections::BTreeMap::new(),
         require_spec_type: false,
+        spec_review_mode: Default::default(),
+        enabled: true,
+        enable_at: None,
+        expires_at: None,
     };
     let spec = GraphSpec {
+        intent: None,
         id: "spec".to_string(),
         graph_id: Some("wf".to_string()),
         name: "Spec".to_string(),
@@ -619,6 +625,9 @@ fn render_agent_prompt_refuses_template_with_unbindable_placeholder() {
         spec_code: None,
         spec_scope: None,
         spec_type: None,
+        review_state: crate::domain::graphs::SpecReviewState::Approved,
+        review_findings: None,
+        created_by_session: None,
     };
     let node = GraphNode {
         id: "node-1".to_string(),
@@ -663,6 +672,7 @@ fn render_agent_prompt_refuses_template_with_unbindable_placeholder() {
 #[test]
 fn render_agent_prompt_spawns_with_an_escaped_unknown_marker() {
     let lp = crate::domain::graphs::Graph {
+        trigger_prompt: None,
         archived: false,
         paused_by_reconciliation: false,
         allow_dirty_start: false,
@@ -682,8 +692,13 @@ fn render_agent_prompt_spawns_with_an_escaped_unknown_marker() {
         active_run_queue_id: None,
         hooks: std::collections::BTreeMap::new(),
         require_spec_type: false,
+        spec_review_mode: Default::default(),
+        enabled: true,
+        enable_at: None,
+        expires_at: None,
     };
     let spec = GraphSpec {
+        intent: None,
         id: "spec".to_string(),
         graph_id: Some("wf".to_string()),
         name: "Spec".to_string(),
@@ -705,6 +720,9 @@ fn render_agent_prompt_spawns_with_an_escaped_unknown_marker() {
         spec_code: None,
         spec_scope: None,
         spec_type: None,
+        review_state: crate::domain::graphs::SpecReviewState::Approved,
+        review_findings: None,
+        created_by_session: None,
     };
     let node = GraphNode {
         id: "node-1".to_string(),
@@ -750,6 +768,7 @@ fn render_agent_prompt_spawns_with_an_escaped_unknown_marker() {
 #[test]
 fn render_agent_prompt_escape_wins_over_a_real_binding() {
     let lp = crate::domain::graphs::Graph {
+        trigger_prompt: None,
         archived: false,
         paused_by_reconciliation: false,
         allow_dirty_start: false,
@@ -769,8 +788,13 @@ fn render_agent_prompt_escape_wins_over_a_real_binding() {
         active_run_queue_id: None,
         hooks: std::collections::BTreeMap::new(),
         require_spec_type: false,
+        spec_review_mode: Default::default(),
+        enabled: true,
+        enable_at: None,
+        expires_at: None,
     };
     let spec = GraphSpec {
+        intent: None,
         id: "spec".to_string(),
         graph_id: Some("wf".to_string()),
         name: "Spec".to_string(),
@@ -792,6 +816,9 @@ fn render_agent_prompt_escape_wins_over_a_real_binding() {
         spec_code: None,
         spec_scope: None,
         spec_type: None,
+        review_state: crate::domain::graphs::SpecReviewState::Approved,
+        review_findings: None,
+        created_by_session: None,
     };
     let node = GraphNode {
         id: "node-1".to_string(),
@@ -845,6 +872,7 @@ fn escaped_output_marker_stays_literal_while_unescaped_still_substitutes() {
     assert_eq!(escaped, "Literal {{output:Architect}} here.");
 
     let lp = crate::domain::graphs::Graph {
+        trigger_prompt: None,
         archived: false,
         paused_by_reconciliation: false,
         allow_dirty_start: false,
@@ -864,8 +892,13 @@ fn escaped_output_marker_stays_literal_while_unescaped_still_substitutes() {
         active_run_queue_id: None,
         hooks: std::collections::BTreeMap::new(),
         require_spec_type: false,
+        spec_review_mode: Default::default(),
+        enabled: true,
+        enable_at: None,
+        expires_at: None,
     };
     let spec = GraphSpec {
+        intent: None,
         id: "spec".to_string(),
         graph_id: Some(lp.id.clone()),
         name: "Spec".to_string(),
@@ -887,6 +920,9 @@ fn escaped_output_marker_stays_literal_while_unescaped_still_substitutes() {
         spec_code: None,
         spec_scope: None,
         spec_type: None,
+        review_state: crate::domain::graphs::SpecReviewState::Approved,
+        review_findings: None,
+        created_by_session: None,
     };
     let node = GraphNode {
         id: "node-impl".to_string(),
@@ -975,6 +1011,7 @@ fn named_output_substitution_preserves_multiple_markers() {
 fn render_agent_prompt_substitutes_named_output_marker() {
     let dir = tempdir().unwrap();
     let lp = crate::domain::graphs::Graph {
+        trigger_prompt: None,
         archived: false,
         paused_by_reconciliation: false,
         allow_dirty_start: false,
@@ -994,8 +1031,13 @@ fn render_agent_prompt_substitutes_named_output_marker() {
         active_run_queue_id: None,
         hooks: std::collections::BTreeMap::new(),
         require_spec_type: false,
+        spec_review_mode: Default::default(),
+        enabled: true,
+        enable_at: None,
+        expires_at: None,
     };
     let spec = GraphSpec {
+        intent: None,
         id: "spec".to_string(),
         graph_id: Some(lp.id.clone()),
         name: "Spec".to_string(),
@@ -1017,6 +1059,9 @@ fn render_agent_prompt_substitutes_named_output_marker() {
         spec_code: None,
         spec_scope: None,
         spec_type: None,
+        review_state: crate::domain::graphs::SpecReviewState::Approved,
+        review_findings: None,
+        created_by_session: None,
     };
     let node = GraphNode {
         id: "node-impl".to_string(),
@@ -1064,6 +1109,7 @@ fn render_agent_prompt_substitutes_named_output_marker() {
 fn render_agent_prompt_accepts_output_marker_without_refusing() {
     let dir = tempdir().unwrap();
     let lp = crate::domain::graphs::Graph {
+        trigger_prompt: None,
         archived: false,
         paused_by_reconciliation: false,
         allow_dirty_start: false,
@@ -1083,8 +1129,13 @@ fn render_agent_prompt_accepts_output_marker_without_refusing() {
         active_run_queue_id: None,
         hooks: std::collections::BTreeMap::new(),
         require_spec_type: false,
+        spec_review_mode: Default::default(),
+        enabled: true,
+        enable_at: None,
+        expires_at: None,
     };
     let spec = GraphSpec {
+        intent: None,
         id: "spec".to_string(),
         graph_id: Some(lp.id.clone()),
         name: "Spec".to_string(),
@@ -1106,6 +1157,9 @@ fn render_agent_prompt_accepts_output_marker_without_refusing() {
         spec_code: None,
         spec_scope: None,
         spec_type: None,
+        review_state: crate::domain::graphs::SpecReviewState::Approved,
+        review_findings: None,
+        created_by_session: None,
     };
     let node = GraphNode {
         id: "node-impl".to_string(),
@@ -1143,6 +1197,7 @@ fn render_agent_prompt_accepts_output_marker_without_refusing() {
 fn previous_feedback_still_works_without_named_outputs() {
     let dir = tempdir().unwrap();
     let lp = crate::domain::graphs::Graph {
+        trigger_prompt: None,
         archived: false,
         paused_by_reconciliation: false,
         allow_dirty_start: false,
@@ -1162,8 +1217,13 @@ fn previous_feedback_still_works_without_named_outputs() {
         active_run_queue_id: None,
         hooks: std::collections::BTreeMap::new(),
         require_spec_type: false,
+        spec_review_mode: Default::default(),
+        enabled: true,
+        enable_at: None,
+        expires_at: None,
     };
     let spec = GraphSpec {
+        intent: None,
         id: "spec".to_string(),
         graph_id: Some(lp.id.clone()),
         name: "Spec".to_string(),
@@ -1185,6 +1245,9 @@ fn previous_feedback_still_works_without_named_outputs() {
         spec_code: None,
         spec_scope: None,
         spec_type: None,
+        review_state: crate::domain::graphs::SpecReviewState::Approved,
+        review_findings: None,
+        created_by_session: None,
     };
     let node = GraphNode {
         id: "node-1".to_string(),

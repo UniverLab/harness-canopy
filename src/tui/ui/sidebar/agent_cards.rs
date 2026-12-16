@@ -1,5 +1,6 @@
 use super::*;
 use crate::tui::agent::InteractiveAgent;
+use crate::tui::event::sidebar_scroll::{section_offset, set_section_offset, Section};
 use crate::tui::ui::effective_animation_tick;
 
 pub(super) fn agent_section_border_style(
@@ -15,7 +16,6 @@ pub(super) fn agent_section_border_style(
                 section == AgentSectionFocus::Interactive
             }
             Some(AgentEntry::Terminal(_)) => section == AgentSectionFocus::Terminal,
-            Some(AgentEntry::Group(_)) => section == AgentSectionFocus::Groups,
             _ => false,
         }
     } else {
@@ -29,13 +29,21 @@ pub(super) fn agent_section_border_style(
     })
 }
 
+/// Arguments for [`render_agent_list_panel`], bundled so the renderer stays
+/// within the argument-count lint.
+#[derive(Clone, Copy)]
+pub(super) struct AgentListPanel<'a> {
+    pub title: &'a str,
+    pub indices: &'a [usize],
+    pub border_style: Style,
+    pub sec: Option<Section>,
+}
+
 pub(super) fn render_agent_list_panel(
     frame: &mut Frame,
     area: Option<Rect>,
-    title: &str,
-    indices: &[usize],
+    panel: AgentListPanel<'_>,
     app: &mut App,
-    border_style: Style,
     theme: &Theme,
 ) {
     let Some(area) = area else {
@@ -44,32 +52,19 @@ pub(super) fn render_agent_list_panel(
     render_titled_panel(
         frame,
         area,
-        title,
+        panel.title,
         Style::default().fg(theme.dim_text),
-        border_style,
+        panel.border_style,
         theme,
-        |frame, inner| draw_agent_list(frame, inner, indices, app, theme),
-    );
-}
-
-pub(super) fn render_groups_panel(
-    frame: &mut Frame,
-    area: Option<Rect>,
-    app: &mut App,
-    section: AgentSectionFocus,
-    theme: &Theme,
-) {
-    let Some(area) = area else {
-        return;
-    };
-    render_titled_panel(
-        frame,
-        area,
-        " groups ",
-        Style::default().fg(theme.dim_text),
-        agent_section_border_style(app, section, theme),
-        theme,
-        |frame, inner| draw_groups_list(frame, inner, app, theme),
+        |frame, inner| {
+            if let Some(sec) = panel.sec {
+                match sec {
+                    Section::Interactive => app.interactive_rect = Some(inner),
+                    Section::Terminal => app.terminal_rect = Some(inner),
+                }
+            }
+            draw_agent_list(frame, inner, panel.indices, app, theme, panel.sec);
+        },
     );
 }
 
@@ -81,6 +76,7 @@ pub(super) fn draw_agent_list(
     indices: &[usize],
     app: &mut App,
     theme: &Theme,
+    sec: Option<Section>,
 ) {
     let card_h = 3u16;
     let row_h = 4u16;
@@ -91,12 +87,16 @@ pub(super) fn draw_agent_list(
 
     let max_visible = ((area.height.saturating_sub(card_h)) / row_h + 1) as usize;
     let selected_local = indices.iter().position(|&idx| idx == app.selected);
-    let scroll = scroll_state_with_offset(
-        indices.len(),
-        selected_local,
-        max_visible,
-        app.sidebar_scroll_offset,
-    );
+    let manual_offset = match sec {
+        Some(sec) => {
+            let clamped = section_offset(app, sec).min(indices.len().saturating_sub(max_visible));
+            set_section_offset(app, sec, clamped);
+            clamped
+        }
+        None => app.sidebar_scroll_offset,
+    };
+    let scroll =
+        scroll_state_with_offset(indices.len(), selected_local, max_visible, manual_offset);
     app.sidebar_visible_capacity += scroll.max_visible;
     let mut y = area.y;
     let end = indices.len().min(scroll.start + scroll.max_visible + 1);
@@ -106,18 +106,13 @@ pub(super) fn draw_agent_list(
             break;
         }
 
+        let Some(agent) = app.agents.get(idx) else {
+            continue;
+        };
         let card_area = Rect::new(area.x, y, area.width, card_h);
         let selected = idx == app.selected && !app.agents_rag_focused;
         let hovered = app.hovered_row == Some(idx) && !selected;
-        draw_sidebar_card(
-            frame,
-            card_area,
-            &app.agents[idx],
-            app,
-            selected,
-            hovered,
-            theme,
-        );
+        draw_sidebar_card(frame, card_area, agent, app, selected, hovered, theme);
         app.sidebar_click_map.push((idx, y, y + card_h));
 
         let is_last_visible = scroll.start + rel_i >= indices.len() - 1;
@@ -156,7 +151,7 @@ pub(super) fn draw_sidebar_card(
     };
     let name = agent.id(app);
 
-    let mut name_spans = vec![Span::styled(
+    let name_spans = vec![Span::styled(
         name,
         Style::default()
             .add_modifier(Modifier::BOLD)
@@ -166,9 +161,6 @@ pub(super) fn draw_sidebar_card(
                 theme.text_primary
             }),
     )];
-    if is_agent_in_group(name, app) {
-        name_spans.push(Span::styled(" [▣]", Style::default().fg(theme.dim_text)));
-    }
     render_sidebar_card_line(frame, area, 0, bg, status_color, name_spans);
 
     let max_detail = area.width.saturating_sub(6) as usize;
@@ -248,99 +240,134 @@ pub(super) fn agent_card_meta<'a>(
     theme: &Theme,
 ) -> AgentCardMeta<'a> {
     match agent {
-        AgentEntry::Agent(agent) => AgentCardMeta {
-            accent: theme.header_color,
-            status_color: if !agent.enabled {
-                STATUS_DISABLED
-            } else if app.active_runs.contains_key(&agent.id) {
-                STATUS_RUNNING
-            } else if agent.last_run_ok == Some(false) {
-                STATUS_FAIL
-            } else {
-                STATUS_OK
-            },
-            agent_type: agent.trigger_type_label(),
-            // A send_to_session agent has no CLI (CM53) — name the target
-            // session instead of rendering an empty harness slot.
-            type_detail: if agent.is_send_to_session() {
-                agent
-                    .action
-                    .target_session_name()
-                    .or(agent.action.target_session_id())
-                    .unwrap_or("session")
-            } else {
-                agent.cli.as_str()
-            },
-            work_dir: agent.working_dir.as_deref().or_else(|| agent.watch_path()),
+        AgentEntry::Agent(agent) => meta_for_agent(agent, app, theme),
+        AgentEntry::Interactive(index) => meta_for_interactive(*index, app, theme),
+        AgentEntry::Terminal(index) => meta_for_terminal(*index, app, theme),
+        AgentEntry::Orphaned(index) => meta_for_orphaned(*index, app, theme),
+        AgentEntry::Corrupt(_) => meta_for_corrupt(theme),
+    }
+}
+
+fn meta_for_agent<'a>(
+    agent: &'a crate::domain::models::Agent,
+    app: &'a App,
+    theme: &Theme,
+) -> AgentCardMeta<'a> {
+    AgentCardMeta {
+        accent: theme.header_color,
+        status_color: if !agent.enabled {
+            STATUS_DISABLED
+        } else if app.active_runs.contains_key(&agent.id) {
+            STATUS_RUNNING
+        } else if agent.last_run_ok == Some(false) {
+            STATUS_FAIL
+        } else {
+            STATUS_OK
         },
-        AgentEntry::Interactive(index) => {
-            let agent = &app.interactive_agents[*index];
-            AgentCardMeta {
-                accent: agent.accent_color,
-                // Interactive agents pulse on recent output activity (unchanged).
-                status_color: hub_session_status_color(
-                    agent,
-                    pty_session_status_color(
-                        false,
-                        &agent.status,
-                        agent.has_recent_activity(),
-                        false,
-                        effective_animation_tick(app),
-                    ),
-                ),
-                agent_type: "pty",
-                type_detail: agent.cli.as_str(),
-                work_dir: Some(agent.working_dir.as_str()),
-            }
-        }
-        AgentEntry::Terminal(index) => {
-            let agent = &app.terminal_agents[*index];
-            AgentCardMeta {
-                accent: agent.accent_color,
-                // Terminal sessions pulse while a foreground command executes
-                // and go solid green at the prompt — output activity is
-                // deliberately ignored (a scrolled-by finished command must
-                // not keep pulsing; a `watch`/`tail -f` still counts as
-                // executing). Same source of truth warp uses to gate input.
-                status_color: hub_session_status_color(
-                    agent,
-                    pty_session_status_color(
-                        true,
-                        &agent.status,
-                        false,
-                        agent.foreground_app_active(),
-                        effective_animation_tick(app),
-                    ),
-                ),
-                agent_type: "term",
-                type_detail: agent.shell.as_str(),
-                work_dir: Some(agent.working_dir.as_str()),
-            }
-        }
-        AgentEntry::Orphaned(index) => {
-            let session = &app.orphaned_sessions[*index];
-            AgentCardMeta {
-                accent: theme.muted_text,
-                status_color: STATUS_FAIL,
-                agent_type: "orphan",
-                type_detail: session.cli.as_str(),
-                work_dir: Some(session.working_dir.as_str()),
-            }
-        }
-        AgentEntry::Group(_) => AgentCardMeta {
-            accent: theme.header_color,
-            status_color: STATUS_OK,
-            agent_type: "group",
+        agent_type: agent.trigger_type_label(),
+        // A send_to_session agent has no CLI (CM53) — name the target
+        // session instead of rendering an empty harness slot.
+        type_detail: if agent.is_send_to_session() {
+            agent
+                .action
+                .target_session_name()
+                .or(agent.action.target_session_id())
+                .unwrap_or("session")
+        } else {
+            agent.cli.as_str()
+        },
+        work_dir: agent.working_dir.as_deref().or_else(|| agent.watch_path()),
+    }
+}
+
+fn meta_for_interactive<'a>(index: usize, app: &'a App, theme: &Theme) -> AgentCardMeta<'a> {
+    let Some(agent) = app.interactive_agents.get(index) else {
+        return AgentCardMeta {
+            accent: theme.muted_text,
+            status_color: STATUS_DISABLED,
+            agent_type: "pty",
             type_detail: "",
             work_dir: None,
-        },
-        AgentEntry::Corrupt(_) => AgentCardMeta {
-            accent: theme.error,
+        };
+    };
+    AgentCardMeta {
+        accent: agent.accent_color,
+        // Interactive agents pulse on recent output activity (unchanged).
+        status_color: hub_session_status_color(
+            agent,
+            pty_session_status_color(
+                false,
+                &agent.status,
+                agent.has_recent_activity(),
+                false,
+                effective_animation_tick(app),
+            ),
+        ),
+        agent_type: "pty",
+        type_detail: agent.cli.as_str(),
+        work_dir: Some(agent.working_dir.as_str()),
+    }
+}
+
+fn meta_for_terminal<'a>(index: usize, app: &'a App, theme: &Theme) -> AgentCardMeta<'a> {
+    let Some(agent) = app.terminal_agents.get(index) else {
+        return AgentCardMeta {
+            accent: theme.muted_text,
+            status_color: STATUS_DISABLED,
+            agent_type: "term",
+            type_detail: "",
+            work_dir: None,
+        };
+    };
+    AgentCardMeta {
+        accent: agent.accent_color,
+        // Terminal sessions pulse while a foreground command executes
+        // and go solid green at the prompt — output activity is
+        // deliberately ignored (a scrolled-by finished command must
+        // not keep pulsing; a `watch`/`tail -f` still counts as
+        // executing). Same source of truth warp uses to gate input.
+        status_color: hub_session_status_color(
+            agent,
+            pty_session_status_color(
+                true,
+                &agent.status,
+                false,
+                agent.foreground_app_active(),
+                effective_animation_tick(app),
+            ),
+        ),
+        agent_type: "term",
+        type_detail: agent.shell.as_str(),
+        work_dir: Some(agent.working_dir.as_str()),
+    }
+}
+
+fn meta_for_orphaned<'a>(index: usize, app: &'a App, theme: &Theme) -> AgentCardMeta<'a> {
+    let Some(session) = app.orphaned_sessions.get(index) else {
+        return AgentCardMeta {
+            accent: theme.muted_text,
             status_color: STATUS_FAIL,
-            agent_type: "corrupt config",
+            agent_type: "orphan",
             type_detail: "",
             work_dir: None,
-        },
+        };
+    };
+    AgentCardMeta {
+        accent: theme.muted_text,
+        status_color: STATUS_FAIL,
+        agent_type: "orphan",
+        type_detail: session.cli.as_str(),
+        work_dir: Some(session.working_dir.as_str()),
+    }
+}
+
+fn meta_for_corrupt(theme: &Theme) -> AgentCardMeta<'static> {
+    AgentCardMeta {
+        accent: theme.error,
+        status_color: STATUS_FAIL,
+        agent_type: "corrupt config",
+        type_detail: "",
+        work_dir: None,
     }
 }
 
@@ -454,18 +481,15 @@ pub(super) fn agent_is_waiting(agent: &AgentEntry, app: &App, selected: bool) ->
     }
 
     match agent {
-        AgentEntry::Interactive(index) => app.interactive_agents[*index].is_waiting_for_input(),
+        AgentEntry::Interactive(index) => app
+            .interactive_agents
+            .get(*index)
+            .is_some_and(|agent| agent.is_waiting_for_input()),
         // Terminal sessions always have the cursor at the last row (shell prompt),
         // so is_waiting_for_input would generate constant false positives.
         AgentEntry::Terminal(_) => false,
         _ => false,
     }
-}
-
-pub(super) fn is_agent_in_group(name: &str, app: &App) -> bool {
-    app.split_groups
-        .iter()
-        .any(|group| group.session_a == name || group.session_b == name)
 }
 
 pub(super) fn render_sidebar_card_line<'a>(
@@ -486,96 +510,4 @@ pub(super) fn render_sidebar_card_line<'a>(
         Paragraph::new(Line::from(spans)).style(Style::default().bg(bg)),
         Rect::new(area.x, area.y + line_offset, area.width, 1),
     );
-}
-
-pub(super) fn group_agent_indices(app: &App) -> Vec<usize> {
-    app.agents
-        .iter()
-        .enumerate()
-        .filter(|(_, agent)| matches!(agent, AgentEntry::Group(_)))
-        .map(|(index, _)| index)
-        .collect()
-}
-
-#[derive(Clone, Copy)]
-pub(super) struct GroupRowStyle {
-    pub(super) bg: Color,
-    pub(super) fg: Color,
-    pub(super) modifier: Modifier,
-    pub(super) prefix_color: Color,
-    pub(super) active_tag: &'static str,
-}
-
-pub(super) fn group_row_style(is_selected: bool, is_active: bool, theme: &Theme) -> GroupRowStyle {
-    GroupRowStyle {
-        bg: if is_selected {
-            theme.selected_bg
-        } else {
-            theme.sidebar_bg
-        },
-        fg: if is_selected {
-            theme.header_color
-        } else if is_active {
-            theme.success
-        } else {
-            theme.text_primary
-        },
-        modifier: if is_active || is_selected {
-            Modifier::BOLD
-        } else {
-            Modifier::empty()
-        },
-        prefix_color: if is_active {
-            theme.success
-        } else {
-            theme.dim_text
-        },
-        active_tag: if is_active { " ●" } else { "" },
-    }
-}
-
-pub(super) fn draw_groups_list(frame: &mut Frame, area: Rect, app: &mut App, theme: &Theme) {
-    let group_agent_indices = group_agent_indices(app);
-    let mut y = area.y;
-
-    for (position, (&agent_idx, group)) in group_agent_indices
-        .iter()
-        .zip(app.split_groups.iter())
-        .enumerate()
-    {
-        if y >= area.y + area.height {
-            break;
-        }
-
-        let is_selected = agent_idx == app.selected && !app.agents_rag_focused;
-        let is_active = app
-            .active_split_id
-            .as_deref()
-            .is_some_and(|id| id == group.id);
-        let style = group_row_style(is_selected, is_active, theme);
-        let label = format!("{} · {}", group.session_a, group.session_b);
-        let text = format!(
-            "{}{}",
-            truncate_str(&label, area.width.saturating_sub(6) as usize),
-            style.active_tag
-        );
-        let line = Line::from(vec![
-            Span::styled("▌ ", Style::default().fg(style.prefix_color).bg(style.bg)),
-            Span::styled(
-                text,
-                Style::default()
-                    .fg(style.fg)
-                    .bg(style.bg)
-                    .add_modifier(style.modifier),
-            ),
-        ]);
-        frame.render_widget(Paragraph::new(line), Rect::new(area.x, y, area.width, 1));
-        app.sidebar_click_map.push((agent_idx, y, y + 1));
-
-        y += if position < group_agent_indices.len() - 1 {
-            2
-        } else {
-            1
-        };
-    }
 }

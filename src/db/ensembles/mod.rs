@@ -6,12 +6,13 @@
 use anyhow::{anyhow, Result};
 use chrono::{DateTime, Utc};
 use rusqlite::{params, OptionalExtension};
+use std::collections::{HashMap, HashSet};
 use std::io::{Error as IoError, ErrorKind};
 
 use crate::db::Database;
 use crate::domain::graphs::{
-    Ensemble, EnsembleDetails, EnsembleKind, EnsembleMember, GraphEdge, GraphEdgeCondition,
-    GraphNode, GraphNodeKind,
+    paired_structured_join_ids, Ensemble, EnsembleDetails, EnsembleKind, EnsembleMember, GraphEdge,
+    GraphEdgeCondition, GraphNode, GraphNodeKind,
 };
 
 mod entry_wiring;
@@ -57,27 +58,12 @@ impl Database {
             ],
         )?;
 
-        for node in member_nodes {
-            tx.execute(
-                "INSERT INTO graph_nodes (id, spec_id, graph_id, name, kind, config, position, created_at)
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
-                params![
-                    &node.id,
-                    &node.spec_id,
-                    &node.graph_id,
-                    &node.name,
-                    node.kind.as_str(),
-                    serde_json::to_string(&node.config)?,
-                    node.position,
-                    node.created_at.timestamp(),
-                ],
-            )?;
-        }
+        insert_ensemble_member_nodes(&tx, member_nodes)?;
 
         for edge in edges {
             tx.execute(
-                "INSERT INTO graph_edges (id, spec_id, graph_id, from_node, to_node, condition)
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+                "INSERT INTO graph_edges (id, spec_id, graph_id, from_node, to_node, condition, route)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
                 params![
                     &edge.id,
                     &edge.spec_id,
@@ -85,13 +71,14 @@ impl Database {
                     &edge.from_node,
                     &edge.to_node,
                     edge.condition.as_str(),
+                    edge.condition.route_label(),
                 ],
             )?;
         }
 
         tx.execute(
-            "INSERT INTO ensembles (id, spec_id, graph_id, name, prompt_template, join_node_id, entry_from_node, entry_condition, min_pass, straggler_timeout_minutes, quorum_grace_minutes, timeout_minutes, infra_retry_limit, infra_crash_max_seconds, infra_backoff_seconds, on_pass_to, on_fail_to, kind, round_robin_index, commit_rights, created_at, crew_id, crew_name, crew_version_applied, mutex)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?19, ?20, ?21, ?22, ?23, ?24, ?25)",
+            "INSERT INTO ensembles (id, spec_id, graph_id, name, prompt_template, join_node_id, entry_from_node, entry_condition, min_pass, straggler_timeout_minutes, quorum_grace_minutes, timeout_minutes, infra_retry_limit, infra_crash_max_seconds, infra_backoff_seconds, on_pass_to, on_fail_to, kind, round_robin_index, commit_rights, read_only, created_at, crew_id, crew_name, crew_version_applied, mutex)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?19, ?20, ?21, ?22, ?23, ?24, ?25, ?26)",
             params![
                 &ensemble.id,
                 &ensemble.spec_id,
@@ -100,7 +87,7 @@ impl Database {
                 &ensemble.prompt_template,
                 &ensemble.join_node_id,
                 &ensemble.entry_from_node,
-                ensemble.entry_condition.as_str(),
+                ensemble.entry_condition.as_single_column(),
                 ensemble.min_pass,
                 ensemble.straggler_timeout_minutes,
                 ensemble.quorum_grace_minutes,
@@ -113,6 +100,7 @@ impl Database {
                 ensemble.kind.as_str(),
                 ensemble.round_robin_index,
                 ensemble.commit_rights,
+                ensemble.read_only,
                 ensemble.created_at.timestamp(),
                 &ensemble.crew_id,
                 &ensemble.crew_name,
@@ -150,7 +138,7 @@ impl Database {
             .lock()
             .map_err(|e| anyhow!("Lock poisoned: {}", e))?;
         let mut stmt = conn.prepare(
-            "SELECT id, spec_id, graph_id, name, prompt_template, join_node_id, entry_from_node, entry_condition, min_pass, straggler_timeout_minutes, quorum_grace_minutes, timeout_minutes, infra_retry_limit, infra_crash_max_seconds, infra_backoff_seconds, on_pass_to, on_fail_to, kind, round_robin_index, commit_rights, created_at, crew_id, crew_name, crew_version_applied, mutex
+            "SELECT id, spec_id, graph_id, name, prompt_template, join_node_id, entry_from_node, entry_condition, min_pass, straggler_timeout_minutes, quorum_grace_minutes, timeout_minutes, infra_retry_limit, infra_crash_max_seconds, infra_backoff_seconds, on_pass_to, on_fail_to, kind, round_robin_index, commit_rights, read_only, created_at, crew_id, crew_name, crew_version_applied, mutex
              FROM ensembles WHERE id = ?1",
         )?;
         stmt.query_row(params![ensemble_id], map_ensemble_row)
@@ -330,59 +318,104 @@ impl Database {
     /// CB52: every `join`-kind node with no `ensembles` row — the state left
     /// behind when an ensemble row was deleted (pre-fix: silently, via `ON
     /// DELETE CASCADE` from a referenced node) while its member/join nodes
-    /// survived. Never auto-repaired (C1); reported via `graph`'s
+    /// survived — except structured joins that converge a wired
+    /// `Router(subset|all)` block (see [`Self::filter_paired_structured_joins`]).
+    /// Never auto-repaired (C1); reported via `graph`'s
     /// `orphan_join_warnings`, `graph_control`, and `canopy doctor`.
     pub fn list_all_orphan_join_nodes(&self) -> Result<Vec<GraphNode>> {
-        let conn = self
-            .conn
-            .lock()
-            .map_err(|e| anyhow!("Lock poisoned: {}", e))?;
-        let mut stmt = conn.prepare(
-            "SELECT id, spec_id, graph_id, name, kind, config, position, created_at
-             FROM graph_nodes
-             WHERE kind = 'join' AND id NOT IN (SELECT join_node_id FROM ensembles)
-             ORDER BY created_at ASC",
-        )?;
-        let rows = stmt.query_map([], map_orphan_join_node_row)?;
-        rows.collect::<rusqlite::Result<Vec<_>>>()
-            .map_err(Into::into)
+        let candidates = {
+            let conn = self
+                .conn
+                .lock()
+                .map_err(|e| anyhow!("Lock poisoned: {}", e))?;
+            let mut stmt = conn.prepare(
+                "SELECT id, spec_id, graph_id, name, kind, config, position, created_at
+                 FROM graph_nodes
+                 WHERE kind = 'join' AND id NOT IN (SELECT join_node_id FROM ensembles)
+                 ORDER BY created_at ASC",
+            )?;
+            let rows = stmt.query_map([], map_orphan_join_node_row)?;
+            rows.collect::<rusqlite::Result<Vec<_>>>()?
+        };
+        self.filter_paired_structured_joins(candidates)
     }
 
     /// CB52: [`Self::list_all_orphan_join_nodes`], scoped to one graph's
     /// top-level graph.
     pub fn list_orphan_join_nodes_for_graph(&self, graph_id: &str) -> Result<Vec<GraphNode>> {
-        let conn = self
-            .conn
-            .lock()
-            .map_err(|e| anyhow!("Lock poisoned: {}", e))?;
-        let mut stmt = conn.prepare(
-            "SELECT id, spec_id, graph_id, name, kind, config, position, created_at
-             FROM graph_nodes
-             WHERE kind = 'join' AND id NOT IN (SELECT join_node_id FROM ensembles)
-               AND graph_id = ?1
-             ORDER BY created_at ASC",
-        )?;
-        let rows = stmt.query_map(params![graph_id], map_orphan_join_node_row)?;
-        rows.collect::<rusqlite::Result<Vec<_>>>()
-            .map_err(Into::into)
+        let candidates = {
+            let conn = self
+                .conn
+                .lock()
+                .map_err(|e| anyhow!("Lock poisoned: {}", e))?;
+            let mut stmt = conn.prepare(
+                "SELECT id, spec_id, graph_id, name, kind, config, position, created_at
+                 FROM graph_nodes
+                 WHERE kind = 'join' AND id NOT IN (SELECT join_node_id FROM ensembles)
+                   AND graph_id = ?1
+                 ORDER BY created_at ASC",
+            )?;
+            let rows = stmt.query_map(params![graph_id], map_orphan_join_node_row)?;
+            rows.collect::<rusqlite::Result<Vec<_>>>()?
+        };
+        self.filter_paired_structured_joins(candidates)
     }
 
     /// CB52: [`Self::list_all_orphan_join_nodes`], scoped to one spec's graph.
     pub fn list_orphan_join_nodes_for_spec(&self, spec_id: &str) -> Result<Vec<GraphNode>> {
-        let conn = self
-            .conn
-            .lock()
-            .map_err(|e| anyhow!("Lock poisoned: {}", e))?;
-        let mut stmt = conn.prepare(
-            "SELECT id, spec_id, graph_id, name, kind, config, position, created_at
-             FROM graph_nodes
-             WHERE kind = 'join' AND id NOT IN (SELECT join_node_id FROM ensembles)
-               AND spec_id = ?1
-             ORDER BY created_at ASC",
-        )?;
-        let rows = stmt.query_map(params![spec_id], map_orphan_join_node_row)?;
-        rows.collect::<rusqlite::Result<Vec<_>>>()
-            .map_err(Into::into)
+        let candidates = {
+            let conn = self
+                .conn
+                .lock()
+                .map_err(|e| anyhow!("Lock poisoned: {}", e))?;
+            let mut stmt = conn.prepare(
+                "SELECT id, spec_id, graph_id, name, kind, config, position, created_at
+                 FROM graph_nodes
+                 WHERE kind = 'join' AND id NOT IN (SELECT join_node_id FROM ensembles)
+                   AND spec_id = ?1
+                 ORDER BY created_at ASC",
+            )?;
+            let rows = stmt.query_map(params![spec_id], map_orphan_join_node_row)?;
+            rows.collect::<rusqlite::Result<Vec<_>>>()?
+        };
+        self.filter_paired_structured_joins(candidates)
+    }
+
+    /// Drop every candidate join that converges a wired `Router(subset|all)`
+    /// structured block: those joins are topology-owned, not orphaned by a
+    /// deleted ensemble. Each distinct `(graph_id, spec_id)` scope among the
+    /// candidates is loaded once (nodes, edges, ensembles) and
+    /// [`paired_structured_join_ids`] decides; candidates outside any scope
+    /// are kept.
+    fn filter_paired_structured_joins(&self, candidates: Vec<GraphNode>) -> Result<Vec<GraphNode>> {
+        if candidates.is_empty() {
+            return Ok(candidates);
+        }
+        let mut scopes: HashMap<(Option<String>, Option<String>), ()> = HashMap::new();
+        for node in &candidates {
+            scopes.insert((node.graph_id.clone(), node.spec_id.clone()), ());
+        }
+        let mut paired: HashSet<String> = HashSet::new();
+        for (graph_id, spec_id) in scopes.keys() {
+            let (nodes, edges, ensembles) = match (graph_id, spec_id) {
+                (_, Some(spec_id)) => (
+                    self.list_graph_nodes(spec_id)?,
+                    self.list_graph_edges(spec_id)?,
+                    self.list_ensembles_for_spec(spec_id)?,
+                ),
+                (Some(graph_id), None) => (
+                    self.list_graph_nodes_for_graph(graph_id)?,
+                    self.list_graph_edges_for_graph(graph_id)?,
+                    self.list_ensembles_for_graph(graph_id)?,
+                ),
+                (None, None) => continue,
+            };
+            paired.extend(paired_structured_join_ids(&nodes, &edges, &ensembles));
+        }
+        Ok(candidates
+            .into_iter()
+            .filter(|node| !paired.contains(&node.id))
+            .collect())
     }
 
     /// Replace the complete member list and rebuild entry fan-out in one
@@ -547,18 +580,22 @@ impl Database {
             |row| row.get(0),
         )?;
 
+        // Kept ensembles chained after this one (their primary entry names
+        // a node owned here) are repointed first: with the entry/exit FKs
+        // `ON DELETE RESTRICT`, deleting the owned nodes below would
+        // otherwise fail — and before CB52 it silently deleted the kept row.
+        tx_detach_kept_ensemble_entries(&tx, ensemble_id, &all_owned)?;
+        // The `ensembles` row goes before its nodes: its `join_node_id`
+        // foreign key is `ON DELETE CASCADE`, but the entry/exit FKs
+        // (`entry_from_node`/`on_pass_to`/`on_fail_to`) are CB52
+        // `ON DELETE RESTRICT` — when the row names a node this unit owns
+        // (its own join as primary entry or exit), deleting the nodes
+        // first would hit the restriction. The row's own
+        // `ensemble_members` rows follow it via `ON DELETE CASCADE`.
+        tx.execute("DELETE FROM ensembles WHERE id = ?1", params![ensemble_id])?;
         for node_id in &all_owned {
             tx.execute("DELETE FROM graph_nodes WHERE id = ?1", params![node_id])?;
         }
-        // The `ensembles` row is typically already gone here: its
-        // `join_node_id` foreign key is `ON DELETE CASCADE`, so deleting the
-        // owned nodes above cascades to the row itself (existence was verified
-        // up front by `tx_ensemble_graph_scope`). The entry/exit FKs
-        // (`entry_from_node`/`on_pass_to`/`on_fail_to`) are CB52 `ON DELETE
-        // RESTRICT` — they name nodes this unit does not own, so they never
-        // fire here. Delete explicitly anyway for the case where a foreign
-        // key was deferred — affecting zero rows is fine.
-        tx.execute("DELETE FROM ensembles WHERE id = ?1", params![ensemble_id])?;
         tx.commit()?;
         Ok(DeletedEnsembleUnit {
             ensemble_id: ensemble_id.to_string(),
@@ -570,8 +607,8 @@ impl Database {
 }
 
 fn map_ensemble_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<Ensemble> {
-    let entry_condition =
-        GraphEdgeCondition::from_str(&row.get::<_, String>(7)?).ok_or_else(|| {
+    let entry_condition = GraphEdgeCondition::from_single_column(&row.get::<_, String>(7)?)
+        .ok_or_else(|| {
             rusqlite::Error::FromSqlConversionFailure(
                 7,
                 rusqlite::types::Type::Text,
@@ -613,11 +650,12 @@ fn map_ensemble_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<Ensemble> {
         kind,
         round_robin_index: row.get(18)?,
         commit_rights: row.get(19)?,
-        mutex: decode_ensemble_mutex(row.get::<_, Option<String>>(24).ok().flatten()),
-        created_at: from_timestamp(row.get(20)?)?,
-        crew_id: row.get(21)?,
-        crew_name: row.get(22)?,
-        crew_version_applied: row.get(23)?,
+        read_only: row.get(20)?,
+        mutex: decode_ensemble_mutex(row.get::<_, Option<String>>(25).ok().flatten()),
+        created_at: from_timestamp(row.get(21)?)?,
+        crew_id: row.get(22)?,
+        crew_name: row.get(23)?,
+        crew_version_applied: row.get(24)?,
     })
 }
 
@@ -678,6 +716,27 @@ fn from_timestamp(value: i64) -> rusqlite::Result<DateTime<Utc>> {
             )),
         )
     })
+}
+
+/// Insert the member nodes of a freshly built ensemble unit.
+fn insert_ensemble_member_nodes(tx: &rusqlite::Transaction<'_>, nodes: &[GraphNode]) -> Result<()> {
+    for node in nodes {
+        tx.execute(
+            "INSERT INTO graph_nodes (id, spec_id, graph_id, name, kind, config, position, created_at)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
+            params![
+                &node.id,
+                &node.spec_id,
+                &node.graph_id,
+                &node.name,
+                node.kind.as_str(),
+                serde_json::to_string(&node.config)?,
+                node.position,
+                node.created_at.timestamp(),
+            ],
+        )?;
+    }
+    Ok(())
 }
 
 /// What [`Database::delete_ensemble_unit`] removed — member and quorum ids

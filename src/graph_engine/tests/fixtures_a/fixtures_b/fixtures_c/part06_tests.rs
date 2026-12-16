@@ -76,7 +76,9 @@ async fn graph_engine_restart_recovery_runs_interrupted_queue_spec_first() {
 
     // G2 boot reconcile.
     assert_eq!(
-        db.reconcile_orphaned_graphs(data_dir.path()).unwrap().len(),
+        db.reconcile_orphaned_graphs(data_dir.path(), 0)
+            .unwrap()
+            .len(),
         1
     );
     let lp_after_reconcile = db.get_graph(&graph_id).unwrap().unwrap();
@@ -906,7 +908,9 @@ async fn graph_engine_resume_redispatches_full_ensemble_after_interrupt() {
     // Paused. This is exactly what a real daemon restart mid-ensemble
     // leaves behind.
     assert_eq!(
-        db.reconcile_orphaned_graphs(data_dir.path()).unwrap().len(),
+        db.reconcile_orphaned_graphs(data_dir.path(), 0)
+            .unwrap()
+            .len(),
         1
     );
     let spec_after_reconcile = db.get_graph_spec(&spec_id).unwrap().unwrap();
@@ -990,6 +994,7 @@ async fn graph_engine_run_workdir_override_is_used_as_check_node_cwd() {
     let engine = GraphEngine::new(Arc::clone(&db), Arc::new(DefaultNotificationService));
 
     let lp = crate::domain::graphs::Graph {
+        trigger_prompt: None,
         archived: false,
         paused_by_reconciliation: false,
         allow_dirty_start: false,
@@ -1009,6 +1014,10 @@ async fn graph_engine_run_workdir_override_is_used_as_check_node_cwd() {
         active_run_queue_id: None,
         hooks: std::collections::BTreeMap::new(),
         require_spec_type: false,
+        spec_review_mode: Default::default(),
+        enabled: true,
+        enable_at: None,
+        expires_at: None,
     };
     db.insert_graph(&lp).unwrap();
     let spec = standalone_spec("bound-spec", 1);
@@ -1315,6 +1324,7 @@ async fn graph_engine_queue_run_settles_failed_when_member_failed() {
         idea: None,
         crew: None,
         spec_ids: None,
+        raw: None,
     };
     let mut hooks = std::collections::BTreeMap::new();
     hooks.insert(crate::domain::graphs::GraphHookEvent::OnFailed, vec![hook]);
@@ -1404,6 +1414,7 @@ async fn guard_pause_stores_blocker_and_fires_on_blocked_once() {
             idea: None,
             crew: None,
             spec_ids: None,
+            raw: None,
         }],
     );
     db.update_graph_hooks(&graph_id, &hooks).unwrap();
@@ -1484,5 +1495,208 @@ async fn guard_pause_stores_blocker_and_fires_on_blocked_once() {
         db.graph_blocker(&graph_id).unwrap(),
         None,
         "resume clears the blocker"
+    );
+}
+
+/// Seed a failed graph whose spec stopped on `failed_node_id` (an ensemble
+/// member or join): a passing `kickoff` run first — the ensemble's upstream
+/// prerequisite, which `plan_directed_run` requires — then the failing run
+/// on `failed_node_id` as the latest run, so it is the spec's current node.
+fn seed_failed_on_ensemble_node(
+    db: &Database,
+    graph_id: &str,
+    spec_id: &str,
+    failed_node_id: &str,
+    failed_run_id: &str,
+) {
+    let t0 = chrono::Utc::now() - chrono::Duration::seconds(3);
+    for (run_id, node_id, status, started_at) in [
+        ("run-kickoff-seed", "kickoff", GraphRunStatus::Pass, t0),
+        (
+            failed_run_id,
+            failed_node_id,
+            GraphRunStatus::Fail,
+            t0 + chrono::Duration::seconds(2),
+        ),
+    ] {
+        db.insert_graph_run(&GraphNodeRun {
+            id: run_id.to_string(),
+            graph_id: graph_id.to_string(),
+            spec_id: spec_id.to_string(),
+            node_id: node_id.to_string(),
+            status,
+            input: None,
+            output: None,
+            started_at,
+            completed_at: None,
+            iteration: 1,
+            pid: None,
+            boot_id: None,
+            session_id: None,
+            executed_platform: None,
+            executed_model: None,
+        })
+        .unwrap();
+    }
+    db.update_graph_spec_status(spec_id, GraphSpecStatus::Failed, None, None)
+        .unwrap();
+    db.update_graph_status(graph_id, GraphStatus::Failed, None, None)
+        .unwrap();
+}
+
+/// FR1 (member): a retry on a failed graph whose current node is an ensemble
+/// member resolves to the ensemble by name and restarts the whole ensemble,
+/// instead of refusing with "belongs to ensemble".
+#[tokio::test]
+async fn retry_current_node_failed_graph_on_ensemble_member_retries_ensemble() {
+    let (dir, db, engine, graph_id, spec_id) = graph_fixture().unwrap();
+    let db_path = dir.path().join(TEST_DB_FILENAME);
+    let ok_a = write_self_reporting_member_script(
+        dir.path(),
+        "ok-a.sh",
+        "sleep 1",
+        &db_path,
+        "m-a",
+        "pass",
+        None,
+    );
+    let ok_b = write_self_reporting_member_script(
+        dir.path(),
+        "ok-b.sh",
+        "sleep 1",
+        &db_path,
+        "m-b",
+        "pass",
+        None,
+    );
+    let fake_home = setup_multi_cli_home(&[
+        ("member-ok-a", ok_a.as_str()),
+        ("member-ok-b", ok_b.as_str()),
+    ]);
+    insert_kind_ensemble(
+        &db,
+        &spec_id,
+        crate::domain::graphs::EnsembleKind::Parallel,
+        &[("m-a", "member-ok-a"), ("m-b", "member-ok-b")],
+    );
+    seed_failed_on_ensemble_node(&db, &graph_id, &spec_id, "m-a", "run-m-a-fail");
+
+    let lp = db.get_graph(&graph_id).unwrap().unwrap();
+    let (spec, node) = crate::daemon::handler_run_directive::retry_restart_target(&db, &lp)
+        .unwrap()
+        .expect("a failed graph with a current node restarts");
+    assert_eq!(
+        node, "Switched Ensemble",
+        "a member retry targets the ensemble"
+    );
+    assert_eq!(spec.id, spec_id);
+
+    let _home = HomeGuard::set(fake_home.path());
+    engine
+        .run_graph_dispatch(
+            graph_id.clone(),
+            None,
+            None,
+            DispatchMode::resume_from(DirectedStart {
+                spec_id: spec.id.clone(),
+                node_arg: node.clone(),
+            }),
+            None,
+            None,
+        )
+        .await
+        .unwrap();
+    drop(_home);
+
+    assert_eq!(
+        db.get_graph_spec(&spec_id).unwrap().unwrap().status,
+        GraphSpecStatus::Completed,
+        "the restarted ensemble runs to completion"
+    );
+    assert_eq!(
+        join_run(&db, &spec_id, "join1").status,
+        GraphRunStatus::Pass,
+        "the join settles, so the dispatch fanned out via the ensemble"
+    );
+    assert!(
+        member_runs(&db, &spec_id, "done-pass")
+            .iter()
+            .any(|r| r.status == GraphRunStatus::Pass),
+        "the passing join routes onward on its Pass edge"
+    );
+}
+
+/// FR1 (join): the same remap when the latest run sits on the ensemble's
+/// join — an ensemble attempt's last recorded run is often the join.
+#[tokio::test]
+async fn retry_current_node_failed_graph_on_ensemble_join_retries_ensemble() {
+    let (dir, db, engine, graph_id, spec_id) = graph_fixture().unwrap();
+    let db_path = dir.path().join(TEST_DB_FILENAME);
+    let ok_a = write_self_reporting_member_script(
+        dir.path(),
+        "ok-a.sh",
+        "sleep 1",
+        &db_path,
+        "m-a",
+        "pass",
+        None,
+    );
+    let ok_b = write_self_reporting_member_script(
+        dir.path(),
+        "ok-b.sh",
+        "sleep 1",
+        &db_path,
+        "m-b",
+        "pass",
+        None,
+    );
+    let fake_home = setup_multi_cli_home(&[
+        ("member-ok-a", ok_a.as_str()),
+        ("member-ok-b", ok_b.as_str()),
+    ]);
+    insert_kind_ensemble(
+        &db,
+        &spec_id,
+        crate::domain::graphs::EnsembleKind::Parallel,
+        &[("m-a", "member-ok-a"), ("m-b", "member-ok-b")],
+    );
+    seed_failed_on_ensemble_node(&db, &graph_id, &spec_id, "join1", "run-join-fail");
+
+    let lp = db.get_graph(&graph_id).unwrap().unwrap();
+    let (spec, node) = crate::daemon::handler_run_directive::retry_restart_target(&db, &lp)
+        .unwrap()
+        .expect("a failed graph with a current node restarts");
+    assert_eq!(
+        node, "Switched Ensemble",
+        "a join retry targets the ensemble"
+    );
+    assert_eq!(spec.id, spec_id);
+
+    let _home = HomeGuard::set(fake_home.path());
+    engine
+        .run_graph_dispatch(
+            graph_id.clone(),
+            None,
+            None,
+            DispatchMode::resume_from(DirectedStart {
+                spec_id: spec.id.clone(),
+                node_arg: node.clone(),
+            }),
+            None,
+            None,
+        )
+        .await
+        .unwrap();
+    drop(_home);
+
+    assert_eq!(
+        db.get_graph_spec(&spec_id).unwrap().unwrap().status,
+        GraphSpecStatus::Completed,
+        "the restarted ensemble runs to completion"
+    );
+    assert_eq!(
+        join_run(&db, &spec_id, "join1").status,
+        GraphRunStatus::Pass,
+        "the join settles, so the dispatch fanned out via the ensemble"
     );
 }

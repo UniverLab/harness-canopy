@@ -99,12 +99,19 @@ async fn spec_edit_refusals_list_the_full_action_table() {
         (
             "create",
             &["name", "description"],
-            &["workdir", "spec_type", "spec_scope"],
+            &["workdir", "spec_type", "spec_scope", "intent"],
         ),
         (
             "update",
             &["spec_id"],
-            &["name", "description", "workdir", "spec_type", "spec_scope"],
+            &[
+                "name",
+                "description",
+                "workdir",
+                "spec_type",
+                "spec_scope",
+                "intent",
+            ],
         ),
         ("delete", &["spec_id"], &[]),
         ("set_status", &["spec_id", "status", "reason"], &[]),
@@ -437,11 +444,13 @@ async fn spec_get_returns_the_list_row_with_its_description() {
         "spec_edit",
         "create",
         params_id(SpecCreateParams {
+            intent: None,
             name: "Gettable".to_string(),
             description: valid_spec_description(),
             workdir: None,
             spec_type: None,
             spec_scope: None,
+            queue_id: None,
         }),
     )
     .await
@@ -506,11 +515,13 @@ async fn spec_operator_note_round_trip() {
         "spec_edit",
         "create",
         params_id(SpecCreateParams {
+            intent: None,
             name: "Noted".to_string(),
             description: valid_spec_description(),
             workdir: None,
             spec_type: None,
             spec_scope: None,
+            queue_id: None,
         }),
     )
     .await
@@ -565,11 +576,13 @@ async fn queue_round_trip() {
             "spec_edit",
             "create",
             params_id(SpecCreateParams {
+                intent: None,
                 name: name.to_string(),
                 description: valid_spec_description(),
                 workdir: None,
                 spec_type: None,
                 spec_scope: None,
+                queue_id: None,
             }),
         )
         .await
@@ -821,6 +834,7 @@ async fn crew_round_trip() {
             description: None,
             members: Some(vec![crew_json_member("a"), crew_json_member("b")]),
             from_ensemble: None,
+            includes: None,
         }),
     )
     .await
@@ -856,6 +870,7 @@ async fn crew_round_trip() {
             members: Some(vec![crew_json_member("a")]),
             description: Some("solo".to_string()),
             rename: None,
+            includes: None,
         }),
     )
     .await
@@ -872,6 +887,7 @@ async fn crew_round_trip() {
             model: None,
             include_archived: None,
             group_by: None,
+            unbound: None,
         }),
     )
     .await
@@ -889,4 +905,487 @@ async fn crew_round_trip() {
     .await
     .unwrap();
     assert!(!is_err(&deleted), "{}", text(&deleted));
+}
+
+// ── spec review: `intent` ───────────────────────────────────────────
+
+fn write_review_config(home: &std::path::Path, enabled: bool) {
+    let canopy = home.join(".canopy");
+    std::fs::create_dir_all(&canopy).unwrap();
+    // A stub reviewer makes "on" actually active: the review stays inactive
+    // until a crew or platform is configured, even with enabled = true.
+    std::fs::write(
+        canopy.join("config.toml"),
+        format!(
+            "[[clis]]\nname = \"stub\"\nbinary = \"stub\"\n\n[spec_review]\nenabled = {enabled}\nplatform = \"stub\"\nmodel = \"m\"\nmax_parallel = 1\n"
+        ),
+    )
+    .unwrap();
+}
+
+fn reviewed_spec(name: &str, intent: Option<&str>) -> SpecCreateParams {
+    SpecCreateParams {
+        intent: intent.map(str::to_string),
+        name: name.to_string(),
+        description: valid_spec_description(),
+        workdir: None,
+        spec_type: None,
+        spec_scope: None,
+        queue_id: None,
+    }
+}
+
+async fn create_spec(handler: &TaskTriggerHandler, params: SpecCreateParams) -> CallToolResult {
+    call_resource_action(handler, "spec_edit", "create", params_id(params))
+        .await
+        .unwrap()
+}
+
+fn created_spec_id(db: &Database, name: &str) -> String {
+    db.list_specs(None, None, true, None)
+        .unwrap()
+        .into_iter()
+        .find(|spec| spec.name == name)
+        .expect("created spec")
+        .id
+}
+
+#[tokio::test]
+async fn spec_intent_is_optional_while_review_is_off() {
+    let (home, db, handler) = endpoint_test_handler();
+    let _home = HomeVar::set(home.path());
+
+    let without = create_spec(&handler, reviewed_spec("Reviewed backlog item", None)).await;
+    assert!(!is_err(&without), "{}", text(&without));
+    let with = create_spec(
+        &handler,
+        reviewed_spec("Reviewed with intent", Some("Keep the field")),
+    )
+    .await;
+    assert!(!is_err(&with), "{}", text(&with));
+
+    let id = created_spec_id(&db, "Reviewed with intent");
+    let got = call_resource_action(
+        &handler,
+        "spec",
+        "get",
+        params_id(SpecGetParams {
+            spec_id: id.clone(),
+        }),
+    )
+    .await
+    .unwrap();
+    let body: serde_json::Value = serde_json::from_str(&raw_text(&got)).unwrap();
+    assert_eq!(body["intent"], "Keep the field");
+
+    let listed = call_resource_action(
+        &handler,
+        "spec",
+        "list",
+        params_id(SpecListParams {
+            workdir: None,
+            status: None,
+            unassigned_only: Some(true),
+            include_descriptions: Some(true),
+            limit: None,
+            offset: None,
+            spec_type: None,
+        }),
+    )
+    .await
+    .unwrap();
+    let body: serde_json::Value = serde_json::from_str(&raw_text(&listed)).unwrap();
+    let entries = body["specs"].as_array().unwrap();
+    assert!(entries
+        .iter()
+        .any(|entry| entry["intent"] == "Keep the field"));
+
+    // The off-path update sets the field too: intent is optional, not ignored.
+    let updated = call_resource_action(
+        &handler,
+        "spec_edit",
+        "update",
+        params_id(SpecUpdateParams {
+            intent: Some("Set while review is off".to_string()),
+            spec_id: id.clone(),
+            name: None,
+            description: None,
+            workdir: None,
+            spec_type: None,
+            spec_scope: None,
+        }),
+    )
+    .await
+    .unwrap();
+    assert!(!is_err(&updated), "{}", text(&updated));
+    assert_eq!(
+        db.get_graph_spec(&id).unwrap().unwrap().intent.as_deref(),
+        Some("Set while review is off")
+    );
+}
+
+#[tokio::test]
+async fn spec_review_on_requires_intent_on_create_and_update() {
+    let (home, db, handler) = endpoint_test_handler();
+    let _home = HomeVar::set(home.path());
+    write_review_config(home.path(), true);
+
+    let refused = create_spec(&handler, reviewed_spec("Reviewed backlog item", None)).await;
+    assert!(is_err(&refused), "{}", text(&refused));
+    assert!(
+        raw_text(&refused).contains(crate::daemon::handler_specs_helpers::INTENT_REQUIRED),
+        "{}",
+        raw_text(&refused)
+    );
+
+    let created = create_spec(
+        &handler,
+        reviewed_spec("Reviewed backlog item", Some("Ship the intent field")),
+    )
+    .await;
+    assert!(!is_err(&created), "{}", text(&created));
+    let id = created_spec_id(&db, "Reviewed backlog item");
+
+    // A description-only update is fine while the spec already has an intent.
+    let updated = call_resource_action(
+        &handler,
+        "spec_edit",
+        "update",
+        params_id(SpecUpdateParams {
+            intent: None,
+            spec_id: id.clone(),
+            name: None,
+            description: Some(valid_spec_description()),
+            workdir: None,
+            spec_type: None,
+            spec_scope: None,
+        }),
+    )
+    .await
+    .unwrap();
+    assert!(!is_err(&updated), "{}", text(&updated));
+
+    let cleared = call_resource_action(
+        &handler,
+        "spec_edit",
+        "update",
+        params_id(SpecUpdateParams {
+            intent: Some(String::new()),
+            spec_id: id.clone(),
+            name: None,
+            description: None,
+            workdir: None,
+            spec_type: None,
+            spec_scope: None,
+        }),
+    )
+    .await
+    .unwrap();
+    assert!(is_err(&cleared), "{}", text(&cleared));
+
+    let restated = call_resource_action(
+        &handler,
+        "spec_edit",
+        "update",
+        params_id(SpecUpdateParams {
+            intent: Some("Restate it".to_string()),
+            spec_id: id.clone(),
+            name: None,
+            description: None,
+            workdir: None,
+            spec_type: None,
+            spec_scope: None,
+        }),
+    )
+    .await
+    .unwrap();
+    assert!(!is_err(&restated), "{}", text(&restated));
+    assert_eq!(
+        db.get_graph_spec(&id).unwrap().unwrap().intent.as_deref(),
+        Some("Restate it")
+    );
+}
+
+#[tokio::test]
+async fn spec_review_on_refuses_updating_a_spec_without_intent() {
+    let (home, db, handler) = endpoint_test_handler();
+    let _home = HomeVar::set(home.path());
+
+    let created = create_spec(&handler, reviewed_spec("Reviewed backlog item", None)).await;
+    assert!(!is_err(&created), "{}", text(&created));
+    let id = created_spec_id(&db, "Reviewed backlog item");
+    write_review_config(home.path(), true);
+
+    let refused = call_resource_action(
+        &handler,
+        "spec_edit",
+        "update",
+        params_id(SpecUpdateParams {
+            intent: None,
+            spec_id: id,
+            name: Some("Renamed".to_string()),
+            description: None,
+            workdir: None,
+            spec_type: None,
+            spec_scope: None,
+        }),
+    )
+    .await
+    .unwrap();
+    assert!(is_err(&refused), "{}", text(&refused));
+    assert!(
+        raw_text(&refused).contains(crate::daemon::handler_specs_helpers::INTENT_REQUIRED),
+        "{}",
+        raw_text(&refused)
+    );
+}
+
+#[tokio::test]
+async fn spec_intent_over_five_hundred_characters_is_refused() {
+    let (home, _db, handler) = endpoint_test_handler();
+    let _home = HomeVar::set(home.path());
+
+    let long = "a".repeat(501);
+    let refused = create_spec(
+        &handler,
+        reviewed_spec("Reviewed backlog item", Some(&long)),
+    )
+    .await;
+    assert!(is_err(&refused), "{}", text(&refused));
+    assert!(raw_text(&refused).contains("500"), "{}", raw_text(&refused));
+}
+
+#[tokio::test]
+async fn queue_listing_returns_spec_intent() {
+    let (home, db, handler) = endpoint_test_handler();
+    let _home = HomeVar::set(home.path());
+
+    let created = create_spec(
+        &handler,
+        reviewed_spec("Reviewed backlog item", Some("Queue intent")),
+    )
+    .await;
+    assert!(!is_err(&created), "{}", text(&created));
+    let spec_id = created_spec_id(&db, "Reviewed backlog item");
+
+    call_resource_action(
+        &handler,
+        "queue",
+        "create",
+        params_id(QueueCreateParams {
+            name: "reviewed".to_string(),
+        }),
+    )
+    .await
+    .unwrap();
+    let queue_id = db.list_queues().unwrap().into_iter().next().unwrap().id;
+    call_resource_action(
+        &handler,
+        "queue",
+        "add_spec",
+        params_id(QueueAddSpecParams {
+            queue_id: queue_id.clone(),
+            spec_id,
+            group: None,
+        }),
+    )
+    .await
+    .unwrap();
+
+    let listed = call_resource_action(
+        &handler,
+        "queue",
+        "list",
+        params_id(QueueListParams {
+            queue_id: Some(queue_id),
+            include_descriptions: None,
+        }),
+    )
+    .await
+    .unwrap();
+    let body: serde_json::Value = serde_json::from_str(&raw_text(&listed)).unwrap();
+    assert_eq!(body["queue"]["members"][0]["intent"], "Queue intent");
+}
+
+fn parts_with_graph_identity(
+    graph_id: &str,
+    node_id: &str,
+    run_id: &str,
+) -> axum::http::request::Parts {
+    axum::http::Request::builder()
+        .header(
+            crate::shared::sync_identity::CANOPY_GRAPH_ID_HEADER,
+            graph_id,
+        )
+        .header(crate::shared::sync_identity::CANOPY_NODE_ID_HEADER, node_id)
+        .header(
+            crate::shared::sync_identity::CANOPY_NODE_RUN_ID_HEADER,
+            run_id,
+        )
+        .body(())
+        .unwrap()
+        .into_parts()
+        .0
+}
+
+async fn call_spec_edit_note_write(
+    handler: &TaskTriggerHandler,
+    params: serde_json::Value,
+    parts: Option<axum::http::request::Parts>,
+) -> CallToolResult {
+    let mut params = params;
+    params["action"] = serde_json::Value::String("note_write".to_string());
+    let object =
+        crate::daemon::actions::ActionObject(params.as_object().cloned().expect("object params"));
+    handler
+        .spec_edit(
+            crate::daemon::params_extract::Parameters(
+                crate::daemon::handler_resource_tools::SpecEditObject(object),
+            ),
+            OptionalExtension(parts),
+        )
+        .await
+        .unwrap()
+}
+
+#[tokio::test]
+async fn spec_edit_note_write_spec_id_refused_for_running_node_run_caller() {
+    let (home, db, handler) = endpoint_test_handler();
+    let _home = HomeVar::set(home.path());
+
+    let created = create_spec(
+        &handler,
+        reviewed_spec("Operator note spec", Some("intent")),
+    )
+    .await;
+    assert!(!is_err(&created), "{}", text(&created));
+    let spec_id = created_spec_id(&db, "Operator note spec");
+
+    let wrote = call_spec_edit_note_write(
+        &handler,
+        json!({ "spec_id": spec_id.clone(), "body": "original-operator-note" }),
+        None,
+    )
+    .await;
+    assert!(!is_err(&wrote), "{}", text(&wrote));
+
+    let lp = insert_test_graph(&db, home.path());
+    let run = insert_running_node_run(&db, &lp.id);
+    let parts = parts_with_graph_identity(&lp.id, &run.node_id, &run.id);
+
+    let refused = call_spec_edit_note_write(
+        &handler,
+        json!({ "spec_id": spec_id.clone(), "body": "intruder" }),
+        Some(parts),
+    )
+    .await;
+    assert!(is_err(&refused), "{}", text(&refused));
+    let msg = raw_text(&refused);
+    assert!(
+        msg.contains("the operator note belongs to the operator; write your note with run_id"),
+        "{msg}"
+    );
+    assert!(msg.contains(&run.id), "{msg}");
+
+    let notes = db.spec_notes_get(&spec_id).unwrap();
+    assert_eq!(notes.len(), 1);
+    assert_eq!(notes[0].body, "original-operator-note");
+    assert_eq!(notes[0].owner_kind, "operator");
+}
+
+#[tokio::test]
+async fn spec_edit_note_write_spec_id_succeeds_for_operator_caller() {
+    let (home, db, handler) = endpoint_test_handler();
+    let _home = HomeVar::set(home.path());
+
+    let created = create_spec(&handler, reviewed_spec("Operator spec ok", Some("intent"))).await;
+    assert!(!is_err(&created), "{}", text(&created));
+    let spec_id = created_spec_id(&db, "Operator spec ok");
+
+    let wrote = call_spec_edit_note_write(
+        &handler,
+        json!({ "spec_id": spec_id.clone(), "body": "operator-context" }),
+        None,
+    )
+    .await;
+    assert!(!is_err(&wrote), "{}", text(&wrote));
+    let notes = db.spec_notes_get(&spec_id).unwrap();
+    assert_eq!(notes.len(), 1);
+    assert_eq!(notes[0].owner_kind, "operator");
+    assert_eq!(notes[0].body, "operator-context");
+}
+
+#[tokio::test]
+async fn spec_edit_note_write_run_id_succeeds_for_running_node_run_caller() {
+    let (home, db, handler) = endpoint_test_handler();
+    let _home = HomeVar::set(home.path());
+
+    let lp = insert_test_graph(&db, home.path());
+    let run = insert_running_node_run(&db, &lp.id);
+    let parts = parts_with_graph_identity(&lp.id, &run.node_id, &run.id);
+
+    let wrote = call_spec_edit_note_write(
+        &handler,
+        json!({ "run_id": run.id.clone(), "body": "my progress" }),
+        Some(parts),
+    )
+    .await;
+    assert!(!is_err(&wrote), "{}", text(&wrote));
+
+    let notes = db.spec_notes_get(&run.spec_id).unwrap();
+    assert_eq!(notes.len(), 1);
+    assert_eq!(notes[0].body, "my progress");
+    assert_eq!(notes[0].owner_kind, "node");
+}
+
+/// The reported failure: a strict client fills every `spec_edit` schema
+/// property on every call, so `note_write` arrived with `reason`/`status`
+/// (declared only by `set_status`) as empty strings and was refused. Empty
+/// undeclared values are stripped; a non-empty one is still refused.
+#[tokio::test]
+async fn spec_edit_note_write_tolerates_empty_undeclared_strings() {
+    let (home, db, handler) = endpoint_test_handler();
+    let _home = HomeVar::set(home.path());
+
+    let created = create_spec(&handler, reviewed_spec("Strict client", Some("intent"))).await;
+    assert!(!is_err(&created), "{}", text(&created));
+    let spec_id = created_spec_id(&db, "Strict client");
+
+    let wrote = call_spec_edit_note_write(
+        &handler,
+        json!({
+            "spec_id": spec_id.clone(),
+            "body": "strict client note",
+            "reason": "",
+            "status": "",
+        }),
+        None,
+    )
+    .await;
+    assert!(!is_err(&wrote), "{}", text(&wrote));
+    let notes = db.spec_notes_get(&spec_id).unwrap();
+    assert_eq!(notes.len(), 1);
+    assert_eq!(notes[0].body, "strict client note");
+    assert_eq!(notes[0].owner_kind, "operator");
+
+    let refused = call_resource_action_value(
+        &handler,
+        "spec_edit",
+        "note_write",
+        json!({
+            "spec_id": spec_id.clone(),
+            "body": "x",
+            "status": "completed",
+        }),
+    )
+    .await
+    .expect_err("a non-empty undeclared value must be refused");
+    assert_eq!(refused.code, rmcp::model::ErrorCode::INVALID_PARAMS);
+    assert!(
+        refused
+            .message
+            .contains("does not declare parameter(s): status"),
+        "the refusal text is unchanged: {}",
+        refused.message
+    );
 }

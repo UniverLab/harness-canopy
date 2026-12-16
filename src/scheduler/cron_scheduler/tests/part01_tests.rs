@@ -124,6 +124,7 @@ async fn fire_due_autorun_graphs_resets_failed_graph_through_shared_path_and_res
     let workdir = tempfile::tempdir().unwrap();
     let graph_id = "failed-autorun".to_string();
     db.insert_graph(&Graph {
+        trigger_prompt: None,
         archived: false,
         paused_by_reconciliation: false,
         allow_dirty_start: false,
@@ -143,9 +144,14 @@ async fn fire_due_autorun_graphs_resets_failed_graph_through_shared_path_and_res
         active_run_queue_id: None,
         hooks: std::collections::BTreeMap::new(),
         require_spec_type: false,
+        spec_review_mode: Default::default(),
+        enabled: true,
+        enable_at: None,
+        expires_at: None,
     })
     .unwrap();
     db.insert_graph_spec(&GraphSpec {
+        intent: None,
             id: "spec-1".to_string(),
             graph_id: Some(graph_id.clone()),
             name: "Spec 1".to_string(),
@@ -169,6 +175,9 @@ async fn fire_due_autorun_graphs_resets_failed_graph_through_shared_path_and_res
             spec_code: None,
             spec_scope: None,
             spec_type: None,
+    review_state: crate::domain::graphs::SpecReviewState::Approved,
+    review_findings: None,
+        created_by_session: None,
 })
         .unwrap();
     db.insert_graph_node(&GraphNode {
@@ -234,6 +243,7 @@ async fn fire_due_autorun_graphs_preserves_admin_skipped_specs() {
     let workdir = tempfile::tempdir().unwrap();
     let graph_id = "failed-autorun-admin-skip".to_string();
     db.insert_graph(&Graph {
+        trigger_prompt: None,
         archived: false,
         paused_by_reconciliation: false,
         allow_dirty_start: false,
@@ -253,10 +263,15 @@ async fn fire_due_autorun_graphs_preserves_admin_skipped_specs() {
         active_run_queue_id: None,
         hooks: std::collections::BTreeMap::new(),
         require_spec_type: false,
+        spec_review_mode: Default::default(),
+        enabled: true,
+        enable_at: None,
+        expires_at: None,
     })
     .unwrap();
     // One failed spec — will be reset and resumed.
     db.insert_graph_spec(&GraphSpec {
+        intent: None,
             id: "spec-failed".to_string(),
             graph_id: Some(graph_id.clone()),
             name: "Failed spec".to_string(),
@@ -280,10 +295,14 @@ async fn fire_due_autorun_graphs_preserves_admin_skipped_specs() {
             spec_code: None,
             spec_scope: None,
             spec_type: None,
+    review_state: crate::domain::graphs::SpecReviewState::Approved,
+    review_findings: None,
+        created_by_session: None,
 })
         .unwrap();
     // One admin-skipped spec — must survive the autorun reset.
     db.insert_graph_spec(&GraphSpec {
+        intent: None,
         id: "spec-admin-skipped".to_string(),
         graph_id: Some(graph_id.clone()),
         name: "Admin skipped spec".to_string(),
@@ -305,6 +324,9 @@ async fn fire_due_autorun_graphs_preserves_admin_skipped_specs() {
         spec_code: None,
         spec_scope: None,
         spec_type: None,
+        review_state: crate::domain::graphs::SpecReviewState::Approved,
+        review_findings: None,
+        created_by_session: None,
     })
     .unwrap();
     db.insert_graph_node(&GraphNode {
@@ -394,6 +416,7 @@ async fn fire_due_autorun_graphs_fires_reconciliation_paused_graph() {
     db.insert_graph(&lp).unwrap();
 
     let spec = crate::domain::graphs::GraphSpec {
+        intent: None,
             id: "spec-reconciled".to_string(),
             graph_id: Some(graph_id.clone()),
             name: "Spec 1".to_string(),
@@ -417,6 +440,9 @@ async fn fire_due_autorun_graphs_fires_reconciliation_paused_graph() {
             spec_code: None,
             spec_scope: None,
             spec_type: None,
+    review_state: crate::domain::graphs::SpecReviewState::Approved,
+    review_findings: None,
+        created_by_session: None,
 };
     db.insert_graph_spec(&spec).unwrap();
     db.update_graph_spec_status(&spec.id, GraphSpecStatus::Running, Some(Utc::now()), None)
@@ -460,7 +486,9 @@ async fn fire_due_autorun_graphs_fires_reconciliation_paused_graph() {
     // The next boot's reconciliation pass — this is what must leave the
     // graph resumable, not the test hand-setting `paused_by_reconciliation`.
     assert_eq!(
-        db.reconcile_orphaned_graphs(data_dir.path()).unwrap().len(),
+        db.reconcile_orphaned_graphs(data_dir.path(), 0)
+            .unwrap()
+            .len(),
         1
     );
     let lp_after_reconcile = db.get_graph(&graph_id).unwrap().unwrap();
@@ -570,6 +598,7 @@ async fn fire_due_autorun_graphs_never_fires_a_c19_blocked_graph() {
     let workdir = tempfile::tempdir().unwrap();
     let graph_id = "c19-blocked-autorun".to_string();
     db.insert_graph(&Graph {
+        trigger_prompt: None,
         archived: false,
         paused_by_reconciliation: false,
         allow_dirty_start: false,
@@ -589,11 +618,16 @@ async fn fire_due_autorun_graphs_never_fires_a_c19_blocked_graph() {
         active_run_queue_id: None,
         hooks: std::collections::BTreeMap::new(),
         require_spec_type: false,
+        spec_review_mode: Default::default(),
+        enabled: true,
+        enable_at: None,
+        expires_at: None,
     })
     .unwrap();
 
     let spec_id = "c19-blocked-spec".to_string();
     db.insert_graph_spec(&GraphSpec {
+        intent: None,
         id: spec_id.clone(),
         graph_id: Some(graph_id.clone()),
         name: "Spec".to_string(),
@@ -620,6 +654,9 @@ async fn fire_due_autorun_graphs_never_fires_a_c19_blocked_graph() {
         spec_code: None,
         spec_scope: None,
         spec_type: None,
+        review_state: crate::domain::graphs::SpecReviewState::Approved,
+        review_findings: None,
+        created_by_session: None,
     })
     .unwrap();
     db.insert_graph_node(&GraphNode {
@@ -686,6 +723,7 @@ async fn fire_due_autorun_graphs_resumes_same_queue_after_failed_run() {
     let workdir = tempfile::tempdir().unwrap();
     let graph_id = "failed-queue-autorun".to_string();
     db.insert_graph(&Graph {
+        trigger_prompt: None,
         archived: false,
         paused_by_reconciliation: false,
         allow_dirty_start: false,
@@ -705,10 +743,15 @@ async fn fire_due_autorun_graphs_resumes_same_queue_after_failed_run() {
         active_run_queue_id: Some("queue-1".to_string()),
         hooks: std::collections::BTreeMap::new(),
         require_spec_type: false,
+        spec_review_mode: Default::default(),
+        enabled: true,
+        enable_at: None,
+        expires_at: None,
     })
     .unwrap();
 
     let standalone = |id: &str, position: i64, status: GraphSpecStatus| GraphSpec {
+        intent: None,
         id: id.to_string(),
         graph_id: None,
         name: id.to_string(),
@@ -730,6 +773,9 @@ async fn fire_due_autorun_graphs_resumes_same_queue_after_failed_run() {
         spec_code: None,
         spec_scope: None,
         spec_type: None,
+        review_state: crate::domain::graphs::SpecReviewState::Approved,
+        review_findings: None,
+        created_by_session: None,
     };
     db.insert_graph_spec(&standalone("queue-done", 1, GraphSpecStatus::Completed))
         .unwrap();
@@ -836,6 +882,7 @@ async fn fire_due_autorun_graphs_refuses_dirty_predecessor_and_stays_cleared() {
     // A predecessor spec, standalone, tagged with the shared workdir,
     // left `failed` by an earlier (unrelated) attempt.
     db.insert_graph_spec(&GraphSpec {
+        intent: None,
         id: "pred-spec".to_string(),
         graph_id: None,
         name: "Predecessor".to_string(),
@@ -857,6 +904,9 @@ async fn fire_due_autorun_graphs_refuses_dirty_predecessor_and_stays_cleared() {
         spec_code: None,
         spec_scope: None,
         spec_type: None,
+        review_state: crate::domain::graphs::SpecReviewState::Approved,
+        review_findings: None,
+        created_by_session: None,
     })
     .unwrap();
     std::fs::write(git_dir.path().join("dirty.txt"), "dirty").unwrap();
@@ -1021,6 +1071,7 @@ async fn fire_due_auto_continue_graphs_resumes_paused_graph_without_reset_or_rel
     let workdir = tempfile::tempdir().unwrap();
     let graph_id = "paused-auto-continue".to_string();
     db.insert_graph(&Graph {
+        trigger_prompt: None,
         archived: false,
         paused_by_reconciliation: false,
         allow_dirty_start: false,
@@ -1040,9 +1091,14 @@ async fn fire_due_auto_continue_graphs_resumes_paused_graph_without_reset_or_rel
         active_run_queue_id: None,
         hooks: std::collections::BTreeMap::new(),
         require_spec_type: false,
+        spec_review_mode: Default::default(),
+        enabled: true,
+        enable_at: None,
+        expires_at: None,
     })
     .unwrap();
     db.insert_graph_spec(&GraphSpec {
+        intent: None,
             id: "spec-1".to_string(),
             graph_id: Some(graph_id.clone()),
             name: "Spec 1".to_string(),
@@ -1068,7 +1124,10 @@ async fn fire_due_auto_continue_graphs_resumes_paused_graph_without_reset_or_rel
             spec_code: None,
             spec_scope: None,
             spec_type: None,
-})
+        review_state: crate::domain::graphs::SpecReviewState::Approved,
+        review_findings: None,
+        created_by_session: None,
+    })
         .unwrap();
     db.insert_graph_node(&GraphNode {
         id: "node-check".to_string(),
@@ -1142,6 +1201,7 @@ async fn fire_due_auto_continue_graphs_applies_skip_next_spec_action() {
     let workdir = tempfile::tempdir().unwrap();
     let graph_id = "paused-auto-continue-skip".to_string();
     db.insert_graph(&Graph {
+        trigger_prompt: None,
         archived: false,
         paused_by_reconciliation: false,
         allow_dirty_start: false,
@@ -1161,9 +1221,14 @@ async fn fire_due_auto_continue_graphs_applies_skip_next_spec_action() {
         active_run_queue_id: None,
         hooks: std::collections::BTreeMap::new(),
         require_spec_type: false,
+        spec_review_mode: Default::default(),
+        enabled: true,
+        enable_at: None,
+        expires_at: None,
     })
     .unwrap();
     db.insert_graph_spec(&GraphSpec {
+        intent: None,
         id: "spec-skip".to_string(),
         graph_id: Some(graph_id.clone()),
         name: "Spec skip".to_string(),
@@ -1185,6 +1250,9 @@ async fn fire_due_auto_continue_graphs_applies_skip_next_spec_action() {
         spec_code: None,
         spec_scope: None,
         spec_type: None,
+        review_state: crate::domain::graphs::SpecReviewState::Approved,
+        review_findings: None,
+        created_by_session: None,
     })
     .unwrap();
     db.schedule_graph_auto_continue(
@@ -1206,64 +1274,9 @@ async fn fire_due_auto_continue_graphs_applies_skip_next_spec_action() {
     assert!(lp.auto_continue_at.is_none(), "firing must be one-shot");
 }
 
-/// A future `enable_at` must not flip the agent to enabled — it's a
-/// schedule, not an immediate action.
-#[test]
-fn fire_due_enable_at_ignores_future_schedule() {
-    let (db, scheduler) = test_scheduler();
-    db.upsert_agent(&manual_agent("future-wake", false))
-        .unwrap();
-    db.schedule_agent_enable("future-wake", Utc::now() + chrono::Duration::hours(1))
-        .unwrap();
-
-    scheduler.fire_due_enable_at(Utc::now()).unwrap();
-
-    let agent = db.get_agent("future-wake").unwrap().unwrap();
-    assert!(!agent.enabled, "future enable_at must not enable yet");
-    assert!(
-        agent.enable_at.is_some(),
-        "future enable_at must remain pending"
-    );
-}
-
-/// A past-due `enable_at` must enable the agent and clear the field —
-/// the one-shot semantics from the spec.
-#[test]
-fn fire_due_enable_at_activates_past_schedule_and_clears_it() {
-    let (db, scheduler) = test_scheduler();
-    db.upsert_agent(&manual_agent("past-wake", false)).unwrap();
-    db.schedule_agent_enable("past-wake", Utc::now() - chrono::Duration::minutes(1))
-        .unwrap();
-
-    scheduler.fire_due_enable_at(Utc::now()).unwrap();
-
-    let agent = db.get_agent("past-wake").unwrap().unwrap();
-    assert!(agent.enabled, "past-due enable_at must enable the agent");
-    assert!(
-        agent.enable_at.is_none(),
-        "activation must clear enable_at (one-shot)"
-    );
-}
-
-/// `next_sleep_duration` must wake the scheduler for a pending
-/// `enable_at`, not just cron expressions — otherwise the one-shot
-/// enable would rely on the 60s reconcile fallback instead of firing on
-/// time.
-#[test]
-fn next_sleep_duration_wakes_for_pending_enable_at() {
-    let (db, scheduler) = test_scheduler();
-    db.upsert_agent(&manual_agent("soon-wake", false)).unwrap();
-    db.schedule_agent_enable("soon-wake", Utc::now() + chrono::Duration::seconds(5))
-        .unwrap();
-
-    let dur = scheduler.next_sleep_duration();
-    assert!(
-        dur <= std::time::Duration::from_secs(6),
-        "expected to wake in ~5s for the pending enable_at, got {:?}",
-        dur
-    );
-}
-
+/// Agent `enable_at` fires through the backing graph since the
+/// agent-to-graph migration: the legacy agent `fire_due_enable_at` and its
+/// sleep-wakeup tests are deleted. Graph one-shot equivalents below stay.
 /// `next_sleep_duration` must also wake for a pending `auto_continue_at`,
 /// same as `autorun_at` — otherwise a deferred paused-graph resume would
 /// rely on the reconcile fallback instead of firing on time.
@@ -1289,87 +1302,87 @@ fn next_sleep_duration_wakes_for_pending_auto_continue_at() {
     );
 }
 
-/// B7: a single agent row with a malformed `trigger_config` (e.g. a raw
-/// cron string `11 3 11 7 *` written directly to SQLite by an external
-/// tool, where JSON `{"type":"cron","schedule_expr":"..."}` is expected)
-/// must be quarantined — disabled with one WARN — not left to bail
-/// `list_cron_agents` and repeat "Scheduler fire failed" every tick.
-#[test]
-fn quarantine_corrupt_agents_disables_corrupt_row_and_leaves_healthy_untouched() {
-    let (db, scheduler) = test_scheduler();
-    db.insert_corrupt_agent_for_test("corrupt-1", true).unwrap();
-    db.upsert_agent(&manual_agent("healthy-1", true)).unwrap();
-
-    scheduler
-        .quarantine_corrupt_agents()
-        .expect("must not bail on a corrupt row");
-
-    let corrupt = db.list_corrupt_agents().unwrap();
-    assert_eq!(corrupt.len(), 1);
-    assert_eq!(corrupt[0].id, "corrupt-1");
-    assert!(!corrupt[0].enabled, "corrupt row must be quarantined");
-
-    let healthy = db.get_agent("healthy-1").unwrap().unwrap();
-    assert!(healthy.enabled, "healthy agent must be left untouched");
-}
-
-/// Quarantining an already-disabled corrupt row must be a no-op — this is
-/// what keeps a repeated tick from re-warning about the same row forever.
-#[test]
-fn quarantine_corrupt_agents_is_idempotent_for_an_already_disabled_row() {
-    let (db, scheduler) = test_scheduler();
-    db.insert_corrupt_agent_for_test("corrupt-1", false)
-        .unwrap();
-
-    scheduler.quarantine_corrupt_agents().unwrap();
-    scheduler.quarantine_corrupt_agents().unwrap();
-
-    let corrupt = db.list_corrupt_agents().unwrap();
-    assert_eq!(corrupt.len(), 1, "the row itself is untouched, not deleted");
-    assert!(!corrupt[0].enabled);
-}
-
-/// The actual incident: `fire_due_tasks` (the scheduler tick) must not
-/// bail when a corrupt cron row is present — it must quarantine that row
-/// and still evaluate/fire the remaining, healthy cron agents.
-#[tokio::test]
-async fn fire_due_tasks_quarantines_corrupt_row_and_keeps_scheduling_others() {
-    let (db, scheduler) = test_scheduler();
-    db.insert_corrupt_agent_for_test("corrupt-1", true).unwrap();
-
-    let mut healthy = manual_agent("healthy-1", true);
-    healthy.cli = Cli::new("definitely-not-a-real-cli-binary-xyz");
-    healthy.trigger = Some(Trigger::Cron {
+fn sample_cron_graph(id: &str) -> crate::domain::graphs::Graph {
+    let mut lp = sample_graph(id, crate::domain::graphs::GraphStatus::Draft);
+    lp.trigger = Some(crate::domain::models::Trigger::Cron {
         schedule_expr: "* * * * *".to_string(),
     });
-    db.upsert_agent(&healthy).unwrap();
-
-    scheduler
-        .fire_due_tasks()
-        .await
-        .expect("a corrupt row must not fail the whole tick");
-
-    let corrupt = db.list_corrupt_agents().unwrap();
-    assert_eq!(corrupt.len(), 1);
-    assert!(!corrupt[0].enabled, "corrupt row must be quarantined");
-
-    {
-        let last_fired = scheduler.last_fired.lock().await;
-        assert!(
-            last_fired.contains_key("healthy-1"),
-            "the healthy cron agent must still have been evaluated and fired \
-                 despite the corrupt row"
-        );
-    }
-
-    // A second tick must not re-touch the now-disabled corrupt row (no
-    // repeated per-tick warning/write for the same row).
-    scheduler.fire_due_tasks().await.unwrap();
-    let corrupt_again = db.list_corrupt_agents().unwrap();
-    assert_eq!(corrupt_again.len(), 1);
-    assert!(!corrupt_again[0].enabled);
+    lp
 }
 
+#[test]
+fn next_sleep_duration_wakes_for_pending_enable_graph() {
+    let (db, scheduler) = test_scheduler_with_graphs();
+    let mut lp = sample_cron_graph("soon-enable-graph");
+    lp.enabled = false;
+    lp.enable_at = Some(Utc::now() + chrono::Duration::seconds(5));
+    db.insert_graph(&lp).unwrap();
+
+    let dur = scheduler.next_sleep_duration();
+    assert!(
+        dur <= std::time::Duration::from_secs(6),
+        "expected to wake in ~5s for pending graph enable_at, got {:?}",
+        dur
+    );
+}
+
+#[tokio::test]
+async fn fire_due_enable_graphs_enables_clears_and_records_due_graph() {
+    let (db, scheduler) = test_scheduler_with_graphs();
+    let mut lp = sample_cron_graph("past-enable-graph");
+    lp.enabled = false;
+    lp.enable_at = Some(Utc::now() - chrono::Duration::minutes(1));
+    db.insert_graph(&lp).unwrap();
+
+    scheduler.fire_due_enable_graphs(Utc::now()).await.unwrap();
+
+    let lp = db.get_graph("past-enable-graph").unwrap().unwrap();
+    assert!(lp.enabled, "past-due enable_at must enable the graph");
+    assert!(lp.enable_at.is_none(), "activation must clear enable_at");
+}
+
+#[tokio::test]
+async fn disabled_cron_graph_does_not_fire() {
+    let (db, scheduler) = test_scheduler_with_graphs();
+    let mut lp = sample_cron_graph("disabled-no-fire");
+    lp.enabled = false;
+    db.insert_graph(&lp).unwrap();
+
+    let before = db.list_running_graph_runs(&lp.id).unwrap().len();
+    scheduler
+        .try_fire_graph(&lp, chrono::Local::now())
+        .await
+        .unwrap();
+    let after = db.list_running_graph_runs(&lp.id).unwrap().len();
+    assert_eq!(before, after, "disabled trigger graph must not fire");
+}
+
+#[tokio::test]
+async fn expired_cron_graph_does_not_fire_and_is_disabled() {
+    let (db, scheduler) = test_scheduler_with_graphs();
+    let mut lp = sample_cron_graph("expired-no-fire");
+    lp.expires_at = Some(Utc::now() - chrono::Duration::minutes(1));
+    db.insert_graph(&lp).unwrap();
+
+    scheduler
+        .try_fire_graph(&lp, chrono::Local::now())
+        .await
+        .unwrap();
+    scheduler.disable_expired_graphs().await.unwrap();
+
+    let stored = db.get_graph("expired-no-fire").unwrap().unwrap();
+    assert!(!stored.enabled, "expired trigger graph must be disabled");
+    assert!(
+        db.list_running_graph_runs(&lp.id).unwrap().is_empty(),
+        "expired trigger graph must not fire"
+    );
+}
+
+/// B7 legacy scheduler quarantine tests deleted: corrupt rows are now
+/// quarantined once by the daemon-start migration
+/// (`migrate_all_agents_to_graphs`), covered by the migration report tests;
+/// the per-tick scheduler quarantine (`quarantine_corrupt_agents`) and the
+/// legacy agent tick are deleted since agents fire through backing graphs.
 #[test]
 fn test_to_7field_cron() {
     assert_eq!(to_7field_cron("*/5 * * * *"), "0 */5 * * * * *");
@@ -1383,4 +1396,135 @@ fn test_retry_policy_defaults() {
     assert!(d.enabled);
     assert_eq!(d.delay_minutes, 60);
     assert_eq!(d.max_retries, 3);
+}
+
+/// The scheduler tick no longer delivers scheduled sends — delivery is the
+/// dedicated delivery task's job, so a blocked tick must not hold a due
+/// send back, and the tick must leave it pending.
+#[tokio::test]
+async fn fire_due_tasks_leaves_due_send_pending() {
+    let (db, scheduler) = test_scheduler();
+    db.insert_scheduled_prompt(
+        "ss-tick-pending",
+        "the tick must not consume me",
+        "sess",
+        None,
+        Utc::now() - chrono::Duration::minutes(1),
+        None,
+        None,
+    )
+    .unwrap();
+
+    scheduler.fire_due_tasks().await.unwrap();
+
+    let due = db.list_due_scheduled_prompts(Utc::now()).unwrap();
+    assert_eq!(
+        due.len(),
+        1,
+        "a due send survives the cron tick for the delivery task"
+    );
+    assert_eq!(due[0].id, "ss-tick-pending");
+}
+
+/// Spec req 6: a scheduler tick parked inside `fire_due_tasks` must not hold
+/// a due send back — delivery is its own task and does not wait for the tick.
+#[tokio::test]
+async fn delivery_loop_delivers_due_send_while_fire_due_tasks_is_blocked() {
+    use crate::sessions::{SessionHub, SessionKind, SpawnRequest};
+    use std::time::Duration;
+
+    let (db, scheduler) = test_scheduler_with_graphs();
+    // A due cron graph makes the tick take `last_fired`; holding that lock
+    // parks `fire_due_tasks` mid-flight. `* * * * *` is always due inside the
+    // scheduler's 60-second lookback.
+    let lp = sample_cron_graph("blocked-tick-graph");
+    db.insert_graph(&lp).unwrap();
+
+    let scheduler = Arc::new(scheduler);
+    let tick_block = Arc::clone(&scheduler.last_fired).lock_owned().await;
+    let tick = tokio::spawn({
+        let scheduler = Arc::clone(&scheduler);
+        async move { scheduler.fire_due_tasks().await }
+    });
+    tokio::time::sleep(Duration::from_millis(100)).await;
+    assert!(
+        !tick.is_finished(),
+        "the tick must be parked on the held last_fired lock"
+    );
+
+    let hub = SessionHub::with_broadcast_capacity(Arc::clone(&db), "test-host".to_string(), 256);
+    let session = hub
+        .spawn(&SpawnRequest {
+            kind: SessionKind::Agent,
+            cli: "cat".to_string(),
+            model: None,
+            workdir: "/tmp".to_string(),
+            name: None,
+            prompt: None,
+            interactive_args: None,
+            fallback_args: None,
+            model_flag: None,
+            id: None,
+            harness_conversation_id: None,
+            accent: None,
+            yolo: false,
+            preserve_args: false,
+        })
+        .expect("spawn cat session");
+
+    let notify = Arc::new(tokio::sync::Notify::new());
+    let cancel = tokio_util::sync::CancellationToken::new();
+    // Window 0: this test covers delivery running off the serial tick, not
+    // merging (covered through the windowed entry point).
+    let delivery = tokio::spawn(super::super::scheduled_prompts::run_delivery_loop(
+        Arc::clone(&db),
+        hub.clone(),
+        Arc::clone(&notify),
+        cancel.clone(),
+        super::super::scheduled_prompts::DeliveryOptions {
+            window_s: 0,
+            max_hold_s: 600,
+            pre_escape_quiet_s: crate::domain::settings::default_int("scheduler.pre_escape_quiet_s")
+                as u64,
+        },
+        Arc::new(std::sync::Mutex::new(
+            crate::scheduler::cron_scheduler::held_sends::HeldTracker::new(),
+        )),
+    ));
+
+    db.insert_scheduled_prompt(
+        "ss-tick-blocked",
+        "delivered while the tick is blocked",
+        &session.id,
+        Some("/tmp"),
+        Utc::now(),
+        None,
+        None,
+    )
+    .expect("insert scheduled send");
+    notify.notify_one();
+
+    let deadline = std::time::Instant::now() + Duration::from_secs(3);
+    loop {
+        let contents = session.test_contents().unwrap_or_default();
+        if contents.contains("delivered while the tick is blocked") {
+            break;
+        }
+        assert!(
+            std::time::Instant::now() < deadline,
+            "due send not delivered while the tick was blocked: {contents:?}"
+        );
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    assert!(
+        !tick.is_finished(),
+        "delivery must not wait for the parked tick"
+    );
+
+    tick.abort();
+    let _ = tick.await;
+    drop(tick_block);
+    cancel.cancel();
+    delivery.await.expect("delivery task stops on cancel");
+    let _ = hub.kill(&session.id);
 }

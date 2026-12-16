@@ -798,6 +798,7 @@ async fn ensemble_runs_end_to_end_through_a_queue_dispatch() {
     let dir = tempdir().unwrap();
     let db = Arc::new(Database::new(&dir.path().join("test.db")).unwrap());
     let lp = crate::domain::graphs::Graph {
+        trigger_prompt: None,
         archived: false,
         paused_by_reconciliation: false,
         allow_dirty_start: false,
@@ -817,6 +818,10 @@ async fn ensemble_runs_end_to_end_through_a_queue_dispatch() {
         active_run_queue_id: None,
         hooks: std::collections::BTreeMap::new(),
         require_spec_type: false,
+        spec_review_mode: Default::default(),
+        enabled: true,
+        enable_at: None,
+        expires_at: None,
     };
     db.insert_graph(&lp).unwrap();
     let engine = GraphEngine::new(Arc::clone(&db), Arc::new(DefaultNotificationService));

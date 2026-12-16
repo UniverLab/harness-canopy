@@ -13,9 +13,11 @@ pub use crate::domain::specs::validate_spec_description_template;
 mod crew;
 mod ensembles;
 mod hooks;
+pub mod ideas;
 mod statuses;
 mod topology;
 
+pub use crate::domain::spec_review::{GraphSpecReviewMode, SpecReviewFinding, SpecReviewState};
 pub use crew::{
     group_graph_crew_rows, summarize_graph_crew_rows, CrewRowKind, GraphCrewGroup, GraphCrewRow,
     GraphCrewSummary,
@@ -25,129 +27,28 @@ pub use ensembles::{
     EnsembleMember, EnsembleMemberSpec, MemberCaps,
 };
 pub use hooks::{GraphCompletionHook, GraphCompletionHookRun, GraphHookEvent};
+pub use ideas::{GraphIdea, GraphIdeaStatus};
 pub use statuses::{
     ArchiveGraphOutcome, GraphResetOutcome, GraphRunStatus, GraphSpecStatus, GraphStatus,
     SpecAdminStatusOutcome,
 };
 pub use topology::{GraphEdgeCondition, GraphNodeKind};
 
-/// Minimum/maximum number of routes a [`GraphNodeKind::Router`] node may
-/// declare.
-pub const ROUTER_MIN_ROUTES: usize = 2;
-pub const ROUTER_MAX_ROUTES: usize = 8;
-
-/// One route a router node can select: a short label plus a one-line
-/// description of when to take it. Declared in the node's `config` (the
-/// `routes` array) and referenced by an edge's [`GraphEdgeCondition::Route`]
-/// label — never persisted separately.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct RouterRoute {
-    pub label: String,
-    pub description: String,
-}
-
-/// Validate a router node's declared routes + fallback shape: `2`-`8`
-/// routes, unique non-empty labels each with a non-empty description, and a
-/// `fallback` that names one of them. Pure config-shape check — it doesn't
-/// need the graph's edges, so it applies equally at node add and update
-/// time (see `daemon::handler::validate_node_config`'s `Router` arm).
-pub fn validate_router_routes(routes: &[RouterRoute], fallback: &str) -> Result<(), String> {
-    if routes.len() < ROUTER_MIN_ROUTES {
-        return Err(format!(
-            "A router must declare at least {ROUTER_MIN_ROUTES} routes, got {}.",
-            routes.len()
-        ));
-    }
-    if routes.len() > ROUTER_MAX_ROUTES {
-        return Err(format!(
-            "A router must declare at most {ROUTER_MAX_ROUTES} routes, got {}.",
-            routes.len()
-        ));
-    }
-
-    let mut seen_labels = std::collections::HashSet::new();
-    for route in routes {
-        if route.label.trim().is_empty() {
-            return Err("Every router route must have a non-empty label.".to_string());
-        }
-        if route.description.trim().is_empty() {
-            return Err(format!(
-                "Router route '{}' must have a non-empty description.",
-                route.label
-            ));
-        }
-        if !seen_labels.insert(route.label.as_str()) {
-            return Err(format!(
-                "Router route label '{}' is declared more than once.",
-                route.label
-            ));
-        }
-    }
-
-    if fallback.trim().is_empty() {
-        return Err("A router must declare one route as fallback.".to_string());
-    }
-    if !routes.iter().any(|route| route.label == fallback) {
-        return Err(format!(
-            "Router fallback '{fallback}' does not name a declared route."
-        ));
-    }
-
-    Ok(())
-}
-
-/// Validate that every `route`-conditioned edge out of `node_id` names a
-/// route actually declared by `routes` — called whenever a router's routes
-/// list or its edges change, so an edge can never be left pointing at a
-/// route that no longer exists.
-pub fn validate_router_edges_declared(
-    routes: &[RouterRoute],
-    node_id: &str,
-    edges: &[GraphEdge],
-) -> Result<(), String> {
-    for edge in edges.iter().filter(|edge| edge.from_node == node_id) {
-        if let Some(label) = edge.condition.route_label() {
-            if !routes.iter().any(|route| route.label == label) {
-                return Err(format!(
-                    "Edge '{}' names undeclared route '{label}'.",
-                    edge.id
-                ));
-            }
-        }
-    }
-    Ok(())
-}
-
-/// Validate that every declared route already has at least one outgoing
-/// `route` edge from `node_id` — but only once the router has begun being
-/// wired (at least one `route` edge already exists from it). A brand new
-/// router with no edges at all is a valid, not-yet-wired state; once wiring
-/// starts, every declared route must be covered.
-pub fn validate_router_route_coverage(
-    routes: &[RouterRoute],
-    node_id: &str,
-    edges: &[GraphEdge],
-) -> Result<(), String> {
-    let route_edges: Vec<&GraphEdge> = edges
-        .iter()
-        .filter(|edge| edge.from_node == node_id && edge.condition.route_label().is_some())
-        .collect();
-    if route_edges.is_empty() {
-        return Ok(());
-    }
-    for route in routes {
-        let served = route_edges
-            .iter()
-            .any(|edge| edge.condition.route_label() == Some(route.label.as_str()));
-        if !served {
-            return Err(format!(
-                "Router route '{}' has no outgoing edge.",
-                route.label
-            ));
-        }
-    }
-    Ok(())
-}
+pub mod parallel_block;
+pub mod router;
+pub(crate) use parallel_block::JOIN_CONFIG_KEYS;
+pub use parallel_block::{
+    paired_structured_join_ids, router_declared_route_labels, validate_parallel_blocks,
+    validate_structured_join_config, JoinOutputMode, JoinPolicy, ParallelBlock,
+    StructuredJoinConfig,
+};
+pub use router::{
+    resolve_router_axes, router_decider, router_fanout, validate_router_axes_config,
+    validate_router_edges_declared, validate_router_route_coverage, validate_router_routes,
+    validate_subset_source, validate_value_router_config, validate_value_router_route_coverage,
+    RouterDecider, RouterFanout, RouterRoute, ValueRouterConfig, ROUTER_DECIDERS, ROUTER_FANOUTS,
+    ROUTER_MIN_ROUTES,
+};
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Graph {
@@ -161,6 +62,13 @@ pub struct Graph {
     /// agent. `None` means the graph is manual-only (`graph_control`).
     #[serde(default)]
     pub trigger: Option<Trigger>,
+    /// Optional prompt a cron tick feeds a spec-less graph as its idea: the
+    /// text `{{spec_content}}` renders for the run each tick launches. Part of
+    /// the trigger, not of the graph document — export omits it and import
+    /// never sets it, exactly like the trigger itself. `None` on manual/watch
+    /// graphs and on pre-migration rows; only meaningful with a cron trigger.
+    #[serde(default)]
+    pub trigger_prompt: Option<String>,
     pub created_at: DateTime<Utc>,
     pub started_at: Option<DateTime<Utc>>,
     pub completed_at: Option<DateTime<Utc>>,
@@ -252,6 +160,30 @@ pub struct Graph {
     /// specs keep working everywhere else.
     #[serde(default)]
     pub require_spec_type: bool,
+    /// Whether this graph's automatic trigger is active. Disabled graphs are
+    /// skipped by the cron scheduler and watch-trigger loader; manual
+    /// `graph_control run` still works. Defaults to `true` for every legacy
+    /// graph.
+    #[serde(default = "default_graph_enabled")]
+    pub enabled: bool,
+    /// Per-graph override for the global `spec_review.enabled` switch:
+    /// `inherit` (default) follows the global setting, `enabled`/`disabled`
+    /// opt this graph in or out regardless of it.
+    #[serde(default)]
+    pub spec_review_mode: GraphSpecReviewMode,
+    /// One-shot enable schedule for a disabled trigger graph. When set and
+    /// `enabled` is `false`, the scheduler enables the graph (clearing this
+    /// field) once the time is reached, mirroring `Agent::enable_at`.
+    #[serde(default)]
+    pub enable_at: Option<DateTime<Utc>>,
+    /// Trigger expiry: after this time cron/watch triggers must not fire,
+    /// mirroring `Agent::expires_at`.
+    #[serde(default)]
+    pub expires_at: Option<DateTime<Utc>>,
+}
+
+fn default_graph_enabled() -> bool {
+    true
 }
 
 impl Graph {
@@ -309,6 +241,22 @@ impl Graph {
         )
     }
 
+    /// Whether this graph's trigger has expired, mirroring `Agent::is_expired`.
+    pub fn is_expired(&self) -> bool {
+        self.expires_at.is_some_and(|exp| Utc::now() > exp)
+    }
+
+    /// Per-graph log path for daemon-initiated runs, derived (never stored).
+    pub fn log_path(&self) -> String {
+        let base = dirs::home_dir()
+            .unwrap_or_else(|| std::path::PathBuf::from("."))
+            .join(".canopy")
+            .join("logs");
+        base.join(format!("graph-{}.log", self.id))
+            .to_string_lossy()
+            .to_string()
+    }
+
     /// Whether this graph's one-shot `autorun_at` schedule is due at `now`.
     ///
     /// True when `autorun_at` is set, `now` has reached it, and either the
@@ -359,6 +307,12 @@ pub struct GraphSpec {
     pub graph_id: Option<String>,
     pub name: String,
     pub description: Option<String>,
+    /// A short, human-approved sentence of what this spec must achieve. Kept
+    /// apart from `description` so the adversarial spec review has one stable
+    /// statement to judge the spec against. `None` on every legacy row and on
+    /// specs created while `spec_review.enabled` is off.
+    #[serde(default)]
+    pub intent: Option<String>,
     pub position: i64,
     pub parallelizable: bool,
     pub status: GraphSpecStatus,
@@ -433,6 +387,31 @@ pub struct GraphSpec {
     /// and never part of the commit message.
     #[serde(default)]
     pub spec_code: Option<String>,
+    /// Adversarial spec-review state. Only the review worker and the
+    /// `spec_review.enabled` toggle write it.
+    #[serde(default)]
+    pub review_state: SpecReviewState,
+    /// Findings reported by the reviewer (JSON list of severity/text).
+    #[serde(default)]
+    pub review_findings: Option<Vec<SpecReviewFinding>>,
+    /// Interactive session that created/last updated this spec, as resolved
+    /// by `resolve_sync_agent_id` at create/update time. `None` when the
+    /// caller had no session.
+    #[serde(default)]
+    pub created_by_session: Option<String>,
+}
+
+impl GraphSpec {
+    /// Whether this is the blank-name bookkeeping row the engine inserts for
+    /// an idea-driven run. `graph_edit` rejects an empty name for every real,
+    /// user-authored spec, so the blank `name` is a sentinel no real spec can
+    /// carry. `graph_engine`'s `is_no_spec_placeholder` delegates here, and
+    /// [`Database::reset_graph`](crate::db::Database::reset_graph) uses it to
+    /// leave these rows alone: resetting one to `pending` would take the
+    /// `position` 0 slot the next idea's placeholder is inserted into.
+    pub fn is_no_spec_placeholder(&self) -> bool {
+        self.name.trim().is_empty()
+    }
 }
 
 /// A node in either a spec's graph or a graph's top-level graph.

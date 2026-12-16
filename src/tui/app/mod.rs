@@ -7,15 +7,18 @@ pub(crate) mod crews_logic;
 mod data;
 pub mod dialog;
 mod gamification;
+pub(crate) mod graph_card_data;
 pub(crate) mod graph_live_nav;
 pub(crate) mod graph_live_state;
 pub(crate) mod hub;
+pub(crate) mod hub_calendar;
 pub(crate) mod hub_remote;
 pub(crate) mod hub_remote_trust;
 pub(crate) mod hub_settings;
 pub(crate) mod hub_shelf;
 mod init;
 pub(crate) mod panel_face;
+pub(crate) mod panel_width_save;
 mod project_activity;
 mod project_filter;
 mod project_graph;
@@ -24,6 +27,7 @@ mod refresh;
 mod refresh_cadence;
 mod refresh_graph_whimsg;
 pub(crate) mod session_hub;
+pub(crate) mod session_rename;
 mod sessions;
 mod sidebar_nav;
 mod slow_fingerprint;
@@ -46,9 +50,8 @@ use crate::db::Database;
 
 use super::agent::InteractiveAgent;
 use super::context_transfer::{
-    build_context_payload_for, initial_capture_units, interactive_capture_kind,
-    interactive_line_page_count, interactive_prompt_count, ContextCaptureKind, ContextSourceKind,
-    ContextTransferConfig, ContextTransferModal, ContextTransferStep,
+    build_context_payload_for, ContextSourceKind, ContextTransferModal, ContextTransferParts,
+    ContextTransferStep,
 };
 use crate::domain::graphs::{GraphSpecStatus, GraphStatus};
 use crate::tui::prompt_templates::PromptTemplates;
@@ -76,7 +79,9 @@ pub mod terminal_search;
 pub mod types;
 pub mod utils;
 
+#[cfg(test)]
 pub(crate) use session_resume::build_resumed_session_args;
+pub(crate) use session_resume::build_session_resume_args;
 pub(crate) use slow_fingerprint::SlowFingerprint;
 pub use terminal_search::TerminalSearch;
 pub(crate) use types::ContextTransferSource;
@@ -322,43 +327,11 @@ impl App {
         self.playground_results.get(self.playground_selected)
     }
 
-    pub fn toggle_activity_panel(&mut self) {
-        if self.sidebar_layer == SidebarLayer::Knowledge {
-            return;
-        }
-
-        let Some(workdir) = self.selected_activity_workdir().map(str::to_owned) else {
-            return;
-        };
-        let panel_rendered = self
-            .activity_panel_layout_width(self.term_width, self.activity_panel_state().is_some())
-            > 0;
-
-        if self.hidden_activity_workdirs.remove(&workdir) {
-            self.forced_activity_workdirs.insert(workdir);
-            self.sync_scroll_offset = 0;
-            return;
-        }
-
-        // Nueva lógica: siempre permite togglear el panel de actividad con F3,
-        // aunque no haya actividad previa en el workdir seleccionado.
-        if panel_rendered || self.forced_activity_workdirs.contains(&workdir) {
-            self.forced_activity_workdirs.remove(&workdir);
-            self.hidden_activity_workdirs.insert(workdir);
-        } else {
-            self.forced_activity_workdirs.insert(workdir);
-        }
-        self.sync_scroll_offset = 0;
-    }
-
     fn live_agent_for_entry(&self, entry: &AgentEntry) -> Option<&InteractiveAgent> {
         match entry {
             AgentEntry::Interactive(idx) => self.interactive_agents.get(*idx),
             AgentEntry::Terminal(idx) => self.terminal_agents.get(*idx),
-            AgentEntry::Agent(_)
-            | AgentEntry::Corrupt(_)
-            | AgentEntry::Group(_)
-            | AgentEntry::Orphaned(_) => None,
+            AgentEntry::Agent(_) | AgentEntry::Corrupt(_) | AgentEntry::Orphaned(_) => None,
         }
     }
 
@@ -418,9 +391,7 @@ impl App {
                 Some(format!("terminal:{}", agent.id))
             }
             types::AgentEntry::Agent(a) => Some(format!("agent:{}", a.id)),
-            types::AgentEntry::Corrupt(_)
-            | types::AgentEntry::Group(_)
-            | types::AgentEntry::Orphaned(_) => None,
+            types::AgentEntry::Corrupt(_) | types::AgentEntry::Orphaned(_) => None,
         }
     }
 
@@ -447,8 +418,37 @@ impl App {
     /// Record a CLI launch in usage stats and persist to disk.
     pub fn record_cli_usage(&mut self, cli_name: &str) {
         self.cli_usage.record(cli_name);
-        let _ =
-            dirs::home_dir().and_then(|h| self.cli_usage.save(&h.join(".canopy")).ok().map(|_| ()));
+        let _ = self.cli_usage.save(&self.data_dir);
+    }
+
+    /// Persist the Ctrl+N dialog's `last_launch` preferences (and `last_order`
+    /// when launching an agent) to `usage.toml` under `self.data_dir`.
+    pub fn record_last_launch(&mut self, dialog: &super::app::dialog::NewAgentDialog) {
+        let kind = match (dialog.task_type, dialog.task_mode) {
+            (super::app::dialog::NewTaskType::Terminal, _) => "terminal",
+            (
+                super::app::dialog::NewTaskType::Interactive,
+                super::app::dialog::NewTaskMode::Resume,
+            ) => "resume",
+            _ => "agent",
+        };
+        self.cli_usage.last_launch = crate::domain::usage_stats::LastLaunchPrefs {
+            workdir: Some(dialog.working_dir.clone()),
+            kind: Some(kind.to_string()),
+            yolo: dialog.yolo_mode,
+            sandbox: dialog.sandbox_mode,
+        };
+        if matches!(
+            dialog.task_type,
+            super::app::dialog::NewTaskType::Interactive
+        ) {
+            self.cli_usage.last_order = dialog
+                .available_clis
+                .iter()
+                .map(|c| c.as_str().to_string())
+                .collect();
+        }
+        let _ = self.cli_usage.save(&self.data_dir);
     }
 
     pub fn toggle_enable(&self) -> Result<()> {
@@ -469,5 +469,9 @@ mod tests;
 // same `test_db()` + `App::new(...)` pattern as the existing sidebar tests.
 #[cfg(test)]
 mod ct14_sidebar_tests;
+#[cfg(test)]
+mod graph_card_data_tests;
+#[cfg(test)]
+mod panel_width_tests;
 #[cfg(test)]
 mod snapshot_tests;

@@ -16,6 +16,7 @@ async fn graph_update_ensemble_switching_to_cascade_clears_stale_straggler_and_g
         params_id(GraphAddEnsembleParams {
             mutex: None,
             commit_rights: None,
+            read_only: None,
             spec_id: Some(spec.id.clone()),
             graph_id: None,
             name: "Ensemble".to_string(),
@@ -44,6 +45,7 @@ async fn graph_update_ensemble_switching_to_cascade_clears_stale_straggler_and_g
             node: None,
             from_node: entry.clone(),
             condition: "always".to_string(),
+            route: None,
             min_pass: None,
             straggler_timeout_minutes: Some(7),
             quorum_grace_minutes: Some(2),
@@ -68,6 +70,7 @@ async fn graph_update_ensemble_switching_to_cascade_clears_stale_straggler_and_g
         params_id(GraphUpdateEnsembleParams {
             mutex: None,
             commit_rights: None,
+            read_only: None,
             ensemble_id: ensemble_id.clone(),
             kind: Some("cascade".to_string()),
             prompt_template: None,
@@ -83,8 +86,10 @@ async fn graph_update_ensemble_switching_to_cascade_clears_stale_straggler_and_g
             on_fail_to: None,
             from_node: None,
             condition: None,
+            route: None,
             add_entry_from: None,
             add_entry_condition: None,
+            add_entry_route: None,
             remove_entry_from: None,
 
             crew: None,
@@ -124,6 +129,7 @@ async fn graph_update_ensemble_can_change_kind() {
         params_id(GraphAddEnsembleParams {
             mutex: None,
             commit_rights: None,
+            read_only: None,
             spec_id: Some(spec.id.clone()),
             graph_id: None,
             name: "Ensemble".to_string(),
@@ -152,6 +158,7 @@ async fn graph_update_ensemble_can_change_kind() {
             node: None,
             from_node: entry.clone(),
             condition: "always".to_string(),
+            route: None,
             min_pass: None,
             straggler_timeout_minutes: None,
             quorum_grace_minutes: None,
@@ -176,6 +183,7 @@ async fn graph_update_ensemble_can_change_kind() {
         params_id(GraphUpdateEnsembleParams {
             mutex: None,
             commit_rights: None,
+            read_only: None,
             ensemble_id: ensemble_id.clone(),
             kind: Some("cascade".to_string()),
             prompt_template: None,
@@ -191,8 +199,10 @@ async fn graph_update_ensemble_can_change_kind() {
             on_fail_to: None,
             from_node: None,
             condition: None,
+            route: None,
             add_entry_from: None,
             add_entry_condition: None,
+            add_entry_route: None,
             remove_entry_from: None,
 
             crew: None,
@@ -239,6 +249,7 @@ async fn graph_update_ensemble_refuses_round_robin_to_parallel_above_eight() {
         params_id(GraphAddEnsembleParams {
             mutex: None,
             commit_rights: None,
+            read_only: None,
             spec_id: Some(spec.id.clone()),
             graph_id: None,
             name: "Wide".to_string(),
@@ -248,6 +259,7 @@ async fn graph_update_ensemble_refuses_round_robin_to_parallel_above_eight() {
             node: None,
             from_node: entry.clone(),
             condition: "always".to_string(),
+            route: None,
             min_pass: None,
             straggler_timeout_minutes: None,
             quorum_grace_minutes: None,
@@ -324,6 +336,7 @@ async fn graph_update_ensemble_kind_plus_shrink_uses_resulting_count() {
         params_id(GraphAddEnsembleParams {
             mutex: None,
             commit_rights: None,
+            read_only: None,
             spec_id: Some(spec.id.clone()),
             graph_id: None,
             name: "Wide".to_string(),
@@ -333,6 +346,7 @@ async fn graph_update_ensemble_kind_plus_shrink_uses_resulting_count() {
             node: None,
             from_node: entry.clone(),
             condition: "always".to_string(),
+            route: None,
             min_pass: None,
             straggler_timeout_minutes: None,
             quorum_grace_minutes: None,
@@ -427,6 +441,7 @@ async fn idea_placeholder_spec_is_absent_from_spec_listings() {
     // to carry `{{spec_content}}`: blank name, idea text in the
     // description. It is engine bookkeeping and must not surface as work.
     db.insert_graph_spec(&GraphSpec {
+        intent: None,
         id: uuid::Uuid::new_v4().to_string(),
         graph_id: Some(lp.id.clone()),
         name: String::new(),
@@ -448,6 +463,9 @@ async fn idea_placeholder_spec_is_absent_from_spec_listings() {
         spec_type: None,
         spec_scope: None,
         spec_code: None,
+        review_state: crate::domain::graphs::SpecReviewState::Approved,
+        review_findings: None,
+        created_by_session: None,
     })
     .unwrap();
 
@@ -484,6 +502,7 @@ async fn idea_placeholder_spec_is_absent_from_spec_listings() {
         "get",
         params_id(GraphGetParams {
             graph_id: lp.id.clone(),
+            ..Default::default()
         }),
     )
     .await
@@ -506,6 +525,7 @@ async fn graph_run_refuses_blank_bound_spec_and_leaves_graph_untouched() {
     let lp = insert_test_graph(&db, dir.path());
     let blank_id = uuid::Uuid::new_v4().to_string();
     db.insert_graph_spec(&GraphSpec {
+        intent: None,
         id: blank_id.clone(),
         graph_id: Some(lp.id.clone()),
         name: String::new(),
@@ -527,6 +547,9 @@ async fn graph_run_refuses_blank_bound_spec_and_leaves_graph_untouched() {
         spec_type: None,
         spec_scope: None,
         spec_code: None,
+        review_state: crate::domain::graphs::SpecReviewState::Approved,
+        review_findings: None,
+        created_by_session: None,
     })
     .unwrap();
 
@@ -619,6 +642,7 @@ async fn graph_run_with_queue_ignores_unrelated_blank_bound_spec() {
     let (dir, db, handler) = endpoint_test_handler();
     let lp = insert_test_graph(&db, dir.path());
     db.insert_graph_spec(&GraphSpec {
+        intent: None,
         id: uuid::Uuid::new_v4().to_string(),
         graph_id: Some(lp.id.clone()),
         name: String::new(),
@@ -640,10 +664,14 @@ async fn graph_run_with_queue_ignores_unrelated_blank_bound_spec() {
         spec_type: None,
         spec_scope: None,
         spec_code: None,
+        review_state: crate::domain::graphs::SpecReviewState::Approved,
+        review_findings: None,
+        created_by_session: None,
     })
     .unwrap();
 
     let member = GraphSpec {
+        intent: None,
         id: uuid::Uuid::new_v4().to_string(),
         graph_id: None,
         name: "Queue Member".to_string(),
@@ -665,6 +693,9 @@ async fn graph_run_with_queue_ignores_unrelated_blank_bound_spec() {
         spec_type: None,
         spec_scope: None,
         spec_code: None,
+        review_state: crate::domain::graphs::SpecReviewState::Approved,
+        review_findings: None,
+        created_by_session: None,
     };
     db.insert_graph_spec(&member).unwrap();
     let queue_id = uuid::Uuid::new_v4().to_string();
@@ -707,6 +738,7 @@ async fn graph_preflight_warns_for_blank_bound_spec_without_probe_targets() {
     let lp = insert_test_graph(&db, dir.path());
     let blank_id = uuid::Uuid::new_v4().to_string();
     db.insert_graph_spec(&GraphSpec {
+        intent: None,
         id: blank_id.clone(),
         graph_id: Some(lp.id.clone()),
         name: String::new(),
@@ -728,6 +760,9 @@ async fn graph_preflight_warns_for_blank_bound_spec_without_probe_targets() {
         spec_type: None,
         spec_scope: None,
         spec_code: None,
+        review_state: crate::domain::graphs::SpecReviewState::Approved,
+        review_findings: None,
+        created_by_session: None,
     })
     .unwrap();
 
@@ -773,6 +808,7 @@ async fn graph_preflight_includes_spec_warnings_alongside_probes() {
     let lp = insert_test_graph(&db, dir.path());
     let blank_id = uuid::Uuid::new_v4().to_string();
     db.insert_graph_spec(&GraphSpec {
+        intent: None,
         id: blank_id.clone(),
         graph_id: Some(lp.id.clone()),
         name: String::new(),
@@ -794,6 +830,9 @@ async fn graph_preflight_includes_spec_warnings_alongside_probes() {
         spec_type: None,
         spec_scope: None,
         spec_code: None,
+        review_state: crate::domain::graphs::SpecReviewState::Approved,
+        review_findings: None,
+        created_by_session: None,
     })
     .unwrap();
     db.insert_graph_node(&GraphNode {
@@ -1346,6 +1385,7 @@ async fn crew_update_eager_sync_skips_a_running_graph() {
             description: None,
             members: Some(vec![crew_json_member("a"), crew_json_member("b")]),
             from_ensemble: None,
+            includes: None,
         }),
     )
     .await
@@ -1357,7 +1397,7 @@ async fn crew_update_eager_sync_skips_a_running_graph() {
         .unwrap();
 
     // Grow the crew to three members.
-    call_resource_action(
+    let updated = call_resource_action(
         &handler,
         "crew",
         "update",
@@ -1370,10 +1410,33 @@ async fn crew_update_eager_sync_skips_a_running_graph() {
             ]),
             description: None,
             rename: None,
+            includes: None,
         }),
     )
     .await
     .unwrap();
+    assert!(!is_err(&updated), "{}", text(&updated));
+    let body: serde_json::Value = serde_json::from_str(&raw_text(&updated)).unwrap();
+    let sync = body["sync"].as_array().expect("sync array in {body}");
+    let running_entry = sync
+        .iter()
+        .find(|entry| entry["ensemble_id"] == running_ens)
+        .expect("a sync entry for the running graph's ensemble");
+    assert_eq!(running_entry["outcome"], "DeferredRunningGraph");
+    assert_eq!(
+        running_entry["note"], "applies at next dispatch",
+        "{running_entry}"
+    );
+    let idle_entry = sync
+        .iter()
+        .find(|entry| entry["ensemble_id"] == idle_ens)
+        .expect("a sync entry for the idle graph's ensemble");
+    assert!(
+        idle_entry["outcome"]
+            .as_str()
+            .is_some_and(|outcome| outcome.contains("Synced")),
+        "{idle_entry}"
+    );
 
     let running = db.get_ensemble_details(&running_ens).unwrap().unwrap();
     assert_eq!(

@@ -686,10 +686,12 @@ fn graph_get_response_includes_graph_level_graph_alongside_specs() {
     let db = Database::new(&dir.path().join("test.db")).unwrap();
     let graph_id = "graph-with-graph".to_string();
     db.insert_graph(&Graph {
+        trigger_prompt: None,
         archived: false,
         paused_by_reconciliation: false,
         allow_dirty_start: false,
         require_spec_type: false,
+        spec_review_mode: Default::default(),
         infra_node_id: None,
         id: graph_id.clone(),
         name: "Graph".to_string(),
@@ -705,6 +707,9 @@ fn graph_get_response_includes_graph_level_graph_alongside_specs() {
         auto_continue_action: None,
         active_run_queue_id: None,
         hooks: std::collections::BTreeMap::new(),
+        enabled: true,
+        enable_at: None,
+        expires_at: None,
     })
     .unwrap();
     db.insert_graph_node(&GraphNode {
@@ -931,10 +936,12 @@ fn graph_get_response_surfaces_pinned_skills_on_a_node() {
     let db = Database::new(&dir.path().join("test.db")).unwrap();
     let graph_id = "graph-with-pinned-skills".to_string();
     db.insert_graph(&Graph {
+        trigger_prompt: None,
         archived: false,
         paused_by_reconciliation: false,
         allow_dirty_start: false,
         require_spec_type: false,
+        spec_review_mode: Default::default(),
         infra_node_id: None,
         id: graph_id.clone(),
         name: "Graph".to_string(),
@@ -950,6 +957,9 @@ fn graph_get_response_surfaces_pinned_skills_on_a_node() {
         auto_continue_action: None,
         active_run_queue_id: None,
         hooks: std::collections::BTreeMap::new(),
+        enabled: true,
+        enable_at: None,
+        expires_at: None,
     })
     .unwrap();
     db.insert_graph_node(&GraphNode {
@@ -986,10 +996,12 @@ fn graph_get_response_exposes_autorun_at_so_agents_never_need_sql() {
     let db = Database::new(&dir.path().join("test.db")).unwrap();
     let graph_id = "graph-with-autorun".to_string();
     db.insert_graph(&Graph {
+        trigger_prompt: None,
         archived: false,
         paused_by_reconciliation: false,
         allow_dirty_start: false,
         require_spec_type: false,
+        spec_review_mode: Default::default(),
         infra_node_id: None,
         id: graph_id.clone(),
         name: "Graph".to_string(),
@@ -1005,6 +1017,9 @@ fn graph_get_response_exposes_autorun_at_so_agents_never_need_sql() {
         auto_continue_action: None,
         active_run_queue_id: None,
         hooks: std::collections::BTreeMap::new(),
+        enabled: true,
+        enable_at: None,
+        expires_at: None,
     })
     .unwrap();
 
@@ -1315,4 +1330,32 @@ fn graph_get_falls_back_to_run_reported_blocker_behind_row_text() {
     let lp = db.get_graph("graph-1").unwrap().unwrap();
     let list = build_graph_summary_json(&db, &lp).unwrap();
     assert_eq!(list["blocker"], serde_json::json!("guard: dirty tree"));
+}
+
+#[tokio::test]
+async fn queue_add_spec_refuses_non_approved_spec() {
+    use crate::domain::graphs::{SpecReviewFinding, SpecReviewState};
+
+    let (_dir, db, handler) = queue_test_handler();
+    let mut spec = standalone_spec("s1");
+    spec.name = "blocked-spec".to_string();
+    spec.review_state = SpecReviewState::Rejected;
+    spec.review_findings = Some(vec![SpecReviewFinding {
+        severity: "high".to_string(),
+        text: "bad".to_string(),
+    }]);
+    db.insert_graph_spec(&spec).unwrap();
+    insert_queue(&db, "queue-1");
+
+    let result = handler
+        .do_queue_add_spec("queue-1", "s1", None)
+        .await
+        .unwrap();
+    assert!(queue_is_err(&result), "{}", result_text(&result));
+    let msg = queue_raw_text(&result);
+    assert!(
+        msg.contains("spec 'blocked-spec' is rejected: review findings:"),
+        "{msg}"
+    );
+    assert!(msg.contains("bad"), "{msg}");
 }

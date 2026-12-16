@@ -4,7 +4,7 @@
 
 use super::types::App;
 
-/// The five hub tabs, in the order the tab bar shows them.
+/// The seven hub tabs, in the order the tab bar shows them.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub(crate) enum HubTab {
     #[default]
@@ -13,14 +13,18 @@ pub(crate) enum HubTab {
     Missions,
     Shelf,
     Remote,
+    Calendar,
+    Help,
 }
 
-pub(crate) const HUB_TABS: [HubTab; 5] = [
+pub(crate) const HUB_TABS: [HubTab; 7] = [
     HubTab::Settings,
     HubTab::Keys,
     HubTab::Missions,
     HubTab::Shelf,
     HubTab::Remote,
+    HubTab::Calendar,
+    HubTab::Help,
 ];
 
 impl HubTab {
@@ -31,10 +35,12 @@ impl HubTab {
             HubTab::Missions => "Missions & stats",
             HubTab::Shelf => "Shelf",
             HubTab::Remote => "Remote",
+            HubTab::Calendar => "Calendar",
+            HubTab::Help => "Help",
         }
     }
 
-    /// The `1`/`2`/`3`/`4`/`5` shortcut for a tab, or `None`.
+    /// The `1`..`7` shortcut for a tab, or `None`.
     pub(crate) fn from_digit(c: char) -> Option<HubTab> {
         match c {
             '1' => Some(HubTab::Settings),
@@ -42,6 +48,8 @@ impl HubTab {
             '3' => Some(HubTab::Missions),
             '4' => Some(HubTab::Shelf),
             '5' => Some(HubTab::Remote),
+            '6' => Some(HubTab::Calendar),
+            '7' => Some(HubTab::Help),
             _ => None,
         }
     }
@@ -72,6 +80,15 @@ pub(crate) struct HubState {
     pub shelf: super::hub_shelf::ShelfState,
     /// The Remote tab's cached status view, cursor and flows.
     pub remote: super::hub_remote::RemoteState,
+    /// The Calendar tab's unified timeline, milestones, and inline add form.
+    pub calendar: super::hub_calendar::HubCalendarState,
+    /// Last-rendered row of the Help tab's "Reset hints" action, for
+    /// click hit-testing. Cleared at the start of every frame.
+    pub help_reset_rect: Option<ratatui::layout::Rect>,
+    /// Help tab scroll offset, in rendered lines.
+    pub help_scroll: usize,
+    /// Help tab rendered line count, set by every draw for scroll clamping.
+    pub help_line_count: usize,
 }
 
 impl App {
@@ -84,6 +101,8 @@ impl App {
             self.refresh_shelf();
         } else if self.hub.tab == HubTab::Remote {
             self.remote_request_refresh();
+        } else if self.hub.tab == HubTab::Calendar {
+            self.refresh_calendar();
         } else {
             self.hub.settings.request_refresh();
         }
@@ -93,18 +112,15 @@ impl App {
         self.hub_open = false;
     }
 
-    pub(crate) fn toggle_hub(&mut self) {
-        if self.hub_open {
-            self.close_hub();
-        } else {
-            self.open_hub();
-        }
-    }
-
     /// Switch to `tab`, fetching what that tab shows: the Settings rows,
-    /// the shelf listings, or the remote status.
+    /// the shelf listings, the remote status, or the calendar timeline.
+    /// Landing on Help dismisses the `hub_help` hint — the tab itself is
+    /// the explanation the hint points at.
     pub(crate) fn set_hub_tab(&mut self, tab: HubTab) {
         self.hub.tab = tab;
+        if tab == HubTab::Help {
+            crate::tui::hints::dismiss_hint(self, "hub_help");
+        }
         if tab == HubTab::Settings {
             self.hub.settings.request_refresh();
         }
@@ -113,6 +129,9 @@ impl App {
         }
         if tab == HubTab::Remote {
             self.remote_request_refresh();
+        }
+        if tab == HubTab::Calendar {
+            self.refresh_calendar();
         }
     }
 
@@ -133,6 +152,18 @@ impl App {
             current.saturating_sub(1)
         };
     }
+
+    /// Scroll the Help tab, clamped to its last rendered line count (set by
+    /// the draw; zero before the first frame, where any move is a no-op).
+    pub(crate) fn move_help_scroll(&mut self, forward: bool) {
+        let total = self.hub.help_line_count;
+        let current = self.hub.help_scroll;
+        self.hub.help_scroll = if forward {
+            (current + 1).min(total.saturating_sub(1))
+        } else {
+            current.saturating_sub(1)
+        };
+    }
 }
 
 #[cfg(test)]
@@ -140,13 +171,15 @@ mod tests {
     use super::*;
 
     #[test]
-    fn hub_tab_digits_map_to_the_five_tabs() {
+    fn hub_tab_digits_map_to_the_seven_tabs() {
         assert_eq!(HubTab::from_digit('1'), Some(HubTab::Settings));
         assert_eq!(HubTab::from_digit('2'), Some(HubTab::Keys));
         assert_eq!(HubTab::from_digit('3'), Some(HubTab::Missions));
         assert_eq!(HubTab::from_digit('4'), Some(HubTab::Shelf));
         assert_eq!(HubTab::from_digit('5'), Some(HubTab::Remote));
-        assert_eq!(HubTab::from_digit('6'), None);
+        assert_eq!(HubTab::from_digit('6'), Some(HubTab::Calendar));
+        assert_eq!(HubTab::from_digit('7'), Some(HubTab::Help));
+        assert_eq!(HubTab::from_digit('8'), None);
     }
 
     #[test]
@@ -155,8 +188,12 @@ mod tests {
         assert_eq!(HubTab::Keys.next(true), HubTab::Missions);
         assert_eq!(HubTab::Missions.next(true), HubTab::Shelf);
         assert_eq!(HubTab::Shelf.next(true), HubTab::Remote);
-        assert_eq!(HubTab::Remote.next(true), HubTab::Settings);
-        assert_eq!(HubTab::Settings.next(false), HubTab::Remote);
+        assert_eq!(HubTab::Remote.next(true), HubTab::Calendar);
+        assert_eq!(HubTab::Calendar.next(true), HubTab::Help);
+        assert_eq!(HubTab::Help.next(true), HubTab::Settings);
+        assert_eq!(HubTab::Settings.next(false), HubTab::Help);
+        assert_eq!(HubTab::Help.next(false), HubTab::Calendar);
+        assert_eq!(HubTab::Calendar.next(false), HubTab::Remote);
         assert_eq!(HubTab::Remote.next(false), HubTab::Shelf);
         assert_eq!(HubTab::Shelf.next(false), HubTab::Missions);
     }

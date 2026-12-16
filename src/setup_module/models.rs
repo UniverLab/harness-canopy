@@ -56,6 +56,10 @@ pub struct Platform {
     pub skills_dir: Option<String>,
     #[serde(default)]
     pub instruction_file: Option<String>,
+    /// Path to the platform's user-level instruction file (relative to home).
+    /// e.g. `".claude/CLAUDE.md"`.
+    #[serde(default)]
+    pub user_instruction_file: Option<String>,
     /// Files the harness reads INSTEAD of `instruction_file` when present, in
     /// order (canopy-registry: claude declares
     /// ["CLAUDE.md", ".claude/CLAUDE.md", "CLAUDE.local.md"]). Empty for
@@ -69,8 +73,52 @@ pub struct Platform {
     pub provider: Option<String>,
     #[serde(default)]
     pub tool_name: Option<String>,
+    /// Harness-owned paths inside a project workdir (directories end with `/`,
+    /// root files do not). Read-only enforcement excludes them so a harness
+    /// writing its own state does not trip a read-only violation.
+    #[serde(default)]
+    pub project_paths: Vec<String>,
+    /// Vendor's official getting-started or install page (registry data).
+    #[serde(default)]
+    pub docs_url: Option<String>,
+    /// Vendor's login command (e.g. `<binary> login`), from registry data.
+    #[serde(default)]
+    pub login_command: Option<String>,
+    /// Non-interactive command whose exit code 0 means authenticated.
+    #[serde(default)]
+    pub login_check_command: Option<String>,
+    /// ISO date the login command was verified.
+    #[serde(default)]
+    pub login_checked_at: Option<String>,
+    /// Free-tier fact from the vendor's docs: `"yes"` or `"no"`.
+    #[serde(default)]
+    pub free_tier: Option<String>,
+    /// ISO date the free-tier fact was checked.
+    #[serde(default)]
+    pub free_tier_checked_at: Option<String>,
+    /// URL of the page the free-tier fact comes from.
+    #[serde(default)]
+    pub free_tier_source: Option<String>,
+    /// Extra home-relative (`~/...`) or absolute locations where the
+    /// harness binary may live (registry data).
+    #[serde(default)]
+    pub install_paths: Vec<String>,
+    /// Official vendor install commands per OS (registry data).
+    #[serde(default)]
+    pub install_commands: Vec<InstallCommand>,
     #[serde(default)]
     pub cli: Option<serde_json::Value>,
+}
+
+/// Official vendor install command for one OS from `platforms/<name>.toml`.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub struct InstallCommand {
+    pub os: String,
+    pub command: String,
+    pub description: String,
+    #[serde(default)]
+    pub requires: Vec<String>,
+    pub source_url: String,
 }
 
 fn default_command_format() -> String {
@@ -116,18 +164,14 @@ impl Platform {
     }
 }
 
-/// Check if a platform is available by detecting its CLI binary using the
-/// shared resolver (B40). Uses the same resolution path as the spawner so
-/// detection can never disagree with runtime spawning.
+/// Check if a platform is available by detecting its CLI binary, also
+/// probing the registry's `install_paths`. Shares
+/// [`crate::setup_module::harness_list::resolve_harness_binary`] with the
+/// harness list so detection can never disagree with it.
 pub fn is_platform_available(p: &Platform) -> bool {
-    p.cli
-        .as_ref()
-        .and_then(|v| v.get("binary").and_then(|b| b.as_str()))
-        .map(|binary| {
-            let path_value = std::env::var("PATH").unwrap_or_default();
-            crate::domain::cli_strategy::resolve_binary_in(binary, &path_value).is_ok()
-        })
-        .unwrap_or(false)
+    let path_value = std::env::var("PATH").unwrap_or_default();
+    super::harness_list::resolve_harness_binary(p, dirs::home_dir().as_deref(), &path_value)
+        .is_some()
 }
 
 /// Resolve the actual config file path for a platform.
@@ -269,6 +313,7 @@ mod tests {
             skills_dir: None,
             instruction_file: Some(".instructions/test.md".to_string()),
             instruction_precedence: vec![],
+            user_instruction_file: None,
             cli: Some(serde_json::json!({
                 "binary": "test-cli",
                 "install": {"type": "none"}
@@ -276,6 +321,16 @@ mod tests {
 
             provider: None,
             tool_name: None,
+            project_paths: Vec::new(),
+            docs_url: None,
+            free_tier: None,
+            free_tier_checked_at: None,
+            free_tier_source: None,
+            install_paths: Vec::new(),
+            install_commands: Vec::new(),
+            login_command: None,
+            login_check_command: None,
+            login_checked_at: None,
         };
 
         let result = platform.to_platform_with_cli();
@@ -307,10 +362,21 @@ mod tests {
             skills_dir: None,
             instruction_file: None,
             instruction_precedence: vec![],
+            user_instruction_file: None,
             cli: None,
 
             provider: None,
             tool_name: None,
+            project_paths: Vec::new(),
+            docs_url: None,
+            free_tier: None,
+            free_tier_checked_at: None,
+            free_tier_source: None,
+            install_paths: Vec::new(),
+            install_commands: Vec::new(),
+            login_command: None,
+            login_check_command: None,
+            login_checked_at: None,
         };
 
         let result = platform.to_platform_with_cli();
@@ -335,10 +401,21 @@ mod tests {
             skills_dir: None,
             instruction_file: None,
             instruction_precedence: vec![],
+            user_instruction_file: None,
             cli: Some(serde_json::json!("not an object")),
 
             provider: None,
             tool_name: None,
+            project_paths: Vec::new(),
+            docs_url: None,
+            free_tier: None,
+            free_tier_checked_at: None,
+            free_tier_source: None,
+            install_paths: Vec::new(),
+            install_commands: Vec::new(),
+            login_command: None,
+            login_check_command: None,
+            login_checked_at: None,
         };
 
         let result = platform.to_platform_with_cli();
@@ -363,9 +440,20 @@ mod tests {
             skills_dir: None,
             instruction_file: None,
             instruction_precedence: vec![],
+            user_instruction_file: None,
             provider: Some("Mistral AI".to_string()),
             tool_name: Some("Vibe".to_string()),
             cli: Some(serde_json::json!({"binary": "vibe"})),
+            project_paths: Vec::new(),
+            docs_url: None,
+            free_tier: None,
+            free_tier_checked_at: None,
+            free_tier_source: None,
+            install_paths: Vec::new(),
+            install_commands: Vec::new(),
+            login_command: None,
+            login_check_command: None,
+            login_checked_at: None,
         };
 
         let result = platform.to_platform_with_cli();
@@ -393,10 +481,21 @@ mod tests {
             skills_dir: None,
             instruction_file: None,
             instruction_precedence: vec![],
+            user_instruction_file: None,
             cli: Some(serde_json::json!({"binary": "ls"})),
 
             provider: None,
             tool_name: None,
+            project_paths: Vec::new(),
+            docs_url: None,
+            free_tier: None,
+            free_tier_checked_at: None,
+            free_tier_source: None,
+            install_paths: Vec::new(),
+            install_commands: Vec::new(),
+            login_command: None,
+            login_check_command: None,
+            login_checked_at: None,
         };
         assert!(is_platform_available(&platform));
     }
@@ -418,10 +517,21 @@ mod tests {
             skills_dir: None,
             instruction_file: None,
             instruction_precedence: vec![],
+            user_instruction_file: None,
             cli: Some(serde_json::json!({"binary": "definitely_not_a_real_binary_xyz123"})),
 
             provider: None,
             tool_name: None,
+            project_paths: Vec::new(),
+            docs_url: None,
+            free_tier: None,
+            free_tier_checked_at: None,
+            free_tier_source: None,
+            install_paths: Vec::new(),
+            install_commands: Vec::new(),
+            login_command: None,
+            login_check_command: None,
+            login_checked_at: None,
         };
         assert!(!is_platform_available(&platform));
     }
@@ -443,10 +553,21 @@ mod tests {
             skills_dir: None,
             instruction_file: None,
             instruction_precedence: vec![],
+            user_instruction_file: None,
             cli: None,
 
             provider: None,
             tool_name: None,
+            project_paths: Vec::new(),
+            docs_url: None,
+            free_tier: None,
+            free_tier_checked_at: None,
+            free_tier_source: None,
+            install_paths: Vec::new(),
+            install_commands: Vec::new(),
+            login_command: None,
+            login_check_command: None,
+            login_checked_at: None,
         };
         assert!(!is_platform_available(&platform));
     }
@@ -559,10 +680,21 @@ mod tests {
             skills_dir: None,
             instruction_file: None,
             instruction_precedence: vec![],
+            user_instruction_file: None,
             cli: None,
 
             provider: None,
             tool_name: None,
+            project_paths: Vec::new(),
+            docs_url: None,
+            free_tier: None,
+            free_tier_checked_at: None,
+            free_tier_source: None,
+            install_paths: Vec::new(),
+            install_commands: Vec::new(),
+            login_command: None,
+            login_check_command: None,
+            login_checked_at: None,
         };
         let registry = RegistryRaw {
             platforms: vec![platform],

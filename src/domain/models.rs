@@ -222,6 +222,10 @@ impl Agent {
         }
     }
 
+    /// Legacy agent cron accessor: agents fire through their backing graphs
+    /// (which carry the schedule), so the scheduler no longer reads this.
+    /// Kept for the repository filter tests and model tests.
+    #[allow(dead_code)]
     pub fn schedule_expr(&self) -> Option<&str> {
         match &self.trigger {
             Some(Trigger::Cron { schedule_expr }) => Some(schedule_expr),
@@ -566,41 +570,6 @@ impl std::fmt::Display for TriggerType {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         write!(f, "{}", self.as_str())
     }
-}
-
-/// Orientation of a split group panel.
-#[derive(Clone, Copy, PartialEq, Eq)]
-pub enum SplitOrientation {
-    Horizontal,
-    Vertical,
-}
-
-impl SplitOrientation {
-    pub fn as_str(self) -> &'static str {
-        match self {
-            Self::Horizontal => "horizontal",
-            Self::Vertical => "vertical",
-        }
-    }
-
-    #[allow(dead_code)]
-    pub fn from_str(s: &str) -> Self {
-        match s {
-            "vertical" => Self::Vertical,
-            _ => Self::Horizontal,
-        }
-    }
-}
-
-/// A paired view of two terminal/interactive sessions rendered side-by-side.
-#[derive(Clone)]
-pub struct SplitGroup {
-    pub id: String,
-    pub orientation: SplitOrientation,
-    pub session_a: String,
-    pub session_b: String,
-    #[allow(dead_code)]
-    pub created_at: DateTime<Utc>,
 }
 
 #[cfg(test)]

@@ -59,6 +59,20 @@ fn edge_condition_priority(condition: &GraphEdgeCondition) -> (u8, Option<String
     }
 }
 
+/// Short display label for a non-`Pass` edge condition: `Fail` renders as
+/// `"fail"`, `Error` as `"error"`, `Always` as `"always"`, and
+/// `Route(name)` as the route name itself. `Pass` produces `None` — pass
+/// edges carry no label.
+pub(super) fn condition_label(condition: &GraphEdgeCondition) -> Option<String> {
+    match condition {
+        GraphEdgeCondition::Pass => None,
+        GraphEdgeCondition::Fail => Some("fail".to_string()),
+        GraphEdgeCondition::Error => Some("error".to_string()),
+        GraphEdgeCondition::Always => Some("always".to_string()),
+        GraphEdgeCondition::Route(name) => Some(name.clone()),
+    }
+}
+
 /// Truncates `content` to at most `max_width` display columns (per
 /// `unicode-width`), appending `…` when it doesn't fit. Unlike
 /// `truncate_str`, this measures render columns rather than
@@ -96,7 +110,7 @@ fn truncate_str_width(s: &str, max_width: usize) -> String {
 /// row built this way — this is what keeps member rows exactly as wide as
 /// the title and border rows (previously short by 2 columns because the
 /// padding math didn't add up to `inner`).
-fn fit_row(content: &str, inner: usize, leading: usize) -> String {
+pub(super) fn fit_row(content: &str, inner: usize, leading: usize) -> String {
     let budget = inner.saturating_sub(leading + 1);
     let truncated = truncate_str_width(content, budget);
     let pad = budget.saturating_sub(UnicodeWidthStr::width(truncated.as_str()));
@@ -149,12 +163,13 @@ pub(super) fn node_box_lines(
 }
 
 /// Collapsed box for an ensemble (F1) — folds its N member nodes plus the
-/// join into ONE box ("name [N models]") with a live status tag per member,
-/// instead of drawing N+1 separate boxes and a fan-out of near-identical
-/// edges. Expand-on-inspect isn't a separate view: the member/join ids are
-/// still real entries in `state.effective_nodes`, so navigating directly to
-/// one (e.g. via a future picker) still resolves correctly — this box is
-/// purely a collapsed *rendering*, not a different graph.
+/// join into ONE compact summary box (name header, `kind · N` summary, and
+/// at most one active/failing member row), instead of drawing N+1 separate
+/// boxes and a fan-out of near-identical edges. Expand-on-inspect isn't a
+/// separate view: the member/join ids are still real entries in
+/// `state.effective_nodes`, so navigating directly to one (e.g. via a
+/// future picker) still resolves correctly — this box is purely a collapsed
+/// *rendering*, not a different graph.
 pub(super) fn ensemble_box_lines(
     ensemble: &EnsembleLiveInfo,
     is_highlighted: bool,
@@ -165,19 +180,61 @@ pub(super) fn ensemble_box_lines(
 ) -> Vec<Line<'static>> {
     let prefix = depth_prefix(depth);
     let (border_style, text_style, marker) = node_style(is_highlighted, follow, theme);
-    let title = format!("{} [{} models]", ensemble.name, ensemble.members.len());
+    // Header mirrors `node_box_lines`: name on the left, tag on the right.
+    let kind_tag = "[ensemble]".to_string();
+    let kind_tag_width = UnicodeWidthStr::width(kind_tag.as_str());
+    let name_budget = inner.saturating_sub(2 + kind_tag_width + 1);
+    let name_display = truncate_str_width(&ensemble.name, name_budget);
+    let pad = name_budget.saturating_sub(UnicodeWidthStr::width(name_display.as_str()));
+    let summary = match ensemble.crew_name.as_deref() {
+        Some(crew) => format!(
+            "{} · {} · crew {crew}",
+            ensemble.kind.as_str(),
+            ensemble.members.len()
+        ),
+        None => format!("{} · {}", ensemble.kind.as_str(), ensemble.members.len()),
+    };
 
     let mut lines = vec![
         Line::from(Span::styled(
             format!("{prefix}┌{}┐", "─".repeat(inner)),
             border_style,
         )),
+        Line::from(vec![
+            Span::styled(
+                format!("{prefix}│{marker} {name_display}{}", " ".repeat(pad)),
+                text_style,
+            ),
+            Span::styled(kind_tag, text_style),
+            Span::styled(" │", text_style),
+        ]),
         Line::from(Span::styled(
-            format!("{prefix}│{marker} {}│", fit_row(&title, inner, 2)),
-            text_style,
+            format!("{prefix}│  {}│", fit_row(&summary, inner, 2)),
+            Style::default().fg(theme.dim_text),
         )),
     ];
-    for member in &ensemble.members {
+    // At most one member row: the first Running/Waiting member wins over a
+    // failing one, and pending/idle members never earn a row.
+    let active = ensemble
+        .members
+        .iter()
+        .find(|m| {
+            matches!(
+                m.status,
+                Some(GraphRunStatus::Running | GraphRunStatus::Waiting)
+            )
+        })
+        .or_else(|| {
+            ensemble.members.iter().find(|m| {
+                matches!(
+                    m.status,
+                    Some(
+                        GraphRunStatus::Fail | GraphRunStatus::Error | GraphRunStatus::Interrupted
+                    )
+                )
+            })
+        });
+    if let Some(member) = active {
         let (tag, color) = ensemble_member_status_tag(member.status, theme);
         let label = format!("{} {tag}", member.label);
         lines.push(Line::from(Span::styled(
@@ -217,19 +274,20 @@ pub(super) struct GraphLinesResult<'a> {
     pub(super) lines: Vec<Line<'a>>,
     pub(super) highlighted_offset: Option<u16>,
     pub(super) highlighted_span: Option<u16>,
+    pub(super) anim_drawn: bool,
 }
 
 /// A collapsed box entry: either a plain node or a whole ensemble.
-enum Collapsed<'a> {
+pub(super) enum Collapsed<'a> {
     Node(&'a GraphNode),
     Ensemble(&'a EnsembleLiveInfo),
 }
 
 /// Indexes over the state's ensembles, used to collapse members into one box.
-struct EnsembleIndex<'a> {
-    join_ids: std::collections::HashSet<&'a str>,
-    by_member: HashMap<&'a str, &'a EnsembleLiveInfo>,
-    by_join: HashMap<&'a str, &'a EnsembleLiveInfo>,
+pub(super) struct EnsembleIndex<'a> {
+    pub(super) join_ids: std::collections::HashSet<&'a str>,
+    pub(super) by_member: HashMap<&'a str, &'a EnsembleLiveInfo>,
+    pub(super) by_join: HashMap<&'a str, &'a EnsembleLiveInfo>,
 }
 
 /// Borrowed state the recursive DFS walk needs.
@@ -260,6 +318,7 @@ pub(super) fn graph_lines(
             lines: Vec::new(),
             highlighted_offset: None,
             highlighted_span: None,
+            anim_drawn: false,
         };
     }
 
@@ -316,11 +375,12 @@ pub(super) fn graph_lines(
         lines,
         highlighted_offset,
         highlighted_span,
+        anim_drawn: false,
     }
 }
 
 /// Index the state's ensembles by join node and by member node.
-fn ensemble_index(state: &GraphLiveState) -> EnsembleIndex<'_> {
+pub(super) fn ensemble_index(state: &GraphLiveState) -> EnsembleIndex<'_> {
     EnsembleIndex {
         join_ids: state
             .ensembles
@@ -341,7 +401,7 @@ fn ensemble_index(state: &GraphLiveState) -> EnsembleIndex<'_> {
 }
 
 /// Collapse ensemble members into one box each, recording the first position.
-fn collapse_nodes<'a>(
+pub(super) fn collapse_nodes<'a>(
     state: &'a GraphLiveState,
     index: &EnsembleIndex<'a>,
 ) -> (HashMap<String, Collapsed<'a>>, HashMap<String, i64>) {
@@ -369,7 +429,7 @@ fn collapse_nodes<'a>(
 
 /// Rewrite edges onto collapsed keys, dropping ensemble-internal edges and
 /// duplicates, then sorting each adjacency by condition priority.
-fn collapse_edges<'a>(
+pub(super) fn collapse_edges<'a>(
     state: &'a GraphLiveState,
     index: &EnsembleIndex<'a>,
     collapsed_nodes: &HashMap<String, Collapsed<'a>>,
@@ -391,11 +451,19 @@ fn collapse_edges<'a>(
                 // self-graph: keep as edge but DFS will treat it as back-ref
             }
             let entry = collapsed_edges.entry(fk).or_default();
-            if !entry
-                .iter()
-                .any(|(ek, ec)| ek == &tk && ec == &edge.condition)
-            {
-                entry.push((tk, edge.condition.clone()));
+            // Dedupe by target key only: when several collapsed edges share
+            // the same `(from, to)` pair, the first non-`Pass` condition wins
+            // (a labelled entry replaces an earlier `Pass` one) so the
+            // surviving edge keeps its condition label.
+            match entry.iter().position(|(ek, _)| ek == &tk) {
+                None => entry.push((tk, edge.condition.clone())),
+                Some(pos) => {
+                    let existing_is_pass = matches!(entry[pos].1, GraphEdgeCondition::Pass);
+                    let incoming_is_pass = matches!(edge.condition, GraphEdgeCondition::Pass);
+                    if existing_is_pass && !incoming_is_pass {
+                        entry[pos].1 = edge.condition.clone();
+                    }
+                }
             }
         }
     }
@@ -411,7 +479,7 @@ fn collapse_edges<'a>(
 }
 
 /// Map a raw node id onto the collapsed key that represents it.
-fn collapse_key(
+pub(super) fn collapse_key(
     raw: &str,
     index: &EnsembleIndex,
     collapsed_nodes: &HashMap<String, Collapsed>,
@@ -430,7 +498,7 @@ fn collapse_key(
 
 /// The DFS entry node: the one with no incoming collapsed edge, or the one
 /// with the smallest position when every node has one.
-fn find_entry_key(
+pub(super) fn find_entry_key(
     nodes: &HashMap<String, Collapsed>,
     edges: &HashMap<String, Vec<(String, GraphEdgeCondition)>>,
     positions: &HashMap<String, i64>,
@@ -443,13 +511,24 @@ fn find_entry_key(
     }
     nodes
         .keys()
-        .find(|k| !incoming.contains(k.as_str()))
+        .filter(|k| !incoming.contains(k.as_str()))
+        .min_by_key(|k| {
+            (
+                positions.get(k.as_str()).copied().unwrap_or(i64::MAX),
+                (*k).as_str(),
+            )
+        })
         .cloned()
         .or_else(|| {
             // fallback to smallest position
             nodes
                 .keys()
-                .min_by_key(|k| positions.get(k.as_str()).copied().unwrap_or(i64::MAX))
+                .min_by_key(|k| {
+                    (
+                        positions.get(k.as_str()).copied().unwrap_or(i64::MAX),
+                        (*k).as_str(),
+                    )
+                })
                 .cloned()
         })
         .unwrap()
@@ -505,15 +584,24 @@ fn dfs_visit(
 }
 
 /// Whether this entry is the highlighted node (or holds it as a member/join).
-fn dfs_is_highlighted(ctx: &DfsCtx, key: &str) -> bool {
-    if let Some(Collapsed::Ensemble(ens)) = ctx.nodes.get(key) {
+pub(super) fn is_collapsed_highlighted(
+    nodes: &HashMap<String, Collapsed>,
+    highlighted_node_id: Option<&str>,
+    key: &str,
+) -> bool {
+    if let Some(Collapsed::Ensemble(ens)) = nodes.get(key) {
         return ens
             .members
             .iter()
-            .any(|m| Some(m.node_id.as_str()) == ctx.highlighted_node_id)
-            || ctx.highlighted_node_id == Some(ens.join_node_id.as_str());
+            .any(|m| Some(m.node_id.as_str()) == highlighted_node_id)
+            || highlighted_node_id == Some(ens.join_node_id.as_str());
     }
-    ctx.highlighted_node_id == Some(key)
+    highlighted_node_id == Some(key)
+}
+
+/// Whether this entry is the highlighted node (or holds it as a member/join).
+fn dfs_is_highlighted(ctx: &DfsCtx, key: &str) -> bool {
+    is_collapsed_highlighted(ctx.nodes, ctx.highlighted_node_id, key)
 }
 
 /// Render the node or ensemble box for an entry.

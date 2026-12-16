@@ -96,16 +96,59 @@ pub struct SessionListParams {
 }
 
 #[derive(Debug, Serialize, Deserialize, schemars::JsonSchema)]
+pub struct SessionScreenParams {
+    /// Live session id or name whose screen to read.
+    pub session: String,
+}
+
+#[derive(Debug, Serialize, Deserialize, schemars::JsonSchema)]
+pub struct SessionOpenParams {
+    /// Harness name to run, for example "claude".
+    pub cli: String,
+    /// Absolute workdir, or a path starting with `~`.
+    pub workdir: String,
+    /// Optional model for the harness.
+    pub model: Option<String>,
+    /// Wanted session name.
+    pub name: Option<String>,
+    /// First prompt to deliver once the session starts.
+    pub prompt: Option<String>,
+}
+
+#[derive(Debug, Serialize, Deserialize, schemars::JsonSchema)]
+pub struct SessionRenameParams {
+    /// Live session id or name to rename.
+    pub target: String,
+    /// New session name (1-32 chars, lowercase a-z, digits, '-').
+    pub new_name: String,
+}
+
+#[derive(Debug, Serialize, Deserialize, schemars::JsonSchema)]
+pub struct SessionSetConversationParams {
+    /// Stored interactive session id or name.
+    pub target: String,
+    /// Harness conversation id to bind.
+    pub conversation_id: String,
+}
+
+#[derive(Debug, Serialize, Deserialize, schemars::JsonSchema)]
 pub struct ScheduledPromptCreateParams {
     /// The prompt text to deliver. Plain text only — delivered to the target
     /// session exactly as typed, the same as a promptbuilder send.
     pub prompt: String,
     /// Target interactive session id. Omit to schedule to your own session.
+    /// May also carry a live session name when no live session has that exact UUID.
     pub target_session_id: Option<String>,
+    /// Target interactive session name. Resolved to a single live interactive session.
+    pub target_session_name: Option<String>,
     /// ISO 8601 absolute time to fire at. Mutually exclusive with `in_seconds`.
     pub at: Option<String>,
     /// Relative delay in whole seconds. Mutually exclusive with `at`.
     pub in_seconds: Option<i64>,
+    /// When true, deliver the prompt exactly as typed: no paste envelope and
+    /// never grouped with other deliveries, so slash commands such as /compact
+    /// run. Single line only. Omit or false for the normal delivery.
+    pub raw: Option<bool>,
 }
 
 #[derive(Debug, Serialize, Deserialize, schemars::JsonSchema)]
@@ -176,6 +219,26 @@ pub struct GraphResetParams {
     /// preserves notes across a reset (they are keyed by spec, not run).
     #[serde(default)]
     pub clear_notes: bool,
+}
+
+#[derive(Debug, Serialize, Deserialize, schemars::JsonSchema)]
+pub struct GraphApproveParams {
+    /// Graph ID parked in `awaiting_approval`.
+    pub graph_id: String,
+    /// Optional human note recorded on the approval decision and passed to
+    /// downstream nodes as `{{previous_output}}`/`{{previous_feedback}}`.
+    #[serde(default)]
+    pub comment: Option<String>,
+}
+
+#[derive(Debug, Serialize, Deserialize, schemars::JsonSchema)]
+pub struct GraphRejectParams {
+    /// Graph ID parked in `awaiting_approval`.
+    pub graph_id: String,
+    /// Optional human note recorded on the rejection and routed to `fail`
+    /// edges as `{{previous_feedback}}`.
+    #[serde(default)]
+    pub comment: Option<String>,
 }
 
 #[derive(Debug, Serialize, Deserialize, schemars::JsonSchema)]
@@ -277,7 +340,8 @@ pub struct SpecNoteWriteParams {
     /// The active run's id (from the [REPORTING] block). Refused when the run
     /// is no longer running. Mutually exclusive with `spec_id`.
     pub run_id: Option<String>,
-    /// Spec id for the `operator` note (no run). Mutually exclusive with `run_id`.
+    /// Spec id for the `operator` note (no run). For the operator only; a node
+    /// agent must pass `run_id`. Mutually exclusive with `run_id`.
     pub spec_id: Option<String>,
     /// Note body, at most 2500 characters. Replaces the caller's previous note.
     pub body: String,
@@ -288,4 +352,180 @@ pub struct SpecNoteWriteParams {
 pub struct SpecNotesGetParams {
     /// Spec ID (or unambiguous id prefix) whose notes to read.
     pub spec_id: String,
+}
+
+#[derive(Debug, Default, Serialize, Deserialize, schemars::JsonSchema)]
+pub struct GraphMetricsParams {
+    /// Window start: RFC 3339 instant or duration like `7d`, `30m`.
+    /// Defaults to `7d`.
+    pub since: Option<String>,
+    /// Narrow to one graph (name or id/prefix).
+    pub graph_id: Option<String>,
+    /// Grouping: `graph` (default), `node`, or `model`.
+    pub by: Option<String>,
+}
+
+#[derive(Debug, Serialize, Deserialize, schemars::JsonSchema)]
+pub struct GraphScheduleRunParams {
+    /// Graph ID (or unambiguous id prefix).
+    pub graph_id: String,
+    /// RFC 3339 timestamp in the future at which the graph should run once.
+    pub at: String,
+    /// Optional free-form text fed to nodes as `{{spec_content}}`. Mutually exclusive with `queue_id`.
+    pub idea: Option<String>,
+    /// Optional queue ID to run instead of bound specs. Mutually exclusive with `idea`.
+    pub queue_id: Option<String>,
+    /// Optional absolute workdir override for this run.
+    pub workdir: Option<String>,
+    /// Policy when `at` was missed while the daemon was offline: `"skip"` (default) or `"run"`.
+    pub on_miss: Option<String>,
+}
+
+#[derive(Debug, Default, Serialize, Deserialize, schemars::JsonSchema)]
+pub struct GraphListScheduledRunsParams {
+    /// Optional graph ID (or prefix) filter.
+    pub graph_id: Option<String>,
+    /// Optional status filter: `"pending"`, `"fired"`, `"missed"`, or `"cancelled"`.
+    pub status: Option<String>,
+}
+
+#[derive(Debug, Serialize, Deserialize, schemars::JsonSchema)]
+pub struct GraphScheduledRunIdParams {
+    /// Scheduled run ID.
+    pub id: String,
+}
+
+#[derive(Debug, Serialize, Deserialize, schemars::JsonSchema)]
+pub struct GraphEnqueueIdeaParams {
+    /// Graph ID.
+    pub graph_id: String,
+    /// Plain-text idea to queue; no `<spec>` syntax, no `spec_review`.
+    pub idea: String,
+    /// Optional short title for the queued idea.
+    #[serde(default)]
+    pub title: Option<String>,
+    /// Start draining automatically when the graph is idle. Defaults to true.
+    #[serde(default)]
+    pub auto_start: Option<bool>,
+}
+
+#[derive(Debug, Serialize, Deserialize, schemars::JsonSchema)]
+pub struct GraphEnqueueIdeaToolParams {
+    /// Graph ID.
+    pub graph_id: String,
+    /// Plain-text idea to queue; no `<spec>` syntax, no `spec_review`.
+    pub idea: String,
+    /// Optional short title for the queued idea.
+    #[serde(default)]
+    pub title: Option<String>,
+}
+
+#[derive(Debug, Serialize, Deserialize, schemars::JsonSchema)]
+pub struct GraphIdeasListParams {
+    /// Graph ID.
+    pub graph_id: String,
+    /// Only ideas in this status
+    /// (`pending`, `running`, `completed`, `failed`, `skipped`).
+    #[serde(default)]
+    pub status: Option<String>,
+}
+
+#[derive(Debug, Serialize, Deserialize, schemars::JsonSchema)]
+pub struct GraphIdeaActionParams {
+    /// Graph ID.
+    pub graph_id: String,
+    /// Idea ID (full or unambiguous prefix within the graph).
+    pub idea_id: String,
+}
+
+#[derive(Debug, Serialize, Deserialize, schemars::JsonSchema)]
+pub struct GraphCancelIdeaParams {
+    /// Graph ID.
+    pub graph_id: String,
+    /// Idea ID (full or unambiguous prefix within the graph).
+    pub idea_id: String,
+    /// Operator reason recorded on the skipped idea.
+    #[serde(default)]
+    pub reason: Option<String>,
+}
+
+#[derive(Debug, Serialize, Deserialize, schemars::JsonSchema)]
+pub struct GraphEditIdeaParams {
+    /// Graph ID.
+    pub graph_id: String,
+    /// Idea ID (full or unambiguous prefix within the graph).
+    pub idea_id: String,
+    /// Replacement idea text (must not be blank).
+    #[serde(default)]
+    pub idea: Option<String>,
+    /// Replacement short title.
+    #[serde(default)]
+    pub title: Option<String>,
+}
+
+#[derive(Debug, Serialize, Deserialize, schemars::JsonSchema)]
+pub struct QueueCreateParams {
+    /// Human-readable queue name.
+    pub name: String,
+}
+
+#[derive(Debug, Serialize, Deserialize, schemars::JsonSchema)]
+pub struct QueueAddSpecParams {
+    /// Existing queue ID.
+    pub queue_id: String,
+    /// Existing spec ID to add to the queue.
+    pub spec_id: String,
+    /// Optional context group. Specs sharing a group in the same queue reuse
+    /// one warm harness session: a grouped spec resumes the session captured
+    /// by the previous successfully-completed sibling in the group instead of
+    /// re-analyzing the repo from cold. Omit for an independent, ungrouped
+    /// member.
+    #[serde(default)]
+    pub group: Option<String>,
+}
+
+#[derive(Debug, Serialize, Deserialize, schemars::JsonSchema)]
+pub struct QueueListParams {
+    /// Existing queue ID. Omit to list every queue (summary only, no members).
+    pub queue_id: Option<String>,
+    /// Include full spec descriptions in queue member listings. Default: false (compact — id, name, status, position, group only).
+    pub include_descriptions: Option<bool>,
+}
+
+#[derive(Debug, Serialize, Deserialize, schemars::JsonSchema)]
+pub struct QueueRemoveSpecParams {
+    /// Existing queue ID.
+    pub queue_id: String,
+    /// Spec ID to remove from the queue.
+    pub spec_id: String,
+}
+
+#[derive(Debug, Serialize, Deserialize, schemars::JsonSchema)]
+pub struct GraphRemoveSpecParams {
+    /// Existing graph ID.
+    pub graph_id: String,
+    /// Spec ID to unbind from the graph.
+    pub spec_id: String,
+}
+
+#[derive(Debug, Serialize, Deserialize, schemars::JsonSchema)]
+pub struct QueueReorderParams {
+    /// Existing queue ID.
+    pub queue_id: String,
+    /// Full list of spec IDs currently in the queue, in the desired final
+    /// order. Must be a total permutation of the queue's current members —
+    /// every spec id exactly once.
+    pub spec_ids: Vec<String>,
+}
+
+#[derive(Debug, Serialize, Deserialize, schemars::JsonSchema)]
+pub struct QueueSetGroupParams {
+    /// Existing queue ID.
+    pub queue_id: String,
+    /// Existing queue member's spec ID.
+    pub spec_id: String,
+    /// Context group to assign. Omit or pass `null` to clear (ungroup) the
+    /// member.
+    #[serde(default)]
+    pub group: Option<String>,
 }

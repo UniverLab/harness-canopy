@@ -2,14 +2,13 @@ use ratatui::style::{Color, Modifier, Style};
 use ratatui::text::{Line, Span};
 
 use super::fields::{
-    append_directory_section, append_identity_section, append_prompt_section,
-    append_sandbox_section, append_yolo_section, terminal_shell_row, DirSection,
+    append_directory_section, append_prompt_section, append_sandbox_section, append_yolo_section,
+    terminal_shell_row, DirSection,
 };
 use super::{
     background_trigger_label, filter_row, focus_style, model_value, picker_detail_style,
     picker_item_style, push_spaced_row, selector_spans, truncate_str, FieldLayout, PickerWindow,
-    BACKGROUND_TRIGGER_FIELD, CLI_PICKER_VISIBLE, MODEL_PICKER_VISIBLE, SESSION_PICKER_VISIBLE,
-    SESSION_RESUME_PICKER_VISIBLE, TERMINAL_DIR_FIELD,
+    BACKGROUND_TRIGGER_FIELD, CLI_PICKER_VISIBLE, MODEL_PICKER_VISIBLE, TERMINAL_DIR_FIELD,
 };
 use crate::tui::app::dialog::new_agent::{BackgroundTrigger, NewAgentDialog};
 use crate::tui::ui::theme::Theme;
@@ -35,7 +34,6 @@ pub(super) fn append_interactive_sections(
     // CT34: no Session (Mode) row and no inline session lists on the form —
     // the New/Resume choice moved to the Mode step that follows it.
     append_cli_section(lines, dialog, accent, filtered_clis, layout.cli, theme);
-    append_identity_section(lines, dialog, accent, layout.identity, theme);
     append_yolo_section(lines, dialog, accent, layout.yolo, theme);
     append_sandbox_section(lines, dialog, accent, layout.sandbox, theme);
     append_directory_section(
@@ -182,7 +180,7 @@ fn append_target_section(
     lines.push(Line::from(""));
 }
 
-fn append_cli_section(
+pub(super) fn append_cli_section(
     lines: &mut Vec<Line<'static>>,
     dialog: &NewAgentDialog,
     accent: Color,
@@ -217,7 +215,7 @@ fn append_cli_section(
     lines.push(Line::from(""));
 }
 
-fn append_cli_picker_rows(
+pub(super) fn append_cli_picker_rows(
     lines: &mut Vec<Line<'static>>,
     dialog: &NewAgentDialog,
     accent: Color,
@@ -354,107 +352,6 @@ fn append_model_picker_rows(
     if total > MODEL_PICKER_VISIBLE {
         lines.push(Line::from(Span::styled(
             format!("    … {total} models  ↑↓ scroll  Enter accept  Esc close"),
-            Style::default().fg(theme.dim_text),
-        )));
-    }
-}
-
-/// Rows for the CLI's own session list (`session_list_cmd`), shown on the
-/// Mode step's Resume branch.
-pub(super) fn append_session_picker_rows(
-    lines: &mut Vec<Line<'static>>,
-    dialog: &NewAgentDialog,
-    theme: &Theme,
-) {
-    if !dialog.session_picker_open {
-        return;
-    }
-
-    let total = dialog.session_entries.len();
-    let window = PickerWindow::new(dialog.session_picker_idx, total, SESSION_PICKER_VISIBLE);
-
-    if total == 0 {
-        lines.push(Line::from(Span::styled(
-            "    (no sessions found)",
-            Style::default().fg(theme.dim_text),
-        )));
-        return;
-    }
-
-    for (i, (id, label)) in dialog
-        .session_entries
-        .iter()
-        .enumerate()
-        .skip(window.scroll)
-        .take(SESSION_PICKER_VISIBLE)
-    {
-        let is_selected = i == dialog.session_picker_idx;
-        let style = picker_item_style(Color::Cyan, is_selected);
-        lines.push(Line::from(vec![
-            Span::styled(
-                format!("    {} ", if is_selected { "›" } else { " " }),
-                style,
-            ),
-            Span::styled(truncate_str(id, 18), style),
-            Span::styled(
-                format!("  {}", truncate_str(label, 36)),
-                picker_detail_style(is_selected, style, theme),
-            ),
-        ]));
-    }
-
-    if total > SESSION_PICKER_VISIBLE {
-        lines.push(Line::from(Span::styled(
-            format!("    … {total} sessions  ↑↓ scroll  Enter accept  Esc close"),
-            Style::default().fg(theme.dim_text),
-        )));
-    }
-}
-
-/// Rows for the canopy-native session-resume picker (C12): each row shows
-/// name, harness and last-active, most-recent-first (FR 2, 3). Reused by the
-/// Mode step (CT34), which now owns the list.
-pub(super) fn append_session_resume_picker_rows(
-    lines: &mut Vec<Line<'static>>,
-    dialog: &NewAgentDialog,
-    theme: &Theme,
-) {
-    let Some(picker) = &dialog.session_resume_picker else {
-        return;
-    };
-
-    let total = picker.sessions.len();
-    let window = PickerWindow::new(picker.index, total, SESSION_RESUME_PICKER_VISIBLE);
-
-    for (i, session) in picker
-        .sessions
-        .iter()
-        .enumerate()
-        .skip(window.scroll)
-        .take(SESSION_RESUME_PICKER_VISIBLE)
-    {
-        let is_selected = i == picker.index;
-        let style = picker_item_style(Color::Cyan, is_selected);
-        lines.push(Line::from(vec![
-            Span::styled(
-                format!("    {} ", if is_selected { "›" } else { " " }),
-                style,
-            ),
-            Span::styled(truncate_str(&session.name, 22), style),
-            Span::styled(
-                format!("  {}", truncate_str(&session.cli, 12)),
-                picker_detail_style(is_selected, style, theme),
-            ),
-            Span::styled(
-                format!("  {}", truncate_str(&session.last_active, 20)),
-                picker_detail_style(is_selected, style, theme),
-            ),
-        ]));
-    }
-
-    if total > SESSION_RESUME_PICKER_VISIBLE {
-        lines.push(Line::from(Span::styled(
-            format!("    … {total} sessions  ↑↓ scroll  Enter resume  Esc cancel"),
             Style::default().fg(theme.dim_text),
         )));
     }

@@ -1,29 +1,5 @@
 use super::*;
 
-/// Action to take after handling a spec execution outcome.
-/// Used by `run_graph_dispatch` to reduce nesting and duplication.
-pub(crate) enum SpecOutcomeAction {
-    Continue,
-    Pause, // return Ok(()) from the dispatch
-}
-/// Immutable inputs shared by every dispatch helper.
-pub(crate) struct DispatchCtx<'a> {
-    pub(crate) lp: &'a Graph,
-    pub(crate) graph_id: &'a str,
-    pub(crate) workdir: &'a str,
-    pub(crate) is_resume: bool,
-    /// When set, the first spec this run executes starts at this node
-    /// instead of at Start.
-    pub(crate) directed: Option<&'a DirectedStart>,
-    pub(crate) claimed_at: chrono::DateTime<chrono::Utc>,
-}
-/// Whether a dispatch helper wants the main loop to keep going or stop.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum DispatchFlow {
-    Continue,
-    Stop,
-}
-
 impl GraphEngine {
     /// Core of [`Self::run_graph`], plus the one bit `run_graph`'s public
     /// signature can't carry: whether this call is *resuming* an
@@ -45,15 +21,22 @@ impl GraphEngine {
         &self,
         outcome: SpecExecutionOutcome,
         spec: &GraphSpec,
-        lp: &Graph,
-        graph_id: &str,
-        claimed_at: chrono::DateTime<chrono::Utc>,
+        ctx: &DispatchCtx<'_>,
         completed_specs: &mut Vec<(String, String)>,
     ) -> Result<SpecOutcomeAction> {
         match outcome {
-            SpecExecutionOutcome::Completed { summary } => {
+            SpecExecutionOutcome::Completed { summary, .. } => {
                 completed_specs.push((spec.name.clone(), summary));
-                self.fire_on_spec_completed_hooks(lp, spec).await;
+                self.fire_on_spec_completed_hooks(ctx.lp, spec).await;
+                Ok(SpecOutcomeAction::Continue)
+            }
+            // FR5: an idle tick run's check found nothing to do. The spec row is
+            // already `completed` and no failure was recorded, so this is a
+            // normal completion for the loop; the dispatch records
+            // `outcome: idle` at finish.
+            SpecExecutionOutcome::Idle { summary } => {
+                completed_specs.push((spec.name.clone(), summary));
+                self.fire_on_spec_completed_hooks(ctx.lp, spec).await;
                 Ok(SpecOutcomeAction::Continue)
             }
             SpecExecutionOutcome::Paused | SpecExecutionOutcome::Superseded => {
@@ -61,19 +44,33 @@ impl GraphEngine {
             }
             SpecExecutionOutcome::Failed(summary) => {
                 self.fail_graph(
-                    graph_id,
-                    Some(claimed_at),
-                    Some(&spec.name),
-                    Some(&spec.id),
-                    &summary,
-                    &[],
+                    ctx.graph_id,
+                    GraphFailure {
+                        dispatch_started_at: Some(ctx.claimed_at),
+                        spec_name: Some(&spec.name),
+                        spec_id: Some(&spec.id),
+                        summary: &summary,
+                        completed_specs: &[],
+                        daemon_trigger: ctx.daemon_trigger,
+                    },
                 )
                 .await?;
                 Ok(SpecOutcomeAction::Pause) // returns early anyway
             }
+            // FEAT-98: the approval gate already moved the graph to
+            // `awaiting_approval` and notified the operator. Ending the
+            // dispatch here — before `finish_dispatch` — is the clean
+            // exit: no `Completed`/`Failed`/`Paused` transition, no
+            // sandbox teardown, no running task held.
+            SpecExecutionOutcome::AwaitingApproval => Ok(SpecOutcomeAction::Pause),
             SpecExecutionOutcome::Blocked(blocker) => {
-                self.block_graph(graph_id, Some(claimed_at), &blocker)
-                    .await?;
+                self.block_graph(
+                    ctx.graph_id,
+                    Some(ctx.claimed_at),
+                    &blocker,
+                    ctx.daemon_trigger,
+                )
+                .await?;
                 Ok(SpecOutcomeAction::Pause) // returns early anyway
             }
         }
@@ -104,6 +101,10 @@ impl GraphEngine {
         idea: Option<String>,
         sandbox: Option<Sandbox>,
     ) -> Result<()> {
+        #[cfg(test)]
+        if let Some(panic_at_dispatch) = self.panic_at_dispatch {
+            panic_at_dispatch();
+        }
         let is_resume = mode.is_resume;
         let directed = mode.directed.as_ref();
         let Some(lp) = self.db.get_graph(&graph_id)? else {
@@ -114,6 +115,13 @@ impl GraphEngine {
         // the placeholder is (re)created, so both see the stored idea exactly
         // as they would an explicit one.
         let idea = self.effective_idea(&lp, idea, is_resume || directed.is_some())?;
+        // FR3: a spec-less cron graph with a `trigger_prompt` is runnable with
+        // no idea at all — the prompt is its idea. A graph with real bound
+        // specs keeps its own specs and the prompt is ignored.
+        let idea = match idea {
+            Some(idea) => Some(idea),
+            None => self.trigger_prompt_idea(&lp)?,
+        };
         if let Some(message) =
             self.empty_launch_check(&graph_id, queue_id.as_deref(), idea.as_deref())?
         {
@@ -148,26 +156,15 @@ impl GraphEngine {
             is_resume,
             directed,
             claimed_at,
+            idle_run: mode.tick,
+            run_activity: RunActivity::default(),
+            daemon_trigger: mode.daemon_trigger,
+            watch_fire: mode.watch_fire.clone(),
         };
         match &queue_id {
             Some(queue_id) => {
-                self.warn_stale_running_queue_members(&graph_id, queue_id)?;
-                // Members still `running` at dispatch start — besides the
-                // directed spec — are strays of a stale or inherited state.
-                // The directed resume resets them to `Pending` and defers
-                // them: the pick loop below leaves them for a later
-                // dispatch instead of running them right after the directed
-                // spec.
-                let stray_specs = self.stray_running_member_ids(&ctx, queue_id)?;
                 if self
-                    .run_resumed_queue_spec(&ctx, queue_id, &mut completed_specs, &stray_specs)
-                    .await?
-                    == DispatchFlow::Stop
-                {
-                    return Ok(());
-                }
-                if self
-                    .run_queue_pick_loop(&ctx, queue_id, &mut completed_specs, &stray_specs)
+                    .run_queue_dispatch(&ctx, &graph_id, queue_id, &mut completed_specs)
                     .await?
                     == DispatchFlow::Stop
                 {
@@ -175,22 +172,12 @@ impl GraphEngine {
                 }
             }
             None => {
-                // FR4: a resumed (or directed) run of an IDEA graph keeps the
-                // failed idea placeholder — its spec id and node runs carry
-                // `{{previous_feedback}}`. Scoped to idea graphs so a stale
-                // blank bookkeeping row on a spec-driven graph keeps being
-                // purged exactly as before (FR5); a fresh, undirected launch
-                // always purges a prior attempt's terminal row.
-                let keep_idea_placeholder =
-                    (ctx.directed.is_some() || ctx.is_resume) && self.is_idea_graph(&lp)?;
-                if !keep_idea_placeholder {
-                    self.purge_terminal_placeholder_specs(&graph_id)?;
-                }
-                self.ensure_placeholder_spec(&ctx, &graph_id, idea).await?;
-                if self.run_bound_spec_loop(&ctx, &mut completed_specs).await? == DispatchFlow::Stop
-                {
-                    return Ok(());
-                }
+                crate::graph_engine::spec_review::bail_if_unqueued_specs_unapproved(
+                    &self.db, &graph_id,
+                )?;
+                self.run_unqueued_dispatch(&ctx, &graph_id, idea, sandbox, &mut completed_specs)
+                    .await?;
+                return Ok(());
             }
         }
         if self.warn_incomplete_queue_members(&graph_id, queue_id.as_deref())? {
@@ -202,9 +189,58 @@ impl GraphEngine {
         {
             return Ok(());
         }
-        self.finish_dispatch(&ctx, queue_id.as_deref(), sandbox, &completed_specs)
-            .await?;
+        self.finish_dispatch(
+            &ctx,
+            queue_id.as_deref(),
+            sandbox,
+            &completed_specs,
+            false,
+            false,
+        )
+        .await?;
         Ok(())
+    }
+
+    async fn run_unqueued_dispatch(
+        &self,
+        ctx: &DispatchCtx<'_>,
+        graph_id: &str,
+        idea: Option<String>,
+        sandbox: Option<Sandbox>,
+        completed_specs: &mut Vec<(String, String)>,
+    ) -> Result<()> {
+        // FR4: a resumed (or directed) run of an IDEA graph keeps the
+        // failed idea placeholder — its spec id and node runs carry
+        // `{{previous_feedback}}`. Scoped to idea graphs so a stale
+        // blank bookkeeping row on a spec-driven graph keeps being
+        // purged exactly as before (FR5); a fresh, undirected launch
+        // always purges a prior attempt's terminal row.
+        let keep_idea_placeholder = (ctx.directed.is_some()
+            || ctx.is_resume
+            || self.db.running_graph_idea(graph_id)?.is_some())
+            && self.is_idea_graph(ctx.lp)?;
+        if !keep_idea_placeholder {
+            self.purge_terminal_placeholder_specs(graph_id)?;
+        }
+        if is_idea_queue_dispatch(self, graph_id, idea.as_deref())? {
+            return self
+                .run_unqueued_idea_dispatch(ctx, graph_id, idea, sandbox, completed_specs)
+                .await;
+        }
+        self.ensure_placeholder_spec(ctx, graph_id, idea).await?;
+        let bound = self.run_bound_spec_loop(ctx, completed_specs).await?;
+        if bound.flow == DispatchFlow::Stop {
+            return Ok(());
+        }
+        self.finish_dispatch(
+            ctx,
+            None,
+            sandbox,
+            completed_specs,
+            bound.idle,
+            bound.agent_ran,
+        )
+        .await
     }
 
     pub(crate) fn announce_dispatch_start(
@@ -249,25 +285,36 @@ impl GraphEngine {
         Ok(())
     }
 
-    pub(crate) fn warn_stale_running_queue_members(
+    /// The queue-driven half of [`Self::run_graph_dispatch`]: the stale
+    /// still-`running` member warnings, the resumed spec, and the pick loop.
+    /// Returns `Stop` when the dispatch must end here.
+    async fn run_queue_dispatch(
         &self,
+        ctx: &DispatchCtx<'_>,
         graph_id: &str,
         queue_id: &str,
-    ) -> Result<()> {
-        for spec_id in self
-            .db
-            .queue_stale_running_members(queue_id, crate::system::boot_id().as_deref())?
-        {
-            tracing::warn!(
-                "Graph '{}' queue run against '{}': member spec '{}' is 'running' with no \
-                 live node run in this daemon's lifetime; leaving it as-is. Reset it via \
-                 graph_control reset to resume if it's genuinely stuck.",
-                graph_id,
-                queue_id,
-                spec_id
-            );
+        completed_specs: &mut Vec<(String, String)>,
+    ) -> Result<DispatchFlow> {
+        if ctx.lp.spec_review_mode != GraphSpecReviewMode::Disabled {
+            crate::graph_engine::spec_review::warn_queue_dispatch_review_gates(
+                &self.db, graph_id, queue_id,
+            )?;
         }
-        Ok(())
+        // Members still `running` at dispatch start — besides the
+        // directed spec — are strays of a stale or inherited state.
+        // The directed resume resets them to `Pending` and defers
+        // them: the pick loop below leaves them for a later
+        // dispatch instead of running them right after the directed
+        // spec.
+        let stray_specs = self.stray_running_member_ids(ctx, queue_id)?;
+        let resumed = self
+            .run_resumed_queue_spec(ctx, queue_id, completed_specs, &stray_specs)
+            .await?;
+        if resumed == DispatchFlow::Stop {
+            return Ok(DispatchFlow::Stop);
+        }
+        self.run_queue_pick_loop(ctx, queue_id, completed_specs, &stray_specs)
+            .await
     }
 
     pub(crate) async fn run_resumed_queue_spec(
@@ -299,25 +346,9 @@ impl GraphEngine {
         let Some(spec) = self.db.get_graph_spec(&spec_id)? else {
             return Ok(DispatchFlow::Continue);
         };
-        let outcome = self
-            .run_spec(
-                ctx.lp,
-                &spec,
-                ctx.workdir,
-                ctx.is_resume,
-                Some(queue_id),
-                ctx.directed.filter(|d| d.spec_id == spec.id),
-            )
-            .await?;
+        let outcome = self.run_spec(ctx, &spec, Some(queue_id)).await?;
         let action = self
-            .handle_spec_outcome(
-                outcome,
-                &spec,
-                ctx.lp,
-                ctx.graph_id,
-                ctx.claimed_at,
-                completed_specs,
-            )
+            .handle_spec_outcome(outcome, &spec, ctx, completed_specs)
             .await?;
         match action {
             SpecOutcomeAction::Continue => Ok(DispatchFlow::Continue),
@@ -391,7 +422,12 @@ impl GraphEngine {
             if self.is_paused(ctx.graph_id)? {
                 return Ok(DispatchFlow::Stop);
             }
-            let Some(spec_id) = self.db.queue_next_pending_spec_id(queue_id)? else {
+            let Some(spec_id) = (if ctx.lp.spec_review_mode == GraphSpecReviewMode::Disabled {
+                self.db
+                    .queue_next_pending_spec_id_without_review_gate(queue_id)?
+            } else {
+                self.db.queue_next_pending_spec_id(queue_id)?
+            }) else {
                 break;
             };
             if deferred.contains(&spec_id) {
@@ -447,25 +483,9 @@ impl GraphEngine {
             if !directed_here && self.refuse_dirty_queue_advance(ctx, &spec).await? {
                 return Ok(DispatchFlow::Stop);
             }
-            let outcome = self
-                .run_spec(
-                    ctx.lp,
-                    &spec,
-                    ctx.workdir,
-                    ctx.is_resume,
-                    Some(queue_id),
-                    ctx.directed.filter(|d| d.spec_id == spec.id),
-                )
-                .await?;
+            let outcome = self.run_spec(ctx, &spec, Some(queue_id)).await?;
             let action = self
-                .handle_spec_outcome(
-                    outcome,
-                    &spec,
-                    ctx.lp,
-                    ctx.graph_id,
-                    ctx.claimed_at,
-                    completed_specs,
-                )
+                .handle_spec_outcome(outcome, &spec, ctx, completed_specs)
                 .await?;
             match action {
                 SpecOutcomeAction::Continue => continue,
@@ -503,8 +523,13 @@ impl GraphEngine {
         }
         let blocker =
             super::launch_check::dirty_advance_blocker(&spec.name, &notice.message, &notice.paths);
-        self.block_graph(ctx.graph_id, Some(ctx.claimed_at), &blocker)
-            .await?;
+        self.block_graph(
+            ctx.graph_id,
+            Some(ctx.claimed_at),
+            &blocker,
+            ctx.daemon_trigger,
+        )
+        .await?;
         Ok(true)
     }
 
@@ -547,14 +572,34 @@ impl GraphEngine {
         }
         let Some(idea_text) = idea.as_ref() else {
             let message = self.empty_spec_set_message(ctx.lp, None)?;
-            self.fail_graph(graph_id, Some(ctx.claimed_at), None, None, &message, &[])
-                .await?;
+            self.fail_graph(
+                graph_id,
+                GraphFailure {
+                    dispatch_started_at: Some(ctx.claimed_at),
+                    spec_name: None,
+                    spec_id: None,
+                    summary: &message,
+                    completed_specs: &[],
+                    daemon_trigger: ctx.daemon_trigger,
+                },
+            )
+            .await?;
             return Err(EmptySpecSetError(message).into());
         };
         if idea_text.trim().is_empty() {
             let message = self.empty_spec_set_message(ctx.lp, None)?;
-            self.fail_graph(graph_id, Some(ctx.claimed_at), None, None, &message, &[])
-                .await?;
+            self.fail_graph(
+                graph_id,
+                GraphFailure {
+                    dispatch_started_at: Some(ctx.claimed_at),
+                    spec_name: None,
+                    spec_id: None,
+                    summary: &message,
+                    completed_specs: &[],
+                    daemon_trigger: ctx.daemon_trigger,
+                },
+            )
+            .await?;
             return Err(EmptySpecSetError(message).into());
         }
         let mut placeholder = no_spec_placeholder(graph_id);
@@ -563,76 +608,13 @@ impl GraphEngine {
         Ok(())
     }
 
-    /// FR1/FR2: run the graph's bound specs to completion, deciding the next
-    /// one from a **live** read of the graph at every advance — never from a
-    /// list captured when the run started. A spec bound with `graph_edit`
-    /// while the run is in flight is therefore seen by the very next advance:
-    /// at its own position when it comes after the spec that just ran, and
-    /// right after it when it was bound at a lower position (the scan restarts
-    /// at position 0 and skips the finished ones). The 2026-10-26 loss — a
-    /// spec bound at position 6 while spec 4 ran, left `pending` forever as the
-    /// graph reported `Completed (5/6 specs).` — is exactly what the fresh read
-    /// rules out.
-    pub(crate) async fn run_bound_spec_loop(
-        &self,
-        ctx: &DispatchCtx<'_>,
-        completed_specs: &mut Vec<(String, String)>,
-    ) -> Result<DispatchFlow> {
-        // A directed run makes its target spec the FIRST spec it executes —
-        // bound specs before it are skipped, and every spec after it runs
-        // normally from Start.
-        let mut reached_directed = ctx.directed.is_none();
-        // Specs this dispatch has already dealt with: the live read shows a
-        // finished spec again on every later advance, and re-announcing it (or
-        // re-running it) on each one would flood the log and loop forever.
-        let mut settled: Vec<String> = Vec::new();
-        loop {
-            if self.is_paused(ctx.graph_id)? {
-                return Ok(DispatchFlow::Stop);
-            }
-            let specs = self.db.list_graph_specs(ctx.graph_id)?;
-            let Some(spec) =
-                self.pick_next_bound_spec(ctx, &specs, &mut reached_directed, &mut settled)?
-            else {
-                break;
-            };
-            let directed_for_spec = ctx.directed.filter(|d| d.spec_id == spec.id);
-            settled.push(spec.id.clone());
-            let outcome = self
-                .run_spec(
-                    ctx.lp,
-                    &spec,
-                    ctx.workdir,
-                    ctx.is_resume,
-                    None,
-                    directed_for_spec,
-                )
-                .await?;
-            let action = self
-                .handle_spec_outcome(
-                    outcome,
-                    &spec,
-                    ctx.lp,
-                    ctx.graph_id,
-                    ctx.claimed_at,
-                    completed_specs,
-                )
-                .await?;
-            match action {
-                SpecOutcomeAction::Continue => continue,
-                SpecOutcomeAction::Pause => return Ok(DispatchFlow::Stop),
-            }
-        }
-        Ok(DispatchFlow::Continue)
-    }
-
     /// FR1/FR2: the next spec to run out of a live read of the graph's bound
     /// specs (position order) — the first one this dispatch has not settled
     /// yet, skipping specs that are already terminal (announced once). A
     /// directed run first deals with every spec before its target
     /// ([`Self::skip_bound_spec_before_directed`]), so the target is the first
     /// thing that runs — whatever its own status, unlike every other spec.
-    fn pick_next_bound_spec(
+    pub(crate) fn pick_next_bound_spec(
         &self,
         ctx: &DispatchCtx<'_>,
         specs: &[GraphSpec],
@@ -788,5 +770,29 @@ impl GraphEngine {
                 Ok(message)
             }
         }
+    }
+}
+
+impl GraphEngine {
+    /// Watch-fire start: like [`Self::start_background_with_trigger`] with a
+    /// watch trigger, plus the triggering path/event and the watch graph's
+    /// `trigger_prompt` as the run's idea (a spec-less graph cannot launch
+    /// on an empty idea). Migrated watch agents render `{{FILE_PATH}}` and
+    /// `{{EVENT_TYPE}}` and the watch block from this context. Lives here
+    /// rather than in `lifecycle.rs` so that file stays under the 800-line
+    /// gate.
+    pub fn start_background_watch_fire(
+        self: Arc<Self>,
+        graph_id: String,
+        idea: Option<String>,
+        file_path: String,
+        event_type: String,
+    ) {
+        let mut mode = DispatchMode::fresh().with_daemon_trigger(GraphRunTrigger::Watch);
+        mode.watch_fire = Some(WatchFireCtx {
+            file_path,
+            event_type,
+        });
+        self.spawn_dispatch(graph_id, None, None, idea, None, mode);
     }
 }

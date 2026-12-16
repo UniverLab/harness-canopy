@@ -5,12 +5,10 @@ use crate::domain::models::{Agent, Cli, Trigger};
 use crate::tui::app::types::App;
 use chrono::Utc;
 use std::sync::Arc;
-use tempfile::{tempdir, NamedTempFile};
+use tempfile::tempdir;
 
 fn test_db() -> Arc<Database> {
-    let tmp = NamedTempFile::new().expect("create temp file");
-    let path = tmp.path().to_path_buf();
-    std::mem::forget(tmp);
+    let path = crate::test_support::temp_db_path();
     Arc::new(Database::new(&path).expect("create test db"))
 }
 
@@ -57,6 +55,7 @@ fn app_with_agents() -> App {
 
 fn graph_with_status(status: crate::domain::graphs::GraphStatus) -> crate::domain::graphs::Graph {
     crate::domain::graphs::Graph {
+        trigger_prompt: None,
         archived: false,
         paused_by_reconciliation: false,
         allow_dirty_start: false,
@@ -76,6 +75,10 @@ fn graph_with_status(status: crate::domain::graphs::GraphStatus) -> crate::domai
         active_run_queue_id: None,
         hooks: std::collections::BTreeMap::new(),
         require_spec_type: false,
+        spec_review_mode: Default::default(),
+        enabled: true,
+        enable_at: None,
+        expires_at: None,
     }
 }
 
@@ -104,6 +107,7 @@ fn running_live_state() -> crate::tui::app::graph_live_state::GraphLiveState {
         watch_path: None,
         autorun_at: None,
         pause_waiting_for: Vec::new(),
+        pending_approval: None,
         spec_queue: Vec::new(),
         done_count: 0,
         total_count: 0,
@@ -158,6 +162,7 @@ fn app_with_open_tail() -> App {
         stderr_lines: Vec::new(),
         status: Some(crate::domain::graphs::GraphRunStatus::Running),
         timed_out: false,
+        read_only_paths: None,
         started_at: Some(chrono::Utc::now()),
         scroll: 0,
         member_pos: None,
@@ -178,6 +183,7 @@ fn app_with_open_tail() -> App {
 /// runs to resolve (the temp DB the test App holds is otherwise empty).
 fn seed_live_graph(db: &Database, node_ids: &[&str]) {
     db.insert_graph(&crate::domain::graphs::Graph {
+        trigger_prompt: None,
         archived: false,
         paused_by_reconciliation: false,
         allow_dirty_start: false,
@@ -197,9 +203,14 @@ fn seed_live_graph(db: &Database, node_ids: &[&str]) {
         active_run_queue_id: None,
         hooks: std::collections::BTreeMap::new(),
         require_spec_type: false,
+        spec_review_mode: Default::default(),
+        enabled: true,
+        enable_at: None,
+        expires_at: None,
     })
     .unwrap();
     db.insert_graph_spec(&crate::domain::graphs::GraphSpec {
+        intent: None,
         id: "s1".to_string(),
         graph_id: Some("lp1".to_string()),
         name: "Spec".to_string(),
@@ -221,6 +232,9 @@ fn seed_live_graph(db: &Database, node_ids: &[&str]) {
         spec_code: None,
         spec_scope: None,
         spec_type: None,
+        review_state: crate::domain::graphs::SpecReviewState::Approved,
+        review_findings: None,
+        created_by_session: None,
     })
     .unwrap();
     for (i, id) in node_ids.iter().enumerate() {
@@ -271,6 +285,7 @@ fn insert_live_run(
 /// reassemble a live state whose effective nodes still contain the graph.
 fn seed_completed_graph_with_nodes(db: &Database) {
     db.insert_graph(&crate::domain::graphs::Graph {
+        trigger_prompt: None,
         archived: false,
         paused_by_reconciliation: false,
         allow_dirty_start: false,
@@ -290,9 +305,14 @@ fn seed_completed_graph_with_nodes(db: &Database) {
         active_run_queue_id: None,
         hooks: std::collections::BTreeMap::new(),
         require_spec_type: false,
+        spec_review_mode: Default::default(),
+        enabled: true,
+        enable_at: None,
+        expires_at: None,
     })
     .unwrap();
     db.insert_graph_spec(&crate::domain::graphs::GraphSpec {
+        intent: None,
         id: "s1".to_string(),
         graph_id: Some("lp1".to_string()),
         name: "Spec".to_string(),
@@ -314,6 +334,9 @@ fn seed_completed_graph_with_nodes(db: &Database) {
         spec_code: None,
         spec_scope: None,
         spec_type: None,
+        review_state: crate::domain::graphs::SpecReviewState::Approved,
+        review_findings: None,
+        created_by_session: None,
     })
     .unwrap();
     for (position, id) in ["n1", "n2"].iter().enumerate() {
@@ -370,7 +393,6 @@ fn spawn_cat_agent(name: &str) -> crate::tui::agent::InteractiveAgent {
         Some(name),
         None,
         &[],
-        None,
         None,
         None,
         None,

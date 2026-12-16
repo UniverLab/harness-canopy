@@ -463,6 +463,7 @@ mod tests {
 
     fn test_graph() -> Graph {
         Graph {
+            trigger_prompt: None,
             id: "g1".to_string(),
             name: "Graph".to_string(),
             description: None,
@@ -482,6 +483,10 @@ mod tests {
             infra_node_id: None,
             allow_dirty_start: false,
             require_spec_type: false,
+            spec_review_mode: Default::default(),
+            enabled: true,
+            enable_at: None,
+            expires_at: None,
         }
     }
 
@@ -502,6 +507,7 @@ mod tests {
 
             crew: None,
             spec_ids: None,
+            raw: None,
         }
     }
 

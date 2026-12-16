@@ -4,10 +4,14 @@ use clap::Subcommand;
 
 use crate::application::ports::{AgentRepository, StateRepository};
 use crate::daemon::daemon_start::{restart_daemon_live, start_daemon_live, StartIntent};
+use crate::daemon::log_source::{self, LogSource};
+use crate::daemon::port_holder::{
+    holder_command, holder_message, port_in_use, start_decision, StartDecision,
+};
 use crate::daemon::process::{
-    diagnose_daemon, is_process_running, kill_port_occupant, orphan_needs_kill, print_last_n_lines,
-    read_pid, remove_pid_file, resolve_port_pid, send_signal, service_manager_facts,
-    service_manager_stop, service_unit_installed, should_stop_via_manager, DaemonState,
+    diagnose_daemon, is_process_running, read_pid, remove_pid_file, resolve_port_pid, send_signal,
+    service_manager_facts, service_manager_stop, service_unit_installed, should_stop_via_manager,
+    CommandRunner, DaemonState, RealRunner,
 };
 
 #[cfg(target_os = "linux")]
@@ -30,7 +34,8 @@ pub(crate) enum DaemonAction {
     Status,
     /// Restart the daemon (stop then start).
     Restart,
-    /// Print the last 50 lines of daemon logs.
+    /// Print the last 50 lines of the running daemon's own log (the systemd
+    /// journal under the unit, the log file otherwise).
     Logs,
     /// Install the daemon as a system service.
     InstallService,
@@ -51,7 +56,7 @@ pub(crate) async fn handle_daemon_action(
         DaemonAction::Start => handle_start(&data_dir, port_override).await,
         DaemonAction::Stop => handle_stop(&data_dir).await,
         DaemonAction::Status => handle_status(&data_dir),
-        DaemonAction::Restart => handle_restart(port_override).await,
+        DaemonAction::Restart => handle_restart(&data_dir, port_override).await,
         DaemonAction::Logs => handle_logs(&data_dir),
         DaemonAction::InstallService => handle_install_service(port_override),
         DaemonAction::UninstallService => handle_uninstall_service(),
@@ -80,12 +85,32 @@ pub(crate) fn configured_port(data_dir: &std::path::Path) -> u16 {
 }
 
 async fn handle_start(data_dir: &std::path::Path, port_override: Option<u16>) -> Result<()> {
-    if let Some(pid) = read_pid(data_dir) {
-        if is_process_running(pid) {
-            println!("Daemon is already running (PID: {pid})");
-            return Ok(());
-        }
+    // A damaged database fails here, before any pid-file handling, spawn or
+    // service-manager call, with the backup and the restore command named.
+    // Read-only: the damaged file is never touched.
+    let db_path = database_path(data_dir);
+    if let Some(error) = super::db_recovery::probe_database(&db_path) {
+        return Err(anyhow::anyhow!(super::db_recovery::damage_message(
+            &db_path,
+            &error,
+            &super::health_routine::backup_path(data_dir),
+        )));
+    }
+    // Believe the pid file only when its pid is alive AND holds the port —
+    // a reused pid satisfies the first half and must not stop here.
+    let belief_port = port_override.unwrap_or_else(|| configured_port(data_dir));
+    if let Some(pid) = super::pid_truth::pid_file_is_live(
+        data_dir,
+        belief_port,
+        &super::process::is_process_running,
+        &super::process::resolve_port_pid,
+    ) {
+        println!("Daemon is already running (PID: {pid})");
+        return Ok(());
+    }
+    if let Some(stale) = read_pid(data_dir) {
         remove_pid_file(data_dir);
+        println!("removed a stale pid file (pid {stale})");
     }
 
     let exe = std::env::current_exe()?;
@@ -93,13 +118,13 @@ async fn handle_start(data_dir: &std::path::Path, port_override: Option<u16>) ->
 
     // The PID-file check above can miss a daemon that's alive and well but
     // whose PID this invocation doesn't know about yet — e.g. a stale or
-    // missing PID file right after `canopy daemon install`. Killing
-    // whatever holds the port unconditionally and forking a fresh detached
-    // `canopy serve` on top of it is exactly how an untracked orphan that
-    // the unit can never supersede gets created: the fork wins the race for
-    // the port, and every subsequent restart of the managed unit fails to
-    // bind. If the current occupant is already the service manager's own
-    // process, leave it alone instead of replacing it.
+    // missing PID file right after `canopy daemon install`. Signalling
+    // whatever holds the port and forking a fresh detached `canopy serve`
+    // on top of it is exactly how an untracked orphan that the unit can
+    // never supersede used to get created (F-13 forbids it now): the fork
+    // wins the race for the port, and every subsequent restart of the
+    // managed unit fails to bind. If the current occupant is already the
+    // service manager's own process, leave it alone instead of replacing it.
     if let Some(manager) = service_manager_facts() {
         if let Some(pid) = resolve_port_pid(port) {
             if manager.pid == Some(pid) {
@@ -112,6 +137,29 @@ async fn handle_start(data_dir: &std::path::Path, port_override: Option<u16>) ->
         }
     }
 
+    // F-13: the port belongs to a process this daemon did not start — fail
+    // clearly naming the holder instead of signalling a stranger. The bind
+    // probe after `resolve_port_pid` also sees holders owned by other users,
+    // which the `/proc` scan silently skips. This runs before any install,
+    // reconcile or spawn side effect, and nothing is signalled here.
+    let occupant = resolve_port_pid(port);
+    let manager_pid = service_manager_facts().and_then(|m| m.pid);
+    if matches!(
+        start_decision(
+            occupant,
+            occupant.is_some() || port_in_use(port),
+            false,
+            manager_pid
+        ),
+        StartDecision::Refuse
+    ) {
+        return Err(anyhow::anyhow!(holder_message(
+            port,
+            occupant,
+            &holder_command
+        )));
+    }
+
     install_service_if_needed(&exe, port);
 
     // CB75 FR1: before the unit is asked to start, make sure its ExecStart
@@ -119,19 +167,6 @@ async fn handle_start(data_dir: &std::path::Path, port_override: Option<u16>) ->
     // left behind by a past `cargo install`) otherwise loops 203/EXEC and
     // the only symptom is a port that never opens.
     service_reconcile::reconcile_unit_binary_live(&exe, port);
-
-    // CB72 orphan rule (FR2): with a unit installed, clear the port only
-    // when the live occupant is provably NOT that unit's MainPID — a
-    // proven orphan blocking the unit from ever binding. Never fires
-    // without an installed unit, and never against the managed daemon;
-    // when nothing is listening there is nothing to kill.
-    if orphan_needs_kill(
-        service_unit_installed(),
-        service_manager_facts().and_then(|m| m.pid),
-        resolve_port_pid(port),
-    ) {
-        kill_port_occupant(port);
-    }
 
     // CB72: one shared start for every path — asks systemd/launchd to start
     // the installed unit (and waits for the port) when one exists; only
@@ -142,7 +177,10 @@ async fn handle_start(data_dir: &std::path::Path, port_override: Option<u16>) ->
     println!(
         "Daemon started on port {port} (managed by systemd/launchd when a unit is installed, detached otherwise)"
     );
-    println!("Logs: {}", data_dir.join("daemon.log").display());
+    println!(
+        "Logs: {}",
+        log_source::resolve_log_source_live(data_dir).hint()
+    );
     Ok(())
 }
 
@@ -154,6 +192,16 @@ fn install_service_if_needed(_exe: &std::path::Path, _port: u16) {
         }
         let home = dirs::home_dir().expect("No home directory");
         let service_path = home.join(".config/systemd/user/canopy.service");
+        // An old unit without `KillMode=mixed` gets migrated in place here,
+        // whether or not it still needs installing/enabling below.
+        if service_path.exists() {
+            if let Err(e) = service_install::ensure_kill_mode_mixed(&service_path) {
+                eprintln!("  ⚠ Could not migrate the service unit: {e}");
+            }
+            if let Err(e) = service_install::ensure_restart_limits(&service_path) {
+                eprintln!("  ⚠ Could not migrate the service unit: {e}");
+            }
+        }
         let needs_install = !service_path.exists() || !is_service_enabled();
         if !needs_install {
             return;
@@ -208,25 +256,35 @@ async fn handle_stop(data_dir: &std::path::Path) -> Result<()> {
         return Ok(());
     }
 
-    // Signal whichever PIDs are actually alive among the PID file and the
-    // port's real occupant — not just the PID file. An orphaned `canopy
-    // serve` that outlived its unit (or was never tracked by one) can hold
-    // the port with a stale, missing, or simply different PID file; without
-    // checking the port directly, `daemon stop` can never clear it and the
-    // only fix is hunting the PID down by hand.
-    let mut targets: Vec<u32> = Vec::new();
-    if let Some(pid) = read_pid(data_dir).filter(|&p| is_process_running(p)) {
-        targets.push(pid);
-    }
-    if let Some(pid) = resolve_port_pid(port).filter(|&p| is_process_running(p)) {
-        if !targets.contains(&pid) {
-            targets.push(pid);
-        }
-    }
+    // Signal the believed PID-file pid plus the port's real occupant. A
+    // stale pid file whose pid the OS reused for an unrelated program is
+    // never signalled — belief needs the port match, not just aliveness.
+    // An orphaned `canopy serve` that outlived its unit (or was never
+    // tracked by one) can hold the port with a stale, missing, or simply
+    // different PID file; without checking the port directly, `daemon stop`
+    // can never clear it and the only fix is hunting the PID down by hand.
+    let raw_pid = read_pid(data_dir);
+    let believed = super::pid_truth::pid_file_is_live(
+        data_dir,
+        port,
+        &super::process::is_process_running,
+        &super::process::resolve_port_pid,
+    );
+    let targets = super::pid_truth::stop_targets(
+        raw_pid,
+        believed,
+        resolve_port_pid(port),
+        &super::process::is_process_running,
+    );
 
     if targets.is_empty() {
-        println!("Daemon is not running");
-        remove_pid_file(data_dir);
+        if let Some(stale) = raw_pid {
+            remove_pid_file(data_dir);
+            println!("Daemon is not running (removed a stale pid file, pid {stale})");
+        } else {
+            println!("Daemon is not running");
+            remove_pid_file(data_dir);
+        }
         return Ok(());
     }
 
@@ -291,6 +349,11 @@ fn handle_status(data_dir: &std::path::Path) -> Result<()> {
             for line in d.describe() {
                 println!("  {line}");
             }
+            if raw_pid.is_some_and(is_process_running) && port_pid.is_none() {
+                println!(
+                    "Stale pid file: nothing listens on port {port}. Run: canopy daemon start (it removes the stale pid file) or canopy daemon stop."
+                );
+            }
             return Ok(());
         }
         DaemonState::Running { pid } => pid,
@@ -340,7 +403,7 @@ fn version_mismatch_warning(daemon: &str, cli: &str) -> Option<String> {
     ))
 }
 
-async fn handle_restart(port_override: Option<u16>) -> Result<()> {
+async fn handle_restart(data_dir: &std::path::Path, port_override: Option<u16>) -> Result<()> {
     let exe = std::env::current_exe()?;
     let port = crate::resolve_port(port_override);
 
@@ -351,25 +414,29 @@ async fn handle_restart(port_override: Option<u16>) -> Result<()> {
     // re-rendered and reloaded before a restart can mean anything.
     service_reconcile::reconcile_unit_binary_live(&exe, port);
 
-    // CB72 orphan rule (FR2), in the same position `handle_start` uses it and
-    // *before* the unit is restarted: an orphan holding the port would
-    // otherwise survive `systemctl --user restart` — the new unit process
-    // cannot bind while the orphan holds the port, so the restart waits out
-    // its 10s and fails, and this kill (now unreachable) never runs.
-    // Never fires without an installed unit, and never against the managed
-    // daemon (occupant == MainPID).
-    if orphan_needs_kill(
-        service_unit_installed(),
-        service_manager_facts().and_then(|m| m.pid),
-        resolve_port_pid(port),
-    ) {
-        kill_port_occupant(port);
+    // F-13: with a unit installed, refuse to restart over a port occupant
+    // that is not the manager's MainPID, naming the holder instead of
+    // signalling a stranger. An unidentifiable (other-user) holder falls
+    // through here and reaches the stop-then-start fallback, where
+    // `handle_start`'s bind probe refuses it all the same.
+    if service_unit_installed() {
+        let occupant = resolve_port_pid(port);
+        let manager_pid = service_manager_facts().and_then(|m| m.pid);
+        if let Some(pid) = occupant {
+            if Some(pid) != manager_pid {
+                return Err(anyhow::anyhow!(holder_message(
+                    port,
+                    Some(pid),
+                    &holder_command
+                )));
+            }
+        }
     }
 
     // CB75 FR2: with an installed unit this is one daemon-reload + restart
     // and a wait for the port, not the stop-then-start pair below — a failed
     // unit never recovers from being stopped and started again.
-    if restart_daemon_live(port)? {
+    if restart_daemon_live(port, data_dir)? {
         println!("Daemon restarted on port {port} (managed by systemd/launchd)");
         return Ok(());
     }
@@ -382,13 +449,47 @@ async fn handle_restart(port_override: Option<u16>) -> Result<()> {
     Box::pin(handle_daemon_action(DaemonAction::Start, port_override)).await
 }
 
+/// `canopy daemon logs`: the last lines of the running daemon's own log.
+///
+/// The source is the same one the start path resolves (journal under the
+/// systemd unit, the file for launchd and detached spawns). A `daemon.log`
+/// that is not the daemon's log is noted with its last-modified time and
+/// never printed as current.
 fn handle_logs(data_dir: &std::path::Path) -> Result<()> {
-    let log_path = data_dir.join("daemon.log");
-    if !log_path.exists() {
-        println!("No daemon logs found at {}", log_path.display());
-        return Ok(());
+    let source = log_source::resolve_log_source_live(data_dir);
+    for line in rendered_logs(data_dir, &source, &RealRunner, log_source::LOG_LINES)? {
+        println!("{line}");
     }
-    print_last_n_lines(&log_path, 50)
+    Ok(())
+}
+
+/// The exact lines `canopy daemon logs` prints for `source`: the source
+/// label, the stale-file note (journal source only), then the tail. Separate
+/// from printing so the output is testable without capturing stdout.
+pub(crate) fn rendered_logs(
+    data_dir: &std::path::Path,
+    source: &LogSource,
+    runner: &dyn CommandRunner,
+    lines: usize,
+) -> Result<Vec<String>> {
+    let mut out = vec![format!("Source: {}", source.label())];
+    let stale_note = match source {
+        LogSource::Journal => {
+            log_source::stale_file_note(&data_dir.join(log_source::DAEMON_LOG_NAME))
+        }
+        LogSource::File(_) => None,
+    };
+    if let Some(note) = stale_note {
+        out.push(note);
+    }
+    if let LogSource::File(path) = source {
+        if !path.exists() {
+            out.push(format!("No daemon logs found at {}", path.display()));
+            return Ok(out);
+        }
+    }
+    out.extend(log_source::read_lines(source, runner, lines)?);
+    Ok(out)
 }
 
 fn handle_install_service(port_override: Option<u16>) -> Result<()> {
@@ -496,29 +597,42 @@ fn handle_uninstall_service() -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::cell::RefCell;
 
-    /// (c) FR2's `handle_start` kill rule, as the pure predicate the
-    /// sequence hinges on: unit installed + something holds the port +
-    /// that something is NOT the unit's MainPID → kill the orphan first,
-    /// then the shared start runs `systemctl --user start` (that second
-    /// half is asserted by the `Explicit` call in `daemon_start`'s
-    /// unit-start test). Every other combination must keep its hands off
-    /// the port — especially the no-unit case, which is the TUI/setup
-    /// (Auto) callers' guarantee that they can never kill.
-    #[test]
-    fn explicit_start_kills_orphan_then_starts_unit() {
-        // Proven orphan: unit installed, no live MainPID, orphan listens → kill.
-        assert!(orphan_needs_kill(true, None, Some(9)));
-        // Managed daemon holds its own port → never kill.
-        assert!(!orphan_needs_kill(true, Some(9), Some(9)));
-        // No unit installed → never kill (Auto callers can't reach a kill).
-        assert!(!orphan_needs_kill(false, None, Some(9)));
-        // Nothing holds the port → nothing to kill.
-        assert!(!orphan_needs_kill(true, None, None));
-        // Unit's MainPID alive but a *different* process holds the port →
-        // the listener is an orphan, kill it.
-        assert!(orphan_needs_kill(true, Some(7), Some(9)));
+    /// Fake journal: records argv, returns the configured stdout.
+    struct FakeJournal {
+        calls: RefCell<Vec<(String, Vec<String>)>>,
+        output: Option<String>,
     }
+
+    impl FakeJournal {
+        fn new(output: Option<String>) -> Self {
+            Self {
+                calls: RefCell::new(Vec::new()),
+                output,
+            }
+        }
+
+        fn calls(&self) -> Vec<(String, Vec<String>)> {
+            self.calls.borrow().clone()
+        }
+    }
+
+    impl CommandRunner for FakeJournal {
+        fn run(&self, _prog: &str, _args: &[&str]) -> bool {
+            false
+        }
+
+        fn run_capture(&self, prog: &str, args: &[&str]) -> Option<String> {
+            self.calls.borrow_mut().push((
+                prog.to_string(),
+                args.iter().map(|s| (*s).to_string()).collect(),
+            ));
+            self.output.clone()
+        }
+    }
+
+    const FIFTY: usize = 50;
 
     #[test]
     fn status_warns_only_when_the_daemon_version_differs() {
@@ -529,5 +643,96 @@ mod tests {
         assert!(warning.contains("3.1.0"), "{warning}");
         assert!(warning.contains("3.2.0"), "{warning}");
         assert!(warning.contains("canopy daemon restart"), "{warning}");
+    }
+
+    #[test]
+    fn logs_from_a_file_source_label_it_and_keep_fifty_lines() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("daemon.log");
+        let content: String = (1..=60).map(|n| format!("file line {n}\n")).collect();
+        std::fs::write(&path, content).unwrap();
+        let runner = FakeJournal::new(None);
+
+        let out =
+            rendered_logs(dir.path(), &LogSource::File(path.clone()), &runner, FIFTY).unwrap();
+
+        assert_eq!(out[0], format!("Source: file {}", path.display()));
+        assert_eq!(out.len(), 1 + FIFTY, "the source label plus 50 lines");
+        assert_eq!(out[1], "file line 11");
+        assert_eq!(out[FIFTY], "file line 60");
+        assert!(runner.calls().is_empty(), "a file read runs no command");
+    }
+
+    #[test]
+    fn logs_from_the_journal_note_the_stale_file_without_printing_it() {
+        let dir = tempfile::tempdir().unwrap();
+        let stale = dir.path().join("daemon.log");
+        std::fs::write(&stale, "STALE line from 2026-11-08\n").unwrap();
+        let runner = FakeJournal::new(Some(
+            "Dec 04 10:00:01 canopy[7]: INFO serving\nDec 04 10:00:02 canopy[7]: INFO ready\n"
+                .to_string(),
+        ));
+
+        let out = rendered_logs(dir.path(), &LogSource::Journal, &runner, FIFTY).unwrap();
+
+        assert!(
+            out[0].contains("systemd journal")
+                && out[0].contains("journalctl --user -u canopy.service"),
+            "the source label must name the journal: {}",
+            out[0]
+        );
+        let note = out
+            .iter()
+            .find(|line| line.contains("not the running daemon's log"))
+            .unwrap_or_else(|| panic!("no stale-file note in {out:?}"));
+        assert!(note.contains(&stale.display().to_string()), "{note}");
+        assert!(note.contains("last modified"), "{note}");
+        assert!(
+            !out.iter().any(|line| line.contains("STALE line")),
+            "the stale file's contents must never be printed as current: {out:?}"
+        );
+        assert_eq!(out.last().unwrap(), "Dec 04 10:00:02 canopy[7]: INFO ready");
+        assert_eq!(
+            runner.calls(),
+            vec![(
+                "journalctl".to_string(),
+                vec![
+                    "--user".to_string(),
+                    "-u".to_string(),
+                    "canopy.service".to_string(),
+                    "-n".to_string(),
+                    "50".to_string(),
+                    "--no-pager".to_string(),
+                ]
+            )]
+        );
+    }
+
+    #[test]
+    fn logs_from_the_journal_never_fall_back_to_the_stale_file() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(dir.path().join("daemon.log"), "STALE line\n").unwrap();
+        let runner = FakeJournal::new(None);
+        let err = rendered_logs(dir.path(), &LogSource::Journal, &runner, FIFTY)
+            .expect_err("an unreadable journal must be an error");
+        assert!(
+            err.to_string()
+                .contains("could not read the systemd journal"),
+            "{err}"
+        );
+    }
+
+    #[test]
+    fn logs_from_a_missing_file_say_where_they_looked() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("daemon.log");
+        let runner = FakeJournal::new(None);
+        let out =
+            rendered_logs(dir.path(), &LogSource::File(path.clone()), &runner, FIFTY).unwrap();
+        assert_eq!(out.len(), 2);
+        assert_eq!(
+            out[1],
+            format!("No daemon logs found at {}", path.display())
+        );
     }
 }

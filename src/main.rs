@@ -13,6 +13,9 @@ mod autoupdate;
 mod config;
 mod daemon;
 mod db;
+#[cfg(test)]
+#[path = "docs_first_graph_tests.rs"]
+mod docs_first_graph_tests;
 mod domain;
 mod dynamic_skills;
 mod executor;
@@ -25,7 +28,13 @@ mod sessions;
 mod setup_module;
 mod shared;
 mod skills_module;
+mod state_dir;
+#[cfg(test)]
+#[path = "state_dir_tests.rs"]
+mod state_dir_tests;
 mod system;
+#[cfg(test)]
+mod test_support;
 mod tui;
 mod watchers;
 
@@ -33,11 +42,13 @@ use anyhow::Result;
 use clap::{Parser, Subcommand};
 use daemon::agent_cli::{handle_agent_action, AgentAction};
 use daemon::bridge::run_bridge;
+use daemon::calendar_cli::{handle_calendar_action, CalendarAction};
 use daemon::clean_cli::handle_clean_action;
 use daemon::cli::{handle_daemon_action, DaemonAction};
 use daemon::crew_cli::{handle_crew_action, CrewAction};
 use daemon::doctor::run_doctor;
 use daemon::graph_cli::{handle_graph_action, GraphAction};
+use daemon::metrics_cli::{handle_metrics_action, MetricsAction};
 use daemon::missions_cli::handle_missions_action;
 use daemon::models_cli::{handle_models_action, ModelsAction};
 use daemon::mutex_cli::{handle_mutex_action, MutexAction};
@@ -88,6 +99,13 @@ enum Commands {
         /// Show the searched PATH for missing harnesses.
         #[arg(long)]
         verbose: bool,
+        /// Restore the verified backup over a damaged database, then verify
+        /// the restored file. Refuses while the daemon is running.
+        #[arg(long)]
+        restore: bool,
+        /// Restore from this file instead of the daily backup.
+        #[arg(long, value_name = "FILE", requires = "restore")]
+        from: Option<PathBuf>,
     },
     /// Run the MCP server over stdio transport.
     Stdio,
@@ -97,16 +115,44 @@ enum Commands {
         /// Useful for development and testing registry changes before publishing.
         #[arg(long = "local-registry", value_name = "PATH")]
         local_registry: Option<PathBuf>,
-        /// Overwrite local skill files that diverge from the sync source,
-        /// even if they were modified locally. Default: diverging files are
-        /// skipped with a WARN and left untouched.
+        /// Also remove legacy skill copies that were edited locally when
+        /// cleaning up copies earlier versions installed. Default: edited
+        /// copies are kept with a notice.
         #[arg(long = "force-skills")]
         force_skills: bool,
+        /// List every registry harness with its install status and dated
+        /// free-tier fact instead of running the interactive wizard.
+        #[arg(long = "list-harnesses")]
+        list_harnesses: bool,
+        /// With --list-harnesses, print JSON (keys: name, installed,
+        /// binary_path, free_tier, free_tier_checked_at, free_tier_source,
+        /// docs_url) instead of plain text rows.
+        #[arg(long)]
+        json: bool,
+        /// Install a missing harness using its vendor's official installer
+        /// after showing the exact command and obtaining consent.
+        #[arg(long, value_name = "PLATFORM")]
+        install: Option<String>,
+        /// With --install, skip the interactive [y/N] confirmation prompt
+        /// (still prints the exact command and source URL before running).
+        #[arg(long)]
+        yes: bool,
+        /// Run the vendor's login command for a harness in a local PTY.
+        #[arg(long, value_name = "PLATFORM")]
+        login: Option<String>,
+        /// Check authentication status for every installed harness.
+        #[arg(long = "check-logins")]
+        check_logins: bool,
     },
     /// Apply the platform registry to config.toml without the TUI.
     Registry {
         #[command(subcommand)]
         action: RegistryAction,
+    },
+    /// Manage interactive sessions.
+    Session {
+        #[command(subcommand)]
+        action: crate::daemon::session_cli::SessionAction,
     },
     /// Remove canopy and optionally delete all local data.
     Uninstall {
@@ -149,6 +195,13 @@ enum Commands {
         #[command(subcommand)]
         action: NodeAction,
     },
+    /// Read skills from the configured skills registry (list/get print to
+    /// stdout) and write the embedded `canopy` skill into every harness
+    /// skills directory (install).
+    Skill {
+        #[command(subcommand)]
+        action: Option<dynamic_skills::cli::SkillAction>,
+    },
     /// Inspect registered agents (read-only, served from the local database).
     Agent {
         #[command(subcommand)]
@@ -168,6 +221,11 @@ enum Commands {
     Crew {
         #[command(subcommand)]
         action: CrewAction,
+    },
+    /// Manage personal calendar events and per-project roadmap milestones.
+    Calendar {
+        #[command(subcommand)]
+        action: CalendarAction,
     },
     /// Inspect named mutexes nodes hold while they run.
     Mutex {
@@ -259,6 +317,11 @@ enum Commands {
         #[command(subcommand)]
         action: RemoteAction,
     },
+    /// Read host usage history (no daemon required).
+    Metrics {
+        #[command(subcommand)]
+        action: MetricsAction,
+    },
     /// Run a stdio sidecar proxy that injects canopy identity headers.
     Bridge {
         /// Agent session ID to bind this bridge process.
@@ -283,32 +346,43 @@ enum Commands {
 async fn main() -> Result<()> {
     let cli = Cli::parse();
     restore_default_sigpipe(&cli.command);
+    dispatch(cli).await
+}
 
+async fn dispatch(cli: Cli) -> Result<()> {
+    let port = cli.port;
     match cli.command {
-        Some(Commands::Daemon { action }) => handle_daemon_action(action, cli.port).await,
+        Some(Commands::Daemon { action }) => handle_daemon_action(action, port).await,
         Some(Commands::Update { check, yes }) => {
             let code = autoupdate::run_update(check, yes)?;
             std::process::exit(code);
         }
-        Some(Commands::Doctor { verbose }) => {
-            if verbose {
-                crate::daemon::doctor::run_doctor_verbose().await
-            } else {
-                run_doctor().await
-            }
-        }
+        Some(Commands::Doctor {
+            verbose,
+            restore,
+            from,
+        }) => handle_doctor(verbose, restore, from).await,
         Some(Commands::Stdio) => run_stdio_server().await,
-        Some(Commands::Serve) => run_http_server(cli.port).await,
+        Some(Commands::Serve) => run_http_server(port).await,
         Some(Commands::Setup {
             local_registry,
             force_skills,
-        }) => {
-            if let Some(path) = local_registry {
-                setup_module::registry_fetch::set_local_registry(path);
-            }
-            tokio::task::block_in_place(|| setup_module::run_setup(force_skills))?;
-            Ok(())
-        }
+            list_harnesses,
+            json,
+            install,
+            yes,
+            login,
+            check_logins,
+        }) => handle_setup_action(SetupActionArgs {
+            local_registry,
+            force_skills,
+            list_harnesses,
+            json,
+            install,
+            yes,
+            login,
+            check_logins,
+        }),
         Some(Commands::Mcp { local_registry }) => {
             if let Some(path) = local_registry {
                 setup_module::registry_fetch::set_local_registry(path);
@@ -331,16 +405,27 @@ async fn main() -> Result<()> {
             })?;
             Ok(())
         }
+        other => dispatch_rest(other, port).await,
+    }
+}
+
+async fn dispatch_rest(command: Option<Commands>, port: Option<u16>) -> Result<()> {
+    match command {
         Some(Commands::Rag { action }) => handle_rag_action(action).await,
-        Some(Commands::Graph { action }) => handle_graph_action(action, cli.port).await,
+        Some(Commands::Graph { action }) => handle_graph_action(action, port).await,
         Some(Commands::Node { action }) => handle_node_action(action),
+        Some(Commands::Session { action }) => {
+            crate::daemon::session_cli::handle_session_action(action, port)
+        }
+        Some(Commands::Skill { action }) => dynamic_skills::cli::handle_skill_action(action),
         Some(Commands::Agent { action }) => handle_agent_action(action).await,
-        Some(Commands::Spec { action }) => handle_spec_action(action, cli.port).await,
-        Some(Commands::Roster { action }) => handle_roster_action(action, cli.port).await,
-        Some(Commands::Crew { action }) => handle_crew_action(action, cli.port).await,
+        Some(Commands::Spec { action }) => handle_spec_action(action, port).await,
+        Some(Commands::Roster { action }) => handle_roster_action(action, port).await,
+        Some(Commands::Crew { action }) => handle_crew_action(action, port).await,
+        Some(Commands::Calendar { action }) => handle_calendar_action(action, port).await,
         Some(Commands::Mutex { action }) => handle_mutex_action(action).await,
-        Some(Commands::Config { action }) => handle_settings_action(action, cli.port).await,
-        Some(Commands::Queue { action }) => handle_queue_action(action, cli.port).await,
+        Some(Commands::Config { action }) => handle_settings_action(action, port).await,
+        Some(Commands::Queue { action }) => handle_queue_action(action, port).await,
         Some(Commands::Models { action }) => handle_models_action(action).await,
         Some(Commands::Missions { json }) => handle_missions_action(json).await,
         Some(Commands::Project { action }) => handle_project_action(action).await,
@@ -353,22 +438,25 @@ async fn main() -> Result<()> {
             stop_daemon,
         }) => handle_clean_action(dry_run, older_than, hard, yes, no_reclaim, stop_daemon).await,
         Some(Commands::Prompts { action }) => handle_prompts_action(action).await,
-        Some(Commands::Subagent { action }) => handle_subagent_action(action, cli.port).await,
+        Some(Commands::Subagent { action }) => handle_subagent_action(action, port).await,
         Some(Commands::Sandbox { action }) => handle_sandbox_action(action).await,
-        Some(Commands::Shelf { action }) => handle_shelf_action(action, cli.port).await,
+        Some(Commands::Shelf { action }) => handle_shelf_action(action, port).await,
         Some(Commands::Remote { action }) => handle_remote_action(action).await,
+        Some(Commands::Metrics { action }) => handle_metrics_action(action, port).await,
         Some(Commands::Bridge {
             agent_id,
-            port,
+            port: bridge_port,
             workdir,
-        }) => run_bridge(agent_id, port.or(cli.port), workdir).await,
+        }) => run_bridge(agent_id, bridge_port.or(port), workdir).await,
         Some(Commands::InternalPdfExtract { path }) => {
             rag::ingestion::run_internal_pdf_extract(&path)
         }
         None => {
             tokio::task::block_in_place(|| {
-                if setup_module::needs_setup() {
-                    setup_module::run_setup(false)?;
+                if setup_module::needs_setup()
+                    && setup_module::run_setup(false)? == setup_module::SetupOutcome::Done
+                {
+                    return Ok(());
                 }
                 setup_module::maybe_refresh_registry();
                 autoupdate::maybe_spawn_update_notice();
@@ -376,6 +464,7 @@ async fn main() -> Result<()> {
             })?;
             Ok(())
         }
+        Some(_) => unreachable!("handled in dispatch"),
     }
 }
 
@@ -386,39 +475,10 @@ async fn main() -> Result<()> {
 /// stdout reader closes, as any Unix tool does.
 #[cfg_attr(windows, allow(dead_code))]
 fn keeps_sigpipe_ignored(cmd: &Option<Commands>) -> bool {
-    match cmd {
-        None => true,
-        Some(Commands::Daemon { .. }) => true,
-        Some(Commands::Serve) => true,
-        Some(Commands::Bridge { .. }) => true,
-        Some(Commands::Update { .. })
-        | Some(Commands::Doctor { .. })
-        | Some(Commands::Stdio)
-        | Some(Commands::Setup { .. })
-        | Some(Commands::Registry { .. })
-        | Some(Commands::Uninstall { .. })
-        | Some(Commands::Mcp { .. })
-        | Some(Commands::Rag { .. })
-        | Some(Commands::Graph { .. })
-        | Some(Commands::Node { .. })
-        | Some(Commands::Agent { .. })
-        | Some(Commands::Spec { .. })
-        | Some(Commands::Roster { .. })
-        | Some(Commands::Crew { .. })
-        | Some(Commands::Mutex { .. })
-        | Some(Commands::Config { .. })
-        | Some(Commands::Queue { .. })
-        | Some(Commands::Models { .. })
-        | Some(Commands::Missions { .. })
-        | Some(Commands::Project { .. })
-        | Some(Commands::Clean { .. })
-        | Some(Commands::Prompts { .. })
-        | Some(Commands::Subagent { .. })
-        | Some(Commands::Sandbox { .. })
-        | Some(Commands::Shelf { .. })
-        | Some(Commands::Remote { .. })
-        | Some(Commands::InternalPdfExtract { .. }) => false,
-    }
+    matches!(
+        cmd,
+        None | Some(Commands::Daemon { .. } | Commands::Serve | Commands::Bridge { .. })
+    )
 }
 
 /// Restore the default SIGPIPE disposition for short-lived CLI commands.
@@ -436,6 +496,74 @@ fn restore_default_sigpipe(cmd: &Option<Commands>) {
     #[cfg(windows)]
     {
         let _ = cmd;
+    }
+}
+
+struct SetupActionArgs {
+    local_registry: Option<PathBuf>,
+    force_skills: bool,
+    list_harnesses: bool,
+    json: bool,
+    install: Option<String>,
+    yes: bool,
+    login: Option<String>,
+    check_logins: bool,
+}
+
+/// `canopy setup`: non-interactive harness list with `--list-harnesses`
+/// (JSON with `--json`), else the interactive wizard.
+fn handle_setup_action(args: SetupActionArgs) -> Result<()> {
+    if let Some(path) = args.local_registry {
+        setup_module::registry_fetch::set_local_registry(path);
+    }
+    if let Some(platform) = args.login {
+        let code = tokio::task::block_in_place(|| setup_module::login::run_login_cmd(&platform));
+        if code != 0 {
+            std::process::exit(code);
+        }
+        return Ok(());
+    }
+    if args.check_logins {
+        let code = tokio::task::block_in_place(setup_module::login::run_check_logins_cmd);
+        if code != 0 {
+            std::process::exit(code);
+        }
+        return Ok(());
+    }
+    if let Some(platform) = args.install {
+        let code = tokio::task::block_in_place(|| {
+            setup_module::install::run_install_cmd(&platform, args.yes)
+        });
+        if code != 0 {
+            std::process::exit(code);
+        }
+        return Ok(());
+    }
+    if args.list_harnesses {
+        setup_module::run_list_harnesses(args.json)
+    } else {
+        tokio::task::block_in_place(|| match setup_module::run_setup(args.force_skills)? {
+            setup_module::SetupOutcome::LaunchTui => tui::run_tui(),
+            setup_module::SetupOutcome::Done => Ok(()),
+        })
+    }
+}
+
+/// `canopy doctor`: health report by default, verified-backup restore with
+/// `--restore` (refuses while the daemon runs, verifies the restored file).
+async fn handle_doctor(verbose: bool, restore: bool, from: Option<PathBuf>) -> Result<()> {
+    if restore {
+        let data_dir = crate::ensure_data_dir()?;
+        let port = crate::daemon::cli::configured_port(&data_dir);
+        return crate::daemon::db_recovery::run_restore(&data_dir, from.as_deref(), &|| {
+            crate::daemon::process::other_instance_may_be_running(&data_dir)
+                || crate::daemon::process::resolve_port_pid(port).is_some()
+        });
+    }
+    if verbose {
+        crate::daemon::doctor::run_doctor_verbose().await
+    } else {
+        run_doctor().await
     }
 }
 
@@ -483,8 +611,8 @@ pub(crate) fn ensure_data_dir() -> Result<std::path::PathBuf> {
     let home =
         dirs::home_dir().ok_or_else(|| anyhow::anyhow!("Could not determine home directory"))?;
     let data_dir = home.join(".canopy");
-    std::fs::create_dir_all(&data_dir)?;
-    std::fs::create_dir_all(data_dir.join("logs"))?;
+    state_dir::ensure_private_dir(&data_dir)?;
+    state_dir::ensure_private_dir(&data_dir.join("logs"))?;
     // Migrate a pre-existing flat/JSON layout to the current one (TOML for
     // hand-inspectable files, a named `cache/` dir for program-managed
     // caches). Idempotent and cheap once migrated, so it's safe to run on
@@ -498,6 +626,7 @@ pub(crate) fn ensure_data_dir() -> Result<std::path::PathBuf> {
     let other_instance_may_be_running = daemon::process::other_instance_may_be_running(&data_dir);
     domain::usage_stats::migrate_legacy_json(&data_dir, other_instance_may_be_running);
     domain::models_db::migrate_legacy_caches(&data_dir, other_instance_may_be_running);
+    let _ = domain::config_pin::pin_legacy_defaults(&data_dir);
     Ok(data_dir)
 }
 

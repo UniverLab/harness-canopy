@@ -208,11 +208,11 @@ fn skill_resolves_by_bare_name_to_its_label() {
 }
 
 #[test]
-fn protocol_appears_exactly_once_with_flag_and_section() {
+fn protocol_appears_exactly_once_with_flag() {
     let draft = PromptDraft {
         sections: vec![DraftSection {
-            title: "canopy_protocol_1".to_string(),
-            content: "stale body, never rendered".to_string(),
+            title: "instruction_1".to_string(),
+            content: "do it".to_string(),
         }],
         ..PromptDraft::default()
     };
@@ -227,7 +227,9 @@ fn protocol_appears_exactly_once_with_flag_and_section() {
 }
 
 #[test]
-fn canopy_protocol_section_alone_includes_the_block_once() {
+fn canopy_protocol_section_alone_includes_no_block() {
+    // The manual `canopy_protocol` section is no longer offered in the
+    // prompt builder: a draft carrying it must not trigger the protocol.
     let draft = PromptDraft {
         sections: vec![DraftSection {
             title: "canopy_protocol".to_string(),
@@ -237,7 +239,8 @@ fn canopy_protocol_section_alone_includes_the_block_once() {
     };
     let text = build_prompt_text(&draft, &PromptContext::default()).expect("builds");
     let block = crate::domain::sandbox::canopy_protocol_block();
-    assert_eq!(text.matches(block).count(), 1);
+    assert_eq!(text.matches(block).count(), 0);
+    assert!(!text.contains("<system>"));
 }
 
 #[test]

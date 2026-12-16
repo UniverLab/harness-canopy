@@ -141,13 +141,13 @@ pub(super) fn draw_agent_panel(
         return false;
     };
 
-    match selected {
+    let is_session = matches!(
+        selected,
+        AgentEntry::Interactive(_) | AgentEntry::Terminal(_)
+    );
+    let shown = match selected {
         AgentEntry::Interactive(idx) => draw_focused_interactive_panel(frame, area, app, *idx),
         AgentEntry::Terminal(idx) => draw_focused_terminal_panel(frame, area, app, *idx),
-        AgentEntry::Group(idx) => {
-            draw_group_details(frame, area, app, *idx, theme);
-            true
-        }
         AgentEntry::Agent(agent) => {
             draw_background_agent_panel(frame, area, agent, app, theme);
             true
@@ -168,7 +168,23 @@ pub(super) fn draw_agent_panel(
             }
             true
         }
+    };
+    if matches!(
+        crate::tui::hints::active_hint(app),
+        Some(hint) if hint.anchor == crate::tui::hints::HintAnchor::AgentPromptBar
+    ) {
+        let x = area.x + area.width.saturating_sub(4);
+        crate::tui::ui::hint_overlay::draw_marker(
+            frame,
+            app,
+            theme,
+            ratatui::layout::Rect::new(x, area.y, 3, 1),
+        );
     }
+    if is_session {
+        crate::tui::app::dialog::quick_menu::draw_quick_tiles(frame, area, app, theme);
+    }
+    shown
 }
 
 pub(super) fn draw_interactive_preview(
@@ -303,10 +319,6 @@ pub(super) fn draw_selected_preview(
         }
         AgentEntry::Interactive(idx) => draw_interactive_preview(frame, area, app, *idx),
         AgentEntry::Terminal(idx) => draw_terminal_preview(frame, area, app, *idx),
-        AgentEntry::Group(idx) => {
-            draw_group_details(frame, area, app, *idx, theme);
-            true
-        }
         AgentEntry::Orphaned(idx) => {
             if let Some(session) = app.orphaned_sessions.get(*idx) {
                 let text = format!(
@@ -343,6 +355,7 @@ pub(super) fn draw_terminal_warp_mode(
         );
     }
     draw_warp_input_box(frame, input_area, app, idx);
+    app.warp_input_rect = Some(input_area);
     app.last_panel_inner = (pty_area.width, pty_area.height);
     app.last_panel_x = pty_area.x;
     app.last_panel_y = pty_area.y;

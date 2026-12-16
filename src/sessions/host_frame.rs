@@ -9,7 +9,7 @@ use super::catalog::{
     CatalogCli, CatalogData, CatalogPreset, CatalogProject, CatalogSkill, ScheduledPromptItem,
 };
 use super::graphs::{GraphState, GraphSummary};
-use super::protocol::{SessionItem, ShelfItem};
+use super::protocol::{SessionItem, ShelfItem, ToastNotification};
 use crate::domain::graph_transfer::GraphExportDocument;
 
 /// One frame sent by the hub, parsed by [`parse_host_frame`].
@@ -56,6 +56,11 @@ pub enum HostFrame {
     },
     SessionRemoved {
         id: String,
+    },
+    /// `session_renamed{id,name}`: a session's display name changed.
+    SessionRenamed {
+        id: String,
+        name: String,
     },
     Spawned {
         req: String,
@@ -156,6 +161,9 @@ pub enum HostFrame {
         #[allow(dead_code)]
         state: Box<GraphState>,
     },
+    /// `toast{id,event_id,title,body,event_at,snooze_minutes}`: global calendar
+    /// reminder toast broadcast by the daemon scheduler.
+    Toast(ToastNotification),
     /// Any frame this build does not know: parsed so a newer host can talk
     /// to an older client (and vice versa), then ignored.
     Unknown,
@@ -225,6 +233,10 @@ enum HostFrameWire {
     SessionRemoved {
         id: String,
     },
+    SessionRenamed {
+        id: String,
+        name: String,
+    },
     Spawned {
         req: String,
         id: String,
@@ -291,6 +303,7 @@ enum HostFrameWire {
         id: String,
         state: Box<GraphState>,
     },
+    Toast(ToastNotification),
     /// Any `t` this build does not recognise: matches everything else, so
     /// an unknown frame from a newer peer parses (and is ignored) instead
     /// of failing the whole text.
@@ -334,6 +347,7 @@ pub fn parse_host_frame(text: &str) -> Result<HostFrame, String> {
             item: Box::new(item),
         },
         HostFrameWire::SessionRemoved { id } => HostFrame::SessionRemoved { id },
+        HostFrameWire::SessionRenamed { id, name } => HostFrame::SessionRenamed { id, name },
         HostFrameWire::Spawned { req, id } => HostFrame::Spawned { req, id },
         HostFrameWire::Ok { req } => HostFrame::Ok { req },
         HostFrameWire::Error { req, code, message } => HostFrame::Error { req, code, message },
@@ -373,6 +387,7 @@ pub fn parse_host_frame(text: &str) -> Result<HostFrame, String> {
             state,
         },
         HostFrameWire::GraphState { id, state } => HostFrame::GraphState { id, state },
+        HostFrameWire::Toast(toast) => HostFrame::Toast(toast),
         HostFrameWire::Catalog {
             req,
             clis,

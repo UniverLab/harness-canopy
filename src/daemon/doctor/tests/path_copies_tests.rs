@@ -302,10 +302,12 @@ fn find_stale_2x_name_hits_lists_a_stale_graph_prompt_and_a_stale_agent_prompt()
 
             crew: None,
             spec_ids: None,
+            raw: None,
         }],
     );
     let graph_id = "graph-stale-prompt";
     db.insert_graph(&Graph {
+        trigger_prompt: None,
         archived: false,
         paused_by_reconciliation: false,
         allow_dirty_start: false,
@@ -325,6 +327,10 @@ fn find_stale_2x_name_hits_lists_a_stale_graph_prompt_and_a_stale_agent_prompt()
         active_run_queue_id: None,
         hooks,
         require_spec_type: false,
+        spec_review_mode: Default::default(),
+        enabled: true,
+        enable_at: None,
+        expires_at: None,
     })
     .unwrap();
     db.insert_graph_node(&GraphNode {
@@ -411,6 +417,7 @@ fn find_stale_2x_name_hits_scans_hook_commands_and_ensemble_prompts() {
 
             crew: None,
             spec_ids: None,
+            raw: None,
         }],
     );
 
@@ -437,6 +444,7 @@ fn find_stale_2x_name_hits_scans_hook_commands_and_ensemble_prompts() {
             kind: EnsembleKind::Parallel,
             round_robin_index: None,
             commit_rights: false,
+            read_only: false,
             created_at: chrono::Utc::now(),
 
             crew_id: None,
@@ -505,6 +513,7 @@ fn stale_name_report_groups_several_nodes_in_one_graph() {
     let db = Database::new(&dir.path().join("test.db")).unwrap();
     let graph_id = "graph-many-nodes";
     db.insert_graph(&Graph {
+        trigger_prompt: None,
         archived: false,
         paused_by_reconciliation: false,
         allow_dirty_start: false,
@@ -524,6 +533,10 @@ fn stale_name_report_groups_several_nodes_in_one_graph() {
         active_run_queue_id: None,
         hooks: std::collections::BTreeMap::new(),
         require_spec_type: false,
+        spec_review_mode: Default::default(),
+        enabled: true,
+        enable_at: None,
+        expires_at: None,
     })
     .unwrap();
     for i in 0..3 {

@@ -12,22 +12,29 @@ mod clipboard;
 pub(crate) mod context_transfer;
 mod event;
 mod gamification;
+pub(crate) mod hints;
+#[cfg(test)]
+mod hints_tests;
 pub mod keymap_reference;
-mod logging;
+pub(crate) mod logging;
 pub(crate) mod mcp_client;
 #[cfg(unix)]
 mod orphan_watchdog;
 mod panic_hook;
+pub(crate) mod perf_log;
 pub(crate) mod prompt_templates;
 pub(crate) mod selection;
 pub(crate) mod terminal_history;
+pub(crate) mod toast;
 pub(crate) mod ui;
 mod whimsg;
 
 pub(crate) use ui::truncate_str_keep_tail;
 // The daemon resumes sessions on its own (see `crate::sessions::resume`), so
 // the resume-args builder is re-exported for that one non-TUI consumer.
+#[cfg(test)]
 pub(crate) use app::session_resume::build_resumed_session_args;
+pub(crate) use app::session_resume::build_session_resume_args;
 // CH3: the graph engine enqueues interactive hook messages with a canonical
 // promptbuilder-equivalent state — the builder types live here, so they are
 // re-exported for that one non-TUI consumer rather than making `app` public.
@@ -67,6 +74,10 @@ pub fn run_tui() -> Result<()> {
     crate::domain::notification::register_aumid();
     crate::domain::notification::clear_stale_notifications();
     let data_dir = crate::ensure_data_dir()?;
+    let tighten_root = data_dir.clone();
+    std::thread::spawn(move || {
+        crate::state_dir::tighten_tree(&tighten_root);
+    });
     let db_path = database_path(&data_dir);
 
     if !db_path.exists() {
@@ -81,8 +92,9 @@ pub fn run_tui() -> Result<()> {
         }
         if !db_path.exists() {
             anyhow::bail!(
-                "Daemon started but database not found at {}.\nCheck logs: canopy daemon logs",
-                db_path.display()
+                "Daemon started but database not found at {}.\nCheck logs: {}",
+                db_path.display(),
+                crate::daemon::log_source::resolve_log_source_live(&data_dir).hint()
             );
         }
     }
@@ -115,6 +127,7 @@ pub fn run_tui() -> Result<()> {
     // Load orphaned sessions for TUI visibility
     if let Ok(orphaned) = app.db.get_orphaned_sessions() {
         app.orphaned_sessions = orphaned;
+        app.reindex_sessions();
     }
 
     // Setup terminal

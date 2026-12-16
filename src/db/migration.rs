@@ -3,9 +3,14 @@ use rusqlite::{params, Connection, OptionalExtension};
 
 use super::{Database, SCHEMA_VERSION};
 
+mod approval_kinds_schema;
+mod ensemble_kind_schema;
+mod ideas_schema;
 mod late;
 mod mutex_schema;
 mod pause_kinds_schema;
+mod spec_review_mode_schema;
+mod trigger_prompt_schema;
 
 impl Database {
     /// Refuses to open a database stamped with a schema version newer than
@@ -270,38 +275,10 @@ impl Database {
         let Some(sql) = sql else {
             return Ok(());
         };
-        const ENTRY_CASCADE: &str =
-            "entry_from_node TEXT NOT NULL REFERENCES graph_nodes(id) ON DELETE CASCADE";
-        const PASS_CASCADE: &str =
-            "on_pass_to TEXT NOT NULL REFERENCES graph_nodes(id) ON DELETE CASCADE";
-        const FAIL_SET_NULL: &str = "on_fail_to TEXT REFERENCES graph_nodes(id) ON DELETE SET NULL";
-        if !sql.contains(ENTRY_CASCADE)
-            && !sql.contains(PASS_CASCADE)
-            && !sql.contains(FAIL_SET_NULL)
-        {
+        let Some(new_sql) = cb52_restrict_entry_exit_sql(&sql)? else {
             return Ok(());
-        }
-        // The first `ensembles` in the stored DDL is the table name itself.
-        let new_sql = sql
-            .replacen("ensembles", "ensembles_new", 1)
-            .replace(
-                ENTRY_CASCADE,
-                "entry_from_node TEXT NOT NULL REFERENCES graph_nodes(id) ON DELETE RESTRICT",
-            )
-            .replace(
-                PASS_CASCADE,
-                "on_pass_to TEXT NOT NULL REFERENCES graph_nodes(id) ON DELETE RESTRICT",
-            )
-            .replace(
-                FAIL_SET_NULL,
-                "on_fail_to TEXT REFERENCES graph_nodes(id) ON DELETE RESTRICT",
-            );
-        if !new_sql.contains("ensembles_new")
-            || !new_sql.contains("ON DELETE RESTRICT")
-            || new_sql.contains(ENTRY_CASCADE)
-            || new_sql.contains(PASS_CASCADE)
-            || new_sql.contains(FAIL_SET_NULL)
-        {
+        };
+        if !new_sql.contains("ensembles_new") || !new_sql.contains("ON DELETE RESTRICT") {
             anyhow::bail!("CB52 ensemble FK migration failed: unexpected stored ensembles DDL");
         }
         let mut stmt = conn.prepare("SELECT name FROM pragma_table_info('ensembles')")?;
@@ -495,7 +472,9 @@ impl Database {
                         'config_changed',
                         'note',
                         'mutex_waiting','mutex_acquired',
-                        'pause_requested','pause_cancelled'
+                        'pause_requested','pause_cancelled',
+                        'ensemble_changed',
+                        'approval_requested','approval_decided'
                     )),
                 message TEXT NOT NULL,
                 payload TEXT,
@@ -673,4 +652,60 @@ impl Database {
         tx.commit()?;
         Ok(())
     }
+}
+
+/// Derive the CB52 replacement `ensembles` DDL from the stored one by
+/// swapping the entry/exit FK actions to `ON DELETE RESTRICT`, keeping
+/// `join_node_id` on `ON DELETE CASCADE`. Each pre-migration FK is
+/// matched in both spellings SQLite may store: the original
+/// `REFERENCES graph_nodes(id)` from fresh `CREATE TABLE` batches, or
+/// the quoted `REFERENCES "graph_nodes"(id)` rewritten by
+/// `ALTER TABLE loop_nodes RENAME TO graph_nodes` on databases that
+/// carried the ensemble tables through the loop-to-graph rename.
+/// Returns `Ok(None)` when the stored DDL has nothing left to migrate.
+fn cb52_restrict_entry_exit_sql(sql: &str) -> Result<Option<String>> {
+    const ENTRY_CASCADE: &[&str] = &[
+        "entry_from_node TEXT NOT NULL REFERENCES graph_nodes(id) ON DELETE CASCADE",
+        "entry_from_node TEXT NOT NULL REFERENCES \"graph_nodes\"(id) ON DELETE CASCADE",
+    ];
+    const PASS_CASCADE: &[&str] = &[
+        "on_pass_to TEXT NOT NULL REFERENCES graph_nodes(id) ON DELETE CASCADE",
+        "on_pass_to TEXT NOT NULL REFERENCES \"graph_nodes\"(id) ON DELETE CASCADE",
+    ];
+    const FAIL_SET_NULL: &[&str] = &[
+        "on_fail_to TEXT REFERENCES graph_nodes(id) ON DELETE SET NULL",
+        "on_fail_to TEXT REFERENCES \"graph_nodes\"(id) ON DELETE SET NULL",
+    ];
+    let old: Vec<&&str> = ENTRY_CASCADE
+        .iter()
+        .chain(PASS_CASCADE.iter())
+        .chain(FAIL_SET_NULL.iter())
+        .collect();
+    if !old.iter().any(|fragment| sql.contains(**fragment)) {
+        return Ok(None);
+    }
+    // The first `ensembles` in the stored DDL is the table name itself.
+    let mut new_sql = sql.replacen("ensembles", "ensembles_new", 1);
+    for fragment in ENTRY_CASCADE {
+        new_sql = new_sql.replace(
+            fragment,
+            "entry_from_node TEXT NOT NULL REFERENCES graph_nodes(id) ON DELETE RESTRICT",
+        );
+    }
+    for fragment in PASS_CASCADE {
+        new_sql = new_sql.replace(
+            fragment,
+            "on_pass_to TEXT NOT NULL REFERENCES graph_nodes(id) ON DELETE RESTRICT",
+        );
+    }
+    for fragment in FAIL_SET_NULL {
+        new_sql = new_sql.replace(
+            fragment,
+            "on_fail_to TEXT REFERENCES graph_nodes(id) ON DELETE RESTRICT",
+        );
+    }
+    if old.iter().any(|fragment| new_sql.contains(**fragment)) {
+        anyhow::bail!("CB52 ensemble FK migration failed: unexpected stored ensembles DDL");
+    }
+    Ok(Some(new_sql))
 }

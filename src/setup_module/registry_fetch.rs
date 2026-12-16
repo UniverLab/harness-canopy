@@ -1,3 +1,4 @@
+use super::registry_platforms::{reconcile_platforms, warn_platform_reconciliation};
 use crate::application::ports::StateRepository;
 use crate::db::Database;
 use crate::domain::cli_config::CliConfig;
@@ -39,22 +40,29 @@ pub(crate) struct RegistryRefreshReport {
     /// Local overrides (fields that drifted from the baseline) that were
     /// preserved verbatim, keyed by platform name.
     pub(crate) kept: BTreeMap<String, Vec<String>>,
+    /// Where the fetched registry was read from: `commit <sha7>` for a pinned
+    /// fetch, `branch main (...)` after a failed commit lookup, or
+    /// `local registry <path>`.
+    pub(crate) source: String,
     /// Platforms newly added to the baseline this refresh.
     pub(crate) added: Vec<String>,
     /// Platforms whose structural definition was updated this refresh.
     pub(crate) updated: Vec<String>,
     /// Platforms removed from the registry.
     pub(crate) deleted: Vec<String>,
+    /// Executable CLI changes staged for approval, not applied.
+    pub(crate) pending: Vec<super::registry_pending::PendingChange>,
     /// True only when this refresh changed nothing.
     pub(crate) up_to_date: bool,
 }
 
 impl RegistryRefreshReport {
     /// Human-readable, one line per affected platform — or a single
-    /// "registry already up to date" line when there was nothing to report.
+    /// "registry already up to date" line when there was nothing to report —
+    /// always ending with the `source:` line naming where it was read from.
     pub(crate) fn render_text(&self) -> String {
         if self.up_to_date {
-            return "registry already up to date".to_string();
+            return format!("registry already up to date\nsource: {}", self.source);
         }
 
         let mut lines: Vec<String> = Vec::new();
@@ -81,10 +89,23 @@ impl RegistryRefreshReport {
         for platform in &self.deleted {
             lines.push(format!("{}: removed", platform));
         }
+        for held in &self.pending {
+            lines.push(format!(
+                "{}: held {} (waiting for approval)",
+                held.cli, held.field
+            ));
+        }
+        if !self.pending.is_empty() {
+            lines.push(format!(
+                "{} registry change(s) waiting for approval; run canopy registry pending",
+                self.pending.len()
+            ));
+        }
 
         if lines.is_empty() {
-            "registry already up to date".to_string()
+            format!("registry already up to date\nsource: {}", self.source)
         } else {
+            lines.push(format!("source: {}", self.source));
             lines.join("\n")
         }
     }
@@ -127,25 +148,25 @@ struct LegacyRegistryIndex {
     platforms: Vec<IndexEntry>,
 }
 
-const REGISTRY_BASE_URL: &str = "https://raw.githubusercontent.com/UniverLab/canopy-registry/main/";
-
-const REGISTRY_LEGACY_URL: &str =
-    "https://raw.githubusercontent.com/UniverLab/canopy-registry/main/platforms.json";
+const REGISTRY_API_URL: &str =
+    "https://api.github.com/repos/UniverLab/canopy-registry/commits/main";
+const REGISTRY_RAW_ROOT: &str = "https://raw.githubusercontent.com/UniverLab/canopy-registry";
 
 /// How often to refresh the registry in the background (24 hours).
 const REGISTRY_REFRESH_INTERVAL: std::time::Duration = std::time::Duration::from_secs(24 * 3600);
 
-/// Fetch the platform registry (public for use by config commands).
+/// Fetch the platform registry (public for use by config commands) with the
+/// label naming where it was read from (see [`super::registry_source`]).
 #[allow(dead_code)]
-pub fn fetch_registry_raw() -> Result<RegistryRaw> {
+pub fn fetch_registry_raw() -> Result<(RegistryRaw, String)> {
     fetch_registry()
 }
 
-pub(crate) fn fetch_registry() -> Result<RegistryRaw> {
+pub(crate) fn fetch_registry() -> Result<(RegistryRaw, String)> {
     // Development mode: read from local filesystem if configured
     if let Some(local_path) = local_registry_path() {
         if let Some(reg) = try_fetch_local(local_path) {
-            return Ok(reg);
+            return Ok((reg, format!("local registry {}", local_path.display())));
         }
         anyhow::bail!(
             "Local registry not found or invalid at: {}",
@@ -153,21 +174,30 @@ pub(crate) fn fetch_registry() -> Result<RegistryRaw> {
         );
     }
 
+    fetch_registry_from(REGISTRY_API_URL, REGISTRY_RAW_ROOT)
+}
+
+/// Fetch the remote registry with injectable endpoints (production values are
+/// [`REGISTRY_API_URL`] and [`REGISTRY_RAW_ROOT`]). The commit sha is resolved
+/// once and every file of this refresh is read under it, so the index and the
+/// platform files can never come from two different commits.
+pub(crate) fn fetch_registry_from(api_url: &str, raw_root: &str) -> Result<(RegistryRaw, String)> {
     let client = reqwest::blocking::Client::new();
+    let base = super::registry_source::resolve_registry_base(&client, api_url, raw_root);
 
     // Try v6 (TOML) first
-    if let Some(reg) = try_fetch_v6(&client) {
-        return Ok(reg);
+    if let Some(reg) = try_fetch_v6(&client, &base.base_url) {
+        return Ok((reg, base.source));
     }
 
     // Try v5 (JSON per-platform)
-    if let Some(reg) = try_fetch_v5(&client) {
-        return Ok(reg);
+    if let Some(reg) = try_fetch_v5(&client, &base.base_url) {
+        return Ok((reg, base.source));
     }
 
     // Fallback: legacy monolithic platforms.json (v4)
     let response = client
-        .get(REGISTRY_LEGACY_URL)
+        .get(format!("{}platforms.json", base.base_url))
         .header("User-Agent", "canopy")
         .send()
         .context("Failed to connect to platform registry")?;
@@ -182,10 +212,13 @@ pub(crate) fn fetch_registry() -> Result<RegistryRaw> {
     }
 
     let legacy: LegacyRaw = response.json().context("Invalid registry JSON")?;
-    Ok(RegistryRaw {
-        platforms: legacy.platforms,
-        canonical_servers: CanonicalServers::default(),
-    })
+    Ok((
+        RegistryRaw {
+            platforms: legacy.platforms,
+            canonical_servers: CanonicalServers::default(),
+        },
+        base.source,
+    ))
 }
 
 /// Try reading registry v6 from a local directory (development mode).
@@ -230,10 +263,11 @@ fn try_fetch_local(base: &Path) -> Option<RegistryRaw> {
     })
 }
 
-/// Try fetching registry v6 (TOML index + servers + platforms).
-fn try_fetch_v6(client: &reqwest::blocking::Client) -> Option<RegistryRaw> {
+/// Try fetching registry v6 (TOML index + servers + platforms) under one
+/// commit-pinned `base` (see [`super::registry_source`]).
+fn try_fetch_v6(client: &reqwest::blocking::Client, base: &str) -> Option<RegistryRaw> {
     let index_resp = client
-        .get(format!("{REGISTRY_BASE_URL}index.toml"))
+        .get(format!("{base}index.toml"))
         .header("User-Agent", "canopy")
         .send()
         .ok()?;
@@ -247,7 +281,7 @@ fn try_fetch_v6(client: &reqwest::blocking::Client) -> Option<RegistryRaw> {
 
     // Fetch canonical servers
     let servers_resp = client
-        .get(format!("{REGISTRY_BASE_URL}servers.toml"))
+        .get(format!("{base}servers.toml"))
         .header("User-Agent", "canopy")
         .send()
         .ok()?;
@@ -261,7 +295,7 @@ fn try_fetch_v6(client: &reqwest::blocking::Client) -> Option<RegistryRaw> {
 
     let mut platforms = Vec::new();
     for entry in &index.platforms {
-        let url = format!("{REGISTRY_BASE_URL}platforms/{}.toml", entry.name);
+        let url = format!("{base}platforms/{}.toml", entry.name);
         match client
             .get(&url)
             .header("User-Agent", "canopy")
@@ -286,10 +320,10 @@ fn try_fetch_v6(client: &reqwest::blocking::Client) -> Option<RegistryRaw> {
     })
 }
 
-/// Try fetching registry v5 (JSON per-platform).
-fn try_fetch_v5(client: &reqwest::blocking::Client) -> Option<RegistryRaw> {
+/// Try fetching registry v5 (JSON per-platform) under one commit-pinned `base`.
+fn try_fetch_v5(client: &reqwest::blocking::Client, base: &str) -> Option<RegistryRaw> {
     let resp = client
-        .get(format!("{REGISTRY_BASE_URL}index.json"))
+        .get(format!("{base}index.json"))
         .header("User-Agent", "canopy")
         .send()
         .ok()?;
@@ -302,7 +336,7 @@ fn try_fetch_v5(client: &reqwest::blocking::Client) -> Option<RegistryRaw> {
 
     let mut platforms = Vec::new();
     for entry in &index.platforms {
-        let url = format!("{REGISTRY_BASE_URL}platforms/{}.json", entry.name);
+        let url = format!("{base}platforms/{}.json", entry.name);
         match client
             .get(&url)
             .header("User-Agent", "canopy")
@@ -388,10 +422,10 @@ fn needs_refresh(canopy_dir: &Path) -> bool {
 
 pub(crate) fn refresh_registry_inner(
     home: &Path,
-    fetch: impl FnOnce() -> Result<RegistryRaw>,
+    fetch: impl FnOnce() -> Result<(RegistryRaw, String)>,
 ) -> Result<RegistryRefreshReport> {
-    let registry = fetch()?;
-    apply_registry_refresh(home, &registry)
+    let (registry, source) = fetch()?;
+    apply_registry_refresh(home, &registry, &source)
 }
 
 /// The testable heart of a registry refresh: given an already-fetched
@@ -401,7 +435,11 @@ pub(crate) fn refresh_registry_inner(
 /// record the successful refresh time. Split out from [`refresh_registry_inner`]
 /// so tests can drive it with an in-memory [`RegistryRaw`] instead of a real
 /// fetch.
-fn apply_registry_refresh(home: &Path, registry: &RegistryRaw) -> Result<RegistryRefreshReport> {
+fn apply_registry_refresh(
+    home: &Path,
+    registry: &RegistryRaw,
+    source: &str,
+) -> Result<RegistryRefreshReport> {
     let detected: Vec<&Platform> = registry
         .platforms
         .iter()
@@ -436,7 +474,7 @@ fn apply_registry_refresh(home: &Path, registry: &RegistryRaw) -> Result<Registr
     // invocation flags is everyone, permanently, with no way to even know.
     backup_config_before_first_refresh(&canopy_dir, baseline.is_none())?;
 
-    let (changed_fields, kept_fields) =
+    let (changed_fields, kept_fields, mut pending) =
         merge_existing_cli_entries(&mut config, &registry_by_name, baseline.as_ref());
     add_newly_detected_clis(&mut config, &cli_registry);
 
@@ -448,8 +486,10 @@ fn apply_registry_refresh(home: &Path, registry: &RegistryRaw) -> Result<Registr
     // Platform-level reconciliation: add / update / delete / unchanged.
     // Structural comparison (field-by-field) rather than textual ensures
     // reformatted content with identical semantics is not treated as a change.
-    let refresh = reconcile_platforms(home, baseline.as_ref(), registry);
+    let fetched_at = chrono::Utc::now().to_rfc3339();
+    let refresh = reconcile_platforms(home, baseline.as_ref(), registry, &fetched_at);
     warn_platform_reconciliation(&refresh);
+    pending.extend(refresh.pending);
 
     let db = Database::new_safe(&database_path(&canopy_dir), &canopy_dir);
     // Self-healing: drop harnesses whose binary is gone (grace-gated, so a
@@ -476,11 +516,36 @@ fn apply_registry_refresh(home: &Path, registry: &RegistryRaw) -> Result<Registr
     // longer wipe the user's comments out of config.toml.
     crate::domain::settings::writer::write_clis(&canopy_dir, &config.clis)?;
 
+    // The baseline must remember the value still in use for every held
+    // field — the local one, not the registry's — or the next refresh
+    // would read the held field as a deliberate local edit and never
+    // offer it again.
+    let mut baseline_clis = cli_registry.available_clis;
+    for held in &pending {
+        if let Some(entry) = baseline_clis.iter_mut().find(|c| c.name == held.cli) {
+            super::registry_pending::set_cli_field(entry, &held.field, held.old.clone());
+        }
+    }
     RegistryBaseline {
-        clis: cli_registry.available_clis,
+        clis: baseline_clis,
         platforms: refresh.reconciled_platforms,
     }
     .save(&canopy_dir)?;
+
+    let previous = super::registry_pending::load_pending(&canopy_dir);
+    super::registry_pending::save_pending(&canopy_dir, &pending)?;
+    if !pending.is_empty()
+        && !super::registry_pending::pending_eq_ignoring_time(&pending, &previous)
+    {
+        crate::domain::notification::send_notification(
+            "Canopy registry",
+            &format!(
+                "{} registry change(s) waiting for approval: run canopy registry pending",
+                pending.len()
+            ),
+            crate::domain::notification::NotificationLevel::Warning,
+        );
+    }
 
     db?.set_state(
         REGISTRY_LAST_REFRESH_STATE_KEY,
@@ -493,14 +558,17 @@ fn apply_registry_refresh(home: &Path, registry: &RegistryRaw) -> Result<Registr
         && kept.is_empty()
         && refresh.added.is_empty()
         && refresh.updated.is_empty()
-        && refresh.deleted.is_empty();
+        && refresh.deleted.is_empty()
+        && pending.is_empty();
 
     Ok(RegistryRefreshReport {
         changed,
         kept,
+        source: source.to_string(),
         added: refresh.added,
         updated: refresh.updated,
         deleted: refresh.deleted,
+        pending,
         up_to_date,
     })
 }
@@ -527,23 +595,31 @@ fn backup_config_before_first_refresh(canopy_dir: &Path, is_first_refresh: bool)
 /// the registry published at the previous baseline is user-untouched, so
 /// the new registry value wins; a field that has drifted from the
 /// baseline was deliberately edited, so it's left alone. A user who
-/// customised `model_flag` must still receive a corrected `headless_mode`.
-/// Returns the (rewritten, preserved) field lists for the CLIs that were
-/// three-way merged: fields that took the registry value, and local overrides
-/// that were deliberately kept. Both are emitted as `"cli.key"` strings.
+/// customised `model_flag` must still receive a corrected `prompt_via_stdin`.
+/// Executable changes (binary, flags, argv templates) are staged for
+/// approval instead of applied: the local value stays in the config and one
+/// [`super::registry_pending::PendingChange`] is emitted per held field.
+/// Returns the (rewritten, preserved, staged) field lists for the CLIs that
+/// were three-way merged. The first two are emitted as `"cli.key"` strings.
 fn merge_existing_cli_entries(
     config: &mut crate::domain::canopy_config::CanopyConfig,
     registry_by_name: &std::collections::HashMap<String, CliConfig>,
     baseline: Option<&RegistryBaseline>,
-) -> (Vec<String>, Vec<String>) {
+) -> (
+    Vec<String>,
+    Vec<String>,
+    Vec<super::registry_pending::PendingChange>,
+) {
     let mut changed_fields: Vec<String> = Vec::new();
     let mut kept_fields: Vec<String> = Vec::new();
+    let mut pending: Vec<super::registry_pending::PendingChange> = Vec::new();
+    let fetched_at = chrono::Utc::now().to_rfc3339();
 
     for existing in config.clis.iter_mut() {
         if let Some(registry_cli) = registry_by_name.get(&existing.name) {
             let baseline_cli = baseline.and_then(|b| b.get(&existing.name));
             let name = existing.name.clone();
-            *existing = merge_cli_fields(
+            let merged = merge_cli_fields(
                 existing,
                 baseline_cli,
                 registry_cli,
@@ -551,10 +627,17 @@ fn merge_existing_cli_entries(
                 &mut changed_fields,
                 &mut kept_fields,
             );
+            let (held_back, mut staged) =
+                super::registry_pending::hold_executable_changes(existing, &merged, &fetched_at);
+            for held in &staged {
+                changed_fields.retain(|f| f != &format!("{}.{}", held.cli, held.field));
+            }
+            *existing = held_back;
+            pending.append(&mut staged);
         }
     }
 
-    (changed_fields, kept_fields)
+    (changed_fields, kept_fields, pending)
 }
 
 /// Add newly detected CLIs that aren't already in config.
@@ -581,125 +664,6 @@ fn warn_updated_non_customised_fields(changed_fields: &[String]) {
             changed_fields.join(", ")
         );
     }
-}
-
-/// Platform-level reconciliation outcome: which registry platforms were
-/// added, updated, unchanged or deleted, plus the surviving set that
-/// becomes the next baseline.
-struct PlatformRefresh {
-    added: Vec<String>,
-    updated: Vec<String>,
-    unchanged: Vec<String>,
-    deleted: Vec<String>,
-    reconciled_platforms: Vec<Platform>,
-}
-
-/// Reconcile the registry's platforms against the previous baseline:
-/// add / update / delete / unchanged.
-fn reconcile_platforms(
-    home: &Path,
-    baseline: Option<&RegistryBaseline>,
-    registry: &RegistryRaw,
-) -> PlatformRefresh {
-    let baseline_platforms: std::collections::HashMap<String, &Platform> = baseline
-        .map(|b| b.platforms.iter().map(|p| (p.name.clone(), p)).collect())
-        .unwrap_or_default();
-
-    let mut refresh = PlatformRefresh {
-        added: Vec::new(),
-        updated: Vec::new(),
-        unchanged: Vec::new(),
-        deleted: Vec::new(),
-        reconciled_platforms: Vec::new(),
-    };
-
-    for platform in &registry.platforms {
-        if !resolve_config_path(home, &platform.config_path).exists() {
-            continue;
-        }
-        match baseline_platforms.get(&platform.name) {
-            Some(baseline_platform) => {
-                if platforms_differ(baseline_platform, platform) {
-                    refresh.updated.push(platform.name.clone());
-                } else {
-                    refresh.unchanged.push(platform.name.clone());
-                }
-            }
-            None => {
-                refresh.added.push(platform.name.clone());
-            }
-        }
-        refresh.reconciled_platforms.push((*platform).clone());
-    }
-
-    let new_platform_names: std::collections::HashSet<String> = refresh
-        .reconciled_platforms
-        .iter()
-        .map(|p| p.name.clone())
-        .collect();
-    if let Some(b) = baseline {
-        for baseline_platform in &b.platforms {
-            if !new_platform_names.contains(&baseline_platform.name) {
-                // Only count as deleted if the platform's config was part of
-                // the baseline's detected set; platforms never detected are
-                // not reconciled and should not appear here, but since we
-                // only ever store detected platforms, any missing name is a
-                // genuine deletion.
-                refresh.deleted.push(baseline_platform.name.clone());
-            }
-        }
-    }
-
-    refresh
-}
-
-/// Warn about the platforms a refresh added, updated or deleted — summary
-/// first, then names in that order — but only when something changed.
-fn warn_platform_reconciliation(refresh: &PlatformRefresh) {
-    if refresh.added.is_empty() && refresh.updated.is_empty() && refresh.deleted.is_empty() {
-        return;
-    }
-    warn_platform_summary(refresh);
-    warn_platform_name_list("updated", &refresh.updated);
-    warn_platform_name_list("added", &refresh.added);
-    warn_platform_name_list("deleted", &refresh.deleted);
-}
-
-/// Warn the one-line reconciliation summary.
-fn warn_platform_summary(refresh: &PlatformRefresh) {
-    tracing::warn!(
-        "registry refresh: {} added, {} updated, {} deleted, {} unchanged platform(s)",
-        refresh.added.len(),
-        refresh.updated.len(),
-        refresh.deleted.len(),
-        refresh.unchanged.len()
-    );
-}
-
-/// Warn the concrete names behind one non-empty reconciliation bucket.
-fn warn_platform_name_list(label: &str, names: &[String]) {
-    if !names.is_empty() {
-        tracing::warn!("  {label}: {}", names.join(", "));
-    }
-}
-
-/// Structural comparison of two Platform objects. Returns true when any
-/// registry-controlled field differs. The `cli` field is excluded — it is
-/// handled by the existing CLI three-way merge.
-fn platforms_differ(old: &Platform, new: &Platform) -> bool {
-    old.config_path != new.config_path
-        || old.config_format != new.config_format
-        || old.toml_array_format != new.toml_array_format
-        || old.command_format != new.command_format
-        || old.mcp_servers_key != new.mcp_servers_key
-        || old.deprecated_keys != new.deprecated_keys
-        || old.unsupported_keys != new.unsupported_keys
-        || old.fields_mapping != new.fields_mapping
-        || old.required_fields != new.required_fields
-        || old.server_extras != new.server_extras
-        || old.skills_dir != new.skills_dir
-        || old.instruction_file != new.instruction_file
-        || old.instruction_precedence != new.instruction_precedence
 }
 
 /// Merges one CLI's registry-owned fields into `local`, field by field: a
@@ -779,10 +743,21 @@ mod tests {
             skills_dir: None,
             instruction_file: None,
             instruction_precedence: vec![],
+            user_instruction_file: None,
             cli: Some(cli_json),
 
             provider: None,
             tool_name: None,
+            project_paths: Vec::new(),
+            docs_url: None,
+            free_tier: None,
+            free_tier_checked_at: None,
+            free_tier_source: None,
+            install_paths: Vec::new(),
+            install_commands: Vec::new(),
+            login_command: None,
+            login_check_command: None,
+            login_checked_at: None,
         }
     }
 
@@ -816,23 +791,26 @@ mod tests {
         let local = CliConfig {
             name: "testcli".to_string(),
             binary: "ls".to_string(),
-            headless_mode: "--old-headless".to_string(),
+            headless_mode: "--headless".to_string(),
             ..Default::default()
         };
         write_config(&canopy_dir, vec![local.clone()]);
         write_baseline(&canopy_dir, vec![local]);
 
+        // `prompt_via_stdin` is metadata, so the registry value applies
+        // directly; executable fields such as `headless_mode` are staged
+        // for approval instead (see `registry_pending`).
         let registry = registry_of(vec![detected_platform(
             home.path(),
             "testcli",
-            serde_json::json!({"binary": "ls", "headless_mode": "--new-headless"}),
+            serde_json::json!({"binary": "ls", "headless_mode": "--headless", "prompt_via_stdin": true}),
         )]);
 
-        apply_registry_refresh(home.path(), &registry).unwrap();
+        apply_registry_refresh(home.path(), &registry, "test").unwrap();
 
         let config = crate::domain::canopy_config::CanopyConfig::load(&canopy_dir);
         let cli = config.get_cli("testcli").unwrap();
-        assert_eq!(cli.headless_mode, "--new-headless");
+        assert!(cli.prompt_via_stdin);
     }
 
     #[test]
@@ -845,11 +823,11 @@ mod tests {
             name: "testcli".to_string(),
             binary: "ls".to_string(),
             model_flag: Some("--model-old".to_string()),
-            headless_mode: "--old-headless".to_string(),
+            headless_mode: "--headless".to_string(),
             ..Default::default()
         };
         // Local drifted from the baseline on model_flag (deliberate edit)
-        // but never touched headless_mode.
+        // but never touched prompt_via_stdin.
         let local_cli = CliConfig {
             model_flag: Some("--model-custom".to_string()),
             ..baseline_cli.clone()
@@ -863,26 +841,30 @@ mod tests {
             serde_json::json!({
                 "binary": "ls",
                 "model_flag": "--model-new",
-                "headless_mode": "--new-headless"
+                "headless_mode": "--headless",
+                "prompt_via_stdin": true
             }),
         )]);
 
-        apply_registry_refresh(home.path(), &registry).unwrap();
+        apply_registry_refresh(home.path(), &registry, "test").unwrap();
 
         let config = crate::domain::canopy_config::CanopyConfig::load(&canopy_dir);
         let cli = config.get_cli("testcli").unwrap();
         // Customised field is untouched...
         assert_eq!(cli.model_flag.as_deref(), Some("--model-custom"));
-        // ...but the field the user never touched still gets corrected.
-        assert_eq!(cli.headless_mode, "--new-headless");
+        // ...but the metadata field the user never touched still applies.
+        assert!(cli.prompt_via_stdin);
     }
 
-    /// CB44: the generic `merge_cli_fields` graph must carry the new
-    /// `identity_check` field — a platform whose check the user never
-    /// touched gets the registry's updated check on refresh.
+    /// CB44: the generic `merge_cli_fields` graph must carry a new field —
+    /// here a metadata one (`ctrl_c_exits`), which a platform whose
+    /// entry the user never touched gets from the registry on refresh.
+    /// Executable fields such as `identity_check` are staged for approval
+    /// instead (see `registry_pending`). (`instruction_file` cannot serve
+    /// here: `to_platform_with_cli` overwrites the `[cli]` value with the
+    /// top-level platform field.)
     #[test]
-    fn identity_check_never_touched_by_user_is_updated_on_refresh() {
-        use crate::domain::cli_config::IdentityCheck;
+    fn metadata_field_never_touched_by_user_is_updated_on_refresh() {
         let home = TempDir::new().unwrap();
         let canopy_dir = home.path().join(".canopy");
 
@@ -890,10 +872,6 @@ mod tests {
             name: "testcli".to_string(),
             binary: "ls".to_string(),
             headless_mode: "--headless".to_string(),
-            identity_check: Some(IdentityCheck {
-                cmd: "--version".to_string(),
-                contains: "old".to_string(),
-            }),
             ..Default::default()
         };
         write_config(&canopy_dir, vec![old.clone()]);
@@ -905,18 +883,15 @@ mod tests {
             serde_json::json!({
                 "binary": "ls",
                 "headless_mode": "--headless",
-                "identity_check": {"cmd": "--version", "contains": "new"}
+                "ctrl_c_exits": true
             }),
         )]);
 
-        apply_registry_refresh(home.path(), &registry).unwrap();
+        apply_registry_refresh(home.path(), &registry, "test").unwrap();
 
         let config = crate::domain::canopy_config::CanopyConfig::load(&canopy_dir);
         let cli = config.get_cli("testcli").unwrap();
-        assert_eq!(
-            cli.identity_check.as_ref().map(|c| c.contains.as_str()),
-            Some("new")
-        );
+        assert!(cli.ctrl_c_exits);
     }
 
     /// CB44: a user-customised `identity_check` survives a registry refresh
@@ -957,7 +932,7 @@ mod tests {
             }),
         )]);
 
-        apply_registry_refresh(home.path(), &registry).unwrap();
+        apply_registry_refresh(home.path(), &registry, "test").unwrap();
 
         let config = crate::domain::canopy_config::CanopyConfig::load(&canopy_dir);
         let cli = config.get_cli("testcli").unwrap();
@@ -988,7 +963,7 @@ mod tests {
         );
         platform.provider = Some("Mistral AI".to_string());
         platform.tool_name = Some("Vibe".to_string());
-        apply_registry_refresh(home.path(), &registry_of(vec![platform])).unwrap();
+        apply_registry_refresh(home.path(), &registry_of(vec![platform]), "test").unwrap();
 
         let config = crate::domain::canopy_config::CanopyConfig::load(&canopy_dir);
         let cli = config.get_cli("testcli").unwrap();
@@ -1024,7 +999,7 @@ mod tests {
         );
         platform.provider = Some("New".to_string());
         platform.tool_name = Some("New Tool".to_string());
-        apply_registry_refresh(home.path(), &registry_of(vec![platform])).unwrap();
+        apply_registry_refresh(home.path(), &registry_of(vec![platform]), "test").unwrap();
 
         let config = crate::domain::canopy_config::CanopyConfig::load(&canopy_dir);
         let cli = config.get_cli("testcli").unwrap();
@@ -1044,7 +1019,7 @@ mod tests {
             serde_json::json!({"binary": "ls", "headless_mode": "--headless"}),
         )]);
 
-        apply_registry_refresh(home.path(), &registry).unwrap();
+        apply_registry_refresh(home.path(), &registry, "test").unwrap();
 
         let config = crate::domain::canopy_config::CanopyConfig::load(&canopy_dir);
         assert!(config.get_cli("brandnew").is_some());
@@ -1075,7 +1050,7 @@ mod tests {
         };
 
         // Refresh #1: first sighting — kept, and the sighting is recorded.
-        apply_registry_refresh(home.path(), &registry()).unwrap();
+        apply_registry_refresh(home.path(), &registry(), "test").unwrap();
         let config = crate::domain::canopy_config::CanopyConfig::load(&canopy_dir);
         assert!(config.get_cli("ghost").is_some());
         let db = Database::new_safe(&database_path(&canopy_dir), &canopy_dir).unwrap();
@@ -1088,7 +1063,7 @@ mod tests {
         let backdated = chrono::Utc::now() - chrono::Duration::minutes(11);
         db.set_state("harness_absent_since:ghost", &backdated.to_rfc3339())
             .unwrap();
-        apply_registry_refresh(home.path(), &registry()).unwrap();
+        apply_registry_refresh(home.path(), &registry(), "test").unwrap();
         let config = crate::domain::canopy_config::CanopyConfig::load(&canopy_dir);
         assert!(config.get_cli("ghost").is_none());
     }
@@ -1111,16 +1086,21 @@ mod tests {
         let registry = registry_of(vec![detected_platform(
             home.path(),
             "testcli",
-            serde_json::json!({"binary": "ls", "headless_mode": "--corrected"}),
+            serde_json::json!({
+                "binary": "ls",
+                "headless_mode": "--corrected",
+                "prompt_via_stdin": true
+            }),
         )]);
 
-        apply_registry_refresh(home.path(), &registry).unwrap();
+        let report = apply_registry_refresh(home.path(), &registry, "test").unwrap();
 
         let config = crate::domain::canopy_config::CanopyConfig::load(&canopy_dir);
-        assert_eq!(
-            config.get_cli("testcli").unwrap().headless_mode,
-            "--corrected"
-        );
+        // Metadata is adopted outright...
+        assert!(config.get_cli("testcli").unwrap().prompt_via_stdin);
+        // ...but the executable correction is staged, not applied.
+        assert_eq!(config.get_cli("testcli").unwrap().headless_mode, "--stale");
+        assert_eq!(report.pending.len(), 1);
 
         // A timestamped backup of the pre-refresh config exists and holds
         // the old value.
@@ -1189,7 +1169,9 @@ mod tests {
         let empty_registry_dir = TempDir::new().unwrap();
 
         let result = refresh_registry_inner(home.path(), || {
-            try_fetch_local(empty_registry_dir.path()).context("x")
+            try_fetch_local(empty_registry_dir.path())
+                .context("x")
+                .map(|reg| (reg, "test".to_string()))
         });
         assert!(result.is_err());
 
@@ -1275,10 +1257,21 @@ mod tests {
             skills_dir: None,
             instruction_file: None,
             instruction_precedence: vec![],
+            user_instruction_file: None,
             cli: Some(serde_json::json!({"binary": "ls", "headless_mode": "--headless"})),
 
             provider: None,
             tool_name: None,
+            project_paths: Vec::new(),
+            docs_url: None,
+            free_tier: None,
+            free_tier_checked_at: None,
+            free_tier_source: None,
+            install_paths: Vec::new(),
+            install_commands: Vec::new(),
+            login_command: None,
+            login_check_command: None,
+            login_checked_at: None,
         };
 
         std::fs::write(home.path().join(&old_platform.config_path), "").unwrap();
@@ -1305,14 +1298,25 @@ mod tests {
             skills_dir: None,
             instruction_file: None,
             instruction_precedence: vec![],
+            user_instruction_file: None,
             cli: Some(serde_json::json!({"binary": "ls", "headless_mode": "--headless"})),
 
             provider: None,
             tool_name: None,
+            project_paths: Vec::new(),
+            docs_url: None,
+            free_tier: None,
+            free_tier_checked_at: None,
+            free_tier_source: None,
+            install_paths: Vec::new(),
+            install_commands: Vec::new(),
+            login_command: None,
+            login_check_command: None,
+            login_checked_at: None,
         };
         let registry = registry_of(vec![new_platform]);
 
-        apply_registry_refresh(home.path(), &registry).unwrap();
+        apply_registry_refresh(home.path(), &registry, "test").unwrap();
 
         let updated_baseline = RegistryBaseline::load(&canopy_dir).unwrap();
         let updated_platform = updated_baseline
@@ -1347,10 +1351,21 @@ mod tests {
             skills_dir: None,
             instruction_file: None,
             instruction_precedence: vec![],
+            user_instruction_file: None,
             cli: Some(serde_json::json!({"binary": "ls", "headless_mode": "--headless"})),
 
             provider: None,
             tool_name: None,
+            project_paths: Vec::new(),
+            docs_url: None,
+            free_tier: None,
+            free_tier_checked_at: None,
+            free_tier_source: None,
+            install_paths: Vec::new(),
+            install_commands: Vec::new(),
+            login_command: None,
+            login_check_command: None,
+            login_checked_at: None,
         };
         std::fs::write(home.path().join(&platform.config_path), "").unwrap();
 
@@ -1363,7 +1378,7 @@ mod tests {
         .unwrap();
 
         let registry = registry_of(vec![platform]);
-        apply_registry_refresh(home.path(), &registry).unwrap();
+        apply_registry_refresh(home.path(), &registry, "test").unwrap();
 
         let updated = RegistryBaseline::load(&canopy_dir).unwrap();
         assert_eq!(updated.platforms.len(), 1);
@@ -1402,15 +1417,26 @@ mod tests {
             skills_dir: None,
             instruction_file: None,
             instruction_precedence: vec![],
+            user_instruction_file: None,
             cli: Some(serde_json::json!({"binary": "ls", "headless_mode": "--headless"})),
 
             provider: None,
             tool_name: None,
+            project_paths: Vec::new(),
+            docs_url: None,
+            free_tier: None,
+            free_tier_checked_at: None,
+            free_tier_source: None,
+            install_paths: Vec::new(),
+            install_commands: Vec::new(),
+            login_command: None,
+            login_check_command: None,
+            login_checked_at: None,
         };
         std::fs::write(home.path().join(&platform.config_path), "").unwrap();
 
         let registry = registry_of(vec![platform]);
-        apply_registry_refresh(home.path(), &registry).unwrap();
+        apply_registry_refresh(home.path(), &registry, "test").unwrap();
 
         let updated = RegistryBaseline::load(&canopy_dir).unwrap();
         assert_eq!(updated.platforms.len(), 1);
@@ -1437,10 +1463,21 @@ mod tests {
             skills_dir: None,
             instruction_file: None,
             instruction_precedence: vec![],
+            user_instruction_file: None,
             cli: Some(serde_json::json!({"binary": "ls"})),
 
             provider: None,
             tool_name: None,
+            project_paths: Vec::new(),
+            docs_url: None,
+            free_tier: None,
+            free_tier_checked_at: None,
+            free_tier_source: None,
+            install_paths: Vec::new(),
+            install_commands: Vec::new(),
+            login_command: None,
+            login_check_command: None,
+            login_checked_at: None,
         };
         std::fs::write(home.path().join(&platform.config_path), "").unwrap();
 
@@ -1453,7 +1490,7 @@ mod tests {
         .unwrap();
 
         let registry = registry_of(vec![]);
-        apply_registry_refresh(home.path(), &registry).unwrap();
+        apply_registry_refresh(home.path(), &registry, "test").unwrap();
 
         let updated = RegistryBaseline::load(&canopy_dir).unwrap();
         assert!(updated.platforms.is_empty());
@@ -1479,10 +1516,21 @@ mod tests {
             skills_dir: None,
             instruction_file: None,
             instruction_precedence: vec![],
+            user_instruction_file: None,
             cli: Some(serde_json::json!({"binary": "ls"})),
 
             provider: None,
             tool_name: None,
+            project_paths: Vec::new(),
+            docs_url: None,
+            free_tier: None,
+            free_tier_checked_at: None,
+            free_tier_source: None,
+            install_paths: Vec::new(),
+            install_commands: Vec::new(),
+            login_command: None,
+            login_check_command: None,
+            login_checked_at: None,
         };
         std::fs::write(home.path().join(&old_platform.config_path), "").unwrap();
 
@@ -1509,14 +1557,25 @@ mod tests {
             skills_dir: None,
             instruction_file: None,
             instruction_precedence: vec![],
+            user_instruction_file: None,
             cli: Some(serde_json::json!({"binary": "ls"})),
 
             provider: None,
             tool_name: None,
+            project_paths: Vec::new(),
+            docs_url: None,
+            free_tier: None,
+            free_tier_checked_at: None,
+            free_tier_source: None,
+            install_paths: Vec::new(),
+            install_commands: Vec::new(),
+            login_command: None,
+            login_check_command: None,
+            login_checked_at: None,
         };
         let registry = registry_of(vec![new_platform]);
 
-        apply_registry_refresh(home.path(), &registry).unwrap();
+        apply_registry_refresh(home.path(), &registry, "test").unwrap();
         let after_first = RegistryBaseline::load(&canopy_dir).unwrap();
         let first_platform = after_first
             .platforms
@@ -1525,7 +1584,7 @@ mod tests {
             .unwrap()
             .clone();
 
-        apply_registry_refresh(home.path(), &registry).unwrap();
+        apply_registry_refresh(home.path(), &registry, "test").unwrap();
         let after_second = RegistryBaseline::load(&canopy_dir).unwrap();
         let second_platform = after_second
             .platforms
@@ -1662,7 +1721,8 @@ unsupported_keys = []
     }
 
     /// (a) `canopy registry refresh` driven from a local registry directory
-    /// adds newly published CLI fields to an existing platform entry.
+    /// adds newly published metadata CLI fields to an existing platform
+    /// entry; newly published executable fields are staged, not applied.
     #[test]
     fn local_registry_refresh_adds_new_cli_fields_to_existing_platform() {
         let home = TempDir::new().unwrap();
@@ -1681,27 +1741,31 @@ unsupported_keys = []
                 "ls",
                 &platform_toml_with_cli(
                     "testcli",
-                    "binary = \"ls\"\nheadless_mode = \"--new\"\nmodel_flag = \"--model\"",
+                    "binary = \"ls\"\nheadless_mode = \"--new\"\nmodel_flag = \"--model\"\nprompt_via_stdin = true",
                 ),
             )],
         );
 
         let report = refresh_registry_inner(home.path(), || {
-            try_fetch_local(dir.path()).context("local registry fetch")
+            try_fetch_local(dir.path())
+                .context("local registry fetch")
+                .map(|reg| (reg, "test".to_string()))
         })
         .unwrap();
 
         let config = crate::domain::canopy_config::CanopyConfig::load(&canopy_dir);
         let cli = config.get_cli("testcli").unwrap();
-        assert_eq!(cli.headless_mode, "--new");
-        assert_eq!(cli.model_flag.as_deref(), Some("--model"));
+        assert!(cli.prompt_via_stdin);
+        // Executable fields stay local; the registry values wait for approval.
+        assert_eq!(cli.headless_mode, "--old");
+        assert_eq!(cli.model_flag, None);
+        assert_eq!(report.pending.len(), 2);
 
         let changed = report.changed.get("testcli").unwrap();
         assert!(
-            changed.contains(&"headless_mode".to_string()),
+            changed.contains(&"prompt_via_stdin".to_string()),
             "{changed:?}"
         );
-        assert!(changed.contains(&"model_flag".to_string()), "{changed:?}");
     }
 
     /// (b) A locally overridden field diverging from the registry is kept
@@ -1734,7 +1798,9 @@ unsupported_keys = []
         );
 
         let report = refresh_registry_inner(home.path(), || {
-            try_fetch_local(dir.path()).context("local registry fetch")
+            try_fetch_local(dir.path())
+                .context("local registry fetch")
+                .map(|reg| (reg, "test".to_string()))
         })
         .unwrap();
 
@@ -1759,12 +1825,17 @@ unsupported_keys = []
         write_in_sync_setup(home.path(), dir.path(), "--headless");
 
         let report = refresh_registry_inner(home.path(), || {
-            try_fetch_local(dir.path()).context("local registry fetch")
+            try_fetch_local(dir.path())
+                .context("local registry fetch")
+                .map(|reg| (reg, "test".to_string()))
         })
         .unwrap();
 
         assert!(report.up_to_date);
-        assert_eq!(report.render_text(), "registry already up to date");
+        assert_eq!(
+            report.render_text(),
+            "registry already up to date\nsource: test"
+        );
     }
 
     /// (d) The on-demand refresh ignores the 24-hour interval: even with a
@@ -1785,7 +1856,9 @@ unsupported_keys = []
         assert!(!needs_refresh(&canopy_dir));
 
         let report = refresh_registry_inner(home.path(), || {
-            try_fetch_local(dir.path()).context("local registry fetch")
+            try_fetch_local(dir.path())
+                .context("local registry fetch")
+                .map(|reg| (reg, "test".to_string()))
         })
         .unwrap();
         assert!(report.up_to_date);

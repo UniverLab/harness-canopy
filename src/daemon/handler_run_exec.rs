@@ -9,7 +9,7 @@ use crate::daemon::handler_run_prepare::{
     validate_launch_guards, validate_launch_inputs, DirectedStartOutcome, LaunchInputs,
 };
 use crate::daemon::handler_validate::resolve_prefix_or_error;
-use crate::daemon::helpers::{error_result, success_result};
+use crate::daemon::helpers::{error_result, success_result, EarlyReturn};
 use crate::daemon::params::*;
 use crate::db::Database;
 use crate::domain::activity;
@@ -21,7 +21,7 @@ use rmcp::tool_router;
 use rmcp::ErrorData as McpError;
 use std::sync::Arc;
 
-#[tool_router(router = tool_router_run_exec, vis = "pub(crate)")]
+#[tool_router(router = tool_router_run_exec, vis = "pub(crate)", allow_empty)]
 impl TaskTriggerHandler {
     pub(crate) async fn graph_run_impl(
         &self,
@@ -41,17 +41,16 @@ impl TaskTriggerHandler {
             Ok(None) => return Ok(error_result(&format!("Graph '{}' not found.", graph_id))),
             Err(e) => return Err(internal_error(e.to_string())),
         };
-        // A run while a pause is pending cancels it, same as continue: with
-        // a node still in flight the graph keeps running (no new dispatch —
-        // one is already live); with nothing in flight the pause completes
-        // and the launch proceeds normally.
-        if lp.status == GraphStatus::Pausing {
-            if cancel_pending_pause(&self.db, &lp).map_err(internal_error)? {
-                return Ok(success_result(&format!(
-                    "Graph '{graph_id}' pending pause cancelled; keeps running."
-                )));
-            }
-            lp.status = GraphStatus::Paused;
+        // FEAT-98: a graph parked on a human approval gate refuses every
+        // run/continue/pause verb — only approve/reject/reset apply.
+        if let Some(result) = or_early_return!(
+            crate::daemon::handler_approval::awaiting_approval_call_error(&self.db, &graph_id)
+        ) {
+            return Ok(result);
+        }
+        // A run while a pause is pending cancels it, same as continue.
+        if let Some(result) = or_early_return!(pausing_run_guard(&self.db, &mut lp, &graph_id)) {
+            return Ok(result);
         }
 
         let start_node_id = params
@@ -70,6 +69,7 @@ impl TaskTriggerHandler {
             idea,
             workdir,
         } = or_early_return!(validate_launch_inputs(&self.db, &graph_id, &params));
+        let idea = self.trigger_prompt_launch_idea(&lp, idea, queue_id)?;
         let () = or_early_return!(validate_launch_guards(
             &self.db,
             &graph_id,
@@ -82,13 +82,8 @@ impl TaskTriggerHandler {
         // instead of a misleading successful background-launch response. A
         // run with no bound specs and no queue is refused here — the TUI
         // must not manufacture a blank spec to fill the gap.
-        match self
-            .graph_engine
-            .empty_launch_check(&graph_id, queue_id, idea.as_deref())
-        {
-            Ok(Some(message)) => return Ok(error_result(&message)),
-            Ok(None) => {}
-            Err(e) => return Err(internal_error(e.to_string())),
+        if let Some(message) = self.refuse_empty_launch(&graph_id, queue_id, idea.as_deref())? {
+            return Ok(error_result(&message));
         }
 
         let (next_spec_preview, launch_warning) = or_early_return!(
@@ -142,6 +137,43 @@ impl TaskTriggerHandler {
             None => format!("Graph '{}' launched in background.{}", graph_id, report),
         }))
     }
+
+    /// FR3: a spec-less cron graph with a `trigger_prompt` launches without
+    /// an `idea` or `queue_id`; the prompt is its idea. Every other launch
+    /// keeps whatever idea it was given.
+    fn trigger_prompt_launch_idea(
+        &self,
+        lp: &Graph,
+        idea: Option<String>,
+        queue_id: Option<&str>,
+    ) -> Result<Option<String>, McpError> {
+        if idea.is_some() || queue_id.is_some() {
+            return Ok(idea);
+        }
+        match self.graph_engine.trigger_prompt_idea(lp) {
+            Ok(prompt) => Ok(prompt.or(idea)),
+            Err(e) => Err(internal_error(e.to_string())),
+        }
+    }
+
+    /// (CB22) The synchronous empty-launch refusal: `Some(message)` when
+    /// the graph has no effective spec to run, `None` when the launch may
+    /// proceed. Surfaced here (as well as in the dispatch) so the caller
+    /// learns what is missing immediately.
+    fn refuse_empty_launch(
+        &self,
+        graph_id: &str,
+        queue_id: Option<&str>,
+        idea: Option<&str>,
+    ) -> Result<Option<String>, McpError> {
+        match self
+            .graph_engine
+            .empty_launch_check(graph_id, queue_id, idea)
+        {
+            Ok(message) => Ok(message),
+            Err(e) => Err(internal_error(e.to_string())),
+        }
+    }
 }
 
 /// Whether `graph_control` accepts relaunching a graph in `status`, factored out as
@@ -162,6 +194,10 @@ pub(crate) fn graph_run_status_guard(graph_id: &str, status: GraphStatus) -> Res
              auto-reset and resume once its schedule fires."
                 .to_string(),
         ),
+        GraphStatus::AwaitingApproval => Err(format!(
+            "Graph '{graph_id}' is awaiting approval — decide it with graph_control approve or \
+             reject (or graph_control reset), not run."
+        )),
         GraphStatus::Draft | GraphStatus::Paused => Ok(()),
     }
 }
@@ -187,6 +223,32 @@ pub(crate) fn find_in_flight_run(
         .map_err(|e| e.to_string())?
         .into_iter()
         .next())
+}
+
+/// A `graph_control run` arriving while a pause is pending cancels it, same as
+/// `continue`: with a node still in flight the graph keeps running (no new
+/// dispatch — one is already live) and this returns the "pause cancelled"
+/// early-exit result; with nothing in flight the pause completes,
+/// `lp.status` flips to `Paused`, and the launch proceeds normally.
+/// `Ok(None)` means proceed.
+fn pausing_run_guard(
+    db: &Database,
+    lp: &mut Graph,
+    graph_id: &str,
+) -> Result<Option<CallToolResult>, EarlyReturn> {
+    if lp.status != GraphStatus::Pausing {
+        return Ok(None);
+    }
+    match cancel_pending_pause(db, lp) {
+        Ok(true) => Ok(Some(success_result(&format!(
+            "Graph '{graph_id}' pending pause cancelled; keeps running."
+        )))),
+        Ok(false) => {
+            lp.status = GraphStatus::Paused;
+            Ok(None)
+        }
+        Err(e) => Err(EarlyReturn(Err(internal_error(e)))),
+    }
 }
 
 /// Resolve a `Pausing` graph's pending pause from a resume call (`graph_control`

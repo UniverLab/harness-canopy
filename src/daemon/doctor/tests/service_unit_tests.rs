@@ -445,6 +445,64 @@ fn report_service_unit_silent_when_oom_policy_unavailable() {
     assert!(oom_policy_issues(&issues).is_empty(), "{issues:?}");
 }
 
+/// The restart-limits entries of a doctor run's issues — the missing
+/// ExecStart binary also contributes its own unrelated line.
+#[cfg(target_os = "linux")]
+fn restart_limit_issues(issues: &[String]) -> Vec<&String> {
+    issues
+        .iter()
+        .filter(|i| i.contains("restart limits are not applied"))
+        .collect()
+}
+
+/// Writes the unit text the old template produced: the limits under
+/// `[Service]` (where systemd ignores them) and no network-online wait.
+/// The ExecStart names a path that cannot exist, like `write_minimal_unit`.
+#[cfg(target_os = "linux")]
+fn write_old_limits_unit(home: &Path) {
+    let unit_dir = home.join(".config/systemd/user");
+    std::fs::create_dir_all(&unit_dir).unwrap();
+    std::fs::write(
+        unit_dir.join("canopy.service"),
+        "[Unit]\nDescription=canopy daemon\nAfter=network.target\n\n[Service]\nExecStart=/nonexistent/canopy serve\nRestart=on-failure\nRestartSec=5\nStartLimitIntervalSec=60\nStartLimitBurst=5\n\n[Install]\nWantedBy=default.target\n",
+    )
+    .unwrap();
+}
+
+/// An old unit — limits outside `[Unit]`, no network-online wait — pushes
+/// the restart-limits issue naming the reinstall fix.
+#[cfg(target_os = "linux")]
+#[test]
+fn report_service_unit_flags_restart_limits_outside_unit() {
+    let dir = tempfile::tempdir().unwrap();
+    write_old_limits_unit(dir.path());
+    let mut issues = Vec::new();
+    report_service_unit(dir.path(), None, None, None, None, None, &mut issues);
+    let flagged = restart_limit_issues(&issues);
+    assert_eq!(flagged.len(), 1, "{issues:?}");
+    assert!(flagged[0].contains("canopy daemon install"), "{issues:?}");
+}
+
+/// A migrated unit — limits in `[Unit]`, network-online wait present —
+/// pushes no restart-limits issue.
+#[cfg(target_os = "linux")]
+#[test]
+fn report_service_unit_silent_when_restart_limits_migrated() {
+    let dir = tempfile::tempdir().unwrap();
+    write_old_limits_unit(dir.path());
+    let unit_path = dir
+        .path()
+        .join(".config/systemd/user")
+        .join("canopy.service");
+    let old = std::fs::read_to_string(&unit_path).unwrap();
+    let migrated = crate::daemon::service_install::migrate_restart_limits(&old)
+        .expect("old unit needs migration");
+    std::fs::write(&unit_path, migrated).unwrap();
+    let mut issues = Vec::new();
+    report_service_unit(dir.path(), None, None, None, None, None, &mut issues);
+    assert!(restart_limit_issues(&issues).is_empty(), "{issues:?}");
+}
+
 #[test]
 fn doctor_renders_display_with_slug_suffix() {
     let mut cli = crate::domain::cli_config::CliConfig {
@@ -715,6 +773,7 @@ fn report_orphan_joins_flags_orphans_and_stays_silent_when_healthy() {
 
     let db = Database::new(&database_path(&canopy_dir)).unwrap();
     db.insert_graph(&Graph {
+        trigger_prompt: None,
         archived: false,
         paused_by_reconciliation: false,
         allow_dirty_start: false,
@@ -734,9 +793,14 @@ fn report_orphan_joins_flags_orphans_and_stays_silent_when_healthy() {
         active_run_queue_id: None,
         hooks: std::collections::BTreeMap::new(),
         require_spec_type: false,
+        spec_review_mode: Default::default(),
+        enabled: true,
+        enable_at: None,
+        expires_at: None,
     })
     .unwrap();
     db.insert_graph_spec(&GraphSpec {
+        intent: None,
         id: "s1".to_string(),
         graph_id: Some("g1".to_string()),
         name: "Spec".to_string(),
@@ -758,6 +822,9 @@ fn report_orphan_joins_flags_orphans_and_stays_silent_when_healthy() {
         spec_code: None,
         spec_scope: None,
         spec_type: None,
+        review_state: crate::domain::graphs::SpecReviewState::Approved,
+        review_findings: None,
+        created_by_session: None,
     })
     .unwrap();
 
@@ -788,6 +855,166 @@ fn report_orphan_joins_flags_orphans_and_stays_silent_when_healthy() {
         "issue was: {}",
         issues[0]
     );
+}
+
+/// A valid structured `Router(all) <-> Join` block is topology-owned:
+/// `report_orphan_joins` stays silent when the database holds it.
+#[test]
+fn report_orphan_joins_stays_silent_for_paired_router_join_block() {
+    use crate::domain::graphs::{
+        Graph, GraphEdge, GraphEdgeCondition, GraphNode, GraphNodeKind, GraphSpec, GraphSpecStatus,
+        GraphStatus,
+    };
+
+    let dir = tempfile::tempdir().unwrap();
+    let canopy_dir = dir.path().join(".canopy");
+    std::fs::create_dir_all(&canopy_dir).unwrap();
+
+    let db = Database::new(&database_path(&canopy_dir)).unwrap();
+    db.insert_graph(&Graph {
+        trigger_prompt: None,
+        archived: false,
+        paused_by_reconciliation: false,
+        allow_dirty_start: false,
+        infra_node_id: None,
+        id: "g1".to_string(),
+        name: "Graph".to_string(),
+        description: None,
+        workdir: dir.path().to_string_lossy().to_string(),
+        status: GraphStatus::Draft,
+        trigger: None,
+        created_at: chrono::Utc::now(),
+        started_at: None,
+        completed_at: None,
+        autorun_at: None,
+        auto_continue_at: None,
+        auto_continue_action: None,
+        active_run_queue_id: None,
+        hooks: std::collections::BTreeMap::new(),
+        require_spec_type: false,
+        spec_review_mode: Default::default(),
+        enabled: true,
+        enable_at: None,
+        expires_at: None,
+    })
+    .unwrap();
+    db.insert_graph_spec(&GraphSpec {
+        intent: None,
+        id: "s1".to_string(),
+        graph_id: Some("g1".to_string()),
+        name: "Spec".to_string(),
+        description: Some("desc".to_string()),
+        position: 1,
+        parallelizable: false,
+        status: GraphSpecStatus::Pending,
+        started_at: None,
+        completed_at: None,
+        spec_start_head: None,
+        spec_start_dirty: None,
+        spec_end_dirty: None,
+        spec_end_dirty_paths: None,
+        spec_committed_head: None,
+        workdir: None,
+        completed_via: None,
+        completed_via_reason: None,
+        completed_via_at: None,
+        spec_code: None,
+        spec_scope: None,
+        spec_type: None,
+        review_state: crate::domain::graphs::SpecReviewState::Approved,
+        review_findings: None,
+        created_by_session: None,
+    })
+    .unwrap();
+
+    let spec_id = Some("s1".to_string());
+    for (id, name, kind, config, position) in [
+        (
+            "fanout",
+            "fanout",
+            GraphNodeKind::Router,
+            serde_json::json!({
+                "decider": "deterministic",
+                "fanout": "all",
+                "routes": [{"label": "a"}, {"label": "b"}],
+            }),
+            1,
+        ),
+        (
+            "branch-a",
+            "branch-a",
+            GraphNodeKind::Check,
+            serde_json::json!({"command": "true"}),
+            2,
+        ),
+        (
+            "branch-b",
+            "branch-b",
+            GraphNodeKind::Check,
+            serde_json::json!({"command": "true"}),
+            3,
+        ),
+        (
+            "paired-join",
+            "converge",
+            GraphNodeKind::Join,
+            serde_json::json!({"policy": "best_effort"}),
+            4,
+        ),
+    ] {
+        db.insert_graph_node(&GraphNode {
+            id: id.to_string(),
+            spec_id: spec_id.clone(),
+            graph_id: None,
+            name: name.to_string(),
+            kind,
+            config,
+            position,
+            created_at: chrono::Utc::now(),
+        })
+        .unwrap();
+    }
+    for (id, from, to, condition) in [
+        (
+            "fanout->branch-a",
+            "fanout",
+            "branch-a",
+            GraphEdgeCondition::Route("a".to_string()),
+        ),
+        (
+            "fanout->branch-b",
+            "fanout",
+            "branch-b",
+            GraphEdgeCondition::Route("b".to_string()),
+        ),
+        (
+            "branch-a->paired-join",
+            "branch-a",
+            "paired-join",
+            GraphEdgeCondition::Always,
+        ),
+        (
+            "branch-b->paired-join",
+            "branch-b",
+            "paired-join",
+            GraphEdgeCondition::Always,
+        ),
+    ] {
+        db.insert_graph_edge(&GraphEdge {
+            id: id.to_string(),
+            spec_id: spec_id.clone(),
+            graph_id: None,
+            from_node: from.to_string(),
+            to_node: to.to_string(),
+            condition,
+        })
+        .unwrap();
+    }
+    drop(db);
+
+    let mut issues = Vec::new();
+    report_orphan_joins(&canopy_dir, &mut issues);
+    assert!(issues.is_empty(), "issues were: {issues:?}");
 }
 
 /// A totally fresh `$HOME` — nothing configured. Walks nearly every

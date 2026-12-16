@@ -7,11 +7,114 @@
 
 use std::path::{Path, PathBuf};
 
-/// Write `text` to the system clipboard. Fire-and-forget: failures (no display
-/// server, unsupported platform) are ignored, matching the rest of the TUI.
-pub(crate) fn set_text(text: &str) {
-    let _ = arboard::Clipboard::new().and_then(|mut clipboard| clipboard.set_text(text.to_owned()));
+/// Write `text` to the system clipboard, returning `true` when at least one
+/// writer accepted it. Under WSL the PowerShell writer runs first and then
+/// `arboard`, so the Linux clipboard and the Windows clipboard end with the
+/// same text; outside WSL only `arboard` runs. A `false` is logged once
+/// (never the text itself).
+pub(crate) fn set_text(text: &str) -> bool {
+    set_text_with(text, is_wsl(), &arboard_writer, &powershell_writer)
 }
+
+/// Copy `text` off the calling thread: starting `powershell.exe` takes a
+/// while and must never stall the UI thread.
+pub(crate) fn copy_text_in_background(text: String) {
+    std::thread::spawn(move || {
+        set_text(&text);
+    });
+}
+
+/// Injectable core of [`set_text`]: tests pass stub writers so no test
+/// touches the real clipboard or starts a process.
+pub(crate) fn set_text_with(
+    text: &str,
+    wsl: bool,
+    arboard_writer: &dyn Fn(&str) -> bool,
+    powershell_writer: &dyn Fn(&str) -> bool,
+) -> bool {
+    let mut accepted = false;
+    if wsl && powershell_writer(text) {
+        accepted = true;
+    }
+    if arboard_writer(text) {
+        accepted = true;
+    }
+    if !accepted {
+        tracing::warn!("{}", no_writer_message(text.len(), wsl));
+    }
+    accepted
+}
+
+/// Message for the single warning logged when no writer accepted the text.
+/// Pure so tests can assert it; it carries the byte count only, never the
+/// text.
+pub(crate) fn no_writer_message(bytes: usize, wsl: bool) -> String {
+    format!("clipboard: no writer accepted {bytes} bytes (wsl={wsl})")
+}
+
+fn arboard_writer(text: &str) -> bool {
+    arboard::Clipboard::new()
+        .and_then(|mut clipboard| clipboard.set_text(text.to_owned()))
+        .is_ok()
+}
+
+/// Write `text` to the Windows clipboard through `powershell.exe`
+/// (`Set-Clipboard`, fed UTF-8 over stdin). Returns `false` when PowerShell
+/// cannot be spawned, errors, times out (10 s) or exits non-zero; errors are
+/// swallowed (the caller logs once) so a copy never breaks the TUI.
+fn powershell_writer(text: &str) -> bool {
+    use std::io::Write as _;
+    use std::process::{Command, Stdio};
+    let Ok(mut child) = Command::new("powershell.exe")
+        .args([
+            "-NoProfile",
+            "-NonInteractive",
+            "-Command",
+            "[Console]::InputEncoding = [System.Text.Encoding]::UTF8; Set-Clipboard -Value ([Console]::In.ReadToEnd())",
+        ])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn()
+    else {
+        return false;
+    };
+    let wrote = match child.stdin.take() {
+        Some(mut stdin) => {
+            let ok = stdin.write_all(text.as_bytes()).is_ok();
+            drop(stdin);
+            ok
+        }
+        None => false,
+    };
+    if !wrote {
+        let _ = child.wait();
+        return false;
+    }
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+    loop {
+        match child.try_wait() {
+            Ok(Some(status)) => return status.success(),
+            Ok(None) => {
+                if std::time::Instant::now() >= deadline {
+                    let _ = child.kill();
+                    let _ = child.wait();
+                    return false;
+                }
+                std::thread::sleep(std::time::Duration::from_millis(50));
+            }
+            Err(_) => {
+                let _ = child.kill();
+                let _ = child.wait();
+                return false;
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+#[path = "clipboard_tests.rs"]
+mod clipboard_tests;
 
 /// Something the builder can read a pasted image from: PNG bytes, or `None`
 /// when the clipboard holds no image. Behind a trait so tests stub it and

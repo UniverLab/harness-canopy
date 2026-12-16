@@ -55,7 +55,7 @@ fn anchors(text: &str) -> HashSet<String> {
         let base = slug(rest.trim());
         let count = seen.entry(base.clone()).or_insert(0);
         out.insert(if *count == 0 {
-            base.clone()
+            base
         } else {
             format!("{base}-{count}")
         });

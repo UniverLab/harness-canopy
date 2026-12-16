@@ -113,7 +113,6 @@ pub(super) fn run_rag_setup(
         return disabled_rag(existing_config);
     }
 
-    wiz.render()?;
     let embeddings_model = select_local_embeddings_model(&existing_config.embeddings_model)?;
 
     confirm_model_change(existing_config, &embeddings_model)?;
@@ -142,7 +141,6 @@ pub(super) fn run_rag_setup(
     ));
 
     // ── Per-file indexing size limit ─────────────────────────────────
-    wiz.render()?;
     let rag_max_file_mb = select_rag_max_file_mb(existing_config.rag_max_file_mb)?;
     wiz.add(format!(
         "\x1b[32m✓\x1b[0m Indexing size limit: {rag_max_file_mb} MB per file"
@@ -219,7 +217,6 @@ fn record_model_acquisition_step(
     canopy_dir: &std::path::Path,
     embeddings_model: &str,
 ) -> Result<()> {
-    wiz.render()?;
     #[cfg(feature = "local-embeddings")]
     let model_already_cached = {
         let model_cache_dir = canopy_dir.join("models");
@@ -399,4 +396,367 @@ fn pick_multiple_directories(
     println!();
 
     Ok(dirs)
+}
+
+/// Interactive sub-stage inside the TUI RAG step.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(in crate::setup_module::wizard) enum RagStage {
+    KeepCurrent,
+    Enable,
+    Model,
+    ConfirmModelChange,
+    Dirs,
+    MaxFileMb,
+}
+
+/// Pure, TTY-free RAG state used by `WizardApp`.
+#[derive(Debug, Clone)]
+pub(in crate::setup_module::wizard) struct RagState {
+    pub(in crate::setup_module::wizard) previously_configured: bool,
+    pub(in crate::setup_module::wizard) local_embeddings_available: bool,
+    pub(in crate::setup_module::wizard) stage: RagStage,
+    pub(in crate::setup_module::wizard) keep_current: bool,
+    pub(in crate::setup_module::wizard) enabled: bool,
+    pub(in crate::setup_module::wizard) model_cursor: usize,
+    pub(in crate::setup_module::wizard) existing_model: String,
+    pub(in crate::setup_module::wizard) embeddings_model: String,
+    pub(in crate::setup_module::wizard) confirm_model_change: bool,
+    pub(in crate::setup_module::wizard) similarity_threshold: f32,
+    pub(in crate::setup_module::wizard) rag_personal_dirs: Vec<String>,
+    pub(in crate::setup_module::wizard) rag_max_file_mb: u32,
+    pub(in crate::setup_module::wizard) max_file_mb_input: String,
+    pub(in crate::setup_module::wizard) dir_browser:
+        crate::setup_module::dir_browser::DirBrowserState,
+    pub(in crate::setup_module::wizard) disabled_reason: Option<&'static str>,
+    pub(in crate::setup_module::wizard) error: Option<String>,
+}
+
+impl RagState {
+    pub(in crate::setup_module::wizard) fn new(
+        existing: &crate::domain::canopy_config::CanopyConfig,
+        local_embeddings_available: bool,
+    ) -> Self {
+        let previously_configured = !existing.embeddings_model.is_empty();
+        let choices = local_embeddings_model_choices();
+        let model_cursor = choices
+            .iter()
+            .position(|(id, _)| *id == existing.embeddings_model)
+            .unwrap_or(0);
+        let start_dir = rag_browser_starting_dir(existing);
+        let pre_selected: std::collections::HashSet<String> =
+            existing.rag_personal_dirs.iter().cloned().collect();
+        Self {
+            previously_configured,
+            local_embeddings_available,
+            stage: if previously_configured {
+                RagStage::KeepCurrent
+            } else {
+                RagStage::Enable
+            },
+            keep_current: true,
+            enabled: previously_configured,
+            model_cursor,
+            existing_model: existing.embeddings_model.clone(),
+            embeddings_model: existing.embeddings_model.clone(),
+            confirm_model_change: false,
+            similarity_threshold: existing.similarity_threshold,
+            rag_personal_dirs: existing.rag_personal_dirs.clone(),
+            rag_max_file_mb: existing.rag_max_file_mb,
+            max_file_mb_input: existing.rag_max_file_mb.to_string(),
+            dir_browser: crate::setup_module::dir_browser::DirBrowserState::new(
+                &start_dir,
+                pre_selected,
+            ),
+            disabled_reason: None,
+            error: None,
+        }
+    }
+
+    pub(in crate::setup_module::wizard) fn toggle(&mut self) {
+        match self.stage {
+            RagStage::KeepCurrent => self.keep_current = !self.keep_current,
+            RagStage::Enable => self.enabled = !self.enabled,
+            RagStage::Model => {
+                let len = local_embeddings_model_choices().len().max(1);
+                self.model_cursor = (self.model_cursor + 1) % len;
+            }
+            RagStage::ConfirmModelChange => self.confirm_model_change = !self.confirm_model_change,
+            RagStage::Dirs => self.dir_browser.toggle_mark(),
+            RagStage::MaxFileMb => {}
+        }
+    }
+
+    /// Advance within RAG; returns `true` when RAG is complete and the wizard
+    /// should move to `Step::McpSummary`.
+    pub(in crate::setup_module::wizard) fn advance(&mut self) -> bool {
+        self.error = None;
+        match self.stage {
+            RagStage::KeepCurrent => self.advance_keep_current(),
+            RagStage::Enable => self.advance_enable(),
+            RagStage::Model => self.advance_model(),
+            RagStage::ConfirmModelChange => {
+                self.stage = if self.confirm_model_change {
+                    RagStage::Dirs
+                } else {
+                    RagStage::Model
+                };
+                false
+            }
+            RagStage::Dirs => self.advance_dirs(),
+            RagStage::MaxFileMb => self.advance_max_mb(),
+        }
+    }
+
+    fn advance_keep_current(&mut self) -> bool {
+        if self.keep_current {
+            let dummy = crate::domain::canopy_config::CanopyConfig {
+                embeddings_model: self.existing_model.clone(),
+                similarity_threshold: self.similarity_threshold,
+                rag_personal_dirs: self.rag_personal_dirs.clone(),
+                rag_max_file_mb: self.rag_max_file_mb,
+                ..Default::default()
+            };
+            let outcome = resolve_kept_rag_configuration(&dummy, self.local_embeddings_available);
+            self.embeddings_model = outcome.embeddings_model;
+            self.similarity_threshold = outcome.similarity_threshold;
+            self.rag_personal_dirs = outcome.rag_personal_dirs;
+            self.rag_max_file_mb = outcome.rag_max_file_mb;
+            self.disabled_reason = outcome.disabled_reason;
+            true
+        } else {
+            self.enabled = true;
+            self.stage = RagStage::Enable;
+            false
+        }
+    }
+
+    fn advance_enable(&mut self) -> bool {
+        if !self.enabled {
+            self.embeddings_model.clear();
+            self.rag_personal_dirs.clear();
+            self.disabled_reason = None;
+            return true;
+        }
+        if !self.local_embeddings_available {
+            self.embeddings_model.clear();
+            self.rag_personal_dirs.clear();
+            self.disabled_reason =
+                Some(crate::rag::embedding_client::LOCAL_EMBEDDINGS_UNAVAILABLE_REASON);
+            return true;
+        }
+        self.disabled_reason = None;
+        self.stage = RagStage::Model;
+        false
+    }
+
+    fn advance_model(&mut self) -> bool {
+        let choices = local_embeddings_model_choices();
+        if let Some((id, _)) = choices.get(self.model_cursor) {
+            self.embeddings_model = (*id).to_string();
+        }
+        if self.previously_configured && self.embeddings_model != self.existing_model {
+            self.confirm_model_change = false;
+            self.stage = RagStage::ConfirmModelChange;
+        } else {
+            self.stage = RagStage::Dirs;
+        }
+        false
+    }
+
+    fn advance_dirs(&mut self) -> bool {
+        let dirs = self.dir_browser.selected_sorted();
+        if dirs.is_empty() {
+            self.error = Some("At least one RAG directory is required".to_string());
+            return false;
+        }
+        self.rag_personal_dirs = dirs;
+        self.stage = RagStage::MaxFileMb;
+        false
+    }
+
+    fn advance_max_mb(&mut self) -> bool {
+        match self.max_file_mb_input.trim().parse::<u32>() {
+            Ok(mb) => match crate::domain::canopy_config::validate_rag_max_file_mb(mb) {
+                Ok(()) => {
+                    self.rag_max_file_mb = mb;
+                    true
+                }
+                Err(reason) => {
+                    self.error = Some(reason);
+                    false
+                }
+            },
+            Err(_) => {
+                self.error = Some("Enter a valid positive integer (MB)".to_string());
+                false
+            }
+        }
+    }
+
+    /// Move back within RAG; returns `true` when the wizard should step back
+    /// to `Step::Theme`.
+    pub(in crate::setup_module::wizard) fn back(&mut self) -> bool {
+        self.error = None;
+        match self.stage {
+            RagStage::KeepCurrent => true,
+            RagStage::Enable => {
+                if self.previously_configured {
+                    self.stage = RagStage::KeepCurrent;
+                    false
+                } else {
+                    true
+                }
+            }
+            RagStage::Model => {
+                self.stage = RagStage::Enable;
+                false
+            }
+            RagStage::ConfirmModelChange => {
+                self.stage = RagStage::Model;
+                false
+            }
+            RagStage::Dirs => {
+                if !self.dir_browser.filter.is_empty() {
+                    self.dir_browser.clear_filter();
+                    return false;
+                }
+                if self.previously_configured && self.embeddings_model != self.existing_model {
+                    self.stage = RagStage::ConfirmModelChange;
+                } else {
+                    self.stage = RagStage::Model;
+                }
+                false
+            }
+            RagStage::MaxFileMb => {
+                self.stage = RagStage::Dirs;
+                false
+            }
+        }
+    }
+
+    /// Handle one key press inside `Step::Rag`.
+    /// Returns `Some(true)` to advance to `McpSummary`, `Some(false)` to step
+    /// back to `Theme`, or `None` to stay inside `Step::Rag`.
+    pub(in crate::setup_module::wizard) fn apply_key(
+        &mut self,
+        code: super::state::KeyCode,
+    ) -> Option<bool> {
+        use super::state::KeyCode;
+        match code {
+            KeyCode::Enter => return self.advance().then_some(true),
+            KeyCode::Esc => return self.back().then_some(false),
+            _ => {}
+        }
+        match self.stage {
+            RagStage::KeepCurrent | RagStage::Enable | RagStage::ConfirmModelChange => {
+                self.apply_bool_key(code);
+            }
+            RagStage::Model => self.apply_model_key(code),
+            RagStage::Dirs => {
+                if code == KeyCode::Space {
+                    self.dir_browser.toggle_mark();
+                } else {
+                    apply_dir_browser_nav(&mut self.dir_browser, code);
+                }
+            }
+            RagStage::MaxFileMb => self.apply_max_mb_key(code),
+        }
+        None
+    }
+
+    fn apply_bool_key(&mut self, code: super::state::KeyCode) {
+        use super::state::KeyCode;
+        let set_val = match code {
+            KeyCode::Up | KeyCode::Down | KeyCode::Space => {
+                self.toggle();
+                return;
+            }
+            KeyCode::Char('y' | 'Y') => true,
+            KeyCode::Char('n' | 'N') => false,
+            _ => return,
+        };
+        match self.stage {
+            RagStage::KeepCurrent => self.keep_current = set_val,
+            RagStage::Enable => self.enabled = set_val,
+            RagStage::ConfirmModelChange => self.confirm_model_change = set_val,
+            _ => {}
+        }
+    }
+
+    fn apply_model_key(&mut self, code: super::state::KeyCode) {
+        use super::state::KeyCode;
+        let len = local_embeddings_model_choices().len();
+        match code {
+            KeyCode::Up => self.model_cursor = self.model_cursor.saturating_sub(1),
+            KeyCode::Down if self.model_cursor + 1 < len => self.model_cursor += 1,
+            KeyCode::Space => self.toggle(),
+            _ => {}
+        }
+    }
+
+    fn apply_max_mb_key(&mut self, code: super::state::KeyCode) {
+        use super::state::KeyCode;
+        match code {
+            KeyCode::Backspace => {
+                self.max_file_mb_input.pop();
+                self.error = None;
+            }
+            KeyCode::Up | KeyCode::Down => {
+                let cur = self.max_file_mb_input.trim().parse::<u32>().unwrap_or(10);
+                let next = if code == KeyCode::Up {
+                    cur.saturating_add(1)
+                } else {
+                    cur.saturating_sub(1).max(1)
+                };
+                if crate::domain::canopy_config::validate_rag_max_file_mb(next).is_ok() {
+                    self.max_file_mb_input = next.to_string();
+                    self.error = None;
+                }
+            }
+            KeyCode::Char(c) if c.is_ascii_digit() && self.max_file_mb_input.len() < 6 => {
+                self.max_file_mb_input.push(c);
+                self.error = None;
+            }
+            _ => {}
+        }
+    }
+}
+
+/// Shared pure navigation handler for inline directory browsers (`RagStage::Dirs`
+/// and `McpSummary` filesystem root).
+pub(in crate::setup_module::wizard) fn apply_dir_browser_nav(
+    browser: &mut crate::setup_module::dir_browser::DirBrowserState,
+    code: super::state::KeyCode,
+) {
+    use super::state::KeyCode;
+    match code {
+        KeyCode::Up => browser.move_up(),
+        KeyCode::Down => browser.move_down(),
+        KeyCode::Right => browser.enter_dir(),
+        KeyCode::Left => browser.go_up(),
+        KeyCode::Char('l') if browser.filter.is_empty() => browser.enter_dir(),
+        KeyCode::Char('h') if browser.filter.is_empty() => browser.go_up(),
+        KeyCode::Backspace => browser.pop_filter(),
+        KeyCode::Char(c) => browser.push_filter(c),
+        _ => {}
+    }
+}
+
+/// Handle keys while browsing the filesystem MCP root directory.
+pub(in crate::setup_module::wizard) fn apply_mcp_dir_browse(
+    browser: &mut crate::setup_module::dir_browser::DirBrowserState,
+    mcp_fs_root: &mut String,
+    browsing: &mut bool,
+    code: super::state::KeyCode,
+) {
+    use super::state::KeyCode;
+    match code {
+        KeyCode::Enter => {
+            *mcp_fs_root = browser.current_path_string();
+            *browsing = false;
+        }
+        KeyCode::Esc if !browser.filter.is_empty() => browser.clear_filter(),
+        KeyCode::Esc => *browsing = false,
+        _ => apply_dir_browser_nav(browser, code),
+    }
 }

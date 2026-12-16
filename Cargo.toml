@@ -1,6 +1,6 @@
 [package]
 name = "harness-canopy"
-version = "3.2.4"
+version = "3.3.0"
 edition = "2021"
 rust-version = "1.91"
 description = "A self-contained MCP server for AI agent task scheduling and file watching"
@@ -22,7 +22,7 @@ path = "src/main.rs"
 
 [dependencies]
 # MCP SDK
-rmcp = { version = "2.1", features = ["server", "transport-io", "transport-streamable-http-server"] }
+rmcp = { version = "3.11", features = ["server", "transport-io", "transport-streamable-http-server"] }
 
 # Axum for Streamable HTTP transport
 axum = { version = "0.8", features = ["ws"] }
@@ -50,7 +50,7 @@ tracing-subscriber = { version = "0.3", features = ["env-filter"] }
 schemars = { version = "1.2.1", features = ["derive"] }
 
 # SQLite persistence
-rusqlite = { version = "0.39", features = ["bundled"] }
+rusqlite = { version = "0.43", features = ["bundled"] }
 
 # File watching
 notify = "8.2"
@@ -61,6 +61,7 @@ cron = "0.16"
 # Date/time
 chrono = { version = "0.4", features = ["serde"] }
 chrono-tz = "0.10"
+iana-time-zone = "0.1"
 
 # CLI binary discovery
 which = "8.0"
@@ -128,6 +129,7 @@ toml = "1.1.2"
 pathdiff = "0.2"
 
 # Auto-update dependencies
+minisign-verify = "0.3"
 flate2 = "1.0"
 tar = "0.4"
 tempfile = "3.8"
@@ -228,6 +230,7 @@ rtc-turn = { path = "vendor/rtc-turn" }
 [dev-dependencies]
 tokio-test = "0.4"
 tempfile = "3.8"
+ctor = "0.2"
 # The TURN channel test runs a fake TURN server speaking the same codec as the
 # patched client (see vendor/rtc-turn/CANOPY-PATCH.md).
 crypto = { package = "rtc-crypto", version = "=0.21.1" }
@@ -269,4 +272,5 @@ codegen-units = 16
 opt-level = 3
 lto = true
 codegen-units = 1
-strip = true
+debug = "line-tables-only"
+strip = "debuginfo"

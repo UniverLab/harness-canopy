@@ -29,15 +29,23 @@ async fn spawn_error(
 }
 
 /// A configured harness that defines a `yolo_flag`, with the flag itself.
-/// `None` on a host with no registry to append from.
+/// `None` on a host with no registry to append from. Harnesses that set a
+/// `session_id_set_flag` are skipped: the hub appends `--session-id <uuid>`
+/// after the yolo args, so the "argv ends with the yolo args" assertion
+/// below only holds for a harness without a trailing session-id injection.
 fn registry_cli_with_yolo() -> Option<(String, String)> {
     let (available, configs) = available_clis_for_catalog();
     available
         .into_iter()
         .zip(configs)
         .find_map(|(cli, config)| {
-            let flag = config?.yolo_flag?;
-            if flag.is_empty() {
+            let config = config?;
+            let flag = config.yolo_flag?;
+            let injects_session_id = config
+                .session_id_set_flag
+                .as_deref()
+                .is_some_and(|flag| !flag.trim().is_empty());
+            if flag.is_empty() || injects_session_id {
                 None
             } else {
                 Some((cli.as_str().to_string(), flag))
@@ -254,12 +262,29 @@ async fn ws_refuses_a_missing_workdir() {
 }
 
 #[test]
-fn yolo_flag_composition_is_unconditional() {
-    // No registry needed: the helper pins the append the hub performs.
+fn yolo_flag_composition_deduplicates() {
+    // The hub path dedups through `with_yolo`: a base that already carries
+    // the flag keeps it exactly once — a duplicate makes the harness refuse
+    // the launch (`--yolo ... --yolo` is exit 2 on muse).
     assert_eq!(with_yolo(Some("--tui"), "--yolo"), "--tui --yolo");
     assert_eq!(with_yolo(None, "--yolo"), "--yolo");
     assert_eq!(with_yolo(Some(""), "--yolo"), "--yolo");
     assert_eq!(with_yolo(Some("  --tui  "), "  --yolo  "), "--tui --yolo");
+    assert_eq!(
+        with_yolo(Some("--tui --yolo"), "--yolo"),
+        "--tui --yolo",
+        "an explicit arg string that already carries the flag gains no second one"
+    );
+    assert_eq!(
+        with_yolo(Some("--tui --yolo resume uuid-aaa"), "--yolo"),
+        "--tui --yolo resume uuid-aaa",
+        "a resume whose recorded args carry the flag launches it exactly once"
+    );
+    assert_eq!(
+        with_yolo(Some("--tui --yolo2"), "--yolo"),
+        "--tui --yolo2 --yolo",
+        "only a whole-argument match counts: --yolo2 is a different flag"
+    );
     assert_eq!(
         with_yolo(Some("--tui"), "--agent auto-approve"),
         "--tui --agent auto-approve"
@@ -274,7 +299,7 @@ fn hub_leaves_args_untouched_without_yolo_even_for_unknown_harnesses() {
     let workdir = tempfile::tempdir().expect("workdir");
     let mut req = agent_spawn("no-such-harness-xyz", &workdir.path().to_string_lossy());
     req.interactive_args = Some("--tui".to_string());
-    let (_, args) = build_spawn_command(&req, "sess-plain", "plain-name");
+    let (_, args, _) = build_spawn_command(&req, "sess-plain", "plain-name");
     assert_eq!(args.as_deref(), Some("--tui"));
 }
 
@@ -290,7 +315,7 @@ fn hub_appends_the_harness_yolo_flag() {
     let mut req = agent_spawn(&cli, &workdir.path().to_string_lossy());
     req.interactive_args = Some("--tui".to_string());
 
-    let (_, plain) = build_spawn_command(&req, "sess-plain", "plain-name");
+    let (_, plain, _) = build_spawn_command(&req, "sess-plain", "plain-name");
     assert_eq!(
         plain.as_deref(),
         Some("--tui"),
@@ -298,7 +323,7 @@ fn hub_appends_the_harness_yolo_flag() {
     );
 
     req.yolo = true;
-    let (cmd, args) = build_spawn_command(&req, "sess-yolo", "yolo-name");
+    let (cmd, args, _) = build_spawn_command(&req, "sess-yolo", "yolo-name");
     let args = args.expect("agent args");
     assert_eq!(
         args,
@@ -323,12 +348,26 @@ fn hub_appends_the_harness_yolo_flag() {
         .and_then(|config| config.interactive_args);
     let mut req = agent_spawn(&cli, &workdir.path().to_string_lossy());
     req.yolo = true;
-    let (_, args) = build_spawn_command(&req, "sess-registry", "registry-name");
+    let (_, args, _) = build_spawn_command(&req, "sess-registry", "registry-name");
     let expected = with_yolo(registry_interactive.as_deref(), &flag);
     assert_eq!(
         args.as_deref(),
         Some(expected.as_str()),
         "yolo must append to the registry args when the frame sent none"
+    );
+
+    // A frame whose explicit args already carry the flag keeps it exactly
+    // once: a resume relaunch whose recorded args kept `--yolo` must not gain
+    // a second one through `yolo:true`.
+    let mut req = agent_spawn(&cli, &workdir.path().to_string_lossy());
+    req.interactive_args = Some(format!("--tui {flag} resume uuid-aaa"));
+    req.yolo = true;
+    let (_, args, _) = build_spawn_command(&req, "sess-resume", "resume-name");
+    let args = args.expect("agent args");
+    assert_eq!(
+        args.matches(&flag).count(),
+        1,
+        "an explicit flag must never be duplicated: {args:?}"
     );
 }
 

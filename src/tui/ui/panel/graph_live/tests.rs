@@ -2,7 +2,8 @@
 use super::*;
 use crate::db::Database;
 use crate::domain::graphs::{
-    GraphEdge, GraphNode, GraphNodeKind, GraphSpecStatus, GraphStatus as DomainGraphStatus,
+    GraphEdge, GraphNode, GraphNodeKind, GraphRunStatus, GraphSpecStatus,
+    GraphStatus as DomainGraphStatus,
 };
 use crate::tui::app::types::App;
 use ratatui::backend::TestBackend;
@@ -93,6 +94,7 @@ fn running_state() -> GraphLiveState {
         watch_path: None,
         autorun_at: None,
         pause_waiting_for: Vec::new(),
+        pending_approval: None,
         spec_queue: vec![
             SpecQueueEntry {
                 spec_id: "s1".to_string(),
@@ -141,6 +143,8 @@ fn ensemble_live_fixture() -> EnsembleLiveInfo {
         ensemble_id: "ens1".to_string(),
         name: "Proposers".to_string(),
         join_node_id: "join1".to_string(),
+        kind: crate::domain::graphs::EnsembleKind::Parallel,
+        crew_name: None,
         straggler_timeout_minutes: None,
         quorum_grace_minutes: None,
         members: vec![
@@ -168,6 +172,8 @@ fn ensemble_fixture_with_labels(labels: &[&str]) -> EnsembleLiveInfo {
         ensemble_id: "ens1".to_string(),
         name: "Implementer".to_string(),
         join_node_id: "join1".to_string(),
+        kind: crate::domain::graphs::EnsembleKind::Parallel,
+        crew_name: None,
         straggler_timeout_minutes: None,
         quorum_grace_minutes: None,
         members: labels
@@ -198,18 +204,39 @@ fn node_fixture(name: &str, kind: GraphNodeKind) -> GraphNode {
 }
 
 fn test_db_and_dir() -> (Arc<Database>, tempfile::TempDir) {
-    let tmp = tempfile::NamedTempFile::new().unwrap();
-    let path = tmp.path().to_path_buf();
-    std::mem::forget(tmp);
+    let path = crate::test_support::temp_db_path();
     let db = Arc::new(Database::new(&path).unwrap());
     let data_dir = tempfile::tempdir().unwrap();
     (db, data_dir)
+}
+
+#[test]
+fn idle_graph_has_no_animation_tick_or_draw() {
+    let mut state = running_state();
+    state.graph_status = DomainGraphStatus::Completed;
+    state.current_node_status = Some(GraphRunStatus::Pass);
+    let tick = super::live_animation_tick(None, true, 42);
+    assert_eq!(tick, None);
+    let rendered = super::diagram::diagram_lines(
+        &state,
+        None,
+        true,
+        100,
+        &crate::tui::ui::theme::Theme::classic(),
+        &super::diagram::DiagramAnim {
+            running_node_id: None,
+            tick,
+        },
+    )
+    .expect("idle graph diagram");
+    assert!(!rendered.anim_drawn);
 }
 
 fn seed_running_graph(db: &Database) {
     use crate::domain::graphs::{Graph, GraphNodeRun, GraphSpec};
 
     let lp = Graph {
+        trigger_prompt: None,
         archived: false,
         paused_by_reconciliation: false,
         allow_dirty_start: false,
@@ -229,10 +256,15 @@ fn seed_running_graph(db: &Database) {
         active_run_queue_id: None,
         hooks: std::collections::BTreeMap::new(),
         require_spec_type: false,
+        spec_review_mode: Default::default(),
+        enabled: true,
+        enable_at: None,
+        expires_at: None,
     };
     db.insert_graph(&lp).unwrap();
 
     db.insert_graph_spec(&GraphSpec {
+        intent: None,
         id: "s1".to_string(),
         graph_id: Some("lp1".to_string()),
         name: "spec one".to_string(),
@@ -254,6 +286,9 @@ fn seed_running_graph(db: &Database) {
         spec_code: None,
         spec_scope: None,
         spec_type: None,
+        review_state: crate::domain::graphs::SpecReviewState::Approved,
+        review_findings: None,
+        created_by_session: None,
     })
     .unwrap();
 

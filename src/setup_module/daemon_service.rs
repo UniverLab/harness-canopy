@@ -77,8 +77,14 @@ pub(crate) fn install_service_if_needed() -> Result<bool> {
 
     #[cfg(target_os = "linux")]
     {
-        if home.join(".config/systemd/user/canopy.service").exists() {
-            return Ok(false);
+        let unit_path = home.join(".config/systemd/user/canopy.service");
+        if unit_path.exists() {
+            // An already installed unit predating `KillMode=mixed` or the
+            // `[Unit]` restart limits is migrated in place: sessions must
+            // survive a systemd stop.
+            let kill_mode = crate::daemon::service_install::ensure_kill_mode_mixed(&unit_path)?;
+            let restart_limits = crate::daemon::service_install::ensure_restart_limits(&unit_path)?;
+            return Ok(kill_mode || restart_limits);
         }
     }
 
@@ -105,7 +111,7 @@ pub fn needs_setup() -> bool {
 pub fn run_setup_silent() -> Result<()> {
     let home = dirs::home_dir().context("No home directory")?;
 
-    let registry = fetch_registry()?;
+    let (registry, _) = fetch_registry()?;
 
     let detected: Vec<&Platform> = registry
         .platforms
@@ -131,16 +137,51 @@ pub fn run_setup_silent() -> Result<()> {
     let mut config = crate::domain::canopy_config::CanopyConfig::load(&canopy_dir);
     config.mark_configured();
     config.clis = cli_registry.available_clis;
-    crate::domain::settings::writer::write_keys(
-        &canopy_dir,
-        &[(
-            "configured_at",
-            Some(toml_edit::Value::from(
-                config.configured_at.clone().unwrap_or_default(),
-            )),
-        )],
-    )?;
-    crate::domain::settings::writer::write_clis(&canopy_dir, &config.clis)?;
+    write_silent_config(&canopy_dir, &config)?;
 
     Ok(())
+}
+
+/// Persist a silent setup: `configured_at`, the CLI list, and
+/// `announcements_enabled = false` (no terminal to ask at).
+pub(crate) fn write_silent_config(
+    canopy_dir: &std::path::Path,
+    config: &crate::domain::canopy_config::CanopyConfig,
+) -> Result<()> {
+    crate::domain::settings::writer::write_keys(
+        canopy_dir,
+        &[
+            (
+                "configured_at",
+                Some(toml_edit::Value::from(
+                    config.configured_at.clone().unwrap_or_default(),
+                )),
+            ),
+            ("announcements_enabled", Some(toml_edit::Value::from(false))),
+        ],
+    )?;
+    crate::domain::settings::writer::write_clis(canopy_dir, &config.clis)?;
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn silent_setup_writes_announcements_off() {
+        let dir = tempfile::TempDir::new().unwrap();
+        let canopy_dir = dir.path().join(".canopy");
+        let mut config = crate::domain::canopy_config::CanopyConfig::default();
+        config.mark_configured();
+        write_silent_config(&canopy_dir, &config).unwrap();
+
+        let text = std::fs::read_to_string(canopy_dir.join("config.toml")).unwrap();
+        assert!(
+            text.contains("announcements_enabled = false"),
+            "silent setup must record announcements off:\n{text}"
+        );
+        let loaded = crate::domain::canopy_config::CanopyConfig::load(&canopy_dir);
+        assert!(!loaded.announcements_enabled);
+    }
 }

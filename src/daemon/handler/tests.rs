@@ -13,13 +13,12 @@ use super::{
     resolve_reported_run, spec_summary_json, unknown_config_keys, validate_absolute_dir,
     validate_at_least_one_bool, validate_edge_condition, validate_edge_condition_with_route,
     validate_ensemble_members, validate_node_config, validate_node_kind,
-    validate_node_not_ensemble_owned, validate_non_empty, validate_not_join_kind,
-    validate_queue_exists, validate_queue_member_removable, validate_queue_not_consumed,
-    validate_queue_reorder, validate_queue_reorder_locking, validate_route_edge_target,
-    validate_spec_deletable, validate_spec_exists, validate_spec_set_status_target,
-    validate_spec_status, validate_spec_workdir, ActiveGraphSpec, BuiltEnsembleUnit,
-    EnsembleMemberParams, EnsembleUnitSpec, HandlerDeps, TaskTriggerHandler,
-    MISSING_SYNC_IDENTITY_MESSAGE,
+    validate_node_not_ensemble_owned, validate_non_empty, validate_queue_exists,
+    validate_queue_member_removable, validate_queue_not_consumed, validate_queue_reorder,
+    validate_queue_reorder_locking, validate_route_edge_target, validate_spec_deletable,
+    validate_spec_exists, validate_spec_set_status_target, validate_spec_status,
+    validate_spec_workdir, ActiveGraphSpec, BuiltEnsembleUnit, EnsembleMemberParams,
+    EnsembleUnitSpec, HandlerDeps, TaskTriggerHandler, MISSING_SYNC_IDENTITY_MESSAGE,
 };
 use crate::daemon::params::{
     GraphCompletionHookParams, GraphCopyEnsembleParams, GraphCopyNodeParams,
@@ -68,6 +67,7 @@ const EXPECTED_TOOL_NAMES: &[&str] = &[
     "agent",
     "agent_edit",
     "agent_report",
+    "calendar",
     "catalogue",
     "config",
     "crew",
@@ -77,11 +77,11 @@ const EXPECTED_TOOL_NAMES: &[&str] = &[
     "graph_control",
     "graph_edge",
     "graph_edit",
+    "graph_enqueue_idea",
     "graph_ensemble",
     "graph_node",
     "graph_report_blocker",
     "harness",
-    "identity",
     "intelligence_admin",
     "intelligence_get_context",
     "intelligence_search",
@@ -97,9 +97,12 @@ const EXPECTED_TOOL_NAMES: &[&str] = &[
     "scheduled_prompts",
     "session_list",
     "session_list_files",
+    "session_open",
     "session_read_file",
+    "session_rename",
+    "session_screen",
     "session_send_file",
-    "skill",
+    "session_set_conversation",
     "spec",
     "spec_edit",
     "subagent",
@@ -111,50 +114,107 @@ const EXPECTED_TOOL_NAMES: &[&str] = &[
 /// root `title`/`description` of each input schema (rmcp 1.6 kept them). Properties,
 /// required fields and tool descriptions are unchanged by that. The `node` and
 /// `graph_edit` rows were re-pinned again when their `install` actions gained
-/// the optional `as`/`replace` params.
+/// the optional `as`/`replace` params. The `graph_ensemble` row was re-pinned
+/// when its description and the `kind`/`members` field docs began listing the
+/// `random` ensemble kind (field docs are part of the input schema). The
+/// `graph_edit` row was re-pinned when `create`/`update` gained the optional
+/// `spec_review_mode` param (field docs are part of the input schema). The
+/// `graph_node` row was re-pinned when the `kind` field docs began listing
+/// the `deliver` node kind. The `graph_edit` row was re-pinned when hooks
+/// gained the optional `raw` param for interactive slash-command sends
+/// (field docs are part of the input schema). The `graph_edit` row was
+/// re-pinned when `create`/`update` gained the optional
+/// `enabled`/`enable_at`/`expires_at`
+/// params (field docs are part of the input schema). The `graph` row was
+/// re-pinned when it gained the `metrics` read action. The
+/// `session_send_file` row was re-pinned when source paths were confined to
+/// the caller workdir/shelf dir with the `forbidden` code, and re-pinned
+/// again when the explicit target session's workdir joined the allowed
+/// roots (description + `paths` field docs changed, so both hashes moved).
+/// The `subagent`
+/// row was re-pinned when `spawn` gained the optional `notify_session`
+/// param (field docs are part of the input schema). The `crew` row was
+/// re-pinned when the `assignments` action documented `crew_pending`. The
+/// `crew` row was re-pinned again when `model_set`/`model_list`/`model_delete`
+/// actions were added and the tool description began listing them (the
+/// description hash changed; the schema hash moved with the new actions). The
+/// `crew` and `graph` rows were re-pinned when `crew assignments` gained the
+/// optional `unbound` param (field doc + description changed) and `graph audit`
+/// documented `unbound_to_crew`/`unbound_to_crew_total`. The `graph` and
+/// `graph_control` rows were re-pinned when `graph` gained the `ideas` read
+/// action and `graph_control` gained `enqueue_idea`/`skip_idea`/`remove_idea`
+/// (descriptions + action specs changed). The `calendar` row was
+/// re-pinned when it gained the `export_ics` action and `include_milestones`
+/// parameter. The `config` row was re-pinned when its description began listing
+/// `spec_review.timeout_seconds`. The `graph_control` row was re-pinned when it
+/// gained the `approve`/`reject` actions for `awaiting_approval` graphs
+/// (description + action specs changed); the `graph_node` and `graph_edit`
+/// rows were re-pinned when their `kind`/`hooks` field docs began listing
+/// `approval` and `on_approval_requested` (field docs are part of the input
+/// schema). The resource-tool rows were re-pinned
+/// when a parameter only some actions declare gained a `null` alternative
+/// in the flat input schema, so strict clients can send every property. The
+/// `graph_ensemble` row was re-pinned when `add` gained the optional `route`
+/// param and `update` gained `route`/`add_entry_route` for router-route entry
+/// wiring (description + action specs changed). The `graph_node` row was
+/// re-pinned when its description began listing the `join` kind and the
+/// router `decider`/`fanout` keys and its `kind` field docs listed `join`
+/// (description + field docs changed). The `crew` row was re-pinned when
+/// `create`/`update` gained the optional `includes` param and `get`/`list`
+/// gained `own_members`/`includes` with `from` on every effective member
+/// (description + schema changed). The `graph_control` row was re-pinned when
+/// it gained the `cancel_idea`/`edit_idea` actions for a running or pending
+/// idea (description + action specs changed). The `spec_edit` row was
+/// re-pinned when it gained the `approve_review` action (description +
+/// action specs changed).
 const EXPECTED_TOOL_ROWS: &[&str] = &[
-    "agent|d8f9c6d2e27d78721e0e68301793b430eb079a49d68e003c0a36062ade4326c2|d713589e444e00e203c10fb39b668774212540a62cec84a04d9f2b34b7c386b1",
-    "agent_edit|9f9d97739be8934e8023b86d6ed35d9acf9209d18d42a8cafd8ffc99154965cf|eb0e7e1757828c2db9669176f36f437dc1cfc1797eacee875d69ff61ae80b271",
+    "agent|d8f9c6d2e27d78721e0e68301793b430eb079a49d68e003c0a36062ade4326c2|381ef2db3d433b5fab56193a363b0299256d4428ec4456736a9455f74b75c4b1",
+    "agent_edit|9f9d97739be8934e8023b86d6ed35d9acf9209d18d42a8cafd8ffc99154965cf|22538e67a66e525e8bcc4f9f593c1148ca7253585ca93538b386506a6b825a9c",
     "agent_report|998eb6d649fe53809656f0a4db81248aa0feb0b045f957686d917fbcfe289224|f40f986d373435cf862cf0e260812d92f78eaf4bfcfbe98ffce5d724a1685d54",
+    "calendar|267254ac76076a261ae214e394315b3c5396f84b017234febcd3771b2ba22906|3005101b1660efc1e56516e088e0571c41cb1f9e9a1df635b0397328367ac60f",
     "catalogue|5084e83660b0e00c3592158b31c8407706d10cbd8a3387e08c927a7536f98712|54b0d07012084989914328de42d7bddc35ad16ebe2f14dec04aecbdaa7292a51",
-    "config|9f0c345de8207c8c734ceec7e64bcc92f46e237d6e7ac57ac80d6b90a00622fc|9c61b49e03def9786bddde303a06fa926bc59590ec475298d0422eb795af9d4b",
-    "crew|886ff7c084a09bd0b3b7927447619bde9e91ee322e31e828a10ca6b14630d563|88f5e7ff9d44dbf81716852b19df5fe0764a848aab616b3cb7ea8bb2f5c2d113",
+    "config|f0619829eab5bcbc69c6494540772fdfe1299dcb1895157ecc7be016ffb67a9b|06f30f23ffb8816807eb7f95996c0763cdd10a5242ae5ebd030ec39a817a8b04",
+    "crew|c7154fc66df92c3fa1553a020872ef66dff2d9650cb9d24aec0f5237ee14b202|96423db3f277c0218d6dccde2292906f2f25ed535e7c3a1ffa0bded62328464b",
     "get_tools|1e7a235797cc4043ef72fbe9821989c7fdf78c19dfb4afa2f97dec22b28ad2b9|8d1085667f9f7b280bc979a52911ce87934bee573c8dd9a35175afad22365c8f",
-    "graph|d430e133b8f3fb2f69fa901969a339a14191f3cd2da796bfccd5887a44709d82|6023bdf911453dad5fc39d06fb2dcec120580102864eb673be3e0952fdba2921",
+    "graph|4b00ac8bac7cbf5073c9c1ea15be786d96c3cc49cbb9d1ef0336601c25075159|551767d827611b5e6bda964db8194f0ebb45541bfbc820e85a58550d4a8f029b",
     "graph_complete_node|cd65852e0bb702902c8fc61858fb514f0f75d749de39d9014f2ae037d39a5a24|174f4383731a376d4ffd07080c26cbc61bd66839093939ea3f6defaebd64cd5e",
-    "graph_control|c5d15f5253e8a81c6a2a6510e9994bb11be889d767fdfd943b9b80219344f6ee|5c16b4e016c6d8de3d68dabd607e3a29cc777b8a2a6f11b5504d74e61113ea12",
-    "graph_edge|dc837b1ca327d911a1f60b27d4546747dcb70411b35c7a51d4954256e73987de|78b3584a55307259ba886f8371e49efad61a12b996a821c014343fd545196f47",
-    "graph_edit|7bdde9172acea2efe7c1d82ae46a829552eb3c844d14a15679c0e48eb40092b7|1c0516130bf2b5aa74bc237df37293c53c33b8daca0c68c7c4f1957619f641b0",
-    "graph_ensemble|de9b6ae3f76602a7e5b1f8dfc1dbd36a127265dba6149340b3fe1710ee052ec7|3baf8f276e40a612e23cac47960df84a6949236c21f36f07521560d9894d7974",
-    "graph_node|7fce2b505b0d7e9dc1256d68c5ded89516a89bbbbcd5ea128cc35d360793141c|2216ae95d00d2978c711101c9113ed1051d4691fa6a6bfea8bff67260a71dd1d",
+    "graph_control|f647c8917c90702cc4ad5728bbecff75b5e3d9712bb9d1a83d61f6f0a9dda216|5abfcff4aaeec272c6757a7993583ceec3e566c32ceefe61eee436359ad7e5ea",
+    "graph_edge|dc837b1ca327d911a1f60b27d4546747dcb70411b35c7a51d4954256e73987de|726bec72fa10dbb9173f180202cec84965c94b85c54639f21fafa66457beef1f",
+    "graph_edit|8249beac55595850ee6e3331bfe612da04fcd03e6b367a2e0606e3ce5d416ee9|da5dd26c571b9a8084b505b785f8de4d4c27b9e8e50f81a81af46d5bdf337d4f",
+    "graph_enqueue_idea|8f1ff729d67d55f72eb8c43568e8c24c46050d43ba3c708d202979c03f5b89b5|15f7f3dad7a0f557dc3220a530189eee81f3b48bf86dd3cd40889306593a89eb",
+    "graph_ensemble|37df53df29a35fbecb10bb0fcc0764b2ae29a1a8d887035022e45878d8ae49fc|bd9f817fea97501d9996d061d65a34439e2340a072181d74e8042a83432eee78",
+    "graph_node|a0015606086f7cac6541ce0707c99bd5c221820f86616c3b18adcb2f5ec96a5e|1cb57b1391d8761d576af4fa97615d441a5c4b2bcb985bfd61233fe70c19ab37",
     "graph_report_blocker|0af53e5791486ff4aacdfd49ff7e2a12171ff71ba4825fe03147683c8bea8d95|55366b14da2aae0cf6af2fb6f92900d8db343c7051e7d01dc025f8196b8bf599",
-    "harness|059ab2d487f4740c696909f05886053ef5816f6c49458ce59f8d0362fff7e278|de6b2f650a2856d775016bb47953eabfdf66b5994061dd2f863e322ca3c9710f",
-    "identity|a180db61cb53b2cc3122327c72750ea7c43b9933ea1890d49cba8a1e07418915|63113bdd51ed6a53e3c24f0e81e1dd8cf17078780108dcef88922136c85973f6",
-    "intelligence_admin|530a0447f22ba50dc5945f1c5db22db37ec16b2377b3fccf2ec6da346b8dfd0e|c62d397538a04d147989f405661af2ac94f7b3b6bd5cc651248182afda63bd5e",
-    "intelligence_get_context|669fe1f581e27a2bdf49f09765a42bc8f1f0879bf49c0466ff072ed315e73e33|21815b7ab3af1404c86b99df1bd52c8d73a656d5ffa2229c6ba6e7b95402b58f",
+    "harness|059ab2d487f4740c696909f05886053ef5816f6c49458ce59f8d0362fff7e278|a2875ead8e8040dad93a198a2d145c6fc2da1797e5f1574c0ace7d46f0923c02",
+    "intelligence_admin|530a0447f22ba50dc5945f1c5db22db37ec16b2377b3fccf2ec6da346b8dfd0e|e6e03cf941053844a43a87c8d0ef6d41375c7c1846914ad9c710fa43ffed4120",
+    "intelligence_get_context|9c8be989ddd087ddd5afacc928a60f9f7387609356d0c8b921f64ba51829fb02|21815b7ab3af1404c86b99df1bd52c8d73a656d5ffa2229c6ba6e7b95402b58f",
     "intelligence_search|a91c69fe51924face0f4a2a6c4777b9dde708606f68cc44c7c46d16719d3f67c|fa7481fcecc2528cae994223e58076d4818ac3f55cb99577e71a45e5d85c395e",
     "intelligence_upsert|164de5427fff75a57508a5da581435374ebd7176ced490cf2e21577294d1aa01|7f55a980873729de4e6ae987d684496da34ac296de5d6d75603bf72dc039db1d",
     "loop_complete_node|a3a48975f0dafdc50569ac00a150cb091479281e7339f112708580a1764f95e8|174f4383731a376d4ffd07080c26cbc61bd66839093939ea3f6defaebd64cd5e",
     "loop_report_blocker|9fb9038c5d224015aa25b157730b99339dd91372deb3c1460abb1e5e4fad2081|55366b14da2aae0cf6af2fb6f92900d8db343c7051e7d01dc025f8196b8bf599",
-    "node|422983fb9ec553e602cae4b674884fdad6afa738f63b8b9c08be324393d5d082|15e2628fcd07f60f77b122dda40096ac66cf401ef1bf147e9e22b561dece0ef1",
-    "project|c65b957f5281b52bc552e5d1b03c7647d3e9f4761341e52f06c61238c8f6a4bb|64ee4edf4859789a3cc27a22c02ccc82783ae53c4a88caa54e9908a50b951a5f",
-    "queue|c9468c5708f09f8830ada49db64c145bc9dce653035ebc56499df454fc82143f|6a146499c66558d48a9a08d37430f98ffeea824541462e49a89e7e90752434c7",
-    "rag|9e6c40757677f90c354176984896506760fe8b81b8102b4f277c9228e4add4a8|32008a6f85eb5c4dda7ff1071bec866bc8122f09dc9fbaf4890f0f25f81ab603",
-    "remote|164c626d8d61b3271dbd9156e76e4606b85a99c7f50f8772af662f7687c13687|68df15b824437d7e8582afd76a70134e4bec657239b9b9f1a39bd98f5cc797da",
-    "sandbox|aebc31a471c120da0dc64bcb6b8787f6161a8d28bbe7b956deca5121033bba5a|83b2103b8ca2ec9933bc5f29f03868807d723dcc785e8e6f6d6a109ce8b2596d",
-    "scheduled_prompts|a0904faf1c3392d23b97e45879ad2247b6271dca138c64dc71f04b06d2977c57|d7dffd595a0b59b91fb8ebb042d734445053f347706e6d9577eee3328262b9cb",
+    "node|422983fb9ec553e602cae4b674884fdad6afa738f63b8b9c08be324393d5d082|02d2a32af3c73c28a95aa564b77f86972e00751c4b22a142fb1ee7121a04a00b",
+    "project|c65b957f5281b52bc552e5d1b03c7647d3e9f4761341e52f06c61238c8f6a4bb|acbbfe9965b21579117247099efdb6e6acf80afa4eb645939febe5d977d4dd85",
+    "queue|c9468c5708f09f8830ada49db64c145bc9dce653035ebc56499df454fc82143f|879766cedb6ac1c9f2f098c539930d11f89f69f1ae1da48c94f72707df77a83b",
+    "rag|9e6c40757677f90c354176984896506760fe8b81b8102b4f277c9228e4add4a8|7c0d05f1bc861fb667ffe9e1ea64681d4495f39df2c1b25394fe258274f62feb",
+    "remote|30f6fd1f975400d14ca995dc0ab29383e79d2a884962e52736b422e3422377c7|f32820d7b7420d7193e439eacea1678949d59473f423a4d049fb9994836b7ae4",
+    "sandbox|aebc31a471c120da0dc64bcb6b8787f6161a8d28bbe7b956deca5121033bba5a|de952aab196a619af091cf09d43a4d422839ba3050e71fa42d7b5b8ca6e1f7a5",
+    "scheduled_prompts|886b65f70d55528f4541fd1389480f9684712fe552b28cadcc5f83375617d5e5|70356b2d804c2bbd08ba8fb1ad68d583cb6cb689369f3d25cae26cd38a90d725",
     "session_list|f983db33c96519c95584055f90c807dda350a17e9b12d402c0551590e772532b|adae59573f649012ccb3856be07ea7740581587cfeb6e9caba07ab66ca88ec84",
     "session_list_files|afa7444761fb7f5d92c453122768ae9de1b6dc1a7f925cec3621cf16d18b340a|695a0cd5630c395f2a30cb253d744d41ac3ac0088d6fcf049d5761efce710c0d",
+    "session_open|d4cdd72eda870903df18547302033500be26fdaa89caa6ed1f81dedc4c058a3b|3bd3b4314fd39d6aff1a48f896d4269775d4836117eddd8cc950307d74e0edca",
     "session_read_file|c344ccef462cd404d9eb2b14e6e18f41d1c494a463f0bc09a5b232ab5b44a1e0|30f081eb596d628c81069adfe68f04e23f4f4e70efba62750eb138516727a7a3",
-    "session_send_file|9424b037dd8df451162063514cb2d43a4892d1d77cf0a04fe208a1d1f9088978|35ce6f69b6ea1f5b513740aab091a7b4bf3afd859803470f1a93a631f735142d",
-    "skill|0f77b55bf9e5bff59383d9d96a628615e4ce85cb0f780ddff691be95175a2943|c1849c347bfba170073e7b6f79a3f0a07f2db09cad05d4c0fc51319a6c05a6ae",
-    "spec|3a76fcb9ac04bc4e33bf9e92b34c5a16ab77d4f9fd73e8411eba177341ab04ea|95a2a14538394eafccf45e3054aaffd06ee7ff0573212da02bc7649d35fd1620",
-    "spec_edit|ad4f5ead3b9a869f25be22ec633cd75f6d09d7d13d54379040e108fe19c046b6|07d233d7c7bcbebdbc3c12c7215abd398ee6f15a0ea6f7d3a5103ad3a988b294",
-    "subagent|5e0c38144198037deab293244b2839d8b17dad4cd1afc1f9ea76952712e95657|36b2b21117d562b09f957fa0f6c4a5c85d5dbebec594923718c3dd8636ac4e87",
+    "session_rename|df558cd56e15fa63c7ebeb7b2273e88106e55738eff390b032998710cc9c98d0|543ed2e5f0abb0a68b50ae7366a55bce4d55ef14f0bf104d0bee26c7abdf341c",
+    "session_screen|cce886c49ec62c97afdd27a016bdcde7ef445fb28ec5ea56f493f276114bebd9|b42584abfd81e4ee430596b5f0f48f1475834d8d148ccbfc05d863afc883bf5c",
+    "session_send_file|0ca6f762887bc481f8817bb0bf4d910d5457e67d81ea5f1df285a7ce6b874334|5847ce929eef50fec10757bee0bad1656e9679b6b03188a869966f6a0f8c5c05",
+    "session_set_conversation|55e88355570b2a0f9d165101e1362743c1765c76229720215c0d09aae8591d0e|bd9d0eb3be328be9efa321c9cfa564fb42f638a191c1827493afa86917b428db",
+    "spec|3a76fcb9ac04bc4e33bf9e92b34c5a16ab77d4f9fd73e8411eba177341ab04ea|b2988ed3918d1033f0eedda1ed1bdb0a587e0e6d72f47e1873603e1eb0b437b4",
+    "spec_edit|fec05e6cd96c215d197e18b06bd08a69b24ce803ecada765ba7c3ef93426a075|21969bbfc706682968de95f96685c8f7a7b98d4279ee12f193a0ddea9021098f",
+    "subagent|5e0c38144198037deab293244b2839d8b17dad4cd1afc1f9ea76952712e95657|be550368f0130b0a430b9456bb6f2c1eb6a2a0ab6c58a6aac4a8ab1f2bafb146",
 ];
 
 fn spec_with_status(graph_id: &str, id: &str, position: i64, status: GraphSpecStatus) -> GraphSpec {
     GraphSpec {
+        intent: None,
         id: id.to_string(),
         graph_id: Some(graph_id.to_string()),
         name: id.to_string(),
@@ -176,6 +236,9 @@ fn spec_with_status(graph_id: &str, id: &str, position: i64, status: GraphSpecSt
         spec_type: None,
         spec_scope: None,
         spec_code: None,
+        review_state: crate::domain::graphs::SpecReviewState::Approved,
+        review_findings: None,
+        created_by_session: None,
     }
 }
 
@@ -184,10 +247,12 @@ fn graph_reset_fixture(status: GraphStatus) -> (tempfile::TempDir, Database, Str
     let db = Database::new(&dir.path().join("test.db")).unwrap();
     let graph_id = "graph-reset-test".to_string();
     db.insert_graph(&Graph {
+        trigger_prompt: None,
         archived: false,
         paused_by_reconciliation: false,
         allow_dirty_start: false,
         require_spec_type: false,
+        spec_review_mode: Default::default(),
         infra_node_id: None,
         id: graph_id.clone(),
         name: "Graph".to_string(),
@@ -203,6 +268,9 @@ fn graph_reset_fixture(status: GraphStatus) -> (tempfile::TempDir, Database, Str
         auto_continue_action: None,
         active_run_queue_id: None,
         hooks: std::collections::BTreeMap::new(),
+        enabled: true,
+        enable_at: None,
+        expires_at: None,
     })
     .unwrap();
     (dir, db, graph_id)
@@ -221,6 +289,7 @@ fn two_routes_json() -> serde_json::Value {
 
 fn standalone_spec(id: &str) -> GraphSpec {
     GraphSpec {
+        intent: None,
         id: id.to_string(),
         graph_id: None,
         name: id.to_string(),
@@ -242,6 +311,9 @@ fn standalone_spec(id: &str) -> GraphSpec {
         spec_type: None,
         spec_scope: None,
         spec_code: None,
+        review_state: crate::domain::graphs::SpecReviewState::Approved,
+        review_findings: None,
+        created_by_session: None,
     }
 }
 
@@ -302,11 +374,14 @@ fn queue_test_handler() -> (
         executor,
         watcher_engine,
         scheduler_notify: Arc::new(Notify::new()),
+        scheduled_prompt_notify: Arc::new(Notify::new()),
         graph_engine,
         notification_service: notif,
         ingestion,
         dynamic_skills,
         shelf: crate::sessions::shelf::ShelfStore::for_test(&db),
+        hub: None,
+        held_sends: None,
         start_time: std::time::Instant::now(),
         port: 0,
     });
@@ -328,22 +403,28 @@ fn queue_is_err(result: &rmcp::model::CallToolResult) -> bool {
 fn running_spec(id: &str) -> GraphSpec {
     let mut spec = standalone_spec(id);
     spec.status = GraphSpecStatus::Running;
+    spec.review_state = crate::domain::graphs::SpecReviewState::Approved;
+    spec.review_findings = None;
     spec
 }
 
 fn interrupted_spec(id: &str) -> GraphSpec {
     let mut spec = standalone_spec(id);
     spec.status = GraphSpecStatus::Interrupted;
+    spec.review_state = crate::domain::graphs::SpecReviewState::Approved;
+    spec.review_findings = None;
     spec
 }
 
 /// A minimal graph row, needed only to satisfy `graph_runs.graph_id`'s FK.
 fn insert_test_graph(db: &Database, id: &str) {
     db.insert_graph(&Graph {
+        trigger_prompt: None,
         archived: false,
         paused_by_reconciliation: false,
         allow_dirty_start: false,
         require_spec_type: false,
+        spec_review_mode: Default::default(),
         infra_node_id: None,
         id: id.to_string(),
         name: id.to_string(),
@@ -359,6 +440,9 @@ fn insert_test_graph(db: &Database, id: &str) {
         auto_continue_action: None,
         active_run_queue_id: None,
         hooks: std::collections::BTreeMap::new(),
+        enabled: true,
+        enable_at: None,
+        expires_at: None,
     })
     .unwrap();
 }
@@ -414,10 +498,12 @@ fn reported_run_fixture() -> (tempfile::TempDir, Database) {
 /// graph or standing alone as a queue member.
 fn cb30_test_graph(id: &str, status: GraphStatus) -> Graph {
     Graph {
+        trigger_prompt: None,
         archived: false,
         paused_by_reconciliation: false,
         allow_dirty_start: false,
         require_spec_type: false,
+        spec_review_mode: Default::default(),
         infra_node_id: None,
         id: id.to_string(),
         name: id.to_string(),
@@ -433,6 +519,9 @@ fn cb30_test_graph(id: &str, status: GraphStatus) -> Graph {
         auto_continue_action: None,
         active_run_queue_id: None,
         hooks: std::collections::BTreeMap::new(),
+        enabled: true,
+        enable_at: None,
+        expires_at: None,
     }
 }
 
@@ -441,6 +530,8 @@ fn placeholder_spec(id: &str, graph_id: &str, status: GraphSpecStatus) -> GraphS
     spec.graph_id = Some(graph_id.to_string());
     spec.name = String::new();
     spec.status = status;
+    spec.review_state = crate::domain::graphs::SpecReviewState::Approved;
+    spec.review_findings = None;
     spec
 }
 
@@ -456,6 +547,8 @@ fn named_spec(
     spec.name = name.to_string();
     spec.position = position;
     spec.status = status;
+    spec.review_state = crate::domain::graphs::SpecReviewState::Approved;
+    spec.review_findings = None;
     spec
 }
 
@@ -495,10 +588,12 @@ fn queue_driven_test_db() -> (tempfile::TempDir, Database) {
 
 fn autorun_test_graph(graph_id: &str, workdir: &str, status: GraphStatus) -> Graph {
     Graph {
+        trigger_prompt: None,
         archived: false,
         paused_by_reconciliation: false,
         allow_dirty_start: false,
         require_spec_type: false,
+        spec_review_mode: Default::default(),
         infra_node_id: None,
         id: graph_id.to_string(),
         name: graph_id.to_string(),
@@ -514,6 +609,9 @@ fn autorun_test_graph(graph_id: &str, workdir: &str, status: GraphStatus) -> Gra
         auto_continue_action: None,
         active_run_queue_id: None,
         hooks: std::collections::BTreeMap::new(),
+        enabled: true,
+        enable_at: None,
+        expires_at: None,
     }
 }
 
@@ -595,6 +693,7 @@ fn u10_source_ensemble(
         start_position: 10,
         kind: EnsembleKind::Parallel,
         commit_rights: false,
+        read_only: false,
     });
     db.insert_ensemble_unit(
         &built.ensemble,
@@ -611,6 +710,7 @@ fn u10_source_ensemble(
 /// off it without needing a full `Graph` row too.
 fn insert_standalone_spec(db: &Database, id: &str) {
     db.insert_graph_spec(&GraphSpec {
+        intent: None,
         id: id.to_string(),
         graph_id: None,
         name: id.to_string(),
@@ -632,6 +732,9 @@ fn insert_standalone_spec(db: &Database, id: &str) {
         spec_type: None,
         spec_scope: None,
         spec_code: None,
+        review_state: crate::domain::graphs::SpecReviewState::Approved,
+        review_findings: None,
+        created_by_session: None,
     })
     .unwrap();
 }
@@ -640,10 +743,12 @@ fn insert_standalone_spec(db: &Database, id: &str) {
 
 fn make_graph_with_trigger(trigger: Option<Trigger>) -> Graph {
     Graph {
+        trigger_prompt: None,
         archived: false,
         paused_by_reconciliation: false,
         allow_dirty_start: false,
         require_spec_type: false,
+        spec_review_mode: Default::default(),
         infra_node_id: None,
         id: "graph-1".to_string(),
         name: "Test Graph".to_string(),
@@ -659,6 +764,9 @@ fn make_graph_with_trigger(trigger: Option<Trigger>) -> Graph {
         auto_continue_action: None,
         active_run_queue_id: None,
         hooks: std::collections::BTreeMap::new(),
+        enabled: true,
+        enable_at: None,
+        expires_at: None,
     }
 }
 
@@ -668,3 +776,4 @@ mod part03_tests;
 mod part04_tests;
 mod part05_tests;
 mod part06_tests;
+mod part07_tests;

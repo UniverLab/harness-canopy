@@ -360,7 +360,7 @@ fn select_router_step_resolves_matching_route_edge() {
         route_edge("e1", "s", "r", "n-billing", "billing"),
         route_edge("e2", "s", "r", "n-technical", "technical"),
     ];
-    let sel = select_router_step(&edges, "r", "technical")
+    let sel = select_router_step_target(&edges, &[], "r", "technical")
         .unwrap()
         .unwrap();
     assert_eq!(sel.cursor, SpecCursor::Node("n-technical".to_string()));
@@ -369,7 +369,7 @@ fn select_router_step_resolves_matching_route_edge() {
 #[test]
 fn select_router_step_returns_none_when_route_unwired() {
     let edges = vec![route_edge("e1", "s", "r", "n-billing", "billing")];
-    assert!(select_router_step(&edges, "r", "technical")
+    assert!(select_router_step_target(&edges, &[], "r", "technical")
         .unwrap()
         .is_none());
 }
@@ -380,7 +380,7 @@ fn select_router_step_ambiguous_distinct_targets_errors() {
         route_edge("e1", "s", "r", "n-a", "billing"),
         route_edge("e2", "s", "r", "n-b", "billing"),
     ];
-    let err = select_router_step(&edges, "r", "billing").unwrap_err();
+    let err = select_router_step_target(&edges, &[], "r", "billing").unwrap_err();
     assert!(err.to_string().contains("ambiguous"));
 }
 
@@ -743,6 +743,7 @@ async fn graph_b_full_lifecycle_never_touches_graph_a_in_a_different_workdir() {
 
     // Graph A: seeded as mid-run and left alone for the rest of the test.
     let graph_a = crate::domain::graphs::Graph {
+        trigger_prompt: None,
         archived: false,
         paused_by_reconciliation: false,
         allow_dirty_start: false,
@@ -762,8 +763,13 @@ async fn graph_b_full_lifecycle_never_touches_graph_a_in_a_different_workdir() {
         active_run_queue_id: None,
         hooks: std::collections::BTreeMap::new(),
         require_spec_type: false,
+        spec_review_mode: Default::default(),
+        enabled: true,
+        enable_at: None,
+        expires_at: None,
     };
     let spec_a = GraphSpec {
+        intent: None,
         id: "spec-graph-a".to_string(),
         graph_id: Some(graph_a.id.clone()),
         name: "Spec A".to_string(),
@@ -785,6 +791,9 @@ async fn graph_b_full_lifecycle_never_touches_graph_a_in_a_different_workdir() {
         spec_code: None,
         spec_scope: None,
         spec_type: None,
+        review_state: crate::domain::graphs::SpecReviewState::Approved,
+        review_findings: None,
+        created_by_session: None,
     };
     let node_a = GraphNode {
         id: "node-graph-a".to_string(),
@@ -830,6 +839,7 @@ async fn graph_b_full_lifecycle_never_touches_graph_a_in_a_different_workdir() {
     // Graph B: a real graph in a different workdir, driven through its
     // full lifecycle by the engine.
     let graph_b = crate::domain::graphs::Graph {
+        trigger_prompt: None,
         archived: false,
         paused_by_reconciliation: false,
         allow_dirty_start: false,
@@ -849,8 +859,13 @@ async fn graph_b_full_lifecycle_never_touches_graph_a_in_a_different_workdir() {
         active_run_queue_id: None,
         hooks: std::collections::BTreeMap::new(),
         require_spec_type: false,
+        spec_review_mode: Default::default(),
+        enabled: true,
+        enable_at: None,
+        expires_at: None,
     };
     let spec_b = GraphSpec {
+        intent: None,
         id: "spec-graph-b".to_string(),
         graph_id: Some(graph_b.id.clone()),
         name: "Spec B".to_string(),
@@ -872,6 +887,9 @@ async fn graph_b_full_lifecycle_never_touches_graph_a_in_a_different_workdir() {
         spec_code: None,
         spec_scope: None,
         spec_type: None,
+        review_state: crate::domain::graphs::SpecReviewState::Approved,
+        review_findings: None,
+        created_by_session: None,
     };
     db.insert_graph(&graph_b).unwrap();
     db.insert_graph_spec(&spec_b).unwrap();
@@ -983,6 +1001,7 @@ async fn pausing_graph_b_never_signals_or_mutates_graph_a_run() {
     let db = Arc::new(Database::new(&db_dir.path().join("shared.db")).unwrap());
 
     let graph_a = crate::domain::graphs::Graph {
+        trigger_prompt: None,
         archived: false,
         paused_by_reconciliation: false,
         allow_dirty_start: false,
@@ -1002,8 +1021,13 @@ async fn pausing_graph_b_never_signals_or_mutates_graph_a_run() {
         active_run_queue_id: None,
         hooks: std::collections::BTreeMap::new(),
         require_spec_type: false,
+        spec_review_mode: Default::default(),
+        enabled: true,
+        enable_at: None,
+        expires_at: None,
     };
     let spec_a = GraphSpec {
+        intent: None,
         id: "spec-signal-a".to_string(),
         graph_id: Some(graph_a.id.clone()),
         name: "Spec A".to_string(),
@@ -1025,6 +1049,9 @@ async fn pausing_graph_b_never_signals_or_mutates_graph_a_run() {
         spec_code: None,
         spec_scope: None,
         spec_type: None,
+        review_state: crate::domain::graphs::SpecReviewState::Approved,
+        review_findings: None,
+        created_by_session: None,
     };
     let node_a = GraphNode {
         id: "node-signal-a".to_string(),
@@ -1064,6 +1091,7 @@ async fn pausing_graph_b_never_signals_or_mutates_graph_a_run() {
     let run_a_before = serde_json::to_value(db.get_graph_run(&run_a.id).unwrap().unwrap()).unwrap();
 
     let graph_b = crate::domain::graphs::Graph {
+        trigger_prompt: None,
         archived: false,
         paused_by_reconciliation: false,
         allow_dirty_start: false,
@@ -1083,8 +1111,13 @@ async fn pausing_graph_b_never_signals_or_mutates_graph_a_run() {
         active_run_queue_id: None,
         hooks: std::collections::BTreeMap::new(),
         require_spec_type: false,
+        spec_review_mode: Default::default(),
+        enabled: true,
+        enable_at: None,
+        expires_at: None,
     };
     let spec_b = GraphSpec {
+        intent: None,
         id: "spec-signal-b".to_string(),
         graph_id: Some(graph_b.id.clone()),
         name: "Spec B".to_string(),
@@ -1106,6 +1139,9 @@ async fn pausing_graph_b_never_signals_or_mutates_graph_a_run() {
         spec_code: None,
         spec_scope: None,
         spec_type: None,
+        review_state: crate::domain::graphs::SpecReviewState::Approved,
+        review_findings: None,
+        created_by_session: None,
     };
     db.insert_graph(&graph_b).unwrap();
     db.insert_graph_spec(&spec_b).unwrap();

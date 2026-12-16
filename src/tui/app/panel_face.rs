@@ -285,6 +285,14 @@ impl App {
             .panel_pinned
             .map(|face| face.label().to_string())
             .unwrap_or_else(|| "auto".to_string());
+        self.save_config_setting(
+            "pinned_panel_face",
+            &serde_json::Value::String(value),
+            "pin not saved: daemon not running",
+        );
+    }
+
+    fn save_config_setting(&mut self, key: &str, value: &serde_json::Value, unreachable_msg: &str) {
         let port = self
             .db
             .get_state("port")
@@ -294,19 +302,28 @@ impl App {
         let outcome = crate::tui::mcp_client::call_daemon_tool(
             &port,
             "config",
-            &serde_json::json!({ "action": "set", "key": "pinned_panel_face", "value": value }),
+            &serde_json::json!({ "action": "set", "key": key, "value": value }),
         );
         match outcome {
             Ok(outcome) if !outcome.is_error => {}
             Ok(outcome) => self.set_status_message(true, outcome.text),
-            Err(_) => self.set_status_message(true, "pin not saved: daemon not running"),
+            Err(err) => {
+                if err
+                    .downcast_ref::<crate::tui::mcp_client::DaemonUnreachable>()
+                    .is_some()
+                {
+                    self.set_status_message(true, unreachable_msg);
+                } else {
+                    self.set_status_message(true, format!("{}: {err}", key.replace('_', " ")));
+                }
+            }
         }
     }
 
     /// Show a daemon response on the app's status banner (same shape and TTL
     /// as the graph-control banner).
     #[allow(dead_code)]
-    fn set_status_message(&mut self, is_error: bool, text: impl Into<String>) {
+    pub(crate) fn set_status_message(&mut self, is_error: bool, text: impl Into<String>) {
         self.graph_action_message = Some(crate::tui::app::dialog::GraphActionMessage {
             is_error,
             text: text.into(),
@@ -317,6 +334,11 @@ impl App {
     /// Read the persisted pin back into a face, ignoring unknown values.
     pub(crate) fn load_panel_pinned_face(value: &Option<String>) -> Option<PanelFace> {
         value.as_deref().and_then(PanelFace::from_str)
+    }
+
+    /// Read the persisted activity panel width: `0` means automatic sizing.
+    pub(crate) fn load_activity_panel_width(value: u16) -> Option<u16> {
+        (value != 0).then_some(value)
     }
 
     /// A mouse-wheel scroll over the panel: marks the interaction and drops
@@ -347,12 +369,10 @@ mod tests {
     use crate::tui::app::types::{AgentEntry, Focus};
     use chrono::Utc;
     use std::sync::Arc;
-    use tempfile::{tempdir, NamedTempFile};
+    use tempfile::tempdir;
 
     fn test_db() -> Arc<Database> {
-        let tmp = NamedTempFile::new().expect("create temp file");
-        let path = tmp.path().to_path_buf();
-        std::mem::forget(tmp);
+        let path = crate::test_support::temp_db_path();
         Arc::new(Database::new(&path).expect("create test db"))
     }
 
@@ -540,6 +560,7 @@ mod tests {
 
     fn standalone_spec(id: &str, workdir: &str) -> crate::domain::graphs::GraphSpec {
         crate::domain::graphs::GraphSpec {
+            intent: None,
             id: id.to_string(),
             graph_id: None,
             name: format!("Backlog {id}"),
@@ -561,6 +582,9 @@ mod tests {
             spec_code: None,
             spec_scope: None,
             spec_type: None,
+            review_state: crate::domain::graphs::SpecReviewState::Approved,
+            review_findings: None,
+            created_by_session: None,
         }
     }
 
@@ -633,6 +657,7 @@ mod tests {
 
     fn make_graph(id: &str, status: GraphStatus) -> Graph {
         Graph {
+            trigger_prompt: None,
             id: id.to_string(),
             name: format!("graph {id}"),
             description: None,
@@ -652,6 +677,10 @@ mod tests {
             allow_dirty_start: false,
             infra_node_id: None,
             require_spec_type: false,
+            spec_review_mode: Default::default(),
+            enabled: true,
+            enable_at: None,
+            expires_at: None,
         }
     }
 
@@ -882,5 +911,31 @@ mod tests {
             calls[0]["arguments"],
             serde_json::json!({ "action": "set", "key": "pinned_panel_face", "value": "knowledge" })
         );
+    }
+
+    #[test]
+    fn app_new_and_settings_revision_load_activity_panel_width() {
+        let db = Arc::new(Database::new(&crate::test_support::temp_db_path()).unwrap());
+        let dir = tempdir().unwrap();
+        let config = crate::domain::canopy_config::CanopyConfig {
+            activity_panel_width: 50,
+            ..Default::default()
+        };
+
+        let mut app = App::new(Arc::clone(&db), dir.path(), &config).unwrap();
+        assert_eq!(app.activity_panel_user_width, Some(50));
+
+        // Reloading a config with activity_panel_width = 0 clears it to None.
+        app.apply_settings_revision("rev-1".to_string());
+        assert_eq!(app.activity_panel_user_width, None);
+
+        // Reloading a config with activity_panel_width = 50 sets Some(50).
+        std::fs::write(
+            dir.path().join("config.toml"),
+            "activity_panel_width = 50\n",
+        )
+        .unwrap();
+        app.apply_settings_revision("rev-2".to_string());
+        assert_eq!(app.activity_panel_user_width, Some(50));
     }
 }

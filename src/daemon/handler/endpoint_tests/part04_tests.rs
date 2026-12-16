@@ -224,11 +224,13 @@ async fn spec_create_and_list_and_update() {
         "spec_edit",
         "create",
         params_id(SpecCreateParams {
+            intent: None,
             name: "Backlog item".to_string(),
             description: valid_spec_description(),
             workdir: Some("/tmp".to_string()),
             spec_type: None,
             spec_scope: None,
+            queue_id: None,
         }),
     )
     .await
@@ -240,11 +242,13 @@ async fn spec_create_and_list_and_update() {
         "spec_edit",
         "create",
         params_id(SpecCreateParams {
+            intent: None,
             name: "Backlog item 2".to_string(),
             description: "too short".to_string(),
             workdir: None,
             spec_type: None,
             spec_scope: None,
+            queue_id: None,
         }),
     )
     .await
@@ -300,6 +304,7 @@ async fn spec_create_and_list_and_update() {
         "spec_edit",
         "update",
         params_id(SpecUpdateParams {
+            intent: None,
             spec_id: spec_id.clone(),
             name: Some("Renamed backlog item".to_string()),
             description: None,
@@ -326,11 +331,13 @@ async fn spec_create_with_conventional_title_stores_subject_type_scope_and_code(
         "spec_edit",
         "create",
         params_id(SpecCreateParams {
+            intent: None,
             name: "fix(tui): open F1 from inside a session".to_string(),
             description: valid_spec_description(),
             workdir: Some(dir.path().to_string_lossy().to_string()),
             spec_type: None,
             spec_scope: None,
+            queue_id: None,
         }),
     )
     .await
@@ -376,11 +383,13 @@ async fn spec_update_name_only_conventional_title_stores_subject_and_code() {
         "spec_edit",
         "create",
         params_id(SpecCreateParams {
+            intent: None,
             name: "Vague bug report".to_string(),
             description: valid_spec_description(),
             workdir: None,
             spec_type: None,
             spec_scope: None,
+            queue_id: None,
         }),
     )
     .await
@@ -399,6 +408,7 @@ async fn spec_update_name_only_conventional_title_stores_subject_and_code() {
         "spec_edit",
         "update",
         params_id(SpecUpdateParams {
+            intent: None,
             spec_id: spec_id.clone(),
             name: Some("fix(tui): open F1 from inside a session".to_string()),
             description: None,
@@ -439,11 +449,13 @@ async fn spec_set_status_transitions_and_rejects_bound_spec() {
         "spec_edit",
         "create",
         params_id(SpecCreateParams {
+            intent: None,
             name: "Standalone".to_string(),
             description: valid_spec_description(),
             workdir: None,
             spec_type: None,
             spec_scope: None,
+            queue_id: None,
         }),
     )
     .await
@@ -530,11 +542,13 @@ async fn spec_delete_removes_standalone_but_refuses_bound_spec() {
         "spec_edit",
         "create",
         params_id(SpecCreateParams {
+            intent: None,
             name: "Deletable".to_string(),
             description: valid_spec_description(),
             workdir: None,
             spec_type: None,
             spec_scope: None,
+            queue_id: None,
         }),
     )
     .await
@@ -674,11 +688,13 @@ async fn graph_remove_spec_rejects_standalone_spec() {
         "spec_edit",
         "create",
         params_id(SpecCreateParams {
+            intent: None,
             name: "Standalone".to_string(),
             description: valid_spec_description(),
             workdir: None,
             spec_type: None,
             spec_scope: None,
+            queue_id: None,
         }),
     )
     .await
@@ -823,14 +839,16 @@ async fn graph_add_node_happy_path_and_invalid_config() {
     .unwrap();
     assert!(is_err(&bad_config));
 
-    let join_rejected = call_graph_action(
+    // A standalone `join` is a user-authored structured convergence node:
+    // an empty config (default `all`/`collect`) adds cleanly.
+    let join_added = call_graph_action(
         &handler,
         "graph_node",
         "add",
         params_id(GraphAddNodeParams {
-            spec_id: Some(spec.id),
+            spec_id: Some(spec.id.clone()),
             graph_id: None,
-            name: "Quorum".to_string(),
+            name: "Converge".to_string(),
             kind: Some("join".to_string()),
             config: Some(serde_json::Map::new()),
             node: None,
@@ -839,8 +857,32 @@ async fn graph_add_node_happy_path_and_invalid_config() {
     )
     .await
     .unwrap();
+    assert!(!is_err(&join_added), "{}", text(&join_added));
+
+    // ...but a structured-invalid config is refused at write time.
+    let join_rejected = call_graph_action(
+        &handler,
+        "graph_node",
+        "add",
+        params_id(GraphAddNodeParams {
+            spec_id: Some(spec.id),
+            graph_id: None,
+            name: "Bad Join".to_string(),
+            kind: Some("join".to_string()),
+            config: Some(
+                serde_json::from_value::<serde_json::Map<String, serde_json::Value>>(
+                    serde_json::json!({"policy": "quorum"}),
+                )
+                .unwrap(),
+            ),
+            node: None,
+            config_overrides: None,
+        }),
+    )
+    .await
+    .unwrap();
     assert!(is_err(&join_rejected));
-    assert!(text(&join_rejected).contains("engine-managed"));
+    assert!(text(&join_rejected).contains("min_pass"));
 }
 
 /// The exact incident shape, through the real `graph_node` tool

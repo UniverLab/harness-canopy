@@ -10,6 +10,7 @@ use super::super::terminal_warp::{
 };
 use super::{focused_agent, focused_agent_mut, FocusedAgent};
 use crate::tui::agent::key_to_bytes;
+use crate::tui::agent::pty::agent_key_to_bytes;
 use crate::tui::app::types::App;
 
 pub(super) fn reset_scroll_on_input(app: &mut App, target: FocusedAgent, code: KeyCode) {
@@ -47,6 +48,12 @@ pub(super) fn handle_target_input(
 
 fn handle_interactive_input(app: &mut App, idx: usize, code: KeyCode, modifiers: KeyModifiers) {
     let target = FocusedAgent::Interactive(idx);
+    let mod_enter =
+        modifiers.intersects(KeyModifiers::SHIFT | KeyModifiers::CONTROL | KeyModifiers::ALT);
+    if code == KeyCode::Enter && mod_enter {
+        let _ = with_input_buffer_mut(app, target, |input| input.push('\n'));
+        return;
+    }
     if code == KeyCode::Enter {
         record_interactive_prompt(app, idx);
         clear_input_buffer(app, target);
@@ -57,7 +64,14 @@ fn handle_interactive_input(app: &mut App, idx: usize, code: KeyCode, modifiers:
 }
 
 fn record_interactive_prompt(app: &mut App, idx: usize) {
-    if app.interactive_agents[idx].is_sensitive_input_active() {
+    let Some(sensitive) = app
+        .interactive_agents
+        .get(idx)
+        .map(|agent| agent.is_sensitive_input_active())
+    else {
+        return;
+    };
+    if sensitive {
         return;
     }
 
@@ -68,7 +82,9 @@ fn record_interactive_prompt(app: &mut App, idx: usize) {
         return;
     }
 
-    app.interactive_agents[idx].record_prompt(&captured);
+    if let Some(agent) = app.interactive_agents.get_mut(idx) {
+        agent.record_prompt(&captured);
+    }
 }
 
 fn handle_terminal_input(
@@ -82,7 +98,10 @@ fn handle_terminal_input(
         return Ok(true);
     }
 
-    if app.terminal_agents[idx].warp_mode {
+    let Some(warp_mode) = app.terminal_agents.get(idx).map(|agent| agent.warp_mode) else {
+        return Ok(false);
+    };
+    if warp_mode {
         return handle_terminal_warp_input(app, idx, code, modifiers);
     }
 
@@ -91,11 +110,14 @@ fn handle_terminal_input(
 }
 
 fn toggle_terminal_warp_mode(app: &mut App, idx: usize) {
-    app.terminal_agents[idx].warp_mode = !app.terminal_agents[idx].warp_mode;
-    app.terminal_agents[idx].warp_passthrough = false;
+    let Some(agent) = app.terminal_agents.get_mut(idx) else {
+        return;
+    };
+    agent.warp_mode = !agent.warp_mode;
+    agent.warp_passthrough = false;
     // Manual override in both directions: the automatic rule re-asserts on
     // the next submit or prompt return.
-    app.terminal_agents[idx].warp_command_running = false;
+    agent.warp_command_running = false;
 }
 
 fn handle_terminal_warp_input(
@@ -104,8 +126,12 @@ fn handle_terminal_warp_input(
     code: KeyCode,
     modifiers: KeyModifiers,
 ) -> Result<bool> {
-    app.terminal_agents[idx].refresh_warp_command_state();
-    if app.terminal_agents[idx].should_bypass_warp_input() {
+    let Some(agent) = app.terminal_agents.get_mut(idx) else {
+        return Ok(true);
+    };
+    agent.refresh_warp_command_state();
+    let bypass = agent.should_bypass_warp_input();
+    if bypass {
         handle_terminal_direct_pty_key(app, idx, code, modifiers)?;
         return Ok(true);
     }
@@ -187,7 +213,10 @@ pub(super) fn forward_key_to_focused_agent(
     if super::super::ctrl_c::handle_ctrl_c(app, target, code, modifiers) {
         return;
     }
-    let bytes = key_to_bytes(code, modifiers);
+    let bytes = match target {
+        FocusedAgent::Interactive(_) => agent_key_to_bytes(code, modifiers),
+        FocusedAgent::Terminal(_) => key_to_bytes(code, modifiers),
+    };
     if bytes.is_empty() {
         return;
     }
@@ -226,11 +255,15 @@ mod warp_toggle_override_tests {
     }
 
     fn warp_active(app: &App) -> bool {
-        app.terminal_agents[0].warp_mode && !app.terminal_agents[0].should_bypass_warp_input()
+        app.terminal_agents
+            .first()
+            .is_some_and(|agent| agent.warp_mode && !agent.should_bypass_warp_input())
     }
 
     fn buffer_text(app: &App) -> String {
-        app.terminal_agents[0]
+        app.terminal_agents
+            .first()
+            .expect("terminal agent")
             .input_buffer
             .lock()
             .expect("lock input buffer")
@@ -263,30 +296,38 @@ mod warp_toggle_override_tests {
 
         // Submit latches; the box withdraws.
         {
-            let buf = app.terminal_agents[0].input_buffer.clone();
+            let agent = app.terminal_agents.first().expect("terminal agent");
+            let buf = agent.input_buffer.clone();
             buf.lock().expect("lock buffer").push_str("sleep 9");
-            app.terminal_agents[0].warp_cursor = 7;
+            app.terminal_agents
+                .first_mut()
+                .expect("terminal agent")
+                .warp_cursor = 7;
         }
         press(&mut app, KeyCode::Enter, KeyModifiers::NONE);
-        assert!(app.terminal_agents[0].warp_command_running);
+        assert!(
+            app.terminal_agents
+                .first()
+                .expect("terminal agent")
+                .warp_command_running
+        );
         assert!(!warp_active(&app));
 
         // Warp -> native clears the latch (override, direction one).
         ctrl_w(&mut app);
-        assert!(!app.terminal_agents[0].warp_mode);
-        assert!(!app.terminal_agents[0].warp_command_running);
+        let agent = app.terminal_agents.first().expect("terminal agent");
+        assert!(!agent.warp_mode);
+        assert!(!agent.warp_command_running);
 
         // A command is still running behind the native pane; toggling back
         // clears the latch again so the box comes back anyway (direction two).
-        app.terminal_agents[0].warp_command_running = true;
-        app.terminal_agents[0]
-            .vt
-            .lock()
-            .expect("lock vt")
-            .process(b"? Pick one: ");
+        let agent = app.terminal_agents.first_mut().expect("terminal agent");
+        agent.warp_command_running = true;
+        agent.vt.lock().expect("lock vt").process(b"? Pick one: ");
         ctrl_w(&mut app);
-        assert!(app.terminal_agents[0].warp_mode);
-        assert!(!app.terminal_agents[0].warp_command_running);
+        let agent = app.terminal_agents.first().expect("terminal agent");
+        assert!(agent.warp_mode);
+        assert!(!agent.warp_command_running);
         assert!(warp_active(&app), "box back despite the running command");
 
         // During the override keys go back to the box, not the PTY.
@@ -297,9 +338,17 @@ mod warp_toggle_override_tests {
 
         // The next submit re-asserts the automatic rule.
         press(&mut app, KeyCode::Enter, KeyModifiers::NONE);
-        assert!(app.terminal_agents[0].warp_command_running);
+        assert!(
+            app.terminal_agents
+                .first()
+                .expect("terminal agent")
+                .warp_command_running
+        );
         assert!(!warp_active(&app));
-        app.terminal_agents[0].kill();
+        app.terminal_agents
+            .first_mut()
+            .expect("terminal agent")
+            .kill();
     }
 
     #[test]
@@ -318,19 +367,126 @@ mod warp_toggle_override_tests {
         agent.test_sink = Some(Arc::clone(&written));
         let mut app = test_app(agent);
         // Latch staged as a submit would; the shell is already back.
-        app.terminal_agents[0].warp_command_running = true;
-        app.terminal_agents[0]
-            .vt
-            .lock()
-            .expect("lock vt")
-            .process(b"user@host:~$ ");
+        let agent = app.terminal_agents.first_mut().expect("terminal agent");
+        agent.warp_command_running = true;
+        agent.vt.lock().expect("lock vt").process(b"user@host:~$ ");
 
         press(&mut app, KeyCode::Char('x'), KeyModifiers::NONE);
 
-        assert!(!app.terminal_agents[0].warp_command_running);
+        assert!(
+            !app.terminal_agents
+                .first()
+                .expect("terminal agent")
+                .warp_command_running
+        );
         assert_eq!(buffer_text(&app), "x");
         assert!(written.lock().expect("lock sink").is_empty());
         assert!(warp_active(&app));
-        app.terminal_agents[0].kill();
+        app.terminal_agents
+            .first_mut()
+            .expect("terminal agent")
+            .kill();
+    }
+}
+
+#[cfg(test)]
+mod interactive_newline_tests {
+    use super::*;
+    use crate::db::Database;
+    use crate::tui::agent::InteractiveAgent;
+    use crate::tui::app::types::{AgentEntry, Focus};
+    use ratatui::style::Color;
+    use std::sync::Arc;
+    use tempfile::{tempdir, NamedTempFile};
+
+    fn test_interactive_app(initial_input: &str) -> App {
+        let agent = InteractiveAgent::spawn_terminal(
+            "cat",
+            "/tmp",
+            80,
+            24,
+            Some("interactive-newline"),
+            &[],
+            Color::White,
+        )
+        .expect("spawn interactive agent");
+        agent
+            .input_buffer
+            .lock()
+            .expect("lock input buffer")
+            .push_str(initial_input);
+
+        let tmp = NamedTempFile::new().expect("create temp database");
+        let db = Arc::new(Database::new(&tmp.path().to_path_buf()).expect("create database"));
+        let data_dir = tempdir().expect("create data directory");
+        let mut app = App::new(
+            db,
+            data_dir.path(),
+            &crate::domain::canopy_config::CanopyConfig::default(),
+        )
+        .expect("create app");
+        app.interactive_agents.push(agent);
+        app.agents = vec![AgentEntry::Interactive(0)];
+        app.selected = 0;
+        app.focus = Focus::Agent;
+        app
+    }
+
+    #[test]
+    fn modified_enter_appends_newline_without_submit() {
+        let mut app = test_interactive_app("hi");
+
+        for modifier in [
+            KeyModifiers::SHIFT,
+            KeyModifiers::CONTROL,
+            KeyModifiers::ALT,
+        ] {
+            handle_interactive_input(&mut app, 0, KeyCode::Enter, modifier);
+        }
+
+        let agent = app.interactive_agents.first().expect("interactive agent");
+        let buf = agent
+            .input_buffer
+            .lock()
+            .expect("lock input buffer")
+            .clone();
+        assert_eq!(buf, "hi\n\n\n");
+        assert!(
+            agent
+                .prompt_history
+                .lock()
+                .expect("lock prompt history")
+                .is_empty(),
+            "modified Enter must not record a submitted prompt"
+        );
+
+        app.interactive_agents
+            .first_mut()
+            .expect("interactive agent")
+            .kill();
+    }
+
+    #[test]
+    fn plain_enter_submits_and_clears_buffer() {
+        let mut app = test_interactive_app("hi\nthere");
+
+        handle_interactive_input(&mut app, 0, KeyCode::Enter, KeyModifiers::NONE);
+
+        let agent = app.interactive_agents.first().expect("interactive agent");
+        let buf = agent
+            .input_buffer
+            .lock()
+            .expect("lock input buffer")
+            .clone();
+        assert!(buf.is_empty());
+        let history = agent.prompt_history.lock().expect("lock prompt history");
+        assert_eq!(history.len(), 1);
+        assert_eq!(history[0].input, "hi\nthere");
+        drop(history);
+
+        app.interactive_agents
+            .first_mut()
+            .expect("interactive agent")
+            .kill();
     }
 }

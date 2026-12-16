@@ -161,6 +161,20 @@ pub(crate) struct GraphSidebarMeta {
     /// `"resumes 5m"`-style label when the graph has a pending
     /// `graph_control`, `None` otherwise.
     pub autorun_label: Option<String>,
+    /// Passed nodes of the shown spec's expected path — the bar's fill.
+    pub done: usize,
+    /// Length of the shown spec's expected path — the bar's total.
+    pub total: usize,
+    /// Completed spec count in the active queue or bound specs — the
+    /// card counter's numerator.
+    pub specs_done: usize,
+    /// Total spec count in the active queue or bound specs — the card
+    /// counter's denominator.
+    pub specs_total: usize,
+    /// `spec_code` of the current spec (first Running, else Pending/Interrupted).
+    pub current_spec_code: String,
+    /// Intent of the current spec (or its name when intent is empty/absent).
+    pub current_spec_intent: String,
 }
 
 impl Default for GraphSidebarMeta {
@@ -173,18 +187,23 @@ impl Default for GraphSidebarMeta {
             last_run_label: String::new(),
             blocked: false,
             autorun_label: None,
+            done: 0,
+            total: 0,
+            specs_done: 0,
+            specs_total: 0,
+            current_spec_code: String::new(),
+            current_spec_intent: String::new(),
         }
     }
 }
 
 /// Border-focus sub-section within the `Live` layer (interactive/terminal
-/// agents render as three stacked sub-panels sharing one collapsible layer).
+/// agents render as two stacked sub-panels sharing one collapsible layer).
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 #[expect(dead_code)]
 pub enum AgentSectionFocus {
     Interactive,
     Terminal,
-    Groups,
     Brain,
 }
 

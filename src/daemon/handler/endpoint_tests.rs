@@ -39,11 +39,35 @@ impl Drop for HomeVar {
     }
 }
 
+/// Point the test process at a disposable `$HOME` when it is still the
+/// developer's real one. `data_dir()` reads `dirs::home_dir()` directly (not
+/// `CANOPY_HOME_OVERRIDE`), so without this a machine whose live
+/// `~/.canopy/config.toml` has `spec_review.enabled = true` turns every
+/// `spec_edit` `create` here into an "intent is required" refusal, and
+/// `make_log_path` writes into the developer's real logs. Tests that set
+/// their own temp `$HOME` first (the model-registry tests) are left alone:
+/// they already run under `temp_dir()`. Leaked on purpose — dropping the
+/// `TempDir` would restore the real `$HOME` before the test body runs. Safe
+/// under `cargo nextest` (one process per test), the runner the gate uses.
+fn isolate_home() {
+    use std::sync::OnceLock;
+    static HOME: OnceLock<tempfile::TempDir> = OnceLock::new();
+    let already_temp = std::env::var_os("HOME")
+        .map(|value| std::path::Path::new(&value).starts_with(std::env::temp_dir()))
+        .unwrap_or(false);
+    if already_temp {
+        return;
+    }
+    let dir = HOME.get_or_init(|| tempdir().expect("temp home"));
+    unsafe { std::env::set_var("HOME", dir.path()) };
+}
+
 fn endpoint_test_handler() -> (
     tempfile::TempDir,
     std::sync::Arc<Database>,
     TaskTriggerHandler,
 ) {
+    isolate_home();
     let dir = tempdir().unwrap();
     let db = Arc::new(Database::new(&dir.path().join("test.db")).unwrap());
     let notif: Arc<dyn NotificationService> = Arc::new(DefaultNotificationService);
@@ -68,11 +92,14 @@ fn endpoint_test_handler() -> (
         executor,
         watcher_engine,
         scheduler_notify: Arc::new(Notify::new()),
+        scheduled_prompt_notify: Arc::new(Notify::new()),
         graph_engine,
         notification_service: notif,
         ingestion,
         dynamic_skills,
         shelf: crate::sessions::shelf::ShelfStore::for_test(&db),
+        hub: None,
+        held_sends: None,
         start_time: std::time::Instant::now(),
         port: 0,
     });
@@ -190,9 +217,14 @@ async fn build_simple_graph(
             description: Some("A shareable design".to_string()),
             workdir: workdir.to_string(),
             trigger: None,
+            trigger_prompt: None,
             infra_node_id: None,
             allow_dirty_start: false,
             require_spec_type: false,
+            spec_review_mode: Default::default(),
+            enabled: true,
+            enable_at: None,
+            expires_at: None,
         }),
     )
     .await
@@ -336,6 +368,7 @@ async fn graph_with_unexited_quorum(
             node: None,
             from_node: entry.id.clone(),
             condition: "always".to_string(),
+            route: None,
             min_pass: None,
             straggler_timeout_minutes: None,
             quorum_grace_minutes: None,
@@ -346,6 +379,7 @@ async fn graph_with_unexited_quorum(
             on_pass_to: arbiter.id.clone(),
             on_fail_to: None,
             commit_rights: None,
+            read_only: None,
             crew: None,
         }),
     )
@@ -394,10 +428,12 @@ async fn preflight_warnings(
 
 fn insert_test_graph(db: &Database, workdir: &std::path::Path) -> Graph {
     let lp = Graph {
+        trigger_prompt: None,
         archived: false,
         paused_by_reconciliation: false,
         allow_dirty_start: false,
         require_spec_type: false,
+        spec_review_mode: Default::default(),
         infra_node_id: None,
         id: uuid::Uuid::new_v4().to_string(),
         name: "Test Graph".to_string(),
@@ -413,6 +449,9 @@ fn insert_test_graph(db: &Database, workdir: &std::path::Path) -> Graph {
         auto_continue_action: None,
         active_run_queue_id: None,
         hooks: std::collections::BTreeMap::new(),
+        enabled: true,
+        enable_at: None,
+        expires_at: None,
     };
     db.insert_graph(&lp).unwrap();
     lp
@@ -420,6 +459,7 @@ fn insert_test_graph(db: &Database, workdir: &std::path::Path) -> Graph {
 
 fn insert_test_spec(db: &Database, graph_id: &str, position: i64) -> GraphSpec {
     let spec = GraphSpec {
+        intent: None,
         id: uuid::Uuid::new_v4().to_string(),
         graph_id: Some(graph_id.to_string()),
         name: "Test Spec".to_string(),
@@ -441,6 +481,9 @@ fn insert_test_spec(db: &Database, graph_id: &str, position: i64) -> GraphSpec {
         spec_type: None,
         spec_scope: None,
         spec_code: None,
+        review_state: crate::domain::graphs::SpecReviewState::Approved,
+        review_findings: None,
+        created_by_session: None,
     };
     db.insert_graph_spec(&spec).unwrap();
     spec
@@ -454,6 +497,7 @@ fn insert_named_spec(
     status: GraphSpecStatus,
 ) -> GraphSpec {
     let spec = GraphSpec {
+        intent: None,
         id: uuid::Uuid::new_v4().to_string(),
         graph_id: Some(graph_id.to_string()),
         name: name.to_string(),
@@ -475,6 +519,9 @@ fn insert_named_spec(
         spec_type: None,
         spec_scope: None,
         spec_code: None,
+        review_state: crate::domain::graphs::SpecReviewState::Approved,
+        review_findings: None,
+        created_by_session: None,
     };
     db.insert_graph_spec(&spec).unwrap();
     spec
@@ -550,6 +597,7 @@ async fn add_cb52_ensemble(
         params_id(GraphAddEnsembleParams {
             mutex: None,
             commit_rights: None,
+            read_only: None,
             spec_id: Some(spec_id.to_string()),
             graph_id: None,
             name: name.to_string(),
@@ -559,6 +607,7 @@ async fn add_cb52_ensemble(
             node: None,
             from_node: entry.to_string(),
             condition: "always".to_string(),
+            route: None,
             min_pass: Some(2),
             straggler_timeout_minutes: None,
             quorum_grace_minutes: None,
@@ -703,6 +752,7 @@ async fn add_two_member_ensemble(
         params_id(GraphAddEnsembleParams {
             mutex: None,
             commit_rights: None,
+            read_only: None,
             spec_id: Some(spec_id.to_string()),
             graph_id: None,
             name: name.to_string(),
@@ -731,6 +781,7 @@ async fn add_two_member_ensemble(
             node: None,
             from_node: from_node.to_string(),
             condition: "always".to_string(),
+            route: None,
             min_pass: None,
             straggler_timeout_minutes: None,
             quorum_grace_minutes: None,
@@ -768,10 +819,13 @@ fn blank_ensemble_update(ensemble_id: &str) -> GraphUpdateEnsembleParams {
         on_fail_to: None,
         from_node: None,
         condition: None,
+        route: None,
         add_entry_from: None,
         add_entry_condition: None,
+        add_entry_route: None,
         remove_entry_from: None,
         commit_rights: None,
+        read_only: None,
 
         crew: None,
     }
@@ -808,6 +862,7 @@ async fn build_two_source_ensemble_graph(
         params_id(GraphAddEnsembleParams {
             mutex: None,
             commit_rights: None,
+            read_only: None,
             spec_id: Some(spec.id.clone()),
             graph_id: None,
             name: "Proposers".to_string(),
@@ -817,6 +872,7 @@ async fn build_two_source_ensemble_graph(
             node: None,
             from_node: entry.clone(),
             condition: "always".to_string(),
+            route: None,
             min_pass: None,
             straggler_timeout_minutes: None,
             quorum_grace_minutes: None,
@@ -983,6 +1039,7 @@ async fn upsert_large_intel_node(
 
 fn insert_standalone_spec(db: &Database, name: &str) -> GraphSpec {
     let spec = GraphSpec {
+        intent: None,
         id: uuid::Uuid::new_v4().to_string(),
         graph_id: None,
         name: name.to_string(),
@@ -1004,6 +1061,9 @@ fn insert_standalone_spec(db: &Database, name: &str) -> GraphSpec {
         spec_type: None,
         spec_scope: None,
         spec_code: None,
+        review_state: crate::domain::graphs::SpecReviewState::Approved,
+        review_findings: None,
+        created_by_session: None,
     };
     db.insert_graph_spec(&spec).unwrap();
     spec
@@ -1070,8 +1130,21 @@ fn write_freebuff_config(home: &std::path::Path) -> std::path::PathBuf {
 
 fn crew_json_member(model: &str) -> crate::daemon::params::CrewMemberJson {
     crate::daemon::params::CrewMemberJson {
-        platform: "openrouter".to_string(),
+        platform: Some("openrouter".to_string()),
         model: Some(model.to_string()),
+        model_ref: None,
+        timeout_minutes: None,
+        infra_retry_limit: None,
+        infra_crash_max_seconds: None,
+        infra_backoff_seconds: None,
+    }
+}
+
+fn crew_json_ref_member(model_ref: &str) -> crate::daemon::params::CrewMemberJson {
+    crate::daemon::params::CrewMemberJson {
+        platform: None,
+        model: None,
+        model_ref: Some(model_ref.to_string()),
         timeout_minutes: None,
         infra_retry_limit: None,
         infra_crash_max_seconds: None,
@@ -1095,9 +1168,14 @@ async fn build_crew_ensemble(
             description: None,
             workdir: workdir.to_string(),
             trigger: None,
+            trigger_prompt: None,
             infra_node_id: None,
             allow_dirty_start: false,
             require_spec_type: false,
+            spec_review_mode: Default::default(),
+            enabled: true,
+            enable_at: None,
+            expires_at: None,
         }),
     )
     .await
@@ -1144,6 +1222,7 @@ async fn build_crew_ensemble(
         params_id(GraphAddEnsembleParams {
             mutex: None,
             commit_rights: None,
+            read_only: None,
             spec_id: None,
             graph_id: Some(graph_id.clone()),
             kind: None,
@@ -1152,6 +1231,7 @@ async fn build_crew_ensemble(
             node: None,
             members: None,
             condition: "always".to_string(),
+            route: None,
             from_node: kickoff_id,
             on_pass_to: downstream_id,
             on_fail_to: None,
@@ -1187,9 +1267,14 @@ async fn build_literal_ensemble(
             description: None,
             workdir: workdir.to_string(),
             trigger: None,
+            trigger_prompt: None,
             infra_node_id: None,
             allow_dirty_start: false,
             require_spec_type: false,
+            spec_review_mode: Default::default(),
+            enabled: true,
+            enable_at: None,
+            expires_at: None,
         }),
     )
     .await
@@ -1256,6 +1341,7 @@ async fn build_literal_ensemble(
         params_id(GraphAddEnsembleParams {
             mutex: None,
             commit_rights: None,
+            read_only: None,
             spec_id: None,
             graph_id: Some(graph_id.clone()),
             kind: None,
@@ -1264,6 +1350,7 @@ async fn build_literal_ensemble(
             node: None,
             members: Some(members),
             condition: "always".to_string(),
+            route: None,
             from_node: kickoff_id,
             on_pass_to: downstream_id,
             on_fail_to: None,
@@ -1302,13 +1389,18 @@ fn ensemble_update_params(ensemble_id: &str) -> GraphUpdateEnsembleParams {
         on_fail_to: None,
         from_node: None,
         condition: None,
+        route: None,
         add_entry_from: None,
         add_entry_condition: None,
+        add_entry_route: None,
         remove_entry_from: None,
         commit_rights: None,
+        read_only: None,
     }
 }
 
+mod approval_tests;
+mod ensemble_delete_tests;
 mod part01_tests;
 mod part02_tests;
 mod part03_tests;
@@ -1330,3 +1422,13 @@ mod part18_tests;
 mod part19_tests;
 mod part20_tests;
 mod part21_tests;
+mod part22_tests;
+mod part23_tests;
+mod part24_tests;
+mod part25_tests;
+mod part26_tests;
+mod part27_tests;
+mod part28_tests;
+mod part29_tests;
+mod part30_tests;
+mod structured_join_tests;

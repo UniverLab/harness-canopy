@@ -6,7 +6,8 @@ use crate::daemon::handler_formatting::{
     build_graph_update_response, build_id_result, internal_error,
 };
 use crate::daemon::handler_graph_updates::{
-    parse_graph_hooks_param, parse_graph_update_fields, record_graph_update_narration,
+    parse_graph_hooks_param, parse_graph_update_fields, reconcile_trigger_prompt,
+    record_graph_update_narration,
 };
 use crate::daemon::handler_run_exec::find_in_flight_run;
 use crate::daemon::handler_specs_helpers::validate_at_least_one_bool;
@@ -18,12 +19,45 @@ use crate::daemon::params::*;
 use crate::db::Database;
 use crate::domain::graphs::{Graph, GraphHookEvent, GraphStatus};
 use crate::domain::models::Trigger;
+
+/// The one refusal for every `trigger_prompt`/trigger mismatch: the prompt is
+/// only meaningful to a cron tick, so either give the graph a cron trigger or
+/// clear the prompt.
+pub(crate) const TRIGGER_PROMPT_NEEDS_CRON: &str = "set a cron trigger, or clear trigger_prompt";
+
+/// Normalize a supplied `trigger_prompt` against the trigger the graph will
+/// have: blank clears it, and a non-blank prompt on a manual/watch graph is
+/// refused with [`TRIGGER_PROMPT_NEEDS_CRON`].
+pub(crate) fn normalize_trigger_prompt(
+    trigger: Option<&Trigger>,
+    prompt: Option<&str>,
+) -> Result<Option<String>, String> {
+    let Some(prompt) = prompt.map(str::trim).filter(|value| !value.is_empty()) else {
+        return Ok(None);
+    };
+    if !matches!(trigger, Some(Trigger::Cron { .. })) {
+        return Err(TRIGGER_PROMPT_NEEDS_CRON.to_string());
+    }
+    Ok(Some(prompt.to_string()))
+}
+
+pub(crate) fn parse_optional_rfc3339(
+    value: Option<&str>,
+    field: &str,
+) -> Result<Option<chrono::DateTime<chrono::Utc>>, String> {
+    let Some(value) = value.map(str::trim).filter(|value| !value.is_empty()) else {
+        return Ok(None);
+    };
+    chrono::DateTime::parse_from_rfc3339(value)
+        .map(|dt| Some(dt.with_timezone(&chrono::Utc)))
+        .map_err(|_| format!("Invalid {field} timestamp '{value}': expected RFC3339."))
+}
 use crate::graph_engine::GRAPH_HOOK_BINDINGS;
 use rmcp::model::CallToolResult;
 use rmcp::tool_router;
 use rmcp::ErrorData as McpError;
 
-#[tool_router(router = tool_router_graphs, vis = "pub(crate)")]
+#[tool_router(router = tool_router_graphs, vis = "pub(crate)", allow_empty)]
 impl TaskTriggerHandler {
     pub(crate) async fn graph_create_impl(
         &self,
@@ -45,8 +79,31 @@ impl TaskTriggerHandler {
             Ok(trigger) => trigger,
             Err(e) => return Ok(error_result(&e)),
         };
+        let trigger_prompt =
+            match normalize_trigger_prompt(trigger.as_ref(), params.trigger_prompt.as_deref()) {
+                Ok(prompt) => prompt,
+                Err(e) => return Ok(error_result(&e)),
+            };
+
+        let enable_at = match parse_optional_rfc3339(params.enable_at.as_deref(), "enable_at") {
+            Ok(value) => value,
+            Err(e) => return Ok(error_result(&e)),
+        };
+        let expires_at = match parse_optional_rfc3339(params.expires_at.as_deref(), "expires_at") {
+            Ok(value) => value,
+            Err(e) => return Ok(error_result(&e)),
+        };
+        let spec_review_mode =
+            match crate::daemon::handler_spec_review_mode::parse_and_check_spec_review_mode_param(
+                &self.db,
+                params.spec_review_mode.as_deref(),
+            ) {
+                Ok(mode) => mode.unwrap_or_default(),
+                Err(e) => return Ok(e),
+            };
 
         let lp = Graph {
+            trigger_prompt,
             archived: false,
             paused_by_reconciliation: false,
             infra_node_id: params
@@ -54,6 +111,10 @@ impl TaskTriggerHandler {
                 .filter(|value| !value.trim().is_empty()),
             allow_dirty_start: params.allow_dirty_start,
             require_spec_type: params.require_spec_type,
+            spec_review_mode,
+            enabled: params.enabled,
+            enable_at,
+            expires_at,
             id: uuid::Uuid::new_v4().to_string(),
             name: name.to_string(),
             description: params.description.filter(|value| !value.trim().is_empty()),
@@ -100,10 +161,23 @@ impl TaskTriggerHandler {
         if let Err(e) = validate_graph_exists(&self.db, &graph_id) {
             return Ok(error_result(&e));
         }
+        let existing = match self.db.get_graph(&graph_id) {
+            Ok(Some(lp)) => lp,
+            Ok(None) => return Ok(error_result(&format!("Graph '{graph_id}' not found."))),
+            Err(e) => return Err(internal_error(e)),
+        };
 
         let mut parsed = match parse_graph_update_fields(&params) {
             Ok(parsed) => parsed,
             Err(e) => return Ok(e),
+        };
+        parsed.trigger_prompt = match reconcile_trigger_prompt(
+            &existing,
+            parsed.trigger.as_ref(),
+            &parsed.trigger_prompt,
+        ) {
+            Ok(update) => update,
+            Err(e) => return Ok(error_result(&e)),
         };
 
         parsed.hooks = match parse_graph_hooks_param(&self.db, &graph_id, &params.hooks) {
@@ -111,18 +185,18 @@ impl TaskTriggerHandler {
             Err(e) => return Ok(e),
         };
 
-        parsed.infra_node_id = match &params.infra_node_id {
-            None => None,
-            Some(None) => Some(None),
-            Some(Some(value)) => {
-                let trimmed = value.trim();
-                if trimmed.is_empty() {
-                    Some(None)
-                } else {
-                    Some(Some(trimmed.to_string()))
-                }
-            }
-        };
+        parsed.infra_node_id = crate::daemon::handler_graph_updates::normalize_infra_node_id_param(
+            &params.infra_node_id,
+        );
+
+        let spec_review_mode =
+            match crate::daemon::handler_spec_review_mode::parse_and_check_spec_review_mode_param(
+                &self.db,
+                params.spec_review_mode.as_deref(),
+            ) {
+                Ok(mode) => mode,
+                Err(e) => return Ok(e),
+            };
 
         if let Err(e) = validate_at_least_one_bool(
             &[
@@ -130,11 +204,16 @@ impl TaskTriggerHandler {
                 parsed.description.is_some(),
                 parsed.workdir.is_some(),
                 parsed.trigger.is_some(),
+                params.trigger_prompt.is_some(),
                 parsed.completion_hook.is_some(),
                 parsed.hooks.is_some(),
                 parsed.infra_node_id.is_some(),
                 params.allow_dirty_start.is_some(),
                 params.require_spec_type.is_some(),
+                spec_review_mode.is_some(),
+                parsed.enabled.is_some(),
+                parsed.enable_at.is_some(),
+                parsed.expires_at.is_some(),
             ],
             "graph_edit",
         ) {
@@ -149,6 +228,12 @@ impl TaskTriggerHandler {
                 params.require_spec_type,
             )
             .await?;
+
+        if let Some(mode) = spec_review_mode {
+            crate::daemon::handler_spec_review_mode::apply_spec_review_mode_update(
+                &self.db, &graph_id, mode,
+            )?;
+        }
 
         let active_run_note = if hooks_changed {
             remaining_hook_events_for_active_run(&self.db, &graph_id)
@@ -172,14 +257,20 @@ impl TaskTriggerHandler {
 impl TaskTriggerHandler {
     /// Reconcile a graph's live trigger wiring after create/update: wake the
     /// cron scheduler for cron graphs, and start the file watcher for watch
-    /// graphs. Manual graphs need no wiring.
+    /// graphs when the trigger is currently active. Manual graphs need no wiring.
     pub(crate) async fn activate_graph_trigger(&self, lp: &Graph) {
         if lp.is_cron() {
             self.scheduler_notify.notify_one();
         } else if lp.is_watch() {
-            if let Err(e) = self.watcher_engine.start_graph_watcher(lp).await {
-                tracing::warn!("Graph '{}' saved but watcher failed to start: {}", lp.id, e);
+            if lp.enabled && !lp.is_expired() {
+                if let Err(e) = self.watcher_engine.start_graph_watcher(lp).await {
+                    tracing::warn!("Graph '{}' saved but watcher failed to start: {}", lp.id, e);
+                }
+            } else {
+                let _ = self.watcher_engine.stop_graph_watcher(&lp.id).await;
             }
+        } else {
+            self.scheduler_notify.notify_one();
         }
     }
 }
@@ -313,6 +404,13 @@ pub(crate) fn build_graph_completion_hook(
 ) -> Result<crate::domain::graphs::GraphCompletionHook, String> {
     validate_graph_hook_templates(params)?;
     let modes = graph_hook_modes(params);
+
+    if params.raw == Some(true) && !modes.target && !modes.target_name {
+        return Err(
+            "Hook 'raw' applies only to interactive hooks (prompt + target_session_id or target_session_name)."
+                .to_string(),
+        );
+    }
 
     if modes.target_graph {
         return build_graph_hook_target(params, &modes);
@@ -476,6 +574,7 @@ pub(crate) fn build_graph_hook_target(
 
         crew: None,
         spec_ids: None,
+        raw: None,
     })
 }
 
@@ -495,6 +594,17 @@ pub(crate) fn build_interactive_graph_hook(
     }
     if !modes.prompt {
         return Err("Interactive hook 'prompt' must not be empty.".to_string());
+    }
+    if params.raw == Some(true)
+        && params
+            .prompt
+            .as_deref()
+            .is_some_and(|prompt| prompt.contains('\n') || prompt.contains('\r'))
+    {
+        return Err(
+            "Hook 'raw' prompts must be a single line: a line break would submit the text early. Remove the line breaks or turn raw off."
+                .to_string(),
+        );
     }
     let (target_session_id, target_session_name) = if modes.target {
         (
@@ -539,6 +649,7 @@ pub(crate) fn build_interactive_graph_hook(
 
         crew: None,
         spec_ids: None,
+        raw: params.raw,
     })
 }
 
@@ -601,6 +712,7 @@ pub(crate) fn build_agent_graph_hook(
         workdir_override: None,
         idea: None,
         spec_ids: None,
+        raw: None,
     })
 }
 
@@ -626,5 +738,6 @@ pub(crate) fn build_command_graph_hook(
 
         crew: None,
         spec_ids: None,
+        raw: None,
     })
 }

@@ -170,6 +170,7 @@ mod tests {
 
     fn seed_spec(db: &Database, spec_id: &str) {
         db.insert_graph_spec(&GraphSpec {
+            intent: None,
             id: spec_id.to_string(),
             graph_id: None,
             name: spec_id.to_string(),
@@ -191,6 +192,9 @@ mod tests {
             spec_code: None,
             spec_scope: None,
             spec_type: None,
+            review_state: crate::domain::graphs::SpecReviewState::Approved,
+            review_findings: None,
+            created_by_session: None,
         })
         .unwrap();
     }

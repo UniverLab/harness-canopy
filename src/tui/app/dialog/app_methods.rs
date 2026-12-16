@@ -1,7 +1,7 @@
 use super::super::types::AgentEntry;
 use super::super::types::App;
 use super::background_action::BackgroundAction;
-use super::new_agent::{BackgroundTrigger, NewAgentDialog, NewTaskType};
+use super::new_agent::{BackgroundTrigger, LaunchMode, NewAgentDialog, NewTaskType};
 use super::prompt::SimplePromptDialog;
 use crate::domain::models::Trigger;
 
@@ -37,6 +37,13 @@ impl App {
     }
 
     pub fn open_new_agent_dialog(&mut self) {
+        self.open_new_agent_dialog_with_mode(None);
+    }
+
+    pub fn open_new_agent_dialog_with_mode(&mut self, initial_mode: Option<LaunchMode>) {
+        // Using the hinted action retires its hint: a started session needs
+        // no `Ctrl+N` tip beside it.
+        crate::tui::hints::dismiss_hint(self, "start_session");
         let prev_focus = self.focus;
 
         // Get working dir from current agent if available
@@ -52,10 +59,37 @@ impl App {
             _ => None,
         });
 
-        let mut dialog = NewAgentDialog::new(agent_dir);
+        let mut dialog = NewAgentDialog::new_with_usage(agent_dir, &self.cli_usage);
         dialog.send_target_names = NewAgentDialog::send_target_names(&self.session_names());
         dialog.prev_focus = Some(prev_focus);
+
+        let mut resume_errors = Vec::new();
+        let sessions = self.db.get_resumable_sessions(200).unwrap_or_else(|error| {
+            resume_errors.push(format!("sessions: {error:#}"));
+            Vec::new()
+        });
+        let live_claimed = super::new_agent::resume::live_claimed_conversation_ids(&self.db)
+            .unwrap_or_else(|error| {
+                resume_errors.push(format!("active sessions: {error:#}"));
+                Default::default()
+            });
+        if !resume_errors.is_empty() {
+            let notice = format!(
+                "Resume session data is incomplete: {}",
+                resume_errors.join("; ")
+            );
+            tracing::error!("{notice}");
+            self.hub_notice = Some(notice);
+        }
+        let agy_dir = crate::sessions::antigravity_conversation::default_antigravity_dir();
+        dialog.set_resume_data(sessions, live_claimed, agy_dir);
+
+        if let Some(mode) = initial_mode {
+            dialog.set_launch_mode(mode);
+        }
+
         self.new_agent_dialog = Some(dialog);
+        self.new_agent_hit_map = Default::default();
         self.focus = super::super::types::Focus::NewAgentDialog;
     }
 
@@ -79,6 +113,7 @@ impl App {
             self.focus = super::super::types::Focus::Home;
         }
         self.new_agent_dialog = None;
+        self.new_agent_hit_map = Default::default();
     }
 
     pub fn close_launchpad_dialog(&mut self) {
@@ -112,6 +147,19 @@ impl App {
         if let Some(session) = self.prompt_builder_sessions.get(&session_key) {
             session.restore_into(&mut dialog);
         }
+        // A resumed edit targets a live row: when the scheduled send it
+        // points at is no longer pending (fired, canceled, or deleted), drop
+        // the edit identity so the next schedule inserts a fresh row.
+        if let Some(editing_id) = dialog.editing_scheduled_id.clone() {
+            let still_pending = self
+                .db
+                .list_all_pending_scheduled_prompts()
+                .map(|pending| pending.iter().any(|send| send.id == editing_id))
+                .unwrap_or(true);
+            if !still_pending {
+                dialog.editing_scheduled_id = None;
+            }
+        }
         let current_project_path = self
             .db
             .get_project_by_path_or_ancestor(&workdir)
@@ -128,8 +176,8 @@ impl App {
         // interactive session — the persisted `prompt_protocol_sent:<id>`
         // key that survives restarts and resumes. The block itself is no
         // longer prepended to `system_content`: it rides along in
-        // `SimplePromptDialog::system_text()` when `protocol_included` (or
-        // the manual `Canopy protocol` section) says it should.
+        // `SimplePromptDialog::system_text()` when `protocol_included` says
+        // it should.
         let state = self
             .session_protocol_state
             .get(&session_key)
@@ -189,15 +237,15 @@ impl App {
         lines.join("\n")
     }
 
-    /// Extract workdir and intents from activity state or fallback.
+    /// Workdir from the selected activity entry (or the current workdir),
+    /// plus the active missions for that workdir from the bitácora.
     fn build_system_context_parts(&self) -> (String, Vec<crate::domain::sync::ActiveIntent>) {
-        if let Some(state) = self.selected_activity_state() {
-            (state.workdir.clone(), state.active_intents)
-        } else {
-            let workdir = self.current_workdir().to_string_lossy().to_string();
-            let intents = self.active_missions_for_workdir(&workdir);
-            (workdir, intents)
-        }
+        let workdir = self
+            .selected_activity_workdir()
+            .map(str::to_owned)
+            .unwrap_or_else(|| self.current_workdir().to_string_lossy().to_string());
+        let intents = self.active_missions_for_workdir(&workdir);
+        (workdir, intents)
     }
 
     fn push_intents(lines: &mut Vec<String>, intents: &[crate::domain::sync::ActiveIntent]) {
@@ -368,12 +416,10 @@ mod tests {
     use crate::tui::app::types::Focus;
     use chrono::Utc;
     use std::sync::Arc;
-    use tempfile::{tempdir, NamedTempFile};
+    use tempfile::tempdir;
 
     fn test_db() -> Arc<Database> {
-        let tmp = NamedTempFile::new().expect("create temp file");
-        let path = tmp.path().to_path_buf();
-        std::mem::forget(tmp);
+        let path = crate::test_support::temp_db_path();
         Arc::new(Database::new(&path).expect("create test db"))
     }
 
@@ -989,6 +1035,28 @@ mod tests {
         assert!(matches!(dialog.prev_focus, Some(Focus::Agent)));
     }
 
+    #[test]
+    fn open_new_agent_dialog_with_mode_preselects_requested_mode() {
+        let db = test_db();
+        let data_dir = tempdir().expect("create data dir");
+        let mut app = App::new(
+            Arc::clone(&db),
+            data_dir.path(),
+            &crate::domain::canopy_config::CanopyConfig::default(),
+        )
+        .expect("create app");
+        app.open_new_agent_dialog_with_mode(Some(LaunchMode::Terminal));
+        assert_eq!(
+            app.new_agent_dialog.as_ref().unwrap().launch_mode(),
+            LaunchMode::Terminal
+        );
+        app.open_new_agent_dialog_with_mode(Some(LaunchMode::ResumeSession));
+        assert_eq!(
+            app.new_agent_dialog.as_ref().unwrap().launch_mode(),
+            LaunchMode::ResumeSession
+        );
+    }
+
     // ── open_edit_dialog edge cases ──────────────────────────────
 
     #[test]
@@ -1156,23 +1224,19 @@ mod tests {
         app.agents = vec![AgentEntry::Agent(agent)];
         app.selected = 0;
 
-        // Precondition: the activity state this block reads from really does
-        // carry chatter, so the test fails if the chatter path returns.
-        let state = app
-            .selected_activity_state()
-            .expect("activity state present");
+        // Precondition: the workdir really does carry an active mission, so
+        // the test fails if the mission path returns nothing.
+        let (workdir, intents) = app.build_system_context_parts();
+        assert_eq!(workdir, "/tmp/ctx-project");
         assert!(
-            state.recent_messages.iter().any(|m| m.kind.is_chatter()),
-            "the fixture must produce chatter"
-        );
-        assert!(
-            !state.active_intents.is_empty(),
+            !intents.is_empty(),
             "the fixture must produce an active mission"
         );
 
         let block = app.build_turn_context_block();
         assert!(block.contains("workspace: /tmp/ctx-project"));
         assert!(block.contains("active missions:"));
+        assert!(block.contains("deploy"));
         assert!(!block.contains("recent messages"));
         assert!(!block.contains("chatter that must not leak into the prompt"));
     }
@@ -1276,47 +1340,5 @@ mod tests {
         let launchpad = LaunchpadDialog::for_workdir(&db, "/tmp").unwrap();
         // No mission selected -> None
         assert!(App::launchpad_mission_choice(&launchpad).is_none());
-    }
-
-    // ── launchpad_initial_content ───────────────────────────────────
-
-    #[test]
-    fn launchpad_initial_content_skips_blank_summary_and_lists_peers() {
-        let db = test_db();
-        let data_dir = tempdir().expect("create data dir");
-        let app = App::new(
-            Arc::clone(&db),
-            data_dir.path(),
-            &crate::domain::canopy_config::CanopyConfig::default(),
-        )
-        .expect("create app");
-        let mut launchpad = LaunchpadDialog::for_workdir(&db, "/tmp").unwrap();
-        // Simulate an empty mission context and some active peer missions
-        launchpad.active_missions =
-            vec![crate::tui::app::dialog::launchpad::ActiveMissionSummary {
-                agent_name: "peer".into(),
-                impact: "low".into(),
-                mission: "peer mission".into(),
-            }];
-        let content = App::launchpad_initial_content(
-            &app,
-            "/tmp",
-            "My Mission",
-            Some(""), // blank summary -> should be skipped
-            &launchpad,
-        );
-        assert!(content
-            .get("context")
-            .unwrap()
-            .contains("mission: My Mission"));
-        assert!(!content.get("context").unwrap().contains("previous_summary"));
-        assert!(content
-            .get("context")
-            .unwrap()
-            .contains("active_peer_missions"));
-        assert!(content
-            .get("context")
-            .unwrap()
-            .contains("peer [low]: peer mission"));
     }
 }

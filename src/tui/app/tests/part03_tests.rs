@@ -144,6 +144,7 @@ fn navigate_child_through_ensemble_member_target() {
         watch_path: None,
         autorun_at: None,
         pause_waiting_for: Vec::new(),
+        pending_approval: None,
         spec_queue: Vec::new(),
         done_count: 0,
         total_count: 0,
@@ -163,6 +164,8 @@ fn navigate_child_through_ensemble_member_target() {
             ensemble_id: "ens1".to_string(),
             name: "E".to_string(),
             join_node_id: "join1".to_string(),
+            kind: crate::domain::graphs::EnsembleKind::Parallel,
+            crew_name: None,
             members: vec![
                 EnsembleMemberLiveInfo {
                     node_id: "m1".to_string(),
@@ -246,6 +249,7 @@ fn graph_live_enter_seeds_from_most_recent_run_on_finished_graph() {
     };
     let db = test_db();
     db.insert_graph(&Graph {
+        trigger_prompt: None,
         archived: false,
         paused_by_reconciliation: false,
         allow_dirty_start: false,
@@ -265,9 +269,14 @@ fn graph_live_enter_seeds_from_most_recent_run_on_finished_graph() {
         active_run_queue_id: None,
         hooks: std::collections::BTreeMap::new(),
         require_spec_type: false,
+        spec_review_mode: Default::default(),
+        enabled: true,
+        enable_at: None,
+        expires_at: None,
     })
     .unwrap();
     db.insert_graph_spec(&GraphSpec {
+        intent: None,
         id: "s1".to_string(),
         graph_id: Some("lp1".to_string()),
         name: "Spec".to_string(),
@@ -289,6 +298,9 @@ fn graph_live_enter_seeds_from_most_recent_run_on_finished_graph() {
         spec_code: None,
         spec_scope: None,
         spec_type: None,
+        review_state: crate::domain::graphs::SpecReviewState::Approved,
+        review_findings: None,
+        created_by_session: None,
     })
     .unwrap();
     for (position, id) in ["n1", "n2"].iter().enumerate() {
@@ -470,6 +482,8 @@ fn dfs_endpoint_resolves_join_node_to_ensemble_id() {
         ensemble_id: "ens1".into(),
         name: "Ensemble 1".into(),
         join_node_id: "join1".into(),
+        kind: crate::domain::graphs::EnsembleKind::Parallel,
+        crew_name: None,
         members: vec![],
         straggler_timeout_minutes: None,
         quorum_grace_minutes: None,
@@ -491,6 +505,8 @@ fn dfs_endpoint_resolves_ensemble_member_to_ensemble_id() {
         ensemble_id: "ens1".into(),
         name: "Ensemble 1".into(),
         join_node_id: "join1".into(),
+        kind: crate::domain::graphs::EnsembleKind::Parallel,
+        crew_name: None,
         members: vec![crate::tui::app::graph_live_state::EnsembleMemberLiveInfo {
             node_id: "m1".into(),
             label: "claude".into(),
@@ -576,6 +592,7 @@ fn dfs_order_collapses_ensemble_members_to_first_member() {
         watch_path: None,
         autorun_at: None,
         pause_waiting_for: Vec::new(),
+        pending_approval: None,
         spec_queue: vec![SpecQueueEntry {
             spec_id: "s1".into(),
             spec_name: "S1".into(),
@@ -642,6 +659,8 @@ fn dfs_order_collapses_ensemble_members_to_first_member() {
             ensemble_id: "ens1".into(),
             name: "Ensemble 1".into(),
             join_node_id: "join1".into(),
+            kind: crate::domain::graphs::EnsembleKind::Parallel,
+            crew_name: None,
             members: vec![
                 EnsembleMemberLiveInfo {
                     node_id: "m1".into(),
@@ -704,6 +723,7 @@ fn collapse_nodes_skips_join_node_ids() {
         watch_path: None,
         autorun_at: None,
         pause_waiting_for: Vec::new(),
+        pending_approval: None,
         spec_queue: vec![],
         done_count: 0,
         total_count: 0,
@@ -745,6 +765,8 @@ fn collapse_nodes_skips_join_node_ids() {
             ensemble_id: "ens1".into(),
             name: "Ensemble 1".into(),
             join_node_id: "join1".into(),
+            kind: crate::domain::graphs::EnsembleKind::Parallel,
+            crew_name: None,
             members: vec![EnsembleMemberLiveInfo {
                 node_id: "m1".into(),
                 label: "claude".into(),

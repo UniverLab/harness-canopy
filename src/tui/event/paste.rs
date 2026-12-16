@@ -1,8 +1,8 @@
 use ratatui::crossterm::event::{KeyCode, KeyModifiers};
 
-use super::context_transfer::{active_split_session_name, resolve_session};
 use super::handle_key;
 use super::terminal_warp::sync_terminal_warp_buffer_from_pty;
+use crate::tui::app::dialog::{PromptTab, RAW_SECTION_ID};
 use crate::tui::app::types::{AgentEntry, App, Focus};
 
 // ── Paste handling (bracketed paste) ─────────────────────────────────
@@ -20,26 +20,13 @@ fn normalize_line_endings(text: &str) -> String {
 pub fn handle_paste(app: &mut App, text: &str) {
     match app.focus {
         Focus::Agent => {
-            let (vec, idx) = if app.active_split_id.is_some() {
-                // Split layouts route paste to whichever panel (session)
-                // currently has focus, not the split group itself.
-                let Some(name) = active_split_session_name(app) else {
-                    return;
-                };
-                let name = name.to_string();
-                resolve_session(app, &name)
-            } else {
-                match app.selected_agent() {
-                    Some(AgentEntry::Interactive(idx)) => ("interactive", *idx),
-                    Some(AgentEntry::Terminal(idx)) => ("terminal", *idx),
-                    _ => return,
-                }
+            let (is_terminal, idx) = match app.selected_agent() {
+                Some(AgentEntry::Interactive(idx)) => (false, *idx),
+                Some(AgentEntry::Terminal(idx)) => (true, *idx),
+                _ => return,
             };
-            if idx == usize::MAX {
-                return;
-            }
 
-            let agent = if vec == "terminal" {
+            let agent = if is_terminal {
                 app.terminal_agents.get_mut(idx)
             } else {
                 app.interactive_agents.get_mut(idx)
@@ -67,8 +54,7 @@ pub fn handle_paste(app: &mut App, text: &str) {
             }
         }
         Focus::NewAgentDialog | Focus::PromptTemplateDialog => {
-            // Normalize FIRST so every downstream decision (collapse
-            // threshold, collapsed-vs-inline branch) sees real newlines
+            // Normalize FIRST so the inserted text carries real newlines
             // regardless of the clipboard's line-ending convention.
             let text = normalize_line_endings(text);
             // A paste of dropped image files attaches them instead of
@@ -97,26 +83,27 @@ pub fn handle_paste(app: &mut App, text: &str) {
     }
 }
 
-/// Insert pasted text into the builder's focused section. Multi-line pastes
-/// are collapsed to a placeholder while keeping the real text.
+/// Insert pasted text into the builder's focused section verbatim, so the
+/// cursor, arrows, Enter and Backspace keep working on the real text right
+/// away. On the Raw tab the paste lands in the raw buffer instead of
+/// whichever Normal section was focused before the tab switch.
 fn insert_builder_paste(app: &mut App, text: &str) {
     let field_width = super::prompt_template::prompt_field_width(app);
     if let Some(dialog) = &mut app.simple_prompt_dialog {
-        // Resolve the focused section through the offset-aware mapper
-        // (focus index 0 is the send control, sections start at 1).
-        // Indexing enabled_sections[focused_section] directly pasted
-        // into the NEXT section — never where the cursor was.
-        if let Some(section_name) = dialog.focused_section_name().map(str::to_string) {
-            // "Multi-line" means more than one logical line — a lone
-            // trailing newline stays inline (as a space), it should
-            // not produce a collapse placeholder.
-            if text.lines().count() > 1 || text.chars().count() > 200 {
-                // Preserve newlines for collapsed multi-line paste
-                dialog.insert_collapsed_paste_at_cursor(&section_name, text, field_width);
-            } else {
-                let clean = text.replace('\n', " ");
-                dialog.insert_text_at_cursor(&section_name, &clean, field_width);
-            }
+        // On the Raw tab the focused-section mapper would resolve a Normal
+        // section; the raw buffer lives outside `enabled_sections`, so it
+        // needs its own target.
+        let target = if dialog.active_tab == PromptTab::Raw {
+            Some(RAW_SECTION_ID.to_string())
+        } else {
+            // Resolve the focused section through the offset-aware mapper
+            // (focus index 0 is the send control, sections start at 1).
+            // Indexing enabled_sections[focused_section] directly pasted
+            // into the NEXT section — never where the cursor was.
+            dialog.focused_section_name().map(str::to_string)
+        };
+        if let Some(section_name) = target {
+            dialog.insert_paste_at_cursor(&section_name, text, field_width);
         }
     }
 }
@@ -177,102 +164,13 @@ fn attach_dropped_images(app: &mut App, paths: &[std::path::PathBuf]) {
 mod tests {
     use super::*;
     use crate::db::Database;
-    use crate::domain::models::{SplitGroup, SplitOrientation};
-    use crate::tui::agent::InteractiveAgent;
-    use chrono::Utc;
+    use crate::tui::app::dialog::{PromptTab, RAW_SECTION_ID};
     use std::sync::Arc;
-    use tempfile::{tempdir, NamedTempFile};
+    use tempfile::tempdir;
 
     fn test_db() -> Arc<Database> {
-        let tmp = NamedTempFile::new().expect("create temp file");
-        let path = tmp.path().to_path_buf();
-        std::mem::forget(tmp);
+        let path = crate::test_support::temp_db_path();
         Arc::new(Database::new(&path).expect("create test db"))
-    }
-
-    /// `cat` is used as a stand-in shell: it never touches the alternate
-    /// screen or looks like a sensitive prompt, so pasted text lands in the
-    /// warp input buffer instead of going straight to the PTY.
-    fn spawn_test_terminal(name: &str) -> InteractiveAgent {
-        InteractiveAgent::spawn_terminal(
-            "cat",
-            "/tmp",
-            80,
-            24,
-            Some(name),
-            &[],
-            ratatui::style::Color::White,
-        )
-        .expect("spawn terminal")
-    }
-
-    fn app_with_split(session_a: &str, session_b: &str, right_focused: bool) -> App {
-        let db = test_db();
-        let data_dir = tempdir().expect("create data dir");
-        let mut app = App::new(
-            Arc::clone(&db),
-            data_dir.path(),
-            &crate::domain::canopy_config::CanopyConfig::default(),
-        )
-        .expect("create app");
-        app.terminal_agents.push(spawn_test_terminal(session_a));
-        app.terminal_agents.push(spawn_test_terminal(session_b));
-        app.split_groups.push(SplitGroup {
-            id: "split-1".to_string(),
-            orientation: SplitOrientation::Horizontal,
-            session_a: session_a.to_string(),
-            session_b: session_b.to_string(),
-            created_at: Utc::now(),
-        });
-        app.active_split_id = Some("split-1".to_string());
-        app.split_right_focused = right_focused;
-        app.focus = Focus::Agent;
-        app
-    }
-
-    fn input_buffer_text(agent: &InteractiveAgent) -> String {
-        agent
-            .input_buffer
-            .lock()
-            .expect("lock input buffer")
-            .clone()
-    }
-
-    #[test]
-    fn bracketed_paste_routes_to_left_panel_when_left_focused() {
-        let mut app = app_with_split("left-term", "right-term", false);
-
-        handle_paste(&mut app, "hello");
-
-        assert_eq!(input_buffer_text(&app.terminal_agents[0]), "hello");
-        assert_eq!(input_buffer_text(&app.terminal_agents[1]), "");
-    }
-
-    #[test]
-    fn bracketed_paste_routes_to_right_panel_when_right_focused() {
-        let mut app = app_with_split("left-term", "right-term", true);
-
-        handle_paste(&mut app, "world");
-
-        assert_eq!(input_buffer_text(&app.terminal_agents[0]), "");
-        assert_eq!(input_buffer_text(&app.terminal_agents[1]), "world");
-    }
-
-    #[test]
-    fn bracketed_paste_in_split_is_a_noop_when_session_is_stale() {
-        // Regression guard: previously this branch called
-        // `resolve_session(app, split_id)`, treating the split's own ID as a
-        // session name — it never matched, so paste silently no-opped for
-        // every split. Confirm the still-broken/missing-session case stays a
-        // clean no-op (not a panic) now that resolution goes through the
-        // focused session name.
-        let mut app = app_with_split("left-term", "right-term", false);
-        app.split_groups[0].session_a = "gone".to_string();
-
-        handle_paste(&mut app, "text");
-
-        assert_eq!(input_buffer_text(&app.terminal_agents[0]), "");
-        assert_eq!(input_buffer_text(&app.terminal_agents[1]), "");
     }
 
     /// Regression guard: paste must land in the FOCUSED section. The old
@@ -303,10 +201,10 @@ mod tests {
         assert_eq!(dialog.get_section_content("context_1"), "");
     }
 
-    /// A large paste still collapses to a placeholder, in the focused
-    /// section, at the cursor.
+    /// A large paste lands verbatim in the focused section, at the cursor,
+    /// with the cursor parked at the end of the pasted text.
     #[test]
-    fn prompt_builder_large_paste_collapses_in_focused_section() {
+    fn prompt_builder_large_paste_inserts_real_text_in_focused_section() {
         let db = test_db();
         let data_dir = tempdir().expect("create data dir");
         let mut app = App::new(
@@ -326,13 +224,208 @@ mod tests {
         handle_paste(&mut app, big);
 
         let dialog = app.simple_prompt_dialog.as_ref().unwrap();
-        assert!(
-            dialog
-                .get_section_content("instruction_1")
-                .contains("[Pasted ~"),
-            "multi-line paste should collapse to a placeholder"
-        );
+        assert_eq!(dialog.get_section_content("instruction_1"), big);
+        assert_eq!(dialog.cursor("instruction_1"), big.chars().count());
         assert_eq!(dialog.get_section_content("context_1"), "");
+    }
+
+    /// Pasted text is editable the moment it lands: Up/Down/Left/Right,
+    /// Enter and Backspace all operate on the real pasted lines with no
+    /// expand step in between.
+    #[test]
+    fn prompt_builder_pasted_text_is_immediately_editable() {
+        let db = test_db();
+        let data_dir = tempdir().expect("create data dir");
+        let mut app = App::new(
+            Arc::clone(&db),
+            data_dir.path(),
+            &crate::domain::canopy_config::CanopyConfig::default(),
+        )
+        .expect("create app");
+
+        app.focus = Focus::PromptTemplateDialog;
+        app.simple_prompt_dialog = Some(crate::tui::app::dialog::SimplePromptDialog::new());
+
+        handle_paste(&mut app, "line one\nline two\nline three");
+
+        let dialog = app.simple_prompt_dialog.as_mut().unwrap();
+        assert_eq!(dialog.cursor("instruction_1"), 28);
+        dialog.move_cursor_up("instruction_1", 80);
+        assert!(dialog.cursor("instruction_1") < 28);
+        dialog.move_cursor_down("instruction_1", 80);
+        assert_eq!(dialog.cursor("instruction_1"), 26);
+        dialog.move_cursor_right("instruction_1", 80);
+        dialog.move_cursor_right("instruction_1", 80);
+        assert_eq!(dialog.cursor("instruction_1"), 28);
+        dialog.move_cursor_left("instruction_1", 80);
+        assert_eq!(dialog.cursor("instruction_1"), 27);
+        dialog.move_cursor_right("instruction_1", 80);
+        assert_eq!(dialog.cursor("instruction_1"), 28);
+        dialog.insert_newline_at_cursor("instruction_1", 80);
+        assert_eq!(
+            dialog.get_section_content("instruction_1"),
+            "line one\nline two\nline three\n"
+        );
+        dialog.backspace_at_cursor("instruction_1", 80);
+        assert_eq!(
+            dialog.get_section_content("instruction_1"),
+            "line one\nline two\nline three"
+        );
+    }
+
+    /// Key events through `handle_key` (Home/End, arrows, Enter, Backspace,
+    /// typing) act on the pasted text immediately with no expand step.
+    #[test]
+    fn prompt_builder_keys_act_on_pasted_text_via_event_handler() {
+        let db = test_db();
+        let data_dir = tempdir().expect("create data dir");
+        let mut app = App::new(
+            Arc::clone(&db),
+            data_dir.path(),
+            &crate::domain::canopy_config::CanopyConfig::default(),
+        )
+        .expect("create app");
+        app.focus = Focus::PromptTemplateDialog;
+        app.simple_prompt_dialog = Some(crate::tui::app::dialog::SimplePromptDialog::new());
+
+        handle_paste(&mut app, "alpha\nbeta\ngamma");
+        assert_eq!(
+            app.simple_prompt_dialog
+                .as_ref()
+                .unwrap()
+                .cursor("instruction_1"),
+            16
+        );
+
+        handle_key(&mut app, KeyCode::Home, KeyModifiers::NONE).unwrap();
+        assert_eq!(
+            app.simple_prompt_dialog
+                .as_ref()
+                .unwrap()
+                .cursor("instruction_1"),
+            11
+        );
+        handle_key(&mut app, KeyCode::End, KeyModifiers::NONE).unwrap();
+        assert_eq!(
+            app.simple_prompt_dialog
+                .as_ref()
+                .unwrap()
+                .cursor("instruction_1"),
+            16
+        );
+        handle_key(&mut app, KeyCode::Up, KeyModifiers::NONE).unwrap();
+        handle_key(&mut app, KeyCode::Down, KeyModifiers::NONE).unwrap();
+        handle_key(&mut app, KeyCode::End, KeyModifiers::NONE).unwrap();
+        handle_key(&mut app, KeyCode::Left, KeyModifiers::NONE).unwrap();
+        handle_key(&mut app, KeyCode::Right, KeyModifiers::NONE).unwrap();
+        handle_key(&mut app, KeyCode::Enter, KeyModifiers::NONE).unwrap();
+        handle_key(&mut app, KeyCode::Char('!'), KeyModifiers::NONE).unwrap();
+        handle_key(&mut app, KeyCode::Backspace, KeyModifiers::NONE).unwrap();
+        handle_key(&mut app, KeyCode::Backspace, KeyModifiers::NONE).unwrap();
+
+        let dialog = app.simple_prompt_dialog.as_ref().unwrap();
+        assert_eq!(
+            dialog.get_section_content("instruction_1"),
+            "alpha\nbeta\ngamma"
+        );
+        assert_eq!(dialog.cursor("instruction_1"), 16);
+    }
+
+    /// On the Raw tab a paste lands in the raw buffer, not in whichever
+    /// Normal section was focused before the tab switch.
+    #[test]
+    fn prompt_builder_paste_on_raw_tab_lands_in_raw_section() {
+        let db = test_db();
+        let data_dir = tempdir().expect("create data dir");
+        let mut app = App::new(
+            Arc::clone(&db),
+            data_dir.path(),
+            &crate::domain::canopy_config::CanopyConfig::default(),
+        )
+        .expect("create app");
+
+        let mut dialog = crate::tui::app::dialog::SimplePromptDialog::new();
+        dialog.set_tab(PromptTab::Raw);
+        app.simple_prompt_dialog = Some(dialog);
+        app.focus = Focus::PromptTemplateDialog;
+
+        handle_paste(&mut app, "line one\nline two");
+
+        let dialog = app.simple_prompt_dialog.as_ref().unwrap();
+        assert_eq!(dialog.active_tab, PromptTab::Raw);
+        assert_eq!(
+            dialog.get_section_content(RAW_SECTION_ID),
+            "line one\nline two"
+        );
+        assert_eq!(dialog.get_section_content("instruction_1"), "");
+    }
+
+    /// Home/End act on the raw buffer immediately after a Raw-tab paste:
+    /// Home jumps to the start of the current logical line, End to its end.
+    #[test]
+    fn prompt_builder_raw_tab_home_end_act_on_pasted_text() {
+        let db = test_db();
+        let data_dir = tempdir().expect("create data dir");
+        let mut app = App::new(
+            Arc::clone(&db),
+            data_dir.path(),
+            &crate::domain::canopy_config::CanopyConfig::default(),
+        )
+        .expect("create app");
+
+        let mut dialog = crate::tui::app::dialog::SimplePromptDialog::new();
+        dialog.set_tab(PromptTab::Raw);
+        app.simple_prompt_dialog = Some(dialog);
+        app.focus = Focus::PromptTemplateDialog;
+
+        handle_paste(&mut app, "line one\nline two");
+        // "line one" is chars 0..8, '\n' at 8, "line two" at 9..17.
+        fn raw_cursor(app: &App) -> usize {
+            app.simple_prompt_dialog
+                .as_ref()
+                .unwrap()
+                .cursor(RAW_SECTION_ID)
+        }
+        assert_eq!(raw_cursor(&app), 17);
+
+        handle_key(&mut app, KeyCode::Home, KeyModifiers::NONE).unwrap();
+        assert_eq!(raw_cursor(&app), 9);
+        handle_key(&mut app, KeyCode::End, KeyModifiers::NONE).unwrap();
+        assert_eq!(raw_cursor(&app), 17);
+        handle_key(&mut app, KeyCode::Left, KeyModifiers::NONE).unwrap();
+        assert_eq!(raw_cursor(&app), 16);
+        handle_key(&mut app, KeyCode::Backspace, KeyModifiers::NONE).unwrap();
+        assert_eq!(
+            app.simple_prompt_dialog
+                .as_ref()
+                .unwrap()
+                .get_section_content(RAW_SECTION_ID),
+            "line one\nline to"
+        );
+    }
+
+    /// A paste outside the builder leaves the builder untouched: with no
+    /// agent selected the agent-focus path is a no-op.
+    #[test]
+    fn agent_focus_paste_without_agent_leaves_builder_untouched() {
+        let db = test_db();
+        let data_dir = tempdir().expect("create data dir");
+        let mut app = App::new(
+            Arc::clone(&db),
+            data_dir.path(),
+            &crate::domain::canopy_config::CanopyConfig::default(),
+        )
+        .expect("create app");
+
+        let mut dialog = crate::tui::app::dialog::SimplePromptDialog::new();
+        dialog.set_section_content("instruction_1", "keep".to_string());
+        app.simple_prompt_dialog = Some(dialog);
+        app.focus = Focus::Agent;
+
+        handle_paste(&mut app, "line one\nline two");
+
+        let dialog = app.simple_prompt_dialog.as_ref().unwrap();
+        assert_eq!(dialog.get_section_content("instruction_1"), "keep");
     }
 
     /// B30 regression: a paste whose line breaks arrive as bare `\r` (common
@@ -348,7 +441,7 @@ mod tests {
         ];
 
         let mut resolved_contents = Vec::new();
-        let mut placeholders = Vec::new();
+        let mut displayed_contents = Vec::new();
 
         for (_label, text) in variants {
             let db = test_db();
@@ -365,10 +458,10 @@ mod tests {
             handle_paste(&mut app, text);
 
             let dialog = app.simple_prompt_dialog.as_ref().unwrap();
-            let placeholder = dialog.get_section_content("instruction_1");
-            assert!(
-                placeholder.contains("[Pasted ~3 lines]"),
-                "expected a 3-line collapse placeholder, got {placeholder:?}"
+            let displayed = dialog.get_section_content("instruction_1");
+            assert_eq!(
+                displayed, "line one\nline two\nline three",
+                "multi-line paste must land verbatim"
             );
             let resolved = dialog
                 .section_content_for_build("instruction_1")
@@ -388,18 +481,19 @@ mod tests {
                 "composed prompt should preserve line breaks"
             );
 
-            placeholders.push(placeholder);
+            displayed_contents.push(displayed);
             resolved_contents.push(composed);
         }
 
-        assert_eq!(placeholders[0], placeholders[1]);
-        assert_eq!(placeholders[1], placeholders[2]);
+        assert_eq!(displayed_contents[0], displayed_contents[1]);
+        assert_eq!(displayed_contents[1], displayed_contents[2]);
         assert_eq!(resolved_contents[0], resolved_contents[1]);
         assert_eq!(resolved_contents[1], resolved_contents[2]);
     }
 
     /// B30 regression: a single-line paste with a trailing `\r` (or `\r\n`)
-    /// must not collapse and must not retain the stray carriage return.
+    /// is normalized to a plain newline and inserted verbatim — no stray
+    /// carriage return survives.
     #[test]
     fn single_line_paste_with_cr_stays_inline_and_clean() {
         let db = test_db();
@@ -416,7 +510,7 @@ mod tests {
         handle_paste(&mut app, "single line\r");
 
         let dialog = app.simple_prompt_dialog.as_ref().unwrap();
-        assert_eq!(dialog.get_section_content("instruction_1"), "single line ");
+        assert_eq!(dialog.get_section_content("instruction_1"), "single line\n");
     }
 
     /// A paste of dropped image files attaches them instead of inserting

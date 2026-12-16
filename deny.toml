@@ -18,6 +18,9 @@ ignore = [
   { id = "RUSTSEC-2026-0391", reason = "zstd 0.13.3 via arrow-ipc 57 <- lance/lancedb; fixed in zstd >=0.14.3, which needs arrow-ipc >=60 and a lance/lancedb/datafusion major upgrade; revisit with that upgrade" },
   { id = "RUSTSEC-2026-0398", reason = "zstd-safe 7.x via zstd 0.13 <- arrow-ipc 57; fixed in >=8.2.0, same upgrade path as RUSTSEC-2026-0391; revisit with that upgrade" },
   { id = "RUSTSEC-2026-0403", reason = "zstd-safe 7.x via zstd 0.13 <- arrow-ipc 57; fixed in >=8.2.0, same upgrade path as RUSTSEC-2026-0391; revisit with that upgrade" },
+  { id = "RUSTSEC-2026-0542", reason = "humantime 2.3.0 wraps chrono and is unmaintained because chrono is (all versions affected); path: humantime <- lance/object_store <- lancedb. Revisit when lance/object_store move off humantime" },
+  { id = "RUSTSEC-2026-0543", reason = "chrono 0.4.44 is unmaintained, all versions affected (announcement chronotope/chrono#1768), with no safe upgrade: canopy uses it directly and arrow/datafusion pull it in. Replacing chrono with jiff/time is a repo-wide migration, not a dependency bump; revisit with that migration" },
+  { id = "RUSTSEC-2026-0555", reason = "chrono-tz 0.10.4 is unmaintained for the same reason as chrono (all versions affected); canopy uses it directly and arrow-array pulls it in. Revisit with the chrono migration" },
 ]
 
 [licenses]

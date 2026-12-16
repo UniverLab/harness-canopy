@@ -45,9 +45,10 @@ use crate::sessions::graphs::{
 };
 use crate::sessions::protocol::{
     error_frame, exited_frame, ok_frame, parse_client_frame, resized_frame, session_added_frame,
-    session_removed_frame, sessions_frame, shelf_added_frame, shelf_missing_frame,
-    shelf_removed_frame, ClientFrame, SessionItem, SpawnExt, ERR_BAD_REQUEST, ERR_DELIVERY_FAILED,
-    ERR_FORBIDDEN, ERR_INTERNAL, ERR_NOT_FOUND, ERR_SPAWN_FAILED,
+    session_removed_frame, session_renamed_frame, sessions_frame, shelf_added_frame,
+    shelf_missing_frame, shelf_removed_frame, toast_frame, ClientFrame, SessionItem, SpawnExt,
+    ERR_BAD_REQUEST, ERR_DELIVERY_FAILED, ERR_FORBIDDEN, ERR_INTERNAL, ERR_NOT_FOUND,
+    ERR_SPAWN_FAILED,
 };
 use crate::sessions::protocol_resume::{handle_resumable_list, handle_session_resume};
 use crate::sessions::ws::no_such_session;
@@ -118,7 +119,6 @@ fn spawn_request(
         model_flag: ext.model_flag,
         id: ext.id,
         harness_conversation_id: ext.harness_conversation_id,
-        seed_id: ext.seed_id,
         accent: ext.accent,
         yolo: ext.yolo,
         preserve_args: ext.preserve_args,
@@ -292,7 +292,9 @@ impl RemoteBridge {
             | ClientFrame::DirList { .. }
             | ClientFrame::HostMetrics { .. }
             | ClientFrame::HostMetricsWatch { .. }
-            | ClientFrame::HostMetricsUnwatch) => self.handle_read_frame(frame, out).await,
+            | ClientFrame::HostMetricsUnwatch
+            | ClientFrame::ToastDismiss { .. }
+            | ClientFrame::ToastSnooze { .. }) => self.handle_read_frame(frame, out).await,
         }
     }
 
@@ -362,13 +364,11 @@ impl RemoteBridge {
                     handle_dir_list(&self.state, out, req, path);
                 }
             }
-            ClientFrame::HostMetrics { req } => handle_host_metrics(&self.metrics, out, &req),
-            ClientFrame::HostMetricsWatch { interval_s } => {
-                handle_host_metrics_watch(&mut self.metrics_watch, &self.metrics, out, interval_s);
-            }
-            ClientFrame::HostMetricsUnwatch => {
-                handle_host_metrics_unwatch(&mut self.metrics_watch);
-            }
+            frame @ (ClientFrame::HostMetrics { .. }
+            | ClientFrame::HostMetricsWatch { .. }
+            | ClientFrame::HostMetricsUnwatch
+            | ClientFrame::ToastDismiss { .. }
+            | ClientFrame::ToastSnooze { .. }) => self.handle_metrics_or_toast(frame, out),
             ClientFrame::List { .. }
             | ClientFrame::Attach { .. }
             | ClientFrame::Detach { .. }
@@ -391,6 +391,41 @@ impl RemoteBridge {
         }
     }
 
+    fn handle_metrics_or_toast(&mut self, frame: ClientFrame, out: &OutTx) {
+        match frame {
+            ClientFrame::HostMetrics { req } => {
+                if self.owner_allowed(out, &req, "host.metrics") {
+                    handle_host_metrics(&self.metrics, out, &req);
+                }
+            }
+            ClientFrame::HostMetricsWatch { interval_s } => {
+                if self.owner_allowed_noreq(out, "host.metrics.watch") {
+                    handle_host_metrics_watch(
+                        &mut self.metrics_watch,
+                        &self.metrics,
+                        out,
+                        interval_s,
+                    );
+                }
+            }
+            ClientFrame::HostMetricsUnwatch => {
+                handle_host_metrics_unwatch(&mut self.metrics_watch);
+            }
+            frame @ (ClientFrame::ToastDismiss { .. } | ClientFrame::ToastSnooze { .. }) => {
+                let req = match &frame {
+                    ClientFrame::ToastDismiss { req, .. }
+                    | ClientFrame::ToastSnooze { req, .. } => req.clone(),
+                    _ => String::new(),
+                };
+                if self.owner_allowed(out, &req, "toast") {
+                    let reply = crate::sessions::ws_toast::handle(self.state.hub.db(), frame);
+                    send(out, reply);
+                }
+            }
+            _ => {}
+        }
+    }
+
     /// `true` when this peer may run an owner-only frame; a guest already
     /// got its `forbidden` answer naming the frame.
     fn owner_allowed(&self, out: &OutTx, req: &str, frame: &str) -> bool {
@@ -398,6 +433,16 @@ impl RemoteBridge {
             return true;
         }
         owner_denied(out, Some(req), frame);
+        false
+    }
+
+    /// `true` when this peer may run an owner-only frame without a `req`
+    /// id; a guest already got its `forbidden` answer naming the frame.
+    fn owner_allowed_noreq(&self, out: &OutTx, frame: &str) -> bool {
+        if self.scope.is_owner() {
+            return true;
+        }
+        owner_denied(out, None, frame);
         false
     }
 
@@ -417,6 +462,20 @@ impl RemoteBridge {
                     was_attached = true;
                 }
                 if self.scope.removed_forwards(&id, was_attached) {
+                    send(out, session_removed_frame(&id));
+                }
+            }
+            HubEvent::SessionRenamed { id, name } => {
+                if self.scope.allows(&name) {
+                    self.scope.note_listed(&id, &name);
+                    send(out, session_renamed_frame(&id, &name));
+                } else if self
+                    .scope
+                    .removed_forwards(&id, self.attached.contains_key(&id))
+                {
+                    if let Some(task) = self.attached.remove(&id) {
+                        task.abort();
+                    }
                     send(out, session_removed_frame(&id));
                 }
             }
@@ -454,6 +513,9 @@ impl RemoteBridge {
                 } else {
                     send(out, shelf_removed_frame(&file_id));
                 }
+            }
+            HubEvent::Toast(toast) => {
+                send(out, toast_frame(&toast));
             }
         }
     }
@@ -531,7 +593,7 @@ impl RemoteBridge {
             .hub
             .list()
             .iter()
-            .filter(|session| self.scope.allows(&session.name))
+            .filter(|session| self.scope.allows(&session.name()))
             .map(|session| session.item())
             .collect();
         items.sort_by(|a, b| a.id.cmp(&b.id));

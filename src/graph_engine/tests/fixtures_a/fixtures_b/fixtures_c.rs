@@ -117,6 +117,7 @@ fn insert_kind_ensemble_with_member_timeouts(
     let ensemble = crate::domain::graphs::Ensemble {
         mutex: Vec::new(),
         commit_rights: false,
+        read_only: false,
         id: "ens1".to_string(),
         spec_id: Some(spec_id.to_string()),
         graph_id: None,
@@ -354,6 +355,7 @@ exit 0
 /// Helper: create a second graph with a simple graph and spec, returning its id.
 fn create_target_graph(db: &Database, id: &str, name: &str) -> Result<String> {
     let lp = crate::domain::graphs::Graph {
+        trigger_prompt: None,
         archived: false,
         paused_by_reconciliation: false,
         allow_dirty_start: false,
@@ -373,6 +375,10 @@ fn create_target_graph(db: &Database, id: &str, name: &str) -> Result<String> {
         active_run_queue_id: None,
         hooks: std::collections::BTreeMap::new(),
         require_spec_type: false,
+        spec_review_mode: Default::default(),
+        enabled: true,
+        enable_at: None,
+        expires_at: None,
     };
     db.insert_graph(&lp)?;
     // Add a Check node so the graph can actually run specs.
@@ -389,6 +395,7 @@ fn create_target_graph(db: &Database, id: &str, name: &str) -> Result<String> {
     db.insert_graph_node(&node)?;
     // Add a spec so the graph has something to run.
     let spec = crate::domain::graphs::GraphSpec {
+        intent: None,
         id: format!("{id}-spec"),
         graph_id: Some(id.to_string()),
         name: "Spec".to_string(),
@@ -410,6 +417,9 @@ fn create_target_graph(db: &Database, id: &str, name: &str) -> Result<String> {
         spec_code: None,
         spec_scope: None,
         spec_type: None,
+        review_state: crate::domain::graphs::SpecReviewState::Approved,
+        review_findings: None,
+        created_by_session: None,
     };
     db.insert_graph_spec(&spec)?;
     Ok(id.to_string())
@@ -417,6 +427,7 @@ fn create_target_graph(db: &Database, id: &str, name: &str) -> Result<String> {
 
 fn create_target_graph_no_specs(db: &Database, id: &str, name: &str) -> Result<String> {
     let lp = crate::domain::graphs::Graph {
+        trigger_prompt: None,
         archived: false,
         paused_by_reconciliation: false,
         allow_dirty_start: false,
@@ -436,6 +447,10 @@ fn create_target_graph_no_specs(db: &Database, id: &str, name: &str) -> Result<S
         active_run_queue_id: None,
         hooks: std::collections::BTreeMap::new(),
         require_spec_type: false,
+        spec_review_mode: Default::default(),
+        enabled: true,
+        enable_at: None,
+        expires_at: None,
     };
     db.insert_graph(&lp)?;
     let node = crate::domain::graphs::GraphNode {
@@ -477,10 +492,12 @@ fn setup_graph_hook_source(
 
         crew: None,
         spec_ids: None,
+        raw: None,
     };
     let mut hooks = std::collections::BTreeMap::new();
     hooks.insert(GraphHookEvent::OnCompleted, vec![hook]);
     let lp = crate::domain::graphs::Graph {
+        trigger_prompt: None,
         archived: false,
         paused_by_reconciliation: false,
         allow_dirty_start: false,
@@ -500,6 +517,10 @@ fn setup_graph_hook_source(
         active_run_queue_id: None,
         hooks,
         require_spec_type: false,
+        spec_review_mode: Default::default(),
+        enabled: true,
+        enable_at: None,
+        expires_at: None,
     };
     db.insert_graph(&lp)?;
     // Add a graph node so the graph can actually run specs.
@@ -516,6 +537,7 @@ fn setup_graph_hook_source(
     db.insert_graph_node(&node)?;
     // Add a spec so the graph has something to run.
     let spec = crate::domain::graphs::GraphSpec {
+        intent: None,
         id: format!("{source_id}-spec"),
         graph_id: Some(source_id.to_string()),
         name: "Spec".to_string(),
@@ -537,6 +559,9 @@ fn setup_graph_hook_source(
         spec_code: None,
         spec_scope: None,
         spec_type: None,
+        review_state: crate::domain::graphs::SpecReviewState::Approved,
+        review_findings: None,
+        created_by_session: None,
     };
     db.insert_graph_spec(&spec)?;
     Ok(())
@@ -566,6 +591,7 @@ fn missing_member_details() -> EnsembleDetails {
             kind: EnsembleKind::Parallel,
             round_robin_index: None,
             commit_rights: false,
+            read_only: false,
             created_at: chrono::Utc::now(),
 
             crew_id: None,
@@ -739,6 +765,7 @@ fn setup_decision_cli_home(clis: &[(&str, &str, &str)]) -> tempfile::TempDir {
 /// A minimal `GraphSpec` for decision router tests.
 fn decision_spec(spec_id: &str) -> GraphSpec {
     GraphSpec {
+        intent: None,
         id: spec_id.to_string(),
         graph_id: None,
         name: format!("Spec {spec_id}"),
@@ -760,6 +787,9 @@ fn decision_spec(spec_id: &str) -> GraphSpec {
         spec_code: None,
         spec_scope: None,
         spec_type: None,
+        review_state: crate::domain::graphs::SpecReviewState::Approved,
+        review_findings: None,
+        created_by_session: None,
     }
 }
 
@@ -767,6 +797,7 @@ fn decision_spec(spec_id: &str) -> GraphSpec {
 fn decision_graph() -> crate::domain::graphs::Graph {
     use std::collections::BTreeMap;
     crate::domain::graphs::Graph {
+        trigger_prompt: None,
         id: "graph-decision-test".to_string(),
         name: "decision-test-graph".to_string(),
         description: None,
@@ -786,6 +817,10 @@ fn decision_graph() -> crate::domain::graphs::Graph {
         infra_node_id: None,
         allow_dirty_start: false,
         require_spec_type: false,
+        spec_review_mode: Default::default(),
+        enabled: true,
+        enable_at: None,
+        expires_at: None,
     }
 }
 
@@ -814,3 +849,9 @@ mod part22_tests;
 mod part23_tests;
 mod part24_tests;
 mod part25_tests;
+mod part26_tests;
+mod part27_tests;
+mod part28_tests;
+mod part29_tests;
+mod part30_tests;
+mod value_router_tests;

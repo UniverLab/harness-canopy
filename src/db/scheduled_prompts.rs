@@ -1,107 +1,10 @@
 use anyhow::{anyhow, Result};
 use chrono::{DateTime, Utc};
 use rusqlite::params;
-use serde::{Deserialize, Serialize};
 
 use crate::db::Database;
 
-/// Structured origin of a scheduled send, stored as JSON in the nullable
-/// `provenance` column. Kept out of `prompt` so the delivered text stays
-/// exactly what the promptbuilder would submit while the recipient can still
-/// tell which graph, event, or agent sent it.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct ScheduledPromptProvenance {
-    /// Provenance kind: `"hook"`, `"agent"`, or `"agent_trigger"`.
-    pub kind: String,
-    /// Id of the graph whose hook enqueued the send. Empty for `"agent"`.
-    pub graph_id: String,
-    /// Hook event that produced it (e.g. `"on_failed"`). Empty for `"agent"`.
-    pub event: String,
-    /// Id of the calling session that scheduled an agent send.
-    #[serde(default)]
-    pub session_id: Option<String>,
-    /// Id of the background agent whose trigger enqueued the send (CM53).
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub agent_id: Option<String>,
-    /// The trigger that fired, `"cron"` or `"watch"` (CM53).
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub trigger: Option<String>,
-    /// The session *name* an interactive hook was aimed at (CM27), when the
-    /// hook was configured with `target_session_name` rather than a literal
-    /// id — the id it actually resolved to and delivered to is the row's own
-    /// `target_session_id` column, not duplicated here. `None` for id-hooks
-    /// and for agent-scheduled sends.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub target_session_name: Option<String>,
-}
-
-impl ScheduledPromptProvenance {
-    /// Provenance for a message enqueued by a graph hook.
-    pub fn hook(graph_id: &str, event: &str) -> Self {
-        Self {
-            kind: "hook".to_string(),
-            graph_id: graph_id.to_string(),
-            event: event.to_string(),
-            session_id: None,
-            agent_id: None,
-            trigger: None,
-            target_session_name: None,
-        }
-    }
-
-    /// Provenance for a message enqueued by a name-targeted interactive
-    /// hook (CM27) — same as `hook`, plus the name it was aimed at.
-    pub fn hook_with_target_name(graph_id: &str, event: &str, target_session_name: &str) -> Self {
-        Self {
-            kind: "hook".to_string(),
-            graph_id: graph_id.to_string(),
-            event: event.to_string(),
-            session_id: None,
-            agent_id: None,
-            trigger: None,
-            target_session_name: Some(target_session_name.to_string()),
-        }
-    }
-
-    /// Provenance for a message an agent scheduled via the MCP surface.
-    pub fn agent(session_id: &str) -> Self {
-        Self {
-            kind: "agent".to_string(),
-            graph_id: String::new(),
-            event: String::new(),
-            session_id: Some(session_id.to_string()),
-            agent_id: None,
-            trigger: None,
-            target_session_name: None,
-        }
-    }
-
-    /// Provenance for a message a background agent's cron/watch trigger
-    /// delivered (CM53). `trigger` is `"cron"` or `"watch"`.
-    pub fn agent_trigger(agent_id: &str, trigger: &str) -> Self {
-        Self {
-            kind: "agent_trigger".to_string(),
-            graph_id: String::new(),
-            event: String::new(),
-            session_id: None,
-            agent_id: Some(agent_id.to_string()),
-            trigger: Some(trigger.to_string()),
-            target_session_name: None,
-        }
-    }
-
-    fn from_json(raw: Option<String>) -> Result<Option<Self>> {
-        raw.map(|json| serde_json::from_str(&json).map_err(|e| anyhow!("{e}")))
-            .transpose()
-    }
-
-    pub(crate) fn to_json(value: Option<&Self>) -> Result<Option<String>> {
-        value
-            .map(serde_json::to_string)
-            .transpose()
-            .map_err(|e| anyhow!("{e}"))
-    }
-}
+pub use crate::db::scheduled_prompt_provenance::ScheduledPromptProvenance;
 
 /// A one-shot scheduled prompt delivery.
 #[derive(Debug, Clone)]
@@ -210,6 +113,23 @@ impl Database {
         let mut stmt = conn.prepare("SELECT MIN(fire_at) FROM scheduled_prompts")?;
         let earliest: Option<i64> = stmt.query_row([], |row| row.get(0))?;
         Ok(earliest.and_then(|ts| DateTime::from_timestamp(ts, 0)))
+    }
+
+    /// List all pending (not yet fired) scheduled sends across all sessions,
+    /// ordered by fire time (soonest first).
+    pub fn list_all_pending_scheduled_prompts(&self) -> Result<Vec<ScheduledPrompt>> {
+        let conn = self
+            .conn
+            .lock()
+            .map_err(|e| anyhow!("Lock poisoned: {}", e))?;
+        let mut stmt = conn.prepare(
+            "SELECT id, prompt, target_session_id, workdir, fire_at, created_at, builder_state, provenance
+             FROM scheduled_prompts
+             ORDER BY fire_at ASC",
+        )?;
+        let rows = stmt.query_map([], Self::row_to_scheduled_prompt)?;
+        rows.collect::<rusqlite::Result<Vec<_>>>()
+            .map_err(Into::into)
     }
 
     /// List all pending (not yet fired) scheduled sends for a given session,

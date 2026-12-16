@@ -249,7 +249,7 @@ impl SimplePromptDialog {
             project_blocks: self.resolve_project_contexts(db),
             resources,
             turn_context: self.system_content.clone(),
-            protocol_included: self.protocol_in_prompt(),
+            protocol_included: self.protocol_included,
         };
         prompt_draft::build_prompt_text(&self.to_prompt_draft(), &ctx).map_err(anyhow::Error::from)
     }

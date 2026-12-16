@@ -9,21 +9,28 @@ use crate::db::Database;
 use crate::domain::graphs::{
     ArchiveGraphOutcome, Graph, GraphCompletionHook, GraphCompletionHookRun, GraphDetails,
     GraphEdge, GraphEdgeCondition, GraphHookEvent, GraphNode, GraphNodeKind, GraphNodeRun,
-    GraphResetOutcome, GraphRunStatus, GraphSpec, GraphSpecDetails, GraphSpecStatus, GraphStatus,
-    SpecAdminStatusOutcome, SpecType,
+    GraphResetOutcome, GraphRunStatus, GraphSpec, GraphSpecDetails, GraphSpecReviewMode,
+    GraphSpecStatus, GraphStatus, SpecAdminStatusOutcome, SpecType,
 };
 use crate::domain::models::Trigger;
 
+mod approval;
 mod crud;
 pub mod events;
 mod hooks;
+mod ideas;
+pub mod metrics;
 pub mod notes;
 mod queue;
 mod reconcile;
 mod runs;
+pub use approval::{ApprovalSettleOutcome, PendingApproval};
+pub use metrics::GraphMetricsRunRow;
 pub use runs::GraphSpecQueueState;
 mod spec_codes;
 mod specs;
+mod specs_review;
+mod specs_state;
 mod telemetry;
 mod topology;
 
@@ -170,6 +177,19 @@ fn map_graph_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<Graph> {
         infra_node_id: row.get(17)?,
         allow_dirty_start: row.get(19)?,
         require_spec_type: row.get(20)?,
+        trigger_prompt: row.get(21)?,
+        enabled: row.get::<_, i64>(22)? != 0,
+        enable_at: row
+            .get::<_, Option<i64>>(23)?
+            .map(from_timestamp)
+            .transpose()?,
+        expires_at: row
+            .get::<_, Option<i64>>(24)?
+            .map(from_timestamp)
+            .transpose()?,
+        spec_review_mode: crate::domain::spec_review::GraphSpecReviewMode::from_str(
+            row.get::<_, String>(25)?.as_str(),
+        ),
     })
 }
 
@@ -247,7 +267,12 @@ fn decode_graph_completion_hook(raw: &str) -> rusqlite::Result<GraphCompletionHo
     })
 }
 
-fn map_graph_spec_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<GraphSpec> {
+pub(in crate::db) fn map_graph_spec_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<GraphSpec> {
+    use crate::domain::graphs::{SpecReviewFinding, SpecReviewState};
+    let review_findings: Option<Vec<SpecReviewFinding>> = row
+        .get::<_, Option<String>>(23)?
+        .as_deref()
+        .and_then(|raw| serde_json::from_str(raw).ok());
     Ok(GraphSpec {
         id: row.get(0)?,
         graph_id: row.get(1)?,
@@ -283,6 +308,10 @@ fn map_graph_spec_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<GraphSpec> {
             .and_then(|s| SpecType::parse(&s)),
         spec_scope: row.get(19)?,
         spec_code: row.get(20)?,
+        intent: row.get(21)?,
+        review_state: SpecReviewState::parse(&row.get::<_, String>(22)?),
+        review_findings,
+        created_by_session: row.get(24)?,
     })
 }
 
@@ -460,6 +489,7 @@ mod tests {
 
     fn sample_graph(id: &str) -> Graph {
         Graph {
+            trigger_prompt: None,
             archived: false,
             paused_by_reconciliation: false,
             allow_dirty_start: false,
@@ -479,6 +509,10 @@ mod tests {
             active_run_queue_id: None,
             hooks: BTreeMap::new(),
             require_spec_type: false,
+            spec_review_mode: Default::default(),
+            enabled: true,
+            enable_at: None,
+            expires_at: None,
         }
     }
 
@@ -817,6 +851,7 @@ mod tests {
         let lp = sample_graph("graph-1");
         db.insert_graph(&lp).unwrap();
         let spec = GraphSpec {
+            intent: None,
             id: "spec-1".to_string(),
             graph_id: Some(lp.id.clone()),
             name: "Spec".to_string(),
@@ -838,6 +873,9 @@ mod tests {
             spec_type: None,
             spec_scope: None,
             spec_code: None,
+            review_state: crate::domain::graphs::SpecReviewState::Approved,
+            review_findings: None,
+            created_by_session: None,
         };
         db.insert_graph_spec(&spec).unwrap();
 
@@ -891,6 +929,7 @@ mod tests {
                   workdir: Option<&str>|
          -> GraphSpec {
             GraphSpec {
+                intent: None,
                 id: id.to_string(),
                 graph_id: graph_id.map(str::to_string),
                 name: id.to_string(),
@@ -912,6 +951,9 @@ mod tests {
                 spec_type: None,
                 spec_scope: None,
                 spec_code: None,
+                review_state: crate::domain::graphs::SpecReviewState::Approved,
+                review_findings: None,
+                created_by_session: None,
             }
         };
         // Completed shares the workdir but is never a candidate; the
@@ -995,6 +1037,7 @@ mod tests {
         use crate::domain::graphs::GraphRunStatus;
         db.insert_graph(&sample_graph("tail-graph")).unwrap();
         db.insert_graph_spec(&crate::domain::graphs::GraphSpec {
+            intent: None,
             id: "tail-spec".to_string(),
             graph_id: Some("tail-graph".to_string()),
             name: "Tail spec".to_string(),
@@ -1016,6 +1059,9 @@ mod tests {
             spec_type: None,
             spec_scope: None,
             spec_code: None,
+            review_state: crate::domain::graphs::SpecReviewState::Approved,
+            review_findings: None,
+            created_by_session: None,
         })
         .unwrap();
         db.insert_graph_node(&crate::domain::graphs::GraphNode {
@@ -1060,6 +1106,7 @@ mod tests {
     ) {
         use crate::domain::graphs::GraphRunStatus;
         db.insert_graph(&Graph {
+            trigger_prompt: None,
             archived: false,
             paused_by_reconciliation: false,
             allow_dirty_start: false,
@@ -1079,9 +1126,14 @@ mod tests {
             active_run_queue_id: None,
             hooks: BTreeMap::new(),
             require_spec_type: false,
+            spec_review_mode: Default::default(),
+            enabled: true,
+            enable_at: None,
+            expires_at: None,
         })
         .unwrap();
         db.insert_graph_spec(&crate::domain::graphs::GraphSpec {
+            intent: None,
             id: spec_id.to_string(),
             graph_id: Some(graph_id.to_string()),
             name: "Tail spec".to_string(),
@@ -1103,6 +1155,9 @@ mod tests {
             spec_type: None,
             spec_scope: None,
             spec_code: None,
+            review_state: crate::domain::graphs::SpecReviewState::Approved,
+            review_findings: None,
+            created_by_session: None,
         })
         .unwrap();
         db.insert_graph_node(&crate::domain::graphs::GraphNode {
@@ -1278,6 +1333,7 @@ mod tests {
         let db = test_db();
         db.insert_graph(&sample_graph("atomic-graph")).unwrap();
         db.insert_graph_spec(&GraphSpec {
+            intent: None,
             id: "atomic-spec".to_string(),
             graph_id: Some("atomic-graph".to_string()),
             name: "Atomic spec".to_string(),
@@ -1299,6 +1355,9 @@ mod tests {
             spec_type: None,
             spec_scope: None,
             spec_code: None,
+            review_state: crate::domain::graphs::SpecReviewState::Approved,
+            review_findings: None,
+            created_by_session: None,
         })
         .unwrap();
         db.insert_graph_node(&GraphNode {

@@ -15,7 +15,7 @@ use crate::tui::ui::theme::Theme;
 
 mod content;
 mod geometry;
-mod hints;
+pub(crate) mod hints;
 mod scheduled;
 mod sections;
 
@@ -25,7 +25,7 @@ use scheduled::{draw_raw_tab_content, draw_scheduled_list, ScheduledList};
 use sections::draw_prompt_normal_content;
 
 #[cfg(test)]
-use content::{style_collapsed_paste_blocks, wrap_styled_content};
+use content::wrap_styled_content;
 #[cfg(test)]
 use geometry::{generate_bottom_border, generate_top_border};
 #[cfg(test)]
@@ -475,6 +475,7 @@ mod tests {
                 "Shift+←→",
                 "Ctrl+L",
                 "Ctrl+P",
+                "d/Del",
                 "Ctrl+S",
                 "Esc"
             ]
@@ -558,30 +559,6 @@ mod tests {
     fn generate_bottom_border_narrow() {
         let line = generate_bottom_border(3, Style::default());
         assert_eq!(line.width(), 3);
-    }
-
-    #[test]
-    fn style_collapsed_paste_blocks_basic() {
-        let result = style_collapsed_paste_blocks(
-            "line1\n[Pasted ~3 lines]\nline3",
-            Color::Black,
-            Color::Black,
-        );
-        assert!(!result.is_empty());
-    }
-
-    #[test]
-    fn style_collapsed_paste_blocks_no_paste() {
-        let result = style_collapsed_paste_blocks("hello world", Color::Black, Color::Black);
-        assert_eq!(result.len(), 1);
-        assert_eq!(result[0].0, "hello world");
-        assert!(result[0].1.is_none());
-    }
-
-    #[test]
-    fn style_collapsed_paste_blocks_empty() {
-        let result = style_collapsed_paste_blocks("", Color::Black, Color::Black);
-        assert!(result.is_empty());
     }
 
     #[test]
@@ -772,27 +749,6 @@ mod tests {
     }
 
     #[test]
-    fn style_collapsed_paste_blocks_unclosed_bracket() {
-        let result = style_collapsed_paste_blocks(
-            "text [Pasted ~3 lines more text here",
-            Color::Red,
-            Color::Black,
-        );
-        // No closing bracket, so rest is treated as normal text
-        assert!(!result.is_empty());
-    }
-
-    #[test]
-    fn style_collapsed_paste_blocks_multiple_pastes() {
-        let result = style_collapsed_paste_blocks(
-            "[Pasted ~2 lines] and [Pasted ~3 lines]",
-            Color::Red,
-            Color::Black,
-        );
-        assert!(!result.is_empty());
-    }
-
-    #[test]
     fn scheduled_row_text_empty_prompt() {
         let fire = chrono::NaiveDate::from_ymd_opt(2026, 1, 1)
             .unwrap()
@@ -949,9 +905,7 @@ mod tests {
         use crate::domain::canopy_config::CanopyConfig;
         use crate::tui::agent::InteractiveAgent;
         use std::sync::Arc;
-        let tmp = tempfile::NamedTempFile::new().unwrap();
-        let path = tmp.path().to_path_buf();
-        std::mem::forget(tmp); // keep the sqlite file alive for the test
+        let path = crate::test_support::temp_db_path();
         let db = Arc::new(Database::new(&path).unwrap());
         let data_dir = tempfile::tempdir().unwrap();
         let workdir = data_dir.path().to_string_lossy().to_string();
@@ -1108,6 +1062,64 @@ mod tests {
         assert!(
             unfocused_cells >= 1,
             "unfocused sections must sit on stage_bg, found none"
+        );
+    }
+
+    fn render_scheduled_list_header(editing_id: Option<&str>) -> String {
+        use ratatui::backend::TestBackend;
+        use ratatui::Terminal;
+        let pending = vec![ScheduledPrompt {
+            id: "ss-1".to_string(),
+            prompt: "deliver later".to_string(),
+            target_session_id: "sess-1".to_string(),
+            workdir: None,
+            fire_at: chrono::Utc::now() + chrono::Duration::hours(1),
+            created_at: chrono::Utc::now(),
+            builder_state: None,
+            provenance: None,
+        }];
+        let theme = Theme::classic();
+        let backend = TestBackend::new(80, 5);
+        let mut terminal = Terminal::new(backend).unwrap();
+        let list = ScheduledList {
+            pending: &pending,
+            selected: Some(0),
+            scroll: 0,
+            visible_rows: 1,
+            editing_id,
+        };
+        terminal
+            .draw(|frame| {
+                let area = frame.area();
+                draw_scheduled_list(frame, &list, theme.header_color, area, 0, &theme);
+            })
+            .unwrap();
+        let buffer = terminal.backend().buffer();
+        (0..buffer.area.width)
+            .map(|x| buffer[(x, 0)].symbol().to_string())
+            .collect()
+    }
+
+    #[test]
+    fn scheduled_list_header_shows_editing_banner_and_delete_hint() {
+        let editing_header = render_scheduled_list_header(Some("ss-1"));
+        assert!(
+            editing_header.contains(" — editing "),
+            "expected editing banner in header: {editing_header}"
+        );
+        assert!(
+            editing_header.contains("d/Del delete"),
+            "expected delete hint in editing header: {editing_header}"
+        );
+
+        let browse_header = render_scheduled_list_header(None);
+        assert!(
+            !browse_header.contains(" — editing "),
+            "unexpected editing banner when not editing: {browse_header}"
+        );
+        assert!(
+            browse_header.contains("Ctrl+P browse") && browse_header.contains("d/Del delete"),
+            "expected browse and delete hints in header: {browse_header}"
         );
     }
 }

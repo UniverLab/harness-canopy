@@ -142,7 +142,9 @@ fn build_projects(db: &Database, request: &SnapshotRequest, snapshot: &mut SlowS
 }
 
 fn build_graphs(db: &Database, request: &SnapshotRequest, snapshot: &mut SlowSnapshot) {
+    snapshot.selected_graph_id = request.selected_graph_id.clone();
     snapshot.graphs = db.list_graphs(None, false).unwrap_or_default();
+    snapshot.subagent_runs = db.list_subagent_runs_for_panel().unwrap_or_default();
     snapshot.archived_graph_count = db.count_archived_graphs().unwrap_or(0) as usize;
     if request.graph_view_archived {
         snapshot.archived_graphs = db.list_graphs(None, true).unwrap_or_default();
@@ -161,6 +163,8 @@ fn build_graphs(db: &Database, request: &SnapshotRequest, snapshot: &mut SlowSna
             )
         } else if lp.status == GraphStatus::Running {
             "running".to_string()
+        } else if lp.status == GraphStatus::AwaitingApproval {
+            "awaiting approval".to_string()
         } else {
             match last_run_at {
                 Some(at) => crate::tui::app::utils::relative_time_compact(&at),
@@ -173,6 +177,15 @@ fn build_graphs(db: &Database, request: &SnapshotRequest, snapshot: &mut SlowSna
                 crate::tui::app::utils::relative_time_until_compact(&at)
             )
         });
+        let fields = if matches!(
+            lp.status,
+            GraphStatus::Running | GraphStatus::Pausing | GraphStatus::AwaitingApproval
+        ) || request.selected_graph_id.as_deref() == Some(lp.id.as_str())
+        {
+            crate::tui::app::graph_card_data::graph_card_fields(db, lp)
+        } else {
+            crate::tui::app::graph_card_data::GraphCardFields::default()
+        };
         snapshot.graph_sidebar_meta.insert(
             lp.id.clone(),
             crate::tui::app::types::GraphSidebarMeta {
@@ -180,6 +193,12 @@ fn build_graphs(db: &Database, request: &SnapshotRequest, snapshot: &mut SlowSna
                 last_run_label,
                 blocked: graph_blocked(db, lp),
                 autorun_label,
+                done: fields.node_done,
+                total: fields.node_total,
+                specs_done: fields.specs_done,
+                specs_total: fields.specs_total,
+                current_spec_code: fields.code,
+                current_spec_intent: fields.intent,
             },
         );
     }
@@ -222,13 +241,15 @@ fn graph_blocked(db: &Database, lp: &Graph) -> bool {
 }
 
 /// Per-graph header inputs under the same conditions the UI used to query
-/// them: running/pausing graphs get completed labels, blocked/failed graphs
-/// get the last node.
+/// them: all graphs get completed/failed labels so a spec finishing on the
+/// same tick as its graph is still observed; blocked/failed graphs get the
+/// last node.
 fn graph_whim_info(db: &Database, lp: &Graph) -> Option<GraphWhimInfo> {
-    let mut info = GraphWhimInfo::default();
-    if matches!(lp.status, GraphStatus::Running | GraphStatus::Pausing) {
-        info.done_specs = crate::tui::app::graph_live_state::completed_spec_labels(db, lp);
-    }
+    let mut info = GraphWhimInfo {
+        done_specs: crate::tui::app::graph_live_state::completed_spec_labels(db, lp),
+        failed_specs: crate::tui::app::graph_live_state::failed_spec_labels(db, lp),
+        ..Default::default()
+    };
     if matches!(lp.status, GraphStatus::Paused | GraphStatus::Failed) {
         info.node = db
             .last_graph_run_summary(&lp.id)
@@ -236,7 +257,8 @@ fn graph_whim_info(db: &Database, lp: &Graph) -> Option<GraphWhimInfo> {
             .flatten()
             .map(|summary| summary.node_id);
     }
-    if info.node.is_some() || !info.done_specs.is_empty() {
+    let has_specs = !info.done_specs.is_empty() || !info.failed_specs.is_empty();
+    if info.node.is_some() || has_specs {
         Some(info)
     } else {
         None
@@ -344,10 +366,6 @@ fn build_mission(
 ) {
     // One-shot daemon flags: consumed exactly once here, surfaced as events.
     for (key, event) in [
-        (
-            "gamification:identity_evolved",
-            MissionEvent::IdentityEvolved,
-        ),
         ("gamification:deep_rag_search", MissionEvent::DeepRagSearch),
         (
             "gamification:digital_archeologist",
@@ -377,7 +395,6 @@ fn build_mission(
         completed_graph_runs: db.count_completed_graphs().unwrap_or(0),
         total_graph_node_runs: db.count_graph_node_runs().unwrap_or(0),
         has_parallel_graph: has_parallel,
-        max_seed_session_bindings: db.max_seed_session_bindings().unwrap_or(0),
         intelligence_nodes: db.count_intelligence_nodes().unwrap_or(0),
         cross_project_links: db.count_cross_project_intelligence_links().unwrap_or(0),
         max_cpu_frequency_seen: state.max_cpu_frequency_seen,

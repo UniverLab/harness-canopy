@@ -203,8 +203,10 @@ pub fn insert_suggestion_into_terminal(app: &mut App, text: &str, is_cd: bool) {
             // the raw passthrough path performs for a real Enter key.
             let _ = agent.write_to_pty(b"\r");
             record_terminal_command(app, idx, &full_text);
-            if let Ok(mut buf) = app.terminal_agents[idx].input_buffer.lock() {
-                buf.clear();
+            if let Some(agent) = app.terminal_agents.get(idx) {
+                if let Ok(mut buf) = agent.input_buffer.lock() {
+                    buf.clear();
+                }
             }
         }
     }
@@ -212,31 +214,16 @@ pub fn insert_suggestion_into_terminal(app: &mut App, text: &str, is_cd: bool) {
 
 /// Find the index of the terminal agent that currently has focus.
 pub fn find_focused_terminal(app: &App) -> Option<usize> {
-    if let Some(ref split_id) = app.active_split_id {
-        let name = app
-            .split_groups
-            .iter()
-            .find(|g| g.id == *split_id)
-            .map(|g| {
-                if app.split_right_focused {
-                    &g.session_b
-                } else {
-                    &g.session_a
-                }
-            })?;
-        app.terminal_agents.iter().position(|a| &a.name == name)
-    } else {
-        match app.selected_agent() {
-            Some(AgentEntry::Terminal(idx)) => {
-                let idx = *idx;
-                if idx < app.terminal_agents.len() {
-                    Some(idx)
-                } else {
-                    None
-                }
+    match app.selected_agent() {
+        Some(AgentEntry::Terminal(idx)) => {
+            let idx = *idx;
+            if idx < app.terminal_agents.len() {
+                Some(idx)
+            } else {
+                None
             }
-            _ => None,
         }
+        _ => None,
     }
 }
 
@@ -247,12 +234,10 @@ mod tests {
     use crate::tui::agent::InteractiveAgent;
     use crate::tui::terminal_history::{PickerMode, SessionHistory, SuggestionPicker};
     use std::sync::Arc;
-    use tempfile::{tempdir, NamedTempFile};
+    use tempfile::tempdir;
 
     fn test_db() -> Arc<Database> {
-        let tmp = NamedTempFile::new().expect("create temp file");
-        let path = tmp.path().to_path_buf();
-        std::mem::forget(tmp);
+        let path = crate::test_support::temp_db_path();
         Arc::new(Database::new(&path).expect("create test db"))
     }
 

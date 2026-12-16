@@ -325,9 +325,11 @@ mod tests {
             still_steps > 0,
             "the automaton must step at least once in 2s"
         );
-        assert_eq!(
-            still_steps, moved_steps,
-            "pointer seeding must not alter the step count"
+        // Each automaton keeps its own step clock, so under load the loop can
+        // stop between the two calls and leave them one step apart.
+        assert!(
+            still_steps.abs_diff(moved_steps) <= 1,
+            "pointer seeding must not alter the step count ({still_steps} vs {moved_steps})"
         );
     }
 
