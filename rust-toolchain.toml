@@ -1,4 +1,6 @@
 [toolchain]
 channel = "1.100.1"
 components = ["clippy", "rustfmt"]
+# The release builds the Intel Mac binary on an Apple Silicon runner.
+targets = ["x86_64-apple-darwin"]
 profile = "minimal"
