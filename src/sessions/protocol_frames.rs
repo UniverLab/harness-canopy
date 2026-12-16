@@ -41,7 +41,7 @@ pub(crate) fn harnesses_in(canopy_dir: &Path) -> Vec<String> {
 
 /// Features only the host owner's own devices are offered, on top of the
 /// guest list.
-pub const OWNER_FEATURES: &[&str] = &["graph_control", "session_resume", "dir_list"];
+pub const OWNER_FEATURES: &[&str] = &["graph_control", "session_resume", "dir_list", "push"];
 
 /// `hello{proto,host_label,features,harnesses}`, sent on connect. `features`
 /// advertises the optional extensions this host speaks — `shelf` plus
@@ -325,6 +325,12 @@ pub fn toast_frame(toast: &ToastNotification) -> String {
 /// `toast_dismiss{req,event_id}`: dismiss a calendar reminder toast.
 pub fn toast_dismiss_frame(req: &str, event_id: &str) -> String {
     serde_json::json!({"t": "toast_dismiss", "req": req, "event_id": event_id}).to_string()
+}
+
+/// `push_key{req,key}`: the answer to `push_key`, carrying the host's
+/// VAPID public key as an unpadded base64url uncompressed P-256 point.
+pub fn push_key_frame(req: &str, key: &str) -> String {
+    serde_json::json!({"t": "push_key", "req": req, "key": key}).to_string()
 }
 
 /// `toast_snooze{req,event_id,minutes}`: snooze a calendar reminder toast.

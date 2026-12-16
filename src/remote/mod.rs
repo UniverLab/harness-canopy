@@ -26,6 +26,9 @@ pub mod panel;
 pub mod peer;
 pub mod peer_ice;
 pub mod proxy;
+pub mod push_keys;
+pub mod push_notify;
+pub mod push_send;
 pub mod qr;
 pub mod reaper;
 #[cfg(test)]

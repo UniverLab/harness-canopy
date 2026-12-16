@@ -29,8 +29,8 @@ pub use super::protocol_resume::{resumable_frame, ResumableItem};
 pub(crate) use protocol_frames::harnesses_in;
 pub use protocol_frames::{
     attach_frame, detach_frame, error_frame, exited_frame, file_frame, hello_frame, input_frame,
-    installed_harnesses, kill_frame, list_frame, ok_frame, out_frame, prompt_frame, resize_frame,
-    resized_frame, session_added_frame, session_removed_frame, session_renamed_frame,
+    installed_harnesses, kill_frame, list_frame, ok_frame, out_frame, prompt_frame, push_key_frame,
+    resize_frame, resized_frame, session_added_frame, session_removed_frame, session_renamed_frame,
     sessions_frame, shelf_added_frame, shelf_delete_frame, shelf_frame, shelf_get_frame,
     shelf_list_frame, shelf_missing_frame, shelf_removed_frame, size_released_frame,
     snapshot_frame, snapshot_more_frame, spawn_frame, spawn_frame_full, spawned_frame,
@@ -59,6 +59,16 @@ pub const ERR_BUSY: &str = "busy";
 pub const ERR_REVOKED: &str = "revoked";
 pub const ERR_TOO_LARGE: &str = "too_large";
 pub const ERR_CHECKSUM_MISMATCH: &str = "checksum_mismatch";
+
+/// Push subscriptions belong to paired remote devices: the local socket
+/// refuses them with `error{code:"forbidden"}`, echoing `req`.
+pub(crate) fn reject_push_frame(out_tx: &super::ws::OutTx, req: &str, name: &str) {
+    let _ = out_tx.send(error_frame(
+        Some(req),
+        ERR_FORBIDDEN,
+        &format!("{name} is only available to the host owner's devices"),
+    ));
+}
 
 /// One shelf file, as carried by `shelf` / `shelf_added` (FR3).
 /// `session_id: null` is the host shelf; the wire key for the sender label
@@ -299,6 +309,26 @@ pub enum ClientFrame {
         event_id: String,
         minutes: Option<u32>,
     },
+    /// `push_key{req}`: ask for the host's VAPID public key; the host
+    /// answers `push_key{req,key}`. Owner-only on the remote bridge.
+    PushKey {
+        req: String,
+    },
+    /// `push_subscribe{req,endpoint,p256dh,auth}`: store this device's
+    /// push subscription, replacing a previous one; the host answers
+    /// `ok{req}` and sends one `push_enabled` confirmation. Owner-only on
+    /// the remote bridge.
+    PushSubscribe {
+        req: String,
+        endpoint: String,
+        p256dh: String,
+        auth: String,
+    },
+    /// `push_unsubscribe{req}`: delete this device's subscription; the
+    /// host answers `ok{req}`. Owner-only on the remote bridge.
+    PushUnsubscribe {
+        req: String,
+    },
 }
 
 /// Explicit agent launch fields from the New dialog (boxed so the `Spawn`
@@ -429,6 +459,7 @@ pub fn parse_client_frame(text: &str) -> Result<ClientFrame, FrameError> {
             parse_host_metrics_frame(&value, &frame)
         }
         "toast_dismiss" | "toast_snooze" => parse_toast_frame(&value, &frame),
+        "push_key" | "push_subscribe" | "push_unsubscribe" => parse_push_frame(&value, &frame),
         _ => Err(bad_request(None, format!("unknown frame '{frame}'"))),
     }
 }
@@ -445,6 +476,26 @@ fn parse_host_metrics_frame(value: &Value, frame: &str) -> Result<ClientFrame, F
         }
         _ => Ok(ClientFrame::HostMetricsUnwatch),
     }
+}
+
+/// Parse a `push_key`, `push_subscribe` or `push_unsubscribe` frame.
+fn parse_push_frame(value: &Value, frame: &str) -> Result<ClientFrame, FrameError> {
+    let req = req_field(value, frame)?;
+    if frame == "push_key" {
+        return Ok(ClientFrame::PushKey { req });
+    }
+    if frame == "push_unsubscribe" {
+        return Ok(ClientFrame::PushUnsubscribe { req });
+    }
+    let endpoint = str_field(value, frame, "endpoint")?;
+    let p256dh = str_field(value, frame, "p256dh")?;
+    let auth = str_field(value, frame, "auth")?;
+    Ok(ClientFrame::PushSubscribe {
+        req,
+        endpoint,
+        p256dh,
+        auth,
+    })
 }
 
 fn parse_toast_frame(value: &Value, frame: &str) -> Result<ClientFrame, FrameError> {

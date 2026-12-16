@@ -208,6 +208,7 @@ async fn spawn_zombie(harness: &Harness, device_id: &str, from: &str, grace: Dur
             grant: Grant::All,
             can_upload: true,
             owner: false,
+            data_dir: std::path::PathBuf::from("/nonexistent-test-canopy-dir"),
             max_frame: MAX_CHANNEL_FRAME,
         },
         WatchdogConfig {

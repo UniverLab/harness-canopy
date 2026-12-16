@@ -161,6 +161,15 @@ async fn assert_guest_refusals(grant: Grant) {
             "compose",
         ),
         (json!({"t": "host.metrics", "req": "h1"}), "host.metrics"),
+        (json!({"t": "push_key", "req": "pk1"}), "push_key"),
+        (
+            json!({"t": "push_subscribe", "req": "ps1", "endpoint": "https://fcm.googleapis.com/x", "p256dh": "AAA", "auth": "AAA"}),
+            "push_subscribe",
+        ),
+        (
+            json!({"t": "push_unsubscribe", "req": "pu1"}),
+            "push_unsubscribe",
+        ),
     ];
     for (frame, name) in &cases {
         assert_forbidden(&mut bridge, &out, &mut rx, frame, name).await;
@@ -260,4 +269,139 @@ async fn owner_bridge_still_spawns_and_kills() {
     .await;
     assert_eq!(killed["t"], "ok", "got {killed}");
     assert_eq!(killed["req"], "k1");
+}
+
+/// An owner bridge with push context: the device id is arbitrary, only
+/// the subscription row matters.
+fn push_owner_bridge(fx: &Fixture) -> (RemoteBridge, crate::sessions::ws::OutTx, ConnRx) {
+    let (out, rx) = crate::sessions::outbound::channel();
+    let mut bridge = RemoteBridge::with_grant(Arc::clone(&fx.state), Grant::All, true);
+    bridge.set_owner(true);
+    bridge.set_push_context("device-push-1", fx._dir.path());
+    (bridge, out, rx)
+}
+
+/// A valid subscription key pair for the push tests: a real P-256 point
+/// plus a 16-byte auth secret, both base64url.
+fn push_test_keys() -> (String, String) {
+    use base64::Engine as _;
+    let signing = p256::ecdsa::SigningKey::from_slice(&[0x11; 32]).expect("scalar");
+    let point = base64::engine::general_purpose::URL_SAFE_NO_PAD
+        .encode(signing.verifying_key().to_sec1_point(false).as_bytes());
+    let auth = base64::engine::general_purpose::URL_SAFE_NO_PAD.encode([0x07; 16]);
+    (point, auth)
+}
+
+fn stored_endpoint(fx: &Fixture) -> Option<String> {
+    fx.state
+        .hub
+        .db()
+        .get_push_subscription("device-push-1")
+        .expect("get")
+        .map(|sub| sub.endpoint)
+}
+
+/// `push_key` answers the host's VAPID key: an unpadded base64url
+/// uncompressed P-256 point.
+#[tokio::test]
+async fn owner_push_key_answers_the_vapid_key() {
+    let fx = fixture();
+    let (mut bridge, out, mut rx) = push_owner_bridge(&fx);
+    let keyed = ask(
+        &mut bridge,
+        &out,
+        &mut rx,
+        &json!({"t": "push_key", "req": "pk1"}),
+    )
+    .await;
+    assert_eq!(keyed["t"], "push_key", "got {keyed}");
+    let key = keyed["key"].as_str().expect("vapid key");
+    assert_eq!(key.len(), 87, "uncompressed point without padding");
+    assert!(!key.contains('='));
+}
+
+/// `push_subscribe` stores the subscription and re-subscribing replaces
+/// it instead of adding a row.
+#[tokio::test]
+async fn owner_push_subscribe_stores_and_replaces() {
+    let fx = fixture();
+    let (mut bridge, out, mut rx) = push_owner_bridge(&fx);
+    let (point, auth) = push_test_keys();
+    for (req, endpoint) in [
+        (
+            "ps1",
+            "https://nonexistent-canopy-test-device.push.apple.com/first",
+        ),
+        (
+            "ps2",
+            "https://nonexistent-canopy-test-device.push.apple.com/second",
+        ),
+    ] {
+        let answered = ask(
+            &mut bridge,
+            &out,
+            &mut rx,
+            &json!({"t": "push_subscribe", "req": req,
+                "endpoint": endpoint, "p256dh": point, "auth": auth}),
+        )
+        .await;
+        assert_eq!(answered["t"], "ok", "got {answered}");
+        assert_eq!(stored_endpoint(&fx).as_deref(), Some(endpoint));
+    }
+    assert_eq!(
+        fx.state
+            .hub
+            .db()
+            .list_push_subscriptions()
+            .expect("list")
+            .len(),
+        1,
+        "re-subscribing must replace, not add"
+    );
+}
+
+/// Unknown push services and malformed keys are refused without storing,
+/// and `push_unsubscribe` deletes the row.
+#[tokio::test]
+async fn owner_push_bad_input_refused_and_unsubscribe_deletes() {
+    let fx = fixture();
+    let (mut bridge, out, mut rx) = push_owner_bridge(&fx);
+    let (point, auth) = push_test_keys();
+    let subscribed = ask(
+        &mut bridge,
+        &out,
+        &mut rx,
+        &json!({"t": "push_subscribe", "req": "ps1",
+            "endpoint": "https://nonexistent-canopy-test-device.push.apple.com/x",
+            "p256dh": point, "auth": auth}),
+    )
+    .await;
+    assert_eq!(subscribed["t"], "ok", "got {subscribed}");
+
+    for frame in [
+        json!({"t": "push_subscribe", "req": "bad1",
+            "endpoint": "https://evil.example/x", "p256dh": point, "auth": auth}),
+        json!({"t": "push_subscribe", "req": "bad2",
+            "endpoint": "http://fcm.googleapis.com/x", "p256dh": point, "auth": auth}),
+        json!({"t": "push_subscribe", "req": "bad3",
+            "endpoint": "https://fcm.googleapis.com/x", "p256dh": "AAA", "auth": auth}),
+    ] {
+        let refused = ask(&mut bridge, &out, &mut rx, &frame).await;
+        assert_eq!(refused["t"], "error", "got {refused}");
+        assert_eq!(refused["code"], "bad_request", "got {refused}");
+    }
+    assert_eq!(
+        stored_endpoint(&fx).as_deref(),
+        Some("https://nonexistent-canopy-test-device.push.apple.com/x")
+    );
+
+    let unsubscribed = ask(
+        &mut bridge,
+        &out,
+        &mut rx,
+        &json!({"t": "push_unsubscribe", "req": "pu1"}),
+    )
+    .await;
+    assert_eq!(unsubscribed["t"], "ok", "got {unsubscribed}");
+    assert!(stored_endpoint(&fx).is_none());
 }

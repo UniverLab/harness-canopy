@@ -264,6 +264,14 @@ impl GraphEngine {
                 spec_name: failure.spec_name.unwrap_or(failure.summary),
             },
         );
+        crate::remote::push_notify::notify_graph(
+            &self.db,
+            &self.canopy_dir,
+            crate::remote::push_notify::KIND_FAILED,
+            &graph_name,
+            &format!("Failed · {}", failure.spec_name.unwrap_or(failure.summary)),
+            graph_id,
+        );
         // A failed graph never tears down its sandbox automatically,
         // whatever its contents: the operator lands, continues or discards
         // it explicitly. Mark the row `kept` (the worktree and branch stay

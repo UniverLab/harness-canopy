@@ -93,6 +93,9 @@ pub struct RemoteBridge {
     pub(crate) resize_gates: resize::ResizeGates,
     /// Deferred (throttled) resizes, aborted when the peer goes away.
     pub(crate) resize_tasks: Vec<JoinHandle<()>>,
+    /// Which paired device this peer is, plus where the VAPID key lives
+    /// (`None` until the connection serves the peer).
+    pub(crate) push: Option<push_frames::PushContext>,
 }
 
 /// The hub request a remote `spawn` frame describes. The kind is parsed
@@ -192,6 +195,7 @@ impl RemoteBridge {
             scope: GrantScope::all(),
             resize_gates: resize::ResizeGates::new(),
             resize_tasks: Vec::new(),
+            push: None,
         }
     }
 
@@ -274,6 +278,9 @@ impl RemoteBridge {
                 }
                 deliver_kill(self.state.hub.clone(), req, id, out.clone());
             }
+            frame @ (ClientFrame::PushKey { .. }
+            | ClientFrame::PushSubscribe { .. }
+            | ClientFrame::PushUnsubscribe { .. }) => self.handle_push_frame(frame, out),
             frame @ ClientFrame::ShelfPutBegin { .. } => self.handle_shelf_put_begin(frame, out),
             frame @ ClientFrame::ShelfPutPart { .. } => self.handle_shelf_put_part(frame, out),
             ClientFrame::ShelfPutEnd { file_id } => self.handle_shelf_put_end(&file_id, out),
@@ -382,6 +389,9 @@ impl RemoteBridge {
             | ClientFrame::ResizeRelease { .. }
             | ClientFrame::Spawn { .. }
             | ClientFrame::Kill { .. }
+            | ClientFrame::PushKey { .. }
+            | ClientFrame::PushSubscribe { .. }
+            | ClientFrame::PushUnsubscribe { .. }
             | ClientFrame::ShelfPutBegin { .. }
             | ClientFrame::ShelfPutPart { .. }
             | ClientFrame::ShelfPutEnd { .. }
@@ -772,3 +782,6 @@ pub(crate) mod resize;
 
 #[path = "bridge_forward.rs"]
 mod forward;
+
+#[path = "bridge_push.rs"]
+mod push_frames;

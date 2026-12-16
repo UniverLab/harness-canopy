@@ -29,11 +29,11 @@ use super::dir_list::handle_dir_list;
 use super::graphs::handle_graph_frame;
 use super::protocol::{
     error_frame, exited_frame, file_frame, hello_frame, installed_harnesses, ok_frame, out_frame,
-    parse_client_frame, resized_frame, session_added_frame, session_removed_frame,
-    session_renamed_frame, sessions_frame, shelf_added_frame, shelf_frame, shelf_removed_frame,
-    size_released_frame, snapshot_frame, spawned_frame, toast_frame, ClientFrame, SessionItem,
-    ERR_BAD_REQUEST, ERR_DELIVERY_FAILED, ERR_FORBIDDEN, ERR_INTERNAL, ERR_NOT_FOUND,
-    ERR_SPAWN_FAILED,
+    parse_client_frame, reject_push_frame, resized_frame, session_added_frame,
+    session_removed_frame, session_renamed_frame, sessions_frame, shelf_added_frame, shelf_frame,
+    shelf_removed_frame, size_released_frame, snapshot_frame, spawned_frame, toast_frame,
+    ClientFrame, SessionItem, ERR_BAD_REQUEST, ERR_DELIVERY_FAILED, ERR_FORBIDDEN, ERR_INTERNAL,
+    ERR_NOT_FOUND, ERR_SPAWN_FAILED,
 };
 use super::protocol_resume::{handle_resumable_list, handle_session_resume};
 use super::shelf::{ShelfStore, READ_CHUNK_BYTES};
@@ -329,12 +329,8 @@ async fn handle_client_text(
         | ClientFrame::ShelfPutPart { .. }
         | ClientFrame::ShelfPutEnd { .. }
         | ClientFrame::ShelfPutAbort { .. }) => ws_shelf_put::handle(state, out_tx, frame),
-        ClientFrame::Compose { req, draft } => {
-            handle_compose(state, out_tx, req, draft);
-        }
-        ClientFrame::Catalog { req } => {
-            handle_catalog(state, out_tx, req);
-        }
+        ClientFrame::Compose { req, draft } => handle_compose(state, out_tx, req, draft),
+        ClientFrame::Catalog { req } => handle_catalog(state, out_tx, req),
         frame @ (ClientFrame::Graphs { .. }
         | ClientFrame::GraphWatch { .. }
         | ClientFrame::GraphUnwatch { .. }
@@ -348,7 +344,10 @@ async fn handle_client_text(
         | ClientFrame::HostMetricsWatch { .. }
         | ClientFrame::HostMetricsUnwatch
         | ClientFrame::ToastDismiss { .. }
-        | ClientFrame::ToastSnooze { .. }) => handle_misc_client_frame(state, out_tx, frame),
+        | ClientFrame::ToastSnooze { .. }
+        | ClientFrame::PushKey { .. }
+        | ClientFrame::PushSubscribe { .. }
+        | ClientFrame::PushUnsubscribe { .. }) => handle_misc_client_frame(state, out_tx, frame),
     }
 }
 
@@ -365,6 +364,9 @@ fn handle_misc_client_frame(state: &Arc<SessionsState>, out_tx: &OutTx, frame: C
             let reply = super::ws_toast::handle(state.hub.db(), frame);
             let _ = out_tx.send(reply);
         }
+        ClientFrame::PushKey { req } => reject_push_frame(out_tx, &req, "push_key"),
+        ClientFrame::PushSubscribe { req, .. } => reject_push_frame(out_tx, &req, "push_subscribe"),
+        ClientFrame::PushUnsubscribe { req } => reject_push_frame(out_tx, &req, "push_unsubscribe"),
         _ => {}
     }
 }
