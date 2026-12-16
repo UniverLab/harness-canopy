@@ -8,9 +8,9 @@ use crate::db::Database;
 use crate::remote::devices::RemoteDevices;
 use crate::remote::hostkey::{verify_p1363, HostKey};
 use crate::remote::signaling::{
-    answer_body, answer_message, connect_fail, guest_offer_message_text, ice_body, ice_candidate,
-    offer_message, verify_offer, verify_offer_seen, IceCandidate, Refusal, SeenOffers,
-    MAX_CLOCK_SKEW_SECS, SEEN_OFFER_CAP,
+    answer_body, answer_message, connect_fail, guest_answer_body, guest_offer_message_text,
+    ice_body, ice_candidate, offer_message, verify_offer, verify_offer_seen, IceCandidate, Refusal,
+    SeenOffers, MAX_CLOCK_SKEW_SECS, SEEN_OFFER_CAP,
 };
 
 #[test]
@@ -107,6 +107,26 @@ fn answer_signature_vector_verifies_with_host_spki() {
         &signed
     ));
     assert_eq!(body["sdp"], VECTOR_ANSWER_SDP);
+}
+
+#[test]
+fn guest_answer_carries_the_host_key_that_verifies_it() {
+    let body = guest_answer_body(&host(), DEVICE_ID, VECTOR_ANSWER_SDP);
+    let decode = |field: &str| {
+        base64::engine::general_purpose::STANDARD
+            .decode(body[field].as_str().expect("a string field"))
+            .expect("base64")
+    };
+    assert_eq!(body["t"], "answer");
+    assert_eq!(body["host_spki"], host().spki_b64());
+    assert!(
+        verify_p1363(
+            &decode("host_spki"),
+            answer_message(DEVICE_ID, "", VECTOR_ANSWER_SDP).as_bytes(),
+            &decode("sig"),
+        ),
+        "the guest has no pairing: only the carried key can verify the answer"
+    );
 }
 
 #[test]
