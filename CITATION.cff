@@ -18,8 +18,8 @@ url: "https://univerlab.org/canopy/"
 license:
   - MIT
   - Apache-2.0
-version: 3.2.3
-date-released: 2026-11-06
+version: 3.3.0
+date-released: 2026-12-16
 keywords:
   - AI agents
   - agent orchestration
