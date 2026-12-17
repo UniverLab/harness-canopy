@@ -6,7 +6,7 @@ use crate::domain::graphs::{
 };
 use crate::domain::queues::Queue;
 use chrono::Utc;
-use serde_json::json;
+use serde_json::{json, Value};
 
 fn test_db() -> Database {
     let path = crate::test_support::temp_db_path();

@@ -902,8 +902,10 @@ each row carrying `id`, `name`, `status` (`awaiting_approval` while a
 graph is parked on an approval gate), `workdir` as a
 basename (never the host's absolute path), `current_spec` (the current
 spec's name), `current_node` (the node's *name*, never its id),
-`done`/`total` over the graph's queue or specs, `blocked` and
-`updated_at`:
+`done`/`total` over the graph's queue or specs, `node_done`/`node_total`
+(the running spec's passed path nodes over its expected path — the same
+rule as the TUI card bar; `0`/`0` when there is nothing to show),
+`blocked` and `updated_at`:
 
 ```json
 {"t": "graphs", "req": "g1"}
