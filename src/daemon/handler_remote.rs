@@ -153,6 +153,32 @@ impl TaskTriggerHandler {
     }
 }
 
+pub(crate) fn remote_tunnel_forward_impl(port: u16) -> Result<CallToolResult, McpError> {
+    let listening = crate::remote::tunnel::loopback_listening(port);
+    match crate::remote::tunnel::host_forward_open(port, listening, std::time::Instant::now()) {
+        Ok(()) => {
+            tracing::info!("tunnel: open port={port} via=cli");
+            to_json(&json!({ "forwarded": port }))
+        }
+        Err(error) => Ok(error_result(&format!(
+            "port {port} refused ({})",
+            error.code()
+        ))),
+    }
+}
+
+pub(crate) fn remote_tunnel_list_impl() -> Result<CallToolResult, McpError> {
+    to_json(&json!({ "forwards": crate::remote::tunnel::host_forward_list() }))
+}
+
+pub(crate) fn remote_tunnel_close_impl(port: u16) -> Result<CallToolResult, McpError> {
+    let closed = crate::remote::tunnel::host_forward_close(port);
+    if closed {
+        tracing::info!("tunnel: close port={port} reason=close via=cli");
+    }
+    to_json(&json!({ "closed": closed, "port": port }))
+}
+
 pub(crate) fn remote_pair_impl() -> Result<CallToolResult, McpError> {
     let dir = data_dir()?;
     // The one guard for every pair caller (CLI, TUI, direct admin route):

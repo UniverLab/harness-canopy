@@ -28,8 +28,8 @@ use super::catalog::{handle_catalog, handle_compose, handle_prompt_draft, handle
 use super::dir_list::handle_dir_list;
 use super::graphs::handle_graph_frame;
 use super::protocol::{
-    error_frame, exited_frame, file_frame, hello_frame, installed_harnesses, ok_frame, out_frame,
-    parse_client_frame, reject_push_frame, resized_frame, session_added_frame,
+    error_frame, exited_frame, file_frame, hello_frame, http_err_frame, installed_harnesses,
+    ok_frame, out_frame, parse_client_frame, reject_push_frame, resized_frame, session_added_frame,
     session_removed_frame, session_renamed_frame, sessions_frame, shelf_added_frame, shelf_frame,
     shelf_removed_frame, size_released_frame, snapshot_frame, spawned_frame, toast_frame,
     ClientFrame, SessionItem, ERR_BAD_REQUEST, ERR_DELIVERY_FAILED, ERR_FORBIDDEN, ERR_INTERNAL,
@@ -44,6 +44,9 @@ use super::{
 
 #[path = "ws_shelf_put.rs"]
 mod ws_shelf_put;
+
+#[path = "ws_spawn.rs"]
+mod ws_spawn;
 
 /// Shared state for the sessions endpoint: the hub, the shelf it broadcasts
 /// on, and the bearer token. The token value is never logged.
@@ -279,46 +282,7 @@ async fn handle_client_text(
         // The local socket never sizes: releases arrive as hub events, and
         // the TUI re-asserts its own size on seeing one.
         ClientFrame::ResizeRelease { .. } => {}
-        ClientFrame::Spawn {
-            req,
-            kind,
-            cli,
-            model,
-            workdir,
-            name,
-            prompt,
-            ext,
-        } => {
-            let Some(kind) = SessionKind::parse(&kind) else {
-                let _ = out_tx.send(error_frame(
-                    Some(&req),
-                    ERR_BAD_REQUEST,
-                    "spawn: field 'kind' must be 'agent' or 'terminal'",
-                ));
-                return;
-            };
-            handle_spawn(
-                state,
-                out_tx,
-                req,
-                SpawnRequest {
-                    kind,
-                    cli,
-                    model,
-                    workdir,
-                    name,
-                    prompt,
-                    interactive_args: ext.interactive_args,
-                    fallback_args: ext.fallback_args,
-                    model_flag: ext.model_flag,
-                    id: ext.id,
-                    harness_conversation_id: ext.harness_conversation_id,
-                    accent: ext.accent,
-                    yolo: ext.yolo,
-                    preserve_args: ext.preserve_args,
-                },
-            );
-        }
+        frame @ ClientFrame::Spawn { .. } => ws_spawn::handle_spawn_frame(state, out_tx, frame),
         ClientFrame::Kill { req, id } => handle_kill(state, out_tx, req, id),
         ClientFrame::ShelfList { req, id } => handle_shelf_list(state, out_tx, req, id),
         ClientFrame::ShelfGet { req, file_id } => handle_shelf_get(state, out_tx, req, file_id),
@@ -347,7 +311,12 @@ async fn handle_client_text(
         | ClientFrame::ToastSnooze { .. }
         | ClientFrame::PushKey { .. }
         | ClientFrame::PushSubscribe { .. }
-        | ClientFrame::PushUnsubscribe { .. }) => handle_misc_client_frame(state, out_tx, frame),
+        | ClientFrame::PushUnsubscribe { .. }
+        | ClientFrame::TunnelPorts { .. }
+        | ClientFrame::TunnelOpen { .. }
+        | ClientFrame::TunnelClose { .. }
+        | ClientFrame::HttpReq(..)
+        | ClientFrame::HttpCancel { .. }) => handle_misc_client_frame(state, out_tx, frame),
     }
 }
 
@@ -367,6 +336,19 @@ fn handle_misc_client_frame(state: &Arc<SessionsState>, out_tx: &OutTx, frame: C
         ClientFrame::PushKey { req } => reject_push_frame(out_tx, &req, "push_key"),
         ClientFrame::PushSubscribe { req, .. } => reject_push_frame(out_tx, &req, "push_subscribe"),
         ClientFrame::PushUnsubscribe { req } => reject_push_frame(out_tx, &req, "push_unsubscribe"),
+        ClientFrame::TunnelPorts { req } => {
+            ws_spawn::reject_tunnel_frame(out_tx, &req, "tunnel_ports");
+        }
+        ClientFrame::TunnelOpen { req, .. } => {
+            ws_spawn::reject_tunnel_frame(out_tx, &req, "tunnel_open");
+        }
+        ClientFrame::TunnelClose { req, .. } => {
+            ws_spawn::reject_tunnel_frame(out_tx, &req, "tunnel_close");
+        }
+        ClientFrame::HttpReq(data) => {
+            let _ = out_tx.send(http_err_frame(&data.id, ERR_FORBIDDEN));
+        }
+        ClientFrame::HttpCancel { .. } => {}
         _ => {}
     }
 }

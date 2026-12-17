@@ -48,11 +48,10 @@ use crate::sessions::protocol::{
     session_removed_frame, session_renamed_frame, sessions_frame, shelf_added_frame,
     shelf_missing_frame, shelf_removed_frame, toast_frame, ClientFrame, SessionItem, SpawnExt,
     ERR_BAD_REQUEST, ERR_DELIVERY_FAILED, ERR_FORBIDDEN, ERR_INTERNAL, ERR_NOT_FOUND,
-    ERR_SPAWN_FAILED,
 };
 use crate::sessions::protocol_resume::{handle_resumable_list, handle_session_resume};
 use crate::sessions::ws::no_such_session;
-use crate::sessions::ws::{handle_shelf_delete, validate_spawn_extensions, OutTx, SessionsState};
+use crate::sessions::ws::{handle_shelf_delete, OutTx, SessionsState};
 use crate::sessions::{HubEvent, HubSession, SessionHub, SessionKind, SessionStatus, SpawnRequest};
 
 /// Hard limit for one outbound JSON frame on a data channel.
@@ -96,6 +95,13 @@ pub struct RemoteBridge {
     /// Which paired device this peer is, plus where the VAPID key lives
     /// (`None` until the connection serves the peer).
     pub(crate) push: Option<push_frames::PushContext>,
+    /// Loopback tunnel forwards of this peer, in memory only.
+    pub(crate) tunnel: crate::remote::tunnel::TunnelTable,
+    /// In-flight tunnel pumps by request id, with their loopback port.
+    pub(crate) tunnel_tasks: tunnel_frames::TunnelTasks,
+    /// `http_req` bodies still collecting (`last: false` seen so far).
+    pub(crate) tunnel_pending:
+        std::collections::HashMap<String, crate::sessions::protocol::HttpReqArgs>,
 }
 
 /// The hub request a remote `spawn` frame describes. The kind is parsed
@@ -196,6 +202,9 @@ impl RemoteBridge {
             resize_gates: resize::ResizeGates::new(),
             resize_tasks: Vec::new(),
             push: None,
+            tunnel: crate::remote::tunnel::TunnelTable::new(),
+            tunnel_tasks: std::collections::HashMap::new(),
+            tunnel_pending: std::collections::HashMap::new(),
         }
     }
 
@@ -220,24 +229,7 @@ impl RemoteBridge {
             ClientFrame::Attach { id } => self.attach(&id, out),
             ClientFrame::Detach { id } => self.detach(&id, out),
             ClientFrame::Input { id, data } => self.handle_input(&id, &data, out),
-            ClientFrame::Prompt { req, id, text } => {
-                if !self.scope.granted(&self.state.hub, Some(&req), &id, out) {
-                    return;
-                }
-                let Some(session) = self.state.hub.get(&id) else {
-                    let _ = out.send(error_frame(
-                        Some(&req),
-                        ERR_NOT_FOUND,
-                        &no_such_session(&id),
-                    ));
-                    return;
-                };
-                if session.status() != SessionStatus::Running {
-                    let _ = out.send(error_frame(Some(&req), ERR_FORBIDDEN, "session has exited"));
-                    return;
-                }
-                deliver_prompt(session, req, text, out.clone());
-            }
+            ClientFrame::Prompt { req, id, text } => self.handle_prompt_text(req, &id, text, out),
             ClientFrame::PromptDraft { req, id, draft } => {
                 if !self.scope.granted(&self.state.hub, Some(&req), &id, out) {
                     return;
@@ -281,6 +273,13 @@ impl RemoteBridge {
             frame @ (ClientFrame::PushKey { .. }
             | ClientFrame::PushSubscribe { .. }
             | ClientFrame::PushUnsubscribe { .. }) => self.handle_push_frame(frame, out),
+            frame @ (ClientFrame::TunnelPorts { .. }
+            | ClientFrame::TunnelOpen { .. }
+            | ClientFrame::TunnelClose { .. }
+            | ClientFrame::HttpReq(..)
+            | ClientFrame::HttpCancel { .. }) => {
+                self.handle_tunnel_text(frame, out).await;
+            }
             frame @ ClientFrame::ShelfPutBegin { .. } => self.handle_shelf_put_begin(frame, out),
             frame @ ClientFrame::ShelfPutPart { .. } => self.handle_shelf_put_part(frame, out),
             ClientFrame::ShelfPutEnd { file_id } => self.handle_shelf_put_end(&file_id, out),
@@ -395,7 +394,12 @@ impl RemoteBridge {
             | ClientFrame::ShelfPutBegin { .. }
             | ClientFrame::ShelfPutPart { .. }
             | ClientFrame::ShelfPutEnd { .. }
-            | ClientFrame::ShelfPutAbort { .. } => {
+            | ClientFrame::ShelfPutAbort { .. }
+            | ClientFrame::TunnelPorts { .. }
+            | ClientFrame::TunnelOpen { .. }
+            | ClientFrame::TunnelClose { .. }
+            | ClientFrame::HttpReq(..)
+            | ClientFrame::HttpCancel { .. } => {
                 unreachable!("session frames never route to handle_read_frame");
             }
         }
@@ -560,6 +564,7 @@ impl RemoteBridge {
         }
         self.upload_permits.clear();
         self.metrics_watch = None;
+        self.abort_tunnel();
     }
 
     /// Record a shelf event's hidden-ness without forwarding it. The serve
@@ -673,48 +678,6 @@ impl RemoteBridge {
             let _ = out.send(error_frame(None, ERR_DELIVERY_FAILED, &error.to_string()));
         }
     }
-
-    fn handle_spawn(&self, req: String, kind: &str, mut request: SpawnRequest, out: &OutTx) {
-        let Some(parsed) = SessionKind::parse(kind) else {
-            let _ = out.send(error_frame(
-                Some(&req),
-                ERR_BAD_REQUEST,
-                "spawn: field 'kind' must be 'agent' or 'terminal'",
-            ));
-            return;
-        };
-        if (parsed == SessionKind::Agent && request.cli.is_empty()) || request.workdir.is_empty() {
-            let _ = out.send(error_frame(
-                Some(&req),
-                ERR_BAD_REQUEST,
-                "spawn: fields 'cli' and 'workdir' must not be empty",
-            ));
-            return;
-        }
-        request.kind = parsed;
-        if let Err(message) = validate_spawn_extensions(&mut request) {
-            let _ = out.send(error_frame(Some(&req), ERR_BAD_REQUEST, &message));
-            return;
-        }
-        let hub = self.state.hub.clone();
-        let out = out.clone();
-        tokio::spawn(async move {
-            match tokio::task::spawn_blocking(move || hub.spawn(&request)).await {
-                Ok(Ok(session)) => send(
-                    &out,
-                    crate::sessions::protocol::spawned_frame(&req, &session.id),
-                ),
-                Ok(Err(error)) => send(
-                    &out,
-                    error_frame(Some(&req), ERR_SPAWN_FAILED, &error.to_string()),
-                ),
-                Err(_) => send(
-                    &out,
-                    error_frame(Some(&req), ERR_INTERNAL, "spawn task failed"),
-                ),
-            }
-        });
-    }
 }
 
 fn send(out: &OutTx, frame: String) {
@@ -785,3 +748,9 @@ mod forward;
 
 #[path = "bridge_push.rs"]
 mod push_frames;
+
+#[path = "bridge_tunnel.rs"]
+mod tunnel_frames;
+
+#[path = "bridge_prompt.rs"]
+mod prompt;

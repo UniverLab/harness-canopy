@@ -22,19 +22,22 @@ mod protocol_put;
 mod protocol_release;
 #[path = "protocol_schedule.rs"]
 mod protocol_schedule;
+#[path = "protocol_tunnel.rs"]
+mod protocol_tunnel;
 pub use super::protocol_dir::{dir_list_frame, DirEntry};
 #[cfg(test)]
 pub use super::protocol_resume::{resumable_frame, ResumableItem};
 #[cfg(test)]
 pub(crate) use protocol_frames::harnesses_in;
 pub use protocol_frames::{
-    attach_frame, detach_frame, error_frame, exited_frame, file_frame, hello_frame, input_frame,
-    installed_harnesses, kill_frame, list_frame, ok_frame, out_frame, prompt_frame, push_key_frame,
-    resize_frame, resized_frame, session_added_frame, session_removed_frame, session_renamed_frame,
-    sessions_frame, shelf_added_frame, shelf_delete_frame, shelf_frame, shelf_get_frame,
-    shelf_list_frame, shelf_missing_frame, shelf_removed_frame, size_released_frame,
-    snapshot_frame, snapshot_more_frame, spawn_frame, spawn_frame_full, spawned_frame,
-    toast_dismiss_frame, toast_frame, toast_snooze_frame, SpawnFrameArgs,
+    attach_frame, detach_frame, error_frame, exited_frame, file_frame, hello_frame,
+    http_body_frame, http_err_frame, http_res_frame, input_frame, installed_harnesses, kill_frame,
+    list_frame, ok_frame, out_frame, prompt_frame, push_key_frame, resize_frame, resized_frame,
+    session_added_frame, session_removed_frame, session_renamed_frame, sessions_frame,
+    shelf_added_frame, shelf_delete_frame, shelf_frame, shelf_get_frame, shelf_list_frame,
+    shelf_missing_frame, shelf_removed_frame, size_released_frame, snapshot_frame,
+    snapshot_more_frame, spawn_frame, spawn_frame_full, spawned_frame, toast_dismiss_frame,
+    toast_frame, toast_snooze_frame, tunnel_closed_frame, tunnel_list_frame, SpawnFrameArgs,
 };
 #[cfg(test)]
 pub use protocol_frames::{resumable_list_frame, session_resume_frame, OWNER_FEATURES};
@@ -44,6 +47,7 @@ pub use protocol_put::{
     shelf_put_abort_frame, shelf_put_begin_frame, shelf_put_end_frame, shelf_put_part_frame,
 };
 pub use protocol_put::{shelf_put_ack_frame, shelf_put_ready_frame};
+pub use protocol_tunnel::HttpReqArgs;
 
 /// Protocol version the hub speaks.
 pub const PROTO_VERSION: u32 = 2;
@@ -329,6 +333,34 @@ pub enum ClientFrame {
     PushUnsubscribe {
         req: String,
     },
+    /// `tunnel_ports{req}`: list the forwarded loopback ports; the host
+    /// answers `tunnel_list`. Owner-only on the remote bridge.
+    TunnelPorts {
+        req: String,
+    },
+    /// `tunnel_open{req,port}`: forward one loopback port; the host answers
+    /// `tunnel_list`, or `error` with `invalid_port`/`unreachable`/`too_many`.
+    /// Owner-only on the remote bridge.
+    TunnelOpen {
+        req: String,
+        port: u16,
+    },
+    /// `tunnel_close{req,port}`: drop one forward; the host answers
+    /// `tunnel_list`. Owner-only on the remote bridge.
+    TunnelClose {
+        req: String,
+        port: u16,
+    },
+    /// `http_req{id,port,method,path,headers?,body_chunk?,last?}`: one
+    /// loopback request. Answers `http_res`, `http_body`* and `http_err`.
+    /// Owner-only on the remote bridge. Boxed so the variant stays small,
+    /// like [`ClientFrame::Spawn`]'s extras.
+    HttpReq(Box<HttpReqArgs>),
+    /// `http_cancel{id}`: close one in-flight request's loopback socket.
+    /// Owner-only on the remote bridge; no answer frame.
+    HttpCancel {
+        id: String,
+    },
 }
 
 /// Explicit agent launch fields from the New dialog (boxed so the `Spawn`
@@ -460,6 +492,9 @@ pub fn parse_client_frame(text: &str) -> Result<ClientFrame, FrameError> {
         }
         "toast_dismiss" | "toast_snooze" => parse_toast_frame(&value, &frame),
         "push_key" | "push_subscribe" | "push_unsubscribe" => parse_push_frame(&value, &frame),
+        "tunnel_ports" | "tunnel_open" | "tunnel_close" | "http_req" | "http_cancel" => {
+            protocol_tunnel::parse_tunnel_frame(&value, &frame)
+        }
         _ => Err(bad_request(None, format!("unknown frame '{frame}'"))),
     }
 }

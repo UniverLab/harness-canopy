@@ -479,6 +479,7 @@ WebSocket — the CLI never writes the shelf itself. `file_id` is the
 | `canopy remote invite <login> [--days N]` | Issue a single-use guest invite code for a GitHub login, printed once with its guest link and expiry (default 7 days; stored as a hash only) |
 | `canopy remote invites [--json]` | List guest invites (`login`, expiry, `live`/`used`/`expired`) |
 | `canopy remote uninvite <code-or-login>` | Revoke one invite by code, or every live invite by login |
+| `canopy remote forward <port> \| --list \| --close <port>` | Enter a host-local port (`127.0.0.1`) into the phone tunnel forward list (`<port>` must be 1024..=65535 and listen on `127.0.0.1` now, same allow rules as `tunnel_open` (at most four per host) via the daemon); `--list` shows the union of CLI and session forwards, `--close` drops one from both. Owner-only; the daemon holds CLI forwards in memory (never persisted) and idle ones close with `tunnel_closed` after 15 minutes |
 
 The same actions live in the TUI: `F1`, then `5` opens the hub's **Remote**
 tab — GitHub sign-in with the device flow, the relay switch and phase,
@@ -740,7 +741,8 @@ Once the data channel is open, the browser speaks the same protocol v2 as
 `graph_watch`, `graph_control`, `catalog`, `compose`, `resumable_list`,
 `session_resume`, `dir_list`, `resize`,
 `resize_release`, `host.metrics`, `host.metrics.watch`, `push_key`,
-`push_subscribe` and `push_unsubscribe` answer only the
+`push_subscribe`, `push_unsubscribe`, `tunnel_ports`, `tunnel_open`,
+`tunnel_close`, `http_req` and `http_cancel` answer only the
 host owner's own paired device. A guest
 inside its grant answers `error{code:"forbidden"}` naming the frame —
 `spawn is only available to the host owner's devices`, and so on — `kill`
@@ -864,6 +866,31 @@ frame, or any push frame on the local socket, answers
 `error{code:"forbidden"}` naming the frame. What the host sends on these
 subscriptions, and what the push service learns, is described under
 [Web Push notifications](network-and-privacy.md#web-push-notifications-to-paired-phones).
+
+The phone tunnel lets an owner session on the data channel open a
+port the owner forwarded and fetch HTTP from `127.0.0.1` through it — for example
+a `facet preview` page — without ever exposing the port beyond the host.
+<!-- RETIRED-VOCAB-BEGIN: `loopback` below is the 127.0.0.1-interface flag in the `tunnel_list` wire format, not the retired `loop:` attribution — the guard regex cannot tell them apart, so this line is exempt. -->
+`tunnel_ports{req}` answers `tunnel_list{req,ports:[{port,loopback}]}`;
+<!-- RETIRED-VOCAB-END -->
+`tunnel_open{req,port}` forwards one port (1024..=65535, something must
+listen on `127.0.0.1:<port>` now, at most four per host) and answers the
+updated list; `tunnel_close{req,port}` drops one and answers the list plus
+`tunnel_closed{port}`. A mistyped or idle forward ends with
+`error{code:"invalid_port"}` / `"unreachable"` / `"too_many"`, or a
+`tunnel_closed` after 15 minutes without a request. `http_req{id,port,
+method,path,headers?,body_chunk?,last?}` sends one `GET`, `HEAD` or `POST`
+to `127.0.0.1:<port>` (the body arrives in later frames while `last` is
+false, at most 64 KiB in total) and answers `http_res{id,status,headers}`
+plus `http_body{id,chunk,last}` pieces of at most 12 KiB raw;
+`http_cancel{id}` closes its socket. Refusals arrive as
+`http_err{id,code}` (`not_forwarded`, `bad_method`, `too_large`, `busy`,
+`timeout`, `cancelled`). The host sets `Host` and rewrites `Origin` to the
+`127.0.0.1` port, drops `Cookie` and `Authorization`, passes `Range` through
+(206/416 relayed), and returns only the safe response headers, with a
+`127.0.0.1` `Location` rewritten to path form. Guests get `forbidden` for
+every tunnel frame, exactly like the other owner-only frames above, and
+the same frames on the local socket answer `forbidden` as remote-only.
 
 Graphs ride the same channel: watched read-only, and paused, continued,
 approved or rejected by one owner-only frame. `graphs{req}` answers

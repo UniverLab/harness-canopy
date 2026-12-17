@@ -343,3 +343,39 @@ pub fn toast_snooze_frame(req: &str, event_id: &str, minutes: Option<u32>) -> St
     })
     .to_string()
 }
+
+/// `tunnel_list{req,ports:[{port,loopback}]}`: the forwarded loopback ports.
+pub fn tunnel_list_frame(req: &str, ports: &[(u16, bool)]) -> String {
+    let items: Vec<serde_json::Value> = ports
+        .iter()
+        .map(|(port, loopback)| serde_json::json!({"port": port, "loopback": loopback}))
+        .collect();
+    serde_json::json!({"t": "tunnel_list", "req": req, "ports": items}).to_string()
+}
+
+/// `http_res{id,status,headers}`: upstream status plus filtered headers.
+pub fn http_res_frame(id: &str, status: u16, headers: &[(String, String)]) -> String {
+    let map: serde_json::Map<String, serde_json::Value> = headers
+        .iter()
+        .map(|(name, value)| (name.clone(), serde_json::Value::String(value.clone())))
+        .collect();
+    serde_json::json!({"t": "http_res", "id": id, "status": status, "headers": map}).to_string()
+}
+
+/// `http_body{id,chunk,last}`: one base64 body piece of at most 12 KiB raw.
+pub fn http_body_frame(id: &str, chunk: &[u8], last: bool) -> String {
+    serde_json::json!({"t": "http_body", "id": id, "chunk": encode_b64(chunk), "last": last})
+        .to_string()
+}
+
+/// `http_err{id,code}`: a tunnel request failure (`not_forwarded`,
+/// `too_large`, `busy`, `unreachable`, `invalid_port`, `too_many`,
+/// `timeout`, `cancelled`, `bad_method`, `bad_response`).
+pub fn http_err_frame(id: &str, code: &str) -> String {
+    serde_json::json!({"t": "http_err", "id": id, "code": code}).to_string()
+}
+
+/// `tunnel_closed{port}`: a forward ended (closed, revoked or idle).
+pub fn tunnel_closed_frame(port: u16) -> String {
+    serde_json::json!({"t": "tunnel_closed", "port": port}).to_string()
+}

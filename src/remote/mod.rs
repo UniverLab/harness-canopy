@@ -39,3 +39,8 @@ mod relay_offer;
 pub mod relay_socket;
 pub mod signaling;
 pub mod trust;
+pub mod tunnel;
+pub mod tunnel_http;
+#[cfg(test)]
+#[path = "tunnel_tests.rs"]
+mod tunnel_tests;

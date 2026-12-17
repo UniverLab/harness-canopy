@@ -472,6 +472,10 @@ async fn serve(session: &mut PeerSession, config: WatchdogConfig) {
             _ = backlog_refresh.tick() => {
                 if greeted {
                     out_tx.set_transport_backlog(session.peer.buffered_amount().await);
+                    // Idle tunnel forwards close on their 15-minute clock
+                    // even when no tunnel frame arrives: this tick runs
+                    // every 250 ms on a live peer, quiet or not.
+                    bridge.reap_idle_tunnel(&out_tx);
                 }
                 None
             }
