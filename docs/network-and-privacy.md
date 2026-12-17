@@ -26,10 +26,31 @@ Every outbound connection canopy makes, who makes it, what is sent, when, and th
 | `https://huggingface.co` (or `$HF_ENDPOINT`) | local-embeddings builds | local embedding model download | model file requests; no body | when a local embeddings model is selected | `embeddings_model` | Off unless configured |
 | `https://github.com/microsoft/onnxruntime/releases/download/v1.24.2/...` | local-embeddings builds | ONNX Runtime shared library, checked against a pinned SHA-256 | archive request; no body | first use of a local embeddings model | `embeddings_model` (only a local model triggers the download) | Local-embeddings builds only |
 | The vendor of each harness CLI (never canopy's servers) | every harness CLI canopy launches (claude, codex, and the rest) | the agent's own work | the prompt and arguments you or the graph supplied | whenever an agent runs | no switch | Whenever an agent runs |
+| the push service the browser gave (`fcm.googleapis.com`, `*.push.apple.com`, `*.push.services.mozilla.com`, `*.notify.windows.com`) | daemon, only for paired devices with a push subscription | push notification to a paired device | an encrypted Web Push message (see below); the push service learns that a notification was sent, never what it says | when a graph completes, fails, is blocked, waits for approval, or a subscription is accepted | unsubscribe on the device, revoke the pairing (`canopy remote revoke`), or turn the remote off | Off until a device subscribes |
 
 ## What the relay receives
 
 On connect the host sends its GitHub OAuth token as an HTTP Authorization Bearer header, together with its host id in X-Canopy-Host-Id and its label in X-Canopy-Host-Label (`request_for` in `src/remote/relay.rs`). TURN credentials come from a GET to `<relay_url>/turn` authenticated with the same token as a bearer (`fetch_ice_servers` in `src/remote/peer_ice.rs`). Signalling travels as JSON envelopes, relay to host `{from, body}` and host to relay `{to, body}` (module docs in `src/remote/relay.rs`). Local ICE candidates are forwarded to the other side verbatim, and the host answers only after gathering, so the answer SDP carries the host candidates, which include the host's LAN addresses, and the server-reflexive candidates collected in that window (`on_ice_candidate` and `answer_with_gathered_sdp` in `src/remote/peer.rs`; host and server-reflexive candidates land inside the gather grace in `ANSWER_GATHER_GRACE`). Once the data channel labelled `canopy-session-v1` is up, session bytes travel over the direct SCTP data channel authenticated end to end by the DTLS fingerprint inside the signed SDP; the relay only ever forwards signalling envelopes, never session content (module docs and `CHANNEL_LABEL` in `src/remote/peer.rs`).
+
+## Host-local tunnel to the phone
+
+An owner session on the data channel can open a tunnel to a host-local
+port (`127.0.0.1`) the owner forwarded (`tunnel_open`) and fetch HTTP
+through it, so the phone can view a `facet preview` page and post review
+marks without the port ever leaving the host. The tunnel reaches only
+host-local ports the owner forwarded — never another host, and nothing
+but `GET`, `HEAD` and `POST` — holds no session forward past its channel (CLI forwards live host-wide until closed, idle-reaped, or the daemon restarts), reaps idle forwards on every live peer tick even when no tunnel frame arrives, and never logs bodies, the
+`X-Facet-Token` header, or any `token` query value. Through TURN the tunnel
+bytes count against the shared relay bandwidth, so it is meant for short
+reviews, not long renders.
+
+## Web Push notifications to paired phones
+
+A paired owner device can subscribe to push notifications from the remote screen. The host then notifies every subscribed device when one of its graphs completes, fails, is blocked, or starts waiting for approval — the same moments the desktop notifications fire. Completed specs inside a running graph do not notify. Accepting a subscription sends one `push_enabled` confirmation to that device.
+
+Each notification is a JSON payload with exactly five fields: `v` (always `1`), `kind` (`graph_completed`, `graph_failed`, `graph_blocked`, `graph_approval`, or `push_enabled`), `title` (the graph's name), `body` (the outcome, e.g. `Completed · 3/3`), and `graph_id`. It never carries terminal output, prompts, file contents, or paths.
+
+The payload is encrypted for the device (RFC 8291 `aes128gcm`) and the host authenticates with a per-host VAPID key pair (RFC 8292) kept under `~/.canopy/remote/vapid_key`, separate from the host identity key. The UniverLab relay takes no part and stores nothing. The push service of the browser's maker learns when a notification was sent, but cannot read it: only the subscribed device holds the decryption key.
 
 ## Connections with no switch
 

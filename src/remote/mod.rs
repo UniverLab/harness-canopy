@@ -26,6 +26,9 @@ pub mod panel;
 pub mod peer;
 pub mod peer_ice;
 pub mod proxy;
+pub mod push_keys;
+pub mod push_notify;
+pub mod push_send;
 pub mod qr;
 pub mod reaper;
 #[cfg(test)]
@@ -35,4 +38,13 @@ pub mod relay;
 mod relay_offer;
 pub mod relay_socket;
 pub mod signaling;
+pub mod token_retry;
+#[cfg(test)]
+#[path = "token_retry_tests.rs"]
+mod token_retry_tests;
 pub mod trust;
+pub mod tunnel;
+pub mod tunnel_http;
+#[cfg(test)]
+#[path = "tunnel_tests.rs"]
+mod tunnel_tests;

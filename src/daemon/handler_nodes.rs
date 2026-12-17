@@ -6,6 +6,7 @@ use crate::daemon::handler_edges::{resolve_graph_target, validate_target_not_run
 use crate::daemon::handler_formatting::{
     build_id_result, build_node_update_response_with_changes, internal_error,
 };
+use crate::daemon::handler_graph_updates::audit_cron_without_specs_or_prompt;
 use crate::daemon::handler_nodes_sections::{
     audit_infra_override_nodes, audit_unknown_key_nodes, autowire_infra_edge, merge_node_config,
     next_node_position, parse_node_name_kind, record_node_config_change,
@@ -190,6 +191,8 @@ impl TaskTriggerHandler {
 
         let (unbound_to_crew, unbound_to_crew_total) = audit_unbound_to_crew(&self.db)?;
 
+        let cron_without_specs_or_prompt = audit_cron_without_specs_or_prompt(&self.db)?;
+
         Ok(CallToolResult::success(vec![ContentBlock::text(
             serde_json::to_string_pretty(&serde_json::json!({
                 "flagged_nodes": flagged,
@@ -198,6 +201,7 @@ impl TaskTriggerHandler {
                 "infra_config_overrides": infra_overrides,
                 "unbound_to_crew": unbound_to_crew,
                 "unbound_to_crew_total": unbound_to_crew_total,
+                "cron_without_specs_or_prompt": cron_without_specs_or_prompt,
             }))
             .unwrap_or_default(),
         )]))

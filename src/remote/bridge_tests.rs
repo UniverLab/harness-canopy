@@ -624,6 +624,46 @@ async fn owner_release_and_abort_emit_size_released() {
     let _ = state.hub.kill(&second.id);
 }
 
+/// An owner release hands the session back to the local client: the size
+/// returns to the local minimum, and the release is still announced so
+/// the TUI re-asserts its own size.
+#[tokio::test]
+async fn owner_release_hands_the_size_back_to_the_local_client() {
+    let (state, _dir) = test_state();
+    let workdir = tempfile::tempdir().expect("workdir");
+    let session = spawn_cat(&state.hub, &workdir.path().to_string_lossy());
+    state.hub.resize_session(&session, "tui", true, 100, 30);
+    assert_eq!((session.item().cols, session.item().rows), (100, 30));
+    let mut events = state.hub.subscribe_events();
+
+    let (out_tx, _out_rx) = outbound::channel();
+    let mut owner = RemoteBridge::with_grant(Arc::clone(&state), Grant::All, true);
+    owner.set_owner(true);
+    let sized = serde_json::json!({
+        "t": "resize", "id": session.id, "cols": 200, "rows": 50,
+    })
+    .to_string();
+    owner.handle_text(&sized, &out_tx).await;
+    assert_eq!(
+        (session.item().cols, session.item().rows),
+        (200, 50),
+        "the owner device owns the size while active"
+    );
+
+    owner
+        .handle_text(&release_frame(&session.id), &out_tx)
+        .await;
+    assert_eq!(
+        (session.item().cols, session.item().rows),
+        (100, 30),
+        "the release returns the local minimum"
+    );
+    recv_released(&mut events, &session.id).await;
+    owner.abort();
+
+    let _ = state.hub.kill(&session.id);
+}
+
 /// An attach snapshot larger than the connection's byte budget must not make
 /// the forwarder ask for a second snapshot: the snapshot's wire bytes are
 /// credited to the coalescer, so output produced while it travels arrives as

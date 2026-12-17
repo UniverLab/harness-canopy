@@ -103,6 +103,14 @@ impl GraphEngine {
             &format!("Approval required: {} · {}", ctx.lp.name, node.name),
             rendered.prompt.lines().next().unwrap_or(""),
         );
+        crate::remote::push_notify::notify_graph(
+            &self.db,
+            &self.canopy_dir,
+            crate::remote::push_notify::KIND_APPROVAL,
+            &ctx.lp.name,
+            &format!("Approval required · {}", node.name),
+            &ctx.lp.id,
+        );
 
         let commit_message = ctx.spec.spec_type.map(|spec_type| {
             commit_message(spec_type, ctx.spec.spec_scope.as_deref(), &ctx.spec.name)

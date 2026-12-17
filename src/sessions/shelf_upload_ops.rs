@@ -142,7 +142,7 @@ impl super::ShelfStore {
             ));
         }
         let mime = self
-            .classify_mime(&bytes, state.mime.as_deref())
+            .classify_mime(&bytes, &state.name, state.mime.as_deref())
             .unwrap_or_else(|| "application/octet-stream".to_string());
         let row = ShelfRow {
             file_id: file_id.to_string(),

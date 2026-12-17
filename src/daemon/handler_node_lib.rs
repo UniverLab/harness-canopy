@@ -61,9 +61,12 @@ impl TaskTriggerHandler {
         params: NodeInstallParams,
     ) -> Result<CallToolResult, McpError> {
         // The fetch is blocking, so it runs off the async runtime. It writes
-        // nothing: the review comes first. A draft is consumed by the review
-        // fetch, so the accept call reuses the parked body — with no parked
-        // body it re-fetches and the 404 says the draft is gone.
+        // nothing: the review comes first.
+        if params.reference.trim().starts_with("draft:") {
+            return Ok(error_result(
+                crate::daemon::graph_install::DRAFT_REMOVED_MESSAGE,
+            ));
+        }
         if let Some(name) = &params.as_name {
             if let Err(message) = crate::daemon::node_install::validate_as_name(name) {
                 return Ok(error_result(&message));
@@ -71,20 +74,11 @@ impl TaskTriggerHandler {
         }
         let accepted = params.accept == Some(true);
         let reference = params.reference.clone();
-        let cached = if accepted {
-            crate::daemon::graph_install::draft_id(&reference)
-                .and_then(|id| crate::daemon::draft_pending::take(&id))
-        } else {
-            None
-        };
-        let fetched = tokio::task::spawn_blocking(move || match cached {
-            Some((body, source_url)) => {
-                crate::daemon::node_install::node_from_body(&reference, &body, source_url)
-            }
-            None => crate::daemon::node_install::fetch_node_document(
+        let fetched = tokio::task::spawn_blocking(move || {
+            crate::daemon::node_install::fetch_node_document(
                 &crate::daemon::graph_install::catalogue_url(),
                 &reference,
-            ),
+            )
         })
         .await
         .map_err(|error| internal_error(error.to_string()))?;
@@ -105,13 +99,6 @@ impl TaskTriggerHandler {
         };
         let review = crate::domain::nodes::review::review_node(&document, &fetched.source);
         if !accepted {
-            if let Some(id) = crate::daemon::graph_install::draft_id(&params.reference) {
-                crate::daemon::draft_pending::store(
-                    &id,
-                    fetched.body.clone(),
-                    fetched.source_url.clone(),
-                );
-            }
             return Ok(build_json_result(&serde_json::json!({
                 "needs_review": true,
                 "review": review,

@@ -13,7 +13,8 @@ use super::*;
 use crate::db::session::{RegistrationOutcome, SessionRegistration};
 use crate::sessions::hub_command::build_spawn_command;
 use crate::sessions::muse_conversation::{
-    discover_conversation, discover_conversation_by_pid, muse_store_dir, record_fresh_conversation,
+    discover_conversation, discover_conversation_by_pid, discover_conversation_excluding,
+    muse_store_dir, record_fresh_conversation,
 };
 use crate::sessions::resume::reconcile_at_startup;
 
@@ -93,6 +94,29 @@ fn discover_prefers_the_newest_match() {
 
     let found = discover_conversation(store.path(), "/work/proj", since);
     assert_eq!(found.as_deref(), Some("uuid-second"));
+}
+
+#[test]
+fn discover_matches_when_head_cut_splits_a_multibyte_char() {
+    let store = tempfile::tempdir().expect("store");
+    let since = std::time::SystemTime::now();
+    // A real transcript can straddle the 64 KiB head cut with a multi-byte
+    // character; the head must still match on the workspace root it holds.
+    let dir = store.path().join("day").join("uuid-split");
+    std::fs::create_dir_all(&dir).expect("fixture session dir");
+    let mut bytes = "{\"payload\":{\"workspace_root\":\"/work/proj\"}}}\n{\"pad\":\""
+        .to_string()
+        .into_bytes();
+    // Pad with ASCII so the head boundary falls inside the final 3-byte char.
+    let pad = 64 * 1024 - bytes.len() - 1;
+    bytes.extend(std::iter::repeat_n(b'x', pad));
+    bytes.extend_from_slice("“".as_bytes()); // U+201C: cut after its first byte
+    std::fs::write(dir.join("session.jsonl"), &bytes).expect("fixture session.jsonl");
+
+    assert_eq!(
+        discover_conversation(store.path(), "/work/proj", since),
+        Some("uuid-split".to_string())
+    );
 }
 
 #[test]
@@ -706,6 +730,19 @@ fn run_muse(
 
 /// Create one real session headlessly and return its discovered id.
 fn create_muse_session(scratch: &ScratchMuse, prompt: &str) -> String {
+    create_muse_session_excluding(scratch, prompt, &std::collections::HashSet::new())
+}
+
+/// Create one real session headlessly, ignoring every id in `exclude` when
+/// discovering it. Back-to-back sessions in one directory share the
+/// discovery grace window, so the second lookup must not settle on the
+/// first session when their mtimes tie — it polls until the new
+/// conversation is discoverable.
+fn create_muse_session_excluding(
+    scratch: &ScratchMuse,
+    prompt: &str,
+    exclude: &std::collections::HashSet<String>,
+) -> String {
     let since = std::time::SystemTime::now();
     let out = run_muse(
         scratch,
@@ -718,8 +755,22 @@ fn create_muse_session(scratch: &ScratchMuse, prompt: &str) -> String {
         "muse exec failed: {}",
         String::from_utf8_lossy(&out.stderr)
     );
-    discover_conversation(&scratch.store_dir(), &scratch.work_str(), since)
-        .expect("the created session must be discoverable")
+    let deadline = Instant::now() + Duration::from_secs(15);
+    loop {
+        if let Some(id) = discover_conversation_excluding(
+            &scratch.store_dir(),
+            &scratch.work_str(),
+            since,
+            exclude,
+        ) {
+            return id;
+        }
+        assert!(
+            Instant::now() < deadline,
+            "the created session must be discoverable"
+        );
+        std::thread::sleep(Duration::from_millis(200));
+    }
 }
 
 /// The session dir holding `id`, if any.
@@ -832,7 +883,11 @@ fn real_muse_two_sessions_have_distinct_discoverable_ids() {
     };
 
     let id_a = create_muse_session(&scratch, "first session prompt");
-    let id_b = create_muse_session(&scratch, "second session prompt");
+    let id_b = create_muse_session_excluding(
+        &scratch,
+        "second session prompt",
+        &std::collections::HashSet::from([id_a.clone()]),
+    );
     assert_ne!(
         id_a, id_b,
         "two sessions in one directory must have distinct harness ids"
