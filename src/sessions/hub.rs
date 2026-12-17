@@ -26,6 +26,7 @@ use super::compose_guard::{ComposeState, Delivery};
 use super::hub_shutdown::HubShutdown;
 use super::protocol::SessionItem;
 use super::{preserve_rows_on_shrink, spawn_identity, write_submitted_prompt, VT_SCROLLBACK_LINES};
+mod first_prompt;
 mod pre_escape;
 mod raw_prompt;
 mod screen_text;
@@ -103,6 +104,7 @@ impl SessionStatus {
 /// file stays under the file-size cap; re-exported to keep the
 /// `crate::sessions::hub::HubEvent` path stable.
 pub use super::hub_event::HubEvent;
+pub use first_prompt::FirstPrompt;
 
 /// Everything under the parser lock: the authoritative screen, the output
 /// sequence number, and the dimensions the screen was sized to. Snapshot and
@@ -127,6 +129,11 @@ pub struct HubSession {
     pub pid: Option<i64>,
     state: Mutex<OutputState>,
     status: Mutex<SessionStatus>,
+    /// What happened to the spawn prompt: set once at the end of
+    /// [`SessionHub::spawn`] when `req.prompt` is present, read by
+    /// `session_open` for its `prompt_status`. Defaults to delivered —
+    /// a session opened without a prompt has nothing waiting.
+    first_prompt: Mutex<FirstPrompt>,
     compose: Mutex<ComposeState>,
     writer: Mutex<Box<dyn Write + Send>>,
     child: Mutex<Box<dyn portable_pty::Child + Send>>,
@@ -619,6 +626,7 @@ impl SessionHub {
                 rows: DEFAULT_ROWS,
             }),
             status: Mutex::new(SessionStatus::Running),
+            first_prompt: Mutex::new(FirstPrompt::Delivered),
             compose: Mutex::new(ComposeState::new()),
             writer: Mutex::new(writer),
             child: Mutex::new(child),
@@ -627,7 +635,7 @@ impl SessionHub {
         });
 
         if let Ok(mut map) = self.inner.sessions.lock() {
-            map.insert(id.clone(), Arc::clone(&session));
+            map.insert(id, Arc::clone(&session));
         }
         child::insert_db_row(
             &self.inner.db,
@@ -650,9 +658,8 @@ impl SessionHub {
         self.emit(HubEvent::SessionAdded(Box::new(session.item())));
 
         if let Some(prompt) = req.prompt.as_deref() {
-            if let Err(e) = session.prompt(prompt) {
-                tracing::warn!("Hub session '{id}' spawned but its prompt was not delivered: {e}");
-            }
+            let status = self.deliver_first_prompt(&session, prompt);
+            session.set_first_prompt(status);
         }
         Ok(session)
     }

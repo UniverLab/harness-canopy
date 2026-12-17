@@ -64,12 +64,21 @@ impl TaskTriggerHandler {
             session.id,
             cli
         );
-        let result = serde_json::json!({
+        let first_prompt = session.first_prompt_status();
+        let mut result = serde_json::json!({
             "session_id": session.id,
             "name": session.name(),
             "cli": cli,
             "workdir": workdir,
+            "prompt_status": first_prompt.as_str(),
         });
+        if first_prompt == crate::sessions::FirstPrompt::Pending {
+            result["pending_reason"] = serde_json::json!(if session.has_startup_question() {
+                "startup question on screen"
+            } else {
+                "harness not ready"
+            });
+        }
         Ok(CallToolResult::success(vec![ContentBlock::text(
             result.to_string(),
         )]))

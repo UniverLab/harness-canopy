@@ -36,7 +36,8 @@ pub mod ws;
 pub(crate) mod ws_toast;
 
 pub use hub::{
-    HubEvent, HubSession, OutputReceiver, SessionHub, SessionKind, SessionStatus, SpawnRequest,
+    FirstPrompt, HubEvent, HubSession, OutputReceiver, SessionHub, SessionKind, SessionStatus,
+    SpawnRequest,
 };
 pub use shelf_confine::confine;
 pub use spawn::{

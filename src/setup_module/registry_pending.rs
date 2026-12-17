@@ -24,6 +24,7 @@ pub(crate) const METADATA_FIELDS: &[&str] = &[
     "supports_working_dir",
     "session_id_pattern",
     "identity_pattern",
+    "startup_question_patterns",
     "accent_color",
     "instruction_file",
     "prompt_via_stdin",

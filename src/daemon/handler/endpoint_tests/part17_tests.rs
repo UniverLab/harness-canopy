@@ -193,6 +193,108 @@ async fn scheduled_prompts_list_smoke() {
     assert!(text(&result).contains("No pending"));
 }
 
+/// `session_open` says whether the spawn prompt went out at once or
+/// waits for the harness: a fresh harness has drawn nothing yet, so a
+/// prompt is pending; no prompt means nothing is waiting.
+#[tokio::test]
+async fn session_open_reports_first_prompt_status() {
+    use std::sync::Arc;
+
+    use crate::daemon::handler::HandlerDeps;
+    use crate::sessions::SessionHub;
+    isolate_home();
+    let dir = tempdir().unwrap();
+    let db = Arc::new(Database::new(&dir.path().join("test.db")).unwrap());
+    let hub = Arc::new(SessionHub::with_broadcast_capacity(
+        Arc::clone(&db),
+        "test-host".to_string(),
+        256,
+    ));
+    let stub = dir.path().join("stub-harness");
+    std::fs::write(&stub, "#!/bin/sh\nexec sleep 30\n").expect("write stub");
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt as _;
+        std::fs::set_permissions(&stub, std::fs::Permissions::from_mode(0o755))
+            .expect("chmod stub");
+    }
+    hub.set_command_override(&stub.to_string_lossy());
+    let notif: Arc<dyn NotificationService> = Arc::new(DefaultNotificationService);
+    let executor = Arc::new(Executor::new(Arc::clone(&db), Arc::clone(&notif)));
+    let graph_engine = Arc::new(GraphEngine::new(Arc::clone(&db), Arc::clone(&notif)));
+    let watcher_engine = Arc::new(WatcherEngine::new(
+        Arc::clone(&db),
+        Arc::clone(&executor),
+        Arc::clone(&graph_engine),
+    ));
+    let ingestion = Arc::new(IngestionManager::new(
+        Arc::clone(&db),
+        dir.path().to_path_buf(),
+    ));
+    let dynamic_skills = Arc::new(crate::dynamic_skills::SkillStore::new(
+        dir.path().join("skills"),
+        Vec::new(),
+        15,
+    ));
+    let handler = TaskTriggerHandler::with_deps(HandlerDeps {
+        db: Arc::clone(&db),
+        executor,
+        watcher_engine,
+        scheduler_notify: Arc::new(Notify::new()),
+        scheduled_prompt_notify: Arc::new(Notify::new()),
+        graph_engine,
+        notification_service: notif,
+        ingestion,
+        dynamic_skills,
+        shelf: crate::sessions::shelf::ShelfStore::for_test(&db),
+        hub: Some(Arc::clone(&hub)),
+        held_sends: None,
+        start_time: std::time::Instant::now(),
+        port: 0,
+    });
+    let workdir = tempdir().unwrap();
+    let open = |prompt: Option<String>| SessionOpenParams {
+        cli: "claude".to_string(),
+        workdir: workdir.path().to_string_lossy().into_owned(),
+        model: None,
+        name: None,
+        prompt,
+    };
+
+    let waiting = handler
+        .session_open(
+            Parameters(open(Some("hello harness".to_string()))),
+            OptionalExtension(None),
+        )
+        .await
+        .unwrap();
+    assert!(!is_err(&waiting), "{}", text(&waiting));
+    let waiting_body: serde_json::Value =
+        serde_json::from_str(&raw_text(&waiting)).expect("JSON body");
+    assert_eq!(
+        waiting_body["prompt_status"], "pending",
+        "a fresh harness is not ready at spawn: {waiting_body}",
+    );
+    assert!(
+        waiting_body["pending_reason"].is_string(),
+        "pending names why: {waiting_body}",
+    );
+    let waiting_id = waiting_body["session_id"].as_str().expect("session id");
+
+    let plain = handler
+        .session_open(Parameters(open(None)), OptionalExtension(None))
+        .await
+        .unwrap();
+    let plain_body: serde_json::Value = serde_json::from_str(&raw_text(&plain)).expect("JSON body");
+    assert_eq!(plain_body["prompt_status"], "delivered");
+    assert!(plain_body.get("pending_reason").is_none());
+
+    let _ = hub.kill(waiting_id);
+    if let Some(id) = plain_body["session_id"].as_str() {
+        let _ = hub.kill(id);
+    }
+}
+
 #[tokio::test]
 async fn session_open_without_hub_returns_the_unavailable_error() {
     let (_dir, _db, handler) = endpoint_test_handler();
