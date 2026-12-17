@@ -170,7 +170,10 @@ const EXPECTED_TOOL_NAMES: &[&str] = &[
 /// when catalogue `ref` field docs dropped the `draft:<id>` alternative
 /// (field docs are part of the input schema). The `graph_edit` row was
 /// re-pinned when the `trigger_prompt` field docs began allowing a cron
-/// schedule change (field docs are part of the input schema).
+/// schedule change (field docs are part of the input schema). The
+/// `session_open` row was re-pinned when it gained the optional
+/// `yolo`/`conversation_id` params and the description began documenting
+/// yolo mode and resume (description + schema changed).
 const EXPECTED_TOOL_ROWS: &[&str] = &[
     "agent|d8f9c6d2e27d78721e0e68301793b430eb079a49d68e003c0a36062ade4326c2|381ef2db3d433b5fab56193a363b0299256d4428ec4456736a9455f74b75c4b1",
     "agent_edit|9f9d97739be8934e8023b86d6ed35d9acf9209d18d42a8cafd8ffc99154965cf|22538e67a66e525e8bcc4f9f593c1148ca7253585ca93538b386506a6b825a9c",
@@ -205,7 +208,7 @@ const EXPECTED_TOOL_ROWS: &[&str] = &[
     "scheduled_prompts|886b65f70d55528f4541fd1389480f9684712fe552b28cadcc5f83375617d5e5|70356b2d804c2bbd08ba8fb1ad68d583cb6cb689369f3d25cae26cd38a90d725",
     "session_list|f983db33c96519c95584055f90c807dda350a17e9b12d402c0551590e772532b|adae59573f649012ccb3856be07ea7740581587cfeb6e9caba07ab66ca88ec84",
     "session_list_files|afa7444761fb7f5d92c453122768ae9de1b6dc1a7f925cec3621cf16d18b340a|695a0cd5630c395f2a30cb253d744d41ac3ac0088d6fcf049d5761efce710c0d",
-    "session_open|d4cdd72eda870903df18547302033500be26fdaa89caa6ed1f81dedc4c058a3b|3bd3b4314fd39d6aff1a48f896d4269775d4836117eddd8cc950307d74e0edca",
+    "session_open|96eea9013c798a962b631c381b3c295076f3ac41407141ac0990e06a4ad775c6|f404e8140c36c60a00c1b67e46a9286b0e0204fefcff0e6e85e14dbeba36f2e8",
     "session_read_file|c344ccef462cd404d9eb2b14e6e18f41d1c494a463f0bc09a5b232ab5b44a1e0|30f081eb596d628c81069adfe68f04e23f4f4e70efba62750eb138516727a7a3",
     "session_rename|df558cd56e15fa63c7ebeb7b2273e88106e55738eff390b032998710cc9c98d0|543ed2e5f0abb0a68b50ae7366a55bce4d55ef14f0bf104d0bee26c7abdf341c",
     "session_screen|cce886c49ec62c97afdd27a016bdcde7ef445fb28ec5ea56f493f276114bebd9|b42584abfd81e4ee430596b5f0f48f1475834d8d148ccbfc05d863afc883bf5c",
