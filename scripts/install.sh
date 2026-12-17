@@ -70,6 +70,55 @@ info "download" "$URL"
 HTTP_CODE=$(curl -fSL -w '%{http_code}' -o "$TMPDIR/$ARCHIVE" "$URL" 2>/dev/null) || true
 [ "$HTTP_CODE" = "200" ] || error "Download failed (HTTP $HTTP_CODE). Check that $TAG exists for $TARGET at:\n  $URL"
 
+# --- tools for the verification ---
+sha256_of() {
+  if command -v sha256sum >/dev/null 2>&1; then
+    sha256sum "$1" | awk '{ print $1 }'
+  elif command -v shasum >/dev/null 2>&1; then
+    shasum -a 256 "$1" | awk '{ print $1 }'
+  else
+    error "No sha256 tool found (need sha256sum or shasum) — cannot verify checksum"
+  fi
+}
+
+# Sets MINISIGN to the minisign on PATH. Without one, downloads the official
+# build to the temporary folder for this run only: its SHA-256 is pinned here,
+# so nothing that differs from it ever runs.
+ensure_minisign() {
+  if command -v minisign >/dev/null 2>&1; then
+    MINISIGN="minisign"
+    return
+  fi
+  HINT="Install minisign with your package manager and run this again, or set CANOPY_ALLOW_UNSIGNED=1 to skip the signature"
+  case "$OS" in
+    Linux*)
+      MS_VERSION="0.12"
+      MS_ASSET="minisign-$MS_VERSION-linux.tar.gz"
+      MS_SHA="9a599b48ba6eb7b1e80f12f36b94ceca7c00b7a5173c95c3efc88d9822957e73" ;;
+    *)
+      # 0.11 is the last build that runs on Intel and Apple silicon.
+      MS_VERSION="0.11"
+      MS_ASSET="minisign-$MS_VERSION-macos.zip"
+      MS_SHA="e7c410ae8b8960d7087392472b040bda9b2f307c76df0384ac37f9ad103fc893" ;;
+  esac
+  MS_DIR="$TMPDIR/minisign-tool"
+  mkdir -p "$MS_DIR"
+  info "minisign" "not installed, using a temporary copy to verify the signature"
+  curl -fsSL -o "$MS_DIR/$MS_ASSET" "https://github.com/jedisct1/minisign/releases/download/$MS_VERSION/$MS_ASSET" 2>/dev/null \
+    || error "Could not download minisign. $HINT"
+  MS_ACTUAL="$(sha256_of "$MS_DIR/$MS_ASSET")"
+  [ "$MS_ACTUAL" = "$MS_SHA" ] || error "The minisign download does not match its pinned checksum. $HINT"
+  case "$OS" in
+    Linux*)
+      tar xzf "$MS_DIR/$MS_ASSET" -C "$MS_DIR" 2>/dev/null || error "Could not unpack minisign. $HINT"
+      MINISIGN="$MS_DIR/minisign-linux/$ARCH_TARGET/minisign" ;;
+    *)
+      unzip -qo "$MS_DIR/$MS_ASSET" -d "$MS_DIR" 2>/dev/null || error "Could not unpack minisign. $HINT"
+      MINISIGN="$MS_DIR/minisign" ;;
+  esac
+  chmod +x "$MINISIGN" 2>/dev/null || error "Could not prepare minisign. $HINT"
+}
+
 # --- verify signature + checksum ---
 # The release signs SHA256SUMS.txt with minisign (key above, trusted comment
 # `canopy <tag>`), and the archive's SHA-256 must match its checksums entry.
@@ -81,20 +130,14 @@ curl -fsSL -o "$TMPDIR/SHA256SUMS.txt" "$SUMS_URL" 2>/dev/null || error "Checksu
 if [ "${CANOPY_ALLOW_UNSIGNED:-}" = "1" ]; then
   printf '  \033[1;33mWARNING:\033[0m CANOPY_ALLOW_UNSIGNED=1, skipping signature verification\n' >&2
 else
-  command -v minisign >/dev/null 2>&1 || error "minisign is required to verify the release signature (install it from https://jedisct1.github.io/minisign/ or your package manager), or set CANOPY_ALLOW_UNSIGNED=1 to skip verification"
+  ensure_minisign
   curl -fsSL -o "$TMPDIR/SHA256SUMS.txt.minisig" "$MINISIG_URL" 2>/dev/null || error "Signature file SHA256SUMS.txt.minisig not found for $TAG (this release is unsigned)"
-  minisign -Vm "$TMPDIR/SHA256SUMS.txt" -P "$PUBLIC_KEY" || error "Signature verification failed for $TAG"
+  "$MINISIGN" -Vm "$TMPDIR/SHA256SUMS.txt" -P "$PUBLIC_KEY" || error "Signature verification failed for $TAG"
   grep -qx "trusted comment: canopy $TAG" "$TMPDIR/SHA256SUMS.txt.minisig" || error "Trusted comment mismatch in SHA256SUMS.txt.minisig (expected 'canopy $TAG')"
 fi
 EXPECTED=$(awk -v f="$ARCHIVE" '$2 == f { print $1 }' "$TMPDIR/SHA256SUMS.txt" | head -1)
 [ -n "$EXPECTED" ] || error "No checksum listed for $ARCHIVE in SHA256SUMS.txt"
-if command -v sha256sum >/dev/null 2>&1; then
-  ACTUAL=$(sha256sum "$TMPDIR/$ARCHIVE" | awk '{ print $1 }')
-elif command -v shasum >/dev/null 2>&1; then
-  ACTUAL=$(shasum -a 256 "$TMPDIR/$ARCHIVE" | awk '{ print $1 }')
-else
-  error "No sha256 tool found (need sha256sum or shasum) — cannot verify checksum"
-fi
+ACTUAL="$(sha256_of "$TMPDIR/$ARCHIVE")"
 [ "$ACTUAL" = "$EXPECTED" ] || error "Checksum mismatch for $ARCHIVE (expected $EXPECTED, got $ACTUAL)"
 info "checksum" "verified"
 

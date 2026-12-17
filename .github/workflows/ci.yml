@@ -106,7 +106,7 @@ jobs:
           bash scripts/mcp-registry/render-server-json.sh "$tag" "$server_json" "${target}:${sha}"
           jq -e --arg sha "$sha" '
             ."$schema" == "https://static.modelcontextprotocol.io/schemas/2025-12-11/server.schema.json" and
-            .name == "io.github.univerlab/canopy" and
+            .name == "io.github.UniverLab/canopy" and
             .title == "Canopy" and
             .description == "Agent operations center over MCP: graphs, specs, queues, sessions and schedules across AI CLIs." and
             (.description | length <= 100) and
