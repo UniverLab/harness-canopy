@@ -20,11 +20,8 @@ full platform list and how to check a platform is usable.
 **Linux / macOS:**
 
 ```bash
-curl -fsSL https://raw.githubusercontent.com/UniverLab/harness-canopy/{{TAG}}/scripts/install.sh | sh
+curl -fsSL https://raw.githubusercontent.com/UniverLab/harness-canopy/main/scripts/install.sh | sh
 ```
-
-(`{{TAG}}` is stamped with the release tag by `scripts/release-docs.sh`
-before tagging, so the command serves the tagged, immutable install script.)
 
 When a terminal is attached (`/dev/tty` is readable and writable),
 `scripts/install.sh` runs `canopy setup` automatically after installing
@@ -47,10 +44,11 @@ RWRDOZx1ameWKtWCHDVp3YmIsBiJszM2U4SJbCMkZ8/iSkW9Pi1yWzDD
 
 (key id `2A96676A759C3943`), binds it to the tag through the trusted comment,
 then checks the archive's SHA-256 against its checksums entry. Any failure
-aborts the install: minisign must be installed (the script names it and exits
-1 otherwise), and both a release without `SHA256SUMS.txt` and a missing
-sha256 tool are fatal, not skipped. To skip signature verification in the
-install script (not recommended), set `CANOPY_ALLOW_UNSIGNED=1`; it prints
+aborts the install. Without minisign on your machine, the script downloads a
+temporary copy whose checksum it pins and removes it at the end. A release
+without `SHA256SUMS.txt` and a missing sha256 tool are fatal, not skipped. To
+skip signature verification in the install script (not recommended), set
+`CANOPY_ALLOW_UNSIGNED=1`; it prints
 `WARNING: CANOPY_ALLOW_UNSIGNED=1, skipping signature verification` and still
 verifies the checksum. `canopy update` has no such override.
 
@@ -92,7 +90,7 @@ entry point for any agent (matching the embedded `canopy` skill without the
 ## MCP registry
 
 Canopy is published to the official MCP Registry
-(`registry.modelcontextprotocol.io`) as `io.github.univerlab/canopy`.
+(`registry.modelcontextprotocol.io`) as `io.github.UniverLab/canopy`.
 Each GitHub release attaches `.mcpb` bundles
 (`canopy-mcp-<tag>-<target>.mcpb` for `x86_64-unknown-linux-gnu`,
 `aarch64-apple-darwin`, and `x86_64-apple-darwin`) whose `manifest.json`

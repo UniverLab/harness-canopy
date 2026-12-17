@@ -9,7 +9,7 @@ order: 17
 The daemon exposes **40 MCP tools** over Streamable HTTP (port 7755) and
 stdio. Connect any MCP-capable AI CLI with `canopy mcp`. Canopy is also
 listed in the official MCP Registry (`registry.modelcontextprotocol.io`) as
-`io.github.univerlab/canopy` with `.mcpb` release bundles that launch
+`io.github.UniverLab/canopy` with `.mcpb` release bundles that launch
 `canopy bridge` over stdio (see
 [Installation: MCP registry](installation.md#mcp-registry)).
 

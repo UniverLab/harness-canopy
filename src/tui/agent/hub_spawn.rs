@@ -147,18 +147,19 @@ fn failed_verdict(
 
 /// Test bridge to the Resume-step spawn path: spawn `cli` as an agent and
 /// wait until its verdict lands on the database row, then return the metadata
-/// row `spawn_on_hub` resolves for it — the live row, or the synthesized
-/// failed row when the child already exited before the follow-up `list`.
+/// row rebuilt from that verdict.
 #[cfg(test)]
 pub(crate) mod hub_spawn_for_test {
-    use super::{spawn_on_hub, HubSpawnArgs};
+    use super::{failed_verdict, spawn_on_hub, HubSpawnArgs};
+    use crate::sessions::client::test_client;
     use crate::sessions::protocol::SessionItem;
 
-    /// A child that exits nonzero at once (`sh -c 'exit 3'`): unless the
-    /// scheduler stalls, `list` lands after the reap and the failed row is
-    /// what the Resume step sees.
+    /// A child that exits nonzero at once (`sh -c 'exit 3'`). On a loaded
+    /// machine `list` can land before the reap and answer with the live row,
+    /// which carries no exit code: the row returned here is always read
+    /// again once the verdict has landed.
     pub(crate) fn spawn_fast_failing_agent(workdir: &str, name: &str) -> SessionItem {
-        let item = spawn_on_hub(&HubSpawnArgs {
+        let args = HubSpawnArgs {
             kind: "agent",
             cli: "sh",
             model: None,
@@ -171,15 +172,15 @@ pub(crate) mod hub_spawn_for_test {
             accent: None,
             harness_conversation_id: None,
             preserve_args: false,
-        })
-        .expect("a fast failure still resolves its row");
+        };
+        let item = spawn_on_hub(&args).expect("a fast failure still resolves its row");
         poll_error_row(&item.id);
-        item
+        failed_verdict(test_client().hub.db(), &args, &item.id)
+            .expect("the settled row carries the failure verdict")
     }
 
     /// Wait until the row reads `error`: the verdict the card is built from.
     fn poll_error_row(id: &str) {
-        use crate::sessions::client::test_client;
         let db = test_client().hub.db();
         let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
         loop {

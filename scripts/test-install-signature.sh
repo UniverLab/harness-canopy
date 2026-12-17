@@ -149,7 +149,9 @@ check() {
 
 TAG="v$VERSION"
 check "valid" 0 "checksum" "$(run_case valid 1 0 "$TAG")"
-check "no-minisign" 1 "minisign is required" "$(run_case no-minisign 0 0 "$TAG")"
+# The stub serves the canopy fixture for any archive, so the minisign download
+# never matches its pinned checksum and must not run.
+check "minisign-download-mismatch" 1 "does not match its pinned checksum" "$(run_case minisign-download-mismatch 0 0 "$TAG")"
 check "allow-unsigned" 0 "CANOPY_ALLOW_UNSIGNED=1, skipping signature verification" "$(run_case allow-unsigned 0 1 "$TAG")"
 check "bad-comment" 1 "Trusted comment mismatch" "$(run_case bad-comment 1 0 "v0.0.0-evil")"
 check "bad-sha256" 1 "Checksum mismatch" "$(run_case bad-sha256 1 0 "$TAG" "0000000000000000000000000000000000000000000000000000000000000000")"

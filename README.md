@@ -94,10 +94,10 @@ it is on your `PATH`, then re-run `canopy setup`.
 **Linux / macOS:**
 
 ```bash
-curl -fsSL https://raw.githubusercontent.com/UniverLab/harness-canopy/{{TAG}}/scripts/install.sh | sh
+curl -fsSL https://raw.githubusercontent.com/UniverLab/harness-canopy/main/scripts/install.sh | sh
 ```
 
-The script verifies the release signature with [minisign](https://jedisct1.github.io/minisign/) against the release public key (`RWRDOZx1ameWKtWCHDVp3YmIsBiJszM2U4SJbCMkZ8/iSkW9Pi1yWzDD`), then checks the SHA-256 checksum; either failure aborts the install. (`{{TAG}}` is stamped with the release tag by `scripts/release-docs.sh` before tagging.)
+The script verifies the release signature with [minisign](https://jedisct1.github.io/minisign/) against the release public key (`RWRDOZx1ameWKtWCHDVp3YmIsBiJszM2U4SJbCMkZ8/iSkW9Pi1yWzDD`), then checks the SHA-256 checksum; either failure aborts the install. Without minisign on your machine, the script uses a temporary copy whose checksum it pins.
 
 Or via cargo: `cargo install harness-canopy` (the binary is `canopy`). Prefer the script: release binaries carry two patched dependencies that cargo leaves out of published crates, including the fix that keeps remote control connected over a relay.
 See [`docs/installation.md`](docs/installation.md) for all methods and first-time setup. To see every connection canopy makes before you install, read [Network and privacy](docs/network-and-privacy.md).
@@ -115,7 +115,7 @@ Canopy is listed on Glama, where you can see the server's quality score and try 
 
 ## MCP registry
 
-Canopy is published to the official MCP Registry (`registry.modelcontextprotocol.io`) as `io.github.univerlab/canopy`. Clients start the server over stdio by running `canopy bridge` (the `.mcpb` release bundle configures `server/canopy` with `["bridge"]`).
+Canopy is published to the official MCP Registry (`registry.modelcontextprotocol.io`) as `io.github.UniverLab/canopy`. Clients start the server over stdio by running `canopy bridge` (the `.mcpb` release bundle configures `server/canopy` with `["bridge"]`).
 
 ---
 

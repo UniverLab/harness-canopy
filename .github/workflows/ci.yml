@@ -48,7 +48,7 @@ jobs:
     permissions:
       contents: read
     steps:
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - run: bash scripts/check-workflow-pins.sh
 
   mcp-registry-scripts:
@@ -56,7 +56,7 @@ jobs:
     permissions:
       contents: read
     steps:
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - name: Test MCP registry packaging scripts
         run: |
           set -euo pipefail
@@ -106,7 +106,7 @@ jobs:
           bash scripts/mcp-registry/render-server-json.sh "$tag" "$server_json" "${target}:${sha}"
           jq -e --arg sha "$sha" '
             ."$schema" == "https://static.modelcontextprotocol.io/schemas/2025-12-11/server.schema.json" and
-            .name == "io.github.univerlab/canopy" and
+            .name == "io.github.UniverLab/canopy" and
             .title == "Canopy" and
             .description == "Agent operations center over MCP: graphs, specs, queues, sessions and schedules across AI CLIs." and
             (.description | length <= 100) and
