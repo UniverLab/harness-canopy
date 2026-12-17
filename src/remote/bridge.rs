@@ -92,6 +92,9 @@ pub struct RemoteBridge {
     pub(crate) resize_gates: resize::ResizeGates,
     /// Deferred (throttled) resizes, aborted when the peer goes away.
     pub(crate) resize_tasks: Vec<JoinHandle<()>>,
+    /// This device's key in the hub's size table: its `resize` sizes for
+    /// it, and its `resize_release` (or vanishing) lets go of it.
+    pub(crate) resize_key: String,
     /// Which paired device this peer is, plus where the VAPID key lives
     /// (`None` until the connection serves the peer).
     pub(crate) push: Option<push_frames::PushContext>,
@@ -201,6 +204,7 @@ impl RemoteBridge {
             scope: GrantScope::all(),
             resize_gates: resize::ResizeGates::new(),
             resize_tasks: Vec::new(),
+            resize_key: uuid::Uuid::new_v4().to_string(),
             push: None,
             tunnel: crate::remote::tunnel::TunnelTable::new(),
             tunnel_tasks: std::collections::HashMap::new(),
@@ -552,11 +556,13 @@ impl RemoteBridge {
         for task in self.resize_tasks.drain(..) {
             task.abort();
         }
-        // A device that vanishes lets go of every session it sized: one
-        // release per sized session, so attached TUIs re-assert their size.
+        // A device that vanishes lets go of every session it sized: each
+        // falls back to the local side first, then one release per sized
+        // session, so attached TUIs re-assert their size.
         let sized: Vec<String> = self.resize_gates.keys().cloned().collect();
         self.resize_gates.clear();
         for id in sized {
+            self.state.hub.release_remote(&id, &self.resize_key);
             self.state.hub.emit(HubEvent::SizeReleased { id });
         }
         for file_id in self.upload_permits.keys().cloned().collect::<Vec<_>>() {
