@@ -380,6 +380,13 @@ enumerating. `graph_control` `preflight` flags every existing node that uses one
 Omit the field — the default is `true` — and the platform behaves exactly
 as before.
 
+An entry may declare `startup_question_patterns`, a list of screen-text
+substrings that mark a startup question the harness asks before it is ready
+for input (matched case-insensitively, never as regex). `antigravity` and
+`claude` match their folder-trust question; an entry with none gates the
+first prompt of `session_open` on the drawn-screen and quiet conditions
+only. See [MCP tools](mcp-tools.md).
+
 An entry (other than `muse`) that sets both `session_id_set_flag` (for
 example `--session-id`) and `session_resume_cmd` (for example `--resume`)
 gets a fresh UUID pre-assigned at spawn for every non-preserved
