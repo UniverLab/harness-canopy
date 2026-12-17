@@ -38,6 +38,10 @@ pub mod relay;
 mod relay_offer;
 pub mod relay_socket;
 pub mod signaling;
+pub mod token_retry;
+#[cfg(test)]
+#[path = "token_retry_tests.rs"]
+mod token_retry_tests;
 pub mod trust;
 pub mod tunnel;
 pub mod tunnel_http;
