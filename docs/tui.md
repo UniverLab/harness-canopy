@@ -450,8 +450,12 @@ to cancel.
   directory are accepted — paths outside them, secret-looking names (`daemon.token`,
   `*.key`, `*.pem`, `id_*`), and files under the canopy data directory
   outside the shelf are refused with code `forbidden`.
-  Any type is accepted; PNG, JPEG, WebP, GIF and SVG are recognised from the
-  file's content (never its extension) for display. A trusted remote guest
+  Any type is accepted; PNG, JPEG, GIF, WebP and SVG keep their content
+  recognition, and MP4, WebM and QuickTime video, MP3, WAV, M4A and Ogg
+  audio, and PDF are recognised from the file's content for display. A
+  `.md`/`.markdown` or `.html`/`.htm` UTF-8 text file is listed as
+  `text/markdown` or `text/html`; content wins over the extension, so
+  anything else stays `application/octet-stream`. A trusted remote guest
   with the `upload` grant sends files into its granted sessions through the
   `shelf_put_*` protocol frames; the session gets one `📎 the user
   attached …` line and the file lands with origin `user`.
