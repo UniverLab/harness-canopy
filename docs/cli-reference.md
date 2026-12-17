@@ -669,8 +669,8 @@ thirty seconds, with jitter.
 `canopy remote off` closes the socket and every live connection within a
 second, and `on` reconnects within a second — neither needs a daemon
 restart. If the relay answers HTTP 401, the
-daemon logs `github token rejected: run
-canopy remote login` (see `canopy daemon logs`) and retries that token
+daemon logs once `github token rejected: run
+canopy remote login` for the first refusal (see `canopy daemon logs`) and retries that token
 every ten minutes, without limit, while remote stays enabled and the user
 stays signed in; a fresh `canopy remote
 login` is used at once, without waiting for the retry. If the relay answers HTTP 400, the daemon
