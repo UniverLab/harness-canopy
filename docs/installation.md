@@ -116,14 +116,17 @@ interactive run, the final summary states the harnesses that are
 ready, the ones that still need a sign-in (with the login commands),
 where the configuration was saved, and the next step: install a graph
 with `canopy graph install <slug>`, then open it with `canopy`.
+Long harness lists collapse to a count, and every line wraps to the
+terminal width.
 After that it asks `Open canopy now? [Y/n]` to launch the TUI
 directly (answering no or pressing `Esc` prints `Run 'canopy' to open
 the TUI.` and exits `0`). The wizard runs as a full-screen interface
 with a step progress indicator and per-step key hints; `Esc` moves
 back one step (on the first step it cancels the run). Its
 MCP overview says `Each listed harness can now use canopy's tools.`
-and then prints one row per harness — its name and where its MCP
-servers were configured — and when the registry provides a
+and then prints one row per harness — its name, where its MCP
+servers were configured, and which servers — wrapping to the
+terminal width — and when the registry provides a
 `filesystem` server, `b`
 opens a directory browser to change the root it exposes (saved as
 `mcp_filesystem_root`). For installed harnesses with a vendor
