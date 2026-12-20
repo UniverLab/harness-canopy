@@ -1,12 +1,12 @@
 ---
 title: MCP Tools
-description: All 40 MCP tools exposed by the canopy daemon, by category.
+description: All 41 MCP tools exposed by the canopy daemon, by category.
 order: 17
 ---
 
 # MCP Tools
 
-The daemon exposes **40 MCP tools** over Streamable HTTP (port 7755) and
+The daemon exposes **41 MCP tools** over Streamable HTTP (port 7755) and
 stdio. Connect any MCP-capable AI CLI with `canopy mcp`. Canopy is also
 listed in the official MCP Registry (`registry.modelcontextprotocol.io`) as
 `io.github.UniverLab/canopy` with `.mcpb` release bundles that launch
@@ -159,7 +159,7 @@ See [Graphs](graphs.md).
 
 Kept callable for the whole 3.x line, but excluded from tool listings
 (`tools/list`) so nothing new adopts them — call the 3.x name instead. Not
-counted in the 40 tools above.
+counted in the 41 tools above.
 
 | Deprecated name | Renamed to (3.0.0) |
 |---|---|
@@ -285,6 +285,12 @@ ensembles — a crew.
 | Tool | Description |
 |---|---|
 | `scheduled_prompts` | Schedule a prompt for future delivery to a session (own session by default), and list and cancel pending scheduled sends. Actions: `create` (`prompt`, exactly one of `at`/`in_seconds`, optional `target_session_id` or `target_session_name`, optional `raw`; `target_session_id` may also carry a live session name when no live session has that UUID; if both are given they must resolve to the same session; when `raw: true`, the prompt is delivered exact-as-typed with no paste envelope and never merged with other sends so slash commands run, single-line only — e.g. `{"action":"create","prompt":"/compact","raw":true,"in_seconds":5}`), `list` (a session's pending sends, soonest first; optional `session_id`; a held send shows `| held:<Ns>` for how long it has waited), `cancel` (`id`) — pass `action` plus the params the refusal/table lists. `create` also accepts a live terminal session as the target (by id or name): the text is delivered as a command line the shell runs as if typed, and delivery to a terminal is always raw whatever `raw` says — no paste envelope, never grouped with other sends — with the same typing hold as agent sessions. Name resolution is deterministic: an ambiguous name is refused listing `name (id)` matches sorted by id (a name held by both an agent session and a terminal lists every id), an unknown name is refused listing live session names sorted alphabetically (or `none`). |
+
+## Handoff (1)
+
+| Tool | Description |
+|---|---|
+| `handoff_save` | Save a model-invoked handoff record and schedule its delivery to a session in one call. Required: `goal` (max 500 chars), `state` (session/graph/spec/run ids plus where work stands), `running_work`, `report_back`, `rules`, `steps` (exactly the next 3 steps), and exactly one of `at` (ISO 8601) or `in_seconds`. Optional: `target_session_id` or `target_session_name` (omit either to deliver to the owning session). Only an explicit model call saves a handoff — nothing creates one automatically. The delivered card renders the five sections (goal, state, running work, rules, next steps) as compact markdown and never replays terminal output. Returns the handoff id. |
 
 ## Session shelf (3)
 

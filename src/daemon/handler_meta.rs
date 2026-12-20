@@ -564,6 +564,7 @@ fn tool_map_entries() -> Vec<&'static str> {
         "graph_ensemble — add, update, delete, copy; author multi-member ensembles",
         "graph_node — add, update, delete, copy; author graph nodes",
         "graph_report_blocker — report a blocker for an active graph node",
+        "handoff_save — save a model-invoked handoff record and schedule its delivery to a session in one call",
         "harness — models, probe, probe_recent, refresh_registry, roster_list, roster_set, roster_clear, roster_check; inspect catalogs, probe liveness, manage the roster",
         "intelligence_admin — delete_node, delete_relation, walk, list_projects, link_projects; prune the knowledge graph and link projects",
         "intelligence_get_context — curated project context for session start",

@@ -12,22 +12,24 @@ use crate::sessions::SessionKind;
 /// A validated scheduled-send target: the session id, the working directory
 /// for the schedule row, and whether the target is a terminal (whose sends
 /// are always delivered raw).
-struct ValidatedSendTarget {
-    id: String,
-    workdir: Option<String>,
-    terminal: bool,
+pub(crate) struct ValidatedSendTarget {
+    pub(crate) id: String,
+    pub(crate) workdir: Option<String>,
+    pub(crate) terminal: bool,
 }
 
 /// How validating a scheduled-send target can fail: a user-facing message
 /// (returned as an error tool result) or an internal failure (an MCP error).
-enum SendTargetFailure {
+pub(crate) enum SendTargetFailure {
     User(String),
     Internal(McpError),
 }
 
 /// Validate a resolved session target for a scheduled send: agent targets
 /// must still be hookable, terminal targets must still be live.
-fn validated_send_target(
+/// Shared with the model-invoked handoff save, which delivers through the
+/// same scheduled-delivery path.
+pub(crate) fn validated_send_target(
     db: &Database,
     resolved: ResolvedSessionTarget,
 ) -> Result<ValidatedSendTarget, SendTargetFailure> {

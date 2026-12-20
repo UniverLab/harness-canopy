@@ -81,6 +81,7 @@ const EXPECTED_TOOL_NAMES: &[&str] = &[
     "graph_ensemble",
     "graph_node",
     "graph_report_blocker",
+    "handoff_save",
     "harness",
     "intelligence_admin",
     "intelligence_get_context",
@@ -173,7 +174,8 @@ const EXPECTED_TOOL_NAMES: &[&str] = &[
 /// schedule change (field docs are part of the input schema). The
 /// `session_open` row was re-pinned when it gained the optional
 /// `yolo`/`conversation_id` params and the description began documenting
-/// yolo mode and resume (description + schema changed).
+/// yolo mode and resume (description + schema changed). The `handoff_save`
+/// row was added for the model-invoked handoff tool (new tool + schema).
 const EXPECTED_TOOL_ROWS: &[&str] = &[
     "agent|d8f9c6d2e27d78721e0e68301793b430eb079a49d68e003c0a36062ade4326c2|381ef2db3d433b5fab56193a363b0299256d4428ec4456736a9455f74b75c4b1",
     "agent_edit|9f9d97739be8934e8023b86d6ed35d9acf9209d18d42a8cafd8ffc99154965cf|22538e67a66e525e8bcc4f9f593c1148ca7253585ca93538b386506a6b825a9c",
@@ -192,6 +194,7 @@ const EXPECTED_TOOL_ROWS: &[&str] = &[
     "graph_ensemble|37df53df29a35fbecb10bb0fcc0764b2ae29a1a8d887035022e45878d8ae49fc|bd9f817fea97501d9996d061d65a34439e2340a072181d74e8042a83432eee78",
     "graph_node|a0015606086f7cac6541ce0707c99bd5c221820f86616c3b18adcb2f5ec96a5e|1cb57b1391d8761d576af4fa97615d441a5c4b2bcb985bfd61233fe70c19ab37",
     "graph_report_blocker|0af53e5791486ff4aacdfd49ff7e2a12171ff71ba4825fe03147683c8bea8d95|55366b14da2aae0cf6af2fb6f92900d8db343c7051e7d01dc025f8196b8bf599",
+    "handoff_save|9f6f5b73d41a066b4dc8234fb3520f06e6a4d59ae66156a8f3b9c6734cfac2d7|8be1a75f8bf47edf0278cc4d709abd8781a231b158eba5eb40c7867c2912dbff",
     "harness|059ab2d487f4740c696909f05886053ef5816f6c49458ce59f8d0362fff7e278|a2875ead8e8040dad93a198a2d145c6fc2da1797e5f1574c0ace7d46f0923c02",
     "intelligence_admin|530a0447f22ba50dc5945f1c5db22db37ec16b2377b3fccf2ec6da346b8dfd0e|e6e03cf941053844a43a87c8d0ef6d41375c7c1846914ad9c710fa43ffed4120",
     "intelligence_get_context|9c8be989ddd087ddd5afacc928a60f9f7387609356d0c8b921f64ba51829fb02|21815b7ab3af1404c86b99df1bd52c8d73a656d5ffa2229c6ba6e7b95402b58f",

@@ -540,3 +540,29 @@ pub struct QueueSetGroupParams {
     #[serde(default)]
     pub group: Option<String>,
 }
+
+/// Model-invoked handoff ("relevo"): one structured record saved and
+/// delivered through the scheduled-delivery path in a single call.
+#[derive(Debug, Serialize, Deserialize, schemars::JsonSchema)]
+pub struct HandoffSaveParams {
+    /// The handoff goal: what the future session must achieve (max 500 chars).
+    pub goal: String,
+    /// Current state: session, graph, spec and run ids plus where work stands.
+    pub state: String,
+    /// Running work plus where it reports back.
+    pub running_work: String,
+    /// Address the future session reports back to.
+    pub report_back: String,
+    /// Rules the future session must follow.
+    pub rules: String,
+    /// Exactly the next 3 steps, in order.
+    pub steps: Vec<String>,
+    /// ISO 8601 absolute time to deliver at. Mutually exclusive with `in_seconds`.
+    pub at: Option<String>,
+    /// Relative delay in whole seconds. Mutually exclusive with `at`.
+    pub in_seconds: Option<i64>,
+    /// Target interactive session id. Omit to deliver to the owning session.
+    pub target_session_id: Option<String>,
+    /// Target interactive session name. Omit to deliver to the owning session.
+    pub target_session_name: Option<String>,
+}

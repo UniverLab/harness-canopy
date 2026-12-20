@@ -47,6 +47,7 @@ pub(crate) mod handler_graph_enqueue_idea;
 pub(crate) mod handler_graph_tools;
 pub(crate) mod handler_graph_updates;
 pub(crate) mod handler_graphs;
+pub(crate) mod handler_handoff;
 pub(crate) mod handler_helpers;
 pub(crate) mod handler_ideas;
 pub(crate) mod handler_intel;

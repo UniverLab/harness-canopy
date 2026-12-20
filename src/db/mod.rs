@@ -729,6 +729,7 @@ impl Database {
         Self::migrate_calendar_tables(&conn)?;
         Self::migrate_calendar_feeds(&conn)?;
         Self::migrate_graph_ideas_table(&conn)?;
+        Self::migrate_handoffs_table(&conn)?;
 
         Self::set_schema_version(&conn)?;
 
@@ -758,6 +759,7 @@ pub mod graph_scheduled_runs;
 pub mod graph_transfer;
 pub mod graphs;
 pub mod group;
+pub mod handoffs;
 pub mod harness_refs;
 pub mod health;
 pub mod intelligence;
