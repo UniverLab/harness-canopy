@@ -67,7 +67,9 @@ returns the old `sync_messages` feed. What remains is the durable history —
 past missions and chatter stay in the database, still counted and removed
 by `canopy clean`. Sessions coordinate through
 `session_list` (see every live session), `scheduled_prompts` (wake a
-session later instead of polling), and `intelligence_upsert` /
+session later instead of polling), `handoff_save` (hand work to a future
+session with goal, state, running work, rules and the next three steps),
+and `intelligence_upsert` /
 `intelligence_search` (persist and find shared findings).
 
 Recent workspace activity is still surfaced: `intelligence_get_context`

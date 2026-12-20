@@ -170,7 +170,9 @@ Build from source with plain `cargo build --release`. The repository pins the Ru
 
 The sync protocol tools are retired. Sessions coordinate through
 `session_list` (see every live session), `scheduled_prompts` (wake a
-session later instead of polling), and `intelligence_upsert` /
+session later instead of polling), `handoff_save` (hand work to a future
+session with goal, state, running work, rules and the next three steps),
+and `intelligence_upsert` /
 `intelligence_search` (persist and find shared findings).
 
 ### 🔀 Graph DAG Engine
