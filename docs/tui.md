@@ -551,14 +551,11 @@ row: `/` filters, `n` creates, `e` edits and `F4` deletes.
   A new agent session opens directly in its harness — the prompt
   builder no longer opens on its own (`Ctrl+B` opens it on demand).
   The Tools picker (opened from the `Tools` section in
-  the section-add menu) lists on-disk `[skill]:`/`[global]:` skills first,
-  then canopy's dynamic skills as `[canopy]:<name>` (name-sorted, local
-  cache only — no network). A name present both on disk and in canopy's
-  store appears under both prefixes, so you pick which one to reference.
+  the section-add menu) lists canopy's skills as `[canopy]:<name>` (store entries plus migrated redirect stubs, name-sorted, local
+  cache only — no network). The store is the single source of truth: a disk copy whose name the store carries is skipped, and a plain stale copy contributes nothing — only redirect stubs surface alongside the store rows.
   Selecting a `[canopy]:` entry renders
   `canopy skill <name> — load it with \`canopy skill get <name>\`` in the
-  built prompt's tools block, so the agent fetches it via the CLI; on-disk
-  skills keep their plain `skill:<name>` entry. Pasting text (including
+  built prompt's tools block, so the agent fetches it via the CLI. Pasting text (including
   multi-line or long text) inserts directly at the cursor in the focused
   section — or into the **Raw** tab's buffer when the Raw tab is active —
   with line endings normalized to `\n`, so arrow keys, `Home`/`End`
