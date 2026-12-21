@@ -4,6 +4,7 @@
 //! on infrastructure, frameworks, or external crates beyond basic utilities.
 
 pub mod activity;
+pub mod advisor;
 pub mod animations_mode;
 pub mod calendar;
 pub mod canopy_config;

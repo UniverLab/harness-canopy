@@ -1,15 +1,19 @@
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 use ratatui::style::{Color, Style};
 use ratatui::text::{Line, Span};
 
-use super::{connector_char, PlacedBox};
+use super::{
+    connectors::{connector_char, DIR_ARROW, DIR_DOTTED, DIR_DOWN, DIR_UP},
+    PlacedBox,
+};
 use crate::tui::ui::theme::Theme;
 
 #[derive(Clone, Copy)]
-pub(super) struct CanvasLayout {
+pub(super) struct CanvasLayout<'a> {
     pub total_height: usize,
     pub box_width: usize,
+    pub active_return_keys: Option<&'a HashSet<String>>,
 }
 
 pub(super) fn bright_accent(c: Color) -> Color {
@@ -38,7 +42,7 @@ pub(in super::super) fn legend_line(theme: &Theme) -> Line<'static> {
         Span::styled("■ join ", Style::default().fg(theme.success)),
         Span::styled("■ approval ", Style::default().fg(theme.warning)),
         Span::styled("■ ensemble", Style::default().fg(theme.success)),
-        Span::styled("┄ return / failure ", Style::default().fg(theme.dim_text)),
+        Span::styled("┄ return (focused) ", Style::default().fg(theme.dim_text)),
     ])
 }
 
@@ -109,32 +113,55 @@ pub(super) fn status_badge_line(
 
 fn active_path_cells(
     edge_paths: &[super::EdgePath],
+    grid: &[Vec<u8>],
     running_key: Option<&str>,
+    active_return_keys: Option<&HashSet<String>>,
     tick: Option<u32>,
     theme: &Theme,
 ) -> HashMap<(usize, usize), (Option<char>, Color)> {
     let mut map: HashMap<(usize, usize), (Option<char>, Color)> = HashMap::new();
-    let Some(rk) = running_key else {
-        return map;
-    };
     let accent = theme.status_running;
     let dim = dim_accent(accent, theme.dim_text);
-    for ((from, to, _), path, _) in edge_paths {
-        if (to != rk && from != rk) || path.is_empty() {
-            continue;
-        }
-        for &cell in path {
-            map.entry(cell).or_insert((None, accent));
-        }
-        if let Some(t) = tick {
-            let n = path.len();
-            let dot_idx = (t / 3) as usize % n;
-            map.insert(path[dot_idx], (Some('•'), accent));
-            if dot_idx >= 1 {
-                map.insert(path[dot_idx - 1], (Some('·'), dim));
+    if let Some(rk) = running_key {
+        for ((from, to, _), path, _) in edge_paths {
+            if (to != rk && from != rk) || path.is_empty() {
+                continue;
             }
-            if dot_idx >= 2 {
-                map.insert(path[dot_idx - 2], (Some('·'), dim));
+            for &cell in path {
+                map.entry(cell).or_insert((None, accent));
+            }
+            if let Some(t) = tick {
+                let n = path.len();
+                let dot_idx = (t / 3) as usize % n;
+                map.insert(path[dot_idx], (Some('•'), accent));
+                if dot_idx >= 1 {
+                    map.insert(path[dot_idx - 1], (Some('·'), dim));
+                }
+                if dot_idx >= 2 {
+                    map.insert(path[dot_idx - 2], (Some('·'), dim));
+                }
+            }
+        }
+    }
+    if let Some(keys) = active_return_keys {
+        let return_accent = bright_accent(theme.status_running);
+        for ((from, to, _), path, is_return) in edge_paths {
+            if !is_return
+                || path.is_empty()
+                || (!keys.contains(from.as_str()) && !keys.contains(to.as_str()))
+            {
+                continue;
+            }
+            for &cell in path {
+                let (x, y) = cell;
+                let bits = grid.get(y).and_then(|row| row.get(x)).copied().unwrap_or(0);
+                // Only dotted cells that render a connector glyph take the
+                // accent: stub cells with no direction bits render as a
+                // blank, and accenting a blank leaks the highlight onto a
+                // non-connector cell.
+                if bits & DIR_DOTTED != 0 && connector_char(bits) != ' ' {
+                    map.entry(cell).or_insert((None, return_accent));
+                }
             }
         }
     }
@@ -311,8 +338,8 @@ fn place_top_label(
             if col >= width {
                 break;
             }
-            let is_arrow = grid[row][col] & super::DIR_ARROW != 0;
-            let is_corner_or_vert = grid[row][col] & (super::DIR_UP | super::DIR_DOWN) != 0;
+            let is_arrow = grid[row][col] & DIR_ARROW != 0;
+            let is_corner_or_vert = grid[row][col] & (DIR_UP | DIR_DOWN) != 0;
             if !is_arrow
                 && !is_corner_or_vert
                 && !in_box_cols(&box_cols, col)
@@ -337,9 +364,8 @@ fn trim_side_run(
 ) -> (usize, usize) {
     let width = grid[row].len();
     let is_non_arrow_obstacle = |col: usize| {
-        grid[row][col] & super::DIR_ARROW == 0
-            && (in_box_cols(box_cols, col)
-                || grid[row][col] & (super::DIR_UP | super::DIR_DOWN) != 0)
+        grid[row][col] & DIR_ARROW == 0
+            && (in_box_cols(box_cols, col) || grid[row][col] & (DIR_UP | DIR_DOWN) != 0)
     };
     let trimmed_s = if s > 0 && is_non_arrow_obstacle(s - 1) {
         s + 1
@@ -377,8 +403,7 @@ fn place_side_label(
     let arrow_left = {
         let lo = b.x.saturating_sub(2);
         let hi = (b.x + box_width + 2).min(width);
-        (lo..hi)
-            .find_map(|c| (grid[row][c] & super::DIR_ARROW != 0).then(|| c < b.x + box_width / 2))
+        (lo..hi).find_map(|c| (grid[row][c] & DIR_ARROW != 0).then(|| c < b.x + box_width / 2))
     };
     // Reserve one free column on each side of an existing label so two
     // labels never end up adjacent.
@@ -389,7 +414,7 @@ fn place_side_label(
     };
     let cell_free = |col: usize| {
         !in_box_cols(&box_cols, col)
-            && grid[row][col] & (super::DIR_UP | super::DIR_DOWN | super::DIR_ARROW) == 0
+            && grid[row][col] & (DIR_UP | DIR_DOWN | DIR_ARROW) == 0
             && !label_blocked(col)
     };
     let mut runs: Vec<(usize, usize)> = Vec::new();
@@ -531,6 +556,7 @@ pub(super) fn compose_canvas(
     let CanvasLayout {
         total_height,
         box_width,
+        active_return_keys,
     } = layout;
     let edge_labels =
         collect_edge_labels(&placed, edge_paths, grid, total_height, box_width, theme);
@@ -561,7 +587,14 @@ pub(super) fn compose_canvas(
         }
     }
 
-    let active = active_path_cells(edge_paths, running_key, tick, theme);
+    let active = active_path_cells(
+        edge_paths,
+        grid,
+        running_key,
+        active_return_keys,
+        tick,
+        theme,
+    );
     let labels = edge_labels;
     let conn_style = Style::default().fg(theme.dim_text);
     let mut out = Vec::with_capacity(total_height);

@@ -73,23 +73,81 @@ fn is_return_edge(
         && (b.x > 0 || b.x + box_width < width)
 }
 
+/// A side column is clear when its own cells are empty on the rows the
+/// side segment crosses (`b.y - 1..=b.y + 1`) and no other box overlaps
+/// the reserved `range` on those rows, so the arrow and its `fail` label
+/// never collide with an adjacent node border.
+fn side_col_clear(
+    placed: &[PlacedBox],
+    grid: &[Vec<u8>],
+    b: &PlacedBox,
+    col: usize,
+    range: std::ops::RangeInclusive<usize>,
+    box_width: usize,
+) -> bool {
+    let total = grid.len();
+    let lo = b.y.saturating_sub(1);
+    let hi = (b.y + 1).min(total.saturating_sub(1));
+    for y in lo..=hi {
+        if grid
+            .get(y)
+            .and_then(|row| row.get(col))
+            .copied()
+            .unwrap_or(0)
+            != 0
+        {
+            return false;
+        }
+    }
+    let (rs, re) = (*range.start(), *range.end());
+    for p in placed {
+        if p.key == b.key {
+            continue;
+        }
+        let prow_lo = p.y;
+        let prow_hi = p.y + p.lines.len().saturating_sub(1);
+        if prow_hi < lo || prow_lo > hi {
+            continue;
+        }
+        let p_lo = p.x;
+        let p_hi = p.x + box_width;
+        if p_lo <= re && p_hi >= rs {
+            return false;
+        }
+    }
+    true
+}
+
 /// The column just outside the target's left wall (`▶`) or right wall
-/// (`◀`). The left column wins when it is in bounds and clear on the rows
-/// the side segment crosses; the right column is the fallback. Returns
-/// `None` when the box spans the whole canvas width.
-fn pick_side_col(grid: &[Vec<u8>], b: &PlacedBox, box_width: usize, width: usize) -> Option<usize> {
-    let left = b.x.wrapping_sub(1);
-    let left_clear =
-        b.x > 0 && (b.y - 1..=b.y + 1).all(|y| grid[y].get(left).copied().unwrap_or(0) == 0);
-    if left_clear {
-        return Some(left);
+/// (`◀`). The left column wins when it keeps two columns of clearance;
+/// the right column is next when it keeps two; each falls back to a
+/// single clear column. Returns `None` when the box spans the whole
+/// canvas width.
+fn pick_side_col(
+    placed: &[PlacedBox],
+    grid: &[Vec<u8>],
+    b: &PlacedBox,
+    box_width: usize,
+    width: usize,
+) -> Option<usize> {
+    if b.x >= 3 {
+        let left = b.x - 1;
+        if side_col_clear(placed, grid, b, left, (left - 2)..=left, box_width) {
+            return Some(left);
+        }
     }
     let right = b.x + box_width;
-    if right < width {
+    if right + 2 < width && side_col_clear(placed, grid, b, right, right..=(right + 2), box_width) {
         return Some(right);
     }
     if b.x > 0 {
-        return Some(left);
+        let left = b.x - 1;
+        if side_col_clear(placed, grid, b, left, left..=left, box_width) {
+            return Some(left);
+        }
+    }
+    if right < width && side_col_clear(placed, grid, b, right, right..=right, box_width) {
+        return Some(right);
     }
     None
 }
@@ -123,6 +181,7 @@ impl LaneAllocator {
     /// shared by every return edge into it.
     fn ret(
         &mut self,
+        placed: &[PlacedBox],
         grid: &[Vec<u8>],
         target_key: &str,
         b: &PlacedBox,
@@ -132,13 +191,19 @@ impl LaneAllocator {
         if let Some(&lane) = self.returns.get(target_key) {
             return Some(lane);
         }
-        let side_col = pick_side_col(grid, b, box_width, width)?;
+        let side_col = pick_side_col(placed, grid, b, box_width, width)?;
         let lane = self.count;
         self.count += 1;
         self.returns
             .insert(target_key.to_string(), (lane, side_col));
         Some((lane, side_col))
     }
+}
+
+/// A return edge renders its dotted lane only when it touches the
+/// focused node or a firing return; `None` hides every return gutter.
+fn is_return_active(keys: Option<&HashSet<String>>, from: &str, to: &str) -> bool {
+    keys.is_some_and(|k| k.contains(from) || k.contains(to))
 }
 
 /// Read-only context shared by every edge routed in one pass.
@@ -150,6 +215,7 @@ struct ConnectorCtx<'a> {
     adjacent_incoming: &'a HashSet<String>,
     solid_sources: &'a HashSet<&'a str>,
     rank_bottoms: &'a HashMap<usize, usize>,
+    active_return_keys: Option<&'a HashSet<String>>,
     min_box_x: usize,
     width: usize,
     total_height: usize,
@@ -181,6 +247,7 @@ pub(super) fn draw_connectors(
     width: usize,
     total_height: usize,
     box_width: usize,
+    active_return_keys: Option<&HashSet<String>>,
 ) -> (Vec<Vec<u8>>, Vec<EdgePath>) {
     let mut grid = vec![vec![0u8; width]; total_height];
     let mut edge_paths: Vec<EdgePath> = Vec::new();
@@ -226,6 +293,7 @@ pub(super) fn draw_connectors(
         adjacent_incoming: &adjacent_incoming,
         solid_sources: &solid_sources,
         rank_bottoms: &rank_bottoms,
+        active_return_keys,
         min_box_x,
         width,
         total_height,
@@ -335,6 +403,9 @@ fn route_back_edge(
     if !is_return_edge(a, b, edge.flag, ctx.total_height, ctx.box_width, ctx.width) {
         return;
     }
+    if !is_return_active(ctx.active_return_keys, a.key.as_str(), edge.target) {
+        return;
+    }
     let mut path = Vec::new();
     if route_return_lane(ctx, lanes, grid, &mut path, a, b, geom) {
         edge_paths.push((
@@ -359,6 +430,9 @@ fn route_edge(
     };
     let mut path = Vec::new();
     let is_return = is_return_edge(a, b, edge.flag, ctx.total_height, ctx.box_width, ctx.width);
+    if is_return && !is_return_active(ctx.active_return_keys, a.key.as_str(), edge.target) {
+        return;
+    }
     if is_return && route_return_lane(ctx, lanes, grid, &mut path, a, b, geom) {
         edge_paths.push((
             (a.key.clone(), edge.target.to_string(), edge.label.clone()),
@@ -406,8 +480,14 @@ fn route_return_lane(
     b: &PlacedBox,
     geom: &SourceGeom,
 ) -> bool {
-    let Some((lane, side_col)) = lanes.ret(grid, b.key.as_str(), b, ctx.box_width, ctx.width)
-    else {
+    let Some((lane, side_col)) = lanes.ret(
+        ctx.placed,
+        grid,
+        b.key.as_str(),
+        b,
+        ctx.box_width,
+        ctx.width,
+    ) else {
         return false;
     };
     let gutter_x = ctx.min_box_x.saturating_sub(4 + lane * 4);

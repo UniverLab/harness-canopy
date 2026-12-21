@@ -26,6 +26,7 @@ pub(crate) mod graph_cli;
 pub(crate) mod graph_compact;
 pub(crate) mod graph_install;
 pub(crate) mod graph_validate;
+pub(crate) mod handler_advisor;
 pub(crate) mod handler_agents;
 pub(crate) mod handler_agents_watcher;
 pub(crate) mod handler_approval;

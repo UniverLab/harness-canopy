@@ -269,9 +269,12 @@ in this dialog.
   separate gutter rails, dedicated arrival arrowheads, and color-coded
   condition labels (`fail`, `error`, `always`, and route names) on non-`pass`
   edges. `fail`/`error` edges and edges returning to an earlier rank are
-  return edges: they render as dotted rails (`┄ return / failure` in the
+  return edges: they render as dotted rails (`┄ return (focused)` in the
   legend) that share one lane per target and enter the target box through a
-  side arrow on its first body row instead of the top `▼`. The labels of all
+  side arrow on its first body row instead of the top `▼`. Only the return
+  edges of the focused node — or of a return transition that is actively
+  firing — are drawn; the rest stay hidden at rest while their `↺` summaries
+  remain inside the node boxes. The labels of all
   edges arriving at one target merge into a single grouped label — the
   distinct conditions in the order `error`, `fail`, route names
   alphabetically, `always`,

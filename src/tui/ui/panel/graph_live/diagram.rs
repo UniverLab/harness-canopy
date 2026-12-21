@@ -13,9 +13,9 @@ use ratatui::text::{Line, Span};
 use super::lines::{
     collapse_edges, collapse_key, collapse_nodes, condition_label, ensemble_box_lines,
     ensemble_index, find_entry_key, fit_row, is_collapsed_highlighted, node_box_lines, Collapsed,
-    GraphLinesResult,
+    EnsembleIndex, GraphLinesResult,
 };
-use crate::domain::graphs::{GraphEdgeCondition, GraphRunStatus};
+use crate::domain::graphs::{GraphEdgeCondition, GraphRunStatus, GraphStatus};
 use crate::tui::app::graph_live_state::GraphLiveState;
 use crate::tui::ui::theme::Theme;
 
@@ -23,11 +23,11 @@ mod compose;
 mod connectors;
 use compose::compose_canvas;
 pub(super) use compose::legend_line;
-use connectors::{
-    connector_char, draw_connectors, EdgePath, NonBackEdges, DIR_ARROW, DIR_DOWN, DIR_UP,
-};
 #[cfg(test)]
-use connectors::{route_long_edge, DIR_LEFT, DIR_RIGHT};
+use connectors::{
+    connector_char, route_long_edge, DIR_ARROW, DIR_DOWN, DIR_LEFT, DIR_RIGHT, DIR_UP,
+};
+use connectors::{draw_connectors, EdgePath, NonBackEdges};
 
 const COL_GAP: usize = 2;
 const CONNECTOR_ROWS: usize = 3;
@@ -139,30 +139,19 @@ pub(super) fn diagram_lines(
         },
     )?;
 
-    if let (Some(node_id), Some(status)) =
-        (state.current_node_id.as_deref(), state.current_node_status)
-    {
-        if let Some(key) = collapse_key(node_id, &index, &collapsed_nodes) {
-            let badge = match status {
-                GraphRunStatus::Pass => Some(("✓", "done", theme.status_ok)),
-                GraphRunStatus::Fail | GraphRunStatus::Error | GraphRunStatus::Interrupted => {
-                    Some(("✗", "failed", theme.status_fail))
-                }
-                _ => None,
-            };
-            if let (Some((glyph, label, color)), Some(placed)) =
-                (badge, layout.placed.iter_mut().find(|b| b.key == key))
-            {
-                let last = placed.lines.len() - 1;
-                placed.lines[last] =
-                    compose::status_badge_line(layout.box_width, glyph, label, color);
-            }
-        }
-    }
+    apply_current_badge(state, &index, &collapsed_nodes, &mut layout, theme);
 
     let running_key = anim
         .running_node_id
         .and_then(|id| collapse_key(id, &index, &collapsed_nodes));
+    let active_return_keys = collect_active_return_keys(
+        state,
+        highlighted_node_id,
+        anim.running_node_id,
+        &index,
+        &collapsed_nodes,
+    );
+    let active_return_ref = (!active_return_keys.is_empty()).then_some(&active_return_keys);
     let (grid, edge_paths) = draw_connectors(
         &layout.placed,
         &analysis.non_back_edges,
@@ -170,6 +159,7 @@ pub(super) fn diagram_lines(
         area_width as usize,
         layout.total_height,
         layout.box_width,
+        active_return_ref,
     );
     let (lines, anim_drawn) = compose_canvas(
         layout.placed,
@@ -178,6 +168,7 @@ pub(super) fn diagram_lines(
         compose::CanvasLayout {
             total_height: layout.total_height,
             box_width: layout.box_width,
+            active_return_keys: active_return_ref,
         },
         theme,
         running_key.as_deref(),
@@ -190,6 +181,69 @@ pub(super) fn diagram_lines(
         highlighted_span: layout.highlighted_span,
         anim_drawn,
     })
+}
+
+/// Overlays the pass/fail badge on the current node's box bottom line.
+fn apply_current_badge(
+    state: &GraphLiveState,
+    index: &EnsembleIndex<'_>,
+    collapsed_nodes: &HashMap<String, Collapsed<'_>>,
+    layout: &mut RankLayout,
+    theme: &Theme,
+) {
+    let (Some(node_id), Some(status)) =
+        (state.current_node_id.as_deref(), state.current_node_status)
+    else {
+        return;
+    };
+    let Some(key) = collapse_key(node_id, index, collapsed_nodes) else {
+        return;
+    };
+    let badge = match status {
+        GraphRunStatus::Pass => Some(("✓", "done", theme.status_ok)),
+        GraphRunStatus::Fail | GraphRunStatus::Error | GraphRunStatus::Interrupted => {
+            Some(("✗", "failed", theme.status_fail))
+        }
+        _ => None,
+    };
+    if let (Some((glyph, label, color)), Some(placed)) =
+        (badge, layout.placed.iter_mut().find(|b| b.key == key))
+    {
+        let last = placed.lines.len() - 1;
+        placed.lines[last] = compose::status_badge_line(layout.box_width, glyph, label, color);
+    }
+}
+
+/// Collapse keys whose dotted return edges stay visible: the selected
+/// node, the animated running node, and the failed/errored current node
+/// of a running graph. Empty when nothing qualifies, so resting diagrams
+/// draw no return gutter lanes at all.
+fn collect_active_return_keys(
+    state: &GraphLiveState,
+    highlighted_node_id: Option<&str>,
+    running_node_id: Option<&str>,
+    index: &EnsembleIndex<'_>,
+    collapsed_nodes: &HashMap<String, Collapsed<'_>>,
+) -> HashSet<String> {
+    let mut keys = HashSet::new();
+    for id in [highlighted_node_id, running_node_id].into_iter().flatten() {
+        if let Some(key) = collapse_key(id, index, collapsed_nodes) {
+            keys.insert(key);
+        }
+    }
+    if state.graph_status == GraphStatus::Running
+        && matches!(
+            state.current_node_status,
+            Some(GraphRunStatus::Fail | GraphRunStatus::Error)
+        )
+    {
+        if let Some(id) = state.current_node_id.as_deref() {
+            if let Some(key) = collapse_key(id, index, collapsed_nodes) {
+                keys.insert(key);
+            }
+        }
+    }
+    keys
 }
 
 fn analyze_dfs(

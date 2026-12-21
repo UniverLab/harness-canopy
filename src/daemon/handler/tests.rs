@@ -64,6 +64,7 @@ fn ensemble_member_params_with_prompt(
 /// B7 A1 frozen inventory: sorted MCP tool names. Any added, removed, or
 /// renamed tool fails `tool_inventory_is_byte_identical`.
 const EXPECTED_TOOL_NAMES: &[&str] = &[
+    "advisor_ask",
     "agent",
     "agent_edit",
     "agent_report",
@@ -174,7 +175,9 @@ const EXPECTED_TOOL_NAMES: &[&str] = &[
 /// schedule change (field docs are part of the input schema). The
 /// `session_open` row was re-pinned when it gained the optional
 /// `yolo`/`conversation_id` params and the description began documenting
-/// yolo mode and resume (description + schema changed). The `handoff_save`
+/// yolo mode and resume (description + schema changed). The `advisor_ask`
+/// row was added for the read-only A2A lab advisor (new tool + schema).
+/// The `handoff_save`
 /// row was added for the model-invoked handoff tool (new tool + schema). The
 /// `sandbox` row was re-pinned when sandbox mode was removed and every action
 /// began returning the global-instruction redirect (description changed),
@@ -188,6 +191,7 @@ const EXPECTED_TOOL_NAMES: &[&str] = &[
 /// row was re-pinned again when the `resolve` params struct joined the
 /// merged input schema so `consumer` is declared (schema changed).
 const EXPECTED_TOOL_ROWS: &[&str] = &[
+    "advisor_ask|6dc5ec1518139279dd791eb02011802584ba2d61da648a4243750742775083a7|b7c2e6fffd54cffddff5ce99d1fb15040788640aeb2b0501cd50be6d51bc7adb",
     "agent|d8f9c6d2e27d78721e0e68301793b430eb079a49d68e003c0a36062ade4326c2|381ef2db3d433b5fab56193a363b0299256d4428ec4456736a9455f74b75c4b1",
     "agent_edit|9f9d97739be8934e8023b86d6ed35d9acf9209d18d42a8cafd8ffc99154965cf|22538e67a66e525e8bcc4f9f593c1148ca7253585ca93538b386506a6b825a9c",
     "agent_report|998eb6d649fe53809656f0a4db81248aa0feb0b045f957686d917fbcfe289224|f40f986d373435cf862cf0e260812d92f78eaf4bfcfbe98ffce5d724a1685d54",

@@ -22,6 +22,13 @@ Canopy persists what agents learn, scoped to projects.
   to the full id before anything is written.
 - **Full-text search** — `intelligence_search` queries nodes by text and
   optional kind filter across all projects.
+- **Advisor** — `advisor_ask` is the A2A counsel channel: another agent
+  asks for judgment and gets actionable counsel with `[title:id]`
+  citations, including confirmed gardener prunes and merges when they
+  apply. Read-only (never writes specs, runs graphs, or touches repos);
+  requests to operate are refused, and topics with no recorded backing
+  are declared out of scope. Static help and the advisor coexist: quick
+  lookups stay on search, judgment calls go to the advisor.
 - **Graph walk** — `intelligence_admin` `walk` traverses from any node up
   to a configurable depth, returning connected facts, patterns and
   cross-references.

@@ -1,12 +1,12 @@
 ---
 title: MCP Tools
-description: All 41 MCP tools exposed by the canopy daemon, by category.
+description: All 42 MCP tools exposed by the canopy daemon, by category.
 order: 17
 ---
 
 # MCP Tools
 
-The daemon exposes **41 MCP tools** over Streamable HTTP (port 7755) and
+The daemon exposes **42 MCP tools** over Streamable HTTP (port 7755) and
 stdio. Connect any MCP-capable AI CLI with `canopy mcp`. Canopy is also
 listed in the official MCP Registry (`registry.modelcontextprotocol.io`) as
 `io.github.UniverLab/canopy` with `.mcpb` release bundles that launch
@@ -94,7 +94,7 @@ If the platform has neither a `models_list_cmd` nor a catalogue provider
 mapping, the error names both gaps and suggests omitting `platform` to list
 all providers.
 
-## Intelligence (4)
+## Intelligence (5)
 
 | Tool | Description |
 |---|---|
@@ -102,6 +102,7 @@ all providers.
 | `intelligence_upsert` | Persist a fact, pattern or session summary |
 | `intelligence_search` | Full-text search across nodes |
 | `intelligence_admin` | Prune and link the knowledge graph. Actions: `delete_node` (`node_id`, optional `project_hash`), `delete_relation` (`edge_id`, optional `project_hash`), `walk` (`node_id`, optional `depth`/`compact`), `list_projects` (optional `query`/`limit`), `link_projects` (`from_project_hash`, `to_project_hash`, optional `relation`/`weight`) — pass `action` plus the params the refusal/table lists |
+| `advisor_ask` | Ask the lab advisor for judgment counsel grounded in recorded Intelligence experience, with citations. Read-only: never writes specs, runs graphs, or touches repos |
 
 The multi-agent sync tools are retired: coordination now goes through
 `session_list` (see every live session), `scheduled_prompts` (wake a
@@ -159,7 +160,7 @@ See [Graphs](graphs.md).
 
 Kept callable for the whole 3.x line, but excluded from tool listings
 (`tools/list`) so nothing new adopts them — call the 3.x name instead. Not
-counted in the 41 tools above.
+counted in the 42 tools above.
 
 | Deprecated name | Renamed to (3.0.0) |
 |---|---|

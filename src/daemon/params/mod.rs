@@ -1,6 +1,8 @@
 use rmcp::schemars;
 use serde::{Deserialize, Serialize};
 
+mod advisor;
+pub use advisor::*;
 mod agents;
 pub use agents::*;
 mod sync_intel;

@@ -560,13 +560,14 @@ impl TaskTriggerHandler {
     }
 }
 
-/// The 40-tool map every `get_tools` scope serves: one line per tool,
+/// The 42-tool map every `get_tools` scope serves: one line per tool,
 /// each naming the tool, its actions, and what it is for. Alphabetical by
 /// tool name, matching the canonical listing. The sync protocol is retired,
 /// so every scope carries the same map — the scopes differ only in their
 /// protocol steps.
 fn tool_map_entries() -> Vec<&'static str> {
     vec![
+        "advisor_ask — ask the lab advisor for judgment counsel grounded in recorded intelligence experience, with citations",
         "agent — list, get, logs, status; read background agents, logs, and daemon health",
         "agent_edit — add, watch, update, remove, enable, disable, schedule, run; manage background agents",
         "agent_report — report a run's execution status (the only way to report a run)",

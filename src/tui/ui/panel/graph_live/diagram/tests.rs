@@ -718,7 +718,7 @@ fn fail_and_route_edges_show_labels_while_pass_edges_do_not() {
     let theme = Theme::classic();
     let result = diagram_lines(
         &state,
-        None,
+        Some("c"),
         false,
         120,
         &theme,
@@ -832,7 +832,7 @@ fn error_and_always_edges_use_interrupted_and_dim_styles() {
     let theme = Theme::classic();
     let result = diagram_lines(
         &state,
-        None,
+        Some("b"),
         false,
         120,
         &theme,
@@ -886,7 +886,7 @@ fn collapsed_duplicate_edges_preserve_first_non_pass_label() {
     let theme = Theme::classic();
     let result = diagram_lines(
         &state,
-        None,
+        Some("b"),
         false,
         60,
         &theme,
@@ -920,7 +920,7 @@ fn long_edge_only_source_and_multiple_labels_render_cleanly() {
     ];
     let solo_res = diagram_lines(
         &solo_long,
-        None,
+        Some("c"),
         false,
         120,
         &Theme::classic(),
@@ -949,7 +949,7 @@ fn long_edge_only_source_and_multiple_labels_render_cleanly() {
     ];
     let two_res = diagram_lines(
         &two_labels,
-        None,
+        Some("a"),
         false,
         120,
         &Theme::classic(),
@@ -1188,6 +1188,10 @@ fn approval_renders_approval_tag_with_warning_border_and_legend() {
         "legend must list approval: {text:?}"
     );
     assert!(
+        text.contains("return (focused)"),
+        "legend must document focused-only returns: {text:?}"
+    );
+    assert!(
         legend
             .spans
             .iter()
@@ -1216,7 +1220,7 @@ fn two_way_split_fail_edge_side_enters_with_grouped_label() {
     ];
     let result = diagram_lines(
         &state,
-        None,
+        Some("c"),
         false,
         120,
         &Theme::classic(),
@@ -1243,8 +1247,8 @@ fn two_way_split_fail_edge_side_enters_with_grouped_label() {
     );
     let side = &rows[7];
     assert!(
-        side.contains('▶'),
-        "fail edge must side-enter c's first body row: {rows:#?}"
+        side.contains('◀'),
+        "fail edge must side-enter c's first body row through the clear right wall: {rows:#?}"
     );
     assert!(
         side.contains("fail"),
