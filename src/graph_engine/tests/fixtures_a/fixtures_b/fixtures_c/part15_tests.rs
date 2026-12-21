@@ -40,7 +40,7 @@ async fn node_at_last_iteration_survives_pause_and_continue() {
     let disp = {
         let (e, id) = (Arc::clone(&engine), graph_id.clone());
         tokio::spawn(async move {
-            e.run_graph_dispatch(id, None, None, DispatchMode::resume(), None, None)
+            e.run_graph_dispatch(id, None, None, DispatchMode::resume(), None)
                 .await
         })
     };
@@ -62,14 +62,7 @@ async fn node_at_last_iteration_survives_pause_and_continue() {
     // Continue: the node must get to run iteration 5 again, not be blocked
     // by a spurious iteration 6.
     engine
-        .run_graph_dispatch(
-            graph_id.clone(),
-            None,
-            None,
-            DispatchMode::resume(),
-            None,
-            None,
-        )
+        .run_graph_dispatch(graph_id.clone(), None, None, DispatchMode::resume(), None)
         .await
         .unwrap();
 
@@ -154,7 +147,7 @@ async fn check_node_failure_captures_stdout_stderr() {
     .unwrap();
 
     engine
-        .run_graph(graph_id.clone(), None, None, None, None, None)
+        .run_graph(graph_id.clone(), None, None, None, None)
         .await
         .unwrap();
 
@@ -237,7 +230,7 @@ async fn check_node_failure_output_reaches_next_node() {
     .unwrap();
 
     engine
-        .run_graph(graph_id.clone(), None, None, None, None, None)
+        .run_graph(graph_id.clone(), None, None, None, None)
         .await
         .unwrap();
 
@@ -292,7 +285,7 @@ async fn check_node_long_output_is_truncated() {
     .unwrap();
 
     engine
-        .run_graph(graph_id.clone(), None, None, None, None, None)
+        .run_graph(graph_id.clone(), None, None, None, None)
         .await
         .unwrap();
 
@@ -349,7 +342,7 @@ async fn check_node_success_condition_sees_full_output_not_just_truncated_tail()
     .unwrap();
 
     engine
-        .run_graph(graph_id.clone(), None, None, None, None, None)
+        .run_graph(graph_id.clone(), None, None, None, None)
         .await
         .unwrap();
 
@@ -397,7 +390,7 @@ async fn check_node_streams_stdout_and_stderr_to_live_tail() {
     })
     .unwrap();
 
-    let run_graph = engine.run_graph(graph_id.clone(), None, None, None, None, None);
+    let run_graph = engine.run_graph(graph_id.clone(), None, None, None, None);
     tokio::pin!(run_graph);
     // Poll the future without awaiting it yet: drive one step so the
     // check node spawns, then observe the live tail from this thread.
@@ -460,7 +453,7 @@ async fn check_node_timeout_marks_tail_timed_out_with_partial_output() {
     .unwrap();
 
     engine
-        .run_graph(graph_id.clone(), None, None, None, None, None)
+        .run_graph(graph_id.clone(), None, None, None, None)
         .await
         .unwrap();
 
@@ -514,7 +507,7 @@ async fn check_node_zero_output_hang_leaves_empty_tail() {
     .unwrap();
 
     engine
-        .run_graph(graph_id.clone(), None, None, None, None, None)
+        .run_graph(graph_id.clone(), None, None, None, None)
         .await
         .unwrap();
 
@@ -549,7 +542,7 @@ async fn check_node_large_output_tail_snapshot_stays_bounded() {
     .unwrap();
 
     engine
-        .run_graph(graph_id.clone(), None, None, None, None, None)
+        .run_graph(graph_id.clone(), None, None, None, None)
         .await
         .unwrap();
 
@@ -1371,7 +1364,7 @@ async fn execute_spec_retains_outputs_across_multiple_hops() {
     std::env::set_var("SELF_REPORT_DB", db_path.to_string_lossy().into_owned());
 
     let result = engine
-        .run_graph(graph_id.clone(), None, None, None, None, None)
+        .run_graph(graph_id.clone(), None, None, None, None)
         .await;
     drop(_home);
     std::env::remove_var("CAPTURE_DIR");

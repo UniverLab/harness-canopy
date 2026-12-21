@@ -1,34 +1,35 @@
 use super::*;
 
-// ── Sandbox tool parameter types ──────────────────────────────────────
+// ── Sandbox tool parameter types (removed mode) ───────────────────────
+// Sandbox mode is removed: every `sandbox` action returns the redirect to
+// the harness global instruction file. The params below are kept so old
+// calls still validate and fail with that redirect instead of a schema
+// error; they are all ignored.
 
-/// `sandbox` `list` — every sandbox run, optionally narrowed to one graph
-/// and/or one status.
+/// `sandbox` `list` params — all ignored, kept so old calls still validate.
 #[derive(Debug, Serialize, Deserialize, schemars::JsonSchema)]
 pub struct SandboxListParams {
-    /// Only sandboxes created by this graph id.
+    /// Ignored: every action returns the sandbox-removed redirect.
     #[serde(default)]
     pub graph_id: Option<String>,
-    /// Only sandboxes whose row carries this status (`active`, `kept`,
-    /// `cleaned`, `cleanup_failed`, `merged`, `discarded`).
+    /// Ignored: every action returns the sandbox-removed redirect.
     #[serde(default)]
     pub status: Option<String>,
 }
 
-/// `sandbox` `get` / `land` — one sandbox by id or unambiguous id prefix.
+/// `sandbox` `get` / `land` params — all ignored, kept so old calls still validate.
 #[derive(Debug, Serialize, Deserialize, schemars::JsonSchema)]
 pub struct SandboxIdParams {
-    /// Full sandbox id or an unambiguous id prefix.
+    /// Ignored: every action returns the sandbox-removed redirect.
     pub id: String,
 }
 
-/// `sandbox` `discard` — one sandbox, with explicit consent for unique work.
+/// `sandbox` `discard` params — all ignored, kept so old calls still validate.
 #[derive(Debug, Serialize, Deserialize, schemars::JsonSchema)]
 pub struct SandboxDiscardParams {
-    /// Full sandbox id or an unambiguous id prefix.
+    /// Ignored: every action returns the sandbox-removed redirect.
     pub id: String,
-    /// Explicit consent to delete commits that exist only in this sandbox.
-    /// Without it, unique work is never deleted.
+    /// Ignored: every action returns the sandbox-removed redirect.
     #[serde(default)]
     pub force: Option<bool>,
 }

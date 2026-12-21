@@ -83,11 +83,8 @@ async fn cm15_round_robin_reads_member_set_from_db_between_dispatches() {
     let engine = std::sync::Arc::new(engine);
     let engine2 = std::sync::Arc::clone(&engine);
     let graph_id2 = graph_id.clone();
-    let handle = tokio::spawn(async move {
-        engine2
-            .run_graph(graph_id2, None, None, None, None, None)
-            .await
-    });
+    let handle =
+        tokio::spawn(async move { engine2.run_graph(graph_id2, None, None, None, None).await });
 
     // Wait for the first ensemble dispatch to land its join row, then swap
     // the member set — this is the `graph_ensemble` between the two
@@ -171,7 +168,7 @@ async fn parallel_ensemble_join_output_unchanged() {
 
     let _home = HomeGuard::set(fake_home.path());
     engine
-        .run_graph(graph_id.clone(), None, None, None, None, None)
+        .run_graph(graph_id.clone(), None, None, None, None)
         .await
         .unwrap();
     drop(_home);
@@ -229,7 +226,7 @@ async fn ensemble_member_infra_crash_then_succeeds_on_retry_join_passes() {
 
     let _home = HomeGuard::set(fake_home.path());
     engine
-        .run_graph("wf-test".to_string(), None, None, None, None, None)
+        .run_graph("wf-test".to_string(), None, None, None, None)
         .await
         .unwrap();
     drop(_home);
@@ -297,7 +294,7 @@ async fn ensemble_member_infra_retries_exhausted_counts_as_member_fail() {
 
     let _home = HomeGuard::set(fake_home.path());
     engine
-        .run_graph("wf-test".to_string(), None, None, None, None, None)
+        .run_graph("wf-test".to_string(), None, None, None, None)
         .await
         .unwrap();
     drop(_home);
@@ -441,7 +438,7 @@ async fn ensemble_platform_retry_limit_zero_skips_retries_while_default_retries(
 
     let _home = HomeGuard::set(fake_home.path());
     engine
-        .run_graph("wf-test".to_string(), None, None, None, None, None)
+        .run_graph("wf-test".to_string(), None, None, None, None)
         .await
         .unwrap();
     drop(_home);
@@ -535,7 +532,7 @@ async fn ensemble_node_config_retry_limit_zero_overrides_platform() {
 
     let _home = HomeGuard::set(fake_home.path());
     engine
-        .run_graph("wf-test".to_string(), None, None, None, None, None)
+        .run_graph("wf-test".to_string(), None, None, None, None)
         .await
         .unwrap();
     drop(_home);
@@ -588,7 +585,7 @@ async fn ensemble_member_empty_output_zero_exit_counts_as_fail_not_pass() {
 
     let _home = HomeGuard::set(fake_home.path());
     engine
-        .run_graph("wf-test".to_string(), None, None, None, None, None)
+        .run_graph("wf-test".to_string(), None, None, None, None)
         .await
         .unwrap();
     drop(_home);
@@ -663,7 +660,7 @@ async fn ensemble_member_require_report_true_without_self_report_counts_as_fail(
 
     let _home = HomeGuard::set(fake_home.path());
     engine
-        .run_graph("wf-test".to_string(), None, None, None, None, None)
+        .run_graph("wf-test".to_string(), None, None, None, None)
         .await
         .unwrap();
     drop(_home);
@@ -755,7 +752,7 @@ async fn ensemble_member_straggler_window_bounds_the_retry_sequence() {
 
     let _home = HomeGuard::set(fake_home.path());
     engine
-        .run_graph("wf-test".to_string(), None, None, None, None, None)
+        .run_graph("wf-test".to_string(), None, None, None, None)
         .await
         .unwrap();
     drop(_home);
@@ -863,14 +860,7 @@ async fn ensemble_runs_end_to_end_through_a_queue_dispatch() {
 
     let _home = HomeGuard::set(fake_home.path());
     engine
-        .run_graph(
-            lp.id.clone(),
-            Some("queue-1".to_string()),
-            None,
-            None,
-            None,
-            None,
-        )
+        .run_graph(lp.id.clone(), Some("queue-1".to_string()), None, None, None)
         .await
         .unwrap();
     drop(_home);
@@ -1101,7 +1091,7 @@ async fn infra_crash_check_node_nonzero_exit_not_retried() {
     .unwrap();
 
     engine
-        .run_graph(graph_id.clone(), None, None, None, None, None)
+        .run_graph(graph_id.clone(), None, None, None, None)
         .await
         .unwrap();
 
@@ -1170,7 +1160,7 @@ async fn infra_crash_retry_exhausted_falls_back_to_fail_when_no_error() {
 
     let _home = HomeGuard::set(fake_home.path());
     let result = engine
-        .run_graph(graph_id.clone(), None, None, None, None, None)
+        .run_graph(graph_id.clone(), None, None, None, None)
         .await;
     drop(_home);
     result.unwrap();
@@ -1257,7 +1247,7 @@ async fn infra_crash_routes_to_error_edge_when_present() {
 
     let _home = HomeGuard::set(fake_home.path());
     let result = engine
-        .run_graph(graph_id.clone(), None, None, None, None, None)
+        .run_graph(graph_id.clone(), None, None, None, None)
         .await;
     drop(_home);
     result.unwrap();
@@ -1365,7 +1355,7 @@ async fn error_edge_does_not_fire_on_genuine_fail() {
     .unwrap();
 
     engine
-        .run_graph(graph_id.clone(), None, None, None, None, None)
+        .run_graph(graph_id.clone(), None, None, None, None)
         .await
         .unwrap();
 

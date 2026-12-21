@@ -197,7 +197,7 @@ fn new_with_usage_preselects_last_launch_prefs_and_respects_yolo_support() {
             workdir: Some("/tmp/prev-dir".to_string()),
             kind: Some("terminal".to_string()),
             yolo: true,
-            sandbox: true,
+            sandbox: false,
         },
         ..Default::default()
     };
@@ -208,7 +208,6 @@ fn new_with_usage_preselects_last_launch_prefs_and_respects_yolo_support() {
     assert_eq!(dialog.current_path, "/tmp/fallback");
     assert_eq!(dialog.watch_path, "/tmp/fallback");
     assert!(matches!(dialog.task_type, NewTaskType::Terminal));
-    assert!(dialog.sandbox_mode);
     // yolo_mode is true only when the top harness has yolo_flag configured
     assert_eq!(dialog.yolo_mode, dialog.selected_yolo_flag().is_some());
 }

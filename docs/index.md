@@ -46,7 +46,7 @@ no external services, no cloud account.
 - [Template Variables](graphs-templates.md) — placeholders in agent prompts and check commands.
 - [Ensembles](graphs-ensembles.md) — parallel, cascade, round-robin and random member groups, crews, availability.
 - [Execution](graphs-execution.md) — commit rights, self-reports, retries, the execution limit, lifecycle, deterministic commits, spec notes.
-- [Isolation](graphs-isolation.md) — sandboxes, concurrency, and named mutexes.
+- [Isolation](graphs-isolation.md) — concurrency, named mutexes, and the removed sandbox mode.
 - [Hooks and Queues](graphs-hooks-and-queues.md) — event-keyed hooks, the spec backlog, and spec queues.
 - [Sharing Graphs](graphs-sharing.md) — export and import, validate, and install from the catalogue.
 - [Node Documents](graphs-nodes.md) — reusable node documents and read-only nodes.

@@ -132,7 +132,6 @@ async fn tick_failing_check_with_no_fail_edge_completes_idle() {
             None,
             None,
             Some(TICK_PROMPT.to_string()),
-            None,
             DispatchMode::tick(),
         )
         .await
@@ -168,7 +167,7 @@ async fn manual_run_of_same_graph_still_fails() {
     tick_check_node(&db, &graph_id, "exit 1", 1);
 
     engine
-        .run_graph(graph_id.clone(), None, None, None, None, None)
+        .run_graph(graph_id.clone(), None, None, None, None)
         .await
         .unwrap();
 
@@ -240,7 +239,6 @@ async fn tick_reaching_agent_is_worked_and_agent_receives_prompt() {
             None,
             None,
             Some(TICK_PROMPT.to_string()),
-            None,
             DispatchMode::tick(),
         )
         .await
@@ -311,7 +309,6 @@ async fn tick_failing_agent_is_still_failure() {
             None,
             None,
             Some(TICK_PROMPT.to_string()),
-            None,
             DispatchMode::tick(),
         )
         .await
@@ -461,7 +458,6 @@ async fn tick_ensemble_agent_run_blocks_idle_terminal() {
             None,
             None,
             Some(TICK_PROMPT.to_string()),
-            None,
             DispatchMode::tick(),
         )
         .await
@@ -534,7 +530,7 @@ async fn bound_specs_ignore_prompt_and_run_as_before() {
     .unwrap();
 
     engine
-        .run_graph(graph_id.clone(), None, None, None, None, None)
+        .run_graph(graph_id.clone(), None, None, None, None)
         .await
         .unwrap();
 
@@ -581,7 +577,6 @@ async fn tick_check_with_fail_edge_to_failing_node_still_fails() {
             None,
             None,
             Some(TICK_PROMPT.to_string()),
-            None,
             DispatchMode::tick(),
         )
         .await
@@ -612,7 +607,6 @@ async fn manual_run_of_disabled_trigger_graph_works_without_log_append() {
             None,
             None,
             Some(TICK_PROMPT.to_string()),
-            None,
             None,
         )
         .await

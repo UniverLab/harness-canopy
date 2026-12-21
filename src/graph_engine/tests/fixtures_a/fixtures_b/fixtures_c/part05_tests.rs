@@ -1024,7 +1024,7 @@ async fn graph_engine_runs_graph_level_graph_across_two_specs() {
     .unwrap();
 
     engine
-        .run_graph(graph_id.clone(), None, None, None, None, None)
+        .run_graph(graph_id.clone(), None, None, None, None)
         .await
         .unwrap();
 
@@ -1080,7 +1080,7 @@ async fn graph_engine_spec_with_own_graph_ignores_graph_level_graph() {
     .unwrap();
 
     engine
-        .run_graph(graph_id.clone(), None, None, None, None, None)
+        .run_graph(graph_id.clone(), None, None, None, None)
         .await
         .unwrap();
 
@@ -1135,7 +1135,7 @@ async fn graph_engine_iteration_budget_resets_between_specs_on_graph() {
     .unwrap();
 
     engine
-        .run_graph(graph_id.clone(), None, None, None, None, None)
+        .run_graph(graph_id.clone(), None, None, None, None)
         .await
         .unwrap();
 
@@ -1214,7 +1214,7 @@ async fn graph_engine_graph_level_entry_fallback_by_lowest_position() {
     .unwrap();
 
     engine
-        .run_graph(graph_id.clone(), None, None, None, None, None)
+        .run_graph(graph_id.clone(), None, None, None, None)
         .await
         .unwrap();
 
@@ -1242,7 +1242,7 @@ async fn graph_engine_fails_spec_with_no_graph_anywhere_and_graph_moves_on() {
     let (_dir, db, engine, graph_id, spec_id) = graph_fixture().unwrap();
 
     engine
-        .run_graph(graph_id.clone(), None, None, None, None, None)
+        .run_graph(graph_id.clone(), None, None, None, None)
         .await
         .unwrap();
 
@@ -1290,7 +1290,6 @@ async fn graph_engine_queue_run_walks_graph_across_queue_specs_in_queue_order() 
         .run_graph(
             graph_id.clone(),
             Some("queue-1".to_string()),
-            None,
             None,
             None,
             None,

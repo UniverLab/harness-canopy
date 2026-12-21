@@ -292,11 +292,9 @@ pauses at the next node boundary; meanwhile a second `pause` is a no-op
 answering `pause already pending`, and `continue`/`run` cancel the pending
 pause instead — see [Pending pauses](graphs-operations.md#pending-pauses).
 
-A `continue` on a sandboxed graph resumes inside that run's sandbox worktree;
-when the worktree is gone the continue is refused, naming the sandbox id,
-rather than running the graph against the original workdir. A failed
-sandboxed graph always keeps its worktree — see
-[Sandboxes](graphs-isolation.md#sandboxes).
+A `continue` resumes against the graph's stored workdir (or an explicit
+`workdir` override). Sandbox mode is removed — see
+[Sandbox removal](graphs-isolation.md#sandbox-removal).
 
 ## Agents
 
@@ -1078,25 +1076,15 @@ hand.
 | `canopy rag purge [--yes]` | Delete the entire vector store and reset all RAG state; asks for confirmation unless `--yes` (`-y`) is given |
 | `canopy rag model retry` | Clear a failed local embedding-model download so the daemon retries it in the background, without re-running setup |
 
-## Sandboxes
+## Sandbox removal
 
-Sandboxed graph runs (`graph_control` `run` with `sandbox: true`) leave their worktree
-behind whenever it holds work; see [Sandboxes](graphs-isolation.md#sandboxes). These
-commands — or the [`sandbox` MCP tool](mcp-tools.md), which shares their
-implementation and refusals — are how you deal with them, and none of them
-guesses.
-
-| Command | Description |
-|---|---|
-| `canopy sandbox list` | Read-only: every sandbox worktree canopy created — id, path, graph/run that made it, branch, whether the branch holds commits that exist nowhere else, how far behind its base it is, and its status (`active`, `kept`, `cleaned`, `cleanup_failed`, `merged`, `discarded`). Directories under canopy's worktrees root with no sandbox row are listed as `untracked` and never touched |
-| `canopy sandbox list --json` | The same list as JSON |
-| `canopy sandbox land <id-or-prefix>` | Merge one sandbox's branch onto its base branch; refuses rather than forcing when the workdir is on another branch, has uncommitted changes, or the merge conflicts (naming the conflicting paths), and leaves the sandbox in place. On success it removes the worktree, deletes the branch and marks the sandbox `merged` |
-| `canopy sandbox discard <id-or-prefix>` | Remove one sandbox's worktree and delete its branch; refuses when the branch holds commits that exist nowhere else (or when that is uncertain) |
-| `canopy sandbox discard <id-or-prefix> --discard-unique-commits` | Explicit consent to delete commits that exist only in this sandbox, in that same call |
-
-`canopy clean` also reclaims sandboxes it considers finished once their branch
-holds no commits that exist nowhere else — it does not look at uncommitted
-files. Land or discard a `kept` sandbox you care about before running it.
+Sandbox mode is removed: `canopy sandbox ...` (and the
+[`sandbox` MCP tool](mcp-tools.md), and `graph_control` `run` with
+`sandbox: true`) now fails with a redirect — `sandbox mode removed; protocol
+is now injected into your harness global instruction file (see
+docs/global-harness-pil.md)`. The protocol lives in each harness global
+instruction file and is never written into repos or worktrees; see
+[Sandbox removal](graphs-isolation.md#sandbox-removal).
 
 ## Clean
 

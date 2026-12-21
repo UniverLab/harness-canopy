@@ -821,50 +821,6 @@ mod handle_interactive_exit_tests {
         .expect("spawn mock interactive")
     }
 
-    /// sandbox_merge_run_status returns "merged" for CleanMerge
-    #[test]
-    fn sandbox_merge_run_status_clean_merge() {
-        let status =
-            App::sandbox_merge_run_status(&crate::domain::sandbox::MergeOutcome::CleanMerge);
-        assert_eq!(status, "merged");
-    }
-
-    /// sandbox_merge_run_status returns "merged" for ConflictResolution
-    #[test]
-    fn sandbox_merge_run_status_conflict_resolution() {
-        let status = App::sandbox_merge_run_status(
-            &crate::domain::sandbox::MergeOutcome::ConflictResolution,
-        );
-        assert_eq!(status, "merged");
-    }
-
-    /// sandbox_merge_run_status returns "failed" for MergeFailed
-    #[test]
-    fn sandbox_merge_run_status_merge_failed() {
-        let status = App::sandbox_merge_run_status(
-            &crate::domain::sandbox::MergeOutcome::MergeFailed("reason".into()),
-        );
-        assert_eq!(status, "failed");
-    }
-
-    /// merge_active_sandbox: no active sandbox is a no-op
-    #[test]
-    fn merge_active_sandbox_none() {
-        let db = test_db();
-        let data_dir = tempdir().expect("create data dir");
-        let mut app = App::new(
-            Arc::clone(&db),
-            data_dir.path(),
-            &crate::domain::canopy_config::CanopyConfig::default(),
-        )
-        .expect("create app");
-
-        app.active_sandbox = None;
-        // Should not panic
-        app.merge_active_sandbox();
-        assert!(app.active_sandbox.is_none());
-    }
-
     /// announce_interactive_exit: code != 0 calls notify_failed_interactive_exit
     #[test]
     fn announce_interactive_exit_failure() {

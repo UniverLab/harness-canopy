@@ -39,7 +39,7 @@ async fn graph_engine_notifies_started_spec_completed_and_finished_on_success() 
     .unwrap();
 
     engine
-        .run_graph(graph_id, None, None, None, None, None)
+        .run_graph(graph_id, None, None, None, None)
         .await
         .unwrap();
 
@@ -90,7 +90,7 @@ async fn graph_engine_notifies_failed_variant_with_failing_spec_name() {
     .unwrap();
 
     engine
-        .run_graph(graph_id, None, None, None, None, None)
+        .run_graph(graph_id, None, None, None, None)
         .await
         .unwrap();
 
@@ -202,7 +202,7 @@ async fn iteration_budget_exhaustion_kills_inflight_child() {
     .unwrap();
 
     engine
-        .run_graph(graph_id.clone(), None, None, None, None, None)
+        .run_graph(graph_id.clone(), None, None, None, None)
         .await
         .unwrap();
 
@@ -280,7 +280,7 @@ async fn iteration_ceiling_reads_the_setting() {
     .unwrap();
 
     engine
-        .run_graph(graph_id.clone(), None, None, None, None, None)
+        .run_graph(graph_id.clone(), None, None, None, None)
         .await
         .unwrap();
 
@@ -438,7 +438,7 @@ async fn crew_bound_node_picks_first_available_member() {
 
     let _home = HomeGuard::set(fake_home.path());
     engine
-        .run_graph(graph_id.clone(), None, None, None, None, None)
+        .run_graph(graph_id.clone(), None, None, None, None)
         .await
         .unwrap();
     drop(_home);
@@ -506,7 +506,7 @@ async fn crew_node_infra_retry_rotates_to_next_member() {
 
     let _home = HomeGuard::set(fake_home.path());
     engine
-        .run_graph(graph_id.clone(), None, None, None, None, None)
+        .run_graph(graph_id.clone(), None, None, None, None)
         .await
         .unwrap();
     drop(_home);
@@ -612,7 +612,7 @@ async fn crew_lazy_sync_at_dispatch_picks_up_a_mid_run_edit() {
 
     let _home = HomeGuard::set(fake_home.path());
     engine
-        .run_graph(graph_id.clone(), None, None, None, None, None)
+        .run_graph(graph_id.clone(), None, None, None, None)
         .await
         .unwrap();
     drop(_home);
@@ -688,7 +688,7 @@ async fn agent_node_timeout_with_fail_edge_traverses_it() {
 
     let _home = HomeGuard::set(fake_home.path());
     let result = engine
-        .run_graph(graph_id.clone(), None, None, None, None, None)
+        .run_graph(graph_id.clone(), None, None, None, None)
         .await;
     drop(_home);
     result.unwrap();
@@ -741,7 +741,7 @@ async fn agent_node_timeout_without_fail_edge_fails_spec_cleanly() {
 
     let _home = HomeGuard::set(fake_home.path());
     let result = engine
-        .run_graph(graph_id.clone(), None, None, None, None, None)
+        .run_graph(graph_id.clone(), None, None, None, None)
         .await;
     drop(_home);
     result.unwrap();
@@ -809,7 +809,7 @@ async fn check_node_timeout_behaves_as_check_fail() {
     .unwrap();
 
     engine
-        .run_graph(graph_id.clone(), None, None, None, None, None)
+        .run_graph(graph_id.clone(), None, None, None, None)
         .await
         .unwrap();
 
@@ -885,7 +885,7 @@ async fn ensemble_member_agent_timeout_counts_as_member_fail_without_killing_joi
 
     let _home = HomeGuard::set(fake_home.path());
     engine
-        .run_graph("wf-test".to_string(), None, None, None, None, None)
+        .run_graph("wf-test".to_string(), None, None, None, None)
         .await
         .unwrap();
     drop(_home);
@@ -940,11 +940,8 @@ async fn diag_concurrent_db_write_during_dispatch() {
     let _home = HomeGuard::set(fake_home.path());
     let engine2 = Arc::clone(&engine);
     let graph_id2 = graph_id.clone();
-    let dispatch = tokio::spawn(async move {
-        engine2
-            .run_graph(graph_id2, None, None, None, None, None)
-            .await
-    });
+    let dispatch =
+        tokio::spawn(async move { engine2.run_graph(graph_id2, None, None, None, None).await });
 
     tokio::time::sleep(std::time::Duration::from_millis(800)).await;
     let lp_mid = db.get_graph(&graph_id).unwrap().unwrap();
@@ -1008,7 +1005,7 @@ async fn diag_dispatch_alone_no_concurrent_write() {
     let _home = HomeGuard::set(fake_home.path());
     let start = std::time::Instant::now();
     engine
-        .run_graph(graph_id.clone(), None, None, None, None, None)
+        .run_graph(graph_id.clone(), None, None, None, None)
         .await
         .unwrap();
     eprintln!("DIAG: dispatch-alone total elapsed = {:?}", start.elapsed());
@@ -1069,7 +1066,7 @@ async fn graph_engine_on_completed_hook_fires_on_completion() {
     // Cli::strategy() reads from $CANOPY_HOME_OVERRIDE/.canopy/config.toml.
     let _home = HomeGuard::set(fake_home.path());
     let result = engine
-        .run_graph(graph_id.clone(), None, None, None, None, None)
+        .run_graph(graph_id.clone(), None, None, None, None)
         .await;
     drop(_home);
     drop(fake_home);
@@ -1129,7 +1126,7 @@ async fn graph_engine_on_completed_hook_does_not_fire_on_failure() {
         .unwrap();
 
     engine
-        .run_graph(graph_id.clone(), None, None, None, None, None)
+        .run_graph(graph_id.clone(), None, None, None, None)
         .await
         .unwrap();
 
@@ -1192,7 +1189,7 @@ async fn graph_engine_on_completed_hook_fires_again_after_reset_and_recomplete()
     let _home = HomeGuard::set(fake_home.path());
     // First completion.
     engine
-        .run_graph(graph_id.clone(), None, None, None, None, None)
+        .run_graph(graph_id.clone(), None, None, None, None)
         .await
         .unwrap();
     let lp = db.get_graph(&graph_id).unwrap().unwrap();
@@ -1206,7 +1203,7 @@ async fn graph_engine_on_completed_hook_fires_again_after_reset_and_recomplete()
     db.reset_graph(&graph_id, Some(std::slice::from_ref(&spec_id)))
         .unwrap();
     engine
-        .run_graph(graph_id.clone(), None, None, None, None, None)
+        .run_graph(graph_id.clone(), None, None, None, None)
         .await
         .unwrap();
     drop(_home);
@@ -1229,7 +1226,7 @@ async fn graph_engine_zero_bound_specs_and_no_queue_is_a_launch_error() {
     let (_dir, db, engine, graph_id) = bare_graph_fixture().unwrap();
 
     let error = engine
-        .run_graph(graph_id.clone(), None, None, None, None, None)
+        .run_graph(graph_id.clone(), None, None, None, None)
         .await
         .unwrap_err();
     assert!(
@@ -1342,7 +1339,7 @@ async fn spec_less_run_with_graph_and_no_idea_is_refused() {
 
     let guard = HomeGuard::set(home.path());
     let error = engine
-        .run_graph(graph_id.clone(), None, None, None, None, None)
+        .run_graph(graph_id.clone(), None, None, None, None)
         .await
         .unwrap_err();
     drop(guard);

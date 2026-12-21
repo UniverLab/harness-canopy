@@ -575,7 +575,7 @@ fn tool_map_entries() -> Vec<&'static str> {
         "queue — create, list, add_spec, remove_spec, reorder, set_group; author ordered spec queues",
         "rag — search, compact; semantic search over indexed content and vector-store maintenance",
         "remote — status, disconnect, trust_remove; remote control of this hub from the browser",
-        "sandbox — list, get, land, discard; deal with the worktrees sandboxed graph runs leave behind",
+        "sandbox — list, get, land, discard; removed: every action returns the redirect to the harness global instruction file",
         "scheduled_prompts — create, list, cancel; schedule a prompt for future delivery, list and cancel pending scheduled sends",
         "session_list — list live interactive sessions",
         "session_list_files — list one session's shelf files with their origin",

@@ -114,7 +114,7 @@ Graph
 - [Execution](graphs-execution.md) — commit rights, the self-report
   requirement, the infra-retry budget, the execution limit, lifecycle,
   deterministic commits and spec notes.
-- [Isolation](graphs-isolation.md) — sandboxes, concurrency, and named mutexes.
+- [Isolation](graphs-isolation.md) — concurrency, named mutexes, and the removed sandbox mode.
 - [Hooks and Queues](graphs-hooks-and-queues.md) — event-keyed hooks, the
   standalone spec backlog, and spec queues.
 - [Sharing Graphs](graphs-sharing.md) — export and import, validate before you

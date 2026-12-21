@@ -203,7 +203,7 @@ async fn graph_engine_captures_spec_start_head_for_git_workdir() {
     .unwrap();
 
     engine
-        .run_graph(graph_id, None, None, None, None, None)
+        .run_graph(graph_id, None, None, None, None)
         .await
         .unwrap();
 
@@ -235,7 +235,7 @@ async fn graph_engine_substitutes_spec_start_head_in_check_command() {
     .unwrap();
 
     engine
-        .run_graph(graph_id.clone(), None, None, None, None, None)
+        .run_graph(graph_id.clone(), None, None, None, None)
         .await
         .unwrap();
 
@@ -265,7 +265,7 @@ async fn graph_engine_substitutes_empty_spec_start_head_for_non_git_workdir() {
     .unwrap();
 
     engine
-        .run_graph(graph_id.clone(), None, None, None, None, None)
+        .run_graph(graph_id.clone(), None, None, None, None)
         .await
         .unwrap();
 
@@ -304,7 +304,7 @@ async fn check_command_quotes_spec_name_with_spaces() {
     .unwrap();
 
     engine
-        .run_graph(graph_id.clone(), None, None, None, None, None)
+        .run_graph(graph_id.clone(), None, None, None, None)
         .await
         .unwrap();
     assert_eq!(
@@ -341,7 +341,7 @@ async fn check_command_injection_shaped_spec_name_is_neutralized() {
     .unwrap();
 
     engine
-        .run_graph(graph_id.clone(), None, None, None, None, None)
+        .run_graph(graph_id.clone(), None, None, None, None)
         .await
         .unwrap();
     assert_eq!(
@@ -382,7 +382,7 @@ async fn check_command_unknown_marker_fails_node_without_running() {
     .unwrap();
 
     engine
-        .run_graph(graph_id.clone(), None, None, None, None, None)
+        .run_graph(graph_id.clone(), None, None, None, None)
         .await
         .unwrap();
 
@@ -441,7 +441,7 @@ async fn check_command_env_vars_and_spec_file_on_bound_spec_run() {
     .unwrap();
 
     engine
-        .run_graph(graph_id.clone(), None, None, None, None, None)
+        .run_graph(graph_id.clone(), None, None, None, None)
         .await
         .unwrap();
     assert_eq!(
@@ -494,7 +494,6 @@ async fn check_command_env_vars_and_spec_file_on_queue_run() {
             None,
             None,
             None,
-            None,
         )
         .await
         .unwrap();
@@ -541,7 +540,6 @@ async fn check_command_env_vars_on_idea_run_point_at_idea_text() {
             None,
             Some("A CM38 IDEA: check commands must be able to read the idea text.".to_string()),
             None,
-            None,
         )
         .await
         .unwrap();
@@ -576,7 +574,7 @@ async fn run_spec_records_spec_end_dirty_on_completed() {
     .unwrap();
 
     engine
-        .run_graph(graph_id, None, Some(workdir), None, None, None)
+        .run_graph(graph_id, None, Some(workdir), None, None)
         .await
         .unwrap();
 
@@ -610,7 +608,7 @@ async fn run_spec_records_spec_end_dirty_and_paths_on_failed() {
     .unwrap();
 
     engine
-        .run_graph(graph_id, None, Some(workdir), None, None, None)
+        .run_graph(graph_id, None, Some(workdir), None, None)
         .await
         .unwrap();
 
@@ -651,7 +649,7 @@ async fn run_spec_end_dirty_none_for_non_git_workdir() {
     .unwrap();
 
     engine
-        .run_graph(graph_id, None, None, None, None, None)
+        .run_graph(graph_id, None, None, None, None)
         .await
         .unwrap();
 
@@ -1293,7 +1291,7 @@ async fn node_without_commit_rights_that_commits_fails_and_routes_via_fail_edge(
     .unwrap();
 
     engine
-        .run_graph(graph_id.clone(), None, None, None, None, None)
+        .run_graph(graph_id.clone(), None, None, None, None)
         .await
         .unwrap();
 

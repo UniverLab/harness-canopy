@@ -339,7 +339,7 @@ fn system_block(turn_context: Option<&str>, with_protocol: bool) -> String {
     let system = if !with_protocol {
         turn.to_string()
     } else {
-        let block = crate::domain::sandbox::canopy_protocol_block();
+        let block = crate::domain::instruction_file::canopy_protocol_block();
         if turn.is_empty() {
             block.to_string()
         } else {

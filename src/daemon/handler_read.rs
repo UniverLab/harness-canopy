@@ -483,14 +483,11 @@ fn finalize_graph_details_json(
     Ok(())
 }
 
-/// The sandbox holding this graph's newest run's work: `{id, status}` as the
-/// row records it, or `null` when the graph never ran sandboxed. Kept out of
-/// [`graph_details_json`] so that function stays within the size limit.
-fn graph_sandbox_json(db: &Database, graph_id: &str) -> anyhow::Result<serde_json::Value> {
-    Ok(match db.latest_sandbox_run_for_owner("graph", graph_id)? {
-        Some(row) => serde_json::json!({ "id": row.id, "status": row.status }),
-        None => serde_json::Value::Null,
-    })
+/// Sandbox mode is removed: graphs no longer run in worktrees, so this is
+/// always `null`. Kept out of [`graph_details_json`] so that function stays
+/// within the size limit.
+fn graph_sandbox_json(_db: &Database, _graph_id: &str) -> anyhow::Result<serde_json::Value> {
+    Ok(serde_json::Value::Null)
 }
 
 /// Serialize an ensemble (F1) as the one unit `graph`/`graph_ensemble`

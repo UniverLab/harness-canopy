@@ -60,7 +60,7 @@ async fn ensemble_quorum_grace_zero_terminates_stragglers_on_quorum_met() {
     let _home = HomeGuard::set(fake_home.path());
     let started = std::time::Instant::now();
     engine
-        .run_graph("wf-test".to_string(), None, None, None, None, None)
+        .run_graph("wf-test".to_string(), None, None, None, None)
         .await
         .unwrap();
     let elapsed = started.elapsed();
@@ -180,7 +180,7 @@ async fn ensemble_quorum_grace_allows_member_finishing_inside_grace_to_be_consol
     let _home = HomeGuard::set(fake_home.path());
     let started = std::time::Instant::now();
     engine
-        .run_graph("wf-test".to_string(), None, None, None, None, None)
+        .run_graph("wf-test".to_string(), None, None, None, None)
         .await
         .unwrap();
     let elapsed = started.elapsed();
@@ -254,7 +254,7 @@ async fn ensemble_quorum_grace_ignored_for_cascade() {
 
     let _home = HomeGuard::set(fake_home.path());
     engine
-        .run_graph(graph_id.clone(), None, None, None, None, None)
+        .run_graph(graph_id.clone(), None, None, None, None)
         .await
         .unwrap();
     drop(_home);
@@ -325,7 +325,7 @@ async fn round_robin_member_with_short_timeout_is_cut_while_sibling_with_no_over
 
     let _home = HomeGuard::set(fake_home.path());
     engine
-        .run_graph(graph_id.clone(), None, None, None, None, None)
+        .run_graph(graph_id.clone(), None, None, None, None)
         .await
         .unwrap();
     drop(_home);
@@ -413,7 +413,7 @@ async fn cascade_member_with_short_timeout_is_cut_while_sibling_with_no_override
 
     let _home = HomeGuard::set(fake_home.path());
     engine
-        .run_graph(graph_id.clone(), None, None, None, None, None)
+        .run_graph(graph_id.clone(), None, None, None, None)
         .await
         .unwrap();
     drop(_home);
@@ -473,7 +473,7 @@ async fn cascade_falls_back_to_next_member_when_first_produces_no_verdict() {
 
     let _home = HomeGuard::set(fake_home.path());
     engine
-        .run_graph(graph_id.clone(), None, None, None, None, None)
+        .run_graph(graph_id.clone(), None, None, None, None)
         .await
         .unwrap();
     drop(_home);
@@ -532,7 +532,7 @@ async fn cascade_falls_through_unreported_member_then_exhausts_retries() {
 
     let _home = HomeGuard::set(fake_home.path());
     engine
-        .run_graph(graph_id.clone(), None, None, None, None, None)
+        .run_graph(graph_id.clone(), None, None, None, None)
         .await
         .unwrap();
     drop(_home);
@@ -605,7 +605,7 @@ async fn round_robin_spreads_invocations_across_members_in_order() {
         db.update_graph_status(&graph_id, GraphStatus::Draft, None, None)
             .unwrap();
         engine
-            .run_graph(graph_id.clone(), None, None, None, None, None)
+            .run_graph(graph_id.clone(), None, None, None, None)
             .await
             .unwrap();
 
@@ -669,7 +669,7 @@ async fn round_robin_falls_through_to_next_member_when_first_has_no_verdict() {
 
     let _home = HomeGuard::set(fake_home.path());
     engine
-        .run_graph(graph_id.clone(), None, None, None, None, None)
+        .run_graph(graph_id.clone(), None, None, None, None)
         .await
         .unwrap();
     drop(_home);
@@ -725,7 +725,7 @@ async fn round_robin_stops_on_negative_verdict_without_trying_next_member() {
 
     let _home = HomeGuard::set(fake_home.path());
     engine
-        .run_graph(graph_id.clone(), None, None, None, None, None)
+        .run_graph(graph_id.clone(), None, None, None, None)
         .await
         .unwrap();
     drop(_home);
@@ -768,7 +768,7 @@ async fn round_robin_fails_with_all_members_message_when_none_produce_a_verdict(
 
     let _home = HomeGuard::set(fake_home.path());
     engine
-        .run_graph(graph_id.clone(), None, None, None, None, None)
+        .run_graph(graph_id.clone(), None, None, None, None)
         .await
         .unwrap();
     drop(_home);
@@ -820,7 +820,7 @@ async fn round_robin_rotation_index_advances_by_one_not_by_members_skipped() {
 
     let _home = HomeGuard::set(fake_home.path());
     engine
-        .run_graph(graph_id.clone(), None, None, None, None, None)
+        .run_graph(graph_id.clone(), None, None, None, None)
         .await
         .unwrap();
     drop(_home);
@@ -875,7 +875,7 @@ async fn round_robin_skips_unavailable_member_and_keeps_rotation_space() {
 
     let _home = HomeGuard::set(fake_home.path());
     engine
-        .run_graph(graph_id.clone(), None, None, None, None, None)
+        .run_graph(graph_id.clone(), None, None, None, None)
         .await
         .unwrap();
     drop(_home);
@@ -1036,7 +1036,7 @@ async fn round_robin_stores_the_index_from_the_member_that_actually_won() {
 
     let _home = HomeGuard::set(fake_home.path());
     engine
-        .run_graph(graph_id.clone(), None, None, None, None, None)
+        .run_graph(graph_id.clone(), None, None, None, None)
         .await
         .unwrap();
     drop(_home);
@@ -1096,7 +1096,7 @@ async fn cascade_skips_unavailable_member_in_order() {
 
     let _home = HomeGuard::set(fake_home.path());
     engine
-        .run_graph(graph_id.clone(), None, None, None, None, None)
+        .run_graph(graph_id.clone(), None, None, None, None)
         .await
         .unwrap();
     drop(_home);
@@ -1143,7 +1143,7 @@ async fn parallel_skips_unavailable_member_at_dispatch() {
 
     let _home = HomeGuard::set(fake_home.path());
     engine
-        .run_graph(graph_id.clone(), None, None, None, None, None)
+        .run_graph(graph_id.clone(), None, None, None, None)
         .await
         .unwrap();
     drop(_home);
@@ -1194,7 +1194,7 @@ async fn parallel_below_min_pass_blocks_the_spec_before_dispatch() {
 
     let _home = HomeGuard::set(fake_home.path());
     engine
-        .run_graph(graph_id.clone(), None, None, None, None, None)
+        .run_graph(graph_id.clone(), None, None, None, None)
         .await
         .unwrap();
     drop(_home);
@@ -1284,7 +1284,7 @@ async fn unavailable_agent_node_blocks_the_spec_without_an_attempt() {
     db.update_graph_hooks(&graph_id, &hooks).unwrap();
 
     engine
-        .run_graph(graph_id.clone(), None, None, None, None, None)
+        .run_graph(graph_id.clone(), None, None, None, None)
         .await
         .unwrap();
 
@@ -1358,7 +1358,7 @@ async fn round_robin_fallthrough_wraps_around_to_the_first_member() {
 
     let _home = HomeGuard::set(fake_home.path());
     engine
-        .run_graph(graph_id.clone(), None, None, None, None, None)
+        .run_graph(graph_id.clone(), None, None, None, None)
         .await
         .unwrap();
     drop(_home);

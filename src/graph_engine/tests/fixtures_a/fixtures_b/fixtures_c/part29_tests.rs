@@ -64,7 +64,7 @@ async fn random_ensemble_falls_through_an_infra_crash() {
 
     let _home = HomeGuard::set(fake_home.path());
     engine
-        .run_graph(graph_id.clone(), None, None, None, None, None)
+        .run_graph(graph_id.clone(), None, None, None, None)
         .await
         .unwrap();
     drop(_home);
@@ -130,7 +130,7 @@ async fn random_ensemble_falls_through_a_real_failure_verdict() {
 
     let _home = HomeGuard::set(fake_home.path());
     engine
-        .run_graph(graph_id.clone(), None, None, None, None, None)
+        .run_graph(graph_id.clone(), None, None, None, None)
         .await
         .unwrap();
     drop(_home);
@@ -202,7 +202,7 @@ async fn random_ensemble_all_fail_reports_every_cause() {
 
     let _home = HomeGuard::set(fake_home.path());
     engine
-        .run_graph(graph_id.clone(), None, None, None, None, None)
+        .run_graph(graph_id.clone(), None, None, None, None)
         .await
         .unwrap();
     drop(_home);
@@ -272,7 +272,7 @@ async fn random_ensemble_never_draws_a_roster_excluded_member() {
 
     let _home = HomeGuard::set(fake_home.path());
     engine
-        .run_graph(graph_id.clone(), None, None, None, None, None)
+        .run_graph(graph_id.clone(), None, None, None, None)
         .await
         .unwrap();
     drop(_home);
@@ -355,7 +355,7 @@ async fn random_crew_update_reaches_the_ensemble() {
 
     let _home = HomeGuard::set(fake_home.path());
     engine
-        .run_graph(graph_id.clone(), None, None, None, None, None)
+        .run_graph(graph_id.clone(), None, None, None, None)
         .await
         .unwrap();
     drop(_home);

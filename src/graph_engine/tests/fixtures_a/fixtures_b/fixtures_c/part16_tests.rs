@@ -71,7 +71,6 @@ async fn idea_text_populates_spec_content_in_placeholder() {
             None,
             Some("Build a landing page for our startup".to_string()),
             None,
-            None,
         )
         .await
         .unwrap();
@@ -102,7 +101,6 @@ async fn idea_without_graph_still_errors() {
             None,
             Some("some idea".to_string()),
             None,
-            None,
         )
         .await
         .unwrap_err();
@@ -124,7 +122,7 @@ async fn no_idea_no_graph_still_errors() {
     let (_dir, db, engine, graph_id) = bare_graph_fixture().unwrap();
 
     let error = engine
-        .run_graph(graph_id.clone(), None, None, None, None, None)
+        .run_graph(graph_id.clone(), None, None, None, None)
         .await
         .unwrap_err();
     assert!(
@@ -238,7 +236,7 @@ async fn graph_hook_launches_target_graph_in_background() {
 
     let engine = GraphEngine::new(Arc::clone(&db), Arc::new(DefaultNotificationService));
     let result = engine
-        .run_graph("source-bg".to_string(), None, None, None, None, None)
+        .run_graph("source-bg".to_string(), None, None, None, None)
         .await;
     assert!(result.is_ok(), "source graph should complete: {result:?}");
 
@@ -278,7 +276,7 @@ async fn graph_hook_launches_graph_with_idea() {
 
     let engine = GraphEngine::new(Arc::clone(&db), Arc::new(DefaultNotificationService));
     let result = engine
-        .run_graph("source-idea".to_string(), None, None, None, None, None)
+        .run_graph("source-idea".to_string(), None, None, None, None)
         .await;
     assert!(result.is_ok(), "source graph should complete: {result:?}");
 
@@ -304,7 +302,7 @@ async fn graph_hook_refused_launch_is_recorded_failed() {
 
     let engine = GraphEngine::new(Arc::clone(&db), Arc::new(DefaultNotificationService));
     let result = engine
-        .run_graph("source-empty".to_string(), None, None, None, None, None)
+        .run_graph("source-empty".to_string(), None, None, None, None)
         .await;
     assert!(result.is_ok(), "source graph should complete: {result:?}");
 
@@ -349,7 +347,7 @@ async fn graph_hook_with_idea_launches_and_target_runs() {
 
     let engine = GraphEngine::new(Arc::clone(&db), Arc::new(DefaultNotificationService));
     let result = engine
-        .run_graph("source-idea2".to_string(), None, None, None, None, None)
+        .run_graph("source-idea2".to_string(), None, None, None, None)
         .await;
     assert!(result.is_ok(), "source graph should complete: {result:?}");
 
@@ -414,7 +412,7 @@ async fn graph_hook_nonexistent_target_is_recorded_failed() {
 
     let engine = GraphEngine::new(Arc::clone(&db), Arc::new(DefaultNotificationService));
     let result = engine
-        .run_graph("source-missing".to_string(), None, None, None, None, None)
+        .run_graph("source-missing".to_string(), None, None, None, None)
         .await;
     assert!(result.is_ok(), "source graph should complete: {result:?}");
 
@@ -543,7 +541,7 @@ async fn graph_hook_depth_cap_refuses_second_launch() {
 
     // Run A — this should launch B, which should try to launch C but be refused.
     let result = engine
-        .run_graph("graph-a".to_string(), None, None, None, None, None)
+        .run_graph("graph-a".to_string(), None, None, None, None)
         .await;
     assert!(result.is_ok(), "graph A should complete: {result:?}");
 
@@ -609,7 +607,7 @@ async fn graph_hook_refuses_already_running_target() {
 
     let engine = GraphEngine::new(Arc::clone(&db), Arc::new(DefaultNotificationService));
     let result = engine
-        .run_graph("source-running".to_string(), None, None, None, None, None)
+        .run_graph("source-running".to_string(), None, None, None, None)
         .await;
     assert!(result.is_ok(), "source graph should complete: {result:?}");
 
@@ -649,7 +647,7 @@ async fn graph_hook_refuses_archived_target() {
 
     let engine = GraphEngine::new(Arc::clone(&db), Arc::new(DefaultNotificationService));
     let result = engine
-        .run_graph("source-archived".to_string(), None, None, None, None, None)
+        .run_graph("source-archived".to_string(), None, None, None, None)
         .await;
     assert!(result.is_ok(), "source graph should complete: {result:?}");
 
@@ -675,7 +673,7 @@ async fn graph_hook_records_provenance() {
 
     let engine = GraphEngine::new(Arc::clone(&db), Arc::new(DefaultNotificationService));
     let result = engine
-        .run_graph("source-prov".to_string(), None, None, None, None, None)
+        .run_graph("source-prov".to_string(), None, None, None, None)
         .await;
     assert!(result.is_ok(), "source graph should complete: {result:?}");
 
@@ -700,7 +698,7 @@ async fn graph_hook_launched_flag_cleared_on_completion() {
 
     let engine = GraphEngine::new(Arc::clone(&db), Arc::new(DefaultNotificationService));
     let result = engine
-        .run_graph("source-flag".to_string(), None, None, None, None, None)
+        .run_graph("source-flag".to_string(), None, None, None, None)
         .await;
     assert!(result.is_ok(), "source graph should complete: {result:?}");
 
@@ -723,7 +721,7 @@ async fn graph_hook_launched_flag_set_on_target() {
 
     let engine = GraphEngine::new(Arc::clone(&db), Arc::new(DefaultNotificationService));
     let result = engine
-        .run_graph("source-flag2".to_string(), None, None, None, None, None)
+        .run_graph("source-flag2".to_string(), None, None, None, None)
         .await;
     assert!(result.is_ok(), "source graph should complete: {result:?}");
 
@@ -963,7 +961,7 @@ async fn graph_hook_runs_on_completion() {
 
     let engine = GraphEngine::new(Arc::clone(&db), Arc::new(DefaultNotificationService));
     let result = engine
-        .run_graph("source-compl".to_string(), None, None, None, None, None)
+        .run_graph("source-compl".to_string(), None, None, None, None)
         .await;
     eprintln!("run_graph result: {:?}", result);
     assert!(result.is_ok(), "source graph should complete: {result:?}");
@@ -1317,7 +1315,7 @@ async fn cm13_unreported_exit_zero_routes_to_error_edge_and_is_not_pass() {
 
     let _home = HomeGuard::set(fake_home.path());
     let result = engine
-        .run_graph(graph_id.clone(), None, None, None, None, None)
+        .run_graph(graph_id.clone(), None, None, None, None)
         .await;
     drop(_home);
     result.unwrap();
@@ -1391,7 +1389,7 @@ async fn cm13_round_robin_falls_through_unreported_member_then_passes_on_next() 
 
     let _home = HomeGuard::set(fake_home.path());
     let result = engine
-        .run_graph(_graph_id.clone(), None, None, None, None, None)
+        .run_graph(_graph_id.clone(), None, None, None, None)
         .await;
     drop(_home);
 

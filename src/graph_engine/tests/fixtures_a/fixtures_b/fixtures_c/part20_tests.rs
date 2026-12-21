@@ -133,7 +133,6 @@ async fn run_from_node_on_failed_idea_graph_runs_named_node_with_stored_idea() {
             None,
             Some("IDEA TEXT".to_string()),
             None,
-            None,
         )
         .await;
 
@@ -175,7 +174,6 @@ async fn run_from_node_on_failed_idea_graph_runs_named_node_with_stored_idea() {
                 spec_id: spec_id.clone(),
                 node_arg: "B".to_string(),
             }),
-            None,
             None,
         )
         .await
@@ -233,14 +231,7 @@ async fn resume_recreates_placeholder_from_stored_idea_when_specs_are_gone() {
         .unwrap();
 
     engine
-        .run_graph_dispatch(
-            graph_id.clone(),
-            None,
-            None,
-            DispatchMode::resume(),
-            None,
-            None,
-        )
+        .run_graph_dispatch(graph_id.clone(), None, None, DispatchMode::resume(), None)
         .await
         .unwrap();
 
@@ -312,7 +303,6 @@ async fn resumed_idea_run_carries_previous_feedback_and_stored_idea_to_agent() {
             None,
             Some("IDEA TEXT".to_string()),
             None,
-            None,
         )
         .await;
     let lp = db.get_graph(&graph_id).unwrap().unwrap();
@@ -321,14 +311,7 @@ async fn resumed_idea_run_carries_previous_feedback_and_stored_idea_to_agent() {
 
     // The resume (graph_control's non-directed path on a failed graph).
     engine
-        .run_graph_dispatch(
-            graph_id.clone(),
-            None,
-            None,
-            DispatchMode::resume(),
-            None,
-            None,
-        )
+        .run_graph_dispatch(graph_id.clone(), None, None, DispatchMode::resume(), None)
         .await
         .unwrap();
     drop(guard);
@@ -376,7 +359,6 @@ async fn run_from_node_resumes_a_pre_migration_idea_graph_whose_row_idea_is_null
             None,
             Some("IDEA TEXT".to_string()),
             None,
-            None,
         )
         .await;
     let lp = db.get_graph(&graph_id).unwrap().unwrap();
@@ -402,7 +384,6 @@ async fn run_from_node_resumes_a_pre_migration_idea_graph_whose_row_idea_is_null
                 spec_id: placeholder.id.clone(),
                 node_arg: "B".to_string(),
             }),
-            None,
             None,
         )
         .await
@@ -448,14 +429,7 @@ async fn resume_of_a_spec_driven_graph_purges_a_stale_blank_placeholder() {
         .unwrap();
 
     engine
-        .run_graph_dispatch(
-            graph_id.clone(),
-            None,
-            None,
-            DispatchMode::resume(),
-            None,
-            None,
-        )
+        .run_graph_dispatch(graph_id.clone(), None, None, DispatchMode::resume(), None)
         .await
         .unwrap();
 

@@ -235,7 +235,6 @@ macro_rules! app_new_fields {
             panel_baselines_init: false,
             settings_seen: String::new(),
             session_protocol_state: HashMap::new(),
-            active_sandbox: None,
             project_relation_dialog: None,
             project_graph_edges: Vec::new(),
             project_graph_trees: Vec::new(),

@@ -93,7 +93,7 @@ async fn run_single_nudge_node(
     .unwrap();
     let _guard = HomeGuard::set(home.path());
     engine
-        .run_graph(graph_id, None, None, None, None, None)
+        .run_graph(graph_id, None, None, None, None)
         .await
         .unwrap();
     drop(_guard);
@@ -261,7 +261,7 @@ async fn ensemble_member_is_nudged_in_place() {
 
     let _guard = HomeGuard::set(fake_home.path());
     engine
-        .run_graph(graph_id, None, None, None, None, None)
+        .run_graph(graph_id, None, None, None, None)
         .await
         .unwrap();
     drop(_guard);

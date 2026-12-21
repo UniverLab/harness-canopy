@@ -176,7 +176,6 @@ async fn run_grouped_queue(
             None,
             None,
             None,
-            None,
         )
         .await
         .unwrap();

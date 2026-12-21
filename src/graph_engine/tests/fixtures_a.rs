@@ -1206,7 +1206,6 @@ async fn run_retry_restart(db: &Database, engine: &GraphEngine, graph_id: &str) 
                 node_arg: node.clone(),
             }),
             None,
-            None,
         )
         .await
         .unwrap();

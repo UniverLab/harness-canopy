@@ -553,21 +553,9 @@ const BASE_SCHEMA_BATCHES: &[&str] = &[
                 expires_at TEXT NOT NULL
             );
 
-            CREATE TABLE IF NOT EXISTS sandbox_runs (
-                id TEXT PRIMARY KEY,
-                project_hash TEXT NOT NULL,
-                base_branch TEXT NOT NULL,
-                sandbox_branch TEXT NOT NULL,
-                worktree_path TEXT NOT NULL,
-                cli_name TEXT NOT NULL,
-                original_workdir TEXT NOT NULL,
-                owner_type TEXT NOT NULL,
-                owner_id TEXT NOT NULL,
-                created_at TEXT NOT NULL,
-                status TEXT NOT NULL DEFAULT 'active',
-                cleanup_error TEXT
-            );
-
+            -- Sandbox mode is removed: no new table is created. A
+            -- `migrate_drop_sandbox_runs` migration below drops the table
+            -- from existing databases.
             -- CM48: the availability roster. A person or an agent declares
             -- which platform/model pairs can run; the engine skips a pair that
             -- is effectively unavailable when it dispatches a member, node or
@@ -666,7 +654,7 @@ impl Database {
         Self::migrate_scheduled_prompt_table_names(&conn)?;
 
         Self::create_base_schema(&conn)?;
-        Self::migrate_sandbox_cleanup_error_column(&conn)?;
+        Self::migrate_drop_sandbox_runs(&conn)?;
         Self::migrate_operational_sessions_from_intelligence(&conn)?;
         Self::migrate_intelligence_nodes_status_column(&conn)?;
         Self::migrate_scheduled_prompt_columns(&conn)?;
@@ -774,11 +762,20 @@ pub mod remote_trust;
 pub mod retention;
 pub(crate) mod roster_entries;
 pub mod run;
-pub mod sandbox;
+/// Sandbox mode is removed: `sandbox_runs` is dropped by
+/// [`Database::migrate_drop_sandbox_runs`]. This keeps the one mapping
+/// helper the rest of the codebase still calls — with no sandbox rows
+/// left it is the identity, so workdirs always resolve to themselves.
+impl Database {
+    pub fn map_workdir_out_of_sandbox(&self, workdir: &str) -> Result<String> {
+        Ok(workdir.to_string())
+    }
+}
 pub mod scheduled_prompt_provenance;
 pub mod scheduled_prompts;
 pub mod scheduled_prompts_agent;
 mod schema;
+mod schema_retired;
 mod schema_spec_review;
 pub mod session;
 mod session_conversation;

@@ -10,22 +10,23 @@ fn skill_line_constants_contain_no_hardcoded_harness_paths() {
     )
     .expect("read src/domain/instruction_file.rs");
 
-    // Scope to the new skill-block constants and functions (excluding
-    // `offline_spec`, which already lists `.claude/CLAUDE.md` precedence).
+    // Scope to the new skill-block constants and functions (the repo-local
+    // precedence machinery is gone with sandbox mode; only the global-file
+    // injection remains).
     let consts_start = instruction_file_src
         .find("pub const SKILL_BEGIN")
         .expect("SKILL_BEGIN present");
     let consts_end = instruction_file_src[consts_start..]
-        .find("pub struct InstructionSpec")
+        .find("pub fn canopy_protocol_block")
         .map(|off| consts_start + off)
-        .expect("InstructionSpec present");
+        .expect("canopy_protocol_block present");
     let fns_start = instruction_file_src
         .find("pub fn amend_with_skill_line")
         .expect("amend_with_skill_line present");
     let fns_end = instruction_file_src[fns_start..]
-        .find("pub fn resolve_target")
+        .find("fn amend_protocol_file")
         .map(|off| fns_start + off)
-        .expect("resolve_target present");
+        .expect("amend_protocol_file present");
     let skill_section = format!(
         "{}\n{}",
         &instruction_file_src[consts_start..consts_end],

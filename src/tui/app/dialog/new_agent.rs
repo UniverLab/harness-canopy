@@ -131,8 +131,6 @@ pub struct NewAgentDialog {
     pub resume_choice_index: usize,
     /// Whether to launch the agent in yolo (autonomous) mode.
     pub yolo_mode: bool,
-    /// Whether to launch in a sandbox (git worktree with instruction file).
-    pub sandbox_mode: bool,
     /// Delivery action for a background agent (CM53): run a CLI headlessly, or
     /// deliver the prompt into a live interactive session.
     pub background_action: super::background_action::BackgroundAction,
@@ -233,7 +231,6 @@ impl NewAgentDialog {
             session_resume_picker: None,
             selected_resume_session: None,
             yolo_mode: false,
-            sandbox_mode: usage.last_launch.sandbox,
             background_action: super::background_action::BackgroundAction::Headless,
             send_target_idx: 0,
             send_target_names: Vec::new(),

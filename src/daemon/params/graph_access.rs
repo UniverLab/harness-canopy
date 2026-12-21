@@ -195,9 +195,10 @@ pub struct GraphRunParams {
     /// has no bound specs and no queue. The graph must still have a top-level
     /// graph. Mutually exclusive with `queue_id`.
     pub idea: Option<String>,
-    /// When true, run this graph in a sandbox (temporary worktree with
-    /// instruction file). The protocol is materialized in the worktree's
-    /// instruction file instead of being injected into the prompt.
+    /// Sandbox mode is removed: passing true fails the run with a
+    /// redirect to the harness global instruction file (see
+    /// `docs/global-harness-pil.md`). Kept so old callers fail loudly
+    /// instead of silently changing behaviour.
     pub sandbox: Option<bool>,
     /// When set, start the first spec this run executes at this graph node
     /// instead of at the graph's Start node: a node id, an unambiguous node-id

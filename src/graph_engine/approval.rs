@@ -69,9 +69,9 @@ impl GraphEngine {
         };
         with_busy_retry("insert_graph_run", || self.db.insert_graph_run(&run_row))?;
 
-        // Park the graph: the spec stays `Running` and no sandbox is
-        // touched — only the status moves, so a daemon restart leaves the
-        // wait intact (`reconcile_orphaned_graphs` only reclaims
+        // Park the graph: the spec stays `Running` — only the status
+        // moves, so a daemon restart leaves the wait intact
+        // (`reconcile_orphaned_graphs` only reclaims
         // `running`/`pausing`).
         self.db
             .update_graph_status(&ctx.lp.id, GraphStatus::AwaitingApproval, None, None)?;

@@ -188,7 +188,7 @@ async fn two_graphs_cpu_serial() {
     let graph_a_run = graph_a.clone();
     let handle_a = tokio::spawn(async move {
         engine_a
-            .run_graph(graph_a_run, None, None, None, None, None)
+            .run_graph(graph_a_run, None, None, None, None)
             .await
     });
     // Let graph A win the race deterministically, then start B into the wait.
@@ -197,7 +197,7 @@ async fn two_graphs_cpu_serial() {
     let graph_b_run = graph_b.clone();
     let handle_b = tokio::spawn(async move {
         engine_b
-            .run_graph(graph_b_run, None, None, None, None, None)
+            .run_graph(graph_b_run, None, None, None, None)
             .await
     });
 
@@ -255,22 +255,16 @@ async fn timeout_starts_after_grant() {
 
     let engine_h = Arc::clone(&engine);
     let graph_h = graph_id.clone();
-    let holder = tokio::spawn(async move {
-        engine_h
-            .run_graph(graph_h, None, None, None, None, None)
-            .await
-    });
+    let holder =
+        tokio::spawn(async move { engine_h.run_graph(graph_h, None, None, None, None).await });
     assert!(
         poll_lease_for(&db, &graph_id, "cpu").await,
         "holder must grab cpu first"
     );
     let engine_w = Arc::clone(&engine);
     let graph_w = graph_b.clone();
-    let waiter = tokio::spawn(async move {
-        engine_w
-            .run_graph(graph_w, None, None, None, None, None)
-            .await
-    });
+    let waiter =
+        tokio::spawn(async move { engine_w.run_graph(graph_w, None, None, None, None).await });
 
     holder.await.unwrap().unwrap();
     waiter.await.unwrap().unwrap();
@@ -302,7 +296,7 @@ async fn release_on_fail_timeout_interrupt() {
     // Fail: the node exits 1 holding `cpu` — the lease must not leak.
     insert_cpu_check(&db, &spec_id, "failer", "exit 1", None);
     engine
-        .run_graph(graph_id.clone(), None, None, None, None, None)
+        .run_graph(graph_id.clone(), None, None, None, None)
         .await
         .unwrap();
     assert_eq!(
@@ -315,7 +309,7 @@ async fn release_on_fail_timeout_interrupt() {
     let (graph_t, spec_t) = insert_second_graph(&db, &workdir, "timeout").unwrap();
     insert_cpu_check(&db, &spec_t, "sleeper", "sleep 30", Some(2));
     engine
-        .run_graph(graph_t.clone(), None, None, None, None, None)
+        .run_graph(graph_t.clone(), None, None, None, None)
         .await
         .unwrap();
     let timed_out = latest_run_for_spec(&db, &spec_t);
@@ -339,7 +333,7 @@ async fn release_on_fail_timeout_interrupt() {
     let graph_h_run = graph_h.clone();
     let holder = tokio::spawn(async move {
         engine_h
-            .run_graph(graph_h_run, None, None, None, None, None)
+            .run_graph(graph_h_run, None, None, None, None)
             .await
     });
     assert!(
@@ -350,7 +344,7 @@ async fn release_on_fail_timeout_interrupt() {
     let graph_w_run = graph_w.clone();
     let waiter = tokio::spawn(async move {
         engine_w
-            .run_graph(graph_w_run, None, None, None, None, None)
+            .run_graph(graph_w_run, None, None, None, None)
             .await
     });
     assert!(
@@ -497,22 +491,16 @@ async fn busy_gate_waits_then_proceeds() {
     // A wins cpu; B parks in the gate behind it.
     let engine_h = Arc::clone(&engine);
     let graph_h = graph_a.clone();
-    let holder = tokio::spawn(async move {
-        engine_h
-            .run_graph(graph_h, None, None, None, None, None)
-            .await
-    });
+    let holder =
+        tokio::spawn(async move { engine_h.run_graph(graph_h, None, None, None, None).await });
     assert!(
         poll_lease_for(&db, &graph_a, "cpu").await,
         "holder must grab cpu first"
     );
     let engine_w = Arc::clone(&engine);
     let graph_w = graph_b.clone();
-    let waiter = tokio::spawn(async move {
-        engine_w
-            .run_graph(graph_w, None, None, None, None, None)
-            .await
-    });
+    let waiter =
+        tokio::spawn(async move { engine_w.run_graph(graph_w, None, None, None, None).await });
     assert!(
         poll_waiter_for(&db, &graph_b).await,
         "waiter must queue behind the holder"
@@ -627,22 +615,16 @@ async fn persistent_busy_is_node_fail() {
     // A wins cpu; B parks in the gate behind it.
     let engine_h = Arc::clone(&engine);
     let graph_h = graph_a.clone();
-    let holder = tokio::spawn(async move {
-        engine_h
-            .run_graph(graph_h, None, None, None, None, None)
-            .await
-    });
+    let holder =
+        tokio::spawn(async move { engine_h.run_graph(graph_h, None, None, None, None).await });
     assert!(
         poll_lease_for(&db, &graph_a, "cpu").await,
         "holder must grab cpu first"
     );
     let engine_w = Arc::clone(&engine);
     let graph_w = graph_b.clone();
-    let waiter = tokio::spawn(async move {
-        engine_w
-            .run_graph(graph_w, None, None, None, None, None)
-            .await
-    });
+    let waiter =
+        tokio::spawn(async move { engine_w.run_graph(graph_w, None, None, None, None).await });
     assert!(
         poll_waiter_for(&db, &graph_b).await,
         "waiter must queue behind the holder"
@@ -724,7 +706,7 @@ async fn settle_path_persistent_busy_routes_fail_edge() {
     let graph_run = graph_id.clone();
     let run = tokio::spawn(async move {
         engine_run
-            .run_graph(graph_run, None, None, None, None, None)
+            .run_graph(graph_run, None, None, None, None)
             .await
     });
     // Start the hold only once the worker row exists: everything before the

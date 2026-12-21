@@ -378,10 +378,10 @@ pub(crate) fn interactive_only_rejection(platform: &str) -> Option<String> {
 use crate::db::Database;
 
 /// Try to auto-detect the effective project_hash from session workdir,
-/// falling back to the caller-supplied value. A workdir inside a sandbox
-/// worktree maps to the project the sandbox was cut from, so knowledge
-/// produced inside a sandbox is attributed to (and read back from) that
-/// project — never from a hash of the ephemeral worktree path.
+/// falling back to the caller-supplied value. Sandbox mode is removed, so
+/// sessions always run in the project workdir itself and
+/// `map_workdir_out_of_sandbox` is the identity — knowledge is attributed
+/// to (and read back from) that project directly.
 pub(crate) fn resolve_effective_project_hash(
     db: &Database,
     provided: Option<&str>,

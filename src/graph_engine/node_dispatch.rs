@@ -164,35 +164,6 @@ impl GraphEngine {
     /// unwound out of `run_graph_dispatch`'s scope) — decision-4's broadened
     /// `run_was_terminated_out_of_band` check is what keeps a stale run's
     /// completion from reaching either of those paths in the first place.
-    /// CB42: tear down a sandboxed run's worktree/branch after its final
-    /// status is written. Only the completed path uses it — a failed graph
-    /// keeps its sandbox for the operator (see `fail_graph`). Takes
-    /// `Option`; `None` is a no-op. A teardown failure never changes the
-    /// graph's status — it is recorded on the sandbox row by
-    /// `teardown_sandbox_at_end`, never silent.
-    pub(crate) async fn teardown_sandbox_after_final_status(
-        &self,
-        sandbox: Option<Sandbox>,
-        reason: String,
-    ) {
-        let Some(sb) = sandbox else { return };
-        let row = match self.db.get_sandbox_run(&sb.id) {
-            Ok(Some(row)) => row,
-            Ok(None) => {
-                tracing::warn!(
-                    "Sandbox '{}' has no sandbox_runs row; leaving its worktree in place",
-                    sb.id
-                );
-                return;
-            }
-            Err(e) => {
-                tracing::warn!("Could not load sandbox run '{}': {e:#}", sb.id);
-                return;
-            }
-        };
-        crate::domain::sandbox::teardown_sandbox_at_end(&self.db, &row, &reason).await;
-    }
-
     pub(crate) async fn fail_graph(&self, graph_id: &str, failure: GraphFailure<'_>) -> Result<()> {
         if let Some(expected) = failure.dispatch_started_at {
             if self.dispatch_is_stale(graph_id, expected)? {
@@ -272,21 +243,6 @@ impl GraphEngine {
             &format!("Failed · {}", failure.spec_name.unwrap_or(failure.summary)),
             graph_id,
         );
-        // A failed graph never tears down its sandbox automatically,
-        // whatever its contents: the operator lands, continues or discards
-        // it explicitly. Mark the row `kept` (the worktree and branch stay
-        // in place) so a later `graph_control` resumes inside it.
-        if let Ok(Some(sb)) = self.db.get_active_sandbox_for_owner("graph", graph_id) {
-            let _ = self.db.update_sandbox_run_status(&sb.id, "kept");
-            let _ = self.db.set_sandbox_cleanup_error(
-                &sb.id,
-                &format!(
-                    "{}: failed: {}: kept for the operator",
-                    sb.worktree_path.display(),
-                    failure.summary
-                ),
-            );
-        }
         Ok(())
     }
 

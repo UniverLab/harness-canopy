@@ -131,7 +131,6 @@ impl GraphEngine {
         &self,
         ctx: &DispatchCtx<'_>,
         queue_id: Option<&str>,
-        sandbox: Option<Sandbox>,
         completed_specs: &[(String, String)],
         idle: bool,
         agent_ran: bool,
@@ -141,8 +140,7 @@ impl GraphEngine {
             .await?
         {
             // FR3: a pending bound spec is named in a `graph_failed` event;
-            // nothing in this dispatch reports completion. `fail_graph` already
-            // kept the sandbox, as it does for every failure.
+            // nothing in this dispatch reports completion.
             return Ok(());
         }
         self.db.update_graph_status(
@@ -209,8 +207,6 @@ impl GraphEngine {
             self.fire_completion_hook(ctx.lp, ctx.workdir, completed_specs)
                 .await;
         }
-        self.teardown_sandbox_after_final_status(sandbox, "completed".into())
-            .await;
         if let Some(trigger) = ctx.daemon_trigger {
             let _ = crate::graph_engine::graph_run_log::append_graph_run_block(
                 &self.db,

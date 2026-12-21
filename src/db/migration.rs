@@ -619,6 +619,18 @@ impl Database {
     /// nothing hashes to a worktree path any more, so every later startup
     /// is a no-op for already-migrated rows.
     pub(super) fn migrate_sandbox_intelligence_attribution(conn: &Connection) -> Result<()> {
+        // Sandbox mode is removed and `migrate_drop_sandbox_runs` drops the
+        // table: when it is already gone there is nothing to re-attribute.
+        let table_exists: bool = conn
+            .query_row(
+                "SELECT COUNT(*) FROM sqlite_master WHERE type = 'table' AND name = 'sandbox_runs'",
+                [],
+                |row| Ok(row.get::<_, i64>(0)? > 0),
+            )
+            .unwrap_or(false);
+        if !table_exists {
+            return Ok(());
+        }
         let runs: Vec<(String, String)> = {
             let mut stmt =
                 conn.prepare("SELECT worktree_path, original_workdir FROM sandbox_runs")?;

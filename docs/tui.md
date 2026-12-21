@@ -21,8 +21,8 @@ directory, falling back to the process's current directory:
 
 1. **Agent tab** — pick the harness (ordered deterministically by
    last-used, then 7-day launch count descending, then config order),
-   yolo toggle (preselected from last time when supported), and sandbox
-   toggle across one-line controls (`Harness → Yolo → Sandbox`), then
+   yolo toggle (preselected from last time when supported) across one-line
+   controls (`Harness → Yolo`), then
    pick the working directory in the browser below. Pressing `Enter`
    refreshes the resumable sessions for that harness *and* directory
    (up to 20 finished sessions newest first, deduplicated by harness
@@ -41,8 +41,8 @@ launches new immediately even when resumable sessions exist.
 
 `Shift+←`/`Shift+→` switches the `Agent`/`Terminal` tabs from any
 field, `Tab`/`Shift+Tab` and `↑`/`↓` move across Harness → Yolo →
-Sandbox → Directory (or Shell → Directory), `←`/`→` cycle the harness
-or shell and toggle the checkboxes (`Space` toggles Yolo/Sandbox), while
+Directory (or Shell → Directory), `←`/`→` cycle the harness
+or shell and toggle the checkbox (`Space` toggles Yolo), while
 `Space` or typing on Harness opens the filterable harness list (`↑`/`↓`
 moves, `Enter` confirms, `Esc` closes), and in the folder browser `↑`/`↓`
 scrolls, `→` enters, `←` ascends keeping the selection on the

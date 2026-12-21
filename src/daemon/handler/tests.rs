@@ -175,7 +175,14 @@ const EXPECTED_TOOL_NAMES: &[&str] = &[
 /// `session_open` row was re-pinned when it gained the optional
 /// `yolo`/`conversation_id` params and the description began documenting
 /// yolo mode and resume (description + schema changed). The `handoff_save`
-/// row was added for the model-invoked handoff tool (new tool + schema).
+/// row was added for the model-invoked handoff tool (new tool + schema). The
+/// `sandbox` row was re-pinned when sandbox mode was removed and every action
+/// began returning the global-instruction redirect (description changed),
+/// and re-pinned again when its param field docs began saying the params
+/// are ignored (schema changed, params unchanged). The
+/// `graph_control` row was re-pinned when the `sandbox` field docs on `run`
+/// began documenting the removal redirect (field docs are part of the input
+/// schema).
 const EXPECTED_TOOL_ROWS: &[&str] = &[
     "agent|d8f9c6d2e27d78721e0e68301793b430eb079a49d68e003c0a36062ade4326c2|381ef2db3d433b5fab56193a363b0299256d4428ec4456736a9455f74b75c4b1",
     "agent_edit|9f9d97739be8934e8023b86d6ed35d9acf9209d18d42a8cafd8ffc99154965cf|22538e67a66e525e8bcc4f9f593c1148ca7253585ca93538b386506a6b825a9c",
@@ -187,7 +194,7 @@ const EXPECTED_TOOL_ROWS: &[&str] = &[
     "get_tools|1e7a235797cc4043ef72fbe9821989c7fdf78c19dfb4afa2f97dec22b28ad2b9|8d1085667f9f7b280bc979a52911ce87934bee573c8dd9a35175afad22365c8f",
     "graph|4b00ac8bac7cbf5073c9c1ea15be786d96c3cc49cbb9d1ef0336601c25075159|551767d827611b5e6bda964db8194f0ebb45541bfbc820e85a58550d4a8f029b",
     "graph_complete_node|cd65852e0bb702902c8fc61858fb514f0f75d749de39d9014f2ae037d39a5a24|174f4383731a376d4ffd07080c26cbc61bd66839093939ea3f6defaebd64cd5e",
-    "graph_control|f647c8917c90702cc4ad5728bbecff75b5e3d9712bb9d1a83d61f6f0a9dda216|5abfcff4aaeec272c6757a7993583ceec3e566c32ceefe61eee436359ad7e5ea",
+    "graph_control|f647c8917c90702cc4ad5728bbecff75b5e3d9712bb9d1a83d61f6f0a9dda216|0b143c4bcd7d98a5d3b52913bd84c652a64df00e94f34f50d2c8970cd64083da",
     "graph_edge|dc837b1ca327d911a1f60b27d4546747dcb70411b35c7a51d4954256e73987de|726bec72fa10dbb9173f180202cec84965c94b85c54639f21fafa66457beef1f",
     "graph_edit|8249beac55595850ee6e3331bfe612da04fcd03e6b367a2e0606e3ce5d416ee9|f2a99ec0c3a5dd8a06c92abca2e4e12b9ae8c6a8915aaf5780c5a230c5022b2c",
     "graph_enqueue_idea|8f1ff729d67d55f72eb8c43568e8c24c46050d43ba3c708d202979c03f5b89b5|15f7f3dad7a0f557dc3220a530189eee81f3b48bf86dd3cd40889306593a89eb",
@@ -207,7 +214,7 @@ const EXPECTED_TOOL_ROWS: &[&str] = &[
     "queue|c9468c5708f09f8830ada49db64c145bc9dce653035ebc56499df454fc82143f|879766cedb6ac1c9f2f098c539930d11f89f69f1ae1da48c94f72707df77a83b",
     "rag|9e6c40757677f90c354176984896506760fe8b81b8102b4f277c9228e4add4a8|7c0d05f1bc861fb667ffe9e1ea64681d4495f39df2c1b25394fe258274f62feb",
     "remote|30f6fd1f975400d14ca995dc0ab29383e79d2a884962e52736b422e3422377c7|f32820d7b7420d7193e439eacea1678949d59473f423a4d049fb9994836b7ae4",
-    "sandbox|aebc31a471c120da0dc64bcb6b8787f6161a8d28bbe7b956deca5121033bba5a|de952aab196a619af091cf09d43a4d422839ba3050e71fa42d7b5b8ca6e1f7a5",
+    "sandbox|eb6c94f8e83c345599b5124c4d9428ff0ff5a9cc2f7942296c17357b97538733|99ae76fabfb1022adda912d12384d5323f469fe5ea2cdd4f4e622ed8fc0448df",
     "scheduled_prompts|886b65f70d55528f4541fd1389480f9684712fe552b28cadcc5f83375617d5e5|70356b2d804c2bbd08ba8fb1ad68d583cb6cb689369f3d25cae26cd38a90d725",
     "session_list|f983db33c96519c95584055f90c807dda350a17e9b12d402c0551590e772532b|adae59573f649012ccb3856be07ea7740581587cfeb6e9caba07ab66ca88ec84",
     "session_list_files|afa7444761fb7f5d92c453122768ae9de1b6dc1a7f925cec3621cf16d18b340a|695a0cd5630c395f2a30cb253d744d41ac3ac0088d6fcf049d5761efce710c0d",

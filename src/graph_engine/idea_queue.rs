@@ -46,7 +46,6 @@ impl GraphEngine {
         ctx: &DispatchCtx<'_>,
         graph_id: &str,
         idea: Option<String>,
-        sandbox: Option<Sandbox>,
         completed_specs: &mut Vec<(String, String)>,
     ) -> Result<()> {
         let mut idle = false;
@@ -69,7 +68,7 @@ impl GraphEngine {
         if drained.flow == DispatchFlow::Stop {
             return Ok(());
         }
-        self.finish_dispatch(ctx, None, sandbox, completed_specs, idle, agent_ran)
+        self.finish_dispatch(ctx, None, completed_specs, idle, agent_ran)
             .await?;
         self.relaunch_if_ideas_arrived(graph_id);
         Ok(())
@@ -325,10 +324,7 @@ impl GraphEngine {
         let engine = self.clone();
         let graph_id = graph_id.to_string();
         tokio::spawn(async move {
-            if let Err(error) = engine
-                .run_graph(graph_id, None, None, None, None, None)
-                .await
-            {
+            if let Err(error) = engine.run_graph(graph_id, None, None, None, None).await {
                 tracing::error!("Failed to relaunch idea queue drain: {error:#}");
             }
         });

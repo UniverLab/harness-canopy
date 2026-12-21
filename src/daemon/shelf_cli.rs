@@ -136,7 +136,7 @@ fn request_shelf(client: &HubClient, session_id: Option<&str>) -> Result<Vec<She
 }
 
 /// Session ids the shelf may have files for, read from the local database
-/// without touching it (the same read-only open `sandbox list` uses): every
+/// without touching it (a read-only open): every
 /// live session (a live session can gain a file mid-run) plus every session
 /// named in a shelf row — a finished session keeps its files for 7 days
 /// after it drops out of the live set, and its id survives in its rows.

@@ -214,7 +214,6 @@ impl TaskTriggerHandler {
             run.workdir.clone(),
             run.idea.clone(),
             None,
-            None,
         );
         let fired_at = Utc::now().to_rfc3339();
         self.db

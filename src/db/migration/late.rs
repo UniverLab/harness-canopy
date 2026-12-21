@@ -9,21 +9,6 @@ use crate::db::Database;
 // and is unchanged.
 
 impl Database {
-    /// CB42: add `sandbox_runs.cleanup_error` if missing.
-    pub(in crate::db) fn migrate_sandbox_cleanup_error_column(conn: &Connection) -> Result<()> {
-        // CB42: record cleanup failures on the sandbox run (req 6). A fresh DB
-        // gets the column above; an existing one is migrated idempotently here
-        // using the same pragma-guard pattern as every other ALTER in this file.
-        let has_cleanup_error: bool = conn.query_row(
-            "SELECT COUNT(*) FROM pragma_table_info('sandbox_runs') WHERE name = 'cleanup_error'",
-            [], |row| Ok(row.get::<_, i32>(0)? > 0)).unwrap_or(false);
-        if !has_cleanup_error {
-            conn.execute("ALTER TABLE sandbox_runs ADD COLUMN cleanup_error TEXT", [])
-                .map_err(|e| anyhow::anyhow!("Migration failed: {e}"))?;
-        }
-        Ok(())
-    }
-
     /// CM8: move `run:`/`sync:`/`launchpad:` rows out of `intelligence_nodes`.
     pub(in crate::db) fn migrate_operational_sessions_from_intelligence(
         conn: &Connection,

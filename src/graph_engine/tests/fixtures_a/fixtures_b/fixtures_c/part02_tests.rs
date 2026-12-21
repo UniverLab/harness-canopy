@@ -163,7 +163,7 @@ async fn designated_committer_that_commits_passes() {
     .unwrap();
 
     engine
-        .run_graph(graph_id.clone(), None, None, None, None, None)
+        .run_graph(graph_id.clone(), None, None, None, None)
         .await
         .unwrap();
 
@@ -229,7 +229,7 @@ async fn ensemble_member_commit_passes_when_ensemble_holds_commit_rights() {
 
     let _home = HomeGuard::set(fake_home.path());
     engine
-        .run_graph(graph_id.clone(), None, None, None, None, None)
+        .run_graph(graph_id.clone(), None, None, None, None)
         .await
         .unwrap();
     drop(_home);
@@ -299,7 +299,7 @@ async fn non_member_commit_flagged_when_only_an_ensemble_holds_commit_rights() {
     .unwrap();
 
     engine
-        .run_graph(graph_id.clone(), None, None, None, None, None)
+        .run_graph(graph_id.clone(), None, None, None, None)
         .await
         .unwrap();
 
@@ -362,7 +362,7 @@ async fn node_that_changes_files_without_committing_is_unaffected() {
     .unwrap();
 
     engine
-        .run_graph(graph_id.clone(), None, None, None, None, None)
+        .run_graph(graph_id.clone(), None, None, None, None)
         .await
         .unwrap();
 
@@ -386,7 +386,7 @@ async fn graph_designating_no_committer_keeps_todays_behavior() {
         .unwrap();
 
     engine
-        .run_graph(graph_id.clone(), None, None, None, None, None)
+        .run_graph(graph_id.clone(), None, None, None, None)
         .await
         .unwrap();
 
@@ -415,7 +415,7 @@ async fn commit_rights_enforcement_skips_non_git_workdirs() {
     .unwrap();
 
     engine
-        .run_graph(graph_id.clone(), None, None, None, None, None)
+        .run_graph(graph_id.clone(), None, None, None, None)
         .await
         .unwrap();
 
@@ -580,7 +580,7 @@ async fn committer_that_amends_previous_commit_fails_as_infrastructure() {
     .unwrap();
 
     engine
-        .run_graph(graph_id.clone(), None, None, None, None, None)
+        .run_graph(graph_id.clone(), None, None, None, None)
         .await
         .unwrap();
 
@@ -658,7 +658,7 @@ async fn committer_that_commits_normally_passes_and_records_committed_head() {
     .unwrap();
 
     engine
-        .run_graph(graph_id.clone(), None, None, None, None, None)
+        .run_graph(graph_id.clone(), None, None, None, None)
         .await
         .unwrap();
 
@@ -705,7 +705,7 @@ async fn ancestry_check_skipped_in_non_git_workdir() {
     .unwrap();
 
     engine
-        .run_graph(graph_id.clone(), None, None, None, None, None)
+        .run_graph(graph_id.clone(), None, None, None, None)
         .await
         .unwrap();
 
@@ -755,14 +755,7 @@ async fn graph_engine_resume_dispatch_reuses_persisted_spec_start_head_even_if_s
     .unwrap();
 
     engine
-        .run_graph_dispatch(
-            graph_id.clone(),
-            None,
-            None,
-            DispatchMode::resume(),
-            None,
-            None,
-        )
+        .run_graph_dispatch(graph_id.clone(), None, None, DispatchMode::resume(), None)
         .await
         .unwrap();
 
@@ -814,7 +807,7 @@ async fn graph_engine_fresh_relaunch_recaptures_even_when_spec_still_shows_runni
     // `run_graph` is the fresh-dispatch entry point (same one `graph_control`
     // uses) — no `is_resume` flag reaches it.
     engine
-        .run_graph(graph_id.clone(), None, None, None, None, None)
+        .run_graph(graph_id.clone(), None, None, None, None)
         .await
         .unwrap();
 
@@ -895,7 +888,7 @@ async fn graph_engine_check_retry_baseline_stays_frozen_across_reviewer_commits(
     .unwrap();
 
     engine
-        .run_graph(graph_id.clone(), None, None, None, None, None)
+        .run_graph(graph_id.clone(), None, None, None, None)
         .await
         .unwrap();
 
@@ -982,11 +975,8 @@ async fn cm15_node_redispatch_reads_config_from_db_not_launch_snapshot() {
     let engine = std::sync::Arc::new(engine);
     let engine2 = std::sync::Arc::clone(&engine);
     let graph_id2 = graph_id.clone();
-    let handle = tokio::spawn(async move {
-        engine2
-            .run_graph(graph_id2, None, None, None, None, None)
-            .await
-    });
+    let handle =
+        tokio::spawn(async move { engine2.run_graph(graph_id2, None, None, None, None).await });
 
     // Wait until node-a has completed exactly once, then rewrite its command —
     // this is the `graph_node` between two dispatches. Full-config replace,
@@ -1062,11 +1052,8 @@ async fn cm15_config_change_during_a_running_node_does_not_alter_that_run() {
     let engine = std::sync::Arc::new(engine);
     let engine2 = std::sync::Arc::clone(&engine);
     let graph_id2 = graph_id.clone();
-    let handle = tokio::spawn(async move {
-        engine2
-            .run_graph(graph_id2, None, None, None, None, None)
-            .await
-    });
+    let handle =
+        tokio::spawn(async move { engine2.run_graph(graph_id2, None, None, None, None).await });
 
     // Let the single dispatch get into `sleep 2`, then swap its command.
     tokio::time::sleep(std::time::Duration::from_millis(600)).await;
@@ -1155,7 +1142,7 @@ async fn graph_engine_regression_reviewer_commit_between_implement_and_check_use
     .unwrap();
 
     engine
-        .run_graph(graph_id.clone(), None, None, None, None, None)
+        .run_graph(graph_id.clone(), None, None, None, None)
         .await
         .unwrap();
 
@@ -1218,7 +1205,7 @@ async fn graph_engine_committed_check_passes_when_this_runs_committer_commits() 
     .unwrap();
 
     engine
-        .run_graph(graph_id.clone(), None, None, None, None, None)
+        .run_graph(graph_id.clone(), None, None, None, None)
         .await
         .unwrap();
 
@@ -1272,7 +1259,7 @@ async fn graph_engine_committed_check_fails_when_nothing_committed_and_tree_clea
     .unwrap();
 
     engine
-        .run_graph(graph_id.clone(), None, None, None, None, None)
+        .run_graph(graph_id.clone(), None, None, None, None)
         .await
         .unwrap();
 
@@ -1357,14 +1344,7 @@ async fn graph_engine_regression_concurrent_commit_from_outside_this_run_fails_c
 
     // A resumed dispatch — same path a daemon restart mid-run takes.
     engine
-        .run_graph_dispatch(
-            graph_id.clone(),
-            None,
-            None,
-            DispatchMode::resume(),
-            None,
-            None,
-        )
+        .run_graph_dispatch(graph_id.clone(), None, None, DispatchMode::resume(), None)
         .await
         .unwrap();
 

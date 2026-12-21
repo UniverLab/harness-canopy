@@ -101,7 +101,6 @@ async fn graph_engine_restart_recovery_runs_interrupted_queue_spec_first() {
             None,
             DispatchMode::resume(),
             None,
-            None,
         )
         .await
         .unwrap();
@@ -139,7 +138,6 @@ async fn failed_dirty_queue_spec_pauses_before_next_spec() {
             Some("queue-1".to_string()),
             None,
             DispatchMode::fresh(),
-            None,
             None,
         )
         .await
@@ -187,7 +185,6 @@ async fn dirty_queue_guard_allow_dirty_start_advances() {
             None,
             DispatchMode::fresh(),
             None,
-            None,
         )
         .await
         .unwrap();
@@ -210,7 +207,6 @@ async fn failed_clean_queue_spec_advances() {
             Some("queue-1".to_string()),
             None,
             DispatchMode::fresh(),
-            None,
             None,
         )
         .await
@@ -263,7 +259,6 @@ async fn directed_run_at_limit_resets_count_and_runs_first_node() {
                 spec_id: spec.id.clone(),
                 node_arg: "graph-check".to_string(),
             }),
-            None,
             None,
         )
         .await
@@ -505,7 +500,6 @@ async fn directed_queue_resume_resets_stray_running_member() {
                 node_arg: "check".to_string(),
             }),
             None,
-            None,
         )
         .await
         .unwrap();
@@ -629,7 +623,6 @@ async fn directed_queue_resume_reruns_failed_check_and_gates_reviewer_fail() {
                 spec_id: directed.id.clone(),
                 node_arg: "Check".to_string(),
             }),
-            None,
             None,
         )
         .await
@@ -764,7 +757,6 @@ async fn directed_queue_resume_reruns_failed_check_and_gates_reviewer_pass() {
                 spec_id: directed.id.clone(),
                 node_arg: "Check".to_string(),
             }),
-            None,
             None,
         )
         .await
@@ -920,14 +912,7 @@ async fn graph_engine_resume_redispatches_full_ensemble_after_interrupt() {
     // `is_resume: true`.
     let _home = HomeGuard::set(fake_home.path());
     engine
-        .run_graph_dispatch(
-            graph_id.clone(),
-            None,
-            None,
-            DispatchMode::resume(),
-            None,
-            None,
-        )
+        .run_graph_dispatch(graph_id.clone(), None, None, DispatchMode::resume(), None)
         .await
         .unwrap();
     drop(_home);
@@ -1042,14 +1027,7 @@ async fn graph_engine_run_workdir_override_is_used_as_check_node_cwd() {
     .unwrap();
 
     engine
-        .run_graph(
-            lp.id.clone(),
-            None,
-            Some(override_path.clone()),
-            None,
-            None,
-            None,
-        )
+        .run_graph(lp.id.clone(), None, Some(override_path.clone()), None, None)
         .await
         .unwrap();
 
@@ -1090,7 +1068,7 @@ async fn graph_engine_legacy_run_without_queue_id_only_touches_bound_specs() {
     .unwrap();
 
     engine
-        .run_graph(graph_id.clone(), None, None, None, None, None)
+        .run_graph(graph_id.clone(), None, None, None, None)
         .await
         .unwrap();
 
@@ -1140,7 +1118,6 @@ async fn graph_engine_queue_run_skips_already_completed_members() {
             None,
             None,
             None,
-            None,
         )
         .await
         .unwrap();
@@ -1184,7 +1161,6 @@ async fn graph_engine_queue_run_retains_context_on_genuine_completion_for_progre
         .run_graph(
             graph_id.clone(),
             Some("queue-1".to_string()),
-            None,
             None,
             None,
             None,
@@ -1237,7 +1213,6 @@ async fn graph_engine_queue_run_does_not_complete_graph_while_member_left_runnin
         .run_graph(
             graph_id.clone(),
             Some("queue-1".to_string()),
-            None,
             None,
             None,
             None,
@@ -1337,7 +1312,6 @@ async fn graph_engine_queue_run_settles_failed_when_member_failed() {
             None,
             None,
             None,
-            None,
         )
         .await
         .unwrap();
@@ -1425,7 +1399,6 @@ async fn guard_pause_stores_blocker_and_fires_on_blocked_once() {
             Some("queue-1".to_string()),
             None,
             DispatchMode::fresh(),
-            None,
             None,
         )
         .await
@@ -1602,7 +1575,6 @@ async fn retry_current_node_failed_graph_on_ensemble_member_retries_ensemble() {
                 node_arg: node.clone(),
             }),
             None,
-            None,
         )
         .await
         .unwrap();
@@ -1682,7 +1654,6 @@ async fn retry_current_node_failed_graph_on_ensemble_join_retries_ensemble() {
                 spec_id: spec.id.clone(),
                 node_arg: node.clone(),
             }),
-            None,
             None,
         )
         .await

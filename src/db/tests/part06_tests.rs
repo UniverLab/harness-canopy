@@ -441,8 +441,8 @@ fn cb43_rfc3339_usage_rows_with_unparseable_started_at_are_dropped() {
 }
 
 /// CB56 regression guard: every `CREATE INDEX` in the base schema batch
-/// (the first `execute_batch` call in `Database::init`, covering `agents`
-/// through `sandbox_runs`) must reference only columns that batch's own
+/// (the first `execute_batch` call in `Database::init`) must reference only
+/// columns that batch's own
 /// `CREATE TABLE` for that table declares. CB56 shipped because an index
 /// referenced a column added by a *later* migration — on a pre-existing
 /// database, `CREATE TABLE IF NOT EXISTS` is a no-op, so the column didn't
@@ -1158,6 +1158,21 @@ fn v3_close_schema_with_break_condition_migrates_loops_to_graphs() {
     assert_eq!(
         edge_condition, "error",
         "migrate_loop_to_graph_schema must rewrite 'break' to 'error'"
+    );
+
+    // Sandbox mode is removed: a pre-removal database still carrying the
+    // retired table (seeded above) must come back without it — see
+    // `migrate_drop_sandbox_runs`. Fails if the drop ever goes missing.
+    let sandbox_tables: i64 = conn
+        .query_row(
+            "SELECT COUNT(*) FROM sqlite_master WHERE type = 'table' AND name = 'sandbox_runs'",
+            [],
+            |row| row.get(0),
+        )
+        .expect("sqlite_master must be readable");
+    assert_eq!(
+        sandbox_tables, 0,
+        "retired sandbox_runs table must not survive migration"
     );
 
     drop(db);

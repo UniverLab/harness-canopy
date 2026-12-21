@@ -475,7 +475,6 @@ mod part03_tests;
 mod part05_tests;
 mod part06_tests;
 mod part07_tests;
-mod part08_tests;
 mod snapshot_query_tests;
 mod spec_intent_tests;
 mod spec_name_repair_tests;

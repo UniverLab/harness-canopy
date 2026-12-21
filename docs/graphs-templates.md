@@ -58,7 +58,7 @@ from the agent-prompt table above — a check command cannot use
 | Marker | Expands to | Quoting |
 |---|---|---|
 | `{{graph_name}}` | The graph's name | shell-quoted — safe for values with spaces or quotes |
-| `{{workdir}}` | The directory the command runs in (the graph's workdir, or the run's sandbox worktree / `workdir_override` when one applies) | shell-quoted |
+| `{{workdir}}` | The directory the command runs in (the graph's workdir, or the run's `workdir_override` when one applies) | shell-quoted |
 | `{{spec_id}}` | The spec's unique ID | shell-quoted |
 | `{{spec_name}}` | The spec's name (empty on an idea run) | shell-quoted |
 | `{{spec_start_head}}` | The git HEAD commit at the start of the spec run, empty when the workdir is not a Git repository or on a legacy run | raw — a hex SHA |

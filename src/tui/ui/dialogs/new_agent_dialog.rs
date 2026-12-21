@@ -48,22 +48,21 @@ struct FieldLayout {
     extra: usize,
     dir: usize,
     yolo: usize,
-    sandbox: usize,
 }
 
 impl FieldLayout {
     fn for_task(task_type: NewTaskType) -> Self {
         match task_type {
-            // Interactive (CT34: no Mode row): 0 Type · 1 Harness · 2 Yolo ·
-            // 3 Sandbox · 4 Dir (model/prompt are unused here).
+            // Interactive (CT34: no Mode row; sandbox mode is removed):
+            // 0 Type · 1 Harness · 2 Yolo · 3 Dir (model/prompt are
+            // unused here).
             NewTaskType::Interactive => Self {
                 cli: 1,
                 model: 3,
                 prompt: 4,
                 extra: 5,
-                dir: 4,
+                dir: 3,
                 yolo: 2,
-                sandbox: 3,
             },
             NewTaskType::Terminal => Self {
                 cli: 0,
@@ -72,7 +71,6 @@ impl FieldLayout {
                 extra: 5,
                 dir: TERMINAL_DIR_FIELD,
                 yolo: 4,
-                sandbox: 0,
             },
             NewTaskType::Background => Self {
                 cli: 2,
@@ -81,7 +79,6 @@ impl FieldLayout {
                 extra: 5,
                 dir: 6,
                 yolo: 4,
-                sandbox: 0,
             },
         }
     }
@@ -729,8 +726,7 @@ mod tests {
         let layout = FieldLayout::for_task(NewTaskType::Interactive);
         assert_eq!(layout.cli, 1);
         assert_eq!(layout.yolo, 2);
-        assert_eq!(layout.sandbox, 3);
-        assert_eq!(layout.dir, 4);
+        assert_eq!(layout.dir, 3);
     }
 
     #[test]

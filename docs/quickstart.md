@@ -52,7 +52,7 @@ working-directory picker, and keyboard/mouse flow across three modes
 (each preselected from last time):
 
 - **New agent** — a live PTY session with your chosen AI CLI: pick the
-  working directory, harness, and yolo/sandbox toggles.
+  working directory, harness, and the yolo toggle.
 - **Resume session** — pick the working directory and harness, then a
   session from the inline resumable list.
 - **Terminal** — a raw shell session with per-session history in the

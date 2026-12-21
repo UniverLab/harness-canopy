@@ -58,7 +58,7 @@ async fn graph_engine_spec_committed_head_scoped_per_spec_not_shared() {
     .unwrap();
 
     engine
-        .run_graph(graph_id.clone(), None, None, None, None, None)
+        .run_graph(graph_id.clone(), None, None, None, None)
         .await
         .unwrap();
 
@@ -116,14 +116,7 @@ async fn graph_engine_restart_mid_run_does_not_turn_committed_check_fail_into_pa
     .unwrap();
 
     engine
-        .run_graph_dispatch(
-            graph_id.clone(),
-            None,
-            None,
-            DispatchMode::resume(),
-            None,
-            None,
-        )
+        .run_graph_dispatch(graph_id.clone(), None, None, DispatchMode::resume(), None)
         .await
         .unwrap();
 
@@ -182,7 +175,7 @@ async fn graph_engine_completes_check_and_gate_spec() {
     .unwrap();
 
     engine
-        .run_graph(graph_id.clone(), None, None, None, None, None)
+        .run_graph(graph_id.clone(), None, None, None, None)
         .await
         .unwrap();
 
@@ -214,7 +207,7 @@ async fn graph_engine_fails_spec_when_check_fails_without_route() {
     .unwrap();
 
     engine
-        .run_graph(graph_id.clone(), None, None, None, None, None)
+        .run_graph(graph_id.clone(), None, None, None, None)
         .await
         .unwrap();
 
@@ -261,7 +254,7 @@ async fn activity_publishes_expected_sequence_for_passing_two_node_spec() {
     .unwrap();
 
     engine
-        .run_graph(graph_id.clone(), None, None, None, None, None)
+        .run_graph(graph_id.clone(), None, None, None, None)
         .await
         .unwrap();
 
@@ -333,7 +326,7 @@ async fn activity_spec_started_completed_carry_code_before_name() {
     .unwrap();
 
     engine
-        .run_graph(graph_id.clone(), None, None, None, None, None)
+        .run_graph(graph_id.clone(), None, None, None, None)
         .await
         .unwrap();
 
@@ -377,7 +370,7 @@ async fn activity_spec_failed_carries_code_before_name() {
     .unwrap();
 
     engine
-        .run_graph(graph_id.clone(), None, None, None, None, None)
+        .run_graph(graph_id.clone(), None, None, None, None)
         .await
         .unwrap();
 
@@ -409,7 +402,7 @@ async fn activity_publishes_check_failure_with_exit_code() {
     // No Fail edge: mirrors `graph_engine_fails_spec_when_check_fails_without_route`.
 
     engine
-        .run_graph(graph_id.clone(), None, None, None, None, None)
+        .run_graph(graph_id.clone(), None, None, None, None)
         .await
         .unwrap();
 
@@ -472,7 +465,7 @@ async fn activity_publishes_hook_failure_with_exit_code() {
     db.update_graph_hooks(&graph_id, &hooks).unwrap();
 
     engine
-        .run_graph(graph_id.clone(), None, None, None, None, None)
+        .run_graph(graph_id.clone(), None, None, None, None)
         .await
         .unwrap();
 
@@ -560,7 +553,7 @@ async fn graph_events_records_ordered_history_for_failing_spec() {
     db.update_graph_hooks(&graph_id, &hooks).unwrap();
 
     engine
-        .run_graph(graph_id.clone(), None, None, None, None, None)
+        .run_graph(graph_id.clone(), None, None, None, None)
         .await
         .unwrap();
 

@@ -436,7 +436,7 @@ impl App {
             workdir: Some(dialog.working_dir.clone()),
             kind: Some(kind.to_string()),
             yolo: dialog.yolo_mode,
-            sandbox: dialog.sandbox_mode,
+            sandbox: false,
         };
         if matches!(
             dialog.task_type,

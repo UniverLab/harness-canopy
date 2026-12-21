@@ -381,14 +381,7 @@ impl GraphEngine {
                 panic_at_dispatch: None,
             };
             if let Err(error) = engine
-                .run_graph(
-                    graph_id.clone(),
-                    queue_id,
-                    workdir_override,
-                    idea,
-                    None,
-                    None,
-                )
+                .run_graph(graph_id.clone(), queue_id, workdir_override, idea, None)
                 .await
             {
                 if error.downcast_ref::<EmptySpecSetError>().is_some() {

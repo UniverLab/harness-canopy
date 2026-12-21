@@ -61,7 +61,7 @@ impl GraphEngine {
             // `awaiting_approval` and notified the operator. Ending the
             // dispatch here — before `finish_dispatch` — is the clean
             // exit: no `Completed`/`Failed`/`Paused` transition, no
-            // sandbox teardown, no running task held.
+            // exit, no running task held.
             SpecExecutionOutcome::AwaitingApproval => Ok(SpecOutcomeAction::Pause),
             SpecExecutionOutcome::Blocked(blocker) => {
                 self.block_graph(
@@ -99,7 +99,6 @@ impl GraphEngine {
         workdir_override: Option<String>,
         mode: DispatchMode,
         idea: Option<String>,
-        sandbox: Option<Sandbox>,
     ) -> Result<()> {
         #[cfg(test)]
         if let Some(panic_at_dispatch) = self.panic_at_dispatch {
@@ -110,6 +109,11 @@ impl GraphEngine {
         let Some(lp) = self.db.get_graph(&graph_id)? else {
             bail!("Graph '{}' not found.", graph_id);
         };
+        // Sandbox mode is removed: the only surviving mechanism is the
+        // protocol injection into each harness global instruction file.
+        // Best-effort and idempotent — never fails the dispatch, never
+        // touches repos or worktrees.
+        Self::ensure_dispatch_global_protocol(&self.db, &graph_id);
         // FR1/FR2: a resume (or directed start) of an idea graph resumes the
         // idea it last ran with — before the emptiness guard below and before
         // the placeholder is (re)created, so both see the stored idea exactly
@@ -140,13 +144,8 @@ impl GraphEngine {
         self.db
             .set_graph_active_run_queue(&graph_id, queue_id.as_deref())?;
         self.persist_run_idea(&graph_id, idea.as_deref())?;
-        let workdir = self.resolve_and_persist_run_workdir(
-            &graph_id,
-            &lp,
-            workdir_override,
-            is_resume,
-            &sandbox,
-        )?;
+        let workdir =
+            self.resolve_and_persist_run_workdir(&graph_id, &lp, workdir_override, is_resume)?;
         self.announce_dispatch_start(&lp, &graph_id, queue_id.as_deref(), &workdir, is_resume)?;
         let mut completed_specs: Vec<(String, String)> = Vec::new();
         let ctx = DispatchCtx {
@@ -175,7 +174,7 @@ impl GraphEngine {
                 crate::graph_engine::spec_review::bail_if_unqueued_specs_unapproved(
                     &self.db, &graph_id,
                 )?;
-                self.run_unqueued_dispatch(&ctx, &graph_id, idea, sandbox, &mut completed_specs)
+                self.run_unqueued_dispatch(&ctx, &graph_id, idea, &mut completed_specs)
                     .await?;
                 return Ok(());
             }
@@ -189,15 +188,8 @@ impl GraphEngine {
         {
             return Ok(());
         }
-        self.finish_dispatch(
-            &ctx,
-            queue_id.as_deref(),
-            sandbox,
-            &completed_specs,
-            false,
-            false,
-        )
-        .await?;
+        self.finish_dispatch(&ctx, queue_id.as_deref(), &completed_specs, false, false)
+            .await?;
         Ok(())
     }
 
@@ -206,7 +198,6 @@ impl GraphEngine {
         ctx: &DispatchCtx<'_>,
         graph_id: &str,
         idea: Option<String>,
-        sandbox: Option<Sandbox>,
         completed_specs: &mut Vec<(String, String)>,
     ) -> Result<()> {
         // FR4: a resumed (or directed) run of an IDEA graph keeps the
@@ -224,7 +215,7 @@ impl GraphEngine {
         }
         if is_idea_queue_dispatch(self, graph_id, idea.as_deref())? {
             return self
-                .run_unqueued_idea_dispatch(ctx, graph_id, idea, sandbox, completed_specs)
+                .run_unqueued_idea_dispatch(ctx, graph_id, idea, completed_specs)
                 .await;
         }
         self.ensure_placeholder_spec(ctx, graph_id, idea).await?;
@@ -232,15 +223,8 @@ impl GraphEngine {
         if bound.flow == DispatchFlow::Stop {
             return Ok(());
         }
-        self.finish_dispatch(
-            ctx,
-            None,
-            sandbox,
-            completed_specs,
-            bound.idle,
-            bound.agent_ran,
-        )
-        .await
+        self.finish_dispatch(ctx, None, completed_specs, bound.idle, bound.agent_ran)
+            .await
     }
 
     pub(crate) fn announce_dispatch_start(
@@ -770,29 +754,5 @@ impl GraphEngine {
                 Ok(message)
             }
         }
-    }
-}
-
-impl GraphEngine {
-    /// Watch-fire start: like [`Self::start_background_with_trigger`] with a
-    /// watch trigger, plus the triggering path/event and the watch graph's
-    /// `trigger_prompt` as the run's idea (a spec-less graph cannot launch
-    /// on an empty idea). Migrated watch agents render `{{FILE_PATH}}` and
-    /// `{{EVENT_TYPE}}` and the watch block from this context. Lives here
-    /// rather than in `lifecycle.rs` so that file stays under the 800-line
-    /// gate.
-    pub fn start_background_watch_fire(
-        self: Arc<Self>,
-        graph_id: String,
-        idea: Option<String>,
-        file_path: String,
-        event_type: String,
-    ) {
-        let mut mode = DispatchMode::fresh().with_daemon_trigger(GraphRunTrigger::Watch);
-        mode.watch_fire = Some(WatchFireCtx {
-            file_path,
-            event_type,
-        });
-        self.spawn_dispatch(graph_id, None, None, idea, None, mode);
     }
 }

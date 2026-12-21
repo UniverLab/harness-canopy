@@ -200,9 +200,9 @@ impl TaskTriggerHandler {
                     .and_then(|agent_id| self.db.get_session_workdir(&agent_id).ok())
                     .flatten()
                     .map(|workdir| {
-                        // A sandboxed workdir maps to the original project, so
-                        // the node lands in the project the sandbox was cut
-                        // from instead of a hash of the worktree path.
+                        // Sandbox mode is removed: sessions run in the
+                        // project workdir itself, so the identity mapping
+                        // below keeps the node in that project.
                         let mapped = self
                             .db
                             .map_workdir_out_of_sandbox(&workdir)

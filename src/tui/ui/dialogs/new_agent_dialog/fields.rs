@@ -238,41 +238,6 @@ pub(super) fn append_yolo_section(
     push_spaced_row(lines, Line::from(spans));
 }
 
-pub(super) fn append_sandbox_section(
-    lines: &mut Vec<Line<'static>>,
-    dialog: &NewAgentDialog,
-    accent: Color,
-    sandbox_field: usize,
-    theme: &Theme,
-) {
-    if sandbox_field == 0 {
-        return;
-    }
-    let checkbox = if dialog.sandbox_mode { "◉" } else { "○" };
-    let checkbox_style = if dialog.field == sandbox_field {
-        focus_style(dialog.field, sandbox_field, accent)
-    } else if dialog.sandbox_mode {
-        Style::default()
-            .fg(Color::Cyan)
-            .add_modifier(Modifier::BOLD)
-    } else {
-        Style::default().fg(Color::White)
-    };
-
-    let mut spans = vec![
-        Span::styled("  Sandbox:  ", Style::default().fg(theme.dim_text)),
-        Span::styled(format!("{checkbox} Isolated worktree"), checkbox_style),
-    ];
-    if dialog.sandbox_mode {
-        spans.push(Span::styled(
-            "  no protocol file in repo",
-            Style::default().fg(Color::Cyan),
-        ));
-    }
-
-    push_spaced_row(lines, Line::from(spans));
-}
-
 /// Inputs for one directory section: the field index the `Dir:` row binds
 /// to, whether that row is hidden (the watch trigger hides it), the field
 /// index the browser rows bind to, and how many browser rows fit.

@@ -20,7 +20,6 @@ use crate::domain::graphs::{
     JoinOutputMode, JoinPolicy, ParallelBlock, RouterRoute, StructuredJoinConfig,
 };
 use crate::domain::models::Cli;
-use crate::domain::sandbox::Sandbox;
 use crate::domain::spec_type::{commit_message, SpecType};
 
 mod agent_exec;
@@ -41,6 +40,7 @@ mod dirty_commit;
 mod dispatch;
 mod dispatch_bound;
 mod dispatch_finish;
+mod dispatch_global;
 mod ensemble_attempt;
 mod ensemble_cascade;
 mod ensemble_exec;
@@ -366,7 +366,7 @@ pub(crate) enum SpecExecutionOutcome {
     /// it via `graph_control approve`/`reject`. The dispatch exits cleanly
     /// without finalizing the graph — `handle_spec_outcome` maps this to
     /// `SpecOutcomeAction::Pause` so no `Completed`/`Failed`/`Paused`
-    /// transition or sandbox teardown runs.
+    /// transition runs.
     AwaitingApproval,
 }
 

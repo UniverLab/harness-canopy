@@ -302,7 +302,7 @@ enum Commands {
         #[command(subcommand)]
         action: SubagentAction,
     },
-    /// List, land, or discard canopy sandbox worktrees left by sandboxed graph runs.
+    /// Sandbox mode is removed; this always fails with a redirect to the harness global instruction file.
     Sandbox {
         #[command(subcommand)]
         action: SandboxAction,

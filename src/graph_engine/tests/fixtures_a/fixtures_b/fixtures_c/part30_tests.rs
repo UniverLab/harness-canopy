@@ -281,11 +281,7 @@ async fn live_kind_and_crew_change_apply_at_next_dispatch() {
     let handle = tokio::spawn({
         let engine = std::sync::Arc::clone(&engine);
         let graph_id = graph_id.clone();
-        async move {
-            engine
-                .run_graph(graph_id, None, None, None, None, None)
-                .await
-        }
+        async move { engine.run_graph(graph_id, None, None, None, None).await }
     });
 
     // d1 (round-robin) is done; the gate sleeps through its failing run,
@@ -373,11 +369,7 @@ async fn in_flight_parallel_dispatch_keeps_its_kind() {
     let handle = tokio::spawn({
         let engine = std::sync::Arc::clone(&engine);
         let graph_id = graph_id.clone();
-        async move {
-            engine
-                .run_graph(graph_id, None, None, None, None, None)
-                .await
-        }
+        async move { engine.run_graph(graph_id, None, None, None, None).await }
     });
 
     // Both members are in flight; switch to cascade mid-dispatch.

@@ -56,7 +56,6 @@ async fn directed_queue_resume_runs_spec2_from_named_check_with_spec_id() {
                 node_arg: "check".to_string(),
             }),
             None,
-            None,
         )
         .await
         .unwrap();
@@ -153,7 +152,6 @@ async fn directed_queue_resume_runs_spec2_from_named_check_without_spec_id() {
                 node_arg: "check".to_string(),
             }),
             None,
-            None,
         )
         .await
         .unwrap();
@@ -239,7 +237,6 @@ async fn directed_queue_resume_runs_spec2_then_spec3_in_order() {
                 spec_id: s2.id.clone(),
                 node_arg: "check".to_string(),
             }),
-            None,
             None,
         )
         .await

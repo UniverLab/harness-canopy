@@ -37,7 +37,6 @@ pub mod quota_reset;
 pub mod registry_baseline;
 pub mod remote_config;
 pub mod roster;
-pub mod sandbox;
 pub mod settings;
 pub mod spec_review;
 pub mod spec_type;
