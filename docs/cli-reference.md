@@ -1243,7 +1243,11 @@ is on does not block writes to other settings. When the review is active, each
 spec carries `review_state` (`unreviewed`, `in_review`, `approved`,
 `rejected`, `review_error`) and `review_findings` (`[{severity, text}]`).
 The reviewer is a universal quality gate and reports only an approval verdict
-and findings. Only approved specs can run; value routers can read `spec_type`,
+and findings. It also contrasts each spec against the project's active
+`decision` nodes from Intelligence (superseded and deprecated ones excluded)
+and rejects a spec that contradicts one, citing its id and title in the
+finding; a spec that intends to change an earlier decision must say so
+explicitly instead of contradicting it silently. Only approved specs can run; value routers can read `spec_type`,
 `spec_scope` or `previous_output`. `spec_edit` `create` accepts an optional
 `queue_id`: while the review is active the spec is appended to that queue
 once its review turns `approved` (never on `rejected` or `review_error`),
