@@ -203,8 +203,8 @@ infra-retry budget)` — kept in one place, so the same "designer crew" or
 "implementer crew" is written once instead of copied into every graph. The
 tool is `crew` with actions `list`, `get`, `create` (`members`,
 `from_ensemble` or `includes`), `update`, `delete`, `model_set`, `model_list`,
-`model_delete` and `assignments`; the CLI mirrors them as
-`canopy crew list | show | create --from-ensemble | delete` and
+`model_delete`, `resolve` and `assignments`; the CLI mirrors them as
+`canopy crew list | show | create --from-ensemble | delete | resolve --consumer` and
 `canopy crew model set | list | delete` (member editing is MCP/TUI only).
 A named model entry (`model_set`) stores a `(platform, model)` pair once
 so crew members can reference it by `model_ref` instead of passing
