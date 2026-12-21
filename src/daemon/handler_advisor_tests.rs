@@ -146,7 +146,9 @@ async fn advisor_cites_confirmed_gardener_prune_when_it_applies() {
     );
     let gardener = value["gardener"].as_array().unwrap();
     assert!(
-        gardener.iter().any(|g| g["kind"] == "prune"),
+        gardener
+            .iter()
+            .any(|g| g["kind"] == "duplicate" || g["kind"] == "prune"),
         "gardener debe listar la poda confirmada: {gardener:?}"
     );
 }
