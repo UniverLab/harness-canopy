@@ -42,6 +42,17 @@ Canopy persists what agents learn, scoped to projects.
   dropped items are counted in `truncated`, and `hint` points to
   `intelligence_search` for full node bodies; `full` returns complete nodes.
 
+## Gardener — knowledge maintenance
+
+The gardener prunes duplicates, merges overlaps and repairs knowledge on
+the internal adversarial crew. Volume, not clock: a background pass fires
+when nodes created or changed since the last pass cross
+`gardener.threshold` (default 20) or when `gardener.interval_days`
+(default 7) pass without one, whichever comes first. Every pass only
+proposes; nothing is deleted without a recorded confirmation. See
+[Gardener](cli-reference.md#gardener) for `canopy gardener run` /
+`confirm` and the `gardener.*` settings.
+
 ## Project registry
 
 Canopy registers a project only explicitly: a `.canopy-project` marker file
