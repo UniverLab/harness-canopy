@@ -271,10 +271,13 @@ in this dialog.
   edges. `fail`/`error` edges and edges returning to an earlier rank are
   return edges: they render as dotted rails (`┄ return (focused)` in the
   legend) that share one lane per target and enter the target box through a
-  side arrow on its first body row instead of the top `▼`. Only the return
-  edges of the focused node — or of a return transition that is actively
-  firing — are drawn; the rest stay hidden at rest while their `↺` summaries
-  remain inside the node boxes. The labels of all
+  side arrow (`▶` or `◀`) on its first body row instead of the top `▼`,
+  choosing whichever side keeps clearance from neighboring boxes (preferring
+  two columns, falling back to one). Only return edges connected to the
+  focused node, the animated running node, or a failed/errored current node
+  while the graph is running are drawn, highlighted in the running accent
+  color; the rest stay hidden at rest so forward `▼` rails stay uncluttered,
+  while their `↺` summaries remain inside the target node boxes. The labels of all
   edges arriving at one target merge into a single grouped label — the
   distinct conditions in the order `error`, `fail`, route names
   alphabetically, `always`,
