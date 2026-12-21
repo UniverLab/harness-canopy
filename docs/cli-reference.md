@@ -306,6 +306,25 @@ Read-only inspection of registered agents, served from the local database
 | `canopy agent show <id>` | Show one agent's full stored definition, prompt last and untruncated |
 | `canopy agent show <id> --json` | Print the same definition as JSON (identical to the `agent` `get` action's output) |
 
+## Gardener
+
+Volume, not clock: the daemon counts knowledge nodes created or changed
+since the last pass and fires a background pass on the internal adversarial
+crew when the count crosses `gardener.threshold` (default 20) or when
+`gardener.interval_days` (default 7) pass without one, whichever comes
+first. Background passes only fire while the gardener is switched on and a
+crew or platform is configured (`gardener.crew` or `gardener.platform`); with
+neither set, knowledge is left untouched and only `canopy gardener run` acts.
+Every pass only proposes duplicate, merge and repair candidates into
+`gardener_proposals`; nothing is ever deleted without a recorded
+confirmation. Served from the local database — no daemon required.
+
+| Command | Description |
+|---|---|
+| `canopy gardener run` | Run one gardener pass now, regardless of the counters (refuses while `gardener.enabled` is false) |
+| `canopy gardener run --force` | Run one pass even while `gardener.enabled` is false |
+| `canopy gardener confirm <id>` | Record confirmation of one proposal, authorizing its prune, merge or repair |
+
 ## Missions
 
 Read-only listing of the 24 gamification missions (see [TUI](tui.md#gamification)),
@@ -1155,6 +1174,13 @@ it came from. **Apply** says when a change takes effect: `applied` (at once),
 | `spec_review.model` | empty | — | next run | Model the spec review uses; empty takes the platform-wide roster entry |
 | `spec_review.max_parallel` | 2 | 1–8 | next run | Spec reviews that may run at once |
 | `spec_review.timeout_seconds` | 300 | 30-1800 s | next run | Seconds a spec review run may take; bounds one review, not a probe |
+| `gardener.enabled` | `true` | bool | next run | Switch on the intelligence gardener; while on, a pass fires by volume or weekly floor |
+| `gardener.threshold` | 20 | 1–1000 | next run | Nodes created or changed since the last pass that trigger a gardener pass |
+| `gardener.interval_days` | 7 | 1–365 days | next run | Days without a pass after which the gardener fires anyway (the weekly floor) |
+| `gardener.crew` | empty | — | next run | Crew the gardener runs on; resolved per attempt with rotation on failures, takes precedence over `gardener.platform` |
+| `gardener.platform` | empty | — | next run | Platform the gardener runs on; must exist in the platform registry |
+| `gardener.model` | empty | — | next run | Model the gardener runs with; empty takes the platform-wide roster entry |
+| `gardener.timeout_seconds` | 300 | 30-1800 s | next run | Seconds a gardener pass may take; bounds one pass, not a probe |
 | `ensemble_concurrency_cap` | 4 | 1–64 | restart the daemon | Ensemble members that run at once across every graph |
 | `graphs.*` | see [Tuning the engine](graphs-operations.md#tuning-the-engine) | see there | see there | Graph engine retry budgets, ensemble member caps, check output, and the graph catalogue URL |
 | `clean.retention_days` | 7 | 1–3650 days | next run | Days kept before `canopy clean` removes sessions and files |

@@ -138,6 +138,72 @@ pub static REGISTRY: &[SettingDef] = &[
         wizard: false,
     },
     SettingDef {
+        key: "gardener.enabled",
+        kind: Kind::Bool,
+        default: DefaultValue::Literal("true"),
+        group: Group::RagIntelligence,
+        description: "Run the intelligence gardener; while on, a pass fires by volume or weekly floor.",
+        apply: Apply::NextRun,
+        wizard: false,
+    },
+    SettingDef {
+        key: "gardener.threshold",
+        kind: Kind::Int { min: 1, max: 1000 },
+        default: DefaultValue::Literal("20"),
+        group: Group::RagIntelligence,
+        description: "Nodes created or changed since the last pass that trigger a gardener pass.",
+        apply: Apply::NextRun,
+        wizard: false,
+    },
+    SettingDef {
+        key: "gardener.interval_days",
+        kind: Kind::Int { min: 1, max: 365 },
+        default: DefaultValue::Literal("7"),
+        group: Group::RagIntelligence,
+        description: "Days without a pass after which the gardener fires anyway (the weekly floor).",
+        apply: Apply::NextRun,
+        wizard: false,
+    },
+    SettingDef {
+        key: "gardener.crew",
+        kind: Kind::String,
+        default: DefaultValue::Literal("\"\""),
+        group: Group::RagIntelligence,
+        description: "Crew the gardener runs on; resolved per attempt with rotation on failures. Takes precedence over gardener.platform.",
+        apply: Apply::NextRun,
+        wizard: false,
+    },
+    SettingDef {
+        key: "gardener.platform",
+        kind: Kind::String,
+        default: DefaultValue::Literal("\"\""),
+        group: Group::RagIntelligence,
+        description: "Platform the gardener runs on; must exist in the platform registry.",
+        apply: Apply::NextRun,
+        wizard: false,
+    },
+    SettingDef {
+        key: "gardener.model",
+        kind: Kind::String,
+        default: DefaultValue::Literal("\"\""),
+        group: Group::RagIntelligence,
+        description: "Model the gardener runs with; empty uses the platform-wide roster entry.",
+        apply: Apply::NextRun,
+        wizard: false,
+    },
+    SettingDef {
+        key: "gardener.timeout_seconds",
+        kind: Kind::Int {
+            min: 30,
+            max: 1_800,
+        },
+        default: DefaultValue::Literal("300"),
+        group: Group::RagIntelligence,
+        description: "Seconds a gardener pass may take; bounds one pass, not a probe.",
+        apply: Apply::NextRun,
+        wizard: false,
+    },
+    SettingDef {
         key: "spec_review.timeout_seconds",
         kind: Kind::Int {
             min: 30,
@@ -669,7 +735,7 @@ mod tests {
 
     #[test]
     fn registry_has_one_entry_per_setting_and_they_are_unique() {
-        assert_eq!(REGISTRY.len(), 68);
+        assert_eq!(REGISTRY.len(), 75);
         for def in REGISTRY {
             assert_eq!(find(def.key).map(|d| d.key), Some(def.key));
         }

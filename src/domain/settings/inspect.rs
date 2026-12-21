@@ -258,6 +258,9 @@ pub fn diff_keys(before: &CanopyConfig, after: &CanopyConfig) -> Vec<String> {
 
 /// The typed field behind a registry key.
 pub fn config_value(config: &CanopyConfig, key: &str) -> Value {
+    if key.starts_with("gardener.") {
+        return gardener_value(&config.gardener, key);
+    }
     match key {
         "mcp_filesystem_root" => Value::from(config.mcp_filesystem_root.clone()),
         "temperature_unit" => Value::from(
@@ -414,6 +417,20 @@ fn rag_dirs_value(dirs: &[String]) -> Value {
         array.push(dir.clone());
     }
     Value::Array(array)
+}
+
+/// Rendered `[gardener]` value for `config list`, by registry key.
+fn gardener_value(gardener: &crate::domain::canopy_config::GardenerConfig, key: &str) -> Value {
+    match key {
+        "gardener.enabled" => Value::from(gardener.enabled),
+        "gardener.threshold" => Value::from(gardener.threshold as i64),
+        "gardener.interval_days" => Value::from(gardener.interval_days as i64),
+        "gardener.crew" => Value::from(gardener.crew.clone()),
+        "gardener.platform" => Value::from(gardener.platform.clone()),
+        "gardener.model" => Value::from(gardener.model.clone()),
+        "gardener.timeout_seconds" => Value::from(gardener.timeout_seconds as i64),
+        _ => Value::from(String::new()),
+    }
 }
 
 /// Rendered `[scheduler]` value for `config list`, by registry key.

@@ -20,6 +20,7 @@ pub(crate) mod crew_cli;
 pub(crate) mod daemon_start;
 pub(crate) mod db_recovery;
 pub(crate) mod doctor;
+pub(crate) mod gardener_cli;
 pub(crate) mod graph_cli;
 pub(crate) mod graph_compact;
 pub(crate) mod graph_install;

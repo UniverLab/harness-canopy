@@ -112,6 +112,7 @@ pub(super) async fn run_http_startup_reconciliations(
         Arc::clone(db),
         Arc::clone(&core.scheduled_prompt_notify),
     );
+    crate::graph_engine::gardener::start_gardener_worker(Arc::clone(db));
     // CT28: drop live-output chunks whose run is finished — leftovers from a
     // crash, since completion paths delete their own chunks.
     if let Err(e) = db.delete_graph_run_output_for_non_running() {

@@ -49,6 +49,9 @@ mod ensemble_member_settle;
 mod ensemble_parallel;
 mod ensemble_pause_stop;
 mod ensemble_random;
+pub mod gardener;
+#[cfg(test)]
+mod gardener_tests;
 mod gate_router;
 mod graph_run_log;
 mod hooks_fire;

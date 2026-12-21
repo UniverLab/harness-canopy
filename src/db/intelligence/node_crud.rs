@@ -31,7 +31,6 @@ impl Database {
             .clone()
             .unwrap_or_else(|| uuid::Uuid::new_v4().to_string());
         let now = Utc::now().timestamp();
-        let content_touched_at = Utc::now().timestamp_millis();
         let mut conn = self
             .conn
             .lock()
@@ -42,6 +41,24 @@ impl Database {
         // upsert back, so a failing edge can never leave an orphan node or a
         // partial edge list behind.
         let tx = conn.transaction()?;
+        // `content_touched_at` must be strictly increasing across writes:
+        // wall-clock millis granularity can be coarser than the gap between
+        // successive upserts (coarse kernel ticks), so two rapid writes can
+        // observe the same `timestamp_millis()` and the later touch would be
+        // invisible to `count_changed_since`. Clamp inside the transaction so
+        // the read and the write below are one atomic unit.
+        let content_touched_at: i64 = {
+            let now_millis = Utc::now().timestamp_millis();
+            let prev_max: Option<i64> = tx.query_row(
+                "SELECT MAX(content_touched_at) FROM intelligence_nodes",
+                [],
+                |row| row.get(0),
+            )?;
+            match prev_max {
+                Some(m) => now_millis.max(m.saturating_add(1)),
+                None => now_millis,
+            }
+        };
         // Resolve relation target prefixes INSIDE the transaction so the
         // existence check and the node/edge writes are one atomic unit: a
         // missing target fails here — before any row is written — and the `?`
@@ -97,6 +114,7 @@ impl Database {
 
         tx.commit()?;
         drop(conn);
+        crate::db::gardener_state::note_gardener_touch();
         let record = self
             .get_intelligence_node(&node_id)?
             .ok_or_else(|| anyhow!("Failed to load intelligence node '{node_id}'"))?;

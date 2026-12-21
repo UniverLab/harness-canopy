@@ -718,6 +718,7 @@ impl Database {
         Self::migrate_calendar_feeds(&conn)?;
         Self::migrate_graph_ideas_table(&conn)?;
         Self::migrate_handoffs_table(&conn)?;
+        Self::migrate_gardener_tables(&conn)?;
 
         Self::set_schema_version(&conn)?;
 
@@ -771,6 +772,7 @@ impl Database {
         Ok(workdir.to_string())
     }
 }
+pub mod gardener_state;
 pub mod scheduled_prompt_provenance;
 pub mod scheduled_prompts;
 pub mod scheduled_prompts_agent;
