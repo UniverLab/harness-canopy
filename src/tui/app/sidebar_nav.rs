@@ -274,10 +274,12 @@ impl App {
                     } else {
                         self.automation_kind = AutomationKind::Graph;
                         self.select_graph(&graph_ids[0]);
+                        self.ensure_automation_graph_selection_visible();
                     }
                 } else if !graph_ids.is_empty() {
                     self.automation_kind = AutomationKind::Graph;
                     self.select_graph(graph_ids.last().unwrap());
+                    self.ensure_automation_graph_selection_visible();
                 } else {
                     self.automation_kind = AutomationKind::Agent;
                     let prev = self.selected;

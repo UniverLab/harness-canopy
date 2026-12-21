@@ -525,6 +525,7 @@ impl App {
         }
         self.graph_sidebar_meta = graph_sidebar_meta;
         self.subagent_cards = subagent_runs;
+        self.clamp_automation_graphs_offset();
     }
 
     /// Swap the selected graph's detail — mirrors the selection, default-node

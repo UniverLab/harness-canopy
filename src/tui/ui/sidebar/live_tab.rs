@@ -268,6 +268,7 @@ pub(super) fn draw_automation_graphs_list(
 ) {
     let graphs = app.sidebar_graphs();
     if graphs.is_empty() {
+        app.automation_graphs_off = 0;
         frame.render_widget(
             Paragraph::new(Line::from(Span::styled(
                 "No graphs",

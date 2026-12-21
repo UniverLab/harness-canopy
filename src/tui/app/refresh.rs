@@ -392,6 +392,7 @@ impl App {
     }
 
     pub(crate) fn refresh_graphs_selection(&mut self) {
+        self.clamp_automation_graphs_offset();
         let visible = self.visible_graphs();
         if visible.is_empty() {
             self.selected_graph_id = None;

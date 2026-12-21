@@ -148,10 +148,12 @@ in this dialog.
 - **Scrolling sidebar lists** — on the **Live** tab, turning the mouse
   wheel over the **interactive**, **terminal**, or **groups** list scrolls
   only that section's view by 1 row per notch (3 rows with `Shift`), leaving
-  the current selection untouched. Overflowing lists show scroll indicators;
-  keyboard navigation still scrolls a section to keep the selected row in
-  view, and adding or closing a session clamps the offset to the remaining
-  rows.
+  the current selection untouched. On the **Automation** tab, turning the
+  mouse wheel over the **graphs** list scrolls it independently in the same
+  way (1 row per notch, 3 with `Shift`, leaving graph and agent selection
+  untouched). Overflowing lists show scroll indicators; keyboard navigation
+  still scrolls a section to keep the selected row in view, and adding or
+  removing items clamps the offset to the remaining rows.
 - **Renaming a session** — with a live session card focused on the **Live**
   tab, `r` opens a picker of unused names from Canopy's curated botanical
   and mycological pool. Type to filter, use `↑`/`↓` to select, press `Enter`

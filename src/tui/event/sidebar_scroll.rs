@@ -1,12 +1,12 @@
-//! Per-section wheel scrolling for the Live sidebar tab.
+//! Per-section wheel scrolling for the Live and Automation sidebar tabs.
 //!
 //! The Live tab renders two sub-lists (interactive sessions, terminal
-//! sessions) that used to share one `sidebar_scroll_offset`,
-//! so a wheel event over one section scrolled every section at once. Each
-//! section now owns its view offset: the draw path records the section's
-//! inner rect (the `prompt_raw_content_rect` pattern), the wheel handler
-//! hit-tests the pointer against those rects, and keyboard navigation keeps
-//! the selected row visible via `clamp_scroll`.
+//! sessions) and the Automation tab renders a Graphs sub-list; they used to
+//! share one `sidebar_scroll_offset`, so a wheel event over one section
+//! scrolled every section at once. Each section now owns its view offset: the
+//! draw path records the section's inner rect (the `prompt_raw_content_rect`
+//! pattern), the wheel handler hit-tests the pointer against those rects, and
+//! keyboard navigation keeps the selected row visible via `clamp_scroll`.
 
 use ratatui::crossterm::event::{KeyModifiers, MouseEvent};
 
@@ -81,10 +81,11 @@ fn scroll_automation_graphs(app: &mut App, dir: i32, shift: bool) {
         .len()
         .saturating_sub(automation_visible(app));
     let next = if dir < 0 {
-        app.automation_graphs_off.saturating_add(step).min(max)
+        app.automation_graphs_off.saturating_add(step)
     } else {
         app.automation_graphs_off.saturating_sub(step)
-    };
+    }
+    .min(max);
     app.automation_graphs_off = next;
 }
 

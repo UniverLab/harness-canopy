@@ -203,6 +203,9 @@ impl App {
     pub fn toggle_graph_archive_view(&mut self) {
         self.graph_view_archived = !self.graph_view_archived;
         let _ = self.refresh_graphs();
+        // The selection may now sit outside the wheel-scrolled window of the
+        // new list; slide the view back to it.
+        self.ensure_automation_graph_selection_visible();
     }
 
     pub fn delete_selected_knowledge(&mut self) -> Result<()> {

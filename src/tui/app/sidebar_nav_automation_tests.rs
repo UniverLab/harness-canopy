@@ -40,11 +40,10 @@ fn make_graph(id: &str, created_at: chrono::DateTime<chrono::Utc>) -> Graph {
     }
 }
 
-#[test]
-fn sidebar_nav_automation_down_keeps_selection_visible() {
+fn app_with_graphs(count: usize) -> (App, tempfile::TempDir) {
     let db = test_db();
     let base = chrono::Utc::now();
-    for i in 0..10 {
+    for i in 0..count {
         let g = make_graph(
             &format!("g-{i}"),
             base - chrono::Duration::minutes(i as i64),
@@ -60,10 +59,16 @@ fn sidebar_nav_automation_down_keeps_selection_visible() {
     .expect("create app");
     app.sidebar_layer = SidebarLayer::Automation;
     app.automation_kind = AutomationKind::Graph;
-    app.selected_graph_id = Some("g-0".to_string());
+    app.selected_graph_id = (count > 0).then(|| "g-0".to_string());
     // Inner height 7 shows 2 cards: ((7 - 3) / 4) + 1.
     app.automation_graphs_rect = Some(Rect::new(0, 1, 30, 7));
     app.automation_graphs_off = 0;
+    (app, data_dir)
+}
+
+#[test]
+fn sidebar_nav_automation_down_keeps_selection_visible() {
+    let (mut app, _dir) = app_with_graphs(10);
 
     app.navigate_automation(true);
     assert_eq!(app.selected_graph_id.as_deref(), Some("g-1"));
@@ -79,4 +84,62 @@ fn sidebar_nav_automation_down_keeps_selection_visible() {
     app.navigate_automation(true);
     assert_eq!(app.selected_graph_id.as_deref(), Some("g-3"));
     assert_eq!(app.automation_graphs_off, 2);
+}
+
+#[test]
+fn sidebar_nav_automation_up_and_enter_layer_keep_selection_visible() {
+    let (mut app, _dir) = app_with_graphs(10);
+    app.sidebar_layer = SidebarLayer::Knowledge;
+    app.automation_graphs_off = 5;
+
+    assert!(app.enter_layer(SidebarLayer::Automation, true));
+    assert_eq!(app.selected_graph_id.as_deref(), Some("g-0"));
+    assert_eq!(
+        app.automation_graphs_off, 0,
+        "entering Automation forward lands on g-0 and scrolls it into view"
+    );
+
+    app.sidebar_layer = SidebarLayer::Knowledge;
+    assert!(app.enter_layer(SidebarLayer::Automation, false));
+    assert_eq!(app.selected_graph_id.as_deref(), Some("g-9"));
+    assert_eq!(
+        app.automation_graphs_off, 8,
+        "entering Automation backward lands on g-9 and scrolls it into view"
+    );
+
+    app.navigate_automation(false);
+    assert_eq!(app.selected_graph_id.as_deref(), Some("g-8"));
+    assert_eq!(app.automation_graphs_off, 8);
+
+    app.navigate_automation(false);
+    assert_eq!(app.selected_graph_id.as_deref(), Some("g-7"));
+    assert_eq!(
+        app.automation_graphs_off, 7,
+        "moving up above the visible window slides the offset up"
+    );
+}
+
+#[test]
+fn refresh_graphs_clamps_automation_graphs_offset() {
+    let (mut app, _dir) = app_with_graphs(10);
+    app.automation_graphs_off = 8;
+
+    for i in 3..10 {
+        app.db
+            .delete_graph(&format!("g-{i}"))
+            .expect("delete graph");
+    }
+    app.refresh_graphs().expect("refresh graphs");
+    assert_eq!(
+        app.automation_graphs_off, 1,
+        "shrinking from 10 to 3 graphs with visible=2 clamps offset to 1"
+    );
+
+    for i in 0..3 {
+        app.db
+            .delete_graph(&format!("g-{i}"))
+            .expect("delete graph");
+    }
+    app.refresh_graphs().expect("refresh graphs");
+    assert_eq!(app.automation_graphs_off, 0);
 }
