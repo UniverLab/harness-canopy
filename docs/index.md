@@ -41,6 +41,7 @@ no external services, no cloud account.
 - [The TUI — Canopy Hub](tui.md) — the interactive terminal interface.
 - [Agents](agents.md) — interactive, background and terminal agents.
 - [Intelligence & Sync](intelligence-and-sync.md) — knowledge graph and multi-agent coordination.
+- [Global Harness PIL Snippet](global-harness-pil.md) — canonical protocol snippet and per-harness install locations.
 - [Graphs](graphs.md) — the DAG graph engine: overview and structure.
 - [Template Variables](graphs-templates.md) — placeholders in agent prompts and check commands.
 - [Ensembles](graphs-ensembles.md) — parallel, cascade, round-robin and random member groups, crews, availability.

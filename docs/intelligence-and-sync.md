@@ -44,10 +44,6 @@ Canopy persists what agents learn, scoped to projects.
   dropped items are counted in `truncated`, and `hint` points to
   `intelligence_search` for full node bodies; `full` returns complete nodes.
 
-A typical agent session starts with `intelligence_get_context` and ends
-with an `intelligence_upsert` of a session summary — so the next session
-starts smarter.
-
 ## Project registry
 
 Canopy registers a project only explicitly: a `.canopy-project` marker file
@@ -60,6 +56,7 @@ via project deletion / `canopy clean`, and `project` `remap` moves a project
 
 ## Sync — retired
 
+The live protocol lives only in your harness global file ([snippet](global-harness-pil.md)).
 The multi-agent sync protocol (mission declaration, workspace status,
 broadcast messaging, active context) is retired: the live broadcast channels
 and their MCP tools are gone, and `intelligence_get_context` no longer
