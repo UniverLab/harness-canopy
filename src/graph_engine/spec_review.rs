@@ -18,6 +18,7 @@ Review the spec below against its intent. Work in this order:
 (a) Check each functional requirement against the intent and name the first that contradicts or exceeds it. When the spec has no intent, the objective is the intent for this check.
 (b) Check that the spec decides everything and contains no "choose", "consider" or "if needed".
 (c) Check that no requirement asks the executor to measure, reproduce or report upstream.
+(d) Check the spec against the active project decisions listed below (if any) and reject any spec that contradicts one, citing its id and title in the finding text. A spec that explicitly proposes changing an earlier decision says so instead of contradicting it silently.
 
 Return exactly one JSON object and nothing else:
 {"verdict":"approved"|"rejected","findings":[{"severity":"high"|"medium"|"low","text":"..."}]}
@@ -126,7 +127,7 @@ pub(crate) async fn review_one(
     // specs and operator-approved specs are untouched.
     let _ = db.mark_spec_in_review_if_unreviewed(&spec.id)?;
     let cfg = current_config();
-    let prompt = build_prompt(&spec);
+    let prompt = build_prompt(&db, &spec);
     let session_id = spec.created_by_session.clone();
     let crew = cfg.spec_review.crew.trim().to_string();
     let mut last_err: Option<String> = None;
@@ -191,12 +192,56 @@ pub(crate) async fn review_one(
     Ok(())
 }
 
-fn build_prompt(spec: &crate::domain::graphs::GraphSpec) -> String {
+fn active_decisions(
+    db: &Database,
+    spec: &crate::domain::graphs::GraphSpec,
+) -> Vec<crate::db::intelligence::IntelligenceNodeRecord> {
+    let workdir: Option<String> = spec
+        .workdir
+        .clone()
+        .or_else(|| {
+            spec.graph_id.as_ref().and_then(|graph_id| {
+                db.get_graph(graph_id)
+                    .ok()
+                    .flatten()
+                    .map(|graph| graph.workdir)
+            })
+        })
+        .or_else(|| {
+            spec.created_by_session
+                .as_ref()
+                .and_then(|session| db.get_session_workdir(session).ok().flatten())
+        });
+    let Some(workdir) = workdir else {
+        return Vec::new();
+    };
+    let hash = crate::domain::project::workdir_hash(&workdir);
+    db.list_project_knowledge(&hash, Some("decision"), 20)
+        .unwrap_or_default()
+        .into_iter()
+        .filter(|node| node.status != "superseded" && node.status != "deprecated")
+        .collect()
+}
+
+fn build_prompt(db: &Database, spec: &crate::domain::graphs::GraphSpec) -> String {
     let intent = spec.intent.as_deref().unwrap_or("none");
     let objective = spec.description.as_deref().unwrap_or("");
+    let decisions = active_decisions(db, spec);
+    let decisions = if decisions.is_empty() {
+        "none".to_string()
+    } else {
+        decisions
+            .iter()
+            .map(|node| {
+                let body: String = node.body.chars().take(500).collect();
+                format!("- [{}] {}: {}", node.id, node.title, body)
+            })
+            .collect::<Vec<_>>()
+            .join("\n")
+    };
     format!(
-        "{SPEC_REVIEW_PROMPT}\n\nSpec name: {}\nIntent: {}\nObjective: {}\nRequirements: {}\n",
-        spec.name, intent, objective, objective
+        "{SPEC_REVIEW_PROMPT}\n\nSpec name: {}\nIntent: {}\nObjective: {}\nRequirements: {}\nActive project decisions:\n{}\n",
+        spec.name, intent, objective, objective, decisions
     )
 }
 
