@@ -180,6 +180,7 @@ impl App {
         } else {
             self.automation_kind = AutomationKind::Graph;
             self.select_graph(&graph_ids[pos - agent_indices.len()]);
+            self.ensure_automation_graph_selection_visible();
         }
     }
 
@@ -427,6 +428,7 @@ impl App {
             self.sidebar_scroll_offset = max_offset;
         }
         self.clamp_live_section_offsets();
+        self.clamp_automation_graphs_offset();
     }
 
     /// CT14 (selection bug): if `automation_kind` points at an empty sub-list

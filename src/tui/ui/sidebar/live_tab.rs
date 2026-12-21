@@ -1,5 +1,5 @@
 use super::*;
-use crate::tui::event::sidebar_scroll::Section;
+use crate::tui::event::sidebar_scroll::{card_visible_rows, Section};
 
 /// CT14 (C32 follow-on): the guaranteed floor must track the section holding
 /// the cursor, derived from where `selected` actually lives — not from the
@@ -278,27 +278,14 @@ pub(super) fn draw_automation_graphs_list(
         return;
     }
 
-    let selected_index = app
-        .selected_graph_id
-        .as_deref()
-        .and_then(|id| graphs.iter().position(|lp| lp.id == id));
-    let scroll = scroll_state(
-        graphs.len(),
-        selected_index,
-        // CT14 (FR5): visible-row count recomputed from the current height
-        // every frame — never remembered from when the list was last drawn.
-        ((area.height + 1) / 4).max(1) as usize,
-    );
-    let panel_focused = layer_focused(app, SidebarLayer::Automation)
-        && app.automation_kind == AutomationKind::Graph;
-    let mut y = area.y;
-    let row_h = 4u16;
-
+    let len = graphs.len();
+    let visible = card_visible_rows(area.height).max(1);
+    let start = app.automation_graphs_off.min(len.saturating_sub(visible));
     let graph_ids_and_meta: Vec<(String, Graph, GraphSidebarMeta)> = graphs
         .iter()
         .copied()
-        .skip(scroll.start)
-        .take(scroll.max_visible)
+        .skip(start)
+        .take(visible)
         .map(|lp| {
             let meta = app
                 .graph_sidebar_meta
@@ -308,6 +295,12 @@ pub(super) fn draw_automation_graphs_list(
             (lp.id.clone(), lp.clone(), meta)
         })
         .collect();
+    app.automation_graphs_rect = Some(area);
+    app.automation_graphs_off = start;
+    let panel_focused = layer_focused(app, SidebarLayer::Automation)
+        && app.automation_kind == AutomationKind::Graph;
+    let mut y = area.y;
+    let row_h = 4u16;
 
     for (id, lp, meta) in &graph_ids_and_meta {
         if y + 3 > area.y + area.height {
@@ -320,7 +313,7 @@ pub(super) fn draw_automation_graphs_list(
         y += row_h;
     }
 
-    draw_scroll_indicators(frame, area, scroll.has_up, scroll.has_down, theme);
+    draw_scroll_indicators(frame, area, start > 0, start + visible < len, theme);
 }
 
 pub(super) fn automation_border_style(app: &App, kind: AutomationKind, theme: &Theme) -> Style {

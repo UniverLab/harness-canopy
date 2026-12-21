@@ -39,10 +39,19 @@ pub(super) fn section_at(app: &App, col: u16, row: u16) -> Option<Section> {
     None
 }
 
-/// Wheel routing for the sidebar: a wheel over one of the Live tab's
-/// section rects scrolls that section's view; anywhere else in the sidebar
-/// keeps today's shared-offset behaviour. Always consumed.
+/// Wheel routing for the sidebar: a wheel over the Automation Graphs rect or
+/// one of the Live tab's section rects scrolls that section's view; anywhere
+/// else in the sidebar keeps today's shared-offset behaviour. Always consumed.
 pub(super) fn scroll_sidebar_wheel(app: &mut App, mouse: &MouseEvent, dir: i32) -> bool {
+    if app.sidebar_layer == SidebarLayer::Automation
+        && app
+            .automation_graphs_rect
+            .is_some_and(|rect| rect_contains_point(rect, mouse.column, mouse.row))
+    {
+        let shift = mouse.modifiers.contains(KeyModifiers::SHIFT);
+        scroll_automation_graphs(app, dir, shift);
+        return true;
+    }
     if app.sidebar_layer == SidebarLayer::Live {
         if let Some(sec) = section_at(app, mouse.column, mouse.row) {
             let shift = mouse.modifiers.contains(KeyModifiers::SHIFT);
@@ -52,6 +61,31 @@ pub(super) fn scroll_sidebar_wheel(app: &mut App, mouse: &MouseEvent, dir: i32) 
     }
     scroll_sidebar(app, dir);
     true
+}
+
+/// Visible rows of the Automation Graphs list, derived from its last recorded
+/// inner rect. Unrecorded reports 1 so clamping stays conservative.
+pub(crate) fn automation_visible(app: &App) -> usize {
+    let Some(rect) = app.automation_graphs_rect else {
+        return 1;
+    };
+    card_visible_rows(rect.height).max(1)
+}
+
+/// Wheel-scroll the Automation Graphs view by 1 row per notch (3 with Shift),
+/// clamped to `len - visible`. Never touches `selected_graph_id` or `selected`.
+fn scroll_automation_graphs(app: &mut App, dir: i32, shift: bool) {
+    let step: usize = if shift { 3 } else { 1 };
+    let max = app
+        .sidebar_graphs()
+        .len()
+        .saturating_sub(automation_visible(app));
+    let next = if dir < 0 {
+        app.automation_graphs_off.saturating_add(step).min(max)
+    } else {
+        app.automation_graphs_off.saturating_sub(step)
+    };
+    app.automation_graphs_off = next;
 }
 
 /// Wheel-scroll one section's view by 1 row per notch (3 with Shift),
@@ -145,6 +179,32 @@ impl App {
             section_visible(self, sec),
         );
         set_section_offset(self, sec, off);
+    }
+
+    /// Clamp the Automation Graphs offset to `len - visible` after the list
+    /// changed size or was resized.
+    pub(crate) fn clamp_automation_graphs_offset(&mut self) {
+        let max = self
+            .sidebar_graphs()
+            .len()
+            .saturating_sub(automation_visible(self));
+        self.automation_graphs_off = self.automation_graphs_off.min(max);
+    }
+
+    /// Slide the Automation Graphs view just enough to keep the selected graph
+    /// visible after keyboard navigation. No-op when no graph is selected.
+    pub(crate) fn ensure_automation_graph_selection_visible(&mut self) {
+        let Some(selected_id) = self.selected_graph_id.as_deref() else {
+            return;
+        };
+        let graphs = self.sidebar_graphs();
+        let Some(pos) = graphs.iter().position(|lp| lp.id == selected_id) else {
+            return;
+        };
+        let len = graphs.len();
+        let visible = automation_visible(self);
+        self.automation_graphs_off =
+            crate::tui::selection::clamp_scroll(pos, self.automation_graphs_off, len, visible);
     }
 }
 

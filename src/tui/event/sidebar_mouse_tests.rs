@@ -623,3 +623,177 @@ fn wheel_outside_section_rects_keeps_legacy_behavior() {
     assert_eq!(app.interactive_off, 0);
     assert_eq!(app.terminal_off, 0);
 }
+
+// ── Automation Graphs wheel scrolling & click alignment ────────────────────
+
+fn make_graph(id: &str, created_at: chrono::DateTime<chrono::Utc>) -> crate::domain::graphs::Graph {
+    crate::domain::graphs::Graph {
+        trigger_prompt: None,
+        archived: false,
+        paused_by_reconciliation: false,
+        allow_dirty_start: false,
+        infra_node_id: None,
+        id: id.to_string(),
+        name: format!("Graph {id}"),
+        description: None,
+        workdir: "/tmp".to_string(),
+        status: crate::domain::graphs::GraphStatus::Running,
+        trigger: None,
+        created_at,
+        started_at: None,
+        completed_at: None,
+        autorun_at: None,
+        auto_continue_at: None,
+        auto_continue_action: None,
+        active_run_queue_id: None,
+        hooks: std::collections::BTreeMap::new(),
+        require_spec_type: false,
+        spec_review_mode: Default::default(),
+        enabled: true,
+        enable_at: None,
+        expires_at: None,
+    }
+}
+
+/// Builds an App with `count` graphs ordered newest-first (`g-0` .. `g-{count-1}`).
+fn app_with_automation_graphs(count: usize) -> App {
+    let db = test_db();
+    let base = chrono::Utc::now();
+    for i in 0..count {
+        let g = make_graph(
+            &format!("g-{i}"),
+            base - chrono::Duration::minutes(i as i64),
+        );
+        db.insert_graph(&g).expect("insert graph");
+    }
+    let data_dir = tempdir().expect("create data dir");
+    let mut app = App::new(
+        Arc::clone(&db),
+        data_dir.path(),
+        &crate::domain::canopy_config::CanopyConfig::default(),
+    )
+    .expect("create app");
+    app.sidebar_visible = true;
+    app.sidebar_layer = crate::tui::app::SidebarLayer::Automation;
+    app.automation_kind = crate::tui::app::AutomationKind::Graph;
+    app.selected_graph_id = (count > 0).then(|| "g-0".to_string());
+    app.focus = Focus::Preview;
+    app
+}
+
+#[test]
+fn sidebar_scroll_automation_wheel_steps_1_and_3() {
+    let mut app = app_with_automation_graphs(10);
+    // Inner height 7 shows 2 cards: ((7 - 3) / 4) + 1.
+    app.automation_graphs_rect = Some(Rect::new(0, 10, 30, 7));
+    let selected_id = app.selected_graph_id.clone();
+    let selected_idx = app.selected;
+
+    assert!(handle_sidebar_mouse(
+        &mut app,
+        &wheel_at(5, 11, true, false)
+    ));
+    assert_eq!(app.automation_graphs_off, 1);
+
+    assert!(handle_sidebar_mouse(&mut app, &wheel_at(5, 11, true, true)));
+    assert_eq!(app.automation_graphs_off, 4);
+
+    // Wheel down clamps at len - visible = 10 - 2 = 8.
+    for _ in 0..10 {
+        assert!(handle_sidebar_mouse(
+            &mut app,
+            &wheel_at(5, 11, true, false)
+        ));
+    }
+    assert_eq!(app.automation_graphs_off, 8);
+
+    assert!(handle_sidebar_mouse(
+        &mut app,
+        &wheel_at(5, 11, false, false)
+    ));
+    assert_eq!(app.automation_graphs_off, 7);
+
+    // Wheel up clamps at 0.
+    for _ in 0..10 {
+        assert!(handle_sidebar_mouse(
+            &mut app,
+            &wheel_at(5, 11, false, true)
+        ));
+    }
+    assert_eq!(app.automation_graphs_off, 0);
+
+    assert_eq!(
+        app.selected_graph_id, selected_id,
+        "wheel must not move graph cursor"
+    );
+    assert_eq!(
+        app.selected, selected_idx,
+        "wheel must not move agent cursor"
+    );
+    assert_eq!(app.sidebar_scroll_offset, 0);
+}
+
+#[test]
+fn sidebar_scroll_live_sections_unaffected() {
+    let mut app = app_with_live_sessions(12);
+    let base = chrono::Utc::now();
+    for i in 0..6 {
+        let g = make_graph(
+            &format!("g-{i}"),
+            base - chrono::Duration::minutes(i as i64),
+        );
+        app.db.insert_graph(&g).expect("insert graph");
+    }
+    app.refresh_graphs().expect("refresh graphs");
+    app.sidebar_layer = crate::tui::app::SidebarLayer::Live;
+    app.interactive_rect = Some(Rect::new(0, 1, 30, 19));
+    app.terminal_rect = Some(Rect::new(0, 22, 30, 7));
+    // Overlapping rect on Automation must not intercept Live tab wheel events.
+    app.automation_graphs_rect = Some(Rect::new(0, 1, 30, 19));
+
+    assert!(handle_sidebar_mouse(&mut app, &wheel_at(5, 5, true, false)));
+    assert_eq!(app.interactive_off, 1);
+    assert_eq!(app.automation_graphs_off, 0);
+
+    assert!(handle_sidebar_mouse(&mut app, &wheel_at(5, 5, true, true)));
+    assert_eq!(app.interactive_off, 4);
+    assert_eq!(app.automation_graphs_off, 0);
+
+    kill_all_sessions(&mut app);
+}
+
+#[test]
+fn sidebar_mouse_automation_click_after_scroll_selects_exact_graph() {
+    use ratatui::backend::TestBackend;
+    use ratatui::Terminal;
+
+    let mut app = app_with_automation_graphs(12);
+    app.automation_graphs_off = 3;
+
+    let backend = TestBackend::new(120, 30);
+    let mut terminal = Terminal::new(backend).expect("terminal");
+    terminal
+        .draw(|frame| crate::tui::ui::draw(frame, &mut app))
+        .expect("draw");
+
+    let rect = app
+        .automation_graphs_rect
+        .expect("draw must record automation_graphs_rect");
+    assert_eq!(
+        app.automation_graphs_off, 3,
+        "test viewport must fit off=3 without clamping"
+    );
+
+    let click = MouseEvent {
+        kind: MouseEventKind::Down(MouseButton::Left),
+        column: rect.x + 1,
+        row: rect.y,
+        modifiers: KeyModifiers::NONE,
+    };
+    assert!(handle_sidebar_mouse(&mut app, &click));
+    assert_eq!(
+        app.selected_graph_id.as_deref(),
+        Some("g-3"),
+        "clicking row 0 while scrolled to offset 3 must select g-3"
+    );
+}

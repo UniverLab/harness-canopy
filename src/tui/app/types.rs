@@ -237,6 +237,10 @@ pub struct App {
     /// of `selected` — the wheel moves the view, never the cursor.
     pub(crate) interactive_off: usize,
     pub(crate) terminal_off: usize,
+    /// Inner list rect of the Automation tab's Graphs section, from the last frame.
+    pub(crate) automation_graphs_rect: Option<ratatui::layout::Rect>,
+    /// Manual wheel-scroll offset (graph rows) for the Automation Graphs list.
+    pub(crate) automation_graphs_off: usize,
     pub(crate) projects: Vec<Project>,
     pub(crate) selected_project: usize,
     pub(crate) agent_section_focus: AgentSectionFocus,

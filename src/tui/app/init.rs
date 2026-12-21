@@ -62,6 +62,8 @@ macro_rules! app_new_fields {
             terminal_rect: None,
             interactive_off: 0,
             terminal_off: 0,
+            automation_graphs_rect: None,
+            automation_graphs_off: 0,
             projects: Vec::new(),
             selected_project: 0,
             agent_section_focus: AgentSectionFocus::Interactive,
