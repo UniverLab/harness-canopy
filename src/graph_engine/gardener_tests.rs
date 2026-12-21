@@ -6,9 +6,12 @@ use std::future::Future;
 use std::pin::Pin;
 use std::sync::{Arc, Mutex};
 
-use super::gardener::{find_proposals, run_pass, should_pass, GardenerRunner, PassReport};
+use super::gardener::{
+    find_proposals, next_pair, run_pass, should_pass, GardenerRunner, PassReport,
+};
 use crate::db::Database;
 use crate::domain::canopy_config::GardenerConfig;
+use crate::domain::crews::{CrewMember, CrewOverride};
 
 fn test_cfg(threshold: u32, interval_days: u64) -> GardenerConfig {
     GardenerConfig {
@@ -19,6 +22,7 @@ fn test_cfg(threshold: u32, interval_days: u64) -> GardenerConfig {
         platform: String::new(),
         model: String::new(),
         timeout_seconds: 300,
+        crew_override: Default::default(),
     }
 }
 
@@ -173,6 +177,52 @@ async fn crew_runner_sees_the_pass_summary() {
     assert_eq!(
         report.crew_output.unwrap(),
         format!("STUB-REVIEW:{}", calls[0].2)
+    );
+}
+
+/// The gardener consumer's override reaches the pair: a model swap on the
+/// base crew changes what the pass runs with, without copying the crew.
+#[test]
+fn crew_override_model_swap_reaches_next_pair() {
+    let db = test_db();
+    db.crew_create(
+        "gardeners",
+        None,
+        &[CrewMember {
+            position: 0,
+            platform: "gp".to_string(),
+            model: Some("weak".to_string()),
+            model_ref: None,
+            timeout_minutes: None,
+            infra_retry_limit: None,
+            infra_crash_max_seconds: None,
+            infra_backoff_seconds: None,
+        }],
+        &[],
+    )
+    .unwrap();
+    let mut gardener = test_cfg(20, 7);
+    gardener.crew = "gardeners".to_string();
+    gardener.crew_override = CrewOverride {
+        model: "strong".to_string(),
+        ..CrewOverride::default()
+    };
+    let mut cfg = crate::domain::canopy_config::CanopyConfig {
+        gardener,
+        ..Default::default()
+    };
+    let pair = next_pair(&db, &cfg, "gardeners", &mut None).unwrap();
+    assert_eq!(
+        pair,
+        Some(("gp".to_string(), "strong".to_string())),
+        "the override model replaces the base model"
+    );
+    cfg.gardener.crew_override = CrewOverride::default();
+    let pair = next_pair(&db, &cfg, "gardeners", &mut None).unwrap();
+    assert_eq!(
+        pair,
+        Some(("gp".to_string(), "weak".to_string())),
+        "an empty override keeps the base pair"
     );
 }
 

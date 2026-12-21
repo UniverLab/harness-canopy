@@ -5,6 +5,7 @@
 
 use serde::{Deserialize, Serialize};
 
+use crate::domain::crews::CrewOverride;
 use crate::domain::settings;
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
@@ -23,6 +24,10 @@ pub struct GardenerConfig {
     pub model: String,
     #[serde(default = "default_gardener_timeout_seconds")]
     pub timeout_seconds: u64,
+    /// Partial specialization of the gardener crew: model swap, added
+    /// members and timeout tweaks without copying the crew. Empty = base.
+    #[serde(default)]
+    pub crew_override: CrewOverride,
 }
 
 impl GardenerConfig {
@@ -44,6 +49,7 @@ impl Default for GardenerConfig {
             platform: default_gardener_platform(),
             model: default_gardener_model(),
             timeout_seconds: default_gardener_timeout_seconds(),
+            crew_override: CrewOverride::default(),
         }
     }
 }

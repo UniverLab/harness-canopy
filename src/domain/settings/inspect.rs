@@ -8,7 +8,7 @@ use std::path::Path;
 use serde::{Serialize, Serializer};
 use toml_edit::{DocumentMut, Item, Value};
 
-use super::{Apply, Source, REGISTRY};
+use super::{Apply, Source};
 use crate::domain::canopy_config::{CanopyConfig, TemperatureUnit};
 
 /// The status of one setting.
@@ -97,7 +97,7 @@ pub fn list_with_env(
     let doc: Option<DocumentMut> = text.parse().ok();
 
     let mut rows: Vec<Row> = Vec::new();
-    for def in REGISTRY {
+    for def in super::all_settings() {
         if let Some(filter) = group {
             if def.group.label() != filter {
                 continue;
@@ -209,7 +209,7 @@ pub fn effective_after_hand_edit(
     };
 
     let mut problems = Vec::new();
-    for def in REGISTRY {
+    for def in super::all_settings() {
         let Some(raw) = super::writer::read_dotted(&doc, def.key) else {
             continue;
         };
@@ -247,8 +247,7 @@ pub fn effective_after_hand_edit(
 
 /// Registry keys whose effective value differs between two configs.
 pub fn diff_keys(before: &CanopyConfig, after: &CanopyConfig) -> Vec<String> {
-    REGISTRY
-        .iter()
+    super::all_settings()
         .filter(|def| {
             config_value(before, def.key).to_string() != config_value(after, def.key).to_string()
         })
@@ -261,15 +260,12 @@ pub fn config_value(config: &CanopyConfig, key: &str) -> Value {
     if key.starts_with("gardener.") {
         return gardener_value(&config.gardener, key);
     }
+    if let Some(value) = spec_review_override_value(&config.spec_review.crew_override, key) {
+        return value;
+    }
     match key {
         "mcp_filesystem_root" => Value::from(config.mcp_filesystem_root.clone()),
-        "temperature_unit" => Value::from(
-            match config.temperature_unit {
-                TemperatureUnit::Celsius => "celsius",
-                TemperatureUnit::Fahrenheit => "fahrenheit",
-            }
-            .to_string(),
-        ),
+        "temperature_unit" => temperature_unit_value(&config.temperature_unit),
         "embeddings_model" => Value::from(config.embeddings_model.clone()),
         // Through its own shortest round-trip form: `as f64` would widen the
         // f32 bits (0.42 → 0.41999998688697815), and the wizard writes this
@@ -420,6 +416,38 @@ fn rag_dirs_value(dirs: &[String]) -> Value {
 }
 
 /// Rendered `[gardener]` value for `config list`, by registry key.
+/// The TUI temperature unit as its config string.
+fn temperature_unit_value(unit: &TemperatureUnit) -> Value {
+    Value::from(
+        match unit {
+            TemperatureUnit::Celsius => "celsius",
+            TemperatureUnit::Fahrenheit => "fahrenheit",
+        }
+        .to_string(),
+    )
+}
+
+/// The `spec_review.crew_override.*` leaves behind the registry's dotted
+/// keys. `None` for any other key.
+fn spec_review_override_value(ov: &crate::domain::crews::CrewOverride, key: &str) -> Option<Value> {
+    match key {
+        "spec_review.crew_override.model" => Some(Value::from(ov.model.clone())),
+        "spec_review.crew_override.timeout_minutes" => {
+            Some(Value::from(ov.timeout_minutes.unwrap_or(0)))
+        }
+        "spec_review.crew_override.infra_retry_limit" => {
+            Some(Value::from(ov.infra_retry_limit.unwrap_or(0)))
+        }
+        "spec_review.crew_override.infra_crash_max_seconds" => {
+            Some(Value::from(ov.infra_crash_max_seconds.unwrap_or(0)))
+        }
+        "spec_review.crew_override.infra_backoff_seconds" => {
+            Some(Value::from(ov.infra_backoff_seconds.unwrap_or(0)))
+        }
+        _ => None,
+    }
+}
+
 fn gardener_value(gardener: &crate::domain::canopy_config::GardenerConfig, key: &str) -> Value {
     match key {
         "gardener.enabled" => Value::from(gardener.enabled),
@@ -429,6 +457,19 @@ fn gardener_value(gardener: &crate::domain::canopy_config::GardenerConfig, key: 
         "gardener.platform" => Value::from(gardener.platform.clone()),
         "gardener.model" => Value::from(gardener.model.clone()),
         "gardener.timeout_seconds" => Value::from(gardener.timeout_seconds as i64),
+        "gardener.crew_override.model" => Value::from(gardener.crew_override.model.clone()),
+        "gardener.crew_override.timeout_minutes" => {
+            Value::from(gardener.crew_override.timeout_minutes.unwrap_or(0))
+        }
+        "gardener.crew_override.infra_retry_limit" => {
+            Value::from(gardener.crew_override.infra_retry_limit.unwrap_or(0))
+        }
+        "gardener.crew_override.infra_crash_max_seconds" => {
+            Value::from(gardener.crew_override.infra_crash_max_seconds.unwrap_or(0))
+        }
+        "gardener.crew_override.infra_backoff_seconds" => {
+            Value::from(gardener.crew_override.infra_backoff_seconds.unwrap_or(0))
+        }
         _ => Value::from(String::new()),
     }
 }

@@ -928,6 +928,64 @@ async fn crew_reviewer_rotates_across_members_on_failure() {
     );
 }
 
+/// The review consumer's override reaches the runner: a model swap on the
+/// base crew changes the pair the review runs with, without copying the
+/// crew.
+#[tokio::test]
+async fn crew_override_model_swap_reaches_the_runner() {
+    let home = tempfile::tempdir().unwrap();
+    let _home = HomeGuard::set(home.path());
+    let dir = home.path().join(".canopy");
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(
+        dir.join("config.toml"),
+        "[spec_review]\nenabled = true\ncrew = \"team\"\nmax_parallel = 1\n\
+         [spec_review.crew_override]\nmodel = \"strong\"\n",
+    )
+    .unwrap();
+    let (_dir, db) = test_db();
+    db.crew_create(
+        "team",
+        None,
+        &[CrewMember {
+            position: 0,
+            platform: "pa".to_string(),
+            model: Some("weak".to_string()),
+            model_ref: None,
+            timeout_minutes: None,
+            infra_retry_limit: None,
+            infra_crash_max_seconds: None,
+            infra_backoff_seconds: None,
+        }],
+        &[],
+    )
+    .unwrap();
+    db.insert_graph_spec(&make_spec("s1", "a", Some("i")))
+        .unwrap();
+    let seen = Arc::new(std::sync::Mutex::new(Vec::new()));
+    let seen2 = Arc::clone(&seen);
+    spec_review::set_review_runner_for_tests(Arc::new(move |platform, model, _prompt| {
+        let seen = seen2.clone();
+        Box::pin(async move {
+            seen.lock().unwrap().push((platform.clone(), model.clone()));
+            Ok(r#"{"verdict":"approved","findings":[]}"#.to_string())
+        })
+    }));
+    let spec = db.get_graph_spec("s1").unwrap().unwrap();
+    spec_review::review_one(Arc::clone(&db), spec)
+        .await
+        .unwrap();
+    spec_review::clear_review_runner_for_tests();
+    assert_eq!(
+        *seen.lock().unwrap(),
+        vec![("pa".to_string(), "strong".to_string())]
+    );
+    assert_eq!(
+        db.get_graph_spec("s1").unwrap().unwrap().review_state,
+        SpecReviewState::Approved
+    );
+}
+
 /// A missing crew cannot resolve a pair: the spec lands in `review_error`
 /// naming the crew instead of hanging.
 #[tokio::test]

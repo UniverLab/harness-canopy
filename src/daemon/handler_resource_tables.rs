@@ -60,6 +60,11 @@ pub(crate) static CREW: ToolSpec = ToolSpec {
             optional: &[],
         },
         ActionSpec {
+            name: "resolve",
+            required: &["consumer"],
+            optional: &[],
+        },
+        ActionSpec {
             name: "model_set",
             required: &["name", "platform"],
             optional: &["model"],

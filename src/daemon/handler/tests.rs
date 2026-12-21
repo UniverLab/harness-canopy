@@ -182,7 +182,11 @@ const EXPECTED_TOOL_NAMES: &[&str] = &[
 /// are ignored (schema changed, params unchanged). The
 /// `graph_control` row was re-pinned when the `sandbox` field docs on `run`
 /// began documenting the removal redirect (field docs are part of the input
-/// schema).
+/// schema). The `crew` row was re-pinned when it gained the `resolve`
+/// action showing one consumer's effective crew with `base`/`override`/
+/// `default` provenance (description + action specs changed). The `crew`
+/// row was re-pinned again when the `resolve` params struct joined the
+/// merged input schema so `consumer` is declared (schema changed).
 const EXPECTED_TOOL_ROWS: &[&str] = &[
     "agent|d8f9c6d2e27d78721e0e68301793b430eb079a49d68e003c0a36062ade4326c2|381ef2db3d433b5fab56193a363b0299256d4428ec4456736a9455f74b75c4b1",
     "agent_edit|9f9d97739be8934e8023b86d6ed35d9acf9209d18d42a8cafd8ffc99154965cf|22538e67a66e525e8bcc4f9f593c1148ca7253585ca93538b386506a6b825a9c",
@@ -190,7 +194,7 @@ const EXPECTED_TOOL_ROWS: &[&str] = &[
     "calendar|267254ac76076a261ae214e394315b3c5396f84b017234febcd3771b2ba22906|3005101b1660efc1e56516e088e0571c41cb1f9e9a1df635b0397328367ac60f",
     "catalogue|5084e83660b0e00c3592158b31c8407706d10cbd8a3387e08c927a7536f98712|54b0d07012084989914328de42d7bddc35ad16ebe2f14dec04aecbdaa7292a51",
     "config|f0619829eab5bcbc69c6494540772fdfe1299dcb1895157ecc7be016ffb67a9b|06f30f23ffb8816807eb7f95996c0763cdd10a5242ae5ebd030ec39a817a8b04",
-    "crew|c7154fc66df92c3fa1553a020872ef66dff2d9650cb9d24aec0f5237ee14b202|96423db3f277c0218d6dccde2292906f2f25ed535e7c3a1ffa0bded62328464b",
+    "crew|405e1b00f7be3fb6f7f33d49d1beba271b8b6f8ba0eb82911698d1f2dd3bee22|46ab7d121d89df1ce4d5b0a09e7a1a12dff71da051a8e47c9c46049bca950d97",
     "get_tools|1e7a235797cc4043ef72fbe9821989c7fdf78c19dfb4afa2f97dec22b28ad2b9|8d1085667f9f7b280bc979a52911ce87934bee573c8dd9a35175afad22365c8f",
     "graph|4b00ac8bac7cbf5073c9c1ea15be786d96c3cc49cbb9d1ef0336601c25075159|551767d827611b5e6bda964db8194f0ebb45541bfbc820e85a58550d4a8f029b",
     "graph_complete_node|cd65852e0bb702902c8fc61858fb514f0f75d749de39d9014f2ae037d39a5a24|174f4383731a376d4ffd07080c26cbc61bd66839093939ea3f6defaebd64cd5e",
@@ -794,3 +798,4 @@ mod part04_tests;
 mod part05_tests;
 mod part06_tests;
 mod part07_tests;
+mod part08_tests;

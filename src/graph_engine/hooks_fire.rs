@@ -122,7 +122,12 @@ impl GraphEngine {
             .as_deref()
             .map(str::trim)
             .filter(|value| !value.is_empty())
-            .and_then(|crew| self.db.resolve_crew_pair(crew, None).ok().flatten())
+            .and_then(|crew| {
+                self.db
+                    .resolve_crew_pair(crew, None, &crate::domain::crews::CrewOverride::default())
+                    .ok()
+                    .flatten()
+            })
             .map(|(platform, model, _index)| (platform, model));
         let (platform, model) = match &resolved {
             Some((platform, model)) => (Some(platform.as_str()), model.as_deref()),
@@ -338,7 +343,10 @@ impl GraphEngine {
         fire: &HookFireCtx<'_>,
         crew: &str,
     ) -> Result<(String, Option<String>), HookExecution> {
-        match self.db.resolve_crew_pair(crew, None) {
+        match self
+            .db
+            .resolve_crew_pair(crew, None, &crate::domain::crews::CrewOverride::default())
+        {
             Ok(Some((platform, model, _index))) => Ok((platform, model)),
             Ok(None) => {
                 let owner = format!("{} hook", fire.event.as_str());

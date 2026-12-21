@@ -141,7 +141,7 @@ pub(crate) async fn review_one(
                     cfg.spec_review.model.clone(),
                 )
             } else {
-                match db.resolve_crew_pair(&crew, after)? {
+                match db.resolve_crew_pair(&crew, after, &cfg.spec_review.crew_override)? {
                     Some((platform, model, index)) => {
                         after = Some(index);
                         (platform, model.unwrap_or_default())
@@ -157,7 +157,7 @@ pub(crate) async fn review_one(
         } else if crew.is_empty() {
             invoke_headless(&cfg, &prompt).await
         } else {
-            match db.resolve_crew_pair(&crew, after)? {
+            match db.resolve_crew_pair(&crew, after, &cfg.spec_review.crew_override)? {
                 Some((platform, model, index)) => {
                     after = Some(index);
                     invoke_with_pair(&cfg, &platform, model.as_deref(), &prompt).await

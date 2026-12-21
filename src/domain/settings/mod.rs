@@ -1,7 +1,7 @@
 //! CM51: the settings registry.
 //!
 //! Every setting in `~/.canopy/config.toml` is declared exactly once, here and
-//! in [`registry`]: its type, its default, its group, whether it needs a
+//! in [`registry`] or [`crew_override_registry`]: its type, its default, its group, whether it needs a
 //! restart and whether the setup wizard asks for it. The CLI, the MCP tools,
 //! the TUI and the setup wizard all read and write through this module, so a
 //! default or a valid range has exactly one definition.
@@ -10,6 +10,7 @@ use std::sync::OnceLock;
 
 use crate::domain::canopy_config::CanopyConfig;
 
+pub mod crew_override_registry;
 pub mod inspect;
 pub mod registry;
 pub mod validate;
@@ -19,7 +20,15 @@ pub mod writer;
 #[path = "docs_network_tests.rs"]
 mod docs_network_tests;
 
+pub use crew_override_registry::CREW_OVERRIDE_REGISTRY;
 pub use registry::REGISTRY;
+
+/// Every setting, in order: the base registry plus the consumer crew
+/// overrides. Iterating settings always goes through here so the split
+/// across two files stays invisible to readers and writers.
+pub fn all_settings() -> impl Iterator<Item = &'static SettingDef> {
+    REGISTRY.iter().chain(CREW_OVERRIDE_REGISTRY.iter())
+}
 
 /// The value type a setting accepts.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -211,7 +220,7 @@ pub fn home_dir_string() -> String {
 
 /// Find one setting by its dotted key.
 pub fn find(key: &str) -> Option<&'static SettingDef> {
-    REGISTRY.iter().find(|def| def.key == key)
+    all_settings().find(|def| def.key == key)
 }
 
 /// The default integer for `key` (0 when the key is unknown — a build test
@@ -647,9 +656,10 @@ mod tests {
 
     #[test]
     fn every_registry_key_is_unique_and_findable() {
-        for (index, def) in REGISTRY.iter().enumerate() {
+        let all: Vec<_> = all_settings().collect();
+        for (index, def) in all.iter().enumerate() {
             assert!(
-                !REGISTRY[index + 1..].iter().any(|o| o.key == def.key),
+                !all[index + 1..].iter().any(|o| o.key == def.key),
                 "duplicate registry key {}",
                 def.key
             );

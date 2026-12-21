@@ -1062,7 +1062,10 @@ mod tests {
             until: None,
         })
         .unwrap();
-        let (platform, _model, index) = db.resolve_crew_pair("two", None).unwrap().unwrap();
+        let (platform, _model, index) = db
+            .resolve_crew_pair("two", None, &crate::domain::crews::CrewOverride::default())
+            .unwrap()
+            .unwrap();
         assert_eq!(platform, "codex", "the unavailable first member is skipped");
         assert_eq!(index, 1);
 
@@ -1075,7 +1078,9 @@ mod tests {
         })
         .unwrap();
         assert!(
-            db.resolve_crew_pair("two", None).unwrap().is_none(),
+            db.resolve_crew_pair("two", None, &crate::domain::crews::CrewOverride::default())
+                .unwrap()
+                .is_none(),
             "no available member blocks"
         );
     }
@@ -1195,9 +1200,23 @@ mod tests {
         let db = test_db();
         db.crew_create("three", None, &[member("a"), member("b"), member("c")], &[])
             .unwrap();
-        let (_, _, index) = db.resolve_crew_pair("three", Some(0)).unwrap().unwrap();
+        let (_, _, index) = db
+            .resolve_crew_pair(
+                "three",
+                Some(0),
+                &crate::domain::crews::CrewOverride::default(),
+            )
+            .unwrap()
+            .unwrap();
         assert_eq!(index, 1, "the member after index 0");
-        let (_, _, index) = db.resolve_crew_pair("three", Some(2)).unwrap().unwrap();
+        let (_, _, index) = db
+            .resolve_crew_pair(
+                "three",
+                Some(2),
+                &crate::domain::crews::CrewOverride::default(),
+            )
+            .unwrap()
+            .unwrap();
         assert_eq!(index, 0, "the rotation wraps past the last member");
     }
 }

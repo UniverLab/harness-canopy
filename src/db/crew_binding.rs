@@ -9,7 +9,7 @@
 
 use anyhow::{anyhow, Result};
 use chrono::Utc;
-use rusqlite::params;
+use rusqlite::{params, OptionalExtension};
 
 use crate::db::Database;
 use crate::domain::crews::Crew;
@@ -69,27 +69,39 @@ impl Database {
     /// run: the first member, in crew order, that CM48's `effective_state`
     /// reports available. `after` is the index to resume *after* (wrapping) —
     /// `None` starts at the first member; an infra retry passes the failed
-    /// member's index. Returns `None` when the crew is missing or no member is
-    /// available; callers turn both into a block naming the crew.
+    /// member's index. `ov` is the consumer's partial override (graph
+    /// consumers pass an empty one — graphs keep the base crew); the
+    /// rotation runs over the effective list, base plus added members.
+    /// Returns `None` when the crew is missing or no member is available;
+    /// callers turn both into a block naming the crew. An invalid override
+    /// is an `Err` — it fails here, before anything runs with it.
     pub fn resolve_crew_pair(
         &self,
         crew_name: &str,
         after: Option<usize>,
+        ov: &crate::domain::crews::CrewOverride,
     ) -> Result<Option<(String, Option<String>, usize)>> {
         let Some((_crew, members)) = self.crew_get(crew_name)? else {
             return Ok(None);
         };
-        if members.is_empty() {
+        if members.is_empty() && ov.add_members.is_empty() {
+            return Ok(None);
+        }
+        let effective = crate::domain::crews::resolve_crew_override(&members, ov, &|name| {
+            self.crew_model_pair(name)
+        })
+        .map_err(|e| anyhow!("crew '{crew_name}' override: {e}"))?;
+        if effective.is_empty() {
             return Ok(None);
         }
         let now = Utc::now();
         let start = match after {
-            Some(index) => (index + 1) % members.len(),
+            Some(index) => (index + 1) % effective.len(),
             None => 0,
         };
-        for offset in 0..members.len() {
-            let index = (start + offset) % members.len();
-            let member = &members[index];
+        for offset in 0..effective.len() {
+            let index = (start + offset) % effective.len();
+            let member = &effective[index].member;
             let entries = self.roster_list_for_platform(&member.platform)?;
             let state = effective_state(&entries, &member.platform, member.model.as_deref(), &now);
             if state.available {
@@ -97,6 +109,22 @@ impl Database {
             }
         }
         Ok(None)
+    }
+
+    /// The `(platform, model)` one model entry names, for override
+    /// `model_ref` resolution. `None` when the entry does not exist.
+    fn crew_model_pair(&self, name: &str) -> Result<Option<(String, Option<String>)>, String> {
+        let conn = self
+            .conn
+            .lock()
+            .map_err(|e| format!("Lock poisoned: {e}"))?;
+        conn.query_row(
+            "SELECT platform, model FROM crew_models WHERE name = ?1",
+            params![name.trim()],
+            |row| Ok((row.get(0)?, row.get(1)?)),
+        )
+        .optional()
+        .map_err(|e| e.to_string())
     }
 }
 

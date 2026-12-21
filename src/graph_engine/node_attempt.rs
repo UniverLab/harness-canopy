@@ -111,25 +111,7 @@ impl GraphEngine {
             .map_err(|e| anyhow!("Graph node '{}' lookup failed: {e}", node_id))?
             .ok_or_else(|| anyhow!("Graph node '{}' not found.", node_id))?;
         let mut node = node_fresh;
-        // CM49: a crew-bound agent node resolves its (platform, model) from the
-        // crew here, at dispatch, so the run row records the RESOLVED pair
-        // (`executed_pair_for_node` reads this config) and the node never names
-        // a harness. `node_availability_blocker` already refused a missing crew
-        // or one with no available member, so a pair is expected here.
-        let mut crew_bound: Option<(String, usize)> = None;
-        if let Some(crew) = node
-            .config
-            .get("crew")
-            .and_then(Value::as_str)
-            .map(str::trim)
-            .filter(|value| !value.is_empty())
-            .map(str::to_string)
-        {
-            if let Some((platform, model, index)) = self.db.resolve_crew_pair(&crew, None)? {
-                inject_crew_pair(&mut node, platform, model);
-                crew_bound = Some((crew, index));
-            }
-        }
+        let crew_bound = self.resolve_dispatch_crew_pair(&mut node)?;
         let (resume_candidate, resume_crosses_spec) = self
             .resolve_node_resume(ctx, resumable_sessions, node_id)
             .await?;
@@ -228,6 +210,35 @@ impl GraphEngine {
             crew,
             crew_index,
         })
+    }
+
+    /// CM49: a crew-bound agent node resolves its (platform, model) from the
+    /// base crew here, at dispatch, so the run row records the RESOLVED pair
+    /// (`executed_pair_for_node` reads this config) and the node never names
+    /// a harness. `node_availability_blocker` already refused a missing crew
+    /// or one with no available member, so a pair is expected here. Graph
+    /// nodes keep the base crew: the override is the global consumers'.
+    fn resolve_dispatch_crew_pair(&self, node: &mut GraphNode) -> Result<Option<(String, usize)>> {
+        let Some(crew) = node
+            .config
+            .get("crew")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|value| !value.is_empty())
+            .map(str::to_string)
+        else {
+            return Ok(None);
+        };
+        let Some((platform, model, index)) = self.db.resolve_crew_pair(
+            &crew,
+            None,
+            &crate::domain::crews::CrewOverride::default(),
+        )?
+        else {
+            return Ok(None);
+        };
+        inject_crew_pair(node, platform, model);
+        Ok(Some((crew, index)))
     }
 
     /// A clone of `base` with the resolved crew pair injected (`platform` +
@@ -388,7 +399,11 @@ impl GraphEngine {
             return Ok(Some(next));
         }
         let after = if attempt == 0 { None } else { retry.crew_index };
-        match self.db.resolve_crew_pair(crew, after)? {
+        match self.db.resolve_crew_pair(
+            crew,
+            after,
+            &crate::domain::crews::CrewOverride::default(),
+        )? {
             Some((platform, model, index)) => {
                 retry.crew_index = Some(index);
                 Ok(Some(self.crew_node_with_pair(retry.node, platform, model)))
@@ -407,9 +422,11 @@ impl GraphEngine {
         let Some(crew) = retry.crew.clone() else {
             return Ok(());
         };
-        if let Some((platform, model, index)) =
-            self.db.resolve_crew_pair(&crew, retry.crew_index)?
-        {
+        if let Some((platform, model, index)) = self.db.resolve_crew_pair(
+            &crew,
+            retry.crew_index,
+            &crate::domain::crews::CrewOverride::default(),
+        )? {
             retry.crew_index = Some(index);
             *pending = Some(self.crew_node_with_pair(retry.node, platform, model));
         }

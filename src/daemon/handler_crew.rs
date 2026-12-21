@@ -233,6 +233,125 @@ impl TaskTriggerHandler {
             Err(e) => Ok(error_result(&e.to_string())),
         }
     }
+
+    /// Show what one consumer (`spec_review` or `gardener`) effectively
+    /// runs: its crew's base plus the consumer's override, every value
+    /// labelled `base`, `override` or `default`. An invalid override fails
+    /// here — naming the consumer and field — before anything runs with it.
+    pub(crate) async fn crew_resolve_impl(
+        &self,
+        params: CrewResolveParams,
+    ) -> Result<CallToolResult, McpError> {
+        let consumer = params.consumer.trim().to_string();
+        let dir = crate::daemon::helpers::data_dir()?;
+        let config = crate::domain::canopy_config::CanopyConfig::load(&dir);
+        let (crew, ov, platform, model) = match consumer.as_str() {
+            "spec_review" => {
+                let section = config.spec_review;
+                (
+                    section.crew,
+                    section.crew_override,
+                    section.platform,
+                    section.model,
+                )
+            }
+            "gardener" => {
+                let section = config.gardener;
+                (
+                    section.crew,
+                    section.crew_override,
+                    section.platform,
+                    section.model,
+                )
+            }
+            _ => {
+                return Ok(error_result(&format!(
+                    "unknown consumer '{consumer}': expected 'spec_review' or 'gardener'"
+                )));
+            }
+        };
+        if let Err(e) = crate::daemon::handler_validate::validate_consumer_crew_override(
+            &self.db, &consumer, &crew, &ov,
+        ) {
+            return Ok(error_result(&e));
+        }
+        if crew.trim().is_empty() {
+            if platform.trim().is_empty() {
+                return Ok(error_result(&format!(
+                    "consumer '{consumer}' has no crew or platform configured"
+                )));
+            }
+            let model_value = if model.trim().is_empty() {
+                serde_json::Value::Null
+            } else {
+                serde_json::json!(model)
+            };
+            let model_source = if model.trim().is_empty() {
+                "default"
+            } else {
+                "base"
+            };
+            return Ok(success_result(
+                &serde_json::to_string_pretty(&serde_json::json!({
+                    "consumer": consumer,
+                    "crew": "",
+                    "platform": platform,
+                    "platform_source": "base",
+                    "model": model_value,
+                    "model_source": model_source,
+                    "members": [],
+                }))
+                .unwrap_or_default(),
+            ));
+        }
+        let Some((_, members)) = self.db.crew_get(&crew).map_err(internal_error)? else {
+            return Ok(error_result(&format!(
+                "{consumer}.crew '{crew}' not found. Create it with `crew create` first."
+            )));
+        };
+        let entries = self.db.crew_model_list().map_err(internal_error)?;
+        let resolved = match crate::domain::crews::resolve_crew_override(&members, &ov, &|name| {
+            Ok(entries
+                .iter()
+                .find(|(entry, _)| entry.name == name.trim())
+                .map(|(entry, _)| (entry.platform.clone(), entry.model.clone())))
+        }) {
+            Ok(resolved) => resolved,
+            Err(e) => return Ok(error_result(&e)),
+        };
+        let body: Vec<serde_json::Value> = resolved.iter().map(resolved_member_json).collect();
+        Ok(success_result(
+            &serde_json::to_string_pretty(&serde_json::json!({
+                "consumer": consumer,
+                "crew": crew,
+                "members": body,
+            }))
+            .unwrap_or_default(),
+        ))
+    }
+}
+
+fn resolved_member_json(row: &crate::domain::crews::ResolvedCrewMember) -> serde_json::Value {
+    let mut body = serde_json::json!({
+        "position": row.member.position,
+        "platform": row.member.platform,
+        "platform_source": row.platform_source.as_str(),
+        "model": row.member.model,
+        "model_source": row.model_source.as_str(),
+        "timeout_minutes": row.member.timeout_minutes,
+        "timeout_minutes_source": row.timeout_minutes_source.as_str(),
+        "infra_retry_limit": row.member.infra_retry_limit,
+        "infra_retry_limit_source": row.infra_retry_limit_source.as_str(),
+        "infra_crash_max_seconds": row.member.infra_crash_max_seconds,
+        "infra_crash_max_seconds_source": row.infra_crash_max_seconds_source.as_str(),
+        "infra_backoff_seconds": row.member.infra_backoff_seconds,
+        "infra_backoff_seconds_source": row.infra_backoff_seconds_source.as_str(),
+        "added_by_override": row.added_by_override,
+    });
+    if let Some(model_ref) = row.member.model_ref.as_deref() {
+        body["model_ref"] = serde_json::json!(model_ref);
+    }
+    body
 }
 
 fn with_includes_suffix(includes: &[String]) -> String {

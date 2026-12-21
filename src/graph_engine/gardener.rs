@@ -267,9 +267,11 @@ pub fn production_runner(db: Arc<Database>, cfg: CanopyConfig) -> GardenerRunner
 }
 
 /// One attempt's platform pair: the configured platform when no crew is
-/// set, else the next available crew member after `after`. `None` means
-/// the crew has no available member for this attempt.
-fn next_pair(
+/// set, else the next available crew member after `after` — over the
+/// consumer's effective list (base plus the gardener override), so the
+/// gardener can run stronger models than the base crew without copying it.
+/// `None` means the crew has no available member for this attempt.
+pub(crate) fn next_pair(
     db: &Database,
     cfg: &CanopyConfig,
     crew: &str,
@@ -281,7 +283,9 @@ fn next_pair(
             cfg.gardener.model.clone(),
         )));
     }
-    let Some((platform, model, index)) = db.resolve_crew_pair(crew, *after)? else {
+    let Some((platform, model, index)) =
+        db.resolve_crew_pair(crew, *after, &cfg.gardener.crew_override)?
+    else {
         return Ok(None);
     };
     *after = Some(index);

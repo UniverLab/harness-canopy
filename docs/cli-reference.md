@@ -451,6 +451,7 @@ agent node or hook — it never edits a graph.
 | `canopy crew model set <name> <platform> [<model>]` | Create or replace a named model entry; every crew member tracking it is rewritten to the entry's pair |
 | `canopy crew model list` | List every named model entry with the crews referencing it |
 | `canopy crew model delete <name>` | Delete a named model entry (refused while any crew references it) |
+| `canopy crew resolve --consumer <spec_review\|gardener>` | Show what one consumer effectively runs: its crew's base plus the consumer's override, every value labelled `base`, `override` or `default` |
 
 A crew is a named, ordered member list ensembles and agent nodes/hooks bind
 to; member editing is MCP/TUI only (see
@@ -461,7 +462,15 @@ usual version sync, every bound ensemble. A crew can also include other
 crews by name (composition is managed through the MCP `crew` tool's
 `includes` field; `get`/`show` report the effective `members` with `from`
 plus `own_members` and `includes`), and `delete` is additionally refused
-while another crew includes the crew.
+while another crew includes the crew. Each consumer (`spec_review`,
+`gardener`) can specialize its crew without copying it through
+`[spec_review.crew_override]` / `[gardener.crew_override]` in
+`config.toml`: `model` swaps every member's model, `timeout_minutes` and
+the `infra_*` keys override per-member budgets (`0` means keep the base),
+and `[[...crew_override.add_members]]` tables append extra members
+(hand-edit only); `crew resolve` shows the effective result. An invalid
+override (unknown `model_ref`, malformed member) is refused at
+`config set` time, never at execution.
 
 ## Sessions
 
@@ -1174,6 +1183,11 @@ it came from. **Apply** says when a change takes effect: `applied` (at once),
 | `spec_review.model` | empty | — | next run | Model the spec review uses; empty takes the platform-wide roster entry |
 | `spec_review.max_parallel` | 2 | 1–8 | next run | Spec reviews that may run at once |
 | `spec_review.timeout_seconds` | 300 | 30-1800 s | next run | Seconds a spec review run may take; bounds one review, not a probe |
+| `spec_review.crew_override.model` | empty | — | next run | Model every spec review crew member runs with; empty keeps each member's own model |
+| `spec_review.crew_override.timeout_minutes` | 0 | 0–480 | next run | Per-member timeout override in minutes for the spec review crew; 0 keeps each member's own timeout |
+| `spec_review.crew_override.infra_retry_limit` | 0 | 0–10 | next run | Infra retry budget override for the spec review crew; 0 keeps each member's own budget |
+| `spec_review.crew_override.infra_crash_max_seconds` | 0 | 0–600 | next run | Infra crash window override in seconds for the spec review crew; 0 keeps each member's own window |
+| `spec_review.crew_override.infra_backoff_seconds` | 0 | 0–600 | next run | Infra backoff override in seconds for the spec review crew; 0 keeps each member's own backoff |
 | `gardener.enabled` | `true` | bool | next run | Switch on the intelligence gardener; while on, a pass fires by volume or weekly floor |
 | `gardener.threshold` | 20 | 1–1000 | next run | Nodes created or changed since the last pass that trigger a gardener pass |
 | `gardener.interval_days` | 7 | 1–365 days | next run | Days without a pass after which the gardener fires anyway (the weekly floor) |
@@ -1181,6 +1195,11 @@ it came from. **Apply** says when a change takes effect: `applied` (at once),
 | `gardener.platform` | empty | — | next run | Platform the gardener runs on; must exist in the platform registry |
 | `gardener.model` | empty | — | next run | Model the gardener runs with; empty takes the platform-wide roster entry |
 | `gardener.timeout_seconds` | 300 | 30-1800 s | next run | Seconds a gardener pass may take; bounds one pass, not a probe |
+| `gardener.crew_override.model` | empty | — | next run | Model every gardener crew member runs with; empty keeps each member's own model |
+| `gardener.crew_override.timeout_minutes` | 0 | 0–480 | next run | Per-member timeout override in minutes for the gardener crew; 0 keeps each member's own timeout |
+| `gardener.crew_override.infra_retry_limit` | 0 | 0–10 | next run | Infra retry budget override for the gardener crew; 0 keeps each member's own budget |
+| `gardener.crew_override.infra_crash_max_seconds` | 0 | 0–600 | next run | Infra crash window override in seconds for the gardener crew; 0 keeps each member's own window |
+| `gardener.crew_override.infra_backoff_seconds` | 0 | 0–600 | next run | Infra backoff override in seconds for the gardener crew; 0 keeps each member's own backoff |
 | `ensemble_concurrency_cap` | 4 | 1–64 | restart the daemon | Ensemble members that run at once across every graph |
 | `graphs.*` | see [Tuning the engine](graphs-operations.md#tuning-the-engine) | see there | see there | Graph engine retry budgets, ensemble member caps, check output, and the graph catalogue URL |
 | `clean.retention_days` | 7 | 1–3650 days | next run | Days kept before `canopy clean` removes sessions and files |
