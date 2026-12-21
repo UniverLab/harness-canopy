@@ -79,13 +79,20 @@ pub(crate) fn parse_schedule_and_expiry(
 }
 
 pub(crate) fn prepare_cron_task(
+    db: &Database,
     params: &TaskAddParams,
     validate_cron: &impl Fn(&str) -> bool,
 ) -> Result<PreparedCronTask, String> {
     validate_id(&params.id)?;
     validate_prompt(&params.prompt)?;
 
-    let cli = Cli::resolve(params.cli.as_deref())?;
+    // An explicit engine resolves exactly as today; without one the default
+    // crew cascades to its first available member, failing loudly instead of
+    // falling back to another engine.
+    let cli = match params.cli.as_deref() {
+        Some(_) => Cli::resolve(params.cli.as_deref())?,
+        None => Cli::new(crate::daemon::default_crew::resolve_default_platform(db)?),
+    };
     let (schedule_expr, expires_at) =
         parse_schedule_and_expiry(&params.schedule, params.duration_minutes, validate_cron)?;
 
@@ -96,13 +103,23 @@ pub(crate) fn prepare_cron_task(
     })
 }
 
-pub(crate) fn prepare_watch_task(params: &TaskWatchParams) -> Result<PreparedWatchTask, String> {
+pub(crate) fn prepare_watch_task(
+    db: &Database,
+    params: &TaskWatchParams,
+) -> Result<PreparedWatchTask, String> {
     validate_id(&params.id)?;
     validate_prompt(&params.prompt)?;
     validate_watch_path(&params.path)?;
 
+    // Same engine rule as `prepare_cron_task`: explicit is untouched, missing
+    // cascades through the default crew and fails loudly when exhausted.
+    let cli = match params.cli.as_deref() {
+        Some(_) => Cli::resolve(params.cli.as_deref())?,
+        None => Cli::new(crate::daemon::default_crew::resolve_default_platform(db)?),
+    };
+
     Ok(PreparedWatchTask {
-        cli: Cli::resolve(params.cli.as_deref())?,
+        cli,
         events: WatchEvent::parse_list(&params.events)?,
         debounce_seconds: params.debounce_seconds.unwrap_or(2),
         recursive: params.recursive.unwrap_or(false),
@@ -720,6 +737,8 @@ mod tests {
 
     #[test]
     fn prepare_cron_task_valid() {
+        let dir = tempfile::tempdir().unwrap();
+        let db = Database::new(&dir.path().join("test.db")).unwrap();
         let params = TaskAddParams {
             delivery_action: None,
             target_session_name: None,
@@ -735,7 +754,7 @@ mod tests {
             timeout_minutes: None,
         };
 
-        let result = prepare_cron_task(&params, &|_| true);
+        let result = prepare_cron_task(&db, &params, &|_| true);
         assert!(result.is_ok());
         let prepared = result.unwrap();
         assert_eq!(prepared.schedule_expr, "0 9 * * *");
@@ -744,6 +763,8 @@ mod tests {
 
     #[test]
     fn prepare_cron_task_invalid_id() {
+        let dir = tempfile::tempdir().unwrap();
+        let db = Database::new(&dir.path().join("test.db")).unwrap();
         let params = TaskAddParams {
             delivery_action: None,
             target_session_name: None,
@@ -759,12 +780,16 @@ mod tests {
             timeout_minutes: None,
         };
 
-        let result = prepare_cron_task(&params, &|_| true);
+        let result = prepare_cron_task(&db, &params, &|_| true);
         assert!(result.is_err());
     }
 
     #[test]
     fn prepare_cron_task_invalid_schedule() {
+        let dir = tempfile::tempdir().unwrap();
+        let db = Database::new(&dir.path().join("test.db")).unwrap();
+        // Explicit engine so the failure under test is the schedule, not the
+        // crew resolution that now precedes it.
         let params = TaskAddParams {
             delivery_action: None,
             target_session_name: None,
@@ -772,7 +797,7 @@ mod tests {
             id: "test-agent".to_string(),
             prompt: "Run tests".to_string(),
             schedule: "not a cron".to_string(),
-            cli: None,
+            cli: Some("opencode".to_string()),
             model: None,
             effort: None,
             duration_minutes: None,
@@ -780,12 +805,14 @@ mod tests {
             timeout_minutes: None,
         };
 
-        let result = prepare_cron_task(&params, &|_| false);
+        let result = prepare_cron_task(&db, &params, &|_| false);
         assert!(result.is_err());
     }
 
     #[test]
     fn prepare_watch_task_valid() {
+        let dir = tempfile::tempdir().unwrap();
+        let db = Database::new(&dir.path().join("test.db")).unwrap();
         let params = TaskWatchParams {
             delivery_action: None,
             target_session_name: None,
@@ -802,7 +829,7 @@ mod tests {
             timeout_minutes: None,
         };
 
-        let result = prepare_watch_task(&params);
+        let result = prepare_watch_task(&db, &params);
         assert!(result.is_ok());
         let prepared = result.unwrap();
         assert_eq!(prepared.cli.as_str(), "claude");
@@ -813,6 +840,8 @@ mod tests {
 
     #[test]
     fn prepare_watch_task_defaults() {
+        let dir = tempfile::tempdir().unwrap();
+        let db = Database::new(&dir.path().join("test.db")).unwrap();
         let params = TaskWatchParams {
             delivery_action: None,
             target_session_name: None,
@@ -829,13 +858,15 @@ mod tests {
             timeout_minutes: None,
         };
 
-        let prepared = prepare_watch_task(&params).expect("prepare_watch_task should succeed");
+        let prepared = prepare_watch_task(&db, &params).expect("prepare_watch_task should succeed");
         assert_eq!(prepared.debounce_seconds, 2); // default
         assert!(!prepared.recursive); // default
     }
 
     #[test]
     fn prepare_watch_task_invalid_path() {
+        let dir = tempfile::tempdir().unwrap();
+        let db = Database::new(&dir.path().join("test.db")).unwrap();
         let params = TaskWatchParams {
             delivery_action: None,
             target_session_name: None,
@@ -852,8 +883,202 @@ mod tests {
             timeout_minutes: None,
         };
 
-        let result = prepare_watch_task(&params);
+        let result = prepare_watch_task(&db, &params);
         assert!(result.is_err());
+    }
+
+    /// Without an explicit engine, cron preparation cascades through the
+    /// default crew to its first available member.
+    #[test]
+    fn prepare_cron_task_without_cli_uses_default_crew() {
+        use crate::daemon::default_crew::DEFAULT_CREW;
+        use crate::db::roster_entries::{NewRosterEntry, RosterState};
+        use crate::domain::crews::CrewMember;
+
+        fn crew_member(platform: &str) -> CrewMember {
+            CrewMember {
+                position: 0,
+                platform: platform.to_string(),
+                model: None,
+                model_ref: None,
+                timeout_minutes: None,
+                infra_retry_limit: None,
+                infra_crash_max_seconds: None,
+                infra_backoff_seconds: None,
+            }
+        }
+
+        let dir = tempfile::tempdir().unwrap();
+        let db = Database::new(&dir.path().join("test.db")).unwrap();
+        db.crew_create(
+            DEFAULT_CREW,
+            None,
+            &[
+                crew_member("antigravity"),
+                crew_member("muse"),
+                crew_member("claude"),
+            ],
+            &[],
+        )
+        .unwrap();
+        db.roster_upsert(NewRosterEntry {
+            platform: "antigravity",
+            model_pattern: None,
+            state: RosterState::Unavailable,
+            reason: Some("quota"),
+            until: None,
+        })
+        .unwrap();
+        let params = TaskAddParams {
+            delivery_action: None,
+            target_session_name: None,
+            target_session_id: None,
+            id: "crew-agent".to_string(),
+            prompt: "Run tests".to_string(),
+            schedule: "0 9 * * *".to_string(),
+            cli: None,
+            model: None,
+            effort: None,
+            duration_minutes: None,
+            working_dir: None,
+            timeout_minutes: None,
+        };
+
+        let prepared = prepare_cron_task(&db, &params, &|_| true).unwrap();
+        assert_eq!(prepared.cli.as_str(), "muse");
+    }
+
+    /// An exhausted default crew fails cron preparation loudly, naming the
+    /// crew — and an explicit engine is still honoured untouched.
+    #[test]
+    fn prepare_cron_task_exhausted_crew_fails_naming_crew() {
+        use crate::daemon::default_crew::DEFAULT_CREW;
+        use crate::db::roster_entries::{NewRosterEntry, RosterState};
+        use crate::domain::crews::CrewMember;
+
+        fn crew_member(platform: &str) -> CrewMember {
+            CrewMember {
+                position: 0,
+                platform: platform.to_string(),
+                model: None,
+                model_ref: None,
+                timeout_minutes: None,
+                infra_retry_limit: None,
+                infra_crash_max_seconds: None,
+                infra_backoff_seconds: None,
+            }
+        }
+
+        let dir = tempfile::tempdir().unwrap();
+        let db = Database::new(&dir.path().join("test.db")).unwrap();
+        db.crew_create(
+            DEFAULT_CREW,
+            None,
+            &[crew_member("antigravity"), crew_member("muse")],
+            &[],
+        )
+        .unwrap();
+        for platform in ["antigravity", "muse"] {
+            db.roster_upsert(NewRosterEntry {
+                platform,
+                model_pattern: None,
+                state: RosterState::Unavailable,
+                reason: Some("quota"),
+                until: None,
+            })
+            .unwrap();
+        }
+        let params = TaskAddParams {
+            delivery_action: None,
+            target_session_name: None,
+            target_session_id: None,
+            id: "crew-agent".to_string(),
+            prompt: "Run tests".to_string(),
+            schedule: "0 9 * * *".to_string(),
+            cli: None,
+            model: None,
+            effort: None,
+            duration_minutes: None,
+            working_dir: None,
+            timeout_minutes: None,
+        };
+
+        let Err(err) = prepare_cron_task(&db, &params, &|_| true) else {
+            panic!("an exhausted crew must fail");
+        };
+        assert!(err.contains(DEFAULT_CREW), "must name the crew: {err}");
+
+        let explicit = TaskAddParams {
+            cli: Some("opencode".to_string()),
+            ..params
+        };
+        let prepared = prepare_cron_task(&db, &explicit, &|_| true).unwrap();
+        assert_eq!(prepared.cli.as_str(), "opencode");
+    }
+
+    /// Without an explicit engine, watch preparation also cascades through
+    /// the default crew; an explicit engine is honoured.
+    #[test]
+    fn prepare_watch_task_without_cli_uses_default_crew() {
+        use crate::daemon::default_crew::DEFAULT_CREW;
+        use crate::db::roster_entries::{NewRosterEntry, RosterState};
+        use crate::domain::crews::CrewMember;
+
+        fn crew_member(platform: &str) -> CrewMember {
+            CrewMember {
+                position: 0,
+                platform: platform.to_string(),
+                model: None,
+                model_ref: None,
+                timeout_minutes: None,
+                infra_retry_limit: None,
+                infra_crash_max_seconds: None,
+                infra_backoff_seconds: None,
+            }
+        }
+
+        let dir = tempfile::tempdir().unwrap();
+        let db = Database::new(&dir.path().join("test.db")).unwrap();
+        db.crew_create(
+            DEFAULT_CREW,
+            None,
+            &[crew_member("antigravity"), crew_member("claude")],
+            &[],
+        )
+        .unwrap();
+        db.roster_upsert(NewRosterEntry {
+            platform: "antigravity",
+            model_pattern: None,
+            state: RosterState::Unavailable,
+            reason: Some("quota"),
+            until: None,
+        })
+        .unwrap();
+        let params = TaskWatchParams {
+            delivery_action: None,
+            target_session_name: None,
+            target_session_id: None,
+            id: "crew-watcher".to_string(),
+            path: "/tmp/test".to_string(),
+            events: vec!["modify".to_string()],
+            prompt: "Check files".to_string(),
+            cli: None,
+            model: None,
+            effort: None,
+            debounce_seconds: None,
+            recursive: None,
+            timeout_minutes: None,
+        };
+
+        let prepared = prepare_watch_task(&db, &params).unwrap();
+        assert_eq!(prepared.cli.as_str(), "claude");
+
+        let explicit = TaskWatchParams {
+            cli: Some("opencode".to_string()),
+            ..params
+        };
+        let prepared = prepare_watch_task(&db, &explicit).unwrap();
+        assert_eq!(prepared.cli.as_str(), "opencode");
     }
 
     /// Regression test for T22: `agent_update` on a cron agent with a

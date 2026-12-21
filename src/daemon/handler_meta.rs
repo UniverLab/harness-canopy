@@ -2,6 +2,7 @@
 //! Moved verbatim; tool names, schemas, and behaviour unchanged.
 
 use crate::application::ports::StateRepository;
+use crate::daemon::default_crew::resolve_default_platform;
 use crate::daemon::handler::{OptionalExtension, TaskTriggerHandler};
 use crate::daemon::handler_formatting::internal_error;
 use crate::daemon::handler_helpers::resolve_effective_project_hash;
@@ -328,7 +329,7 @@ impl TaskTriggerHandler {
     ) -> Result<CallToolResult, McpError> {
         self.record_harness_id(parts);
 
-        let platform = params.cli.as_deref().unwrap_or("opencode");
+        let db = Arc::clone(&self.db);
         let workdir = self.resolve_spawn_workdir(params.workdir.as_deref(), parts);
 
         let mcp_servers = params.mcp_servers.unwrap_or_default();
@@ -336,7 +337,6 @@ impl TaskTriggerHandler {
         let ttl_minutes = params.ttl_minutes.unwrap_or(60);
         let blocking = params.blocking.unwrap_or(false);
 
-        let db = Arc::clone(&self.db);
         let prompt = params.prompt.clone();
         let model = params.model.clone();
         let effort = params.effort.clone();
@@ -359,13 +359,33 @@ impl TaskTriggerHandler {
             Err(message) => return Ok(error_result(&message)),
         };
 
+        // The workdir refusal stays ahead of engine resolution: a missing
+        // directory fails naming the path even when no explicit engine was
+        // given and the default crew is missing or exhausted.
+        if let Err(e) = crate::daemon::subagent::validate_workdir(&workdir) {
+            return Ok(error_result(&e.to_string()));
+        }
+
+        // No explicit engine: cascade through the default crew and use the
+        // first available member. A crew miss or an exhausted crew fails here,
+        // before anything spawns — never a silent fallback to another engine.
+        // An explicit engine (even an empty one) flows through exactly as
+        // today and is resolved by the spawn itself.
+        let platform = match params.cli.as_deref() {
+            Some(name) => name.to_string(),
+            None => match resolve_default_platform(&db) {
+                Ok(resolved) => resolved,
+                Err(message) => return Ok(error_result(&message)),
+            },
+        };
+
         // CM18: blocking stays opt-in; absent/false is today's async path,
         // unchanged. The blocking wait holds no DB guard across its await
         // (see `spawn_subagent_blocking`), so other MCP work progresses.
         if blocking {
             match crate::daemon::subagent::spawn_subagent_blocking(
                 &db,
-                platform,
+                platform.as_str(),
                 &prompt,
                 model.as_deref(),
                 &workdir_clone,
@@ -387,7 +407,7 @@ impl TaskTriggerHandler {
         } else {
             match crate::daemon::subagent::spawn_subagent(
                 &db,
-                platform,
+                platform.as_str(),
                 &prompt,
                 model.as_deref(),
                 &workdir_clone,
@@ -666,6 +686,11 @@ pub(crate) fn rag_result_json(r: &crate::rag::vector_store::SearchResult) -> ser
 #[cfg(test)]
 mod tests {
     use super::{async_spawn_json, build_get_tools_response};
+    use crate::daemon::handler::TaskTriggerHandler;
+    use crate::daemon::params::SubagentSpawnParams;
+    use crate::db::Database;
+    use rmcp::model::CallToolResult;
+    use std::sync::Arc;
 
     /// FR6: the async spawn response carries the notified session's name —
     /// this is the `"notify"` contract `subagent_spawn_impl` serves, pinned
@@ -701,6 +726,151 @@ mod tests {
     /// string must be accepted by the same validation `intelligence_upsert`
     /// runs, so the protocol text and the intelligence schema can never drift
     /// apart again. Kinds are pulled from the serialized protocol JSON by regex.
+    fn test_handler() -> (tempfile::TempDir, Arc<Database>, TaskTriggerHandler) {
+        use crate::application::notification_service::{
+            DefaultNotificationService, NotificationService,
+        };
+        use crate::daemon::handler::HandlerDeps;
+        use crate::executor::Executor;
+        use crate::graph_engine::GraphEngine;
+        use crate::rag::ingestion::IngestionManager;
+        use crate::watchers::WatcherEngine;
+
+        let dir = tempfile::tempdir().unwrap();
+        let db = Arc::new(Database::new(&dir.path().join("test.db")).unwrap());
+        let notif: Arc<dyn NotificationService> = Arc::new(DefaultNotificationService);
+        let executor = Arc::new(Executor::new(Arc::clone(&db), Arc::clone(&notif)));
+        let graph_engine = Arc::new(GraphEngine::new(Arc::clone(&db), Arc::clone(&notif)));
+        let watcher_engine = Arc::new(WatcherEngine::new(
+            Arc::clone(&db),
+            Arc::clone(&executor),
+            Arc::clone(&graph_engine),
+        ));
+        let notify = Arc::new(tokio::sync::Notify::new());
+        let handler = TaskTriggerHandler::with_deps(HandlerDeps {
+            db: Arc::clone(&db),
+            executor,
+            watcher_engine,
+            scheduler_notify: Arc::clone(&notify),
+            scheduled_prompt_notify: notify,
+            graph_engine,
+            notification_service: notif,
+            ingestion: Arc::new(IngestionManager::new(
+                Arc::clone(&db),
+                dir.path().to_path_buf(),
+            )),
+            dynamic_skills: Arc::new(crate::dynamic_skills::SkillStore::new(
+                dir.path().join("skills"),
+                Vec::new(),
+                15,
+            )),
+            shelf: crate::sessions::shelf::ShelfStore::for_test(&db),
+            hub: None,
+            held_sends: None,
+            start_time: std::time::Instant::now(),
+            port: 0,
+        });
+        (dir, db, handler)
+    }
+
+    fn spawn_params(cli: Option<&str>, workdir: &str) -> SubagentSpawnParams {
+        SubagentSpawnParams {
+            prompt: "do work".to_string(),
+            cli: cli.map(str::to_string),
+            workdir: Some(workdir.to_string()),
+            model: None,
+            effort: None,
+            mcp_servers: None,
+            timeout_minutes: None,
+            ttl_minutes: None,
+            blocking: None,
+            notify_session: None,
+        }
+    }
+
+    fn result_text(result: &CallToolResult) -> String {
+        result
+            .content
+            .first()
+            .and_then(|c| c.as_text())
+            .map(|t| t.text.clone())
+            .unwrap_or_default()
+    }
+
+    /// Without an explicit engine and an exhausted default crew, the spawn
+    /// fails loudly naming the crew — before anything spawns, so no
+    /// `subagent_runs` row is inserted.
+    #[tokio::test]
+    async fn spawn_without_cli_and_exhausted_crew_fails_without_spawning() {
+        use crate::daemon::default_crew::DEFAULT_CREW;
+        use crate::db::roster_entries::{NewRosterEntry, RosterState};
+        use crate::domain::crews::CrewMember;
+
+        let (dir, db, handler) = test_handler();
+        let member = |platform: &str| CrewMember {
+            position: 0,
+            platform: platform.to_string(),
+            model: None,
+            model_ref: None,
+            timeout_minutes: None,
+            infra_retry_limit: None,
+            infra_crash_max_seconds: None,
+            infra_backoff_seconds: None,
+        };
+        db.crew_create(
+            DEFAULT_CREW,
+            None,
+            &[member("antigravity"), member("muse")],
+            &[],
+        )
+        .unwrap();
+        for platform in ["antigravity", "muse"] {
+            db.roster_upsert(NewRosterEntry {
+                platform,
+                model_pattern: None,
+                state: RosterState::Unavailable,
+                reason: Some("quota"),
+                until: None,
+            })
+            .unwrap();
+        }
+
+        let params = spawn_params(None, &dir.path().to_string_lossy());
+        let result = handler.subagent_spawn_impl(params, None).await.unwrap();
+        assert_eq!(result.is_error, Some(true));
+        let text = result_text(&result);
+        assert!(
+            text.contains(DEFAULT_CREW),
+            "failure must name the crew: {text}"
+        );
+        assert!(
+            db.list_subagent_runs_for_panel().unwrap().is_empty(),
+            "an exhausted crew must spawn nothing"
+        );
+    }
+
+    /// An explicit engine ignores the default crew entirely: with no crew in
+    /// the database the spawn proceeds past engine resolution (failing here
+    /// only on the bogus workdir, before any binary runs) and inserts no row.
+    #[tokio::test]
+    async fn spawn_with_explicit_cli_ignores_default_crew() {
+        use crate::daemon::default_crew::DEFAULT_CREW;
+
+        let (_dir, db, handler) = test_handler();
+        let params = spawn_params(Some("opencode"), "/nonexistent-canopy-test-workdir");
+        let result = handler.subagent_spawn_impl(params, None).await.unwrap();
+        assert_eq!(result.is_error, Some(true));
+        let text = result_text(&result);
+        assert!(
+            !text.contains(DEFAULT_CREW),
+            "an explicit engine must not consult the crew: {text}"
+        );
+        assert!(
+            db.list_subagent_runs_for_panel().unwrap().is_empty(),
+            "a refused spawn must insert no row"
+        );
+    }
+
     #[test]
     fn every_protocol_intelligence_kind_is_accepted_by_upsert_validation() {
         let scopes = [

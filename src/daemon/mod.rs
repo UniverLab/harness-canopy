@@ -19,6 +19,7 @@ pub(crate) mod cpu_quota;
 pub(crate) mod crew_cli;
 pub(crate) mod daemon_start;
 pub(crate) mod db_recovery;
+pub(crate) mod default_crew;
 pub(crate) mod doctor;
 pub(crate) mod gardener_cli;
 pub(crate) mod graph_cli;

@@ -59,7 +59,7 @@ impl TaskTriggerHandler {
             Err(e) => return Ok(error_result(&e)),
         }
 
-        let prepared = match prepare_cron_task(&params, &validate_cron) {
+        let prepared = match prepare_cron_task(&self.db, &params, &validate_cron) {
             Ok(prepared) => prepared,
             Err(e) => return Ok(error_result(&e)),
         };
@@ -130,7 +130,7 @@ impl TaskTriggerHandler {
             Err(e) => return Ok(error_result(&e)),
         }
 
-        let prepared = match prepare_watch_task(&params) {
+        let prepared = match prepare_watch_task(&self.db, &params) {
             Ok(prepared) => prepared,
             Err(e) => return Ok(error_result(&e)),
         };
