@@ -214,9 +214,10 @@ fn catalog_lists_temp_dir_sources() {
         .join("skills")
         .join("tempskill");
     std::fs::create_dir_all(&skill_dir).unwrap();
+    // A migrated redirect stub: plain stale copies never enter the catalog.
     std::fs::write(
         skill_dir.join("SKILL.md"),
-        "---\nname: tempskill\n---\n# tempskill\n",
+        crate::skills_module::redirect_stub("tempskill"),
     )
     .unwrap();
 
@@ -243,7 +244,7 @@ fn catalog_lists_temp_dir_sources() {
     assert!(
         data.skills
             .iter()
-            .any(|s| s.name == "tempskill" && s.label == "skill:tempskill"),
+            .any(|s| s.name == "tempskill" && s.label == "canopy:tempskill"),
         "skills must list the temp skill: {:?}",
         data.skills
     );

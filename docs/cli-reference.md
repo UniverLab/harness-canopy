@@ -231,7 +231,7 @@ and never copied into a skills directory.
 | `canopy skill list` | List skills, one `<name> - <description>` per line |
 | `canopy skill list --json` | Print the same list as a JSON array of `{name, description, source_url}` objects |
 | `canopy skill get <name>` | Print a skill's `SKILL.md` followed by every file under its `references/` directory, each headed `=== references/<path> ===` |
-| `canopy skill install` | Write the embedded `canopy` skill into every harness skills directory and clean up legacy skill copies (`~/.agents/skills/` symlinks and matching directories, and `~/.canopy/skills/` store entries); prints one line per harness (`installed`, `updated from <old>`, `current`, `skipped: not managed by canopy`) plus cleanup summaries |
+| `canopy skill install` | Write the embedded `canopy` skill into every harness skills directory and migrate legacy skill copies in one pass (store-carried names are deleted, other harness copies become redirect stubs naming `canopy skill get <name>`, plus `~/.agents/skills/` symlinks, matching Essential Pack directories, and old `~/.canopy/skills/` store entries); an unknown skill fails with the install command, and any leftover copy without a redirect is reported as `legacy leftover: <path>`; prints one line per harness (`installed`, `updated from <old>`, `current`, `skipped: not managed by canopy`) plus cleanup summaries |
 
 ```sh
 canopy skill list

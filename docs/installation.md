@@ -154,10 +154,14 @@ binary's version changes — the same refresh runs on `canopy skill
 install`, after `canopy update`, and on every daemon start (which only
 refreshes harnesses that already have the file). The other
 skills are read live with `canopy skill list` / `canopy skill get`; they
-are never copied into a skills directory. Setup removes the copies
-earlier versions installed — harness symlinks into `~/.agents/skills/`,
-skill directories there that still match the Essential Pack, and the old
-`~/.canopy/skills/` store entries — and keeps anything it cannot prove
+are never copied into a skills directory. Setup migrates the copies
+earlier versions installed in one pass — harness symlinks into
+`~/.agents/skills/`, skill directories there that still match the
+Essential Pack, and the old `~/.canopy/skills/` store entries: a copy
+whose name the skill store carries is deleted, any other harness copy
+becomes a redirect stub naming `canopy skill get <name>`, and a leftover
+copy without a redirect is reported as `legacy leftover: <path>` —
+and keeps anything it cannot prove
 canopy installed. That cleanup reports to canopy's log, never to the
 terminal. The same cleanup runs on `canopy skill install`, so
 `canopy update` runs it too. When canopy opens an interactive

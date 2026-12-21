@@ -8,7 +8,7 @@
 //! below prove canopy installed, and keeping everything else.
 
 use std::collections::{HashMap, HashSet};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use super::sync_policy::{decide_sync_action, SyncAction};
 use crate::setup_module::Platform;
@@ -85,16 +85,19 @@ pub(crate) fn run_skills_cleanup(
     platforms: &[Platform],
     force: bool,
     source: &dyn CatalogSource,
+    store_names: &HashSet<String>,
 ) -> Vec<String> {
     let mut lines = Vec::new();
     let global = super::global_skills_dir_for(home);
     let removed_links = cleanup_harness_symlinks(home, platforms, &global);
     lines.push(format!("skills cleanup: removed {removed_links} symlinks"));
+    let mut catalog_names: HashSet<String> = HashSet::new();
     match source.fetch_top() {
         None => {
             lines.push("skills cleanup: catalog unreachable, kept ~/.agents/skills".to_string());
         }
         Some(top) => {
+            catalog_names = catalog_dir_names(&top);
             let (removed, kept) = cleanup_pack_copies(&global, &top, force, source, &mut lines);
             lines.push(format!(
                 "skills cleanup: removed {removed} skill copies, kept {kept}"
@@ -105,7 +108,173 @@ pub(crate) fn run_skills_cleanup(
     lines.push(format!(
         "skills cleanup: removed {removed_store} old store skills"
     ));
+    let known: HashSet<&str> = store_names
+        .iter()
+        .map(String::as_str)
+        .chain(catalog_names.iter().map(String::as_str))
+        .collect();
+    let removed_global = cleanup_store_known_global(&global, store_names);
+    let (removed_harness, stubbed) = migrate_harness_copies(home, platforms, &known);
+    lines.push(format!(
+        "skills cleanup: migrated {} legacy copies ({} removed, {} stubs)",
+        removed_global + removed_harness + stubbed,
+        removed_global + removed_harness,
+        stubbed
+    ));
     lines
+}
+
+/// Names the skill store carries for `home`: installed skills plus cached
+/// catalogs via [`crate::dynamic_skills::SkillStore::list_local`]. Never
+/// touches the network, so cleanup stays offline-safe.
+pub(crate) fn store_names_for(home: &Path) -> HashSet<String> {
+    let canopy_dir = home.join(".canopy");
+    let config = crate::domain::canopy_config::CanopyConfig::load(&canopy_dir);
+    let store = crate::dynamic_skills::SkillStore::from_config(&canopy_dir, &config.skills);
+    store
+        .list_local()
+        .into_iter()
+        .map(|entry| entry.name)
+        .collect()
+}
+
+/// Directory names in an Essential Pack top-level listing.
+fn catalog_dir_names(top: &[GhEntry]) -> HashSet<String> {
+    top.iter()
+        .filter(|entry| entry.entry_type == "dir")
+        .map(|entry| entry.name.clone())
+        .collect()
+}
+
+/// Step (d): the store is truth — a global skill copy whose name the store
+/// carries is deleted even when the pack comparison kept it (e.g. edited
+/// locally). Names the store does not carry are left for the pack step's
+/// verdict. Returns the removal count.
+fn cleanup_store_known_global(global: &Path, store_names: &HashSet<String>) -> usize {
+    if store_names.is_empty() {
+        return 0;
+    }
+    let Ok(entries) = std::fs::read_dir(global) else {
+        return 0;
+    };
+    let mut removed = 0;
+    for entry in entries.flatten() {
+        let name = entry.file_name().to_string_lossy().into_owned();
+        if name == "canopy" || !store_names.contains(&name) {
+            continue;
+        }
+        if !entry.file_type().is_ok_and(|kind| kind.is_dir()) {
+            continue;
+        }
+        if std::fs::remove_dir_all(entry.path()).is_ok() {
+            removed += 1;
+        }
+    }
+    removed
+}
+
+/// Step (e): one migration pass over every harness skills directory. A
+/// skill copy whose name the store or catalog carries is deleted; any other
+/// skill copy becomes a redirect stub (see [`super::redirect_stub`]).
+/// The `canopy` skill itself is never touched. Returns `(removed, stubbed)`.
+fn migrate_harness_copies(
+    home: &Path,
+    platforms: &[Platform],
+    known: &HashSet<&str>,
+) -> (usize, usize) {
+    let mut removed = 0;
+    let mut stubbed = 0;
+    let mut seen = HashSet::new();
+    for platform in platforms {
+        let Some(relative) = platform.skills_dir.as_deref() else {
+            continue;
+        };
+        let Ok(entries) = std::fs::read_dir(home.join(relative)) else {
+            continue;
+        };
+        for entry in entries.flatten() {
+            let path = entry.path();
+            if !seen.insert(path.clone()) {
+                continue;
+            }
+            let (did_remove, did_stub) = migrate_harness_entry(&path, known);
+            removed += usize::from(did_remove);
+            stubbed += usize::from(did_stub);
+        }
+    }
+    (removed, stubbed)
+}
+
+/// Migrate one harness entry. Returns `(removed, stubbed)`.
+fn migrate_harness_entry(path: &Path, known: &HashSet<&str>) -> (bool, bool) {
+    let Some(name) = path.file_name().and_then(|name| name.to_str()) else {
+        return (false, false);
+    };
+    if name == "canopy" || super::find_skill_instructions(path).is_none() {
+        return (false, false);
+    }
+    if known.contains(name) {
+        return (remove_harness_entry(path), false);
+    }
+    if super::is_redirect_stub(path) {
+        return (false, false);
+    }
+    (false, write_redirect_stub(path, name))
+}
+
+/// Delete one harness copy: symlinks unlink, directories remove.
+fn remove_harness_entry(path: &Path) -> bool {
+    if path.is_symlink() {
+        std::fs::remove_file(path).is_ok()
+    } else {
+        std::fs::remove_dir_all(path).is_ok()
+    }
+}
+
+/// Replace a harness copy of unknown name with a redirect stub directory.
+/// A symlink becomes a real directory holding just the stub `SKILL.md`; a
+/// regular directory keeps its files but its `SKILL.md` becomes the stub.
+fn write_redirect_stub(path: &Path, name: &str) -> bool {
+    if path.is_symlink()
+        && (std::fs::remove_file(path).is_err() || std::fs::create_dir(path).is_err())
+    {
+        return false;
+    }
+    std::fs::write(path.join("SKILL.md"), super::redirect_stub(name)).is_ok()
+}
+
+/// List harness skill copies that are neither removed nor redirected: every
+/// skill directory under a harness `skills_dir` (except `canopy` itself)
+/// whose `SKILL.md` lacks the redirect marker. Empty means the migration
+/// pass converged.
+pub(crate) fn check_no_stale_copies(home: &Path, platforms: &[Platform]) -> Vec<PathBuf> {
+    let mut leftovers = Vec::new();
+    let mut seen = HashSet::new();
+    for platform in platforms {
+        let Some(relative) = platform.skills_dir.as_deref() else {
+            continue;
+        };
+        let Ok(entries) = std::fs::read_dir(home.join(relative)) else {
+            continue;
+        };
+        for entry in entries.flatten() {
+            let path = entry.path();
+            if !seen.insert(path.clone()) {
+                continue;
+            }
+            if path.file_name().is_some_and(|name| name == "canopy") {
+                continue;
+            }
+            if super::find_skill_instructions(&path).is_none() {
+                continue;
+            }
+            if !super::is_redirect_stub(&path) {
+                leftovers.push(path);
+            }
+        }
+    }
+    leftovers.sort();
+    leftovers
 }
 
 /// Step (a): remove per-skill symlinks pointing into `~/.agents/skills/`.
@@ -407,7 +576,7 @@ mod tests {
             skills: HashMap::new(),
             bytes: HashMap::new(),
         };
-        let lines = run_skills_cleanup(home, &platforms(), false, &source);
+        let lines = run_skills_cleanup(home, &platforms(), false, &source, &HashSet::new());
 
         assert!(!harness.join("alpha").is_symlink());
         assert!(harness.join("other").is_symlink());
@@ -425,7 +594,7 @@ mod tests {
         write_pack_dir(&global, SKILL_MD);
         std::fs::write(global.join("alpha").join("SKILL.md.sync-new"), b"stale").unwrap();
 
-        let lines = run_skills_cleanup(home, &platforms(), false, &pack_fixture());
+        let lines = run_skills_cleanup(home, &platforms(), false, &pack_fixture(), &HashSet::new());
 
         assert!(!global.join("alpha").exists());
         assert!(lines
@@ -440,14 +609,14 @@ mod tests {
         let global = home.join(".agents/skills");
         write_pack_dir(&global, b"locally edited");
 
-        let first = run_skills_cleanup(home, &platforms(), false, &pack_fixture());
+        let first = run_skills_cleanup(home, &platforms(), false, &pack_fixture(), &HashSet::new());
 
         assert!(global.join("alpha/SKILL.md").is_file());
         assert!(first
             .iter()
             .any(|line| line == "kept: alpha (edited locally)"));
 
-        let forced = run_skills_cleanup(home, &platforms(), true, &pack_fixture());
+        let forced = run_skills_cleanup(home, &platforms(), true, &pack_fixture(), &HashSet::new());
 
         assert!(!global.join("alpha").exists());
         assert!(forced
@@ -469,7 +638,8 @@ mod tests {
                 std::fs::write(&extra_path, b"x").unwrap();
             }
 
-            let lines = run_skills_cleanup(home, &platforms(), false, &pack_fixture());
+            let lines =
+                run_skills_cleanup(home, &platforms(), false, &pack_fixture(), &HashSet::new());
 
             assert!(global.join("alpha").exists(), "kept with {extra}");
             assert!(lines
@@ -486,7 +656,7 @@ mod tests {
         std::fs::create_dir_all(global.join("mine")).unwrap();
         std::fs::write(global.join("mine/SKILL.md"), b"mine").unwrap();
 
-        let lines = run_skills_cleanup(home, &platforms(), false, &pack_fixture());
+        let lines = run_skills_cleanup(home, &platforms(), false, &pack_fixture(), &HashSet::new());
 
         assert!(global.join("mine").is_dir());
         assert!(lines
@@ -506,7 +676,7 @@ mod tests {
             bytes: HashMap::new(),
         };
 
-        let lines = run_skills_cleanup(home, &platforms(), true, &source);
+        let lines = run_skills_cleanup(home, &platforms(), true, &source, &HashSet::new());
 
         assert!(global.join("alpha").is_dir());
         assert!(lines
@@ -530,7 +700,7 @@ mod tests {
             bytes: HashMap::new(),
         };
 
-        let lines = run_skills_cleanup(home, &platforms(), true, &source);
+        let lines = run_skills_cleanup(home, &platforms(), true, &source, &HashSet::new());
 
         assert!(global.join("alpha/SKILL.md").is_file());
         assert!(lines
@@ -560,7 +730,7 @@ mod tests {
             bytes: HashMap::new(),
         };
 
-        let lines = run_skills_cleanup(home, &platforms(), false, &source);
+        let lines = run_skills_cleanup(home, &platforms(), false, &source, &HashSet::new());
 
         assert!(lines
             .iter()
@@ -588,7 +758,7 @@ mod tests {
             skills: HashMap::new(),
             bytes: HashMap::new(),
         };
-        let lines = run_skills_cleanup(home, &platforms(), false, &source);
+        let lines = run_skills_cleanup(home, &platforms(), false, &source, &HashSet::new());
 
         assert!(!old.exists());
         assert!(store.join("unrelated").is_dir());
@@ -608,8 +778,8 @@ mod tests {
         std::os::unix::fs::symlink(global.join("alpha"), harness.join("alpha")).unwrap();
         let source = pack_fixture();
 
-        run_skills_cleanup(home, &platforms(), false, &source);
-        let second = run_skills_cleanup(home, &platforms(), false, &source);
+        run_skills_cleanup(home, &platforms(), false, &source, &HashSet::new());
+        let second = run_skills_cleanup(home, &platforms(), false, &source, &HashSet::new());
 
         assert_eq!(
             second,
@@ -617,7 +787,56 @@ mod tests {
                 "skills cleanup: removed 0 symlinks".to_string(),
                 "skills cleanup: removed 0 skill copies, kept 0".to_string(),
                 "skills cleanup: removed 0 old store skills".to_string(),
+                "skills cleanup: migrated 0 legacy copies (0 removed, 0 stubs)".to_string(),
             ]
         );
+    }
+
+    #[test]
+    fn stale_copy_replaced_or_removed() {
+        let fixture = fixture_home();
+        let home = fixture.path();
+        let global = home.join(".agents/skills");
+        std::fs::create_dir_all(global.join("alpha")).unwrap();
+        std::fs::write(global.join("alpha/SKILL.md"), b"stale local copy").unwrap();
+        let harness = home.join("alpha/.skills");
+        std::fs::create_dir_all(harness.join("beta")).unwrap();
+        std::fs::write(harness.join("beta/SKILL.md"), b"stale harness copy").unwrap();
+
+        let store_names: HashSet<String> = HashSet::from(["alpha".to_string()]);
+        run_skills_cleanup(home, &platforms(), false, &pack_fixture(), &store_names);
+
+        assert!(
+            !global.join("alpha").exists(),
+            "store-carried copy is removed"
+        );
+        let stub = std::fs::read_to_string(harness.join("beta/SKILL.md")).unwrap();
+        assert!(
+            stub.contains("canopy skill get beta"),
+            "unknown copy becomes a redirect stub, got: {stub}"
+        );
+    }
+
+    #[test]
+    fn leftover_check_flags_plain_copy_and_clears_after_pass() {
+        let fixture = fixture_home();
+        let home = fixture.path();
+        let harness = home.join("alpha/.skills");
+        std::fs::create_dir_all(harness.join("beta")).unwrap();
+        std::fs::write(harness.join("beta/SKILL.md"), b"plain copy").unwrap();
+        let source = FixtureCatalog {
+            top: Some(vec![]),
+            skills: HashMap::new(),
+            bytes: HashMap::new(),
+        };
+
+        let before = check_no_stale_copies(home, &platforms());
+        assert_eq!(before, vec![harness.join("beta")]);
+
+        run_skills_cleanup(home, &platforms(), false, &source, &HashSet::new());
+
+        assert!(check_no_stale_copies(home, &platforms()).is_empty());
+        let stub = std::fs::read_to_string(harness.join("beta/SKILL.md")).unwrap();
+        assert!(stub.contains("canopy skill get beta"));
     }
 }

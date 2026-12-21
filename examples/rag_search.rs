@@ -192,6 +192,10 @@ mod skills_module {
     pub fn find_skill_instructions(_skill_dir: &std::path::Path) -> Option<std::path::PathBuf> {
         None
     }
+
+    pub fn is_redirect_stub(_skill_dir: &std::path::Path) -> bool {
+        false
+    }
 }
 
 // Stub for `db::session_target`'s session-kind tag: the example never

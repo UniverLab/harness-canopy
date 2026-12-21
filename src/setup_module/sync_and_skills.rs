@@ -88,11 +88,13 @@ pub(crate) fn run_essential_skills_step(
 
     match crate::skills_module::cleanup::GithubCatalogSource::new() {
         Ok(source) => {
+            let store_names = crate::skills_module::cleanup::store_names_for(home);
             let lines = crate::skills_module::cleanup::run_skills_cleanup(
                 home,
                 &owned,
                 force_skills,
                 &source,
+                &store_names,
             );
             log_skills_cleanup_lines(&lines);
         }

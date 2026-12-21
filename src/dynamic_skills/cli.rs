@@ -133,12 +133,18 @@ pub(crate) fn run_install_in_with(
     let baseline = crate::domain::registry_baseline::RegistryBaseline::load(&home.join(".canopy"))
         .unwrap_or_default();
     let mut lines = crate::skills_module::install_for_home(home, &baseline.platforms, false);
+    let store_names = crate::skills_module::cleanup::store_names_for(home);
     lines.extend(crate::skills_module::cleanup::run_skills_cleanup(
         home,
         &baseline.platforms,
         force,
         source,
+        &store_names,
     ));
+    for leftover in crate::skills_module::cleanup::check_no_stale_copies(home, &baseline.platforms)
+    {
+        lines.push(format!("legacy leftover: {}", leftover.display()));
+    }
     lines
 }
 
@@ -245,18 +251,19 @@ fn forward_slash(rel: &Path) -> String {
         .join("/")
 }
 
-/// Report an unknown skill name, with up to 5 close matches when any exist.
+/// Report an unknown skill name: fail loudly with the install command plus
+/// up to 5 close matches when any exist.
 fn print_not_found(store: &SkillStore, name: &str, err: &mut dyn Write) {
     let candidates: Vec<String> = store.list().into_iter().map(|entry| entry.name).collect();
     let suggestions = suggest(name, &candidates);
+    let _ = write!(
+        err,
+        "skill '{name}' not found. Install with: canopy skill install [{name}]"
+    );
     if suggestions.is_empty() {
-        let _ = writeln!(err, "skill '{name}' not found");
+        let _ = writeln!(err);
     } else {
-        let _ = writeln!(
-            err,
-            "skill '{name}' not found. Did you mean: {}?",
-            suggestions.join(", ")
-        );
+        let _ = writeln!(err, ". Did you mean: {}?", suggestions.join(", "));
     }
 }
 
@@ -537,12 +544,36 @@ mod tests {
         assert!(out.is_empty());
         assert_eq!(
             String::from_utf8(err).unwrap(),
-            "skill 'deply' not found. Did you mean: deploy-api, deploy-app, deploy-web?\n"
+            "skill 'deply' not found. Install with: canopy skill install [deply]. Did you mean: deploy-api, deploy-app, deploy-web?\n"
         );
     }
 
     #[test]
-    fn get_unknown_name_without_matches_reports_plain_not_found() {
+    fn unknown_skill_errors_with_install_cmd() {
+        let registry = registry_with(&[("alpha", "Alpha skill.")]);
+        let store_dir = TempDir::new().unwrap();
+        let store = SkillStore::new(
+            store_dir.path().to_path_buf(),
+            vec![test_source(registry.path())],
+            15,
+        );
+
+        let mut out = Vec::new();
+        let mut err = Vec::new();
+        let code = run_get(&store, "nope", &mut out, &mut err);
+
+        assert_eq!(code, 1);
+        assert!(out.is_empty());
+        assert!(
+            String::from_utf8(err)
+                .unwrap()
+                .contains("canopy skill install"),
+            "unknown skill must name the install command"
+        );
+    }
+
+    #[test]
+    fn get_unknown_name_without_matches_reports_install_cmd() {
         let registry = registry_with(&[("alpha", "Alpha skill.")]);
         let store_dir = TempDir::new().unwrap();
         let store = SkillStore::new(
@@ -559,7 +590,7 @@ mod tests {
         assert!(out.is_empty());
         assert_eq!(
             String::from_utf8(err).unwrap(),
-            "skill 'zzzzqqq' not found\n"
+            "skill 'zzzzqqq' not found. Install with: canopy skill install [zzzzqqq]\n"
         );
     }
 
@@ -664,6 +695,7 @@ mod tests {
             "skills cleanup: removed 0 symlinks".to_string(),
             "skills cleanup: removed 0 skill copies, kept 0".to_string(),
             "skills cleanup: removed 0 old store skills".to_string(),
+            "skills cleanup: migrated 0 legacy copies (0 removed, 0 stubs)".to_string(),
         ]
     }
 
