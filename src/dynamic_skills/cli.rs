@@ -633,6 +633,92 @@ mod tests {
     }
 
     #[test]
+    fn get_then_list_not_installed() {
+        let root = TempDir::new().unwrap();
+        let registry_path = root.path().join("registry");
+        std::fs::create_dir(&registry_path).unwrap();
+        init_repo(&registry_path);
+        write_skill(&registry_path, "alpha", "Alpha skill.", &[]);
+        commit_all(&registry_path, "init");
+        // TTL 0 forces a source refresh check on every call.
+        let store = SkillStore::new(
+            root.path().join("store"),
+            vec![test_source(&registry_path)],
+            0,
+        );
+
+        let mut out = Vec::new();
+        let mut err = Vec::new();
+        assert_eq!(run_get(&store, "alpha", &mut out, &mut err), 0);
+        assert!(String::from_utf8(out).unwrap().contains("# alpha"));
+
+        // A read must not install: nothing lands in the store itself, the
+        // copy lives in the side read cache.
+        assert!(!root.path().join("store/alpha").exists());
+        assert!(root
+            .path()
+            .join("store/.read-cache/alpha/SKILL.md")
+            .exists());
+
+        let entries = store.list();
+        let alpha = entries.iter().find(|e| e.name == "alpha").unwrap();
+        assert!(!alpha.installed);
+
+        // Move the registry away: the second read is served from the cache.
+        let moved = root.path().join("registry-moved");
+        std::fs::rename(&registry_path, &moved).unwrap();
+
+        let mut out = Vec::new();
+        let mut err = Vec::new();
+        assert_eq!(run_get(&store, "alpha", &mut out, &mut err), 0);
+        assert_eq!(
+            String::from_utf8(err).unwrap(),
+            "(offline: served from cache)\n"
+        );
+        assert!(String::from_utf8(out).unwrap().contains("# alpha"));
+        assert!(!root.path().join("store/alpha").exists());
+
+        std::fs::rename(&moved, &registry_path).unwrap();
+    }
+
+    #[test]
+    fn get_installed_serves_store() {
+        let root = TempDir::new().unwrap();
+        let registry_path = root.path().join("registry");
+        std::fs::create_dir(&registry_path).unwrap();
+        init_repo(&registry_path);
+        write_skill(&registry_path, "alpha", "Alpha skill.", &[]);
+        commit_all(&registry_path, "init");
+        // TTL 0 forces a source refresh check on every call.
+        let store = SkillStore::new(
+            root.path().join("store"),
+            vec![test_source(&registry_path)],
+            0,
+        );
+
+        // The explicit store fetch installs the skill as today.
+        store.get("alpha").unwrap();
+        assert!(root.path().join("store/alpha/SKILL.md").exists());
+
+        let moved = root.path().join("registry-moved");
+        std::fs::rename(&registry_path, &moved).unwrap();
+
+        // The installed read serves the store copy offline and writes no
+        // read cache.
+        let mut out = Vec::new();
+        let mut err = Vec::new();
+        assert_eq!(run_get(&store, "alpha", &mut out, &mut err), 0);
+        assert_eq!(
+            String::from_utf8(err).unwrap(),
+            "(offline: served from cache)\n"
+        );
+        assert!(String::from_utf8(out).unwrap().contains("# alpha"));
+        assert!(!root.path().join("store/.read-cache/alpha").exists());
+
+        std::fs::rename(&moved, &registry_path).unwrap();
+    }
+
+    #[test]
     fn get_unreachable_without_cache_fails_with_cause() {
         let root = TempDir::new().unwrap();
         let missing = root.path().join("no-such-registry");
