@@ -115,13 +115,85 @@ pub(crate) fn run_skills_cleanup(
         .collect();
     let removed_global = cleanup_store_known_global(&global, store_names);
     let (removed_harness, stubbed) = migrate_harness_copies(home, platforms, &known);
+    let removed_legacy_names = cleanup_legacy_canopy_names(home, platforms);
     lines.push(format!(
         "skills cleanup: migrated {} legacy copies ({} removed, {} stubs)",
-        removed_global + removed_harness + stubbed,
-        removed_global + removed_harness,
+        removed_global + removed_harness + stubbed + removed_legacy_names,
+        removed_global + removed_harness + removed_legacy_names,
         stubbed
     ));
     lines
+}
+
+/// Skill names older setups copied into a harness skills folder or the
+/// shared agents skills folder. The short `canopy` skill replaces them all —
+/// `canopy skill list` / `canopy skill get` serve every skill live — so no
+/// copy under these names is needed anywhere.
+pub(crate) const LEGACY_CANOPY_SKILLS: [&str; 5] = [
+    "canopy",
+    "canopy-capabilities",
+    "canopy-graph-design",
+    "canopy-intelligence",
+    "canopy-sync",
+];
+
+/// Remove every [`LEGACY_CANOPY_SKILLS`] copy from the shared skills folder
+/// and every harness skills folder. The freshly installed `canopy` skill is
+/// kept: a `canopy` entry whose `SKILL.md` already matches the embedded
+/// text is the current install, not a leftover. Returns the removal count,
+/// folded into the `migrated ...` summary line above so the removal carries
+/// the same notice as the rest of the legacy-skill migration. Skills that
+/// are not Canopy's are never touched.
+fn cleanup_legacy_canopy_names(home: &Path, platforms: &[Platform]) -> usize {
+    let mut dirs = vec![super::global_skills_dir_for(home)];
+    for platform in platforms {
+        if let Some(relative) = platform.skills_dir.as_deref() {
+            dirs.push(home.join(relative));
+        }
+    }
+    let mut removed = 0;
+    let mut seen = HashSet::new();
+    for dir in dirs {
+        for name in LEGACY_CANOPY_SKILLS {
+            let path = dir.join(name);
+            if !seen.insert(path.clone()) {
+                continue;
+            }
+            if name == "canopy" && is_current_managed_skill(&path) {
+                continue;
+            }
+            if remove_legacy_path(&path) {
+                removed += 1;
+            }
+        }
+    }
+    removed
+}
+
+/// True when `path` holds the currently installed skill: a regular
+/// `canopy` directory whose `SKILL.md` is byte-identical to the embedded
+/// text. Anything else under that name (a symlink, a directory with older
+/// or hand-written content) is a leftover and may go.
+fn is_current_managed_skill(path: &Path) -> bool {
+    if path.is_symlink() {
+        return false;
+    }
+    std::fs::read_to_string(path.join("SKILL.md")).is_ok_and(|content| content == super::rendered())
+}
+
+/// Remove one legacy entry: symlinks unlink, directories remove, plain
+/// files remove. Missing paths and non-empty surprises report false.
+fn remove_legacy_path(path: &Path) -> bool {
+    if path.is_symlink() {
+        return std::fs::remove_file(path).is_ok();
+    }
+    if path.is_dir() {
+        return std::fs::remove_dir_all(path).is_ok();
+    }
+    if path.is_file() {
+        return std::fs::remove_file(path).is_ok();
+    }
+    false
 }
 
 /// Names the skill store carries for `home`: installed skills plus cached
@@ -814,6 +886,54 @@ mod tests {
         assert!(
             stub.contains("canopy skill get beta"),
             "unknown copy becomes a redirect stub, got: {stub}"
+        );
+    }
+
+    #[test]
+    fn legacy_canopy_family_is_removed_with_migration_notice() {
+        let fixture = fixture_home();
+        let home = fixture.path();
+        let global = home.join(".agents/skills");
+        for name in ["canopy", "canopy-capabilities", "canopy-sync"] {
+            let dir = global.join(name);
+            std::fs::create_dir_all(&dir).unwrap();
+            std::fs::write(dir.join("SKILL.md"), b"stale canopy copy").unwrap();
+        }
+        std::fs::create_dir_all(global.join("mine")).unwrap();
+        std::fs::write(global.join("mine/SKILL.md"), b"unrelated").unwrap();
+        let harness = home.join("alpha/.skills");
+        for name in ["canopy-graph-design", "canopy-intelligence"] {
+            let dir = harness.join(name);
+            std::fs::create_dir_all(&dir).unwrap();
+            std::fs::write(dir.join("SKILL.md"), b"stale canopy copy").unwrap();
+        }
+        // The current install is not a leftover: it survives the pass.
+        let fresh = harness.join("canopy");
+        std::fs::create_dir_all(&fresh).unwrap();
+        std::fs::write(fresh.join("SKILL.md"), crate::skills_module::rendered()).unwrap();
+
+        let lines = run_skills_cleanup(home, &platforms(), false, &pack_fixture(), &HashSet::new());
+
+        for name in ["canopy", "canopy-capabilities", "canopy-sync"] {
+            assert!(!global.join(name).exists(), "global {name} is removed");
+        }
+        for name in ["canopy-graph-design", "canopy-intelligence"] {
+            assert!(!harness.join(name).exists(), "harness {name} is removed");
+        }
+        assert!(fresh.join("SKILL.md").is_file(), "current install survives");
+        assert!(global.join("mine").is_dir(), "unrelated skill survives");
+        assert!(
+            lines
+                .iter()
+                .any(|line| line == "kept: mine (not from canopy)"),
+            "unrelated skill is reported kept: {lines:?}"
+        );
+        assert!(
+            lines
+                .iter()
+                .any(|line| line.starts_with("skills cleanup: migrated ")
+                    && line.contains("5 removed")),
+            "removal carries the migration notice: {lines:?}"
         );
     }
 

@@ -152,12 +152,15 @@ to `<skills_dir>/canopy/SKILL.md` for every configured harness whose
 skills directory exists (creating it), and refreshes it whenever the
 binary's version changes — the same refresh runs on `canopy skill
 install`, after `canopy update`, and on every daemon start (which only
-refreshes harnesses that already have the file). The other
-skills are read live with `canopy skill list` / `canopy skill get`; they
-are never copied into a skills directory. Setup migrates the copies
-earlier versions installed in one pass — harness symlinks into
+refreshes harnesses that already have the file). The skill is a short
+pointer naming `canopy skill list` and `canopy skill get`; the other
+skills are read live with those commands, and no skill is ever copied
+into a skills directory except the `canopy` pointer itself. Setup migrates
+the copies earlier versions installed in one pass — harness symlinks into
 `~/.agents/skills/`, skill directories there that still match the
-Essential Pack, and the old `~/.canopy/skills/` store entries: a copy
+Essential Pack, the old `~/.canopy/skills/` store entries, and legacy
+copies named `canopy`, `canopy-capabilities`, `canopy-graph-design`,
+`canopy-intelligence` or `canopy-sync`: a copy
 whose name the skill store carries is deleted, any other harness copy
 becomes a redirect stub naming `canopy skill get <name>`, and a leftover
 copy without a redirect is reported as `legacy leftover: <path>` —

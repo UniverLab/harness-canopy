@@ -78,8 +78,8 @@ pub(super) fn build_http_core(db: &Arc<Database>, data_dir: &std::path::Path) ->
 
 /// Refresh the embedded `canopy` skill files for harnesses that already
 /// have one, so an update done by any other means is corrected on the next
-/// start. Hand-written files and missing harness directories are skipped by
-/// the installer itself; failures are warn-only, never fatal.
+/// start. Missing harness directories are skipped by the installer itself;
+/// failures are warn-only, never fatal.
 fn refresh_canopy_skill_files(data_dir: &std::path::Path) {
     let baseline =
         crate::domain::registry_baseline::RegistryBaseline::load(data_dir).unwrap_or_default();

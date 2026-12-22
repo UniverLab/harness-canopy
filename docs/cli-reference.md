@@ -209,19 +209,18 @@ a builtin of the same name.
 
 Read skills from the configured `[skills]` sources (default:
 `https://github.com/UniverLab/skills`). `list`/`get` print to stdout.
-`canopy` with no subcommand prints the embedded `canopy` skill — the
-protocol, the capability map, and the rule to list and load the other
-skills — which travels inside the binary and is never older than it.
+`canopy` with no subcommand prints the embedded `canopy` skill — a short
+pointer that names `canopy skill list` and `canopy skill get` — which
+travels inside the binary and is never older than it.
 `install` writes that skill as a regular file to
 `<skills_dir>/canopy/SKILL.md` for every registry harness whose skills
-directory exists; it rewrites only missing or outdated copies (tracked by
-the `canopy_version` frontmatter marker) and is refreshed automatically by
-`canopy setup`, after `canopy update`, and on every daemon start (which
-only refreshes harnesses that already have the file). Files
-without a `canopy_version` marker are hand-written and left untouched
-(`skipped: not managed by canopy`). The repository also publishes the
-same skill without the `canopy_version` marker at `skills/canopy/SKILL.md`
-so any agent can install it with `npx skills add UniverLab/harness-canopy`.
+directory exists; it rewrites missing, outdated, and unversioned copies
+alike (tracked by the `canopy_version` frontmatter marker) and is refreshed
+automatically by `canopy setup`, after `canopy update`, and on every daemon
+start (which only refreshes harnesses that already have the file). The
+repository also publishes the same skill without the `canopy_version`
+marker at `skills/canopy/SKILL.md` so any agent can install it with
+`npx skills add UniverLab/harness-canopy`.
 The other skills are read live with `canopy skill list` / `canopy skill get <name>`
 and never copied into a skills directory.
 
@@ -231,7 +230,7 @@ and never copied into a skills directory.
 | `canopy skill list` | List skills, one `<name> - <description>` per line |
 | `canopy skill list --json` | Print the same list as a JSON array of `{name, description, source_url}` objects |
 | `canopy skill get <name>` | Print a skill's `SKILL.md` followed by every file under its `references/` directory, each headed `=== references/<path> ===` |
-| `canopy skill install` | Write the embedded `canopy` skill into every harness skills directory and migrate legacy skill copies in one pass (store-carried names are deleted, other harness copies become redirect stubs naming `canopy skill get <name>`, plus `~/.agents/skills/` symlinks, matching Essential Pack directories, and old `~/.canopy/skills/` store entries); an unknown skill fails with the install command, and any leftover copy without a redirect is reported as `legacy leftover: <path>`; prints one line per harness (`installed`, `updated from <old>`, `current`, `skipped: not managed by canopy`) plus cleanup summaries |
+| `canopy skill install` | Write the embedded `canopy` skill into every harness skills directory and migrate legacy skill copies in one pass (store-carried names are deleted, other harness copies become redirect stubs naming `canopy skill get <name>`, legacy `canopy*` copies are removed, plus `~/.agents/skills/` symlinks, matching Essential Pack directories, and old `~/.canopy/skills/` store entries); an unknown skill fails with the install command, and any leftover copy without a redirect is reported as `legacy leftover: <path>`; prints one line per harness (`installed`, `updated from <old>`, `current`) plus cleanup summaries |
 
 ```sh
 canopy skill list
