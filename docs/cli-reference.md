@@ -165,7 +165,7 @@ grace-gated check on every startup (and reinstalls re-appear on their own).
 | `canopy graph crew --json` | Print the MCP `crew` `assignments` JSON shape instead of tables |
 | `canopy graph validate <path>` | Check a shared graph or node JSON document without importing it: every structural check `import` runs plus the sharing rules. Prints each problem with its JSON path; exits 0 when the document is valid, 1 when it is not |
 | `canopy graph validate <path> --json` | Print the machine-readable report instead: `ok` with the kind, name and counts, or `problems` |
-| `canopy graph install <ref>` | Install a graph from the catalogue in one command: `<slug>` or `<owner>/<repo>/<slug>`, each with an optional `@<ref>` suffix, or `draft:<id>` for an unreviewed editor draft ([graphs.univerlab.org/editor](https://graphs.univerlab.org/editor), 30 minutes, installs once). Prints a review of every shell command and agent prompt the document runs (with attention marks), asks `Install <name> from <source>? [y/N]`, then — after confirmation — validates the fetched document, installs its bundled presets, and imports it as a new graph |
+| `canopy graph install <ref>` | Install a graph from the catalogue in one command: `<slug>` or `<owner>/<repo>/<slug>`, each with an optional `@<ref>` suffix. Prints a review of every shell command and agent prompt the document runs (with attention marks), asks `Install <name> from <source>? [y/N]`, then — after confirmation — validates the fetched document, installs its bundled presets, and imports it as a new graph |
 | `canopy graph install <ref> [--workdir <dir>] [--name <name>] [--as <prefix>] [--replace] [--overwrite-presets] [--yes] [--show-prompts] [--json]` | Install into another workdir (default: the current directory), under another name, renaming colliding bundled presets under a prefix (`--as alice` installs `review` as `alice-review`), overwriting differing local preset files instead of refusing (`--replace`, like `--overwrite-presets`), skipping the confirmation question (`--yes`, after printing the review), printing every prompt in full (`--show-prompts`), or printing the review and report as machine-readable JSON |
 
 A bare slug installs the official UniverLab entry; `owner/repo/slug`
@@ -191,7 +191,7 @@ stdout) and exits 3; it never starts the daemon.
 | Command | Description |
 |---|---|
 | `canopy node list [--json]` | List installed node documents and the builtins embedded in the binary, marking each `installed` or `builtin` and showing which catalogue entry installed it |
-| `canopy node install <ref>` | Install a node document from the catalogue: `<slug>` or `<owner>/<repo>/<slug>`, each with an optional `@<ref>` suffix, or `draft:<id>` for an unreviewed editor draft. Prints the same review as `graph install` and asks for confirmation first; after confirmation it validates the document, installs its bundled preset, and writes it to `~/.canopy/nodes` |
+| `canopy node install <ref>` | Install a node document from the catalogue: `<slug>` or `<owner>/<repo>/<slug>`, each with an optional `@<ref>` suffix. Prints the same review as `graph install` and asks for confirmation first; after confirmation it validates the document, installs its bundled preset, and writes it to `~/.canopy/nodes` |
 | `canopy node install <ref> [--as <name>] [--replace] [--overwrite-presets] [--yes] [--show-prompts] [--json]` | Install under another local name (`--as`, renaming the bundled preset with it), overwrite an installed copy from another source (`--replace`), overwrite differing local preset files instead of refusing, skip the confirmation question (`--yes`, after printing the review), print every prompt in full (`--show-prompts`), or print the review and report as machine-readable JSON |
 | `canopy node remove <name> [--json]` | Remove an installed node document. A builtin with no installed copy cannot be removed; an installed override can |
 
@@ -474,11 +474,12 @@ WebSocket — the CLI never writes the shelf itself. `file_id` is the
 | `canopy remote on [--yes]` / `off` | Turn the relay connection on or off (`[remote] enabled`); the daemon picks the change up without a restart. `on` goes through the running daemon and asks `Type 'yes' to confirm` unless `--yes` is passed (for scripts); `off` stays local |
 | `canopy remote pair [--yes]` | Create a one-time code, print it with its `<relay_url>/pair#<code>` link and expiry, and draw the link as a terminal QR code. Refuses with the fix (exit 1, no code) while signed out, while remote is off, or while the relay is not connected. Asks `Type 'yes' to confirm` unless `--yes` is passed |
 | `canopy remote devices [--json]` | List paired browsers (`id`, `label`, `paired_at`, `last_seen`) |
-| `canopy remote revoke <device_id> [--yes]` | Delete a paired browser and close its live connection at once. Asks `Type 'yes' to confirm` unless `--yes` is passed |
+| `canopy remote revoke <device_id> [--yes]` | Delete a paired browser and close its live connection at once, deleting its push subscription too. Asks `Type 'yes' to confirm` unless `--yes` is passed |
 | `canopy remote disconnect <device_id>` | Close a paired browser's live connection at once, keeping the pairing so it may reconnect |
 | `canopy remote invite <login> [--days N]` | Issue a single-use guest invite code for a GitHub login, printed once with its guest link and expiry (default 7 days; stored as a hash only) |
 | `canopy remote invites [--json]` | List guest invites (`login`, expiry, `live`/`used`/`expired`) |
 | `canopy remote uninvite <code-or-login>` | Revoke one invite by code, or every live invite by login |
+| `canopy remote forward <port> \| --list \| --close <port>` | Enter a host-local port (`127.0.0.1`) into the phone tunnel forward list (`<port>` must be 1024..=65535 and listen on `127.0.0.1` now, same allow rules as `tunnel_open` (at most four per host) via the daemon); `--list` shows the union of CLI and session forwards, `--close` drops one from both. Owner-only; the daemon holds CLI forwards in memory (never persisted) and idle ones close with `tunnel_closed` after 15 minutes |
 
 The same actions live in the TUI: `F1`, then `5` opens the hub's **Remote**
 tab — GitHub sign-in with the device flow, the relay switch and phase,
@@ -668,9 +669,11 @@ thirty seconds, with jitter.
 `canopy remote off` closes the socket and every live connection within a
 second, and `on` reconnects within a second — neither needs a daemon
 restart. If the relay answers HTTP 401, the
-daemon stops retrying that token and logs `github token rejected: run
-canopy remote login` (see `canopy daemon logs`); a fresh `canopy remote
-login` makes it connect again. If the relay answers HTTP 400, the daemon
+daemon logs once `github token rejected: run
+canopy remote login` for the first refusal (see `canopy daemon logs`) and retries that token
+every ten minutes, without limit, while remote stays enabled and the user
+stays signed in; a fresh `canopy remote
+login` is used at once, without waiting for the retry. If the relay answers HTTP 400, the daemon
 stops retrying that label, records `relay rejected the handshake: HTTP 400
 <reason>` for `remote status` (the Remote tab reads `relay rejected: see
 remote status`), and waits: fixing the label reconnects without a restart.
@@ -739,13 +742,18 @@ Once the data channel is open, the browser speaks the same protocol v2 as
 `/sessions/ws`, with owner-only frames: `spawn`, `kill`, `graphs`,
 `graph_watch`, `graph_control`, `catalog`, `compose`, `resumable_list`,
 `session_resume`, `dir_list`, `resize`,
-`resize_release`, `host.metrics` and `host.metrics.watch` answer only the
+`resize_release`, `host.metrics`, `host.metrics.watch`, `push_key`,
+`push_subscribe`, `push_unsubscribe`, `tunnel_ports`, `tunnel_open`,
+`tunnel_close`, `http_req` and `http_cancel` answer only the
 host owner's own paired device. A guest
 inside its grant answers `error{code:"forbidden"}` naming the frame —
 `spawn is only available to the host owner's devices`, and so on — `kill`
 outside its grant stays `not_found`, and `graph_unwatch` stays a silent
 no-op. `resize` is clamped to 20–500 columns and 5–200 rows, at most one
-resize per session every 100 ms, the latest winning; the browser otherwise
+resize per session every 100 ms, the latest winning; a resize from the
+owner's device hands the session to that device until `resize_release`
+or disconnect hands it back to the smallest attached TUI (or keeps its
+size with none attached). The browser otherwise
 renders the host's size scaled, following `resized`. Terminal sessions
 are first-class for the owner, as on the local socket: they list, attach,
 and spawn — a terminal
@@ -845,9 +853,49 @@ and at most three uploads run per device — a fourth `begin` answers
 target session receives one automatic `📎 the user attached NAME (N.N MB) →
 SHELF_PATH` line. `hello` carries `proto: 2` and
 `features: ["shelf", "shelf_upload"]` — plus `"graph_control"`,
-`"session_resume"` and `"dir_list"` for the host owner's own paired device; a client offers
+`"session_resume"`, `"dir_list"` and `"push"` for the host owner's own paired device; a client offers
 upload only when `shelf_upload` is listed, so an older host without it
 stays usable.
+
+Push notifications let a paired owner device hear about graphs without
+keeping the remote open. `push_key{req}` answers `push_key{req,key}` with
+the host's VAPID public key; `push_subscribe{req,endpoint,p256dh,auth}`
+stores that device's subscription (replacing a previous one), answers
+`ok{req}`, and sends the device one `push_enabled` confirmation;
+`push_unsubscribe{req}` deletes it and answers `ok{req}` even when nothing
+was stored. The endpoint must be `https` on a known push service
+(`fcm.googleapis.com`, `*.push.apple.com`,
+`*.push.services.mozilla.com`, `*.notify.windows.com`) — anything else, or
+malformed keys, answers `error{code:"bad_request"}` — while a guest's push
+frame, or any push frame on the local socket, answers
+`error{code:"forbidden"}` naming the frame. What the host sends on these
+subscriptions, and what the push service learns, is described under
+[Web Push notifications](network-and-privacy.md#web-push-notifications-to-paired-phones).
+
+The phone tunnel lets an owner session on the data channel open a
+port the owner forwarded and fetch HTTP from `127.0.0.1` through it — for example
+a `facet preview` page — without ever exposing the port beyond the host.
+<!-- RETIRED-VOCAB-BEGIN: `loopback` below is the 127.0.0.1-interface flag in the `tunnel_list` wire format, not the retired `loop:` attribution — the guard regex cannot tell them apart, so this line is exempt. -->
+`tunnel_ports{req}` answers `tunnel_list{req,ports:[{port,loopback}]}`;
+<!-- RETIRED-VOCAB-END -->
+`tunnel_open{req,port}` forwards one port (1024..=65535, something must
+listen on `127.0.0.1:<port>` now, at most four per host) and answers the
+updated list; `tunnel_close{req,port}` drops one and answers the list plus
+`tunnel_closed{port}`. A mistyped or idle forward ends with
+`error{code:"invalid_port"}` / `"unreachable"` / `"too_many"`, or a
+`tunnel_closed` after 15 minutes without a request. `http_req{id,port,
+method,path,headers?,body_chunk?,last?}` sends one `GET`, `HEAD` or `POST`
+to `127.0.0.1:<port>` (the body arrives in later frames while `last` is
+false, at most 64 KiB in total) and answers `http_res{id,status,headers}`
+plus `http_body{id,chunk,last}` pieces of at most 12 KiB raw;
+`http_cancel{id}` closes its socket. Refusals arrive as
+`http_err{id,code}` (`not_forwarded`, `bad_method`, `too_large`, `busy`,
+`timeout`, `cancelled`). The host sets `Host` and rewrites `Origin` to the
+`127.0.0.1` port, drops `Cookie` and `Authorization`, passes `Range` through
+(206/416 relayed), and returns only the safe response headers, with a
+`127.0.0.1` `Location` rewritten to path form. Guests get `forbidden` for
+every tunnel frame, exactly like the other owner-only frames above, and
+the same frames on the local socket answer `forbidden` as remote-only.
 
 Graphs ride the same channel: watched read-only, and paused, continued,
 approved or rejected by one owner-only frame. `graphs{req}` answers
@@ -859,8 +907,10 @@ each row carrying `id`, `name`, `status` (`awaiting_approval` while a
 graph is parked on an approval gate), `workdir` as a
 basename (never the host's absolute path), `current_spec` (the current
 spec's name), `current_node` (the node's *name*, never its id),
-`done`/`total` over the graph's queue or specs, `blocked` and
-`updated_at`:
+`done`/`total` over the graph's queue or specs, `node_done`/`node_total`
+(the running spec's passed path nodes over its expected path — the same
+rule as the TUI card bar; `0`/`0` when there is nothing to show),
+`blocked` and `updated_at`:
 
 ```json
 {"t": "graphs", "req": "g1"}
@@ -1108,7 +1158,7 @@ it came from. **Apply** says when a change takes effect: `applied` (at once),
 | `scheduler.retry_delay_minutes` | 60 | 1–1440 | next run | Wait before a scheduled run is retried |
 | `scheduler.retry_max` | 3 | 0–20 | next run | Retries of a failed scheduled run |
 | `scheduler.delivery_merge_window_s` | 60 | 0–300 s | next run | Seconds a due scheduled send waits for later sends to the same session so they arrive as one message (`0` disables merging) |
-| `scheduler.max_hold_s` | 600 | 0–86400 s | next run | Seconds a held send may wait from the session's last keystroke before it is delivered anyway; a fresh keystroke restarts the count (`0` disables the cap) |
+| `scheduler.max_hold_s` | 600 | 0–86400 s | next run | Seconds a held send may wait from the session's last keystroke before it is delivered anyway; a fresh keystroke restarts the count (`0` disables the cap). A session's waiting first prompt is exempt and holds until its harness is ready |
 | `scheduler.pre_escape_quiet_s` | 5 | 0–300 s | next run | Seconds an agent session's PTY must be quiet (no output) before a scheduled send writes Escape to dismiss idle overlays before delivering the prompt (`0` disables pre-escape; `CANOPY_PRE_ESCAPE_QUIET_S` overrides) |
 | `spec_attempt_limit` | 3 | 1–20 | restart the daemon | Separate graph executions a spec may fail with a verdict before it is blocked |
 | `spec_review.enabled` | `true` | bool | next run | Switch on the built-in adversarial spec review; while active, `spec_edit` requires a non-empty `intent` (`CANOPY_SPEC_REVIEW_ENABLED=true/false`) |

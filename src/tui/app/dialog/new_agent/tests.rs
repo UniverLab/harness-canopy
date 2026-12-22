@@ -10,6 +10,7 @@ fn cli_config_with_session_list(cmd: Option<&str>) -> crate::domain::cli_config:
         headless_mode: String::new(),
         headless: true,
         ctrl_c_exits: false,
+        startup_question_patterns: Vec::new(),
         model_flag: None,
         supports_working_dir: false,
         working_dir_flag: None,

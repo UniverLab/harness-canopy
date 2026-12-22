@@ -130,7 +130,12 @@ in this dialog.
   unreachable at the moment of the drag.
   While a paired device sizes the session narrower, the panel fills the freed
   strip on its own and cannot be dragged; when the device lets go or
-  disconnects, the panel returns to the TUI's own layout.
+  disconnects, the panel returns to the TUI's own layout. A session shared
+  by several TUIs at once takes the smallest attached terminal: attaching,
+  typing, or resizing in any TUI hands the session back to the local side
+  at that smallest size, while a resize from the owner's paired device hands
+  it to the device until it lets go. A panel larger than the session draws
+  the session from the top-left corner and leaves the rest blank.
 - **Interrupting a session** — a platform whose registry entry sets
   `ctrl_c_exits = true` (opencode) exits on a *single* `Ctrl+C`. To protect
   the copy reflex, the first `Ctrl+C` of such a session is held back and the
@@ -450,8 +455,12 @@ to cancel.
   directory are accepted — paths outside them, secret-looking names (`daemon.token`,
   `*.key`, `*.pem`, `id_*`), and files under the canopy data directory
   outside the shelf are refused with code `forbidden`.
-  Any type is accepted; PNG, JPEG, WebP, GIF and SVG are recognised from the
-  file's content (never its extension) for display. A trusted remote guest
+  Any type is accepted; PNG, JPEG, GIF, WebP and SVG keep their content
+  recognition, and MP4, WebM and QuickTime video, MP3, WAV, M4A and Ogg
+  audio, and PDF are recognised from the file's content for display. A
+  `.md`/`.markdown` or `.html`/`.htm` UTF-8 text file is listed as
+  `text/markdown` or `text/html`; content wins over the extension, so
+  anything else stays `application/octet-stream`. A trusted remote guest
   with the `upload` grant sends files into its granted sessions through the
   `shelf_put_*` protocol frames; the session gets one `📎 the user
   attached …` line and the file lands with origin `user`.

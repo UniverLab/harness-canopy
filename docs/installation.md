@@ -110,17 +110,31 @@ temperature unit (plus RAG settings and skill sync), asks whether to receive
 UniverLab announcements (default no; stays off unless you say yes),
 then writes `~/.canopy/config.toml` (re-running `canopy setup` starts each
 prompt from the values already saved there). At the end of an
-interactive run, it asks `Open canopy now? [Y/n]` to launch the TUI
+interactive run, the final summary states the harnesses that are
+ready, the ones that still need a sign-in (with the login commands),
+where the configuration was saved, and the next step: install a graph
+with `canopy graph install <slug>`, then open it with `canopy`.
+Long harness lists collapse to a count, and every line wraps to the
+terminal width.
+After that it asks `Open canopy now? [Y/n]` to launch the TUI
 directly (answering no or pressing `Esc` prints `Run 'canopy' to open
 the TUI.` and exits `0`). The wizard runs as a full-screen interface
 with a step progress indicator and per-step key hints; `Esc` moves
 back one step (on the first step it cancels the run). Its
-MCP & Skills summary step lists the selected platforms and canonical
-servers, and when the registry provides a `filesystem` server, `b`
+MCP overview says `Each listed harness can now use canopy's tools.`
+and then prints one row per harness — its name, where its MCP
+servers were configured, and which servers — wrapping to the
+terminal width — and when the registry provides a
+`filesystem` server, `b`
 opens a directory browser to change the root it exposes (saved as
 `mcp_filesystem_root`). For installed harnesses with a vendor
 login command, `l` opens the login flow in a PTY (Esc cancels) and `r`
-retries a failed check. On an install that still holds the
+retries a failed check. After the harnesses are configured, a sign-in
+step shows each chosen harness as `signed in`, `not signed in`, or
+`unknown` and offers to sign in to each one from there (Esc skips the
+rest); without a terminal it prints the statuses and the
+`canopy setup --login <name>` and `canopy setup --check-logins`
+commands to use later instead of asking anything. On an install that still holds the
 previous STUN fallback, setup prints `STUN fallback is set to the
 previous default (stun.l.google.com); change it with canopy config set
 remote.stun_fallback`. Its flags are `--local-registry` (use a
@@ -144,7 +158,8 @@ are never copied into a skills directory. Setup removes the copies
 earlier versions installed — harness symlinks into `~/.agents/skills/`,
 skill directories there that still match the Essential Pack, and the old
 `~/.canopy/skills/` store entries — and keeps anything it cannot prove
-canopy installed. The same cleanup runs on `canopy skill install`, so
+canopy installed. That cleanup reports to canopy's log, never to the
+terminal. The same cleanup runs on `canopy skill install`, so
 `canopy update` runs it too. When canopy opens an interactive
 terminal session for a harness, it also adds a one-line pointer to the
 `canopy` skill (inside `<!-- canopy:skill:begin -->` / `<!-- canopy:skill:end -->`
@@ -377,6 +392,13 @@ spawned) all reject it with
 enumerating. `graph_control` `preflight` flags every existing node that uses one.
 Omit the field — the default is `true` — and the platform behaves exactly
 as before.
+
+An entry may declare `startup_question_patterns`, a list of screen-text
+substrings that mark a startup question the harness asks before it is ready
+for input (matched case-insensitively, never as regex). `antigravity` and
+`claude` match their folder-trust question; an entry with none gates the
+first prompt of `session_open` on the drawn-screen and quiet conditions
+only. See [MCP tools](mcp-tools.md).
 
 An entry (other than `muse`) that sets both `session_id_set_flag` (for
 example `--session-id`) and `session_resume_cmd` (for example `--resume`)

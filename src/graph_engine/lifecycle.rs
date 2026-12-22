@@ -76,29 +76,72 @@ impl GraphEngine {
                 )
                 .await
             {
-                if error.downcast_ref::<EmptySpecSetError>().is_some() {
-                    // (B17) The graph never launched — its status is already
-                    // untouched, and it must stay that way, so don't
-                    // `fail_graph` it.
-                    tracing::error!("Graph '{}' launch refused: {error:#}", graph_id);
-                } else {
-                    tracing::error!("Graph '{}' failed to run: {error:#}", graph_id);
-                    let _ = self
-                        .fail_graph(
-                            &graph_id,
-                            GraphFailure {
-                                dispatch_started_at: None,
-                                spec_name: None,
-                                spec_id: None,
-                                summary: &error.to_string(),
-                                completed_specs: &[],
-                                daemon_trigger: trigger,
-                            },
-                        )
-                        .await;
-                }
+                self.report_launch_outcome(&graph_id, trigger, &error).await;
             }
         });
+    }
+
+    /// Translate a launch refusal (`EmptySpecSetError`) and a real failure
+    /// exactly as the operator-facing launch paths always have. A refused
+    /// *cron* tick is additionally narrated into the durable event log and
+    /// fires the graph's `on_failed` hooks, so the refusal leaves a trace
+    /// for its owner instead of only a journal line.
+    async fn report_launch_outcome(
+        &self,
+        graph_id: &str,
+        trigger: Option<GraphRunTrigger>,
+        error: &anyhow::Error,
+    ) {
+        if error.downcast_ref::<EmptySpecSetError>().is_some() {
+            // (B17) The graph never launched — its status is already
+            // untouched, and it must stay that way, so don't `fail_graph` it.
+            tracing::error!("Graph '{graph_id}' launch refused: {error:#}");
+            if trigger == Some(GraphRunTrigger::Cron) {
+                self.record_refused_cron_launch(graph_id, &error.to_string())
+                    .await;
+            }
+            return;
+        }
+        tracing::error!("Graph '{graph_id}' failed to run: {error:#}");
+        let _ = self
+            .fail_graph(
+                graph_id,
+                GraphFailure {
+                    dispatch_started_at: None,
+                    spec_name: None,
+                    spec_id: None,
+                    summary: &error.to_string(),
+                    completed_specs: &[],
+                    daemon_trigger: trigger,
+                },
+            )
+            .await;
+    }
+
+    /// Narrate a refused cron launch: no node ran and the graph's status
+    /// stays untouched, but the durable event log records the refusal
+    /// (naming the cron trigger and the reason) and the graph's
+    /// `on_failed` hooks fire with the refusal reason as the blocker.
+    async fn record_refused_cron_launch(&self, graph_id: &str, reason: &str) {
+        let Ok(Some(lp)) = self.db.get_graph(graph_id) else {
+            return;
+        };
+        activity::record(
+            &self.db,
+            activity::GraphEvent {
+                graph_id,
+                graph_name: &lp.name,
+                workdir: &lp.workdir,
+                spec_id: None,
+                node_id: None,
+                run_id: None,
+                kind: activity::GraphEventKind::GraphFailed,
+                message: format!("Cron launch refused (trigger cron): {reason}"),
+                payload: None,
+            },
+        );
+        self.fire_on_failed_hooks(&lp, None, None, reason, &[])
+            .await;
     }
 
     /// Request a pause for a running graph.

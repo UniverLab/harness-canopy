@@ -14,7 +14,7 @@ use anyhow::{anyhow, Context, Result};
 #[derive(clap::Args, Debug)]
 pub(crate) struct InstallArgs {
     /// Catalogue ref: `<slug>` or `<owner>/<repo>/<slug>`, each with an
-    /// optional `@<ref>` suffix — or `draft:<id>` for an editor draft.
+    /// optional `@<ref>` suffix selecting a version.
     reference: String,
     /// Absolute workdir for the new graph. Defaults to the current
     /// directory.
@@ -84,6 +84,9 @@ pub(crate) fn run_install(
         show_prompts,
         json,
     } = args;
+    if reference.trim().starts_with("draft:") {
+        return Err(anyhow!(crate::daemon::graph_install::DRAFT_REMOVED_MESSAGE));
+    }
     let workdir = match workdir {
         Some(workdir) => workdir,
         None => std::env::current_dir()
@@ -118,25 +121,14 @@ pub(crate) fn run_install(
             .map_err(|error| anyhow!("the daemon returned an unreadable review: {error}"))?;
     print_summary(&review, show_prompts, json);
 
-    let is_draft = crate::daemon::graph_install::draft_id(&reference).is_some();
     let ask = crate::daemon::install_confirm::Ask {
         name: review.name,
         source: review.source,
         yes,
         tty,
         to_stderr: json,
-        is_draft,
     };
-    ask.confirm(read).map_err(|message| {
-        if is_draft {
-            anyhow!(
-                "{message}{}",
-                crate::daemon::install_confirm::draft_consumed_note()
-            )
-        } else {
-            anyhow!(message)
-        }
-    })?;
+    ask.confirm(read).map_err(anyhow::Error::msg)?;
 
     payload["accept"] = serde_json::json!(true);
     let text = crate::daemon::cli_daemon::call_tool(port_override, "graph_edit", &payload)?;
@@ -377,25 +369,25 @@ mod tests {
         assert_eq!(calls[0]["arguments"]["workdir"], "/tmp/work");
     }
 
-    /// Refusing a draft says it is gone and names a new link: the review
-    /// fetch already consumed it.
+    /// A `draft:` ref is refused before any daemon call: the editor is gone,
+    /// so the refusal names the removal and the daemon is never contacted.
     #[test]
-    fn refusing_a_draft_names_a_new_link() {
-        let fake = spawn_fake_daemon(needs_review_for("draft"));
+    fn draft_ref_is_refused_before_any_daemon_call() {
+        let fake = spawn_fake_daemon(needs_review());
         let port: u16 = fake.port.parse().unwrap();
         let mut draft_args = args(false, false);
         draft_args.reference = "draft:abcdefghijklmnopqrstuvwxyz".to_string();
         let error = run_install(Some(port), draft_args, false, &mut "".as_bytes())
-            .expect_err("non-TTY without --yes must refuse");
-        assert!(error.to_string().contains("gone"), "{error}");
-        assert!(
-            error
-                .to_string()
-                .contains("copy a new link from the editor"),
+            .expect_err("a draft ref must fail");
+        assert_eq!(
+            error.to_string(),
+            crate::daemon::graph_install::DRAFT_REMOVED_MESSAGE,
             "{error}"
         );
-        let calls = fake.recorded_calls();
-        assert_eq!(calls.len(), 1, "nothing accepted: {calls:?}");
+        assert!(
+            fake.recorded_calls().is_empty(),
+            "no daemon call is made for a draft ref"
+        );
     }
 
     #[test]

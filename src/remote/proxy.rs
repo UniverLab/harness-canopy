@@ -294,8 +294,9 @@ pub async fn connect_via_proxy(
     }
 }
 
-/// A 401 stops the token and a 400 parks the label; anything else may work
-/// on a later attempt. Shared by the direct and the proxied dial.
+/// A 401 parks the token on a slow retry and a 400 parks the label;
+/// anything else may work on a later attempt. Shared by the direct and
+/// the proxied dial.
 pub fn classify_handshake_error(error: tokio_tungstenite::tungstenite::Error) -> ConnectError {
     match error {
         tokio_tungstenite::tungstenite::Error::Http(response) if response.status() == 401 => {

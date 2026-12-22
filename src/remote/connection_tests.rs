@@ -323,6 +323,7 @@ async fn connect_loopback_device(
         // These loopback peers drive the owner-only frames (spawn, kill,
         // catalog), so they are the owner's own paired device.
         owner: true,
+        data_dir: std::path::PathBuf::from("/nonexistent-test-canopy-dir"),
     });
 
     (device, events_rx, vec![demux, trickle], id)
@@ -813,7 +814,8 @@ async fn a_paired_device_gets_the_session_hub_over_a_webrtc_data_channel() {
             "shelf_upload",
             "graph_control",
             "session_resume",
-            "dir_list"
+            "dir_list",
+            "push"
         ]),
         "the data channel advertises the shelf: {}",
         hello.raw
@@ -877,7 +879,8 @@ async fn assert_hello(peer: &mut Loopback, what: &str) {
             "shelf_upload",
             "graph_control",
             "session_resume",
-            "dir_list"
+            "dir_list",
+            "push"
         ]),
         "the data channel advertises the shelf: {}",
         hello.raw

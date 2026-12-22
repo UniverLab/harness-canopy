@@ -74,9 +74,10 @@ impl ShelfError {
 }
 
 /// Sniff the MIME type from the file's content: magic bytes for the four
-/// raster formats, an `svg` root element for SVG (so an HTML file named
-/// `.svg` is rejected). `head` is the first [`SNIFF_HEAD_BYTES`] of the
-/// file; `full` is the whole content the SVG root check may scan.
+/// raster formats, the video (MP4, WebM, QuickTime), audio (MP3, WAV, M4A,
+/// Ogg) and PDF magics, and an `svg` root element for SVG (so an HTML file
+/// named `.svg` is rejected). `head` is the first [`SNIFF_HEAD_BYTES`] of
+/// the file; `full` is the whole content the SVG root check may scan.
 pub fn sniff_mime(head: &[u8], full: &[u8]) -> Option<&'static str> {
     if head.starts_with(&[0x89, b'P', b'N', b'G', 0x0D, 0x0A, 0x1A, 0x0A]) {
         return Some("image/png");
@@ -90,7 +91,64 @@ pub fn sniff_mime(head: &[u8], full: &[u8]) -> Option<&'static str> {
     if head.len() >= 12 && &head[0..4] == b"RIFF" && &head[8..12] == b"WEBP" {
         return Some("image/webp");
     }
+    if head.starts_with(b"%PDF-") {
+        return Some("application/pdf");
+    }
+    if head.len() >= 12 && &head[0..4] == b"RIFF" && &head[8..12] == b"WAVE" {
+        return Some("audio/wav");
+    }
+    if head.starts_with(b"OggS") {
+        return Some("audio/ogg");
+    }
+    if head.starts_with(b"ID3") || (head.len() >= 2 && head[0] == 0xFF && (head[1] & 0xE0) == 0xE0)
+    {
+        return Some("audio/mpeg");
+    }
+    if head.len() >= 12 && &head[4..8] == b"ftyp" {
+        let brand = &head[8..12];
+        if brand == b"qt  " {
+            return Some("video/quicktime");
+        }
+        if brand == b"M4A " || brand == b"M4B " || brand == b"M4P " {
+            return Some("audio/mp4");
+        }
+        return Some("video/mp4");
+    }
+    // Legacy QuickTime without an `ftyp` box: a size word followed by a
+    // `moov`, `mdat` or `wide` box.
+    if head.len() >= 8 {
+        let kind = &head[4..8];
+        if kind == b"moov" || kind == b"mdat" || kind == b"wide" {
+            return Some("video/quicktime");
+        }
+    }
+    if head.starts_with(&[0x1A, 0x45, 0xDF, 0xA3])
+        && head.windows(b"webm".len()).any(|w| w == b"webm")
+    {
+        return Some("video/webm");
+    }
     svg_root_element(full).then_some("image/svg+xml")
+}
+
+/// The display type of a UTF-8 text file with a markdown or HTML extension.
+/// Content decides: binary bytes wearing a `.md` name stay
+/// `application/octet-stream`.
+fn text_mime_by_extension(head: &[u8], name: &str) -> Option<&'static str> {
+    let ext = std::path::Path::new(name)
+        .extension()
+        .and_then(|ext| ext.to_str())
+        .map(|ext| ext.to_ascii_lowercase())?;
+    if !matches!(ext.as_str(), "md" | "markdown" | "html" | "htm") {
+        return None;
+    }
+    if head.contains(&0) || std::str::from_utf8(head).is_err() {
+        return None;
+    }
+    Some(if ext == "html" || ext == "htm" {
+        "text/html"
+    } else {
+        "text/markdown"
+    })
 }
 
 /// Bytes of the head examined for magic (`sniff_mime`'s SVG root check may
@@ -294,12 +352,15 @@ impl ShelfStore {
         self.dir.join(format!(".{file_id}{TEMP_SUFFIX}"))
     }
 
-    /// Sniff the MIME, falling back to the client's declaration and then to
+    /// Sniff the MIME from the content, then from a markdown/HTML extension
+    /// on UTF-8 text, falling back to the client's declaration and then to
     /// `application/octet-stream`. `None` only when the caller must pick the
     /// final fallback itself.
-    fn classify_mime(&self, bytes: &[u8], declared: Option<&str>) -> Option<String> {
+    fn classify_mime(&self, bytes: &[u8], name: &str, declared: Option<&str>) -> Option<String> {
         let head_len = bytes.len().min(SNIFF_HEAD_BYTES);
-        sniff_mime(&bytes[..head_len], bytes)
+        let head = &bytes[..head_len];
+        sniff_mime(head, bytes)
+            .or_else(|| text_mime_by_extension(head, name))
             .map(str::to_string)
             .or_else(|| declared.map(str::to_string))
     }
@@ -412,7 +473,7 @@ impl ShelfStore {
         // Content sniffing decides display only: any type is stored, and an
         // unrecognised one falls back to the generic binary type.
         let mime = self
-            .classify_mime(bytes, None)
+            .classify_mime(bytes, &name, None)
             .unwrap_or_else(|| "application/octet-stream".to_string());
 
         let file_id = new_file_id();

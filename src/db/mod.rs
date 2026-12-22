@@ -32,12 +32,9 @@ const SCHEMA_VERSION: i64 = 12;
 /// the timeout and the message can never disagree.
 pub(crate) const DB_BUSY_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(5);
 
-/// Thread-safe `SQLite` database wrapper.
-///
-/// Uses a `ConnLock` (an `Arc<Mutex<Connection>>`) so the handle can be
-/// cheaply cloned and shared across threads (e.g. for background file-scanning
-/// tasks) while still serialising all SQLite writes through a single
-/// connection.
+/// Thread-safe `SQLite` database wrapper: a `ConnLock` (`Arc<Mutex<Connection>>`)
+/// so the handle clones cheaply for sharing across threads (e.g. background
+/// file-scanning tasks) while all SQLite writes go through one connection.
 #[derive(Clone)]
 pub struct Database {
     conn: ConnLock,
@@ -47,9 +44,8 @@ pub struct Database {
     mutex_notify: Arc<tokio::sync::Notify>,
 }
 
-/// Base schema: every table and index created on a fresh database. Kept out of
-/// the function body (clippy fn-length) and split into ordered `execute_batch`
-/// chunks; concatenated, the chunks are the original single batch.
+/// Base schema on a fresh database, split into ordered `execute_batch` chunks
+/// (kept out of the function body for clippy fn-length).
 const BASE_SCHEMA_BATCHES: &[&str] = &[
     "CREATE TABLE IF NOT EXISTS agents (
                 id TEXT PRIMARY KEY,
@@ -637,6 +633,8 @@ const BASE_SCHEMA_BATCHES: &[&str] = &[
                 condition TEXT NOT NULL,
                 PRIMARY KEY (ensemble_id, from_node, condition)
             );",
+    // Web Push subscriptions, one row per paired device (`IF NOT EXISTS` creates it).
+    push_subscriptions::PUSH_SUBSCRIPTIONS_SCHEMA,
     // The session shelf: one row per file (`shelf::SHELF_FILES_SCHEMA`).
     // No FK on `session_id` — files outlive the session by design.
     shelf::SHELF_FILES_SCHEMA,
@@ -767,6 +765,7 @@ pub mod last_prompts;
 mod migration;
 pub mod mutex_store;
 pub mod project;
+pub mod push_subscriptions;
 pub mod queues;
 pub mod remote_devices;
 pub mod remote_trust;
