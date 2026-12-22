@@ -195,6 +195,109 @@ impl TaskTriggerHandler {
         }
     }
 
+    /// List every registered project, ordered by name then hash.
+    pub(crate) async fn project_list_impl(
+        &self,
+        _params: ProjectListParams,
+    ) -> Result<CallToolResult, McpError> {
+        let mut projects = self
+            .db
+            .list_projects()
+            .map_err(|e| McpError::internal_error(e.to_string(), None))?;
+        projects.sort_by(|a, b| a.name.cmp(&b.name).then_with(|| a.hash.cmp(&b.hash)));
+
+        let out: Vec<serde_json::Value> = projects
+            .iter()
+            .map(|p| {
+                serde_json::json!({
+                    "hash": p.hash,
+                    "path": p.path,
+                    "name": p.name,
+                    "description": p.description,
+                    "tags": p.tags,
+                    "created_at": p.created_at,
+                    "indexed_at": p.indexed_at,
+                })
+            })
+            .collect();
+        let count = out.len();
+        let body = serde_json::json!({
+            "projects": out,
+            "count": count,
+        });
+        Ok(CallToolResult::success(vec![ContentBlock::text(
+            serde_json::to_string_pretty(&body).unwrap_or_default(),
+        )]))
+    }
+
+    /// Remove a project from the registry by hash or by path (exactly one).
+    pub(crate) async fn project_unregister_impl(
+        &self,
+        params: ProjectUnregisterParams,
+    ) -> Result<CallToolResult, McpError> {
+        let hash = params
+            .project_hash
+            .as_deref()
+            .map(str::trim)
+            .filter(|h| !h.is_empty());
+        let path = params
+            .path
+            .as_deref()
+            .map(str::trim)
+            .filter(|p| !p.is_empty());
+        let project = match (hash, path) {
+            (Some(hash), None) => match self
+                .db
+                .get_project(hash)
+                .map_err(|e| McpError::internal_error(e.to_string(), None))?
+            {
+                Some(project) => project,
+                None => {
+                    return Ok(error_result(&format!(
+                        "No project registered with hash '{hash}'"
+                    )))
+                }
+            },
+            (None, Some(path)) => {
+                let raw = std::path::Path::new(path);
+                let Ok(canonical) = std::fs::canonicalize(raw) else {
+                    return Ok(error_result(&format!(
+                        "No project registered at path '{path}'"
+                    )));
+                };
+                match self
+                    .db
+                    .get_project_by_path(&canonical)
+                    .map_err(|e| McpError::internal_error(e.to_string(), None))?
+                {
+                    Some(project) => project,
+                    None => {
+                        return Ok(error_result(&format!(
+                            "No project registered at path '{path}'"
+                        )))
+                    }
+                }
+            }
+            _ => {
+                return Ok(error_result(
+                    "Provide exactly one of `project_hash` or `path` to unregister a project.",
+                ))
+            }
+        };
+
+        self.db
+            .delete_project(&project.hash)
+            .map_err(|e| McpError::internal_error(e.to_string(), None))?;
+        let out = serde_json::json!({
+            "unregistered": true,
+            "hash": project.hash,
+            "path": project.path,
+        });
+        Ok(CallToolResult::success(vec![ContentBlock::text(
+            serde_json::to_string_pretty(&out).unwrap_or_default(),
+        )]))
+    }
+
     /// Explicitly register a project directory (no marker file required).
     pub(crate) async fn project_register_impl(
         &self,
@@ -592,7 +695,7 @@ fn tool_map_entries() -> Vec<&'static str> {
         "intelligence_search — full-text search across intelligence nodes",
         "intelligence_upsert — persist a fact, pattern, or session summary",
         "node — list, get, install, remove; manage shareable node documents",
-        "project — register, remap, search, update; manage the project registry",
+        "project — list, register, remap, search, unregister, update; manage the project registry",
         "queue — create, list, add_spec, remove_spec, reorder, set_group; author ordered spec queues",
         "rag — search, compact; semantic search over indexed content and vector-store maintenance",
         "remote — status, disconnect, trust_remove; remote control of this hub from the browser",

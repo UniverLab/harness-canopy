@@ -39,6 +39,20 @@ pub struct ProjectRegisterParams {
 }
 
 #[derive(Debug, Serialize, Deserialize, schemars::JsonSchema)]
+pub struct ProjectListParams {
+    /// Include stale entries (default: true).
+    pub include_stale: Option<bool>,
+}
+
+#[derive(Debug, Serialize, Deserialize, schemars::JsonSchema)]
+pub struct ProjectUnregisterParams {
+    /// Project hash (workdir_hash). Exactly one of `project_hash` or `path` must be supplied.
+    pub project_hash: Option<String>,
+    /// Absolute path of the project directory. Exactly one of `project_hash` or `path` must be supplied.
+    pub path: Option<String>,
+}
+
+#[derive(Debug, Serialize, Deserialize, schemars::JsonSchema)]
 pub struct RagSearchParams {
     /// Natural-language search query.
     pub query: String,

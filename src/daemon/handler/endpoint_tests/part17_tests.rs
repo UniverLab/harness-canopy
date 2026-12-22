@@ -568,7 +568,17 @@ async fn new_tools_refuse_unknown_actions_with_their_full_table() {
                 "link_projects",
             ],
         ),
-        ("project", &["register", "remap", "search", "update"]),
+        (
+            "project",
+            &[
+                "list",
+                "register",
+                "remap",
+                "search",
+                "unregister",
+                "update",
+            ],
+        ),
         ("scheduled_prompts", &["create", "list", "cancel"]),
         ("subagent", &["spawn", "collect"]),
         ("rag", &["search", "compact"]),

@@ -257,7 +257,7 @@ ensembles — a crew.
 
 | Tool | Description |
 |---|---|
-| `project` | Manage the project registry. Actions: `register` (`path` — explicitly register a directory, no marker file needed), `remap` (`project_hash`, `new_path`, optional `dry_run`/`force` — remap a moved/renamed workdir instead of orphaning history), `search` (`query` — search by name/description), `update` (`project_hash`, optional `description`/`tags`) — pass `action` plus the params the refusal/table lists |
+| `project` | Manage the project registry. Actions: `list` (optional `include_stale` default `true` — list every registered project, ordered by name then hash), `register` (`path` — explicitly register a directory, no marker file needed), `remap` (`project_hash`, `new_path`, optional `dry_run`/`force` — remap a moved/renamed workdir instead of orphaning history), `search` (`query` — search by name/description), `unregister` (`project_hash` or `path`, exactly one — remove a project from the registry), `update` (`project_hash`, optional `description`/`tags`) — pass `action` plus the params the refusal/table lists |
 
 ## RAG (1)
 

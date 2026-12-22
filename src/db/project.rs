@@ -167,19 +167,21 @@ impl Database {
 
     pub fn delete_project(&self, hash: &str) -> Result<()> {
         {
-            let conn = self
+            let mut conn = self
                 .conn
                 .lock()
                 .map_err(|e| anyhow::anyhow!("Lock poisoned: {}", e))?;
-            conn.execute(
+            let tx = conn.transaction()?;
+            tx.execute(
                 "DELETE FROM projects WHERE hash=?1",
                 rusqlite::params![hash],
             )?;
             // Remove the graph root node; incident edges CASCADE via FKs.
-            conn.execute(
+            tx.execute(
                 "DELETE FROM intelligence_nodes WHERE id=?1",
                 rusqlite::params![format!("project:{hash}")],
             )?;
+            tx.commit()?;
         }
         if let Err(e) = self.rebuild_containment_edges() {
             tracing::debug!("rebuild_containment_edges after delete failed: {e}");

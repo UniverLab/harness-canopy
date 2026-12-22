@@ -79,6 +79,11 @@ pub(crate) static PROJECT: ToolSpec = ToolSpec {
     name: "project",
     actions: &[
         ActionSpec {
+            name: "list",
+            required: &[],
+            optional: &["include_stale"],
+        },
+        ActionSpec {
             name: "register",
             required: &["path"],
             optional: &[],
@@ -92,6 +97,11 @@ pub(crate) static PROJECT: ToolSpec = ToolSpec {
             name: "search",
             required: &["query"],
             optional: &[],
+        },
+        ActionSpec {
+            name: "unregister",
+            required: &[],
+            optional: &["project_hash", "path"],
         },
         ActionSpec {
             name: "update",
@@ -200,9 +210,11 @@ resource_action_object!(
     ProjectObject,
     PROJECT,
     [
+        ("list", ProjectListParams),
         ("register", ProjectRegisterParams),
         ("remap", ProjectRemapParams),
         ("search", ProjectSearchParams),
+        ("unregister", ProjectUnregisterParams),
         ("update", ProjectUpdateParams),
     ]
 );
@@ -316,11 +328,13 @@ impl TaskTriggerHandler {
 
     #[tool(
         name = "project",
-        description = "Register, remap, search, and update project registry entries. Pass `action` plus the parameters listed for it. \
+        description = "Register, remap, search, unregister, update, and list project registry entries. Pass `action` plus the parameters listed for it. \
         Actions (required params; optional params): \
+        `list` (required: none; optional: include_stale) — list every registered project, ordered by name then hash. \
         `register` (required: path; optional: none) — explicitly register a project directory in the registry (no marker file required). \
         `remap` (required: project_hash, new_path; optional: dry_run, force) — remap a renamed or moved project to its new path, re-keying its sessions and history instead of losing them; dry_run previews without changing anything. \
         `search` (required: query; optional: none) — search projects by name/description. \
+        `unregister` (required: project_hash or path (exactly one); optional: none) — remove a project from the registry. \
         `update` (required: project_hash; optional: description, tags) — update project metadata."
     )]
     pub(crate) async fn project(
@@ -332,6 +346,7 @@ impl TaskTriggerHandler {
         let action = PROJECT.validate(&params)?;
         let spec = PROJECT.action(action).expect("validated action");
         match action {
+            "list" => self.project_list_impl(action_params(&params, spec)?).await,
             "register" => {
                 self.project_register_impl(action_params(&params, spec)?)
                     .await
@@ -339,6 +354,10 @@ impl TaskTriggerHandler {
             "remap" => self.project_remap_impl(action_params(&params, spec)?).await,
             "search" => {
                 self.project_search_impl(action_params(&params, spec)?)
+                    .await
+            }
+            "unregister" => {
+                self.project_unregister_impl(action_params(&params, spec)?)
                     .await
             }
             "update" => {
