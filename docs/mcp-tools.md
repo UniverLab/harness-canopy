@@ -24,7 +24,8 @@ before authentication. `canopy bridge`, the TUI and the `canopy graph` /
 clients configured over HTTP must add it themselves. Existing harness MCP
 configs that still use the old unauthenticated URL form are rewritten to
 the stdio `canopy bridge` form by `canopy setup` and `canopy mcp`, with a
-one-time `<config>.canopy-bak` backup before the first rewrite.
+`<config>.canopy-bak` backup holding the pre-rewrite bytes, refreshed on
+every rewrite so only the latest backup is kept.
 
 HTTP sessions are bounded: a session with no request for 30 minutes is closed,
 and at most 64 live sessions are kept — when a 65th client initializes, the

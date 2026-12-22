@@ -27,8 +27,9 @@ free-tier fact, pre-selects the installed ones to configure, and prompts
 for the temperature unit and RAG settings, asks whether to receive
 UniverLab announcements (default no), then writes `~/.canopy/config.toml`.
 Setup also rewrites any legacy unauthenticated canopy MCP entry (the old
-URL form) to the stdio `canopy bridge` form, keeping a one-time
-`<config>.canopy-bak` backup.
+URL form) to the stdio `canopy bridge` form, keeping a
+`<config>.canopy-bak` backup of the pre-rewrite bytes (refreshed on every
+rewrite, so only the latest backup is kept).
 
 If no supported platform CLI is on `PATH`, setup prints `No supported
 platform CLI detected on PATH.`, lists every supported platform with its
