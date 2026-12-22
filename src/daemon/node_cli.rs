@@ -25,7 +25,7 @@ pub(crate) enum NodeAction {
     /// ~/.canopy/nodes.
     Install {
         /// Catalogue ref: `<slug>` or `<owner>/<repo>/<slug>`, each with an
-        /// optional `@<ref>` suffix — or `draft:<id>` for an editor draft.
+        /// optional `@<ref>` suffix selecting a version.
         reference: String,
         /// Install under another local name instead of the document's own
         /// (the bundled preset is renamed with it) — the way out when the
@@ -178,6 +178,9 @@ pub(crate) fn run_install(
         show_prompts,
         json,
     } = flags;
+    if reference.trim().starts_with("draft:") {
+        return Err(anyhow!(crate::daemon::graph_install::DRAFT_REMOVED_MESSAGE));
+    }
     if let Some(name) = &as_name {
         crate::daemon::node_install::validate_as_name(name).map_err(|e| anyhow!(e))?;
     }
@@ -195,25 +198,14 @@ pub(crate) fn run_install(
     let review = crate::domain::nodes::review::review_node(&document, &fetched.source);
     print_summary(&review, show_prompts, json);
 
-    let is_draft = crate::daemon::graph_install::draft_id(reference).is_some();
     let ask = crate::daemon::install_confirm::Ask {
         name: review.name.clone(),
         source: review.source.clone(),
         yes,
         tty,
         to_stderr: json,
-        is_draft,
     };
-    ask.confirm(read).map_err(|message| {
-        if is_draft {
-            anyhow!(
-                "{message}{}",
-                crate::daemon::install_confirm::draft_consumed_note()
-            )
-        } else {
-            anyhow!(message)
-        }
-    })?;
+    ask.confirm(read).map_err(anyhow::Error::msg)?;
 
     let options = crate::daemon::node_install::NodeInstallOptions {
         source_ref: fetched.source_ref.clone(),
@@ -612,21 +604,15 @@ mod tests {
         );
     }
 
-    /// A valid draft id: 26 lowercase base32 characters.
-    const DRAFT_ID: &str = "abcdefghijklmnopqrstuvwxyz";
-
-    fn draft_reference() -> String {
-        format!("draft:{DRAFT_ID}")
-    }
-
-    /// Refusing a draft says it is gone and names a new link: the review
-    /// fetch already consumed it. Nothing is written.
+    /// A `draft:` ref is refused before any request: the editor is gone, so
+    /// the refusal names the removal, the stub is never hit, and nothing is
+    /// written — even with `--yes`.
     #[test]
-    fn refusing_a_draft_names_a_new_link_and_writes_nothing() {
+    fn draft_ref_is_refused_before_any_request() {
         use crate::daemon::graph_install::stub::{StubCatalogue, StubRoute};
         let stub = StubCatalogue::start(
             [(
-                format!("/i/draft/{DRAFT_ID}"),
+                "/i/node/auditor".to_string(),
                 StubRoute::ok(&auditor_doc().to_string()),
             )]
             .into_iter()
@@ -634,21 +620,30 @@ mod tests {
         );
         let (_home, _guard, nodes, prompts) = install_home(&stub.base_url());
 
-        let error = run_install(
-            &draft_reference(),
+        for flags in [
             InstallFlags::default(),
-            false,
-            &mut "".as_bytes(),
-        )
-        .expect_err("non-TTY without --yes must refuse");
-        assert!(error.to_string().contains("gone"), "{error}");
+            InstallFlags {
+                yes: true,
+                ..Default::default()
+            },
+        ] {
+            let error = run_install(
+                "draft:abcdefghijklmnopqrstuvwxyz",
+                flags,
+                false,
+                &mut "".as_bytes(),
+            )
+            .expect_err("a draft ref must fail");
+            assert_eq!(
+                error.to_string(),
+                crate::daemon::graph_install::DRAFT_REMOVED_MESSAGE,
+                "{error}"
+            );
+        }
         assert!(
-            error
-                .to_string()
-                .contains("copy a new link from the editor"),
-            "{error}"
+            stub.hits().is_empty(),
+            "a draft ref never reaches the network"
         );
-        assert_eq!(stub.hits().len(), 1, "the review was fetched first");
         assert!(
             !nodes.join("auditor.json").exists(),
             "a refused install writes no node document"
@@ -657,37 +652,6 @@ mod tests {
             !prompts.join("auditor-preset.md").exists(),
             "a refused install writes no preset"
         );
-    }
-
-    /// `--yes` installs a draft in its single fetch.
-    #[test]
-    fn yes_installs_a_draft() {
-        use crate::daemon::graph_install::stub::{StubCatalogue, StubRoute};
-        let stub = StubCatalogue::start(
-            [(
-                format!("/i/draft/{DRAFT_ID}"),
-                StubRoute::ok(&auditor_doc().to_string()),
-            )]
-            .into_iter()
-            .collect(),
-        );
-        let (_home, _guard, nodes, _prompts) = install_home(&stub.base_url());
-
-        run_install(
-            &draft_reference(),
-            InstallFlags {
-                yes: true,
-                ..Default::default()
-            },
-            false,
-            &mut "".as_bytes(),
-        )
-        .expect("--yes installs a draft");
-        assert!(
-            nodes.join("auditor.json").exists(),
-            "the draft document was written"
-        );
-        assert_eq!(stub.hits().len(), 1, "one fetch installs a draft");
     }
 
     /// A TTY answering `y` installs; answering empty refuses.

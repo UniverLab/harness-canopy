@@ -334,7 +334,7 @@ fn write_merged_chunks(
             .map(|index| ready.blocks[*index].clone())
             .collect();
         let text = delivery_merge::render_message(&selected);
-        let decision = hold_decision_for_chunk(ready, ctx.hub, session, ctx.max_hold_s);
+        let decision = hold_decision_for_chunk(ready, ctx.hub, session, ctx.now, ctx.max_hold_s);
         // Only the first chunk of the pass may pre-escape: once its prompt
         // is submitted, the session is no longer on an overlay.
         let pre_escape = position == 0
@@ -370,7 +370,8 @@ fn write_merged_chunks(
                 held_sessions.insert(session_id.to_owned());
                 for rest in &ready.packed[position..] {
                     for index in rest {
-                        hold_send(ctx.hub, ready.parts[*index].send, held, "user is typing");
+                        let send = ready.parts[*index].send;
+                        hold_send(ctx.hub, send, held, hold_reason(ctx, send));
                     }
                 }
                 return;
@@ -451,9 +452,21 @@ fn hold_decision_for_chunk(
     ready: &PackedGroup<'_>,
     hub: &SessionHub,
     session: &crate::sessions::HubSession,
+    now: chrono::DateTime<chrono::Utc>,
     max_hold_s: u64,
 ) -> HoldDecision {
     let session_id = &ready.parts[0].send.target_session_id;
+    // A group carrying a waiting spawn prompt holds until its harness is
+    // ready — drawn screen, quiet output, no startup question — and never
+    // takes the forced path below, which could land on a trust question.
+    if ready
+        .parts
+        .iter()
+        .any(|part| ScheduledPromptProvenance::is_first_prompt(part.send))
+        && !session.is_first_prompt_ready(now)
+    {
+        return HoldDecision::Hold;
+    }
     // As above: the cap only forces delivery while composing, so an idle
     // session's delivery is logged as `line_cleared`.
     if session.user_is_composing() {
@@ -486,7 +499,7 @@ fn deliver_one_send(
         }
         Ok(Delivery::Held) => {
             held_sessions.insert(send.target_session_id.clone());
-            hold_send(ctx.hub, send, held, "user is typing");
+            hold_send(ctx.hub, send, held, hold_reason(ctx, send));
         }
         Err(_) => {
             tracing::warn!(
@@ -531,6 +544,22 @@ fn live_session_ids(hub: &SessionHub) -> Vec<String> {
         .collect()
 }
 
+/// Why a send is held: a waiting spawn prompt names the harness, which
+/// may still be drawing its screen or its startup question; anything else
+/// is the user typing.
+fn hold_reason(ctx: &GroupCtx<'_>, send: &ScheduledPrompt) -> &'static str {
+    let waiting = ScheduledPromptProvenance::is_first_prompt(send)
+        && ctx
+            .hub
+            .get(&send.target_session_id)
+            .is_some_and(|session| !session.is_first_prompt_ready(ctx.now));
+    if waiting {
+        "harness not ready"
+    } else {
+        "user is typing"
+    }
+}
+
 /// Deliver one due send to its live target session — unless the user is
 /// typing there, in which case nothing is written and the send stays queued.
 /// Returns whether the schedule row is consumed.
@@ -541,13 +570,21 @@ fn deliver_live_scheduled_prompt(ctx: &GroupCtx<'_>, send: &ScheduledPrompt) -> 
     let Some(session) = hub.get(&send.target_session_id) else {
         return Delivery::Delivered;
     };
+    // A waiting spawn prompt stays queued until its harness is ready:
+    // drawn screen, quiet output, no startup question. Ordinary sends keep
+    // today's path even on a blank screen.
+    if ScheduledPromptProvenance::is_first_prompt(send) && !session.is_first_prompt_ready(ctx.now) {
+        return Delivery::Held;
+    }
     // Terminal targets always take the raw path, whatever the provenance
     // flag says: the text is written followed by the submit key.
     let raw_target = terminal::is_raw_target(hub, send);
     // The cap only forces delivery while the session is actually composing:
     // an idle session takes the idle path below so its delivery is logged
-    // as `line_cleared`, never `max_hold_passed`.
-    if session.user_is_composing() {
+    // as `line_cleared`, never `max_hold_passed`. A waiting spawn prompt
+    // never takes the forced path — it could land on a startup question —
+    // and waits for the idle path instead.
+    if session.user_is_composing() && !ScheduledPromptProvenance::is_first_prompt(send) {
         if let Some(reason) = max_hold_exceeded(hub, &send.target_session_id, max_hold_s) {
             let result = if raw_target {
                 session.prompt_raw(&send.prompt)
@@ -615,7 +652,7 @@ fn hold_send(hub: &SessionHub, send: &ScheduledPrompt, held: &mut HeldTracker, r
             .unwrap_or_else(|| send.target_session_id.clone());
         send_notification(
             "Scheduled send held",
-            &format!("Delivery held: you are typing in {name}"),
+            &format!("Delivery held: {reason} in {name}"),
             NotificationLevel::Info,
         );
     }

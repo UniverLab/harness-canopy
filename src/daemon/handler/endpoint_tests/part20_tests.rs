@@ -375,7 +375,7 @@ fn sha256_hex(bytes: &[u8]) -> String {
 }
 
 /// Any type is accepted through the same sniff/store path: a Markdown file
-/// with no magic bytes lands as `application/octet-stream`.
+/// with no magic bytes lands as `text/markdown`.
 #[tokio::test]
 async fn session_send_file_accepts_markdown() {
     let (dir, db, handler) = endpoint_test_handler();
@@ -394,7 +394,7 @@ async fn session_send_file_accepts_markdown() {
     assert!(!is_err(&result), "{}", text(&result));
     let body = json_body(&result);
     assert_eq!(body["items"].as_array().unwrap().len(), 1);
-    assert_eq!(body["items"][0]["mime"], "application/octet-stream");
+    assert_eq!(body["items"][0]["mime"], "text/markdown");
     assert_eq!(body["items"][0]["name"], "notes.md");
 
     let rows = db.list_shelf_files(None).unwrap();
@@ -451,7 +451,7 @@ async fn session_list_files_and_session_read_file_round_trip() {
     };
     let agent_item = by_id(&agent_id);
     assert_eq!(agent_item["origin"], "agent");
-    assert_eq!(agent_item["mime"], "application/octet-stream");
+    assert_eq!(agent_item["mime"], "text/markdown");
     let user_item = by_id(&user_id);
     assert_eq!(user_item["origin"], "user");
     assert_eq!(user_item["mime"], "image/png");

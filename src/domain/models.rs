@@ -364,6 +364,30 @@ impl Cli {
         Self::load_registry()?.get(self.as_str()).cloned()
     }
 
+    /// Startup-question patterns for this platform: the registry entry's
+    /// declared list when it declares one, else the built-in folder-trust
+    /// text for the harnesses known to ask one (`antigravity`, `claude`),
+    /// else empty — a patternless harness gates the first prompt on the
+    /// drawn-screen + quiet conditions only.
+    pub fn startup_question_patterns(&self) -> Vec<String> {
+        let registry = Self::load_registry();
+        if let Some(declared) = registry
+            .as_ref()
+            .and_then(|r| r.get(self.as_str()))
+            .map(super::cli_config::CliConfig::startup_question_patterns)
+        {
+            if !declared.is_empty() {
+                return declared.to_vec();
+            }
+        }
+        match self.as_str() {
+            "antigravity" | "claude" => {
+                vec!["do you trust".to_string(), "trust the contents".to_string()]
+            }
+            _ => Vec::new(),
+        }
+    }
+
     pub fn detect_available() -> Vec<Cli> {
         let Some(registry) = Self::load_registry() else {
             return Vec::new();

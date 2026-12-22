@@ -289,6 +289,7 @@ pub(crate) fn pending_send_origin(provenance: Option<&ScheduledPromptProvenance>
         Some("agent") => " | origin: agent",
         Some("hook") => " | origin: hook",
         Some("deliver") => " | origin: deliver",
+        Some("first_prompt") => " | origin: first_prompt",
         _ => "",
     }
 }
@@ -396,6 +397,10 @@ mod tests {
         assert_eq!(
             pending_send_origin(Some(&ScheduledPromptProvenance::deliver("g1", "n1", "r1"))),
             " | origin: deliver"
+        );
+        assert_eq!(
+            pending_send_origin(Some(&ScheduledPromptProvenance::first_prompt())),
+            " | origin: first_prompt"
         );
     }
 

@@ -176,8 +176,9 @@ pub struct GraphUpdateParams {
     pub trigger: Option<GraphTriggerParams>,
     /// Optional prompt a cron tick feeds a spec-less graph as its idea, or
     /// null to clear it. Only valid when the graph has (or is being given) a
-    /// cron trigger: setting it on a manual/watch graph, or removing/changing
-    /// the cron trigger of a graph that has one, is refused. Omit to leave it
+    /// cron trigger: setting it on a manual/watch graph, or removing
+    /// the cron trigger of a graph that keeps one, is refused. Changing one
+    /// cron schedule for another is allowed. Omit to leave it
     /// unchanged.
     #[serde(default, deserialize_with = "double_option")]
     pub trigger_prompt: Option<Option<String>>,
@@ -700,8 +701,7 @@ pub struct GraphImportParams {
 #[derive(Debug, Serialize, Deserialize, schemars::JsonSchema)]
 pub struct GraphInstallParams {
     /// Catalogue ref: `<slug>` or `<owner>/<repo>/<slug>`, each with an
-    /// optional `@<ref>` suffix selecting a version — or `draft:<id>` for
-    /// an editor draft.
+    /// optional `@<ref>` suffix selecting a version.
     #[serde(rename = "ref")]
     pub reference: String,
     /// Absolute workdir for the new graph.

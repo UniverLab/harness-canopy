@@ -62,20 +62,38 @@ impl SuspendGuard {
 
 impl Drop for SuspendGuard {
     fn drop(&mut self) {
-        if !std::thread::panicking() {
-            let _ = execute!(io::stdout(), EnterAlternateScreen, Hide);
-            let _ = enable_raw_mode();
-            let _ = io::stdout().flush();
+        if std::thread::panicking() {
+            return;
         }
+        // A dead terminal stays dead: re-enabling raw mode or writing the
+        // alternate-screen sequence would block or fail against it.
+        #[cfg(unix)]
+        if crate::tui::agent::pty::SIGHUP_RECEIVED.load(std::sync::atomic::Ordering::Relaxed) {
+            return;
+        }
+        let _ = execute!(io::stdout(), EnterAlternateScreen, Hide);
+        let _ = enable_raw_mode();
+        let _ = io::stdout().flush();
     }
 }
 
 /// Run the interactive `ratatui` setup wizard on the alternate screen.
 pub(in crate::setup_module::wizard) fn run_wizard_tui(mut app: WizardApp) -> Result<WizardApp> {
+    // Same orphan contract as the TUI: the watchdog ticks before the first
+    // terminal touch, and a lost terminal ends the process through the
+    // normal cancel path (`WizardScreenGuard` restores on the way out).
+    #[cfg(unix)]
+    crate::tui::agent::pty::install_signal_handlers();
+    #[cfg(unix)]
+    crate::tui::orphan_watchdog::spawn();
     let _screen = WizardScreenGuard::enter()?;
     let mut terminal = Terminal::new(CrosstermBackend::new(io::stdout()))?;
 
     loop {
+        #[cfg(unix)]
+        if crate::tui::agent::pty::SIGHUP_RECEIVED.load(std::sync::atomic::Ordering::Relaxed) {
+            anyhow::bail!("Setup cancelled");
+        }
         poll_login_checks(&mut app.picker);
         terminal.draw(|frame| render_wizard(frame, &app))?;
         let Some(key) = poll_next_key()? else {

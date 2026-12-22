@@ -148,6 +148,13 @@ pub struct CliConfig {
     /// RGB accent color for this CLI's agents in the TUI.
     #[serde(default)]
     pub accent_color: Option<[u8; 3]>,
+    /// Substrings of the visible screen that mark a startup question the
+    /// harness asks before it is ready for input (e.g. a folder-trust
+    /// prompt). Matched case-insensitively against the plain screen text;
+    /// an empty list means the harness declares no startup question and
+    /// only the drawn-screen + quiet conditions gate the first prompt.
+    #[serde(default)]
+    pub startup_question_patterns: Vec<String>,
     /// Flag to pass to disable approval prompts (yolo/autonomous mode).
     #[serde(default)]
     pub yolo_flag: Option<String>,
@@ -293,6 +300,7 @@ impl Default for CliConfig {
             identity_args: None,
             identity_pattern: None,
             accent_color: None,
+            startup_question_patterns: Vec::new(),
             yolo_flag: None,
             trust_flag: None,
             instruction_file: None,
@@ -522,6 +530,13 @@ pub fn is_executable_file(path: &Path) -> bool {
 }
 
 impl CliConfig {
+    /// Startup-question patterns this harness entry declares, `[]` when it
+    /// declares none — the caller then gates the first prompt on the
+    /// drawn-screen + quiet conditions only.
+    pub fn startup_question_patterns(&self) -> &[String] {
+        &self.startup_question_patterns
+    }
+
     /// Display string for this platform; see [`platform_display_name`].
     pub fn display_name(&self) -> String {
         platform_display_name(
@@ -670,6 +685,7 @@ mod tests {
             identity_args: None,
             identity_pattern: None,
             accent_color: None,
+            startup_question_patterns: Vec::new(),
             yolo_flag: None,
             trust_flag: None,
             instruction_file: None,

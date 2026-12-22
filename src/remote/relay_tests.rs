@@ -152,7 +152,7 @@ async fn fake_relay_carries_a_full_pairing() {
 }
 
 #[tokio::test]
-async fn http_401_stops_without_reconnecting() {
+async fn http_401_waits_out_its_cooldown() {
     let dir = tempfile::tempdir().expect("tempdir");
     let db = test_db();
     let mut config = CanopyConfig::default();
@@ -196,11 +196,15 @@ async fn http_401_stops_without_reconnecting() {
     // as transient would have retried by now.
     tokio::time::sleep(Duration::from_millis(2500)).await;
     running.abort();
-    assert_eq!(counter.load(Ordering::SeqCst), 1, "must not retry a 401");
+    assert_eq!(
+        counter.load(Ordering::SeqCst),
+        1,
+        "must not redial inside the cooldown"
+    );
     assert_eq!(
         live.phase(),
         crate::remote::live::RelayPhase::TokenRejected,
-        "a 401 leaves the token rejected, never retried"
+        "a 401 leaves the token rejected until its slow retry"
     );
     let recorded = crate::application::ports::StateRepository::get_state(&db, REMOTE_ERROR_KEY)
         .expect("state")
@@ -1475,15 +1479,16 @@ fn stored_invalid_relay_url_blocks_connect_and_records_error() {
     )
     .expect("identity");
     let live = crate::remote::live::RemoteLive::new();
-    let next = next_action(
-        dir.path(),
-        &db,
-        None,
-        None,
-        &ConnectionRegistry::default(),
-        &test_sessions(&db),
-        live.peers(),
-    );
+    let next = next_action(&Decision {
+        data_dir: dir.path(),
+        db: &db,
+        rejected: None,
+        rejected_label: None,
+        connections: &ConnectionRegistry::default(),
+        sessions: &test_sessions(&db),
+        peers: live.peers(),
+        now: std::time::Instant::now(),
+    });
     assert!(matches!(next, Next::Wait(Wait::InvalidRelayUrl)));
     let recorded = crate::application::ports::StateRepository::get_state(&db, REMOTE_ERROR_KEY)
         .expect("state")

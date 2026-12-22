@@ -281,7 +281,6 @@ catalogue is what counts the install:
 
 ```
 canopy graph install <ref> [--workdir <dir>] [--name <name>] [--as <prefix>] [--replace] [--overwrite-presets] [--yes] [--show-prompts] [--json]
-canopy graph install draft:<id>
 ```
 
 The ref is `<slug>` for an official graph or `<owner>/<repo>/<slug>`
@@ -290,23 +289,6 @@ version (`my-graph`, `acme/widgets/my-graph`,
 `acme/widgets/my-graph@v1.2`). The slug is 1–48 lowercase letters,
 digits, or `-`; owner and repo follow GitHub's naming rules. Anything
 else is refused with the accepted forms in the message.
-
-A draft shared from the editor at `graphs.univerlab.org/editor`
-installs with `canopy graph install draft:<id>` (a node draft with
-`canopy node install draft:<id>`); `<id>` is 26 lowercase base32
-characters (`[a-z2-7]`), and anything else after `draft:` is refused
-with the accepted forms. The catalogue serves the draft directly at
-`<catalogue_url>/i/draft/<id>` — no redirect, and a redirect is
-refused rather than followed — under the same User-Agent, 15 s timeout
-and 1 MiB cap as any other ref. A draft lives 30 minutes, installs
-once, and carries no review: the summary and the confirmation question
-both say `This is an unreviewed draft, not a published document.`, and
-the review and the report name the source `draft`. The review fetch is
-what consumes the draft, so a refused install leaves it gone — the
-refusal says so and asks you to copy a new link from the editor — and
-a draft that expired or was already installed reports `draft not
-found: drafts last 30 minutes and are deleted by their first
-install`.
 
 **Review before anything is written.** A shared graph is code: check
 and gate nodes run shell commands with your permissions, hooks run
@@ -328,8 +310,7 @@ the document and prints a review summary of everything it will run:
   block — the same marks the catalogue pages show.
 
 Only then does it ask `Install <name> from <source>? [y/N]`, where the
-source is `official`, `owner/repo` (plus the ref, when given) or
-`draft` — a draft's question also carries the unreviewed-draft line.
+source is `official` or `owner/repo` (plus the ref, when given).
 Official graphs are asked about exactly like community ones — official
 is not exempt. Answering anything but `y`/`yes` installs nothing. When
 stdin or stdout is not a TTY (a pipe, a script, an agent) the install
@@ -344,8 +325,7 @@ The fetch is one GET with a `canopy/<version>` User-Agent, following
 redirects (at most 3, only ever to https — a catalogue URL you set to
 `http` yourself may redirect within http, and any other scheme is
 refused) with a 15 s timeout and the body capped at 1 MiB — no other
-network traffic. A draft is the exception: it is served directly, and
-a redirect is an error, not a hop. HTTP errors are reported with the
+network traffic. HTTP errors are reported with the
 status and the URL tried; a 404 says the graph was not found in the
 catalogue, and a 410 says `<name> was removed from the catalogue after
 a community report: <reason> (<issue>)` — a document the catalogue took
@@ -380,11 +360,7 @@ called **without** `accept: true` it installs nothing and returns
 attention } }` — the same review printed above; called with
 `accept: true` it installs and echoes that review in the result. An
 agent driving the MCP tool must show the review to its user before
-passing `accept: true`. A draft keeps the two-call shape: the daemon
-parks the body the review call fetched, so `accept: true` installs it
-without a second request — and a draft that reports `draft not found`
-is gone for good; ask for a new link from the editor rather than
-retrying. The catalogue base URL is the `graphs.catalogue_url` setting
+passing `accept: true`. The catalogue base URL is the `graphs.catalogue_url` setting
 (default `https://graphs.univerlab.org`,
 see [Tuning the engine](graphs-operations.md#tuning-the-engine)).
 

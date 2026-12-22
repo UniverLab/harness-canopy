@@ -294,6 +294,8 @@ pub struct PeerSession {
     /// Whether this peer is the host owner's own paired device (its login
     /// is the owner's, on the device path): the only peer that may resize.
     pub owner: bool,
+    /// Canopy data dir: where the VAPID key for the `push_*` frames lives.
+    pub data_dir: std::path::PathBuf,
     /// Largest outbound frame for this peer, from its offer SDP (see
     /// [`peer_frame_cap`]): [`MAX_CHANNEL_FRAME`] for a desktop, less for a
     /// peer that advertised less.
@@ -432,6 +434,7 @@ async fn serve(session: &mut PeerSession, config: WatchdogConfig) {
         session.can_upload,
     );
     bridge.set_owner(session.owner);
+    bridge.set_push_context(&session.device_id, &session.data_dir);
     let mut events = session.state.hub.subscribe_events();
     // Like the local socket, the first frame the device sees is `hello`; any
     // hub event produced before the channel exists is dropped (the device
@@ -469,6 +472,10 @@ async fn serve(session: &mut PeerSession, config: WatchdogConfig) {
             _ = backlog_refresh.tick() => {
                 if greeted {
                     out_tx.set_transport_backlog(session.peer.buffered_amount().await);
+                    // Idle tunnel forwards close on their 15-minute clock
+                    // even when no tunnel frame arrives: this tick runs
+                    // every 250 ms on a live peer, quiet or not.
+                    bridge.reap_idle_tunnel(&out_tx);
                 }
                 None
             }

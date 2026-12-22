@@ -6,7 +6,6 @@ use crate::setup_module::models::{
     load_mcp_fs_root, resolve_config_path, save_mcp_fs_root, CanonicalServers, Platform,
 };
 use anyhow::Result;
-use std::collections::BTreeSet;
 use std::path::Path;
 
 type JsonMap = serde_json::Map<String, serde_json::Value>;
@@ -308,81 +307,14 @@ pub(crate) fn extract_all_mcp_configs(
         .collect()
 }
 
-fn collect_all_server_names(all_configs: &[crate::config::PlatformMcpConfig]) -> BTreeSet<String> {
-    let mut names: BTreeSet<String> = all_configs
-        .iter()
-        .flat_map(|c| c.servers.iter().map(|s| s.name.clone()))
-        .collect();
-    for s in &["canopy", "fetch", "filesystem"] {
-        names.insert(s.to_string());
-    }
-    names
-}
-
-fn format_matrix_header(config_count: usize) -> String {
-    let server_col = 20usize;
-    let cell_col = 3usize;
-    format!(
-        " {:<server_col$} {}",
-        "Server",
-        (1..=config_count)
-            .map(|i| format!("{:>cell_col$}", i, cell_col = cell_col))
-            .collect::<Vec<_>>()
-            .join(" "),
-        server_col = server_col
-    )
-}
-
-fn matrix_separator_width(config_count: usize) -> usize {
-    let server_col = 20usize;
-    let cell_col = 3usize;
-    2 + server_col + 1 + (config_count * (cell_col + 1))
-}
-
-fn format_matrix_row(
-    server_name: &str,
-    all_configs: &[crate::config::PlatformMcpConfig],
-) -> String {
-    let server_col = 20usize;
-    let cell_col = 3usize;
-    let mut row = format!(" {:<server_col$}", server_name, server_col = server_col);
-    for config in all_configs {
-        let has = config.servers.iter().any(|s| s.name == server_name);
-        let icon = if has {
-            "\x1b[32m✓\x1b[0m"
-        } else {
-            "\x1b[31m✗\x1b[0m"
-        };
-        row.push_str(&format!(" {}{}", " ".repeat(cell_col - 1), icon));
-    }
-    row
-}
-
-fn print_platform_list(all_configs: &[crate::config::PlatformMcpConfig]) {
-    println!(" Platforms:");
-    for (idx, cfg) in all_configs.iter().enumerate() {
-        println!(" {:>2}: {}", idx + 1, cfg.platform);
-    }
-}
-
 pub(crate) fn print_mcp_matrix(all_configs: &[crate::config::PlatformMcpConfig]) {
     if all_configs.is_empty() {
         return;
     }
-
-    let all_servers = collect_all_server_names(all_configs);
-    let total_width = matrix_separator_width(all_configs.len());
-
-    println!(" MCP overview:");
-    println!("{}", format_matrix_header(all_configs.len()));
-    println!(" {:─<width$}", "", width = total_width.max(34));
-
-    for server_name in &all_servers {
-        println!("{}", format_matrix_row(server_name, all_configs));
-    }
-
-    println!();
-    print_platform_list(all_configs);
+    print!(
+        "{}",
+        crate::setup_module::mcp_overview::format_mcp_overview_configs(all_configs)
+    );
 }
 
 // ── Output ───────────────────────────────────────────────────────────────────
@@ -819,10 +751,10 @@ mod tests {
     // ── New tests for pure helper functions ─────────────────────────────
 
     use super::{
-        clone_object_entries, clone_object_entries_except, format_matrix_header, infer_server_kind,
-        initial_platform_config, matrix_separator_width, pick_allowed_value,
-        platform_servers_root_key, rename_mapped_fields, resolve_required_field_value,
-        substitute_placeholders, substitute_string_placeholders, ServerKind,
+        clone_object_entries, clone_object_entries_except, infer_server_kind,
+        initial_platform_config, pick_allowed_value, platform_servers_root_key,
+        rename_mapped_fields, resolve_required_field_value, substitute_placeholders,
+        substitute_string_placeholders, ServerKind,
     };
 
     #[test]
@@ -1047,28 +979,6 @@ mod tests {
     fn platform_servers_root_key_default() {
         let platform = test_platform();
         assert_eq!(platform_servers_root_key(&platform), "mcpServers");
-    }
-
-    #[test]
-    fn format_matrix_header_one_platform() {
-        let header = format_matrix_header(1);
-        assert!(header.contains("Server"));
-        assert!(header.contains(" 1"));
-    }
-
-    #[test]
-    fn format_matrix_header_multiple_platforms() {
-        let header = format_matrix_header(3);
-        assert!(header.contains(" 1"));
-        assert!(header.contains(" 2"));
-        assert!(header.contains(" 3"));
-    }
-
-    #[test]
-    fn matrix_separator_width_scales() {
-        let w1 = matrix_separator_width(1);
-        let w2 = matrix_separator_width(3);
-        assert!(w2 > w1);
     }
 
     #[test]
