@@ -177,10 +177,12 @@ impl GuestConns {
     /// A login with no registered key is refused as `bad_signature` unless
     /// the offer redeems a live invite of that login: a valid binding proof
     /// (MAC under the invite's secret plus possession of the claimed key,
-    /// both inside the clock window — see [`super::guest_bind`]). The
+    /// both inside the clock window — see [`super::guest_bind`]), which
+    /// then replaces any registered key. The
     /// refusal logs one WARN naming the login and pointing at
     /// `canopy remote invite`, never the secret, the MAC, the signature or
-    /// the key. A login with a registered key must also carry a `sig` and
+    /// the key. A login with a registered key and no valid binding proof
+    /// must also carry a `sig` and
     /// `ts` that verify against the key over
     /// [`signaling::guest_offer_message_text`]; the clock window is the same
     /// [`signaling::MAX_CLOCK_SKEW_SECS`] as the device path, a repeat of a
@@ -220,33 +222,30 @@ impl GuestConns {
             .ok()
             .flatten()
             .and_then(|profile| profile.guest_pubkey);
-        if let Some(spki_b64) = key {
+        // A fresh invite re-keys: a valid binding proof replaces the stored
+        // key, so a guest's new browser binds without removing the trust.
+        if super::guest_bind::redeeming_proof_ok(db, ctx.host_id, &login_norm, uid, body, ctx.now) {
+            if let Some(sig) = body
+                .get("sig")
+                .and_then(Value::as_str)
+                .and_then(signaling::decode_b64)
+            {
+                if sig.len() == 64
+                    && ctx
+                        .seen
+                        .check_and_insert(signaling::offer_sig_hash(&sig), ctx.now)
+                {
+                    tracing::warn!("remote: replay of a seen guest offer for {login_norm}");
+                    return Err(Refusal::BadSignature);
+                }
+            }
+        } else if let Some(spki_b64) = key {
             check_keyed_signature(ctx, &login_norm, uid, sdp, body, &spki_b64)?;
-        } else if !super::guest_bind::redeeming_proof_ok(
-            db,
-            ctx.host_id,
-            &login_norm,
-            uid,
-            body,
-            ctx.now,
-        ) {
+        } else {
             tracing::warn!(
                 "remote: guest offer refused for {login_norm}: no registered key; run `canopy remote invite` to issue a fresh invite"
             );
             return Err(Refusal::BadSignature);
-        } else if let Some(sig) = body
-            .get("sig")
-            .and_then(Value::as_str)
-            .and_then(signaling::decode_b64)
-        {
-            if sig.len() == 64
-                && ctx
-                    .seen
-                    .check_and_insert(signaling::offer_sig_hash(&sig), ctx.now)
-            {
-                tracing::warn!("remote: replay of a seen guest offer for {login_norm}");
-                return Err(Refusal::BadSignature);
-            }
         }
         Ok(GuestOffer {
             uid,

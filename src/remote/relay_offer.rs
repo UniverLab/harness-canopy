@@ -109,10 +109,10 @@ impl RelayRuntime {
 
     /// Verify a guest offer, refuse it, or build the answer off the socket
     /// loop. The guest path needs no device row: relay-attested identity
-    /// plus a live grant, and — for a login with a registered key — a
-    /// signature over the offer checked against the replay registry. A
-    /// keyless login is refused unless the offer redeems a live invite with
-    /// a valid binding proof. The peer is keyed `guest-{uid}` and skips the
+    /// plus a live grant, and — without a valid binding proof for a live
+    /// invite — a signature over the offer checked against the registered
+    /// key and the replay registry. A keyless login without such a proof
+    /// is refused. The peer is keyed `guest-{uid}` and skips the
     /// `last_seen` touch, which belongs to the device registry. A refused
     /// offer burns nothing; an accepted redeeming offer binds the guest's
     /// key first and then burns the invite, in this same step.
@@ -211,23 +211,13 @@ impl RelayRuntime {
         });
     }
 
-    /// Bind the guest's key on its redeeming offer only: when the login has
-    /// no key yet and the body carries a `pubkey` whose binding MAC verifies
-    /// against a live invite's secret and whose proof of possession
-    /// verifies, store it. A `pubkey` without a valid `bind` binds nothing.
-    /// A registered key is never overwritten; any other `pubkey` field is
-    /// ignored. Failures log the login only, never the secret, the MAC, the
-    /// signature or the key.
+    /// Bind the guest's key on its redeeming offer only: when the body
+    /// carries a `pubkey` whose binding MAC verifies against a live
+    /// invite's secret and whose proof of possession verifies, store it,
+    /// replacing any registered key. A `pubkey` without a valid `bind`
+    /// binds nothing; any other `pubkey` field is ignored. Failures log the
+    /// login only, never the secret, the MAC, the signature or the key.
     fn register_guest_key(&self, host_id: &str, offer: &GuestOffer, body: &Value, now: i64) {
-        let keyed = self
-            .db
-            .get_trust(&offer.login)
-            .ok()
-            .flatten()
-            .is_some_and(|profile| profile.guest_pubkey.is_some());
-        if keyed {
-            return;
-        }
         let Some(pubkey) = body.get("pubkey").and_then(Value::as_str) else {
             return;
         };
