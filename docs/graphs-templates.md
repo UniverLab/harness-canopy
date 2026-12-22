@@ -67,17 +67,23 @@ from the agent-prompt table above — a check command cannot use
 
 The shell-quoted markers expand to a single POSIX-quoted shell word, so a
 name containing spaces or quotes can never break or inject into the
-command. Write them bare (`{{spec_name}}`) or already single-quoted
+command — but only when the marker sits bare as its own word
+(`{{spec_name}}`) or as exactly the single-quoted wrapper
 (`'{{spec_name}}'` — the engine strips that exact wrapper so the quoting
-is not doubled), never inside double quotes or backticks; a `\{{marker}}`
-escape stays literal text. The raw markers expand unquoted exactly as
-before. Prefer the `CANOPY_*` environment variables below over markers
-wherever a value is only read, not substituted into another word.
+is not doubled). A `\{{marker}}` escape stays literal text. The raw
+markers expand unquoted exactly as before. Prefer the `CANOPY_*`
+environment variables below over markers wherever a value is only read,
+not substituted into another word, and quote the expansion:
+`"$CANOPY_SPEC_NAME"`.
 
-A marker inside double quotes or backticks is refused when the node is
-saved and again before it runs: markers are inserted as single-quoted
-words, so such a command would let the shell expand `$(...)` and
-backticks coming from the value itself.
+A marker inside double quotes, backticks, single-quoted text (including
+`sh -c '...'` — a value carrying its own quotes terminates the quote
+early), or anywhere in a command containing a `<<` heredoc (heredoc
+bodies expand `$(...)` with quotes inert, even with a quoted delimiter
+like `<<'EOF'`) is refused when the node is saved and again before it
+runs: markers expand to single-quoted words, so such a placement would
+let the shell expand `$(...)` and backticks coming from the value
+itself.
 
 Any other `{{…}}` marker fails the check node before the command runs: the
 run records `unknown marker {{x}} in check command` and nothing reaches
