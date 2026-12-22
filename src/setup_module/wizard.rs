@@ -24,11 +24,9 @@ pub enum SetupOutcome {
 pub(crate) mod harnesses;
 mod merge_cli;
 mod rag;
-mod signin_step;
 mod state;
 #[cfg(test)]
 mod state_tests;
-mod summary;
 mod tui;
 #[cfg(test)]
 mod tui_tests;
@@ -39,7 +37,6 @@ use rag::{
     disabled_rag, local_embeddings_model_choices, local_model_label, rag_browser_starting_dir,
 };
 use rag::{rag_keep_current_configuration, resolve_kept_rag_configuration, run_rag_setup};
-use signin_step::SigninOutcome;
 
 /// Human label for a registry platform in wizard output: the product
 /// display string with the slug in parentheses when it differs, so the
@@ -154,7 +151,6 @@ fn run_setup_tty(
         wiz.add(s);
     }
 
-    let signin = signin_step::run_signin_step(&selected, canopy_dir, true);
     let (platforms_with_cli, cli_registry) =
         prepare_cli_registry_dirs(&selected, canopy_dir, &app.rag.rag_personal_dirs)?;
     record_skills_step(wiz, home, &selected, force_skills)?;
@@ -173,7 +169,6 @@ fn run_setup_tty(
         },
         &platforms_with_cli,
         &cli_registry,
-        &signin,
     )?;
     maybe_print_stun_notice(legacy_stun);
     Ok(resolve_open_tui_answer(app.open_tui, &mut io::stdout()))
@@ -204,7 +199,6 @@ fn run_setup_non_tty(
         record_rag_step(wiz, existing_config, canopy_dir)?;
 
     record_sync_step(wiz, home, &selected, registry)?;
-    let signin = signin_step::run_signin_step(&selected, canopy_dir, false);
     let (platforms_with_cli, cli_registry) =
         prepare_cli_registry_dirs(&selected, canopy_dir, &rag_personal_dirs)?;
     record_skills_step(wiz, home, &selected, force_skills)?;
@@ -223,7 +217,6 @@ fn run_setup_non_tty(
         },
         &platforms_with_cli,
         &cli_registry,
-        &signin,
     )?;
     maybe_print_stun_notice(legacy_stun);
     prompt_open_tui()
@@ -486,7 +479,6 @@ fn record_config_and_summary(
     answers: WizardAnswers,
     platforms_with_cli: &[PlatformWithCli],
     cli_registry: &crate::domain::cli_config::CliRegistry,
-    signin: &SigninOutcome,
 ) -> Result<()> {
     let mut config = crate::domain::canopy_config::CanopyConfig::load(canopy_dir);
     config.mark_configured();
@@ -569,20 +561,13 @@ fn record_config_and_summary(
         ));
     }
 
-    // ── Final summary: the step lines collected so far, then the ordered
-    // digest (ready, pending sign-ins, config location, next step).
+    // ── Final summary ───────────────────────────────────────────
     for step in &wiz.steps {
         println!("  {step}");
     }
-    print!(
-        "{}",
-        summary::build_summary(
-            &signin.ready,
-            &signin.pending,
-            canopy_dir,
-            crate::setup_module::mcp_overview::term_width(),
-        )
-    );
+    println!("  \x1b[1;32m✅ Setup complete! canopy is ready.\x1b[0m");
+    println!("  Run \x1b[1mcanopy\x1b[0m or \x1b[1mcanopy tui\x1b[0m to launch the interface.");
+    println!();
 
     Ok(())
 }

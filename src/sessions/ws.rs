@@ -28,15 +28,15 @@ use super::catalog::{handle_catalog, handle_compose, handle_prompt_draft, handle
 use super::dir_list::handle_dir_list;
 use super::graphs::handle_graph_frame;
 use super::protocol::{
-    error_frame, exited_frame, hello_frame, http_err_frame, installed_harnesses, ok_frame,
-    out_frame, parse_client_frame, reject_push_frame, resized_frame, session_added_frame,
-    session_removed_frame, session_renamed_frame, sessions_frame, shelf_added_frame,
-    shelf_removed_frame, size_released_frame, snapshot_frame, spawned_frame, toast_frame,
-    ClientFrame, SessionItem, ERR_BAD_REQUEST, ERR_DELIVERY_FAILED, ERR_FORBIDDEN, ERR_INTERNAL,
-    ERR_NOT_FOUND, ERR_SPAWN_FAILED,
+    error_frame, exited_frame, file_frame, hello_frame, installed_harnesses, ok_frame, out_frame,
+    parse_client_frame, resized_frame, session_added_frame, session_removed_frame,
+    session_renamed_frame, sessions_frame, shelf_added_frame, shelf_frame, shelf_removed_frame,
+    size_released_frame, snapshot_frame, spawned_frame, toast_frame, ClientFrame, SessionItem,
+    ERR_BAD_REQUEST, ERR_DELIVERY_FAILED, ERR_FORBIDDEN, ERR_INTERNAL, ERR_NOT_FOUND,
+    ERR_SPAWN_FAILED,
 };
 use super::protocol_resume::{handle_resumable_list, handle_session_resume};
-use super::shelf::ShelfStore;
+use super::shelf::{ShelfStore, READ_CHUNK_BYTES};
 use super::{
     default_terminal_shell, resolve_spawn_workdir, yolo_flag_for, HubEvent, HubSession,
     OutputReceiver, SessionHub, SessionKind, SessionStatus, SpawnRequest,
@@ -44,14 +44,6 @@ use super::{
 
 #[path = "ws_shelf_put.rs"]
 mod ws_shelf_put;
-
-#[path = "ws_shelf.rs"]
-mod ws_shelf;
-
-#[path = "ws_spawn.rs"]
-mod ws_spawn;
-
-pub(crate) use ws_shelf::handle_shelf_delete;
 
 /// Shared state for the sessions endpoint: the hub, the shelf it broadcasts
 /// on, and the bearer token. The token value is never logged.
@@ -196,10 +188,6 @@ async fn handle_connection(socket: WebSocket, state: Arc<SessionsState>) {
         }
     });
 
-    // Every socket mints its own client key: its sizes are tracked under
-    // it, and the entry dies with the socket. The `attach` frame itself
-    // carries no size; the TUI's `resize` right after attach records it.
-    let conn_id = uuid::Uuid::new_v4().to_string();
     // The local socket's token is the owner's, so it is offered the owner
     // feature list.
     let _ = out_tx.send(hello_frame(
@@ -218,15 +206,7 @@ async fn handle_connection(socket: WebSocket, state: Arc<SessionsState>) {
                 let Some(msg) = msg else { break };
                 match msg {
                     Ok(Message::Text(text)) => {
-                        handle_client_text(
-                            &state,
-                            &out_tx,
-                            &mut attached,
-                            &mut watches,
-                            &conn_id,
-                            &text,
-                        )
-                        .await;
+                        handle_client_text(&state, &out_tx, &mut attached, &mut watches, &text).await;
                     }
                     Ok(Message::Close(_)) => break,
                     Ok(_) => {
@@ -260,9 +240,6 @@ async fn handle_connection(socket: WebSocket, state: Arc<SessionsState>) {
     for task in watches.into_values() {
         task.abort();
     }
-    // The socket is gone: its sizes die with it, and any session it owned
-    // hands back to the remaining locals.
-    state.hub.remove_client(&conn_id);
     send_task.abort();
 }
 
@@ -271,7 +248,6 @@ async fn handle_client_text(
     out_tx: &OutTx,
     attached: &mut Attached,
     watches: &mut HashMap<String, JoinHandle<()>>,
-    conn_id: &str,
     text: &str,
 ) {
     let frame = match parse_client_frame(text) {
@@ -283,9 +259,9 @@ async fn handle_client_text(
     };
     match frame {
         ClientFrame::List { req } => handle_list(state, out_tx, &req),
-        ClientFrame::Attach { id } => attach_session(state, out_tx, attached, conn_id, id),
-        ClientFrame::Detach { id } => detach_session(state, out_tx, attached, conn_id, &id),
-        ClientFrame::Input { id, data } => handle_input(state, out_tx, conn_id, &id, &data),
+        ClientFrame::Attach { id } => attach_session(state, out_tx, attached, id),
+        ClientFrame::Detach { id } => detach_session(state, out_tx, attached, &id),
+        ClientFrame::Input { id, data } => handle_input(state, out_tx, &id, &data),
         ClientFrame::Prompt {
             req,
             id,
@@ -299,27 +275,66 @@ async fn handle_client_text(
         frame @ (ClientFrame::PromptSchedule { .. }
         | ClientFrame::ScheduledList { .. }
         | ClientFrame::ScheduledCancel { .. }) => handle_schedule_frame(state, out_tx, frame),
-        ClientFrame::Resize { id, cols, rows } => {
-            handle_resize(state, out_tx, conn_id, &id, cols, rows);
-        }
+        ClientFrame::Resize { id, cols, rows } => handle_resize(state, out_tx, &id, cols, rows),
         // The local socket never sizes: releases arrive as hub events, and
         // the TUI re-asserts its own size on seeing one.
         ClientFrame::ResizeRelease { .. } => {}
-        frame @ ClientFrame::Spawn { .. } => ws_spawn::handle_spawn_frame(state, out_tx, frame),
-        ClientFrame::Kill { req, id } => handle_kill(state, out_tx, req, id),
-        ClientFrame::ShelfList { req, id } => ws_shelf::handle_shelf_list(state, out_tx, req, id),
-        ClientFrame::ShelfGet { req, file_id } => {
-            ws_shelf::handle_shelf_get(state, out_tx, req, file_id);
+        ClientFrame::Spawn {
+            req,
+            kind,
+            cli,
+            model,
+            workdir,
+            name,
+            prompt,
+            ext,
+        } => {
+            let Some(kind) = SessionKind::parse(&kind) else {
+                let _ = out_tx.send(error_frame(
+                    Some(&req),
+                    ERR_BAD_REQUEST,
+                    "spawn: field 'kind' must be 'agent' or 'terminal'",
+                ));
+                return;
+            };
+            handle_spawn(
+                state,
+                out_tx,
+                req,
+                SpawnRequest {
+                    kind,
+                    cli,
+                    model,
+                    workdir,
+                    name,
+                    prompt,
+                    interactive_args: ext.interactive_args,
+                    fallback_args: ext.fallback_args,
+                    model_flag: ext.model_flag,
+                    id: ext.id,
+                    harness_conversation_id: ext.harness_conversation_id,
+                    accent: ext.accent,
+                    yolo: ext.yolo,
+                    preserve_args: ext.preserve_args,
+                },
+            );
         }
+        ClientFrame::Kill { req, id } => handle_kill(state, out_tx, req, id),
+        ClientFrame::ShelfList { req, id } => handle_shelf_list(state, out_tx, req, id),
+        ClientFrame::ShelfGet { req, file_id } => handle_shelf_get(state, out_tx, req, file_id),
         ClientFrame::ShelfDelete { req, file_id } => {
-            ws_shelf::handle_shelf_delete(state, out_tx, req, file_id);
+            handle_shelf_delete(state, out_tx, req, file_id);
         }
         frame @ (ClientFrame::ShelfPutBegin { .. }
         | ClientFrame::ShelfPutPart { .. }
         | ClientFrame::ShelfPutEnd { .. }
         | ClientFrame::ShelfPutAbort { .. }) => ws_shelf_put::handle(state, out_tx, frame),
-        ClientFrame::Compose { req, draft } => handle_compose(state, out_tx, req, draft),
-        ClientFrame::Catalog { req } => handle_catalog(state, out_tx, req),
+        ClientFrame::Compose { req, draft } => {
+            handle_compose(state, out_tx, req, draft);
+        }
+        ClientFrame::Catalog { req } => {
+            handle_catalog(state, out_tx, req);
+        }
         frame @ (ClientFrame::Graphs { .. }
         | ClientFrame::GraphWatch { .. }
         | ClientFrame::GraphUnwatch { .. }
@@ -333,15 +348,7 @@ async fn handle_client_text(
         | ClientFrame::HostMetricsWatch { .. }
         | ClientFrame::HostMetricsUnwatch
         | ClientFrame::ToastDismiss { .. }
-        | ClientFrame::ToastSnooze { .. }
-        | ClientFrame::PushKey { .. }
-        | ClientFrame::PushSubscribe { .. }
-        | ClientFrame::PushUnsubscribe { .. }
-        | ClientFrame::TunnelPorts { .. }
-        | ClientFrame::TunnelOpen { .. }
-        | ClientFrame::TunnelClose { .. }
-        | ClientFrame::HttpReq(..)
-        | ClientFrame::HttpCancel { .. }) => handle_misc_client_frame(state, out_tx, frame),
+        | ClientFrame::ToastSnooze { .. }) => handle_misc_client_frame(state, out_tx, frame),
     }
 }
 
@@ -358,22 +365,6 @@ fn handle_misc_client_frame(state: &Arc<SessionsState>, out_tx: &OutTx, frame: C
             let reply = super::ws_toast::handle(state.hub.db(), frame);
             let _ = out_tx.send(reply);
         }
-        ClientFrame::PushKey { req } => reject_push_frame(out_tx, &req, "push_key"),
-        ClientFrame::PushSubscribe { req, .. } => reject_push_frame(out_tx, &req, "push_subscribe"),
-        ClientFrame::PushUnsubscribe { req } => reject_push_frame(out_tx, &req, "push_unsubscribe"),
-        ClientFrame::TunnelPorts { req } => {
-            ws_spawn::reject_tunnel_frame(out_tx, &req, "tunnel_ports");
-        }
-        ClientFrame::TunnelOpen { req, .. } => {
-            ws_spawn::reject_tunnel_frame(out_tx, &req, "tunnel_open");
-        }
-        ClientFrame::TunnelClose { req, .. } => {
-            ws_spawn::reject_tunnel_frame(out_tx, &req, "tunnel_close");
-        }
-        ClientFrame::HttpReq(data) => {
-            let _ = out_tx.send(http_err_frame(&data.id, ERR_FORBIDDEN));
-        }
-        ClientFrame::HttpCancel { .. } => {}
         _ => {}
     }
 }
@@ -386,6 +377,104 @@ fn reject_host_metrics(out_tx: &OutTx, req: Option<&str>) {
         ERR_FORBIDDEN,
         "host metrics are remote-only",
     ));
+}
+
+/// `shelf_list`: one shelf's items (host shelf when `id` is absent), newest
+/// first. The query runs off the executor like every other blocking hub call.
+pub(crate) fn handle_shelf_list(
+    state: &Arc<SessionsState>,
+    out_tx: &OutTx,
+    req: String,
+    id: Option<String>,
+) {
+    let shelf = state.shelf.clone();
+    let out_tx = out_tx.clone();
+    let echo = id.clone();
+    tokio::spawn(async move {
+        let listed = tokio::task::spawn_blocking(move || shelf.list(id.as_deref())).await;
+        match listed {
+            Ok(items) => {
+                let _ = out_tx.send(shelf_frame(&req, echo.as_deref(), &items));
+            }
+            Err(_) => {
+                let _ = out_tx.send(error_frame(Some(&req), ERR_INTERNAL, "shelf list failed"));
+            }
+        }
+    });
+}
+
+/// `shelf_get`: stream one file back as `file` parts of at most 12 KiB raw.
+/// The id is matched against rows first, so nothing outside the shelf
+/// directory is ever read (FR: `shelf_get` takes a `file_id` only).
+pub(crate) fn handle_shelf_get(
+    state: &Arc<SessionsState>,
+    out_tx: &OutTx,
+    req: String,
+    file_id: String,
+) {
+    let shelf = state.shelf.clone();
+    let out_tx = out_tx.clone();
+    tokio::spawn(async move {
+        let read = tokio::task::spawn_blocking({
+            let file_id = file_id.clone();
+            move || shelf.read_file(&file_id)
+        })
+        .await;
+        match read {
+            Ok(Some(bytes)) => {
+                if bytes.is_empty() {
+                    let _ = out_tx.send(file_frame(&req, &file_id, 0, &[], true));
+                    return;
+                }
+                let total = bytes.len().div_ceil(READ_CHUNK_BYTES);
+                for (index, chunk) in bytes.chunks(READ_CHUNK_BYTES).enumerate() {
+                    let last = index + 1 == total;
+                    let _ = out_tx.send(file_frame(&req, &file_id, index as u32, chunk, last));
+                }
+            }
+            Ok(None) => {
+                let _ = out_tx.send(error_frame(
+                    Some(&req),
+                    ERR_NOT_FOUND,
+                    &format!("no shelf file '{file_id}'"),
+                ));
+            }
+            Err(_) => {
+                let _ = out_tx.send(error_frame(Some(&req), ERR_INTERNAL, "shelf read failed"));
+            }
+        }
+    });
+}
+
+/// `shelf_delete`: remove one file; the store broadcasts `shelf_removed` to
+/// every connection (including the requester) when it did.
+pub(crate) fn handle_shelf_delete(
+    state: &Arc<SessionsState>,
+    out_tx: &OutTx,
+    req: String,
+    file_id: String,
+) {
+    let shelf = state.shelf.clone();
+    let out_tx = out_tx.clone();
+    let id_for_error = file_id.clone();
+    tokio::spawn(async move {
+        let deleted = tokio::task::spawn_blocking(move || shelf.delete(&file_id)).await;
+        match deleted {
+            Ok(true) => {
+                let _ = out_tx.send(ok_frame(&req));
+            }
+            Ok(false) => {
+                let _ = out_tx.send(error_frame(
+                    Some(&req),
+                    ERR_NOT_FOUND,
+                    &format!("no shelf file '{id_for_error}'"),
+                ));
+            }
+            Err(_) => {
+                let _ = out_tx.send(error_frame(Some(&req), ERR_INTERNAL, "shelf delete failed"));
+            }
+        }
+    });
 }
 
 fn handle_list(state: &Arc<SessionsState>, out_tx: &OutTx, req: &str) {
@@ -401,20 +490,11 @@ pub(crate) fn no_such_session(id: &str) -> String {
 /// Attach: send one snapshot, then forward `out` frames after it. The
 /// snapshot is queued before the forwarder starts so it always arrives
 /// first; chunks in between wait in the broadcast receiver.
-fn attach_session(
-    state: &Arc<SessionsState>,
-    out_tx: &OutTx,
-    attached: &mut Attached,
-    _conn_id: &str,
-    id: String,
-) {
+fn attach_session(state: &Arc<SessionsState>, out_tx: &OutTx, attached: &mut Attached, id: String) {
     let Some(session) = state.hub.get(&id) else {
         let _ = out_tx.send(error_frame(None, ERR_NOT_FOUND, &no_such_session(&id)));
         return;
     };
-    // Attaching makes the local side active; the TUI's immediate `resize`
-    // after attach then records this socket's own size.
-    state.hub.note_local_attach(&session);
     let Some((snapshot, rx)) = session.attach() else {
         let _ = out_tx.send(error_frame(None, ERR_INTERNAL, "session unavailable"));
         return;
@@ -433,25 +513,17 @@ fn attach_session(
     attached.insert(id, task);
 }
 
-fn detach_session(
-    state: &Arc<SessionsState>,
-    out_tx: &OutTx,
-    attached: &mut Attached,
-    conn_id: &str,
-    id: &str,
-) {
-    let Some(session) = state.hub.get(id) else {
+fn detach_session(state: &Arc<SessionsState>, out_tx: &OutTx, attached: &mut Attached, id: &str) {
+    if state.hub.get(id).is_none() {
         let _ = out_tx.send(error_frame(None, ERR_NOT_FOUND, &no_such_session(id)));
         return;
-    };
+    }
     if let Some(task) = attached.remove(id) {
         task.abort();
     }
-    // This socket no longer sizes the session; the rest recompute.
-    state.hub.remove_client_from_session(&session, conn_id);
 }
 
-fn handle_input(state: &Arc<SessionsState>, out_tx: &OutTx, _conn_id: &str, id: &str, data: &[u8]) {
+fn handle_input(state: &Arc<SessionsState>, out_tx: &OutTx, id: &str, data: &[u8]) {
     let Some(session) = state.hub.get(id) else {
         let _ = out_tx.send(error_frame(None, ERR_NOT_FOUND, &no_such_session(id)));
         return;
@@ -460,8 +532,6 @@ fn handle_input(state: &Arc<SessionsState>, out_tx: &OutTx, _conn_id: &str, id: 
         let _ = out_tx.send(error_frame(None, ERR_FORBIDDEN, "session has exited"));
         return;
     }
-    // Typing from a TUI makes the local side active, like its resize does.
-    state.hub.note_local_input(&session);
     if let Err(e) = session.write_to_pty(data) {
         let _ = out_tx.send(error_frame(None, ERR_DELIVERY_FAILED, &e.to_string()));
     }
@@ -500,21 +570,12 @@ fn handle_prompt(
     });
 }
 
-fn handle_resize(
-    state: &Arc<SessionsState>,
-    out_tx: &OutTx,
-    conn_id: &str,
-    id: &str,
-    cols: u16,
-    rows: u16,
-) {
+fn handle_resize(state: &Arc<SessionsState>, out_tx: &OutTx, id: &str, cols: u16, rows: u16) {
     let Some(session) = state.hub.get(id) else {
         let _ = out_tx.send(error_frame(None, ERR_NOT_FOUND, &no_such_session(id)));
         return;
     };
-    state
-        .hub
-        .resize_session(&session, conn_id, true, cols, rows);
+    state.hub.resize_session(&session, cols, rows);
 }
 
 fn handle_spawn(state: &Arc<SessionsState>, out_tx: &OutTx, req: String, mut spawn: SpawnRequest) {

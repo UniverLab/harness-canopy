@@ -6,7 +6,6 @@ pub mod harness_prune;
 pub mod install;
 pub mod login;
 pub mod mcp_migrate;
-pub(crate) mod mcp_overview;
 pub mod models;
 pub mod platform_adapter;
 pub mod public_api;

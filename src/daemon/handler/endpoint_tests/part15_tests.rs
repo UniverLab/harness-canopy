@@ -648,37 +648,56 @@ async fn graph_add_ensemble_from_ensemble_proposers() {
     assert!(message.contains("platform"), "{message}");
 }
 
-/// A `draft:` ref is refused before any network call: the editor is gone,
-/// so the refusal names the removal on both the review and the accept call,
-/// the stub is never hit, and nothing is written.
+/// A draft installs across the two calls with a single fetch: the review
+/// call consumes it and parks the body, the accept call reuses it. The
+/// review and the report both name the source as `draft`.
 #[tokio::test]
-async fn node_install_draft_ref_is_refused_before_any_request() {
+async fn node_install_draft_reviews_then_installs_with_one_fetch() {
+    const DRAFT_ID: &str = "nodedraftabcdefghijklmnopq";
+    let reference = format!("draft:{DRAFT_ID}");
     let (_dir, _db, handler) = endpoint_test_handler();
-    let stub = StubCatalogue::start(std::collections::HashMap::new());
+    let stub = stub_serving(&format!("/i/draft/{DRAFT_ID}"), &auditor_doc().to_string());
     let (_home, _guard, nodes_dir, prompts_dir) = node_home(&stub.base_url());
 
-    for accept in [None, Some(true)] {
-        let result = install_node(&handler, "draft:abcdefghijklmnopqrstuvwxyz", None, accept).await;
-        assert!(is_err(&result), "{}", text(&result));
-        assert_eq!(
-            raw_text(&result),
-            crate::daemon::graph_install::DRAFT_REMOVED_MESSAGE,
-            "{}",
-            text(&result)
-        );
-    }
+    let pending = install_node(&handler, &reference, None, None).await;
+    assert!(!is_err(&pending), "{}", text(&pending));
+    let body: serde_json::Value = serde_json::from_str(&raw_text(&pending)).unwrap();
+    assert_eq!(body["needs_review"], true);
+    assert_eq!(body["review"]["source"], "draft");
+
+    let installed = install_node_accepted(&handler, &reference, None).await;
+    assert!(!is_err(&installed), "{}", text(&installed));
+    let report: serde_json::Value = serde_json::from_str(&raw_text(&installed)).unwrap();
+    assert_eq!(report["name"], "auditor");
+    assert_eq!(report["source"], "draft");
+    assert!(nodes_dir.join("auditor.json").exists());
+    assert!(prompts_dir.join("auditor-preset.md").exists());
+
+    let hits = stub.hits();
+    assert_eq!(hits.len(), 1, "the accept call reuses the parked body");
+    assert_eq!(hits[0].target, format!("/i/draft/{DRAFT_ID}"));
+}
+
+/// Accepting a draft with no parked body re-fetches, and the catalogue's
+/// 404 says the draft is gone.
+#[tokio::test]
+async fn node_install_draft_accept_without_a_parked_body_reports_it_gone() {
+    const DRAFT_ID: &str = "nodedraftmissingdocabcdefg";
+    let reference = format!("draft:{DRAFT_ID}");
+    let (_dir, _db, handler) = endpoint_test_handler();
+    let stub = StubCatalogue::start(std::collections::HashMap::new());
+    let (_home, _guard, nodes_dir, _prompts_dir) = node_home(&stub.base_url());
+
+    let installed = install_node_accepted(&handler, &reference, None).await;
+    assert!(is_err(&installed), "{}", text(&installed));
     assert!(
-        stub.hits().is_empty(),
-        "a draft ref never reaches the network"
+        text(&installed).contains(
+            "draft not found: drafts last 30 minutes and are deleted by their first install"
+        ),
+        "{}",
+        text(&installed)
     );
-    assert!(
-        !nodes_dir.join("auditor.json").exists(),
-        "a refused install writes no node document"
-    );
-    assert!(
-        !prompts_dir.join("auditor-preset.md").exists(),
-        "a refused install writes no preset"
-    );
+    assert!(!nodes_dir.join("auditor.json").exists());
 }
 
 fn community_auditor_doc() -> serde_json::Value {
@@ -995,8 +1014,7 @@ async fn node_install_review_with_as_shows_the_renamed_names() {
 }
 
 /// An invalid `as` is refused before any fetch — the catalogue is never
-/// hit, so nothing is fetched or written for a request whose `--as` was
-/// never valid.
+/// hit, so a one-use draft survives a request whose `--as` was never valid.
 #[tokio::test]
 async fn node_install_invalid_as_refuses_without_fetching() {
     let (_dir, _db, handler) = endpoint_test_handler();

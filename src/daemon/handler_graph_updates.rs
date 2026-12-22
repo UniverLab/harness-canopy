@@ -314,10 +314,8 @@ pub(crate) fn record_graph_update_narration(
 /// Reconcile the requested `trigger_prompt` change with the trigger the graph
 /// will have after this update. A prompt only exists on a cron-triggered
 /// graph: setting one on a manual/watch graph is refused, and so is removing
-/// the cron trigger of a graph that still keeps a prompt. Changing one cron
-/// schedule for another keeps the prompt meaningful, so it is allowed —
-/// as is clearing both in the same call (that is exactly "clear
-/// trigger_prompt").
+/// or changing the cron trigger of a graph that still keeps a prompt. Clearing
+/// both in the same call is allowed (that is exactly "clear trigger_prompt").
 pub(crate) fn reconcile_trigger_prompt(
     existing: &Graph,
     new_trigger: Option<&Option<Trigger>>,
@@ -343,107 +341,24 @@ pub(crate) fn reconcile_trigger_prompt(
 
     if keeps_prompt && existing.is_cron() {
         if let Some(new_trigger) = new_trigger {
-            // Only leaving cron behind (manual/watch) orphans the prompt;
-            // a new cron schedule still feeds it every tick.
-            if !matches!(new_trigger, Some(Trigger::Cron { .. })) {
+            let changed = match (existing.trigger.as_ref(), new_trigger.as_ref()) {
+                (
+                    Some(Trigger::Cron {
+                        schedule_expr: before,
+                    }),
+                    Some(Trigger::Cron {
+                        schedule_expr: after,
+                    }),
+                ) => before != after,
+                (Some(Trigger::Cron { .. }), _) => true,
+                _ => false,
+            };
+            if changed {
                 return Err(TRIGGER_PROMPT_NEEDS_CRON.to_string());
             }
         }
     }
     Ok(requested.clone())
-}
-
-/// Refusal for a cron trigger on a graph that can never launch: no bound
-/// specs and no `trigger_prompt` means every tick is refused before any
-/// node runs. Names `trigger_prompt` as the fix.
-pub(crate) const CRON_WITHOUT_SPECS_OR_PROMPT: &str = "a cron trigger on a graph with no bound specs and no trigger_prompt can never launch: set trigger_prompt to run on every tick, or bind specs to the graph";
-
-/// Whether a cron graph can ever launch: it has at least one bound spec
-/// with usable content, or a non-blank `trigger_prompt` for each tick.
-/// Blank bookkeeping rows don't count as specs (the engine's own content
-/// check), so a placeholder alone never satisfies this.
-pub(crate) fn cron_graph_can_launch(
-    db: &Database,
-    graph_id: &str,
-    trigger_prompt: Option<&str>,
-) -> Result<bool, String> {
-    if trigger_prompt
-        .map(str::trim)
-        .is_some_and(|prompt| !prompt.is_empty())
-    {
-        return Ok(true);
-    }
-    let specs = db.list_graph_specs(graph_id).map_err(|e| e.to_string())?;
-    Ok(specs
-        .iter()
-        .any(crate::graph_engine::GraphEngine::spec_has_content))
-}
-
-/// Every cron-triggered graph that can never launch: no bound spec with
-/// usable content and no `trigger_prompt`, so each tick is refused. Used
-/// by `graph audit`; existing rows keep loading, this only surfaces them.
-pub(crate) fn audit_cron_without_specs_or_prompt(
-    db: &Database,
-) -> Result<Vec<serde_json::Value>, rmcp::ErrorData> {
-    let mut out = Vec::new();
-    let graphs = db.list_graphs(None, true).map_err(internal_error)?;
-    for lp in graphs {
-        if !lp.is_cron() {
-            continue;
-        }
-        match cron_graph_can_launch(db, &lp.id, lp.trigger_prompt.as_deref()) {
-            Ok(true) => {}
-            Ok(false) => out.push(serde_json::json!({
-                "graph_id": lp.id,
-                "name": lp.name,
-            })),
-            Err(e) => {
-                return Err(internal_error(e));
-            }
-        }
-    }
-    Ok(out)
-}
-
-/// Resolve the `trigger_prompt` update against the trigger the graph will
-/// have after this edit. A prompt orphaned off cron is refused, and so is
-/// a cron trigger on a graph that could never launch (no bound specs and
-/// no `trigger_prompt` — every tick would be refused before any node
-/// runs). Only edits that touch the trigger or the prompt are checked for
-/// the second refusal, so unrelated edits to an existing unloadable graph
-/// still apply. `Err` carries the caller-facing refusal.
-pub(crate) fn resolve_trigger_prompt_update(
-    db: &Database,
-    graph_id: &str,
-    existing: &Graph,
-    parsed_trigger: Option<&Option<Trigger>>,
-    requested: &Option<Option<String>>,
-    trigger_touched: bool,
-    prompt_touched: bool,
-) -> Result<Option<Option<String>>, CallToolResult> {
-    let prompt = match reconcile_trigger_prompt(existing, parsed_trigger, requested) {
-        Ok(update) => update,
-        Err(e) => return Err(error_result(&e)),
-    };
-    if !trigger_touched && !prompt_touched {
-        return Ok(prompt);
-    }
-    let effective_trigger = match parsed_trigger {
-        Some(trigger) => trigger.clone(),
-        None => existing.trigger.clone(),
-    };
-    if !matches!(effective_trigger, Some(Trigger::Cron { .. })) {
-        return Ok(prompt);
-    }
-    let effective_prompt = match &prompt {
-        Some(prompt) => prompt.clone(),
-        None => existing.trigger_prompt.clone(),
-    };
-    match cron_graph_can_launch(db, graph_id, effective_prompt.as_deref()) {
-        Ok(true) => Ok(prompt),
-        Ok(false) => Err(error_result(CRON_WITHOUT_SPECS_OR_PROMPT)),
-        Err(e) => Err(error_result(&e)),
-    }
 }
 
 impl TaskTriggerHandler {

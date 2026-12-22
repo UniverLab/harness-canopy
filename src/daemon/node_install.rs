@@ -25,8 +25,8 @@ use crate::domain::nodes::NodeDocument;
 /// flag (`--overwrite-presets`).
 #[derive(Debug, Clone)]
 pub(crate) struct NodeInstallOptions {
-    /// The fetched ref's stored source identity (`slug` or
-    /// `owner/repo/slug`): stamped on the document and its
+    /// The fetched ref's stored source identity (`slug`,
+    /// `owner/repo/slug`, or `draft:<id>`): stamped on the document and its
     /// bundled preset, and compared against the installed copy's.
     pub source_ref: String,
     /// `--as`: install under another local name instead of the document's
@@ -53,6 +53,9 @@ pub(crate) struct FetchedNode {
     /// The stored source identity (see `GraphRef::source_identity`): what
     /// the install stamps on the document and its bundled preset.
     pub source_ref: String,
+    /// The raw validated body — a draft review parks it for the accept call,
+    /// since the draft is consumed by the first fetch.
+    pub body: String,
 }
 
 /// Fetch `reference` from the catalogue at `base` and validate it exactly as
@@ -65,8 +68,21 @@ pub(crate) fn fetch_node_document(base: &str, reference: &str) -> Result<Fetched
     assemble_node(&parsed, reference, &fetched.body, fetched.source_url)
 }
 
+/// Rebuild the fetch result from a draft body the review call already
+/// consumed: the same validation and import-path parsing as
+/// [`fetch_node_document`], without touching the network.
+pub(crate) fn node_from_body(
+    reference: &str,
+    body: &str,
+    source_url: String,
+) -> Result<FetchedNode, String> {
+    let parsed = crate::daemon::graph_install::parse_ref_node(reference)?;
+    assemble_node(&parsed, reference, body, source_url)
+}
+
 /// Validate `body` exactly as `graph` would and parse it for the
-/// import path — the tail [`fetch_node_document`] runs after fetching.
+/// import path — the tail [`fetch_node_document`] and [`node_from_body`]
+/// share.
 fn assemble_node(
     parsed: &crate::daemon::graph_install::GraphRef,
     reference: &str,
@@ -83,6 +99,7 @@ fn assemble_node(
         source_url,
         source,
         source_ref,
+        body: body.to_string(),
     })
 }
 
@@ -113,7 +130,8 @@ pub(crate) fn write_node_install(
 }
 
 /// Refuse a `--as` local name that is not a slug — the check [`apply_as`]
-/// runs, exposed so callers can validate before fetching.
+/// runs, exposed so callers can validate before fetching: a one-use draft
+/// must not be consumed by a request whose `--as` was never valid.
 pub(crate) fn validate_as_name(local_name: &str) -> Result<(), String> {
     let trimmed = local_name.trim();
     if !crate::domain::nodes::is_slug(trimmed) {
@@ -273,6 +291,13 @@ fn install_preset(
 mod tests {
     use super::*;
     use crate::daemon::graph_install::stub::{StubCatalogue, StubRoute};
+
+    /// A valid draft id: 26 lowercase base32 characters.
+    const DRAFT_ID: &str = "abcdefghijklmnopqrstuvwxyz";
+
+    fn draft_reference() -> String {
+        format!("draft:{DRAFT_ID}")
+    }
 
     fn node_doc() -> serde_json::Value {
         serde_json::json!({
@@ -435,18 +460,51 @@ mod tests {
     }
 
     #[test]
-    fn fetch_node_document_refuses_a_draft_ref_before_any_request() {
-        let stub = stub_serving("/i/node/auditor", &node_doc().to_string());
-        let error = fetch_node_document(&stub.base_url(), "draft:abcdefghijklmnopqrstuvwxyz")
-            .expect_err("a draft ref must fail");
+    fn fetch_node_document_fetches_a_draft_and_reports_the_draft_source() {
+        let stub = stub_serving(&format!("/i/draft/{DRAFT_ID}"), &node_doc().to_string());
+        let fetched = fetch_node_document(&stub.base_url(), &draft_reference()).unwrap();
+        assert_eq!(fetched.document.name, "auditor");
+        assert_eq!(fetched.source, "draft");
+        assert_eq!(
+            fetched.source_url,
+            format!("{}/i/draft/{DRAFT_ID}", stub.base_url())
+        );
+        let hits = stub.hits();
+        assert_eq!(hits.len(), 1);
+        assert_eq!(hits[0].target, format!("/i/draft/{DRAFT_ID}"));
+    }
+
+    #[test]
+    fn fetch_node_document_refuses_a_draft_holding_a_graph_document() {
+        let graph = serde_json::json!({
+            "format_version": 6,
+            "name": "shared",
+            "nodes": [
+                {"name": "start", "kind": "agent", "position": 1,
+                 "config": {"prompt_template": "do it"}},
+                {"name": "finish", "kind": "check", "position": 2,
+                 "config": {"command": "true"}},
+            ],
+            "edges": [
+                {"from_node": "start", "to_node": "finish", "condition": "always"},
+            ],
+            "ensembles": [],
+        });
+        let stub = stub_serving(&format!("/i/draft/{DRAFT_ID}"), &graph.to_string());
+        let error = fetch_node_document(&stub.base_url(), &draft_reference())
+            .expect_err("graph doc must fail");
+        assert!(error.contains("graph document"), "{error}");
+        assert!(error.contains("shared"), "{error}");
+    }
+
+    #[test]
+    fn fetch_node_document_reports_a_missing_draft_with_its_lifetime() {
+        let stub = StubCatalogue::start(std::collections::HashMap::new());
+        let error =
+            fetch_node_document(&stub.base_url(), &draft_reference()).expect_err("404 must fail");
         assert_eq!(
             error,
-            crate::daemon::graph_install::DRAFT_REMOVED_MESSAGE,
-            "{error}"
-        );
-        assert!(
-            stub.hits().is_empty(),
-            "a draft ref never reaches the network"
+            "draft not found: drafts last 30 minutes and are deleted by their first install"
         );
     }
 

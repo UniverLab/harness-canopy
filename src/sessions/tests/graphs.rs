@@ -15,13 +15,12 @@ use super::{
 use crate::db::Database;
 use crate::domain::graph_transfer::GraphExportDocument;
 use crate::domain::graphs::{
-    Graph, GraphEdge, GraphEdgeCondition, GraphNode, GraphNodeKind, GraphNodeRun, GraphRunStatus,
-    GraphSpec, GraphSpecStatus, GraphStatus,
+    Graph, GraphNode, GraphNodeKind, GraphNodeRun, GraphRunStatus, GraphSpec, GraphSpecStatus,
+    GraphStatus,
 };
 use crate::domain::queues::Queue;
 use crate::sessions::graphs::{
-    build_summaries, graph_frame, graph_state_frame, graphs_frame, GraphState, GraphSummary,
-    MAX_SUMMARIES,
+    graph_frame, graph_state_frame, graphs_frame, GraphState, GraphSummary, MAX_SUMMARIES,
 };
 use crate::sessions::protocol::{parse_client_frame, parse_host_frame, ClientFrame, HostFrame};
 use crate::sessions::ws::SessionsState;
@@ -845,8 +844,6 @@ fn graph_frames_round_trip_through_both_parsers() {
         current_node: Some("check-plate".to_string()),
         done: 2,
         total: 3,
-        node_done: 1,
-        node_total: 3,
         blocked: false,
         updated_at: "2026-10-28T00:00:00+00:00".to_string(),
     }];
@@ -856,30 +853,7 @@ fn graph_frames_round_trip_through_both_parsers() {
             assert_eq!(graphs.len(), 1);
             assert_eq!(graphs[0].done, 2);
             assert_eq!(graphs[0].total, 3);
-            assert_eq!(graphs[0].node_done, 1);
-            assert_eq!(graphs[0].node_total, 3);
             assert_eq!(graphs[0].current_node.as_deref(), Some("check-plate"));
-        }
-        other => panic!("expected a graphs frame, got {other:?}"),
-    }
-
-    // Payloads written before the node fields existed still parse: the
-    // fields are additive, defaulting to `0/0` (no bar).
-    let mut legacy: serde_json::Value =
-        serde_json::from_str(&graphs_frame("h1-legacy", &summaries)).unwrap();
-    for row in legacy["graphs"].as_array_mut().unwrap() {
-        let row = row.as_object_mut().unwrap();
-        row.remove("node_done");
-        row.remove("node_total");
-    }
-    match parse_host_frame(&legacy.to_string()) {
-        Ok(HostFrame::Graphs { req, graphs }) => {
-            assert_eq!(req, "h1-legacy");
-            assert_eq!(graphs.len(), 1);
-            assert_eq!(graphs[0].done, 2);
-            assert_eq!(graphs[0].total, 3);
-            assert_eq!(graphs[0].node_done, 0);
-            assert_eq!(graphs[0].node_total, 0);
         }
         other => panic!("expected a graphs frame, got {other:?}"),
     }
@@ -936,123 +910,6 @@ fn graph_frames_round_trip_through_both_parsers() {
         }
         other => panic!("expected a graph_state frame, got {other:?}"),
     }
-}
-
-// ── node progress on the `graphs` rows ──────────────────────────────────
-
-/// A bound spec plus a top-level three-node chain (`c-n1 → c-n2 → c-n3`),
-/// so the shared node-progress rule has a path of length 3 to count.
-fn seed_chain_graph(db: &Database, spec_status: GraphSpecStatus, graph_status: GraphStatus) {
-    let mut graph = graph_row("g-chain", graph_status, "/srv/work/chain");
-    if graph_status == GraphStatus::Completed {
-        graph.completed_at = Some(Utc::now());
-    }
-    db.insert_graph(&graph).unwrap();
-    db.insert_graph_spec(&spec_row(
-        "s-chain",
-        Some("g-chain"),
-        "chain spec",
-        0,
-        spec_status,
-    ))
-    .unwrap();
-    for (position, name) in ["c-n1", "c-n2", "c-n3"].iter().enumerate() {
-        db.insert_graph_node(&node_row_at(
-            &format!("g-chain-{name}"),
-            None,
-            Some("g-chain"),
-            name,
-            position as i64,
-        ))
-        .unwrap();
-    }
-    for (index, (from, to)) in [("c-n1", "c-n2"), ("c-n2", "c-n3")].iter().enumerate() {
-        db.insert_graph_edge(&GraphEdge {
-            id: format!("g-chain-e{index}"),
-            spec_id: None,
-            graph_id: Some("g-chain".to_string()),
-            from_node: format!("g-chain-{from}"),
-            to_node: format!("g-chain-{to}"),
-            condition: GraphEdgeCondition::Pass,
-        })
-        .unwrap();
-    }
-}
-
-fn pass_chain_node(db: &Database, node: &str, at: DateTime<Utc>) {
-    db.insert_graph_run(&run_row(
-        "g-chain",
-        "s-chain",
-        &format!("g-chain-{node}"),
-        GraphRunStatus::Pass,
-        at,
-        1,
-    ))
-    .unwrap();
-}
-
-fn chain_summary(db: &Database) -> GraphSummary {
-    let summaries = build_summaries(db).unwrap();
-    assert_eq!(summaries.len(), 1, "one listed graph");
-    summaries.into_iter().next().unwrap()
-}
-
-#[test]
-fn graphs_row_carries_running_spec_node_progress() {
-    let (db, _dir) = test_db();
-    let now = Utc::now();
-    seed_chain_graph(&db, GraphSpecStatus::Running, GraphStatus::Running);
-    pass_chain_node(&db, "c-n1", now);
-
-    let row = chain_summary(&db);
-    assert_eq!((row.done, row.total), (0, 1), "spec counter untouched");
-    assert_eq!((row.node_done, row.node_total), (1, 3));
-}
-
-#[test]
-fn graphs_row_clamps_running_spec_below_total() {
-    let (db, _dir) = test_db();
-    let now = Utc::now();
-    seed_chain_graph(&db, GraphSpecStatus::Running, GraphStatus::Running);
-    for node in ["c-n1", "c-n2", "c-n3"] {
-        pass_chain_node(&db, node, now);
-    }
-
-    let row = chain_summary(&db);
-    assert_eq!((row.node_done, row.node_total), (2, 3));
-}
-
-#[test]
-fn graphs_row_shows_empty_bar_for_next_pending_spec() {
-    let (db, _dir) = test_db();
-    seed_chain_graph(&db, GraphSpecStatus::Pending, GraphStatus::Running);
-
-    let row = chain_summary(&db);
-    assert_eq!((row.done, row.total), (0, 1), "spec counter untouched");
-    assert_eq!((row.node_done, row.node_total), (0, 3));
-}
-
-#[test]
-fn graphs_row_shows_full_bar_when_every_spec_completed() {
-    let (db, _dir) = test_db();
-    let now = Utc::now();
-    seed_chain_graph(&db, GraphSpecStatus::Completed, GraphStatus::Completed);
-    pass_chain_node(&db, "c-n1", now);
-
-    let row = chain_summary(&db);
-    assert_eq!((row.done, row.total), (1, 1), "spec counter untouched");
-    assert_eq!((row.node_done, row.node_total), (3, 3));
-}
-
-#[test]
-fn graphs_row_shows_no_bar_without_specs() {
-    let (db, _dir) = test_db();
-    let graph = graph_row("g-empty", GraphStatus::Running, "/srv/work/empty");
-    db.insert_graph(&graph).unwrap();
-
-    let row = chain_summary(&db);
-    assert_eq!((row.done, row.total), (0, 0), "spec counter untouched");
-    assert_eq!((row.node_done, row.node_total), (0, 0));
 }
 
 #[tokio::test]

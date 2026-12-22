@@ -20,7 +20,7 @@ pub enum RelayPhase {
     /// The relay socket is up: the dial succeeded and the connection is
     /// serving (or just finished a served session).
     Connected,
-    /// The token got a 401: sign in again; retried slowly meanwhile.
+    /// The token got a 401: sign in again, this one is never retried.
     TokenRejected,
     /// The relay refused the handshake with a 400: fix the label, this one
     /// is never retried. The reason sits in `remote_error` for status.

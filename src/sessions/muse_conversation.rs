@@ -27,7 +27,6 @@
 //!   session truly has nothing to resume — and surfaces as an error row
 //!   with the tail attached, never silently.
 
-use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::{Duration, SystemTime};
@@ -80,23 +79,6 @@ fn muse_store_dir_from(
 /// and date partitions too old to hold a fresh conversation (see
 /// [`DateWindow`]).
 pub fn discover_conversation(store_dir: &Path, workdir: &str, since: SystemTime) -> Option<String> {
-    discover_conversation_excluding(store_dir, workdir, since, &HashSet::new())
-}
-
-/// [`discover_conversation`], skipping every id in `exclude`.
-///
-/// Back-to-back sessions in one directory share the grace window below, so
-/// a second lookup would otherwise keep returning the first session when
-/// their mtimes tie: excluding the already-seen id makes the second lookup
-/// settle on the new conversation. An mtime tie between two *included*
-/// candidates breaks toward the larger id — muse ids are time-ordered, so
-/// the larger one is the newer conversation — instead of filesystem order.
-pub fn discover_conversation_excluding(
-    store_dir: &Path,
-    workdir: &str,
-    since: SystemTime,
-    exclude: &HashSet<String>,
-) -> Option<String> {
     let effective_since = since.checked_sub(MTIME_GRACE).unwrap_or(since);
     let window = DateWindow::around(since);
     let mut best: Option<(SystemTime, String)> = None;
@@ -110,15 +92,7 @@ pub fn discover_conversation_excluding(
         let Some(id) = parent_dir_name(&path) else {
             continue;
         };
-        if exclude.contains(&id) {
-            continue;
-        }
-        let newer = match best.as_ref() {
-            None => true,
-            Some((known_mtime, known_id)) => {
-                mtime > *known_mtime || (mtime == *known_mtime && id > *known_id)
-            }
-        };
+        let newer = best.as_ref().is_none_or(|(known, _)| mtime > *known);
         if newer {
             best = Some((mtime, id));
         }
@@ -155,12 +129,7 @@ pub fn discover_conversation_by_pid(
         let Some(id) = parent_dir_name(&path) else {
             continue;
         };
-        let newer = match best.as_ref() {
-            None => true,
-            Some((known_mtime, known_id)) => {
-                mtime > *known_mtime || (mtime == *known_mtime && id > *known_id)
-            }
-        };
+        let newer = best.as_ref().is_none_or(|(known, _)| mtime > *known);
         if newer {
             best = Some((mtime, id));
         }
@@ -309,15 +278,13 @@ fn session_file_matches_workdir(path: &Path, workdir: &str) -> bool {
 }
 
 /// The first [`SCAN_HEAD_BYTES`] of a session file, or `None` when it cannot
-/// be read. Decoded lossily: the byte cut can split a multi-byte character
-/// (a strict read would fail and hide a session whose workspace root is
-/// right there in the head), and only ASCII paths are matched anyway.
+/// be read.
 fn read_head(path: &Path) -> Option<String> {
     use std::io::Read as _;
     let file = std::fs::File::open(path).ok()?;
-    let mut buf = Vec::new();
-    file.take(SCAN_HEAD_BYTES).read_to_end(&mut buf).ok()?;
-    Some(String::from_utf8_lossy(&buf).into_owned())
+    let mut head = String::new();
+    file.take(SCAN_HEAD_BYTES).read_to_string(&mut head).ok()?;
+    Some(head)
 }
 
 /// Every `"workspace_root":"..."` value in a session file head, unescaped.

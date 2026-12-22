@@ -28,7 +28,7 @@ use crate::daemon::handler_specs_helpers::{build_spec_run_info, SpecRunInfo};
 use crate::db::Database;
 use crate::domain::graph_transfer::{build_export_document_with_pending, GraphExportDocument};
 use crate::domain::graphs::{Graph, GraphRunStatus, GraphSpec, GraphSpecStatus, GraphStatus};
-use crate::graph_engine::{is_no_spec_placeholder, node_progress_for_graph};
+use crate::graph_engine::is_no_spec_placeholder;
 use crate::tui::mcp_client::call_daemon_tool;
 
 use super::protocol::{
@@ -67,15 +67,6 @@ pub struct GraphSummary {
     pub done: i64,
     /// All specs of the graph's queue (or its own specs).
     pub total: i64,
-    /// Passed path nodes of the running spec (same rule as the TUI card
-    /// bar): clamped below `node_total` while it runs, `0` for a
-    /// not-yet-started spec, full when every spec completed, `0` when
-    /// there is nothing to show.
-    #[serde(default)]
-    pub node_done: i64,
-    /// Length of the shown spec's expected path; `0` means no bar.
-    #[serde(default)]
-    pub node_total: i64,
     pub blocked: bool,
     /// RFC3339 `MAX(created_at, started_at, completed_at, last run)`.
     pub updated_at: String,
@@ -650,7 +641,6 @@ fn summarize(db: &Database, graph: Graph, updated: DateTime<Utc>) -> anyhow::Res
         .iter()
         .filter(|spec| spec.status == GraphSpecStatus::Completed)
         .count() as i64;
-    let (node_done, node_total) = node_progress_for_graph(db, &graph);
     Ok(GraphSummary {
         id: graph.id,
         name: graph.name,
@@ -660,8 +650,6 @@ fn summarize(db: &Database, graph: Graph, updated: DateTime<Utc>) -> anyhow::Res
         current_node,
         done,
         total,
-        node_done: node_done as i64,
-        node_total: node_total as i64,
         blocked,
         updated_at: updated.to_rfc3339(),
     })

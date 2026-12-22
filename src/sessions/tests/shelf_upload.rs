@@ -102,7 +102,7 @@ async fn begin_part_end_round_trip_commits_bytes_mode_and_shelf_added() {
             assert_eq!(item.file_id, file_id);
             assert_eq!(item.name, "notes.md");
             assert_eq!(item.size, bytes.len() as i64);
-            assert_eq!(item.mime, "text/markdown");
+            assert_eq!(item.mime, "application/octet-stream");
             assert_eq!(item.from_label, "user");
         }
         other => panic!("expected shelf_added, got {other:?}"),

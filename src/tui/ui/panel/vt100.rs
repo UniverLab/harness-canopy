@@ -32,30 +32,27 @@ pub fn render_vt_screen(
     snap: &ScreenSnapshot,
     selection: Option<PaneSelection>,
 ) {
-    // The snapshot is the session's size; the panel may be larger (a
-    // remote device owns a smaller size). Draw from the top-left corner
-    // and blank the rest of the panel, never answering with a resize.
     let buf = frame.buffer_mut();
-    for row_idx in 0..area.height {
-        let y = area.y + row_idx;
-        for col_idx in 0..area.width {
-            let x = area.x + col_idx;
-            let selected = selection.is_some_and(|sel| cell_selected(sel, row_idx, col_idx));
+    for (row_idx, row) in snap.cells.iter().enumerate() {
+        if row_idx as u16 >= area.height {
+            break;
+        }
+        let y = area.y + row_idx as u16;
 
-            let cell = snap
-                .cells
-                .get(row_idx as usize)
-                .and_then(|row| row.get(col_idx as usize))
-                .and_then(|cell| cell.as_ref());
+        for (col_idx, cell) in row.iter().enumerate() {
+            if col_idx as u16 >= area.width {
+                break;
+            }
+            let x = area.x + col_idx as u16;
+            let selected =
+                selection.is_some_and(|sel| cell_selected(sel, row_idx as u16, col_idx as u16));
 
             let Some(c) = cell else {
-                let buf_cell = &mut buf[(x, y)];
-                buf_cell.set_symbol(" ");
-                buf_cell.set_style(if selected {
-                    Style::default().bg(SELECTION_BG)
-                } else {
-                    Style::default()
-                });
+                if selected {
+                    let buf_cell = &mut buf[(x, y)];
+                    buf_cell.set_symbol(" ");
+                    buf_cell.set_style(Style::default().bg(SELECTION_BG));
+                }
                 continue;
             };
 

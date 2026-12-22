@@ -157,32 +157,6 @@ impl ScheduledPromptProvenance {
         }
     }
 
-    /// Provenance for a session's spawn prompt waiting for its harness to
-    /// be ready: queued by `SessionHub::spawn` when the screen is not yet
-    /// drawn, quiet, and free of startup questions. Delivered through the
-    /// ordinary scheduled-send path once it is.
-    pub fn first_prompt() -> Self {
-        Self {
-            kind: "first_prompt".to_string(),
-            graph_id: String::new(),
-            event: String::new(),
-            session_id: None,
-            agent_id: None,
-            trigger: None,
-            target_session_name: None,
-            node_id: None,
-            run_id: None,
-            raw: false,
-        }
-    }
-
-    /// True only when `send.provenance` marks a waiting spawn prompt.
-    pub fn is_first_prompt(send: &ScheduledPrompt) -> bool {
-        send.provenance
-            .as_ref()
-            .is_some_and(|p| p.kind == "first_prompt")
-    }
-
     /// Provenance for a message enqueued by a deliver node — the node form
     /// of a `SendToSession` agent fire. Carries the graph, node and run ids
     /// so a pending send traces back to the exact node run that queued it.

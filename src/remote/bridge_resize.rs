@@ -46,11 +46,10 @@ pub(crate) fn clamp_size(cols: u16, rows: u16) -> (u16, u16) {
     )
 }
 
-/// Apply `(cols, rows)` to session `id` for this device if it is still
-/// live. Guests never reach here: `handle_resize` refuses them first.
-fn apply(hub: &SessionHub, device_key: &str, id: &str, cols: u16, rows: u16) {
+/// Apply `(cols, rows)` to session `id` if it is still live.
+fn apply(hub: &SessionHub, id: &str, cols: u16, rows: u16) {
     if let Some(session) = hub.get(id) {
-        hub.resize_session(&session, device_key, false, cols, rows);
+        hub.resize_session(&session, cols, rows);
     }
 }
 
@@ -87,8 +86,7 @@ impl RemoteBridge {
             state.last = Some(now);
             state.pending = None;
             drop(state);
-            let device_key = self.resize_key.clone();
-            apply(&self.state.hub, &device_key, id, cols, rows);
+            apply(&self.state.hub, id, cols, rows);
             return;
         };
         state.pending = Some((cols, rows));
@@ -99,7 +97,6 @@ impl RemoteBridge {
         drop(state);
         let hub = self.state.hub.clone();
         let id = id.to_string();
-        let device_key = self.resize_key.clone();
         let gate = Arc::clone(&gate);
         let task = tokio::spawn(async move {
             tokio::time::sleep_until(due.into()).await;
@@ -112,7 +109,7 @@ impl RemoteBridge {
                 state.pending.take()
             };
             if let Some((cols, rows)) = size {
-                apply(&hub, &device_key, &id, cols, rows);
+                apply(&hub, &id, cols, rows);
             }
         });
         self.resize_tasks.retain(|task| !task.is_finished());
@@ -141,10 +138,6 @@ impl RemoteBridge {
             return;
         }
         self.resize_gates.remove(id);
-        // This device lets go: the session falls back to the local side
-        // (or keeps its last size with no local entry), then every
-        // attached TUI re-asserts its own size on the release.
-        self.state.hub.release_remote(id, &self.resize_key);
         self.state
             .hub
             .emit(HubEvent::SizeReleased { id: id.to_string() });

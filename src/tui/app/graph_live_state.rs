@@ -3,13 +3,13 @@ use std::collections::{HashMap, HashSet};
 use super::types::App;
 
 use chrono::{DateTime, Utc};
+use serde_json::Value;
 
 use crate::db::Database;
 use crate::domain::graphs::{
     EnsembleKind, GraphEdge, GraphEdgeCondition, GraphNode, GraphNodeKind, GraphRunStatus,
     GraphSpecStatus, GraphStatus,
 };
-use crate::graph_engine::{extract_chosen_route, resolve_effective_graph};
 
 /// A snapshot of the currently-selected graph's runtime state, assembled
 /// fresh on every TUI tick. Renderer-agnostic (no ratatui types).
@@ -349,6 +349,18 @@ impl NodeRunInfo {
     }
 }
 
+/// Pull the `"route"` field out of a router run's output JSON (see
+/// `graph_engine::execute_router_node`'s `NodeExecution::output`) — `None` for
+/// any run whose output isn't shaped like a router's (every other node
+/// kind).
+pub(crate) fn extract_chosen_route(output: &Option<Value>) -> Option<String> {
+    output
+        .as_ref()?
+        .get("route")
+        .and_then(Value::as_str)
+        .map(str::to_string)
+}
+
 /// Latest run info for `node_id` within `spec_id`: the active (running) run
 /// if any, else the most recent run recorded for that node. Unlike
 /// [`resolve_current_node`], this takes an explicit node id — used when the
@@ -438,6 +450,32 @@ fn spec_labels_with_status(
             None => e.spec_name,
         })
         .collect()
+}
+
+/// Resolve the effective graph: spec's own graph if it has nodes, else the
+/// top-level graph. Same precedence rule as `GraphEngine::run_spec`.
+pub(crate) fn resolve_effective_graph(
+    db: &Database,
+    details: &crate::domain::graphs::GraphDetails,
+    current_spec_id: Option<&str>,
+) -> (Vec<GraphNode>, Vec<GraphEdge>) {
+    if let Some(spec_id) = current_spec_id {
+        // Check if the current spec has its own graph via GraphDetails.
+        if let Some(spec_detail) = details.specs.iter().find(|s| s.spec.id == spec_id) {
+            if !spec_detail.nodes.is_empty() {
+                return (spec_detail.nodes.clone(), spec_detail.edges.clone());
+            }
+        }
+        // Fallback: try direct DB lookup (queue specs not in details).
+        if let Ok(Some(detail)) = db.get_graph_spec_details(spec_id) {
+            if !detail.nodes.is_empty() {
+                return (detail.nodes, detail.edges);
+            }
+        }
+    }
+
+    // Fall back to top-level graph.
+    (details.graph_nodes.clone(), details.graph_edges.clone())
 }
 
 /// Determine the current node: find the latest running run, or the most

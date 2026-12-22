@@ -5,10 +5,9 @@ use crate::daemon::handler::TaskTriggerHandler;
 use crate::daemon::handler_formatting::{
     build_graph_update_response, build_id_result, internal_error,
 };
-use crate::daemon::handler_graph_updates::ParsedGraphUpdate;
 use crate::daemon::handler_graph_updates::{
-    parse_graph_hooks_param, parse_graph_update_fields, record_graph_update_narration,
-    resolve_trigger_prompt_update, CRON_WITHOUT_SPECS_OR_PROMPT,
+    parse_graph_hooks_param, parse_graph_update_fields, reconcile_trigger_prompt,
+    record_graph_update_narration,
 };
 use crate::daemon::handler_run_exec::find_in_flight_run;
 use crate::daemon::handler_specs_helpers::validate_at_least_one_bool;
@@ -18,7 +17,7 @@ use crate::daemon::handler_validate::{
 use crate::daemon::helpers::error_result;
 use crate::daemon::params::*;
 use crate::db::Database;
-use crate::domain::graphs::{Graph, GraphHookEvent, GraphSpecReviewMode, GraphStatus};
+use crate::domain::graphs::{Graph, GraphHookEvent, GraphStatus};
 use crate::domain::models::Trigger;
 
 /// The one refusal for every `trigger_prompt`/trigger mismatch: the prompt is
@@ -85,12 +84,6 @@ impl TaskTriggerHandler {
                 Ok(prompt) => prompt,
                 Err(e) => return Ok(error_result(&e)),
             };
-        // A fresh graph has no bound specs, so a cron trigger without a
-        // `trigger_prompt` could never launch — refuse it here, naming
-        // `trigger_prompt` as the fix.
-        if matches!(trigger, Some(Trigger::Cron { .. })) && trigger_prompt.is_none() {
-            return Ok(error_result(CRON_WITHOUT_SPECS_OR_PROMPT));
-        }
 
         let enable_at = match parse_optional_rfc3339(params.enable_at.as_deref(), "enable_at") {
             Ok(value) => value,
@@ -178,17 +171,13 @@ impl TaskTriggerHandler {
             Ok(parsed) => parsed,
             Err(e) => return Ok(e),
         };
-        parsed.trigger_prompt = match resolve_trigger_prompt_update(
-            &self.db,
-            &graph_id,
+        parsed.trigger_prompt = match reconcile_trigger_prompt(
             &existing,
             parsed.trigger.as_ref(),
             &parsed.trigger_prompt,
-            params.trigger.is_some(),
-            params.trigger_prompt.is_some(),
         ) {
             Ok(update) => update,
-            Err(e) => return Ok(e),
+            Err(e) => return Ok(error_result(&e)),
         };
 
         parsed.hooks = match parse_graph_hooks_param(&self.db, &graph_id, &params.hooks) {
@@ -231,56 +220,41 @@ impl TaskTriggerHandler {
             return Ok(error_result(&e));
         }
 
-        self.write_graph_update(
-            &graph_id,
-            parsed,
-            params.allow_dirty_start,
-            params.require_spec_type,
-            spec_review_mode,
-        )
-        .await
-    }
-}
-
-impl TaskTriggerHandler {
-    /// Write the parsed update to the store, apply the spec-review mode
-    /// change, and narrate the edit — the write half of `graph_update_impl`.
-    pub(crate) async fn write_graph_update(
-        &self,
-        graph_id: &str,
-        parsed: ParsedGraphUpdate<'_>,
-        allow_dirty_start: Option<bool>,
-        require_spec_type: Option<bool>,
-        spec_review_mode: Option<GraphSpecReviewMode>,
-    ) -> Result<CallToolResult, McpError> {
         let (hooks_changed, infra_node_changed) = self
-            .persist_graph_update(graph_id, parsed, allow_dirty_start, require_spec_type)
+            .persist_graph_update(
+                &graph_id,
+                parsed,
+                params.allow_dirty_start,
+                params.require_spec_type,
+            )
             .await?;
 
         if let Some(mode) = spec_review_mode {
             crate::daemon::handler_spec_review_mode::apply_spec_review_mode_update(
-                &self.db, graph_id, mode,
+                &self.db, &graph_id, mode,
             )?;
         }
 
         let active_run_note = if hooks_changed {
-            remaining_hook_events_for_active_run(&self.db, graph_id)
+            remaining_hook_events_for_active_run(&self.db, &graph_id)
         } else {
             None
         };
         record_graph_update_narration(
             &self.db,
-            graph_id,
+            &graph_id,
             hooks_changed,
             infra_node_changed,
-            allow_dirty_start,
+            params.allow_dirty_start,
         );
         Ok(build_graph_update_response(
-            graph_id,
+            &graph_id,
             active_run_note.as_deref(),
         ))
     }
+}
 
+impl TaskTriggerHandler {
     /// Reconcile a graph's live trigger wiring after create/update: wake the
     /// cron scheduler for cron graphs, and start the file watcher for watch
     /// graphs when the trigger is currently active. Manual graphs need no wiring.

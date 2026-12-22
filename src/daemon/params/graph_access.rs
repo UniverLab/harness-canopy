@@ -113,17 +113,6 @@ pub struct SessionOpenParams {
     pub name: Option<String>,
     /// First prompt to deliver once the session starts.
     pub prompt: Option<String>,
-    /// Start with the harness's yolo flag, so it runs without approval
-    /// prompts. False by default. Refused for a harness with no `yolo_flag`,
-    /// and refused when called by an agent running inside a graph node.
-    #[serde(default)]
-    pub yolo: Option<bool>,
-    /// Resume this harness conversation instead of starting a fresh one. The
-    /// stored session records this conversation id. Refused when it is
-    /// already open in a live session, and when the harness cannot resume a
-    /// given conversation.
-    #[serde(default)]
-    pub conversation_id: Option<String>,
 }
 
 #[derive(Debug, Serialize, Deserialize, schemars::JsonSchema)]

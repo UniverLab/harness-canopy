@@ -107,21 +107,12 @@ as they always have.
 
 `trigger_prompt` is part of the trigger, not of the graph document:
 setting it on a manual or watch graph is refused (`set a cron trigger,
-or clear trigger_prompt`), and so is removing the cron trigger of a
-graph that keeps one — but changing one cron schedule for another is
-allowed, and `trigger` and `trigger_prompt` may be set together in one
-call. A cron trigger on a graph with no bound specs and no
-`trigger_prompt` can never launch, so `graph_edit` `create`/`update`
-refuse it (naming `trigger_prompt` as the fix); existing graphs that
-already look like that keep loading, and `graph` `audit` surfaces them
-as `cron_without_specs_or_prompt`. `graph` `export` never carries the
-prompt and `graph_edit` `import` never sets it. `graph` `get`/`list`
-report it as `trigger_prompt`. A tick never starts a second run while
-the previous one is still running — it logs `tick skipped: previous
-run still running` and moves on. A tick refused before any node runs
-is recorded as a `graph_failed` event (`Cron launch refused (trigger
-cron): <reason>`) and fires the graph's `on_failed` hooks with the
-refusal reason as the blocker; the graph status is untouched.
+or clear trigger_prompt`), and so is removing or changing the cron
+trigger of a graph that keeps one. `graph` `export` never carries it and
+`graph_edit` `import` never sets it. `graph` `get`/`list` report it as
+`trigger_prompt`. A tick never starts a second run while the previous
+one is still running — it logs `tick skipped: previous run still
+running` and moves on.
 
 The intended shape is check-then-agent: a `check` node whose exit code 0
 means "news found" routes `pass` to the `agent` node and has no `fail`

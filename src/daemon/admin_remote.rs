@@ -1,6 +1,5 @@
-//! The token-authenticated admin route for the privileged `remote`
-//! actions (audit finding F-01, second part): pairing, the switch, revokes,
-//! trust adds and the three tunnel forward actions.
+//! The token-authenticated admin route for the four privileged `remote`
+//! actions (audit finding F-01, second part).
 //!
 //! Agents calling the MCP `remote` tool can no longer pair a device, trust
 //! a guest, revoke a device or switch remote access on: those actions moved
@@ -17,14 +16,8 @@ use rmcp::ErrorData as McpError;
 use serde_json::{json, Value};
 
 use crate::daemon::handler::HandlerDeps;
-use crate::daemon::handler_remote::{
-    remote_pair_impl, remote_set_enabled_impl, remote_tunnel_close_impl,
-    remote_tunnel_forward_impl, remote_tunnel_list_impl,
-};
-use crate::daemon::params::{
-    RemoteRevokeParams, RemoteSetEnabledParams, RemoteTrustAddParams, RemoteTunnelCloseParams,
-    RemoteTunnelForwardParams,
-};
+use crate::daemon::handler_remote::{remote_pair_impl, remote_set_enabled_impl};
+use crate::daemon::params::{RemoteRevokeParams, RemoteSetEnabledParams, RemoteTrustAddParams};
 use crate::daemon::TaskTriggerHandler;
 
 /// The `POST /admin/remote` method router, ungated: the caller wraps it
@@ -60,7 +53,6 @@ struct AdminRemoteCall {
     all_sessions: Option<bool>,
     sessions: Vec<String>,
     upload: bool,
-    port: Option<u16>,
 }
 
 /// The `400` answer for a request error: `{"error": <message>}`.
@@ -101,16 +93,7 @@ fn parse_call(body: &[u8]) -> Result<(AdminRemoteCall, bool), String> {
         .get("action")
         .and_then(Value::as_str)
         .ok_or_else(|| "missing action".to_string())?;
-    if !matches!(
-        action,
-        "pair"
-            | "set_enabled"
-            | "revoke"
-            | "trust_add"
-            | "tunnel_forward"
-            | "tunnel_list"
-            | "tunnel_close"
-    ) {
+    if !matches!(action, "pair" | "set_enabled" | "revoke" | "trust_add") {
         return Err(format!("unknown action: {action}"));
     }
     let mut call = AdminRemoteCall {
@@ -121,7 +104,6 @@ fn parse_call(body: &[u8]) -> Result<(AdminRemoteCall, bool), String> {
         all_sessions: None,
         sessions: Vec::new(),
         upload: false,
-        port: None,
     };
     match action {
         "set_enabled" => {
@@ -138,14 +120,6 @@ fn parse_call(body: &[u8]) -> Result<(AdminRemoteCall, bool), String> {
             call.all_sessions = Some(params.all_sessions);
             call.sessions = params.sessions.unwrap_or_default();
             call.upload = params.upload.unwrap_or(false);
-        }
-        "tunnel_forward" => {
-            let params: RemoteTunnelForwardParams = typed_param(&value, action)?;
-            call.port = Some(params.port);
-        }
-        "tunnel_close" => {
-            let params: RemoteTunnelCloseParams = typed_param(&value, action)?;
-            call.port = Some(params.port);
         }
         _ => {}
     }
@@ -164,16 +138,13 @@ fn typed_param<T: serde::de::DeserializeOwned>(value: &Value, action: &str) -> R
         .map_err(|error| format!("missing {action} param: {error}"))
 }
 
-/// Dispatch one confirmed call through the widened `remote_*`
+/// Dispatch one confirmed call through the four widened `remote_*`
 /// implementations. The handler is built the way `build_mcp_router`'s
 /// session factory builds it.
 fn dispatch(deps: &HandlerDeps, call: &AdminRemoteCall) -> Result<CallToolResult, McpError> {
     match call.action.as_str() {
         "pair" => remote_pair_impl(),
         "set_enabled" => remote_set_enabled_impl(call.enabled.unwrap_or(false)),
-        "tunnel_forward" => remote_tunnel_forward_impl(call.port.unwrap_or(0)),
-        "tunnel_list" => remote_tunnel_list_impl(),
-        "tunnel_close" => remote_tunnel_close_impl(call.port.unwrap_or(0)),
         "revoke" => {
             let handler = TaskTriggerHandler::with_deps(deps.clone());
             handler.remote_revoke_impl(call.device_id.as_deref().unwrap_or_default().trim())
@@ -187,7 +158,7 @@ fn dispatch(deps: &HandlerDeps, call: &AdminRemoteCall) -> Result<CallToolResult
                 call.upload,
             )
         }
-        _ => unreachable!("parse_call only admits the admin actions"),
+        _ => unreachable!("parse_call only admits the four admin actions"),
     }
 }
 
@@ -223,9 +194,9 @@ fn answer(result: Result<CallToolResult, McpError>) -> Response {
 
 /// `POST /admin/remote` with `{"action": ..., <params>, "confirm": true}`.
 /// Confirm is required for every action except `set_enabled` with
-/// `enabled: false` and read-only `tunnel_list` (checked before anything
-/// runs); anything else wrong with the request is a `400`. Any other method
-/// answers `405` — the router only mounts `POST`.
+/// `enabled: false` (checked before anything runs); anything else wrong
+/// with the request is a `400`. Any other method answers `405` — the router
+/// only mounts `POST`.
 async fn admin_remote_handler(
     State(deps): State<HandlerDeps>,
     body: axum::body::Bytes,
@@ -234,8 +205,7 @@ async fn admin_remote_handler(
         Ok(parsed) => parsed,
         Err(message) => return bad_request(message),
     };
-    let needs_confirm = !((call.action == "set_enabled" && call.enabled == Some(false))
-        || call.action == "tunnel_list");
+    let needs_confirm = !(call.action == "set_enabled" && call.enabled == Some(false));
     if needs_confirm && !confirm {
         return bad_request("confirm required");
     }
@@ -427,8 +397,6 @@ mod tests {
             serde_json::json!({ "action": "set_enabled", "enabled": true }),
             serde_json::json!({ "action": "revoke", "device_id": "bfcba2b742a807bb" }),
             serde_json::json!({ "action": "trust_add", "login": "octocat", "all_sessions": true }),
-            serde_json::json!({ "action": "tunnel_forward", "port": 18081 }),
-            serde_json::json!({ "action": "tunnel_close", "port": 18081 }),
         ] {
             let (status, body) = error_body(post(&server, Some(TEST_TOKEN), &body).await).await;
             assert_eq!(status, 400, "{body}");
@@ -697,22 +665,6 @@ mod tests {
                 .is_some_and(|error| error.contains("no paired device")),
             "{body}"
         );
-    }
-
-    #[test]
-    fn tunnel_actions_parse_with_their_ports() {
-        let (call, confirm) =
-            parse_call(br#"{"action":"tunnel_forward","port":18081,"confirm":true}"#)
-                .expect("tunnel_forward parses");
-        assert_eq!(call.action, "tunnel_forward");
-        assert_eq!(call.port, Some(18081));
-        assert!(confirm);
-        let (call, _) = parse_call(br#"{"action":"tunnel_close","port":18081,"confirm":true}"#)
-            .expect("tunnel_close parses");
-        assert_eq!(call.port, Some(18081));
-        let (call, confirm) = parse_call(br#"{"action":"tunnel_list"}"#).expect("list parses");
-        assert_eq!(call.action, "tunnel_list");
-        assert!(!confirm, "the read-only list needs no confirm");
     }
 
     #[tokio::test]

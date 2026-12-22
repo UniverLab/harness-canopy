@@ -65,7 +65,6 @@ mod lifecycle_tests;
 mod mutex_gate;
 mod node_attempt;
 mod node_dispatch;
-mod node_progress;
 mod output_tee;
 mod parallel_block;
 mod parallel_branch;
@@ -136,7 +135,6 @@ pub(crate) use mutex_gate::*;
 pub(crate) use node_attempt::*;
 #[allow(unused_imports)]
 pub(crate) use node_dispatch::*;
-pub(crate) use node_progress::*;
 pub(crate) use parallel_block::*;
 #[allow(unused_imports)]
 pub(crate) use progress::*;

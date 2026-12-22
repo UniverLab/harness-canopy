@@ -15,14 +15,6 @@ impl GraphEngine {
             .unwrap_or_else(|| graph_id.to_string());
         self.notification_service
             .notify_graph_finished(&graph_name, GraphFinishOutcome::Blocked { summary });
-        crate::remote::push_notify::notify_graph(
-            &self.db,
-            &self.canopy_dir,
-            crate::remote::push_notify::KIND_BLOCKED,
-            &graph_name,
-            &format!("Blocked · {summary}"),
-            graph_id,
-        );
         Ok(())
     }
 

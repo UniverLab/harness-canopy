@@ -19,7 +19,7 @@ pub mod keymap_reference;
 pub(crate) mod logging;
 pub(crate) mod mcp_client;
 #[cfg(unix)]
-pub(crate) mod orphan_watchdog;
+mod orphan_watchdog;
 mod panic_hook;
 pub(crate) mod perf_log;
 pub(crate) mod prompt_templates;
@@ -70,14 +70,6 @@ use event::run_event_graph;
 
 /// Entry point for `canopy tui`.
 pub fn run_tui() -> Result<()> {
-    // The orphan watchdog ticks from here, before the first terminal touch
-    // (raw mode, the keyboard-enhancement query, the alternate screen): when
-    // the terminal closes during start-up the main thread spins at 100% CPU
-    // inside those calls, so a watchdog spawned after them would never run.
-    #[cfg(unix)]
-    crate::tui::agent::pty::install_signal_handlers();
-    #[cfg(unix)]
-    orphan_watchdog::spawn();
     panic_hook::install_panic_hook();
     crate::domain::notification::register_aumid();
     crate::domain::notification::clear_stale_notifications();
@@ -123,8 +115,10 @@ pub fn run_tui() -> Result<()> {
     app.version_notice = crate::tui::app::version_check::check_daemon_version(&db);
 
     // The hub owns every session now: closing the TUI only closes the
-    // WebSocket (see `App::cleanup`); the SIGHUP handler was installed at
-    // the top of this function. Attach the live sessions.
+    // WebSocket (see `App::cleanup`), so install the SIGHUP handler here —
+    // spawns no longer do it — and attach the live sessions.
+    #[cfg(unix)]
+    crate::tui::agent::pty::install_signal_handlers();
     // Reap bridge sidecars whose owning process died without cleaning up
     app.reconcile_bridge_sessions();
     // Attach the daemon hub's live sessions: the daemon resumes them and
@@ -160,6 +154,11 @@ pub fn run_tui() -> Result<()> {
 
     let backend = ratatui::backend::CrosstermBackend::new(stdout);
     let mut terminal = ratatui::Terminal::new(backend)?;
+
+    // A closed terminal can leave the main thread stuck in crossterm's
+    // poll/read, never reaching the SIGHUP check: watch for it from outside.
+    #[cfg(unix)]
+    orphan_watchdog::spawn();
 
     // Run
     let result = run_event_graph(&mut terminal, &mut app);

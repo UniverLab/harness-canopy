@@ -22,7 +22,9 @@ use serde_json::Value;
 use crate::domain::graph_transfer::{parse_export_document_str, GraphExportDocument};
 
 /// A parsed catalogue ref: `<slug>` (official) or `<owner>/<repo>/<slug>`
-/// (community), each with an optional `@<ref>` suffix selecting a version.
+/// (community), each with an optional `@<ref>` suffix selecting a version —
+/// or `draft:<id>`, an unreviewed editor draft served directly by the
+/// catalogue.
 #[derive(Debug)]
 pub(crate) enum GraphRef {
     /// A published ref: `(owner, repo)` scope for community, `None` for an
@@ -34,11 +36,9 @@ pub(crate) enum GraphRef {
         /// The `@<ref>` suffix, sent as the `ref` query parameter.
         git_ref: Option<String>,
     },
+    /// An editor draft: 26 lowercase base32 characters.
+    Draft { id: String },
 }
-
-/// A `draft:` ref is refused before any network call: the
-/// graphs.univerlab.org editor is gone, so the ref can no longer work.
-pub(crate) const DRAFT_REMOVED_MESSAGE: &str = "draft refs were removed together with the graphs.univerlab.org editor. Build the graph with the Canopy MCP tools, or install from the catalogue: <slug> or <owner>/<repo>/<slug>.";
 
 impl GraphRef {
     /// Render the ref back the way the user wrote it (for messages).
@@ -59,43 +59,62 @@ impl GraphRef {
                 }
                 text
             }
+            GraphRef::Draft { id } => format!("draft:{id}"),
+        }
+    }
+
+    /// Whether this ref is an editor draft.
+    pub(crate) fn is_draft(&self) -> bool {
+        matches!(self, GraphRef::Draft { .. })
+    }
+
+    /// The draft id, when this ref is one.
+    pub(crate) fn draft_id(&self) -> Option<&str> {
+        match self {
+            GraphRef::Draft { id } => Some(id),
+            GraphRef::Standard { .. } => None,
         }
     }
 
     /// The stored source identity for an install from this ref: the slug for
     /// an official ref, `owner/repo/slug` for a community one — both without
     /// any `@<ref>` version suffix, so reinstalling another version updates
-    /// in place.
+    /// in place — or `draft:<id>` for an editor draft.
     pub(crate) fn source_identity(&self) -> String {
         match self {
             GraphRef::Standard { scope, slug, .. } => match scope {
                 None => slug.clone(),
                 Some((owner, repo)) => format!("{owner}/{repo}/{slug}"),
             },
+            GraphRef::Draft { id } => format!("draft:{id}"),
         }
     }
 
-    /// The source label for the install review: the official/community label.
+    /// The source label for the install review: `draft` for a draft, else
+    /// the official/community label.
     pub(crate) fn source_label(&self) -> String {
         match self {
+            GraphRef::Draft { .. } => "draft".to_string(),
             GraphRef::Standard { scope, git_ref, .. } => {
                 crate::domain::nodes::review::source_label(scope, git_ref)
             }
         }
     }
 
-    /// The slug for messages that name the document.
+    /// The slug (or draft id) for messages that name the document.
     fn slug_or_id(&self) -> &str {
         match self {
             GraphRef::Standard { slug, .. } => slug,
+            GraphRef::Draft { id } => id,
         }
     }
 }
 
 /// Parse a graph catalogue ref: `<slug>` or `<owner>/<repo>/<slug>`, each
-/// with an optional `@<ref>` suffix. The slug is `[a-z0-9-]{1,48}`; owner
-/// and repo follow GitHub's rules. Anything else is refused with the
-/// accepted forms in the message.
+/// with an optional `@<ref>` suffix — or `draft:<id>` for an editor draft.
+/// The slug is `[a-z0-9-]{1,48}`; owner and repo follow GitHub's rules; the
+/// draft id is 26 lowercase base32 characters. Anything else is refused with
+/// the accepted forms in the message.
 pub(crate) fn parse_ref(raw: &str) -> Result<GraphRef, String> {
     parse_ref_for("graph", raw)
 }
@@ -106,10 +125,22 @@ pub(crate) fn parse_ref_node(raw: &str) -> Result<GraphRef, String> {
     parse_ref_for("node", raw)
 }
 
+/// The draft id when `reference` parses as a `draft:<id>` ref — the one
+/// check callers use instead of matching the `draft:` prefix themselves.
+/// The grammar is the same for graph and node refs, so one helper serves
+/// both install paths.
+pub(crate) fn draft_id(reference: &str) -> Option<String> {
+    parse_ref(reference).ok()?.draft_id().map(str::to_string)
+}
+
 fn parse_ref_for(kind: &str, raw: &str) -> Result<GraphRef, String> {
     let trimmed = raw.trim();
-    if trimmed.starts_with("draft:") {
-        return Err(DRAFT_REMOVED_MESSAGE.to_string());
+    if let Some(id) = trimmed.strip_prefix("draft:") {
+        return if is_draft_id(id) {
+            Ok(GraphRef::Draft { id: id.to_string() })
+        } else {
+            Err(invalid_ref_message(kind, raw))
+        };
     }
     let (path, git_ref) = match trimmed.split_once('@') {
         None => (trimmed, None),
@@ -142,9 +173,18 @@ fn invalid_ref_message(kind: &str, raw: &str) -> String {
     format!(
         "Invalid {kind} ref '{raw}'. Accepted forms: <slug> or <owner>/<repo>/<slug>, \
          each with an optional @<ref> suffix (for example 'my-graph', \
-         'acme/widgets/my-graph' or 'acme/widgets/my-graph@v1.2'). \
+         'acme/widgets/my-graph' or 'acme/widgets/my-graph@v1.2'), \
+         or 'draft:<id>' for an editor draft (26 lowercase base32 characters). \
          The slug is 1-48 lowercase letters, digits, or '-'."
     )
+}
+
+/// A draft id: exactly 26 lowercase base32 characters (`[a-z2-7]{26}`).
+fn is_draft_id(id: &str) -> bool {
+    id.len() == 26
+        && id
+            .bytes()
+            .all(|b| b.is_ascii_lowercase() || matches!(b, b'2'..=b'7'))
 }
 
 /// A shareable slug: `[a-z0-9-]{1,48}` — the same rule node documents use.
@@ -189,7 +229,8 @@ fn is_git_ref(git_ref: &str) -> bool {
 
 /// A catalogue document fetched and validated — nothing written yet. Its
 /// `source` is the review's source label (`official`, `owner/repo`, each
-/// with `@<ref>`), so the CLI, MCP and docs name the origin the same way.
+/// with `@<ref>`, or `draft`), so the CLI, MCP and docs name the origin the
+/// same way.
 #[derive(Debug)]
 pub(crate) struct FetchedGraph {
     pub document: GraphExportDocument,
@@ -201,6 +242,9 @@ pub(crate) struct FetchedGraph {
     /// The stored source identity ([`GraphRef::source_identity`]): what the
     /// install stamps on the bundled presets it writes.
     pub source_ref: String,
+    /// The raw validated body — a draft review parks it for the accept call,
+    /// since the draft is consumed by the first fetch.
+    pub body: String,
 }
 
 /// Fetch the document for `reference` from the catalogue at `base` and
@@ -213,8 +257,20 @@ pub(crate) fn fetch_graph(base: &str, reference: &str) -> Result<FetchedGraph, S
     assemble_graph(&parsed, reference, &fetched.body, fetched.source_url)
 }
 
+/// Rebuild the fetch result from a draft body the review call already
+/// consumed: the same validation and import-path parsing as [`fetch_graph`],
+/// without touching the network.
+pub(crate) fn graph_from_body(
+    reference: &str,
+    body: &str,
+    source_url: String,
+) -> Result<FetchedGraph, String> {
+    let parsed = parse_ref(reference)?;
+    assemble_graph(&parsed, reference, body, source_url)
+}
+
 /// Validate `body` exactly as `graph` would and parse it for the
-/// import path — the tail [`fetch_graph`] runs after fetching.
+/// import path — the tail [`fetch_graph`] and [`graph_from_body`] share.
 fn assemble_graph(
     parsed: &GraphRef,
     reference: &str,
@@ -231,6 +287,7 @@ fn assemble_graph(
         source_url,
         source,
         source_ref,
+        body: body.to_string(),
     })
 }
 
@@ -259,7 +316,8 @@ pub(crate) fn write_presets(
 
 /// Refuse a `--as` prefix that is not a slug — the check
 /// [`rename_colliding_presets`] runs, exposed so callers can validate before
-/// fetching.
+/// fetching: a one-use draft must not be consumed by a request whose `--as`
+/// was never valid.
 pub(crate) fn validate_as_prefix(prefix: &str) -> Result<(), String> {
     let trimmed = prefix.trim();
     if !is_slug(trimmed) {
@@ -430,13 +488,17 @@ mod tests {
             scope,
             slug,
             git_ref,
-        } = reference;
+        } = reference
+        else {
+            panic!("{reference:?} must parse as a standard ref");
+        };
         (scope, slug, git_ref)
     }
 
     #[test]
     fn parse_ref_accepts_official_community_and_versioned_refs() {
         let official = parse_ref("my-graph").unwrap();
+        assert!(!official.is_draft());
         let (scope, slug, git_ref) = as_standard(&official);
         assert!(scope.is_none());
         assert_eq!(slug, "my-graph");
@@ -479,33 +541,111 @@ mod tests {
         assert!(spec.required.contains(&"workdir"), "{:?}", spec.required);
     }
 
+    /// A valid draft id: 26 lowercase base32 characters.
+    const DRAFT_ID: &str = "abcdefghijklmnopqrstuvwxyz";
+
     #[test]
-    fn parse_ref_refuses_a_draft_ref_with_the_removal_message() {
-        for raw in [
-            "draft:abcdefghijklmnopqrstuvwxyz",
-            "draft:not-an-id",
-            "draft:",
-            "  draft:abcdefghijklmnopqrstuvwxyz  ",
-        ] {
-            for parsed in [parse_ref(raw), parse_ref_node(raw)] {
-                assert_eq!(
-                    parsed.expect_err(&format!("{raw:?} must be refused")),
-                    DRAFT_REMOVED_MESSAGE,
-                    "{raw:?}"
-                );
-            }
+    fn parse_ref_accepts_a_draft_id_for_graphs_and_nodes() {
+        let reference = format!("draft:{DRAFT_ID}");
+        for parsed in [parse_ref(&reference), parse_ref_node(&reference)] {
+            let parsed = parsed.unwrap();
+            assert!(parsed.is_draft());
+            assert_eq!(parsed.draft_id(), Some(DRAFT_ID));
+            assert_eq!(parsed.source_label(), "draft");
         }
+        assert_eq!(draft_id(&reference).as_deref(), Some(DRAFT_ID));
+        assert_eq!(draft_id("my-graph"), None);
     }
 
     #[test]
-    fn fetch_graph_refuses_a_draft_ref_before_any_request() {
+    fn parse_ref_refuses_anything_else_after_draft_with_the_accepted_forms() {
+        let long = format!("draft:{DRAFT_ID}7");
+        let suffixed = format!("draft:{DRAFT_ID}@v1");
+        let cases = vec![
+            "draft:",
+            "draft:too-short",
+            long.as_str(),
+            "draft:ABCDEFGHIJKLMNOPQRSTUVWXYZ",
+            "draft:abcdefghijkmnpqrstuvwxyz01",
+            "draft:abcdefghijkmnpqrstuvwxyz-9",
+            suffixed.as_str(),
+            "draft: abcdefghijklmnopqrstuvwxyz",
+        ];
+        for case in cases {
+            for parsed in [parse_ref(case), parse_ref_node(case)] {
+                let error = parsed.expect_err(&format!("{case:?} must be refused"));
+                assert!(error.contains("Accepted forms"), "{case:?}: {error}");
+                assert!(error.contains("draft:<id>"), "{case:?}: {error}");
+            }
+        }
+        let error = parse_ref("My-Graph").expect_err("still refused");
+        assert!(error.contains("draft:<id>"), "{error}");
+    }
+
+    #[test]
+    fn fetch_graph_refuses_a_malformed_draft_id_before_any_request() {
         let stub = stub_serving(&graph_doc().to_string());
-        let error = fetch_graph(&stub.base_url(), "draft:abcdefghijklmnopqrstuvwxyz")
-            .expect_err("a draft ref must fail");
-        assert_eq!(error, DRAFT_REMOVED_MESSAGE, "{error}");
+        let error = fetch_graph(&stub.base_url(), "draft:not-an-id")
+            .expect_err("malformed draft id must fail");
+        assert!(error.contains("draft:<id>"), "{error}");
         assert!(
             stub.hits().is_empty(),
-            "a draft ref never reaches the network"
+            "a malformed id never reaches the network"
+        );
+    }
+
+    #[test]
+    fn fetch_graph_fetches_a_draft_and_reports_the_draft_source() {
+        let stub = StubCatalogue::start(
+            [(
+                format!("/i/draft/{DRAFT_ID}"),
+                StubRoute::ok(&graph_doc().to_string()),
+            )]
+            .into_iter()
+            .collect(),
+        );
+        let fetched = fetch_graph(&stub.base_url(), &format!("draft:{DRAFT_ID}")).unwrap();
+        assert_eq!(fetched.document.name, "shared");
+        assert_eq!(fetched.source, "draft");
+        assert_eq!(
+            fetched.source_url,
+            format!("{}/i/draft/{DRAFT_ID}", stub.base_url())
+        );
+        let hits = stub.hits();
+        assert_eq!(hits.len(), 1);
+        assert_eq!(hits[0].target, format!("/i/draft/{DRAFT_ID}"));
+    }
+
+    #[test]
+    fn fetch_graph_refuses_a_draft_holding_a_node_document() {
+        let node = json!({
+            "format_version": 1,
+            "name": "auditor",
+            "kind": "agent",
+            "config": {"prompt_template": "audit this"},
+        });
+        let stub = StubCatalogue::start(
+            [(
+                format!("/i/draft/{DRAFT_ID}"),
+                StubRoute::ok(&node.to_string()),
+            )]
+            .into_iter()
+            .collect(),
+        );
+        let error = fetch_graph(&stub.base_url(), &format!("draft:{DRAFT_ID}"))
+            .expect_err("node doc must fail");
+        assert!(error.contains("node document"), "{error}");
+        assert!(error.contains("auditor"), "{error}");
+    }
+
+    #[test]
+    fn fetch_graph_reports_a_missing_draft_with_its_lifetime() {
+        let stub = StubCatalogue::start(std::collections::HashMap::new());
+        let error =
+            fetch_graph(&stub.base_url(), &format!("draft:{DRAFT_ID}")).expect_err("404 must fail");
+        assert_eq!(
+            error,
+            "draft not found: drafts last 30 minutes and are deleted by their first install"
         );
     }
 
@@ -665,6 +805,8 @@ mod tests {
                 .source_identity(),
             "acme/widgets/my-graph"
         );
+        let draft = format!("draft:{DRAFT_ID}");
+        assert_eq!(parse_ref(&draft).unwrap().source_identity(), draft);
     }
 
     #[test]

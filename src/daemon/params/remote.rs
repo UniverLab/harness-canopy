@@ -43,17 +43,3 @@ pub struct RemoteTrustRemoveParams {
     /// GitHub login to forget (case-insensitive).
     pub login: String,
 }
-
-/// `POST /admin/remote` `tunnel_forward` action parameters.
-#[derive(Debug, Deserialize, schemars::JsonSchema)]
-pub struct RemoteTunnelForwardParams {
-    /// Loopback port to forward (1024..=65535, must listen now).
-    pub port: u16,
-}
-
-/// `POST /admin/remote` `tunnel_close` action parameters.
-#[derive(Debug, Deserialize, schemars::JsonSchema)]
-pub struct RemoteTunnelCloseParams {
-    /// Forwarded port to drop.
-    pub port: u16,
-}
