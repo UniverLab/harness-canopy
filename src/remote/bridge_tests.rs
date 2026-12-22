@@ -14,7 +14,7 @@ use crate::remote::metrics::{
 };
 use crate::remote::trust::Grant;
 use crate::sessions::hub::HubVt;
-use crate::sessions::outbound::{self, ConnRx, PushOut, SessionCoal, SHELF_BUDGET};
+use crate::sessions::outbound::{self, ConnRx, PushOut, SessionCoal, BACKLOG_HOLD, SHELF_BUDGET};
 use crate::sessions::protocol::{
     out_frame, parse_client_frame, ClientFrame, ERR_FORBIDDEN, ERR_NOT_FOUND,
 };
@@ -437,10 +437,11 @@ fn spawn_cat(hub: &SessionHub, workdir: &str) -> Arc<HubSession> {
     hub.spawn(&request).expect("spawn cat")
 }
 
-/// A 50 Hz spinner on the remote data channel yields at most 20 `out`
-/// frames per second, coalescing several chunks into each frame.
+/// A 50 Hz spinner on a fast link batches by the coalescing window only: the
+/// old 20 frames/s cap is gone, but chunks still leave together and the final
+/// frame carries the latest seq.
 #[tokio::test]
-async fn a_fifty_hertz_spinner_yields_at_most_twenty_out_frames_per_second() {
+async fn a_fifty_hertz_spinner_on_a_fast_link_batches_by_window_only() {
     let (tx, mut rx) = outbound::channel();
     let mut coal = SessionCoal::remote();
     let chunk = vec![b'.'; 100];
@@ -475,8 +476,8 @@ async fn a_fifty_hertz_spinner_yields_at_most_twenty_out_frames_per_second() {
         largest = largest.max(data(&value).len());
     }
     assert!(
-        count <= 20,
-        "a 50 Hz spinner produced {count} out frames in one second"
+        count < 50,
+        "the window still coalesces a 50 Hz spinner: {count} out frames"
     );
     assert!(count >= 1, "the spinner does produce output");
     assert_eq!(last_seq, seq, "the final frame carries the latest seq");
@@ -859,6 +860,122 @@ async fn drain_drop_resyncs_client() {
         "the resynced client ends with the hub's screen, not a hole"
     );
     let _ = hub.kill(&session.id);
+}
+
+/// The send pace follows the transport backlog instead of the old fixed
+/// 50 ms: a clear link serves a buffered batch at the window, while the same
+/// batch with the budget still unsent waits out the backlog-scaled pace.
+#[tokio::test]
+async fn paced_interval_grows_with_transport_backlog() {
+    let (tx, mut rx) = outbound::channel();
+    let mut coal = SessionCoal::remote();
+    assert_eq!(coal.push_out(&tx, 1, b"x"), PushOut::Buffered);
+    assert!(flush_coal("s", &tx, &mut coal));
+    assert_eq!(coal.push_out(&tx, 2, b"y"), PushOut::Buffered);
+    let clear = coal.next_deadline().expect("buffered output is due");
+
+    // Congestion appears before anything new arrives: the buffered batch
+    // waits out the backlog-scaled pace, not the old fixed 50 ms.
+    tx.set_transport_backlog(16 * BACKLOG_HOLD);
+    coal.note_backlog(tx.transport_backlog());
+    let congested = coal.next_deadline().expect("still buffered");
+    assert!(
+        congested > clear + Duration::from_millis(50),
+        "pace {congested:?} must exceed the clear-link deadline {clear:?} by more than the old cap"
+    );
+
+    // The link drains: the same batch is due at the window again, then sent.
+    tx.set_transport_backlog(0);
+    coal.note_backlog(tx.transport_backlog());
+    tokio::time::sleep(Duration::from_millis(30)).await;
+    assert!(flush_coal("s", &tx, &mut coal));
+    assert_eq!(recv_frame(&mut rx, "leading frame").await["t"], "out");
+    let second = recv_frame(&mut rx, "paced frame").await;
+    assert_eq!(second["t"], "out");
+    assert_eq!(second["seq"], 2, "nothing dropped, nothing resequenced");
+}
+
+/// Terminal output during a 4xSHELF_BUDGET download still flushes: the shelf
+/// loop parks on the transport gauge instead of feeding a slow link, so the
+/// terminal is never held for the whole transfer and the bytes reassemble.
+#[tokio::test]
+async fn terminal_output_flushes_during_a_large_download() {
+    let (state, _dir) = test_state();
+    // Four times the shelf budget, so the transfer must park mid-file.
+    let bytes: Vec<u8> = (0..4 * SHELF_BUDGET)
+        .map(|index| (index % 251) as u8)
+        .collect();
+    let scratch = tempfile::tempdir().expect("scratch");
+    let path = scratch.path().join("big.bin");
+    std::fs::write(&path, &bytes).expect("write source");
+    let item = state
+        .shelf
+        .insert(&path, None, None, "host")
+        .expect("shelf insert");
+
+    let mut bridge = RemoteBridge::with_grant(Arc::clone(&state), Grant::All, true);
+    bridge.set_owner(true);
+    let (out, mut rx) = outbound::channel();
+    // The link is already slow when the transfer starts: the shelf task parks
+    // at once instead of queueing the whole file behind the backlog.
+    out.set_transport_backlog(2 * BACKLOG_HOLD);
+    bridge.handle_shelf_get("g1".to_string(), item.file_id.clone(), &out);
+    tokio::time::sleep(Duration::from_millis(100)).await;
+    assert!(
+        out.pending() < SHELF_BUDGET,
+        "the shelf parks on the transport gauge, not at the queue budget: {}",
+        out.pending()
+    );
+
+    // Terminal output arrives mid-download: held while the link is slow, not
+    // dropped and never a second snapshot on its own.
+    let mut coal = SessionCoal::remote();
+    assert_eq!(coal.push_out(&out, 1, b"live terminal"), PushOut::Buffered);
+    assert_eq!(coal.next_deadline(), None, "held output has no deadline");
+    assert_eq!(coal.take_flush(), None, "held output never flushes");
+
+    // The gauge drains: the hold releases and the terminal frame jumps ahead
+    // of the file parts still to come.
+    out.set_transport_backlog(0);
+    assert_eq!(coal.push_out(&out, 2, b"more"), PushOut::Buffered);
+    assert!(flush_coal("s", &out, &mut coal));
+
+    // Drain everything: the terminal frame and every file part arrive, and
+    // the parts reassemble byte-for-byte.
+    let mut saw_terminal = false;
+    let mut saw_last = false;
+    let mut parts: Vec<(u32, Vec<u8>)> = Vec::new();
+    while !(saw_terminal && saw_last) {
+        let frame = tokio::time::timeout(Duration::from_secs(5), rx.recv())
+            .await
+            .expect("a frame arrives while draining")
+            .expect("channel open");
+        let value = json(&frame);
+        match value["t"].as_str() {
+            Some("file") => {
+                assert_eq!(value["req"], "g1");
+                if value["last"].as_bool().expect("last flag") {
+                    saw_last = true;
+                }
+                parts.push((
+                    value["part"].as_u64().expect("part index") as u32,
+                    data(&value),
+                ));
+            }
+            Some("out") => {
+                assert_eq!(data(&value), b"live terminalmore");
+                saw_terminal = true;
+            }
+            other => panic!("a download sends file parts, never {other:?}"),
+        }
+    }
+    parts.sort_by_key(|(part, _)| *part);
+    for (index, (part, _)) in parts.iter().enumerate() {
+        assert_eq!(*part, index as u32, "parts arrive in order with no gaps");
+    }
+    let reassembled: Vec<u8> = parts.into_iter().flat_map(|(_, chunk)| chunk).collect();
+    assert_eq!(reassembled, bytes, "parts reassemble byte-for-byte");
+    bridge.abort();
 }
 
 /// A download on a slow link neither drops terminal output nor forces a

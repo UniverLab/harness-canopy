@@ -824,14 +824,17 @@ resizes a session every connection attached to it receives
 coalesces terminal output into larger `out` frames: the first output
 after a quiet spell is sent at once (a keystroke echo never waits), and
 what follows within 25 ms of a sent frame is batched and sent once 12 KiB
-has accumulated or the 25 ms have passed. The data channel sends that
-coalesced output at most 20 times per second per attached session, and
-the first frame after a 50 ms lull still leaves immediately. A
+has accumulated or the 25 ms have passed. The data channel paces that
+coalesced output by the transport's own unsent backlog instead of a fixed
+rate: nothing extra on a clear link, up to about 200 ms between frames when
+the whole budget is still in flight. While that backlog tops 16 KiB the
+output is held off-queue entirely, so a keystroke echo never queues behind
+data the link has not sent yet, and a hold past 64 KiB is replaced by a
+fresh `snapshot`. A
 client that falls more than 512 KiB or half a second behind gets a fresh
 `snapshot` in place of the backlog, so it always catches up to the current
 screen; `/sessions/ws` clients (the TUI) obey the same 512 KiB and
-half-second rule with a 4 ms batching window and without the 20-a-second
-cap, and control frames (`hello`,
+half-second rule with a 4 ms batching window and no backlog gate, and control frames (`hello`,
 `list`, `ok`, errors, `shelf`, `metrics`) are never dropped for a slow
 client. The shelf rides the same channel: `shelf_list` and `shelf_get`
 answer `shelf` and `file` frames, and `shelf_added` / `shelf_removed` push

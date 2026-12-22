@@ -13,14 +13,17 @@
 //! arriving, the buffered output is dropped and replaced by one fresh
 //! snapshot, so the client always catches up to the current screen.
 //!
-//! The remote data channel additionally caps output at
-//! `1 / REMOTE_MIN_INTERVAL` frames per second per session; the first frame
-//! after a quiet interval that long still leaves at once.
+//! The remote data channel additionally paces output by the transport's own
+//! unsent backlog: nothing extra on a clear link, up to ~200 ms between
+//! frames when the whole budget is still in flight. Output is held entirely
+//! while that backlog tops [`BACKLOG_HOLD`], so a keystroke echo never queues
+//! behind data the link has not sent yet.
 
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
+use tokio::sync::futures::Notified;
 use tokio::sync::{mpsc, Notify};
 
 /// Per-connection byte budget for queued outbound frames.
@@ -44,7 +47,16 @@ pub const COALESCE_MAX: usize = 12 * 1024;
 pub const STALE_MS: u64 = 500;
 /// A buffer larger than this releases its capacity once it is idle.
 pub const SHRINK_AT: usize = 1024 * 1024;
-/// Minimum gap between two `out` sends on a remote data channel (20 frames/s).
+/// Transport backlog above which remote terminal output is held instead of
+/// queued: a keystroke echo must not wait behind data the link has not sent
+/// yet. The hold releases the moment the backlog drains back to this level.
+pub const BACKLOG_HOLD: usize = 16 * 1024;
+/// Held output past this many bytes is replaced by one fresh snapshot, so the
+/// client catches up to the current screen instead of replaying the backlog.
+pub const HELD_MAX: usize = 64 * 1024;
+/// Initial gap between two `out` sends on a remote data channel. The live
+/// pace follows the transport backlog ([`SessionCoal::remote_pace`]) from the
+/// first chunk on; this stays as the pre-first-chunk default.
 pub const REMOTE_MIN_INTERVAL: Duration = Duration::from_millis(50);
 
 const COALESCE: Duration = Duration::from_millis(COALESCE_MS);
@@ -170,27 +182,51 @@ impl ConnTx {
         }
     }
 
+    /// The transport's own unsent backlog in bytes, as last reported by
+    /// [`Self::set_transport_backlog`] (0 until the first report).
+    pub fn transport_backlog(&self) -> usize {
+        self.transport.load(Ordering::Relaxed)
+    }
+
+    /// Fires whenever the backlog drains: a drained frame or a falling gauge.
+    /// A sender holding output past [`BACKLOG_HOLD`] waits here, so it wakes
+    /// the moment the link drains instead of on the periodic refresh.
+    ///
+    /// Callers must pin and `.enable()` the returned future before checking
+    /// [`Self::pending`] or [`Self::transport_backlog`], because drains
+    /// broadcast via [`Notify::notify_waiters`] so concurrent waiters (a
+    /// shelf download and one or more forwarders) never steal each other's
+    /// wakeup.
+    pub fn drain_notified(&self) -> Notified<'_> {
+        self.drain.notified()
+    }
+
     /// Record the transport's own backlog (`buffered_amount()`), so the byte
     /// budget covers the SCTP queue the writer has already handed off.
-    /// A falling gauge wakes [`Self::wait_for_budget`]: that 250 ms refresh
-    /// is what unparks a download when the receiver itself never drains.
+    /// A falling gauge wakes every [`Self::wait_for_budget`] and
+    /// [`Self::drain_notified`] waiter: that refresh is what unparks a
+    /// download or a held forwarder when the receiver itself never drains.
     pub fn set_transport_backlog(&self, bytes: usize) {
         if self.transport.swap(bytes, Ordering::Relaxed) > bytes {
-            self.drain.notify_one();
+            self.drain.notify_waiters();
         }
     }
 
     /// Wait until fewer than `cap` bytes are waiting to leave, or the
     /// connection is gone. A stalled consumer parks the waiter instead of
     /// queueing a whole transfer ahead of terminal output; every drain and
-    /// every falling backlog wakes it, so a fast link runs at full speed.
+    /// every falling backlog wakes all waiters, so a fast link runs at full
+    /// speed and concurrent forwarders never steal the wakeup.
     pub async fn wait_for_budget(&self, cap: usize) {
         loop {
+            let notified = self.drain.notified();
+            tokio::pin!(notified);
+            notified.as_mut().enable();
             if self.pending() < cap || self.is_closed() {
                 return;
             }
             tokio::select! {
-                () = self.drain.notified() => {}
+                () = &mut notified => {}
                 () = self.tx.closed() => return,
             }
         }
@@ -199,15 +235,16 @@ impl ConnTx {
 
 impl ConnRx {
     /// Next frame, decrementing the queued-byte budget as it leaves. The
-    /// drain wakes [`ConnTx::wait_for_budget`], so a parked download
-    /// resumes the moment the backlog falls.
+    /// drain wakes every [`ConnTx::wait_for_budget`] and
+    /// [`ConnTx::drain_notified`] waiter, so a parked download or held
+    /// forwarder resumes the moment the backlog falls.
     pub async fn recv(&mut self) -> Option<String> {
         let frame = self.rx.recv().await?;
         if let Ok(mut at) = self.progress.lock() {
             *at = Instant::now();
         }
         self.pending.fetch_sub(frame.len(), Ordering::Relaxed);
-        self.drain.notify_one();
+        self.drain.notify_waiters();
         Some(frame)
     }
 
@@ -219,7 +256,7 @@ impl ConnRx {
             *at = Instant::now();
         }
         self.pending.fetch_sub(frame.len(), Ordering::Relaxed);
-        self.drain.notify_one();
+        self.drain.notify_waiters();
         Ok(frame)
     }
 }
@@ -240,6 +277,8 @@ pub enum PushOut {
 pub struct SessionCoal {
     buf: Vec<u8>,
     hi_seq: u64,
+    held: Vec<u8>,
+    held_seq: u64,
     deadline: Option<Instant>,
     last_send: Option<Instant>,
     window: Duration,
@@ -274,6 +313,8 @@ impl SessionCoal {
         Self {
             buf: Vec::new(),
             hi_seq: 0,
+            held: Vec::new(),
+            held_seq: 0,
             deadline: None,
             last_send: None,
             window,
@@ -293,7 +334,40 @@ impl SessionCoal {
         self.snapshot_allowance += wire_bytes;
     }
 
+    /// Minimum gap before the next remote send for this transport backlog:
+    /// nothing on a clear link, growing to ~200 ms when the whole byte
+    /// budget is still unsent. Replaces the old fixed 50 ms cap, which held
+    /// back a fast link for no reason.
+    pub(crate) fn remote_pace(backlog: usize) -> Duration {
+        if backlog <= BACKLOG_HOLD {
+            return Duration::ZERO;
+        }
+        let over = backlog.saturating_sub(BACKLOG_HOLD) as u64;
+        let span = MAX_BYTES.saturating_sub(BACKLOG_HOLD).max(1) as u64;
+        Duration::from_millis(200 * over / span)
+    }
+
+    /// Refresh the remote pace from the transport backlog, releasing held
+    /// output into the send buffer once the backlog drains to
+    /// [`BACKLOG_HOLD`]. A no-op for the local connection, which has no
+    /// backlog gate. The forwarder calls this on every drain wake so held
+    /// output leaves the moment the link drains.
+    pub(crate) fn note_backlog(&mut self, backlog: usize) {
+        if self.min_interval.is_none() {
+            return;
+        }
+        self.min_interval = Some(Self::remote_pace(backlog));
+        if backlog <= BACKLOG_HOLD {
+            self.release_held();
+        }
+    }
+
     /// Buffer one output chunk (or report that a snapshot is needed).
+    ///
+    /// A remote connection whose transport backlog tops [`BACKLOG_HOLD`]
+    /// holds the chunk off-queue instead, after the snapshot-drain and stale
+    /// checks below: output arriving while a snapshot drains is still
+    /// dropped, never held past what the client already missed.
     pub fn push_out(&mut self, tx: &ConnTx, seq: u64, chunk: &[u8]) -> PushOut {
         let now = Instant::now();
         self.snapshot_allowance = self.snapshot_allowance.min(tx.pending());
@@ -312,6 +386,13 @@ impl SessionCoal {
         if self.snapshot_allowance == 0 && tx.behind().is_some_and(|behind| behind > STALE) {
             self.reset();
             return PushOut::NeedSnapshot;
+        }
+        if self.min_interval.is_some() {
+            let backlog = tx.transport_backlog();
+            self.note_backlog(backlog);
+            if backlog > BACKLOG_HOLD {
+                return self.push_held(seq, chunk);
+            }
         }
         self.append(now, seq, chunk);
         if tx
@@ -343,9 +424,42 @@ impl SessionCoal {
         self.hi_seq = seq;
     }
 
-    /// When the forwarder should wake to flush, if it holds buffered output.
-    pub fn next_deadline(&self) -> Option<Instant> {
+    /// Hold one chunk while the transport backlog tops [`BACKLOG_HOLD`]: it
+    /// waits off-queue instead of queueing behind data the link has not sent
+    /// yet. Past [`HELD_MAX`] the hold is replaced by a snapshot, like any
+    /// other over-budget buffer, so a drop is always followed by a snapshot.
+    fn push_held(&mut self, seq: u64, chunk: &[u8]) -> PushOut {
+        self.held.extend_from_slice(chunk);
+        self.held_seq = seq;
+        if self.held.len() > HELD_MAX {
+            self.reset();
+            return PushOut::NeedSnapshot;
+        }
+        PushOut::Buffered
+    }
+
+    /// Move held output back into the send buffer now that the transport has
+    /// drained. The hold already batched the burst, so a released batch
+    /// leaves at once instead of opening a new window.
+    fn release_held(&mut self) {
+        if self.held.is_empty() {
+            return;
+        }
         if self.buf.is_empty() {
+            self.deadline = Some(Instant::now());
+        }
+        let held = std::mem::take(&mut self.held);
+        self.buf.extend_from_slice(&held);
+        self.hi_seq = self.held_seq;
+        if self.buf.len() >= COALESCE_MAX {
+            self.deadline = Some(Instant::now());
+        }
+    }
+
+    /// When the forwarder should wake to flush, if it holds buffered output.
+    /// Nothing is due while output is held: the drain wake releases it.
+    pub fn next_deadline(&self) -> Option<Instant> {
+        if !self.held.is_empty() || self.buf.is_empty() {
             return None;
         }
         let mut at = self.deadline?;
@@ -358,11 +472,12 @@ impl SessionCoal {
         Some(at)
     }
 
-    /// Take the buffered bytes when a flush is due and the rate allows it.
+    /// Take the buffered bytes when a flush is due and the pace allows it.
     /// The buffer keeps its capacity for reuse, releasing it only when it is
-    /// idle and above [`SHRINK_AT`].
+    /// idle and above [`SHRINK_AT`]. Held output never flushes from here: it
+    /// rejoins the buffer on the drain wake first.
     pub fn take_flush(&mut self) -> Option<(u64, Vec<u8>)> {
-        if self.buf.is_empty() || !self.flush_ready() {
+        if !self.held.is_empty() || self.buf.is_empty() || !self.flush_ready() {
             return None;
         }
         let seq = self.hi_seq;
@@ -399,6 +514,7 @@ impl SessionCoal {
 
     fn reset(&mut self) {
         self.buf.clear();
+        self.held.clear();
         self.deadline = None;
         if self.buf.capacity() > SHRINK_AT {
             self.buf = Vec::new();
