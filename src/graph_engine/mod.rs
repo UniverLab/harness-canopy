@@ -93,6 +93,7 @@ pub mod spec_review_drain;
 mod spec_step;
 mod value_router;
 mod verdict_shutdown;
+mod workdir_branch;
 
 pub(crate) use agent_exec::*;
 pub(crate) use agent_legacy::*;
@@ -156,6 +157,7 @@ pub(crate) use spec_progress::*;
 #[allow(unused_imports)]
 pub(crate) use spec_step::*;
 pub(crate) use value_router::*;
+pub(crate) use workdir_branch::*;
 
 impl GraphEngine {
     pub fn new(db: Arc<Database>, notification_service: Arc<dyn NotificationService>) -> Self {

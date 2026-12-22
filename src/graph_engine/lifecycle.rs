@@ -415,6 +415,14 @@ impl GraphEngine {
         let workdir = Self::resolve_dispatch_workdir(lp, workdir_override);
         self.db
             .set_graph_active_run_workdir(graph_id, Some(&workdir))?;
+        // A fresh run records the branch its working copy is on; a resume
+        // never overwrites it, so the branch gate in `run_graph_dispatch`
+        // always compares against the branch the run started on.
+        if !is_resume {
+            let branch = capture_workdir_branch(&workdir);
+            self.db
+                .set_graph_active_run_branch(graph_id, branch.as_deref())?;
+        }
         Ok(workdir)
     }
 

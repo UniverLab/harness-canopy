@@ -769,4 +769,26 @@ impl Database {
         }
         Ok(())
     }
+
+    /// Add graph `active_run_branch`: the branch the run's working copy was
+    /// on when the run started (a branch name, or `detached@<sha>` for a
+    /// detached HEAD), persisted so every continuation of the run can refuse
+    /// to dispatch when the working copy has since moved to another branch.
+    /// `NULL` on pre-existing rows (legacy runs fall back to no check) and
+    /// on non-git workdirs. Lives here rather than in `schema.rs` so that
+    /// file stays under the 800-line gate.
+    pub(in crate::db) fn migrate_graph_active_run_branch(conn: &Connection) -> Result<()> {
+        let has_active_run_branch: bool = conn
+            .query_row(
+                "SELECT COUNT(*) FROM pragma_table_info('graphs') WHERE name = 'active_run_branch'",
+                [],
+                |row| Ok(row.get::<_, i32>(0)? > 0),
+            )
+            .unwrap_or(false);
+        if !has_active_run_branch {
+            conn.execute("ALTER TABLE graphs ADD COLUMN active_run_branch TEXT", [])
+                .map_err(|e| anyhow::anyhow!("Migration failed: {e}"))?;
+        }
+        Ok(())
+    }
 }

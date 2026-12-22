@@ -320,6 +320,44 @@ impl Database {
         Ok(rows > 0)
     }
 
+    /// The branch a run against `graph_id` was launched with: a branch name,
+    /// or `detached@<sha>` for a detached HEAD (`None` for a graph that
+    /// never ran since the column shipped, a non-git workdir, or a legacy
+    /// row). Read straight from the row — there is deliberately no `Graph`
+    /// field for it (cf. [`Self::graph_active_run_idea`]), so only the
+    /// resume paths that need it pay for the read.
+    pub fn graph_active_run_branch(&self, graph_id: &str) -> Result<Option<String>> {
+        let conn = self
+            .conn
+            .lock()
+            .map_err(|e| anyhow!("Lock poisoned: {}", e))?;
+        let mut stmt = conn.prepare("SELECT active_run_branch FROM graphs WHERE id = ?1")?;
+        let mut rows = stmt.query(params![graph_id])?;
+        match rows.next()? {
+            Some(row) => Ok(row.get::<_, Option<String>>(0)?),
+            None => Ok(None),
+        }
+    }
+
+    /// Persist the branch a run against `graph_id` starts on (called once
+    /// when the run starts — a resumed run never overwrites it). `None`
+    /// clears it (non-git workdir). Returns whether the graph row existed.
+    pub fn set_graph_active_run_branch(
+        &self,
+        graph_id: &str,
+        branch: Option<&str>,
+    ) -> Result<bool> {
+        let conn = self
+            .conn
+            .lock()
+            .map_err(|e| anyhow!("Lock poisoned: {}", e))?;
+        let rows = conn.execute(
+            "UPDATE graphs SET active_run_branch = ?1 WHERE id = ?2",
+            params![branch, graph_id],
+        )?;
+        Ok(rows > 0)
+    }
+
     /// The workdir `graph_id`'s run executes with: the persisted run workdir,
     /// falling back to `stored` (the graph's own workdir) for legacy rows
     /// that never persisted one.

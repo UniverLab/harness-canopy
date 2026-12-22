@@ -263,6 +263,7 @@ const BASE_SCHEMA_BATCHES: &[&str] = &[
                 active_run_queue_id TEXT,
                 active_run_idea TEXT,
                 active_run_workdir TEXT,
+                active_run_branch TEXT,
                 blocker TEXT,
                 require_spec_type INTEGER NOT NULL DEFAULT 0,
                 on_completed TEXT,
@@ -681,6 +682,7 @@ impl Database {
         Self::migrate_graph_roster_columns(&conn)?;
         Self::migrate_graph_active_run_idea(&conn)?;
         Self::migrate_graph_active_run_workdir(&conn)?;
+        Self::migrate_graph_active_run_branch(&conn)?;
         Self::migrate_graph_blocker(&conn)?;
         Self::migrate_spec_commit_evidence_columns(&conn)?;
         Self::migrate_spec_cross_run_attempts_column(&conn)?;
@@ -743,6 +745,7 @@ pub mod crew_models;
 pub mod crews;
 pub mod ensembles;
 pub mod gamification;
+pub mod gardener_state;
 pub mod graph_crew;
 pub mod graph_scheduled_runs;
 pub mod graph_transfer;
@@ -763,16 +766,7 @@ pub mod remote_trust;
 pub mod retention;
 pub(crate) mod roster_entries;
 pub mod run;
-/// Sandbox mode is removed: `sandbox_runs` is dropped by
-/// [`Database::migrate_drop_sandbox_runs`]. This keeps the one mapping
-/// helper the rest of the codebase still calls — with no sandbox rows
-/// left it is the identity, so workdirs always resolve to themselves.
-impl Database {
-    pub fn map_workdir_out_of_sandbox(&self, workdir: &str) -> Result<String> {
-        Ok(workdir.to_string())
-    }
-}
-pub mod gardener_state;
+pub mod sandbox_compat;
 pub mod scheduled_prompt_provenance;
 pub mod scheduled_prompts;
 pub mod scheduled_prompts_agent;

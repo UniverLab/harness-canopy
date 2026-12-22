@@ -90,6 +90,17 @@ non-interrupting pause is also honored between member attempts once the graph
 is `paused`: an in-flight member is allowed to finish, but the next member is
 not started. Continue with `retry_current_node` to retry the ensemble.
 
+A run records the branch its working copy is on when it starts. Every
+continuation of that run — `continue`, a directed `run_from_node`, a
+scheduled continue, or an automatic resume after a restart — compares the
+recorded branch with the branch the working copy (or the `workdir`
+override, when one is given) is on now, before dispatching anything. On a
+mismatch nothing runs: the graph stays `paused` with a blocker naming both
+branches, so a commit node can never commit and push to the wrong branch.
+Switch the working copy back to the recorded branch, then continue, and
+the block clears. A detached head is recorded as-is and compares the same
+way; a working copy that is not a git repository never blocks.
+
 ## Cron triggers and trigger prompts
 
 A cron expression is evaluated in the host's local timezone, not UTC:

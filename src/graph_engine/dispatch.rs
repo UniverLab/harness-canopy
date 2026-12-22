@@ -76,6 +76,40 @@ impl GraphEngine {
         }
     }
 
+    /// The switched-branch guard for a resume: the branch checked out in the
+    /// working copy the run will actually use must still be the branch the
+    /// run started on — otherwise a commit node would commit and push to the
+    /// wrong branch. A recorded `None` (legacy row, non-git workdir at
+    /// launch) never blocks; a match proceeds unchanged. On a mismatch no
+    /// node is dispatched and no spec is mutated: the graph is left paused
+    /// with a blocker naming both branches and the way out, so switching
+    /// back and continuing clears it. Returns whether the dispatch was
+    /// blocked (the caller returns `Ok` either way).
+    pub(crate) async fn refuse_switched_branch(
+        &self,
+        graph_id: &str,
+        workdir: &str,
+        claimed_at: chrono::DateTime<chrono::Utc>,
+        daemon_trigger: Option<crate::graph_engine::graph_run_log::GraphRunTrigger>,
+    ) -> Result<bool> {
+        let Some(recorded) = self.db.graph_active_run_branch(graph_id)? else {
+            return Ok(false);
+        };
+        let current = capture_workdir_branch(workdir);
+        if current.as_deref() == Some(recorded.as_str()) {
+            return Ok(false);
+        }
+        let current_label = current.as_deref().unwrap_or("(not a git repository)");
+        let blocker = format!(
+            "Run started on branch '{recorded}' but the working copy is now on \
+             '{current_label}': the branch was switched while the run was paused. \
+             Switch the working copy back to '{recorded}', then graph_control continue."
+        );
+        self.block_graph(graph_id, Some(claimed_at), &blocker, daemon_trigger)
+            .await?;
+        Ok(true)
+    }
+
     /// Core of [`Self::run_graph`], plus the one bit `run_graph`'s public
     /// signature can't carry: whether this call is *resuming* an
     /// already-in-flight run ([`Self::resume_background`], the sole path
@@ -146,6 +180,13 @@ impl GraphEngine {
         self.persist_run_idea(&graph_id, idea.as_deref())?;
         let workdir =
             self.resolve_and_persist_run_workdir(&graph_id, &lp, workdir_override, is_resume)?;
+        if is_resume
+            && self
+                .refuse_switched_branch(&graph_id, &workdir, claimed_at, mode.daemon_trigger)
+                .await?
+        {
+            return Ok(());
+        }
         self.announce_dispatch_start(&lp, &graph_id, queue_id.as_deref(), &workdir, is_resume)?;
         let mut completed_specs: Vec<(String, String)> = Vec::new();
         let ctx = DispatchCtx {
