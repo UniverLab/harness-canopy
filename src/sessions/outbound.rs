@@ -207,6 +207,10 @@ pub struct SessionCoal {
     window: Duration,
     min_interval: Option<Duration>,
     awaiting_drain: bool,
+    /// Output was dropped while a snapshot drained: the next chunk must ask
+    /// for a fresh snapshot before any live output, or the hole stays lost.
+    /// Set on [`PushOut::Dropped`], cleared when that snapshot is requested.
+    dirty: bool,
     /// Wire bytes of an attach snapshot still owed a pass through the byte
     /// budget: output queued behind it is not charged against [`MAX_BYTES`]
     /// until the queue drains below it.
@@ -237,6 +241,7 @@ impl SessionCoal {
             window,
             min_interval,
             awaiting_drain: false,
+            dirty: false,
             snapshot_allowance: 0,
         }
     }
@@ -256,9 +261,15 @@ impl SessionCoal {
         self.snapshot_allowance = self.snapshot_allowance.min(tx.pending());
         if self.awaiting_drain {
             if tx.pending() > MAX_BYTES / 2 {
+                self.dirty = true;
                 return PushOut::Dropped;
             }
             self.awaiting_drain = false;
+            if self.dirty {
+                self.dirty = false;
+                self.reset();
+                return PushOut::NeedSnapshot;
+            }
         }
         if self.snapshot_allowance == 0 && tx.behind().is_some_and(|behind| behind > STALE) {
             self.reset();

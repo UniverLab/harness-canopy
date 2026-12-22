@@ -384,7 +384,59 @@ fn dropped_output_resumes_once_the_gauge_falls() {
     tx.set_transport_backlog(0);
     assert_eq!(
         coal.push_out(&tx, 2, b"live"),
+        PushOut::NeedSnapshot,
+        "the dropped chunk left a hole: resync once the gauge falls, not live output"
+    );
+    // The resync snapshot goes out and nothing else was dropped after it:
+    // output queues behind it instead of asking for another snapshot.
+    coal.mark_snapshot_sent();
+    assert_eq!(
+        coal.push_out(&tx, 3, b"live"),
         PushOut::Buffered,
-        "once the gauge falls the in-flight snapshot stops muting output"
+        "after the resync no further snapshot is requested while draining"
+    );
+}
+
+/// Output dropped while a snapshot drains leaves a hole the client can never
+/// fill from live frames: once the queue drains, the next chunk must ask for
+/// a fresh snapshot first — and while the connection stays slow, output stays
+/// dropped instead of asking for snapshots again and again.
+#[test]
+fn dropped_output_forces_snapshot_before_live() {
+    let (tx, mut rx) = outbound::channel();
+    let mut coal = SessionCoal::remote();
+    assert!(tx.push_control("s".repeat(1_024)));
+    tx.set_transport_backlog(578_916);
+    coal.mark_snapshot_sent();
+    assert_eq!(
+        coal.push_out(&tx, 1, b"lost"),
+        PushOut::Dropped,
+        "output arriving while the snapshot drains is dropped"
+    );
+
+    // The snapshot and the filler drain; the hole they leave behind must be
+    // closed by a snapshot before any live output.
+    tx.set_transport_backlog(0);
+    while rx.try_recv().is_ok() {}
+    assert_eq!(tx.pending(), 0);
+    assert_eq!(
+        coal.push_out(&tx, 2, b"live"),
+        PushOut::NeedSnapshot,
+        "after dropped output drained, the next chunk resyncs with a snapshot"
+    );
+
+    // The forwarder sends that snapshot and stays quiet while slow: dropped
+    // output, never a second snapshot on top of the one in flight.
+    coal.mark_snapshot_sent();
+    assert!(tx.push_control("s".repeat(MAX_BYTES)));
+    assert_eq!(
+        coal.push_out(&tx, 3, b"later"),
+        PushOut::Dropped,
+        "while the fresh snapshot is in flight output is dropped, not snapshotted"
+    );
+    assert_eq!(
+        coal.push_out(&tx, 4, b"later"),
+        PushOut::Dropped,
+        "no repeated snapshots while the connection stays slow"
     );
 }

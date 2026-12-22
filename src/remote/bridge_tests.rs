@@ -13,9 +13,11 @@ use crate::remote::metrics::{
     clamp_interval, host_metrics_frame, spawn_metrics_watch, MetricsSource,
 };
 use crate::remote::trust::Grant;
+use crate::sessions::hub::HubVt;
 use crate::sessions::outbound::{self, ConnRx, PushOut, SessionCoal};
 use crate::sessions::protocol::{parse_client_frame, ClientFrame, ERR_FORBIDDEN, ERR_NOT_FOUND};
 use crate::sessions::ws::SessionsState;
+use crate::sessions::VT_SCROLLBACK_LINES;
 use crate::sessions::{HubEvent, HubSession, SessionHub, SessionKind, SpawnRequest};
 use crate::system::host_metrics::{GpuMetrics, HostMetrics, PowerMetrics};
 use crate::system::{GpuInfo, PowerSource, SystemInfo};
@@ -714,6 +716,147 @@ async fn attach_passes_the_snapshot_size_to_the_forwarder() {
     );
     bridge.abort();
     let _ = state.hub.kill(&session.id);
+}
+
+/// Output dropped while a snapshot drains must not leave a hole: once the
+/// queue drains, the forwarder resyncs with a fresh snapshot before live
+/// output resumes, so replaying what the client received ends with the hub's
+/// screen instead of a gap where the dropped chunks were.
+#[tokio::test]
+async fn drain_drop_resyncs_client() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let db = Arc::new(Database::new(&dir.path().join("test.db")).expect("test database"));
+    let workdir = tempfile::tempdir().expect("workdir");
+    let hub = SessionHub::with_broadcast_capacity(db, "test-host".to_string(), 8);
+    let session = spawn_cat(&hub, &workdir.path().to_string_lossy());
+
+    let (tx, mut rx) = outbound::channel();
+    let mut coal = SessionCoal::remote();
+    let mut next = 0u64;
+
+    // Saturate the connection so the first chunk falls back to a snapshot.
+    assert!(tx.push_control("s".repeat(600_000)));
+    session.ingest_chunk(b"one\r\n");
+    assert!(pump(
+        &session,
+        &mut next,
+        Ok((1, b"one\r\n".to_vec())),
+        &tx,
+        &mut coal
+    ));
+    assert_eq!(next, 1, "the fallback snapshot resumes at the ingested seq");
+
+    // Output arriving while that snapshot drains is dropped but still counted
+    // as seen: the hole it leaves must be resynced, never replayed.
+    session.ingest_chunk(b"two\r\n");
+    assert!(pump(
+        &session,
+        &mut next,
+        Ok((2, b"two\r\n".to_vec())),
+        &tx,
+        &mut coal
+    ));
+    session.ingest_chunk(b"three\r\n");
+    assert!(pump(
+        &session,
+        &mut next,
+        Ok((3, b"three\r\n".to_vec())),
+        &tx,
+        &mut coal
+    ));
+    assert_eq!(next, 3, "dropped chunks still advance the forwarder");
+
+    // Drain everything the client received, then keep producing: the next
+    // chunk must resync before any live output. The saturation filler is a
+    // raw control frame, not JSON: only wire frames count.
+    let mut frames: Vec<Value> = Vec::new();
+    while let Ok(frame) = rx.try_recv() {
+        if frame.starts_with('{') {
+            frames.push(json(&frame));
+        }
+    }
+    assert!(
+        frames.iter().any(|frame| frame["t"] == "snapshot"),
+        "the saturated forwarder sends a snapshot, not the burst"
+    );
+    assert_eq!(tx.pending(), 0, "the drain empties the queue");
+
+    session.ingest_chunk(b"four\r\n");
+    assert!(pump(
+        &session,
+        &mut next,
+        Ok((4, b"four\r\n".to_vec())),
+        &tx,
+        &mut coal
+    ));
+    session.ingest_chunk(b"five\r\n");
+    assert!(pump(
+        &session,
+        &mut next,
+        Ok((5, b"five\r\n".to_vec())),
+        &tx,
+        &mut coal
+    ));
+    tokio::time::sleep(Duration::from_millis(60)).await;
+    assert!(flush_coal(&session.id, &tx, &mut coal));
+    while let Ok(frame) = rx.try_recv() {
+        if frame.starts_with('{') {
+            frames.push(json(&frame));
+        }
+    }
+
+    // The resync snapshot arrives before any later live output.
+    let resync = frames
+        .iter()
+        .rposition(|frame| frame["t"] == "snapshot")
+        .expect("a resync snapshot after the drain");
+    assert_eq!(
+        frames[resync]["seq"], 4,
+        "the resync covers everything through the dropped chunks"
+    );
+    assert!(
+        frames[..resync].iter().all(|frame| frame["t"] != "out"),
+        "no live output slips out ahead of the resync snapshot"
+    );
+    assert!(
+        frames[resync..].iter().any(|frame| frame["t"] == "out"),
+        "live output still resumes after the resync"
+    );
+
+    // Replay what the client received into a fresh parser: snapshot, then
+    // every out after it. The client must end with the hub's screen.
+    let mut snapshot_bytes = Vec::new();
+    let mut outs: Vec<Vec<u8>> = Vec::new();
+    let mut in_snapshot = false;
+    for frame in &frames[resync..] {
+        match frame["t"].as_str() {
+            Some("snapshot") => in_snapshot = true,
+            Some("snapshot_more") => {}
+            Some("out") => {
+                in_snapshot = false;
+                outs.push(data(frame));
+                continue;
+            }
+            other => panic!("unexpected frame after the drain: {other:?}"),
+        }
+        if in_snapshot {
+            snapshot_bytes.extend_from_slice(&data(frame));
+            if frame["t"] == "snapshot_more" && frame["last"] == true {
+                in_snapshot = false;
+            }
+        }
+    }
+    let mut client = HubVt::new_with_callbacks(24, 80, VT_SCROLLBACK_LINES, ());
+    client.process(&snapshot_bytes);
+    for chunk in &outs {
+        client.process(chunk);
+    }
+    assert_eq!(
+        client.screen().contents(),
+        session.test_contents().expect("hub contents"),
+        "the resynced client ends with the hub's screen, not a hole"
+    );
+    let _ = hub.kill(&session.id);
 }
 
 async fn recv_released(events: &mut tokio::sync::broadcast::Receiver<HubEvent>, id: &str) {
