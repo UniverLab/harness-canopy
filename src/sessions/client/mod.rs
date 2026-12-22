@@ -21,8 +21,8 @@ use tokio::sync::mpsc::{unbounded_channel, UnboundedReceiver, UnboundedSender};
 
 use super::protocol::{
     attach_frame, detach_frame, input_frame, kill_frame, parse_host_frame, prompt_frame,
-    resize_frame, shelf_delete_frame, shelf_get_frame, shelf_list_frame, HostFrame, ShelfItem,
-    PROTO_VERSION,
+    resize_frame, shelf_delete_frame, shelf_get_frame, shelf_get_from_frame, shelf_list_frame,
+    HostFrame, ShelfItem, PROTO_VERSION,
 };
 
 pub mod active;
@@ -259,10 +259,36 @@ impl HubClient {
     /// 0, 1, …); a part for another file or out of order is an error, not
     /// silent corruption.
     pub fn shelf_get(&self, file_id: &str) -> anyhow::Result<Vec<u8>> {
+        self.shelf_get_from(file_id, None)
+    }
+
+    /// `shelf_get` from `from_part`: the file's tail bytes, reassembled from
+    /// the `file` parts starting at that part. The first part anchors the
+    /// sequence (an older host that ignores `from_part` answers from part 0,
+    /// which still reassembles); later parts must follow by exactly one. A
+    /// part the file does not have falls back to the whole file from part 0.
+    pub fn shelf_get_from(&self, file_id: &str, from_part: Option<u32>) -> anyhow::Result<Vec<u8>> {
         let req = new_req();
-        let first = self.request(&req, shelf_get_frame(&req, file_id))?;
+        // `None` keeps the old frame byte-for-byte, so hosts that never
+        // learned `from_part` see no change.
+        let frame = match from_part {
+            Some(part) => shelf_get_from_frame(&req, file_id, Some(part)),
+            None => shelf_get_frame(&req, file_id),
+        };
+        let first = self.request(&req, frame)?;
+        self.reassemble_tail(file_id, &req, first)
+    }
+
+    /// Reassemble `file` parts for `req`: the first part anchors the
+    /// sequence and later parts must follow by exactly one.
+    fn reassemble_tail(
+        &self,
+        file_id: &str,
+        req: &str,
+        first: HostFrame,
+    ) -> anyhow::Result<Vec<u8>> {
         let mut bytes = Vec::new();
-        let mut next_part = 0u32;
+        let mut next_part: Option<u32> = None;
         let mut frame = first;
         let deadline = Instant::now() + REQUEST_TIMEOUT;
         loop {
@@ -277,10 +303,13 @@ impl HubClient {
                     if got != file_id {
                         anyhow::bail!("hub sent file parts for '{got}', asked for '{file_id}'");
                     }
-                    if part != next_part {
-                        anyhow::bail!("hub sent file part {part}, expected {next_part}");
+                    match next_part {
+                        Some(expected) if part != expected => {
+                            anyhow::bail!("hub sent file part {part}, expected {expected}");
+                        }
+                        _ => {}
                     }
-                    next_part += 1;
+                    next_part = Some(part.wrapping_add(1));
                     bytes.extend(data);
                     if last {
                         return Ok(bytes);
@@ -291,7 +320,7 @@ impl HubClient {
                 }
                 other => anyhow::bail!("unexpected shelf_get answer: {other:?}"),
             }
-            frame = self.recv_matching(&req, deadline)?;
+            frame = self.recv_matching(req, deadline)?;
         }
     }
 

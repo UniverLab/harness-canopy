@@ -855,7 +855,10 @@ host-shelf file while its grant names specific sessions, hears
 files never appear in its lists or pushes. `file`
 frames stay under 16 KiB, at most two downloads run at once — a third
 answers `error{code:"busy"}` — and their parts interleave with terminal
-output so a large image never stalls it. A host serves at most four device
+output so a large image never stalls it. A `shelf_get` may carry `from_part`
+to resume a dropped download: the host resends that part and the following
+ones with their real part numbers, or the whole file from part 0 when the
+field is absent or names no real part. A host serves at most four device
 connections at once — a fifth is told `busy` — each success refreshes the
 device's `last_seen`, and `canopy remote revoke` (or `disconnect`, keeping
 the pairing) closes a live connection within a second. A revoked device hears `error{code:"revoked"}` before its

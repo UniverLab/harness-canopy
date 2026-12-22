@@ -51,7 +51,7 @@ mod ws_shelf;
 #[path = "ws_spawn.rs"]
 mod ws_spawn;
 
-pub(crate) use ws_shelf::handle_shelf_delete;
+pub(crate) use ws_shelf::{handle_shelf_delete, resume_start};
 
 /// Shared state for the sessions endpoint: the hub, the shelf it broadcasts
 /// on, and the bearer token. The token value is never logged.
@@ -308,8 +308,12 @@ async fn handle_client_text(
         frame @ ClientFrame::Spawn { .. } => ws_spawn::handle_spawn_frame(state, out_tx, frame),
         ClientFrame::Kill { req, id } => handle_kill(state, out_tx, req, id),
         ClientFrame::ShelfList { req, id } => ws_shelf::handle_shelf_list(state, out_tx, req, id),
-        ClientFrame::ShelfGet { req, file_id } => {
-            ws_shelf::handle_shelf_get(state, out_tx, req, file_id);
+        ClientFrame::ShelfGet {
+            req,
+            file_id,
+            from_part,
+        } => {
+            ws_shelf::handle_shelf_get(state, out_tx, req, file_id, from_part);
         }
         ClientFrame::ShelfDelete { req, file_id } => {
             ws_shelf::handle_shelf_delete(state, out_tx, req, file_id);

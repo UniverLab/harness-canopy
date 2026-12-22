@@ -286,7 +286,19 @@ pub fn shelf_list_frame(req: &str, id: Option<&str>) -> String {
 
 /// `shelf_get{req,file_id}`: ask for one file's bytes as `file` parts.
 pub fn shelf_get_frame(req: &str, file_id: &str) -> String {
-    serde_json::json!({"t": "shelf_get", "req": req, "file_id": file_id}).to_string()
+    shelf_get_from_frame(req, file_id, None)
+}
+
+/// `shelf_get{req,file_id,from_part?}`: ask for one file's bytes starting at
+/// `from_part`; `None` sends the whole file from the start.
+pub fn shelf_get_from_frame(req: &str, file_id: &str, from_part: Option<u32>) -> String {
+    match from_part {
+        Some(part) => {
+            serde_json::json!({"t": "shelf_get", "req": req, "file_id": file_id, "from_part": part})
+                .to_string()
+        }
+        None => serde_json::json!({"t": "shelf_get", "req": req, "file_id": file_id}).to_string(),
+    }
 }
 
 /// `shelf_delete{req,file_id}`: ask the host to remove one shelf file.

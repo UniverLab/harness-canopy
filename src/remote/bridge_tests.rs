@@ -16,7 +16,7 @@ use crate::remote::trust::Grant;
 use crate::sessions::hub::HubVt;
 use crate::sessions::outbound::{self, ConnRx, PushOut, SessionCoal, BACKLOG_HOLD, SHELF_BUDGET};
 use crate::sessions::protocol::{
-    out_frame, parse_client_frame, ClientFrame, ERR_FORBIDDEN, ERR_NOT_FOUND,
+    out_frame, parse_client_frame, ClientFrame, ERR_BUSY, ERR_FORBIDDEN, ERR_NOT_FOUND,
 };
 use crate::sessions::ws::SessionsState;
 use crate::sessions::VT_SCROLLBACK_LINES;
@@ -897,6 +897,44 @@ async fn paced_interval_grows_with_transport_backlog() {
 
 /// Terminal output during a 4xSHELF_BUDGET download still flushes: the shelf
 /// loop parks on the transport gauge instead of feeding a slow link, so the
+/// A resume still answers `busy` when both transfer slots are full: the
+/// transfer limit runs before any byte is read.
+#[tokio::test]
+async fn resume_from_part_answers_busy_when_transfers_are_full() {
+    let (state, _dir) = test_state();
+    let scratch = tempfile::tempdir().expect("scratch");
+    let path = scratch.path().join("photo.png");
+    std::fs::write(&path, vec![0x89, b'P', b'N', b'G', 0x0D, 0x0A, 0x1A, 0x0A])
+        .expect("write source");
+    let item = state
+        .shelf
+        .insert(&path, None, None, "host")
+        .expect("shelf insert");
+
+    let mut bridge = RemoteBridge::with_grant(Arc::clone(&state), Grant::All, true);
+    bridge.set_owner(true);
+    let _first = bridge
+        .transfers
+        .clone()
+        .try_acquire_owned()
+        .expect("first slot");
+    let _second = bridge
+        .transfers
+        .clone()
+        .try_acquire_owned()
+        .expect("second slot");
+    let (out, mut rx) = outbound::channel();
+    bridge.handle_shelf_get("g9".to_string(), item.file_id.clone(), Some(1), &out);
+    let refused = recv_frame(&mut rx, "the busy refusal").await;
+    assert_eq!(refused["t"], "error");
+    assert_eq!(refused["req"], "g9");
+    assert_eq!(
+        refused["code"], ERR_BUSY,
+        "a resume counts against the transfer limit: {refused}"
+    );
+    bridge.abort();
+}
+
 /// terminal is never held for the whole transfer and the bytes reassemble.
 #[tokio::test]
 async fn terminal_output_flushes_during_a_large_download() {
@@ -919,7 +957,7 @@ async fn terminal_output_flushes_during_a_large_download() {
     // The link is already slow when the transfer starts: the shelf task parks
     // at once instead of queueing the whole file behind the backlog.
     out.set_transport_backlog(2 * BACKLOG_HOLD);
-    bridge.handle_shelf_get("g1".to_string(), item.file_id.clone(), &out);
+    bridge.handle_shelf_get("g1".to_string(), item.file_id.clone(), None, &out);
     tokio::time::sleep(Duration::from_millis(100)).await;
     assert!(
         out.pending() < SHELF_BUDGET,
@@ -1000,7 +1038,7 @@ async fn slow_consumer_terminal_jumps_ahead_of_download() {
     let mut bridge = RemoteBridge::with_grant(Arc::clone(&state), Grant::All, true);
     bridge.set_owner(true);
     let (out, mut rx) = outbound::channel();
-    bridge.handle_shelf_get("g1".to_string(), item.file_id.clone(), &out);
+    bridge.handle_shelf_get("g1".to_string(), item.file_id.clone(), None, &out);
 
     // The receiver stalls: the transfer fills the budget, then parks instead
     // of queueing the whole file ahead of terminal output.

@@ -55,7 +55,13 @@ impl RemoteBridge {
         });
     }
 
-    pub(super) fn handle_shelf_get(&mut self, req: String, file_id: String, out: &OutTx) {
+    pub(super) fn handle_shelf_get(
+        &mut self,
+        req: String,
+        file_id: String,
+        from_part: Option<u32>,
+        out: &OutTx,
+    ) {
         let Some(row) = self.state.shelf.get(&file_id) else {
             let _ = out.send(shelf_missing_frame(&req, &file_id));
             return;
@@ -118,14 +124,16 @@ impl RemoteBridge {
                 return;
             }
             let total = bytes.len().div_ceil(CHUNK_BYTES);
-            for (index, chunk) in bytes.chunks(CHUNK_BYTES).enumerate() {
-                let last = index + 1 == total;
+            let start = crate::sessions::ws::resume_start(bytes.len(), CHUNK_BYTES, from_part);
+            for (offset, chunk) in bytes.chunks(CHUNK_BYTES).skip(start).enumerate() {
+                let part = start + offset;
+                let last = part + 1 == total;
                 // Terminal output never waits, so it always jumps ahead of
                 // the parts still to come: park here instead of queueing the
                 // whole file first (see `wait_for_shelf_send`).
                 wait_for_shelf_send(&out).await;
                 if out
-                    .send(file_frame(&req, &file_id, index as u32, chunk, last))
+                    .send(file_frame(&req, &file_id, part as u32, chunk, last))
                     .is_err()
                 {
                     return;

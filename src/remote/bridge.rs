@@ -318,8 +318,12 @@ impl RemoteBridge {
             ClientFrame::ShelfList { req, id } => {
                 self.handle_shelf_list(req, id, out);
             }
-            ClientFrame::ShelfGet { req, file_id } => {
-                self.handle_shelf_get(req, file_id, out);
+            ClientFrame::ShelfGet {
+                req,
+                file_id,
+                from_part,
+            } => {
+                self.handle_shelf_get(req, file_id, from_part, out);
             }
             ClientFrame::ShelfDelete { req, file_id } => {
                 if self

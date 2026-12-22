@@ -34,10 +34,11 @@ pub use protocol_frames::{
     http_body_frame, http_err_frame, http_res_frame, input_frame, installed_harnesses, kill_frame,
     list_frame, ok_frame, out_frame, prompt_frame, push_key_frame, resize_frame, resized_frame,
     session_added_frame, session_removed_frame, session_renamed_frame, sessions_frame,
-    shelf_added_frame, shelf_delete_frame, shelf_frame, shelf_get_frame, shelf_list_frame,
-    shelf_missing_frame, shelf_removed_frame, size_released_frame, snapshot_frame,
-    snapshot_more_frame, spawn_frame, spawn_frame_full, spawned_frame, toast_dismiss_frame,
-    toast_frame, toast_snooze_frame, tunnel_closed_frame, tunnel_list_frame, SpawnFrameArgs,
+    shelf_added_frame, shelf_delete_frame, shelf_frame, shelf_get_frame, shelf_get_from_frame,
+    shelf_list_frame, shelf_missing_frame, shelf_removed_frame, size_released_frame,
+    snapshot_frame, snapshot_more_frame, spawn_frame, spawn_frame_full, spawned_frame,
+    toast_dismiss_frame, toast_frame, toast_snooze_frame, tunnel_closed_frame, tunnel_list_frame,
+    SpawnFrameArgs,
 };
 #[cfg(test)]
 pub use protocol_frames::{resumable_list_frame, session_resume_frame, OWNER_FEATURES};
@@ -199,10 +200,12 @@ pub enum ClientFrame {
         req: String,
         id: Option<String>,
     },
-    /// `shelf_get{req,file_id}`: stream one file back as `file` parts.
+    /// `shelf_get{req,file_id,from_part?}`: stream one file back as `file`
+    /// parts, starting at `from_part` when it names a real part.
     ShelfGet {
         req: String,
         file_id: String,
+        from_part: Option<u32>,
     },
     /// `shelf_delete{req,file_id}`: remove one file from its shelf; the host
     /// answers `ok` and broadcasts `shelf_removed`.
@@ -449,11 +452,7 @@ pub fn parse_client_frame(text: &str) -> Result<ClientFrame, FrameError> {
             let id = opt_str_field(&value, &frame, "id")?;
             Ok(ClientFrame::ShelfList { req, id })
         }
-        "shelf_get" => {
-            let req = req_field(&value, &frame)?;
-            let file_id = str_field(&value, &frame, "file_id")?;
-            Ok(ClientFrame::ShelfGet { req, file_id })
-        }
+        "shelf_get" => parse_shelf_get_frame(&value, &frame),
         "shelf_delete" => {
             let req = req_field(&value, &frame)?;
             let file_id = str_field(&value, &frame, "file_id")?;
@@ -549,6 +548,25 @@ fn parse_toast_frame(value: &Value, frame: &str) -> Result<ClientFrame, FrameErr
         req,
         event_id,
         minutes,
+    })
+}
+
+/// Parse a `shelf_get` frame: `from_part` resumes at that part, while an
+/// absent or `null` field (or one naming no real part, settled by the
+/// sender) means the whole file from part 0.
+fn parse_shelf_get_frame(value: &Value, frame: &str) -> Result<ClientFrame, FrameError> {
+    let req = req_field(value, frame)?;
+    let file_id = str_field(value, frame, "file_id")?;
+    let from_part = opt_u64_field(value, frame, "from_part")?
+        .map(|part| {
+            u32::try_from(part)
+                .map_err(|_| bad_request(None, format!("{frame}: field 'from_part' out of range")))
+        })
+        .transpose()?;
+    Ok(ClientFrame::ShelfGet {
+        req,
+        file_id,
+        from_part,
     })
 }
 
@@ -774,5 +792,73 @@ mod tests {
             }
             other => panic!("unexpected client frame: {other:?}"),
         }
+    }
+
+    #[test]
+    fn shelf_get_from_part_absent_null_number_badtype() {
+        let get = |text: &str| match parse_client_frame(text).expect("shelf_get parses") {
+            ClientFrame::ShelfGet {
+                req,
+                file_id,
+                from_part,
+            } => {
+                assert_eq!(req, "r");
+                assert_eq!(file_id, "f");
+                from_part
+            }
+            other => panic!("unexpected client frame: {other:?}"),
+        };
+        assert_eq!(
+            get(r#"{"t": "shelf_get", "req": "r", "file_id": "f"}"#),
+            None,
+            "absent from_part means the whole file"
+        );
+        assert_eq!(
+            get(r#"{"t": "shelf_get", "req": "r", "file_id": "f", "from_part": null}"#),
+            None,
+            "null from_part means the whole file"
+        );
+        assert_eq!(
+            get(r#"{"t": "shelf_get", "req": "r", "file_id": "f", "from_part": 2}"#),
+            Some(2),
+            "a part number resumes there"
+        );
+        assert_eq!(
+            get(&shelf_get_frame("r", "f")),
+            None,
+            "the old frame shape still means the whole file"
+        );
+        assert_eq!(
+            get(&shelf_get_from_frame("r", "f", Some(3))),
+            Some(3),
+            "the new frame round-trips its part"
+        );
+        assert_eq!(
+            get(&shelf_get_from_frame("r", "f", None)),
+            None,
+            "the new frame without a part means the whole file"
+        );
+
+        let err = |text: &str| match parse_client_frame(text) {
+            Ok(frame) => panic!("expected a bad_request error, parsed {frame:?}"),
+            Err(e) => e.message,
+        };
+        let bad_type = err(r#"{"t": "shelf_get", "req": "r", "file_id": "f", "from_part": "2"}"#);
+        assert!(
+            bad_type.contains("from_part"),
+            "must name the field: {bad_type}"
+        );
+        let overflow = err(
+            r#"{"t": "shelf_get", "req": "r", "file_id": "f", "from_part": 18446744073709551615}"#,
+        );
+        assert!(
+            overflow.contains("from_part"),
+            "must name the field: {overflow}"
+        );
+        let negative = err(r#"{"t": "shelf_get", "req": "r", "file_id": "f", "from_part": -1}"#);
+        assert!(
+            negative.contains("from_part"),
+            "must name the field: {negative}"
+        );
     }
 }
