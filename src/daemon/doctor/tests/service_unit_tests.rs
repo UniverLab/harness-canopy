@@ -1067,7 +1067,7 @@ async fn run_doctor_reports_all_clear_on_a_healthy_home() {
     std::fs::create_dir_all(&canopy_dir).unwrap();
 
     // DB with one agent.
-    let db_path = canopy_dir.join("background_agents.db");
+    let db_path = canopy_dir.join("canopy.db");
     let db = Database::new(&db_path).unwrap();
     db.upsert_agent(&sample_agent("agent-1")).unwrap();
 
@@ -1406,7 +1406,7 @@ async fn run_doctor_reports_downloading_state_for_local_model() {
     };
     config.save_for_tests(&canopy_dir).unwrap();
 
-    let db = Database::new(&canopy_dir.join("background_agents.db")).unwrap();
+    let db = Database::new(&canopy_dir.join("canopy.db")).unwrap();
     crate::rag::status::mark_downloading(&db, "baai/bge-small-en-v1.5");
     drop(db);
 
@@ -1436,7 +1436,7 @@ async fn run_doctor_reports_failed_download_with_reason_and_retry_hint() {
     };
     config.save_for_tests(&canopy_dir).unwrap();
 
-    let db = Database::new(&canopy_dir.join("background_agents.db")).unwrap();
+    let db = Database::new(&canopy_dir.join("canopy.db")).unwrap();
     crate::rag::status::mark_failed(&db, "baai/bge-small-en-v1.5", "connection reset");
     drop(db);
 

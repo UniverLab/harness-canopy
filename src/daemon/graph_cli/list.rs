@@ -1,7 +1,7 @@
 //! `canopy graph list --json` / `--running` — the script-friendly read over
 //! the daemon's `graph` `list` MCP action.
 //!
-//! Install scripts used to open `background_agents.db` directly to learn
+//! Install scripts used to open `canopy.db` directly to learn
 //! whether a graph is running, and silently broke once when a table was
 //! renamed. This module gives them a supported way to ask: the exact same
 //! MCP shape `graph list` already returns, projected down to the six stable

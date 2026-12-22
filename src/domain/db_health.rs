@@ -164,7 +164,7 @@ mod tests {
             outcome: Some(DbHealthOutcome::Passed),
             integrity_result: Some("ok".to_string()),
             foreign_key_violations: vec!["graph_specs rowid=1 -> graphs".to_string()],
-            backup_path: Some("/home/user/.canopy/background_agents.db.backup".to_string()),
+            backup_path: Some("/home/user/.canopy/canopy.db.backup".to_string()),
             last_skip_at: None,
             last_skip_reason: None,
             deferred_count: 3,
@@ -220,7 +220,7 @@ mod tests {
             "outcome": "passed",
             "integrity_result": "ok",
             "foreign_key_violations": [],
-            "backup_path": "/home/user/.canopy/background_agents.db.backup",
+            "backup_path": "/home/user/.canopy/canopy.db.backup",
             "last_skip_at": null,
             "last_skip_reason": null
         }"#;
@@ -231,7 +231,7 @@ mod tests {
         assert_eq!(status.integrity_result.as_deref(), Some("ok"));
         assert_eq!(
             status.backup_path.as_deref(),
-            Some("/home/user/.canopy/background_agents.db.backup")
+            Some("/home/user/.canopy/canopy.db.backup")
         );
         assert_eq!(status.deferred_count, 0);
         assert!(status.first_deferred_at.is_none());

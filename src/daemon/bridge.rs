@@ -1688,7 +1688,7 @@ mod tests {
     #[test]
     fn read_port_from_state_returns_none_for_missing_port() {
         let dir = tempfile::tempdir().unwrap();
-        let _db = Database::new(&dir.path().join("background_agents.db")).unwrap();
+        let _db = Database::new(&dir.path().join("canopy.db")).unwrap();
         // No port set in state
         assert!(read_port_from_state(dir.path()).is_none());
     }
@@ -1696,7 +1696,7 @@ mod tests {
     #[test]
     fn read_port_from_state_returns_port_when_set() {
         let dir = tempfile::tempdir().unwrap();
-        let db = Database::new(&dir.path().join("background_agents.db")).unwrap();
+        let db = Database::new(&dir.path().join("canopy.db")).unwrap();
         db.set_state("port", "8080").unwrap();
         assert_eq!(read_port_from_state(dir.path()), Some(8080));
     }
@@ -1704,7 +1704,7 @@ mod tests {
     #[test]
     fn read_port_from_state_returns_none_for_invalid_port() {
         let dir = tempfile::tempdir().unwrap();
-        let db = Database::new(&dir.path().join("background_agents.db")).unwrap();
+        let db = Database::new(&dir.path().join("canopy.db")).unwrap();
         db.set_state("port", "not-a-number").unwrap();
         assert!(read_port_from_state(dir.path()).is_none());
     }

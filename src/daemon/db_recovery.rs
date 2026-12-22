@@ -102,7 +102,17 @@ pub(crate) fn probe_database(db_path: &Path) -> Option<String> {
 /// and return that line as the error. Any other open error propagates
 /// unchanged. The damaged file is never modified or deleted.
 pub(crate) fn open_database(data_dir: &Path) -> Result<Database> {
-    let db_path = database_path(data_dir);
+    // The daemon holds its lock from here on, but at this point another
+    // instance may still be live (start refuses later) — resolve the
+    // `background_agents.db` → `canopy.db` rename through the same choke
+    // point every other opener uses, deferring while one may hold the file.
+    let (db_path, warning) = crate::domain::db_paths::resolve_database_path(
+        data_dir,
+        super::process::other_instance_may_be_running(data_dir),
+    );
+    if let Some(warning) = warning {
+        tracing::warn!("{warning}");
+    }
     match Database::new(&db_path) {
         Ok(db) => Ok(db),
         Err(error) if is_damage_error(&error) => {
@@ -176,7 +186,7 @@ fn refuse_unless_verified_backup(source: &Path) -> Result<()> {
 }
 
 /// `<data_dir>/<stem>.damaged-<UTC %Y%m%dT%H%M%SZ>`, e.g. the database
-/// `background_agents.db` becomes `background_agents.damaged-20260101T000000Z`.
+/// `canopy.db` becomes `canopy.damaged-20260101T000000Z`.
 fn damaged_path(data_dir: &Path, db_path: &Path) -> PathBuf {
     let stem = db_path
         .file_stem()

@@ -357,14 +357,34 @@ rather than only pointing at the logs: an `ExecMainStatus` of `203` reports
 
 All state lives under `~/.canopy/` (on Unix, created and maintained with mode
 `0700` for `~/.canopy/` and `~/.canopy/logs/`, refusing if the state directory
-is a symlink; new `background_agents.db` and log files are created `0600`, and
+is a symlink; new `canopy.db` and log files are created `0600`, and
 daemon/TUI startup strips group and world permission bits recursively from
 existing non-symlink entries without altering the process umask):
 
 | Data | Location | Format |
 |------|----------|--------|
-| Structured data | `~/.canopy/background_agents.db` | SQLite (WAL mode) |
-| Database backup | `~/.canopy/background_agents.db.backup` | SQLite, written by the daily health routine |
+| Structured data | `~/.canopy/canopy.db` | SQLite (WAL mode) |
+| Database backup | `~/.canopy/canopy.db.backup` | SQLite, written by the daily health routine |
+
+On first start this version migrates an existing `background_agents.db`
+to `canopy.db` automatically: it checkpoints the write-ahead log, takes a
+verified backup (`canopy.db.migration-<timestamp>`, kept next to the
+database), then renames the database and its `-wal`/`-shm` companions.
+A populated `canopy.db` is never overwritten; a zero-byte `canopy.db`
+left by an earlier version is treated as garbage and replaced. The old
+file is left untouched when the migration cannot run, and `canopy
+doctor` reports it while it lingers next to the live database.
+
+External clients must never read or write the database file directly —
+list, register and unregister projects through the `project` MCP tool
+instead. Going back to a version older than this one: stop the daemon,
+then either rename the migrated `canopy.db` (plus its `-wal`/`-shm`
+companions, when present) back to `background_agents.db`, or restore the
+verified `canopy.db.migration-<timestamp>` backup under the old name
+(`canopy doctor --restore` restores the daily `canopy.db.backup`, not the
+migration backup — copy that file by hand), then start the older version.
+An older version started without this step does not find
+`background_agents.db` and creates an empty database.
 | Vector embeddings | `~/.canopy/rag/vectors.lancedb` | LanceDB |
 | Terminal history | `~/.canopy/terminals/<name>/history.toml` | TOML |
 | Configuration | `~/.canopy/config.toml` | TOML |

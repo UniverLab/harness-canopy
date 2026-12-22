@@ -164,16 +164,39 @@ impl Database {
     /// database must use this instead of `new` — `run_http_server` is the one
     /// exception, because it holds the daemon lock and therefore *is* the
     /// daemon.
+    ///
+    /// On the canonical database path this also resolves the
+    /// `background_agents.db` → `canopy.db` rename (see
+    /// [`crate::domain::db_paths::resolve_database_path`]): an explicit
+    /// non-canonical path (tests, temp copies) is opened as-is.
     pub fn new_safe(db_path: &PathBuf, data_dir: &std::path::Path) -> Result<Self> {
-        precreate_db_0600(db_path)?;
         if crate::daemon::process::other_instance_may_be_running(data_dir) {
+            precreate_db_0600(db_path)?;
             let conn = Self::open_connection_with_pragmas(db_path)?;
             return Ok(Database {
                 conn: ConnLock::new(conn),
                 mutex_notify: Arc::new(tokio::sync::Notify::new()),
             });
         }
+        if *db_path == crate::domain::db_paths::database_path(data_dir) {
+            let (resolved, warning) =
+                crate::domain::db_paths::resolve_database_path(data_dir, false);
+            if let Some(warning) = warning {
+                report_resolution_warning_once(&warning);
+            }
+            return Database::new(&resolved);
+        }
         Database::new(db_path)
+    }
+}
+
+/// Log a database-resolution warning (a deferred migration, a stale legacy
+/// leftover) exactly once per process: `new_safe` runs on every CLI open,
+/// and the leftover report must read as one line, not one per command.
+fn report_resolution_warning_once(warning: &str) {
+    static REPORTED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+    if !REPORTED.swap(true, std::sync::atomic::Ordering::SeqCst) {
+        tracing::warn!("{warning}");
     }
 }
 

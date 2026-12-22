@@ -182,7 +182,7 @@ prefix. Ambiguous references list the candidates.
 
 With `--json` or `--running` the command goes through the daemon instead of
 reading the database directly, so scripts can ask whether a graph is running
-without opening `background_agents.db`. An empty result prints `[]`. If the
+without opening `canopy.db`. An empty result prints `[]`. If the
 daemon is unreachable it prints `daemon not reachable` on stderr (nothing on
 stdout) and exits 3; it never starts the daemon.
 

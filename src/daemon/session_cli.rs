@@ -105,7 +105,11 @@ fn open_offline_db() -> Result<crate::db::Database> {
     let home = dirs::home_dir().ok_or_else(|| anyhow::anyhow!("No home directory"))?;
     let canopy_dir = home.join(".canopy");
     let db_path = crate::domain::db_paths::database_path(&canopy_dir);
-    crate::db::Database::new(&db_path)
+    // `new_safe`, not `new`: on a pre-rename installation this must migrate
+    // `background_agents.db` instead of creating an empty `canopy.db`
+    // alongside it (a populated `canopy.db` would then win at startup and
+    // strand the legacy data).
+    crate::db::Database::new_safe(&db_path, &canopy_dir)
 }
 
 fn handle_rename_offline(target: &str, new_name: &str) -> Result<()> {

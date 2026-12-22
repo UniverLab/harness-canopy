@@ -577,6 +577,10 @@ fn apply_registry_refresh(
 /// truth outright. Never copies when there is no config file yet — there is
 /// nothing to protect in that case.
 fn backup_config_before_first_refresh(canopy_dir: &Path, is_first_refresh: bool) -> Result<()> {
+    // Pre-install backups pile up: keep only the latest one, pruning both
+    // pre-existing piles and everything but the backup just made below.
+    // Never touches the live `config.toml` itself — only the `bak-` prefix.
+    prune_config_backups_to_newest(canopy_dir);
     if is_first_refresh {
         let config_path = canopy_dir.join("config.toml");
         if config_path.exists() {
@@ -586,9 +590,38 @@ fn backup_config_before_first_refresh(canopy_dir: &Path, is_first_refresh: bool)
             ));
             std::fs::copy(&config_path, &backup_path)
                 .context("Failed to back up config.toml before first registry reconciliation")?;
+            prune_config_backups_to_newest(canopy_dir);
         }
     }
     Ok(())
+}
+
+/// Delete every `config.toml.bak-*` backup but the newest by mtime (name
+/// breaks ties), so pre-install backups never accumulate. Best-effort and
+/// silent: a prune failure must never block the refresh that called for it.
+fn prune_config_backups_to_newest(canopy_dir: &Path) {
+    let Ok(entries) = std::fs::read_dir(canopy_dir) else {
+        return;
+    };
+    let mut backups: Vec<(std::time::SystemTime, String)> = Vec::new();
+    for entry in entries.flatten() {
+        let name = entry.file_name().to_string_lossy().into_owned();
+        if !name.starts_with("config.toml.bak-") {
+            continue;
+        }
+        let mtime = entry
+            .metadata()
+            .and_then(|meta| meta.modified())
+            .unwrap_or(std::time::SystemTime::UNIX_EPOCH);
+        backups.push((mtime, name));
+    }
+    if backups.len() < 2 {
+        return;
+    }
+    backups.sort();
+    for (_, name) in backups.iter().take(backups.len() - 1) {
+        let _ = std::fs::remove_file(canopy_dir.join(name));
+    }
 }
 
 /// Three-way merge, per field, not per CLI: a field still equal to what
@@ -1144,6 +1177,60 @@ mod tests {
         std::fs::write(canopy_dir.join("config.toml"), "x = 1\n").unwrap();
         backup_config_before_first_refresh(&canopy_dir, false).unwrap();
         assert!(list_backups().is_empty());
+    }
+
+    #[test]
+    fn pre_install_backups_are_pruned_to_the_latest_only() {
+        use std::time::{Duration, SystemTime};
+        let dir = TempDir::new().unwrap();
+        let canopy_dir = dir.path().join(".canopy");
+        std::fs::create_dir_all(&canopy_dir).unwrap();
+
+        // Three pre-existing backups with distinct mtimes: only the newest
+        // may survive, even when no new backup is made.
+        for (name, age_secs) in [
+            ("config.toml.bak-old", 300),
+            ("config.toml.bak-mid", 200),
+            ("config.toml.bak-new", 100),
+        ] {
+            let path = canopy_dir.join(name);
+            std::fs::write(&path, name).unwrap();
+            let mtime = SystemTime::now() - Duration::from_secs(age_secs);
+            std::fs::File::options()
+                .write(true)
+                .open(&path)
+                .unwrap()
+                .set_modified(mtime)
+                .unwrap();
+        }
+        // The live config is never a prune candidate, however old.
+        std::fs::write(canopy_dir.join("config.toml"), "x = 1\n").unwrap();
+
+        backup_config_before_first_refresh(&canopy_dir, false).unwrap();
+
+        let remaining: Vec<String> = std::fs::read_dir(&canopy_dir)
+            .unwrap()
+            .filter_map(|entry| entry.ok())
+            .map(|entry| entry.file_name().to_string_lossy().into_owned())
+            .filter(|name| name.starts_with("config.toml.bak-"))
+            .collect();
+        assert_eq!(remaining, vec!["config.toml.bak-new".to_string()]);
+        assert!(canopy_dir.join("config.toml").exists());
+
+        // A new first-refresh backup then replaces that survivor, so each
+        // new backup also leaves exactly the latest one behind.
+        backup_config_before_first_refresh(&canopy_dir, true).unwrap();
+        let remaining: Vec<String> = std::fs::read_dir(&canopy_dir)
+            .unwrap()
+            .filter_map(|entry| entry.ok())
+            .map(|entry| entry.file_name().to_string_lossy().into_owned())
+            .filter(|name| name.starts_with("config.toml.bak-"))
+            .collect();
+        assert_eq!(remaining.len(), 1, "{remaining:?}");
+        assert!(
+            !remaining.contains(&"config.toml.bak-new".to_string()),
+            "the just-made backup wins: {remaining:?}"
+        );
     }
 
     #[test]

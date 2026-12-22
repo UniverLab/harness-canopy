@@ -296,7 +296,7 @@ On Unix, `~/.canopy/` is private to the user: `~/.canopy/` and `~/.canopy/logs/`
 
 | Data | Location | Format |
 |------|----------|--------|
-| Structured data | `~/.canopy/background_agents.db` | SQLite (WAL mode) |
+| Structured data | `~/.canopy/canopy.db` | SQLite (WAL mode) |
 | Vector embeddings | `~/.canopy/rag/vectors.lancedb` | LanceDB |
 | Terminal history | `~/.canopy/terminals/<name>/history.toml` | TOML |
 | Configuration | `~/.canopy/config.toml` | TOML |
