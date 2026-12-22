@@ -14,11 +14,11 @@ fn double_quoted(name: &str) -> String {
 
 fn expected_message(name: &str, inside: &str, var: Option<&str>) -> String {
     let mut message = format!(
-        "marker {{{{{name}}}}} sits inside {inside}; markers are inserted as \
-         single-quoted words, so use it bare or inside single quotes"
+        "marker {{{{{name}}}}} sits inside {inside}; markers expand to \
+         single-quoted words, so write it bare as its own word"
     );
     if let Some(var) = var {
-        message.push_str(&format!(", or read ${var} instead"));
+        message.push_str(&format!(" or read ${var} instead"));
     }
     message
 }
@@ -31,6 +31,84 @@ fn bare_marker_is_valid() {
 #[test]
 fn single_quoted_marker_is_valid() {
     assert_eq!(quoted_marker_error("echo '{{spec_name}}'"), None);
+}
+
+#[test]
+fn single_quoted_text_marker_is_refused() {
+    assert_eq!(
+        quoted_marker_error("echo 'spec: {{spec_name}}'"),
+        Some(expected_message(
+            "spec_name",
+            "single quotes",
+            Some("CANOPY_SPEC_NAME")
+        ))
+    );
+}
+
+#[test]
+fn nested_shell_single_quoted_marker_is_refused() {
+    assert_eq!(
+        quoted_marker_error("sh -c 'echo {{spec_name}}'"),
+        Some(expected_message(
+            "spec_name",
+            "single quotes",
+            Some("CANOPY_SPEC_NAME")
+        ))
+    );
+}
+
+#[test]
+fn heredoc_body_marker_is_refused() {
+    assert_eq!(
+        quoted_marker_error("cat <<EOF\n{{spec_name}}\nEOF"),
+        Some(expected_message(
+            "spec_name",
+            "heredoc",
+            Some("CANOPY_SPEC_NAME")
+        ))
+    );
+}
+
+#[test]
+fn quoted_heredoc_delimiter_marker_is_refused() {
+    assert_eq!(
+        quoted_marker_error("cat <<'EOF'\n{{spec_name}}\nEOF"),
+        Some(expected_message(
+            "spec_name",
+            "heredoc",
+            Some("CANOPY_SPEC_NAME")
+        ))
+    );
+}
+
+#[test]
+fn heredoc_marker_reports_first_marker_even_when_bare() {
+    assert_eq!(
+        quoted_marker_error("cat <<EOF\n{{spec_name}} {{graph_name}}\nEOF"),
+        Some(expected_message(
+            "spec_name",
+            "heredoc",
+            Some("CANOPY_SPEC_NAME")
+        ))
+    );
+}
+
+#[test]
+fn heredoc_without_marker_is_valid() {
+    assert_eq!(quoted_marker_error("cat <<EOF\nhello\nEOF"), None);
+}
+
+#[test]
+fn escaped_marker_with_heredoc_is_valid() {
+    assert_eq!(quoted_marker_error("cat <<EOF\n\\{{spec_name}}\nEOF"), None);
+}
+
+#[test]
+fn workdir_in_single_quotes_has_no_env_hint() {
+    assert_eq!(
+        quoted_marker_error("echo 'dir {{workdir}}'"),
+        Some(expected_message("workdir", "single quotes", None))
+    );
 }
 
 #[test]

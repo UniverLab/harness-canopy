@@ -1,11 +1,14 @@
-//! Refusal of quoted markers in check commands (audit finding F-10).
+//! Refusal of unsafely placed markers in check commands (audit finding F-10).
 //!
 //! [`render_check_command`](super::check_render::render_check_command) expands
 //! the quoted markers as single-quoted shell words. Written inside double
 //! quotes (`"{{spec_name}}"`) the value renders as `"'...'"`, and the shell
-//! still expands `$(...)` and backticks coming from the spec name — so such
-//! a command is refused here, when the node is saved and again before it
-//! runs, instead of running.
+//! still expands `$(...)` and backticks coming from the spec name; single-
+//! quoted text (`echo 'spec: {{spec_name}}'`, `sh -c 'echo {{spec_name}}'`)
+//! breaks out the same way when the value carries its own quotes; and a
+//! heredoc body expands `$(...)` with quotes inert. Such a command is
+//! refused here, when the node is saved and again before it runs, instead of
+//! running.
 
 use super::check_render::CHECK_COMMAND_QUOTED_MARKERS;
 
@@ -35,17 +38,34 @@ enum Frame {
     Subst(u32),
 }
 
-/// The refusal for the first quoted marker in `command`, or `None` when
-/// every quoted marker sits bare, in single quotes (including the
-/// `'{{x}}'` wrapper the renderer strips), or directly in a `$(...)`
-/// inside double quotes. Raw markers are never reported, and neither is
-/// `$CANOPY_*` environment-variable use.
+/// The refusal for the first unsafely placed marker in `command`, or `None`
+/// when every quoted marker sits bare as its own word, as exactly the
+/// `'{{x}}'` wrapper the renderer strips, or directly in a `$(...)` inside
+/// double quotes. A marker anywhere else in single quotes (a value's own
+/// quotes terminate the quote early, so `echo 'spec: {{x}}'` and
+/// `sh -c 'echo {{x}}'` refuse the same way) is refused, as is any quoted
+/// marker when the template holds a `<<` heredoc anywhere — refuse over
+/// parse, since heredoc bodies expand `$(...)` with quotes inert. Raw
+/// markers are never reported, and neither is `$CANOPY_*`
+/// environment-variable use.
 pub(crate) fn quoted_marker_error(command: &str) -> Option<String> {
+    if command.contains("<<") {
+        if let Some(name) = first_unescaped_marker(command) {
+            return Some(quoted_message(name, "heredoc"));
+        }
+    }
     let bytes = command.as_bytes();
     let mut stack = vec![Frame::Normal];
     let mut index = 0;
     while index < bytes.len() {
         if stack.last() == Some(&Frame::Single) {
+            if let Some(name) = marker_at(command, index) {
+                if is_exact_wrapper(bytes, index, name.len()) {
+                    index += name.len() + 4;
+                    continue;
+                }
+                return Some(quoted_message(name, "single quotes"));
+            }
             if bytes[index] == b'\'' {
                 stack.pop();
             }
@@ -53,8 +73,11 @@ pub(crate) fn quoted_marker_error(command: &str) -> Option<String> {
             continue;
         }
         if let Some(name) = marker_at(command, index) {
-            if matches!(stack.last(), Some(Frame::Double) | Some(Frame::Backtick)) {
-                return Some(quoted_message(name, stack.last() == Some(&Frame::Backtick)));
+            if stack.last() == Some(&Frame::Double) {
+                return Some(quoted_message(name, "double quotes"));
+            }
+            if stack.last() == Some(&Frame::Backtick) {
+                return Some(quoted_message(name, "backticks"));
             }
             index += name.len() + 4;
             continue;
@@ -62,6 +85,33 @@ pub(crate) fn quoted_marker_error(command: &str) -> Option<String> {
         index = step(bytes, index, &mut stack);
     }
     None
+}
+
+/// First quoted-vocabulary `{{name}}` in `command`, skipping `\`-escaped
+/// ones — the refuse-over-parse probe for heredoc bodies, where quoting
+/// context is not worth modelling.
+fn first_unescaped_marker(command: &str) -> Option<&str> {
+    let bytes = command.as_bytes();
+    let mut index = 0;
+    while index < bytes.len() {
+        if bytes[index] == b'\\' {
+            index += 2;
+            continue;
+        }
+        if let Some(name) = marker_at(command, index) {
+            return Some(name);
+        }
+        index += 1;
+    }
+    None
+}
+
+/// Whether the marker at `index` is exactly `'{{name}}'` — the one wrapper
+/// the renderer strips before quoting, so the only safe single-quoted
+/// placement.
+fn is_exact_wrapper(bytes: &[u8], index: usize, name_len: usize) -> bool {
+    index.checked_sub(1).and_then(|prev| bytes.get(prev)) == Some(&b'\'')
+        && bytes.get(index + name_len + 4) == Some(&b'\'')
 }
 
 /// `{{name}}` at `index` with `name` in the quoted vocabulary, else `None`.
@@ -135,25 +185,21 @@ fn step(bytes: &[u8], index: usize, stack: &mut Vec<Frame>) -> usize {
     }
 }
 
-/// Build the refusal for `{{name}}` found in `backtick` (else double
-/// quotes). The only builder of this text, so every call site shares one
-/// contract.
-fn quoted_message(name: &str, backtick: bool) -> String {
-    let inside = if backtick {
-        "backticks"
-    } else {
-        "double quotes"
-    };
+/// Build the refusal for `{{name}}` found inside `inside` (`double quotes`,
+/// `backticks`, `single quotes`, or `heredoc`). The only builder of this
+/// text, so every call site shares one contract: the safe placements are a
+/// bare word or the `$CANOPY_*` variable, never single quotes.
+fn quoted_message(name: &str, inside: &str) -> String {
     let mut message = format!(
-        "marker {{{{{name}}}}} sits inside {inside}; markers are inserted as \
-         single-quoted words, so use it bare or inside single quotes"
+        "marker {{{{{name}}}}} sits inside {inside}; markers expand to \
+         single-quoted words, so write it bare as its own word"
     );
     if let Some(var) = ENV_HINT
         .iter()
         .find(|(marker, _)| *marker == name)
         .and_then(|(_, var)| *var)
     {
-        message.push_str(&format!(", or read ${var} instead"));
+        message.push_str(&format!(" or read ${var} instead"));
     }
     message
 }
