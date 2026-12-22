@@ -52,8 +52,8 @@ skip signature verification in the install script (not recommended), set
 `WARNING: CANOPY_ALLOW_UNSIGNED=1, skipping signature verification` and still
 verifies the checksum. `canopy update` has no such override.
 
-The Linux binary needs glibc 2.39 or newer: Ubuntu 24.04, Debian 13 or later.
-On an older system, use the cargo install below.
+The Linux binary needs glibc 2.35 or newer: Debian 12 (bookworm) or later,
+Ubuntu 22.04 or later. On an older system, use the cargo install below.
 
 ## Via cargo
 
@@ -295,6 +295,8 @@ no environment override for `canopy update` (the install script's
 
 The published Linux binary is `x86_64-unknown-linux-gnu` (glibc, not
 static musl — it loads the ONNX Runtime that local RAG embeddings need).
+It is built on Ubuntu 22.04, so it runs on glibc 2.35 or newer
+(Debian 12 or later, Ubuntu 22.04 or later).
 macOS builds are `aarch64-apple-darwin` and `x86_64-apple-darwin` (see
 `scripts/install.sh`); `release.yml` builds Linux directly and delegates
 the rest to the shared `UniverLab/workflows` release workflow.

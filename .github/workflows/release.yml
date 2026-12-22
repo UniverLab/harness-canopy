@@ -21,7 +21,7 @@ jobs:
 
   release:
     needs: ci
-    uses: UniverLab/workflows/.github/workflows/rust-release-manual.yml@00d844d828a9bb76c0a6cd22f0c0123c2f9b8b5c # main
+    uses: UniverLab/workflows/.github/workflows/rust-release-manual.yml@df7118726454f49e135bbbaa0341322440b5ce25 # main
     permissions:
       contents: write
       id-token: write
@@ -33,11 +33,44 @@ jobs:
       # The published Linux binary is glibc, not static musl: it loads the
       # ONNX Runtime that local RAG embeddings need.
       linux-target: x86_64-unknown-linux-gnu
+      # glibc 2.35 floor: a glibc binary needs at least its builder's
+      # glibc, so building on ubuntu-22.04 supports Debian 12 and
+      # Ubuntu 22.04 and newer.
+      linux-runner: ubuntu-22.04
+      # Fails the release before anything is packaged when the binary
+      # needs a newer glibc or does not run under Debian 12 (bookworm).
+      linux-verify-script: scripts/check-linux-glibc.sh
       features: local-embeddings
       include-windows: false
 
-  mcp-registry:
+  linux-glibc-smoke:
     needs: release
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Download Linux release archive
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          version=$(awk -F'"' '/^\[package\]/{in_pkg=1; next} /^\[/{in_pkg=0} in_pkg && /^version[[:space:]]*=/{print $2; exit}' Cargo.toml)
+          tag="v${version}"
+          mkdir -p "$RUNNER_TEMP/glibc-smoke"
+          gh release download "$tag" \
+            --pattern "canopy-${tag}-x86_64-unknown-linux-gnu.tar.gz" \
+            --dir "$RUNNER_TEMP/glibc-smoke" \
+            --clobber
+
+      - name: Check glibc floor and bookworm smoke
+        run: |
+          mkdir -p "$RUNNER_TEMP/glibc-smoke/pkg"
+          tar -xzf "$RUNNER_TEMP/glibc-smoke"/canopy-*.tar.gz -C "$RUNNER_TEMP/glibc-smoke/pkg"
+          bash scripts/check-linux-glibc.sh "$RUNNER_TEMP/glibc-smoke/pkg/canopy"
+
+  mcp-registry:
+    needs: [release, linux-glibc-smoke]
     uses: ./.github/workflows/mcp-registry.yml
     permissions:
       contents: write
