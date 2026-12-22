@@ -20,7 +20,7 @@ full platform list and how to check a platform is usable.
 **Linux / macOS:**
 
 ```bash
-curl -fsSL https://raw.githubusercontent.com/UniverLab/harness-canopy/main/scripts/install.sh | sh
+curl -fsSL https://github.com/UniverLab/harness-canopy/releases/latest/download/install.sh | sh
 ```
 
 When a terminal is attached (`/dev/tty` is readable and writable),
@@ -32,7 +32,8 @@ non-interactive environments without a terminal, it skips it and prints
 ## Signature verification
 
 The install script verifies the download before installing it. Each release
-publishes `SHA256SUMS.txt` (one `<sha256>  <asset>` line per archive) plus a
+publishes `SHA256SUMS.txt` (one `<sha256>  <asset>` line per asset — the
+archives and `install.sh`) plus a
 detached minisign signature, `SHA256SUMS.txt.minisig`, whose trusted comment
 is `canopy <tag>`. The script checks the signature with
 [minisign](https://jedisct1.github.io/minisign/) against the release public

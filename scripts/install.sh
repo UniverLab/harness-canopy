@@ -1,6 +1,6 @@
 #!/bin/sh
 # install.sh — download and install canopy from GitHub Releases
-# Usage: curl -fsSL https://raw.githubusercontent.com/UniverLab/harness-canopy/main/scripts/install.sh | sh
+# Usage: curl -fsSL https://github.com/UniverLab/harness-canopy/releases/latest/download/install.sh | sh
 set -eu
 
 REPO="UniverLab/harness-canopy"

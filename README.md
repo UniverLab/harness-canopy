@@ -94,7 +94,7 @@ it is on your `PATH`, then re-run `canopy setup`.
 **Linux / macOS:**
 
 ```bash
-curl -fsSL https://raw.githubusercontent.com/UniverLab/harness-canopy/main/scripts/install.sh | sh
+curl -fsSL https://github.com/UniverLab/harness-canopy/releases/latest/download/install.sh | sh
 ```
 
 The script verifies the release signature with [minisign](https://jedisct1.github.io/minisign/) against the release public key (`RWRDOZx1ameWKtWCHDVp3YmIsBiJszM2U4SJbCMkZ8/iSkW9Pi1yWzDD`), then checks the SHA-256 checksum; either failure aborts the install. Without minisign on your machine, the script uses a temporary copy whose checksum it pins.
