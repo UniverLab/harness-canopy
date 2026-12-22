@@ -1200,6 +1200,10 @@ it came from. **Apply** says when a change takes effect: `applied` (at once),
 | `spec_review.crew_override.infra_retry_limit` | 0 | 0–10 | next run | Infra retry budget override for the spec review crew; 0 keeps each member's own budget |
 | `spec_review.crew_override.infra_crash_max_seconds` | 0 | 0–600 | next run | Infra crash window override in seconds for the spec review crew; 0 keeps each member's own window |
 | `spec_review.crew_override.infra_backoff_seconds` | 0 | 0–600 | next run | Infra backoff override in seconds for the spec review crew; 0 keeps each member's own backoff |
+| `internal_model.default.harness` | empty | — | next run | Shared harness every internal agent (`adversarial_reviewer`, `help`, `intelligence_pruner`) runs on unless its override names another; empty falls back to the legacy keys |
+| `internal_model.default.model` | empty | — | next run | Shared model every internal agent runs with; empty takes the platform-wide roster entry |
+| `internal_model.default.crew` | empty | — | next run | Shared crew every internal agent runs on; takes precedence over the harness |
+| `internal_model.default.timeout_secs` | 60 | 1–600 s | next run | Seconds a shared internal-model run may take; per-role `[internal_model.overrides.<role>]` timeouts win over it |
 | `gardener.enabled` | `true` | bool | next run | Switch on the intelligence gardener; while on, a pass fires by volume or weekly floor |
 | `gardener.threshold` | 20 | 1–1000 | next run | Nodes created or changed since the last pass that trigger a gardener pass |
 | `gardener.interval_days` | 7 | 1–365 days | next run | Days without a pass after which the gardener fires anyway (the weekly floor) |

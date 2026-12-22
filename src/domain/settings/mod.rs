@@ -466,6 +466,16 @@ mod tests {
                 assert_eq!(def.default_value().as_str(), Some(""));
                 continue;
             }
+            // `None` is skipped by TOML serialization, so an unset
+            // default timeout has no serialized leaf; its registry
+            // default is the shared constant.
+            if def.key == "internal_model.default.timeout_secs" {
+                assert_eq!(
+                    def.default_value().as_integer(),
+                    Some(crate::domain::canopy_config::DEFAULT_TIMEOUT_SECS as i64)
+                );
+                continue;
+            }
             if matches!(def.default, DefaultValue::Home) {
                 assert_eq!(
                     def.default_value().as_str(),

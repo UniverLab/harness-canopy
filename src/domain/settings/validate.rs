@@ -224,6 +224,54 @@ fn require_path_list(key: &str, value: &toml_edit::Value) -> Result<(), String> 
     Ok(())
 }
 
+/// Validate the `[internal_model]` section of an already-parsed config:
+/// every `[internal_model.overrides.<role>]` key must name a supported
+/// role, and every timeout (the default and each override) must be within
+/// 1..=600 seconds. Overrides are dynamic keys outside the settings
+/// registry, so this whole-config check is the only validation they get;
+/// call it from the config load and the `config set` paths. Every refusal
+/// names the offending key.
+pub fn validate_internal_model(
+    config: &crate::domain::canopy_config::CanopyConfig,
+) -> Result<(), String> {
+    use crate::domain::canopy_config::SUPPORTED_ROLES;
+    check_internal_timeout(
+        "internal_model.default.timeout_secs",
+        config.internal_model.default.timeout_secs,
+    )?;
+    let mut roles: Vec<&String> = config.internal_model.overrides.keys().collect();
+    roles.sort();
+    for role in roles {
+        if !SUPPORTED_ROLES.contains(&role.as_str()) {
+            return Err(format!(
+                "internal_model.overrides.{role} is not valid; expected one of {}",
+                SUPPORTED_ROLES.join(", ")
+            ));
+        }
+        let over = &config.internal_model.overrides[role];
+        check_internal_timeout(
+            &format!("internal_model.overrides.{role}.timeout_secs"),
+            over.timeout_secs,
+        )?;
+    }
+    Ok(())
+}
+
+/// Refuse an `[internal_model]` timeout of zero or above the ceiling; an
+/// unset timeout (`None`) falls back down the precedence chain.
+fn check_internal_timeout(key: &str, timeout: Option<u64>) -> Result<(), String> {
+    use crate::domain::canopy_config::MAX_TIMEOUT_SECS;
+    let Some(secs) = timeout else {
+        return Ok(());
+    };
+    if secs == 0 || secs > MAX_TIMEOUT_SECS {
+        return Err(format!(
+            "{key}: {secs} is out of range; valid range is 1..={MAX_TIMEOUT_SECS}"
+        ));
+    }
+    Ok(())
+}
+
 fn range_error(key: &str, value: i64, min: i64, max: i64, unit: &str) -> String {
     let suffix = if unit.is_empty() {
         String::new()

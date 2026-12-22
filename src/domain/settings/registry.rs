@@ -216,6 +216,42 @@ pub static REGISTRY: &[SettingDef] = &[
         wizard: false,
     },
     SettingDef {
+        key: "internal_model.default.harness",
+        kind: Kind::String,
+        default: DefaultValue::Literal("\"\""),
+        group: Group::AgentsHarnesses,
+        description: "Shared harness every internal agent runs on unless its override names another; empty falls back to the legacy keys.",
+        apply: Apply::NextRun,
+        wizard: false,
+    },
+    SettingDef {
+        key: "internal_model.default.model",
+        kind: Kind::String,
+        default: DefaultValue::Literal("\"\""),
+        group: Group::AgentsHarnesses,
+        description: "Shared model every internal agent runs with; empty takes the platform-wide roster entry.",
+        apply: Apply::NextRun,
+        wizard: false,
+    },
+    SettingDef {
+        key: "internal_model.default.crew",
+        kind: Kind::String,
+        default: DefaultValue::Literal("\"\""),
+        group: Group::AgentsHarnesses,
+        description: "Shared crew every internal agent runs on; takes precedence over the harness.",
+        apply: Apply::NextRun,
+        wizard: false,
+    },
+    SettingDef {
+        key: "internal_model.default.timeout_secs",
+        kind: Kind::Int { min: 1, max: 600 },
+        default: DefaultValue::Literal("60"),
+        group: Group::AgentsHarnesses,
+        description: "Seconds a shared internal-model run may take; per-role overrides win over it.",
+        apply: Apply::NextRun,
+        wizard: false,
+    },
+    SettingDef {
         key: "clean.retention_days",
         kind: Kind::Duration {
             unit: DurationUnit::Days,
@@ -735,7 +771,7 @@ mod tests {
 
     #[test]
     fn registry_has_one_entry_per_setting_and_they_are_unique() {
-        assert_eq!(REGISTRY.len(), 75);
+        assert_eq!(REGISTRY.len(), 79);
         for def in REGISTRY {
             assert_eq!(find(def.key).map(|d| d.key), Some(def.key));
         }

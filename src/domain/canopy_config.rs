@@ -9,6 +9,10 @@ use super::daemon_config::DaemonConfig;
 pub use super::remote_config::RemoteConfig;
 use super::settings;
 
+mod internal_model;
+pub use internal_model::{
+    InternalModelConfig, DEFAULT_TIMEOUT_SECS, MAX_TIMEOUT_SECS, SUPPORTED_ROLES,
+};
 mod spec_review;
 pub use spec_review::SpecReviewConfig;
 mod gardener;
@@ -183,6 +187,13 @@ pub struct CanopyConfig {
     /// `[spec_review]` settings for the built-in adversarial spec review.
     #[serde(default)]
     pub spec_review: SpecReviewConfig,
+
+    /// `[internal_model]` unified target for internal agents, with
+    /// per-role overrides. Optional: when absent, `help` and
+    /// `intelligence_pruner` are inactive and the adversarial reviewer
+    /// resolves through the legacy `[spec_review]` keys.
+    #[serde(default)]
+    pub internal_model: InternalModelConfig,
 
     /// `[gardener]` settings for the intelligence gardener.
     #[serde(default)]
@@ -563,6 +574,7 @@ impl Default for CanopyConfig {
             scheduler: SchedulerConfig::default(),
             graphs: GraphsConfig::default(),
             spec_review: SpecReviewConfig::default(),
+            internal_model: InternalModelConfig::default(),
             gardener: GardenerConfig::default(),
             agents: AgentsConfig::default(),
             activity: ActivityConfig::default(),

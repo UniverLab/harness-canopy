@@ -103,6 +103,7 @@ fn apply_set(
         None => def.default_value(),
     };
     settings::validate::validate_value(def, &value).map_err(|reason| anyhow::anyhow!(reason))?;
+    validate_internal_model_write(canopy_dir, key, &value)?;
     validate_spec_review_write(db, canopy_dir, key, &value)?;
     validate_consumer_override_write(db, canopy_dir, key, &value)?;
 
@@ -147,6 +148,26 @@ fn apply_set(
     }
 
     Ok(result)
+}
+
+/// Refuse an `internal_model.*` write that would leave the section invalid
+/// (a zero or oversized timeout, or an unknown override role elsewhere in
+/// the file). The prospective value is merged into the parsed file before
+/// validating, so nothing is written when it is refused.
+fn validate_internal_model_write(
+    canopy_dir: &Path,
+    key: &str,
+    value: &toml_edit::Value,
+) -> Result<()> {
+    if !key.starts_with("internal_model.") {
+        return Ok(());
+    }
+    let mut doc = crate::domain::settings::writer::load_document(canopy_dir)?;
+    crate::domain::settings::writer::set_dotted(&mut doc, key, Some(value.clone()));
+    let prospective: CanopyConfig =
+        toml::from_str(&doc.to_string()).map_err(|error| anyhow::anyhow!("{key}: {error}"))?;
+    crate::domain::settings::validate::validate_internal_model(&prospective)
+        .map_err(|reason| anyhow::anyhow!(reason))
 }
 
 /// Refuse a `spec_review.*` write that would leave `spec_review.enabled` true

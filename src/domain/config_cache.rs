@@ -67,7 +67,10 @@ pub fn load(canopy_dir: &Path) -> CanopyConfig {
         .map(|text| toml::from_str::<CanopyConfig>(&text));
     let file_config = match parsed {
         None => read_fallback(canopy_dir),
-        Some(Ok(config)) => store_valid(canopy_dir, config),
+        Some(Ok(config)) => match settings::validate::validate_internal_model(&config) {
+            Ok(()) => store_valid(canopy_dir, config),
+            Err(reason) => store_fault(canopy_dir, &config_path, &reason),
+        },
         Some(Err(error)) => store_fault(canopy_dir, &config_path, &error.to_string()),
     };
     with_overlays(file_config)

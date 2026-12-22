@@ -260,6 +260,9 @@ pub fn config_value(config: &CanopyConfig, key: &str) -> Value {
     if key.starts_with("gardener.") {
         return gardener_value(&config.gardener, key);
     }
+    if key.starts_with("internal_model.") {
+        return internal_model_value(&config.internal_model, key);
+    }
     if let Some(value) = spec_review_override_value(&config.spec_review.crew_override, key) {
         return value;
     }
@@ -413,6 +416,26 @@ fn rag_dirs_value(dirs: &[String]) -> Value {
         array.push(dir.clone());
     }
     Value::Array(array)
+}
+
+/// Rendered `[internal_model]` value for `config list`, by registry key.
+/// An unset default timeout shows the registry default.
+fn internal_model_value(
+    config: &crate::domain::canopy_config::InternalModelConfig,
+    key: &str,
+) -> Value {
+    match key {
+        "internal_model.default.harness" => Value::from(config.default.harness.clone()),
+        "internal_model.default.model" => Value::from(config.default.model.clone()),
+        "internal_model.default.crew" => Value::from(config.default.crew.clone()),
+        "internal_model.default.timeout_secs" => Value::from(
+            config
+                .default
+                .timeout_secs
+                .unwrap_or(crate::domain::canopy_config::DEFAULT_TIMEOUT_SECS) as i64,
+        ),
+        _ => Value::from(String::new()),
+    }
 }
 
 /// Rendered `[gardener]` value for `config list`, by registry key.

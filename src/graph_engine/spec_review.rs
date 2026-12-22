@@ -90,7 +90,12 @@ struct ReviewVerdict {
 pub(crate) async fn run_pending_reviews(db: Arc<Database>) -> Result<()> {
     loop {
         let cfg = current_config();
-        if cfg.spec_review.crew.trim().is_empty() && cfg.spec_review.platform.trim().is_empty() {
+        // The reviewer target resolves through `[internal_model]` with a
+        // legacy `[spec_review]` fallback; the gate stays on usability
+        // (a harness or a crew), exactly as before, so a globally
+        // disabled review still drains graphs that opt back in.
+        let resolved = cfg.resolve_internal_model("adversarial_reviewer");
+        if resolved.harness.trim().is_empty() && resolved.crew.trim().is_empty() {
             break;
         }
         let max_parallel = (cfg.spec_review.max_parallel as usize).max(1);
@@ -129,7 +134,8 @@ pub(crate) async fn review_one(
     let cfg = current_config();
     let prompt = build_prompt(&db, &spec);
     let session_id = spec.created_by_session.clone();
-    let crew = cfg.spec_review.crew.trim().to_string();
+    let resolved = cfg.resolve_internal_model("adversarial_reviewer");
+    let crew = resolved.crew.trim().to_string();
     let mut last_err: Option<String> = None;
     let mut after: Option<usize> = None;
     for _ in 0..3 {
@@ -137,8 +143,8 @@ pub(crate) async fn review_one(
         let out = if let Some(runner) = runner {
             let (platform, model) = if crew.is_empty() {
                 (
-                    cfg.spec_review.platform.clone(),
-                    cfg.spec_review.model.clone(),
+                    resolved.harness.trim().to_string(),
+                    resolved.model.trim().to_string(),
                 )
             } else {
                 match db.resolve_crew_pair(&crew, after, &cfg.spec_review.crew_override)? {
@@ -304,11 +310,13 @@ pub(crate) fn enqueue_approved_spec(db: &Database, spec_id: &str, queue_id: &str
     Ok(true)
 }
 
-/// Seconds one spec review run may take. Clamped to at least 30 because the
-/// config cache parses `config.toml` without registry validation, so a
-/// hand-edited 0 must not mean "no timeout".
+/// Seconds one spec review run may take. Resolved through `[internal_model]`
+/// with the legacy `[spec_review]` fallback, then clamped to at least 30
+/// because a hand-edited 0 must not mean "no timeout".
 pub(crate) fn review_timeout_secs(cfg: &CanopyConfig) -> u64 {
-    cfg.spec_review.timeout_seconds.max(30)
+    cfg.resolve_internal_model("adversarial_reviewer")
+        .timeout
+        .max(30)
 }
 
 /// The error a timed-out review reports, naming the limit and the setting.
@@ -317,8 +325,9 @@ pub(crate) fn timeout_error(secs: u64) -> String {
 }
 
 async fn invoke_headless(cfg: &CanopyConfig, prompt: &str) -> Result<String> {
-    let platform = cfg.spec_review.platform.trim().to_string();
-    let model = cfg.spec_review.model.trim().to_string();
+    let resolved = cfg.resolve_internal_model("adversarial_reviewer");
+    let platform = resolved.harness.trim().to_string();
+    let model = resolved.model.trim().to_string();
     let model = (!model.is_empty()).then_some(model);
     invoke_with_pair(cfg, &platform, model.as_deref(), prompt).await
 }
