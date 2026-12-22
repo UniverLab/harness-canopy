@@ -75,12 +75,17 @@ checks a node document exactly as it checks a graph document (`ok` with
 ```
 canopy node install <slug>
 canopy node install <owner>/<repo>/<slug>@<ref>
+canopy node install draft:<id>
 canopy node install <ref> --as <name> --replace --overwrite-presets --yes --show-prompts --json
 ```
 
 The ref grammar is the graph ref grammar: a bare `<slug>` is the
 official UniverLab entry, `<owner>/<repo>/<slug>` a community one
-(each with an optional `@<ref>`). The document is
+(each with an optional `@<ref>`), plus `draft:<id>` for a
+node draft shared from the editor — the same one-use, 30-minute,
+unreviewed draft as a graph, with the same `draft not found` message
+(see [Install a graph](graphs-sharing.md#install-a-graph)); a draft holding a graph
+document is refused, saying which kind it found. The document is
 fetched through `graphs.catalogue_url` and validated exactly as `canopy
 graph validate` validates it. Before anything is written, the same
 **review** `canopy graph install` prints comes first: every shell
@@ -95,13 +100,14 @@ marks for command shapes worth a second look (pipe to shell, `sudo`,
 documents are asked about exactly like community ones. Without a TTY
 and without `--yes` it prints the summary and refuses, exiting 1 with
 `refusing to install without confirmation: re-run with --yes after
-reviewing the commands above`. `--yes` installs after
+reviewing the commands above`; a draft's refusal adds that the draft
+is gone and asks for a new link from the editor. `--yes` installs after
 the summary without the question, and `--json` prints the review as
 JSON on stdout with the question on stderr.
 
 Only after the confirmation is the document written to
 `~/.canopy/nodes/<name>.json`, stamped with the catalogue entry it came
-from (`slug` or `owner/repo/slug`). Its bundled `preset`
+from (`slug`, `owner/repo/slug`, or `draft:<id>`). Its bundled `preset`
 is installed as `~/.canopy/prompts/<preset.name>.md` with the same
 no-silent-overwrite rule as a graph's presets: a file owned by another
 source aborts the install unless `--overwrite-presets` (or `--replace`)

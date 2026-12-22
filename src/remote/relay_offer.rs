@@ -74,7 +74,6 @@ impl RelayRuntime {
         let bearer = self.bearer.clone();
         let signal = signal.clone();
         let from = from.to_string();
-        let data_dir = self.data_dir.clone();
         tokio::spawn(async move {
             let servers =
                 peer::fetch_ice_servers_or_fallback(&relay_url, &bearer, &stun_fallback).await;
@@ -101,7 +100,6 @@ impl RelayRuntime {
                 grant,
                 can_upload,
                 owner,
-                data_dir,
                 max_frame: connection::peer_frame_cap(&offer.sdp),
             });
         });
@@ -178,7 +176,6 @@ impl RelayRuntime {
         let bearer = self.bearer.clone();
         let signal = signal.clone();
         let from = from.to_string();
-        let data_dir = self.data_dir.clone();
         tokio::spawn(async move {
             let servers =
                 peer::fetch_ice_servers_or_fallback(&relay_url, &bearer, &stun_fallback).await;
@@ -205,7 +202,6 @@ impl RelayRuntime {
                 can_upload: offer.upload,
                 // A guest offer is never the owner's paired device.
                 owner: false,
-                data_dir,
                 max_frame: connection::peer_frame_cap(&offer.sdp),
             });
         });

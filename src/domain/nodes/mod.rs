@@ -50,7 +50,7 @@ pub struct NodeDocument {
     pub preset: Option<NodePreset>,
     /// Which catalogue entry installed this copy: `slug` for an official
     /// node, `owner/repo/slug` for a community one (both without any
-    /// `@<ref>` version suffix).
+    /// `@<ref>` version suffix), or `draft:<id>` for an editor draft.
     /// `None` is a local document — hand-written, or installed before
     /// sources were recorded — and is never silently taken by an install.
     #[serde(default, skip_serializing_if = "Option::is_none")]

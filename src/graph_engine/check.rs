@@ -491,6 +491,49 @@ mod check_command_tests {
         assert_eq!(rendered, format!("printf %s {}", shell_quote(name)));
     }
 
+    /// F-10: a hostile spec name through the one safe placement (a bare
+    /// marker) renders to an inert word — running it must not execute the
+    /// embedded `$(...)`, so the sentinel file stays absent.
+    #[test]
+    fn hostile_spec_name_via_bare_marker_runs_without_executing() {
+        let dir = tempfile::tempdir().unwrap();
+        let sentinel = dir.path().join("f10-sentinel");
+        let hostile = format!("x'$(touch {})'", sentinel.display());
+        let rendered = render_check_command("echo {{spec_name}}", &ctx(&hostile, None)).unwrap();
+        let status = std::process::Command::new("sh")
+            .arg("-c")
+            .arg(&rendered)
+            .status()
+            .unwrap();
+        assert!(
+            status.success(),
+            "bare-marker command must run, got {rendered}"
+        );
+        assert!(
+            !sentinel.exists(),
+            "hostile spec name executed through a bare marker: {rendered}"
+        );
+    }
+
+    /// F-10: the three placements from the retest refuse at render time, so
+    /// nothing spawns — a value smuggled in any of them never reaches a
+    /// shell.
+    #[test]
+    fn hostile_placements_are_refused_before_anything_runs() {
+        let hostile = "x'$(touch /tmp/f10)'";
+        for command in [
+            "echo 'spec: {{spec_name}}'",
+            "sh -c 'echo {{spec_name}}'",
+            "cat <<EOF\n{{spec_name}}\nEOF",
+        ] {
+            let err = render_check_command(command, &ctx(hostile, None)).unwrap_err();
+            assert!(
+                err.to_string().contains("sits inside"),
+                "{command} must refuse before running, got: {err}"
+            );
+        }
+    }
+
     #[test]
     fn check_command_strips_prequoted_quoted_markers() {
         let rendered =

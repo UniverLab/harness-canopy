@@ -197,14 +197,6 @@ impl GraphEngine {
                 hook_launched,
             },
         );
-        crate::remote::push_notify::notify_graph(
-            &self.db,
-            &self.canopy_dir,
-            crate::remote::push_notify::KIND_COMPLETED,
-            &ctx.lp.name,
-            &format!("Completed · {done}/{total}"),
-            ctx.graph_id,
-        );
         if executed_any_spec {
             self.fire_completion_hook(ctx.lp, ctx.workdir, completed_specs)
                 .await;

@@ -75,14 +75,19 @@ pub(crate) struct CheckCommandCtx<'a> {
     pub(crate) spec_committed_head: Option<&'a str>,
 }
 
-/// Render a check node's command (CM38). Same contract as the CB48 hook
-/// command renderer: refuse any `{{...}}` marker the vocabulary cannot bind
-/// (first unknown marker wins, message is exactly
-/// `unknown marker {{x}} in check command`), strip a single-quote wrapper a
-/// template may already put around one of the QUOTED markers
-/// (`'{{spec_name}}'` → `{{spec_name}}`) so the shell quoting is never
-/// nested, then expand. Quoted markers go through `shell_quote`; the
-/// head/dirty markers expand raw. A `\{{x}}` escape stays literal text.
+/// Render a check node's command (CM38, hardened for audit finding F-10).
+/// Same contract as the CB48 hook command renderer: refuse any `{{...}}`
+/// marker the vocabulary cannot bind (first unknown marker wins, message is
+/// exactly `unknown marker {{x}} in check command`), and refuse any QUOTED
+/// marker that is not bare as its own word, exactly `'{{spec_name}}'`, or
+/// directly in a `$(...)` inside double quotes — markers expand to
+/// single-quoted words, so double quotes, backticks, other single-quoted
+/// text, and any `<<` heredoc could execute the value. Strip the exact
+/// single-quote wrapper (`'{{spec_name}}'` → `{{spec_name}}`) so the shell
+/// quoting is never nested, then expand. Quoted markers go through
+/// `shell_quote`; the head/dirty markers expand raw. A `\{{x}}` escape stays
+/// literal text. Values only read, never substituted into another word,
+/// belong in `"$CANOPY_*"` environment variables instead.
 pub(crate) fn render_check_command(template: &str, ctx: &CheckCommandCtx<'_>) -> Result<String> {
     if let Some(message) = quoted_marker_error(template) {
         bail!("{message}");

@@ -27,7 +27,7 @@ modes — exactly one per hook:
 - `on_completed` fires exactly once when a run transitions to `completed`
   (only when the dispatch completed at least one spec). A completed →
   `graph_control` `reset` → completed cycle fires it again, once per completing run.
-- `on_failed` fires when the graph reaches `failed`. A cron tick refused before any node runs also fires it — with the refusal reason as the blocker — while the graph status is untouched ([Cron triggers and trigger prompts](graphs-operations.md#cron-triggers-and-trigger-prompts)).
+- `on_failed` fires when the graph reaches `failed`.
 - `on_blocked` fires when it stops with a blocker set (transition to
   `paused` with blocker data).
 - `on_spec_completed` fires once per spec reaching `completed`, whether the

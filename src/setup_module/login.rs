@@ -49,16 +49,6 @@ pub(crate) enum LoginStatus {
     Unknown,
 }
 
-/// Short status word for the setup sign-in step: signed in, not signed in,
-/// or unknown (covers not-verifiable, no-command and unchecked harnesses).
-pub(crate) fn signin_word(status: LoginStatus) -> &'static str {
-    match status {
-        LoginStatus::Authenticated => "signed in",
-        LoginStatus::NotAuthenticated => "not signed in",
-        LoginStatus::NotVerifiable | LoginStatus::NoCommand | LoginStatus::Unknown => "unknown",
-    }
-}
-
 /// Format the login status/label for a harness row.
 pub(crate) fn format_login_label(platform: &Platform, status: Option<LoginStatus>) -> String {
     if platform.login_command.is_none() {
@@ -626,15 +616,6 @@ mod tests {
             format_login_label(&p, Some(LoginStatus::NotAuthenticated)),
             "not authenticated yet"
         );
-    }
-
-    #[test]
-    fn signin_word_maps_every_status() {
-        assert_eq!(signin_word(LoginStatus::Authenticated), "signed in");
-        assert_eq!(signin_word(LoginStatus::NotAuthenticated), "not signed in");
-        assert_eq!(signin_word(LoginStatus::Unknown), "unknown");
-        assert_eq!(signin_word(LoginStatus::NotVerifiable), "unknown");
-        assert_eq!(signin_word(LoginStatus::NoCommand), "unknown");
     }
 
     #[cfg(unix)]

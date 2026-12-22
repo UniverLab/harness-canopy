@@ -5,9 +5,8 @@
 //! this host's id and label. Frames are JSON envelopes: relay → host
 //! `{from: "d:<conn>", body}` and host → relay `{to: "d:<conn>", body}`.
 //! Reconnects back off from one second to thirty seconds with ±20% jitter;
-//! an HTTP 401 records `github token rejected: run canopy remote login`
-//! and retries the same token every [`crate::remote::token_retry::TOKEN_RETRY_INTERVAL`], without limit,
-//! while remote stays enabled and the user stays signed in.
+//! an HTTP 401 stops and records `github token rejected: run canopy remote
+//! login` instead of retrying.
 
 use std::collections::HashMap;
 use std::path::Path;
@@ -63,10 +62,6 @@ pub use super::relay_socket::serve_socket;
 /// Serve one socket with an explicit idle timeout, for the reconnect tests.
 #[cfg(test)]
 pub use super::relay_socket::serve_socket_with_idle_timeout;
-/// Record one 401 refusal and start its cooldown.
-pub(crate) use super::token_retry::note_token_rejected;
-/// Slow 401-token retry: the refused token and its cooldown.
-pub use super::token_retry::RejectedToken;
 
 /// Headers every host socket carries.
 #[derive(Debug, Clone)]
@@ -82,7 +77,7 @@ pub struct HostHeaders {
 /// Why a connection attempt ended.
 #[derive(Debug)]
 pub enum ConnectError {
-    /// HTTP 401: the GitHub token was rejected; retry it slowly.
+    /// HTTP 401: the GitHub token was rejected; do not retry it.
     Unauthorized,
     /// HTTP 400: the relay rejected the handshake (e.g. `bad_label`); the
     /// message already reads for `remote status`.
@@ -381,7 +376,7 @@ fn pair_fail(reason: &str) -> Value {
     json!({"t": "pair_fail", "reason": reason})
 }
 
-/// Record the 401 message; the same token keeps retrying slowly.
+/// Record the terminal 401 message and stop retrying that token.
 pub fn record_token_rejected(db: &Database) {
     let message = "github token rejected: run canopy remote login";
     let _ = db.set_state(REMOTE_ERROR_KEY, message);
@@ -445,13 +440,12 @@ pub fn spawn(data_dir: std::path::PathBuf, db: Database, sessions: Arc<SessionsS
 }
 
 /// What keeps the relay from connecting this second.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum Wait {
+enum Wait {
     /// No GitHub identity stored: forget any rejected token or label.
     SignedOut,
     /// `[remote] enabled = false`.
     Disabled,
-    /// This token got a 401 and its retry cooldown has not expired yet.
+    /// This token already got a 401; never retry it.
     Rejected,
     /// This label already got a 400; never retry it.
     LabelRejected,
@@ -460,7 +454,7 @@ pub(crate) enum Wait {
 }
 
 /// One supervisor iteration's decision.
-pub(crate) enum Next {
+enum Next {
     /// Not ready to connect; check again in a second.
     Wait(Wait),
     /// The host key could not be loaded: back off, then retry.
@@ -478,43 +472,17 @@ pub(crate) enum Next {
     },
 }
 
-/// The per-iteration inputs for [`next_action`]: where the identity and
-/// config live, what is already refused, and what one connection answers
-/// with.
-pub(crate) struct Decision<'a> {
-    /// The daemon data directory holding the identity and config.
-    pub data_dir: &'a Path,
-    /// State for recording terminal errors.
-    pub db: &'a Database,
-    /// The 401-refused token and its retry cooldown, if any.
-    pub rejected: Option<&'a RejectedToken>,
-    /// The 400-refused label, if any.
-    pub rejected_label: Option<&'a str>,
-    /// Live connections shared across reconnects.
-    pub connections: &'a ConnectionRegistry,
-    /// Sessions one connection serves.
-    pub sessions: &'a Arc<SessionsState>,
-    /// Live device peers one connection serves.
-    pub peers: &'a DevicePeers,
-    /// Now, so tests pin the cooldown without sleeping.
-    pub now: Instant,
-}
-
 /// The cheap pre-connect checks — sign-in state, `remote.enabled`, the
-/// rejected token and the host key — as one synchronous decision. A new or
-/// different token dials at once; the same refused token waits out its
-/// cooldown, then dials again.
-pub(crate) fn next_action(decision: &Decision<'_>) -> Next {
-    let Decision {
-        data_dir,
-        db,
-        rejected,
-        rejected_label,
-        connections,
-        sessions,
-        peers,
-        now,
-    } = *decision;
+/// rejected token and the host key — as one synchronous decision.
+fn next_action(
+    data_dir: &Path,
+    db: &Database,
+    rejected_token: Option<&str>,
+    rejected_label: Option<&str>,
+    connections: &ConnectionRegistry,
+    sessions: &Arc<SessionsState>,
+    peers: &DevicePeers,
+) -> Next {
     let Some(identity) = auth::load_identity(data_dir) else {
         return Next::Wait(Wait::SignedOut);
     };
@@ -530,10 +498,8 @@ pub(crate) fn next_action(decision: &Decision<'_>) -> Next {
     if rejected_label == Some(label.as_str()) {
         return Next::Wait(Wait::LabelRejected);
     }
-    if let Some(rejected) = rejected {
-        if rejected.token == identity.token && now < rejected.next_retry {
-            return Next::Wait(Wait::Rejected);
-        }
+    if rejected_token == Some(identity.token.as_str()) {
+        return Next::Wait(Wait::Rejected);
     }
     let host = match HostKey::load_or_create(data_dir) {
         Ok(host) => host,
@@ -567,11 +533,10 @@ pub(crate) fn next_action(decision: &Decision<'_>) -> Next {
 }
 
 /// How one connection attempt ended, for the supervisor loop.
-#[derive(Debug)]
-pub(crate) enum After {
+enum After {
     /// The socket served and closed: pause a second, then connect again.
     Served,
-    /// HTTP 401: record it and retry this token after its cooldown.
+    /// HTTP 401: record it and never retry this token.
     Rejected(String),
     /// HTTP 400: record it and never retry this label.
     RejectedLabel(String),
@@ -635,19 +600,16 @@ fn serve_dropped(
     After::Retry(backoff_delay(*attempt))
 }
 
-/// Fold one "wait" decision into the loop counters. Signing out forgets
-/// the refused token; disabling keeps it but resets the backoff, so the
-/// slow retry resumes on re-enable. Waiting out a rejection leaves the
-/// cooldown alone.
-pub(crate) fn apply_wait(
+/// Fold one "wait" decision into the loop counters.
+fn apply_wait(
     wait: &Wait,
-    rejected: &mut Option<RejectedToken>,
+    rejected_token: &mut Option<String>,
     rejected_label: &mut Option<String>,
     attempt: &mut u32,
 ) {
     match wait {
         Wait::SignedOut => {
-            *rejected = None;
+            *rejected_token = None;
             *rejected_label = None;
             *attempt = 0;
         }
@@ -658,7 +620,7 @@ pub(crate) fn apply_wait(
 
 /// The phase one wait decision leaves behind: a rejected token or label
 /// stays rejected, anything else is off.
-pub(crate) fn wait_phase(wait: &Wait) -> RelayPhase {
+fn wait_phase(wait: &Wait) -> RelayPhase {
     match wait {
         Wait::Rejected => RelayPhase::TokenRejected,
         Wait::LabelRejected => RelayPhase::RelayRejected,
@@ -670,7 +632,7 @@ pub(crate) fn wait_phase(wait: &Wait) -> RelayPhase {
 /// The phase one connection attempt leaves behind: a served socket was
 /// connected, a 401 rejects the token, a 400 rejects the label, anything
 /// else keeps connecting.
-pub(crate) fn after_phase(after: &After) -> RelayPhase {
+fn after_phase(after: &After) -> RelayPhase {
     match after {
         After::Served => RelayPhase::Connected,
         After::Rejected(_) => RelayPhase::TokenRejected,
@@ -693,22 +655,26 @@ pub async fn supervise(
     connections: ConnectionRegistry,
 ) {
     let mut attempt = 0u32;
-    let mut rejected: Option<RejectedToken> = None;
+    let mut rejected_token: Option<String> = None;
     let mut rejected_label: Option<String> = None;
     let peers = live.peers().clone();
     loop {
-        match next_action(&Decision {
-            data_dir: &data_dir,
-            db: &db,
-            rejected: rejected.as_ref(),
-            rejected_label: rejected_label.as_deref(),
-            connections: &connections,
-            sessions: &sessions,
-            peers: &peers,
-            now: Instant::now(),
-        }) {
+        match next_action(
+            &data_dir,
+            &db,
+            rejected_token.as_deref(),
+            rejected_label.as_deref(),
+            &connections,
+            &sessions,
+            &peers,
+        ) {
             Next::Wait(wait) => {
-                apply_wait(&wait, &mut rejected, &mut rejected_label, &mut attempt);
+                apply_wait(
+                    &wait,
+                    &mut rejected_token,
+                    &mut rejected_label,
+                    &mut attempt,
+                );
                 live.set_phase(wait_phase(&wait));
                 tokio::time::sleep(Duration::from_secs(1)).await;
             }
@@ -738,14 +704,14 @@ pub async fn supervise(
                 match after {
                     After::Served => {
                         let _ = db.set_state(REMOTE_ERROR_KEY, "");
-                        rejected = None;
                         attempt = 0;
                         // Bound the reconnect rate: a relay that accepts and
                         // instantly drops must not spin this loop.
                         tokio::time::sleep(Duration::from_secs(1)).await;
                     }
                     After::Rejected(token) => {
-                        note_token_rejected(&db, &mut rejected, token, Instant::now());
+                        record_token_rejected(&db);
+                        rejected_token = Some(token);
                     }
                     After::RejectedLabel(label) => rejected_label = Some(label),
                     After::Retry(delay) => {

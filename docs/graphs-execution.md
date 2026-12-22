@@ -362,9 +362,9 @@ deletes its notes.
 **Check nodes.** Before a check node's command runs, the engine writes the spec's notes to a temp file —
 one `## <owner_name>` section per note — and exports its path as `CANOPY_SPEC_NOTES_FILE`. A presence
 check like `grep -q '^## Designer' "$CANOPY_SPEC_NOTES_FILE"` needs no `canopy` binary inside a check
-command. Prefer the `CANOPY_*` environment variables; markers are inserted as single-quoted words, so
-write them bare or inside single quotes, never inside double quotes or backticks — refused at save and at
-run.
+command. Prefer the `CANOPY_*` environment variables; markers expand to single-quoted words, so
+write each marker bare as its own word or read `"$CANOPY_*"` instead — double quotes, backticks,
+single-quoted text and `<<` heredocs are refused at save and at run.
 
 
 ## Parallel Router/Join blocks

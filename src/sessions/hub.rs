@@ -17,23 +17,18 @@ use portable_pty::{native_pty_system, PtySize};
 use tokio::sync::broadcast;
 
 use crate::db::Database;
+use crate::domain::models::Cli;
 
 #[cfg(unix)]
 use crate::tui::agent::pty::install_signal_handlers;
 
-use super::compose_guard::ComposeState;
+use super::compose_guard::{ComposeState, Delivery};
 use super::hub_shutdown::HubShutdown;
-use super::{spawn_identity, VT_SCROLLBACK_LINES};
-mod first_prompt;
+use super::protocol::SessionItem;
+use super::{preserve_rows_on_shrink, spawn_identity, write_submitted_prompt, VT_SCROLLBACK_LINES};
 mod pre_escape;
 mod raw_prompt;
 mod screen_text;
-#[path = "hub_session_io.rs"]
-mod session_io;
-#[path = "size_table.rs"]
-mod size_table;
-
-use size_table::SizeTable;
 
 /// Hub parser: vt100 with the unit no-op callbacks (the daemon forwards
 /// nothing to any clipboard; attached clients handle OSC 52 themselves).
@@ -108,7 +103,6 @@ impl SessionStatus {
 /// file stays under the file-size cap; re-exported to keep the
 /// `crate::sessions::hub::HubEvent` path stable.
 pub use super::hub_event::HubEvent;
-pub use first_prompt::FirstPrompt;
 
 /// Everything under the parser lock: the authoritative screen, the output
 /// sequence number, and the dimensions the screen was sized to. Snapshot and
@@ -133,11 +127,6 @@ pub struct HubSession {
     pub pid: Option<i64>,
     state: Mutex<OutputState>,
     status: Mutex<SessionStatus>,
-    /// What happened to the spawn prompt: set once at the end of
-    /// [`SessionHub::spawn`] when `req.prompt` is present, read by
-    /// `session_open` for its `prompt_status`. Defaults to delivered —
-    /// a session opened without a prompt has nothing waiting.
-    first_prompt: Mutex<FirstPrompt>,
     compose: Mutex<ComposeState>,
     writer: Mutex<Box<dyn Write + Send>>,
     child: Mutex<Box<dyn portable_pty::Child + Send>>,
@@ -232,6 +221,138 @@ impl HubSession {
             .lock()
             .ok()
             .map(|mut out| snapshot_locked(&mut out))
+    }
+
+    /// Send raw bytes to the session's PTY stdin.
+    pub fn write_to_pty(&self, data: &[u8]) -> anyhow::Result<()> {
+        if let Ok(mut compose) = self.compose.lock() {
+            compose.observe(data);
+        }
+        if let Ok(mut w) = self.writer.lock() {
+            w.write_all(data)?;
+            w.flush()?;
+        }
+        Ok(())
+    }
+
+    /// Whether the child enabled bracketed-paste mode.
+    pub fn bracketed_paste_enabled(&self) -> bool {
+        self.state
+            .try_lock()
+            .map(|out| out.parser.screen().bracketed_paste())
+            .unwrap_or(false)
+    }
+
+    /// Deliver `text` as a SUBMITTED prompt through the shared paste path,
+    /// honoring the child's bracketed-paste mode and this CLI's submit spec.
+    pub fn prompt(&self, text: &str) -> anyhow::Result<()> {
+        let bracketed = self.bracketed_paste_enabled();
+        let spec = Cli::new(self.cli.as_str()).paste_submit_spec();
+        let mut writer = self
+            .writer
+            .lock()
+            .map_err(|_| anyhow::anyhow!("pty writer lock poisoned"))?;
+        write_submitted_prompt(&mut *writer, text, bracketed, spec)?;
+        Ok(())
+    }
+
+    /// Whether the user is composing a prompt: a dirty line, or any
+    /// keystroke in the last two seconds.
+    pub fn user_is_composing(&self) -> bool {
+        self.compose
+            .lock()
+            .map(|state| state.is_composing())
+            .unwrap_or(false)
+    }
+
+    /// Instant of the most recent keystroke seen on this session.
+    pub fn last_keystroke(&self) -> Option<std::time::Instant> {
+        self.compose
+            .lock()
+            .ok()
+            .and_then(|state| state.last_keystroke())
+    }
+
+    /// Deliver `text` only while the user is idle (else [`Delivery::Held`]);
+    /// explicit prompts stay on [`Self::prompt`].
+    pub fn prompt_if_idle(&self, text: &str) -> anyhow::Result<Delivery> {
+        let bracketed = self.bracketed_paste_enabled();
+        let spec = Cli::new(self.cli.as_str()).paste_submit_spec();
+        let mut writer = self
+            .writer
+            .lock()
+            .map_err(|_| anyhow::anyhow!("pty writer lock poisoned"))?;
+        if self.user_is_composing() {
+            return Ok(Delivery::Held);
+        }
+        write_submitted_prompt(&mut *writer, text, bracketed, spec)?;
+        Ok(Delivery::Delivered)
+    }
+
+    /// Resize the PTY and the parser through the same shrink-safe path the
+    /// TUI uses: rows that would fall off go to scrollback first, and both
+    /// steps run under one lock acquisition.
+    ///
+    /// Returns `true` when the size actually changed, so the caller tells
+    /// attached connections with a `resized` frame. The check, the PTY resize
+    /// and the parser resize all run under the parser lock, so two racing
+    /// resizes cannot both report (or both miss) the same change.
+    pub fn resize(&self, cols: u16, rows: u16) -> bool {
+        let cols = cols.max(1);
+        let rows = rows.max(1);
+        let Ok(mut out) = self.state.lock() else {
+            return false;
+        };
+        if out.cols == cols && out.rows == rows {
+            return false;
+        }
+        if let Ok(m) = self.master.lock() {
+            let _ = m.resize(PtySize {
+                rows,
+                cols,
+                pixel_width: 0,
+                pixel_height: 0,
+            });
+        }
+        let old_rows = out.rows;
+        preserve_rows_on_shrink(&mut out.parser, old_rows, rows);
+        out.parser.screen_mut().set_size(rows, cols);
+        out.cols = cols;
+        out.rows = rows;
+        true
+    }
+
+    pub fn status(&self) -> SessionStatus {
+        self.status
+            .lock()
+            .ok()
+            .map(|s| *s)
+            .unwrap_or(SessionStatus::Running)
+    }
+
+    /// The session's metadata row for `list` / `session_added` frames.
+    pub fn item(&self) -> SessionItem {
+        let (cols, rows, last_output_at) = self
+            .state
+            .lock()
+            .map(|out| (out.cols, out.rows, out.last_output_at))
+            .unwrap_or((DEFAULT_COLS, DEFAULT_ROWS, self.started_at));
+        let status = self.status();
+        SessionItem {
+            id: self.id.clone(),
+            name: self.name(),
+            kind: self.kind.as_str().to_string(),
+            cli: self.cli.clone(),
+            model: self.model.clone(),
+            workdir: self.workdir.clone(),
+            started_at: self.started_at.to_rfc3339(),
+            pid: self.pid,
+            cols,
+            rows,
+            last_output_at: last_output_at.to_rfc3339(),
+            status: status.as_str().to_string(),
+            exit_code: status.exit_code(),
+        }
     }
 
     /// Mark this session's database row finished, the way the TUI does when
@@ -337,10 +458,6 @@ struct HubInner {
     /// Set when the daemon's stop signal arrives: child exits from then on
     /// keep their rows resumable instead of finishing them.
     shutdown: Arc<HubShutdown>,
-    /// Last size per attached client of each session, and which side owns
-    /// it: while local TUIs own it the session is the smallest local
-    /// size, while a remote device owns it the session is that device's.
-    sizes: SizeTable,
 }
 
 impl SessionHub {
@@ -367,7 +484,6 @@ impl SessionHub {
                 #[cfg(test)]
                 command_override: std::sync::OnceLock::new(),
                 shutdown: Arc::new(HubShutdown::new()),
-                sizes: SizeTable::default(),
             }),
         }
     }
@@ -503,7 +619,6 @@ impl SessionHub {
                 rows: DEFAULT_ROWS,
             }),
             status: Mutex::new(SessionStatus::Running),
-            first_prompt: Mutex::new(FirstPrompt::Delivered),
             compose: Mutex::new(ComposeState::new()),
             writer: Mutex::new(writer),
             child: Mutex::new(child),
@@ -512,7 +627,7 @@ impl SessionHub {
         });
 
         if let Ok(mut map) = self.inner.sessions.lock() {
-            map.insert(id, Arc::clone(&session));
+            map.insert(id.clone(), Arc::clone(&session));
         }
         child::insert_db_row(
             &self.inner.db,
@@ -535,95 +650,24 @@ impl SessionHub {
         self.emit(HubEvent::SessionAdded(Box::new(session.item())));
 
         if let Some(prompt) = req.prompt.as_deref() {
-            let status = self.deliver_first_prompt(&session, prompt);
-            session.set_first_prompt(status);
+            if let Err(e) = session.prompt(prompt) {
+                tracing::warn!("Hub session '{id}' spawned but its prompt was not delivered: {e}");
+            }
         }
         Ok(session)
     }
 
-    /// Record one client's size and make its side active — a local TUI's
-    /// `resize` (or input, or attach) hands the session to the local side,
-    /// an owner device's `resize` hands it to that device — then resize
-    /// the session to the recomputed target and, when it really changed,
-    /// tell every attached connection (`resized`). The one resize path
-    /// for the local socket and the remote bridge alike. `key`
-    /// identifies the client (socket id for a TUI, device key for a
-    /// remote); `is_local` tells which side it sizes for. Returns whether
-    /// the session's size changed.
-    pub fn resize_session(
-        &self,
-        session: &HubSession,
-        key: &str,
-        is_local: bool,
-        cols: u16,
-        rows: u16,
-    ) -> bool {
-        let target = self
-            .inner
-            .sizes
-            .upsert(&session.id, key, is_local, cols.max(1), rows.max(1));
-        self.apply_size(session, target)
-    }
-
-    /// A local attach hands the session to the local side without changing
-    /// any entry (the TUI's `resize` right after attach records its size);
-    /// the session moves to the local minimum when that differs.
-    pub(crate) fn note_local_attach(&self, session: &HubSession) {
-        let target = self.inner.sizes.mark_local_active(&session.id);
-        self.apply_size(session, target);
-    }
-
-    /// A local keystroke hands the session to the local side, the way a
-    /// TUI resize does; the session moves to the local minimum when that
-    /// differs.
-    pub(crate) fn note_local_input(&self, session: &HubSession) {
-        let target = self.inner.sizes.mark_local_active(&session.id);
-        self.apply_size(session, target);
-    }
-
-    /// Drop one client's entry for one session (a detach): the session
-    /// moves to the recomputed target when that differs.
-    pub(crate) fn remove_client_from_session(&self, session: &HubSession, key: &str) {
-        let target = self.inner.sizes.remove_from_session(&session.id, key);
-        self.apply_size(session, target);
-    }
-
-    /// Drop one client everywhere it appears (its socket or device went
-    /// away): every touched session moves to its recomputed target when
-    /// that differs. A disconnected remote that owned a session hands it
-    /// back to the local side this way.
-    pub fn remove_client(&self, key: &str) {
-        for (id, target) in self.inner.sizes.remove_client(key) {
-            if let Some(session) = self.get(&id) {
-                self.apply_size(&session, target);
-            }
-        }
-    }
-
-    /// The active remote device lets go of one session (or vanishes): the
-    /// local side becomes active and the session moves to the local
-    /// minimum, or keeps its last size when no local entry exists.
-    pub fn release_remote(&self, session_id: &str, key: &str) {
-        let target = self.inner.sizes.release_remote(session_id, key);
-        if let Some(session) = self.get(session_id) {
-            self.apply_size(&session, target);
-        }
-    }
-
-    /// Move `session` to `target` through the shrink-safe resize path and
-    /// announce it when it really changed. `None` keeps the last size.
-    /// Returns whether the session's size changed.
-    fn apply_size(&self, session: &HubSession, target: Option<(u16, u16)>) -> bool {
-        let Some((cols, rows)) = target else {
-            return false;
-        };
+    /// Resize `session` and, when its size really changed, tell every
+    /// connection attached to it (`resized`). The one resize path for the
+    /// local socket and the remote bridge alike.
+    pub fn resize_session(&self, session: &HubSession, cols: u16, rows: u16) -> bool {
         if !session.resize(cols, rows) {
             return false;
         }
         self.emit(HubEvent::Resized {
             id: session.id.clone(),
-            cols,
-            rows,
+            cols: cols.max(1),
+            rows: rows.max(1),
         });
         true
     }
@@ -684,7 +728,6 @@ impl SessionHub {
         if let Ok(mut sessions) = self.inner.sessions.lock() {
             sessions.remove(session.id.as_str());
         }
-        self.inner.sizes.drop_session(&session.id);
         drop(status);
         self.emit(HubEvent::Exited {
             id: session.id.clone(),
@@ -700,7 +743,6 @@ impl SessionHub {
     /// `None` when there is no such session.
     pub fn kill(&self, id: &str) -> Option<i32> {
         let session = self.inner.sessions.lock().ok()?.remove(id);
-        self.inner.sizes.drop_session(id);
         let Some(session) = session else {
             // Already finished naturally (e.g. the reader thread won the
             // race): still treat this as an explicit close and drop any

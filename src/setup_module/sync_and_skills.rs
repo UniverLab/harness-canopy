@@ -88,118 +88,17 @@ pub(crate) fn run_essential_skills_step(
 
     match crate::skills_module::cleanup::GithubCatalogSource::new() {
         Ok(source) => {
-            let lines = crate::skills_module::cleanup::run_skills_cleanup(
+            for line in crate::skills_module::cleanup::run_skills_cleanup(
                 home,
                 &owned,
                 force_skills,
                 &source,
-            );
-            log_skills_cleanup_lines(&lines);
+            ) {
+                println!("{line}");
+            }
         }
         Err(error) => tracing::warn!("Skills cleanup skipped: {error}"),
     }
 
     "\x1b[32m✓\x1b[0m Skills: legacy copies cleaned".to_string()
-}
-
-/// Send cleanup lines to the log. Setup never prints these on the terminal:
-/// they are diagnostics for canopy's log, not setup output.
-fn log_skills_cleanup_lines(lines: &[String]) {
-    for line in lines {
-        tracing::info!("Skills cleanup: {line}");
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use std::sync::{Arc, Mutex};
-
-    /// Minimal subscriber that records event messages for assertions.
-    struct CapturedEvents(Arc<Mutex<Vec<String>>>);
-
-    struct MessageVisitor(Option<String>);
-
-    impl tracing::field::Visit for MessageVisitor {
-        fn record_debug(&mut self, _field: &tracing::field::Field, value: &dyn std::fmt::Debug) {
-            self.0 = Some(format!("{value:?}"));
-        }
-    }
-
-    impl tracing::Subscriber for CapturedEvents {
-        fn enabled(&self, _meta: &tracing::Metadata<'_>) -> bool {
-            true
-        }
-
-        fn new_span(&self, _span: &tracing::span::Attributes<'_>) -> tracing::span::Id {
-            tracing::span::Id::from_u64(1)
-        }
-
-        fn record(&self, _span: &tracing::span::Id, _values: &tracing::span::Record<'_>) {}
-
-        fn record_follows_from(&self, _span: &tracing::span::Id, _follows: &tracing::span::Id) {}
-
-        fn event(&self, event: &tracing::Event<'_>) {
-            let mut visitor = MessageVisitor(None);
-            event.record(&mut visitor);
-            if let Some(message) = visitor.0 {
-                self.0.lock().expect("capture lock").push(message);
-            }
-        }
-
-        fn enter(&self, _span: &tracing::span::Id) {}
-
-        fn exit(&self, _span: &tracing::span::Id) {}
-    }
-
-    fn sample_cleanup_lines() -> Vec<String> {
-        vec![
-            "skills cleanup: removed 0 symlinks".to_string(),
-            "skills cleanup: removed 0 old store skills".to_string(),
-        ]
-    }
-
-    #[test]
-    fn skills_cleanup_lines_reach_the_log() {
-        let captured: Arc<Mutex<Vec<String>>> = Arc::new(Mutex::new(Vec::new()));
-        let subscriber = CapturedEvents(Arc::clone(&captured));
-        let _guard = tracing::dispatcher::set_default(&tracing::Dispatch::new(subscriber));
-        log_skills_cleanup_lines(&sample_cleanup_lines());
-        let captured = captured.lock().expect("capture lock");
-        assert_eq!(captured.len(), 2, "each line logs once: {captured:?}");
-        assert!(
-            captured.iter().all(|line| line.contains("skills cleanup")),
-            "log keeps the lines: {captured:?}"
-        );
-    }
-
-    #[cfg(unix)]
-    #[test]
-    fn skills_cleanup_prints_nothing_on_stdout() {
-        use std::os::unix::io::{AsRawFd, FromRawFd};
-
-        let mut pipe_fds = [0i32; 2];
-        assert_eq!(unsafe { libc::pipe(pipe_fds.as_mut_ptr()) }, 0);
-        let stdout_fd = std::io::stdout().as_raw_fd();
-        let saved_stdout = unsafe { libc::dup(stdout_fd) };
-        assert!(saved_stdout >= 0, "dup failed");
-        std::io::Write::flush(&mut std::io::stdout()).unwrap();
-        assert_eq!(unsafe { libc::dup2(pipe_fds[1], stdout_fd) }, stdout_fd);
-        unsafe { libc::close(pipe_fds[1]) };
-
-        log_skills_cleanup_lines(&sample_cleanup_lines());
-
-        std::io::Write::flush(&mut std::io::stdout()).unwrap();
-        unsafe { libc::dup2(saved_stdout, stdout_fd) };
-        unsafe { libc::close(saved_stdout) };
-
-        let mut output = String::new();
-        let mut reader = unsafe { std::fs::File::from_raw_fd(pipe_fds[0]) };
-        use std::io::Read as _;
-        let _ = reader.read_to_string(&mut output);
-        assert!(
-            output.is_empty(),
-            "cleanup must not print on the terminal: {output:?}"
-        );
-    }
 }

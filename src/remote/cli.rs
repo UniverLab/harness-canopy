@@ -82,17 +82,6 @@ pub enum RemoteAction {
         /// Invite code (`CNR-…`) or GitHub login.
         target: String,
     },
-    /// Forward a loopback port to the paired phone's tunnel.
-    Forward {
-        /// Loopback port to forward (1024..=65535, must listen now).
-        port: Option<u16>,
-        /// List the tunnel forward rules (forwards live per session).
-        #[arg(long)]
-        list: bool,
-        /// Close one forwarded port.
-        #[arg(long)]
-        close: Option<u16>,
-    },
 }
 
 /// Handle one `canopy remote` subcommand.
@@ -110,89 +99,7 @@ pub async fn handle_remote_action(action: RemoteAction) -> Result<()> {
         RemoteAction::Invite { login, days } => handle_invite(&login, days).await,
         RemoteAction::Invites { json } => handle_invites(json),
         RemoteAction::Uninvite { target } => handle_uninvite(&target),
-        RemoteAction::Forward { port, list, close } => handle_forward(port, list, close),
     }
-}
-
-/// `canopy remote forward`: the CLI entry point into the tunnel forward
-/// list. The daemon keeps host-wide CLI forwards in memory only (opened
-/// here, never persisted); every live bridge lists them alongside its
-/// per-session `tunnel_open` table, so a port enters a forward list only
-/// through `tunnel_open` or this command, never implicitly. This process
-/// holds no forwards itself: each subcommand POSTs to the daemon's
-/// `/admin/remote` tunnel actions, which apply the same allow rules the
-/// bridge uses.
-fn handle_forward(port: Option<u16>, list: bool, close: Option<u16>) -> Result<()> {
-    if list {
-        let body = admin_post(&tunnel_list_body())?;
-        let listed = parse_tunnel_list(&body);
-        if listed.is_empty() {
-            println!("tunnel forwards live on the daemon (in memory only);");
-            println!("open one from the phone with tunnel_open, or forward one here first.");
-        } else {
-            for listed_port in listed {
-                println!("forward 127.0.0.1:{listed_port} (loopback)");
-            }
-        }
-        return Ok(());
-    }
-    if let Some(port) = close {
-        let body = admin_post(&tunnel_close_body(port))?;
-        let closed = body
-            .get("closed")
-            .and_then(|closed| closed.as_bool())
-            .unwrap_or(false);
-        if closed {
-            println!("tunnel_closed {port}");
-        } else {
-            println!(
-                "tunnel_closed {port} (no live forward; session forwards end with their channel)"
-            );
-        }
-        return Ok(());
-    }
-    let Some(port) = port else {
-        bail!("usage: canopy remote forward <port> | --list | --close <port>");
-    };
-    let body = admin_post(&tunnel_forward_body(port))?;
-    let forwarded = body
-        .get("forwarded")
-        .and_then(|forwarded| forwarded.as_u64())
-        .unwrap_or(u64::from(port));
-    println!("forward 127.0.0.1:{forwarded} entered the forward list (listening now);");
-    println!("open it from the phone with tunnel_open to view it there.");
-    Ok(())
-}
-
-/// The `/admin/remote` body for `tunnel_list` (read-only, no confirm).
-fn tunnel_list_body() -> serde_json::Value {
-    serde_json::json!({ "action": "tunnel_list" })
-}
-
-/// The `/admin/remote` body for `tunnel_forward` (privileged: confirm).
-fn tunnel_forward_body(port: u16) -> serde_json::Value {
-    serde_json::json!({ "action": "tunnel_forward", "port": port, "confirm": true })
-}
-
-/// The `/admin/remote` body for `tunnel_close` (privileged: confirm).
-fn tunnel_close_body(port: u16) -> serde_json::Value {
-    serde_json::json!({ "action": "tunnel_close", "port": port, "confirm": true })
-}
-
-/// The sorted forward list from a `tunnel_list` answer body.
-fn parse_tunnel_list(body: &serde_json::Value) -> Vec<u16> {
-    let mut ports: Vec<u16> = body
-        .get("forwards")
-        .and_then(|forwards| forwards.as_array())
-        .map(|forwards| {
-            forwards
-                .iter()
-                .filter_map(|port| port.as_u64().and_then(|port| u16::try_from(port).ok()))
-                .collect()
-        })
-        .unwrap_or_default();
-    ports.sort_unstable();
-    ports
 }
 
 async fn handle_login() -> Result<()> {
@@ -685,46 +592,6 @@ mod tests {
             .to_string()
             .contains("--yes"));
         assert!(confirm_privileged_on(true, "switch remote on", false).is_ok());
-    }
-
-    #[test]
-    fn tunnel_bodies_carry_the_daemon_action_and_confirm() {
-        assert_eq!(
-            tunnel_list_body(),
-            serde_json::json!({ "action": "tunnel_list" })
-        );
-        assert_eq!(
-            tunnel_forward_body(18081),
-            serde_json::json!({ "action": "tunnel_forward", "port": 18081, "confirm": true })
-        );
-        assert_eq!(
-            tunnel_close_body(18081),
-            serde_json::json!({ "action": "tunnel_close", "port": 18081, "confirm": true })
-        );
-    }
-
-    #[test]
-    fn tunnel_list_parses_the_daemon_answer_sorted() {
-        let body = serde_json::json!({ "forwards": [18082, 18081] });
-        assert_eq!(parse_tunnel_list(&body), vec![18081, 18082]);
-        assert!(parse_tunnel_list(&serde_json::json!({})).is_empty());
-    }
-
-    #[test]
-    fn tunnel_forward_posts_its_body_to_the_daemon() {
-        let fake = crate::remote::admin_client::test_support::spawn_fake_admin(
-            200,
-            r#"{"forwarded":18081}"#,
-        );
-        let body = tunnel_forward_body(18081);
-        let answered = crate::remote::admin_client::admin_remote_post(&fake.port, &body)
-            .expect("the fake daemon answers 200");
-        assert_eq!(answered, serde_json::json!({ "forwarded": 18081 }));
-        let requests = fake.recorded();
-        assert_eq!(requests.len(), 1, "{requests:?}");
-        let sent: serde_json::Value =
-            serde_json::from_str(&requests[0].body).expect("the body is JSON");
-        assert_eq!(sent, body);
     }
 
     #[test]

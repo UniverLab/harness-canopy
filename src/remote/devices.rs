@@ -84,15 +84,8 @@ impl RemoteDevices {
         self.db.touch_remote_device(id, &now_rfc3339())
     }
 
-    /// Delete a device, and its push subscription with it: a revoked
-    /// device must never be notified again. Returns whether a device
-    /// row was removed.
+    /// Delete a device. Returns whether a row was removed.
     pub fn revoke(&self, id: &str) -> Result<bool> {
-        // The subscription delete cannot fail independently of the
-        // device delete in a way the caller could act on (both are
-        // single-row deletes on the same handle), so a failure here
-        // surfaces before the device row goes away.
-        self.db.delete_push_subscription(id)?;
         self.db.delete_remote_device(id)
     }
 
@@ -117,36 +110,6 @@ mod tests {
         assert_eq!(device_id(der), expected);
         assert_eq!(device_id(der).len(), 16);
         assert!(device_id(der).chars().all(|c| c.is_ascii_hexdigit()));
-    }
-
-    #[test]
-    fn revoking_a_device_deletes_its_push_subscription() {
-        use crate::db::push_subscriptions::PushSubscription;
-        let dir = tempfile::tempdir().expect("tempdir");
-        let db = Database::new(&dir.path().join("test.db")).expect("database");
-        let devices = RemoteDevices::new(db);
-        let spki = b"device spki bytes".to_vec();
-        let device = devices
-            .pair(spki, "laptop", "octocat", "2026-01-01T00:00:00Z")
-            .expect("pair");
-        devices
-            .db
-            .upsert_push_subscription(&PushSubscription {
-                device_id: device.id.clone(),
-                endpoint: "https://fcm.googleapis.com/x".to_string(),
-                p256dh: vec![0x04; 65],
-                auth: vec![0x07; 16],
-            })
-            .expect("subscribe");
-        assert!(devices.revoke(&device.id).expect("revoke"));
-        assert!(
-            devices
-                .db
-                .get_push_subscription(&device.id)
-                .expect("get")
-                .is_none(),
-            "revoking the device must delete its subscription"
-        );
     }
 
     #[test]

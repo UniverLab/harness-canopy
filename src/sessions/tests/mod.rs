@@ -19,7 +19,6 @@ mod scheduled;
 mod shelf;
 mod shelf_upload;
 mod shutdown;
-mod size_resolution;
 mod snapshot;
 mod spawn_yolo;
 mod user_instruction_file;

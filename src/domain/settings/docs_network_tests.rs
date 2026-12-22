@@ -109,8 +109,8 @@ fn off_cells_match_one_of_the_three_forms() {
     // The spec inventory at the time of writing.
     assert_eq!(
         rows.len(),
-        17,
-        "network table must list the 17 inventory rows"
+        16,
+        "network table must list the 16 inventory rows"
     );
     for row in &rows {
         let cell = row[off].trim();
