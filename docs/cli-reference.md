@@ -1200,7 +1200,7 @@ it came from. **Apply** says when a change takes effect: `applied` (at once),
 | `spec_review.crew_override.infra_retry_limit` | 0 | 0–10 | next run | Infra retry budget override for the spec review crew; 0 keeps each member's own budget |
 | `spec_review.crew_override.infra_crash_max_seconds` | 0 | 0–600 | next run | Infra crash window override in seconds for the spec review crew; 0 keeps each member's own window |
 | `spec_review.crew_override.infra_backoff_seconds` | 0 | 0–600 | next run | Infra backoff override in seconds for the spec review crew; 0 keeps each member's own backoff |
-| `internal_model.default.harness` | empty | — | next run | Shared harness every internal agent (`adversarial_reviewer`, `help`, `intelligence_pruner`) runs on unless its override names another; empty falls back to the legacy keys |
+| `internal_model.default.harness` | empty | — | next run | Shared harness every internal agent (`adversarial_reviewer`, `help`, `intelligence_pruner`) runs on unless its override names another; empty leaves `help`/`intelligence_pruner` inactive while the reviewer falls back to the legacy `[spec_review]` keys |
 | `internal_model.default.model` | empty | — | next run | Shared model every internal agent runs with; empty takes the platform-wide roster entry |
 | `internal_model.default.crew` | empty | — | next run | Shared crew every internal agent runs on; takes precedence over the harness |
 | `internal_model.default.timeout_secs` | 60 | 1–600 s | next run | Seconds a shared internal-model run may take; per-role `[internal_model.overrides.<role>]` timeouts win over it |
@@ -1301,6 +1301,39 @@ set via `graph_edit` `create`/`update`; `graph` `get`/`list` report
 `canopy graph info` prints `Spec review: <mode> (effective: on|off)` for a
 non-`inherit` graph. The `CANOPY_SPEC_REVIEW_ENABLED` environment variable
 overrides the global `spec_review.enabled` switch.
+
+The shared `[internal_model]` section sets one default target for the
+internal agents (`adversarial_reviewer`, `help`, `intelligence_pruner`),
+with per-role partial overrides. Only the `internal_model.default.*`
+keys are registry settings (`config set`/`list`); overrides are edited
+by hand in `config.toml`:
+
+```toml
+[internal_model.default]
+harness = "claude"
+model = ""
+crew = ""
+timeout_secs = 60
+
+[internal_model.overrides.help]
+timeout_secs = 20
+enabled = false
+```
+
+Each `[internal_model.overrides.<role>]` table holds the same keys plus
+`enabled` (`harness`, `model`, `crew`, `timeout_secs`, `enabled`); an
+override field wins over the default, and `enabled = false` disables an
+inherited default. A role runs only while enabled with a harness or a
+crew: with neither set, `help` and `intelligence_pruner` stay inactive,
+while `adversarial_reviewer` resolves through the legacy `[spec_review]`
+keys exactly as before. An unset timeout resolves to 20 s for `help`
+and 120 s for `intelligence_pruner`; for the reviewer the
+override-then-default timeout wins, then `spec_review.timeout_seconds`,
+then 60 s. A timeout of zero
+or above 600 s, and an override role other than the three supported
+names, are refused with the offending key named — on `config set`
+nothing is written, and a hand-edited fault keeps the last valid config
+live while it is reported.
 
 ## Spec queues
 
