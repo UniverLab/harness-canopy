@@ -2,6 +2,7 @@
 //! peer's grant. Split from `bridge.rs` for the file-size gate.
 
 use crate::sessions::catalog::handle_schedule_frame;
+use crate::sessions::outbound::SHELF_BUDGET;
 use crate::sessions::protocol::{
     error_frame, file_frame, shelf_frame, shelf_missing_frame, ClientFrame, ERR_BUSY,
     ERR_FORBIDDEN, ERR_INTERNAL, ERR_NOT_FOUND,
@@ -117,14 +118,17 @@ impl RemoteBridge {
             let total = bytes.len().div_ceil(CHUNK_BYTES);
             for (index, chunk) in bytes.chunks(CHUNK_BYTES).enumerate() {
                 let last = index + 1 == total;
+                // Terminal output never waits, so it always jumps ahead of
+                // the parts still to come: park here while the backlog is
+                // over budget instead of queueing the whole file first.
+                while out.pending() >= SHELF_BUDGET {
+                    out.wait_for_budget(SHELF_BUDGET).await;
+                }
                 if out
                     .send(file_frame(&req, &file_id, index as u32, chunk, last))
                     .is_err()
                 {
                     return;
-                }
-                if !last {
-                    tokio::time::sleep(std::time::Duration::from_millis(1)).await;
                 }
             }
         });

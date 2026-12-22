@@ -2,7 +2,7 @@
 //! control-frame survival, all in-process (no daemon, no transport).
 
 use super::{terminal_spawn, test_db, test_hub, KillGuard};
-use crate::sessions::outbound::{self, PushOut, SessionCoal, MAX_BYTES};
+use crate::sessions::outbound::{self, PushOut, SessionCoal, MAX_BYTES, SHELF_BUDGET};
 use crate::sessions::protocol::{error_frame, hello_frame, ok_frame, snapshot_frame, ERR_INTERNAL};
 use crate::sessions::ws::{flush_coal, forward_recv};
 
@@ -395,6 +395,71 @@ fn dropped_output_resumes_once_the_gauge_falls() {
         PushOut::Buffered,
         "after the resync no further snapshot is requested while draining"
     );
+}
+
+/// A shelf-download waiter parks while the queue holds its budget and wakes
+/// on a single drain: backpressure without polling.
+#[tokio::test]
+async fn a_budget_waiter_parks_at_cap_and_wakes_on_one_recv() {
+    let (tx, mut rx) = outbound::channel();
+    assert!(tx.push_control("x".repeat(SHELF_BUDGET)));
+    assert!(tx.pending() >= SHELF_BUDGET);
+    let waiter = tokio::spawn({
+        let tx = tx.clone();
+        async move { tx.wait_for_budget(SHELF_BUDGET).await }
+    });
+    tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+    assert!(!waiter.is_finished(), "the waiter parks while over budget");
+    rx.recv().await.expect("one queued frame");
+    tokio::time::timeout(std::time::Duration::from_secs(5), waiter)
+        .await
+        .expect("the waiter wakes after one drain")
+        .expect("waiter panicked");
+    // Under budget the wait is a no-op.
+    tokio::time::timeout(
+        std::time::Duration::from_secs(5),
+        tx.wait_for_budget(SHELF_BUDGET),
+    )
+    .await
+    .expect("no wait under budget");
+    // A closed connection never parks, even over budget.
+    let (closed_tx, closed_rx) = outbound::channel();
+    assert!(closed_tx.push_control("y".repeat(SHELF_BUDGET)));
+    drop(closed_rx);
+    tokio::time::timeout(
+        std::time::Duration::from_secs(5),
+        closed_tx.wait_for_budget(SHELF_BUDGET),
+    )
+    .await
+    .expect("a closed connection never parks");
+}
+
+/// A falling transport gauge wakes the waiter too: that is the 250 ms
+/// refresh path, for links whose receiver never drains in-process.
+#[tokio::test]
+async fn a_falling_transport_gauge_wakes_the_waiter() {
+    let (tx, _rx) = outbound::channel();
+    assert!(tx.push_control("q".repeat(SHELF_BUDGET - 1024)));
+    tx.set_transport_backlog(2048);
+    assert!(tx.pending() >= SHELF_BUDGET);
+    let waiter = tokio::spawn({
+        let tx = tx.clone();
+        async move { tx.wait_for_budget(SHELF_BUDGET).await }
+    });
+    tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+    assert!(!waiter.is_finished(), "the gauge holds the waiter parked");
+    // A rising gauge wakes nobody: the budget only grew.
+    tx.set_transport_backlog(4096);
+    tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+    assert!(
+        !waiter.is_finished(),
+        "a rising gauge must not wake the waiter"
+    );
+    tx.set_transport_backlog(0);
+    tokio::time::timeout(std::time::Duration::from_secs(5), waiter)
+        .await
+        .expect("the falling gauge wakes the waiter")
+        .expect("waiter panicked");
 }
 
 /// Output dropped while a snapshot drains leaves a hole the client can never

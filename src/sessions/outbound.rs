@@ -21,10 +21,17 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
-use tokio::sync::mpsc;
+use tokio::sync::{mpsc, Notify};
 
 /// Per-connection byte budget for queued outbound frames.
 pub const MAX_BYTES: usize = 512 * 1024;
+/// Shelf-download budget: a `shelf_get` task queues its next `file` part
+/// only while fewer than this many bytes are waiting to leave (queued
+/// frames plus the transport's own backlog). Terminal output never waits,
+/// so it is always sent ahead of pending file parts; 128 KiB sits far
+/// below [`MAX_BYTES`], so a download alone never trips the snapshot
+/// fallback.
+pub const SHELF_BUDGET: usize = 128 * 1024;
 /// Remote coalescing window: output following a sent frame is buffered and
 /// sent this long after that frame.
 pub const COALESCE_MS: u64 = 25;
@@ -67,6 +74,8 @@ pub struct ConnTx {
     /// When the writer last drained a frame, or when the queue last filled
     /// from empty: the anchor for "how far behind is this consumer".
     progress: Arc<Mutex<Instant>>,
+    /// Wakes [`Self::wait_for_budget`] when the backlog drains.
+    drain: Arc<Notify>,
 }
 
 /// Receiver half: what the connection's writer drains.
@@ -74,6 +83,8 @@ pub struct ConnRx {
     rx: mpsc::UnboundedReceiver<String>,
     pending: Arc<AtomicUsize>,
     progress: Arc<Mutex<Instant>>,
+    /// Wakes the sender's budget waiters after every drain.
+    drain: Arc<Notify>,
 }
 
 /// Create one connection's queue; the budget is shared by both halves.
@@ -82,17 +93,20 @@ pub fn channel() -> (ConnTx, ConnRx) {
     let pending = Arc::new(AtomicUsize::new(0));
     let transport = Arc::new(AtomicUsize::new(0));
     let progress = Arc::new(Mutex::new(Instant::now()));
+    let drain = Arc::new(Notify::new());
     (
         ConnTx {
             tx,
             pending: Arc::clone(&pending),
             transport,
             progress: Arc::clone(&progress),
+            drain: Arc::clone(&drain),
         },
         ConnRx {
             rx,
             pending,
             progress,
+            drain,
         },
     )
 }
@@ -158,19 +172,42 @@ impl ConnTx {
 
     /// Record the transport's own backlog (`buffered_amount()`), so the byte
     /// budget covers the SCTP queue the writer has already handed off.
+    /// A falling gauge wakes [`Self::wait_for_budget`]: that 250 ms refresh
+    /// is what unparks a download when the receiver itself never drains.
     pub fn set_transport_backlog(&self, bytes: usize) {
-        self.transport.store(bytes, Ordering::Relaxed);
+        if self.transport.swap(bytes, Ordering::Relaxed) > bytes {
+            self.drain.notify_one();
+        }
+    }
+
+    /// Wait until fewer than `cap` bytes are waiting to leave, or the
+    /// connection is gone. A stalled consumer parks the waiter instead of
+    /// queueing a whole transfer ahead of terminal output; every drain and
+    /// every falling backlog wakes it, so a fast link runs at full speed.
+    pub async fn wait_for_budget(&self, cap: usize) {
+        loop {
+            if self.pending() < cap || self.is_closed() {
+                return;
+            }
+            tokio::select! {
+                () = self.drain.notified() => {}
+                () = self.tx.closed() => return,
+            }
+        }
     }
 }
 
 impl ConnRx {
-    /// Next frame, decrementing the queued-byte budget as it leaves.
+    /// Next frame, decrementing the queued-byte budget as it leaves. The
+    /// drain wakes [`ConnTx::wait_for_budget`], so a parked download
+    /// resumes the moment the backlog falls.
     pub async fn recv(&mut self) -> Option<String> {
         let frame = self.rx.recv().await?;
         if let Ok(mut at) = self.progress.lock() {
             *at = Instant::now();
         }
         self.pending.fetch_sub(frame.len(), Ordering::Relaxed);
+        self.drain.notify_one();
         Some(frame)
     }
 
@@ -182,6 +219,7 @@ impl ConnRx {
             *at = Instant::now();
         }
         self.pending.fetch_sub(frame.len(), Ordering::Relaxed);
+        self.drain.notify_one();
         Ok(frame)
     }
 }

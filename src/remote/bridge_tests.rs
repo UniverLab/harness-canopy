@@ -14,8 +14,10 @@ use crate::remote::metrics::{
 };
 use crate::remote::trust::Grant;
 use crate::sessions::hub::HubVt;
-use crate::sessions::outbound::{self, ConnRx, PushOut, SessionCoal};
-use crate::sessions::protocol::{parse_client_frame, ClientFrame, ERR_FORBIDDEN, ERR_NOT_FOUND};
+use crate::sessions::outbound::{self, ConnRx, PushOut, SessionCoal, SHELF_BUDGET};
+use crate::sessions::protocol::{
+    out_frame, parse_client_frame, ClientFrame, ERR_FORBIDDEN, ERR_NOT_FOUND,
+};
 use crate::sessions::ws::SessionsState;
 use crate::sessions::VT_SCROLLBACK_LINES;
 use crate::sessions::{HubEvent, HubSession, SessionHub, SessionKind, SpawnRequest};
@@ -857,6 +859,105 @@ async fn drain_drop_resyncs_client() {
         "the resynced client ends with the hub's screen, not a hole"
     );
     let _ = hub.kill(&session.id);
+}
+
+/// A download on a slow link neither drops terminal output nor forces a
+/// snapshot by itself: file parts park at the shelf budget, an `out` frame
+/// injected mid-download jumps ahead of the later parts, and the bytes
+/// reassemble.
+#[tokio::test]
+async fn slow_consumer_terminal_jumps_ahead_of_download() {
+    let (state, _dir) = test_state();
+    // Four times the shelf budget, so the transfer must park mid-file.
+    let bytes: Vec<u8> = (0..4 * SHELF_BUDGET)
+        .map(|index| (index % 251) as u8)
+        .collect();
+    let scratch = tempfile::tempdir().expect("scratch");
+    let path = scratch.path().join("big.bin");
+    std::fs::write(&path, &bytes).expect("write source");
+    let item = state
+        .shelf
+        .insert(&path, None, None, "host")
+        .expect("shelf insert");
+
+    let mut bridge = RemoteBridge::with_grant(Arc::clone(&state), Grant::All, true);
+    bridge.set_owner(true);
+    let (out, mut rx) = outbound::channel();
+    bridge.handle_shelf_get("g1".to_string(), item.file_id.clone(), &out);
+
+    // The receiver stalls: the transfer fills the budget, then parks instead
+    // of queueing the whole file ahead of terminal output.
+    tokio::time::timeout(Duration::from_secs(5), async {
+        while out.pending() < SHELF_BUDGET {
+            tokio::task::yield_now().await;
+        }
+    })
+    .await
+    .expect("the download fills the budget while stalled");
+    tokio::time::sleep(Duration::from_millis(100)).await;
+    assert!(
+        out.pending() <= SHELF_BUDGET + MAX_FRAME_BYTES,
+        "parts park at the budget plus one part, not the whole file: {}",
+        out.pending()
+    );
+
+    // Terminal output arrives mid-download and queues at once: the file task
+    // waits, the forwarder never does.
+    out.send(out_frame("term", 1, b"live terminal"))
+        .expect("terminal output queues during a download");
+
+    // A slow consumer drains one frame at a time; the transfer resumes as
+    // the backlog falls.
+    let mut order: Vec<&str> = Vec::new();
+    let mut parts: Vec<(u32, Vec<u8>)> = Vec::new();
+    let mut saw_terminal = false;
+    let mut saw_last = false;
+    while !(saw_terminal && saw_last) {
+        let frame = tokio::time::timeout(Duration::from_secs(5), rx.recv())
+            .await
+            .expect("a frame arrives while draining")
+            .expect("channel open");
+        let value = json(&frame);
+        match value["t"].as_str() {
+            Some("file") => {
+                assert_eq!(value["req"], "g1");
+                assert_eq!(value["file_id"], item.file_id.as_str());
+                if value["last"].as_bool().expect("last flag") {
+                    saw_last = true;
+                }
+                parts.push((
+                    value["part"].as_u64().expect("part index") as u32,
+                    data(&value),
+                ));
+                order.push("file");
+            }
+            Some("out") => {
+                assert_eq!(data(&value), b"live terminal");
+                saw_terminal = true;
+                order.push("out");
+            }
+            other => panic!("a download sends file parts, never {other:?}"),
+        }
+    }
+    let term_pos = order
+        .iter()
+        .position(|kind| *kind == "out")
+        .expect("terminal frame");
+    assert!(
+        term_pos > 0,
+        "earlier file parts queued before the injection"
+    );
+    assert!(
+        term_pos < order.len() - 1,
+        "later file parts queued after the terminal frame"
+    );
+    parts.sort_by_key(|(part, _)| *part);
+    for (index, (part, _)) in parts.iter().enumerate() {
+        assert_eq!(*part, index as u32, "parts arrive in order with no gaps");
+    }
+    let reassembled: Vec<u8> = parts.into_iter().flat_map(|(_, chunk)| chunk).collect();
+    assert_eq!(reassembled, bytes, "parts reassemble byte-for-byte");
+    bridge.abort();
 }
 
 async fn recv_released(events: &mut tokio::sync::broadcast::Receiver<HubEvent>, id: &str) {
