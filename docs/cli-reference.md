@@ -641,12 +641,17 @@ invite redemption is verified by signature on every offer — ECDSA P-256
 over SHA-256, the same crypto as the device path — and the relay cannot
 impersonate it: a missing, malformed or invalid signature refuses the
 offer as `bad_signature`, and an offer timestamp more than 120 seconds
-off refuses as `stale`. Registration binds the key only when the redeeming
+off refuses as `stale`. This signature check is skipped only for a
+redeeming offer that carries a valid binding proof for a fresh live
+invite (see below), which replaces the stored key — so a guest joining
+from a new browser needs one fresh invite from the owner, not a
+remove-and-re-trust. Registration binds the key only when the redeeming
 offer proves it holds the invite's binding secret (a MAC the relay cannot
 forge, since the secret never reaches the relay) plus a signature proving
 possession of the matching private key; a public key without a valid
-binding MAC binds nothing, and the host stores the key only then. The key
-is never overwritten afterwards. Forgetting the login (from the
+binding MAC binds nothing, and the host stores the key only then. The
+replaced browser's key, and any unknown key without a fresh invite, stay
+refused as `bad_signature`. Forgetting the login (from the
 Remote tab) deletes the trust row and the key with it, so re-trusting a
 login starts keyless again.
 
@@ -675,7 +680,9 @@ Worked example: secret `ABCDABCDABCDABCDABCDABCDAB`, host
 MACs to `+oZj1BxazuIcAEQ5iXFlw5dGbAmxpbkGYfzrIrNxTZo=`. The host test
 asserts this byte for byte, so the guest page can reproduce it exactly.
 A `pubkey` without a valid `bind` binds nothing: the offer is refused as
-`bad_signature` and burns no invite.
+`bad_signature` and burns no invite. A `pubkey` with a valid `bind` for a
+fresh live invite replaces any stored key for that login, so the new
+browser binds and the previous browser's key stops verifying.
 
 ### The relay connection
 
