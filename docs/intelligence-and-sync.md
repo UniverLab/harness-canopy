@@ -65,9 +65,9 @@ proposes; nothing is deleted without a recorded confirmation. See
 Canopy registers a project only explicitly: a `.canopy-project` marker file
 in the directory root enables automatic registration, or call `project`
 `register` with the directory path. Registration derives `contains`
-edges from registry paths automatically. `project` `search` and
+edges from registry paths automatically. `project` `list`, `project` `search` and
 `project` `update` expose the registry to agents; registry noise is removable
-via project deletion / `canopy clean`, and `project` `remap` moves a project
+via `project` `unregister` / `canopy clean`, and `project` `remap` moves a project
 (including its graph node) after a directory rename or move.
 
 ## Sync — retired
