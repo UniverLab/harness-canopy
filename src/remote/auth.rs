@@ -201,7 +201,11 @@ pub fn save_identity(data_dir: &Path, identity: &GitHubIdentity) -> Result<()> {
 }
 
 /// Delete the stored identity. Idempotent: missing file is success.
+///
+/// Also discards the in-memory TURN credentials: they belonged to the
+/// signed-out identity and must never serve the next one.
 pub fn logout(data_dir: &Path) -> Result<()> {
+    super::peer_ice::invalidate_turn_cache();
     match std::fs::remove_file(identity_path(data_dir)) {
         Ok(()) => Ok(()),
         Err(err) if err.kind() == std::io::ErrorKind::NotFound => Ok(()),
