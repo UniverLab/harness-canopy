@@ -1090,7 +1090,8 @@ so hand-written comments, key order and unknown keys survive every change.
 `canopy config set` reports what the user must do for the value to take
 effect: `applied`, `applies on next run`, `restart the daemon`, or `restart
 the TUI`. A hand edit is picked up by the daemon's file watcher without a
-restart, and an invalid value keeps the previous effective value — it is
+restart, and an open TUI picks it up within about two seconds, also without a
+restart. An invalid value keeps the previous effective value — it is
 reported by `canopy config list` and as a `canopy doctor` warning rather than
 being applied. `pending_restart` marks a restart-only setting whose value on
 disk differs from the one the running daemon loaded, including a key the file
