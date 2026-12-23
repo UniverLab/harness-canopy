@@ -36,11 +36,11 @@ back to a name lookup)
 and a non-empty `prompt_template` rendered with the router decision
 markers (`previous_feedback`, `previous_output`, `spec_content`,
 `spec_name`). A deliver node holds no platform, model or crew, counts for
-no quota, and may have at most one outgoing edge; none ends the run there.
-An `approval` document is a human gate: its config is an optional
-`prompt_template` (rendered with the router decision markers —
-`previous_feedback`, `previous_output`, `spec_content`, `spec_name` — plus
-`{{output:<Name>}}` references) and an
+no quota, and may have at most one outgoing edge besides an `error` edge
+(which does not count); none ends the run there. An `approval` document
+is a human gate: its config is an optional `prompt_template` (rendered with
+the router decision markers — `previous_feedback`, `previous_output`,
+`spec_content`, `spec_name` — plus `{{output:<Name>}}` references) and an
 optional `artifacts` array of path templates rendered the same way. When
 execution reaches it the graph parks in `awaiting_approval` with a
 `waiting` run, notifies the operator and fires `on_approval_requested`
