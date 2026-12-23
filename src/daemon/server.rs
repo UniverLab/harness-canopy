@@ -43,6 +43,10 @@ pub(crate) async fn run_http_server(port_override: Option<u16>) -> Result<()> {
     let daemon_start = std::time::Instant::now();
     let port = crate::resolve_port(port_override);
     let data_dir = crate::ensure_data_dir()?;
+    // Serve the daemon's config from the cache from here on: the watcher
+    // refreshes it on every `config.toml` change, so hot-path `load` calls
+    // (verdict watches, scheduler setup) read no file.
+    crate::domain::config_cache::watch(&crate::domain::prompts::canopy_dir());
     crate::daemon::seed_retirement::retire_legacy_seeds_dir(&data_dir);
     let tighten_root = data_dir.clone();
     drop(tokio::task::spawn_blocking(move || {
@@ -552,6 +556,9 @@ pub(crate) async fn run_stdio_server() -> Result<()> {
     tracing::info!("Starting in stdio MCP transport mode");
 
     let data_dir = crate::ensure_data_dir()?;
+    // Same cache as the HTTP daemon: the stdio server runs the graph engine
+    // too, so its verdict watches must also skip the file read.
+    crate::domain::config_cache::watch(&crate::domain::prompts::canopy_dir());
     crate::daemon::seed_retirement::retire_legacy_seeds_dir(&data_dir);
     let db = Arc::new(Database::new_safe(&database_path(&data_dir), &data_dir)?);
     let startup = stdio_server_startup(Arc::clone(&db), &data_dir).await;

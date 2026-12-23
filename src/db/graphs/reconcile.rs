@@ -138,6 +138,12 @@ impl Database {
         }
 
         tx.commit()?;
+        // The orphan writes above file terminal verdicts through raw SQL,
+        // bypassing `update_graph_run_result`: wake any waiter parked on
+        // those rows, the same as the normal write path does.
+        if !reconciled.is_empty() {
+            self.notify_verdict_waiters();
+        }
         Ok(reconciled)
     }
 
@@ -354,6 +360,7 @@ impl Database {
         };
 
         let mut reset_count = 0;
+        let mut filed_verdict = false;
         let boot_id = crate::system::boot_id();
         let current_boot_id = boot_id.as_deref();
 
@@ -381,6 +388,7 @@ impl Database {
             for spec_id in &stranded_specs {
                 let interrupted =
                     Self::reconcile_stranded_spec(&tx, graph_id, spec_id, current_boot_id)?;
+                filed_verdict |= interrupted;
 
                 let new_status = if interrupted {
                     GraphSpecStatus::Interrupted
@@ -400,6 +408,12 @@ impl Database {
         }
 
         tx.commit()?;
+        // An interrupted stranded spec files its terminal verdict through
+        // raw SQL, bypassing `update_graph_run_result`: wake any waiter
+        // parked on that row, the same as the normal write path does.
+        if filed_verdict {
+            self.notify_verdict_waiters();
+        }
         Ok(reset_count)
     }
 

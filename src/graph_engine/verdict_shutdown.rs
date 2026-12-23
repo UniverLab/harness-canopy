@@ -16,8 +16,10 @@ use crate::domain::canopy_config::CanopyConfig;
 use crate::domain::graphs::{GraphNodeRun, GraphRunStatus};
 use crate::domain::prompts::canopy_dir;
 
-/// How often the run row is checked for a filed verdict.
-const VERDICT_POLL: Duration = Duration::from_millis(500);
+/// How long a watch waits before re-checking a run row that could not be
+/// read. Only an unreadable row takes this path; a readable one waits on the
+/// verdict wakeup alone.
+const UNREADABLE_ROW_RETRY: Duration = Duration::from_millis(500);
 
 /// How a harness process ended relative to the verdict it filed.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -71,14 +73,29 @@ impl VerdictWatch {
         self.ended.get().copied()
     }
 
-    /// Resolves once the run has filed a verdict. A run row that cannot be read
-    /// never resolves, so nothing is terminated on a read error.
+    /// Resolves once the run has filed a verdict, woken by the filing write
+    /// itself — no periodic row read while idle. Registering before checking
+    /// means a verdict filed between the check and the wait still wakes
+    /// this watch. A run row that cannot be read never resolves, so nothing
+    /// is terminated on a read error.
     async fn verdict_filed(&self) {
         loop {
-            if self.verdict_is_filed() {
-                return;
+            let notified = self.db.verdict_notified();
+            tokio::pin!(notified);
+            notified.as_mut().enable();
+            match self.verdict_state() {
+                Some(true) => return,
+                Some(false) => notified.await,
+                // An unreadable row may have missed its wakeup (the filing
+                // write can land before this check), so re-check after a
+                // short pause instead of parking on a notify already sent.
+                None => {
+                    tokio::select! {
+                        () = notified.as_mut() => {}
+                        () = tokio::time::sleep(UNREADABLE_ROW_RETRY) => {}
+                    }
+                }
             }
-            tokio::time::sleep(VERDICT_POLL).await;
         }
     }
 
@@ -86,10 +103,20 @@ impl VerdictWatch {
     /// `Running`, `Interrupted` (operator stop) and `Error` (no verdict filed)
     /// do not count. An unreadable row counts as no verdict.
     fn verdict_is_filed(&self) -> bool {
-        matches!(
-            self.db.get_graph_run(&self.run_id),
-            Ok(Some(run)) if matches!(run.status, GraphRunStatus::Pass | GraphRunStatus::Fail)
-        )
+        self.verdict_state() == Some(true)
+    }
+
+    /// `Some(true)` when a verdict is filed, `Some(false)` when the row has
+    /// none (or is gone), `None` when the row cannot be read.
+    fn verdict_state(&self) -> Option<bool> {
+        match self.db.get_graph_run(&self.run_id) {
+            Ok(Some(run)) => Some(matches!(
+                run.status,
+                GraphRunStatus::Pass | GraphRunStatus::Fail
+            )),
+            Ok(None) => Some(false),
+            Err(_) => None,
+        }
     }
 }
 
@@ -336,6 +363,40 @@ mod tests {
             GraphRunStatus::Pass,
             "termination must not change the verdict"
         );
+    }
+
+    /// The verdict is filed after the wait starts, through a clone of the
+    /// same handle: the wait must resolve (here, by terminating the still
+    /// alive harness after the grace period) instead of polling past it.
+    #[tokio::test]
+    async fn guard_wait_resolves_when_verdict_filed_after_the_wait_starts() {
+        let (_dir, db, watch) = fixture(GraphRunStatus::Running, Duration::from_secs(5));
+        let mut child = spawn_harness("sleep 30");
+        let pid = child.id();
+        let run_id = watch.run_id.clone();
+        let writer = db.clone();
+        tokio::spawn(async move {
+            tokio::time::sleep(Duration::from_millis(100)).await;
+            writer
+                .update_graph_run_result(&run_id, GraphRunStatus::Pass, None, None)
+                .unwrap();
+        });
+
+        // Bounded: without the verdict wakeup this harness never exits on
+        // its own, so a missed wakeup fails here instead of hanging.
+        let status = tokio::time::timeout(
+            Duration::from_secs(20),
+            guard_wait(Some(&watch), pid, child.wait()),
+        )
+        .await
+        .expect("the filed verdict must end the wait well before 20 s")
+        .unwrap();
+
+        assert!(
+            !status.success(),
+            "a terminated process must not report success"
+        );
+        assert_eq!(watch.ended(), Some(VerdictEnd::Terminated));
     }
 
     #[tokio::test]

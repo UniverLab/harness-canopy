@@ -237,6 +237,10 @@ impl Database {
             params![GraphStatus::Paused.as_str(), graph_id],
         )?;
         tx.commit()?;
+        drop(conn);
+        // The settled run row now carries a Pass/Fail verdict: wake any
+        // parked `VerdictWatch` waiter at once instead of on its next poll.
+        self.notify_verdict_waiters();
         Ok(ApprovalSettleOutcome::Settled(pending))
     }
 }

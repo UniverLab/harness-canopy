@@ -131,6 +131,7 @@ impl Database {
         let mut db = Database {
             conn: ConnLock::new(conn),
             mutex_notify: Arc::new(tokio::sync::Notify::new()),
+            verdict_notify: Arc::new(tokio::sync::Notify::new()),
         };
         db.init()?;
         db.conn.set_reader(Self::open_reader_if_file(db_path)?);
@@ -275,6 +276,7 @@ impl Database {
             return Ok(Database {
                 conn: lock,
                 mutex_notify: Arc::new(tokio::sync::Notify::new()),
+                verdict_notify: Arc::new(tokio::sync::Notify::new()),
             });
         }
         Database::new(db_path)
@@ -315,6 +317,7 @@ impl Database {
             return Ok(Database {
                 conn: lock,
                 mutex_notify: Arc::new(tokio::sync::Notify::new()),
+                verdict_notify: Arc::new(tokio::sync::Notify::new()),
             });
         }
         Database::new(db_path)
@@ -374,6 +377,7 @@ impl Database {
         Ok(Database {
             conn: lock,
             mutex_notify: Arc::new(tokio::sync::Notify::new()),
+            verdict_notify: Arc::new(tokio::sync::Notify::new()),
         })
     }
 }

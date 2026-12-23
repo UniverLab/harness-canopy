@@ -498,6 +498,12 @@ impl Database {
         if terminal && rows > 0 {
             self.notify_mutex_waiters();
         }
+        // A filed verdict wakes `VerdictWatch::verdict_filed` waiters at
+        // once instead of on their next poll. Only `Pass`/`Fail` carry a
+        // verdict; `Interrupted` (operator stop) and `Error` do not.
+        if rows > 0 && matches!(status, GraphRunStatus::Pass | GraphRunStatus::Fail) {
+            self.notify_verdict_waiters();
+        }
         Ok(rows > 0)
     }
 

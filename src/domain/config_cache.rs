@@ -7,10 +7,11 @@
 //! `config.toml` so `remote status` can surface it from another process via
 //! [`read_fault_message`]. This module never writes `config.toml` itself.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::{Mutex, OnceLock};
 
+use notify::{RecommendedWatcher, RecursiveMode, Watcher};
 use serde::{Deserialize, Serialize};
 
 use super::canopy_config::CanopyConfig;
@@ -43,6 +44,36 @@ fn cache() -> &'static Mutex<HashMap<PathBuf, Entry>> {
     CACHE.get_or_init(|| Mutex::new(HashMap::new()))
 }
 
+/// Live file watchers plus test-only watched marks, keyed by canopy dir.
+/// Watchers are kept here so they are never dropped while the process runs;
+/// either map entry means `load` serves the cached config without reading
+/// the file.
+struct WatchState {
+    watchers: HashMap<PathBuf, RecommendedWatcher>,
+    marked: HashSet<PathBuf>,
+}
+
+fn watch_state() -> &'static Mutex<WatchState> {
+    static STATE: OnceLock<Mutex<WatchState>> = OnceLock::new();
+    STATE.get_or_init(|| {
+        Mutex::new(WatchState {
+            watchers: HashMap::new(),
+            marked: HashSet::new(),
+        })
+    })
+}
+
+fn lock_watch_state() -> std::sync::MutexGuard<'static, WatchState> {
+    watch_state()
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+}
+
+fn is_watched(canopy_dir: &Path) -> bool {
+    let state = lock_watch_state();
+    state.watchers.contains_key(canopy_dir) || state.marked.contains(canopy_dir)
+}
+
 fn lock_cache() -> std::sync::MutexGuard<'static, HashMap<PathBuf, Entry>> {
     cache()
         .lock()
@@ -56,11 +87,68 @@ struct StateFile {
     reason: String,
 }
 
+/// Serve `canopy_dir`'s config from the cache from now on, refreshing it
+/// whenever `config.toml` changes. Idempotent: calling it twice keeps a
+/// single watcher. Call once at daemon startup for the daemon's data dir —
+/// every later `load` for that dir then skips the file read, which is what
+/// takes `VerdictWatch::for_run` off the disk on the node-spawn hot path.
+pub fn watch(canopy_dir: &Path) {
+    refresh(canopy_dir);
+    if is_watched(canopy_dir) {
+        return;
+    }
+    let dir = canopy_dir.to_path_buf();
+    let callback_dir = dir.clone();
+    let watcher = match RecommendedWatcher::new(
+        move |event: Result<notify::Event, notify::Error>| {
+            if touches_config(&event, &callback_dir) {
+                refresh(&callback_dir);
+            }
+        },
+        notify::Config::default(),
+    ) {
+        Ok(watcher) => watcher,
+        Err(error) => {
+            eprintln!("config cache: cannot watch {}: {error}", dir.display());
+            return;
+        }
+    };
+    let mut watcher = watcher;
+    if let Err(error) = watcher.watch(&dir, RecursiveMode::NonRecursive) {
+        eprintln!("config cache: cannot watch {}: {error}", dir.display());
+        return;
+    }
+    lock_watch_state().watchers.insert(dir, watcher);
+}
+
+/// Whether `event` touches `canopy_dir`'s `config.toml` (atomic saves land
+/// as renames, hand edits as modifies, first creation as a create).
+fn touches_config(event: &Result<notify::Event, notify::Error>, canopy_dir: &Path) -> bool {
+    let Ok(event) = event else {
+        return false;
+    };
+    let target = canopy_dir.join("config.toml");
+    event.paths.iter().any(|path| path == &target)
+}
+
 /// Load the config for `canopy_dir`, keeping the last valid one across
 /// unreadable or unparsable files. A missing file on a never-seen dir (fresh
 /// install) yields the default silently; a parse failure is logged once, on
 /// the transition into the faulted state.
+///
+/// A watched dir (see `watch`) is served from the cache with no file read;
+/// the watcher refreshes it on every `config.toml` change.
 pub fn load(canopy_dir: &Path) -> CanopyConfig {
+    if is_watched(canopy_dir) {
+        return with_overlays(read_fallback(canopy_dir));
+    }
+    refresh(canopy_dir)
+}
+
+/// Re-read `config.toml` from disk now — the file-read half of `load`, kept
+/// as its own function so the watcher and the settings writer can refresh
+/// on demand. Returns the config `load` would return for an unwatched dir.
+pub fn refresh(canopy_dir: &Path) -> CanopyConfig {
     let config_path = canopy_dir.join("config.toml");
     let parsed = std::fs::read_to_string(&config_path)
         .ok()
@@ -100,10 +188,24 @@ fn read_state_file(canopy_dir: &Path) -> Option<StateFile> {
     serde_json::from_str(&text).ok()
 }
 
-/// Clear the cache. Test-only: the cache is process-wide.
+/// Clear the cache and the watched marks. Test-only: the cache is
+/// process-wide.
 #[cfg(test)]
 pub(crate) fn reset() {
     lock_cache().clear();
+    let mut state = lock_watch_state();
+    state.watchers.clear();
+    state.marked.clear();
+}
+
+/// Serve `canopy_dir` from the cache without installing a file watcher.
+/// Test-only: a live watcher could refresh mid-assertion and make the
+/// cached-value assertions flaky. Populates the entry first so `load`
+/// serves a real config, not the default.
+#[cfg(test)]
+pub(crate) fn mark_watched_for_tests(canopy_dir: &Path) {
+    refresh(canopy_dir);
+    lock_watch_state().marked.insert(canopy_dir.to_path_buf());
 }
 
 /// Serialize the cache-reset tests: the cache is process-wide, so two
@@ -246,6 +348,59 @@ mod tests {
 
     fn write_config(canopy_dir: &Path, content: &str) {
         std::fs::write(canopy_dir.join("config.toml"), content).unwrap();
+    }
+
+    /// The real watcher, not the test mark: an edit made on disk alone
+    /// reaches the cache with no explicit refresh. Polled, since inotify
+    /// delivery is asynchronous.
+    #[test]
+    fn watch_refreshes_cache_when_config_file_changes() {
+        let _guard = test_lock();
+        reset();
+        let dir = TempDir::new().unwrap();
+        let canopy_dir = canopy_dir(&dir);
+        write_config(&canopy_dir, "[remote]\nenabled = false\n");
+        watch(&canopy_dir);
+        assert!(!load(&canopy_dir).remote.enabled);
+
+        write_config(&canopy_dir, "[remote]\nenabled = true\n");
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+        while !load(&canopy_dir).remote.enabled {
+            assert!(
+                std::time::Instant::now() < deadline,
+                "the watcher must refresh the cache after config.toml changes"
+            );
+            std::thread::sleep(std::time::Duration::from_millis(20));
+        }
+        reset();
+    }
+
+    #[test]
+    fn watched_dir_serves_cached_config_until_refresh() {
+        let _guard = test_lock();
+        reset();
+        let dir = TempDir::new().unwrap();
+        let canopy_dir = canopy_dir(&dir);
+        write_config(&canopy_dir, "[remote]\nenabled = true\n");
+        mark_watched_for_tests(&canopy_dir);
+        assert!(load(&canopy_dir).remote.enabled);
+
+        // Rewritten on disk, but never refreshed: the cached value is still
+        // served, with no file read.
+        write_config(
+            &canopy_dir,
+            "[remote]\nenabled = false\nrelay_url = \"https://example.invalid\"\n",
+        );
+        let cached = load(&canopy_dir);
+        assert!(
+            cached.remote.enabled,
+            "a watched dir must serve the cached config until it is refreshed"
+        );
+
+        refresh(&canopy_dir);
+        let fresh = load(&canopy_dir);
+        assert!(!fresh.remote.enabled);
+        assert_eq!(fresh.remote.relay_url, "https://example.invalid");
     }
 
     #[test]

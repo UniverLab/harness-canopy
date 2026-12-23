@@ -115,6 +115,10 @@ fn write_document(canopy_dir: &Path, doc: &DocumentMut) -> Result<()> {
     let temp = canopy_dir.join(TEMP_FILE);
     std::fs::write(&temp, doc.to_string())?;
     std::fs::rename(&temp, canopy_dir.join(CONFIG_FILE))?;
+    // The daemon serves a watched dir from its cache: refresh it now so a
+    // read right after this write sees the new values without waiting for
+    // the file watcher.
+    crate::domain::config_cache::refresh(canopy_dir);
     Ok(())
 }
 
