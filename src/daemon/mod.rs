@@ -107,6 +107,7 @@ pub(crate) mod helpers;
 pub(crate) mod install_confirm;
 pub(crate) mod light_context;
 pub(crate) mod log_source;
+pub(crate) mod maintenance_cli;
 pub(crate) mod mcp_auth;
 pub(crate) mod mcp_sessions;
 pub(crate) mod metrics_cli;

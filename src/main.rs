@@ -49,6 +49,7 @@ use daemon::crew_cli::{handle_crew_action, CrewAction};
 use daemon::doctor::run_doctor;
 use daemon::gardener_cli::{handle_gardener_action, GardenerAction};
 use daemon::graph_cli::{handle_graph_action, GraphAction};
+use daemon::maintenance_cli::{handle_intelligence_action, IntelligenceAction};
 use daemon::metrics_cli::{handle_metrics_action, MetricsAction};
 use daemon::missions_cli::handle_missions_action;
 use daemon::models_cli::{handle_models_action, ModelsAction};
@@ -254,6 +255,12 @@ enum Commands {
         #[command(subcommand)]
         action: GardenerAction,
     },
+    /// Intelligence maintenance: run the plan, review, dry-run and apply
+    /// pipeline for one project, or list its run log (no daemon required).
+    Intelligence {
+        #[command(subcommand)]
+        action: IntelligenceAction,
+    },
     /// List gamification missions with their unlock state (read-only, served
     /// from the local database — no daemon required).
     Missions {
@@ -435,6 +442,7 @@ async fn dispatch_rest(command: Option<Commands>, port: Option<u16>) -> Result<(
         Some(Commands::Queue { action }) => handle_queue_action(action, port).await,
         Some(Commands::Models { action }) => handle_models_action(action).await,
         Some(Commands::Gardener { action }) => handle_gardener_action(action).await,
+        Some(Commands::Intelligence { action }) => handle_intelligence_action(action).await,
         Some(Commands::Missions { json }) => handle_missions_action(json).await,
         Some(Commands::Project { action }) => handle_project_action(action).await,
         Some(Commands::Clean {

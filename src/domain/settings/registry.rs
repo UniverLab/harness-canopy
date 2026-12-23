@@ -204,6 +204,24 @@ pub static REGISTRY: &[SettingDef] = &[
         wizard: false,
     },
     SettingDef {
+        key: "maintenance.enabled",
+        kind: Kind::Bool,
+        default: DefaultValue::Literal("true"),
+        group: Group::RagIntelligence,
+        description: "Run Intelligence maintenance automatically when a project crosses the volume threshold.",
+        apply: Apply::NextRun,
+        wizard: false,
+    },
+    SettingDef {
+        key: "maintenance.volume_threshold",
+        kind: Kind::Int { min: 1, max: 10_000 },
+        default: DefaultValue::Literal("50"),
+        group: Group::RagIntelligence,
+        description: "Active session summaries or active nodes of one project that trigger a maintenance run.",
+        apply: Apply::NextRun,
+        wizard: false,
+    },
+    SettingDef {
         key: "spec_review.timeout_seconds",
         kind: Kind::Int {
             min: 30,
@@ -780,7 +798,7 @@ mod tests {
 
     #[test]
     fn registry_has_one_entry_per_setting_and_they_are_unique() {
-        assert_eq!(REGISTRY.len(), 80);
+        assert_eq!(REGISTRY.len(), 82);
         for def in REGISTRY {
             assert_eq!(find(def.key).map(|d| d.key), Some(def.key));
         }

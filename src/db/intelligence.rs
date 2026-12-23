@@ -10,6 +10,7 @@ use crate::db::Database;
 
 mod containment;
 mod lifecycle;
+pub mod maintenance;
 mod node_crud;
 mod projects;
 mod relation_targets;

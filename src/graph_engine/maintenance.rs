@@ -1,0 +1,253 @@
+//! Intelligence maintenance pipeline: plan, adversarial review, dry-run,
+//! atomic execution. Every run leaves one immutable row in the run log.
+//!
+//! A rejected plan writes its rejection row and returns before any node or
+//! edge changes. The planner and the reviewer run on the internal models
+//! configured for their roles; the runner is injected so tests mock both.
+
+use std::future::Future;
+use std::pin::Pin;
+use std::sync::Arc;
+
+use anyhow::Result;
+use chrono::Utc;
+
+use crate::db::intelligence::maintenance::{
+    MaintenanceRunRecord, RUN_APPLIED, RUN_REJECTED_DRY_RUN, RUN_REJECTED_REVIEW,
+};
+use crate::db::intelligence::IntelligenceNodeRecord;
+use crate::db::Database;
+use crate::domain::canopy_config::{
+    CanopyConfig, ROLE_ADVERSARIAL_REVIEWER, ROLE_INTELLIGENCE_PRUNER,
+};
+use crate::domain::maintenance_plan::{parse_plan, MaintenancePlan};
+use crate::graph_engine::maintenance_review::read_review;
+use crate::graph_engine::maintenance_runner::production_runner;
+
+/// Nodes the planner and reviewer see for one project at most.
+const NODE_CONTEXT_LIMIT: usize = 500;
+
+pub const PLANNER_PROMPT: &str = r#"You are the intelligence pruner for a knowledge base.
+
+Below are the project's active nodes. Propose a maintenance plan. You may
+compact several session summaries into one new fact or pattern, supersede an
+old node by a replacement, archive a node, or add a missing relation. Never
+delete. Give every operation a rationale.
+
+Return exactly one JSON object and nothing else:
+{"operations":[{"op":"compact","source_ids":["..."],"replacement":{"kind":"fact"|"pattern","title":"...","body":"..."},"rationale":"..."},{"op":"supersede","old_id":"...","new_id":"...","rationale":"..."},{"op":"archive","id":"...","rationale":"..."},{"op":"add_relation","from_id":"...","to_id":"...","relation":"supersedes"|"contradicts"|"evidence_for"|"depends_on"|"extends"|"part_of","rationale":"..."}]}
+"#;
+
+pub const REVIEWER_PROMPT: &str = r#"You are the adversarial reviewer for an intelligence maintenance plan.
+
+Below are the plan and the bodies of the nodes it refers to. Challenge every
+operation: name any that destroys information a reader would keep, any merge
+of nodes that differ in meaning, and any missing safeguard. Approve only a
+plan you cannot fault.
+
+Return exactly one JSON object and nothing else:
+{"verdict":"approved"|"rejected","findings":[{"severity":"high"|"medium"|"low","text":"..."}]}
+"#;
+
+/// Runs one prompt on a platform and model: `(platform, model, prompt)`.
+pub type MaintenanceRunner = Arc<
+    dyn Fn(String, String, String) -> Pin<Box<dyn Future<Output = Result<String>> + Send>>
+        + Send
+        + Sync,
+>;
+
+/// What one run ended as.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct MaintenanceOutcome {
+    pub run_id: String,
+    pub status: String,
+}
+
+/// Volume trigger: a run is due when active session summaries or active
+/// nodes reach the threshold. A threshold of zero counts as one.
+pub fn should_maintain(active_sessions: u64, active_nodes: u64, threshold: u32) -> bool {
+    let limit = u64::from(threshold.max(1));
+    active_sessions >= limit || active_nodes >= limit
+}
+
+/// Run the whole pipeline for one project and record the outcome.
+pub async fn run_maintenance(
+    db: &Database,
+    cfg: &CanopyConfig,
+    runner: &MaintenanceRunner,
+    project_hash: &str,
+    reason: &str,
+) -> Result<MaintenanceOutcome> {
+    let planner = cfg.resolve_internal_model(ROLE_INTELLIGENCE_PRUNER);
+    let reviewer = cfg.resolve_internal_model(ROLE_ADVERSARIAL_REVIEWER);
+    let nodes = project_nodes(db, project_hash)?;
+    let planner_out = runner(
+        planner.harness.clone(),
+        planner.model.clone(),
+        build_planner_prompt(&nodes),
+    )
+    .await?;
+    let run = new_run(project_hash, reason, &planner_out);
+    let plan = match parse_plan(&planner_out) {
+        Ok(plan) => plan,
+        Err(e) => return reject(db, run, RUN_REJECTED_DRY_RUN, "", &e.to_string()),
+    };
+    let review_out = runner(
+        reviewer.harness.clone(),
+        reviewer.model.clone(),
+        build_reviewer_prompt(&plan, &nodes),
+    )
+    .await?;
+    let verdict = read_review(&review_out);
+    if !verdict.approved {
+        return reject(
+            db,
+            run,
+            RUN_REJECTED_REVIEW,
+            &verdict.verdict,
+            &verdict.notes,
+        );
+    }
+    execute_approved(db, run, &plan, &verdict.verdict)
+}
+
+/// Dry-run then execute an approved plan. A failure at either step writes a
+/// `rejected_dry_run` row; the execute transaction rolls back on error.
+fn execute_approved(
+    db: &Database,
+    run: MaintenanceRunRecord,
+    plan: &MaintenancePlan,
+    verdict: &str,
+) -> Result<MaintenanceOutcome> {
+    let run = MaintenanceRunRecord {
+        plan_json: serde_json::to_string(plan)?,
+        verdict: verdict.to_string(),
+        ..run
+    };
+    if let Err(e) = db.maintenance_dry_run(&run.project_hash, plan) {
+        return reject(db, run, RUN_REJECTED_DRY_RUN, verdict, &e.to_string());
+    }
+    if let Err(e) = db.maintenance_execute(&run, plan) {
+        let notes = format!("execution rolled back: {e}");
+        return reject(db, run, RUN_REJECTED_DRY_RUN, verdict, &notes);
+    }
+    Ok(MaintenanceOutcome {
+        run_id: run.id,
+        status: RUN_APPLIED.to_string(),
+    })
+}
+
+/// Record a rejection with no graph mutation and return its outcome.
+fn reject(
+    db: &Database,
+    run: MaintenanceRunRecord,
+    status: &str,
+    verdict: &str,
+    notes: &str,
+) -> Result<MaintenanceOutcome> {
+    let run = MaintenanceRunRecord {
+        status: status.to_string(),
+        verdict: verdict.to_string(),
+        review_notes: notes.to_string(),
+        ..run
+    };
+    db.record_maintenance_run(&run)?;
+    Ok(MaintenanceOutcome {
+        run_id: run.id,
+        status: run.status,
+    })
+}
+
+fn new_run(project_hash: &str, reason: &str, planner_out: &str) -> MaintenanceRunRecord {
+    MaintenanceRunRecord {
+        id: uuid::Uuid::new_v4().to_string(),
+        project_hash: project_hash.to_string(),
+        trigger_reason: reason.to_string(),
+        status: String::new(),
+        plan_json: planner_out.to_string(),
+        verdict: String::new(),
+        review_notes: String::new(),
+        diff_json: "[]".to_string(),
+        pre_image_json: "[]".to_string(),
+        created_at: Utc::now().timestamp(),
+    }
+}
+
+/// Read-only: the project's active nodes, newest first.
+fn project_nodes(db: &Database, project_hash: &str) -> Result<Vec<IntelligenceNodeRecord>> {
+    let nodes = db.list_intelligence_nodes_with(None, NODE_CONTEXT_LIMIT, false)?;
+    Ok(nodes
+        .into_iter()
+        .filter(|node| node.project_hash.as_deref() == Some(project_hash))
+        .collect())
+}
+
+fn build_planner_prompt(nodes: &[IntelligenceNodeRecord]) -> String {
+    let mut prompt = format!("{PLANNER_PROMPT}\nActive nodes:\n");
+    for node in nodes {
+        prompt.push_str(&format!(
+            "- {} [{}] {}: {}\n",
+            node.id, node.kind, node.title, node.body
+        ));
+    }
+    prompt
+}
+
+fn build_reviewer_prompt(plan: &MaintenancePlan, nodes: &[IntelligenceNodeRecord]) -> String {
+    let mut prompt = format!(
+        "{REVIEWER_PROMPT}\nPlan:\n{}\nNodes:\n",
+        serde_json::to_string(plan).unwrap_or_default()
+    );
+    for node in nodes {
+        prompt.push_str(&format!("- {}: {}\n", node.id, node.body));
+    }
+    prompt
+}
+
+/// Run every project whose volume crosses the threshold. Projects below it
+/// are skipped without any model call.
+pub async fn run_due_maintenance(
+    db: &Database,
+    cfg: &CanopyConfig,
+    runner: &MaintenanceRunner,
+) -> Result<Vec<MaintenanceOutcome>> {
+    if !cfg.maintenance.enabled {
+        return Ok(Vec::new());
+    }
+    let mut outcomes = Vec::new();
+    for project in db.maintenance_projects()? {
+        let (sessions, nodes) = db.maintenance_volume(&project)?;
+        if !should_maintain(sessions, nodes, cfg.maintenance.volume_threshold) {
+            continue;
+        }
+        let reason = format!("volume: {sessions} session summaries, {nodes} active nodes");
+        outcomes.push(run_maintenance(db, cfg, runner, &project, &reason).await?);
+    }
+    Ok(outcomes)
+}
+
+static MAINTENANCE_STARTED: std::sync::OnceLock<()> = std::sync::OnceLock::new();
+
+/// Start the background trigger: wakes on every Intelligence write, like the
+/// gardener, and at least once a day.
+pub fn start_maintenance_worker(db: Arc<Database>) {
+    if MAINTENANCE_STARTED.set(()).is_err() {
+        return;
+    }
+    let notify = crate::db::gardener_state::gardener_touch_notify();
+    crate::daemon::db_runtime::handle().spawn(async move {
+        loop {
+            let dir = crate::daemon::helpers::data_dir()
+                .unwrap_or_else(|_| crate::domain::prompts::canopy_dir());
+            let cfg = CanopyConfig::load(&dir);
+            let runner = production_runner(cfg.clone());
+            if let Err(e) = run_due_maintenance(&db, &cfg, &runner).await {
+                tracing::warn!("maintenance worker: {e:#}");
+            }
+            tokio::select! {
+                () = notify.notified() => {},
+                () = tokio::time::sleep(std::time::Duration::from_secs(86_400)) => {},
+            }
+        }
+    });
+}

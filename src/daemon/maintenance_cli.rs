@@ -1,0 +1,85 @@
+//! CLI handlers for `canopy intelligence maintain` and
+//! `canopy intelligence maintenance-log`.
+//!
+//! Both read and write the local database directly, like `canopy gardener`,
+//! and never require the daemon. A manual `maintain` always runs, regardless
+//! of the volume threshold or `maintenance.enabled`.
+
+use std::sync::Arc;
+
+use anyhow::Result;
+use clap::Subcommand;
+
+use crate::db::intelligence::maintenance::MaintenanceRunRecord;
+use crate::db::Database;
+use crate::domain::canopy_config::CanopyConfig;
+use crate::domain::db_paths::database_path;
+use crate::graph_engine::maintenance::run_maintenance;
+use crate::graph_engine::maintenance_runner::production_runner;
+
+#[derive(Subcommand, Debug)]
+pub(crate) enum IntelligenceAction {
+    /// Run the maintenance pipeline now for one project: plan, adversarial
+    /// review, dry-run, then atomic apply or a recorded rejection.
+    Maintain {
+        /// Project hash whose knowledge to maintain.
+        #[arg(long)]
+        project: String,
+    },
+    /// List maintenance runs of one project with their status and diff size.
+    MaintenanceLog {
+        /// Project hash whose run log to list.
+        #[arg(long)]
+        project: String,
+    },
+}
+
+pub(crate) async fn handle_intelligence_action(action: IntelligenceAction) -> Result<()> {
+    match action {
+        IntelligenceAction::Maintain { project } => handle_maintain(&project).await,
+        IntelligenceAction::MaintenanceLog { project } => handle_maintenance_log(&project),
+    }
+}
+
+async fn handle_maintain(project: &str) -> Result<()> {
+    let data_dir = crate::ensure_data_dir()?;
+    let cfg = CanopyConfig::load(&data_dir);
+    let db = Arc::new(Database::new_safe(&database_path(&data_dir), &data_dir)?);
+    let runner = production_runner(cfg.clone());
+    let outcome = run_maintenance(
+        &db,
+        &cfg,
+        &runner,
+        project,
+        "manual: canopy intelligence maintain",
+    )
+    .await?;
+    println!("maintenance run {}: {}", outcome.run_id, outcome.status);
+    Ok(())
+}
+
+fn handle_maintenance_log(project: &str) -> Result<()> {
+    let data_dir = crate::ensure_data_dir()?;
+    let db = Database::new_safe(&database_path(&data_dir), &data_dir)?;
+    let runs = db.list_maintenance_runs(project)?;
+    if runs.is_empty() {
+        println!("no maintenance runs for project {project}");
+        return Ok(());
+    }
+    for run in &runs {
+        println!("{}", format_run_line(run));
+    }
+    Ok(())
+}
+
+fn format_run_line(run: &MaintenanceRunRecord) -> String {
+    let changes: Vec<String> = serde_json::from_str(&run.diff_json).unwrap_or_default();
+    format!(
+        "{} [{}] ({}) {} change(s): {}",
+        run.id,
+        run.status,
+        run.created_at,
+        changes.len(),
+        run.trigger_reason
+    )
+}

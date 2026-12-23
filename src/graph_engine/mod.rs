@@ -65,6 +65,11 @@ mod launch_check;
 mod lifecycle;
 #[cfg(test)]
 mod lifecycle_tests;
+pub mod maintenance;
+pub mod maintenance_review;
+pub mod maintenance_runner;
+#[cfg(test)]
+mod maintenance_tests;
 mod mutex_gate;
 mod node_attempt;
 mod node_dispatch;

@@ -325,6 +325,24 @@ confirmation. Served from the local database — no daemon required.
 | `canopy gardener run --force` | Run one pass even while `gardener.enabled` is false |
 | `canopy gardener confirm <id>` | Record confirmation of one proposal, authorizing its prune, merge or repair |
 
+## Intelligence maintenance
+
+`canopy intelligence maintain --project <hash>` runs the maintenance pipeline for
+one project now: a planner proposes compaction, supersession, archiving and
+relation changes; an adversarial reviewer must approve the whole batch; a dry-run
+checks every referenced node and the supersede chains; then the batch is applied in
+one transaction. Every run, applied or rejected, is recorded in the run log.
+Nothing is ever permanently deleted. Served from the local database; no daemon
+required.
+
+`canopy intelligence maintenance-log --project <hash>` lists the runs of a project
+with their status and the number of changes.
+
+The pipeline also starts on its own when a project's active session summaries or
+active facts and patterns reach `maintenance.volume_threshold` (default 50). Set
+`maintenance.enabled = false` in `config.toml` to stop automatic runs; the manual
+command still runs.
+
 ## Missions
 
 Read-only listing of the 24 gamification missions (see [TUI](tui.md#gamification)),
@@ -1212,6 +1230,8 @@ it came from. **Apply** says when a change takes effect: `applied` (at once),
 | `gardener.platform` | empty | — | next run | Platform the gardener runs on; must exist in the platform registry |
 | `gardener.model` | empty | — | next run | Model the gardener runs with; empty takes the platform-wide roster entry |
 | `gardener.timeout_seconds` | 300 | 30-1800 s | next run | Seconds a gardener pass may take; bounds one pass, not a probe |
+| `maintenance.enabled` | `true` | bool | next run | Run Intelligence maintenance automatically when a project crosses the volume threshold; `canopy intelligence maintain` always runs |
+| `maintenance.volume_threshold` | 50 | 1–10000 | next run | Active session summaries or active nodes of one project that trigger a maintenance run |
 | `gardener.crew_override.model` | empty | — | next run | Model every gardener crew member runs with; empty keeps each member's own model |
 | `gardener.crew_override.timeout_minutes` | 0 | 0–480 | next run | Per-member timeout override in minutes for the gardener crew; 0 keeps each member's own timeout |
 | `gardener.crew_override.infra_retry_limit` | 0 | 0–10 | next run | Infra retry budget override for the gardener crew; 0 keeps each member's own budget |

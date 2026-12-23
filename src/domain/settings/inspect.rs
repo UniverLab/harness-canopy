@@ -255,15 +255,23 @@ pub fn diff_keys(before: &CanopyConfig, after: &CanopyConfig) -> Vec<String> {
         .collect()
 }
 
-/// The typed field behind a registry key.
-pub fn config_value(config: &CanopyConfig, key: &str) -> Value {
+/// The value of a key that belongs to one config section, or `None`.
+fn section_value(config: &CanopyConfig, key: &str) -> Option<Value> {
     if key.starts_with("gardener.") {
-        return gardener_value(&config.gardener, key);
+        return Some(gardener_value(&config.gardener, key));
+    }
+    if key.starts_with("maintenance.") {
+        return Some(maintenance_value(&config.maintenance, key));
     }
     if key.starts_with("internal_model.") {
-        return internal_model_value(&config.internal_model, key);
+        return Some(internal_model_value(&config.internal_model, key));
     }
-    if let Some(value) = spec_review_override_value(&config.spec_review.crew_override, key) {
+    spec_review_override_value(&config.spec_review.crew_override, key)
+}
+
+/// The typed field behind a registry key.
+pub fn config_value(config: &CanopyConfig, key: &str) -> Value {
+    if let Some(value) = section_value(config, key) {
         return value;
     }
     match key {
@@ -469,6 +477,17 @@ fn spec_review_override_value(ov: &crate::domain::crews::CrewOverride, key: &str
             Some(Value::from(ov.infra_backoff_seconds.unwrap_or(0)))
         }
         _ => None,
+    }
+}
+
+fn maintenance_value(
+    maintenance: &crate::domain::canopy_config::MaintenanceConfig,
+    key: &str,
+) -> Value {
+    match key {
+        "maintenance.enabled" => Value::from(maintenance.enabled),
+        "maintenance.volume_threshold" => Value::from(i64::from(maintenance.volume_threshold)),
+        _ => Value::from(String::new()),
     }
 }
 

@@ -58,6 +58,8 @@ impl Database {
         }
         // Lifecycle sits beside status: the same call site brings both columns up.
         Self::migrate_intelligence_nodes_lifecycle_column(conn)?;
+        // Schema version 13: the maintenance run log, see maintenance_schema.rs.
+        Self::migrate_intelligence_maintenance_runs(conn)?;
         Ok(())
     }
 

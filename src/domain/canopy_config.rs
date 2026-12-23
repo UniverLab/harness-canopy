@@ -11,12 +11,15 @@ use super::settings;
 
 mod internal_model;
 pub use internal_model::{
-    InternalModelConfig, DEFAULT_TIMEOUT_SECS, MAX_TIMEOUT_SECS, SUPPORTED_ROLES,
+    InternalModelConfig, DEFAULT_TIMEOUT_SECS, MAX_TIMEOUT_SECS, ROLE_ADVERSARIAL_REVIEWER,
+    ROLE_INTELLIGENCE_PRUNER, SUPPORTED_ROLES,
 };
 mod spec_review;
 pub use spec_review::SpecReviewConfig;
 mod gardener;
 pub use gardener::GardenerConfig;
+mod maintenance;
+pub use maintenance::MaintenanceConfig;
 mod retention;
 pub use retention::{CleanConfig, RetentionConfig};
 mod runtime;
@@ -198,6 +201,10 @@ pub struct CanopyConfig {
     /// `[gardener]` settings for the intelligence gardener.
     #[serde(default)]
     pub gardener: GardenerConfig,
+
+    /// `[maintenance]` settings for the Intelligence maintenance pipeline.
+    #[serde(default)]
+    pub maintenance: MaintenanceConfig,
 
     /// `[agents]` settings for agents and harnesses.
     #[serde(default)]
@@ -591,6 +598,7 @@ impl Default for CanopyConfig {
             spec_review: SpecReviewConfig::default(),
             internal_model: InternalModelConfig::default(),
             gardener: GardenerConfig::default(),
+            maintenance: MaintenanceConfig::default(),
             agents: AgentsConfig::default(),
             activity: ActivityConfig::default(),
             update: UpdateConfig::default(),

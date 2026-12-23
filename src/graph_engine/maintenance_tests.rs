@@ -1,0 +1,265 @@
+//! Maintenance pipeline tests with mocked planner and reviewer outputs:
+//! the approved path, review rejection, and dry-run rejection (cross-project
+//! id and replacement cycle). Rejections must leave zero graph mutations and
+//! exactly one audit row carrying the right status.
+
+use std::future::Future;
+use std::pin::Pin;
+use std::sync::Arc;
+
+use anyhow::Result;
+use tempfile::TempDir;
+
+use super::maintenance::{run_maintenance, should_maintain, MaintenanceRunner};
+use super::maintenance_review::read_review;
+use crate::db::intelligence::maintenance::{
+    RUN_APPLIED, RUN_REJECTED_DRY_RUN, RUN_REJECTED_REVIEW,
+};
+use crate::db::intelligence::IntelligenceNodeInput;
+use crate::db::Database;
+use crate::domain::canopy_config::CanopyConfig;
+use crate::domain::maintenance_plan::{parse_plan, MaintenanceOp, MaintenancePlan};
+
+const PROJECT: &str = "proj-a";
+const LIFECYCLE_ACTIVE: &str = "active";
+const OTHER: &str = "proj-b";
+const APPROVED: &str = r#"{"verdict":"approved","findings":[]}"#;
+const REJECTED: &str =
+    r#"{"verdict":"rejected","findings":[{"severity":"high","text":"loses data"}]}"#;
+
+fn test_db() -> (TempDir, Database) {
+    let dir = tempfile::tempdir().unwrap();
+    let db = Database::new(&dir.path().join("test.db")).unwrap();
+    (dir, db)
+}
+
+fn put(db: &Database, id: &str, project: &str, links: &[(&str, &str)]) {
+    let relations = (!links.is_empty()).then(|| {
+        links
+            .iter()
+            .map(
+                |(to, relation)| crate::db::intelligence::IntelligenceRelationInput {
+                    to_node_id: to.to_string(),
+                    relation: relation.to_string(),
+                    weight: None,
+                },
+            )
+            .collect()
+    });
+    db.upsert_intelligence_node(IntelligenceNodeInput {
+        id: Some(id.to_string()),
+        kind: Some("fact".to_string()),
+        status: None,
+        title: Some(format!("node {id}")),
+        body: Some(format!("body of {id}")),
+        body_replace: None,
+        metadata: None,
+        project_hash: Some(Some(project.to_string())),
+        session_id: None,
+        relations,
+    })
+    .unwrap();
+}
+
+/// A runner that answers the planner prompt with `plan` and the reviewer
+/// prompt with `review`, chosen by the role sentence in each prompt.
+fn mock_runner(plan: String, review: &str) -> MaintenanceRunner {
+    let review = review.to_string();
+    Arc::new(move |_platform: String, _model: String, prompt: String| {
+        let out = if prompt.contains("adversarial reviewer") {
+            review.clone()
+        } else {
+            plan.clone()
+        };
+        Box::pin(async move { Ok(out) }) as Pin<Box<dyn Future<Output = Result<String>> + Send>>
+    })
+}
+
+fn archive_plan(id: &str) -> String {
+    format!(r#"{{"operations":[{{"op":"archive","id":"{id}","rationale":"stale"}}]}}"#)
+}
+
+fn lifecycle(db: &Database, id: &str) -> String {
+    db.get_intelligence_node(id).unwrap().unwrap().lifecycle
+}
+
+fn edges(db: &Database) -> i64 {
+    db.intelligence_edge_count_for_tests()
+}
+
+fn statuses(db: &Database, project: &str) -> Vec<String> {
+    db.list_maintenance_runs(project)
+        .unwrap()
+        .into_iter()
+        .map(|run| run.status)
+        .collect()
+}
+
+#[tokio::test]
+async fn approved_plan_is_applied_and_logged() {
+    let (_dir, db) = test_db();
+    put(&db, "a", PROJECT, &[]);
+    let runner = mock_runner(archive_plan("a"), APPROVED);
+    let outcome = run_maintenance(&db, &CanopyConfig::default(), &runner, PROJECT, "volume")
+        .await
+        .unwrap();
+    assert_eq!(outcome.status, RUN_APPLIED);
+    assert_eq!(lifecycle(&db, "a"), "archived");
+    assert_eq!(statuses(&db, PROJECT), vec![RUN_APPLIED.to_string()]);
+    let run = &db.list_maintenance_runs(PROJECT).unwrap()[0];
+    assert!(run.pre_image_json.contains(LIFECYCLE_ACTIVE));
+    assert!(run.diff_json.contains("archive: a"));
+}
+
+#[tokio::test]
+async fn review_rejection_leaves_zero_mutations() {
+    let (_dir, db) = test_db();
+    put(&db, "a", PROJECT, &[]);
+    let runner = mock_runner(archive_plan("a"), REJECTED);
+    let outcome = run_maintenance(&db, &CanopyConfig::default(), &runner, PROJECT, "volume")
+        .await
+        .unwrap();
+    assert_eq!(outcome.status, RUN_REJECTED_REVIEW);
+    assert_eq!(lifecycle(&db, "a"), LIFECYCLE_ACTIVE);
+    assert_eq!(edges(&db), 0);
+    assert_eq!(
+        statuses(&db, PROJECT),
+        vec![RUN_REJECTED_REVIEW.to_string()]
+    );
+    let run = &db.list_maintenance_runs(PROJECT).unwrap()[0];
+    assert_eq!(run.verdict, "rejected");
+    assert!(run.review_notes.contains("loses data"));
+}
+
+#[tokio::test]
+async fn cross_project_id_rejected_with_zero_mutations() {
+    let (_dir, db) = test_db();
+    put(&db, "a", PROJECT, &[]);
+    put(&db, "x", OTHER, &[]);
+    let plan = r#"{"operations":[{"op":"archive","id":"a","rationale":"stale"},{"op":"archive","id":"x","rationale":"stale"}]}"#;
+    let runner = mock_runner(plan.to_string(), APPROVED);
+    let outcome = run_maintenance(&db, &CanopyConfig::default(), &runner, PROJECT, "manual")
+        .await
+        .unwrap();
+    assert_eq!(outcome.status, RUN_REJECTED_DRY_RUN);
+    assert_eq!(lifecycle(&db, "a"), LIFECYCLE_ACTIVE);
+    assert_eq!(lifecycle(&db, "x"), LIFECYCLE_ACTIVE);
+    assert_eq!(edges(&db), 0);
+    assert_eq!(
+        statuses(&db, PROJECT),
+        vec![RUN_REJECTED_DRY_RUN.to_string()]
+    );
+}
+
+#[tokio::test]
+async fn replacement_cycle_rejected_with_zero_mutations() {
+    let (_dir, db) = test_db();
+    put(&db, "a", PROJECT, &[]);
+    put(&db, "b", PROJECT, &[]);
+    db.supersede_intelligence_node("a", "b").unwrap();
+    let edges_before = edges(&db);
+    let plan =
+        r#"{"operations":[{"op":"supersede","old_id":"b","new_id":"a","rationale":"swap"}]}"#;
+    let runner = mock_runner(plan.to_string(), APPROVED);
+    let outcome = run_maintenance(&db, &CanopyConfig::default(), &runner, PROJECT, "manual")
+        .await
+        .unwrap();
+    assert_eq!(outcome.status, RUN_REJECTED_DRY_RUN);
+    assert_eq!(lifecycle(&db, "b"), LIFECYCLE_ACTIVE);
+    assert_eq!(edges(&db), edges_before);
+    assert_eq!(
+        statuses(&db, PROJECT),
+        vec![RUN_REJECTED_DRY_RUN.to_string()]
+    );
+}
+
+#[tokio::test]
+async fn compact_is_applied_with_provenance_and_pre_image() {
+    let (_dir, db) = test_db();
+    put(&db, "a", PROJECT, &[]);
+    put(&db, "b", PROJECT, &[]);
+    let plan = r#"{"operations":[{"op":"compact","source_ids":["a","b"],"replacement":{"kind":"fact","title":"merged","body":"merged body"},"rationale":"merge"}]}"#;
+    let runner = mock_runner(plan.to_string(), APPROVED);
+    let outcome = run_maintenance(&db, &CanopyConfig::default(), &runner, PROJECT, "volume")
+        .await
+        .unwrap();
+    assert_eq!(outcome.status, RUN_APPLIED);
+    assert_eq!(lifecycle(&db, "a"), "archived");
+    assert_eq!(lifecycle(&db, "b"), "archived");
+    assert_eq!(edges(&db), 2);
+    let run = &db.list_maintenance_runs(PROJECT).unwrap()[0];
+    assert!(run.diff_json.contains("compact:"));
+    // The pre-image names everything a rollback needs: both lifecycles,
+    // the created node and both provenance edges.
+    let pre: serde_json::Value = serde_json::from_str(&run.pre_image_json).unwrap();
+    assert_eq!(pre["nodes"].as_array().unwrap().len(), 2);
+    assert_eq!(pre["added_edges"].as_array().unwrap().len(), 2);
+    assert_eq!(pre["created_nodes"].as_array().unwrap().len(), 1);
+    assert!(run.pre_image_json.contains("evidence_for"));
+}
+
+#[tokio::test]
+async fn supersede_is_applied_and_pre_image_names_the_edge() {
+    let (_dir, db) = test_db();
+    put(&db, "a", PROJECT, &[]);
+    put(&db, "b", PROJECT, &[]);
+    let plan = r#"{"operations":[{"op":"supersede","old_id":"a","new_id":"b","rationale":"b replaces a"}]}"#;
+    let runner = mock_runner(plan.to_string(), APPROVED);
+    let outcome = run_maintenance(&db, &CanopyConfig::default(), &runner, PROJECT, "manual")
+        .await
+        .unwrap();
+    assert_eq!(outcome.status, RUN_APPLIED);
+    assert_eq!(lifecycle(&db, "a"), "superseded");
+    assert_eq!(edges(&db), 1);
+    let run = &db.list_maintenance_runs(PROJECT).unwrap()[0];
+    assert!(run.pre_image_json.contains("superseded_by"));
+}
+
+#[test]
+fn dry_run_rejects_a_relation_outside_the_plan_vocabulary() {
+    let (_dir, db) = test_db();
+    put(&db, "a", PROJECT, &[]);
+    put(&db, "b", PROJECT, &[]);
+    // Built by hand to bypass the planner-output parser: only `supersede`
+    // may create a `superseded_by` edge.
+    let plan = MaintenancePlan {
+        operations: vec![MaintenanceOp::AddRelation {
+            from_id: "a".to_string(),
+            to_id: "b".to_string(),
+            relation: "superseded_by".to_string(),
+            rationale: "x".to_string(),
+        }],
+    };
+    assert!(db.maintenance_dry_run(PROJECT, &plan).is_err());
+    assert_eq!(edges(&db), 0);
+    assert!(statuses(&db, PROJECT).is_empty());
+}
+
+#[test]
+fn volume_trigger_fires_at_threshold_on_either_counter() {
+    assert!(!should_maintain(4, 4, 5));
+    assert!(should_maintain(5, 0, 5));
+    assert!(should_maintain(0, 5, 5));
+    // A zero threshold counts as one: empty projects never trigger a model call.
+    assert!(!should_maintain(0, 0, 0));
+    assert!(should_maintain(1, 0, 0));
+}
+
+#[test]
+fn reviewer_only_approves_the_exact_verdict() {
+    assert!(read_review(APPROVED).approved);
+    assert!(!read_review(REJECTED).approved);
+    assert!(!read_review(r#"{"verdict":"Approved"}"#).approved);
+    assert_eq!(read_review("not json").verdict, "invalid");
+}
+
+#[test]
+fn plan_schema_has_no_delete_and_no_unknown_fields() {
+    assert!(parse_plan(r#"{"operations":[{"op":"delete","id":"a","rationale":"x"}]}"#).is_err());
+    assert!(
+        parse_plan(r#"{"operations":[{"op":"archive","id":"a","rationale":"x","extra":1}]}"#)
+            .is_err()
+    );
+    assert!(parse_plan(r#"{"operations":[{"op":"archive","id":"a","rationale":""}]}"#).is_err());
+    assert!(parse_plan(&archive_plan("a")).is_ok());
+}

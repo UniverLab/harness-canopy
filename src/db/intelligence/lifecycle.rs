@@ -43,7 +43,7 @@ fn superseded_by_target_on(conn: &rusqlite::Connection, id: &str) -> Result<Opti
 
 /// Whether following `superseded_by` replacements from `start` reaches
 /// `target`. Bounded by a visited set, so a malformed loop terminates.
-fn replacement_chain_reaches(
+pub(super) fn replacement_chain_reaches(
     conn: &rusqlite::Connection,
     start: &str,
     target: &str,
@@ -62,7 +62,10 @@ fn replacement_chain_reaches(
     Ok(false)
 }
 
-fn node_on(conn: &rusqlite::Connection, id: &str) -> Result<Option<IntelligenceNodeRecord>> {
+pub(super) fn node_on(
+    conn: &rusqlite::Connection,
+    id: &str,
+) -> Result<Option<IntelligenceNodeRecord>> {
     let mut stmt = conn.prepare(
         "SELECT id, kind, status, title, body, metadata, project_hash, session_id, created_at, updated_at, lifecycle
          FROM intelligence_nodes WHERE id = ?1",
@@ -76,7 +79,7 @@ fn node_on(conn: &rusqlite::Connection, id: &str) -> Result<Option<IntelligenceN
 
 /// Reject a supersede that would be self-referential, cross projects or close
 /// a replacement cycle. Runs inside the supersede transaction.
-fn ensure_supersede_allowed(
+pub(super) fn ensure_supersede_allowed(
     conn: &rusqlite::Connection,
     old: &IntelligenceNodeRecord,
     new: &IntelligenceNodeRecord,
