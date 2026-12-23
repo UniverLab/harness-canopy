@@ -170,11 +170,14 @@ canopy installed. That cleanup reports to canopy's log, never to the
 terminal. The same cleanup runs on `canopy skill install`, so
 `canopy update` runs it too. When canopy opens an interactive
 terminal session for a harness, it also adds a one-line pointer to the
-`canopy` skill (inside `<!-- canopy:skill:begin -->` / `<!-- canopy:skill:end -->`
-markers) to the user-level instruction file named for that harness in the
-platform registry, only when that file already exists on disk (it never
-creates the file or modifies repository instruction files). `canopy uninstall`
-removes that block from each user instruction file that contains it. It also rewrites legacy unauthenticated canopy MCP entries (the
+`canopy` skill (one block, inside `<!-- canopy:protocol:begin -->` /
+`<!-- canopy:protocol:end -->` markers) to the user-level instruction file named
+for that harness in the platform registry, only when that file already exists
+on disk (it never creates the file or modifies repository instruction files).
+The block asks for canopy's tools only when the session has them and the work
+concerns canopy or a project canopy knows. A file never holds more than one
+canopy block: older skill blocks are replaced. `canopy uninstall` removes the
+block, and any older one, from each user instruction file that contains it. It also rewrites legacy unauthenticated canopy MCP entries (the
 old URL form, with or without headers) to the stdio `canopy bridge`
 form, creating a `<config>.canopy-bak` backup of the pre-rewrite bytes on each
 rewrite of a file (only the latest backup is kept). Running `canopy` with no arguments triggers setup
