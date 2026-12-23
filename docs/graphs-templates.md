@@ -166,7 +166,7 @@ instead of telling you to set a flag. When it blocks, the message says
 `allow_dirty_start: true` via `graph_edit` `update` to downgrade a refusal to a
 warning. `graph_control` `preflight` separately reports a dirty workdir as a warning
 unconditionally, with no "previous spec" logic — call it before `graph_control` `run` to
-see this regardless of history. A queue run applies the same guard between
+see this regardless of history. `preflight` also warns when the workdir's checked-out branch is the default branch (the remote's default, or `main`/`master` when the remote is unknown), because commit nodes push to it; the warning is returned as `default_branch_warning` (with `branch` and `workdir`) in both preflight responses, never blocks a run, and is absent on a feature branch, a detached HEAD or a non-git directory. A queue run applies the same guard between
 its specs, not only at launch — see [Spec queues](graphs-hooks-and-queues.md#spec-queues).
 
 ```bash
