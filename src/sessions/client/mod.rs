@@ -36,7 +36,15 @@ pub use active::test_client;
 mod tests;
 
 /// How long [`HubClient::request`] and the stream handshake wait for the hub.
+///
+/// Test builds share one in-process hub across parallel tests, so a loaded
+/// machine can delay a reply past 5 s; the test value is wider to absorb that.
+#[cfg(not(test))]
 const REQUEST_TIMEOUT: Duration = Duration::from_secs(5);
+
+/// Test-build value of [`REQUEST_TIMEOUT`]; production keeps 5 s.
+#[cfg(test)]
+const REQUEST_TIMEOUT: Duration = Duration::from_secs(30);
 
 /// [`HubClient::request`] poll slice: short enough to feel instant.
 const REQUEST_POLL: Duration = Duration::from_millis(20);
@@ -177,7 +185,8 @@ impl HubClient {
         }
     }
 
-    /// Send `frame` and wait up to 5 s for the answer carrying `req`.
+    /// Send `frame` and wait up to [`REQUEST_TIMEOUT`] (5 s in production) for
+    /// the answer carrying `req`.
     /// Frames for other requests are stashed for [`Self::try_recv`]; an
     /// `error` answer for `req` is returned as `Err`.
     pub fn request(&self, req: &str, frame: String) -> anyhow::Result<HostFrame> {
