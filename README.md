@@ -161,7 +161,8 @@ Build from source with plain `cargo build --release`. The repository pins the Ru
 ### 🧠 Intelligence V2 — Knowledge Graph
 
 - **Project-Scoped Knowledge** — Store facts, patterns, and session summaries scoped to individual projects via `project_hash` (SHA-256 of canonical workdir path, truncated to 8 hex). Auto-detected from the session workdir — agents never need to set it manually.
-- **Full-Text Search** — Search intelligence nodes by query and optional kind filter across all projects.
+- **Full-Text Search** — Search intelligence nodes by query and optional kind filter across all projects. Archived and superseded nodes are hidden unless `include_inactive` is passed.
+- **Lifecycle** — Every node is `active`, `archived` or `superseded`. `intelligence_admin` `archive`, `supersede` (with a `replacement_id` in the same project) and `restore` change the state and never delete a row; reads hide inactive nodes by default.
 - **Graph Walk** — Traverse the knowledge graph from any node up to a configurable depth, returning connected facts, patterns, and cross-references.
 - **Project Relationships** — Link projects with typed relations (`depends_on`, `complements`, `extends`, `publishes`; `relates_to` accepted as legacy, `contains` derived) and query related projects for context enrichment.
 - **Context Retrieval** — `intelligence_get_context` auto-detects the project, returns a curated mix of session knowledge, project facts, and related-project summaries.
