@@ -95,7 +95,7 @@ impl Database {
     /// One shelf's files, newest first. `session_id: None` lists the host
     /// shelf (rows with no session).
     pub fn list_shelf_files(&self, session_id: Option<&str>) -> Result<Vec<ShelfRow>> {
-        let conn = self.conn.lock().map_err(|e| anyhow::anyhow!("{e}"))?;
+        let conn = self.conn.lock_read().map_err(|e| anyhow::anyhow!("{e}"))?;
         let sql = format!(
             "SELECT {SHELF_COLUMNS} FROM shelf_files
              WHERE session_id IS ?1
@@ -111,7 +111,7 @@ impl Database {
     /// One file by id, searched across every shelf (`shelf_get` addresses
     /// a `file_id` only, never a path).
     pub fn get_shelf_file(&self, file_id: &str) -> Result<Option<ShelfRow>> {
-        let conn = self.conn.lock().map_err(|e| anyhow::anyhow!("{e}"))?;
+        let conn = self.conn.lock_read().map_err(|e| anyhow::anyhow!("{e}"))?;
         let mut stmt = conn.prepare(&format!(
             "SELECT {SHELF_COLUMNS} FROM shelf_files WHERE file_id = ?1"
         ))?;
@@ -123,7 +123,7 @@ impl Database {
 
     /// Every shelf row, oldest first — the order the size cap prunes in.
     pub fn all_shelf_files_oldest_first(&self) -> Result<Vec<ShelfRow>> {
-        let conn = self.conn.lock().map_err(|e| anyhow::anyhow!("{e}"))?;
+        let conn = self.conn.lock_read().map_err(|e| anyhow::anyhow!("{e}"))?;
         let mut stmt = conn.prepare(&format!(
             "SELECT {SHELF_COLUMNS} FROM shelf_files
              ORDER BY created_at ASC, file_id ASC"
@@ -150,7 +150,7 @@ impl Database {
     /// finished, killed or deleted session drops out, which is when its
     /// files start their 7-day clock.
     pub fn live_session_ids(&self) -> Result<std::collections::HashSet<String>> {
-        let conn = self.conn.lock().map_err(|e| anyhow::anyhow!("{e}"))?;
+        let conn = self.conn.lock_read().map_err(|e| anyhow::anyhow!("{e}"))?;
         let mut ids = std::collections::HashSet::new();
         for sql in [
             "SELECT id FROM interactive_sessions WHERE status IN ('active', 'resumed')",
@@ -174,7 +174,7 @@ impl Database {
     /// without recording an end (`orphaned`), maps to `None` — callers fall
     /// back to the file's own age, which keeps it at least as long.
     pub fn session_end_times(&self) -> Result<std::collections::HashMap<String, Option<String>>> {
-        let conn = self.conn.lock().map_err(|e| anyhow::anyhow!("{e}"))?;
+        let conn = self.conn.lock_read().map_err(|e| anyhow::anyhow!("{e}"))?;
         let mut ends = std::collections::HashMap::new();
         for sql in [
             "SELECT id, exited_at FROM interactive_sessions",

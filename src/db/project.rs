@@ -200,7 +200,7 @@ impl Database {
     pub fn get_project(&self, hash: &str) -> Result<Option<Project>> {
         let conn = self
             .conn
-            .lock()
+            .lock_read()
             .map_err(|e| anyhow::anyhow!("Lock poisoned: {}", e))?;
         let mut stmt = conn.prepare(
             "SELECT hash,path,name,description,tags,indexed_at,created_at,health_status,last_checked_at,remap_candidate
@@ -215,7 +215,7 @@ impl Database {
         let canonical_str = canonical.to_string_lossy().to_string();
         let conn = self
             .conn
-            .lock()
+            .lock_read()
             .map_err(|e| anyhow::anyhow!("Lock poisoned: {}", e))?;
         let mut stmt = conn.prepare(
             "SELECT hash,path,name,description,tags,indexed_at,created_at,health_status,last_checked_at,remap_candidate
@@ -244,7 +244,7 @@ impl Database {
     pub fn list_projects(&self) -> Result<Vec<Project>> {
         let conn = self
             .conn
-            .lock()
+            .lock_read()
             .map_err(|e| anyhow::anyhow!("Lock poisoned: {}", e))?;
         let mut stmt = conn.prepare(
             "SELECT hash,path,name,description,tags,indexed_at,created_at,health_status,last_checked_at,remap_candidate
@@ -257,7 +257,7 @@ impl Database {
     pub fn search_projects(&self, query: &str) -> Result<Vec<Project>> {
         let conn = self
             .conn
-            .lock()
+            .lock_read()
             .map_err(|e| anyhow::anyhow!("Lock poisoned: {}", e))?;
         let pattern = format!("%{}%", query.to_lowercase());
         let mut stmt = conn.prepare(

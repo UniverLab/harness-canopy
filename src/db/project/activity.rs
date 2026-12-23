@@ -29,7 +29,7 @@ impl Database {
     pub fn list_projects_by_activity(&self) -> Result<Vec<ProjectActivity>> {
         let conn = self
             .conn
-            .lock()
+            .lock_read()
             .map_err(|e| anyhow::anyhow!("Lock poisoned: {}", e))?;
 
         let mut projects: Vec<Project> = Vec::new();

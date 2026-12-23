@@ -169,7 +169,7 @@ impl Database {
         let crew = {
             let conn = self
                 .conn
-                .lock()
+                .lock_read()
                 .map_err(|e| anyhow!("Lock poisoned: {}", e))?;
             conn.query_row(
                 "SELECT id, name, description, version FROM crews WHERE name = ?1",
@@ -190,7 +190,7 @@ impl Database {
     pub(in crate::db) fn crew_own_members(&self, crew_id: &str) -> Result<Vec<CrewMember>> {
         let conn = self
             .conn
-            .lock()
+            .lock_read()
             .map_err(|e| anyhow!("Lock poisoned: {}", e))?;
         own_members_in(&conn, crew_id)
     }
@@ -200,7 +200,7 @@ impl Database {
     fn crew_effective_members(&self, crew_id: &str) -> Result<Vec<CrewMember>> {
         let conn = self
             .conn
-            .lock()
+            .lock_read()
             .map_err(|e| anyhow!("Lock poisoned: {}", e))?;
         Ok(includes::effective_in(&conn, crew_id)?
             .into_iter()
@@ -212,7 +212,7 @@ impl Database {
     fn crew_id_by_name(&self, name: &str) -> Result<String> {
         let conn = self
             .conn
-            .lock()
+            .lock_read()
             .map_err(|e| anyhow!("Lock poisoned: {}", e))?;
         conn.query_row(
             "SELECT id FROM crews WHERE name = ?1",
@@ -234,7 +234,7 @@ impl Database {
         let id = self.crew_id_by_name(name)?;
         let conn = self
             .conn
-            .lock()
+            .lock_read()
             .map_err(|e| anyhow!("Lock poisoned: {}", e))?;
         include_names_in(&conn, &id)
     }
@@ -245,7 +245,7 @@ impl Database {
         let id = self.crew_id_by_name(name)?;
         let conn = self
             .conn
-            .lock()
+            .lock_read()
             .map_err(|e| anyhow!("Lock poisoned: {}", e))?;
         includes::effective_in(&conn, &id)
     }
@@ -256,7 +256,7 @@ impl Database {
         let id = self.crew_id_by_name(name)?;
         let conn = self
             .conn
-            .lock()
+            .lock_read()
             .map_err(|e| anyhow!("Lock poisoned: {}", e))?;
         Ok(transitive_includers_in(&conn, &id)?
             .into_iter()
@@ -268,7 +268,7 @@ impl Database {
         let crews: Vec<Crew> = {
             let conn = self
                 .conn
-                .lock()
+                .lock_read()
                 .map_err(|e| anyhow!("Lock poisoned: {}", e))?;
             let mut stmt =
                 conn.prepare("SELECT id, name, description, version FROM crews ORDER BY name ASC")?;
@@ -337,7 +337,7 @@ impl Database {
         let rows: Vec<(String, Option<String>, Option<String>)> = {
             let conn = self
                 .conn
-                .lock()
+                .lock_read()
                 .map_err(|e| anyhow!("Lock poisoned: {}", e))?;
             let mut stmt = conn.prepare(
                 "SELECT e.id, e.graph_id, e.spec_id
@@ -382,7 +382,7 @@ impl Database {
     pub fn ensemble_has_inflight_runs(&self, ensemble_id: &str) -> Result<bool> {
         let conn = self
             .conn
-            .lock()
+            .lock_read()
             .map_err(|e| anyhow!("Lock poisoned: {}", e))?;
         let found: Option<i64> = conn
             .query_row(
@@ -403,7 +403,7 @@ impl Database {
     pub fn ensemble_crew_binding(&self, ensemble_id: &str) -> Result<Option<EnsembleCrewBinding>> {
         let conn = self
             .conn
-            .lock()
+            .lock_read()
             .map_err(|e| anyhow!("Lock poisoned: {}", e))?;
         Ok(conn
             .query_row(
@@ -466,7 +466,7 @@ impl Database {
     fn crew_by_id(&self, crew_id: &str) -> Result<Option<Crew>> {
         let conn = self
             .conn
-            .lock()
+            .lock_read()
             .map_err(|e| anyhow!("Lock poisoned: {}", e))?;
         Ok(conn
             .query_row(
@@ -567,7 +567,7 @@ impl Database {
     fn node_position(&self, node_id: &str) -> Result<Option<i64>> {
         let conn = self
             .conn
-            .lock()
+            .lock_read()
             .map_err(|e| anyhow!("Lock poisoned: {}", e))?;
         Ok(conn
             .query_row(
@@ -587,7 +587,7 @@ impl Database {
     ) -> Result<i64> {
         let conn = self
             .conn
-            .lock()
+            .lock_read()
             .map_err(|e| anyhow!("Lock poisoned: {}", e))?;
         let max: Option<i64> = conn
             .query_row(

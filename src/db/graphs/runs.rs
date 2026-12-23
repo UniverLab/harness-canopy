@@ -9,7 +9,7 @@ impl Database {
     pub fn list_graph_last_run_info(&self) -> Result<Vec<(String, DateTime<Utc>, bool)>> {
         let conn = self
             .conn
-            .lock()
+            .lock_read()
             .map_err(|e| anyhow!("Lock poisoned: {}", e))?;
         let mut stmt = conn.prepare(
             "SELECT r.graph_id, r.started_at, r.status
@@ -37,7 +37,7 @@ impl Database {
     /// the tail of a graph's history use this instead of
     /// [`Self::list_graph_runs_for_graph`], which loads every row's output.
     pub fn last_graph_run_summary(&self, graph_id: &str) -> Result<Option<LastGraphRunSummary>> {
-        let conn = self.conn.lock().map_err(|e| anyhow!("{e}"))?;
+        let conn = self.conn.lock_read().map_err(|e| anyhow!("{e}"))?;
         conn.query_row(
             "SELECT id, node_id, status, (json_extract(output, '$.blocker') IS NOT NULL)
              FROM graph_runs WHERE graph_id = ?1
@@ -66,7 +66,7 @@ impl Database {
         graph_id: &str,
         queue_id: Option<&str>,
     ) -> Result<Vec<GraphSpecQueueState>> {
-        let conn = self.conn.lock().map_err(|e| anyhow!("{e}"))?;
+        let conn = self.conn.lock_read().map_err(|e| anyhow!("{e}"))?;
         match queue_id {
             Some(queue_id) => query_queue_member_rows(&conn, queue_id),
             None => query_bound_spec_rows(&conn, graph_id),
@@ -253,7 +253,7 @@ impl Database {
     ) -> Result<Option<String>> {
         let conn = self
             .conn
-            .lock()
+            .lock_read()
             .map_err(|e| anyhow!("Lock poisoned: {}", e))?;
         let found: Option<String> = conn
             .query_row(
@@ -275,7 +275,7 @@ impl Database {
     pub fn get_active_graph_run_for_spec(&self, spec_id: &str) -> Result<Option<GraphNodeRun>> {
         let conn = self
             .conn
-            .lock()
+            .lock_read()
             .map_err(|e| anyhow!("Lock poisoned: {}", e))?;
         active_graph_run_for_spec_locked(&conn, spec_id).map_err(Into::into)
     }
@@ -286,7 +286,7 @@ impl Database {
     pub fn list_all_running_graph_runs(&self) -> Result<Vec<GraphNodeRun>> {
         let conn = self
             .conn
-            .lock()
+            .lock_read()
             .map_err(|e| anyhow!("Lock poisoned: {}", e))?;
         let mut stmt = conn.prepare(
             "SELECT id, graph_id, spec_id, node_id, status, input, output, started_at, completed_at, iteration, pid, boot_id, session_id, executed_platform, executed_model
@@ -303,7 +303,7 @@ impl Database {
     pub fn latest_graph_run_at(&self, graph_id: &str) -> Result<Option<DateTime<Utc>>> {
         let conn = self
             .conn
-            .lock()
+            .lock_read()
             .map_err(|e| anyhow!("Lock poisoned: {}", e))?;
         let latest: Option<i64> = conn.query_row(
             "SELECT MAX(COALESCE(completed_at, started_at)) FROM graph_runs WHERE graph_id = ?1",
@@ -316,7 +316,7 @@ impl Database {
     pub fn list_graph_runs_for_spec(&self, spec_id: &str) -> Result<Vec<GraphNodeRun>> {
         let conn = self
             .conn
-            .lock()
+            .lock_read()
             .map_err(|e| anyhow!("Lock poisoned: {}", e))?;
         // `started_at` has second granularity: `rowid` breaks ties in
         // insertion order so "last" is deterministically the latest row.
@@ -339,7 +339,7 @@ impl Database {
     pub fn list_graph_runs_for_graph(&self, graph_id: &str) -> Result<Vec<GraphNodeRun>> {
         let conn = self
             .conn
-            .lock()
+            .lock_read()
             .map_err(|e| anyhow!("Lock poisoned: {}", e))?;
         let mut stmt = conn.prepare(
             "SELECT id, graph_id, spec_id, node_id, status, input, output, started_at, completed_at, iteration, pid, boot_id, session_id, executed_platform, executed_model
@@ -376,7 +376,7 @@ impl Database {
     ) -> Result<Vec<GraphNodeRun>> {
         let conn = self
             .conn
-            .lock()
+            .lock_read()
             .map_err(|e| anyhow!("Lock poisoned: {}", e))?;
 
         let mut sql = String::from(
@@ -411,7 +411,7 @@ impl Database {
     ) -> Result<i64> {
         let conn = self
             .conn
-            .lock()
+            .lock_read()
             .map_err(|e| anyhow!("Lock poisoned: {}", e))?;
 
         let mut sql = String::from("SELECT COUNT(*) FROM graph_runs WHERE graph_id = ?");
@@ -432,7 +432,7 @@ impl Database {
     pub fn get_graph_run(&self, run_id: &str) -> Result<Option<GraphNodeRun>> {
         let conn = self
             .conn
-            .lock()
+            .lock_read()
             .map_err(|e| anyhow!("Lock poisoned: {}", e))?;
         let mut stmt = conn.prepare(
             "SELECT id, graph_id, spec_id, node_id, status, input, output, started_at, completed_at, iteration, pid, boot_id, session_id, executed_platform, executed_model
@@ -447,7 +447,7 @@ impl Database {
     pub fn get_active_graph_run_for_node(&self, node_id: &str) -> Result<Option<GraphNodeRun>> {
         let conn = self
             .conn
-            .lock()
+            .lock_read()
             .map_err(|e| anyhow!("Lock poisoned: {}", e))?;
         let mut stmt = conn.prepare(
             "SELECT id, graph_id, spec_id, node_id, status, input, output, started_at, completed_at, iteration, pid, boot_id, session_id, executed_platform, executed_model
@@ -589,7 +589,7 @@ impl Database {
         }
         let conn = self
             .conn
-            .lock()
+            .lock_read()
             .map_err(|e| anyhow!("Lock poisoned: {}", e))?;
         let placeholders = vec!["?"; node_ids.len()].join(",");
         let sql = format!(
@@ -642,7 +642,7 @@ impl Database {
     pub fn get_graph_run_tail(&self, run_id: &str, max_lines: usize) -> Result<(String, String)> {
         let conn = self
             .conn
-            .lock()
+            .lock_read()
             .map_err(|e| anyhow!("Lock poisoned: {}", e))?;
 
         // Pull one stream's trailing chunks in reverse insertion order,
@@ -731,7 +731,7 @@ impl Database {
     pub(crate) fn count_graph_run_output_chunks(&self, run_id: &str) -> Result<i64> {
         let conn = self
             .conn
-            .lock()
+            .lock_read()
             .map_err(|e| anyhow!("Lock poisoned: {}", e))?;
         let count: i64 = conn.query_row(
             "SELECT COUNT(*) FROM graph_run_output WHERE run_id = ?1",

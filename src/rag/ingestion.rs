@@ -304,22 +304,26 @@ impl IngestionManager {
 
     pub fn start(self: Arc<Self>) -> tokio_util::sync::CancellationToken {
         let ct = tokio_util::sync::CancellationToken::new();
+        // FR1: RAG loops do database and file work, so they start on the
+        // dedicated database runtime (not the threads that carry session
+        // output and input), wherever the caller runs.
+        let db_handle = crate::daemon::db_runtime::handle();
 
         let ct_run = ct.child_token();
         let mgr_run = Arc::clone(&self);
-        tokio::spawn(async move {
+        db_handle.spawn(async move {
             mgr_run.run(ct_run).await;
         });
 
         let ct_idle = ct.child_token();
         let mgr_idle = Arc::clone(&self);
-        tokio::spawn(async move {
+        db_handle.spawn(async move {
             mgr_idle.idle_unload_graph(ct_idle).await;
         });
 
         let ct_acquire = ct.child_token();
         let mgr_acquire = Arc::clone(&self);
-        tokio::spawn(async move {
+        db_handle.spawn(async move {
             mgr_acquire.model_acquisition_graph(ct_acquire).await;
         });
 

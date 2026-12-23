@@ -88,7 +88,7 @@ impl Database {
     pub fn get_gardener_state(&self) -> Result<GardenerState> {
         let conn = self
             .conn
-            .lock()
+            .lock_read()
             .map_err(|e| anyhow::anyhow!("Lock poisoned: {}", e))?;
         Self::get_gardener_state_on(&conn)
     }
@@ -138,7 +138,7 @@ impl Database {
     pub fn count_changed_since(&self, seen_touched_at: i64) -> Result<u64> {
         let conn = self
             .conn
-            .lock()
+            .lock_read()
             .map_err(|e| anyhow::anyhow!("Lock poisoned: {}", e))?;
         let count: i64 = conn.query_row(
             "SELECT COUNT(*) FROM intelligence_nodes WHERE content_touched_at > ?1",
@@ -152,7 +152,7 @@ impl Database {
     pub fn list_gardener_nodes(&self) -> Result<Vec<GardenerNode>> {
         let conn = self
             .conn
-            .lock()
+            .lock_read()
             .map_err(|e| anyhow::anyhow!("Lock poisoned: {}", e))?;
         let mut stmt =
             conn.prepare("SELECT id, title, body FROM intelligence_nodes ORDER BY id ASC")?;
@@ -172,7 +172,7 @@ impl Database {
     pub fn max_content_touched(&self) -> Result<i64> {
         let conn = self
             .conn
-            .lock()
+            .lock_read()
             .map_err(|e| anyhow::anyhow!("Lock poisoned: {}", e))?;
         let max: Option<i64> = conn.query_row(
             "SELECT MAX(content_touched_at) FROM intelligence_nodes",
@@ -211,7 +211,7 @@ impl Database {
     pub fn list_unconfirmed_proposals(&self) -> Result<Vec<GardenerProposal>> {
         let conn = self
             .conn
-            .lock()
+            .lock_read()
             .map_err(|e| anyhow::anyhow!("Lock poisoned: {}", e))?;
         let mut stmt = conn.prepare(
             "SELECT id, created_at, kind, node_ids, rationale, confirmed
@@ -226,7 +226,7 @@ impl Database {
     pub fn list_recent_proposals(&self, limit: i64) -> Result<Vec<GardenerProposal>> {
         let conn = self
             .conn
-            .lock()
+            .lock_read()
             .map_err(|e| anyhow::anyhow!("Lock poisoned: {}", e))?;
         let mut stmt = conn.prepare(
             "SELECT id, created_at, kind, node_ids, rationale, confirmed

@@ -128,7 +128,7 @@ impl Database {
     pub fn pending_approval_for_graph(&self, graph_id: &str) -> Result<Option<PendingApproval>> {
         let conn = self
             .conn
-            .lock()
+            .lock_read()
             .map_err(|e| anyhow!("Lock poisoned: {}", e))?;
         let status: Option<String> = conn
             .query_row(

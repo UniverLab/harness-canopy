@@ -61,7 +61,7 @@ impl Database {
     pub fn resolve_sync_actor_name(&self, workdir: &str, agent_id: &str) -> Result<Option<String>> {
         let conn = self
             .conn
-            .lock()
+            .lock_read()
             .map_err(|e| anyhow::anyhow!("Lock poisoned: {}", e))?;
 
         // Fallback to session name
@@ -133,7 +133,7 @@ impl Database {
     pub fn list_active_sync_agent_ids(&self, workdir: &str) -> Result<Vec<String>> {
         let conn = self
             .conn
-            .lock()
+            .lock_read()
             .map_err(|e| anyhow::anyhow!("Lock poisoned: {}", e))?;
         let mut stmt = conn.prepare(
             "SELECT id FROM interactive_sessions

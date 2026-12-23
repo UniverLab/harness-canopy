@@ -69,7 +69,9 @@ pub fn start_worker(db: Arc<Database>, scheduled_prompt_notify: Arc<Notify>) {
     if STARTED.set(()).is_err() {
         return;
     }
-    tokio::spawn(async move {
+    // FR1: review bookkeeping is database work: run it on the database
+    // runtime, not on the threads that carry session output and input.
+    crate::daemon::db_runtime::handle().spawn(async move {
         let _ = db.requeue_in_review_specs();
         loop {
             if let Err(e) = run_pending_reviews(Arc::clone(&db)).await {
@@ -108,7 +110,7 @@ pub(crate) async fn run_pending_reviews(db: Arc<Database>) -> Result<()> {
             break;
         };
         let db2 = Arc::clone(&db);
-        tokio::spawn(async move {
+        crate::daemon::db_runtime::handle().spawn(async move {
             let _ = review_one(db2, spec).await;
             wake_spec_review_worker();
         });

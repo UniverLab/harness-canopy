@@ -5,20 +5,33 @@ use std::sync::{Arc, Mutex};
 
 use super::Database;
 
-/// Guard around the SQLite connection: every [`Database`] read or write goes
-/// through [`ConnLock::lock`], so the TUI's once-per-second UI tick can flip a
+/// Guard around the SQLite connection: every [`Database`] write goes through
+/// [`ConnLock::lock`], and every read-only query goes through
+/// [`ConnLock::lock_read`], so the TUI's once-per-second UI tick can flip a
 /// thread-local flag (see [`guard`]) and any query that would still run on the
 /// UI thread panics in tests instead of silently blocking the frame.
+///
+/// File databases also hold a second connection (`reader`): reads through
+/// [`ConnLock::lock_read`] use it, so a read never waits for a write
+/// in progress on the writer connection. Check-then-insert sequences and
+/// explicit transactions stay on [`ConnLock::lock`]: they need the writer's
+/// single lock for atomicity, not just any connection.
 #[derive(Clone)]
 pub(crate) struct ConnLock {
     inner: Arc<Mutex<Connection>>,
+    reader: Option<Arc<Mutex<Connection>>>,
 }
 
 impl ConnLock {
     fn new(conn: Connection) -> Self {
         Self {
             inner: Arc::new(Mutex::new(conn)),
+            reader: None,
         }
+    }
+
+    fn set_reader(&mut self, reader: Option<Arc<Mutex<Connection>>>) {
+        self.reader = reader;
     }
 
     pub(crate) fn lock(
@@ -26,6 +39,19 @@ impl ConnLock {
     ) -> std::result::Result<std::sync::MutexGuard<'_, Connection>, String> {
         guard::check_ui_tick();
         self.inner.lock().map_err(|e| format!("Lock poisoned: {e}"))
+    }
+
+    /// Read path that does not wait for a write in progress: takes the
+    /// separate reader connection when the database has one. `:memory:`
+    /// databases share the single connection, so this falls back to it.
+    pub(crate) fn lock_read(
+        &self,
+    ) -> std::result::Result<std::sync::MutexGuard<'_, Connection>, String> {
+        guard::check_ui_tick();
+        match &self.reader {
+            Some(reader) => reader.lock().map_err(|e| format!("Lock poisoned: {e}")),
+            None => self.inner.lock().map_err(|e| format!("Lock poisoned: {e}")),
+        }
     }
 }
 
@@ -98,19 +124,37 @@ impl Database {
         }
         precreate_db_0600(db_path)?;
         let conn = Self::open_connection_with_pragmas(db_path)?;
-        let db = Database {
+        let mut db = Database {
             conn: ConnLock::new(conn),
             mutex_notify: Arc::new(tokio::sync::Notify::new()),
         };
         db.init()?;
+        db.conn.set_reader(Self::open_reader_if_file(db_path)?);
         db.seed_startup_intelligence();
         Ok(db)
     }
 
+    /// Open the second connection file databases read through
+    /// ([`ConnLock::lock_read`]): reads proceed while a write waits on the
+    /// disk. `:memory:` databases share the single connection, so there is
+    /// no reader and `lock_read` falls back to the writer.
+    fn open_reader_if_file(db_path: &PathBuf) -> Result<Option<Arc<Mutex<Connection>>>> {
+        if db_path == std::path::Path::new(":memory:") {
+            return Ok(None);
+        }
+        let reader = Self::open_connection_with_pragmas(db_path)?;
+        Ok(Some(Arc::new(Mutex::new(reader))))
+    }
+
     /// Open the database file and set the pragmas every fresh connection needs.
+    /// WAL with synchronous NORMAL: after a power cut the latest commits may
+    /// be lost but the database is never damaged; the engine's existing
+    /// recovery of an interrupted node stays the way such a loss is handled.
     fn open_connection_with_pragmas(db_path: &PathBuf) -> Result<Connection> {
         let conn = Connection::open(db_path)?;
-        conn.execute_batch("PRAGMA journal_mode=WAL; PRAGMA foreign_keys=ON;")?;
+        conn.execute_batch(
+            "PRAGMA journal_mode=WAL; PRAGMA synchronous=NORMAL; PRAGMA foreign_keys=ON;",
+        )?;
         // FR1: wait out a concurrent writer instead of failing immediately with
         // SQLITE_BUSY. The driver's busy timeout is the mechanism; there is no
         // retry loop around individual statements (constraint).
@@ -148,6 +192,26 @@ impl Database {
         if let Err(e) = self.seed_cm9_project_dependencies() {
             self.log_startup_step_failure("seed CM9 project dependencies", &e);
         }
+    }
+
+    /// Test-only: hold the writer connection lock on a background thread for
+    /// `duration`, the way a commit waiting on the disk would. Returns a
+    /// channel that fires once the lock is held, plus the holder's handle.
+    /// Lets tests outside the `db` module stage a stuck write without
+    /// touching the private lock.
+    #[cfg(test)]
+    pub(crate) fn hold_writer_lock(
+        &self,
+        duration: std::time::Duration,
+    ) -> (std::sync::mpsc::Receiver<()>, std::thread::JoinHandle<()>) {
+        let inner = std::sync::Arc::clone(&self.conn.inner);
+        let (held_tx, held_rx) = std::sync::mpsc::channel();
+        let handle = std::thread::spawn(move || {
+            let _guard = inner.lock().unwrap();
+            let _ = held_tx.send(());
+            std::thread::sleep(duration);
+        });
+        (held_rx, handle)
     }
 
     /// Test-only escape hatch: run raw SQL against the handle. Lets UI tests
@@ -197,8 +261,10 @@ impl Database {
         if other_instance_may_be_running {
             precreate_db_0600(db_path)?;
             let conn = Self::open_connection_with_pragmas(db_path)?;
+            let mut lock = ConnLock::new(conn);
+            lock.set_reader(Self::open_reader_if_file(db_path)?);
             return Ok(Database {
-                conn: ConnLock::new(conn),
+                conn: lock,
                 mutex_notify: Arc::new(tokio::sync::Notify::new()),
             });
         }
@@ -236,8 +302,10 @@ impl Database {
     pub(crate) fn open_while_shared(db_path: &PathBuf) -> Result<Self> {
         precreate_db_0600(db_path)?;
         let conn = Self::open_connection_with_pragmas(db_path)?;
+        let mut lock = ConnLock::new(conn);
+        lock.set_reader(Self::open_reader_if_file(db_path)?);
         Ok(Database {
-            conn: ConnLock::new(conn),
+            conn: lock,
             mutex_notify: Arc::new(tokio::sync::Notify::new()),
         })
     }
@@ -359,6 +427,55 @@ mod tests {
             .query_row("SELECT COUNT(*) FROM t", [], |row| row.get(0))
             .unwrap();
         assert_eq!(rows, 2, "both writes must be committed");
+    }
+
+    /// Every connection the daemon and the TUI open uses WAL with synchronous
+    /// NORMAL: `PRAGMA synchronous` reads back 1, never FULL (2).
+    #[test]
+    fn synchronous_pragma_is_normal_after_open() {
+        let dir = tempfile::tempdir().unwrap();
+        let db = Database::new(&dir.path().join("pragma.db")).unwrap();
+        let conn = db.conn.lock().unwrap();
+        let synchronous: i64 = conn
+            .query_row("PRAGMA synchronous", [], |row| row.get(0))
+            .unwrap();
+        assert_eq!(synchronous, 1, "synchronous must be NORMAL (1)");
+    }
+
+    /// A read through `lock_read` answers while the writer connection is
+    /// held for 3 s: holding the writer must not stall it past 500 ms.
+    #[test]
+    fn read_lock_answers_while_writer_held() {
+        let dir = tempfile::tempdir().unwrap();
+        let db = Database::new(&dir.path().join("reader.db")).unwrap();
+
+        let writer = db.clone();
+        let (locked_tx, locked_rx) = mpsc::channel();
+        let handle = std::thread::spawn(move || {
+            let _guard = writer.conn.lock().unwrap();
+            locked_tx.send(()).unwrap();
+            std::thread::sleep(Duration::from_secs(3));
+        });
+
+        locked_rx.recv().unwrap(); // writer now holds the connection
+        let started = Instant::now();
+        let count: i64 = db
+            .conn
+            .lock_read()
+            .unwrap()
+            .query_row("SELECT COUNT(*) FROM daemon_state", [], |row| row.get(0))
+            .unwrap();
+        let waited = started.elapsed();
+        handle.join().unwrap();
+
+        assert!(
+            waited < Duration::from_millis(500),
+            "read must not wait for the held writer, waited {waited:?}"
+        );
+        assert!(
+            count >= 0,
+            "read must execute while the writer is held, got {count}"
+        );
     }
 
     fn busy_error() -> anyhow::Error {

@@ -111,7 +111,7 @@ impl Database {
 
     /// One trusted profile with its grants, or `None` when untrusted.
     pub fn get_trust(&self, login: &str) -> Result<Option<TrustedProfile>> {
-        let conn = self.conn.lock().map_err(|e| anyhow::anyhow!("{e}"))?;
+        let conn = self.conn.lock_read().map_err(|e| anyhow::anyhow!("{e}"))?;
         let login = normalize(login);
         let flags: Option<(i64, i64, Option<String>)> = conn
             .query_row(
@@ -141,7 +141,7 @@ impl Database {
     /// Every trusted profile, ascending by login.
     pub fn list_trust(&self) -> Result<Vec<TrustedProfile>> {
         let logins: Vec<(String, i64, i64, Option<String>)> = {
-            let conn = self.conn.lock().map_err(|e| anyhow::anyhow!("{e}"))?;
+            let conn = self.conn.lock_read().map_err(|e| anyhow::anyhow!("{e}"))?;
             let mut stmt = conn.prepare(
                 "SELECT login, all_sessions, upload, guest_pubkey FROM remote_trust_users ORDER BY login ASC",
             )?;
@@ -209,7 +209,7 @@ impl Database {
 
     /// One login's granted names, ascending.
     fn grant_names(&self, login: &str) -> Result<Vec<String>> {
-        let conn = self.conn.lock().map_err(|e| anyhow::anyhow!("{e}"))?;
+        let conn = self.conn.lock_read().map_err(|e| anyhow::anyhow!("{e}"))?;
         let mut stmt = conn.prepare(
             "SELECT session_name FROM remote_trust_grants WHERE login = ?1 ORDER BY session_name ASC",
         )?;
@@ -243,7 +243,7 @@ impl Database {
     /// Every invite, ascending by login then hash (deterministic, so the
     /// `guest_allow` publish and its fingerprint are stable).
     pub fn list_invites(&self) -> Result<Vec<RemoteInvite>> {
-        let conn = self.conn.lock().map_err(|e| anyhow::anyhow!("{e}"))?;
+        let conn = self.conn.lock_read().map_err(|e| anyhow::anyhow!("{e}"))?;
         let mut stmt = conn.prepare(
             "SELECT code_hash, login, uid, expires_at, used, bind_secret FROM remote_invites
              ORDER BY login ASC, code_hash ASC",
@@ -267,7 +267,7 @@ impl Database {
     /// ascending by hash. The redeeming MAC is checked against these rows'
     /// secrets.
     pub fn live_invites_for_login(&self, login: &str, now: i64) -> Result<Vec<RemoteInvite>> {
-        let conn = self.conn.lock().map_err(|e| anyhow::anyhow!("{e}"))?;
+        let conn = self.conn.lock_read().map_err(|e| anyhow::anyhow!("{e}"))?;
         let mut stmt = conn.prepare(
             "SELECT code_hash, login, uid, expires_at, used, bind_secret FROM remote_invites
              WHERE login = ?1 AND used = 0 AND expires_at > ?2

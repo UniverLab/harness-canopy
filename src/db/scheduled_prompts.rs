@@ -79,7 +79,7 @@ impl Database {
     pub fn list_due_scheduled_prompts(&self, now: DateTime<Utc>) -> Result<Vec<ScheduledPrompt>> {
         let conn = self
             .conn
-            .lock()
+            .lock_read()
             .map_err(|e| anyhow!("Lock poisoned: {}", e))?;
         let mut stmt = conn.prepare(
             "SELECT id, prompt, target_session_id, workdir, fire_at, created_at, builder_state, provenance
@@ -108,7 +108,7 @@ impl Database {
     pub fn next_scheduled_prompt_at(&self) -> Result<Option<DateTime<Utc>>> {
         let conn = self
             .conn
-            .lock()
+            .lock_read()
             .map_err(|e| anyhow!("Lock poisoned: {}", e))?;
         let mut stmt = conn.prepare("SELECT MIN(fire_at) FROM scheduled_prompts")?;
         let earliest: Option<i64> = stmt.query_row([], |row| row.get(0))?;
@@ -120,7 +120,7 @@ impl Database {
     pub fn list_all_pending_scheduled_prompts(&self) -> Result<Vec<ScheduledPrompt>> {
         let conn = self
             .conn
-            .lock()
+            .lock_read()
             .map_err(|e| anyhow!("Lock poisoned: {}", e))?;
         let mut stmt = conn.prepare(
             "SELECT id, prompt, target_session_id, workdir, fire_at, created_at, builder_state, provenance
@@ -140,7 +140,7 @@ impl Database {
     ) -> Result<Vec<ScheduledPrompt>> {
         let conn = self
             .conn
-            .lock()
+            .lock_read()
             .map_err(|e| anyhow!("Lock poisoned: {}", e))?;
         let mut stmt = conn.prepare(
             "SELECT id, prompt, target_session_id, workdir, fire_at, created_at, builder_state, provenance
@@ -272,7 +272,7 @@ impl Database {
     ) -> Result<Vec<FailedScheduledPrompt>> {
         let conn = self
             .conn
-            .lock()
+            .lock_read()
             .map_err(|e| anyhow!("Lock poisoned: {}", e))?;
         let mut stmt = conn.prepare(
             "SELECT id, prompt, target_session_id, workdir, failed_at, provenance

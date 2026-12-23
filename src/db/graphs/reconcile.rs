@@ -5,7 +5,7 @@ impl Database {
     pub fn list_running_graph_runs(&self, graph_id: &str) -> Result<Vec<GraphNodeRun>> {
         let conn = self
             .conn
-            .lock()
+            .lock_read()
             .map_err(|e| anyhow!("Lock poisoned: {}", e))?;
         let mut stmt = conn.prepare(
             "SELECT id, graph_id, spec_id, node_id, status, input, output, started_at, completed_at, iteration, pid, boot_id, session_id, executed_platform, executed_model
@@ -555,7 +555,7 @@ impl Database {
     ) -> Result<Option<String>> {
         let conn = self
             .conn
-            .lock()
+            .lock_read()
             .map_err(|e| anyhow!("Lock poisoned: {}", e))?;
         // SPECCODE: an engine-generated code (`FIX-7`) is accepted wherever a
         // spec id is. Exact match first (an id never looks like a code, so a
@@ -595,7 +595,7 @@ impl Database {
     pub fn resolve_graph_id_by_prefix(&self, prefix: &str) -> Result<Option<String>> {
         let conn = self
             .conn
-            .lock()
+            .lock_read()
             .map_err(|e| anyhow!("Lock poisoned: {}", e))?;
         Self::resolve_id_prefix("graphs", prefix, &conn)
     }
@@ -603,7 +603,7 @@ impl Database {
     pub fn resolve_graph_node_id_by_prefix(&self, prefix: &str) -> Result<Option<String>> {
         let conn = self
             .conn
-            .lock()
+            .lock_read()
             .map_err(|e| anyhow!("Lock poisoned: {}", e))?;
         Self::resolve_id_prefix("graph_nodes", prefix, &conn)
     }
@@ -611,7 +611,7 @@ impl Database {
     pub fn resolve_run_id_by_prefix(&self, prefix: &str) -> Result<Option<String>> {
         let conn = self
             .conn
-            .lock()
+            .lock_read()
             .map_err(|e| anyhow!("Lock poisoned: {}", e))?;
         Self::resolve_id_prefix("graph_runs", prefix, &conn)
     }
@@ -619,7 +619,7 @@ impl Database {
     pub fn resolve_edge_id_by_prefix(&self, prefix: &str) -> Result<Option<String>> {
         let conn = self
             .conn
-            .lock()
+            .lock_read()
             .map_err(|e| anyhow!("Lock poisoned: {}", e))?;
         Self::resolve_id_prefix("graph_edges", prefix, &conn)
     }
@@ -627,7 +627,7 @@ impl Database {
     pub fn resolve_ensemble_id_by_prefix(&self, prefix: &str) -> Result<Option<String>> {
         let conn = self
             .conn
-            .lock()
+            .lock_read()
             .map_err(|e| anyhow!("Lock poisoned: {}", e))?;
         Self::resolve_id_prefix("ensembles", prefix, &conn)
     }

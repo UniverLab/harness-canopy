@@ -86,7 +86,7 @@ impl Database {
     pub fn list_rag_queue(&self, limit: usize) -> Result<Vec<RagQueueItem>> {
         let conn = self
             .conn
-            .lock()
+            .lock_read()
             .map_err(|e| anyhow::anyhow!("Lock poisoned: {}", e))?;
         let mut stmt = conn.prepare(
             "SELECT source_path, status, queued_at
@@ -101,7 +101,7 @@ impl Database {
     pub fn rag_queue_counts(&self) -> Result<(i64, i64)> {
         let conn = self
             .conn
-            .lock()
+            .lock_read()
             .map_err(|e| anyhow::anyhow!("Lock poisoned: {}", e))?;
         let queued: i64 = conn.query_row(
             "SELECT COUNT(*) FROM rag_queue WHERE status='queued'",

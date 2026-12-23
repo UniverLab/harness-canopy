@@ -449,6 +449,9 @@ fn remove_zero_byte_garbage(new_path: &Path) {
 /// WAL (or whose WAL is already empty) makes this a no-op.
 fn checkpoint_wal(db_path: &Path) -> anyhow::Result<()> {
     let conn = rusqlite::Connection::open(db_path)?;
+    // FR3: every write-capable connection the daemon opens runs WAL with
+    // synchronous NORMAL, including this migration checkpoint connection.
+    conn.execute_batch("PRAGMA journal_mode=WAL; PRAGMA synchronous=NORMAL;")?;
     conn.execute_batch("PRAGMA wal_checkpoint(TRUNCATE);")?;
     Ok(())
 }
@@ -458,6 +461,9 @@ fn checkpoint_wal(db_path: &Path) -> anyhow::Result<()> {
 /// the migration backup path carries a timestamp plus pid so it never does.
 fn vacuum_into(source: &Path, dest: &Path) -> anyhow::Result<()> {
     let conn = rusqlite::Connection::open(source)?;
+    // FR3: every write-capable connection the daemon opens runs WAL with
+    // synchronous NORMAL, including this backup connection.
+    conn.execute_batch("PRAGMA journal_mode=WAL; PRAGMA synchronous=NORMAL;")?;
     conn.execute("VACUUM INTO ?1", [dest.to_string_lossy().as_ref()])?;
     Ok(())
 }

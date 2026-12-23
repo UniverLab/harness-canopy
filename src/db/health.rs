@@ -22,7 +22,7 @@ impl Database {
     /// it, so it can afford the thoroughness `clean`'s stop-the-daemon
     /// window and `doctor`'s interactive round-trip cannot.
     pub fn integrity_check(&self) -> Result<String> {
-        let conn = self.conn.lock().map_err(|e| anyhow::anyhow!("{e}"))?;
+        let conn = self.conn.lock_read().map_err(|e| anyhow::anyhow!("{e}"))?;
         let mut stmt = conn.prepare("PRAGMA integrity_check")?;
         let rows: Vec<String> = stmt
             .query_map([], |row| row.get::<_, String>(0))?
@@ -40,7 +40,7 @@ impl Database {
     /// data-consistency issue that `canopy clean` resolves, not file
     /// corruption. This just surfaces them.
     pub fn foreign_key_check(&self) -> Result<Vec<String>> {
-        let conn = self.conn.lock().map_err(|e| anyhow::anyhow!("{e}"))?;
+        let conn = self.conn.lock_read().map_err(|e| anyhow::anyhow!("{e}"))?;
         let mut stmt = conn.prepare("PRAGMA foreign_key_check")?;
         let rows = stmt
             .query_map([], |row| {

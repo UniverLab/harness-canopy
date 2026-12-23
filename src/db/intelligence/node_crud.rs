@@ -15,7 +15,7 @@ impl Database {
         }
         let conn = self
             .conn
-            .lock()
+            .lock_read()
             .map_err(|e| anyhow!("Lock poisoned: {}", e))?;
         Self::resolve_node_id_by_prefix_on(&conn, prefix)
     }
@@ -519,7 +519,7 @@ impl Database {
     ) -> Result<Vec<DuplicateCandidate>> {
         let conn = self
             .conn
-            .lock()
+            .lock_read()
             .map_err(|e| anyhow!("Lock poisoned: {}", e))?;
         let mut stmt = conn.prepare(
             "SELECT id, kind, title, project_hash, substr(body, 1, 500)
@@ -581,7 +581,7 @@ impl Database {
     pub fn get_intelligence_node(&self, id: &str) -> Result<Option<IntelligenceNodeRecord>> {
         let conn = self
             .conn
-            .lock()
+            .lock_read()
             .map_err(|e| anyhow!("Lock poisoned: {}", e))?;
         let mut stmt = conn.prepare(
             "SELECT id, kind, status, title, body, metadata, project_hash, session_id, created_at, updated_at
@@ -651,7 +651,7 @@ impl Database {
     pub fn get_intelligence_edge(&self, edge_id: i64) -> Result<Option<IntelligenceEdgeRecord>> {
         let conn = self
             .conn
-            .lock()
+            .lock_read()
             .map_err(|e| anyhow!("Lock poisoned: {}", e))?;
         let mut stmt = conn.prepare(
             "SELECT id, from_node_id, to_node_id, relation, weight, created_at
@@ -699,7 +699,7 @@ impl Database {
         let mut nodes: Vec<IntelligenceNodeRecord> = {
             let conn = self
                 .conn
-                .lock()
+                .lock_read()
                 .map_err(|e| anyhow!("Lock poisoned: {}", e))?;
             let mut stmt = if kind.is_some() {
                 conn.prepare(

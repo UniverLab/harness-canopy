@@ -45,7 +45,7 @@ impl Database {
     /// Read the recorded harness conversation id for `session_id`, or `None`
     /// when unset, empty, or the row is missing.
     pub fn get_session_harness_conversation_id(&self, session_id: &str) -> Result<Option<String>> {
-        let conn = self.conn.lock().map_err(|e| anyhow::anyhow!("{e}"))?;
+        let conn = self.conn.lock_read().map_err(|e| anyhow::anyhow!("{e}"))?;
         let mut stmt =
             conn.prepare("SELECT harness_conversation_id FROM interactive_sessions WHERE id = ?1")?;
         let result: Option<String> = stmt
@@ -59,7 +59,7 @@ impl Database {
     /// non-bridge `interactive_sessions` rows, so fallback discovery never
     /// assigns the same conversation id to two sessions.
     pub fn list_claimed_harness_conversation_ids(&self) -> Result<HashSet<String>> {
-        let conn = self.conn.lock().map_err(|e| anyhow::anyhow!("{e}"))?;
+        let conn = self.conn.lock_read().map_err(|e| anyhow::anyhow!("{e}"))?;
         let mut stmt = conn.prepare(
             "SELECT harness_conversation_id FROM interactive_sessions
               WHERE harness_conversation_id IS NOT NULL
@@ -80,7 +80,7 @@ impl Database {
     /// (any status, ordered by id), so repair commands can match non-live rows
     /// and detect ambiguity deterministically.
     pub fn find_hookable_sessions_by_name(&self, name: &str) -> Result<Vec<InteractiveSession>> {
-        let conn = self.conn.lock().map_err(|e| anyhow::anyhow!("{e}"))?;
+        let conn = self.conn.lock_read().map_err(|e| anyhow::anyhow!("{e}"))?;
         let mut stmt = conn.prepare(&format!(
             "SELECT {SESSION_COLUMNS}
              FROM interactive_sessions

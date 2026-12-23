@@ -150,6 +150,12 @@ mod daemon {
             None
         }
     }
+    pub mod db_runtime {
+        /// Example stub: no dedicated runtime here, so spawn on the current one.
+        pub fn handle() -> tokio::runtime::Handle {
+            tokio::runtime::Handle::current()
+        }
+    }
 }
 
 mod system {

@@ -363,7 +363,7 @@ existing non-symlink entries without altering the process umask):
 
 | Data | Location | Format |
 |------|----------|--------|
-| Structured data | `~/.canopy/canopy.db` | SQLite (WAL mode) |
+| Structured data | `~/.canopy/canopy.db` | SQLite (WAL mode, `synchronous=NORMAL`: after a power cut the latest commits may be lost, but the database is not damaged; an interrupted graph node is recovered as before) |
 | Database backup | `~/.canopy/canopy.db.backup` | SQLite, written by the daily health routine |
 | Vector embeddings | `~/.canopy/rag/vectors.lancedb` | LanceDB |
 | Terminal history | `~/.canopy/terminals/<name>/history.toml` | TOML |

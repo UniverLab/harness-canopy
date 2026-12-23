@@ -73,7 +73,7 @@ impl Database {
     ) -> Result<Vec<GraphIdea>> {
         let conn = self
             .conn
-            .lock()
+            .lock_read()
             .map_err(|e| anyhow!("Lock poisoned: {}", e))?;
         let rows: Vec<GraphIdea> = match status {
             Some(status) => {
@@ -104,7 +104,7 @@ impl Database {
     pub fn get_graph_idea(&self, idea_id: &str) -> Result<Option<GraphIdea>> {
         let conn = self
             .conn
-            .lock()
+            .lock_read()
             .map_err(|e| anyhow!("Lock poisoned: {}", e))?;
         conn.query_row(
             "SELECT id, graph_id, title, idea, status, position,
@@ -125,7 +125,7 @@ impl Database {
     ) -> Result<Option<String>> {
         let conn = self
             .conn
-            .lock()
+            .lock_read()
             .map_err(|e| anyhow!("Lock poisoned: {}", e))?;
         let mut stmt =
             conn.prepare("SELECT id FROM graph_ideas WHERE graph_id = ?1 AND id LIKE ?2")?;
@@ -145,7 +145,7 @@ impl Database {
     pub fn next_pending_graph_idea(&self, graph_id: &str) -> Result<Option<GraphIdea>> {
         let conn = self
             .conn
-            .lock()
+            .lock_read()
             .map_err(|e| anyhow!("Lock poisoned: {}", e))?;
         conn.query_row(
             "SELECT id, graph_id, title, idea, status, position,
@@ -166,7 +166,7 @@ impl Database {
     pub fn running_graph_idea(&self, graph_id: &str) -> Result<Option<GraphIdea>> {
         let conn = self
             .conn
-            .lock()
+            .lock_read()
             .map_err(|e| anyhow!("Lock poisoned: {}", e))?;
         conn.query_row(
             "SELECT id, graph_id, title, idea, status, position,
@@ -184,7 +184,7 @@ impl Database {
     pub fn has_pending_graph_ideas(&self, graph_id: &str) -> Result<bool> {
         let conn = self
             .conn
-            .lock()
+            .lock_read()
             .map_err(|e| anyhow!("Lock poisoned: {}", e))?;
         let count: i64 = conn.query_row(
             "SELECT COUNT(*) FROM graph_ideas WHERE graph_id = ?1 AND status = 'pending'",

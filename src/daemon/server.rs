@@ -56,12 +56,15 @@ pub(crate) async fn run_http_server(port_override: Option<u16>) -> Result<()> {
     }
 
     let core = build_http_core(&db, &data_dir);
-    let _ingestion_cancel = Arc::clone(&core.ingestion).start();
 
     announce_daemon_start(port);
     write_pid_file(&data_dir)?;
     write_startup_state(&db, port)?;
 
+    // FR1: the reconciliation's spawned workers (spec review, gardener)
+    // start on the database runtime inside their own `start` fns; the
+    // synchronous part runs here before anything serves, so no session
+    // traffic exists yet to disturb.
     run_http_startup_reconciliations(&db, &data_dir, &core, port).await;
 
     // The session endpoint's state comes up before anything serves: the hub
@@ -83,16 +86,29 @@ pub(crate) async fn run_http_server(port_override: Option<u16>) -> Result<()> {
     crate::sessions::resume::reconcile_at_startup(&sessions_state.hub, &data_dir);
     reconcile_stale_sessions_on_startup(&db);
 
-    let background = start_background_tasks(&BackgroundTaskInputs {
-        db: &db,
-        executor: &core.executor,
-        graph_engine: &core.graph_engine,
-        watcher_engine: &core.watcher_engine,
-        notification_service: &core.notification_service,
-        data_dir: &data_dir,
-        announcements_enabled: core.canopy_config.announcements_enabled,
-        sessions: &sessions_state,
-    });
+    // FR1: background DB/file work starts on the database runtime, never on
+    // the threads that carry session output and input. `IngestionManager::start`
+    // spawns its loops on the database runtime itself, so starting it inside
+    // the guard covers it twice. Graph execution is driven by the scheduler
+    // below and by MCP handlers (which the `/mcp` middleware moves to the
+    // database runtime), so both enter through this same point. Scoped: the
+    // guard drops before serving, so `/sessions/ws` connection tasks stay on
+    // the main runtime.
+    let (_ingestion_cancel, background) = {
+        let _db_runtime_guard = super::db_runtime::entered();
+        let ingestion_cancel = Arc::clone(&core.ingestion).start();
+        let background = start_background_tasks(&BackgroundTaskInputs {
+            db: &db,
+            executor: &core.executor,
+            graph_engine: &core.graph_engine,
+            watcher_engine: &core.watcher_engine,
+            notification_service: &core.notification_service,
+            data_dir: &data_dir,
+            announcements_enabled: core.canopy_config.announcements_enabled,
+            sessions: &sessions_state,
+        });
+        (ingestion_cancel, background)
+    };
 
     let ct = tokio_util::sync::CancellationToken::new();
     let router = build_mcp_router(
@@ -236,7 +252,7 @@ fn start_background_tasks(inputs: &BackgroundTaskInputs<'_>) -> HttpBackgroundTa
 /// config wired to the shutdown cancellation token, layered with the
 /// error-status logger. Also serves the daemon session hub at
 /// `/sessions/ws` (see `crate::sessions::ws`).
-fn build_mcp_router(
+pub(crate) fn build_mcp_router(
     deps: HandlerDeps,
     ct: &tokio_util::sync::CancellationToken,
     sessions: Arc<crate::sessions::ws::SessionsState>,
@@ -302,10 +318,19 @@ fn build_mcp_router(
     let authed_mcp =
         super::mcp_auth::authed_mcp_route(axum::routing::any_service(service), data_dir);
 
-    axum::Router::new()
+    // FR1: MCP handler work runs on the database runtime, never on the
+    // threads that carry session output and input. Scoped to the `/mcp`
+    // routes only: `/sessions/ws` stays on the main runtime.
+    let mcp_router = axum::Router::new()
         .route("/mcp", authed_mcp.clone())
         .route("/mcp/", authed_mcp.clone())
         .route("/mcp/{*rest}", authed_mcp)
+        .layer(axum::middleware::from_fn(
+            super::db_runtime::run_on_db_runtime,
+        ));
+
+    axum::Router::new()
+        .merge(mcp_router)
         .merge(admin_router)
         .route(
             "/sessions/ws",

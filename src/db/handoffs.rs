@@ -83,7 +83,7 @@ impl Database {
     pub fn get_handoff(&self, id: &str) -> Result<Option<Handoff>> {
         let conn = self
             .conn
-            .lock()
+            .lock_read()
             .map_err(|e| anyhow!("Lock poisoned: {}", e))?;
         let mut stmt = conn.prepare(
             "SELECT id, session_id, goal, state_json, running_json, report_back, rules_json, steps_json, created_at

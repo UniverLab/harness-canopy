@@ -59,7 +59,7 @@ impl Database {
 
     /// One device's subscription, or `None` when it never subscribed.
     pub fn get_push_subscription(&self, device_id: &str) -> Result<Option<PushSubscription>> {
-        let conn = self.conn.lock().map_err(|e| anyhow::anyhow!("{e}"))?;
+        let conn = self.conn.lock_read().map_err(|e| anyhow::anyhow!("{e}"))?;
         let sub = conn
             .query_row(
                 "SELECT device_id, endpoint, p256dh, auth
@@ -80,7 +80,7 @@ impl Database {
 
     /// Every stored subscription, oldest device first.
     pub fn list_push_subscriptions(&self) -> Result<Vec<PushSubscription>> {
-        let conn = self.conn.lock().map_err(|e| anyhow::anyhow!("{e}"))?;
+        let conn = self.conn.lock_read().map_err(|e| anyhow::anyhow!("{e}"))?;
         let mut stmt = conn.prepare(
             "SELECT device_id, endpoint, p256dh, auth
              FROM push_subscriptions ORDER BY device_id ASC",

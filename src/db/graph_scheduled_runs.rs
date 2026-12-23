@@ -104,7 +104,7 @@ impl Database {
     pub fn get_graph_scheduled_run(&self, id: &str) -> Result<Option<GraphScheduledRun>> {
         let conn = self
             .conn
-            .lock()
+            .lock_read()
             .map_err(|e| anyhow!("Lock poisoned: {e}"))?;
         let sql = format!("SELECT {SELECT_COLUMNS} FROM graph_scheduled_runs WHERE id = ?1");
         let row = conn
@@ -122,7 +122,7 @@ impl Database {
     ) -> Result<Vec<GraphScheduledRun>> {
         let conn = self
             .conn
-            .lock()
+            .lock_read()
             .map_err(|e| anyhow!("Lock poisoned: {e}"))?;
         let mut clauses: Vec<&str> = Vec::new();
         let mut bind_values: Vec<&str> = Vec::new();

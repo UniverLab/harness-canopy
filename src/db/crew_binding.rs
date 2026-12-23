@@ -116,7 +116,7 @@ impl Database {
     fn crew_model_pair(&self, name: &str) -> Result<Option<(String, Option<String>)>, String> {
         let conn = self
             .conn
-            .lock()
+            .lock_read()
             .map_err(|e| format!("Lock poisoned: {e}"))?;
         conn.query_row(
             "SELECT platform, model FROM crew_models WHERE name = ?1",
