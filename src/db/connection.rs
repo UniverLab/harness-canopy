@@ -187,7 +187,14 @@ impl Database {
         {
             anyhow::bail!("{refusal}");
         }
-        if crate::daemon::process::other_instance_may_be_running(data_dir) {
+        let other_instance_may_be_running =
+            crate::daemon::process::other_instance_may_be_running(data_dir);
+        if *db_path == crate::domain::db_paths::database_path(data_dir)
+            || *db_path == crate::domain::db_paths::old_database_path(data_dir)
+        {
+            return Self::open_resolved(data_dir, other_instance_may_be_running);
+        }
+        if other_instance_may_be_running {
             precreate_db_0600(db_path)?;
             let conn = Self::open_connection_with_pragmas(db_path)?;
             return Ok(Database {
@@ -195,15 +202,44 @@ impl Database {
                 mutex_notify: Arc::new(tokio::sync::Notify::new()),
             });
         }
-        if *db_path == crate::domain::db_paths::database_path(data_dir) {
-            let (resolved, warning) =
-                crate::domain::db_paths::resolve_database_path(data_dir, false);
-            if let Some(warning) = warning {
-                report_resolution_warning_once(&warning);
-            }
-            return Database::new(&resolved);
-        }
         Database::new(db_path)
+    }
+
+    /// Open the live database for this data directory: resolve which file
+    /// that is (migrating the legacy file when safe), then either open the
+    /// deferred legacy file as-is or open-and-initialise the resolved file.
+    /// While another instance may hold the legacy file the resolution lands
+    /// on it, so this never creates `canopy.db` next to live legacy data —
+    /// and the schema is left alone (no migrations, no seeding) so a newer
+    /// binary's migrations can't rename columns under a live older daemon.
+    fn open_resolved(
+        data_dir: &std::path::Path,
+        other_instance_may_be_running: bool,
+    ) -> Result<Self> {
+        let (resolved, warning) = crate::domain::db_paths::resolve_database_path(
+            data_dir,
+            other_instance_may_be_running,
+        )?;
+        if let Some(warning) = warning {
+            report_resolution_warning_once(&warning);
+        }
+        if other_instance_may_be_running {
+            return Self::open_while_shared(&resolved);
+        }
+        Database::new(&resolved)
+    }
+
+    /// Open a database another instance may hold: pre-create it privately,
+    /// set the pragmas, and touch nothing else (no init, no seeding). Used
+    /// for the deferred legacy file, so a newer binary's schema work never
+    /// runs under a live older daemon.
+    pub(crate) fn open_while_shared(db_path: &PathBuf) -> Result<Self> {
+        precreate_db_0600(db_path)?;
+        let conn = Self::open_connection_with_pragmas(db_path)?;
+        Ok(Database {
+            conn: ConnLock::new(conn),
+            mutex_notify: Arc::new(tokio::sync::Notify::new()),
+        })
     }
 }
 
@@ -431,6 +467,65 @@ mod tests {
             !sentinel_dir.exists(),
             "the refusal must not create the directory either"
         );
+    }
+
+    /// Requirement 7 through the real opener: with a legacy database and a
+    /// header-only `canopy.db`, `new_safe` defers to the legacy file while
+    /// another instance may hold it (touching nothing), then migrates
+    /// everything into `canopy.db` once the daemon's pid file is gone.
+    #[test]
+    fn new_safe_defers_then_migrates_across_daemon_stop() {
+        use crate::daemon::process::{remove_pid_file, write_pid_file};
+        use crate::domain::db_paths::{database_path, old_database_path};
+
+        let dir = tempfile::tempdir().unwrap();
+        // Legacy database holding one marker row, closed cleanly.
+        let old_path = old_database_path(dir.path());
+        {
+            let conn = Connection::open(&old_path).unwrap();
+            conn.execute_batch(
+                "PRAGMA journal_mode=WAL; CREATE TABLE marker (id INTEGER PRIMARY KEY, note TEXT); \
+                 INSERT INTO marker (note) VALUES ('legacy-data');",
+            )
+            .unwrap();
+        }
+        // The 4,096-byte header-only file the new binary's first open left.
+        let new_path = database_path(dir.path());
+        {
+            let conn = Connection::open(&new_path).unwrap();
+            conn.execute_batch("PRAGMA journal_mode=WAL;").unwrap();
+        }
+        let before_new = std::fs::read(&new_path).unwrap();
+
+        // Another instance may hold the legacy file: plant this process's
+        // own (live) pid, so `new_safe` sees a live holder.
+        write_pid_file(dir.path()).unwrap();
+        assert!(crate::daemon::process::other_instance_may_be_running(
+            dir.path()
+        ));
+        {
+            let _db = Database::new_safe(&new_path, dir.path()).unwrap();
+            assert_eq!(
+                std::fs::read(&new_path).unwrap(),
+                before_new,
+                "the deferred open must not touch the empty canopy.db"
+            );
+            assert!(old_path.exists(), "nothing may move while live");
+        }
+
+        // The old daemon stopped: the next open migrates everything.
+        remove_pid_file(dir.path());
+        {
+            let _db = Database::new_safe(&new_path, dir.path()).unwrap();
+            assert!(!old_path.exists(), "the legacy file must move, not copy");
+            let conn =
+                Connection::open_with_flags(&new_path, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY)
+                    .unwrap();
+            let note: String = conn
+                .query_row("SELECT note FROM marker", [], |row| row.get(0))
+                .unwrap();
+            assert_eq!(note, "legacy-data");
+        }
     }
 
     /// A busy error that outlives the budget names the operation and says

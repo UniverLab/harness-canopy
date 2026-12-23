@@ -2,7 +2,7 @@ use super::registry_platforms::{reconcile_platforms, warn_platform_reconciliatio
 use crate::application::ports::StateRepository;
 use crate::db::Database;
 use crate::domain::cli_config::CliConfig;
-use crate::domain::db_paths::database_path;
+use crate::domain::db_paths::{database_path, live_database_path};
 use crate::domain::registry_baseline::RegistryBaseline;
 use crate::setup_module::models::{resolve_config_path, CanonicalServers, Platform, RegistryRaw};
 use crate::setup_module::PlatformWithCli;
@@ -404,7 +404,7 @@ pub fn maybe_refresh_registry() -> bool {
 /// recorded refresh (fresh database, or a database that doesn't exist yet)
 /// is treated the same as an overdue one.
 fn needs_refresh(canopy_dir: &Path) -> bool {
-    let db_path = database_path(canopy_dir);
+    let db_path = live_database_path(canopy_dir);
     let last_refresh = db_path
         .exists()
         .then(|| Database::new_safe(&db_path, canopy_dir).ok())

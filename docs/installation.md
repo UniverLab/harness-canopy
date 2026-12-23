@@ -370,10 +370,15 @@ On first start this version migrates an existing `background_agents.db`
 to `canopy.db` automatically: it checkpoints the write-ahead log, takes a
 verified backup (`canopy.db.migration-<timestamp>`, kept next to the
 database), then renames the database and its `-wal`/`-shm` companions.
-A populated `canopy.db` is never overwritten; a zero-byte `canopy.db`
-left by an earlier version is treated as garbage and replaced. The old
-file is left untouched when the migration cannot run, and `canopy
-doctor` reports it while it lingers next to the live database.
+A populated `canopy.db` is never overwritten: an empty `canopy.db`
+(zero bytes, or a SQLite header with no tables left by an earlier
+version) is moved aside to `canopy.db.empty-<timestamp>-<pid>` — never
+deleted — and a `canopy.db` that holds non-canopy tables or cannot be
+read refuses to start with an error naming both files, or, while another
+engine instance may be running, starts on the legacy database and defers
+the migration instead. The old file is left untouched when the migration
+cannot run, and `canopy doctor` reports it while it lingers next to the
+live database.
 
 External clients must never read or write the database file directly —
 list, register and unregister projects through the `project` MCP tool

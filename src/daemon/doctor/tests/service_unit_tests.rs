@@ -1,5 +1,6 @@
 //! Part 01 of `tests` (split from `src/daemon/doctor.rs`, pure move).
 use super::*;
+use crate::domain::db_paths::database_path;
 
 #[test]
 fn parse_systemd_exec_start_binary_extracts_path_before_args() {

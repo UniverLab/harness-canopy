@@ -566,7 +566,10 @@ fn format_unix(timestamp: i64) -> String {
 }
 
 fn open_db(data_dir: &std::path::Path) -> Result<Database> {
-    Database::new_safe(&crate::domain::db_paths::database_path(data_dir), data_dir)
+    Database::new_safe(
+        &crate::domain::db_paths::live_database_path(data_dir),
+        data_dir,
+    )
 }
 
 fn open_devices(data_dir: &std::path::Path) -> Result<RemoteDevices> {

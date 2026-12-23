@@ -18,7 +18,7 @@ use crate::daemon::process;
 use crate::db::Database;
 use crate::domain::canopy_config::CanopyConfig;
 use crate::domain::clean::{self, CleanPlan, ProjectCandidate};
-use crate::domain::db_paths::database_path;
+use crate::domain::db_paths::live_database_path;
 
 mod hard_cascade;
 mod reclaim;
@@ -48,7 +48,7 @@ pub async fn handle_clean_action(
     stop_daemon: bool,
 ) -> Result<()> {
     let data_dir = crate::ensure_data_dir()?;
-    let db_path = database_path(&data_dir);
+    let db_path = live_database_path(&data_dir);
     let db = Database::new_safe(&db_path, &data_dir)?;
     let config = CanopyConfig::load(&data_dir);
     let retention_days = older_than.unwrap_or(config.clean.retention_days);

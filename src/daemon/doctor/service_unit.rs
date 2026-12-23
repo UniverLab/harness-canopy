@@ -617,7 +617,7 @@ pub(super) fn report_service_unit(
 /// database yet, when it cannot be opened, or when nothing is orphaned.
 /// Never auto-repairs (C1): the issue pushed names the manual verbs.
 pub(super) fn report_orphan_joins(canopy_dir: &Path, issues: &mut Vec<String>) {
-    let db_path = database_path(canopy_dir);
+    let db_path = crate::domain::db_paths::live_database_path(canopy_dir);
     if !db_path.exists() {
         return;
     }

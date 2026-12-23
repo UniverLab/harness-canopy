@@ -35,7 +35,7 @@ use crate::domain::db_health::{
     first_deferral_exceeded, is_due, DbHealthOutcome, DbHealthStatus, MAX_HEALTH_DEFERRAL,
     STATE_KEY,
 };
-use crate::domain::db_paths::{database_path, DB_FILE_NAME};
+use crate::domain::db_paths::{live_database_path, DB_FILE_NAME};
 
 /// Where the single verified backup lives, under the canopy data directory.
 pub fn backup_path(data_dir: &Path) -> PathBuf {
@@ -264,7 +264,7 @@ impl HealthRoutine {
     /// passes `false`, which is also the default.
     async fn run_and_record(&self, ran_while_busy: bool) {
         let db = Arc::clone(&self.db);
-        let db_path = database_path(&self.data_dir);
+        let db_path = live_database_path(&self.data_dir);
         let backup_path = backup_path(&self.data_dir);
         let Some(mut new_status) = Self::run_health_check_blocking(db, db_path, backup_path).await
         else {
@@ -284,7 +284,7 @@ impl HealthRoutine {
     async fn run_retention_prune_blocking(&self, allow_vacuum: bool) {
         let db = Arc::clone(&self.db);
         let data_dir = self.data_dir.clone();
-        let db_path = database_path(&self.data_dir);
+        let db_path = live_database_path(&self.data_dir);
         let outcome = tokio::task::spawn_blocking(move || {
             let config = crate::domain::canopy_config::CanopyConfig::load(&data_dir);
             crate::db::retention::run_retention_prune(&db, &config, &db_path, allow_vacuum)
@@ -567,6 +567,7 @@ fn available_space(path: &Path) -> Option<u64> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::domain::db_paths::database_path;
     use crate::domain::graphs::{Graph, GraphStatus};
     use tempfile::tempdir;
 

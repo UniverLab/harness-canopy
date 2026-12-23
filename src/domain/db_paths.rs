@@ -22,6 +22,12 @@
 
 use std::path::{Path, PathBuf};
 
+mod classify;
+pub use classify::*;
+
+#[cfg(test)]
+mod tests;
+
 /// The live database's file name.
 pub const DB_FILE_NAME: &str = "canopy.db";
 
@@ -38,7 +44,8 @@ pub fn database_path(data_dir: &Path) -> PathBuf {
 }
 
 /// The legacy database's path: only used to detect a pending or completed
-/// migration, never opened as the live database by new code.
+/// migration, opened as the live database only while the migration is
+/// deferred (see [`resolve_database_path`]).
 pub fn old_database_path(data_dir: &Path) -> PathBuf {
     data_dir.join(OLD_DB_FILE_NAME)
 }
@@ -109,57 +116,184 @@ pub(crate) fn refuse_real_canopy_dir(dir: &Path) -> Option<String> {
 /// file when that is safe. Returns the path to open plus an optional
 /// one-line warning the caller reports once.
 ///
-/// Order: a non-empty `canopy.db` always wins and is never overwritten —
-/// even when `background_agents.db` still exists, in which case the warning
-/// names the untouched leftover. Otherwise a legacy database is migrated
-/// (see [`migrate_legacy_database`]); a zero-byte `canopy.db` (the empty
-/// file an earlier version left behind) counts as missing. Any migration
-/// failure leaves the original untouched and returns it, so the engine
-/// starts on the legacy file. With neither file present (or only a
-/// zero-byte new one and no legacy file) the fresh path is returned; the
-/// zero-byte garbage is removed so creation starts clean.
+/// Order: a `canopy.db` holding canopy's schema always wins and is never
+/// overwritten — even when `background_agents.db` still exists, in which
+/// case the warning names the untouched leftover. A `canopy.db` that is
+/// missing or empty (zero bytes, or a SQLite header with no tables) defers
+/// to the legacy file while another instance may hold it — without ever
+/// creating `canopy.db` — and migrates otherwise. A `canopy.db` that is
+/// foreign or unreadable is never treated as empty: with a legacy file the
+/// engine starts on it (deferred) or refuses with an error naming both
+/// files, and without one the open fails on the damaged file. Any migration
+/// failure leaves the original untouched and starts on the legacy file.
+/// With neither file present the fresh path is returned; zero-byte garbage
+/// is removed so creation starts clean.
 pub fn resolve_database_path(
     data_dir: &Path,
     other_instance_may_be_running: bool,
-) -> (PathBuf, Option<String>) {
+) -> anyhow::Result<(PathBuf, Option<String>)> {
     // Test-only tripwire (attribute-gated, so production builds do not
-    // change): fail before any file is touched. This signature has no
-    // `Result`, so the refusal panics; the message names the path and says
-    // to use a temporary directory.
+    // change): fail before any file is touched. The refusal is an `Err`
+    // with the same message `migrate_legacy_database` refuses with.
     #[cfg(test)]
     if let Some(refusal) = refuse_real_canopy_dir(data_dir) {
-        panic!("{refusal}");
+        anyhow::bail!("{refusal}");
     }
     let new_path = database_path(data_dir);
     let old_path = old_database_path(data_dir);
-    if is_populated(&new_path) {
-        let warning = old_path.exists().then(|| {
-            format!(
-                "stale legacy database '{}' is no longer used; the engine now uses '{}'. \
-                 It was left untouched and can be deleted once no older binary needs it.",
-                old_path.display(),
-                new_path.display(),
-            )
-        });
-        return (new_path, warning);
-    }
-    if old_path.exists() {
-        match migrate_legacy_database(data_dir, other_instance_may_be_running) {
-            Ok(()) => (new_path, None),
-            Err(error) => (
+    let legacy_exists = old_path.exists();
+    match decide(
+        classify_canopy_db(&new_path),
+        legacy_exists,
+        other_instance_may_be_running,
+        &new_path,
+        &old_path,
+    ) {
+        Decision::UseNew { warning } => {
+            let warning = warning.then(|| stale_legacy_warning(&old_path, &new_path));
+            if !legacy_exists {
+                remove_zero_byte_garbage(&new_path);
+            }
+            Ok((new_path, warning))
+        }
+        Decision::UseLegacy { warning } => Ok((old_path, Some(warning))),
+        Decision::Migrate => match migrate_legacy_database(data_dir, other_instance_may_be_running)
+        {
+            Ok(()) => Ok((new_path, None)),
+            Err(error) => Ok((
                 old_path.clone(),
                 Some(format!(
                     "legacy database migration did not run ({error:#}); \
                      starting on '{}'",
                     old_path.display(),
                 )),
+            )),
+        },
+        Decision::Refuse { reason } => {
+            anyhow::bail!(
+                "live database '{}' is not a usable canopy database ({reason}); \
+                 legacy database '{}' left untouched",
+                new_path.display(),
+                old_path.display(),
+            )
+        }
+    }
+}
+
+/// The pure routing choice behind [`resolve_database_path`]: no files are
+/// touched here, so the upgrade sequence is testable without side effects.
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum Decision {
+    /// Start on `canopy.db`; report the stale-legacy warning when `warning`.
+    UseNew { warning: bool },
+    /// Start on the legacy file; the warning says why.
+    UseLegacy { warning: String },
+    /// Run [`migrate_legacy_database`] now.
+    Migrate,
+    /// Report an error naming both files; touch nothing.
+    Refuse { reason: &'static str },
+}
+
+/// Pure route from the `canopy.db` classification, legacy presence, and
+/// whether another instance may hold the legacy file.
+fn decide(
+    state: CanopyDbState,
+    legacy_exists: bool,
+    other_instance_may_be_running: bool,
+    new_path: &Path,
+    old_path: &Path,
+) -> Decision {
+    match state {
+        CanopyDbState::Canopy => Decision::UseNew {
+            warning: legacy_exists,
+        },
+        CanopyDbState::Foreign => {
+            if !legacy_exists {
+                return Decision::UseNew { warning: false };
+            }
+            refuse_or_defer(
+                new_path,
+                old_path,
+                other_instance_may_be_running,
+                "holds tables that are not canopy's",
+            )
+        }
+        CanopyDbState::Unreadable => {
+            if !legacy_exists {
+                return Decision::UseNew { warning: false };
+            }
+            refuse_or_defer(
+                new_path,
+                old_path,
+                other_instance_may_be_running,
+                "cannot be read",
+            )
+        }
+        CanopyDbState::Missing | CanopyDbState::Empty => {
+            if !legacy_exists {
+                return Decision::UseNew { warning: false };
+            }
+            if other_instance_may_be_running {
+                return Decision::UseLegacy {
+                    warning: "legacy database migration did not run (another engine instance \
+                              may be running; migration deferred)"
+                        .to_string(),
+                };
+            }
+            Decision::Migrate
+        }
+    }
+}
+
+/// Deferred while another instance may hold the legacy file (the caller
+/// starts on it with a warning); otherwise refuse with an error naming
+/// both files.
+fn refuse_or_defer(
+    new_path: &Path,
+    old_path: &Path,
+    other_instance_may_be_running: bool,
+    reason: &'static str,
+) -> Decision {
+    if other_instance_may_be_running {
+        Decision::UseLegacy {
+            warning: format!(
+                "live database '{}' is not a usable canopy database ({reason}); \
+                 starting on the legacy database '{}' while another instance may be running",
+                new_path.display(),
+                old_path.display(),
             ),
         }
     } else {
-        if is_zero_byte(&new_path) {
-            remove_garbage_with_sidecars(&new_path);
-        }
-        (new_path, None)
+        Decision::Refuse { reason }
+    }
+}
+
+/// One-line report that a populated `canopy.db` is in use and the legacy
+/// file next to it is an untouched leftover.
+fn stale_legacy_warning(old_path: &Path, new_path: &Path) -> String {
+    format!(
+        "stale legacy database '{}' is no longer used; the engine now uses '{}'. \
+         It was left untouched and can be deleted once no older binary needs it.",
+        old_path.display(),
+        new_path.display(),
+    )
+}
+
+/// The live database's path with no side effects: `canopy.db`, or the
+/// legacy file while `canopy.db` is missing, empty, foreign or unreadable
+/// and the legacy file exists. That mirrors [`resolve_database_path`]'s
+/// deferral: while another instance may hold the legacy file the engine
+/// starts on it, so every exists/open/probe check for the live database
+/// uses this and all callers agree. (When no deferral applies the open
+/// itself fails or migrates; this path then names the file holding the
+/// good data, never a file the engine overwrites.)
+pub fn live_database_path(data_dir: &Path) -> PathBuf {
+    let new_path = database_path(data_dir);
+    let old_path = old_database_path(data_dir);
+    if old_path.exists() && !matches!(classify_canopy_db(&new_path), CanopyDbState::Canopy) {
+        old_path
+    } else {
+        new_path
     }
 }
 
@@ -185,7 +319,7 @@ pub fn migrate_legacy_database(
     // change): fail before any file is touched, so a test can never migrate
     // the developer's real database. This entry point has a `Result`, so the
     // refusal is an `Err` with the same message `resolve_database_path`
-    // panics with.
+    // refuses with.
     #[cfg(test)]
     if let Some(refusal) = refuse_real_canopy_dir(data_dir) {
         anyhow::bail!("{refusal}");
@@ -198,40 +332,73 @@ pub fn migrate_legacy_database(
     if !old_path.exists() {
         anyhow::bail!("no legacy database at {}", old_path.display());
     }
-    if is_populated(&new_path) {
-        anyhow::bail!("refusing to overwrite populated '{}'", new_path.display());
+    let state = classify_canopy_db(&new_path);
+    if !matches!(state, CanopyDbState::Missing | CanopyDbState::Empty) {
+        anyhow::bail!(
+            "refusing to overwrite '{}': it holds data outside the migration's empty-target rule",
+            new_path.display(),
+        );
     }
-    checkpoint_wal(&old_path)?;
-    let source_verdict = integrity_of(&old_path)?;
+    // A `canopy.db` without canopy's schema (zero bytes, or a SQLite header
+    // with no tables) is moved aside under a recognisable name — never
+    // deleted — so a later failure restores the exact pre-call layout.
+    let moved_aside = if state == CanopyDbState::Empty {
+        Some(move_aside_empty_with_sidecars(&new_path, data_dir)?)
+    } else {
+        None
+    };
+    let outcome = migrate_after_empty_moved_aside(data_dir, &old_path, &new_path);
+    if outcome.is_err() {
+        restore_moved_aside(&moved_aside, &new_path);
+    }
+    outcome
+}
+
+/// The migration once the target is known missing-or-moved-aside: checkpoint
+/// the legacy WAL, verify it, take a verified backup, rename it (plus
+/// companions) onto the canonical path, and verify the result. Any failure
+/// restores the legacy file to its exact pre-call layout.
+fn migrate_after_empty_moved_aside(
+    data_dir: &Path,
+    old_path: &Path,
+    new_path: &Path,
+) -> anyhow::Result<()> {
+    checkpoint_wal(old_path)?;
+    let source_verdict = integrity_of(old_path)?;
     if source_verdict != "ok" {
         anyhow::bail!("legacy database failed integrity_check: {source_verdict}");
     }
     let backup = migration_backup_path(data_dir);
-    vacuum_into(&old_path, &backup)?;
+    vacuum_into(old_path, &backup)?;
     let backup_verdict = integrity_of(&backup)?;
     if backup_verdict != "ok" {
         let _ = std::fs::remove_file(&backup);
         anyhow::bail!("migration backup failed integrity_check: {backup_verdict}");
     }
-    if is_zero_byte(&new_path) {
-        remove_garbage_with_sidecars(&new_path);
-    }
-    if let Err(error) = rename_with_sidecars(&old_path, &new_path) {
+    if let Err(error) = rename_with_sidecars(old_path, new_path) {
         let _ = std::fs::remove_file(&backup);
         return Err(error);
     }
-    match integrity_of(&new_path) {
+    match integrity_of(new_path) {
         Ok(verdict) if verdict == "ok" => Ok(()),
         Ok(verdict) => {
-            let _ = rename_with_sidecars(&new_path, &old_path);
+            let _ = rename_with_sidecars(new_path, old_path);
             let _ = std::fs::remove_file(&backup);
             anyhow::bail!("migrated database failed integrity_check: {verdict}");
         }
         Err(error) => {
-            let _ = rename_with_sidecars(&new_path, &old_path);
+            let _ = rename_with_sidecars(new_path, old_path);
             let _ = std::fs::remove_file(&backup);
             anyhow::bail!("could not verify migrated database: {error:#}");
         }
+    }
+}
+
+/// Move a moved-aside empty `canopy.db` back onto the canonical path after
+/// a failed migration, restoring the exact pre-call layout. Best-effort.
+fn restore_moved_aside(moved_aside: &Option<PathBuf>, new_path: &Path) {
+    if let Some(aside) = moved_aside {
+        let _ = rename_with_sidecars(aside, new_path);
     }
 }
 
@@ -246,24 +413,30 @@ fn migration_backup_path(data_dir: &Path) -> PathBuf {
     ))
 }
 
-/// True when `path` exists and holds at least one byte. A zero-byte file
-/// (the empty one an earlier version left behind) counts as garbage.
-fn is_populated(path: &Path) -> bool {
-    std::fs::metadata(path).is_ok_and(|meta| meta.len() > 0)
-}
-
-/// True when `path` exists and is exactly zero bytes.
-fn is_zero_byte(path: &Path) -> bool {
-    std::fs::metadata(path).is_ok_and(|meta| meta.len() == 0)
+/// Move an empty `canopy.db` (zero bytes, or a SQLite header with no
+/// tables) aside under a recognisable name — never deleted — plus the
+/// `-wal`/`-shm` companions next to it. A stale companion would otherwise
+/// survive next to the migrated database and be picked up as its journal.
+/// Returns the aside path so a failed migration can move it back.
+fn move_aside_empty_with_sidecars(new_path: &Path, data_dir: &Path) -> anyhow::Result<PathBuf> {
+    let stamp = chrono::Utc::now().format("%Y%m%dT%H%M%SZ");
+    let aside = data_dir.join(format!(
+        "{DB_FILE_NAME}.empty-{stamp}-{}",
+        std::process::id()
+    ));
+    rename_with_sidecars(new_path, &aside)?;
+    Ok(aside)
 }
 
 /// Remove a zero-byte `canopy.db` treated as garbage plus any `-wal`/`-shm`
-/// companions the earlier version left next to it: a stale companion would
-/// otherwise survive next to the migrated (or freshly created) database and
-/// be picked up as its journal. Best-effort — the rename that follows
-/// replaces the main file anyway, and a surviving companion is caught by the
-/// post-migration `integrity_check`.
-fn remove_garbage_with_sidecars(new_path: &Path) {
+/// companions, but only when no legacy database exists: with no legacy file
+/// there is nothing to preserve, so a fresh creation starts clean. A stale
+/// companion would otherwise survive next to the freshly created database
+/// and be picked up as its journal. Best-effort.
+fn remove_zero_byte_garbage(new_path: &Path) {
+    if !std::fs::metadata(new_path).is_ok_and(|meta| meta.len() == 0) {
+        return;
+    }
     let _ = std::fs::remove_file(new_path);
     for suffix in SIDECAR_SUFFIXES {
         let sidecar = PathBuf::from(format!("{new}{suffix}", new = new_path.display()));
@@ -331,329 +504,4 @@ fn rename_with_sidecars(from: &Path, to: &Path) -> anyhow::Result<()> {
         moved.push((source, dest));
     }
     Ok(())
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    /// A minimal legacy database holding one marker row, closed cleanly.
-    /// Raw `rusqlite` (not `crate::db`) keeps this module compilable by
-    /// the standalone RAG example, which includes `domain` without `db`.
-    fn legacy_db_with_marker(dir: &Path) -> PathBuf {
-        let old_path = old_database_path(dir);
-        let conn = rusqlite::Connection::open(&old_path).unwrap();
-        conn.execute_batch(
-            "PRAGMA journal_mode=WAL; CREATE TABLE marker (id INTEGER PRIMARY KEY, note TEXT); \
-             INSERT INTO marker (note) VALUES ('legacy-data');",
-        )
-        .unwrap();
-        drop(conn);
-        old_path
-    }
-
-    fn marker_note(db_path: &Path) -> String {
-        let conn = rusqlite::Connection::open_with_flags(
-            db_path,
-            rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY,
-        )
-        .unwrap();
-        conn.query_row("SELECT note FROM marker", [], |row| row.get(0))
-            .unwrap()
-    }
-
-    fn migration_backups(dir: &Path) -> Vec<PathBuf> {
-        std::fs::read_dir(dir)
-            .unwrap()
-            .filter_map(|entry| entry.ok().map(|entry| entry.path()))
-            .filter(|path| {
-                path.file_name()
-                    .and_then(|name| name.to_str())
-                    .is_some_and(|name| name.starts_with("canopy.db.migration-"))
-            })
-            .collect()
-    }
-
-    #[test]
-    fn database_path_joins_the_canonical_file_name() {
-        let data_dir = Path::new("/tmp/some-data-dir");
-        assert_eq!(database_path(data_dir), data_dir.join("canopy.db"));
-    }
-
-    #[test]
-    fn resolve_prefers_an_existing_populated_new_database() {
-        let dir = tempfile::tempdir().unwrap();
-        let new_path = database_path(dir.path());
-        std::fs::write(&new_path, b"existing-data").unwrap();
-        let (resolved, warning) = resolve_database_path(dir.path(), false);
-        assert_eq!(resolved, new_path);
-        assert!(warning.is_none());
-    }
-
-    #[test]
-    fn resolve_on_a_fresh_directory_returns_the_new_path() {
-        let dir = tempfile::tempdir().unwrap();
-        let (resolved, warning) = resolve_database_path(dir.path(), false);
-        assert_eq!(resolved, database_path(dir.path()));
-        assert!(warning.is_none());
-        assert!(!resolved.exists(), "resolve must not create the file");
-    }
-
-    #[test]
-    fn old_only_migrates_with_a_verified_backup() {
-        let dir = tempfile::tempdir().unwrap();
-        let old_path = legacy_db_with_marker(dir.path());
-
-        let (resolved, warning) = resolve_database_path(dir.path(), false);
-
-        assert_eq!(resolved, database_path(dir.path()));
-        assert!(warning.is_none());
-        assert!(!old_path.exists(), "the legacy file must move, not copy");
-        assert_eq!(marker_note(&resolved), "legacy-data");
-        let backups = migration_backups(dir.path());
-        assert_eq!(backups.len(), 1, "exactly one migration backup");
-        assert_eq!(
-            integrity_of(&backups[0]).unwrap(),
-            "ok",
-            "the migration backup must verify"
-        );
-    }
-
-    #[test]
-    fn old_plus_zero_byte_new_is_replaced_by_the_migration() {
-        let dir = tempfile::tempdir().unwrap();
-        legacy_db_with_marker(dir.path());
-        let new_path = database_path(dir.path());
-        std::fs::write(&new_path, b"").unwrap();
-
-        let (resolved, warning) = resolve_database_path(dir.path(), false);
-
-        assert_eq!(resolved, new_path);
-        assert!(warning.is_none());
-        assert_eq!(marker_note(&resolved), "legacy-data");
-        assert!(
-            std::fs::metadata(&resolved).unwrap().len() > 0,
-            "the zero-byte garbage must be gone"
-        );
-    }
-
-    #[test]
-    fn stale_companions_of_zero_byte_new_are_removed_with_it() {
-        let dir = tempfile::tempdir().unwrap();
-        legacy_db_with_marker(dir.path());
-        let new_path = database_path(dir.path());
-        std::fs::write(&new_path, b"").unwrap();
-        // Junk the earlier version could have left next to its empty file:
-        // without sidecar cleanup the migrated database would pick this up
-        // as its own journal.
-        for suffix in SIDECAR_SUFFIXES {
-            let sidecar = PathBuf::from(format!("{new}{suffix}", new = new_path.display()));
-            std::fs::write(&sidecar, b"stale journal bytes").unwrap();
-        }
-
-        let (resolved, _) = resolve_database_path(dir.path(), false);
-
-        assert_eq!(resolved, new_path);
-        assert_eq!(marker_note(&resolved), "legacy-data");
-        for suffix in SIDECAR_SUFFIXES {
-            let sidecar = PathBuf::from(format!("{new}{suffix}", new = resolved.display()));
-            assert!(
-                !sidecar.exists() || std::fs::read(&sidecar).unwrap() != b"stale journal bytes",
-                "stale companion must not survive: {suffix}"
-            );
-        }
-    }
-
-    #[test]
-    fn old_plus_populated_new_keeps_the_new_database_and_warns() {
-        let dir = tempfile::tempdir().unwrap();
-        let old_path = legacy_db_with_marker(dir.path());
-        let new_path = database_path(dir.path());
-        std::fs::write(&new_path, b"live-data").unwrap();
-        let before = std::fs::read(&new_path).unwrap();
-
-        let (resolved, warning) = resolve_database_path(dir.path(), false);
-
-        assert_eq!(resolved, new_path);
-        assert_eq!(
-            std::fs::read(&new_path).unwrap(),
-            before,
-            "a populated canopy.db is never overwritten"
-        );
-        assert!(old_path.exists(), "the legacy file is left untouched");
-        let warning = warning.expect("the leftover must be reported");
-        assert!(warning.contains("background_agents.db"), "{warning}");
-    }
-
-    #[test]
-    fn migration_is_deferred_while_another_instance_may_be_running() {
-        let dir = tempfile::tempdir().unwrap();
-        let old_path = legacy_db_with_marker(dir.path());
-
-        let (resolved, warning) = resolve_database_path(dir.path(), true);
-
-        assert_eq!(resolved, old_path);
-        assert!(warning.is_some(), "the deferral must be reported");
-        assert!(old_path.exists(), "nothing may move while live");
-        assert!(!database_path(dir.path()).exists());
-        assert!(migration_backups(dir.path()).is_empty());
-    }
-
-    #[test]
-    fn corrupt_legacy_database_leaves_the_original_untouched() {
-        let dir = tempfile::tempdir().unwrap();
-        let old_path = old_database_path(dir.path());
-        std::fs::write(&old_path, b"this is not a database file at all").unwrap();
-
-        let (resolved, warning) = resolve_database_path(dir.path(), false);
-
-        assert_eq!(resolved, old_path, "the engine starts on the original");
-        assert!(warning.is_some());
-        assert_eq!(
-            std::fs::read(&old_path).unwrap(),
-            b"this is not a database file at all"
-        );
-        assert!(!database_path(dir.path()).exists());
-        assert!(migration_backups(dir.path()).is_empty());
-    }
-
-    #[test]
-    fn migration_succeeds_when_companions_are_missing() {
-        let dir = tempfile::tempdir().unwrap();
-        let old_path = legacy_db_with_marker(dir.path());
-        for suffix in SIDECAR_SUFFIXES {
-            let sidecar = PathBuf::from(format!("{old}{suffix}", old = old_path.display()));
-            let _ = std::fs::remove_file(&sidecar);
-        }
-
-        let (resolved, warning) = resolve_database_path(dir.path(), false);
-
-        assert_eq!(resolved, database_path(dir.path()));
-        assert!(warning.is_none());
-        assert_eq!(marker_note(&resolved), "legacy-data");
-    }
-
-    #[test]
-    fn migration_moves_existing_companions_together() {
-        let dir = tempfile::tempdir().unwrap();
-        let old_path = legacy_db_with_marker(dir.path());
-        let present: Vec<&str> = SIDECAR_SUFFIXES
-            .iter()
-            .copied()
-            .filter(|suffix| {
-                PathBuf::from(format!("{old}{suffix}", old = old_path.display())).exists()
-            })
-            .collect();
-
-        let (resolved, warning) = resolve_database_path(dir.path(), false);
-
-        assert!(warning.is_none());
-        assert!(!old_path.exists(), "the legacy file must move");
-        assert_eq!(marker_note(&resolved), "legacy-data");
-        for suffix in &present {
-            let moved = PathBuf::from(format!("{new}{suffix}", new = resolved.display()));
-            assert!(moved.exists(), "companion must move along: {suffix}");
-        }
-    }
-
-    #[test]
-    fn is_under_matches_the_directory_itself_and_children() {
-        let parent = Path::new("/h/.canopy");
-        assert!(is_under(parent, parent));
-        assert!(is_under(&parent.join("canopy.db"), parent));
-        assert!(is_under(&parent.join("subdir").join("canopy.db"), parent));
-    }
-
-    #[test]
-    fn is_under_rejects_siblings_and_outsiders() {
-        let parent = Path::new("/h/.canopy");
-        // A sibling whose name extends the directory's is NOT inside it:
-        // component-wise comparison, never a string prefix.
-        assert!(!is_under(Path::new("/h/.canopy2"), parent));
-        assert!(!is_under(Path::new("/h/.canopy2/canopy.db"), parent));
-        assert!(!is_under(Path::new("/h/other/canopy.db"), parent));
-        assert!(!is_under(Path::new("/other/.canopy/canopy.db"), parent));
-    }
-
-    /// The tripwire fires before any file is touched: a sentinel nested
-    /// under the real `~/.canopy` is refused with a message naming the path
-    /// and saying to use a temporary directory, and nothing is created.
-    /// References the real path as a string only — never reads, creates, or
-    /// migrates anything there (spec guideline: prove with a fake home, so
-    /// the sentinel name is unique and asserted absent afterwards).
-    #[test]
-    fn migrate_legacy_database_refuses_the_real_directory_before_touching_anything() {
-        let Some(real) = real_canopy_dir_for_tests() else {
-            return;
-        };
-        let sentinel_data_dir = real.join(format!("canopy-test-sentinel-{}", std::process::id()));
-        let sentinel_db = sentinel_data_dir.join("canopy.db");
-        assert!(
-            !sentinel_db.exists(),
-            "test precondition: sentinel must not exist"
-        );
-
-        let error = migrate_legacy_database(&sentinel_data_dir, false)
-            .expect_err("the real data directory must be refused");
-        let message = format!("{error:#}");
-        assert!(
-            message.contains(&*sentinel_data_dir.to_string_lossy()),
-            "refusal must name the path: {message}"
-        );
-        assert!(
-            message.contains("temporary directory"),
-            "refusal must say to use a temporary directory: {message}"
-        );
-        assert!(
-            !sentinel_db.exists(),
-            "the refusal must happen before any file is touched"
-        );
-        assert!(
-            !sentinel_data_dir.exists(),
-            "the refusal must not create the directory either"
-        );
-    }
-
-    /// `resolve_database_path` has no `Result`, so the same refusal panics
-    /// instead of returning `Err` — still before touching anything.
-    #[test]
-    fn resolve_database_path_panics_on_the_real_directory() {
-        let Some(real) = real_canopy_dir_for_tests() else {
-            return;
-        };
-        let sentinel_data_dir = real.join(format!("canopy-test-sentinel-{}", std::process::id()));
-
-        let outcome = std::panic::catch_unwind(|| resolve_database_path(&sentinel_data_dir, false));
-        let panic = outcome.expect_err("the real data directory must panic");
-        let message = panic
-            .downcast_ref::<String>()
-            .cloned()
-            .or_else(|| panic.downcast_ref::<&str>().map(|s| s.to_string()))
-            .unwrap_or_default();
-        assert!(
-            message.contains(&*sentinel_data_dir.to_string_lossy()),
-            "refusal must name the path: {message}"
-        );
-        assert!(
-            message.contains("temporary directory"),
-            "refusal must say to use a temporary directory: {message}"
-        );
-        assert!(
-            !sentinel_data_dir.exists(),
-            "the refusal must happen before any file is touched"
-        );
-    }
-
-    #[test]
-    fn zero_byte_new_without_a_legacy_file_is_removed() {
-        let dir = tempfile::tempdir().unwrap();
-        let new_path = database_path(dir.path());
-        std::fs::write(&new_path, b"").unwrap();
-
-        let (resolved, warning) = resolve_database_path(dir.path(), false);
-
-        assert_eq!(resolved, new_path);
-        assert!(warning.is_none());
-        assert!(!new_path.exists(), "garbage must not linger");
-    }
 }

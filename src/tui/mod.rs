@@ -63,7 +63,7 @@ use std::io;
 use std::sync::Arc;
 
 use crate::db::Database;
-use crate::domain::db_paths::database_path;
+use crate::domain::db_paths::live_database_path;
 
 use crate::tui::app::types::App;
 use event::run_event_graph;
@@ -86,7 +86,7 @@ pub fn run_tui() -> Result<()> {
     std::thread::spawn(move || {
         crate::state_dir::tighten_tree(&tighten_root);
     });
-    let db_path = database_path(&data_dir);
+    let db_path = live_database_path(&data_dir);
 
     if !db_path.exists() {
         eprintln!("Daemon not running — starting it automatically…");

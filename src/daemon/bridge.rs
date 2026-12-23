@@ -30,7 +30,7 @@ use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
 use super::bridge_auth::{bridge_token, init_bridge_token, with_daemon_auth};
 use crate::application::ports::StateRepository;
 use crate::db::Database;
-use crate::domain::db_paths::database_path;
+use crate::domain::db_paths::{database_path, live_database_path};
 use crate::shared::sync_identity::{
     CANOPY_AGENT_ID_ENV, CANOPY_AGENT_ID_HEADER, CANOPY_GRAPH_ID_ENV, CANOPY_GRAPH_ID_HEADER,
     CANOPY_MCP_PROFILE_ENV, CANOPY_MCP_PROFILE_HEADER, CANOPY_NODE_ID_ENV, CANOPY_NODE_ID_HEADER,
@@ -766,7 +766,7 @@ pub(crate) fn resolve_bridge_port(port_arg: Option<u16>) -> u16 {
 }
 
 fn read_port_from_state(data_dir: &Path) -> Option<u16> {
-    let db_path = database_path(data_dir);
+    let db_path = live_database_path(data_dir);
     let db = Database::new_safe(&db_path, data_dir).ok()?;
     let port_str = db.get_state("port").ok()??;
     port_str.trim().parse::<u16>().ok()

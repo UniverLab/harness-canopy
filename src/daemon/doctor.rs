@@ -10,7 +10,7 @@ use crate::daemon::process::{
 };
 use crate::db::Database;
 use crate::domain::db_health::DbHealthStatus;
-use crate::domain::db_paths::database_path;
+use crate::domain::db_paths::live_database_path;
 
 mod service_unit;
 use service_unit::*;
@@ -62,7 +62,7 @@ async fn run_doctor_inner(verbose: bool) -> Result<()> {
 
     let home = dirs::home_dir().context("No home directory")?;
     let canopy_dir = home.join(".canopy");
-    let db_path = database_path(&canopy_dir);
+    let db_path = live_database_path(&canopy_dir);
 
     let mut issues: Vec<String> = Vec::new();
 
@@ -204,7 +204,7 @@ fn report_stale_legacy_database(canopy_dir: &Path) {
     if !old_path.exists() {
         return;
     }
-    if !crate::domain::db_paths::database_path(canopy_dir).exists() {
+    if !crate::domain::db_paths::live_database_path(canopy_dir).exists() {
         return;
     }
     println!(

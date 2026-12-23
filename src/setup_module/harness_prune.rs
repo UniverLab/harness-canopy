@@ -151,7 +151,7 @@ fn readd_baseline_installed(config: &mut CanopyConfig, data_dir: &Path) {
 /// scheduled agent. Empty when the database is absent or unreadable —
 // harnesses must never be kept-or-dropped on a DB error beyond "keep".
 pub fn harness_references(data_dir: &Path) -> HashSet<String> {
-    let db_path = crate::domain::db_paths::database_path(data_dir);
+    let db_path = crate::domain::db_paths::live_database_path(data_dir);
     if !db_path.exists() {
         return HashSet::new();
     }
