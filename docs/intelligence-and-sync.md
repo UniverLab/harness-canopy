@@ -72,6 +72,19 @@ proposes; nothing is deleted without a recorded confirmation. See
 [Gardener](cli-reference.md#gardener) for `canopy gardener run` /
 `confirm` and the `gardener.*` settings.
 
+## Maintenance — plan, review, dry-run, apply
+
+Maintenance compacts session summaries, supersedes, archives and relates
+nodes in four steps: a planner proposes, an adversarial reviewer must approve
+the whole batch, a dry-run checks every referenced node, then the batch is
+applied in one transaction. A run starts when a project's active session
+summaries or active facts and patterns reach `maintenance.volume_threshold`,
+or on demand. Every run is recorded in a run log, including rejected ones, and
+nothing is ever permanently deleted. See
+[Intelligence maintenance](cli-reference.md#intelligence-maintenance) for
+`canopy intelligence maintain` / `maintenance-log` and the `maintenance.*`
+settings.
+
 ## Project registry
 
 Canopy registers a project only explicitly: a `.canopy-project` marker file
