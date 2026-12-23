@@ -14,7 +14,7 @@
 //!   `Registry::HKEY_CURRENT_USER\Software\Classes\AppUserModelId\Canopy`
 //! with `DisplayName` and optional `IconUri`.
 
-use std::process::Command;
+use crate::domain::background_process::background_command;
 
 /// Canonical AppUserModelId for Canopy toast notifications.
 /// Must match exactly between registry key name and `CreateToastNotifier()` calls.
@@ -136,7 +136,7 @@ pub fn register_aumid() {
             ),
             APP_ID, APP_ID, icon_uri,
         );
-        let _ = Command::new("powershell.exe")
+        let _ = background_command("powershell.exe")
             .arg("-NoProfile")
             .arg("-NonInteractive")
             .arg("-Command")
@@ -150,7 +150,7 @@ pub fn register_aumid() {
 // ── Platform senders ─────────────────────────────────────────────────
 
 fn send_linux(title: &str, body: &str, level: NotificationLevel) {
-    let mut cmd = Command::new("notify-send");
+    let mut cmd = background_command("notify-send");
     cmd.arg("--app-name=Canopy")
         .arg(format!("--icon={}", level.icon_name()));
     if level.is_critical() {
@@ -171,7 +171,7 @@ fn send_macos(title: &str, body: &str) {
         applescript_escape(body),
         applescript_escape(title),
     );
-    let _ = Command::new("osascript")
+    let _ = background_command("osascript")
         .arg("-e")
         .arg(&script)
         .stdout(std::process::Stdio::null())
@@ -219,7 +219,7 @@ fn send_wsl(title: &str, body: &str, tag: &str) {
         ps_escape(APP_ID),
         ps_escape(APP_ID),
     );
-    let _ = Command::new("powershell.exe")
+    let _ = background_command("powershell.exe")
         .arg("-NoProfile")
         .arg("-NonInteractive")
         .arg("-Command")
@@ -259,7 +259,7 @@ pub fn clear_stale_notifications() {
              catch {{ Write-Error $_.Exception.Message; exit 1 }}",
             ps_escape(APP_ID),
         );
-        let result = Command::new("powershell.exe")
+        let result = background_command("powershell.exe")
             .arg("-NoProfile")
             .arg("-NonInteractive")
             .arg("-Command")
@@ -296,21 +296,41 @@ pub fn clear_notifications_on_exit() {
     if detect_platform() != Platform::Wsl {
         return;
     }
-    let clear_script = format!(
+    let _ = background_command("powershell.exe")
+        .arg("-NoProfile")
+        .arg("-NonInteractive")
+        .arg("-Command")
+        .arg(clear_script())
+        .status();
+}
+
+/// Start the same Action Center cleanup as [`clear_notifications_on_exit`]
+/// without waiting for it, for the TUI's quit path: the terminal is handed
+/// back to the shell first, and the cleanup finishes in the background.
+/// Only runs on WSL; no-op on other platforms.
+pub fn clear_notifications_detached() {
+    if detect_platform() != Platform::Wsl {
+        return;
+    }
+    // The child is dropped unwaited on purpose: it runs on after Canopy exits.
+    let _ = background_command("powershell.exe")
+        .arg("-NoProfile")
+        .arg("-NonInteractive")
+        .arg("-Command")
+        .arg(clear_script())
+        .spawn();
+}
+
+/// PowerShell that clears Canopy's Action Center entries. Shared by the
+/// blocking exit cleanup and the detached TUI quit cleanup.
+fn clear_script() -> String {
+    format!(
         "[Windows.UI.Notifications.ToastNotificationManager, Windows.UI.Notifications, \
          ContentType = WindowsRuntime] > $null; \
          try {{ [Windows.UI.Notifications.ToastNotificationManager]::\
          CreateToastNotifier('{}').Clear() }} catch {{}}",
         ps_escape(APP_ID),
-    );
-    let _ = Command::new("powershell.exe")
-        .arg("-NoProfile")
-        .arg("-NonInteractive")
-        .arg("-Command")
-        .arg(&clear_script)
-        .stdout(std::process::Stdio::null())
-        .stderr(std::process::Stdio::null())
-        .status();
+    )
 }
 
 /// Whether desktop notifications are enabled (`notifications.enabled`).

@@ -177,6 +177,9 @@ pub fn run_tui() -> Result<()> {
         DisableFocusChange
     )?;
     terminal.show_cursor()?;
+    // Clear lingering toasts from the Windows Action Center only after the
+    // terminal is back with the shell, and without waiting for PowerShell.
+    crate::domain::notification::clear_notifications_detached();
 
     result
 }

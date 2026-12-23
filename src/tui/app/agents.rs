@@ -469,8 +469,6 @@ impl App {
         // Flush coalesced terminal-history and catalog writes so no recorded
         // command is lost.
         self.history_writer.flush();
-        // Clear any lingering toast notifications from the Windows Action Center
-        crate::domain::notification::clear_notifications_on_exit();
     }
 }
 

@@ -1,7 +1,8 @@
 //! Host platform detection and shared parsing helpers.
 
+use crate::domain::background_process::background_command;
 use serde::Deserialize;
-use std::process::Command;
+use std::process::Stdio;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum HostPlatform {
@@ -30,11 +31,13 @@ pub(super) fn run_powershell_json<T>(script: &str) -> Option<T>
 where
     T: for<'de> Deserialize<'de>,
 {
-    let output = Command::new("powershell.exe")
+    let output = background_command("powershell.exe")
         .arg("-NoProfile")
         .arg("-NonInteractive")
         .arg("-Command")
         .arg(script)
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
         .output()
         .ok()?;
 

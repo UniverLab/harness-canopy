@@ -64,8 +64,8 @@ fn arboard_writer(text: &str) -> bool {
 /// swallowed (the caller logs once) so a copy never breaks the TUI.
 fn powershell_writer(text: &str) -> bool {
     use std::io::Write as _;
-    use std::process::{Command, Stdio};
-    let Ok(mut child) = Command::new("powershell.exe")
+    use std::process::Stdio;
+    let Ok(mut child) = crate::domain::background_process::background_command("powershell.exe")
         .args([
             "-NoProfile",
             "-NonInteractive",
@@ -166,8 +166,10 @@ pub(crate) fn spawn_wsl_clipboard_fetch(sender: std::sync::mpsc::Sender<Option<V
 }
 
 fn read_wsl_clipboard_image() -> Option<Vec<u8>> {
-    let output = std::process::Command::new("powershell.exe")
+    let output = crate::domain::background_process::background_command("powershell.exe")
         .args(["-NoProfile", "-Command", WSL_CLIPBOARD_PS])
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::piped())
         .output()
         .ok()?;
     if !output.status.success() {
