@@ -109,9 +109,12 @@ pub fn run_tui() -> Result<()> {
 
     let db = Arc::new(Database::new_safe(&db_path, &data_dir).context("Failed to open database")?);
     let home = dirs::home_dir().unwrap_or_default();
+    // FR2: the TUI's periodic config reloads are served from memory; the
+    // watcher thread re-reads config.toml when it changes (FR3).
+    crate::domain::config_cache::watch(&home.join(".canopy"));
     let canopy_config = crate::domain::canopy_config::CanopyConfig::load(&home.join(".canopy"));
     let mut app = App::new(Arc::clone(&db), &data_dir, &canopy_config)?;
-    // FR1/FR6: the slow-tick snapshot and the node-tail resolver each own a
+    // FR2: the slow-tick snapshot and the node-tail resolver each own a
     // database connection on their own thread from here on; the initial
     // `App::new` refresh above ran synchronously without them.
     app.snapshot_worker = Some(crate::tui::app::snapshot::SnapshotWorker::spawn(

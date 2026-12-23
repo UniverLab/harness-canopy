@@ -27,6 +27,14 @@ const STATE_FILE_NAME: &str = "config.state.json";
 /// is broken (its in-memory cache starts empty).
 const LAST_VALID_FILE_NAME: &str = "config.last-valid.json";
 
+/// Test-only count of `config.last-valid.json` writes actually performed.
+#[cfg(test)]
+static LAST_VALID_WRITES: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+
+/// Test-only count of `config.toml` reads performed by `refresh`.
+#[cfg(test)]
+static DISK_REFRESHES: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+
 /// One cached canopy dir: the last config that parsed, plus fault state.
 struct Entry {
     /// The last file content that parsed, WITHOUT env overlays or the legacy
@@ -149,6 +157,8 @@ pub fn load(canopy_dir: &Path) -> CanopyConfig {
 /// as its own function so the watcher and the settings writer can refresh
 /// on demand. Returns the config `load` would return for an unwatched dir.
 pub fn refresh(canopy_dir: &Path) -> CanopyConfig {
+    #[cfg(test)]
+    DISK_REFRESHES.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
     let config_path = canopy_dir.join("config.toml");
     let parsed = std::fs::read_to_string(&config_path)
         .ok()
@@ -244,11 +254,21 @@ fn store_valid(canopy_dir: &Path, config: CanopyConfig) -> CanopyConfig {
         );
     }
     let _ = std::fs::remove_file(canopy_dir.join(STATE_FILE_NAME));
-    let _ = std::fs::write(
-        canopy_dir.join(LAST_VALID_FILE_NAME),
-        serde_json::to_string(&config.remote).unwrap_or_default(),
-    );
+    write_last_valid_if_changed(canopy_dir, &config);
     config
+}
+
+/// Rewrite `config.last-valid.json` only when its content would change, so a
+/// periodic reload of an unchanged file never touches the disk.
+fn write_last_valid_if_changed(canopy_dir: &Path, config: &CanopyConfig) {
+    let path = canopy_dir.join(LAST_VALID_FILE_NAME);
+    let content = serde_json::to_string(&config.remote).unwrap_or_default();
+    if std::fs::read_to_string(&path).is_ok_and(|current| current == content) {
+        return;
+    }
+    #[cfg(test)]
+    LAST_VALID_WRITES.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+    let _ = std::fs::write(path, content);
 }
 
 /// The last-valid `[remote]` table from disk, if it parses. `None` on any
@@ -521,6 +541,45 @@ mod tests {
         assert_eq!(
             read_fault_message(&canopy_dir).as_deref(),
             Some("config invalid, using last valid from 2026-10-31T12:00:00+00:00; config.toml: TOML parse error at line 1, column 17")
+        );
+    }
+
+    #[test]
+    fn last_valid_not_rewritten_when_unchanged() {
+        let _guard = test_lock();
+        reset();
+        let dir = TempDir::new().unwrap();
+        let canopy_dir = canopy_dir(&dir);
+        write_config(&canopy_dir, "[remote]\nenabled = true\n");
+        assert!(load(&canopy_dir).remote.enabled);
+        let writes = LAST_VALID_WRITES.load(std::sync::atomic::Ordering::SeqCst);
+
+        assert!(load(&canopy_dir).remote.enabled);
+        assert!(load(&canopy_dir).remote.enabled);
+        assert_eq!(
+            LAST_VALID_WRITES.load(std::sync::atomic::Ordering::SeqCst),
+            writes,
+            "an unchanged config must not rewrite config.last-valid.json"
+        );
+    }
+
+    #[test]
+    fn watched_load_never_reads_disk() {
+        let _guard = test_lock();
+        reset();
+        let dir = TempDir::new().unwrap();
+        let canopy_dir = canopy_dir(&dir);
+        write_config(&canopy_dir, "[remote]\nenabled = true\n");
+        mark_watched_for_tests(&canopy_dir);
+        let refreshes = DISK_REFRESHES.load(std::sync::atomic::Ordering::SeqCst);
+
+        for _ in 0..100 {
+            assert!(load(&canopy_dir).remote.enabled);
+        }
+        assert_eq!(
+            DISK_REFRESHES.load(std::sync::atomic::Ordering::SeqCst),
+            refreshes,
+            "a watched load must be served from the cache, not from config.toml"
         );
     }
 }

@@ -358,6 +358,19 @@ fn build_panel_inputs(db: &Database, request: &SnapshotRequest, snapshot: &mut S
         .flatten();
 }
 
+/// Distinct project languages for the mission snapshot. Marker-file stats
+/// run here on the worker thread so the UI-side merge does none per tick.
+fn distinct_project_languages(projects: &[crate::domain::project::Project]) -> usize {
+    use std::path::Path;
+    let mut languages = HashSet::new();
+    for project in projects {
+        if let Some(lang) = super::gamification::detect_project_language(Path::new(&project.path)) {
+            languages.insert(lang);
+        }
+    }
+    languages.len()
+}
+
 fn build_mission(
     db: &Database,
     state: &mut WorkerState,
@@ -397,6 +410,7 @@ fn build_mission(
         has_parallel_graph: has_parallel,
         intelligence_nodes: db.count_intelligence_nodes().unwrap_or(0),
         cross_project_links: db.count_cross_project_intelligence_links().unwrap_or(0),
+        distinct_project_languages: distinct_project_languages(&snapshot.projects),
         max_cpu_frequency_seen: state.max_cpu_frequency_seen,
         canopy_uptime_secs: state.tick_uptime_secs(db),
     };

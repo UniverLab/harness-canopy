@@ -163,6 +163,9 @@ pub struct App {
     /// Rendered as the project row's first meta line.
     pub(crate) project_last_activity: HashMap<String, i64>,
     pub(crate) log_content: String,
+    /// Worker mode: the selected agent's log tail as the snapshot worker read
+    /// it, keyed by agent id. `refresh_log` never reads the file itself then.
+    pub(crate) snapshot_log_tail: Option<(String, String)>,
     pub(crate) log_scroll: u16,
     /// Last live-session output sequence `refresh_log` copied. The log copy
     /// is skipped while the sequence is unchanged; `None` forces the next

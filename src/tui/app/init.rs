@@ -37,6 +37,7 @@ macro_rules! app_new_fields {
             project_preview_cache: HashMap::new(),
             project_last_activity: HashMap::new(),
             log_content: String::new(),
+            snapshot_log_tail: None,
             log_scroll: 0,
             log_seq: None,
             running: true,
