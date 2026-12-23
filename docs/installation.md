@@ -378,7 +378,9 @@ to `canopy.db` automatically: it checkpoints the write-ahead log, takes a
 verified backup (`canopy.db.migration-<timestamp>`, kept next to the
 database), then renames the database and its `-wal`/`-shm` companions.
 The first start after the upgrade can take about a minute on a large
-database; do not interrupt it by deleting files.
+database; do not interrupt it by deleting files. The daemon log records
+when the migration starts, with the size of the file, and when it ends, with
+the time it took.
 A populated `canopy.db` is never overwritten: an empty `canopy.db`
 (zero bytes, or a SQLite header with no tables left by an earlier
 version) is moved aside to `canopy.db.empty-<timestamp>-<pid>` — never
