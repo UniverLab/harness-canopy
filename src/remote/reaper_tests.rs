@@ -25,19 +25,19 @@ use crate::remote::trust::Grant;
 use std::collections::HashSet;
 
 /// One scratch dir holding both the config/identity files and the database.
-fn scratch() -> (tempfile::TempDir, Database) {
+pub(in crate::remote) fn scratch() -> (tempfile::TempDir, Database) {
     let dir = tempfile::tempdir().expect("tempdir");
     let db = Database::new(&dir.path().join("test.db")).expect("database");
     (dir, db)
 }
 
-fn test_config(dir: &tempfile::TempDir, enabled: bool) {
+pub(in crate::remote) fn test_config(dir: &tempfile::TempDir, enabled: bool) {
     let mut config = CanopyConfig::default();
     config.remote.enabled = enabled;
     config.save_for_tests(dir.path()).expect("config");
 }
 
-fn test_identity(dir: &tempfile::TempDir) {
+pub(in crate::remote) fn test_identity(dir: &tempfile::TempDir) {
     auth::save_identity(
         dir.path(),
         &GitHubIdentity {
@@ -50,7 +50,7 @@ fn test_identity(dir: &tempfile::TempDir) {
 }
 
 /// Register a live peer for `id` and return its token, cancelled on close.
-fn live_peer(peers: &DevicePeers, id: &str) -> Arc<CancellationToken> {
+pub(in crate::remote) fn live_peer(peers: &DevicePeers, id: &str) -> Arc<CancellationToken> {
     let token = Arc::new(CancellationToken::new());
     let (control, _inbox) = tokio::sync::mpsc::unbounded_channel();
     assert!(
@@ -61,7 +61,7 @@ fn live_peer(peers: &DevicePeers, id: &str) -> Arc<CancellationToken> {
 }
 
 /// Pair one owner device and return its id.
-fn pair_owned(db: &Database, label: &str) -> String {
+pub(in crate::remote) fn pair_owned(db: &Database, label: &str) -> String {
     RemoteDevices::new(db.clone())
         .pair(
             format!("spki for {label}").into_bytes(),

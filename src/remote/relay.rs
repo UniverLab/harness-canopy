@@ -40,6 +40,8 @@ use crate::sessions::ws::SessionsState;
 pub const REMOTE_ERROR_KEY: &str = "remote_error";
 /// `daemon_state` key holding device ids revoked by another process.
 pub const REMOTE_REVOKE_KEY: &str = "remote_revoke";
+/// `daemon_state` key holding removed device ids the relay has not heard of yet.
+pub const REMOTE_REMOVED_KEY: &str = "remote_removed";
 /// `daemon_state` key holding device ids disconnected by another process.
 pub const REMOTE_DISCONNECT_KEY: &str = "remote_disconnect";
 /// `daemon_state` key holding guest logins whose trust narrowed or ended.
@@ -411,7 +413,7 @@ pub fn queue_trust_revocation(db: &Database, login: &str) {
 }
 
 /// Append a device id to one daemon queue, once.
-fn queue_device_id(db: &Database, key: &str, device_id: &str) {
+pub(super) fn queue_device_id(db: &Database, key: &str, device_id: &str) {
     let existing = db.get_state(key).ok().flatten();
     let mut ids: Vec<&str> = existing
         .as_deref()

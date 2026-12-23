@@ -16,6 +16,8 @@ use serde_json::{json, Value};
 use tokio_tungstenite::tungstenite::Message;
 
 use super::relay::{RelayRuntime, SignalTx, WsStream};
+use super::removal_notice;
+use crate::db::Database;
 use crate::domain::canopy_config::CanopyConfig;
 
 /// Seconds without any inbound frame before the socket is declared dead and
@@ -67,6 +69,9 @@ pub async fn serve_socket_with_idle_timeout(
             return Ok(());
         }
     }
+    if !send_removal_notices(&mut socket, &runtime.db).await? {
+        return Ok(());
+    }
     // The join's uid lookups are host-side network, not relay silence: the
     // idle clock starts once the room heard the allowlist, so a slow GitHub
     // cannot trip the timeout on the first tick.
@@ -94,6 +99,9 @@ pub async fn serve_socket_with_idle_timeout(
                     if !send_body(&mut socket, "room", &body).await? {
                         return Ok(());
                     }
+                }
+                if !send_removal_notices(&mut socket, &runtime.db).await? {
+                    return Ok(());
                 }
                 if !remote_enabled(&data_dir) {
                     return Ok(());
@@ -160,10 +168,27 @@ async fn answer_text(
     ) else {
         return Ok(true);
     };
+    // The relay's own error (an older relay answers `device_removed` with
+    // `bad_frame`) is an answer, not a request: no echo, and the socket stays.
+    if from == "relay" && body.get("t").and_then(Value::as_str) == Some("error") {
+        return Ok(true);
+    }
     if let Some(reply) = runtime.route(&body, chrono::Utc::now().timestamp(), from, signal) {
         if !send_body(socket, from, &reply).await? {
             return Ok(false);
         }
+    }
+    Ok(true)
+}
+
+/// Send each pending removal notice to the room, acknowledging it once the
+/// socket took it. `false` when the socket is gone; the notice stays queued.
+async fn send_removal_notices(socket: &mut WsStream, db: &Database) -> Result<bool> {
+    for id in removal_notice::pending(db) {
+        if !send_body(socket, "room", &removal_notice::frame(&id)).await? {
+            return Ok(false);
+        }
+        removal_notice::ack(db, &id);
     }
     Ok(true)
 }

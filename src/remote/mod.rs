@@ -37,6 +37,7 @@ mod reconnect_tests;
 pub mod relay;
 mod relay_offer;
 pub mod relay_socket;
+pub mod removal_notice;
 pub mod signaling;
 pub mod token_retry;
 #[cfg(test)]
