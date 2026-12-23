@@ -466,6 +466,9 @@ impl App {
         // Quitting the TUI only closes the hub WebSocket; every session keeps
         // running in the daemon and reattaches on the next start.
         self.close_session_hub();
+        // Flush coalesced terminal-history and catalog writes so no recorded
+        // command is lost.
+        self.history_writer.flush();
         // Clear any lingering toast notifications from the Windows Action Center
         crate::domain::notification::clear_notifications_on_exit();
     }

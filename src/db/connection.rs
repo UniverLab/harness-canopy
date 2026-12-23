@@ -34,6 +34,7 @@ impl ConnLock {
         self.reader = reader;
     }
 
+    #[track_caller]
     pub(crate) fn lock(
         &self,
     ) -> std::result::Result<std::sync::MutexGuard<'_, Connection>, String> {
@@ -44,6 +45,7 @@ impl ConnLock {
     /// Read path that does not wait for a write in progress: takes the
     /// separate reader connection when the database has one. `:memory:`
     /// databases share the single connection, so this falls back to it.
+    #[track_caller]
     pub(crate) fn lock_read(
         &self,
     ) -> std::result::Result<std::sync::MutexGuard<'_, Connection>, String> {
@@ -63,9 +65,11 @@ pub(crate) mod guard {
         static UI_TICK: Cell<bool> = const { Cell::new(false) };
     }
 
+    #[track_caller]
     pub(crate) fn check_ui_tick() {
         if UI_TICK.get() {
-            panic!("Database touched on the UI thread during refresh_slow");
+            let caller = std::panic::Location::caller();
+            panic!("Database touched on the UI thread during refresh_slow at {caller}");
         }
     }
 
