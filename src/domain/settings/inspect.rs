@@ -281,6 +281,7 @@ pub fn config_value(config: &CanopyConfig, key: &str) -> Value {
                 .unwrap_or(config.similarity_threshold as f64),
         ),
         "rag_personal_dirs" => rag_dirs_value(&config.rag_personal_dirs),
+        "project.scan_roots" => rag_dirs_value(&config.project.scan_roots),
         "rag_personal_root" => Value::from(config.rag_personal_root.clone()),
         "embeddings_idle_unload_secs" => Value::from(config.embeddings_idle_unload_secs as i64),
         "ensemble_concurrency_cap" => Value::from(config.ensemble_concurrency_cap as i64),

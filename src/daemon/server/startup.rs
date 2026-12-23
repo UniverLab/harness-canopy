@@ -108,6 +108,7 @@ pub(super) async fn run_http_startup_reconciliations(
     if let Err(e) = db.requeue_in_review_specs() {
         tracing::warn!("Failed to requeue in_review specs: {e}");
     }
+    run_project_health_check_on_startup(db, data_dir);
     crate::graph_engine::spec_review::start_worker(
         Arc::clone(db),
         Arc::clone(&core.scheduled_prompt_notify),
@@ -124,6 +125,40 @@ pub(super) async fn run_http_startup_reconciliations(
     // CB91: one maintenance pass at startup, after the reconciliations that
     // `startup_personal_rag` runs; the periodic tick continues from `start()`.
     core.ingestion.run_rag_maintenance().await;
+}
+
+/// Registry health, once per daemon start: mark projects whose directory is
+/// gone, suggest a remap candidate when exactly one exists, and warn once per
+/// newly missing project. Best-effort — a failure is logged, never fatal —
+/// and never on a timer.
+fn run_project_health_check_on_startup(db: &Database, data_dir: &std::path::Path) {
+    let scan_roots: Vec<std::path::PathBuf> =
+        crate::domain::canopy_config::CanopyConfig::load(data_dir)
+            .project
+            .scan_roots
+            .iter()
+            .map(std::path::PathBuf::from)
+            .collect();
+    match db.check_project_health(&scan_roots) {
+        Ok(transitions) => {
+            let newly_missing: Vec<_> = transitions
+                .iter()
+                .filter(|t| t.new_status == crate::domain::project::HEALTH_MISSING)
+                .collect();
+            if !newly_missing.is_empty() {
+                tracing::warn!(
+                    "Project registry health: {} project(s) newly missing ({})",
+                    newly_missing.len(),
+                    newly_missing
+                        .iter()
+                        .map(|t| t.hash.clone())
+                        .collect::<Vec<_>>()
+                        .join(", "),
+                );
+            }
+        }
+        Err(e) => tracing::warn!("Project health check failed: {e}"),
+    }
 }
 
 /// One graph per background agent: every agent row gets its spec-less

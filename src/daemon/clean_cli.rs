@@ -598,6 +598,9 @@ mod tests {
             description: None,
             tags: None,
             indexed_at: None,
+            health_status: "ok".to_string(),
+            last_checked_at: None,
+            remap_candidate: None,
             created_at: chrono::Utc::now().timestamp(),
         })
         .unwrap();
@@ -608,6 +611,9 @@ mod tests {
             description: None,
             tags: None,
             indexed_at: None,
+            health_status: "ok".to_string(),
+            last_checked_at: None,
+            remap_candidate: None,
             created_at: chrono::Utc::now().timestamp(),
         })
         .unwrap();
@@ -656,6 +662,9 @@ mod tests {
             description: None,
             tags: None,
             indexed_at: None,
+            health_status: "ok".to_string(),
+            last_checked_at: None,
+            remap_candidate: None,
             created_at: 1_700_000_000,
         }
     }

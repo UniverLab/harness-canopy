@@ -39,6 +39,9 @@ pub struct ProjectRegisterParams {
 }
 
 #[derive(Debug, Serialize, Deserialize, schemars::JsonSchema)]
+pub struct ProjectCheckHealthParams {}
+
+#[derive(Debug, Serialize, Deserialize, schemars::JsonSchema)]
 pub struct ProjectListParams {
     /// Include stale entries (default: true).
     pub include_stale: Option<bool>,

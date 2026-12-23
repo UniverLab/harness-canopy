@@ -1224,6 +1224,7 @@ it came from. **Apply** says when a change takes effect: `applied` (at once),
 | `graph_event_retention_days` | 90 | 1–3650 days | next run | Days a graph's event log is kept before `canopy clean` prunes it |
 | `clean.reclaim_min_deleted_rows` | 50 | 0–100000 | applied | Deleted rows that trigger VACUUM during `canopy clean` and the daemon health routine's prune pass |
 | `activity.retention_per_workdir` | 500 | 50–100000 | applied | Activity-log entries kept per workdir |
+| `project.scan_roots` | `[]` | list of paths | next run | Extra roots whose direct children are searched (non-recursively) for a same-basename `.git` directory when a registered project goes missing |
 | `remote.enabled` | `false` | bool | applied | Whether this host accepts owner-only remote control via the relay |
 | `remote.relay_url` | `https://remote.univerlab.org` | — | next run | Relay URL for owner-only remote control; `https://`/`wss://`, or plain `http://`/`ws://` only for localhost, 127.x, or ::1 |
 | `remote.github_client_id` | `Ov23liVCfE58kUb3ssDy` | — | next run | Public Client ID of UniverLab's "Canopy Remote" OAuth App (identity only; empty disables `remote login`) |

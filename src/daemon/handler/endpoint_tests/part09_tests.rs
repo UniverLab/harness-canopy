@@ -1565,3 +1565,116 @@ async fn resume_without_injection() {
 
     let _ = hub.kill("resume-no-seed");
 }
+
+// ── project registry health warnings ──────────────────────────────
+
+/// A healthy registry omits `health_warnings` entirely — the key must not
+/// appear just because the feature exists.
+#[tokio::test]
+async fn intelligence_get_context_omits_health_warnings_on_healthy_registry() {
+    let (_dir, db, handler) = endpoint_test_handler();
+    let live = tempdir().unwrap();
+    db.register_project_path(live.path()).unwrap();
+    db.check_project_health(&[]).unwrap();
+
+    for scope in ["light", "full"] {
+        let out = handler
+            .intelligence_get_context(
+                Parameters(IntelligenceGetContextParams {
+                    scope: scope.to_string(),
+                    project_hash: None,
+                    depth: None,
+                }),
+                OptionalExtension(None),
+            )
+            .await
+            .unwrap();
+        assert!(!is_err(&out), "{}", text(&out));
+        let body = raw_text(&out);
+        let v: serde_json::Value = serde_json::from_str(&body).expect("json");
+        assert!(
+            v.get("health_warnings").is_none(),
+            "{scope} context on a healthy registry must omit health_warnings: {body}"
+        );
+    }
+}
+
+/// A missing project surfaces one warning entry unscoped, only its own
+/// entry when scoped to it, and none when scoped elsewhere.
+#[tokio::test]
+async fn intelligence_get_context_warns_for_missing_project() {
+    let (_dir, db, handler) = endpoint_test_handler();
+    let _agent_guard = AgentIdVar::set("agent-health-warn-1");
+    let live = tempdir().unwrap();
+    db.register_project_path(live.path()).unwrap();
+    let gone = crate::domain::project::Project {
+        hash: "deadbee1".to_string(),
+        path: "/gone/missing-proj".to_string(),
+        name: "missing-proj".to_string(),
+        description: None,
+        tags: None,
+        indexed_at: None,
+        created_at: chrono::Utc::now().timestamp(),
+        health_status: "ok".to_string(),
+        last_checked_at: None,
+        remap_candidate: None,
+    };
+    db.upsert_project(&gone).unwrap();
+    db.check_project_health(&[]).unwrap();
+
+    let scoped_other = handler
+        .intelligence_get_context(
+            Parameters(IntelligenceGetContextParams {
+                scope: "light".to_string(),
+                project_hash: Some("other000".to_string()),
+                depth: None,
+            }),
+            OptionalExtension(None),
+        )
+        .await
+        .unwrap();
+    assert!(!is_err(&scoped_other), "{}", text(&scoped_other));
+    let v: serde_json::Value = serde_json::from_str(&raw_text(&scoped_other)).expect("json");
+    assert!(
+        v.get("health_warnings").is_none(),
+        "scoped to a healthy project, a missing sibling must not warn"
+    );
+
+    for (scope, hash) in [
+        ("light", None),
+        ("full", None),
+        ("light", Some("deadbee1".to_string())),
+    ] {
+        let out = handler
+            .intelligence_get_context(
+                Parameters(IntelligenceGetContextParams {
+                    scope: scope.to_string(),
+                    project_hash: hash.clone(),
+                    depth: None,
+                }),
+                OptionalExtension(None),
+            )
+            .await
+            .unwrap();
+        assert!(!is_err(&out), "{}", text(&out));
+        let body = raw_text(&out);
+        let v: serde_json::Value = serde_json::from_str(&body).expect("json");
+        let warnings = v
+            .get("health_warnings")
+            .unwrap_or_else(|| panic!("{scope} context must warn: {body}"));
+        let warnings = warnings.as_array().expect("array");
+        assert_eq!(warnings.len(), 1, "{body}");
+        let entry = &warnings[0];
+        assert_eq!(entry["project_hash"], "deadbee1", "{body}");
+        assert_eq!(entry["path"], "/gone/missing-proj", "{body}");
+        assert_eq!(entry["status"], "missing_path", "{body}");
+        assert!(entry["remap_candidate"].is_null(), "{body}");
+        assert!(
+            entry["hint"]
+                .as_str()
+                .unwrap_or_default()
+                .contains("project remap deadbee1"),
+            "hint must name the remap command: {body}"
+        );
+    }
+}

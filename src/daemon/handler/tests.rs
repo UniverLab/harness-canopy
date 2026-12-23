@@ -191,7 +191,9 @@ const EXPECTED_TOOL_NAMES: &[&str] = &[
 /// row was re-pinned again when the `resolve` params struct joined the
 /// merged input schema so `consumer` is declared (schema changed). The
 /// `project` row was re-pinned when it gained the `list`/`unregister`
-/// actions (description + action specs changed).
+/// actions (description + action specs changed). The `project` row was
+/// re-pinned when it gained the `check_health` action (description +
+/// action specs changed).
 const EXPECTED_TOOL_ROWS: &[&str] = &[
     "advisor_ask|6dc5ec1518139279dd791eb02011802584ba2d61da648a4243750742775083a7|b7c2e6fffd54cffddff5ce99d1fb15040788640aeb2b0501cd50be6d51bc7adb",
     "agent|d8f9c6d2e27d78721e0e68301793b430eb079a49d68e003c0a36062ade4326c2|381ef2db3d433b5fab56193a363b0299256d4428ec4456736a9455f74b75c4b1",
@@ -220,7 +222,7 @@ const EXPECTED_TOOL_ROWS: &[&str] = &[
     "loop_complete_node|a3a48975f0dafdc50569ac00a150cb091479281e7339f112708580a1764f95e8|174f4383731a376d4ffd07080c26cbc61bd66839093939ea3f6defaebd64cd5e",
     "loop_report_blocker|9fb9038c5d224015aa25b157730b99339dd91372deb3c1460abb1e5e4fad2081|55366b14da2aae0cf6af2fb6f92900d8db343c7051e7d01dc025f8196b8bf599",
     "node|284184e4529388dd15b0175f6f2634fb4ea525ab2de26cb99886300eb5cc8867|48e3f24f4e8b1e1a9b94c5540c308c1d16e1cbe3bfda426059d4bb44980c2c84",
-    "project|cac13c2f8ac1c9e19db3a922630e6aa9384bf45c6734e8128dc46d640fe58c15|47be6c50485e7316afa123246f3023a7af2459820f5d9604b43b91134a14baf2",
+    "project|b597739e672c023380401c293493a26d26d0edc0bc33c1fb85eb8f71d237e5c0|95e230254adde9c5651ac853227ba7ca5a28c1774c0a5930e031e9f430321e3c",
     "queue|c9468c5708f09f8830ada49db64c145bc9dce653035ebc56499df454fc82143f|879766cedb6ac1c9f2f098c539930d11f89f69f1ae1da48c94f72707df77a83b",
     "rag|9e6c40757677f90c354176984896506760fe8b81b8102b4f277c9228e4add4a8|7c0d05f1bc861fb667ffe9e1ea64681d4495f39df2c1b25394fe258274f62feb",
     "remote|30f6fd1f975400d14ca995dc0ab29383e79d2a884962e52736b422e3422377c7|f32820d7b7420d7193e439eacea1678949d59473f423a4d049fb9994836b7ae4",

@@ -55,6 +55,7 @@ pub(crate) mod handler_helpers;
 pub(crate) mod handler_ideas;
 pub(crate) mod handler_intel;
 pub(crate) mod handler_meta;
+pub(crate) mod handler_meta_tools;
 pub(crate) mod handler_models_probes;
 pub(crate) mod handler_node_lib;
 pub(crate) mod handler_nodes;

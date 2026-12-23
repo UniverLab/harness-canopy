@@ -108,6 +108,11 @@ pub(crate) static PROJECT: ToolSpec = ToolSpec {
             required: &["project_hash"],
             optional: &["description", "tags"],
         },
+        ActionSpec {
+            name: "check_health",
+            required: &[],
+            optional: &[],
+        },
     ],
 };
 
@@ -216,6 +221,7 @@ resource_action_object!(
         ("search", ProjectSearchParams),
         ("unregister", ProjectUnregisterParams),
         ("update", ProjectUpdateParams),
+        ("check_health", ProjectCheckHealthParams),
     ]
 );
 
@@ -328,14 +334,15 @@ impl TaskTriggerHandler {
 
     #[tool(
         name = "project",
-        description = "Register, remap, search, unregister, update, and list project registry entries. Pass `action` plus the parameters listed for it. \
+        description = "Register, remap, search, unregister, update, list, and check project registry entries. Pass `action` plus the parameters listed for it. \
         Actions (required params; optional params): \
         `list` (required: none; optional: include_stale) — list every registered project, ordered by name then hash. \
         `register` (required: path; optional: none) — explicitly register a project directory in the registry (no marker file required). \
         `remap` (required: project_hash, new_path; optional: dry_run, force) — remap a renamed or moved project to its new path, re-keying its sessions and history instead of losing them; dry_run previews without changing anything. \
         `search` (required: query; optional: none) — search projects by name/description. \
         `unregister` (required: project_hash or path (exactly one); optional: none) — remove a project from the registry. \
-        `update` (required: project_hash; optional: description, tags) — update project metadata."
+        `update` (required: project_hash; optional: description, tags) — update project metadata. \
+        `check_health` (required: none; optional: none) — re-check every registered project against the disk; missing ones gain a remap candidate when exactly one is found."
     )]
     pub(crate) async fn project(
         &self,
@@ -364,6 +371,7 @@ impl TaskTriggerHandler {
                 self.project_update_impl(action_params(&params, spec)?)
                     .await
             }
+            "check_health" => self.project_check_health_impl().await,
             _ => unreachable!("validated action"),
         }
     }

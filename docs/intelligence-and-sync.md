@@ -70,6 +70,17 @@ edges from registry paths automatically. `project` `list`, `project` `search` an
 via `project` `unregister` / `canopy clean`, and `project` `remap` moves a project
 (including its graph node) after a directory rename or move.
 
+Registry health is checked on every daemon start and on demand via
+`project` `check_health` or `canopy project check-health`: a project whose
+directory still exists is `ok`, one whose directory is gone becomes
+`missing_path` — never deleted, history intact. A missing project gains a
+remap candidate when exactly one same-named directory containing `.git` is
+found among the former parent's children or the direct children of the
+`[project]` `scan_roots` (empty by default). Each `ok` → `missing_path`
+transition writes one warn-level activity entry, and `health_warnings` in
+`intelligence_get_context` plus a `[missing]` badge in the TUI surface it
+until the directory is back.
+
 ## Sync — retired
 
 The live protocol lives only in your harness global file ([snippet](global-harness-pil.md)).

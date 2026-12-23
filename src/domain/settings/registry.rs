@@ -762,6 +762,15 @@ pub static REGISTRY: &[SettingDef] = &[
         apply: Apply::RestartDaemon,
         wizard: false,
     },
+    SettingDef {
+        key: "project.scan_roots",
+        kind: Kind::PathList,
+        default: DefaultValue::Literal("[]"),
+        group: Group::DaemonStorage,
+        description: "Extra roots whose direct children are searched (non-recursively) for a same-basename .git directory when a registered project goes missing.",
+        apply: Apply::NextRun,
+        wizard: false,
+    },
 ];
 
 #[cfg(test)]
@@ -771,7 +780,7 @@ mod tests {
 
     #[test]
     fn registry_has_one_entry_per_setting_and_they_are_unique() {
-        assert_eq!(REGISTRY.len(), 79);
+        assert_eq!(REGISTRY.len(), 80);
         for def in REGISTRY {
             assert_eq!(find(def.key).map(|d| d.key), Some(def.key));
         }

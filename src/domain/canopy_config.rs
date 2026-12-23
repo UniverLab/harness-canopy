@@ -230,6 +230,21 @@ pub struct CanopyConfig {
     /// `[calendar]` settings for read-only external `.ics` feeds.
     #[serde(default)]
     pub calendar: CalendarConfig,
+
+    /// `[project]` settings for the project registry health check.
+    #[serde(default)]
+    pub project: ProjectConfig,
+}
+
+/// Settings for the project registry, read from the `[project]` table in
+/// `config.toml`.
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+pub struct ProjectConfig {
+    /// Extra roots whose direct children are searched (non-recursively) for
+    /// a same-basename `.git` directory when a registered project goes
+    /// missing. Empty by default: only the former parent is searched.
+    #[serde(default)]
+    pub scan_roots: Vec<String>,
 }
 
 pub use super::ics::{CalendarConfig, CalendarFeedConfig};
@@ -584,6 +599,7 @@ impl Default for CanopyConfig {
             remote: RemoteConfig::default(),
             daemon: DaemonConfig::default(),
             calendar: CalendarConfig::default(),
+            project: ProjectConfig::default(),
         }
     }
 }

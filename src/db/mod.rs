@@ -174,7 +174,10 @@ const BASE_SCHEMA_BATCHES: &[&str] = &[
                 description TEXT,
                 tags TEXT,
                 indexed_at INTEGER,
-                created_at INTEGER NOT NULL
+                created_at INTEGER NOT NULL,
+                health_status TEXT NOT NULL DEFAULT 'ok',
+                last_checked_at INTEGER,
+                remap_candidate TEXT
             );
 
             CREATE TABLE IF NOT EXISTS rag_queue (
@@ -721,6 +724,7 @@ impl Database {
         Self::migrate_graph_ideas_table(&conn)?;
         Self::migrate_handoffs_table(&conn)?;
         Self::migrate_gardener_tables(&conn)?;
+        Self::migrate_project_health_columns(&conn)?;
 
         Self::set_schema_version(&conn)?;
 

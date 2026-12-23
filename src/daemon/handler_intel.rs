@@ -141,6 +141,13 @@ impl TaskTriggerHandler {
             &traversal,
             &dependents,
         );
+        if let Some(warnings) =
+            missing_project_warnings(&self.db, effective_project_hash.as_deref())
+        {
+            if let Some(obj) = out.as_object_mut() {
+                obj.insert("health_warnings".to_string(), warnings);
+            }
+        }
         if scope == "light" {
             crate::daemon::light_context::shrink_light_context(&mut out);
         }
@@ -661,4 +668,44 @@ pub(crate) fn activity_log_entry_json(
         "payload": entry.payload,
         "created_at": entry.created_at,
     })
+}
+
+/// Missing-project warnings for `intelligence_get_context`: `Some(array)`
+/// when at least one project in scope is `missing_path`, `None` otherwise so
+/// the key is omitted entirely on a healthy registry. A scoped request only
+/// warns about its own project; an unscoped one warns about every missing
+/// project. Read failures yield `None` — context must never fail because a
+/// warning could not be built.
+pub(crate) fn missing_project_warnings(
+    db: &crate::db::Database,
+    scoped_hash: Option<&str>,
+) -> Option<serde_json::Value> {
+    let projects = db.list_projects().ok()?;
+    let mut warnings = Vec::new();
+    for project in projects.iter().filter(|p| p.is_missing()) {
+        if let Some(hash) = scoped_hash {
+            if project.hash != hash {
+                continue;
+            }
+        }
+        let target = project
+            .remap_candidate
+            .clone()
+            .unwrap_or_else(|| project.path.clone());
+        warnings.push(serde_json::json!({
+            "project_hash": project.hash,
+            "path": project.path,
+            "status": project.health_status,
+            "remap_candidate": project.remap_candidate,
+            "hint": format!(
+                "project remap {} {target} re-keys without losing history",
+                project.hash,
+            ),
+        }));
+    }
+    if warnings.is_empty() {
+        None
+    } else {
+        Some(serde_json::Value::Array(warnings))
+    }
 }
