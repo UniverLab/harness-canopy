@@ -365,6 +365,13 @@ existing non-symlink entries without altering the process umask):
 |------|----------|--------|
 | Structured data | `~/.canopy/canopy.db` | SQLite (WAL mode) |
 | Database backup | `~/.canopy/canopy.db.backup` | SQLite, written by the daily health routine |
+| Vector embeddings | `~/.canopy/rag/vectors.lancedb` | LanceDB |
+| Terminal history | `~/.canopy/terminals/<name>/history.toml` | TOML |
+| Configuration | `~/.canopy/config.toml` | TOML |
+| Agent logs | `~/.canopy/logs/<id>.log` | Text (5 MB rotation) |
+| TUI log | `~/.canopy/logs/tui.log` | Text (append-only) |
+| TUI panic log | `~/.canopy/logs/tui-panic.log` | Text (append-only) |
+| Daemon log (detached spawn / launchd) | `~/.canopy/daemon.log` | Text; the systemd unit logs to the user journal instead (`journalctl --user -u canopy.service`) |
 
 On first start this version migrates an existing `background_agents.db`
 to `canopy.db` automatically: it checkpoints the write-ahead log, takes a
@@ -390,13 +397,6 @@ verified `canopy.db.migration-<timestamp>` backup under the old name
 migration backup — copy that file by hand), then start the older version.
 An older version started without this step does not find
 `background_agents.db` and creates an empty database.
-| Vector embeddings | `~/.canopy/rag/vectors.lancedb` | LanceDB |
-| Terminal history | `~/.canopy/terminals/<name>/history.toml` | TOML |
-| Configuration | `~/.canopy/config.toml` | TOML |
-| Agent logs | `~/.canopy/logs/<id>.log` | Text (5 MB rotation) |
-| TUI log | `~/.canopy/logs/tui.log` | Text (append-only) |
-| TUI panic log | `~/.canopy/logs/tui-panic.log` | Text (append-only) |
-| Daemon log (detached spawn / launchd) | `~/.canopy/daemon.log` | Text; the systemd unit logs to the user journal instead (`journalctl --user -u canopy.service`) |
 
 Each `[[clis]]` entry in `~/.canopy/config.toml` may also carry the
 infra-retry budget for every agent node/member dispatched on that
