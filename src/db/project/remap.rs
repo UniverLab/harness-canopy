@@ -14,7 +14,7 @@ impl Database {
     pub fn remap_preview(&self, old_hash: &str, new_canonical_path: &str) -> Result<RemapOutcome> {
         let conn = self
             .conn
-            .lock()
+            .lock_read()
             .map_err(|e| anyhow::anyhow!("Lock poisoned: {}", e))?;
         let tx = conn.unchecked_transaction()?;
 

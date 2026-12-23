@@ -33,6 +33,7 @@ the pid file only when that pid is alive **and** listening on the daemon's
 port. A stale file is removed by `start` (`removed a stale pid file (pid N)`)
 and by a `stop` that finds nothing to signal (`Daemon is not running
 (removed a stale pid file, pid N)`); `stop` never signals an unbelieved pid.
+`canopy daemon stop` waits up to 30 seconds for the daemon to disappear and returns as soon as it is gone; when the daemon is still shutting down after those 30 seconds, `stop` keeps the pid file and says so instead of reporting a failure. For a daemon that is not managed by systemd or launchd, `canopy daemon restart` waits the same 30 seconds and, if the old daemon is still alive then, starts nothing and prints one line naming its pid.
 An `INCONSISTENT` `daemon status` adds a `Stale pid file` line naming the
 fix. `daemon start` prints `Daemon started on port N` only once something
 listens on the port: a directly spawned daemon that dies during start fails

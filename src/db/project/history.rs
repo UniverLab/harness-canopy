@@ -25,7 +25,7 @@ impl Database {
     ) -> Result<Vec<ProjectHistoryEntry>> {
         let conn = self
             .conn
-            .lock()
+            .lock_read()
             .map_err(|e| anyhow::anyhow!("Lock poisoned: {}", e))?;
 
         let mut entries = Vec::new();

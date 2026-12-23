@@ -319,7 +319,9 @@ impl IngestionManager {
     /// Spawn the periodic tick. It sleeps first — the startup pass is awaited
     /// by the daemon's own startup sequence.
     pub(crate) fn maintenance_loop(self: Arc<Self>, ct: tokio_util::sync::CancellationToken) {
-        tokio::spawn(async move {
+        // FR1: maintenance does database and file work, so it ticks on the
+        // database runtime, never on the threads carrying sessions.
+        crate::daemon::db_runtime::handle().spawn(async move {
             loop {
                 tokio::select! {
                     _ = ct.cancelled() => break,

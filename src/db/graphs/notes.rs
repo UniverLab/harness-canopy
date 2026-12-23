@@ -90,7 +90,7 @@ impl Database {
     pub fn spec_notes_get(&self, spec_id: &str) -> Result<Vec<SpecNoteRow>> {
         let conn = self
             .conn
-            .lock()
+            .lock_read()
             .map_err(|e| anyhow!("Lock poisoned: {}", e))?;
         let mut stmt = conn.prepare(
             "SELECT owner_kind, owner_id, owner_name, body,
@@ -122,7 +122,7 @@ impl Database {
     pub fn clear_spec_notes_for_graph(&self, graph_id: &str) -> Result<usize> {
         let conn = self
             .conn
-            .lock()
+            .lock_read()
             .map_err(|e| anyhow!("Lock poisoned: {}", e))?;
         let queue_ids: Vec<String> = conn
             .query_row(

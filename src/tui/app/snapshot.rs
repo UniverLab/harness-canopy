@@ -73,6 +73,12 @@ pub(crate) struct SlowSnapshot {
     pub overview_sessions_digest: u64,
     pub hub_counts_digest: (i64, i64, i64, i64),
     pub pending_sends_digest: u64,
+    /// Pending scheduled sends for the selected session, built off-thread so
+    /// the prompt dialog draws from the snapshot instead of querying.
+    pub pending_sends: Vec<crate::db::scheduled_prompts::ScheduledPrompt>,
+    /// Pending spec-review notification sends, built off-thread so the header
+    /// never queries them from the interface thread.
+    pub spec_review_sends: Vec<(String, String)>,
 }
 
 /// A finished background run for the daemonless-TUI completion toast.
@@ -382,6 +388,9 @@ impl App {
         self.overview_sessions_digest = snapshot.overview_sessions_digest;
         self.hub_counts_digest = snapshot.hub_counts_digest;
         self.pending_sends_digest = snapshot.pending_sends_digest;
+        self.canopy_uptime_secs = snapshot.mission.canopy_uptime_secs;
+        self.pending_sends_cache = snapshot.pending_sends;
+        self.note_spec_review_sends_from_snapshot(&snapshot.spec_review_sends);
         for (id, timestamp) in &snapshot.confirmed_unlocks {
             if let Some(title) =
                 self.mission_manager

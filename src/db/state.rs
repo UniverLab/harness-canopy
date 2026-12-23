@@ -20,7 +20,7 @@ impl StateRepository for Database {
     fn get_state(&self, key: &str) -> Result<Option<String>> {
         let conn = self
             .conn
-            .lock()
+            .lock_read()
             .map_err(|e| anyhow::anyhow!("Lock poisoned: {}", e))?;
         let mut stmt = conn.prepare("SELECT value FROM daemon_state WHERE key = ?1")?;
         let value = stmt.query_row(params![key], |row| row.get(0)).optional()?;

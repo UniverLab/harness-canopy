@@ -55,7 +55,7 @@ impl Database {
     ) -> Result<Vec<IntelligenceNodeRecord>> {
         let conn = self
             .conn
-            .lock()
+            .lock_read()
             .map_err(|e| anyhow!("Lock poisoned: {}", e))?;
 
         let sql = if query.is_some() {
@@ -166,7 +166,7 @@ impl Database {
     ) -> Result<Option<IntelligenceNodeRecord>> {
         let conn = self
             .conn
-            .lock()
+            .lock_read()
             .map_err(|e| anyhow!("Lock poisoned: {}", e))?;
         let mut stmt = conn.prepare(
             "SELECT id, kind, status, title, body, metadata, project_hash, session_id, created_at, updated_at
@@ -199,7 +199,7 @@ impl Database {
     pub fn count_project_knowledge(&self, project_hash: &str) -> Result<usize> {
         let conn = self
             .conn
-            .lock()
+            .lock_read()
             .map_err(|e| anyhow!("Lock poisoned: {}", e))?;
         let count: i64 = conn.query_row(
             "SELECT COUNT(*) FROM intelligence_nodes
@@ -219,7 +219,7 @@ impl Database {
     ) -> Result<Vec<IntelligenceNodeRecord>> {
         let conn = self
             .conn
-            .lock()
+            .lock_read()
             .map_err(|e| anyhow!("Lock poisoned: {}", e))?;
 
         let sql = match kind {
@@ -257,7 +257,7 @@ impl Database {
     pub fn max_project_knowledge_updated_at(&self, project_hash: &str) -> Result<Option<i64>> {
         let conn = self
             .conn
-            .lock()
+            .lock_read()
             .map_err(|e| anyhow!("Lock poisoned: {}", e))?;
         conn.query_row(
             "SELECT MAX(content_touched_at) FROM intelligence_nodes
@@ -282,7 +282,7 @@ impl Database {
 
         let conn = self
             .conn
-            .lock()
+            .lock_read()
             .map_err(|e| anyhow!("Lock poisoned: {}", e))?;
         let mut stmt = conn.prepare(
             "SELECT

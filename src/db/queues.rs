@@ -23,7 +23,7 @@ impl Database {
     pub fn get_queue(&self, queue_id: &str) -> Result<Option<Queue>> {
         let conn = self
             .conn
-            .lock()
+            .lock_read()
             .map_err(|e| anyhow!("Lock poisoned: {}", e))?;
         let mut stmt = conn.prepare("SELECT id, name, created_at FROM queues WHERE id = ?1")?;
         stmt.query_row(params![queue_id], map_queue_row)
@@ -34,7 +34,7 @@ impl Database {
     pub fn list_queues(&self) -> Result<Vec<Queue>> {
         let conn = self
             .conn
-            .lock()
+            .lock_read()
             .map_err(|e| anyhow!("Lock poisoned: {}", e))?;
         let mut stmt =
             conn.prepare("SELECT id, name, created_at FROM queues ORDER BY created_at ASC")?;
@@ -47,7 +47,7 @@ impl Database {
     pub fn list_queue_member_spec_ids(&self, queue_id: &str) -> Result<Vec<String>> {
         let conn = self
             .conn
-            .lock()
+            .lock_read()
             .map_err(|e| anyhow!("Lock poisoned: {}", e))?;
         let mut stmt = conn.prepare(
             "SELECT spec_id FROM queue_members WHERE queue_id = ?1 ORDER BY position ASC",
@@ -60,7 +60,7 @@ impl Database {
     pub fn queue_has_member(&self, queue_id: &str, spec_id: &str) -> Result<bool> {
         let conn = self
             .conn
-            .lock()
+            .lock_read()
             .map_err(|e| anyhow!("Lock poisoned: {}", e))?;
         let count: i64 = conn.query_row(
             "SELECT COUNT(*) FROM queue_members WHERE queue_id = ?1 AND spec_id = ?2",
@@ -106,7 +106,7 @@ impl Database {
     pub fn queue_member_group(&self, queue_id: &str, spec_id: &str) -> Result<Option<String>> {
         let conn = self
             .conn
-            .lock()
+            .lock_read()
             .map_err(|e| anyhow!("Lock poisoned: {}", e))?;
         conn.query_row(
             "SELECT group_name FROM queue_members WHERE queue_id = ?1 AND spec_id = ?2",
@@ -126,7 +126,7 @@ impl Database {
     ) -> Result<Vec<(String, Option<String>)>> {
         let conn = self
             .conn
-            .lock()
+            .lock_read()
             .map_err(|e| anyhow!("Lock poisoned: {}", e))?;
         let mut stmt = conn.prepare(
             "SELECT spec_id, group_name FROM queue_members WHERE queue_id = ?1 ORDER BY position ASC",
@@ -161,7 +161,7 @@ impl Database {
     ) -> Result<Option<String>> {
         let conn = self
             .conn
-            .lock()
+            .lock_read()
             .map_err(|e| anyhow!("Lock poisoned: {}", e))?;
 
         // The nearest terminal grouped sibling ahead of `spec_id` in the queue.
@@ -225,7 +225,7 @@ impl Database {
     ) -> Result<Option<String>> {
         let conn = self
             .conn
-            .lock()
+            .lock_read()
             .map_err(|e| anyhow!("Lock poisoned: {}", e))?;
         conn.query_row(
             "SELECT pm.group_name
@@ -305,7 +305,7 @@ impl Database {
     pub fn queue_members_in_order(&self, queue_id: &str) -> Result<Vec<QueueMember>> {
         let conn = self
             .conn
-            .lock()
+            .lock_read()
             .map_err(|e| anyhow!("Lock poisoned: {}", e))?;
         read_queue_members(&conn, queue_id)
     }
@@ -315,7 +315,7 @@ impl Database {
     pub fn queue_member_position(&self, queue_id: &str, spec_id: &str) -> Result<Option<i64>> {
         let conn = self
             .conn
-            .lock()
+            .lock_read()
             .map_err(|e| anyhow!("Lock poisoned: {}", e))?;
         conn.query_row(
             "SELECT position FROM queue_members WHERE queue_id = ?1 AND spec_id = ?2",
@@ -413,7 +413,7 @@ impl Database {
     pub fn queue_next_pending_spec_id(&self, queue_id: &str) -> Result<Option<String>> {
         let conn = self
             .conn
-            .lock()
+            .lock_read()
             .map_err(|e| anyhow!("Lock poisoned: {}", e))?;
         conn.query_row(
             "SELECT pm.spec_id FROM queue_members pm
@@ -440,7 +440,7 @@ impl Database {
     ) -> Result<Option<String>> {
         let conn = self
             .conn
-            .lock()
+            .lock_read()
             .map_err(|e| anyhow!("Lock poisoned: {}", e))?;
         conn.query_row(
             "SELECT pm.spec_id FROM queue_members pm
@@ -464,7 +464,7 @@ impl Database {
     pub fn queue_running_spec_id(&self, queue_id: &str) -> Result<Option<String>> {
         let conn = self
             .conn
-            .lock()
+            .lock_read()
             .map_err(|e| anyhow!("Lock poisoned: {}", e))?;
         conn.query_row(
             "SELECT pm.spec_id FROM queue_members pm
@@ -489,7 +489,7 @@ impl Database {
     pub fn queue_has_incomplete_members(&self, queue_id: &str) -> Result<bool> {
         let conn = self
             .conn
-            .lock()
+            .lock_read()
             .map_err(|e| anyhow!("Lock poisoned: {}", e))?;
         let count: i64 = conn.query_row(
             "SELECT COUNT(*) FROM queue_members pm
@@ -518,7 +518,7 @@ impl Database {
     pub fn queue_has_outstanding_members(&self, queue_id: &str) -> Result<bool> {
         let conn = self
             .conn
-            .lock()
+            .lock_read()
             .map_err(|e| anyhow!("Lock poisoned: {}", e))?;
         let count: i64 = conn.query_row(
             "SELECT COUNT(*) FROM queue_members pm
@@ -543,7 +543,7 @@ impl Database {
         let rows: Vec<(String, String)> = {
             let conn = self
                 .conn
-                .lock()
+                .lock_read()
                 .map_err(|e| anyhow!("Lock poisoned: {}", e))?;
             let mut stmt = conn.prepare(
                 "SELECT pm.spec_id, ls.name FROM queue_members pm
@@ -594,7 +594,7 @@ impl Database {
     ) -> Result<Vec<String>> {
         let conn = self
             .conn
-            .lock()
+            .lock_read()
             .map_err(|e| anyhow!("Lock poisoned: {}", e))?;
         let mut stmt = conn.prepare(
             "SELECT pm.spec_id FROM queue_members pm
@@ -641,7 +641,7 @@ impl Database {
         }
         let conn = self
             .conn
-            .lock()
+            .lock_read()
             .map_err(|e| anyhow!("Lock poisoned: {}", e))?;
         let exists: bool = conn
             .query_row(

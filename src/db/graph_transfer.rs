@@ -148,7 +148,7 @@ impl Database {
     ) -> Result<HashMap<String, Vec<(String, GraphEdgeCondition)>>> {
         let conn = self
             .conn
-            .lock()
+            .lock_read()
             .map_err(|e| anyhow!("Lock poisoned: {}", e))?;
         let mut stmt = conn.prepare(
             "SELECT p.ensemble_id, p.from_node, p.condition

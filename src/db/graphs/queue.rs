@@ -33,7 +33,7 @@ impl Database {
     pub fn list_pending_autorun_graphs(&self) -> Result<Vec<Graph>> {
         let conn = self
             .conn
-            .lock()
+            .lock_read()
             .map_err(|e| anyhow!("Lock poisoned: {}", e))?;
         let mut stmt = conn.prepare(
             "SELECT id, name, description, workdir, status, trigger_type, trigger_config, created_at, started_at, completed_at, autorun_at, active_run_queue_id, on_completed, auto_continue_at, auto_continue_action, archived, paused_by_reconciliation, infra_node_id, hooks, allow_dirty_start, require_spec_type, trigger_prompt, enabled, enable_at, expires_at, spec_review_mode
@@ -88,7 +88,7 @@ impl Database {
     pub fn list_pending_auto_continue_graphs(&self) -> Result<Vec<Graph>> {
         let conn = self
             .conn
-            .lock()
+            .lock_read()
             .map_err(|e| anyhow!("Lock poisoned: {}", e))?;
         let mut stmt = conn.prepare(
             "SELECT id, name, description, workdir, status, trigger_type, trigger_config, created_at, started_at, completed_at, autorun_at, active_run_queue_id, on_completed, auto_continue_at, auto_continue_action, archived, paused_by_reconciliation, infra_node_id, hooks, allow_dirty_start, require_spec_type, trigger_prompt, enabled, enable_at, expires_at, spec_review_mode
@@ -257,7 +257,7 @@ impl Database {
     pub fn graph_active_run_idea(&self, graph_id: &str) -> Result<Option<String>> {
         let conn = self
             .conn
-            .lock()
+            .lock_read()
             .map_err(|e| anyhow!("Lock poisoned: {}", e))?;
         let mut stmt = conn.prepare("SELECT active_run_idea FROM graphs WHERE id = ?1")?;
         let mut rows = stmt.query(params![graph_id])?;
@@ -291,7 +291,7 @@ impl Database {
     pub fn graph_active_run_workdir(&self, graph_id: &str) -> Result<Option<String>> {
         let conn = self
             .conn
-            .lock()
+            .lock_read()
             .map_err(|e| anyhow!("Lock poisoned: {}", e))?;
         let mut stmt = conn.prepare("SELECT active_run_workdir FROM graphs WHERE id = ?1")?;
         let mut rows = stmt.query(params![graph_id])?;
@@ -329,7 +329,7 @@ impl Database {
     pub fn graph_active_run_branch(&self, graph_id: &str) -> Result<Option<String>> {
         let conn = self
             .conn
-            .lock()
+            .lock_read()
             .map_err(|e| anyhow!("Lock poisoned: {}", e))?;
         let mut stmt = conn.prepare("SELECT active_run_branch FROM graphs WHERE id = ?1")?;
         let mut rows = stmt.query(params![graph_id])?;
@@ -376,7 +376,7 @@ impl Database {
     pub fn graph_blocker(&self, graph_id: &str) -> Result<Option<String>> {
         let conn = self
             .conn
-            .lock()
+            .lock_read()
             .map_err(|e| anyhow!("Lock poisoned: {}", e))?;
         let mut stmt = conn.prepare("SELECT blocker FROM graphs WHERE id = ?1")?;
         let mut rows = stmt.query(params![graph_id])?;
@@ -403,7 +403,7 @@ impl Database {
     pub fn queue_unapproved_pending_members(&self, queue_id: &str) -> Result<Vec<GraphSpec>> {
         let conn = self
             .conn
-            .lock()
+            .lock_read()
             .map_err(|e| anyhow!("Lock poisoned: {}", e))?;
         let mut stmt = conn.prepare(
             "SELECT gs.id, gs.graph_id, gs.name, gs.description, gs.position, gs.parallelizable, gs.status, gs.started_at, gs.completed_at, gs.spec_start_head, gs.spec_start_dirty, gs.workdir, gs.completed_via, gs.completed_via_reason, gs.completed_via_at, gs.spec_committed_head, gs.spec_end_dirty, gs.spec_end_dirty_paths, gs.spec_type, gs.spec_scope, gs.spec_code, gs.intent, gs.review_state, gs.review_findings, gs.created_by_session

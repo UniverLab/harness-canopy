@@ -91,7 +91,7 @@ impl Database {
         let name_to_id: HashMap<String, String> = {
             let conn = self
                 .conn
-                .lock()
+                .lock_read()
                 .map_err(|e| anyhow!("Lock poisoned: {}", e))?;
             let mut stmt = conn.prepare("SELECT id, name FROM crews")?;
             let rows = stmt.query_map([], |row| {
@@ -128,7 +128,7 @@ impl Database {
         let ensembles: Vec<(Option<String>, Option<String>, String, String)> = {
             let conn = self
                 .conn
-                .lock()
+                .lock_read()
                 .map_err(|e| anyhow!("Lock poisoned: {}", e))?;
             let mut stmt = conn.prepare(
                 "SELECT e.graph_id, e.spec_id, e.name, COALESCE(c.name, e.crew_name)
@@ -159,7 +159,7 @@ impl Database {
         let nodes: Vec<(String, Option<String>, String, String)> = {
             let conn = self
                 .conn
-                .lock()
+                .lock_read()
                 .map_err(|e| anyhow!("Lock poisoned: {}", e))?;
             let mut stmt =
                 conn.prepare("SELECT id, graph_id, spec_id, name, config FROM graph_nodes")?;
@@ -198,7 +198,7 @@ impl Database {
         let hook_rows: Vec<(String, String, String)> = {
             let conn = self
                 .conn
-                .lock()
+                .lock_read()
                 .map_err(|e| anyhow!("Lock poisoned: {}", e))?;
             let mut stmt =
                 conn.prepare("SELECT id, name, hooks FROM graphs WHERE hooks IS NOT NULL")?;

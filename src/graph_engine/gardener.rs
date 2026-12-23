@@ -202,7 +202,9 @@ pub fn start_gardener_worker(db: Arc<Database>) {
         return;
     }
     let notify = gardener_touch_notify();
-    tokio::spawn(async move {
+    // FR1: gardener passes read and write the database: keep them on the
+    // database runtime, off the threads carrying session output and input.
+    crate::daemon::db_runtime::handle().spawn(async move {
         loop {
             if let Err(e) = maybe_run_pass(Arc::clone(&db)).await {
                 tracing::warn!("gardener worker: {e:#}");

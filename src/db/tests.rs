@@ -482,3 +482,4 @@ mod snapshot_query_tests;
 mod spec_intent_tests;
 mod spec_name_repair_tests;
 mod spec_review_mode_tests;
+mod verdict_tests;

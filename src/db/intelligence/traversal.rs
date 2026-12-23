@@ -80,7 +80,7 @@ impl Database {
     ) -> Result<Vec<IntelligenceProjectDependencyRecord>> {
         let conn = self
             .conn
-            .lock()
+            .lock_read()
             .map_err(|e| anyhow!("Lock poisoned: {}", e))?;
         let mut stmt = conn.prepare(
             "SELECT
@@ -156,7 +156,7 @@ impl Database {
         let edges: Vec<IntelligenceEdgeRecord> = {
             let conn = self
                 .conn
-                .lock()
+                .lock_read()
                 .map_err(|e| anyhow!("Lock poisoned: {}", e))?;
             let mut stmt = conn.prepare(
                 "SELECT e.id, e.from_node_id, e.to_node_id, e.relation, e.weight, e.created_at
@@ -175,7 +175,7 @@ impl Database {
         let node_hash: std::collections::HashMap<String, String> = {
             let conn = self
                 .conn
-                .lock()
+                .lock_read()
                 .map_err(|e| anyhow!("Lock poisoned: {}", e))?;
             let mut stmt = conn.prepare(
                 "SELECT id, project_hash FROM intelligence_nodes WHERE kind = 'project'",
@@ -277,7 +277,7 @@ impl Database {
         };
         let conn = self
             .conn
-            .lock()
+            .lock_read()
             .map_err(|e| anyhow!("Lock poisoned: {}", e))?;
         let mut stmt = conn.prepare(
             "SELECT

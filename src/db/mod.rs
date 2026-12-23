@@ -42,6 +42,8 @@ pub struct Database {
     /// waiter queue change (grant path re-checks under the connection lock,
     /// so a notify that lands before the wait is harmless).
     mutex_notify: Arc<tokio::sync::Notify>,
+    /// Wakes `VerdictWatch` waiters when a verdict is filed; shared by clones.
+    verdict_notify: Arc<tokio::sync::Notify>,
 }
 
 /// Base schema on a fresh database, split into ordered `execute_batch` chunks
@@ -788,6 +790,7 @@ mod spec_review_drains;
 pub mod state;
 pub(crate) mod subagent_runs;
 pub mod sync;
+mod verdict_notify;
 
 #[cfg(test)]
 pub use crate::application::ports::{AgentRepository, RunRepository, StateRepository};

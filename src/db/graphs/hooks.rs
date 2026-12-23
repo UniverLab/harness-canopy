@@ -94,7 +94,7 @@ impl Database {
     ) -> Result<Vec<GraphCompletionHookRun>> {
         let conn = self
             .conn
-            .lock()
+            .lock_read()
             .map_err(|e| anyhow!("Lock poisoned: {}", e))?;
         let mut stmt = conn.prepare(
             "SELECT id, graph_id, status, output, summary, started_at, completed_at, pid, boot_id, event, hook_index, executed_platform, executed_model, hook_config
@@ -137,7 +137,7 @@ impl Database {
     pub fn is_graph_hook_launched(&self, graph_id: &str) -> Result<bool> {
         let conn = self
             .conn
-            .lock()
+            .lock_read()
             .map_err(|e| anyhow!("Lock poisoned: {}", e))?;
         let mut stmt = conn.prepare("SELECT hook_launched FROM graphs WHERE id = ?1")?;
         let result: Option<bool> = stmt

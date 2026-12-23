@@ -55,7 +55,7 @@ impl Database {
     /// filtering, so a bug downstream can't widen the blast radius to a live
     /// or just-resumed session.
     pub fn list_cleanable_interactive_sessions(&self) -> Result<Vec<SessionCandidate>> {
-        let conn = self.conn.lock().map_err(|e| anyhow::anyhow!("{e}"))?;
+        let conn = self.conn.lock_read().map_err(|e| anyhow::anyhow!("{e}"))?;
         let mut stmt = conn.prepare(
             "SELECT id, status, COALESCE(exited_at, started_at)
              FROM interactive_sessions
@@ -103,7 +103,7 @@ impl Database {
     /// `logs/<id>.log` filenames to detect orphaned log files (an agent
     /// removed via `agent_edit remove` leaves its log file behind).
     pub fn list_agent_ids(&self) -> Result<HashSet<String>> {
-        let conn = self.conn.lock().map_err(|e| anyhow::anyhow!("{e}"))?;
+        let conn = self.conn.lock_read().map_err(|e| anyhow::anyhow!("{e}"))?;
         let mut stmt = conn.prepare("SELECT id FROM agents")?;
         let rows = stmt
             .query_map([], |row| row.get::<_, String>(0))?
@@ -115,7 +115,7 @@ impl Database {
     /// against `terminals/<name>/` directory names (terminal history is
     /// keyed by session *name*, not id) to detect orphaned history dirs.
     pub fn list_terminal_session_names(&self) -> Result<HashSet<String>> {
-        let conn = self.conn.lock().map_err(|e| anyhow::anyhow!("{e}"))?;
+        let conn = self.conn.lock_read().map_err(|e| anyhow::anyhow!("{e}"))?;
         let mut stmt = conn.prepare("SELECT DISTINCT name FROM terminal_sessions")?;
         let rows = stmt
             .query_map([], |row| row.get::<_, String>(0))?
@@ -126,7 +126,7 @@ impl Database {
     /// Row counts that depend on a project's workdir, surfaced in the
     /// orphaned-project report.
     pub fn project_dependent_counts(&self, workdir: &str) -> Result<ProjectDependentCounts> {
-        let conn = self.conn.lock().map_err(|e| anyhow::anyhow!("{e}"))?;
+        let conn = self.conn.lock_read().map_err(|e| anyhow::anyhow!("{e}"))?;
         let graphs: i64 = conn.query_row(
             "SELECT COUNT(*) FROM graphs WHERE workdir = ?1",
             params![workdir],
@@ -170,7 +170,7 @@ impl Database {
         hash: &str,
         workdir: &str,
     ) -> Result<HardCascadeCounts> {
-        let conn = self.conn.lock().map_err(|e| anyhow::anyhow!("{e}"))?;
+        let conn = self.conn.lock_read().map_err(|e| anyhow::anyhow!("{e}"))?;
         let tx = conn.unchecked_transaction()?;
         let counts = count_hard_cascade(&tx, hash, workdir)?;
         tx.commit()?;
@@ -303,7 +303,7 @@ impl Database {
     /// belongs to a periodic health routine, not the critical path of a
     /// service-down window.
     pub fn quick_check(&self) -> Result<String> {
-        let conn = self.conn.lock().map_err(|e| anyhow::anyhow!("{e}"))?;
+        let conn = self.conn.lock_read().map_err(|e| anyhow::anyhow!("{e}"))?;
         let mut stmt = conn.prepare("PRAGMA quick_check")?;
         let rows: Vec<String> = stmt
             .query_map([], |row| row.get::<_, String>(0))?
@@ -327,7 +327,7 @@ impl Database {
     /// after a crash — are stale and must neither block maintenance nor
     /// count here; the stale-session reconciliation closes them.
     pub fn busy_reasons(&self) -> Result<Vec<String>> {
-        let conn = self.conn.lock().map_err(|e| anyhow::anyhow!("{e}"))?;
+        let conn = self.conn.lock_read().map_err(|e| anyhow::anyhow!("{e}"))?;
         let mut reasons = Vec::new();
 
         let running_graphs: i64 = conn.query_row(
@@ -361,7 +361,7 @@ impl Database {
         &self,
         workdir: &str,
     ) -> Result<Option<HardCascadeSkipReason>> {
-        let conn = self.conn.lock().map_err(|e| anyhow::anyhow!("{e}"))?;
+        let conn = self.conn.lock_read().map_err(|e| anyhow::anyhow!("{e}"))?;
         let active_session: bool = conn.query_row(
             "SELECT EXISTS(
                 SELECT 1 FROM interactive_sessions
@@ -391,7 +391,7 @@ impl Database {
     /// keep a live graph's event history even when it is older than the
     /// retention window.
     pub fn list_running_graph_ids(&self) -> Result<Vec<String>> {
-        let conn = self.conn.lock().map_err(|e| anyhow::anyhow!("{e}"))?;
+        let conn = self.conn.lock_read().map_err(|e| anyhow::anyhow!("{e}"))?;
         let mut stmt = conn.prepare("SELECT id FROM graphs WHERE status = 'running'")?;
         let rows = stmt.query_map([], |row| row.get::<_, String>(0))?;
         Ok(rows.filter_map(|row| row.ok()).collect())

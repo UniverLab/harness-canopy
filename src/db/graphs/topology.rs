@@ -27,7 +27,7 @@ impl Database {
     pub fn list_graph_nodes(&self, spec_id: &str) -> Result<Vec<GraphNode>> {
         let conn = self
             .conn
-            .lock()
+            .lock_read()
             .map_err(|e| anyhow!("Lock poisoned: {}", e))?;
         let mut stmt = conn.prepare(
             "SELECT id, spec_id, graph_id, name, kind, config, position, created_at
@@ -44,7 +44,7 @@ impl Database {
     pub fn list_graph_nodes_for_graph(&self, graph_id: &str) -> Result<Vec<GraphNode>> {
         let conn = self
             .conn
-            .lock()
+            .lock_read()
             .map_err(|e| anyhow!("Lock poisoned: {}", e))?;
         let mut stmt = conn.prepare(
             "SELECT id, spec_id, graph_id, name, kind, config, position, created_at
@@ -66,7 +66,7 @@ impl Database {
     pub fn list_all_graph_nodes(&self) -> Result<Vec<GraphNode>> {
         let conn = self
             .conn
-            .lock()
+            .lock_read()
             .map_err(|e| anyhow!("Lock poisoned: {}", e))?;
         let mut stmt = conn.prepare(
             "SELECT id, spec_id, graph_id, name, kind, config, position, created_at
@@ -81,7 +81,7 @@ impl Database {
     pub fn get_graph_node(&self, node_id: &str) -> Result<Option<GraphNode>> {
         let conn = self
             .conn
-            .lock()
+            .lock_read()
             .map_err(|e| anyhow!("Lock poisoned: {}", e))?;
         let mut stmt = conn.prepare(
             "SELECT id, spec_id, graph_id, name, kind, config, position, created_at
@@ -193,7 +193,7 @@ impl Database {
     pub fn list_graph_edges(&self, spec_id: &str) -> Result<Vec<GraphEdge>> {
         let conn = self
             .conn
-            .lock()
+            .lock_read()
             .map_err(|e| anyhow!("Lock poisoned: {}", e))?;
         let mut stmt = conn.prepare(
             "SELECT id, spec_id, graph_id, from_node, to_node, condition, route
@@ -210,7 +210,7 @@ impl Database {
     pub fn list_graph_edges_for_graph(&self, graph_id: &str) -> Result<Vec<GraphEdge>> {
         let conn = self
             .conn
-            .lock()
+            .lock_read()
             .map_err(|e| anyhow!("Lock poisoned: {}", e))?;
         let mut stmt = conn.prepare(
             "SELECT id, spec_id, graph_id, from_node, to_node, condition, route
@@ -225,7 +225,7 @@ impl Database {
     pub fn get_graph_edge(&self, edge_id: &str) -> Result<Option<GraphEdge>> {
         let conn = self
             .conn
-            .lock()
+            .lock_read()
             .map_err(|e| anyhow!("Lock poisoned: {}", e))?;
         let mut stmt = conn.prepare(
             "SELECT id, spec_id, graph_id, from_node, to_node, condition, route

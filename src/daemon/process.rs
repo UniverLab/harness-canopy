@@ -6,6 +6,16 @@ use anyhow::Result;
 /// all go through [`terminate_process_group_async`] with this grace.
 pub(crate) const KILL_GRACE: std::time::Duration = std::time::Duration::from_secs(10);
 
+/// Bound on the HTTP connection drain at daemon shutdown: connections still
+/// open this long after the shutdown signal are dropped, so no client can
+/// hold the daemon alive.
+pub(crate) const SHUTDOWN_CONNECTION_GRACE: std::time::Duration = std::time::Duration::from_secs(5);
+
+pub(crate) use super::process_wait::{
+    process_group_is_gone, restart_blocked_message, stop_completion_message, wait_until_gone,
+    wait_until_gone_blocking, DAEMON_STOP_WAIT,
+};
+
 /// Advisory singleton lock held for the lifetime of a running daemon.
 ///
 /// The lock is acquired via `flock(2)` on a dedicated `daemon.lock` file
@@ -706,6 +716,7 @@ pub(crate) fn diagnose_daemon(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::daemon::process_wait::pid_is_gone;
 
     #[test]
     fn acquire_daemon_lock_succeeds_on_fresh_dir() {
@@ -1151,6 +1162,105 @@ LISTEN  0       128     0.0.0.0:8080        0.0.0.0:*
         let joined = d.describe().join("\n");
         assert!(!joined.contains("unit owns"));
         assert!(!joined.contains("Orphan:"));
+    }
+
+    #[test]
+    fn stat_state_reads_the_letter_after_the_last_paren() {
+        use crate::daemon::process_wait::process_stat_state;
+        assert_eq!(process_stat_state("42 (canopy) R 1 2"), Some('R'));
+        assert_eq!(process_stat_state("42 (canopy) Z 1 2"), Some('Z'));
+        // A comm with spaces and parens must not shift the parse.
+        assert_eq!(process_stat_state("42 (my (odd) name) S 1 2"), Some('S'));
+        assert_eq!(process_stat_state("no parens here"), None);
+        assert_eq!(process_stat_state("42 (unterminated"), None);
+    }
+
+    #[test]
+    fn stop_completion_message_names_the_wait_and_the_kept_pid_file() {
+        assert_eq!(stop_completion_message(&[]), "Daemon stopped");
+        let alive = stop_completion_message(&[1234]);
+        assert!(
+            alive.contains("1234")
+                && alive.contains("still shutting down")
+                && alive.contains("pid file kept"),
+            "alive message must name the pid and the kept file: {alive}"
+        );
+        assert!(
+            !alive.to_lowercase().contains("fail"),
+            "a slow shutdown is not a failure: {alive}"
+        );
+    }
+
+    #[test]
+    fn restart_blocked_message_is_one_line_naming_the_pid() {
+        let message = restart_blocked_message(&[1234]);
+        assert_eq!(message.lines().count(), 1, "{message}");
+        assert!(
+            message.contains("1234") && message.contains("not starting a new daemon"),
+            "{message}"
+        );
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn wait_until_gone_returns_at_once_for_dead_pids() {
+        let start = tokio::time::Instant::now();
+        let survivors = wait_until_gone(
+            &[999_999_999, 999_999_998],
+            std::time::Duration::from_secs(30),
+        )
+        .await;
+        assert!(survivors.is_empty(), "{survivors:?}");
+        assert!(
+            tokio::time::Instant::now() - start < KILL_GRACE,
+            "dead pids must return without sleeping the grace"
+        );
+    }
+
+    #[test]
+    fn wait_until_gone_blocking_returns_at_once_for_dead_pids() {
+        let start = std::time::Instant::now();
+        let survivors =
+            wait_until_gone_blocking(&[999_999_999], std::time::Duration::from_secs(30));
+        assert!(survivors.is_empty(), "{survivors:?}");
+        assert!(
+            start.elapsed() < KILL_GRACE,
+            "dead pids must return without sleeping the grace"
+        );
+    }
+
+    #[tokio::test]
+    async fn wait_until_gone_reports_a_live_pid_as_survivor() {
+        let me = std::process::id();
+        assert!(!pid_is_gone(me), "the test's own process is not gone");
+        let survivors = wait_until_gone(&[me], std::time::Duration::from_millis(600)).await;
+        assert_eq!(survivors, vec![me]);
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn zombie_child_counts_as_gone_while_still_running() {
+        use std::io::ErrorKind;
+
+        let mut child = match std::process::Command::new("true").spawn() {
+            Ok(child) => child,
+            Err(e) if e.kind() == ErrorKind::NotFound => return,
+            Err(e) => panic!("spawning true: {e}"),
+        };
+        let pid = child.id();
+        // Wait for the instant exit: until then the child is genuinely alive.
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+        while !pid_is_gone(pid) && std::time::Instant::now() < deadline {
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        assert!(
+            pid_is_gone(pid),
+            "an exited unreaped child must count as gone"
+        );
+        assert!(
+            is_process_running(pid),
+            "the unreaped child must still answer kill(pid, 0), or this proves nothing"
+        );
+        child.wait().expect("reap the zombie");
     }
 
     #[cfg(target_os = "linux")]

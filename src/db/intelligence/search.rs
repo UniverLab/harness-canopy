@@ -162,7 +162,7 @@ impl Database {
         let mut results: Vec<IntelligenceNodeRecord> = {
             let conn = self
                 .conn
-                .lock()
+                .lock_read()
                 .map_err(|e| anyhow!("Lock poisoned: {}", e))?;
             let mut stmt = conn.prepare(&sql)?;
             let rows = stmt.query_map(param_refs.as_slice(), Self::read_intelligence_node)?;
@@ -194,7 +194,7 @@ impl Database {
     fn count_intelligence_nodes_for_search(&self, kind: Option<&str>) -> Result<i64> {
         let conn = self
             .conn
-            .lock()
+            .lock_read()
             .map_err(|e| anyhow!("Lock poisoned: {}", e))?;
         let mut stmt = conn
             .prepare("SELECT COUNT(*) FROM intelligence_nodes WHERE (?1 IS NULL OR kind = ?1)")?;
@@ -207,7 +207,7 @@ impl Database {
     ) -> Result<Vec<IntelligenceEdgeRecord>> {
         let conn = self
             .conn
-            .lock()
+            .lock_read()
             .map_err(|e| anyhow!("Lock poisoned: {}", e))?;
         let mut stmt = conn.prepare(
             "SELECT id, from_node_id, to_node_id, relation, weight, created_at
@@ -316,7 +316,7 @@ impl Database {
         let mut results: Vec<IntelligenceNodeRecord> = {
             let conn = self
                 .conn
-                .lock()
+                .lock_read()
                 .map_err(|e| anyhow!("Lock poisoned: {}", e))?;
             let mut stmt = conn.prepare(&sql)?;
             let rows = stmt.query_map(param_refs.as_slice(), Self::read_intelligence_node)?;
@@ -403,7 +403,7 @@ impl Database {
     pub fn get_operational_session(&self, id: &str) -> Result<Option<OperationalSessionRecord>> {
         let conn = self
             .conn
-            .lock()
+            .lock_read()
             .map_err(|e| anyhow!("Lock poisoned: {}", e))?;
         let mut stmt = conn.prepare(
             "SELECT id, title, body, metadata, project_hash, session_id, created_at, updated_at
@@ -420,7 +420,7 @@ impl Database {
     pub fn list_operational_sessions(&self, limit: usize) -> Result<Vec<OperationalSessionRecord>> {
         let conn = self
             .conn
-            .lock()
+            .lock_read()
             .map_err(|e| anyhow!("Lock poisoned: {}", e))?;
         let mut stmt = conn.prepare(
             "SELECT id, title, body, metadata, project_hash, session_id, created_at, updated_at
@@ -443,7 +443,7 @@ impl Database {
     ) -> Result<Vec<OperationalSessionRecord>> {
         let conn = self
             .conn
-            .lock()
+            .lock_read()
             .map_err(|e| anyhow!("Lock poisoned: {}", e))?;
         let mut stmt = conn.prepare(
             "SELECT id, title, body, metadata, project_hash, session_id, created_at, updated_at
@@ -470,7 +470,7 @@ impl Database {
         }
         let conn = self
             .conn
-            .lock()
+            .lock_read()
             .map_err(|e| anyhow!("Lock poisoned: {}", e))?;
 
         let mut match_count_parts: Vec<String> = Vec::with_capacity(terms.len());

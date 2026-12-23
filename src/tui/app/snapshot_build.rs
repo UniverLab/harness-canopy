@@ -487,13 +487,44 @@ fn build_digests(db: &Database, request: &SnapshotRequest, snapshot: &mut SlowSn
         db.count_runs().unwrap_or(0),
     );
 
-    // Pending sends digest for the selected session.
+    // Pending sends for the selected session: the rows the prompt dialog
+    // draws, plus their digest for the fingerprint.
     let mut sends = String::new();
     if let Some(session) = request.pending_sends_session.as_deref() {
         let pending = db
             .list_pending_scheduled_prompts_for_session(session)
             .unwrap_or_default();
         sends = format!("{pending:?}");
+        snapshot.pending_sends = pending;
+    } else {
+        snapshot.pending_sends = Vec::new();
     }
     snapshot.pending_sends_digest = calculate_log_hash(&sends);
+
+    // Spec-review notification sends: every pending `spec_review`-provenance
+    // prompt, as (id, first line) pairs for the header's exactly-once feed.
+    snapshot.spec_review_sends = db
+        .list_all_pending_scheduled_prompts()
+        .map(|prompts| {
+            prompts
+                .into_iter()
+                .filter(|prompt| {
+                    prompt
+                        .provenance
+                        .as_ref()
+                        .is_some_and(|provenance| provenance.kind == "spec_review")
+                })
+                .map(|prompt| {
+                    let first_line = prompt
+                        .prompt
+                        .lines()
+                        .next()
+                        .unwrap_or("spec review finished")
+                        .trim()
+                        .to_string();
+                    (prompt.id, first_line)
+                })
+                .collect()
+        })
+        .unwrap_or_default();
 }

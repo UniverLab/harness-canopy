@@ -124,7 +124,7 @@ pub(super) fn report_configured_embeddings(
             // setup.
             let acquisition = db_path
                 .exists()
-                .then(|| Database::new_safe(db_path, canopy_dir).ok())
+                .then(|| Database::new_safe_nowait(db_path, canopy_dir).ok())
                 .flatten()
                 .and_then(|db| {
                     crate::rag::status::read_acquisition_state(&db, &config.embeddings_model)

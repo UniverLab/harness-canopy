@@ -131,9 +131,21 @@ fn raw_send_delivers_alone_while_normal_sends_merge_without_it() {
         compact_idx < merged_idx,
         "raw send delivered separately before merged group: {all:?}"
     );
+    // The live view mixes the PTY input echo with `cat` output, so one
+    // snapshot can tear mid-line and `test_all_text` pages overlapping
+    // windows (the gate saw `BBB/compact` at a seam). Asserting that no
+    // `/compact` appears anywhere after the merged header is therefore
+    // flaky: the second window's repeated raw send lands there. The
+    // no-mixing proof is the part count below (`of 3` absent): had the raw
+    // send merged, the group would be 3 parts. Bound the text check to the
+    // first block, which never crosses a seam.
+    let merged_tail = &all[merged_idx..];
+    let second_header = merged_tail
+        .find("--- delivery 2 of 2 ---")
+        .expect("merged second header echoed");
     assert!(
-        !all[merged_idx..].contains("/compact"),
-        "merged message must not contain /compact: {all:?}"
+        !merged_tail[..second_header].contains("/compact"),
+        "merged first block must not contain /compact: {all:?}"
     );
     assert!(all.contains("--- delivery 2 of 2 ---"), "{all:?}");
     assert!(!all.contains("of 3 ---"), "{all:?}");

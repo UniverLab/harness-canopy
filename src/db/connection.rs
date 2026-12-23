@@ -5,27 +5,55 @@ use std::sync::{Arc, Mutex};
 
 use super::Database;
 
-/// Guard around the SQLite connection: every [`Database`] read or write goes
-/// through [`ConnLock::lock`], so the TUI's once-per-second UI tick can flip a
+/// Guard around the SQLite connection: every [`Database`] write goes through
+/// [`ConnLock::lock`], and every read-only query goes through
+/// [`ConnLock::lock_read`], so the TUI's once-per-second UI tick can flip a
 /// thread-local flag (see [`guard`]) and any query that would still run on the
 /// UI thread panics in tests instead of silently blocking the frame.
+///
+/// File databases also hold a second connection (`reader`): reads through
+/// [`ConnLock::lock_read`] use it, so a read never waits for a write
+/// in progress on the writer connection. Check-then-insert sequences and
+/// explicit transactions stay on [`ConnLock::lock`]: they need the writer's
+/// single lock for atomicity, not just any connection.
 #[derive(Clone)]
 pub(crate) struct ConnLock {
     inner: Arc<Mutex<Connection>>,
+    reader: Option<Arc<Mutex<Connection>>>,
 }
 
 impl ConnLock {
     fn new(conn: Connection) -> Self {
         Self {
             inner: Arc::new(Mutex::new(conn)),
+            reader: None,
         }
     }
 
+    fn set_reader(&mut self, reader: Option<Arc<Mutex<Connection>>>) {
+        self.reader = reader;
+    }
+
+    #[track_caller]
     pub(crate) fn lock(
         &self,
     ) -> std::result::Result<std::sync::MutexGuard<'_, Connection>, String> {
         guard::check_ui_tick();
         self.inner.lock().map_err(|e| format!("Lock poisoned: {e}"))
+    }
+
+    /// Read path that does not wait for a write in progress: takes the
+    /// separate reader connection when the database has one. `:memory:`
+    /// databases share the single connection, so this falls back to it.
+    #[track_caller]
+    pub(crate) fn lock_read(
+        &self,
+    ) -> std::result::Result<std::sync::MutexGuard<'_, Connection>, String> {
+        guard::check_ui_tick();
+        match &self.reader {
+            Some(reader) => reader.lock().map_err(|e| format!("Lock poisoned: {e}")),
+            None => self.inner.lock().map_err(|e| format!("Lock poisoned: {e}")),
+        }
     }
 }
 
@@ -37,9 +65,11 @@ pub(crate) mod guard {
         static UI_TICK: Cell<bool> = const { Cell::new(false) };
     }
 
+    #[track_caller]
     pub(crate) fn check_ui_tick() {
         if UI_TICK.get() {
-            panic!("Database touched on the UI thread during refresh_slow");
+            let caller = std::panic::Location::caller();
+            panic!("Database touched on the UI thread during refresh_slow at {caller}");
         }
     }
 
@@ -98,19 +128,38 @@ impl Database {
         }
         precreate_db_0600(db_path)?;
         let conn = Self::open_connection_with_pragmas(db_path)?;
-        let db = Database {
+        let mut db = Database {
             conn: ConnLock::new(conn),
             mutex_notify: Arc::new(tokio::sync::Notify::new()),
+            verdict_notify: Arc::new(tokio::sync::Notify::new()),
         };
         db.init()?;
+        db.conn.set_reader(Self::open_reader_if_file(db_path)?);
         db.seed_startup_intelligence();
         Ok(db)
     }
 
+    /// Open the second connection file databases read through
+    /// ([`ConnLock::lock_read`]): reads proceed while a write waits on the
+    /// disk. `:memory:` databases share the single connection, so there is
+    /// no reader and `lock_read` falls back to the writer.
+    fn open_reader_if_file(db_path: &PathBuf) -> Result<Option<Arc<Mutex<Connection>>>> {
+        if db_path == std::path::Path::new(":memory:") {
+            return Ok(None);
+        }
+        let reader = Self::open_connection_with_pragmas(db_path)?;
+        Ok(Some(Arc::new(Mutex::new(reader))))
+    }
+
     /// Open the database file and set the pragmas every fresh connection needs.
+    /// WAL with synchronous NORMAL: after a power cut the latest commits may
+    /// be lost but the database is never damaged; the engine's existing
+    /// recovery of an interrupted node stays the way such a loss is handled.
     fn open_connection_with_pragmas(db_path: &PathBuf) -> Result<Connection> {
         let conn = Connection::open(db_path)?;
-        conn.execute_batch("PRAGMA journal_mode=WAL; PRAGMA foreign_keys=ON;")?;
+        conn.execute_batch(
+            "PRAGMA journal_mode=WAL; PRAGMA synchronous=NORMAL; PRAGMA foreign_keys=ON;",
+        )?;
         // FR1: wait out a concurrent writer instead of failing immediately with
         // SQLITE_BUSY. The driver's busy timeout is the mechanism; there is no
         // retry loop around individual statements (constraint).
@@ -150,6 +199,26 @@ impl Database {
         }
     }
 
+    /// Test-only: hold the writer connection lock on a background thread for
+    /// `duration`, the way a commit waiting on the disk would. Returns a
+    /// channel that fires once the lock is held, plus the holder's handle.
+    /// Lets tests outside the `db` module stage a stuck write without
+    /// touching the private lock.
+    #[cfg(test)]
+    pub(crate) fn hold_writer_lock(
+        &self,
+        duration: std::time::Duration,
+    ) -> (std::sync::mpsc::Receiver<()>, std::thread::JoinHandle<()>) {
+        let inner = std::sync::Arc::clone(&self.conn.inner);
+        let (held_tx, held_rx) = std::sync::mpsc::channel();
+        let handle = std::thread::spawn(move || {
+            let _guard = inner.lock().unwrap();
+            let _ = held_tx.send(());
+            std::thread::sleep(duration);
+        });
+        (held_rx, handle)
+    }
+
     /// Test-only escape hatch: run raw SQL against the handle. Lets UI tests
     /// pin signal timestamps to deterministic values instead of depending on
     /// wall-clock monotonicity — backward NTP/VM steps of hundreds of ms make
@@ -174,10 +243,51 @@ impl Database {
     /// exception, because it holds the daemon lock and therefore *is* the
     /// daemon.
     ///
+    /// Same as [`Database::new_safe`] but never waits: while another process
+    /// migrates the database it fails at once with the upgrade message.
+    /// Read-only probes that fall back to a default when the database is
+    /// unavailable use this, so they never hang for five minutes.
+    pub fn new_safe_nowait(db_path: &PathBuf, data_dir: &std::path::Path) -> Result<Self> {
+        // Same test-only tripwire on both the file and its directory: a
+        // caller that computes the real path first must still be stopped.
+        #[cfg(test)]
+        if let Some(refusal) = crate::domain::db_paths::refuse_real_canopy_dir(data_dir)
+            .or_else(|| crate::domain::db_paths::refuse_real_canopy_dir(db_path))
+        {
+            anyhow::bail!("{refusal}");
+        }
+        let other_instance_may_be_running =
+            crate::daemon::process::other_instance_may_be_running(data_dir);
+        if *db_path == crate::domain::db_paths::database_path(data_dir)
+            || *db_path == crate::domain::db_paths::old_database_path(data_dir)
+        {
+            return Self::open_resolved(
+                data_dir,
+                other_instance_may_be_running,
+                crate::domain::db_paths::WaitPolicy::NoWait,
+                || {},
+            );
+        }
+        if other_instance_may_be_running {
+            precreate_db_0600(db_path)?;
+            let conn = Self::open_connection_with_pragmas(db_path)?;
+            let mut lock = ConnLock::new(conn);
+            lock.set_reader(Self::open_reader_if_file(db_path)?);
+            return Ok(Database {
+                conn: lock,
+                mutex_notify: Arc::new(tokio::sync::Notify::new()),
+                verdict_notify: Arc::new(tokio::sync::Notify::new()),
+            });
+        }
+        Database::new(db_path)
+    }
+
     /// On the canonical database path this also resolves the
     /// `background_agents.db` → `canopy.db` rename (see
-    /// [`crate::domain::db_paths::resolve_database_path`]): an explicit
-    /// non-canonical path (tests, temp copies) is opened as-is.
+    /// [`crate::domain::db_paths::open_resolved_locked`]): an explicit
+    /// non-canonical path (tests, temp copies) is opened as-is. Every opener
+    /// that creates, migrates, or writes uses this one, and it waits (up to
+    /// five minutes) for another process's migration.
     pub fn new_safe(db_path: &PathBuf, data_dir: &std::path::Path) -> Result<Self> {
         // Same test-only tripwire on both the file and its directory: a
         // caller that computes the real path first must still be stopped.
@@ -192,14 +302,22 @@ impl Database {
         if *db_path == crate::domain::db_paths::database_path(data_dir)
             || *db_path == crate::domain::db_paths::old_database_path(data_dir)
         {
-            return Self::open_resolved(data_dir, other_instance_may_be_running);
+            return Self::open_resolved(
+                data_dir,
+                other_instance_may_be_running,
+                crate::domain::db_paths::WaitPolicy::Bounded,
+                crate::domain::db_paths::note_upgrade_wait,
+            );
         }
         if other_instance_may_be_running {
             precreate_db_0600(db_path)?;
             let conn = Self::open_connection_with_pragmas(db_path)?;
+            let mut lock = ConnLock::new(conn);
+            lock.set_reader(Self::open_reader_if_file(db_path)?);
             return Ok(Database {
-                conn: ConnLock::new(conn),
+                conn: lock,
                 mutex_notify: Arc::new(tokio::sync::Notify::new()),
+                verdict_notify: Arc::new(tokio::sync::Notify::new()),
             });
         }
         Database::new(db_path)
@@ -215,30 +333,51 @@ impl Database {
     fn open_resolved(
         data_dir: &std::path::Path,
         other_instance_may_be_running: bool,
+        policy: crate::domain::db_paths::WaitPolicy,
+        notice: impl FnMut(),
     ) -> Result<Self> {
-        let (resolved, warning) = crate::domain::db_paths::resolve_database_path(
+        // The whole classify-then-open sequence — migration and schema
+        // creation included — runs inside one data-directory lock, so a
+        // waiter reclassifies from scratch after waiting.
+        crate::domain::db_paths::open_resolved_locked(
             data_dir,
             other_instance_may_be_running,
-        )?;
-        if let Some(warning) = warning {
-            report_resolution_warning_once(&warning);
-        }
-        if other_instance_may_be_running {
-            return Self::open_while_shared(&resolved);
-        }
-        Database::new(&resolved)
+            policy,
+            notice,
+            |resolved, warning| {
+                if let Some(warning) = warning {
+                    report_resolution_warning_once(&warning);
+                }
+                if other_instance_may_be_running {
+                    return Self::open_while_shared(resolved, data_dir);
+                }
+                Database::new(resolved)
+            },
+        )
     }
 
-    /// Open a database another instance may hold: pre-create it privately,
-    /// set the pragmas, and touch nothing else (no init, no seeding). Used
-    /// for the deferred legacy file, so a newer binary's schema work never
-    /// runs under a live older daemon.
-    pub(crate) fn open_while_shared(db_path: &PathBuf) -> Result<Self> {
-        precreate_db_0600(db_path)?;
+    /// Open a database another instance may hold: pre-create it privately
+    /// when it is the canonical path, set the pragmas, and touch nothing
+    /// else (no init, no seeding). Used for the deferred legacy file, so a
+    /// newer binary's schema work never runs under a live older daemon. A
+    /// non-canonical file that no longer exists is an error, never a
+    /// recreated empty file: it was migrated while this process waited.
+    pub(crate) fn open_while_shared(db_path: &PathBuf, data_dir: &std::path::Path) -> Result<Self> {
+        if *db_path == crate::domain::db_paths::database_path(data_dir) {
+            precreate_db_0600(db_path)?;
+        } else if !db_path.exists() {
+            anyhow::bail!(
+                "legacy database '{}' no longer exists; it was migrated while this process waited",
+                db_path.display(),
+            );
+        }
         let conn = Self::open_connection_with_pragmas(db_path)?;
+        let mut lock = ConnLock::new(conn);
+        lock.set_reader(Self::open_reader_if_file(db_path)?);
         Ok(Database {
-            conn: ConnLock::new(conn),
+            conn: lock,
             mutex_notify: Arc::new(tokio::sync::Notify::new()),
+            verdict_notify: Arc::new(tokio::sync::Notify::new()),
         })
     }
 }
@@ -359,6 +498,55 @@ mod tests {
             .query_row("SELECT COUNT(*) FROM t", [], |row| row.get(0))
             .unwrap();
         assert_eq!(rows, 2, "both writes must be committed");
+    }
+
+    /// Every connection the daemon and the TUI open uses WAL with synchronous
+    /// NORMAL: `PRAGMA synchronous` reads back 1, never FULL (2).
+    #[test]
+    fn synchronous_pragma_is_normal_after_open() {
+        let dir = tempfile::tempdir().unwrap();
+        let db = Database::new(&dir.path().join("pragma.db")).unwrap();
+        let conn = db.conn.lock().unwrap();
+        let synchronous: i64 = conn
+            .query_row("PRAGMA synchronous", [], |row| row.get(0))
+            .unwrap();
+        assert_eq!(synchronous, 1, "synchronous must be NORMAL (1)");
+    }
+
+    /// A read through `lock_read` answers while the writer connection is
+    /// held for 3 s: holding the writer must not stall it past 500 ms.
+    #[test]
+    fn read_lock_answers_while_writer_held() {
+        let dir = tempfile::tempdir().unwrap();
+        let db = Database::new(&dir.path().join("reader.db")).unwrap();
+
+        let writer = db.clone();
+        let (locked_tx, locked_rx) = mpsc::channel();
+        let handle = std::thread::spawn(move || {
+            let _guard = writer.conn.lock().unwrap();
+            locked_tx.send(()).unwrap();
+            std::thread::sleep(Duration::from_secs(3));
+        });
+
+        locked_rx.recv().unwrap(); // writer now holds the connection
+        let started = Instant::now();
+        let count: i64 = db
+            .conn
+            .lock_read()
+            .unwrap()
+            .query_row("SELECT COUNT(*) FROM daemon_state", [], |row| row.get(0))
+            .unwrap();
+        let waited = started.elapsed();
+        handle.join().unwrap();
+
+        assert!(
+            waited < Duration::from_millis(500),
+            "read must not wait for the held writer, waited {waited:?}"
+        );
+        assert!(
+            count >= 0,
+            "read must execute while the writer is held, got {count}"
+        );
     }
 
     fn busy_error() -> anyhow::Error {
@@ -526,6 +714,24 @@ mod tests {
                 .unwrap();
             assert_eq!(note, "legacy-data");
         }
+    }
+
+    /// A deferred open of a legacy path that no longer exists fails and
+    /// creates nothing: the file was migrated while this process waited.
+    #[test]
+    fn open_while_shared_refuses_a_legacy_file_that_no_longer_exists() {
+        use crate::domain::db_paths::old_database_path;
+
+        let dir = tempfile::tempdir().unwrap();
+        let old_path = old_database_path(dir.path());
+        let error = Database::open_while_shared(&old_path, dir.path())
+            .err()
+            .expect("a missing legacy file must not open");
+        assert!(
+            error.to_string().contains("no longer exists"),
+            "unexpected error: {error:#}"
+        );
+        assert!(!old_path.exists(), "the legacy path must not be created");
     }
 
     /// A busy error that outlives the budget names the operation and says

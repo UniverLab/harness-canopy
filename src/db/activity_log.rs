@@ -118,7 +118,7 @@ impl Database {
     ) -> Result<Vec<ActivityLogEntry>> {
         let conn = self
             .conn
-            .lock()
+            .lock_read()
             .map_err(|e| anyhow::anyhow!("Lock poisoned: {}", e))?;
         let mut stmt = conn.prepare(
             "SELECT id, workdir, source, source_id, kind, message, payload, created_at
@@ -142,7 +142,7 @@ impl Database {
     pub fn list_recent_activity_log_entries(&self, limit: usize) -> Result<Vec<ActivityLogEntry>> {
         let conn = self
             .conn
-            .lock()
+            .lock_read()
             .map_err(|e| anyhow::anyhow!("Lock poisoned: {}", e))?;
         let mut stmt = conn.prepare(
             "SELECT id, workdir, source, source_id, kind, message, payload, created_at
@@ -175,7 +175,7 @@ impl Database {
         }
         let conn = self
             .conn
-            .lock()
+            .lock_read()
             .map_err(|e| anyhow::anyhow!("Lock poisoned: {}", e))?;
 
         let mut match_count_parts: Vec<String> = Vec::with_capacity(terms.len());

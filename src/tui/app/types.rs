@@ -521,6 +521,12 @@ pub struct App {
     pub(crate) overview_sessions_digest: u64,
     pub(crate) hub_counts_digest: (i64, i64, i64, i64),
     pub(crate) pending_sends_digest: u64,
+    /// Canopy uptime in seconds from the latest snapshot (worker mode), so
+    /// the hub legend draws without querying the database.
+    pub(crate) canopy_uptime_secs: u64,
+    /// Pending scheduled sends for the selected session from the latest
+    /// snapshot (worker mode), so the prompt dialog draws without a query.
+    pub(crate) pending_sends_cache: Vec<crate::db::scheduled_prompts::ScheduledPrompt>,
     /// Preferred unit for sysinfo temperature labels.
     pub(crate) temperature_unit: crate::domain::canopy_config::TemperatureUnit,
     /// Resolved TUI color theme (T6), read from config once at startup.
@@ -530,6 +536,9 @@ pub struct App {
     pub(crate) suggestion_picker: Option<crate::tui::terminal_history::SuggestionPicker>,
     /// Per-session terminal histories (loaded on demand, cached in memory).
     pub(crate) terminal_histories: HashMap<String, crate::tui::terminal_history::SessionHistory>,
+    /// Background writer for terminal history and the global command
+    /// catalog: the interface thread records in memory and enqueues here.
+    pub(crate) history_writer: crate::tui::terminal_history::HistoryWriter,
     /// Terminal scrollback search state (Ctrl+F).
     pub(crate) terminal_search: Option<TerminalSearch>,
     /// CLI launch usage counters (persisted to disk).

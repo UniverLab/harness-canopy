@@ -25,6 +25,12 @@ use std::path::{Path, PathBuf};
 mod classify;
 pub use classify::*;
 
+mod lock;
+pub use lock::*;
+
+mod sidecars;
+pub(crate) use sidecars::*;
+
 #[cfg(test)]
 mod tests;
 
@@ -34,9 +40,6 @@ pub const DB_FILE_NAME: &str = "canopy.db";
 /// The pre-rename file name. Startup migrates it to [`DB_FILE_NAME`] once;
 /// after that it is only ever read as a stale-leftover signal.
 pub const OLD_DB_FILE_NAME: &str = "background_agents.db";
-
-/// SQLite sidecar companions moved alongside the database itself.
-const SIDECAR_SUFFIXES: &[&str] = &["-wal", "-shm"];
 
 /// Resolve the live database's path from the canopy data directory.
 pub fn database_path(data_dir: &Path) -> PathBuf {
@@ -128,9 +131,37 @@ pub(crate) fn refuse_real_canopy_dir(dir: &Path) -> Option<String> {
 /// failure leaves the original untouched and starts on the legacy file.
 /// With neither file present the fresh path is returned; zero-byte garbage
 /// is removed so creation starts clean.
+/// The only file resolving may create is `canopy-db.lock` itself — the
+/// coordination mechanism, never database state; no database file is
+/// created, modified, or deleted on any path out of here.
+/// Tests use this to resolve through the same lock every opener uses;
+/// production openers go through [`open_resolved_locked`] instead (a
+/// deliberate deviation from the Designer plan, noted there).
+#[cfg(test)]
 pub fn resolve_database_path(
     data_dir: &Path,
     other_instance_may_be_running: bool,
+) -> anyhow::Result<(PathBuf, Option<String>)> {
+    resolve_database_path_with_policy(
+        data_dir,
+        other_instance_may_be_running,
+        WaitPolicy::Bounded,
+        note_upgrade_wait,
+    )
+}
+
+/// Same as [`resolve_database_path`] with an explicit wait policy and wait
+/// notice: a held lock fails with the upgrade message after five minutes
+/// under [`WaitPolicy::Bounded`], at once under [`WaitPolicy::NoWait`].
+/// Tests use `NoWait` to prove a waiter touches no database file. The only
+/// file either policy may create is `canopy-db.lock` itself; no database
+/// file is touched.
+#[cfg(test)]
+pub fn resolve_database_path_with_policy(
+    data_dir: &Path,
+    other_instance_may_be_running: bool,
+    policy: WaitPolicy,
+    notice: impl FnMut(),
 ) -> anyhow::Result<(PathBuf, Option<String>)> {
     // Test-only tripwire (attribute-gated, so production builds do not
     // change): fail before any file is touched. The refusal is an `Err`
@@ -139,11 +170,95 @@ pub fn resolve_database_path(
     if let Some(refusal) = refuse_real_canopy_dir(data_dir) {
         anyhow::bail!("{refusal}");
     }
+    // Fast path: a `canopy.db` holding canopy's schema is never moved,
+    // overwritten or replaced, so using it waits for no other opener.
+    if let Some(settled) = settled_canopy_db(data_dir) {
+        return Ok(settled);
+    }
+    with_data_dir_lock(data_dir, policy, notice, || {
+        resolve_locked(data_dir, other_instance_may_be_running)
+    })
+}
+
+/// The live database with no side effects when it is already settled: the
+/// `canopy.db` path plus the stale-legacy warning, or `None` when the files
+/// still need the locked classification. Prunes migration backups left by
+/// interrupted migrations, keeping the newest.
+fn settled_canopy_db(data_dir: &Path) -> Option<(PathBuf, Option<String>)> {
+    let new_path = database_path(data_dir);
+    if classify_canopy_db(&new_path) != CanopyDbState::Canopy {
+        return None;
+    }
+    let old_path = old_database_path(data_dir);
+    let warning = old_path
+        .exists()
+        .then(|| stale_legacy_warning(&old_path, &new_path));
+    prune_stale_migration_backups(data_dir, None);
+    Some((new_path, warning))
+}
+
+/// Open whatever [`resolve_locked`] settles on, holding the data-directory
+/// lock across the whole sequence: classify, migrate, and the schema
+/// creation the opener runs next inside `open`. A waiter reclassifies the
+/// files from scratch inside the lock and never acts on what it saw before
+/// waiting. The settled-`canopy.db` fast path opens without waiting.
+///
+/// Deliberate deviation from the Designer plan (item 2), which had
+/// production resolving through `resolve_database_path` and opening
+/// afterwards: the open — schema creation included — stays inside the same
+/// lock here, so a waiter that just finished waiting can never act on a
+/// path another process settled while it waited. Tests still resolve
+/// through [`resolve_database_path`], which runs this same
+/// lock-then-classify sequence without the open.
+pub fn open_resolved_locked<T>(
+    data_dir: &Path,
+    other_instance_may_be_running: bool,
+    policy: WaitPolicy,
+    notice: impl FnMut(),
+    open: impl FnOnce(&PathBuf, Option<String>) -> anyhow::Result<T>,
+) -> anyhow::Result<T> {
+    #[cfg(test)]
+    if let Some(refusal) = refuse_real_canopy_dir(data_dir) {
+        anyhow::bail!("{refusal}");
+    }
+    if let Some((resolved, warning)) = settled_canopy_db(data_dir) {
+        return open(&resolved, warning);
+    }
+    with_data_dir_lock(data_dir, policy, notice, || {
+        let (resolved, warning) = resolve_locked(data_dir, other_instance_may_be_running)?;
+        open(&resolved, warning)
+    })
+}
+
+/// The one line an opener prints after waiting two seconds for another
+/// process's migration. Shared so every command reports the same line.
+pub fn note_upgrade_wait() {
+    eprintln!("the database is being upgraded; waiting for it to finish...");
+}
+
+/// The locked classification every opener shares: only called while holding
+/// the data-directory lock (or on the settled fast path above), so at most
+/// one process at a time decides and migrates.
+fn resolve_locked(
+    data_dir: &Path,
+    other_instance_may_be_running: bool,
+) -> anyhow::Result<(PathBuf, Option<String>)> {
+    // Test-only tripwire (attribute-gated, so production builds do not
+    // change): fail before any file is touched.
+    #[cfg(test)]
+    if let Some(refusal) = refuse_real_canopy_dir(data_dir) {
+        anyhow::bail!("{refusal}");
+    }
     let new_path = database_path(data_dir);
     let old_path = old_database_path(data_dir);
     let legacy_exists = old_path.exists();
+    let state = classify_canopy_db(&new_path);
+    refuse_when_only_a_migration_backup_remains(data_dir, state, legacy_exists)?;
+    if state == CanopyDbState::Canopy {
+        prune_stale_migration_backups(data_dir, None);
+    }
     match decide(
-        classify_canopy_db(&new_path),
+        state,
         legacy_exists,
         other_instance_may_be_running,
         &new_path,
@@ -157,8 +272,7 @@ pub fn resolve_database_path(
             Ok((new_path, warning))
         }
         Decision::UseLegacy { warning } => Ok((old_path, Some(warning))),
-        Decision::Migrate => match migrate_legacy_database(data_dir, other_instance_may_be_running)
-        {
+        Decision::Migrate => match migrate_locked(data_dir, other_instance_may_be_running) {
             Ok(()) => Ok((new_path, None)),
             Err(error) => Ok((
                 old_path.clone(),
@@ -311,6 +425,9 @@ pub fn live_database_path(data_dir: &Path) -> PathBuf {
 /// backups. Any failure aborts with the original restored to its exact
 /// pre-call layout (renames already done are moved back), so the caller
 /// can start on it.
+/// Tests migrate through the same lock the resolve path holds; production
+/// openers reach [`migrate_locked`] via [`resolve_locked`] instead.
+#[cfg(test)]
 pub fn migrate_legacy_database(
     data_dir: &Path,
     other_instance_may_be_running: bool,
@@ -324,6 +441,16 @@ pub fn migrate_legacy_database(
     if let Some(refusal) = refuse_real_canopy_dir(data_dir) {
         anyhow::bail!("{refusal}");
     }
+    with_data_dir_lock(data_dir, WaitPolicy::Bounded, note_upgrade_wait, || {
+        migrate_locked(data_dir, other_instance_may_be_running)
+    })
+}
+
+/// The migration itself, lock-free: the caller holds the data-directory
+/// lock across classify, move-aside, backup, rename and verify (plus the
+/// schema creation the opener runs next), so two processes never migrate
+/// at once and a waiter reclassifies from scratch after waiting.
+fn migrate_locked(data_dir: &Path, other_instance_may_be_running: bool) -> anyhow::Result<()> {
     if other_instance_may_be_running {
         anyhow::bail!("another engine instance may be running; migration deferred");
     }
@@ -339,19 +466,77 @@ pub fn migrate_legacy_database(
             new_path.display(),
         );
     }
+    fail_at_step(data_dir, 1);
+    let size = std::fs::metadata(&old_path)
+        .map(|meta| meta.len())
+        .unwrap_or(0);
+    let started = std::time::Instant::now();
+    tracing::info!(
+        "upgrading the database '{}' ({size} bytes) to '{}'",
+        old_path.display(),
+        new_path.display(),
+    );
+    eprintln!(
+        "upgrading the database '{}' ({:.1} MiB)...",
+        old_path.display(),
+        size as f64 / (1024.0 * 1024.0),
+    );
     // A `canopy.db` without canopy's schema (zero bytes, or a SQLite header
     // with no tables) is moved aside under a recognisable name — never
     // deleted — so a later failure restores the exact pre-call layout.
+    // A missing `canopy.db` has no main file to move aside, but stale
+    // `-wal`/`-shm` companions may still linger; they would otherwise
+    // survive beside the migrated database and be picked up as its journal,
+    // so they are removed before the rename.
     let moved_aside = if state == CanopyDbState::Empty {
         Some(move_aside_empty_with_sidecars(&new_path, data_dir)?)
     } else {
+        remove_stale_sidecars(&new_path);
         None
     };
-    let outcome = migrate_after_empty_moved_aside(data_dir, &old_path, &new_path);
-    if outcome.is_err() {
-        restore_moved_aside(&moved_aside, &new_path);
+    match migrate_after_empty_moved_aside(data_dir, &old_path, &new_path) {
+        Ok(()) => {
+            let elapsed = started.elapsed().as_secs_f64();
+            tracing::info!(
+                "database upgrade of '{}' finished in {elapsed:.1}s",
+                old_path.display(),
+            );
+            eprintln!("database upgrade finished in {elapsed:.1}s.");
+            Ok(())
+        }
+        Err(error) => {
+            restore_moved_aside(&moved_aside, &new_path);
+            Err(error)
+        }
     }
-    outcome
+}
+
+/// Test-only kill switch: when a test arms [`MIGRATE_FAIL_AT_STEP`] with
+/// its own data directory and a step number, a migration of that directory
+/// panics there. The panic unwinds through the lock guard — releasing the
+/// OS lock the way a killed process releases its own — and leaves the
+/// partial file layout in place, so the test can prove the next open still
+/// finishes with every row. Scoped to the arming directory (not a bare
+/// step number) so a kill test running in parallel with migration tests on
+/// other directories can never inject a failure into them.
+#[cfg(test)]
+pub(crate) static MIGRATE_FAIL_AT_STEP: std::sync::Mutex<Option<(PathBuf, usize)>> =
+    std::sync::Mutex::new(None);
+
+/// Panic at `step` when a test armed [`MIGRATE_FAIL_AT_STEP`] for
+/// `data_dir`; a no-op in production and when no test armed it.
+fn fail_at_step(data_dir: &Path, step: usize) {
+    #[cfg(test)]
+    if MIGRATE_FAIL_AT_STEP
+        .lock()
+        .ok()
+        .and_then(|guard| guard.clone())
+        .is_some_and(|(dir, armed)| armed == step && dir == data_dir)
+    {
+        panic!("injected migration failure at step {step}");
+    }
+    #[cfg(not(test))]
+    let _ = (data_dir, step);
 }
 
 /// The migration once the target is known missing-or-moved-aside: checkpoint
@@ -363,24 +548,39 @@ fn migrate_after_empty_moved_aside(
     old_path: &Path,
     new_path: &Path,
 ) -> anyhow::Result<()> {
+    fail_at_step(data_dir, 2);
     checkpoint_wal(old_path)?;
+    fail_at_step(data_dir, 3);
     let source_verdict = integrity_of(old_path)?;
     if source_verdict != "ok" {
         anyhow::bail!("legacy database failed integrity_check: {source_verdict}");
     }
+    fail_at_step(data_dir, 4);
     let backup = migration_backup_path(data_dir);
+    // A retry within the same second and process reuses this path, and
+    // `VACUUM INTO` refuses an existing destination — so clear our own
+    // stale file (plus its sidecars) first. The path is unique to this
+    // second and pid, so nothing but our own interrupted attempt can be
+    // there; older backups from earlier attempts are pruned on success.
+    remove_with_sidecars(&backup);
     vacuum_into(old_path, &backup)?;
+    fail_at_step(data_dir, 5);
     let backup_verdict = integrity_of(&backup)?;
     if backup_verdict != "ok" {
         let _ = std::fs::remove_file(&backup);
         anyhow::bail!("migration backup failed integrity_check: {backup_verdict}");
     }
+    fail_at_step(data_dir, 6);
     if let Err(error) = rename_with_sidecars(old_path, new_path) {
         let _ = std::fs::remove_file(&backup);
         return Err(error);
     }
+    fail_at_step(data_dir, 7);
     match integrity_of(new_path) {
-        Ok(verdict) if verdict == "ok" => Ok(()),
+        Ok(verdict) if verdict == "ok" => {
+            prune_stale_migration_backups(data_dir, Some(&backup));
+            Ok(())
+        }
         Ok(verdict) => {
             let _ = rename_with_sidecars(new_path, old_path);
             let _ = std::fs::remove_file(&backup);
@@ -394,14 +594,6 @@ fn migrate_after_empty_moved_aside(
     }
 }
 
-/// Move a moved-aside empty `canopy.db` back onto the canonical path after
-/// a failed migration, restoring the exact pre-call layout. Best-effort.
-fn restore_moved_aside(moved_aside: &Option<PathBuf>, new_path: &Path) {
-    if let Some(aside) = moved_aside {
-        let _ = rename_with_sidecars(aside, new_path);
-    }
-}
-
 /// The migration's verified backup: `canopy.db.migration-<UTC>-<pid>`. The
 /// pid suffix keeps two migrations in the same second from sharing a
 /// `VACUUM INTO` destination (which `VACUUM INTO` itself refuses).
@@ -411,6 +603,66 @@ fn migration_backup_path(data_dir: &Path) -> PathBuf {
         "{DB_FILE_NAME}.migration-{stamp}-{}",
         std::process::id()
     ))
+}
+
+/// Every `canopy.db.migration-*` backup in `data_dir`: the verified copies
+/// past migrations kept next to the database.
+fn migration_backups(data_dir: &Path) -> Vec<PathBuf> {
+    std::fs::read_dir(data_dir)
+        .into_iter()
+        .flatten()
+        .flatten()
+        .map(|entry| entry.path())
+        .filter(|path| {
+            path.file_name()
+                .and_then(|name| name.to_str())
+                .is_some_and(|name| name.starts_with("canopy.db.migration-"))
+        })
+        .collect()
+}
+
+/// The newest migration backup, if any. Names sort chronologically
+/// (`<UTC stamp>-<pid>`), so the greatest name wins.
+fn newest_migration_backup(data_dir: &Path) -> Option<PathBuf> {
+    migration_backups(data_dir).into_iter().max()
+}
+
+/// Remove every migration backup except `keep` (or except the newest when
+/// `keep` is `None`), so interrupted migrations never pile backups up.
+/// Best-effort: failures are ignored, and nothing else is touched.
+fn prune_stale_migration_backups(data_dir: &Path, keep: Option<&Path>) {
+    let keep = keep
+        .map(Path::to_path_buf)
+        .or_else(|| newest_migration_backup(data_dir));
+    for backup in migration_backups(data_dir) {
+        if Some(&backup) != keep.as_ref() {
+            let _ = std::fs::remove_file(&backup);
+        }
+    }
+}
+
+/// Neither live file exists but an interrupted migration left a backup
+/// behind. Opening must not create an empty database: fail naming the
+/// newest backup and the command that restores it. The restore command
+/// already accepts that file (`canopy doctor --restore --from <file>`).
+fn refuse_when_only_a_migration_backup_remains(
+    data_dir: &Path,
+    state: CanopyDbState,
+    legacy_exists: bool,
+) -> anyhow::Result<()> {
+    if !matches!(state, CanopyDbState::Missing | CanopyDbState::Empty) || legacy_exists {
+        return Ok(());
+    }
+    let Some(backup) = newest_migration_backup(data_dir) else {
+        return Ok(());
+    };
+    anyhow::bail!(
+        "no live database found in '{}', but a migration backup exists at '{}'; \
+         restore it with: canopy doctor --restore --from '{}'",
+        data_dir.display(),
+        backup.display(),
+        backup.display(),
+    )
 }
 
 /// Move an empty `canopy.db` (zero bytes, or a SQLite header with no
@@ -428,28 +680,27 @@ fn move_aside_empty_with_sidecars(new_path: &Path, data_dir: &Path) -> anyhow::R
     Ok(aside)
 }
 
-/// Remove a zero-byte `canopy.db` treated as garbage plus any `-wal`/`-shm`
-/// companions, but only when no legacy database exists: with no legacy file
-/// there is nothing to preserve, so a fresh creation starts clean. A stale
-/// companion would otherwise survive next to the freshly created database
-/// and be picked up as its journal. Best-effort.
-fn remove_zero_byte_garbage(new_path: &Path) {
-    if !std::fs::metadata(new_path).is_ok_and(|meta| meta.len() == 0) {
-        return;
-    }
-    let _ = std::fs::remove_file(new_path);
-    for suffix in SIDECAR_SUFFIXES {
-        let sidecar = PathBuf::from(format!("{new}{suffix}", new = new_path.display()));
-        let _ = std::fs::remove_file(sidecar);
-    }
-}
-
 /// Flush committed WAL frames back into the legacy database so the backup
 /// and the rename that follow see every page. A database that never used
-/// WAL (or whose WAL is already empty) makes this a no-op.
+/// WAL (or whose WAL is already empty) makes this a no-op. Fails unless the
+/// checkpoint completes with no busy pages: a partial checkpoint would back
+/// up and rename a database whose latest commits are still in the WAL.
 fn checkpoint_wal(db_path: &Path) -> anyhow::Result<()> {
-    let conn = rusqlite::Connection::open(db_path)?;
-    conn.execute_batch("PRAGMA wal_checkpoint(TRUNCATE);")?;
+    // `READ_WRITE` without `CREATE`: opening a legacy file that no longer
+    // exists is an error, never an empty file recreated as a side effect.
+    let conn = rusqlite::Connection::open_with_flags(
+        db_path,
+        rusqlite::OpenFlags::SQLITE_OPEN_READ_WRITE,
+    )?;
+    // FR3: every write-capable connection the daemon opens runs WAL with
+    // synchronous NORMAL, including this migration checkpoint connection.
+    conn.execute_batch("PRAGMA journal_mode=WAL; PRAGMA synchronous=NORMAL;")?;
+    let busy: i64 = conn.query_row("PRAGMA wal_checkpoint(TRUNCATE)", [], |row| row.get(0))?;
+    if busy != 0 {
+        anyhow::bail!(
+            "legacy database is busy (wal_checkpoint left {busy} busy page(s)); migration deferred"
+        );
+    }
     Ok(())
 }
 
@@ -457,7 +708,13 @@ fn checkpoint_wal(db_path: &Path) -> anyhow::Result<()> {
 /// `dest` must not already exist — that is `VACUUM INTO`'s own rule, and
 /// the migration backup path carries a timestamp plus pid so it never does.
 fn vacuum_into(source: &Path, dest: &Path) -> anyhow::Result<()> {
-    let conn = rusqlite::Connection::open(source)?;
+    // `READ_WRITE` without `CREATE`, like `checkpoint_wal`: a missing
+    // source is an error, never a recreated empty file.
+    let conn =
+        rusqlite::Connection::open_with_flags(source, rusqlite::OpenFlags::SQLITE_OPEN_READ_WRITE)?;
+    // FR3: every write-capable connection the daemon opens runs WAL with
+    // synchronous NORMAL, including this backup connection.
+    conn.execute_batch("PRAGMA journal_mode=WAL; PRAGMA synchronous=NORMAL;")?;
     conn.execute("VACUUM INTO ?1", [dest.to_string_lossy().as_ref()])?;
     Ok(())
 }
@@ -472,36 +729,4 @@ fn integrity_of(path: &Path) -> anyhow::Result<String> {
         .query_map([], |row| row.get::<_, String>(0))?
         .collect::<rusqlite::Result<Vec<_>>>()?;
     Ok(rows.join("; "))
-}
-
-/// Rename `from` to `to` plus the `-wal`/`-shm` companions that exist, the
-/// companions first. A failure part-way moves back whatever already moved,
-/// restoring the exact pre-call layout.
-fn rename_with_sidecars(from: &Path, to: &Path) -> anyhow::Result<()> {
-    let mut planned: Vec<(PathBuf, PathBuf)> = Vec::new();
-    for suffix in SIDECAR_SUFFIXES {
-        let sidecar_from = PathBuf::from(format!("{from}{suffix}", from = from.display()));
-        if sidecar_from.exists() {
-            planned.push((
-                sidecar_from,
-                PathBuf::from(format!("{to}{suffix}", to = to.display())),
-            ));
-        }
-    }
-    planned.push((from.to_path_buf(), to.to_path_buf()));
-    let mut moved: Vec<(PathBuf, PathBuf)> = Vec::new();
-    for (source, dest) in planned {
-        if let Err(error) = std::fs::rename(&source, &dest) {
-            for (earlier_source, earlier_dest) in moved.iter().rev() {
-                let _ = std::fs::rename(earlier_dest, earlier_source);
-            }
-            anyhow::bail!(
-                "could not rename {} to {}: {error}",
-                source.display(),
-                dest.display()
-            );
-        }
-        moved.push((source, dest));
-    }
-    Ok(())
 }

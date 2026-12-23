@@ -23,6 +23,34 @@ fn marker_note(db_path: &Path) -> String {
         .unwrap()
 }
 
+/// A legacy database holding `rows` marker rows, closed cleanly.
+fn legacy_db_with_rows(dir: &Path, rows: i64) -> PathBuf {
+    let old_path = old_database_path(dir);
+    let conn = rusqlite::Connection::open(&old_path).unwrap();
+    conn.execute_batch(
+        "PRAGMA journal_mode=WAL; CREATE TABLE marker (id INTEGER PRIMARY KEY, note TEXT);",
+    )
+    .unwrap();
+    for id in 0..rows {
+        conn.execute(
+            "INSERT INTO marker (note) VALUES (?1)",
+            [format!("legacy-data-{id}")],
+        )
+        .unwrap();
+    }
+    drop(conn);
+    old_path
+}
+
+/// How many marker rows the database at `db_path` holds, read-only.
+fn marker_row_count(db_path: &Path) -> i64 {
+    let conn =
+        rusqlite::Connection::open_with_flags(db_path, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY)
+            .unwrap();
+    conn.query_row("SELECT COUNT(*) FROM marker", [], |row| row.get(0))
+        .unwrap()
+}
+
 /// A `canopy.db` holding canopy's schema (`projects` and `graphs`), closed
 /// cleanly. Only the table names matter to the classifier.
 fn canopy_db_with_schema(dir: &Path) -> PathBuf {
@@ -152,6 +180,33 @@ fn stale_companions_of_zero_byte_new_are_removed_with_it() {
     // Junk the earlier version could have left next to its empty file:
     // without sidecar cleanup the migrated database would pick this up
     // as its own journal.
+    for suffix in SIDECAR_SUFFIXES {
+        let sidecar = PathBuf::from(format!("{new}{suffix}", new = new_path.display()));
+        std::fs::write(&sidecar, b"stale journal bytes").unwrap();
+    }
+
+    let (resolved, _) = resolve_database_path(dir.path(), false).unwrap();
+
+    assert_eq!(resolved, new_path);
+    assert_eq!(marker_note(&resolved), "legacy-data");
+    for suffix in SIDECAR_SUFFIXES {
+        let sidecar = PathBuf::from(format!("{new}{suffix}", new = resolved.display()));
+        assert!(
+            !sidecar.exists() || std::fs::read(&sidecar).unwrap() != b"stale journal bytes",
+            "stale companion must not survive: {suffix}"
+        );
+    }
+}
+
+/// A missing `canopy.db` with stale `-wal`/`-shm` companions still
+/// migrates, and the stale companions are gone afterwards: without the
+/// cleanup the migrated database would pick them up as its own journal.
+#[test]
+fn stale_companions_of_missing_new_are_removed_by_the_migration() {
+    let dir = tempfile::tempdir().unwrap();
+    legacy_db_with_marker(dir.path());
+    let new_path = database_path(dir.path());
+    assert!(!new_path.exists());
     for suffix in SIDECAR_SUFFIXES {
         let sidecar = PathBuf::from(format!("{new}{suffix}", new = new_path.display()));
         std::fs::write(&sidecar, b"stale journal bytes").unwrap();
@@ -598,4 +653,203 @@ fn live_path_agrees_with_resolve_for_missing_empty_and_populated() {
     let (resolved, _) = resolve_database_path(lone.path(), true).unwrap();
     assert_eq!(resolved, new_path);
     assert_eq!(live_database_path(lone.path()), new_path);
+}
+
+/// Eight threads opening the same data directory at once — twenty rounds
+/// with a fresh populated legacy file each — always end with one live
+/// `canopy.db` holding every row and exactly one backup.
+#[test]
+fn concurrent_opens_migrate_once_with_every_row() {
+    for _ in 0..20 {
+        let dir = tempfile::tempdir().unwrap();
+        legacy_db_with_rows(dir.path(), 50);
+        let barrier = std::sync::Barrier::new(8);
+        std::thread::scope(|scope| {
+            let handles: Vec<_> = (0..8)
+                .map(|_| {
+                    scope.spawn(|| {
+                        barrier.wait();
+                        resolve_database_path(dir.path(), false)
+                    })
+                })
+                .collect();
+            for handle in handles {
+                let (resolved, _) = handle.join().unwrap().unwrap();
+                assert_eq!(resolved, database_path(dir.path()));
+            }
+        });
+        let new_path = database_path(dir.path());
+        assert_eq!(
+            marker_row_count(&new_path),
+            50,
+            "every legacy row must survive the concurrent migration"
+        );
+        assert!(
+            !old_database_path(dir.path()).exists(),
+            "the legacy file must move, not copy"
+        );
+        assert_eq!(
+            migration_backups(dir.path()).len(),
+            1,
+            "concurrent migrations must leave exactly one backup"
+        );
+    }
+}
+
+/// A holder killed mid-migration at each step leaves the next open able
+/// to finish with every row. The panic unwinds through the lock guard —
+/// the way a killed process releases its OS lock — and leaves the partial
+/// layout in place. The kill switch is armed for this test's directory
+/// only, so migration tests running in parallel on other directories are
+/// never affected.
+#[test]
+fn killed_migration_at_each_step_finishes_on_next_open() {
+    for step in 1..=7 {
+        let dir = tempfile::tempdir().unwrap();
+        legacy_db_with_rows(dir.path(), 25);
+        *MIGRATE_FAIL_AT_STEP.lock().unwrap() = Some((dir.path().to_path_buf(), step));
+        let path = dir.path().to_path_buf();
+        let holder = std::thread::spawn(move || resolve_database_path(&path, false));
+        assert!(holder.join().is_err(), "step {step}: the holder must die");
+        *MIGRATE_FAIL_AT_STEP.lock().unwrap() = None;
+        let (resolved, _) = resolve_database_path(dir.path(), false)
+            .expect("the next open must finish the migration");
+        assert_eq!(resolved, database_path(dir.path()));
+        assert_eq!(
+            marker_row_count(&resolved),
+            25,
+            "step {step}: every legacy row must survive"
+        );
+    }
+}
+
+/// The migration never runs against a populated `canopy.db`: the open
+/// refuses with the empty-target rule and both files stay byte-identical.
+/// (End to end through the real migration entry point; the rename-level
+/// pre-check below is the second layer.)
+#[test]
+fn migration_against_a_populated_target_leaves_both_files_untouched() {
+    let dir = tempfile::tempdir().unwrap();
+    let old_path = legacy_db_with_marker(dir.path());
+    let new_path = canopy_db_with_schema(dir.path());
+    let before_old = std::fs::read(&old_path).unwrap();
+    let before_new = std::fs::read(&new_path).unwrap();
+    let error = migrate_legacy_database(dir.path(), false)
+        .expect_err("a populated target must refuse the migration");
+    assert!(
+        format!("{error:#}").contains("empty-target rule"),
+        "the refusal must name the empty-target rule: {error:#}"
+    );
+    assert_eq!(
+        std::fs::read(&old_path).unwrap(),
+        before_old,
+        "the legacy file must be unchanged"
+    );
+    assert_eq!(
+        std::fs::read(&new_path).unwrap(),
+        before_new,
+        "the live database must be unchanged"
+    );
+}
+
+/// The rename onto the live path never replaces an existing file: both
+/// sides stay byte-identical and the error says the target exists.
+#[test]
+fn rename_onto_existing_target_stops_before_moving_anything() {
+    let dir = tempfile::tempdir().unwrap();
+    let from = dir.path().join("a.db");
+    let to = dir.path().join("b.db");
+    std::fs::write(&from, b"from-data").unwrap();
+    std::fs::write(&to, b"to-data").unwrap();
+    let error = rename_with_sidecars(&from, &to).unwrap_err();
+    assert!(
+        error.to_string().contains("already exists"),
+        "unexpected error: {error:#}"
+    );
+    assert_eq!(std::fs::read(&from).unwrap(), b"from-data");
+    assert_eq!(std::fs::read(&to).unwrap(), b"to-data");
+}
+
+/// No step of the migration creates a database file as a side effect of
+/// opening one: every check against a missing file fails and leaves the
+/// directory exactly as it was.
+#[test]
+fn checks_against_a_missing_file_create_nothing() {
+    let dir = tempfile::tempdir().unwrap();
+    let missing = old_database_path(dir.path());
+    let dest = dir.path().join("dest.db");
+    assert!(checkpoint_wal(&missing).is_err());
+    assert!(vacuum_into(&missing, &dest).is_err());
+    assert!(integrity_of(&missing).is_err());
+    assert!(
+        !missing.exists(),
+        "a check must never create the legacy path"
+    );
+    assert!(!dest.exists(), "a failed backup must leave no destination");
+}
+
+/// Neither live file exists but a migration backup does: the open fails —
+/// creating no empty database — naming the newest backup and the command
+/// that restores it.
+#[test]
+fn backup_only_open_names_newest_backup_and_restore_command() {
+    let dir = tempfile::tempdir().unwrap();
+    let older = dir.path().join("canopy.db.migration-20200101T000000Z-111");
+    let newer = dir.path().join("canopy.db.migration-20260101T000000Z-222");
+    std::fs::write(&older, b"older backup bytes").unwrap();
+    std::fs::write(&newer, b"newer backup bytes").unwrap();
+    let error = resolve_database_path(dir.path(), false).expect_err("must refuse");
+    let message = format!("{error:#}");
+    assert!(!message.contains('\n'), "the refusal must be one line");
+    assert!(
+        message.contains("canopy doctor --restore --from"),
+        "the refusal must name the restore command: {message}"
+    );
+    assert!(
+        message.contains(&*newer.to_string_lossy()),
+        "the refusal must name the newest backup: {message}"
+    );
+    assert!(
+        !database_path(dir.path()).exists(),
+        "no empty database may be created"
+    );
+    assert!(
+        !old_database_path(dir.path()).exists(),
+        "no legacy file may be recreated"
+    );
+}
+
+/// A caller that must not block fails at once on a held lock — naming the
+/// upgrade — and creates and changes no database file (the lock file
+/// itself, the coordination mechanism, is the only file it may create).
+#[test]
+fn nowait_open_on_a_held_lock_fails_without_touching_anything() {
+    let dir = tempfile::tempdir().unwrap();
+    let old_path = legacy_db_with_marker(dir.path());
+    let before = std::fs::read(&old_path).unwrap();
+    // Hold the lock the way another process's migration would.
+    let held = std::fs::OpenOptions::new()
+        .create(true)
+        .truncate(false)
+        .read(true)
+        .write(true)
+        .open(dir.path().join(LOCK_FILE_NAME))
+        .unwrap();
+    held.try_lock().unwrap();
+    let error = resolve_database_path_with_policy(dir.path(), false, WaitPolicy::NoWait, || {
+        panic!("a NoWait open must never wait long enough to notice");
+    })
+    .expect_err("a held lock must fail fast");
+    assert!(
+        error.to_string().contains("being upgraded"),
+        "unexpected error: {error:#}"
+    );
+    assert_eq!(
+        std::fs::read(&old_path).unwrap(),
+        before,
+        "the legacy file must be unchanged"
+    );
+    assert!(!database_path(dir.path()).exists());
+    assert!(migration_backups(dir.path()).is_empty());
+    drop(held);
 }

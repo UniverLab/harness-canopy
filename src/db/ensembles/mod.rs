@@ -135,7 +135,7 @@ impl Database {
     pub fn get_ensemble(&self, ensemble_id: &str) -> Result<Option<Ensemble>> {
         let conn = self
             .conn
-            .lock()
+            .lock_read()
             .map_err(|e| anyhow!("Lock poisoned: {}", e))?;
         let mut stmt = conn.prepare(
             "SELECT id, spec_id, graph_id, name, prompt_template, join_node_id, entry_from_node, entry_condition, min_pass, straggler_timeout_minutes, quorum_grace_minutes, timeout_minutes, infra_retry_limit, infra_crash_max_seconds, infra_backoff_seconds, on_pass_to, on_fail_to, kind, round_robin_index, commit_rights, read_only, created_at, crew_id, crew_name, crew_version_applied, mutex
@@ -149,7 +149,7 @@ impl Database {
     pub fn list_ensemble_members(&self, ensemble_id: &str) -> Result<Vec<EnsembleMember>> {
         let conn = self
             .conn
-            .lock()
+            .lock_read()
             .map_err(|e| anyhow!("Lock poisoned: {}", e))?;
         let mut stmt = conn.prepare(
             "SELECT ensemble_id, node_id, position, platform, model, prompt_override, timeout_minutes, infra_retry_limit, infra_crash_max_seconds, infra_backoff_seconds
@@ -173,7 +173,7 @@ impl Database {
         let ids = {
             let conn = self
                 .conn
-                .lock()
+                .lock_read()
                 .map_err(|e| anyhow!("Lock poisoned: {}", e))?;
             let mut stmt = conn.prepare("SELECT id FROM ensembles WHERE spec_id = ?1")?;
             let rows = stmt.query_map(params![spec_id], |row| row.get::<_, String>(0))?;
@@ -189,7 +189,7 @@ impl Database {
         let ids = {
             let conn = self
                 .conn
-                .lock()
+                .lock_read()
                 .map_err(|e| anyhow!("Lock poisoned: {}", e))?;
             let mut stmt = conn.prepare("SELECT id FROM ensembles WHERE graph_id = ?1")?;
             let rows = stmt.query_map(params![graph_id], |row| row.get::<_, String>(0))?;
@@ -206,7 +206,7 @@ impl Database {
         let ids: Vec<String> = {
             let conn = self
                 .conn
-                .lock()
+                .lock_read()
                 .map_err(|e| anyhow!("Lock poisoned: {}", e))?;
             let mut stmt = conn.prepare("SELECT id FROM ensembles")?;
             let rows = stmt.query_map([], |row| row.get::<_, String>(0))?;
@@ -224,7 +224,7 @@ impl Database {
         let ensemble_id: Option<String> = {
             let conn = self
                 .conn
-                .lock()
+                .lock_read()
                 .map_err(|e| anyhow!("Lock poisoned: {}", e))?;
             conn.query_row(
                 "SELECT ensemble_id FROM ensemble_members WHERE node_id = ?1",
@@ -244,7 +244,7 @@ impl Database {
         let ensemble_id: Option<String> = {
             let conn = self
                 .conn
-                .lock()
+                .lock_read()
                 .map_err(|e| anyhow!("Lock poisoned: {}", e))?;
             conn.query_row(
                 "SELECT id FROM ensembles WHERE join_node_id = ?1",
@@ -276,7 +276,7 @@ impl Database {
         let all = self.list_all_ensembles()?;
         let conn = self
             .conn
-            .lock()
+            .lock_read()
             .map_err(|e| anyhow!("Lock poisoned: {}", e))?;
         let mut out = Vec::new();
         for details in &all {
@@ -326,7 +326,7 @@ impl Database {
         let candidates = {
             let conn = self
                 .conn
-                .lock()
+                .lock_read()
                 .map_err(|e| anyhow!("Lock poisoned: {}", e))?;
             let mut stmt = conn.prepare(
                 "SELECT id, spec_id, graph_id, name, kind, config, position, created_at
@@ -346,7 +346,7 @@ impl Database {
         let candidates = {
             let conn = self
                 .conn
-                .lock()
+                .lock_read()
                 .map_err(|e| anyhow!("Lock poisoned: {}", e))?;
             let mut stmt = conn.prepare(
                 "SELECT id, spec_id, graph_id, name, kind, config, position, created_at
@@ -366,7 +366,7 @@ impl Database {
         let candidates = {
             let conn = self
                 .conn
-                .lock()
+                .lock_read()
                 .map_err(|e| anyhow!("Lock poisoned: {}", e))?;
             let mut stmt = conn.prepare(
                 "SELECT id, spec_id, graph_id, name, kind, config, position, created_at
