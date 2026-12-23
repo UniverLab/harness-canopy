@@ -29,6 +29,7 @@ use crate::domain::graphs::{
     resolve_router_axes, validate_router_axes_config, validate_structured_join_config,
     validate_value_router_route_coverage, GraphNodeKind, RouterDecider, RouterFanout,
 };
+use crate::domain::validation::{deliver_edge_error, deliver_verdict_edges};
 
 /// One validation failure: where in the document, and why.
 #[derive(Debug, Clone, Serialize)]
@@ -236,33 +237,25 @@ fn validate_graph_value_router_edges(document: &GraphExportDocument, problems: &
     }
 }
 
-/// A deliver node routes exactly one step onward — the document must wire
-/// each one to exactly one outgoing edge carrying a verdict (`error` edges
-/// never do, so they do not count). The same invariant the shared graph
-/// validator enforces on live graphs (see
-/// `domain::validation`'s deliver rule, surfaced through the import plan
-/// below) — reported here at the node's own path.
+/// A deliver node steps onward through at most one verdict edge (`error`
+/// edges never carry a verdict, so they do not count); none ends the run
+/// there. The rule is the shared one in `domain::validation`, the same the
+/// engine validator enforces on live graphs — reported here at the node's
+/// own path.
 fn validate_deliver_edges(document: &GraphExportDocument, problems: &mut Vec<Problem>) {
     for (index, node) in document.nodes.iter().enumerate() {
         if node.kind != GraphNodeKind::Deliver {
             continue;
         }
-        let count = document
-            .edges
-            .iter()
-            .filter(|edge| {
-                edge.from_node == node.name
-                    && edge.condition != crate::domain::graphs::GraphEdgeCondition::Error
-            })
-            .count();
-        if count != 1 {
-            problems.push(problem(
-                format!("nodes[{index}]"),
-                format!(
-                    "Deliver node '{}' must have exactly one outgoing edge, got {}.",
-                    node.name, count
-                ),
-            ));
+        let verdict_edges = deliver_verdict_edges(
+            document
+                .edges
+                .iter()
+                .filter(|edge| edge.from_node == node.name)
+                .map(|edge| &edge.condition),
+        );
+        if let Some(message) = deliver_edge_error(&node.name, verdict_edges) {
+            problems.push(problem(format!("nodes[{index}]"), message));
         }
     }
 }
@@ -1259,19 +1252,15 @@ mod tests {
     }
 
     #[test]
-    fn deliver_node_without_outgoing_edge_reports_node() {
+    fn deliver_node_without_outgoing_edge_is_valid() {
         let mut doc = valid_deliver_graph();
+        // Drop the `done` node: with no edge into it, it would be a second entry point.
+        doc["nodes"].as_array_mut().expect("nodes").pop();
         doc["edges"] = json!([
             {"from_node": "kick", "to_node": "herald", "condition": "always"},
         ]);
         let report = validate_document_value(&doc);
-        assert_eq!(report["ok"], false);
-        assert_eq!(first_path(&report), "nodes[1]");
-        let message = report["problems"][0]["message"].as_str().expect("message");
-        assert!(
-            message.contains("exactly one outgoing edge"),
-            "got: {message}"
-        );
+        assert_eq!(report["ok"], true, "got: {report}");
     }
 
     #[test]
@@ -1287,7 +1276,7 @@ mod tests {
         assert_eq!(first_path(&report), "nodes[1]");
         let message = report["problems"][0]["message"].as_str().expect("message");
         assert!(
-            message.contains("exactly one outgoing edge"),
+            message.contains("at most one outgoing edge"),
             "got: {message}"
         );
     }

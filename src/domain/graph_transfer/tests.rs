@@ -268,6 +268,7 @@ fn import_kind_fixture(kind: Option<&str>) -> GraphImportPlan {
     build_import_plan(&doc, "new-graph").unwrap()
 }
 
+mod deliver_edge_tests;
 mod part01_tests;
 mod part02_tests;
 mod part03_tests;

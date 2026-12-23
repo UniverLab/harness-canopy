@@ -27,7 +27,8 @@ Graph
     the node form of a `send_to_session` background agent. Config is
     exactly one of `target_session_name`/`target_session_id` plus a
     non-empty `prompt_template` (router decision markers); no platform,
-    model or crew, no quota, and exactly one outgoing edge.
+    model or crew, no quota, and at most one outgoing edge; none ends the
+    run there.
   - `router` — classifies and routes by token matching with fallback.
     With `"decision": true` in its config, a router instead asks the
     platform's decision model (a fast typed-choice classifier such as

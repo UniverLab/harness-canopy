@@ -600,6 +600,7 @@ fn ensure_all_nodes_reachable(
 #[path = "validation_coverage.rs"]
 mod coverage;
 use coverage::collect_outgoing_coverage;
+pub use coverage::{deliver_edge_error, deliver_verdict_edges};
 
 #[path = "validation_rights.rs"]
 mod rights;
