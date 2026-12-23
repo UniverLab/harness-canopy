@@ -85,6 +85,16 @@ runs: markers expand to single-quoted words, so such a placement would
 let the shell expand `$(...)` and backticks coming from the value
 itself.
 
+A quoted marker is also refused when the command hands it to a construct that
+reads the value again as shell text: `sh -c` (also `bash -lc` and the other
+shells' `-c` flag), `eval`, `ssh`, or a shell fed by a pipe
+(`printf %s {{spec_name}} | sh`). Such a command is refused at save and at run,
+with the message `marker {{spec_name}} is handed to ...` and the matching
+`CANOPY_*` variable to read as data instead, for example
+`echo "$CANOPY_SPEC_NAME"`. Other interpreters given a value as program text
+(`python -c`, `node -e`, `awk`) are outside this protection: write the value as
+data and read it from its `CANOPY_*` variable inside the program.
+
 Any other `{{…}}` marker fails the check node before the command runs: the
 run records `unknown marker {{x}} in check command` and nothing reaches
 the shell. `graph_control` `preflight` reports the same defect as an error before

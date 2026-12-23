@@ -366,7 +366,8 @@ one `## <owner_name>` section per note — and exports its path as `CANOPY_SPEC_
 check like `grep -q '^## Designer' "$CANOPY_SPEC_NOTES_FILE"` needs no `canopy` binary inside a check
 command. Prefer the `CANOPY_*` environment variables; markers expand to single-quoted words, so
 write each marker bare as its own word or read `"$CANOPY_*"` instead — double quotes, backticks,
-single-quoted text and `<<` heredocs are refused at save and at run.
+single-quoted text, `<<` heredocs, and a shell fed a marker's value as program text (`sh -c`, `eval`,
+`ssh`, a pipe into `sh`) are refused at save and at run.
 
 
 ## Parallel Router/Join blocks

@@ -49,11 +49,11 @@ fn single_quoted_text_marker_is_refused() {
 fn nested_shell_single_quoted_marker_is_refused() {
     assert_eq!(
         quoted_marker_error("sh -c 'echo {{spec_name}}'"),
-        Some(expected_message(
-            "spec_name",
-            "single quotes",
-            Some("CANOPY_SPEC_NAME")
-        ))
+        Some(
+            "marker {{spec_name}} is handed to `sh -c`, which runs the value as shell text; \
+             read $CANOPY_SPEC_NAME as data instead"
+                .to_string()
+        )
     );
 }
 

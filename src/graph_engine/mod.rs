@@ -29,6 +29,7 @@ mod approval;
 mod check;
 mod check_command;
 mod check_quote;
+mod check_reinterpret;
 mod check_render;
 mod cold_start;
 mod commit_guard;
