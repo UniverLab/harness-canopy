@@ -185,11 +185,12 @@ impl TaskTriggerHandler {
         project_hash: Option<&str>,
         scope: &str,
         depth: usize,
+        include_inactive: bool,
     ) -> Result<ContextKnowledge, String> {
         if let Some(ph) = project_hash {
-            self.fetch_project_context_knowledge(ph, scope, depth)
+            self.fetch_project_context_knowledge(ph, scope, depth, include_inactive)
         } else {
-            self.fetch_generic_context_knowledge(scope)
+            self.fetch_generic_context_knowledge(scope, include_inactive)
         }
     }
 
@@ -201,6 +202,7 @@ impl TaskTriggerHandler {
         project_hash: &str,
         scope: &str,
         depth: usize,
+        include_inactive: bool,
     ) -> Result<ContextKnowledge, String> {
         const TOTAL_CAP: usize = 60;
         let root_limit = if scope == "full" { 50 } else { 20 };
@@ -223,6 +225,7 @@ impl TaskTriggerHandler {
                 tp.via_relation.as_deref(),
                 limit,
                 TOTAL_CAP,
+                include_inactive,
             )? {
                 break;
             }
@@ -251,11 +254,12 @@ impl TaskTriggerHandler {
     pub(crate) fn fetch_generic_context_knowledge(
         &self,
         scope: &str,
+        include_inactive: bool,
     ) -> Result<ContextKnowledge, String> {
         let knowledge_limit = if scope == "full" { 20 } else { 5 };
         let generic = self
             .db
-            .list_intelligence_nodes(None, knowledge_limit)
+            .list_intelligence_nodes_with(None, knowledge_limit, include_inactive)
             .map_err(|e| e.to_string())?;
         Ok(ContextKnowledge {
             generic,
@@ -276,9 +280,10 @@ impl TaskTriggerHandler {
         via_relation: Option<&str>,
         limit: usize,
         total_cap: usize,
+        include_inactive: bool,
     ) -> Result<bool, String> {
         let rows = db
-            .list_project_knowledge(via_hash, None, limit)
+            .list_project_knowledge_with(via_hash, None, limit, include_inactive)
             .map_err(|e| e.to_string())?;
         for row in rows {
             if tagged.len() >= total_cap {
@@ -316,6 +321,7 @@ pub(crate) fn inject_project_context(
     )],
     traversal: &serde_json::Value,
     dependents: &[crate::db::intelligence::IntelligenceProjectDependencyRecord],
+    replacements: &std::collections::HashMap<String, String>,
 ) {
     if let Some(ph) = project_hash {
         if let Some(obj) = out.as_object_mut() {
@@ -333,7 +339,7 @@ pub(crate) fn inject_project_context(
                     Some("contains") => serde_json::json!("inherited:contains"),
                     Some(other) => serde_json::json!(other),
                 };
-                serde_json::json!({
+                let mut row = serde_json::json!({
                     "id": n.id,
                     "kind": n.kind,
                     "title": n.title,
@@ -341,7 +347,9 @@ pub(crate) fn inject_project_context(
                     "project_hash": n.project_hash,
                     "via_project": via_project,
                     "via_relation": via_relation,
-                })
+                });
+                crate::daemon::handler_intel::mark_inactive(&mut row, n, replacements);
+                row
             })
             .collect();
         if let Some(obj) = out.as_object_mut() {

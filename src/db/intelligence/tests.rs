@@ -22,5 +22,6 @@ fn sample_node_input(id: &str) -> IntelligenceNodeInput {
     }
 }
 
+mod lifecycle_tests;
 mod part01_tests;
 mod part02_tests;

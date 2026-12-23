@@ -57,10 +57,21 @@ impl TaskTriggerHandler {
             .collect();
 
         let knowledge = self
-            .fetch_context_knowledge(effective_project_hash.as_deref(), &scope, depth)
+            .fetch_context_knowledge(
+                effective_project_hash.as_deref(),
+                &scope,
+                depth,
+                params.include_inactive,
+            )
             .map_err(|e| McpError::internal_error(e, None))?;
         let (knowledge, project_knowledge, traversal) =
             (knowledge.generic, knowledge.project, knowledge.traversal);
+        let replacements = replacement_map(
+            &self.db,
+            knowledge
+                .iter()
+                .chain(project_knowledge.iter().map(|(node, _, _)| node)),
+        );
 
         // Bitácora: recent activity for the resolved project (or across all
         // workdirs when no project resolved), readable without the TUI.
@@ -128,7 +139,7 @@ impl TaskTriggerHandler {
                 knowledge.len(),
             ),
             "sessions": sessions.iter().map(intelligence_node_json).collect::<Vec<_>>(),
-            "knowledge": knowledge.iter().map(intelligence_node_json).collect::<Vec<_>>(),
+            "knowledge": nodes_json(&knowledge, &replacements),
             "activity": activity_entries.iter().map(activity_log_entry_json).collect::<Vec<_>>(),
             "cross_project_dependencies": cross_project_dependencies,
         });
@@ -140,6 +151,7 @@ impl TaskTriggerHandler {
             &related_projects,
             &traversal,
             &dependents,
+            &replacements,
         );
         if let Some(warnings) =
             missing_project_warnings(&self.db, effective_project_hash.as_deref())
@@ -344,19 +356,22 @@ impl TaskTriggerHandler {
                 .collect();
             let search_result = self
                 .db
-                .search_intelligence_nodes_scoped(
+                .search_intelligence_nodes_scoped_with(
                     &params.query,
                     params.kind.as_deref(),
                     limit,
                     &hashes,
+                    params.include_inactive,
                 )
                 .map_err(|e| McpError::internal_error(e.to_string(), None))?;
+            let replacements = replacement_map(&self.db, &search_result.results);
 
             let results: Vec<serde_json::Value> = search_result
                 .results
                 .iter()
                 .map(|node| {
                     let mut value = intelligence_node_json(node);
+                    mark_inactive(&mut value, node, &replacements);
                     let via_relation = node
                         .project_hash
                         .as_deref()
@@ -393,8 +408,14 @@ impl TaskTriggerHandler {
 
         let search_result = self
             .db
-            .search_intelligence_nodes(&params.query, params.kind.as_deref(), limit)
+            .search_intelligence_nodes_with(
+                &params.query,
+                params.kind.as_deref(),
+                limit,
+                params.include_inactive,
+            )
             .map_err(|e| McpError::internal_error(e.to_string(), None))?;
+        let replacements = replacement_map(&self.db, &search_result.results);
 
         let out = serde_json::json!({
             "query": params.query,
@@ -402,7 +423,7 @@ impl TaskTriggerHandler {
             "count": search_result.results.len(),
             "examined_count": search_result.examined_count,
             "projects_reached": 1,
-            "results": search_result.results.iter().map(intelligence_node_json).collect::<Vec<_>>(),
+            "results": nodes_json(&search_result.results, &replacements),
         });
 
         Ok(CallToolResult::success(vec![ContentBlock::text(
@@ -426,7 +447,11 @@ impl TaskTriggerHandler {
             }
             Err(e) => return Ok(error_result(&e.to_string())),
         };
-        let graph = match self.db.walk_intelligence_graph(&effective_id, depth) {
+        let graph = match self.db.walk_intelligence_graph_with(
+            &effective_id,
+            depth,
+            params.include_inactive,
+        ) {
             Ok(Some(g)) => g,
             Ok(None) => {
                 return Ok(error_result(&format!(
@@ -447,19 +472,30 @@ impl TaskTriggerHandler {
                 intelligence_node_json(node)
             }
         };
+        let replacements = replacement_map(&self.db, &graph.nodes);
         let nodes: Vec<serde_json::Value> = graph
             .nodes
             .iter()
             .filter(|n| n.id != graph.root.id)
-            .map(project_node)
+            .map(|n| {
+                let mut value = project_node(n);
+                mark_inactive(&mut value, n, &replacements);
+                value
+            })
             .collect();
         let edges: Vec<serde_json::Value> =
             graph.edges.iter().map(intelligence_edge_json).collect();
         let node_count = nodes.len();
         let edge_count = edges.len();
 
+        // The root is always returned, even when it is archived or
+        // superseded: mark it like any other included inactive node so a
+        // caller can see its state and replacement.
+        let mut root_value = project_node(&graph.root);
+        mark_inactive(&mut root_value, &graph.root, &replacements);
+
         let mut out = serde_json::json!({
-            "root": project_node(&graph.root),
+            "root": root_value,
             "nodes": nodes,
             "edges": edges,
             "node_count": node_count,
@@ -589,6 +625,58 @@ impl TaskTriggerHandler {
             .unwrap_or_default(),
         )]))
     }
+}
+
+/// Replacement pointers for the superseded nodes among `nodes`: node id to
+/// the id of the node that replaces it. Feeds [`mark_inactive`].
+pub(crate) fn replacement_map<'a>(
+    db: &crate::db::Database,
+    nodes: impl IntoIterator<Item = &'a crate::db::intelligence::IntelligenceNodeRecord>,
+) -> std::collections::HashMap<String, String> {
+    nodes
+        .into_iter()
+        .filter(|node| node.lifecycle == "superseded")
+        .filter_map(|node| {
+            db.intelligence_superseded_by(&node.id)
+                .ok()
+                .flatten()
+                .map(|target| (node.id.clone(), target))
+        })
+        .collect()
+}
+
+/// Adds `lifecycle` to an inactive node's JSON, plus `superseded_by` when
+/// the replacement is known. Active nodes are left as they are, so default
+/// output does not change.
+pub(crate) fn mark_inactive(
+    value: &mut serde_json::Value,
+    node: &crate::db::intelligence::IntelligenceNodeRecord,
+    replacements: &std::collections::HashMap<String, String>,
+) {
+    if node.lifecycle == "active" {
+        return;
+    }
+    if let Some(obj) = value.as_object_mut() {
+        obj.insert("lifecycle".to_string(), serde_json::json!(node.lifecycle));
+        if let Some(target) = replacements.get(&node.id) {
+            obj.insert("superseded_by".to_string(), serde_json::json!(target));
+        }
+    }
+}
+
+/// JSON rows for `nodes`, each marked by [`mark_inactive`].
+pub(crate) fn nodes_json(
+    nodes: &[crate::db::intelligence::IntelligenceNodeRecord],
+    replacements: &std::collections::HashMap<String, String>,
+) -> Vec<serde_json::Value> {
+    nodes
+        .iter()
+        .map(|node| {
+            let mut value = intelligence_node_json(node);
+            mark_inactive(&mut value, node, replacements);
+            value
+        })
+        .collect()
 }
 
 pub(crate) fn intelligence_node_json(

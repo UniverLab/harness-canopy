@@ -84,6 +84,7 @@ mod tests {
             id: "n1".to_string(),
             kind: "fact".to_string(),
             status: "noted".to_string(),
+            lifecycle: "active".to_string(),
             title: "A long entry".to_string(),
             body,
             metadata: None,

@@ -257,6 +257,7 @@ impl Database {
             id: format!("activity:{}", entry.id),
             kind: "activity".to_string(),
             status: "noted".to_string(),
+            lifecycle: "active".to_string(),
             title,
             body: entry.message.clone(),
             metadata: entry.payload.clone(),

@@ -56,6 +56,7 @@ async fn intelligence_delete_node_with_prefix() {
         "intelligence_admin",
         "walk",
         params_id(IntelligenceGraphWalkParams {
+            include_inactive: false,
             node_id: full_id.to_string(),
             depth: Some(1),
             compact: None,
@@ -375,6 +376,7 @@ async fn intelligence_graph_walk_compact_omits_bodies() {
         "intelligence_admin",
         "walk",
         params_id(IntelligenceGraphWalkParams {
+            include_inactive: false,
             node_id: "cb28-c".to_string(),
             depth: Some(2),
             compact: None,
@@ -435,6 +437,7 @@ async fn intelligence_graph_walk_root_appears_once() {
         "intelligence_admin",
         "walk",
         params_id(IntelligenceGraphWalkParams {
+            include_inactive: false,
             node_id: "cb28-r2".to_string(),
             depth: Some(1),
             compact: None,
@@ -478,6 +481,7 @@ async fn intelligence_graph_walk_compact_false_returns_bodies() {
         "intelligence_admin",
         "walk",
         params_id(IntelligenceGraphWalkParams {
+            include_inactive: false,
             node_id: "cb28-f1".to_string(),
             depth: Some(1),
             compact: Some(false),

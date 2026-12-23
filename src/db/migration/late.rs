@@ -56,6 +56,8 @@ impl Database {
             )
             .map_err(|e| anyhow::anyhow!("Migration failed: {e}"))?;
         }
+        // Lifecycle sits beside status: the same call site brings both columns up.
+        Self::migrate_intelligence_nodes_lifecycle_column(conn)?;
         Ok(())
     }
 

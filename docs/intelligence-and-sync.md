@@ -32,6 +32,18 @@ Canopy persists what agents learn, scoped to projects.
 - **Graph walk** — `intelligence_admin` `walk` traverses from any node up
   to a configurable depth, returning connected facts, patterns and
   cross-references.
+- **Lifecycle** — every node is `active`, `archived` or `superseded`.
+  Nothing is deleted by these states: an archived or superseded node stays
+  in the store. Reads hide the inactive ones by default: `intelligence_search`,
+  `intelligence_get_context`, `intelligence_admin` `walk` and the project
+  knowledge lists. Pass `include_inactive: true` to see them. An included
+  inactive node carries its `lifecycle` and, when superseded, `superseded_by`
+  (the id of its replacement). `intelligence_admin` actions: `archive`
+  (`node_id`), `supersede` (`node_id`, `replacement_id`: the replacement must
+  be in the same project, and a supersede that would close a replacement
+  cycle or name the node itself is refused) and `restore` (`node_id`, back
+  to `active`). Restoring keeps the earlier `superseded_by` history. Status
+  (`noted`, `verified`, and so on) is separate from lifecycle.
 - **Project relationships** — `intelligence_admin` `link_projects` links projects
   with typed relations (`depends_on`, `complements`, `extends`, `publishes`;
   `relates_to` accepted as legacy; `contains` is derived from registry paths

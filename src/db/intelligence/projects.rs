@@ -59,14 +59,14 @@ impl Database {
             .map_err(|e| anyhow!("Lock poisoned: {}", e))?;
 
         let sql = if query.is_some() {
-            "SELECT id, kind, status, title, body, metadata, project_hash, session_id, created_at, updated_at
+            "SELECT id, kind, status, title, body, metadata, project_hash, session_id, created_at, updated_at, lifecycle
              FROM intelligence_nodes
              WHERE kind = 'project'
                AND (instr(lower(title), ?1) > 0 OR instr(lower(body), ?1) > 0 OR instr(lower(coalesce(metadata, '')), ?1) > 0)
              ORDER BY updated_at DESC
              LIMIT ?2"
         } else {
-            "SELECT id, kind, status, title, body, metadata, project_hash, session_id, created_at, updated_at
+            "SELECT id, kind, status, title, body, metadata, project_hash, session_id, created_at, updated_at, lifecycle
              FROM intelligence_nodes
              WHERE kind = 'project'
              ORDER BY updated_at DESC
@@ -169,7 +169,7 @@ impl Database {
             .lock_read()
             .map_err(|e| anyhow!("Lock poisoned: {}", e))?;
         let mut stmt = conn.prepare(
-            "SELECT id, kind, status, title, body, metadata, project_hash, session_id, created_at, updated_at
+            "SELECT id, kind, status, title, body, metadata, project_hash, session_id, created_at, updated_at, lifecycle
              FROM intelligence_nodes
              WHERE kind = 'project'
                AND (project_hash = ?1 OR id = ?1)
@@ -210,32 +210,44 @@ impl Database {
         Ok(count.max(0) as usize)
     }
 
-    /// Get facts and patterns linked to a specific project.
+    /// Get facts and patterns linked to a specific project, visible (active) only.
     pub fn list_project_knowledge(
         &self,
         project_hash: &str,
         kind: Option<&str>,
         limit: usize,
     ) -> Result<Vec<IntelligenceNodeRecord>> {
+        self.list_project_knowledge_with(project_hash, kind, limit, false)
+    }
+
+    /// Facts and patterns of a project; `include_inactive` also returns archived and superseded nodes.
+    pub fn list_project_knowledge_with(
+        &self,
+        project_hash: &str,
+        kind: Option<&str>,
+        limit: usize,
+        include_inactive: bool,
+    ) -> Result<Vec<IntelligenceNodeRecord>> {
         let conn = self
             .conn
             .lock_read()
             .map_err(|e| anyhow!("Lock poisoned: {}", e))?;
 
+        let visible = lifecycle_filter_sql(include_inactive);
         let sql = match kind {
-            Some(_k) => "SELECT id, kind, status, title, body, metadata, project_hash, session_id, created_at, updated_at
+            Some(_k) => format!("SELECT id, kind, status, title, body, metadata, project_hash, session_id, created_at, updated_at, lifecycle
                         FROM intelligence_nodes
-                        WHERE project_hash = ?1 AND kind = ?2
+                        WHERE project_hash = ?1 AND kind = ?2 AND {visible}
                         ORDER BY updated_at DESC
-                        LIMIT ?3",
-            None => "SELECT id, kind, status, title, body, metadata, project_hash, session_id, created_at, updated_at
+                        LIMIT ?3"),
+            None => format!("SELECT id, kind, status, title, body, metadata, project_hash, session_id, created_at, updated_at, lifecycle
                      FROM intelligence_nodes
-                     WHERE project_hash = ?1 AND kind IN ('fact', 'pattern')
+                     WHERE project_hash = ?1 AND kind IN ('fact', 'pattern') AND {visible}
                      ORDER BY updated_at DESC
-                     LIMIT ?2",
+                     LIMIT ?2"),
         };
 
-        let mut stmt = conn.prepare(sql)?;
+        let mut stmt = conn.prepare(&sql)?;
         let rows = match kind {
             Some(_) => stmt.query_map(
                 rusqlite::params![project_hash, kind.unwrap(), limit as i64],
@@ -286,7 +298,7 @@ impl Database {
             .map_err(|e| anyhow!("Lock poisoned: {}", e))?;
         let mut stmt = conn.prepare(
             "SELECT
-                 n.id, n.kind, n.status, n.title, n.body, n.metadata, n.project_hash, n.session_id, n.created_at, n.updated_at,
+                 n.id, n.kind, n.status, n.title, n.body, n.metadata, n.project_hash, n.session_id, n.created_at, n.updated_at, n.lifecycle,
                  e.id, e.from_node_id, e.to_node_id, e.relation, e.weight, e.created_at
              FROM intelligence_edges e
              JOIN intelligence_nodes n ON (
@@ -302,8 +314,8 @@ impl Database {
             rusqlite::params![project_node.id, limit as i64],
             move |row| -> rusqlite::Result<_> {
                 let node = Self::read_intelligence_node(row)?;
-                let raw_from: String = row.get(11)?;
-                let raw_to: String = row.get(12)?;
+                let raw_from: String = row.get(12)?;
+                let raw_to: String = row.get(13)?;
                 // Reorient so from_node_id is always the queried project.
                 let (oriented_from, oriented_to) = if raw_from == project_id {
                     (raw_from, raw_to)
@@ -311,12 +323,12 @@ impl Database {
                     (raw_to, raw_from)
                 };
                 let edge = IntelligenceEdgeRecord {
-                    id: row.get(10)?,
+                    id: row.get(11)?,
                     from_node_id: oriented_from,
                     to_node_id: oriented_to,
-                    relation: row.get(13)?,
-                    weight: row.get(14)?,
-                    created_at: row.get(15)?,
+                    relation: row.get(14)?,
+                    weight: row.get(15)?,
+                    created_at: row.get(16)?,
                 };
                 Ok((node, edge))
             },

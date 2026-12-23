@@ -1,10 +1,24 @@
 use super::*;
 
 impl Database {
+    /// Graph walk that hides archived and superseded neighbours (test
+    /// convenience; the daemon calls [`Database::walk_intelligence_graph_with`]).
+    /// The root is always returned: the caller named it by id.
+    #[cfg(test)]
     pub fn walk_intelligence_graph(
         &self,
         node_id: &str,
         depth: usize,
+    ) -> Result<Option<IntelligenceGraphWalk>> {
+        self.walk_intelligence_graph_with(node_id, depth, false)
+    }
+
+    /// Graph walk; `include_inactive` also walks through archived and superseded nodes.
+    pub fn walk_intelligence_graph_with(
+        &self,
+        node_id: &str,
+        depth: usize,
+        include_inactive: bool,
     ) -> Result<Option<IntelligenceGraphWalk>> {
         let Some(root) = self.get_intelligence_node(node_id)? else {
             return Ok(None);
@@ -30,6 +44,7 @@ impl Database {
                     &mut collected_nodes,
                     &mut visited_nodes,
                     &mut next_frontier,
+                    include_inactive,
                 )?;
             }
             frontier = next_frontier;
@@ -51,27 +66,48 @@ impl Database {
         collected_nodes: &mut HashMap<String, IntelligenceNodeRecord>,
         visited_nodes: &mut HashSet<String>,
         next_frontier: &mut VecDeque<String>,
+        include_inactive: bool,
     ) -> Result<()> {
         for edge in self.list_recent_intelligence_edges(current)? {
+            // An edge is collected only when both endpoints are visible, so a
+            // hidden (archived or superseded) node never leaks in through one.
+            let Some(from) =
+                self.visible_intelligence_node(&edge.from_node_id, include_inactive)?
+            else {
+                continue;
+            };
+            let Some(to) = self.visible_intelligence_node(&edge.to_node_id, include_inactive)?
+            else {
+                continue;
+            };
             if collected_edges
                 .iter()
                 .all(|existing| existing.id != edge.id)
             {
-                collected_edges.push(edge.clone());
+                collected_edges.push(edge);
             }
 
-            for neighbor in [edge.from_node_id.clone(), edge.to_node_id] {
-                if !visited_nodes.insert(neighbor.clone()) {
+            for node in [from, to] {
+                if !visited_nodes.insert(node.id.clone()) {
                     continue;
                 }
-                let Some(node) = self.get_intelligence_node(&neighbor)? else {
-                    continue;
-                };
-                collected_nodes.insert(neighbor.clone(), node);
-                next_frontier.push_back(neighbor);
+                next_frontier.push_back(node.id.clone());
+                collected_nodes.insert(node.id.clone(), node);
             }
         }
         Ok(())
+    }
+
+    /// The node `id` when it is visible to a read: always when
+    /// `include_inactive`, otherwise only while its lifecycle is `active`.
+    pub(super) fn visible_intelligence_node(
+        &self,
+        id: &str,
+        include_inactive: bool,
+    ) -> Result<Option<IntelligenceNodeRecord>> {
+        Ok(self
+            .get_intelligence_node(id)?
+            .filter(|node| include_inactive || node.lifecycle == LIFECYCLE_ACTIVE))
     }
 
     pub fn list_cross_project_dependencies(

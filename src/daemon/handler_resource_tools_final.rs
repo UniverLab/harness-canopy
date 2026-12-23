@@ -60,7 +60,7 @@ pub(crate) static INTELLIGENCE_ADMIN: ToolSpec = ToolSpec {
         ActionSpec {
             name: "walk",
             required: &["node_id"],
-            optional: &["depth", "compact"],
+            optional: &["depth", "compact", "include_inactive"],
         },
         ActionSpec {
             name: "list_projects",
@@ -71,6 +71,21 @@ pub(crate) static INTELLIGENCE_ADMIN: ToolSpec = ToolSpec {
             name: "link_projects",
             required: &["from_project_hash", "to_project_hash"],
             optional: &["relation", "weight"],
+        },
+        ActionSpec {
+            name: "archive",
+            required: &["node_id"],
+            optional: &[],
+        },
+        ActionSpec {
+            name: "supersede",
+            required: &["node_id", "replacement_id"],
+            optional: &[],
+        },
+        ActionSpec {
+            name: "restore",
+            required: &["node_id"],
+            optional: &[],
         },
     ],
 };
@@ -208,6 +223,9 @@ resource_action_object!(
         ("walk", IntelligenceGraphWalkParams),
         ("list_projects", IntelligenceListProjectsParams),
         ("link_projects", IntelligenceLinkProjectsParams),
+        ("archive", IntelligenceArchiveNodeParams),
+        ("supersede", IntelligenceSupersedeNodeParams),
+        ("restore", IntelligenceRestoreNodeParams),
     ]
 );
 
@@ -288,9 +306,12 @@ impl TaskTriggerHandler {
         Actions (required params; optional params): \
         `delete_node` (required: node_id; optional: project_hash) — delete an intelligence node and every relation touching it, in one transaction (hard delete); errors if the node does not exist. \
         `delete_relation` (required: edge_id; optional: project_hash) — delete a single relation by ID, leaving both endpoint nodes intact; errors if it does not exist. \
-        `walk` (required: node_id; optional: depth, compact) — walk the project-context graph from a node up to depth; compact mode (default) omits bodies, and the root is returned in `root` only. \
+        `walk` (required: node_id; optional: depth, compact, include_inactive) — walk the project-context graph from a node up to depth; compact mode (default) omits bodies, and the root is returned in `root` only; archived and superseded neighbours are hidden unless include_inactive. \
         `list_projects` (required: none; optional: query, limit) — list all indexed projects for the project picker. \
-        `link_projects` (required: from_project_hash, to_project_hash; optional: relation, weight) — create a typed relationship between two indexed projects."
+        `link_projects` (required: from_project_hash, to_project_hash; optional: relation, weight) — create a typed relationship between two indexed projects. \
+        `archive` (required: node_id) — take a node out of default reads (lifecycle archived); nothing is deleted. \
+        `supersede` (required: node_id, replacement_id) — mark node_id replaced by replacement_id (same project, no cycle; lifecycle superseded, with a superseded_by edge); nothing is deleted. \
+        `restore` (required: node_id) — return an archived or superseded node to active."
     )]
     pub(crate) async fn intelligence_admin(
         &self,
@@ -326,6 +347,18 @@ impl TaskTriggerHandler {
             }
             "link_projects" => {
                 self.intelligence_admin_link_projects_impl(action_params(&params, spec)?)
+                    .await
+            }
+            "archive" => {
+                self.intelligence_admin_archive_impl(action_params(&params, spec)?)
+                    .await
+            }
+            "supersede" => {
+                self.intelligence_admin_supersede_impl(action_params(&params, spec)?)
+                    .await
+            }
+            "restore" => {
+                self.intelligence_admin_restore_impl(action_params(&params, spec)?)
                     .await
             }
             _ => unreachable!("validated action"),

@@ -7,6 +7,7 @@ mod approval_kinds_schema;
 mod ensemble_kind_schema;
 mod ideas_schema;
 mod late;
+mod lifecycle_schema;
 mod mutex_schema;
 mod pause_kinds_schema;
 mod project_health_schema;

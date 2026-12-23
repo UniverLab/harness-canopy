@@ -1330,6 +1330,7 @@ fn append_traversed_project_knowledge_reports_cap_full() {
         None,
         20,
         0,
+        false,
     )
     .unwrap();
     assert!(!done, "total cap of zero stops traversal");
@@ -1362,6 +1363,7 @@ fn append_traversed_project_knowledge_appends_within_cap() {
         None,
         20,
         60,
+        false,
     )
     .unwrap();
     assert!(more, "room remains under the total cap");
