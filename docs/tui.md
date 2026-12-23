@@ -516,7 +516,10 @@ active first — a project's last activity is the newest of its registration,
 its indexing, its knowledge entries and its project history, so the projects
 you are actually working on stay at the top instead of being buried under old
 ones. Each row's first meta line shows how long ago that was, before the
-project hash.
+project hash. A project whose directory no longer exists shows a `[missing]`
+badge after its name in the list and the project views until the directory
+is back — run `project` `check_health` (or `canopy project check-health`)
+to re-check, and `project` `remap` to point it at its new path.
 
 Typing a plain letter filters the list the way a file browser does: the filter
 matches project names case-insensitively, the list keeps its recency order, and
