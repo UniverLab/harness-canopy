@@ -1,5 +1,6 @@
 //! Intelligence maintenance pipeline: plan, adversarial review, dry-run,
-//! atomic execution. Every run leaves one immutable row in the run log.
+//! atomic execution. Every run leaves one row in the run log; a rollback
+//! later moves an applied row to `rolled_back`.
 //!
 //! A rejected plan writes its rejection row and returns before any node or
 //! edge changes. The planner and the reviewer run on the internal models
@@ -170,6 +171,7 @@ fn new_run(project_hash: &str, reason: &str, planner_out: &str) -> MaintenanceRu
         diff_json: "[]".to_string(),
         pre_image_json: "[]".to_string(),
         created_at: Utc::now().timestamp(),
+        rolled_back_at: None,
     }
 }
 

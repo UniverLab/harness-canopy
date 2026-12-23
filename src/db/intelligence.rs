@@ -11,6 +11,7 @@ use crate::db::Database;
 mod containment;
 mod lifecycle;
 pub mod maintenance;
+pub mod maintenance_rollback;
 mod node_crud;
 mod projects;
 mod relation_targets;

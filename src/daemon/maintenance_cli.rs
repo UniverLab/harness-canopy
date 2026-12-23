@@ -1,5 +1,5 @@
-//! CLI handlers for `canopy intelligence maintain` and
-//! `canopy intelligence maintenance-log`.
+//! CLI handlers for `canopy intelligence maintain`,
+//! `canopy intelligence maintenance-log` and `canopy intelligence rollback`.
 //!
 //! Both read and write the local database directly, like `canopy gardener`,
 //! and never require the daemon. A manual `maintain` always runs, regardless
@@ -32,12 +32,19 @@ pub(crate) enum IntelligenceAction {
         #[arg(long)]
         project: String,
     },
+    /// Undo one applied maintenance run completely. Refused when a later
+    /// applied run of the same project touched the same nodes or edges.
+    Rollback {
+        /// Id of the maintenance run to roll back.
+        run_id: String,
+    },
 }
 
 pub(crate) async fn handle_intelligence_action(action: IntelligenceAction) -> Result<()> {
     match action {
         IntelligenceAction::Maintain { project } => handle_maintain(&project).await,
         IntelligenceAction::MaintenanceLog { project } => handle_maintenance_log(&project),
+        IntelligenceAction::Rollback { run_id } => handle_rollback(&run_id),
     }
 }
 
@@ -72,14 +79,27 @@ fn handle_maintenance_log(project: &str) -> Result<()> {
     Ok(())
 }
 
+fn handle_rollback(run_id: &str) -> Result<()> {
+    let data_dir = crate::ensure_data_dir()?;
+    let db = Database::new_safe(&database_path(&data_dir), &data_dir)?;
+    db.maintenance_rollback(run_id, chrono::Utc::now().timestamp())?;
+    println!("rolled back maintenance run {run_id}");
+    Ok(())
+}
+
 fn format_run_line(run: &MaintenanceRunRecord) -> String {
     let changes: Vec<String> = serde_json::from_str(&run.diff_json).unwrap_or_default();
+    let rolled_back = run
+        .rolled_back_at
+        .map(|at| format!(" rolled back at {at}"))
+        .unwrap_or_default();
     format!(
-        "{} [{}] ({}) {} change(s): {}",
+        "{} [{}] ({}) {} change(s): {}{}",
         run.id,
         run.status,
         run.created_at,
         changes.len(),
-        run.trigger_reason
+        run.trigger_reason,
+        rolled_back
     )
 }

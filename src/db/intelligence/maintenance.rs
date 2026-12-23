@@ -1,11 +1,12 @@
 //! Maintenance runs: read-only dry-run of a plan, atomic execution, and the
-//! immutable run log.
+//! run log.
 //!
 //! Execution captures the pre-image first — lifecycles of every touched node,
 //! ids of nodes it will create, and every edge it will insert — then applies
 //! every operation and inserts the `applied` run row in ONE transaction.
 //! A rejected run writes only its audit row and never touches a node or an
-//! edge. Nothing here deletes a row.
+//! edge. A rollback (see `maintenance_rollback`) is the only write that edits
+//! a run row, moving it to `rolled_back`. Nothing here deletes a row.
 
 use anyhow::bail;
 use rusqlite::{params, Connection};
@@ -22,6 +23,12 @@ pub const RUN_APPLIED: &str = "applied";
 pub const RUN_REJECTED_REVIEW: &str = "rejected_review";
 /// Run status: the dry-run found a violation; nothing was written.
 pub const RUN_REJECTED_DRY_RUN: &str = "rejected_dry_run";
+/// Run status: an applied run whose effects were undone by a rollback.
+pub const RUN_ROLLED_BACK: &str = "rolled_back";
+
+/// Columns read by [`read_run`], in its order.
+pub(super) const RUN_COLUMNS: &str = "id, project_hash, trigger_reason, status, plan_json, verdict,
+                    review_notes, diff_json, pre_image_json, created_at, rolled_back_at";
 
 /// One row of `intelligence_maintenance_runs`.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
@@ -36,6 +43,8 @@ pub struct MaintenanceRunRecord {
     pub diff_json: String,
     pub pre_image_json: String,
     pub created_at: i64,
+    /// Time of the rollback, `None` unless the run was rolled back.
+    pub rolled_back_at: Option<i64>,
 }
 
 /// A node's lifecycle before the run touched it.
@@ -48,6 +57,10 @@ pub struct PreImage {
 /// An edge the run inserted.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub struct AddedEdge {
+    /// Row id of the inserted edge; `0` for runs recorded before ids were
+    /// kept, which roll back by their (from, to, relation) key.
+    #[serde(default)]
+    pub id: i64,
     pub from: String,
     pub to: String,
     pub relation: String,
@@ -130,6 +143,7 @@ fn insert_edge_on(
         params![from, to, relation, now],
     )?;
     pre.added_edges.push(AddedEdge {
+        id: conn.last_insert_rowid(),
         from: from.to_string(),
         to: to.to_string(),
         relation: relation.to_string(),
@@ -257,7 +271,7 @@ fn insert_run_on(conn: &Connection, run: &MaintenanceRunRecord) -> Result<()> {
     Ok(())
 }
 
-fn read_run(row: &rusqlite::Row<'_>) -> rusqlite::Result<MaintenanceRunRecord> {
+pub(super) fn read_run(row: &rusqlite::Row<'_>) -> rusqlite::Result<MaintenanceRunRecord> {
     Ok(MaintenanceRunRecord {
         id: row.get(0)?,
         project_hash: row.get(1)?,
@@ -269,6 +283,7 @@ fn read_run(row: &rusqlite::Row<'_>) -> rusqlite::Result<MaintenanceRunRecord> {
         diff_json: row.get(7)?,
         pre_image_json: row.get(8)?,
         created_at: row.get(9)?,
+        rolled_back_at: row.get(10)?,
     })
 }
 
@@ -365,13 +380,12 @@ impl Database {
             .conn
             .lock_read()
             .map_err(|e| anyhow!("Lock poisoned: {}", e))?;
-        let mut stmt = conn.prepare(
-            "SELECT id, project_hash, trigger_reason, status, plan_json, verdict, review_notes,
-                    diff_json, pre_image_json, created_at
+        let mut stmt = conn.prepare(&format!(
+            "SELECT {RUN_COLUMNS}
              FROM intelligence_maintenance_runs
              WHERE project_hash = ?1
-             ORDER BY created_at DESC, id DESC",
-        )?;
+             ORDER BY created_at DESC, id DESC"
+        ))?;
         let rows = stmt.query_map(params![project_hash], read_run)?;
         rows.collect::<rusqlite::Result<Vec<_>>>()
             .map_err(Into::into)

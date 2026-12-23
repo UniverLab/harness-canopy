@@ -336,7 +336,16 @@ Nothing is ever permanently deleted. Served from the local database; no daemon
 required.
 
 `canopy intelligence maintenance-log --project <hash>` lists the runs of a project
-with their status and the number of changes.
+with their status, the number of changes, and, for a rolled-back run, the time of
+the rollback.
+
+`canopy intelligence rollback <run_id>` undoes one applied run completely: every
+lifecycle it changed goes back to its recorded value, the edges it inserted are
+removed, and the nodes it created are deleted, all in one transaction. The run then
+reads `rolled_back` in the log. It refuses, changing nothing, when the run is
+unknown, already rolled back, or not `applied`. It also refuses, naming the later
+run, when a later applied run of the same project touched a node or edge this run
+touched; roll that later run back first. A later run on other nodes does not block it.
 
 The pipeline also starts on its own when a project's active session summaries or
 active facts and patterns reach `maintenance.volume_threshold` (default 50). Set

@@ -67,6 +67,8 @@ mod lifecycle;
 mod lifecycle_tests;
 pub mod maintenance;
 pub mod maintenance_review;
+#[cfg(test)]
+mod maintenance_rollback_tests;
 pub mod maintenance_runner;
 #[cfg(test)]
 mod maintenance_tests;

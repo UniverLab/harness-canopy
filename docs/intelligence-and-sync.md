@@ -83,7 +83,8 @@ or on demand. Every run is recorded in a run log, including rejected ones, and
 nothing is ever permanently deleted. See
 [Intelligence maintenance](cli-reference.md#intelligence-maintenance) for
 `canopy intelligence maintain` / `maintenance-log` and the `maintenance.*`
-settings.
+settings. Any applied run can be undone with `canopy intelligence rollback <run_id>`,
+as long as no later applied run touched the same nodes or edges.
 
 ## Project registry
 
