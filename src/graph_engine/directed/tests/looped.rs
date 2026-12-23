@@ -9,7 +9,7 @@ use super::*;
 /// is load-bearing — without it a Route tier start never sees the Auditor
 /// pre-fix, because only the error back-path threads the later nodes
 /// through the start.
-fn looped_graph() -> (Vec<GraphNode>, Vec<GraphEdge>, Vec<EnsembleDetails>) {
+pub(super) fn looped_graph() -> (Vec<GraphNode>, Vec<GraphEdge>, Vec<EnsembleDetails>) {
     let nodes = vec![
         node("s", "Start", 0, Value::Null),
         node("rt", "Route tier", 1, Value::Null),
@@ -44,7 +44,7 @@ fn looped_graph() -> (Vec<GraphNode>, Vec<GraphEdge>, Vec<EnsembleDetails>) {
     (nodes, edges, ensembles)
 }
 
-fn pass_run(node_id: &str) -> GraphNodeRun {
+pub(super) fn pass_run(node_id: &str) -> GraphNodeRun {
     run(
         node_id,
         GraphRunStatus::Pass,

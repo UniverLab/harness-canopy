@@ -1,3 +1,4 @@
+use super::looped::{looped_graph, pass_run};
 use super::*;
 
 #[test]
@@ -329,4 +330,132 @@ fn directed_start_refuses_failed_upstream_whose_only_route_is_a_self_edge() {
             .contains("no fail edge leads from it toward the start node 'B'"),
         "{err}"
     );
+}
+
+/// Stamps a run with a completion time (seconds), the field superseding reads.
+fn completed(mut row: GraphNodeRun, at: i64) -> GraphNodeRun {
+    row.completed_at = chrono::DateTime::from_timestamp(at, 0);
+    row
+}
+
+/// The looped graph's first pass: every upstream node of `fg2` passed at `at`.
+fn looped_first_pass(at: i64) -> Vec<GraphNodeRun> {
+    ["s", "rt", "pc", "im", "rv", "fg", "aud_m", "aud"]
+        .iter()
+        .map(|id| completed(pass_run(id), at))
+        .collect()
+}
+
+fn refused_start(
+    nodes: &[GraphNode],
+    edges: &[GraphEdge],
+    runs: &[GraphNodeRun],
+    ensembles: &[EnsembleDetails],
+    node_arg: &str,
+) -> String {
+    let s = spec("spec-1");
+    let directed = DirectedStart {
+        spec_id: s.id.clone(),
+        node_arg: node_arg.to_string(),
+    };
+    resolve_spec_start(nodes, edges, &s, runs, ensembles, false, Some(&directed))
+        .unwrap_err()
+        .to_string()
+}
+
+/// A Resilience error at t200 is superseded when Route tier passed again at
+/// t300: the loop went back through the flow after the failure.
+#[test]
+fn directed_start_accepts_error_superseded_by_later_pass_through_loop() {
+    let s = spec("spec-1");
+    let (nodes, edges, ensembles) = looped_graph();
+    let mut runs = looped_first_pass(100);
+    runs.push(completed(
+        run("res", GraphRunStatus::Error, None, None),
+        200,
+    ));
+    runs.push(completed(pass_run("rt"), 300));
+    let directed = DirectedStart {
+        spec_id: s.id.clone(),
+        node_arg: "fg2".to_string(),
+    };
+    resolve_spec_start(
+        &nodes,
+        &edges,
+        &s,
+        &runs,
+        &ensembles,
+        false,
+        Some(&directed),
+    )
+    .expect("Route tier passed after the Resilience error: the failure is history");
+}
+
+/// The same error, but Route tier last passed before it: nothing moved past
+/// the failure, so the refusal names Resilience and why it still counts.
+#[test]
+fn directed_start_refuses_error_not_superseded_by_earlier_pass() {
+    let (nodes, edges, ensembles) = looped_graph();
+    let mut runs = looped_first_pass(100);
+    runs.push(completed(
+        run("res", GraphRunStatus::Error, None, None),
+        200,
+    ));
+    let err = refused_start(&nodes, &edges, &runs, &ensembles, "fg2");
+    assert!(err.contains("prerequisite node 'Resilience'"), "{err}");
+    assert!(err.contains("run-res"), "{err}");
+    assert!(
+        err.contains("The failure is not superseded: no Pass or Always successor passed after it."),
+        "{err}"
+    );
+}
+
+/// A later pass of an unrelated node (C has no edge from A) does not move
+/// past A's failure: the refusal still names A.
+#[test]
+fn directed_start_refuses_failure_when_only_unrelated_node_passed_later() {
+    let (nodes, edges) = abc_graph();
+    let runs = vec![
+        completed(
+            run(
+                "A",
+                GraphRunStatus::Fail,
+                Some(serde_json::json!({"a": "out"})),
+                None,
+            ),
+            200,
+        ),
+        completed(pass_run("C"), 300),
+    ];
+    let err = refused_start(&nodes, &edges, &runs, &[], "B");
+    assert!(err.contains("prerequisite node 'A'"), "{err}");
+}
+
+/// X's Fail edge to Y is a route back, not a successor: Y passing later does
+/// not supersede X's failure, and X's only pass edge leads to the start B.
+#[test]
+fn directed_start_refuses_failure_superseded_only_through_fail_edge() {
+    let nodes = vec![
+        node("X", "X", 0, Value::Null),
+        node("Y", "Y", 1, Value::Null),
+        node("B", "B", 2, Value::Null),
+    ];
+    let edges = vec![
+        edge("X", "Y", GraphEdgeCondition::Fail),
+        edge("X", "B", GraphEdgeCondition::Pass),
+    ];
+    let runs = vec![
+        completed(
+            run(
+                "X",
+                GraphRunStatus::Fail,
+                Some(serde_json::json!({"x": "out"})),
+                None,
+            ),
+            200,
+        ),
+        completed(pass_run("Y"), 300),
+    ];
+    let err = refused_start(&nodes, &edges, &runs, &[], "B");
+    assert!(err.contains("prerequisite node 'X'"), "{err}");
 }

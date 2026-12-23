@@ -240,7 +240,7 @@ or `interrupted`, the directed run is refused and that node is named: a failed p
 treated as passed. An upstream `failed` or `error` is met when the graph's own edges route that status
 toward the start node — `fail`/`always` edges for a `failed` run, `error` edges only for an `error` run
 (`always` does not route it; the join node's edges for a quorum verdict); `interrupted` is never met this
-way. An upstream node that belongs to an ensemble is judged by the ensemble's quorum result — its join
+way. A `failed` or `error` upstream is also met when a `pass` or `always` edge leads from it to a node whose latest run passed after the failure (the spec moved past it); a `fail` edge or an unrelated node's later pass does not count. An upstream node that belongs to an ensemble is judged by the ensemble's quorum result — its join
 node's run for this spec — not by any member's own latest run: a member that failed while the quorum
 passed is a satisfied prerequisite, while a failed quorum refuses the run and names the ensemble. A
 quorum only governs the pass it settled: a member that ran again after the last join (a crash between the

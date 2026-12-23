@@ -72,6 +72,7 @@ mod node_progress;
 mod output_tee;
 mod parallel_block;
 mod parallel_branch;
+mod prerequisite_supersede;
 mod progress;
 mod prompts;
 mod read_only;
