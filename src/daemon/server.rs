@@ -6,7 +6,6 @@ use rmcp::ServiceExt;
 use crate::application::notification_service::{DefaultNotificationService, NotificationService};
 use crate::daemon::handler::HandlerDeps;
 use crate::daemon::health_routine::HealthRoutine;
-use crate::daemon::port_holder::serve_bind_error;
 use crate::daemon::process::{acquire_daemon_lock, remove_pid_file, write_pid_file};
 use crate::daemon::TaskTriggerHandler;
 use crate::db::Database;
@@ -137,7 +136,7 @@ pub(crate) async fn run_http_server(port_override: Option<u16>) -> Result<()> {
         &data_dir,
     );
 
-    bind_and_serve(router, port, ct, &sessions_state).await?;
+    super::shutdown::bind_and_serve(router, port, ct, &sessions_state).await?;
     shutdown_http_server(
         background,
         core.watcher_engine,
@@ -344,55 +343,6 @@ pub(crate) fn build_mcp_router(
         .with_state(sessions)
 }
 
-/// Binds, logs the listening address, and serves until the shutdown signal
-/// cancels `ct`. A stranger holding the port is named, never cleared.
-async fn bind_and_serve(
-    router: axum::Router,
-    port: u16,
-    ct: tokio_util::sync::CancellationToken,
-    sessions: &crate::sessions::ws::SessionsState,
-) -> Result<()> {
-    let bind_addr = format!("127.0.0.1:{port}");
-
-    // F-13: never clear the port — `daemon start` quotes the ERROR line as
-    // the fatal line. `serve_bind_error` logs it and maps other errors.
-    let tcp_listener = tokio::net::TcpListener::bind(&bind_addr)
-        .await
-        .map_err(|e| serve_bind_error(port, e, crate::daemon::process::resolve_port_pid(port)))?;
-
-    tracing::info!(
-        "Streamable HTTP MCP server listening on http://{}/mcp",
-        bind_addr
-    );
-
-    let hub = sessions.hub.clone();
-    axum::serve(tcp_listener, router)
-        .with_graceful_shutdown(async move {
-            await_shutdown(shutdown_signal(), &hub, &ct).await;
-        })
-        .await?;
-
-    Ok(())
-}
-
-/// The stop sequence at the signal edge: mark the hub as shutting down,
-/// then cancel the serve loop. Setting the flag first is what keeps the PTY
-/// children that die during the drain from finishing their rows, so the next
-/// start resumes them. `signal` is a parameter so a test can drive the order
-/// with a stub instead of a real SIGTERM.
-async fn await_shutdown<F>(
-    signal: F,
-    hub: &crate::sessions::SessionHub,
-    ct: &tokio_util::sync::CancellationToken,
-) where
-    F: std::future::Future<Output = ()>,
-{
-    signal.await;
-    hub.set_shutting_down();
-    tracing::info!("Shutdown signal received");
-    ct.cancel();
-}
-
 /// The shutdown sequence, in order: cancel the scheduler, the health
 /// routine, the live conversation sync and (when it was started) the
 /// announcements client; await watcher stop; terminate this daemon's node
@@ -435,7 +385,7 @@ async fn shutdown_http_server_with_sync(
         cancel.cancel();
     }
     watcher_engine.stop_all().await;
-    terminate_all_running_node_processes_at_shutdown(db).await;
+    super::shutdown::terminate_all_running_node_processes_at_shutdown(db).await;
     let sync_db = Arc::clone(db);
     if let Err(e) = tokio::task::spawn_blocking(move || sync_fn(&sync_db)).await {
         tracing::warn!("live conversation sync on shutdown failed: {e}");
@@ -469,85 +419,6 @@ async fn log_mcp_error_responses(
         );
     }
     response
-}
-
-/// Terminate every graph node run's process on the machine (B12), so a
-/// graceful daemon shutdown never leaves a `mimo run`/check process behind
-/// the way an abandoned timeout used to. Correct only because it is called
-/// exactly once, at daemon shutdown, from the sole process that ever holds
-/// the daemon lock (`acquire_daemon_lock` in [`run_http_server`]) — at that
-/// point every `Running` node run in the database genuinely is this
-/// process's own, so scanning all of them needs no ownership filter. Any
-/// caller without that guarantee (a bridge, an embedded stdio server, a CLI
-/// subcommand) must never call this; see the module-level invariant that
-/// only the daemon lifecycle process may act on graphs globally.
-/// `SIGTERM`s every process up front, waits out a single shared grace
-/// period, then `SIGKILL`s survivors — awaited inline (unlike the detached
-/// `terminate_process_group_async` used elsewhere) because the daemon
-/// process is about to exit, so a detached grace-kill task would never get
-/// to fire, and a *sequential* terminate-and-wait per process would
-/// multiply the shutdown delay by the number of processes instead of
-/// bounding it by one grace period total.
-///
-/// CB82: the shutdown flag is already set before this runs, so rows still
-/// `Running` here are ones whose dispatch died without finalizing — they are
-/// marked `interrupted` (not `terminated`) so the same output-based check
-/// covers late completions from both the engine finalizer and this sweep.
-async fn terminate_all_running_node_processes_at_shutdown(db: &Database) {
-    let Ok(runs) = db.list_all_running_graph_runs() else {
-        return;
-    };
-    if runs.is_empty() {
-        return;
-    }
-
-    #[cfg(unix)]
-    for run in &runs {
-        if let Some(pid) = run.pid {
-            let _ = crate::daemon::process::send_signal_to_group(pid as i32, libc::SIGTERM);
-        }
-    }
-    #[cfg(unix)]
-    {
-        tokio::time::sleep(crate::daemon::process::KILL_GRACE).await;
-        for run in &runs {
-            if let Some(pid) = run.pid {
-                let _ = crate::daemon::process::send_signal_to_group(pid as i32, libc::SIGKILL);
-            }
-        }
-    }
-
-    // CB84: after the SIGKILL pass, best-effort end every run's harness
-    // session concurrently — the opencode v2 service-side session keeps
-    // ticking after the client process group is gone, so this is the only
-    // way to stop it. One detached task per run so they run in parallel (and
-    // in parallel with the DB finalization below), each with its own 30s
-    // timeout: total wall time stays inside the existing KILL_GRACE budget
-    // plus at most 30s.
-    for run in &runs {
-        let Some(platform) = run.executed_platform.clone() else {
-            continue;
-        };
-        let workdir = db
-            .get_graph(&run.graph_id)
-            .ok()
-            .flatten()
-            .map(|g| g.workdir)
-            .unwrap_or_default();
-        let run = run.clone();
-        tokio::spawn(async move {
-            crate::graph_engine::end_harness_session(&platform, &run, &workdir).await;
-        });
-    }
-
-    for run in &runs {
-        let _ = db.update_graph_run_result(
-            &run.id,
-            crate::domain::graphs::GraphRunStatus::Fail,
-            Some(&serde_json::json!({ "interrupted": true, "reason": "daemon shutdown" })),
-            Some(chrono::Utc::now()),
-        );
-    }
 }
 
 pub(crate) async fn run_stdio_server() -> Result<()> {
@@ -738,27 +609,6 @@ async fn stdio_server_startup(db: Arc<Database>, data_dir: &std::path::Path) -> 
         _ingestion_cancel: ingestion_cancel,
         _scheduler_cancel: scheduler_cancel,
         _health_routine_cancel: health_routine_cancel,
-    }
-}
-
-async fn shutdown_signal() {
-    let ctrl_c = tokio::signal::ctrl_c();
-
-    #[cfg(unix)]
-    {
-        use tokio::signal::unix::{signal, SignalKind};
-        let mut sigterm =
-            signal(SignalKind::terminate()).expect("failed to install SIGTERM handler");
-
-        tokio::select! {
-            _ = ctrl_c => {},
-            _ = sigterm.recv() => {},
-        }
-    }
-
-    #[cfg(not(unix))]
-    {
-        ctrl_c.await.ok();
     }
 }
 
@@ -1588,6 +1438,7 @@ mod mcp_error_logging_tests {
 mod stdio_startup_reconciliation_tests {
     use super::*;
     use crate::application::ports::StateRepository;
+    use crate::daemon::shutdown::await_shutdown;
     use crate::domain::graphs::{
         Graph, GraphNode, GraphNodeKind, GraphNodeRun, GraphRunStatus, GraphSpec, GraphSpecStatus,
         GraphStatus,
