@@ -695,6 +695,10 @@ reported, completion hook failure). Platform auto-detected: WSL
 (PowerShell toasts), macOS (`osascript`), Linux (`notify-send`). Set
 `notifications.enabled = false` to silence them.
 
+Under WSL, quitting the TUI also clears its lingering toasts from the Windows
+Action Center. The terminal is handed back to the shell first, and the clear
+runs in the background without making quit wait for it.
+
 A message delivered into this session by a graph hook or by an agent's
 `send_to_session` trigger raises one too, naming the sender instead of
 showing a raw id. `Hook message delivered` reads `<graph name> · <event>:
