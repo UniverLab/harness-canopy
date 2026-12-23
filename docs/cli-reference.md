@@ -554,7 +554,11 @@ or as a JSON array; `no paired devices` when there are none. `canopy
 remote revoke <device_id>` deletes the device and closes its live
 connection at once, printing `revoked <device_id>` followed by `closed 1
 live connection` (`no live connection` when nothing was live), and refuses
-an unknown id with `no paired device with id <device_id>`. `canopy
+an unknown id with `no paired device with id <device_id>`. The relay is
+told the device was removed (see [What the relay
+receives](network-and-privacy.md)), so it can revoke that device's TURN
+credentials; while the relay link is down the notice waits for the next
+connection. `canopy
 remote disconnect <device_id>` closes the live connection the same way
 but keeps the pairing, printing `disconnected <device_id>` and refusing
 an unknown id the same way. `pair`, `on` and `revoke` ask
