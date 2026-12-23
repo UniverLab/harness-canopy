@@ -377,6 +377,8 @@ On first start this version migrates an existing `background_agents.db`
 to `canopy.db` automatically: it checkpoints the write-ahead log, takes a
 verified backup (`canopy.db.migration-<timestamp>`, kept next to the
 database), then renames the database and its `-wal`/`-shm` companions.
+The first start after the upgrade can take about a minute on a large
+database; do not interrupt it by deleting files.
 A populated `canopy.db` is never overwritten: an empty `canopy.db`
 (zero bytes, or a SQLite header with no tables left by an earlier
 version) is moved aside to `canopy.db.empty-<timestamp>-<pid>` — never
@@ -385,7 +387,15 @@ read refuses to start with an error naming both files, or, while another
 engine instance may be running, starts on the legacy database and defers
 the migration instead. The old file is left untouched when the migration
 cannot run, and `canopy doctor` reports it while it lingers next to the
-live database.
+live database. Openers coordinate through a `canopy-db.lock` file next to
+the database — the only file a waiting or refused open may create; no
+database file is ever created or changed by waiting. Status and port
+probes never wait: while a migration holds the lock they fall back
+instead of blocking. A command that waits says once that the database is
+being upgraded, and gives up after five minutes with a message to try
+again. When neither `canopy.db` nor `background_agents.db` exists but a
+`canopy.db.migration-*` backup does, start refuses rather than creating an
+empty database; `canopy doctor --restore --from <backup>` restores it.
 
 External clients must never read or write the database file directly —
 list, register and unregister projects through the `project` MCP tool

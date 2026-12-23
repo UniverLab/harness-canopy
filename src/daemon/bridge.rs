@@ -765,9 +765,11 @@ pub(crate) fn resolve_bridge_port(port_arg: Option<u16>) -> u16 {
     7755
 }
 
+/// Never waits: a migration in progress means falling back, not hanging the
+/// bridge for five minutes.
 fn read_port_from_state(data_dir: &Path) -> Option<u16> {
     let db_path = live_database_path(data_dir);
-    let db = Database::new_safe(&db_path, data_dir).ok()?;
+    let db = Database::new_safe_nowait(&db_path, data_dir).ok()?;
     let port_str = db.get_state("port").ok()??;
     port_str.trim().parse::<u16>().ok()
 }

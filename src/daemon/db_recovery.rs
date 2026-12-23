@@ -106,29 +106,38 @@ pub(crate) fn open_database(data_dir: &Path) -> Result<Database> {
     // instance may still be live (start refuses later) — resolve the
     // `background_agents.db` → `canopy.db` rename through the same choke
     // point every other opener uses, deferring while one may hold the file.
+    // The whole classify-then-open sequence runs inside one data-directory
+    // lock, so a waiter reclassifies from scratch after waiting.
     let other_instance_may_be_running = super::process::other_instance_may_be_running(data_dir);
-    let (db_path, warning) =
-        crate::domain::db_paths::resolve_database_path(data_dir, other_instance_may_be_running)?;
-    if let Some(warning) = warning {
-        tracing::warn!("{warning}");
-    }
-    // A deferred open lands on the legacy file, which a live older daemon
-    // still uses: open it without schema init or migrations.
-    let deferred = db_path != database_path(data_dir);
-    let opened = if deferred {
-        Database::open_while_shared(&db_path)
-    } else {
-        Database::new(&db_path)
-    };
-    match opened {
-        Ok(db) => Ok(db),
-        Err(error) if is_damage_error(&error) => {
-            let line = damage_message(&db_path, &format!("{error:#}"), &backup_path(data_dir));
-            tracing::error!("{line}");
-            Err(anyhow::anyhow!(line))
-        }
-        Err(error) => Err(error),
-    }
+    crate::domain::db_paths::open_resolved_locked(
+        data_dir,
+        other_instance_may_be_running,
+        crate::domain::db_paths::WaitPolicy::Bounded,
+        crate::domain::db_paths::note_upgrade_wait,
+        |db_path, warning| {
+            if let Some(warning) = warning {
+                tracing::warn!("{warning}");
+            }
+            // A deferred open lands on the legacy file, which a live older daemon
+            // still uses: open it without schema init or migrations.
+            let deferred = *db_path != database_path(data_dir);
+            let opened = if deferred {
+                Database::open_while_shared(db_path, data_dir)
+            } else {
+                Database::new(db_path)
+            };
+            match opened {
+                Ok(db) => Ok(db),
+                Err(error) if is_damage_error(&error) => {
+                    let line =
+                        damage_message(db_path, &format!("{error:#}"), &backup_path(data_dir));
+                    tracing::error!("{line}");
+                    Err(anyhow::anyhow!(line))
+                }
+                Err(error) => Err(error),
+            }
+        },
+    )
 }
 
 /// Restore the verified backup over a damaged database (`doctor --restore`).

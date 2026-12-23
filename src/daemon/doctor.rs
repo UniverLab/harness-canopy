@@ -78,7 +78,7 @@ async fn run_doctor_inner(verbose: bool) -> Result<()> {
     // then silent.
     let reference_labels = db_path
         .exists()
-        .then(|| Database::new_safe(&db_path, &canopy_dir).ok())
+        .then(|| Database::new_safe_nowait(&db_path, &canopy_dir).ok())
         .flatten()
         .map(|db| reference_labels_by_harness(&db))
         .unwrap_or_default();
@@ -456,7 +456,7 @@ fn resolve_daemon_facts(canopy_dir: &Path, db_path: &PathBuf) -> DoctorDaemonFac
     let state_pid = raw_pid.filter(|&p| is_process_running(p));
     let port: u16 = db_path
         .exists()
-        .then(|| Database::new_safe(db_path, canopy_dir).ok())
+        .then(|| Database::new_safe_nowait(db_path, canopy_dir).ok())
         .flatten()
         .and_then(|db| db.get_state("port").ok().flatten())
         .and_then(|s| s.parse().ok())

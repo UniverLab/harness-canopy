@@ -72,12 +72,13 @@ pub(crate) async fn handle_daemon_action(
 /// Gated on the db file already existing: `Database::new` creates and
 /// seeds a fresh database as a side effect when the path is missing, and a
 /// read-only status/stop check must not do that on a machine that has
-/// never started the daemon.
+/// never started the daemon. Never waits either: a migration in progress
+/// means falling back, not hanging the status check.
 pub(crate) fn configured_port(data_dir: &std::path::Path) -> u16 {
     let db_path = live_database_path(data_dir);
     db_path
         .exists()
-        .then(|| Database::new_safe(&db_path, data_dir).ok())
+        .then(|| Database::new_safe_nowait(&db_path, data_dir).ok())
         .flatten()
         .and_then(|db| db.get_state("port").ok().flatten())
         .and_then(|s| s.parse().ok())

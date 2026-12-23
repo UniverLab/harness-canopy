@@ -238,10 +238,50 @@ impl Database {
     /// exception, because it holds the daemon lock and therefore *is* the
     /// daemon.
     ///
+    /// Same as [`Database::new_safe`] but never waits: while another process
+    /// migrates the database it fails at once with the upgrade message.
+    /// Read-only probes that fall back to a default when the database is
+    /// unavailable use this, so they never hang for five minutes.
+    pub fn new_safe_nowait(db_path: &PathBuf, data_dir: &std::path::Path) -> Result<Self> {
+        // Same test-only tripwire on both the file and its directory: a
+        // caller that computes the real path first must still be stopped.
+        #[cfg(test)]
+        if let Some(refusal) = crate::domain::db_paths::refuse_real_canopy_dir(data_dir)
+            .or_else(|| crate::domain::db_paths::refuse_real_canopy_dir(db_path))
+        {
+            anyhow::bail!("{refusal}");
+        }
+        let other_instance_may_be_running =
+            crate::daemon::process::other_instance_may_be_running(data_dir);
+        if *db_path == crate::domain::db_paths::database_path(data_dir)
+            || *db_path == crate::domain::db_paths::old_database_path(data_dir)
+        {
+            return Self::open_resolved(
+                data_dir,
+                other_instance_may_be_running,
+                crate::domain::db_paths::WaitPolicy::NoWait,
+                || {},
+            );
+        }
+        if other_instance_may_be_running {
+            precreate_db_0600(db_path)?;
+            let conn = Self::open_connection_with_pragmas(db_path)?;
+            let mut lock = ConnLock::new(conn);
+            lock.set_reader(Self::open_reader_if_file(db_path)?);
+            return Ok(Database {
+                conn: lock,
+                mutex_notify: Arc::new(tokio::sync::Notify::new()),
+            });
+        }
+        Database::new(db_path)
+    }
+
     /// On the canonical database path this also resolves the
     /// `background_agents.db` → `canopy.db` rename (see
-    /// [`crate::domain::db_paths::resolve_database_path`]): an explicit
-    /// non-canonical path (tests, temp copies) is opened as-is.
+    /// [`crate::domain::db_paths::open_resolved_locked`]): an explicit
+    /// non-canonical path (tests, temp copies) is opened as-is. Every opener
+    /// that creates, migrates, or writes uses this one, and it waits (up to
+    /// five minutes) for another process's migration.
     pub fn new_safe(db_path: &PathBuf, data_dir: &std::path::Path) -> Result<Self> {
         // Same test-only tripwire on both the file and its directory: a
         // caller that computes the real path first must still be stopped.
@@ -256,7 +296,12 @@ impl Database {
         if *db_path == crate::domain::db_paths::database_path(data_dir)
             || *db_path == crate::domain::db_paths::old_database_path(data_dir)
         {
-            return Self::open_resolved(data_dir, other_instance_may_be_running);
+            return Self::open_resolved(
+                data_dir,
+                other_instance_may_be_running,
+                crate::domain::db_paths::WaitPolicy::Bounded,
+                crate::domain::db_paths::note_upgrade_wait,
+            );
         }
         if other_instance_may_be_running {
             precreate_db_0600(db_path)?;
@@ -281,26 +326,44 @@ impl Database {
     fn open_resolved(
         data_dir: &std::path::Path,
         other_instance_may_be_running: bool,
+        policy: crate::domain::db_paths::WaitPolicy,
+        notice: impl FnMut(),
     ) -> Result<Self> {
-        let (resolved, warning) = crate::domain::db_paths::resolve_database_path(
+        // The whole classify-then-open sequence — migration and schema
+        // creation included — runs inside one data-directory lock, so a
+        // waiter reclassifies from scratch after waiting.
+        crate::domain::db_paths::open_resolved_locked(
             data_dir,
             other_instance_may_be_running,
-        )?;
-        if let Some(warning) = warning {
-            report_resolution_warning_once(&warning);
-        }
-        if other_instance_may_be_running {
-            return Self::open_while_shared(&resolved);
-        }
-        Database::new(&resolved)
+            policy,
+            notice,
+            |resolved, warning| {
+                if let Some(warning) = warning {
+                    report_resolution_warning_once(&warning);
+                }
+                if other_instance_may_be_running {
+                    return Self::open_while_shared(resolved, data_dir);
+                }
+                Database::new(resolved)
+            },
+        )
     }
 
-    /// Open a database another instance may hold: pre-create it privately,
-    /// set the pragmas, and touch nothing else (no init, no seeding). Used
-    /// for the deferred legacy file, so a newer binary's schema work never
-    /// runs under a live older daemon.
-    pub(crate) fn open_while_shared(db_path: &PathBuf) -> Result<Self> {
-        precreate_db_0600(db_path)?;
+    /// Open a database another instance may hold: pre-create it privately
+    /// when it is the canonical path, set the pragmas, and touch nothing
+    /// else (no init, no seeding). Used for the deferred legacy file, so a
+    /// newer binary's schema work never runs under a live older daemon. A
+    /// non-canonical file that no longer exists is an error, never a
+    /// recreated empty file: it was migrated while this process waited.
+    pub(crate) fn open_while_shared(db_path: &PathBuf, data_dir: &std::path::Path) -> Result<Self> {
+        if *db_path == crate::domain::db_paths::database_path(data_dir) {
+            precreate_db_0600(db_path)?;
+        } else if !db_path.exists() {
+            anyhow::bail!(
+                "legacy database '{}' no longer exists; it was migrated while this process waited",
+                db_path.display(),
+            );
+        }
         let conn = Self::open_connection_with_pragmas(db_path)?;
         let mut lock = ConnLock::new(conn);
         lock.set_reader(Self::open_reader_if_file(db_path)?);
@@ -643,6 +706,24 @@ mod tests {
                 .unwrap();
             assert_eq!(note, "legacy-data");
         }
+    }
+
+    /// A deferred open of a legacy path that no longer exists fails and
+    /// creates nothing: the file was migrated while this process waited.
+    #[test]
+    fn open_while_shared_refuses_a_legacy_file_that_no_longer_exists() {
+        use crate::domain::db_paths::old_database_path;
+
+        let dir = tempfile::tempdir().unwrap();
+        let old_path = old_database_path(dir.path());
+        let error = Database::open_while_shared(&old_path, dir.path())
+            .err()
+            .expect("a missing legacy file must not open");
+        assert!(
+            error.to_string().contains("no longer exists"),
+            "unexpected error: {error:#}"
+        );
+        assert!(!old_path.exists(), "the legacy path must not be created");
     }
 
     /// A busy error that outlives the budget names the operation and says
