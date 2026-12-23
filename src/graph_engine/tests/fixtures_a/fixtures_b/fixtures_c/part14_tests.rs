@@ -1289,8 +1289,8 @@ async fn explicit_interrupt_records_operator_interrupted_not_failure() {
 }
 
 /// Req 5 + guideline 4 (waiting pause): a pause-and-continue cycle does not
-/// advance the node's iteration counter — the node re-runs on continue at
-/// the same iteration number it paused on.
+/// advance the node's iteration counter. A node that finished before the
+/// pause is not re-run on continue; its recorded verdict is replayed.
 #[tokio::test]
 async fn waiting_pause_and_continue_consumes_no_iteration() {
     let (_dir, db, engine, graph_id, spec_id) = cb31_fixture("sleep 2 && true");
@@ -1313,12 +1313,24 @@ async fn waiting_pause_and_continue_consumes_no_iteration() {
         .await
         .unwrap();
 
+    // The pause waited for the node, which finished `Pass` first. Continue
+    // replays that verdict (spec FR1) instead of running the node again: no
+    // second row, no iteration consumed, and with no outgoing edge the spec
+    // completes.
     let after = db.list_graph_runs_for_spec(&spec_id).unwrap();
-    assert_eq!(after.len(), 2, "the node re-ran once on continue");
+    assert_eq!(
+        after.len(),
+        1,
+        "a node that passed before the pause is not re-run on continue"
+    );
     assert!(
         after.iter().all(|r| r.iteration == 1),
         "pause-and-continue must not consume an iteration; saw {:?}",
         after.iter().map(|r| r.iteration).collect::<Vec<_>>()
+    );
+    assert_eq!(
+        db.get_graph_spec(&spec_id).unwrap().unwrap().status,
+        GraphSpecStatus::Completed
     );
 }
 
