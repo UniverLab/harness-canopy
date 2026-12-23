@@ -87,6 +87,15 @@ fn precreate_db_0600(db_path: &std::path::Path) -> Result<()> {
 
 impl Database {
     pub fn new(db_path: &PathBuf) -> Result<Self> {
+        // Test-only tripwire (attribute-gated, so production builds do not
+        // change): fail before any file is touched when a test reaches the
+        // real `~/.canopy`. The guard lives in `db_paths` next to the
+        // canonical real-dir computation; this is just the choke point every
+        // opener funnels through, so a future test cannot forget it.
+        #[cfg(test)]
+        if let Some(refusal) = crate::domain::db_paths::refuse_real_canopy_dir(db_path) {
+            anyhow::bail!("{refusal}");
+        }
         precreate_db_0600(db_path)?;
         let conn = Self::open_connection_with_pragmas(db_path)?;
         let db = Database {
@@ -170,6 +179,14 @@ impl Database {
     /// [`crate::domain::db_paths::resolve_database_path`]): an explicit
     /// non-canonical path (tests, temp copies) is opened as-is.
     pub fn new_safe(db_path: &PathBuf, data_dir: &std::path::Path) -> Result<Self> {
+        // Same test-only tripwire on both the file and its directory: a
+        // caller that computes the real path first must still be stopped.
+        #[cfg(test)]
+        if let Some(refusal) = crate::domain::db_paths::refuse_real_canopy_dir(data_dir)
+            .or_else(|| crate::domain::db_paths::refuse_real_canopy_dir(db_path))
+        {
+            anyhow::bail!("{refusal}");
+        }
         if crate::daemon::process::other_instance_may_be_running(data_dir) {
             precreate_db_0600(db_path)?;
             let conn = Self::open_connection_with_pragmas(db_path)?;
@@ -343,6 +360,77 @@ mod tests {
         });
         assert!(result.unwrap_err().to_string().contains("boom"));
         assert_eq!(calls, 1);
+    }
+
+    /// Spec TEST-1: in test builds, opening the canopy database inside the
+    /// real home's data directory fails before any file is touched, with a
+    /// message naming the path and saying to use a temporary directory.
+    /// The sentinel is unique per process and asserted absent afterwards —
+    /// the real path is referenced as a string only, never read or created.
+    /// The same real directory the guard refuses (one definition, in
+    /// `db_paths`), so the sentinel can never drift from the guard's view.
+    #[cfg(test)]
+    fn real_canopy_dir_for_guard_tests() -> Option<std::path::PathBuf> {
+        crate::domain::db_paths::real_canopy_dir_for_tests()
+    }
+
+    #[test]
+    fn new_refuses_the_real_data_directory_before_touching_anything() {
+        let Some(real) = real_canopy_dir_for_guard_tests() else {
+            return;
+        };
+        let sentinel = real.join(format!("canopy-test-sentinel-{}.db", std::process::id()));
+        assert!(
+            !sentinel.exists(),
+            "test precondition: sentinel must not exist"
+        );
+
+        let Err(error) = Database::new(&sentinel) else {
+            panic!("the real database must be refused");
+        };
+        let message = format!("{error:#}");
+        assert!(
+            message.contains(&*sentinel.to_string_lossy()),
+            "refusal must name the path: {message}"
+        );
+        assert!(
+            message.contains("temporary directory"),
+            "refusal must say to use a temporary directory: {message}"
+        );
+        assert!(
+            !sentinel.exists(),
+            "the refusal must happen before any file is touched"
+        );
+    }
+
+    #[test]
+    fn new_safe_refuses_the_real_data_directory_before_touching_anything() {
+        let Some(real) = real_canopy_dir_for_guard_tests() else {
+            return;
+        };
+        let sentinel_dir = real.join(format!("canopy-test-sentinel-{}", std::process::id()));
+        let sentinel = sentinel_dir.join("canopy.db");
+        assert!(
+            !sentinel.exists(),
+            "test precondition: sentinel must not exist"
+        );
+
+        let Err(error) = Database::new_safe(&sentinel, &sentinel_dir) else {
+            panic!("the real database must be refused");
+        };
+        let message = format!("{error:#}");
+        assert!(
+            message.contains("temporary directory"),
+            "refusal must say to use a temporary directory: {message}"
+        );
+        assert!(
+            !sentinel.exists(),
+            "the refusal must happen before any file is touched"
+        );
+        assert!(
+            !sentinel_dir.exists(),
+            "the refusal must not create the directory either"
+        );
     }
 
     /// A busy error that outlives the budget names the operation and says

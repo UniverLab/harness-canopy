@@ -778,9 +778,20 @@ fn find_session_dir(store: &std::path::Path, id: &str) -> Option<PathBuf> {
     find_child_dir(store, id, "session.jsonl")
 }
 
-/// The live session dir holding `id` (lock present, log maybe not yet), if any.
+/// The live session entry holding `id` (live entry present, log maybe not
+/// yet), if any: the pre-1.5 `<uuid>/.session.lock` dir or the 1.5.x
+/// `<xdg>/muse/runtime/muse/sessions/<uuid>.json` file next to the store.
 fn find_lock_dir(store: &std::path::Path, id: &str) -> Option<PathBuf> {
-    find_child_dir(store, id, ".session.lock")
+    if let Some(dir) = find_child_dir(store, id, ".session.lock") {
+        return Some(dir);
+    }
+    let live = store
+        .parent()?
+        .join("runtime")
+        .join("muse")
+        .join("sessions")
+        .join(format!("{id}.json"));
+    live.is_file().then_some(live)
 }
 
 fn find_child_dir(store: &std::path::Path, id: &str, marker: &str) -> Option<PathBuf> {
@@ -1091,7 +1102,10 @@ fn real_muse_interactive_spawn_records_its_conversation_id() {
     // second recording of the same id a no-op.
     let since = std::time::SystemTime::now();
     let mut req = agent_spawn("muse", &scratch.work_str());
-    req.interactive_args = Some("--provider echo".to_string());
+    // `--trust-workspace`: since muse 1.5.x an interactive spawn in a fresh
+    // scratch workdir creates no live session entry until the workspace is
+    // trusted, so without this the recorder has nothing to record.
+    req.interactive_args = Some("--provider echo --trust-workspace".to_string());
     req.id = Some("rec-1".to_string());
     req.name = Some("recorded".to_string());
     let (session, _guard) = KillGuard::spawn(&hub, &req);
@@ -1121,13 +1135,13 @@ fn real_muse_interactive_spawn_records_its_conversation_id() {
         .expect("row")
         .harness_conversation_id
         .expect("recorded id");
-    // The recorded id is the live lock's uuid for this child — exact, never
+    // The recorded id is the live entry's uuid for this child — exact, never
     // the directory's newest conversation by luck.
     let live = discover_conversation_by_pid(&scratch.store_dir(), pid, since)
-        .expect("the child's lock names its conversation");
+        .expect("the child's live entry names its conversation");
     assert_eq!(recorded, live);
     let dir = find_lock_dir(&scratch.store_dir(), &recorded)
-        .unwrap_or_else(|| panic!("live session dir for {recorded} must exist"));
+        .unwrap_or_else(|| panic!("live session entry for {recorded} must exist"));
     assert!(
         dir.starts_with(&scratch.xdg),
         "the session must live under the scratch store: {dir:?}"

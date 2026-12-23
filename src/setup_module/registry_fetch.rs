@@ -370,6 +370,13 @@ pub(crate) fn print_banner() {
 const REGISTRY_LAST_REFRESH_STATE_KEY: &str = "registry_last_refresh_at";
 
 pub fn maybe_refresh_registry() -> bool {
+    // Test-only: never touch the real `~/.canopy` database from a test
+    // process. `if cfg!(test)` (not `#[cfg(test)] return`) because the
+    // attribute form makes the rest of the body read as unreachable code
+    // under `-D warnings`; `cfg!` lets the compiler strip the branch.
+    if cfg!(test) {
+        return false;
+    }
     let Some(home) = dirs::home_dir() else {
         return false;
     };

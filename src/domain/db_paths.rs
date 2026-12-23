@@ -43,6 +43,68 @@ pub fn old_database_path(data_dir: &Path) -> PathBuf {
     data_dir.join(OLD_DB_FILE_NAME)
 }
 
+/// Real `~/.canopy` for tests only: resolved from the OS account database
+/// (`getpwuid(geteuid)`), never from `$HOME`/`dirs::home_dir()`, because
+/// parallel tests mutate `$HOME` and it must not define "real".
+/// Production never calls this (`cfg!(test)` guards every caller).
+#[cfg(test)]
+pub(crate) fn real_canopy_dir_for_tests() -> Option<PathBuf> {
+    // SAFETY: `getpwuid` returns a pointer to static storage or null; we
+    // only read `pw_dir` while it is non-null and never free it.
+    unsafe {
+        let uid = libc::geteuid();
+        let entry = libc::getpwuid(uid);
+        if entry.is_null() || (*entry).pw_dir.is_null() {
+            return None;
+        }
+        let dir = std::ffi::CStr::from_ptr((*entry).pw_dir).to_string_lossy();
+        if dir.is_empty() {
+            return None;
+        }
+        Some(PathBuf::from(dir.as_ref()).join(".canopy"))
+    }
+}
+
+/// True when `child == parent` or `child` is strictly below `parent`,
+/// compared component by component so `/h/.canopy2` is not under
+/// `/h/.canopy`. Test-only; production never calls this.
+#[cfg(test)]
+fn is_under(child: &Path, parent: &Path) -> bool {
+    let mut child_parts = child.components();
+    for part in parent.components() {
+        if child_parts.next() != Some(part) {
+            return false;
+        }
+    }
+    true
+}
+
+/// Refusal message naming `path` and pointing at a temporary directory.
+/// Returned as `Err`, never panicking, so `migrate_legacy_database` (which
+/// has a `Result`) can propagate it without touching any file.
+#[cfg(test)]
+fn real_dir_refusal(path: &Path) -> String {
+    format!(
+        "refusing to open canopy database '{}': tests must use a temporary directory, never the real ~/.canopy",
+        path.display()
+    )
+}
+
+/// `Some(refusal)` when `dir` is the real `~/.canopy` (or below it) in a
+/// test build, `None` otherwise (production, or an unresolvable account).
+/// Pure predicate: touches no files.
+#[cfg(test)]
+pub(crate) fn refuse_real_canopy_dir(dir: &Path) -> Option<String> {
+    // `#[cfg(test)]` on this fn is the production gate (no runtime `cfg!`
+    // check here: it would read as unreachable under `-D warnings`).
+    let real = real_canopy_dir_for_tests()?;
+    if is_under(dir, &real) {
+        Some(real_dir_refusal(dir))
+    } else {
+        None
+    }
+}
+
 /// Decide which database file the engine starts on, migrating the legacy
 /// file when that is safe. Returns the path to open plus an optional
 /// one-line warning the caller reports once.
@@ -60,6 +122,14 @@ pub fn resolve_database_path(
     data_dir: &Path,
     other_instance_may_be_running: bool,
 ) -> (PathBuf, Option<String>) {
+    // Test-only tripwire (attribute-gated, so production builds do not
+    // change): fail before any file is touched. This signature has no
+    // `Result`, so the refusal panics; the message names the path and says
+    // to use a temporary directory.
+    #[cfg(test)]
+    if let Some(refusal) = refuse_real_canopy_dir(data_dir) {
+        panic!("{refusal}");
+    }
     let new_path = database_path(data_dir);
     let old_path = old_database_path(data_dir);
     if is_populated(&new_path) {
@@ -111,6 +181,15 @@ pub fn migrate_legacy_database(
     data_dir: &Path,
     other_instance_may_be_running: bool,
 ) -> anyhow::Result<()> {
+    // Test-only tripwire (attribute-gated, so production builds do not
+    // change): fail before any file is touched, so a test can never migrate
+    // the developer's real database. This entry point has a `Result`, so the
+    // refusal is an `Err` with the same message `resolve_database_path`
+    // panics with.
+    #[cfg(test)]
+    if let Some(refusal) = refuse_real_canopy_dir(data_dir) {
+        anyhow::bail!("{refusal}");
+    }
     if other_instance_may_be_running {
         anyhow::bail!("another engine instance may be running; migration deferred");
     }
@@ -475,6 +554,94 @@ mod tests {
             let moved = PathBuf::from(format!("{new}{suffix}", new = resolved.display()));
             assert!(moved.exists(), "companion must move along: {suffix}");
         }
+    }
+
+    #[test]
+    fn is_under_matches_the_directory_itself_and_children() {
+        let parent = Path::new("/h/.canopy");
+        assert!(is_under(parent, parent));
+        assert!(is_under(&parent.join("canopy.db"), parent));
+        assert!(is_under(&parent.join("subdir").join("canopy.db"), parent));
+    }
+
+    #[test]
+    fn is_under_rejects_siblings_and_outsiders() {
+        let parent = Path::new("/h/.canopy");
+        // A sibling whose name extends the directory's is NOT inside it:
+        // component-wise comparison, never a string prefix.
+        assert!(!is_under(Path::new("/h/.canopy2"), parent));
+        assert!(!is_under(Path::new("/h/.canopy2/canopy.db"), parent));
+        assert!(!is_under(Path::new("/h/other/canopy.db"), parent));
+        assert!(!is_under(Path::new("/other/.canopy/canopy.db"), parent));
+    }
+
+    /// The tripwire fires before any file is touched: a sentinel nested
+    /// under the real `~/.canopy` is refused with a message naming the path
+    /// and saying to use a temporary directory, and nothing is created.
+    /// References the real path as a string only — never reads, creates, or
+    /// migrates anything there (spec guideline: prove with a fake home, so
+    /// the sentinel name is unique and asserted absent afterwards).
+    #[test]
+    fn migrate_legacy_database_refuses_the_real_directory_before_touching_anything() {
+        let Some(real) = real_canopy_dir_for_tests() else {
+            return;
+        };
+        let sentinel_data_dir = real.join(format!("canopy-test-sentinel-{}", std::process::id()));
+        let sentinel_db = sentinel_data_dir.join("canopy.db");
+        assert!(
+            !sentinel_db.exists(),
+            "test precondition: sentinel must not exist"
+        );
+
+        let error = migrate_legacy_database(&sentinel_data_dir, false)
+            .expect_err("the real data directory must be refused");
+        let message = format!("{error:#}");
+        assert!(
+            message.contains(&*sentinel_data_dir.to_string_lossy()),
+            "refusal must name the path: {message}"
+        );
+        assert!(
+            message.contains("temporary directory"),
+            "refusal must say to use a temporary directory: {message}"
+        );
+        assert!(
+            !sentinel_db.exists(),
+            "the refusal must happen before any file is touched"
+        );
+        assert!(
+            !sentinel_data_dir.exists(),
+            "the refusal must not create the directory either"
+        );
+    }
+
+    /// `resolve_database_path` has no `Result`, so the same refusal panics
+    /// instead of returning `Err` — still before touching anything.
+    #[test]
+    fn resolve_database_path_panics_on_the_real_directory() {
+        let Some(real) = real_canopy_dir_for_tests() else {
+            return;
+        };
+        let sentinel_data_dir = real.join(format!("canopy-test-sentinel-{}", std::process::id()));
+
+        let outcome = std::panic::catch_unwind(|| resolve_database_path(&sentinel_data_dir, false));
+        let panic = outcome.expect_err("the real data directory must panic");
+        let message = panic
+            .downcast_ref::<String>()
+            .cloned()
+            .or_else(|| panic.downcast_ref::<&str>().map(|s| s.to_string()))
+            .unwrap_or_default();
+        assert!(
+            message.contains(&*sentinel_data_dir.to_string_lossy()),
+            "refusal must name the path: {message}"
+        );
+        assert!(
+            message.contains("temporary directory"),
+            "refusal must say to use a temporary directory: {message}"
+        );
+        assert!(
+            !sentinel_data_dir.exists(),
+            "the refusal must happen before any file is touched"
+        );
     }
 
     #[test]

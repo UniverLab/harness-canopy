@@ -3,9 +3,10 @@
 //! restart resumes *that* conversation (`muse resume <uuid>`) instead of
 //! the workspace's newest one (`resume --last`).
 //!
-//! Verified against the real muse 1.4.14 on this machine: there is no
-//! `--session-id` flag and no `list` command, so the session store is the
-//! only source. Layout (both confirmed by spawning the real binary):
+//! Verified against the real muse (1.4.14, re-checked on 1.5.4) on this
+//! machine: there is no `--session-id` flag and no `list` command, so the
+//! session store is the only source. Layout (confirmed by spawning the real
+//! binary):
 //!
 //! * store root: `$XDG_DATA_HOME/muse/sessions`, or
 //!   `$HOME/.local/share/muse/sessions` when `XDG_DATA_HOME` is unset/empty;
@@ -13,16 +14,19 @@
 //!   records carry `"workspace_root":"<cwd>"` unescaped;
 //! * `<uuid>/subagent/*/session.jsonl` files also carry a workspace root but
 //!   are not top-level conversations and are never matched;
-//! * `<uuid>/.session.lock` names the live process (`pid=<pid>\nhost=...`)
-//!   and appears within a second of spawning — while `session.jsonl` only
-//!   appears after the first prompt is submitted. A live interactive
-//!   session is therefore discovered by its child's pid, exactly (no
-//!   newest-wins race between sessions sharing a directory); the
+//! * live sessions: `<xdg>/muse/runtime/muse/sessions/<uuid>.json` names the
+//!   live process (`"process_generation_hint":"pid=<pid>"`, alongside
+//!   `"session_id":"<uuid>"`) and appears within seconds of spawning — while
+//!   `session.jsonl` only appears after the first prompt is submitted.
+//!   (Before 1.5.x the same role was played by `<uuid>/.session.lock` with
+//!   `pid=<pid>` on its first line; that scan stays as a fallback.) A live
+//!   interactive session is therefore discovered by its child's pid, exactly
+//!   (no newest-wins race between sessions sharing a directory); the
 //!   `session.jsonl` scan stays as the fallback for completed sessions and
 //!   for spawns whose pid was never reported.
 //! * an idle session (no prompt ever submitted) has no `session.jsonl` yet,
-//!   but its lock uuid is already its conversation id: once prompted, the
-//!   log lands in that same uuid dir and `resume <that uuid>` boots it.
+//!   but its live-entry uuid is already its conversation id: once prompted,
+//!   the log lands in that same uuid dir and `resume <that uuid>` boots it.
 //!   Resuming a never-prompted uuid fails with "has no saved log" — the
 //!   session truly has nothing to resume — and surfaces as an error row
 //!   with the tail attached, never silently.
@@ -34,10 +38,12 @@ use std::time::{Duration, SystemTime};
 
 use crate::db::Database;
 
-/// How many times the background recorder scans the store before giving up.
-const DISCOVER_ATTEMPTS: u32 = 10;
+/// How many times the background recorder scans the store before giving up
+/// (60 * 500 ms = 30 s, matching the other harness recorders and the
+/// interactive-spawn test's poll window).
+const DISCOVER_ATTEMPTS: u32 = 60;
 /// Delay between two discovery scans.
-const DISCOVER_DELAY: Duration = Duration::from_millis(300);
+const DISCOVER_DELAY: Duration = Duration::from_millis(500);
 /// Bytes read from the head of each `session.jsonl`: the workspace root is
 /// recorded in the first records, while a full transcript can be megabytes.
 const SCAN_HEAD_BYTES: u64 = 64 * 1024;
@@ -126,14 +132,15 @@ pub fn discover_conversation_excluding(
     best.map(|(_, id)| id)
 }
 
-/// The live muse conversation owned by `pid`: the `<uuid>` dir whose
-/// `.session.lock` names that pid, when the lock was written at or after
-/// `since`. Exact — two sessions sharing a directory never collide — and
-/// immediate: the lock exists from spawn, while `session.jsonl` waits for
-/// the first prompt. `None` for `pid <= 0`, an unreadable store, or no
-/// fresh lock naming the pid. Newest mtime wins if several match (a stale
-/// lock can only name this pid through pid recycling, and a stale lock
-/// predates `since`).
+/// The live muse conversation owned by `pid`: the runtime live entry whose
+/// `process_generation_hint` names that pid, when the entry was written at
+/// or after `since`. Exact — two sessions sharing a directory never
+/// collide — and immediate: the live entry exists from spawn, while
+/// `session.jsonl` waits for the first prompt. Falls back to the pre-1.5
+/// `<uuid>/.session.lock` scan. `None` for `pid <= 0`, an unreadable store,
+/// or no fresh entry naming the pid. Newest mtime wins if several match (a
+/// stale entry can only name this pid through pid recycling, and a stale
+/// entry predates `since`).
 pub fn discover_conversation_by_pid(
     store_dir: &Path,
     pid: i64,
@@ -143,6 +150,9 @@ pub fn discover_conversation_by_pid(
         return None;
     }
     let effective_since = since.checked_sub(MTIME_GRACE).unwrap_or(since);
+    if let Some(id) = discover_conversation_by_pid_in_runtime(store_dir, pid, effective_since) {
+        return Some(id);
+    }
     let window = DateWindow::around(since);
     let mut best: Option<(SystemTime, String)> = None;
     for path in session_files(store_dir, &window, ".session.lock") {
@@ -166,6 +176,88 @@ pub fn discover_conversation_by_pid(
         }
     }
     best.map(|(_, id)| id)
+}
+
+/// The `<xdg>/muse/runtime/muse/sessions` dir sibling to `store_dir`
+/// (`<xdg>/muse/sessions`): the live-entry home since muse 1.5.x.
+fn runtime_sessions_dir(store_dir: &Path) -> Option<PathBuf> {
+    let muse_dir = store_dir.parent()?;
+    Some(muse_dir.join("runtime").join("muse").join("sessions"))
+}
+
+/// The live entry in the runtime dir naming `pid` via
+/// `process_generation_hint`, written at or after `effective_since`.
+/// Newest mtime wins; ties break toward the larger session id.
+fn discover_conversation_by_pid_in_runtime(
+    store_dir: &Path,
+    pid: i64,
+    effective_since: SystemTime,
+) -> Option<String> {
+    let dir = runtime_sessions_dir(store_dir)?;
+    let Ok(entries) = std::fs::read_dir(&dir) else {
+        return None;
+    };
+    let mut best: Option<(SystemTime, String)> = None;
+    for entry in entries.flatten() {
+        let path = entry.path();
+        if path.extension().is_none_or(|ext| ext != "json") {
+            continue;
+        }
+        let Ok(mtime) = path.metadata().and_then(|meta| meta.modified()) else {
+            continue;
+        };
+        if mtime < effective_since || runtime_pid_hint(&path) != Some(pid) {
+            continue;
+        }
+        let Some(id) = runtime_session_id(&path) else {
+            continue;
+        };
+        let newer = match best.as_ref() {
+            None => true,
+            Some((known_mtime, known_id)) => {
+                mtime > *known_mtime || (mtime == *known_mtime && id > *known_id)
+            }
+        };
+        if newer {
+            best = Some((mtime, id));
+        }
+    }
+    best.map(|(_, id)| id)
+}
+
+#[derive(serde::Deserialize)]
+struct RuntimeSessionEntry {
+    #[serde(default)]
+    session_id: Option<String>,
+    #[serde(default)]
+    process_generation_hint: Option<String>,
+}
+
+/// The pid a runtime live entry names (`"process_generation_hint":"pid=<pid>"`),
+/// or `None` when the entry cannot be read or parsed.
+fn runtime_pid_hint(path: &Path) -> Option<i64> {
+    let body = std::fs::read_to_string(path).ok()?;
+    let entry: RuntimeSessionEntry = serde_json::from_str(&body).ok()?;
+    entry
+        .process_generation_hint?
+        .strip_prefix("pid=")?
+        .trim()
+        .parse()
+        .ok()
+}
+
+/// The conversation id a runtime live entry carries: its `session_id`, or —
+/// when absent — its file stem.
+fn runtime_session_id(path: &Path) -> Option<String> {
+    if let Ok(body) = std::fs::read_to_string(path) {
+        if let Ok(entry) = serde_json::from_str::<RuntimeSessionEntry>(&body) {
+            if let Some(id) = entry.session_id.filter(|id| !id.is_empty()) {
+                return Some(id);
+            }
+        }
+    }
+    path.file_stem()
+        .map(|stem| stem.to_string_lossy().into_owned())
 }
 
 /// The calendar days a fresh conversation's date partition can name.
@@ -414,9 +506,9 @@ pub(crate) fn hub_spawn_records_conversation(req: &super::hub::SpawnRequest) -> 
 /// Record the harness conversation id of a freshly spawned muse session:
 /// poll `store_dir` [`DISCOVER_ATTEMPTS`] times on a background thread, then
 /// store the first id found. A live session is matched by its child's pid
-/// through `.session.lock` (exact, and immediate — the lock exists from
-/// spawn); the `session.jsonl` scan is the fallback for completed sessions
-/// and for spawns whose pid was never reported. Best-effort — an
+/// through the runtime live entry (exact, and immediate — the entry exists
+/// from spawn); the `session.jsonl` scan is the fallback for completed
+/// sessions and for spawns whose pid was never reported. Best-effort — an
 /// undiscoverable session (or `None` store) simply keeps its NULL id.
 /// `since` must be sampled before the spawn.
 pub fn record_fresh_conversation(
@@ -556,6 +648,103 @@ mod tests {
             discover_conversation_by_pid(store.path(), 1111, since),
             None
         );
+    }
+
+    /// Write a 1.5.x-style runtime live entry: `<xdg>/muse/runtime/muse/
+    /// sessions/<id>.json` next to the `<xdg>/muse/sessions` store dir.
+    fn write_runtime_entry(store: &Path, id: &str, pid: i64) {
+        let dir = store
+            .parent()
+            .expect("store has a parent")
+            .join("runtime")
+            .join("muse")
+            .join("sessions");
+        std::fs::create_dir_all(&dir).expect("runtime sessions dir");
+        std::fs::write(
+            dir.join(format!("{id}.json")),
+            format!(
+                "{{\"schema_version\":1,\"session_id\":\"{id}\",\
+                 \"process_generation_hint\":\"pid={pid}\"}}"
+            ),
+        )
+        .expect("runtime entry");
+    }
+
+    #[test]
+    fn runtime_discovery_matches_the_child_pid_exactly() {
+        let root = tempfile::tempdir().expect("root");
+        let store = root.path().join("muse").join("sessions");
+        std::fs::create_dir_all(&store).expect("store dir");
+        let since = SystemTime::now();
+        write_runtime_entry(&store, "uuid-aaa", 1111);
+        write_runtime_entry(&store, "uuid-bbb", 2222);
+
+        assert_eq!(
+            discover_conversation_by_pid(&store, 2222, since).as_deref(),
+            Some("uuid-bbb")
+        );
+        assert_eq!(
+            discover_conversation_by_pid(&store, 1111, since).as_deref(),
+            Some("uuid-aaa")
+        );
+    }
+
+    #[test]
+    fn runtime_discovery_ignores_other_pids_and_stale_entries() {
+        let root = tempfile::tempdir().expect("root");
+        let store = root.path().join("muse").join("sessions");
+        std::fs::create_dir_all(&store).expect("store dir");
+        let since = SystemTime::now();
+        write_runtime_entry(&store, "uuid-aaa", 1111);
+
+        assert_eq!(discover_conversation_by_pid(&store, 9999, since), None);
+        assert_eq!(discover_conversation_by_pid(&store, 0, since), None);
+        // A fresh entry naming the pid, but `since` is an hour later: stale.
+        let later = since + Duration::from_secs(3600);
+        assert_eq!(discover_conversation_by_pid(&store, 1111, later), None);
+    }
+
+    #[test]
+    fn runtime_discovery_ignores_malformed_entries() {
+        let root = tempfile::tempdir().expect("root");
+        let store = root.path().join("muse").join("sessions");
+        let dir = root
+            .path()
+            .join("muse")
+            .join("runtime")
+            .join("muse")
+            .join("sessions");
+        std::fs::create_dir_all(&dir).expect("runtime sessions dir");
+        let since = SystemTime::now();
+        std::fs::write(dir.join("uuid-bad.json"), "not json\n").expect("bad entry");
+        std::fs::write(
+            dir.join("uuid-nopid.json"),
+            "{\"session_id\":\"uuid-nopid\"}",
+        )
+        .expect("pid-less entry");
+
+        assert_eq!(discover_conversation_by_pid(&store, 1111, since), None);
+    }
+
+    #[test]
+    fn runtime_entry_prefers_session_id_but_falls_back_to_stem() {
+        let root = tempfile::tempdir().expect("root");
+        let dir = root
+            .path()
+            .join("muse")
+            .join("runtime")
+            .join("muse")
+            .join("sessions");
+        std::fs::create_dir_all(&dir).expect("runtime sessions dir");
+        std::fs::write(
+            dir.join("file-stem.json"),
+            "{\"process_generation_hint\":\"pid=3333\"}",
+        )
+        .expect("stem entry");
+
+        let path = dir.join("file-stem.json");
+        assert_eq!(runtime_pid_hint(&path), Some(3333));
+        assert_eq!(runtime_session_id(&path).as_deref(), Some("file-stem"));
     }
 
     /// `<store>/YYYY/MM/DD` for `date`, the real muse partition layout.
