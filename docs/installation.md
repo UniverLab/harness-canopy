@@ -240,11 +240,11 @@ until you approve it with `canopy registry apply` (or drop it with
 ### Logging in to a harness from setup
 
 In the harness picker, each installed harness checks its login status in
-the background (5 s timeout per check) and shows one of: `authenticated`,
-`not authenticated yet` (press `r` to retry the check),
-`login: not verifiable` (no check command in the registry), or
-`login: see <docs_url>` / `login: unknown` (no vendor login command in
-the registry).
+the background (5 s timeout per check). The table's sign-in column shows
+`✔ signed in`, `✘ not signed in` (press `r` to retry the check),
+`? not checked` while the check has not run, or `– can't check here`
+when the registry has no check command or no vendor login command. The
+detail panel spells out the same state in full, with the login command.
 
 Pressing `l` on an installed row with a vendor login command prints
 `A browser window opens; finish the sign-in there, then press Enter here`
