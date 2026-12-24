@@ -122,7 +122,7 @@ in the F1 hub (Settings) or with `canopy config set announcements_enabled false`
 It then writes `~/.canopy/config.toml` (re-running `canopy setup` starts each
 prompt from the values already saved there). At the end of an
 interactive run, the final summary states the harnesses that are
-ready, the ones that still need a sign-in (with the sign-in commands),
+ready, the ones that still need a sign-in (with the `canopy setup --login` hint),
 the ones Canopy cannot verify (listed apart, never as not ready), where
 the configuration was saved, and the next step: install a graph with
 `canopy graph install <slug>`, then open it with `canopy`. Empty groups are
