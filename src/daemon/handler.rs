@@ -321,6 +321,7 @@ impl TaskTriggerHandler {
         router.merge(TaskTriggerHandler::tool_router_intel());
         router.merge(TaskTriggerHandler::tool_router_graphs());
         router.merge(TaskTriggerHandler::tool_router_handoff());
+        router.merge(TaskTriggerHandler::tool_router_handoff_relay());
         router.merge(TaskTriggerHandler::tool_router_graph_tools());
         router.merge(TaskTriggerHandler::tool_router_graph_control());
         router.merge(TaskTriggerHandler::tool_router_graph_enqueue_idea());

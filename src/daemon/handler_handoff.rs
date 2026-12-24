@@ -23,8 +23,11 @@ use crate::db::scheduled_prompts::ScheduledPromptProvenance;
 pub(crate) const HANDOFF_GOAL_MAX_CHARS: usize = 500;
 /// Max length of every other handoff text field in characters.
 pub(crate) const HANDOFF_FIELD_MAX_CHARS: usize = 2000;
-/// A handoff carries exactly the next 3 steps.
-pub(crate) const HANDOFF_STEP_COUNT: usize = 3;
+/// A handoff carries one to five next steps.
+pub(crate) const HANDOFF_STEP_MIN: usize = 1;
+pub(crate) const HANDOFF_STEP_MAX: usize = 5;
+/// Cap on the serialized steps array, mirroring the `steps_json` DDL `CHECK`.
+pub(crate) const HANDOFF_STEPS_JSON_MAX_CHARS: usize = 40_000;
 
 /// A handoff that passed validation, ready to store and deliver.
 #[derive(Debug)]
@@ -71,8 +74,8 @@ fn parse_handoff_fire_at(
     }
 }
 
-/// Validate a handoff save: every section present and capped, exactly the
-/// next 3 steps, and exactly one of `at` / `in_seconds`.
+/// Validate a handoff save: every section present and capped, one to five
+/// next steps, and exactly one of `at` / `in_seconds`.
 pub(crate) fn validate_handoff(params: &HandoffSaveParams) -> Result<ValidatedHandoff, String> {
     let goal = non_empty_capped("goal", &params.goal, HANDOFF_GOAL_MAX_CHARS)?;
     let state = non_empty_capped("state", &params.state, HANDOFF_FIELD_MAX_CHARS)?;
@@ -84,14 +87,13 @@ pub(crate) fn validate_handoff(params: &HandoffSaveParams) -> Result<ValidatedHa
     let report_back =
         non_empty_capped("report_back", &params.report_back, HANDOFF_FIELD_MAX_CHARS)?;
     let rules = non_empty_capped("rules", &params.rules, HANDOFF_FIELD_MAX_CHARS)?;
-    if params.steps.len() != HANDOFF_STEP_COUNT {
+    if !(HANDOFF_STEP_MIN..=HANDOFF_STEP_MAX).contains(&params.steps.len()) {
         return Err(format!(
-            "`steps` must hold exactly the next {} steps, got {}.",
-            HANDOFF_STEP_COUNT,
+            "`steps` must hold one to five steps, got {}.",
             params.steps.len()
         ));
     }
-    let mut steps = Vec::with_capacity(HANDOFF_STEP_COUNT);
+    let mut steps = Vec::with_capacity(params.steps.len());
     for (index, step) in params.steps.iter().enumerate() {
         steps.push(non_empty_capped(
             &format!("steps[{index}]"),
@@ -114,19 +116,70 @@ pub(crate) fn validate_handoff(params: &HandoffSaveParams) -> Result<ValidatedHa
 /// Render the saved handoff as one compact card with the five sections.
 /// Structured fields only — terminal output is never replayed.
 pub(crate) fn render_handoff_card(id: &str, handoff: &ValidatedHandoff) -> String {
+    let steps: String = handoff
+        .steps
+        .iter()
+        .enumerate()
+        .map(|(index, step)| format!("{}. {step}\n", index + 1))
+        .collect();
     format!(
         "# Handoff `{id}`\n\n## 1. Goal\n{goal}\n\n## 2. State\n{state}\n\n\
          ## 3. Running work\n{running}\n\nReport back to: {report}\n\n\
-         ## 4. Rules\n{rules}\n\n## 5. Next steps\n1. {first}\n2. {second}\n3. {third}\n",
+         ## 4. Rules\n{rules}\n\n## 5. Next steps\n{steps}",
         goal = handoff.goal,
         state = handoff.state,
         running = handoff.running_work,
         report = handoff.report_back,
         rules = handoff.rules,
-        first = handoff.steps[0],
-        second = handoff.steps[1],
-        third = handoff.steps[2],
     )
+}
+
+/// Names for a graph-hook transfer, resolved before any write: `(from, to)`
+/// session names when the request asks for a transfer, `None` otherwise.
+fn hook_transfer_names(
+    db: &crate::db::Database,
+    from_id: &str,
+    to_id: &str,
+    requested: Option<bool>,
+) -> Result<Option<(String, String)>, String> {
+    if !requested.unwrap_or(false) {
+        return Ok(None);
+    }
+    let name_of = |id: &str| -> Result<String, String> {
+        db.get_interactive_session(id)
+            .map_err(|e| e.to_string())?
+            .map(|session| session.name)
+            .ok_or_else(|| format!("Cannot transfer graph hooks: session '{id}' is not found."))
+    };
+    Ok(Some((name_of(from_id)?, name_of(to_id)?)))
+}
+
+/// Retarget the hooks named by a transfer and describe each change for the
+/// reply. Empty when no transfer was requested.
+fn describe_hook_transfer(
+    db: &crate::db::Database,
+    names: Option<&(String, String)>,
+) -> Result<String, McpError> {
+    let Some((from, to)) = names else {
+        return Ok(String::new());
+    };
+    let changes = if from == to {
+        Vec::new()
+    } else {
+        db.retarget_session_name_hooks(from, to)
+            .map_err(|e| McpError::internal_error(e.to_string(), None))?
+    };
+    let mut text = format!(
+        "\nGraph hooks transferred from '{from}' to '{to}': {}.",
+        changes.len()
+    );
+    for change in &changes {
+        text.push_str(&format!(
+            "\n- graph '{}' {:?} hook #{}",
+            change.graph_id, change.event, change.index
+        ));
+    }
+    Ok(text)
 }
 
 impl TaskTriggerHandler {
@@ -174,14 +227,29 @@ impl TaskTriggerHandler {
             Err(SendTargetFailure::User(message)) => return Ok(error_result(&message)),
             Err(SendTargetFailure::Internal(err)) => return Err(err),
         };
+        let transfer = match hook_transfer_names(
+            &self.db,
+            &agent_id,
+            &validated_target.id,
+            params.transfer_graph_hooks,
+        ) {
+            Ok(names) => names,
+            Err(message) => return Ok(error_result(&message)),
+        };
 
         let handoff_id = format!("ho-{}", uuid::Uuid::new_v4());
         let steps_json = serde_json::to_string(&validated.steps)
             .map_err(|e| McpError::internal_error(e.to_string(), None))?;
+        if steps_json.chars().count() > HANDOFF_STEPS_JSON_MAX_CHARS {
+            return Ok(error_result(
+                "`steps` serialize to more than 40000 characters; shorten them.",
+            ));
+        }
         self.db
             .insert_handoff(&NewHandoff {
                 id: &handoff_id,
                 session_id: &agent_id,
+                receiver_session_id: &validated_target.id,
                 goal: &validated.goal,
                 state: &validated.state,
                 running_work: &validated.running_work,
@@ -210,9 +278,10 @@ impl TaskTriggerHandler {
         }
 
         self.scheduled_prompt_notify.notify_one();
+        let transfer_note = describe_hook_transfer(&self.db, transfer.as_ref())?;
 
         Ok(success_result(&format!(
-            "Handoff '{handoff_id}' saved for session '{}' — delivery fires at {}.",
+            "Handoff '{handoff_id}' saved for session '{}' — delivery fires at {}.{transfer_note}",
             validated_target.id,
             validated.fire_at.to_rfc3339()
         )))
@@ -223,7 +292,7 @@ impl TaskTriggerHandler {
 impl TaskTriggerHandler {
     #[tool(
         name = "handoff_save",
-        description = "Save a model-invoked handoff record and schedule its delivery to a session in one call. Required: `goal` (max 500 chars), `state` (session/graph/spec/run ids plus where work stands), `running_work`, `report_back`, `rules`, `steps` (exactly the next 3 steps), and exactly one of `at` (ISO 8601) or `in_seconds`. Optional: `target_session_id` or `target_session_name` (omit either to deliver to the owning session). Only an explicit model call saves a handoff — nothing creates one automatically. Returns the handoff id."
+        description = "Save a model-invoked handoff record and schedule its delivery to a session in one call. Required: `goal` (max 500 chars), `state` (session/graph/spec/run ids plus where work stands), `running_work`, `report_back`, `rules`, `steps` (one to five next steps, in order), and exactly one of `at` (ISO 8601) or `in_seconds`. Optional: `target_session_id` or `target_session_name` (omit either to deliver to the owning session); `transfer_graph_hooks: true` retargets every interactive graph hook that names the calling session by name to the receiving session's name, and reports each hook changed (omitted or false transfers nothing). Only an explicit model call saves a handoff — nothing creates one automatically. The record stays pending until its receiver marks it received. Returns the handoff id."
     )]
     pub(crate) async fn handoff_save(
         &self,
@@ -235,7 +304,7 @@ impl TaskTriggerHandler {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use crate::application::notification_service::DefaultNotificationService;
     use crate::application::notification_service::NotificationService;
@@ -249,7 +318,7 @@ mod tests {
     use std::sync::Arc;
     use tokio::sync::Notify;
 
-    fn make_handler() -> (tempfile::TempDir, Arc<Database>, TaskTriggerHandler) {
+    pub(crate) fn make_handler() -> (tempfile::TempDir, Arc<Database>, TaskTriggerHandler) {
         let dir = tempfile::tempdir().unwrap();
         let db = Arc::new(Database::new(&dir.path().join("test.db")).unwrap());
         let notif: Arc<dyn NotificationService> = Arc::new(DefaultNotificationService);
@@ -288,7 +357,7 @@ mod tests {
         (dir, db, handler)
     }
 
-    fn add_session(db: &Database, id: &str, name: &str) {
+    pub(crate) fn add_session(db: &Database, id: &str, name: &str) {
         db.insert_interactive_session(
             id,
             name,
@@ -302,7 +371,7 @@ mod tests {
         .unwrap();
     }
 
-    fn text(result: &CallToolResult) -> String {
+    pub(crate) fn text(result: &CallToolResult) -> String {
         result
             .content
             .iter()
@@ -311,7 +380,7 @@ mod tests {
             .join("\n")
     }
 
-    fn agent_parts(id: &str) -> axum::http::request::Parts {
+    pub(crate) fn agent_parts(id: &str) -> axum::http::request::Parts {
         let req = axum::http::Request::builder()
             .header(crate::shared::sync_identity::CANOPY_AGENT_ID_HEADER, id)
             .body(())
@@ -331,23 +400,213 @@ mod tests {
             in_seconds: Some(60),
             target_session_id: None,
             target_session_name: None,
+            transfer_graph_hooks: None,
         }
     }
 
     #[test]
-    fn handoff_rejects_two_steps() {
+    fn handoff_rejects_zero_steps() {
         let mut params = valid_params();
-        params.steps.pop();
+        params.steps.clear();
         let err = validate_handoff(&params).unwrap_err();
-        assert!(err.contains("exactly"), "{err}");
+        assert!(err.contains("one to five"), "{err}");
+        assert!(err.contains("got 0"), "{err}");
     }
 
     #[test]
-    fn handoff_rejects_four_steps() {
+    fn handoff_rejects_six_steps() {
         let mut params = valid_params();
-        params.steps.push("four".to_string());
+        params.steps.push("six".to_string());
+        params.steps.push("seven".to_string());
+        params.steps.push("eight".to_string());
         let err = validate_handoff(&params).unwrap_err();
-        assert!(err.contains("exactly"), "{err}");
+        assert!(err.contains("one to five"), "{err}");
+        assert!(err.contains("got 6"), "{err}");
+    }
+
+    #[test]
+    fn handoff_accepts_one_and_five_steps() {
+        for count in [1, 5] {
+            let mut params = valid_params();
+            params.steps = vec!["step".to_string(); count];
+            let validated = validate_handoff(&params).unwrap();
+            assert_eq!(validated.steps.len(), count);
+        }
+    }
+
+    #[test]
+    fn card_numbers_every_step() {
+        let mut params = valid_params();
+        params.steps = vec!["alpha".to_string(), "beta".to_string()];
+        let validated = validate_handoff(&params).unwrap();
+        let card = render_handoff_card("ho-x", &validated);
+        assert!(
+            card.ends_with("## 5. Next steps\n1. alpha\n2. beta\n"),
+            "{card}"
+        );
+    }
+
+    fn interactive_hook(
+        session_name: Option<&str>,
+        session_id: Option<&str>,
+    ) -> crate::domain::graphs::GraphCompletionHook {
+        crate::domain::graphs::GraphCompletionHook {
+            platform: None,
+            crew: None,
+            model: None,
+            effort: None,
+            prompt: Some("ping".to_string()),
+            command: None,
+            target_session_id: session_id.map(str::to_string),
+            target_session_name: session_name.map(str::to_string),
+            timeout_minutes: None,
+            target_graph_id: None,
+            queue_id: None,
+            workdir_override: None,
+            idea: None,
+            spec_ids: None,
+            raw: None,
+        }
+    }
+
+    /// Store one graph whose OnCompleted hooks are the given list.
+    fn insert_graph_with_hooks(
+        db: &Database,
+        hooks: Vec<crate::domain::graphs::GraphCompletionHook>,
+    ) {
+        let mut map = std::collections::BTreeMap::new();
+        map.insert(crate::domain::graphs::GraphHookEvent::OnCompleted, hooks);
+        db.insert_graph(&crate::domain::graphs::Graph {
+            trigger_prompt: None,
+            archived: false,
+            paused_by_reconciliation: false,
+            allow_dirty_start: false,
+            infra_node_id: None,
+            require_spec_type: false,
+            spec_review_mode: Default::default(),
+            id: "graph-1".to_string(),
+            name: "Graph graph-1".to_string(),
+            description: None,
+            workdir: "/tmp/test".to_string(),
+            status: crate::domain::graphs::GraphStatus::Draft,
+            trigger: None,
+            created_at: chrono::Utc::now(),
+            started_at: None,
+            completed_at: None,
+            autorun_at: None,
+            auto_continue_at: None,
+            auto_continue_action: None,
+            active_run_queue_id: None,
+            hooks: map,
+            enabled: true,
+            enable_at: None,
+            expires_at: None,
+        })
+        .unwrap();
+    }
+
+    fn hook_names(db: &Database) -> Vec<(Option<String>, Option<String>)> {
+        db.get_graph("graph-1")
+            .unwrap()
+            .unwrap()
+            .hooks
+            .get(&crate::domain::graphs::GraphHookEvent::OnCompleted)
+            .map(|list| {
+                list.iter()
+                    .map(|h| (h.target_session_name.clone(), h.target_session_id.clone()))
+                    .collect()
+            })
+            .unwrap_or_default()
+    }
+
+    #[tokio::test]
+    async fn handoff_transfer_retargets_only_name_matched_hooks() {
+        let (_dir, db, handler) = make_handler();
+        add_session(&db, "caller-1", "outgoing");
+        add_session(&db, "dest-1", "incoming");
+        insert_graph_with_hooks(
+            &db,
+            vec![
+                interactive_hook(Some("outgoing"), None),
+                interactive_hook(None, Some("other-id")),
+                interactive_hook(Some("bystander"), None),
+            ],
+        );
+        let parts = agent_parts("caller-1");
+        let mut params = valid_params();
+        params.in_seconds = Some(0);
+        params.target_session_id = Some("dest-1".to_string());
+        params.transfer_graph_hooks = Some(true);
+        let result = handler
+            .handoff_save_impl(params, Some(&parts))
+            .await
+            .unwrap();
+        let out = text(&result);
+        assert!(!result.is_error.unwrap_or(false), "{out}");
+        assert!(
+            out.contains("Graph hooks transferred from 'outgoing' to 'incoming': 1."),
+            "{out}"
+        );
+        assert!(out.contains("graph 'graph-1' OnCompleted hook #0"), "{out}");
+        assert_eq!(
+            hook_names(&db),
+            vec![
+                (Some("incoming".to_string()), None),
+                (None, Some("other-id".to_string())),
+                (Some("bystander".to_string()), None),
+            ]
+        );
+        assert_eq!(
+            db.list_handoffs(Some("dest-1"), None).unwrap().len(),
+            1,
+            "the record is addressed to the receiver"
+        );
+    }
+
+    #[tokio::test]
+    async fn handoff_without_transfer_option_leaves_hooks_alone() {
+        let (_dir, db, handler) = make_handler();
+        add_session(&db, "caller-1", "outgoing");
+        add_session(&db, "dest-1", "incoming");
+        insert_graph_with_hooks(&db, vec![interactive_hook(Some("outgoing"), None)]);
+        let parts = agent_parts("caller-1");
+        let mut params = valid_params();
+        params.in_seconds = Some(0);
+        params.target_session_id = Some("dest-1".to_string());
+        let result = handler
+            .handoff_save_impl(params, Some(&parts))
+            .await
+            .unwrap();
+        let out = text(&result);
+        assert!(!result.is_error.unwrap_or(false), "{out}");
+        assert!(!out.contains("transferred"), "{out}");
+        assert_eq!(
+            hook_names(&db),
+            vec![(Some("outgoing".to_string()), None)],
+            "no flag, no transfer"
+        );
+    }
+
+    #[tokio::test]
+    async fn handoff_rejects_steps_whose_serialized_form_overflows_the_column() {
+        let (_dir, db, handler) = make_handler();
+        add_session(&db, "caller-1", "caller");
+        add_session(&db, "dest-1", "dest");
+        let parts = agent_parts("caller-1");
+        let mut params = valid_params();
+        params.in_seconds = Some(0);
+        params.target_session_id = Some("dest-1".to_string());
+        // Control characters serialize to six chars each: five 2000-char
+        // steps exceed the 40000-char steps_json bound.
+        params.steps = vec!["\u{1}".repeat(2000); 5];
+        let result = handler
+            .handoff_save_impl(params, Some(&parts))
+            .await
+            .unwrap();
+        let out = text(&result);
+        assert!(result.is_error.unwrap_or(false), "{out}");
+        assert!(out.contains("40000"), "{out}");
+        assert!(db.list_handoffs(None, None).unwrap().is_empty());
     }
 
     #[test]

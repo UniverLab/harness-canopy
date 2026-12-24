@@ -50,7 +50,7 @@ pub(crate) fn blocking_spawn_json(
     json
 }
 
-/// The 43-tool map every `get_tools` scope serves: one line per tool,
+/// The 46-tool map every `get_tools` scope serves: one line per tool,
 /// each naming the tool, its actions, and what it is for. Alphabetical by
 /// tool name, matching the canonical listing. The sync protocol is retired,
 /// so every scope carries the same map — the scopes differ only in their
@@ -75,7 +75,10 @@ fn tool_map_entries() -> Vec<&'static str> {
         "graph_ensemble — add, update, delete, copy; author multi-member ensembles",
         "graph_node — add, update, delete, copy; author graph nodes",
         "graph_report_blocker — report a blocker for an active graph node",
-        "handoff_save — save a model-invoked handoff record and schedule its delivery to a session in one call",
+        "handoff_get — read one handoff record in full by id; read-only",
+        "handoff_list — list handoff records, newest first, filtered by receiver_session_id and status (pending or received); read-only",
+        "handoff_mark_received — mark one handoff received, recording when and by which session; one call, repeats change nothing",
+        "handoff_save — save a model-invoked handoff record and schedule its delivery to a session in one call; transfer_graph_hooks retargets the caller's name-matched graph hooks to the receiver",
         "harness — models, probe, probe_recent, refresh_registry, roster_list, roster_set, roster_clear, roster_check; inspect catalogs, probe liveness, manage the roster",
         "help — how Canopy works (tools, CLI, configuration, concepts) from the embedded docs with sources, or judgment questions routed to the advisor; read-only",
         "intelligence_admin — delete_node, delete_relation, walk, list_projects, link_projects; prune the knowledge graph and link projects",

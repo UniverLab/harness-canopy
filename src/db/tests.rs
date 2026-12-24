@@ -470,6 +470,8 @@ mod crew_includes_tests;
 mod graph_crew_tests;
 mod graph_crew_unbound_tests;
 #[cfg(test)]
+mod graph_hook_transfer_tests;
+#[cfg(test)]
 mod hooks_tests;
 mod mutex_tests;
 mod part01_tests;

@@ -1,4 +1,5 @@
 use super::*;
+use std::collections::BTreeMap;
 
 impl Database {
     /// Record one firing of a graph's `on_completed` hook (N2), started as
@@ -170,5 +171,60 @@ impl Database {
             ],
         )?;
         Ok(())
+    }
+}
+
+// Graph-hook transfer for a session handoff: only the explicit `handoff_save`
+// request reaches this code; no hook, close event or quota path does.
+
+/// One interactive hook that was retargeted: the graph, the event key the
+/// hook is registered under, and its position in that event's list.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct HookRetarget {
+    pub graph_id: String,
+    pub event: GraphHookEvent,
+    pub index: usize,
+}
+
+/// Retarget the matching hooks of one graph's hook map in place, returning
+/// one entry per hook changed.
+fn retarget_map(
+    graph_id: &str,
+    hooks: &mut BTreeMap<GraphHookEvent, Vec<GraphCompletionHook>>,
+    from: &str,
+    to: &str,
+) -> Vec<HookRetarget> {
+    let mut changes = Vec::new();
+    for (event, list) in hooks.iter_mut() {
+        for (index, hook) in list.iter_mut().enumerate() {
+            if hook.target_session_id.is_none() && hook.target_session_name.as_deref() == Some(from)
+            {
+                hook.target_session_name = Some(to.to_string());
+                changes.push(HookRetarget {
+                    graph_id: graph_id.to_string(),
+                    event: *event,
+                    index,
+                });
+            }
+        }
+    }
+    changes
+}
+
+impl Database {
+    /// Retarget every interactive hook that names session `from` by name (and
+    /// has no session id) to session name `to`. Returns one entry per hook
+    /// changed. Graphs with no matching hook are not rewritten.
+    pub fn retarget_session_name_hooks(&self, from: &str, to: &str) -> Result<Vec<HookRetarget>> {
+        let mut changes = Vec::new();
+        for graph in self.list_graphs(None, true)? {
+            let mut hooks = graph.hooks.clone();
+            let graph_changes = retarget_map(&graph.id, &mut hooks, from, to);
+            if !graph_changes.is_empty() {
+                self.update_graph_hooks(&graph.id, &hooks)?;
+                changes.extend(graph_changes);
+            }
+        }
+        Ok(changes)
     }
 }

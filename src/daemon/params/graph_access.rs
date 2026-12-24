@@ -556,7 +556,7 @@ pub struct HandoffSaveParams {
     pub report_back: String,
     /// Rules the future session must follow.
     pub rules: String,
-    /// Exactly the next 3 steps, in order.
+    /// The next steps, in order: one to five.
     pub steps: Vec<String>,
     /// ISO 8601 absolute time to deliver at. Mutually exclusive with `in_seconds`.
     pub at: Option<String>,
@@ -566,4 +566,27 @@ pub struct HandoffSaveParams {
     pub target_session_id: Option<String>,
     /// Target interactive session name. Omit to deliver to the owning session.
     pub target_session_name: Option<String>,
+    /// When true, every interactive graph hook that names the calling session
+    /// by name is retargeted to the receiving session's name in the same call.
+    /// Omit or false to transfer nothing.
+    #[serde(default)]
+    pub transfer_graph_hooks: Option<bool>,
+}
+
+/// Filters for `handoff_list`. Both are optional and combine with AND.
+#[derive(Debug, Default, Serialize, Deserialize, schemars::JsonSchema)]
+pub struct HandoffListParams {
+    /// Only handoffs addressed to this receiver session id.
+    #[serde(default)]
+    pub receiver_session_id: Option<String>,
+    /// Only handoffs with this status: `pending` or `received`.
+    #[serde(default)]
+    pub status: Option<String>,
+}
+
+/// Addresses one handoff by id (`handoff_get`, `handoff_mark_received`).
+#[derive(Debug, Serialize, Deserialize, schemars::JsonSchema)]
+pub struct HandoffIdParams {
+    /// Handoff id, as returned by `handoff_save`.
+    pub id: String,
 }

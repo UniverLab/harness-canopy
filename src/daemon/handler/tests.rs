@@ -82,6 +82,9 @@ const EXPECTED_TOOL_NAMES: &[&str] = &[
     "graph_ensemble",
     "graph_node",
     "graph_report_blocker",
+    "handoff_get",
+    "handoff_list",
+    "handoff_mark_received",
     "handoff_save",
     "harness",
     "help",
@@ -198,6 +201,10 @@ const EXPECTED_TOOL_NAMES: &[&str] = &[
 /// actions (description + action specs changed). The `project` row was
 /// re-pinned when it gained the `check_health` action (description +
 /// action specs changed).
+/// The `handoff_save` row was re-pinned when it gained `transfer_graph_hooks`
+/// and the one-to-five steps bound (description + schema changed), and the
+/// `handoff_get`, `handoff_list` and `handoff_mark_received` rows were added
+/// for the receiver side of the relay.
 const EXPECTED_TOOL_ROWS: &[&str] = &[
     "advisor_ask|6dc5ec1518139279dd791eb02011802584ba2d61da648a4243750742775083a7|b7c2e6fffd54cffddff5ce99d1fb15040788640aeb2b0501cd50be6d51bc7adb",
     "agent|d8f9c6d2e27d78721e0e68301793b430eb079a49d68e003c0a36062ade4326c2|381ef2db3d433b5fab56193a363b0299256d4428ec4456736a9455f74b75c4b1",
@@ -217,7 +224,10 @@ const EXPECTED_TOOL_ROWS: &[&str] = &[
     "graph_ensemble|37df53df29a35fbecb10bb0fcc0764b2ae29a1a8d887035022e45878d8ae49fc|bd9f817fea97501d9996d061d65a34439e2340a072181d74e8042a83432eee78",
     "graph_node|a0015606086f7cac6541ce0707c99bd5c221820f86616c3b18adcb2f5ec96a5e|1cb57b1391d8761d576af4fa97615d441a5c4b2bcb985bfd61233fe70c19ab37",
     "graph_report_blocker|0af53e5791486ff4aacdfd49ff7e2a12171ff71ba4825fe03147683c8bea8d95|55366b14da2aae0cf6af2fb6f92900d8db343c7051e7d01dc025f8196b8bf599",
-    "handoff_save|9f6f5b73d41a066b4dc8234fb3520f06e6a4d59ae66156a8f3b9c6734cfac2d7|8be1a75f8bf47edf0278cc4d709abd8781a231b158eba5eb40c7867c2912dbff",
+    "handoff_get|ff52101769b542b3e2601b29c237ef3468d91fba221663592e88a3ca359f77fa|1a1b7f5a67d18573f5e48474287f4fc5d0b03f467159d4b8f0363285335bfe89",
+    "handoff_list|34bc2150058053cfeb267d51bde1b70c28501911c0a8b5222392b1618d0eee42|b680261f60d2201cef4a625d461b9d3a2cd7e38aeac7999136bf5e20832d369b",
+    "handoff_mark_received|1e4a73db9c615fbc0f858589ea0a680a13e7ad5f7d599c5bcf5701c609d08d60|1a1b7f5a67d18573f5e48474287f4fc5d0b03f467159d4b8f0363285335bfe89",
+    "handoff_save|661c40bd5805a7992d239c17eec31d250b47c088855b4acaf6f5fe93eb4b37aa|70540dbf07e87f7ce5640c45c1667b095863255cff1e969a04c52ba41300190e",
     "harness|059ab2d487f4740c696909f05886053ef5816f6c49458ce59f8d0362fff7e278|a2875ead8e8040dad93a198a2d145c6fc2da1797e5f1574c0ace7d46f0923c02",
     "help|16b2ec2660c889c43b994a93736e67b5a50dc85c1f1b1336c2e8b0b975378cd9|07ab0df85247b7963a885656f181a0119589e1be85ff8b77e77bd158a016313a",
     "intelligence_admin|1aee555ee8c98073508ca397bb20492d8f07b721a0f3af96ba7a0bb5024f8e14|d103b8ee2fb509c4aaa6ebea071dd2b8aef84fb233ec86c53970c3d1c5254032",

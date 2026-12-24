@@ -52,6 +52,7 @@ pub(crate) mod handler_graph_tools;
 pub(crate) mod handler_graph_updates;
 pub(crate) mod handler_graphs;
 pub(crate) mod handler_handoff;
+pub(crate) mod handler_handoff_relay;
 pub(crate) mod handler_help;
 pub(crate) mod handler_helpers;
 pub(crate) mod handler_ideas;

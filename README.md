@@ -172,7 +172,7 @@ Build from source with plain `cargo build --release`. The repository pins the Ru
 The sync protocol tools are retired. Sessions coordinate through
 `session_list` (see every live session), `scheduled_prompts` (wake a
 session later instead of polling), `handoff_save` (hand work to a future
-session with goal, state, running work, rules and the next three steps),
+session with goal, state, running work, rules and one to five next steps),
 and `intelligence_upsert` /
 `intelligence_search` (persist and find shared findings).
 
@@ -231,7 +231,7 @@ and `intelligence_upsert` /
 
 ---
 
-## MCP Tools (43)
+## MCP Tools (46)
 
 Graph-node sessions (agent and ensemble nodes launched by the graph engine) receive a fixed node profile of 11 tools via `CANOPY_MCP_PROFILE=node`, so every node stays well under the 128-tool cap of OpenAI-compatible providers. All other sessions — the orchestrator, check nodes, hooks, TUI, subagents, and background agents — keep the full tool list.
 
@@ -252,7 +252,7 @@ Graph-node sessions (agent and ensemble nodes launched by the graph engine) rece
 | `get_tools`, `help` | **Protocol** (2) |
 | `session_list`, `session_open`, `session_rename`, `session_screen`, `session_set_conversation` | **Interactive sessions** (5) |
 | `scheduled_prompts` | **Scheduled prompts** (1) |
-| `handoff_save` | **Handoff** (1) |
+| `handoff_save`, `handoff_list`, `handoff_get`, `handoff_mark_received` | **Handoff** (4) |
 | `session_send_file`, `session_list_files`, `session_read_file` | **Session shelf** (3) |
 | `remote` | **Remote control** (1) |
 | `calendar` | **Calendar** (1) |
