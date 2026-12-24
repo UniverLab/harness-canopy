@@ -14,6 +14,12 @@ pub(super) struct CanvasLayout<'a> {
     pub total_height: usize,
     pub box_width: usize,
     pub active_return_keys: Option<&'a HashSet<String>>,
+    /// The selected/running return keys alone (without the hovered key):
+    /// a hovered return that touches none of them is drawn in the primary
+    /// text colour instead of the return accent.
+    pub selected_return_keys: &'a HashSet<String>,
+    /// Collapse key of the box under the mouse, if any.
+    pub hovered_key: Option<&'a str>,
 }
 
 pub(super) fn bright_accent(c: Color) -> Color {
@@ -115,10 +121,11 @@ fn active_path_cells(
     edge_paths: &[super::EdgePath],
     grid: &[Vec<u8>],
     running_key: Option<&str>,
-    active_return_keys: Option<&HashSet<String>>,
+    layout: &CanvasLayout,
     tick: Option<u32>,
     theme: &Theme,
 ) -> HashMap<(usize, usize), (Option<char>, Color)> {
+    let active_return_keys = layout.active_return_keys;
     let mut map: HashMap<(usize, usize), (Option<char>, Color)> = HashMap::new();
     let accent = theme.status_running;
     let dim = dim_accent(accent, theme.dim_text);
@@ -152,6 +159,7 @@ fn active_path_cells(
             {
                 continue;
             }
+            let color = hover_only_color(from, to, layout, theme).unwrap_or(return_accent);
             for &cell in path {
                 let (x, y) = cell;
                 let bits = grid.get(y).and_then(|row| row.get(x)).copied().unwrap_or(0);
@@ -160,12 +168,22 @@ fn active_path_cells(
                 // blank, and accenting a blank leaks the highlight onto a
                 // non-connector cell.
                 if bits & DIR_DOTTED != 0 && connector_char(bits) != ' ' {
-                    map.entry(cell).or_insert((None, return_accent));
+                    map.entry(cell).or_insert((None, color));
                 }
             }
         }
     }
     map
+}
+
+/// The hover preview's colour for a return that touches the hovered box and
+/// none of the selected or running boxes; `None` leaves the accent alone.
+fn hover_only_color(from: &str, to: &str, layout: &CanvasLayout, theme: &Theme) -> Option<Color> {
+    let hovered = layout.hovered_key?;
+    let touches_hovered = from == hovered || to == hovered;
+    let touches_selected =
+        layout.selected_return_keys.contains(from) || layout.selected_return_keys.contains(to);
+    (touches_hovered && !touches_selected).then_some(theme.text_primary)
 }
 
 fn push_plain_run(
@@ -568,7 +586,7 @@ pub(super) fn compose_canvas(
     let CanvasLayout {
         total_height,
         box_width,
-        active_return_keys,
+        ..
     } = layout;
     let edge_labels =
         collect_edge_labels(&placed, edge_paths, grid, total_height, box_width, theme);
@@ -599,14 +617,7 @@ pub(super) fn compose_canvas(
         }
     }
 
-    let active = active_path_cells(
-        edge_paths,
-        grid,
-        running_key,
-        active_return_keys,
-        tick,
-        theme,
-    );
+    let active = active_path_cells(edge_paths, grid, running_key, &layout, tick, theme);
     let labels = edge_labels;
     let conn_style = Style::default().fg(theme.dim_text);
     let mut out = Vec::with_capacity(total_height);

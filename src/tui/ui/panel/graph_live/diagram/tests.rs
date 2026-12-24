@@ -78,6 +78,7 @@ fn linear_three_nodes_renders_column_with_vertical_connectors() {
         60,
         &Theme::classic(),
         &DiagramAnim {
+            hovered_key: None,
             running_node_id: None,
             tick: None,
         },
@@ -110,6 +111,7 @@ fn diamond_renders_side_by_side_and_fan_connectors() {
         80,
         &Theme::classic(),
         &DiagramAnim {
+            hovered_key: None,
             running_node_id: None,
             tick: None,
         },
@@ -171,6 +173,7 @@ fn ensemble_between_two_nodes_renders_collapsed_box() {
         60,
         &Theme::classic(),
         &DiagramAnim {
+            hovered_key: None,
             running_node_id: None,
             tick: None,
         },
@@ -201,6 +204,7 @@ fn retry_cycle_adds_back_edge_row_without_extra_connector() {
         60,
         &Theme::classic(),
         &DiagramAnim {
+            hovered_key: None,
             running_node_id: None,
             tick: None,
         },
@@ -230,6 +234,7 @@ fn skip_level_edge_routes_through_the_gutter() {
         80,
         &Theme::classic(),
         &DiagramAnim {
+            hovered_key: None,
             running_node_id: None,
             tick: None,
         },
@@ -249,6 +254,7 @@ fn fallbacks_for_narrow_width_and_many_boxes() {
         19,
         &Theme::classic(),
         &DiagramAnim {
+            hovered_key: None,
             running_node_id: None,
             tick: None
         }
@@ -264,6 +270,7 @@ fn fallbacks_for_narrow_width_and_many_boxes() {
         1200,
         &Theme::classic(),
         &DiagramAnim {
+            hovered_key: None,
             running_node_id: None,
             tick: None
         }
@@ -286,6 +293,7 @@ fn highlight_offset_and_span_match_placed_box() {
         60,
         &Theme::classic(),
         &DiagramAnim {
+            hovered_key: None,
             running_node_id: None,
             tick: None,
         },
@@ -301,6 +309,7 @@ fn highlight_offset_and_span_match_placed_box() {
         60,
         &Theme::classic(),
         &DiagramAnim {
+            hovered_key: None,
             running_node_id: None,
             tick: None,
         },
@@ -336,6 +345,7 @@ fn three_branch_graph_uses_diagram_at_60_and_90_columns() {
             width,
             &Theme::classic(),
             &DiagramAnim {
+                hovered_key: None,
                 running_node_id: None,
                 tick: None,
             },
@@ -370,6 +380,7 @@ fn four_node_rank_wraps_at_60_columns() {
         60,
         &Theme::classic(),
         &DiagramAnim {
+            hovered_key: None,
             running_node_id: None,
             tick: None,
         },
@@ -398,6 +409,7 @@ fn active_node_has_animated_border_and_arrowheads_render() {
         60,
         &theme,
         &DiagramAnim {
+            hovered_key: None,
             running_node_id: Some("b"),
             tick: Some(0),
         },
@@ -440,6 +452,7 @@ fn router_role_colors_both_edges_and_pending_title_is_dim() {
         60,
         &theme,
         &DiagramAnim {
+            hovered_key: None,
             running_node_id: None,
             tick: None,
         },
@@ -487,6 +500,7 @@ fn completed_and_failed_current_nodes_show_status_badges() {
             60,
             &Theme::classic(),
             &DiagramAnim {
+                hovered_key: None,
                 running_node_id: None,
                 tick: None,
             },
@@ -516,6 +530,7 @@ fn wide_panel_widens_single_column_box_up_to_44_without_truncating_30_char_name(
         100,
         &Theme::classic(),
         &DiagramAnim {
+            hovered_key: None,
             running_node_id: None,
             tick: None,
         },
@@ -557,6 +572,7 @@ fn wide_panel_long_edge_routes_adjacent_to_min_box_x_with_clean_bottom_corner() 
         120,
         &Theme::classic(),
         &DiagramAnim {
+            hovered_key: None,
             running_node_id: None,
             tick: None,
         },
@@ -599,6 +615,7 @@ fn two_long_edges_targeting_distinct_nodes_use_distinct_gutter_lanes() {
         120,
         &Theme::classic(),
         &DiagramAnim {
+            hovered_key: None,
             running_node_id: None,
             tick: None,
         },
@@ -643,6 +660,7 @@ fn two_long_edges_from_consecutive_ranks_use_distinct_gutters() {
         120,
         &Theme::classic(),
         &DiagramAnim {
+            hovered_key: None,
             running_node_id: None,
             tick: None,
         },
@@ -680,6 +698,7 @@ fn straight_and_long_edges_into_one_target_render_two_arrival_columns() {
         80,
         &Theme::classic(),
         &DiagramAnim {
+            hovered_key: None,
             running_node_id: None,
             tick: None,
         },
@@ -723,6 +742,7 @@ fn fail_and_route_edges_show_labels_while_pass_edges_do_not() {
         120,
         &theme,
         &DiagramAnim {
+            hovered_key: None,
             running_node_id: None,
             tick: None,
         },
@@ -774,6 +794,7 @@ fn fail_and_route_edges_show_labels_while_pass_edges_do_not() {
         80,
         &theme,
         &DiagramAnim {
+            hovered_key: None,
             running_node_id: None,
             tick: None,
         },
@@ -837,6 +858,7 @@ fn error_and_always_edges_use_interrupted_and_dim_styles() {
         120,
         &theme,
         &DiagramAnim {
+            hovered_key: None,
             running_node_id: None,
             tick: None,
         },
@@ -891,6 +913,7 @@ fn collapsed_duplicate_edges_preserve_first_non_pass_label() {
         60,
         &theme,
         &DiagramAnim {
+            hovered_key: None,
             running_node_id: None,
             tick: None,
         },
@@ -929,6 +952,7 @@ fn long_edge_only_source_and_multiple_labels_render_cleanly() {
         120,
         &Theme::classic(),
         &DiagramAnim {
+            hovered_key: None,
             running_node_id: None,
             tick: None,
         },
@@ -958,6 +982,7 @@ fn long_edge_only_source_and_multiple_labels_render_cleanly() {
         120,
         &Theme::classic(),
         &DiagramAnim {
+            hovered_key: None,
             running_node_id: None,
             tick: None,
         },
@@ -1013,6 +1038,7 @@ fn active_edge_preserves_condition_label_and_pulse() {
         80,
         &theme,
         &DiagramAnim {
+            hovered_key: None,
             running_node_id: Some("b"),
             tick: None,
         },
@@ -1038,6 +1064,7 @@ fn active_edge_preserves_condition_label_and_pulse() {
         80,
         &theme,
         &DiagramAnim {
+            hovered_key: None,
             running_node_id: Some("b"),
             tick: Some(0),
         },
@@ -1072,6 +1099,7 @@ fn standalone_join_renders_join_tag_with_success_border() {
         60,
         &theme,
         &DiagramAnim {
+            hovered_key: None,
             running_node_id: None,
             tick: None,
         },
@@ -1128,6 +1156,7 @@ fn old_stored_join_with_quorum_policy_renders_join_tag() {
         60,
         &Theme::classic(),
         &DiagramAnim {
+            hovered_key: None,
             running_node_id: None,
             tick: None,
         },
@@ -1162,6 +1191,7 @@ fn approval_renders_approval_tag_with_warning_border_and_legend() {
         60,
         &theme,
         &DiagramAnim {
+            hovered_key: None,
             running_node_id: None,
             tick: None,
         },
@@ -1237,6 +1267,7 @@ fn two_way_split_fail_edge_is_forward_with_label_on_arrival_row() {
         120,
         &Theme::classic(),
         &DiagramAnim {
+            hovered_key: None,
             running_node_id: None,
             tick: None,
         },
@@ -1280,6 +1311,7 @@ fn two_route_router_labels_sit_on_own_branches() {
         80,
         &Theme::classic(),
         &DiagramAnim {
+            hovered_key: None,
             running_node_id: None,
             tick: None,
         },
@@ -1366,6 +1398,7 @@ fn router_all_two_checks_join_approval_renders_cleanly() {
         80,
         &theme,
         &DiagramAnim {
+            hovered_key: None,
             running_node_id: None,
             tick: None,
         },

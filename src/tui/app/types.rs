@@ -333,6 +333,15 @@ pub struct App {
     /// Mouse hit-test cells for the marker strip, populated during draw:
     /// `(spec id, row, col_start, col_end)` — mirrors `sidebar_tab_click_map`.
     pub(crate) graph_spec_strip_click_map: Vec<(String, u16, u16, u16)>,
+    /// Screen cell under the mouse while the live graph diagram is in view,
+    /// for the hover preview of return edges. `None` off the graph view.
+    pub(crate) graph_hover_pos: Option<(u16, u16)>,
+    /// Collapse key of the diagram box under `graph_hover_pos`, as of the
+    /// last frame that drew the diagram.
+    pub(crate) graph_hover_key: Option<String>,
+    /// Screen rect of each diagram box on the last frame, keyed by its
+    /// collapse key (the hit-test table for `graph_hover_key`).
+    pub(crate) graph_box_rects: Vec<(String, ratatui::layout::Rect)>,
     /// Vertical scroll offset (in text lines) for the live graph view's main
     /// content area. Clamped to `[0, total_lines - panel_height]` on every
     /// render. Reset to 0 whenever the selected graph changes.

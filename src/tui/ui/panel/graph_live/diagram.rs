@@ -37,6 +37,8 @@ const MIN_DIAGRAM_WIDTH: u16 = 20;
 pub(super) struct DiagramAnim<'a> {
     pub running_node_id: Option<&'a str>,
     pub tick: Option<u32>,
+    /// Collapse key of the box under the mouse (hover preview), if any.
+    pub hovered_key: Option<&'a str>,
 }
 
 struct DfsAnalysis {
@@ -74,6 +76,7 @@ struct RankOptions<'a> {
     back_edges_by_target: &'a HashMap<String, Vec<String>>,
     current_key: Option<&'a str>,
     highlighted_node_id: Option<&'a str>,
+    hovered_key: Option<&'a str>,
     follow: bool,
     area_width: usize,
     theme: &'a Theme,
@@ -82,6 +85,7 @@ struct RankOptions<'a> {
 #[derive(Clone, Copy)]
 struct BoxOptions {
     highlighted: bool,
+    hovered: bool,
     follow: bool,
     pending: bool,
     width: usize,
@@ -110,6 +114,7 @@ pub(super) fn diagram_lines(
             highlighted_offset: None,
             highlighted_span: None,
             anim_drawn: false,
+            box_rects: Vec::new(),
         });
     }
 
@@ -135,6 +140,7 @@ pub(super) fn diagram_lines(
             back_edges_by_target: &analysis.back_edges_by_target,
             current_key: current_key.as_deref(),
             highlighted_node_id,
+            hovered_key: anim.hovered_key,
             follow,
             area_width: area_width as usize,
             theme,
@@ -146,15 +152,22 @@ pub(super) fn diagram_lines(
     let running_key = anim
         .running_node_id
         .and_then(|id| collapse_key(id, &index, &collapsed_nodes));
-    let active_return_keys = collect_active_return_keys(
+    let selected_return_keys = collect_active_return_keys(
         state,
         highlighted_node_id,
         anim.running_node_id,
         &index,
         &collapsed_nodes,
     );
+    // The hovered box's returns route like the selected one's, on top of
+    // the selected/running set (which keeps its own accent).
+    let active_return_keys = with_hovered(&selected_return_keys, anim.hovered_key);
     let active_return_ref = (!active_return_keys.is_empty()).then_some(&active_return_keys);
     let mut placed = layout.placed;
+    let box_rects = placed
+        .iter()
+        .map(|b| (b.key.clone(), b.x, b.y, layout.box_width, b.lines.len()))
+        .collect();
     let (grid, edge_paths) = draw_connectors(
         &placed,
         &analysis.non_back_edges,
@@ -178,6 +191,8 @@ pub(super) fn diagram_lines(
             total_height: layout.total_height,
             box_width: layout.box_width,
             active_return_keys: active_return_ref,
+            selected_return_keys: &selected_return_keys,
+            hovered_key: anim.hovered_key,
         },
         theme,
         running_key.as_deref(),
@@ -189,6 +204,7 @@ pub(super) fn diagram_lines(
         highlighted_offset: layout.highlighted_offset,
         highlighted_span: layout.highlighted_span,
         anim_drawn,
+        box_rects,
     })
 }
 
@@ -279,6 +295,13 @@ fn collect_active_return_keys(
             }
         }
     }
+    keys
+}
+
+/// The routed-return set: the selected/running keys plus the hovered box.
+fn with_hovered(selected: &HashSet<String>, hovered: Option<&str>) -> HashSet<String> {
+    let mut keys = selected.clone();
+    keys.extend(hovered.map(str::to_string));
     keys
 }
 
@@ -463,6 +486,7 @@ fn layout_ranks(
         back_edges_by_target,
         current_key,
         highlighted_node_id,
+        hovered_key,
         follow,
         area_width,
         theme,
@@ -506,6 +530,7 @@ fn layout_ranks(
                     back_edges_by_target.get(key.as_str()),
                     BoxOptions {
                         highlighted: is_hl,
+                        hovered: hovered_key == Some(key.as_str()),
                         follow,
                         pending: current_key != Some(key.as_str()),
                         width: box_width,
@@ -584,15 +609,18 @@ fn build_box_lines(
 ) -> Vec<Line<'static>> {
     let BoxOptions {
         highlighted: is_highlighted,
+        hovered,
         follow,
         pending: is_pending,
         width: box_width,
     } = options;
     let inner = box_width.saturating_sub(2);
     let mut lines = match entry {
-        Collapsed::Node(node) => node_box_lines(node, is_highlighted, follow, inner, theme, 0),
+        Collapsed::Node(node) => {
+            node_box_lines(node, is_highlighted, follow, inner, theme, 0, hovered)
+        }
         Collapsed::Ensemble(ens) => {
-            ensemble_box_lines(ens, is_highlighted, follow, inner, theme, 0)
+            ensemble_box_lines(ens, is_highlighted, follow, inner, theme, 0, hovered)
         }
     };
 

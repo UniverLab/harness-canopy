@@ -17,7 +17,27 @@ use unicode_width::{UnicodeWidthChar, UnicodeWidthStr};
 /// solid marker while auto-following (the "pulsing current node" cue),
 /// plain accent with a `›` marker for a manually-picked node, dim/plain
 /// otherwise.
-fn node_style(is_highlighted: bool, follow: bool, theme: &Theme) -> (Style, Style, &'static str) {
+fn node_style(
+    is_highlighted: bool,
+    follow: bool,
+    hovered: bool,
+    theme: &Theme,
+) -> (Style, Style, &'static str) {
+    let (border, text, marker) = selected_node_style(is_highlighted, follow, theme);
+    if hovered && !is_highlighted {
+        // Hover preview: the pointed-at box's border lifts to the primary
+        // text colour, so it differs from the selected box's header colour.
+        (Style::default().fg(theme.text_primary), text, marker)
+    } else {
+        (border, text, marker)
+    }
+}
+
+fn selected_node_style(
+    is_highlighted: bool,
+    follow: bool,
+    theme: &Theme,
+) -> (Style, Style, &'static str) {
     if is_highlighted && follow {
         (
             Style::default()
@@ -124,9 +144,10 @@ pub(super) fn node_box_lines(
     inner: usize,
     theme: &Theme,
     depth: usize,
+    hovered: bool,
 ) -> Vec<Line<'static>> {
     let prefix = depth_prefix(depth);
-    let (border_style, text_style, marker) = node_style(is_highlighted, follow, theme);
+    let (border_style, text_style, marker) = node_style(is_highlighted, follow, hovered, theme);
     let kind_tag = format!("[{}]", node.kind.display_str());
     let kind_tag_width = UnicodeWidthStr::width(kind_tag.as_str());
     let kind_tag_style = if node.kind == GraphNodeKind::Router {
@@ -177,9 +198,10 @@ pub(super) fn ensemble_box_lines(
     inner: usize,
     theme: &Theme,
     depth: usize,
+    hovered: bool,
 ) -> Vec<Line<'static>> {
     let prefix = depth_prefix(depth);
-    let (border_style, text_style, marker) = node_style(is_highlighted, follow, theme);
+    let (border_style, text_style, marker) = node_style(is_highlighted, follow, hovered, theme);
     // Header mirrors `node_box_lines`: name on the left, tag on the right.
     let kind_tag = "[ensemble]".to_string();
     let kind_tag_width = UnicodeWidthStr::width(kind_tag.as_str());
@@ -270,11 +292,17 @@ fn ensemble_member_status_tag(
 /// deeper. Cycles render as a back-reference line with `↩` instead of a
 /// second box. An ensemble (F1) renders as one collapsed box at the depth
 /// of its first member; other members and the join are skipped.
+/// A diagram box in diagram coordinates: `(collapse key, x, y, width, height)`.
+pub(super) type BoxRect = (String, usize, usize, usize, usize);
+
 pub(super) struct GraphLinesResult<'a> {
     pub(super) lines: Vec<Line<'a>>,
     pub(super) highlighted_offset: Option<u16>,
     pub(super) highlighted_span: Option<u16>,
     pub(super) anim_drawn: bool,
+    /// Diagram boxes as `(collapse key, x, y, w, h)` in diagram coordinates
+    /// (line `y`, column `x`). Empty for the list view.
+    pub(super) box_rects: Vec<BoxRect>,
 }
 
 /// A collapsed box entry: either a plain node or a whole ensemble.
@@ -319,6 +347,7 @@ pub(super) fn graph_lines(
             highlighted_offset: None,
             highlighted_span: None,
             anim_drawn: false,
+            box_rects: Vec::new(),
         };
     }
 
@@ -376,6 +405,7 @@ pub(super) fn graph_lines(
         highlighted_offset,
         highlighted_span,
         anim_drawn: false,
+        box_rects: Vec::new(),
     }
 }
 
@@ -613,6 +643,7 @@ fn dfs_push_box(
     is_hl: bool,
 ) {
     match entry {
+        // The list view has no hover preview (out of scope for the spec).
         Collapsed::Node(node) => lines.extend(node_box_lines(
             node,
             is_hl,
@@ -620,6 +651,7 @@ fn dfs_push_box(
             ctx.inner,
             ctx.theme,
             depth_clamped,
+            false,
         )),
         Collapsed::Ensemble(ens) => lines.extend(ensemble_box_lines(
             ens,
@@ -628,6 +660,7 @@ fn dfs_push_box(
             ctx.inner,
             ctx.theme,
             depth_clamped,
+            false,
         )),
     }
 }
@@ -742,3 +775,7 @@ fn dfs_recurse_children(
         );
     }
 }
+
+#[cfg(test)]
+#[path = "lines_hover_tests.rs"]
+mod hover_style_tests;

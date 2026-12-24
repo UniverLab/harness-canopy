@@ -280,11 +280,13 @@ in this dialog.
   node while the graph is running are drawn, highlighted in the running
   accent color; the rest stay hidden at rest so forward `▼` rails stay
   uncluttered, while their `↺` summaries remain inside the target node
-  boxes. Forward edges arriving at one target merge their labels into a
-  single grouped label — the distinct conditions in the order `error`,
-  `fail`, route names alphabetically, `always`, each ` ×N` when repeated,
-  joined by ` · ` — drawn on the arrival row and shortened with `…` when it
-  does not fit; each visible return keeps its own label beside the cell
+  boxes. Resting the mouse over a node or ensemble box draws that box's
+  return edges too, marks the box so it reads apart from the selected one,
+  and changes neither the selection nor the scroll. Forward edges arriving
+  at one target merge their labels into a single grouped label — the
+  distinct conditions in the order `error`, `fail`, route names
+  alphabetically, `always`, each ` ×N` when repeated, joined by ` · ` —
+  drawn on the arrival row and shortened with `…` when it does not fit; each visible return keeps its own label beside the cell
   where it leaves its source. A return that cannot get a lane at the current
   width keeps only its `↺` line inside the target box, with no connector; this
   happens only when the terminal is too narrow for any lane. Standalone joins

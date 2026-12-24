@@ -12,6 +12,7 @@ use anyhow::Result;
 use ratatui::crossterm::event::{self, Event, KeyCode, KeyEventKind, KeyModifiers};
 use std::time::Duration;
 
+use crate::tui::app::dialog::quick_menu::QuickHover;
 use crate::tui::app::types::{AgentEntry, App, Focus, SidebarLayer};
 use crate::tui::app::TerminalSearch;
 use crate::tui::ui;
@@ -40,8 +41,7 @@ pub fn run_event_graph(terminal: &mut Terminal, app: &mut App) -> Result<()> {
     let mut first = true;
     while app.running {
         let input = if event::poll(tick_duration(app))? {
-            drain_pending_events(app)?;
-            true
+            drain_pending_events(app)?
         } else {
             false
         };
@@ -103,25 +103,57 @@ fn tick_duration(app: &App) -> Duration {
     }
 }
 
-fn drain_pending_events(app: &mut App) -> Result<()> {
+/// Reads and dispatches every pending event. Returns whether any of them
+/// needs a redraw (see [`dispatch_for_redraw`]).
+fn drain_pending_events(app: &mut App) -> Result<bool> {
+    let mut input = false;
     loop {
         match event::read() {
-            Ok(next) => match dispatch_event(app, next) {
-                Ok(()) => {}
+            Ok(next) => match dispatch_for_redraw(app, next) {
+                Ok(redraw) => input |= redraw,
                 Err(e) => match route_error(ErrorSource::Handler) {
-                    ErrorRoute::Continue => report_handler_error(app, "Action failed", &e),
+                    ErrorRoute::Continue => {
+                        report_handler_error(app, "Action failed", &e);
+                        input = true;
+                    }
                     ErrorRoute::Exit => return Err(e),
                 },
             },
             Err(e) => match route_error(ErrorSource::Read) {
                 ErrorRoute::Exit => return Err(e.into()),
-                ErrorRoute::Continue => {}
+                ErrorRoute::Continue => input = true,
             },
         }
         if !event::poll(Duration::from_millis(0))? {
-            return Ok(());
+            return Ok(input);
         }
     }
+}
+
+/// The hover state a pointer move can change: the graph's box hover, the
+/// sidebar row hover and the quick-menu tile hover.
+type HoverState = (Option<String>, Option<usize>, Option<QuickHover>);
+
+fn hover_state(app: &App) -> HoverState {
+    (
+        app.graph_hover_key.clone(),
+        app.hovered_row,
+        app.quick_tab_hover,
+    )
+}
+
+/// Dispatches one event and reports whether it needs a redraw. Every event
+/// does, except a pointer move that changed no hover: a move inside the same
+/// box, or over empty space, draws nothing new.
+fn dispatch_for_redraw(app: &mut App, event: Event) -> Result<bool> {
+    let is_move = matches!(&event, Event::Mouse(m) if m.kind == ratatui::crossterm::event::MouseEventKind::Moved);
+    if !is_move {
+        dispatch_event(app, event)?;
+        return Ok(true);
+    }
+    let before = hover_state(app);
+    dispatch_event(app, event)?;
+    Ok(hover_state(app) != before)
 }
 
 fn dispatch_event(app: &mut App, event: Event) -> Result<()> {
@@ -173,6 +205,7 @@ fn dispatch_event_inner(app: &mut App, event: Event) -> Result<()> {
             ) {
                 app.notify_mouse_move(mouse.column, mouse.row);
             }
+            graph_live_hover::handle_graph_hover_move(app, &mouse);
             handle_mouse(app, mouse)
         }
         Event::Paste(text) => {
@@ -222,6 +255,7 @@ use knowledge_viewer::handle_knowledge_viewer_key;
 mod crews_keys;
 mod graph_editor;
 mod graph_form;
+pub(crate) mod graph_live_hover;
 mod handler_errors;
 mod hub;
 mod hub_calendar;

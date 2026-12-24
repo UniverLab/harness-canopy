@@ -15,6 +15,7 @@ fn render_grid(state: &GraphLiveState, focused: &str, width: u16) -> Vec<Vec<cha
         width,
         &Theme::classic(),
         &DiagramAnim {
+            hovered_key: None,
             running_node_id: None,
             tick: None,
         },
@@ -629,4 +630,35 @@ fn two_returns_that_cross_read_as_two_continuous_lines() {
         );
         assert_connector_rules(&grid);
     }
+}
+
+/// A hovered box draws its returns the way a selected one does: the same
+/// arrowheads, with the selection elsewhere (FR1, FR2).
+#[test]
+fn hovered_box_draws_its_returns_like_a_selected_one() {
+    let state = two_returns_into_b();
+    let hovered = diagram_lines(
+        &state,
+        Some("a"),
+        false,
+        160,
+        &Theme::classic(),
+        &DiagramAnim {
+            running_node_id: None,
+            tick: None,
+            hovered_key: Some("b"),
+        },
+    )
+    .expect("diagram should render");
+    let hovered_grid: Vec<Vec<char>> = line_strings(&hovered)
+        .iter()
+        .map(|row| row.chars().collect())
+        .collect();
+    let selected_grid = render_grid(&state, "b", 160);
+    assert_eq!(
+        arrowheads(&hovered_grid).len(),
+        2,
+        "hovered returns must route: {hovered_grid:?}"
+    );
+    assert_eq!(arrowheads(&hovered_grid), arrowheads(&selected_grid));
 }

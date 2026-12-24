@@ -27,7 +27,7 @@ fn spec_entry(id: &str, status: GraphSpecStatus) -> SpecQueueEntry {
 /// Builds an App on the live graph view with a 3-spec queue and a marker
 /// strip click map matching what `draw_graph_live_view` would have
 /// produced for chips at columns `[0,3)`, `[4,7)`, `[8,11)` on row 5.
-fn app_on_graph_live_view() -> App {
+pub(super) fn app_on_graph_live_view() -> App {
     let db = test_db();
     let data_dir = tempdir().expect("create data dir");
     let mut app = App::new(

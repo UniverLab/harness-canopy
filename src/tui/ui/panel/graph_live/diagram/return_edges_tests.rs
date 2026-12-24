@@ -21,6 +21,7 @@ fn render_focused(
         width,
         &Theme::classic(),
         &DiagramAnim {
+            hovered_key: None,
             running_node_id: running,
             tick: None,
         },

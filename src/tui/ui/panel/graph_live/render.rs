@@ -13,6 +13,7 @@ use ratatui::Frame;
 use super::chrome::{footer_lines, header_lines};
 use super::diagram::{diagram_lines, legend_line, DiagramAnim};
 use super::lines::graph_lines;
+use super::lines::BoxRect;
 pub(super) use super::spec_strip::spec_strip_layout;
 #[cfg(test)]
 pub(super) use super::spec_strip::SPEC_CHIP_WIDTH;
@@ -53,7 +54,7 @@ pub(super) fn render_graph_live_view(
 
     let mut body_lines = Vec::new();
     let graph_start_line = body_lines.len() as u16;
-    let (graph_offset, graph_span, anim_drawn) =
+    let (graph_offset, graph_span, anim_drawn, box_rects) =
         push_graph_lines(&mut body_lines, state, ctx, area.width);
     body_lines.push(Line::from(""));
     body_lines.extend(footer_lines(
@@ -117,7 +118,34 @@ pub(super) fn render_graph_live_view(
         clamped_scroll,
         follow_anchor: next_follow_anchor,
         anim_drawn,
+        box_rects: box_rects
+            .iter()
+            .filter_map(|rect| {
+                screen_box_rect(rect, body_area, graph_start_line, clamped_scroll)
+                    .map(|screen| (rect.0.clone(), screen))
+            })
+            .collect(),
     }
+}
+
+/// Where one diagram box lands on screen: its line `y` sits `graph_start_line`
+/// rows into the body, which is scrolled up by `scroll` and clipped to the
+/// body rows. `None` when the box is scrolled out of view.
+pub(super) fn screen_box_rect(
+    (_, x, y, width, height): &BoxRect,
+    body: Rect,
+    graph_start_line: u16,
+    scroll: u16,
+) -> Option<Rect> {
+    let top = i32::from(body.y) + i32::from(graph_start_line) + *y as i32 - i32::from(scroll);
+    let bottom = (top + *height as i32).min(i32::from(body.bottom()));
+    let top = top.max(i32::from(body.y));
+    if bottom <= top || *x >= usize::from(body.width) {
+        return None;
+    }
+    let left = body.x + *x as u16;
+    let width = (*width as u16).min(body.width - *x as u16);
+    Some(Rect::new(left, top as u16, width, (bottom - top) as u16))
 }
 
 /// Build the pinned `Graph` heading line, appending the node-kind legend
@@ -142,17 +170,18 @@ fn push_graph_lines(
     state: &GraphLiveState,
     ctx: &LiveViewContext,
     area_width: u16,
-) -> (Option<u16>, Option<u16>, bool) {
+) -> (Option<u16>, Option<u16>, bool, Vec<BoxRect>) {
     if state.effective_nodes.is_empty() {
         lines.push(Line::from(Span::styled(
             "  (no nodes yet)",
             Style::default().fg(ctx.theme.dim_text),
         )));
-        return (None, None, false);
+        return (None, None, false, Vec::new());
     }
     let anim = DiagramAnim {
         running_node_id: ctx.running_node_id,
         tick: ctx.anim_tick,
+        hovered_key: ctx.hovered_key,
     };
     let result = diagram_lines(
         state,
@@ -175,7 +204,7 @@ fn push_graph_lines(
     let span = result.highlighted_span;
     let anim_drawn = result.anim_drawn;
     lines.extend(result.lines);
-    (offset, span, anim_drawn)
+    (offset, span, anim_drawn, result.box_rects)
 }
 
 /// CT8: who owns the scroll.
@@ -306,6 +335,7 @@ mod tests {
         scroll: u16,
     ) -> LiveViewContext<'a> {
         LiveViewContext {
+            hovered_key: None,
             state,
             follow,
             follow_anchor,
