@@ -137,3 +137,4 @@ mod part06_raw_sends_tests;
 mod part06_scheduled_runs_tests;
 mod part07_pre_escape_tests;
 mod part07_terminal_sends_tests;
+mod part08_settled_resume_tests;

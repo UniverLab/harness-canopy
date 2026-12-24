@@ -84,7 +84,7 @@ mod router_subset;
 mod routing;
 mod run_spec;
 mod run_spec_node;
-mod settled_resume;
+pub(crate) mod settled_resume;
 mod shell_utils;
 mod spawn_identity;
 mod spec_progress;

@@ -5,7 +5,7 @@ use crate::daemon::handler::{OptionalExtension, TaskTriggerHandler};
 use crate::daemon::handler_formatting::internal_error;
 use crate::daemon::handler_run_directive::{
     limit_reset_note, not_continuable_refusal, persist_continue_workdir, reset_execution_limit,
-    restart_at_node, retry_restart_target,
+    restart_at_node, retry_restart_target, settle_stranded_queue_resume,
 };
 use crate::daemon::handler_run_exec::{
     cancel_pending_pause, directed_run_report, find_in_flight_run, handle_retry_current_node,
@@ -358,6 +358,9 @@ impl TaskTriggerHandler {
 
         let limit = match params.mode.trim() {
             "retry_current_node" => {
+                // FR1/FR3: a queue member stranded by a restart resumes after
+                // its settled node, so it never takes the directed restart.
+                let settled_note = settle_stranded_queue_resume(&self.db, &lp)?.unwrap_or_default();
                 // FR6/FR7: a failed graph, or a pending spec with a recorded
                 // current node, restarts as a directed run at that node.
                 if let Some((spec, node_id)) = retry_restart_target(&self.db, &lp)? {
@@ -378,13 +381,7 @@ impl TaskTriggerHandler {
                 {
                     return Ok(error_result(&refusal));
                 }
-                let spec = resolve_directed_spec(&self.db, &graph_id, None).ok();
-                handle_retry_current_node(&self.db, &graph_id)?;
-                // FR1: the directive clears the spec's execution limit before the run.
-                match spec {
-                    Some(spec) => reset_execution_limit(&self.db, &spec.id, &spec.name)?,
-                    None => String::new(),
-                }
+                retry_in_place_note(&self.db, &graph_id, &settled_note)?
             }
             "skip_next_spec" => {
                 handle_skip_next_spec(&self.db, &graph_id)?;
@@ -746,6 +743,24 @@ pub(crate) fn perform_graph_reset(
             )))
         }
     }
+}
+
+/// The in-place `retry_current_node`: resets the spec's execution limit and
+/// applies the retry, then returns the reply note (limit reset, then the
+/// settled-node sentence when a stranded queue member resumed after it).
+fn retry_in_place_note(
+    db: &crate::db::Database,
+    graph_id: &str,
+    settled_note: &str,
+) -> Result<String, McpError> {
+    let spec = resolve_directed_spec(db, graph_id, None).ok();
+    handle_retry_current_node(db, graph_id)?;
+    // FR1: the directive clears the spec's execution limit before the run.
+    let limit = match spec {
+        Some(spec) => reset_execution_limit(db, &spec.id, &spec.name)?,
+        None => String::new(),
+    };
+    Ok(format!("{limit}{settled_note}"))
 }
 
 #[cfg(test)]

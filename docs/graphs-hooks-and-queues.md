@@ -332,6 +332,12 @@ Queue membership is unaffected by `graph_control` `run` — specs stay standalon
 The `graph info` CLI and `graph` `get` MCP tool show queue-driven progress
 by reconstructing what ran from the run history.
 
+A queue member that a daemon restart returned to `pending` behaves differently when its last recorded run
+settled with a verdict (`pass` or `fail`). `graph_control` `continue` with `mode: retry_current_node`
+then resumes along that node's edge, without running the settled node again. The reply says so with
+`Resumes after settled node '<name>' (<status>), not rerun.` An interrupted node, or one with no verdict,
+still reruns. An explicit `run_from_node` always starts at the node it names.
+
 **Dirty-tree guard between specs.** The launch guard that refuses a dirty
 worktree at `graph_control` `run` also runs every time a queue run moves from one spec
 to the next: after a completed, failed, skipped, interrupted or limit-blocked

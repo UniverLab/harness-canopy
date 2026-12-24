@@ -1431,4 +1431,5 @@ mod part27_tests;
 mod part28_tests;
 mod part29_tests;
 mod part30_tests;
+mod settled_queue_continue_tests;
 mod structured_join_tests;

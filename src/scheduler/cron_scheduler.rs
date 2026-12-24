@@ -568,7 +568,8 @@ impl CronScheduler {
             .unwrap_or("retry_current_node");
         let applied = match action {
             "skip_next_spec" => crate::daemon::handler::handle_skip_next_spec(&self.db, &lp.id),
-            _ => crate::daemon::handler::handle_retry_current_node(&self.db, &lp.id),
+            _ => crate::daemon::handler_run_directive::settle_stranded_queue_resume(&self.db, lp)
+                .and_then(|_| crate::daemon::handler::handle_retry_current_node(&self.db, &lp.id)),
         };
         if let Err(error) = applied {
             tracing::warn!(

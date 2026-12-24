@@ -618,7 +618,13 @@ impl GraphEngine {
                         .await?
                 }
             }
-        } else if is_resume && spec.status == GraphSpecStatus::Running {
+        } else if is_resume
+            && (spec.status == GraphSpecStatus::Running
+                || (spec.status == GraphSpecStatus::Interrupted
+                    && spec_details.spec.spec_start_head.is_some()))
+        {
+            // FR5: a resumed interrupted spec keeps the baseline its attempt
+            // recorded, as a resumed running spec does.
             (
                 spec_details.spec.spec_start_head.clone(),
                 spec_details.spec.spec_start_dirty,
