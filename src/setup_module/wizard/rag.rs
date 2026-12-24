@@ -278,7 +278,7 @@ fn select_rag_max_file_mb(current: u32) -> Result<u32> {
     CustomType::<u32>::new("Per-file indexing size limit (MB):")
         .with_default(current)
         .with_help_message(&format!(
-            "Files larger than this are skipped during indexing | ceiling: {} MB",
+            "Files larger than this are skipped during indexing; ceiling: {} MB",
             crate::domain::canopy_config::RAG_MAX_FILE_MB_CEILING
         ))
         .with_validator(|mb: &u32| {
@@ -351,7 +351,7 @@ fn select_local_embeddings_model(current: &str) -> Result<String> {
     let selected = Select::new("Embeddings model (local, no API key required):", options)
         .with_starting_cursor(start)
         .with_help_message(
-            "Downloaded once to ~/.canopy/models/ — no internet needed after that | ↑↓: navigate | enter: confirm",
+            "Downloaded once to ~/.canopy/models/ — no internet needed after that; ↑↓: navigate; enter: confirm",
         )
         .prompt()
         .map_err(|e| anyhow::anyhow!("Embeddings model selection cancelled: {}", e))?;

@@ -52,6 +52,8 @@ pub(crate) enum KeyCode {
     Enter,
     Esc,
     Backspace,
+    PageUp,
+    PageDown,
     Char(char),
     Other,
 }

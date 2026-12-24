@@ -23,6 +23,7 @@ pub enum SetupOutcome {
 
 pub(crate) mod harnesses;
 mod merge_cli;
+mod platform_view;
 mod rag;
 mod signin_step;
 mod state;
@@ -672,7 +673,7 @@ fn select_temperature_unit(
     let options = ["Celsius (°C)", "Fahrenheit (°F)"];
     let selected = Select::new("Temperature unit for sysinfo:", options.to_vec())
         .with_starting_cursor(temperature_unit_starting_cursor(existing))
-        .with_help_message("enter: confirm | ↑↓: navigate")
+        .with_help_message("enter: confirm; ↑↓: navigate")
         .prompt()
         .map_err(|e| anyhow::anyhow!("Temperature selection cancelled: {}", e))?;
 
@@ -719,7 +720,7 @@ fn select_theme(current: &str) -> Result<String> {
         .unwrap_or(0);
     let selected = Select::new("TUI theme:", options)
         .with_starting_cursor(starting_cursor)
-        .with_help_message("enter: confirm | restart the TUI to apply")
+        .with_help_message("enter: confirm; restart the TUI to apply")
         .prompt()
         .map_err(|e| anyhow::anyhow!("Theme selection cancelled: {}", e))?;
 

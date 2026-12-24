@@ -105,18 +105,26 @@ canopy setup
 ```
 
 `canopy setup` is an interactive wizard and needs a terminal: it
-shows every registry harness with its install status and dated free-tier
-fact, pre-selects the installed ones to configure, and prompts for the
-temperature unit (plus RAG settings and skill sync), asks whether to receive
-UniverLab announcements (default no; stays off unless you say yes),
+shows every registry harness as a table (installed harnesses first, with
+their install state, free tier and sign-in state) and pre-selects the
+installed ones to configure. The table uses every row the terminal has
+and scrolls, with a `▲ N above · ▼ N below` count, only when the harnesses
+do not fit. A detail panel shows the harness under the cursor in full: its
+installed state, dated free-tier fact, how to sign in and install it, its
+documentation link and the keys that apply to it. On a wide terminal the
+panel sits beside the table; on a narrow one it sits below. When the panel
+is taller than its space, `PgUp` and `PgDn` scroll it.
+
+The wizard then prompts for the temperature unit (plus RAG settings and
+skill sync), asks whether to receive UniverLab announcements (default no;
+stays off unless you say yes),
 then writes `~/.canopy/config.toml` (re-running `canopy setup` starts each
 prompt from the values already saved there). At the end of an
 interactive run, the final summary states the harnesses that are
 ready, the ones that still need a sign-in (with the login commands),
 where the configuration was saved, and the next step: install a graph
 with `canopy graph install <slug>`, then open it with `canopy`.
-Long harness lists collapse to a count, and every line wraps to the
-terminal width.
+Every line wraps to the terminal width.
 After that it asks `Open canopy now? [Y/n]` to launch the TUI
 directly (answering no or pressing `Esc` prints `Run 'canopy' to open
 the TUI.` and exits `0`). The wizard runs as a full-screen interface
