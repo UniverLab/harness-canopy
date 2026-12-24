@@ -1006,21 +1006,21 @@ mod tests {
     }
 
     #[test]
-    fn announcements_enabled_defaults_to_false() {
+    fn announcements_enabled_defaults_to_true() {
         let config = CanopyConfig::default();
-        assert!(!config.announcements_enabled);
+        assert!(config.announcements_enabled);
     }
 
     #[test]
-    fn fresh_install_without_config_leaves_announcements_off() {
+    fn fresh_install_without_config_turns_announcements_on() {
         let dir = TempDir::new().unwrap();
         let canopy_dir = dir.path().join(".canopy");
         std::fs::create_dir_all(&canopy_dir).unwrap();
 
         let loaded = CanopyConfig::load(&canopy_dir);
         assert!(
-            !loaded.announcements_enabled,
-            "a fresh install without a terminal, or any config that never recorded an answer, keeps announcements off"
+            loaded.announcements_enabled,
+            "a fresh install, a silent setup, or any config that never recorded an answer has announcements on"
         );
     }
 
@@ -1057,7 +1057,7 @@ mod tests {
     }
 
     #[test]
-    fn config_without_announcements_field_defaults_to_false() {
+    fn config_without_announcements_field_defaults_to_true() {
         let dir = TempDir::new().unwrap();
         let canopy_dir = dir.path().join(".canopy");
         std::fs::create_dir_all(&canopy_dir).unwrap();
@@ -1065,7 +1065,7 @@ mod tests {
         std::fs::write(canopy_dir.join("config.toml"), toml).unwrap();
 
         let loaded = CanopyConfig::load(&canopy_dir);
-        assert!(!loaded.announcements_enabled);
+        assert!(loaded.announcements_enabled);
     }
 
     #[test]

@@ -487,7 +487,7 @@ impl RagState {
     }
 
     /// Advance within RAG; returns `true` when RAG is complete and the wizard
-    /// should move to `Step::McpSummary`.
+    /// should move to `Step::Confirm`.
     pub(in crate::setup_module::wizard) fn advance(&mut self) -> bool {
         self.error = None;
         match self.stage {
@@ -635,7 +635,7 @@ impl RagState {
     }
 
     /// Handle one key press inside `Step::Rag`.
-    /// Returns `Some(true)` to advance to `McpSummary`, `Some(false)` to step
+    /// Returns `Some(true)` to advance to `Confirm`, `Some(false)` to step
     /// back to `Theme`, or `None` to stay inside `Step::Rag`.
     pub(in crate::setup_module::wizard) fn apply_key(
         &mut self,
@@ -723,7 +723,7 @@ impl RagState {
 }
 
 /// Shared pure navigation handler for inline directory browsers (`RagStage::Dirs`
-/// and `McpSummary` filesystem root).
+/// and the final screen's filesystem root).
 pub(in crate::setup_module::wizard) fn apply_dir_browser_nav(
     browser: &mut crate::setup_module::dir_browser::DirBrowserState,
     code: super::state::KeyCode,

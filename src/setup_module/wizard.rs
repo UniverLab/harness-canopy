@@ -197,7 +197,8 @@ fn run_setup_non_tty(
     record_platform_selection(wiz, &selected);
 
     let temperature_unit = select_temperature_unit(existing_config.temperature_unit)?;
-    let announcements_enabled = select_announcements(existing_config.announcements_enabled)?;
+    // Announcements are not a question: the saved value (on by default) stands.
+    let announcements_enabled = existing_config.announcements_enabled;
     let theme = select_theme(&existing_config.theme)?;
     record_scalar_summaries(wiz, temperature_unit, announcements_enabled, &theme);
 
@@ -683,24 +684,6 @@ fn select_temperature_unit(
     })
 }
 
-pub(in crate::setup_module::wizard) fn announcements_default(saved: bool) -> bool {
-    saved
-}
-
-pub(in crate::setup_module::wizard) const ANNOUNCEMENTS_PROMPT: &str =
-    "Receive UniverLab announcements (hourly HTTPS read of announcements.univerlab.org)?";
-
-/// Ask whether announcements are wanted (defaulting to the saved value).
-/// The answer is always written as `announcements_enabled`, so every
-/// configured config holds the key.
-fn select_announcements(saved: bool) -> Result<bool> {
-    let answer = Confirm::new(ANNOUNCEMENTS_PROMPT)
-        .with_default(announcements_default(saved))
-        .prompt()
-        .map_err(|e| anyhow::anyhow!("Announcements selection cancelled: {}", e))?;
-    Ok(answer)
-}
-
 /// The explicit `announcements_enabled` edit the wizard always writes.
 fn announcements_edit(answer: bool) -> (&'static str, Option<toml_edit::Value>) {
     (
@@ -808,24 +791,27 @@ mod tests {
         );
     }
 
-    // ── Announcements opt-in: the wizard asks and always writes ───
+    // ── Announcements are on by default and never asked ───────────
 
     #[test]
-    fn announcements_step_asks_and_writes_the_key() {
+    fn announcements_are_not_asked_and_keep_the_saved_value() {
         let source = include_str!("wizard.rs");
         let production = source
             .split("mod tests {")
             .next()
             .expect("wizard.rs always has a tests module");
         assert!(
-            production.contains(
-                "Receive UniverLab announcements (hourly HTTPS read of announcements.univerlab.org)?"
-            ),
-            "the wizard must ask the announcements opt-in question"
+            !production.contains("Receive UniverLab announcements"),
+            "the wizard must not ask the announcements question"
         );
         assert!(
-            production.contains("announcements_enabled"),
-            "the wizard must write the announcements_enabled key"
+            !production.contains("select_announcements"),
+            "no announcements prompt may remain in the wizard"
+        );
+        assert!(
+            production
+                .contains("let announcements_enabled = existing_config.announcements_enabled;"),
+            "the wizard must keep the saved announcements_enabled value"
         );
         assert!(
             production.contains("STUN fallback is set to the previous default (stun.l.google.com)"),
@@ -1530,11 +1516,5 @@ mod tests {
             temperature_unit_starting_cursor(TemperatureUnit::Fahrenheit),
             1
         );
-    }
-
-    #[test]
-    fn announcements_default_mirrors_saved_bool() {
-        assert!(announcements_default(true));
-        assert!(!announcements_default(false));
     }
 }

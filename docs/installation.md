@@ -116,9 +116,10 @@ panel sits beside the table; on a narrow one it sits below. When the panel
 is taller than its space, `PgUp` and `PgDn` scroll it.
 
 The wizard then prompts for the temperature unit (plus RAG settings and
-skill sync), asks whether to receive UniverLab announcements (default no;
-stays off unless you say yes),
-then writes `~/.canopy/config.toml` (re-running `canopy setup` starts each
+skill sync) and ends with a summary of what it will configure. UniverLab
+announcements are on by default and the wizard does not ask; turn them off
+in the F1 hub (Settings) or with `canopy config set announcements_enabled false`.
+It then writes `~/.canopy/config.toml` (re-running `canopy setup` starts each
 prompt from the values already saved there). At the end of an
 interactive run, the final summary states the harnesses that are
 ready, the ones that still need a sign-in (with the login commands),

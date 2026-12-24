@@ -107,7 +107,6 @@ pub(crate) async fn run_http_server(port_override: Option<u16>) -> Result<()> {
             watcher_engine: &core.watcher_engine,
             notification_service: &core.notification_service,
             data_dir: &data_dir,
-            announcements_enabled: core.canopy_config.announcements_enabled,
             sessions: &sessions_state,
         });
         (ingestion_cancel, background)
@@ -151,7 +150,7 @@ pub(crate) async fn run_http_server(port_override: Option<u16>) -> Result<()> {
 
 /// The daemon's background tasks plus the tokens that stop them, started in
 /// the order the daemon has always started them: cron scheduler, health
-/// routine, then (only when enabled) the announcements client.
+/// routine, then the announcements client (it checks its setting each tick).
 struct HttpBackgroundTasks {
     scheduler_notify: Arc<tokio::sync::Notify>,
     scheduled_prompt_notify: Arc<tokio::sync::Notify>,
@@ -159,7 +158,7 @@ struct HttpBackgroundTasks {
     scheduler_cancel: tokio_util::sync::CancellationToken,
     health_routine_cancel: tokio_util::sync::CancellationToken,
     live_conversation_sync_cancel: tokio_util::sync::CancellationToken,
-    announcements_cancel: Option<tokio_util::sync::CancellationToken>,
+    announcements_cancel: tokio_util::sync::CancellationToken,
 }
 
 struct BackgroundTaskInputs<'a> {
@@ -169,7 +168,6 @@ struct BackgroundTaskInputs<'a> {
     watcher_engine: &'a Arc<WatcherEngine>,
     notification_service: &'a Arc<dyn NotificationService>,
     data_dir: &'a std::path::Path,
-    announcements_enabled: bool,
     sessions: &'a crate::sessions::ws::SessionsState,
 }
 
@@ -226,15 +224,14 @@ fn start_background_tasks(inputs: &BackgroundTaskInputs<'_>) -> HttpBackgroundTa
         inputs.data_dir.to_path_buf(),
     );
 
-    let announcements_cancel = if inputs.announcements_enabled {
-        let client = Arc::new(crate::daemon::announcements::AnnouncementsClient::new(
-            Arc::clone(inputs.db),
-            Arc::clone(inputs.notification_service),
-        ));
-        Some(client.start())
-    } else {
-        None
-    };
+    // Always running: the loop checks `announcements_enabled` each tick, so
+    // the hub's setting takes effect without a restart.
+    let announcements_cancel = Arc::new(crate::daemon::announcements::AnnouncementsClient::new(
+        Arc::clone(inputs.db),
+        Arc::clone(inputs.notification_service),
+        inputs.data_dir.to_path_buf(),
+    ))
+    .start();
 
     HttpBackgroundTasks {
         scheduler_notify,
@@ -381,9 +378,7 @@ async fn shutdown_http_server_with_sync(
     background.scheduler_cancel.cancel();
     background.health_routine_cancel.cancel();
     background.live_conversation_sync_cancel.cancel();
-    if let Some(cancel) = background.announcements_cancel {
-        cancel.cancel();
-    }
+    background.announcements_cancel.cancel();
     watcher_engine.stop_all().await;
     super::shutdown::terminate_all_running_node_processes_at_shutdown(db).await;
     let sync_db = Arc::clone(db);
@@ -1943,7 +1938,7 @@ mod stdio_startup_reconciliation_tests {
             scheduler_cancel: tokio_util::sync::CancellationToken::new(),
             health_routine_cancel: tokio_util::sync::CancellationToken::new(),
             live_conversation_sync_cancel: tokio_util::sync::CancellationToken::new(),
-            announcements_cancel: None,
+            announcements_cancel: tokio_util::sync::CancellationToken::new(),
         };
         let sync_cancel_check = background.live_conversation_sync_cancel.clone();
         let pid_path_during_sync = pid_path.clone();

@@ -4,7 +4,7 @@ use super::harnesses::{handle_install_selected, handle_login_selected, poll_logi
 use super::platform_view::render_platform_view;
 use super::rag::{local_embeddings_model_choices, RagStage};
 use super::state::{AppOutcome, KeyCode, Step, WizardApp};
-use super::{ANNOUNCEMENTS_PROMPT, THEME_OPTION_CLASSIC, THEME_OPTION_MODERN};
+use super::{THEME_OPTION_CLASSIC, THEME_OPTION_MODERN};
 use crate::domain::canopy_config::{TemperatureUnit, RAG_MAX_FILE_MB_CEILING};
 use crate::setup_module::dir_browser::DirBrowserState;
 use crate::setup_module::login::RawModeGuard;
@@ -225,14 +225,6 @@ fn render_body(frame: &mut Frame, area: Rect, app: &WizardApp, theme: &Theme) {
             usize::from(app.temp == TemperatureUnit::Fahrenheit),
             theme,
         ),
-        Step::Announce => render_choice_list(
-            frame,
-            inner,
-            ANNOUNCEMENTS_PROMPT,
-            &["Yes, receive announcements", "No, keep announcements off"],
-            usize::from(!app.announce),
-            theme,
-        ),
         Step::Theme => render_choice_list(
             frame,
             inner,
@@ -242,7 +234,6 @@ fn render_body(frame: &mut Frame, area: Rect, app: &WizardApp, theme: &Theme) {
             theme,
         ),
         Step::Rag => render_rag(frame, inner, app, theme),
-        Step::McpSummary => render_mcp_summary(frame, inner, app, theme),
         Step::Confirm => render_confirm(frame, inner, app, theme),
     }
 }
@@ -486,7 +477,7 @@ fn render_dir_browser(
     );
 }
 
-fn render_mcp_summary(frame: &mut Frame, area: Rect, app: &WizardApp, theme: &Theme) {
+fn render_confirm(frame: &mut Frame, area: Rect, app: &WizardApp, theme: &Theme) {
     if app.browsing_mcp_root {
         render_dir_browser(
             frame,
@@ -499,6 +490,18 @@ fn render_mcp_summary(frame: &mut Frame, area: Rect, app: &WizardApp, theme: &Th
         );
         return;
     }
+    render_choice_list(
+        frame,
+        area,
+        &confirm_summary(app),
+        &["Yes, save and open canopy TUI", "No, save and exit"],
+        usize::from(!app.open_tui),
+        theme,
+    );
+}
+
+/// The final screen's summary: everything setup will write or configure.
+fn confirm_summary(app: &WizardApp) -> String {
     let mut names: Vec<&str> = app.checked.iter().map(String::as_str).collect();
     names.sort_unstable();
     let servers = if app.canonical_server_names.is_empty() {
@@ -514,23 +517,6 @@ fn render_mcp_summary(frame: &mut Frame, area: Rect, app: &WizardApp, theme: &Th
     } else {
         String::new()
     };
-    let text = format!(
-        "Ready to configure MCP servers, skills, and daemon:\n\n\
-         • Platforms ({}): {}\n• Canonical MCP servers: {servers}{fs_line}\n\
-         • Essential skills: install/refresh canopy skill & clean legacy copies\n\
-         • Daemon/service: restart daemon & ensure service is installed",
-        names.len(),
-        names.join(", ")
-    );
-    frame.render_widget(
-        Paragraph::new(text)
-            .style(Style::default().fg(theme.text_primary))
-            .wrap(Wrap { trim: true }),
-        area,
-    );
-}
-
-fn render_confirm(frame: &mut Frame, area: Rect, app: &WizardApp, theme: &Theme) {
     let rag_label = if app.rag.embeddings_model.is_empty() {
         "disabled".to_string()
     } else {
@@ -540,21 +526,17 @@ fn render_confirm(frame: &mut Frame, area: Rect, app: &WizardApp, theme: &Theme)
             app.rag.rag_personal_dirs.len()
         )
     };
-    let summary = format!(
-        "Summary:\n  Platforms: {}\n  Temperature: {:?}\n  Announcements: {}\n  Theme: {}\n  RAG: {rag_label}\n\nOpen canopy now?",
-        app.checked.len(),
+    format!(
+        "Summary:\n  Platforms: {}\n  MCP servers: {servers}{fs_line}\n  \
+         Skill: canopy (install or refresh, remove legacy copies)\n  \
+         Service: restart daemon and ensure the service is installed\n  \
+         Temperature: {:?}\n  Announcements: {}\n  Theme: {}\n  RAG: {rag_label}\n\n\
+         Open canopy now?",
+        names.join(", "),
         app.temp,
         if app.announce { "on" } else { "off" },
         app.theme
-    );
-    render_choice_list(
-        frame,
-        area,
-        &summary,
-        &["Yes, save and open canopy TUI", "No, save and exit"],
-        usize::from(!app.open_tui),
-        theme,
-    );
+    )
 }
 
 fn render_footer(frame: &mut Frame, area: Rect, app: &WizardApp, theme: &Theme) {
@@ -562,9 +544,8 @@ fn render_footer(frame: &mut Frame, area: Rect, app: &WizardApp, theme: &Theme) 
         Step::Platforms => " ↑↓ move  Space toggle  i install  l/r login  f free-first  / filter  Enter next  Esc cancel",
         Step::Rag if app.rag.stage == RagStage::Dirs => " ↑↓ move  Space mark  → enter  ← up  type filter  Enter next  Esc back",
         Step::Rag if app.rag.stage == RagStage::MaxFileMb => " 0-9 edit  ↑↓ adjust  Enter next  Esc back",
-        Step::McpSummary if app.browsing_mcp_root => " ↑↓ move  → enter  ← up  type filter  Enter select  Esc cancel",
-        Step::McpSummary if app.has_filesystem_mcp => " b browse fs root  Enter next  Esc back",
-        Step::McpSummary => " Enter next  Esc back",
+        Step::Confirm if app.browsing_mcp_root => " ↑↓ move  → enter  ← up  type filter  Enter select  Esc cancel",
+        Step::Confirm if app.has_filesystem_mcp => " ↑↓ choose  b browse fs root  Enter finish  Esc back",
         Step::Confirm => " ↑↓ choose  Space toggle  Enter finish  Esc back",
         _ => " ↑↓ choose  Space toggle  Enter next  Esc back",
     };

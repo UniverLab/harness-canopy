@@ -83,7 +83,7 @@ fn header_gauge_body_and_footer_render_across_steps() {
 
     let s1 = render_to_string(&app, 100, 24);
     assert!(s1.contains("Canopy Setup Wizard"));
-    assert!(s1.contains("Step 1/7"));
+    assert!(s1.contains("Step 1/5"));
     assert!(s1.contains("Select Platforms"));
     assert!(s1.contains("claude"));
     assert!(s1.contains("Space toggle"));
@@ -92,21 +92,25 @@ fn header_gauge_body_and_footer_render_across_steps() {
 
     app.step = Step::Temp;
     let s2 = render_to_string(&app, 100, 24);
-    assert!(s2.contains("Step 2/7"));
+    assert!(s2.contains("Step 2/5"));
     assert!(s2.contains("Celsius"));
     assert!(s2.contains("Fahrenheit"));
     assert!(s2.contains("Esc back"));
 
-    app.step = Step::McpSummary;
-    let s6 = render_to_string(&app, 100, 24);
-    assert!(s6.contains("Step 6/7"));
-    assert!(s6.contains("filesystem"));
-    assert!(s6.contains("/tmp/workspace"));
-
     app.step = Step::Confirm;
-    let s7 = render_to_string(&app, 100, 24);
-    assert!(s7.contains("Step 7/7"));
-    assert!(s7.contains("Open canopy now?"));
+    let s5 = render_to_string(&app, 100, 24);
+    assert!(s5.contains("Step 5/5"));
+    assert!(s5.contains("filesystem"));
+    assert!(s5.contains("/tmp/workspace"));
+    assert!(s5.contains("Open canopy now?"));
+    assert!(
+        s5.contains("Announcements: on"),
+        "the final screen must show the announcements setting it keeps"
+    );
+    assert!(
+        !s5.contains("Receive UniverLab announcements"),
+        "announcements are not asked"
+    );
 }
 
 #[test]

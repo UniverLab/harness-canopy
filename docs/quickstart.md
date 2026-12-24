@@ -25,7 +25,7 @@ canopy setup
 shows every registry harness with its install status and a dated
 free-tier fact, pre-selects the installed ones to configure, and prompts
 for the temperature unit and RAG settings, asks whether to receive
-UniverLab announcements (default no), then writes `~/.canopy/config.toml`.
+then writes `~/.canopy/config.toml`. UniverLab announcements are on by default and the wizard does not ask; turn them off in the F1 hub (Settings) or with `canopy config set announcements_enabled false`.
 Setup also rewrites any legacy unauthenticated canopy MCP entry (the old
 URL form) to the stdio `canopy bridge` form, keeping a
 `<config>.canopy-bak` backup of the pre-rewrite bytes (refreshed on every

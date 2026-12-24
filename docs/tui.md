@@ -724,6 +724,11 @@ arrive together share one list. The panel stays until you close it with
 that arrives while canopy is closed is shown the next time canopy opens. The
 first read of the feed in a new installation shows nothing old.
 
+Announcements are on by default. Turn them off, or back on, in the **F1** hub's
+**Settings** tab (`announcements_enabled`); the change applies within a minute
+without restarting the daemon. The command `canopy config set announcements_enabled false`
+does the same.
+
 ### Calendar reminder toasts
 
 When a personal calendar event or cached `.ics` feed item reaches its alert
