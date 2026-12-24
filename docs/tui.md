@@ -286,8 +286,9 @@ in this dialog.
   at one target merge their labels into a single grouped label — the
   distinct conditions in the order `error`, `fail`, route names
   alphabetically, `always`, each ` ×N` when repeated, joined by ` · ` —
-  drawn on the arrival row and shortened with `…` when it does not fit; each visible return keeps its own label beside the cell
-  where it leaves its source. A return that cannot get a lane at the current
+  drawn on the arrival row and shortened with `…` when it does not fit; each
+  visible return keeps its own label beside the cell where it leaves its
+  source. A return that cannot get a lane at the current
   width keeps only its `↺` line inside the target box, with no connector; this
   happens only when the terminal is too narrow for any lane. Standalone joins
   render as `[join]` (ensemble-owned quorum nodes keep `[quorum]`). Wide ranks
