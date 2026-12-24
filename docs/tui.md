@@ -692,8 +692,10 @@ Native desktop notifications for task completions, failures, watcher
 triggers, calendar reminders, and graph lifecycle events (graph started,
 spec completed with progress, graph finished with outcome, blocker
 reported, completion hook failure). Platform auto-detected: WSL
-(PowerShell toasts), macOS (`osascript`), Linux (`notify-send`). Set
-`notifications.enabled = false` to silence them.
+(PowerShell toasts), macOS (`osascript`), Linux (`notify-send`). Under WSL
+the daemon finds Windows PowerShell even when it is not on its `PATH` (as
+under a systemd user service) and when the Windows drive is mounted outside
+`/mnt/c`. Set `notifications.enabled = false` to silence them.
 
 Under WSL, quitting the TUI also clears its lingering toasts from the Windows
 Action Center. The terminal is handed back to the shell first, and the clear
