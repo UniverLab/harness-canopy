@@ -2,6 +2,7 @@
 //! session's visible terminal screen as plain text.
 
 use crate::daemon::handler::{OptionalExtension, TaskTriggerHandler};
+use crate::daemon::handler_alias::with_deprecation;
 use crate::daemon::helpers::error_result;
 use crate::daemon::params::*;
 use crate::daemon::params_extract::Parameters;
@@ -16,12 +17,25 @@ impl TaskTriggerHandler {
     /// Read the current terminal screen of one live interactive session.
     #[tool(
         name = "session_screen",
-        description = "Read the current terminal screen of one live interactive session as plain text. Read-only: nothing is written to the session and it is not woken."
+        description = "Deprecated alias: use `session` with action `screen` instead. Read the current terminal screen of one live interactive session as plain text. Read-only: nothing is written to the session and it is not woken."
     )]
     pub(crate) async fn session_screen(
         &self,
         Parameters(params): Parameters<SessionScreenParams>,
         OptionalExtension(parts): OptionalExtension<Parts>,
+    ) -> Result<CallToolResult, McpError> {
+        let result = self.session_screen_impl(params, parts).await?;
+        Ok(with_deprecation(
+            result,
+            "session_screen",
+            "`session` with action `screen`",
+        ))
+    }
+
+    pub(crate) async fn session_screen_impl(
+        &self,
+        params: SessionScreenParams,
+        parts: Option<Parts>,
     ) -> Result<CallToolResult, McpError> {
         let session = params.session.trim().to_string();
         if session.is_empty() {
@@ -183,15 +197,6 @@ mod tests {
         .expect("spawn cat terminal session")
     }
 
-    fn text(result: &CallToolResult) -> String {
-        result
-            .content
-            .iter()
-            .filter_map(|b| b.as_text().map(|t| t.text.clone()))
-            .collect::<Vec<_>>()
-            .join("\n")
-    }
-
     async fn call(handler: &TaskTriggerHandler, session: &str) -> (bool, String) {
         let result = handler
             .session_screen(
@@ -203,7 +208,24 @@ mod tests {
             .await
             .unwrap();
         let is_error = result.is_error.unwrap_or(false);
-        (is_error, text(&result))
+        // The alias answers with its own block, then one deprecation notice.
+        assert_eq!(result.content.len(), 2, "alias adds one notice block");
+        let notice = result.content[1]
+            .as_text()
+            .expect("text notice")
+            .text
+            .clone();
+        assert!(
+            notice.contains("`session_screen` is deprecated")
+                && notice.contains("`session` with action `screen`"),
+            "{notice}"
+        );
+        let first = result.content[0]
+            .as_text()
+            .expect("text result")
+            .text
+            .clone();
+        (is_error, first)
     }
 
     #[tokio::test]

@@ -8,10 +8,11 @@ order: 11
 
 ## Sandbox removal
 
-Sandbox mode is removed. `graph_control` `run` with `sandbox: true`, the
-`canopy sandbox` commands, and the [`sandbox` MCP tool](mcp-tools.md) all
-fail with a redirect: `sandbox mode removed; protocol is now injected into
-your harness global instruction file (see docs/global-harness-pil.md)`.
+Sandbox mode is removed. `graph_control` `run` with `sandbox: true` and the
+`canopy sandbox` commands fail with a redirect: `sandbox mode removed; protocol
+is now injected into your harness global instruction file (see
+docs/global-harness-pil.md)`. The `sandbox` [MCP tool](mcp-tools.md) is gone
+from the surface: it is not advertised, and a call to it fails as an unknown tool.
 
 The only surviving piece is the instruction-file injection mechanism,
 redirected at each harness global instruction file: every dispatch

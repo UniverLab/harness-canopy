@@ -1,6 +1,6 @@
 ---
 title: MCP Tools
-description: All 43 MCP tools exposed by the canopy daemon, by category.
+description: All 36 MCP tools exposed by the canopy daemon, by category.
 order: 17
 ---
 
@@ -59,6 +59,35 @@ a fixed node profile of 11 tools in `tools/list` (`CANOPY_MCP_PROFILE=node`), so
 every node stays under the 128-tool cap of OpenAI-compatible providers. Calls to
 any other tool still work. All other sessions keep the full list.
 
+## Consolidated surface
+
+The tool surface is consolidated: one tool per area, with the operation in `action`. `get_tools` advertises the consolidated surface only: 36 tools. Deprecated aliases are hidden from `tools/list` and are not counted; each one keeps working for one version and answers with its own result followed by a deprecation notice naming the new tool and action.
+
+| Tool | Actions |
+| --- | --- |
+| `session` | `list`, `open`, `rename`, `set_conversation`, `screen`, `handoff_save` |
+| `shelf` | `send`, `list`, `read` |
+| `graph_control` | includes `enqueue_idea` (a graph node may only use this action of `graph_control`) |
+| `help` | docs and experience lanes (`lane`); experience takes an optional `project_hash` |
+
+Deprecated aliases keep working for one version. Each has the same parameters and behaviour as the action it names, and its response carries one extra text block: `DEPRECATED: ... Call <new tool> with action <action> instead.` Aliases are hidden from `tools/list` and are not counted in the surface.
+
+| Deprecated alias | Use instead |
+| --- | --- |
+| `session_list` | `session` with `action: list` |
+| `session_open` | `session` with `action: open` |
+| `session_rename` | `session` with `action: rename` |
+| `session_set_conversation` | `session` with `action: set_conversation` |
+| `session_screen` | `session` with `action: screen` |
+| `handoff_save` | `session` with `action: handoff_save` |
+| `session_send_file` | `shelf` with `action: send` |
+| `session_list_files` | `shelf` with `action: list` |
+| `session_read_file` | `shelf` with `action: read` |
+| `graph_enqueue_idea` | `graph_control` with `action: enqueue_idea` |
+| `advisor_ask` | `help` (experience lane) |
+
+`sandbox` is removed and has no alias.
+
 ## Agent management (4)
 
 | Tool | Description |
@@ -103,10 +132,10 @@ all providers.
 | `intelligence_upsert` | Persist a fact, pattern or session summary |
 | `intelligence_search` | Full-text search across nodes. Archived and superseded nodes are hidden unless `include_inactive: true`, which also shows each one's `lifecycle` and, when superseded, `superseded_by` |
 | `intelligence_admin` | Prune and link the knowledge graph. Actions: `delete_node` (`node_id`, optional `project_hash`), `delete_relation` (`edge_id`, optional `project_hash`), `walk` (`node_id`, optional `depth`/`compact`/`include_inactive`), `list_projects` (optional `query`/`limit`), `link_projects` (`from_project_hash`, `to_project_hash`, optional `relation`/`weight`), `archive` (`node_id`), `supersede` (`node_id`, `replacement_id`), `restore` (`node_id`) — the lifecycle actions remove no rows — pass `action` plus the params the refusal/table lists |
-| `advisor_ask` | Ask the lab advisor for judgment counsel grounded in recorded Intelligence experience, with citations. Read-only: never writes specs, runs graphs, or touches repos |
+| `advisor_ask` | Deprecated alias of `help` (experience lane); answers the same as that action and adds a deprecation notice. Hidden from `tools/list`. |
 
 The multi-agent sync tools are retired: coordination now goes through
-`session_list` (see every live session), `scheduled_prompts` (wake a
+`session` with action `list` (see every live session), `scheduled_prompts` (wake a
 session later instead of polling), and `intelligence_upsert` /
 `intelligence_search` (persist and find shared findings).
 
@@ -122,8 +151,7 @@ session later instead of polling), and `intelligence_upsert` /
 | `graph_control` | Run and manage graph execution. Actions: `run` (optional `workdir` override for the run), `pause`, `continue` (required `mode`: retry_current_node / skip_next_spec / run_from_node; if the current node is an ensemble member or join, `retry_current_node` restarts the ensemble; optional `workdir` to replace the run's workdir), `approve` (required `graph_id`, optional `comment` — approve a graph parked in `awaiting_approval`: settles the pending approval run pass and resumes along the `pass`/`always` edge), `reject` (required `graph_id`, optional `comment` — reject a graph parked in `awaiting_approval`: settles the pending run fail and resumes along the `fail`/`always` edge, or fails the spec when no fail edge matches), `reset` (allowed on an `awaiting_approval` graph; `run`/`continue`/`pause` refuse one and name the pending approval node; also ends an idea left `running` by an interrupted or paused run, naming it in the reply, so the next run does not resume the stale brief), `preflight`, `schedule_continue` (optional `mode`: retry_current_node / skip_next_spec), `schedule_autorun`, `schedule_run` (required `graph_id`, `at` RFC 3339; optional `idea`, `queue_id`, `workdir`, `on_miss`: `skip`\|`run` default `skip`), `list_scheduled_runs` (optional `graph_id`, `status`), `cancel_scheduled_run` (`id`), `run_scheduled_run` (`id` — manually launch a `missed` or `pending` scheduled run), `enqueue_idea` (required `graph_id`, `idea`; optional `title`, `auto_start` default true — queues a plain-text idea for a spec-less graph: a busy graph stays queued with `started: false` for its live dispatch to drain, an idle one starts draining in the background with `started: true`), `skip_idea` (required `graph_id`, `idea_id` — marks a pending idea skipped), `remove_idea` (required `graph_id`, `idea_id` — deletes a non-running idea row), `cancel_idea` (required `graph_id`, `idea_id`; optional `reason` — interrupts a running idea's run and marks it skipped with the reason, so the queue moves on to the next pending idea), `edit_idea` (required `graph_id`, `idea_id`; optional `idea`/`title` — edits a pending idea's text and/or title before it starts). Manual `run`/`continue` still work for a disabled trigger graph and never append to the per-graph log. The workdir a run is launched with is persisted with the run and every continuation of it keeps using it; `graph` `get`/`list` show it as `run_workdir` when it differs from the stored workdir. A bound-spec run (no `queue_id`) refuses if a pending bound spec is not review-approved |
 | `graph_complete_node` | Complete an active graph node. `run_id`/`node_id` may be omitted inside a node run — they resolve from the `CANOPY_NODE_RUN_ID`/`CANOPY_NODE_ID` environment the engine sets on every agent process; a supplied id with the right 8-char prefix but a wrong tail is corrected to the environment's run (the reply says `Corrected ...`), while any other unknown id fails naming the env run id |
 | `graph_report_blocker` | Report a blocker for an active graph node (same optional-ids resolution and prefix correction as `graph_complete_node`) |
-| `graph_enqueue_idea` | Queue one plain-text idea into another spec-less graph by id; the target drains it by itself. Node-profile tool: call once per item with that item's text; cannot pause, approve, reset, or pass run options |
-| `sandbox` | Sandbox mode is removed: every action (`list`, `get`, `land`, `discard`) returns the redirect `sandbox mode removed; protocol is now injected into your harness global instruction file (see docs/global-harness-pil.md)` — pass `action` plus the params the refusal/table lists. The same removal as `canopy sandbox`, which is the CLI form ([Sandbox removal](cli-reference.md#sandbox-removal)) |
+| `graph_enqueue_idea` | Deprecated alias of `graph_control` with `action: enqueue_idea`; answers the same as that action and adds a deprecation notice. Hidden from `tools/list`. |
 
 A `graph_control` `pause` while a node runs records a pending pause instead
 of pausing at once: `graph` `get`/`list` keep reporting status `running`
@@ -195,8 +223,8 @@ hook never fires with a marker left literal.
 An interactive hook targets a session by `target_session_id`, by
 `target_session_name`, or by both when they resolve to the same session (a
 `target_session_id` holding no live UUID falls back to a name lookup) — see [Graphs](graphs-hooks-and-queues.md#event-keyed-hooks)
-for how name resolution and its failure modes work. `session_list` remains
-the way to see both the names and ids of every live session a hook can
+for how name resolution and its failure modes work. `session` with action
+`list` remains the way to see both the names and ids of every live session a hook can
 target.
 
 ## Named mutexes
@@ -271,17 +299,17 @@ ensembles — a crew.
 | Tool | Description |
 |---|---|
 | `get_tools` | Scope-sensitive action protocols with recommended tool sets; the `session_start` scope also returns the caller's own session id. Protocol and schema discovery only: for how Canopy works or judgment questions, use `help` |
-| `help` | Read-only. `question` (required), optional `topic` hint and `lane` (`docs` or `experience`; omit to route automatically). The docs lane answers how Canopy works (tools, CLI, configuration, concepts) with excerpts from the embedded documentation and their sources, with no model involved unless the `help` role is configured, which then writes a short answer from those excerpts (falling back to the excerpts on any failure). The experience lane forwards judgment, trade-off and lab-experience questions to the advisor (`advisor_ask`) and returns its citations. Never operates anything |
+| `help` | Read-only. `question` (required), optional `topic` hint and `lane` (`docs` or `experience`; omit to route automatically). The docs lane answers how Canopy works (tools, CLI, configuration, concepts) with excerpts from the embedded documentation and their sources, with no model involved unless the `help` role is configured, which then writes a short answer from those excerpts (falling back to the excerpts on any failure). The experience lane forwards judgment, trade-off and lab-experience questions to the advisor (formerly `advisor_ask`, now `help` with `lane: experience`) and returns its citations. Never operates anything |
 
 ## Interactive sessions (5)
 
 | Tool | Description |
 |---|---|
-| `session_list` | List live interactive sessions with the exact ids an interactive graph hook's `target_session_id` accepts, each with platform, workdir, name, and `attached` — whether the session's CLI process is still alive on this host, which stays `yes` for a daemon-hosted session even while no TUI is open; pass `session_id` to look one up. A resumed session appears once, with the id and name it already had — never a dead row plus a freshly-named one; only a name held by another live session mints a fresh name, keeping the id |
-| `session_open` | Open an interactive agent session in an absolute workdir or a path starting with `~`. Required: `cli` (harness name) and `workdir`; optional: `model`, `name`, `prompt` (the first task, delivered once the harness has drawn its screen, its output has been quiet for two seconds, and no startup question such as a folder-trust prompt is showing). Blank optional values are ignored. Only agent sessions are supported. Pass `yolo: true` (false by default) to start with the harness's yolo flag so it runs without approval prompts (refused when the harness defines no yolo flag, and refused from inside a graph node run). Pass `conversation_id` to resume that harness conversation instead of starting fresh (refused when it is already open in a live session, and when the harness cannot resume a given conversation). Opening is refused when 32 sessions are live. While the prompt waits it is a pending scheduled send of the session, visible in `scheduled_prompts list` and cancellable with `scheduled_prompts cancel`; answering the question delivers it with no other action, and Canopy never answers a startup question itself. Returns `session_id`, `name`, `cli`, validated `workdir`, `yolo` (whether yolo mode was enabled), `resumed_conversation_id` when a conversation was resumed, and `prompt_status` (`delivered`, or `pending` with a `pending_reason` naming why the prompt waits); use `session_list` to find it later and `scheduled_prompts` to send it a message |
-| `session_rename` | Rename a live interactive session. `target` accepts a live session id or name; a terminal session is refused (rename applies to interactive sessions only). `new_name` must be 1-32 chars of lowercase `a-z`, digits, or `-`, and must not be held by another live session. Returns `id`, `old_name`, and `new_name`. |
-| `session_set_conversation` | Set the harness conversation id of a stored interactive session (including non-live sessions; bridge sessions are excluded). `target` accepts a session id or exact name (ambiguous names are refused), and `conversation_id` must be an on-disk UUID for `claude` or any non-empty whitespace-free id for other CLIs. Returns `id`, `name`, `cli`, `old_conversation_id`, and `new_conversation_id`. On a live `claude` or `antigravity` session the running process stays the source of truth: the daemon re-syncs the stored id from the process about once a minute, so a manual change is overwritten while the session is alive |
-| `session_screen` | Read the current terminal screen of one live session — an interactive agent session or a terminal session — as plain text (`session` accepts a live session id or name). Read-only: nothing is written to the session and it is not woken. Returns `session_id`, `name`, `cli` (the shell binary for a terminal), `kind` (`agent` or `terminal`), `status`, `cols`, `rows`, and `screen`. |
+| `session_list` | Deprecated alias of `session` with `action: list`; answers the same as that action and adds a deprecation notice. Hidden from `tools/list`. |
+| `session_open` | Deprecated alias of `session` with `action: open`; answers the same as that action and adds a deprecation notice. Hidden from `tools/list`. |
+| `session_rename` | Deprecated alias of `session` with `action: rename`; answers the same as that action and adds a deprecation notice. Hidden from `tools/list`. |
+| `session_set_conversation` | Deprecated alias of `session` with `action: set_conversation`; answers the same as that action and adds a deprecation notice. Hidden from `tools/list`. |
+| `session_screen` | Deprecated alias of `session` with `action: screen`; answers the same as that action and adds a deprecation notice. Hidden from `tools/list`. |
 
 ## Scheduled prompts (1)
 
@@ -293,7 +321,7 @@ ensembles — a crew.
 
 | Tool | Description |
 |---|---|
-| `handoff_save` | Save a model-invoked handoff record and schedule its delivery to a session in one call. Required: `goal` (max 500 chars), `state` (session/graph/spec/run ids plus where work stands), `running_work`, `report_back`, `rules`, `steps` (one to five next steps, in order; an empty list or more than five is rejected), and exactly one of `at` (RFC 3339 timestamp) or `in_seconds` (zero or positive); every other text field and each step is capped at 2000 chars. Optional: `target_session_id` or `target_session_name` (omit either to deliver to the owning session); the same deterministic name resolution and refusal rules as `scheduled_prompts` apply. Optional `transfer_graph_hooks: true` retargets every interactive graph hook that names the calling session by name (and no session id) to the receiving session's name in the same call, and the reply lists each graph and hook changed; hooks that name any other session are never touched, and omitting the flag transfers nothing. The record is stored against the calling session and addressed to the receiver, with status `pending`; the delivery is an ordinary pending scheduled send that `scheduled_prompts` `list` shows with `| origin: agent` and `cancel` cancels. Only an explicit model call saves a handoff — nothing creates one automatically (no hook, close or quota path). The delivered card renders the five sections (goal, state, running work with the report-back address, rules, numbered next steps) as compact markdown and never replays terminal output. Returns the handoff id. |
+| `handoff_save` | Deprecated alias of `session` with `action: handoff_save`; answers the same as that action and adds a deprecation notice. Hidden from `tools/list`. |
 | `handoff_list` | List handoff records, newest first. Optional `receiver_session_id` and `status` (`pending` or `received`) filters combine. Read-only. |
 | `handoff_get` | Read one handoff record in full by `id`: goal, state, running work, report-back address, rules, numbered next steps, status, and who received it and when. Read-only. |
 | `handoff_mark_received` | Mark one handoff received with one call. Records when and by which session (the calling session). Repeating the call on a received handoff changes nothing and reports the original acknowledgement. |
@@ -302,9 +330,9 @@ ensembles — a crew.
 
 | Tool | Description |
 |---|---|
-| `session_send_file` | Copy 1 to 10 files onto the session shelf (own session by default, `session_id` to target another, host shelf when the caller has no session). Any file type is accepted — content sniffing only decides how it is displayed — and each file is at most 20 MiB. Only files inside the calling session's workdir, the target session's workdir when `session_id` names a resolvable session, or the shelf directory are accepted (a caller with no session and no explicit target may only send from the shelf directory); anything else is refused with code `forbidden` (`path is outside this session's workdir`). Secret-looking names (`daemon.token`, `*.key`, `*.pem`, `id_*`) and files under the canopy data directory outside the shelf are always refused, even inside the workdir. One bad path never blocks the others: the result lists `items` (`file_id`, `name`, `mime`, `size`) and per-path `errors` (`path`, `code`, `message`), with codes `not_found`, `not_a_file`, `too_large`, `forbidden`, `io`. An optional `caption` (at most 500 characters) is stored with every file of the call and shown in the TUI |
-| `session_list_files` | List one session shelf newest first (own session by default, `session_id` to target another, host shelf when the caller has no session). Each item carries `file_id`, `name`, `size`, `mime`, `origin` (`agent` or `user`) and `created_at` |
-| `session_read_file` | Read one shelf file by `file_id`: `file_id`, `name`, `mime`, `size`, `enc` (`text` or `b64`), `content` and `truncated`. Text files come back as UTF-8; binary files as base64 capped at 1 MiB, with `truncated: true` past the cap |
+| `session_send_file` | Deprecated alias of `shelf` with `action: send`; answers the same as that action and adds a deprecation notice. Hidden from `tools/list`. |
+| `session_list_files` | Deprecated alias of `shelf` with `action: list`; answers the same as that action and adds a deprecation notice. Hidden from `tools/list`. |
+| `session_read_file` | Deprecated alias of `shelf` with `action: read`; answers the same as that action and adds a deprecation notice. Hidden from `tools/list`. |
 
 ## Remote control (1)
 

@@ -7,11 +7,12 @@ use crate::daemon::agent_graph_migration::{
     with_backing_run_stats,
 };
 use crate::daemon::cpu_quota;
-use crate::daemon::handler::{TaskTriggerHandler, SESSION_LIST_DEFAULT_LIMIT};
+use crate::daemon::handler::TaskTriggerHandler;
+use crate::daemon::handler_alias::with_deprecation;
 use crate::daemon::handler_formatting::{
     agent_detail_json, append_send_session_section, append_temporal_agents_section,
-    build_json_result, format_agent_info, format_log_output, format_session_info, format_uptime,
-    internal_error, make_log_path, recent_runs_output, resolve_log_path, transport_details,
+    build_json_result, format_agent_info, format_log_output, format_uptime, internal_error,
+    make_log_path, recent_runs_output, resolve_log_path, transport_details,
 };
 use crate::daemon::handler_helpers::{
     apply_scalar_updates, apply_trigger_updates, handle_timed_out_run, new_agent_base,
@@ -255,109 +256,52 @@ impl TaskTriggerHandler {
     /// List interactive sessions that an interactive hook can address.
     #[tool(
         name = "session_list",
-        description = "List live interactive sessions with the exact ids an interactive graph hook's target_session_id accepts. Pass session_id to look one up; read-only, no session is woken."
+        description = "Deprecated alias: use `session` with action `list` instead. List live interactive sessions with the exact ids an interactive graph hook's target_session_id accepts. Pass session_id to look one up; read-only, no session is woken."
     )]
     pub(crate) async fn session_list(
         &self,
         Parameters(params): Parameters<SessionListParams>,
     ) -> Result<CallToolResult, McpError> {
-        let limit = params
-            .limit
-            .unwrap_or(SESSION_LIST_DEFAULT_LIMIT)
-            .clamp(1, 200) as i64;
-
-        let session_id = params.session_id.as_deref().map(str::trim);
-        if let Some(session_id) = session_id {
-            if session_id.is_empty() {
-                return Ok(error_result("No session found with ID ''"));
-            }
-
-            let session = self
-                .db
-                .get_hookable_session(session_id)
-                .map_err(|e| McpError::internal_error(e.to_string(), None))?;
-            let Some(session) = session else {
-                return Ok(error_result(&format!(
-                    "No session found with ID '{session_id}'"
-                )));
-            };
-
-            return Ok(success_result(&format_session_info(&session)));
-        }
-
-        let sessions = self
-            .db
-            .list_hookable_sessions(limit)
-            .map_err(|e| McpError::internal_error(e.to_string(), None))?;
-        if sessions.is_empty() {
-            return Ok(success_result("No live interactive sessions found."));
-        }
-
-        let mut lines = vec![format!(
-            "Found {} live interactive session(s):\n",
-            sessions.len()
-        )];
-        lines.extend(sessions.iter().map(format_session_info));
-        Ok(CallToolResult::success(vec![ContentBlock::text(
-            lines.join("\n"),
-        )]))
+        let result = self.session_list_impl(params).await?;
+        Ok(with_deprecation(
+            result,
+            "session_list",
+            "`session` with action `list`",
+        ))
     }
 
     /// Rename a live interactive session.
     #[tool(
         name = "session_rename",
-        description = "Rename a live interactive session. target accepts a live session id or name; new_name must be 1-32 chars of lowercase a-z, digits, or '-'."
+        description = "Deprecated alias: use `session` with action `rename` instead. Rename a live interactive session. target accepts a live session id or name; new_name must be 1-32 chars of lowercase a-z, digits, or '-'."
     )]
     pub(crate) async fn session_rename(
         &self,
         Parameters(params): Parameters<SessionRenameParams>,
     ) -> Result<CallToolResult, McpError> {
-        let target = params.target.trim();
-        if target.is_empty() {
-            return Ok(error_result("Target session id or name must not be empty."));
-        }
-        match crate::sessions::rename::rename_live_session(
-            &self.db,
-            self.hub.as_deref(),
-            target,
-            &params.new_name,
-        ) {
-            Ok(result) => Ok(build_json_result(&serde_json::json!({
-                "id": result.id,
-                "old_name": result.old_name,
-                "new_name": result.new_name,
-            }))),
-            Err(err) => Ok(error_result(&err)),
-        }
+        let result = self.session_rename_impl(params).await?;
+        Ok(with_deprecation(
+            result,
+            "session_rename",
+            "`session` with action `rename`",
+        ))
     }
 
     /// Set the harness conversation id of a stored interactive session.
     #[tool(
         name = "session_set_conversation",
-        description = "Set the harness conversation id of a stored interactive session. target accepts a session id or name (including non-live sessions); for claude the id must be a UUID present on disk, and for other CLIs any non-empty id without whitespace."
+        description = "Deprecated alias: use `session` with action `set_conversation` instead. Set the harness conversation id of a stored interactive session. target accepts a session id or name (including non-live sessions); for claude the id must be a UUID present on disk, and for other CLIs any non-empty id without whitespace."
     )]
     pub(crate) async fn session_set_conversation(
         &self,
         Parameters(params): Parameters<SessionSetConversationParams>,
     ) -> Result<CallToolResult, McpError> {
-        let target = params.target.trim();
-        if target.is_empty() {
-            return Ok(error_result("Target session id or name must not be empty."));
-        }
-        match crate::sessions::conversation_id::set_session_conversation(
-            &self.db,
-            target,
-            &params.conversation_id,
-        ) {
-            Ok(result) => Ok(build_json_result(&serde_json::json!({
-                "id": result.id,
-                "name": result.name,
-                "cli": result.cli,
-                "old_conversation_id": result.old_conversation_id,
-                "new_conversation_id": result.new_conversation_id,
-            }))),
-            Err(err) => Ok(error_result(&err)),
-        }
+        let result = self.session_set_conversation_impl(params).await?;
+        Ok(with_deprecation(
+            result,
+            "session_set_conversation",
+            "`session` with action `set_conversation`",
+        ))
     }
 
     /// Remove an agent completely.

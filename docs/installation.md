@@ -444,7 +444,7 @@ An entry may declare `startup_question_patterns`, a list of screen-text
 substrings that mark a startup question the harness asks before it is ready
 for input (matched case-insensitively, never as regex). `antigravity` and
 `claude` match their folder-trust question; an entry with none gates the
-first prompt of `session_open` on the drawn-screen and quiet conditions
+first prompt of `session` (action `open`) on the drawn-screen and quiet conditions
 only. See [MCP tools](mcp-tools.md).
 
 An entry (other than `muse`) that sets both `session_id_set_flag` (for

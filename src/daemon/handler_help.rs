@@ -81,7 +81,8 @@ fn excerpt_json(excerpt: &Excerpt) -> Value {
 /// Delegates to the advisor and tags its output with the lane. The advisor
 /// output itself is unchanged, so `help` and `advisor_ask` agree.
 fn experience_answer(db: &Database, params: &HelpParams) -> Result<Value, String> {
-    let mut out = advise(db, &params.question, None).map_err(AdviseError::into_message)?;
+    let mut out = advise(db, &params.question, params.project_hash.as_deref())
+        .map_err(AdviseError::into_message)?;
     if let Some(map) = out.as_object_mut() {
         map.insert("lane".to_string(), json!(Lane::Experience.as_str()));
     }

@@ -1098,7 +1098,7 @@ The `[remote]` table in `~/.canopy/config.toml` carries `enabled` (default
 UniverLab's "Canopy Remote" OAuth App — no configuration needed),
 `host_label` (empty means the hostname), and `shelf_max_file_mb` (default
 `20`, clamped to at least 1) — the largest file a remote upload may send
-onto a session shelf; the TUI- and MCP-side `session_send_file` cap stays
+onto a session shelf; the TUI- and MCP-side `shelf` (action `send`) cap stays
 at 20 MiB. The value is read when the daemon starts, so changing it takes
 a restart. Overriding `github_client_id`
 with an empty string makes `login` stop before any request:
@@ -1156,9 +1156,9 @@ hand.
 
 ## Sandbox removal
 
-Sandbox mode is removed: `canopy sandbox ...` (and the
-[`sandbox` MCP tool](mcp-tools.md), and `graph_control` `run` with
-`sandbox: true`) now fails with a redirect — `sandbox mode removed; protocol
+Sandbox mode is removed: `canopy sandbox ...` and `graph_control` `run` with
+`sandbox: true` now fail with a redirect (the `sandbox` MCP tool is gone; a call
+to it fails as an unknown tool, see [MCP tools](mcp-tools.md)) — `sandbox mode removed; protocol
 is now injected into your harness global instruction file (see
 docs/global-harness-pil.md)`. The protocol lives in each harness global
 instruction file and is never written into repos or worktrees; see

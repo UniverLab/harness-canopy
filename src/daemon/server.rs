@@ -1042,6 +1042,8 @@ mod hang_repro {
     // serialization", so opt out at the test level.
     #[allow(clippy::await_holding_lock)]
     async fn node_initiated_autorun_call_during_own_dispatch_over_http() {
+        // A test inside a graph node inherits its identity env; the stdio fallback would refuse.
+        crate::shared::sync_identity::clear_identity_env_for_tests();
         let _home_lock = HOME_LOCK.lock().unwrap_or_else(|p| p.into_inner());
         let fake_home = setup_sleeping_cli_home();
         let prev_home = std::env::var("CANOPY_HOME_OVERRIDE").ok();
@@ -1163,6 +1165,8 @@ mod hang_repro {
     /// the real HTTP transport.
     #[tokio::test]
     async fn quota_shaped_failure_schedules_correct_autorun_instant() {
+        // A test inside a graph node inherits its identity env; the stdio fallback would refuse.
+        crate::shared::sync_identity::clear_identity_env_for_tests();
         let dir = tempfile::tempdir().unwrap();
         let db = Arc::new(Database::new(&dir.path().join("test.db")).unwrap());
         let (graph_id, _spec_id) =
@@ -1223,6 +1227,8 @@ mod hang_repro {
     /// must be rejected up front, not silently prefer one.
     #[tokio::test]
     async fn at_and_quota_reset_message_are_mutually_exclusive() {
+        // A test inside a graph node inherits its identity env; the stdio fallback would refuse.
+        crate::shared::sync_identity::clear_identity_env_for_tests();
         let dir = tempfile::tempdir().unwrap();
         let db = Arc::new(Database::new(&dir.path().join("test.db")).unwrap());
         let (graph_id, _spec_id) =
@@ -1261,6 +1267,8 @@ mod hang_repro {
     /// pending schedule, at that instant, not a queued second one.
     #[tokio::test]
     async fn retried_schedule_call_is_idempotent() {
+        // A test inside a graph node inherits its identity env; the stdio fallback would refuse.
+        crate::shared::sync_identity::clear_identity_env_for_tests();
         let dir = tempfile::tempdir().unwrap();
         let db = Arc::new(Database::new(&dir.path().join("test.db")).unwrap());
         let (graph_id, _spec_id) =

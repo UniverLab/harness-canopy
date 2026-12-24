@@ -5,6 +5,7 @@
 //! jardinero. Nunca escribe specs, nunca corre grafos, nunca toca repos.
 
 use crate::daemon::handler::{OptionalExtension, TaskTriggerHandler};
+use crate::daemon::handler_alias::with_deprecation;
 use crate::daemon::handler_validate::validate_non_empty;
 use crate::daemon::helpers::error_result;
 use crate::daemon::params::*;
@@ -31,12 +32,27 @@ const ADVISOR_EXCERPT_CHARS: usize = 300;
 impl TaskTriggerHandler {
     #[tool(
         name = "advisor_ask",
-        description = "Ask the lab advisor for judgment counsel grounded in recorded Intelligence experience, with citations. Read-only: never writes specs, runs graphs, or touches repos."
+        description = "Deprecated alias: use `help` with lane `experience` instead. Ask the lab advisor for judgment counsel grounded in recorded Intelligence experience, with citations. Read-only: never writes specs, runs graphs, or touches repos."
     )]
     pub(crate) async fn advisor_ask(
         &self,
         Parameters(params): Parameters<AdvisorAskParams>,
         OptionalExtension(parts): OptionalExtension<Parts>,
+    ) -> Result<CallToolResult, McpError> {
+        let result = self.advisor_ask_impl(params, parts).await?;
+        Ok(with_deprecation(
+            result,
+            "advisor_ask",
+            "`help` with lane `experience`",
+        ))
+    }
+
+    /// The advisor's own body; the `advisor_ask` alias keeps its error
+    /// mapping, so it does not route through `help`.
+    pub(crate) async fn advisor_ask_impl(
+        &self,
+        params: AdvisorAskParams,
+        parts: Option<Parts>,
     ) -> Result<CallToolResult, McpError> {
         self.record_harness_id(parts.as_ref());
         if let Err(e) = validate_non_empty(&params.question, "question") {

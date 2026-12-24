@@ -50,14 +50,13 @@ pub(crate) fn blocking_spawn_json(
     json
 }
 
-/// The 46-tool map every `get_tools` scope serves: one line per tool,
+/// The consolidated tool map every `get_tools` scope serves: one line per tool,
 /// each naming the tool, its actions, and what it is for. Alphabetical by
 /// tool name, matching the canonical listing. The sync protocol is retired,
 /// so every scope carries the same map — the scopes differ only in their
 /// protocol steps.
 fn tool_map_entries() -> Vec<&'static str> {
     vec![
-        "advisor_ask — ask the lab advisor for judgment counsel grounded in recorded intelligence experience, with citations",
         "agent — list, get, logs, status; read background agents, logs, and daemon health",
         "agent_edit — add, watch, update, remove, enable, disable, schedule, run; manage background agents",
         "agent_report — report a run's execution status (the only way to report a run)",
@@ -71,14 +70,12 @@ fn tool_map_entries() -> Vec<&'static str> {
         "graph_control — run, pause, continue, reset, preflight, schedule_continue, schedule_autorun, schedule_run, list_scheduled_runs, cancel_scheduled_run, run_scheduled_run; run and manage graph execution",
         "graph_edge — add, update, delete; wire graph nodes",
         "graph_edit — create, update, archive, restore, import, install, attach_spec, detach_spec, update_spec; author graphs and specs",
-        "graph_enqueue_idea — queue one plain-text idea into another spec-less graph by id, which drains it by itself",
         "graph_ensemble — add, update, delete, copy; author multi-member ensembles",
         "graph_node — add, update, delete, copy; author graph nodes",
         "graph_report_blocker — report a blocker for an active graph node",
         "handoff_get — read one handoff record in full by id; read-only",
         "handoff_list — list handoff records, newest first, filtered by receiver_session_id and status (pending or received); read-only",
         "handoff_mark_received — mark one handoff received, recording when and by which session; one call, repeats change nothing",
-        "handoff_save — save a model-invoked handoff record and schedule its delivery to a session in one call; transfer_graph_hooks retargets the caller's name-matched graph hooks to the receiver",
         "harness — models, probe, probe_recent, refresh_registry, roster_list, roster_set, roster_clear, roster_check; inspect catalogs, probe liveness, manage the roster",
         "help — how Canopy works (tools, CLI, configuration, concepts) from the embedded docs with sources, or judgment questions routed to the advisor; read-only",
         "intelligence_admin — delete_node, delete_relation, walk, list_projects, link_projects; prune the knowledge graph and link projects",
@@ -90,16 +87,9 @@ fn tool_map_entries() -> Vec<&'static str> {
         "queue — create, list, add_spec, remove_spec, reorder, set_group; author ordered spec queues",
         "rag — search, compact; semantic search over indexed content and vector-store maintenance",
         "remote — status, disconnect, trust_remove; remote control of this hub from the browser",
-        "sandbox — list, get, land, discard; removed: every action returns the redirect to the harness global instruction file",
         "scheduled_prompts — create, list, cancel; schedule a prompt for future delivery, list and cancel pending scheduled sends",
-        "session_list — list live interactive sessions",
-        "session_list_files — list one session's shelf files with their origin",
-        "session_open — open an interactive agent session with a harness, workdir, and optional first prompt",
-        "session_read_file — read one shelf file (text or base64, capped at 1 MiB)",
-        "session_rename — rename a live interactive session by id or name",
-        "session_screen — read the current terminal screen of one live interactive session as plain text",
-        "session_send_file — copy any file type onto a session's shelf for the user to see",
-        "session_set_conversation — set the harness conversation id of a stored interactive session by id or name",
+        "session — list, open, rename, set_conversation, screen, handoff_save; list, open and rename interactive sessions, read a live screen, and save handoffs",
+        "shelf — send, list, read; copy files onto a session's shelf and read them back",
         "spec — list, get, section, notes; read specs, sections, and notes",
         "spec_edit — create, update, delete, set_status, note_write; author and transition specs",
         "subagent — spawn, collect; launch ephemeral subagents and collect their results",
@@ -149,7 +139,7 @@ pub(crate) fn build_get_tools_response(scope: &str) -> serde_json::Value {
             "scope": "multi_agent",
             "risk": "varies",
             "protocol": [
-                "1. Call session_list to see every live session before addressing one.",
+                "1. Call session with action list to see every live session before addressing one.",
                 "2. Use scheduled_prompts to wake another session (or your future self) instead of polling.",
                 "3. Persist shared findings with intelligence_upsert so other agents find them via intelligence_search."
             ],
@@ -157,6 +147,22 @@ pub(crate) fn build_get_tools_response(scope: &str) -> serde_json::Value {
         _ => unreachable!(),
     };
     if let Some(obj) = out.as_object_mut() {
+        obj.insert(
+            "deprecated_aliases".to_string(),
+            serde_json::json!([
+                "advisor_ask → help with lane experience",
+                "graph_enqueue_idea → graph_control with action enqueue_idea",
+                "handoff_save → session with action handoff_save",
+                "session_list → session with action list",
+                "session_open → session with action open",
+                "session_rename → session with action rename",
+                "session_set_conversation → session with action set_conversation",
+                "session_screen → session with action screen",
+                "session_send_file → shelf with action send",
+                "session_list_files → shelf with action list",
+                "session_read_file → shelf with action read"
+            ]),
+        );
         obj.insert(
             "tools".to_string(),
             serde_json::Value::Array(

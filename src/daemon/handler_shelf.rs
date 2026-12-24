@@ -7,6 +7,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use crate::daemon::handler::{OptionalExtension, TaskTriggerHandler};
+use crate::daemon::handler_alias::with_deprecation;
 use crate::daemon::helpers::error_result;
 use crate::daemon::params::*;
 use crate::daemon::params_extract::Parameters;
@@ -22,34 +23,30 @@ impl TaskTriggerHandler {
     /// Copy files onto the session shelf (FR2).
     #[tool(
         name = "session_send_file",
-        description = "Copy files onto the session shelf — the session's file tray, surfaced live to its TUI over `/sessions/ws`. Pass 1 to 10 absolute paths per call; any file type is accepted (content sniffing only decides how it is displayed) and each file is at most 20 MiB. Only files inside the calling session's workdir, the target session's workdir when `session_id` names a resolvable session, or the shelf directory are accepted (a caller with no session and no explicit target may only send from the shelf directory); anything else is refused with code `forbidden`. Omit `session_id` to shelve under your own session; a caller with no session shelves on the host shelf. One bad path never blocks the others: the result lists `items` (`file_id`, `name`, `mime`, `size`) and per-path `errors` (`path`, `code`, `message`), with codes `not_found`, `not_a_file`, `too_large`, `forbidden`, `io`."
+        description = "Deprecated alias: use `shelf` with action `send` instead. Copy files onto the session shelf — the session's file tray, surfaced live to its TUI over `/sessions/ws`. Pass 1 to 10 absolute paths per call; any file type is accepted (content sniffing only decides how it is displayed) and each file is at most 20 MiB. Only files inside the calling session's workdir, the target session's workdir when `session_id` names a resolvable session, or the shelf directory are accepted (a caller with no session and no explicit target may only send from the shelf directory); anything else is refused with code `forbidden`. Omit `session_id` to shelve under your own session; a caller with no session shelves on the host shelf. One bad path never blocks the others: the result lists `items` (`file_id`, `name`, `mime`, `size`) and per-path `errors` (`path`, `code`, `message`), with codes `not_found`, `not_a_file`, `too_large`, `forbidden`, `io`."
     )]
     pub(crate) async fn session_send_file(
         &self,
         Parameters(params): Parameters<SessionSendFileParams>,
         OptionalExtension(parts): OptionalExtension<Parts>,
     ) -> Result<CallToolResult, McpError> {
+        let result = self.session_send_file_impl(params, parts).await?;
+        Ok(with_deprecation(
+            result,
+            "session_send_file",
+            "`shelf` with action `send`",
+        ))
+    }
+
+    pub(crate) async fn session_send_file_impl(
+        &self,
+        params: SessionSendFileParams,
+        parts: Option<Parts>,
+    ) -> Result<CallToolResult, McpError> {
         self.record_harness_id(parts.as_ref());
 
-        // ── Input validation (whole-call rejects) ────────────────────
-        if params.paths.is_empty() || params.paths.len() > MAX_PATHS_PER_CALL {
-            return Ok(error_result(&format!(
-                "Pass between 1 and {MAX_PATHS_PER_CALL} `paths`."
-            )));
-        }
-        for path in &params.paths {
-            if !Path::new(path).is_absolute() {
-                return Ok(error_result(&format!(
-                    "Path '{path}' is not absolute: pass absolute file paths."
-                )));
-            }
-        }
-        if let Some(caption) = params.caption.as_deref() {
-            if caption.trim().chars().count() > MAX_CAPTION_CHARS {
-                return Ok(error_result(&format!(
-                    "`caption` is at most {MAX_CAPTION_CHARS} characters."
-                )));
-            }
+        if let Err(refusal) = validate_send_params(&params) {
+            return Ok(refusal);
         }
 
         // ── Session resolution (FR2): an explicit id wins, else the
@@ -164,12 +161,25 @@ impl TaskTriggerHandler {
     /// omits.
     #[tool(
         name = "session_list_files",
-        description = "List one session shelf, newest first. Each item carries `file_id`, `name`, `size`, `mime`, `origin` (`agent` when an agent sent it, `user` when a remote user uploaded it) and `created_at`. Omit `session_id` to list your own session's shelf; a caller with no session lists the host shelf."
+        description = "Deprecated alias: use `shelf` with action `list` instead. List one session shelf, newest first. Each item carries `file_id`, `name`, `size`, `mime`, `origin` (`agent` when an agent sent it, `user` when a remote user uploaded it) and `created_at`. Omit `session_id` to list your own session's shelf; a caller with no session lists the host shelf."
     )]
     pub(crate) async fn session_list_files(
         &self,
         Parameters(params): Parameters<SessionListFilesParams>,
         OptionalExtension(parts): OptionalExtension<Parts>,
+    ) -> Result<CallToolResult, McpError> {
+        let result = self.session_list_files_impl(params, parts).await?;
+        Ok(with_deprecation(
+            result,
+            "session_list_files",
+            "`shelf` with action `list`",
+        ))
+    }
+
+    pub(crate) async fn session_list_files_impl(
+        &self,
+        params: SessionListFilesParams,
+        parts: Option<Parts>,
     ) -> Result<CallToolResult, McpError> {
         let session_id = params
             .session_id
@@ -211,11 +221,23 @@ impl TaskTriggerHandler {
     /// it).
     #[tool(
         name = "session_read_file",
-        description = "Read one shelf file by `file_id`. Returns `file_id`, `name`, `mime`, `size`, `enc` (`text` or `b64`), `content` and `truncated`. Text files come back as UTF-8 text; binary files come back as base64 capped at 1 MiB, with `truncated:true` when the file is larger."
+        description = "Deprecated alias: use `shelf` with action `read` instead. Read one shelf file by `file_id`. Returns `file_id`, `name`, `mime`, `size`, `enc` (`text` or `b64`), `content` and `truncated`. Text files come back as UTF-8 text; binary files come back as base64 capped at 1 MiB, with `truncated:true` when the file is larger."
     )]
     pub(crate) async fn session_read_file(
         &self,
         Parameters(params): Parameters<SessionReadFileParams>,
+    ) -> Result<CallToolResult, McpError> {
+        let result = self.session_read_file_impl(params).await?;
+        Ok(with_deprecation(
+            result,
+            "session_read_file",
+            "`shelf` with action `read`",
+        ))
+    }
+
+    pub(crate) async fn session_read_file_impl(
+        &self,
+        params: SessionReadFileParams,
     ) -> Result<CallToolResult, McpError> {
         let Some(row) = self.shelf.get(params.file_id.trim()) else {
             return Ok(error_result(&format!(
@@ -270,4 +292,29 @@ impl TaskTriggerHandler {
             serde_json::to_string_pretty(&out).unwrap_or_else(|_| out.to_string()),
         )]))
     }
+}
+
+/// Whole-call input checks for `shelf` send: the path count, absolute paths
+/// and the caption length. A refusal rejects the whole call.
+fn validate_send_params(params: &SessionSendFileParams) -> Result<(), CallToolResult> {
+    if params.paths.is_empty() || params.paths.len() > MAX_PATHS_PER_CALL {
+        return Err(error_result(&format!(
+            "Pass between 1 and {MAX_PATHS_PER_CALL} `paths`."
+        )));
+    }
+    for path in &params.paths {
+        if !Path::new(path).is_absolute() {
+            return Err(error_result(&format!(
+                "Path '{path}' is not absolute: pass absolute file paths."
+            )));
+        }
+    }
+    if let Some(caption) = params.caption.as_deref() {
+        if caption.trim().chars().count() > MAX_CAPTION_CHARS {
+            return Err(error_result(&format!(
+                "`caption` is at most {MAX_CAPTION_CHARS} characters."
+            )));
+        }
+    }
+    Ok(())
 }

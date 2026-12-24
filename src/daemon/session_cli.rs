@@ -33,8 +33,8 @@ pub(crate) fn handle_session_action(action: SessionAction, port: Option<u16>) ->
 fn handle_rename(port: Option<u16>, target: &str, new_name: &str) -> Result<()> {
     call_session_tool(
         port,
-        "session_rename",
-        &serde_json::json!({ "target": target, "new_name": new_name }),
+        "session",
+        &serde_json::json!({ "action": "rename", "target": target, "new_name": new_name }),
         print_rename_result,
         || handle_rename_offline(target, new_name),
     )
@@ -43,8 +43,8 @@ fn handle_rename(port: Option<u16>, target: &str, new_name: &str) -> Result<()> 
 fn handle_set_conversation(port: Option<u16>, target: &str, conversation_id: &str) -> Result<()> {
     call_session_tool(
         port,
-        "session_set_conversation",
-        &serde_json::json!({ "target": target, "conversation_id": conversation_id }),
+        "session",
+        &serde_json::json!({ "action": "set_conversation", "target": target, "conversation_id": conversation_id }),
         print_set_conversation_result,
         || handle_set_conversation_offline(target, conversation_id),
     )

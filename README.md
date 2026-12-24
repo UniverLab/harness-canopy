@@ -170,8 +170,8 @@ Build from source with plain `cargo build --release`. The repository pins the Ru
 ### 🔄 Multi-Agent Coordination
 
 The sync protocol tools are retired. Sessions coordinate through
-`session_list` (see every live session), `scheduled_prompts` (wake a
-session later instead of polling), `handoff_save` (hand work to a future
+`session` with action `list` (see every live session), `scheduled_prompts` (wake a
+session later instead of polling), `session` with action `handoff_save` (hand work to a future
 session with goal, state, running work, rules and one to five next steps),
 and `intelligence_upsert` /
 `intelligence_search` (persist and find shared findings).
@@ -204,7 +204,7 @@ and `intelligence_upsert` /
 - **NewAgentDialog** — Unified launch dialog (New agent, Resume session, or Terminal) sharing one frame, working-directory picker, and keyboard/mouse flow, with last time's choices preselected (the directory starts in the selected session's working directory, else the last launch directory), deterministic harness ordering (last-used first, then 7-day use), and direct resume by harness conversation id.
 - **Detachable Sessions** — Sessions run in the daemon, not the TUI: quitting the TUI leaves them running, reopening it reattaches to them live with screen and scrollback, a daemon restart respawns every session still listed as active under the same id and name (a terminal comes back with a clean pane and a fresh prompt), sessions started or closed elsewhere update the sidebar live, and a dropped daemon connection reconnects on its own (0.5 s doubling to 5 s) and re-lists what the daemon still has.
 - **Scheduled Delivery** — `Shift+Enter` (Kitty keyboard protocol) sends prompts at a chosen time instead of immediately.
-- **Session Shelf** — an agent copies up to 10 files per call (any type, 20 MiB each; content sniffing only decides how it is displayed; only files inside its own workdir, the target session's workdir when `session_id` names a resolvable session, or the shelf directory — secrets such as the daemon token and key files are always refused with `forbidden`) onto its session's shelf with the `session_send_file` MCP tool, lists a shelf with `session_list_files`, and reads one file with `session_read_file` (text or base64, capped at 1 MiB). A trusted remote guest with the `upload` grant sends files into its granted sessions over the session protocol's `shelf_put_*` frames. The F1 hub's `Shelf` tab lists every shelf newest first, toasts each arrival as `📎 <name> — <from>`, and opens, copies the path of, or deletes the selected file, with `canopy shelf list`/`open` reaching the same files from the CLI.
+- **Session Shelf** — an agent copies up to 10 files per call (any type, 20 MiB each; content sniffing only decides how it is displayed; only files inside its own workdir, the target session's workdir when `session_id` names a resolvable session, or the shelf directory — secrets such as the daemon token and key files are always refused with `forbidden`) onto its session's shelf with the `shelf` with action `send` MCP tool, lists a shelf with `shelf` with action `list`, and reads one file with `shelf` with action `read` (text or base64, capped at 1 MiB). A trusted remote guest with the `upload` grant sends files into its granted sessions over the session protocol's `shelf_put_*` frames. The F1 hub's `Shelf` tab lists every shelf newest first, toasts each arrival as `📎 <name> — <from>`, and opens, copies the path of, or deletes the selected file, with `canopy shelf list`/`open` reaching the same files from the CLI.
 - **System Dashboard** — CPU, memory, disk, GPU (NVIDIA/Linux/macOS), temperatures with amber/red alert thresholds; a metric without a reading is omitted rather than shown as `n/a`. WSL queries Windows host metrics via PowerShell. Where ACPI thermal zones report nothing on Windows/WSL, `canopy doctor` prints an informational note: run LibreHardwareMonitor (WMI on) to expose CPU temperature.
 - **Live Graph View** — Real-time graph rendering with auto-follow on the running node, manual node inspection, and per-node run info (status, elapsed, output tail).
 - **Agent Status Colors** — Green for working (recent output), blue for idle, red for failed, gray for exited.
@@ -231,16 +231,16 @@ and `intelligence_upsert` /
 
 ---
 
-## MCP Tools (46)
+## MCP Tools (36)
 
-Graph-node sessions (agent and ensemble nodes launched by the graph engine) receive a fixed node profile of 11 tools via `CANOPY_MCP_PROFILE=node`, so every node stays well under the 128-tool cap of OpenAI-compatible providers. All other sessions — the orchestrator, check nodes, hooks, TUI, subagents, and background agents — keep the full tool list.
+Graph-node sessions (agent and ensemble nodes launched by the graph engine) receive a fixed node profile of 11 tools via `CANOPY_MCP_PROFILE=node`, so every node stays well under the 128-tool cap of OpenAI-compatible providers. All other sessions — the orchestrator, check nodes, hooks, TUI, subagents, and background agents — keep the full tool list. Deprecated aliases of consolidated tools are hidden from the list; see [MCP tools](docs/mcp-tools.md#consolidated-surface).
 
 | Tools | Category |
 |---|---|
 | `agent`, `agent_edit`, `agent_report`, `subagent` | **Agent management** (4) |
 | `harness` | **Harness** (1) |
-| `intelligence_get_context`, `intelligence_upsert`, `intelligence_search`, `intelligence_admin`, `advisor_ask` | **Intelligence** (5) |
-| `graph`, `graph_edit`, `graph_node`, `graph_edge`, `graph_ensemble`, `graph_control`, `graph_complete_node`, `graph_report_blocker`, `graph_enqueue_idea`, `sandbox` | **Graph engine** (10) |
+| `intelligence_get_context`, `intelligence_upsert`, `intelligence_search`, `intelligence_admin` | **Intelligence** (4) |
+| `graph`, `graph_edit`, `graph_node`, `graph_edge`, `graph_ensemble`, `graph_control`, `graph_complete_node`, `graph_report_blocker` | **Graph engine** (8) |
 | `crew` | **Crews** (1) |
 | `config` | **Configuration** (1) |
 | `spec`, `spec_edit` | **Spec backlog** (2) |
@@ -250,10 +250,9 @@ Graph-node sessions (agent and ensemble nodes launched by the graph engine) rece
 | `project` | **Project** (1) |
 | `rag` | **RAG** (1) |
 | `get_tools`, `help` | **Protocol** (2) |
-| `session_list`, `session_open`, `session_rename`, `session_screen`, `session_set_conversation` | **Interactive sessions** (5) |
+| `session`, `shelf` | **Interactive sessions and shelf** (2) |
 | `scheduled_prompts` | **Scheduled prompts** (1) |
-| `handoff_save`, `handoff_list`, `handoff_get`, `handoff_mark_received` | **Handoff** (4) |
-| `session_send_file`, `session_list_files`, `session_read_file` | **Session shelf** (3) |
+| `handoff_get`, `handoff_list`, `handoff_mark_received` | **Handoff** (3) |
 | `remote` | **Remote control** (1) |
 | `calendar` | **Calendar** (1) |
 

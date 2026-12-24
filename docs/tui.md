@@ -68,7 +68,7 @@ in this dialog.
   - Picking a finished canopy session relaunches that same session: it keeps
     its id and its name — even when canopy never recorded the harness's own
     conversation id — so hooks and scheduled sends addressed to it still
-    reach it afterwards, and `session_list` shows one row, never the old one
+    reach it afterwards, and `session` (action `list`) shows one row, never the old one
     plus a newly-named one. Only when another live session already holds the
     name does the resumed session take a fresh name (keeping its id); the
     header then names both. A conversation picked out of the harness's own
@@ -159,7 +159,7 @@ in this dialog.
   and mycological pool. Type to filter, use `↑`/`↓` to select, press `Enter`
   to rename, or `Esc` to cancel. Arbitrary names are not accepted. The new
   name appears at once in the sidebar and session cards, resolves through
-  `session_list` and live session-name lookups, and survives daemon restarts.
+  `session` (action `list`) and live session-name lookups, and survives daemon restarts.
 - **Overlays keep the panel live behind them** — opening the prompt
   builder, the knowledge list or viewer, context transfer, RAG transfer, the
   launchpad or the new-agent form never replaces the panel behind it: a
@@ -457,7 +457,7 @@ to cancel.
 ### Session shelf
 
 - **Sending** — an agent delivers files to its session with the MCP tool
-  `session_send_file`: 1..10 absolute paths per call, up to 20 MiB each.
+  `shelf` (action `send`): 1..10 absolute paths per call, up to 20 MiB each.
   Only files inside the sending session's own workdir, the target session's
   workdir when `session_id` names a resolvable session, or the shelf
   directory are accepted — paths outside them, secret-looking names (`daemon.token`,
@@ -472,8 +472,8 @@ to cancel.
   with the `upload` grant sends files into its granted sessions through the
   `shelf_put_*` protocol frames; the session gets one `📎 the user
   attached …` line and the file lands with origin `user`.
-- **Reading** — an agent lists a shelf with `session_list_files` and reads
-  one file with `session_read_file` (text as UTF-8, binary as base64 capped
+- **Reading** — an agent lists a shelf with `shelf` (action `list`) and reads
+  one file with `shelf` (action `read`) (text as UTF-8, binary as base64 capped
   at 1 MiB).
 - **Listing** — the hub's **Shelf** tab (`F1`, then `4`) lists the files
   agents have sent — the host shelf plus one per session, merged newest

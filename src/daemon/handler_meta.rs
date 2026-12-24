@@ -69,7 +69,7 @@ impl TaskTriggerHandler {
                     obj.insert(
                         "session_hint".to_string(),
                         serde_json::json!(format!(
-                            "Your interactive session id is '{}'. It is the exact string an interactive graph hook's 'target_session_id' accepts. Call session_list to see every live session.",
+                            "Your interactive session id is '{}'. It is the exact string an interactive graph hook's 'target_session_id' accepts. Call `session` with action `list` to see every live session.",
                             session_id
                         )),
                     );

@@ -292,14 +292,19 @@ impl TaskTriggerHandler {
 impl TaskTriggerHandler {
     #[tool(
         name = "handoff_save",
-        description = "Save a model-invoked handoff record and schedule its delivery to a session in one call. Required: `goal` (max 500 chars), `state` (session/graph/spec/run ids plus where work stands), `running_work`, `report_back`, `rules`, `steps` (one to five next steps, in order), and exactly one of `at` (ISO 8601) or `in_seconds`. Optional: `target_session_id` or `target_session_name` (omit either to deliver to the owning session); `transfer_graph_hooks: true` retargets every interactive graph hook that names the calling session by name to the receiving session's name, and reports each hook changed (omitted or false transfers nothing). Only an explicit model call saves a handoff — nothing creates one automatically. The record stays pending until its receiver marks it received. Returns the handoff id."
+        description = "Deprecated alias: use `session` with action `handoff_save` instead. Save a model-invoked handoff record and schedule its delivery to a session in one call. Required: `goal` (max 500 chars), `state` (session/graph/spec/run ids plus where work stands), `running_work`, `report_back`, `rules`, `steps` (one to five next steps, in order), and exactly one of `at` (ISO 8601) or `in_seconds`. Optional: `target_session_id` or `target_session_name` (omit either to deliver to the owning session); `transfer_graph_hooks: true` retargets every interactive graph hook that names the calling session by name to the receiving session's name, and reports each hook changed (omitted or false transfers nothing). Only an explicit model call saves a handoff — nothing creates one automatically. The record stays pending until its receiver marks it received. Returns the handoff id."
     )]
     pub(crate) async fn handoff_save(
         &self,
         Parameters(params): Parameters<HandoffSaveParams>,
         OptionalExtension(parts): OptionalExtension<Parts>,
     ) -> Result<CallToolResult, McpError> {
-        self.handoff_save_impl(params, parts.as_ref()).await
+        let result = self.handoff_save_impl(params, parts.as_ref()).await?;
+        Ok(crate::daemon::handler_alias::with_deprecation(
+            result,
+            "handoff_save",
+            "`session` with action `handoff_save`",
+        ))
     }
 }
 

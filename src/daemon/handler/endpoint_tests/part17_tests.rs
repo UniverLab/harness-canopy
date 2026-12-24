@@ -1,18 +1,16 @@
 //! Part 17 of `endpoint_tests`: the final-wave surface contract — exactly
-//! the 46 visible tools, one smoke per new resource tool through its own
+//! the 36 visible tools, one smoke per new resource tool through its own
 //! dispatch, the refusal shape for an unknown action, and the `get_tools`
 //! map every scope serves.
 use super::*;
 use crate::daemon::graph_install::stub::{StubCatalogue, StubRoute};
 use serde_json::json;
 
-/// The 46 visible tools, alphabetical: the decision's final surface plus
-/// `remote`, `session_send_file`, `calendar`, `graph_enqueue_idea`,
-/// `session_set_conversation`, `handoff_save`, and `advisor_ask` (with `skill`
-/// removed to the CLI).
-/// The two hidden `loop_*` aliases stay registered but are not visible.
-const VISIBLE_46: &[&str] = &[
-    "advisor_ask",
+/// The 36 visible tools, alphabetical: the consolidated surface. `session`
+/// and `shelf` replace the session and shelf tools, `graph_control` takes
+/// `enqueue_idea`, and `help` takes the advisor. The old names, `sandbox`
+/// and the hidden `loop_*` aliases stay out of the visible list.
+const VISIBLE_36: &[&str] = &[
     "agent",
     "agent_edit",
     "agent_report",
@@ -26,14 +24,12 @@ const VISIBLE_46: &[&str] = &[
     "graph_control",
     "graph_edge",
     "graph_edit",
-    "graph_enqueue_idea",
     "graph_ensemble",
     "graph_node",
     "graph_report_blocker",
     "handoff_get",
     "handoff_list",
     "handoff_mark_received",
-    "handoff_save",
     "harness",
     "help",
     "intelligence_admin",
@@ -45,27 +41,20 @@ const VISIBLE_46: &[&str] = &[
     "queue",
     "rag",
     "remote",
-    "sandbox",
     "scheduled_prompts",
-    "session_list",
-    "session_list_files",
-    "session_open",
-    "session_read_file",
-    "session_rename",
-    "session_screen",
-    "session_send_file",
-    "session_set_conversation",
+    "session",
+    "shelf",
     "spec",
     "spec_edit",
     "subagent",
 ];
 
 #[tokio::test]
-async fn visible_tool_surface_is_exactly_the_46() {
+async fn visible_tool_surface_is_exactly_the_36() {
     let visible = visible_tool_list();
     let names: Vec<&str> = visible.iter().map(|tool| tool.name.as_ref()).collect();
-    assert_eq!(names.len(), 46, "visible tool count drifted: {names:?}");
-    assert_eq!(names, VISIBLE_46, "visible tool list drifted");
+    assert_eq!(names.len(), 36, "visible tool count drifted: {names:?}");
+    assert_eq!(names, VISIBLE_36, "visible tool list drifted");
     assert!(
         !names.iter().any(|name| name.starts_with("loop_")),
         "hidden loop_* aliases must stay out of the visible list"
@@ -586,7 +575,6 @@ async fn new_tools_refuse_unknown_actions_with_their_full_table() {
         ("scheduled_prompts", &["create", "list", "cancel"]),
         ("subagent", &["spawn", "collect"]),
         ("rag", &["search", "compact"]),
-        ("sandbox", &["list", "get", "land", "discard"]),
     ];
     for (tool, actions) in tables {
         match call_resource_action_value(&handler, tool, "bogus", json!({})).await {
@@ -641,10 +629,10 @@ async fn new_tools_refuse_unknown_actions_with_their_full_table() {
     }
 }
 
-/// Every scope serves the same 46-map: one line per visible tool, each
+/// Every scope serves the same 36-map: one line per visible tool, each
 /// naming the tool and its actions.
 #[tokio::test]
-async fn get_tools_serves_the_same_46_map_for_every_scope() {
+async fn get_tools_serves_the_same_36_map_for_every_scope() {
     let (_dir, _db, handler) = endpoint_test_handler();
     let scopes = [
         "session_start",
@@ -669,7 +657,7 @@ async fn get_tools_serves_the_same_46_map_for_every_scope() {
         let body: serde_json::Value =
             serde_json::from_str(&raw_text(&result)).expect("get_tools body is JSON");
         let tools = body["tools"].as_array().expect("tools is an array");
-        assert_eq!(tools.len(), 46, "{scope} must serve 46 tools");
+        assert_eq!(tools.len(), 36, "{scope} must serve 36 tools");
         maps.push(
             tools
                 .iter()
@@ -680,7 +668,7 @@ async fn get_tools_serves_the_same_46_map_for_every_scope() {
     for (scope, map) in scopes.iter().zip(maps.iter()).skip(1) {
         assert_eq!(map, &maps[0], "{scope} map must equal session_start's");
     }
-    for (entry, name) in maps[0].iter().zip(VISIBLE_46.iter()) {
+    for (entry, name) in maps[0].iter().zip(VISIBLE_36.iter()) {
         assert!(
             entry.starts_with(&format!("{name} — ")),
             "map entry must lead with its tool name: {entry}"

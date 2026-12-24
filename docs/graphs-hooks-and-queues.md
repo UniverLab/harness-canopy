@@ -112,7 +112,7 @@ session that no longer exists: firing fails loudly naming the id rather than
 redirecting the message anywhere else.
 `target_session_name` exists for exactly this case: a name-targeted hook is
 resolved against the live session set fresh on every fire — never cached —
-the same set `session_list` reads. Exactly one live session with that name resolves and
+the same set `session` (action `list`) reads. Exactly one live session with that name resolves and
 delivers; zero matches fails naming the name and listing the live session
 names sorted alphabetically (or `none`), and more than one match fails
 listing every `name (id)` match sorted by id, rather than guessing which one
@@ -296,7 +296,7 @@ busy, or enqueued plus launched in the background (`started: true`) while
 it is idle. Graph hooks without `idea` keep their existing behavior.
 
 A graph node can hand ideas to another spec-less graph by its id with
-`graph_enqueue_idea`, writing the text of each idea itself, once per item.
+`graph_control` with action `enqueue_idea`, writing the text of each idea itself, once per item.
 This complements hooks, whose idea is a template rendered per event.
 
 ## Spec queues

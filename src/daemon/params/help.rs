@@ -10,4 +10,6 @@ pub struct HelpParams {
     pub topic: Option<String>,
     /// Force a lane: "docs" or "experience". Omit to route automatically.
     pub lane: Option<String>,
+    /// Optional project hash to scope the experience lane's counsel to that project.
+    pub project_hash: Option<String>,
 }

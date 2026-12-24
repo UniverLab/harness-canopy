@@ -378,6 +378,28 @@ mod tests {
             .join("\n")
     }
 
+    /// The alias's own result block: the deprecation notice is a second block.
+    fn first_block(result: &CallToolResult) -> String {
+        result.content[0]
+            .as_text()
+            .map(|t| t.text.clone())
+            .unwrap_or_default()
+    }
+
+    fn deprecation_notice(result: &CallToolResult, old: &str) {
+        assert_eq!(result.content.len(), 2, "alias adds one notice block");
+        let notice = result.content[1]
+            .as_text()
+            .expect("text notice")
+            .text
+            .clone();
+        assert!(
+            notice.contains(&format!("`{old}` is deprecated")),
+            "{notice}"
+        );
+        assert!(notice.contains("`session`"), "{notice}");
+    }
+
     fn agent_parts(id: &str) -> axum::http::request::Parts {
         let req = axum::http::Request::builder()
             .header(crate::shared::sync_identity::CANOPY_AGENT_ID_HEADER, id)
@@ -542,7 +564,8 @@ mod tests {
             .unwrap();
         let out = text(&result);
         assert!(!result.is_error.unwrap_or(false), "{out}");
-        let v: serde_json::Value = serde_json::from_str(&out).unwrap();
+        deprecation_notice(&result, "session_rename");
+        let v: serde_json::Value = serde_json::from_str(&first_block(&result)).unwrap();
         assert_eq!(v["id"], "s1");
         assert_eq!(v["old_name"], "alpha");
         assert_eq!(v["new_name"], "beta");
@@ -567,7 +590,8 @@ mod tests {
             .unwrap();
         let out1 = text(&first);
         assert!(!first.is_error.unwrap_or(false), "{out1}");
-        let v1: serde_json::Value = serde_json::from_str(&out1).unwrap();
+        deprecation_notice(&first, "session_set_conversation");
+        let v1: serde_json::Value = serde_json::from_str(&first_block(&first)).unwrap();
         assert_eq!(v1["id"], "s1");
         assert_eq!(v1["name"], "alpha");
         assert_eq!(v1["cli"], "opencode");
@@ -585,7 +609,8 @@ mod tests {
             .unwrap();
         let out2 = text(&second);
         assert!(!second.is_error.unwrap_or(false), "{out2}");
-        let v2: serde_json::Value = serde_json::from_str(&out2).unwrap();
+        deprecation_notice(&second, "session_set_conversation");
+        let v2: serde_json::Value = serde_json::from_str(&first_block(&second)).unwrap();
         assert_eq!(v2["old_conversation_id"], "ses_first");
         assert_eq!(v2["new_conversation_id"], "ses_second");
         assert_eq!(

@@ -47,6 +47,7 @@ fn help(question: &str, lane: Option<&str>) -> HelpParams {
         question: question.to_string(),
         topic: None,
         lane: lane.map(str::to_string),
+        project_hash: None,
     }
 }
 
