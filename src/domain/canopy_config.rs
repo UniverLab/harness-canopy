@@ -12,7 +12,7 @@ use super::settings;
 mod internal_model;
 pub use internal_model::{
     InternalModelConfig, DEFAULT_TIMEOUT_SECS, MAX_TIMEOUT_SECS, ROLE_ADVERSARIAL_REVIEWER,
-    ROLE_INTELLIGENCE_PRUNER, SUPPORTED_ROLES,
+    ROLE_HELP, ROLE_INTELLIGENCE_PRUNER, SUPPORTED_ROLES,
 };
 mod spec_review;
 pub use spec_review::SpecReviewConfig;

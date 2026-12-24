@@ -1,12 +1,12 @@
 ---
 title: MCP Tools
-description: All 42 MCP tools exposed by the canopy daemon, by category.
+description: All 43 MCP tools exposed by the canopy daemon, by category.
 order: 17
 ---
 
 # MCP Tools
 
-The daemon exposes **42 MCP tools** over Streamable HTTP (port 7755) and
+The daemon exposes **43 MCP tools** over Streamable HTTP (port 7755) and
 stdio. Connect any MCP-capable AI CLI with `canopy mcp`. Canopy is also
 listed in the official MCP Registry (`registry.modelcontextprotocol.io`) as
 `io.github.UniverLab/canopy` with `.mcpb` release bundles that launch
@@ -161,7 +161,7 @@ See [Graphs](graphs.md).
 
 Kept callable for the whole 3.x line, but excluded from tool listings
 (`tools/list`) so nothing new adopts them — call the 3.x name instead. Not
-counted in the 42 tools above.
+counted in the 43 tools above.
 
 | Deprecated name | Renamed to (3.0.0) |
 |---|---|
@@ -266,11 +266,12 @@ ensembles — a crew.
 |---|---|
 | `rag` | Search indexed personal content and maintain the vector store. Actions: `search` (`query`, optional `agent_id`/`limit` — semantic search, rate-limited), `compact` (merge fragments and prune old versions now) — pass `action` plus the params the refusal/table lists |
 
-## Protocol (1)
+## Protocol (2)
 
 | Tool | Description |
 |---|---|
-| `get_tools` | Scope-sensitive action protocols with recommended tool sets; the `session_start` scope also returns the caller's own session id |
+| `get_tools` | Scope-sensitive action protocols with recommended tool sets; the `session_start` scope also returns the caller's own session id. Protocol and schema discovery only: for how Canopy works or judgment questions, use `help` |
+| `help` | Read-only. `question` (required), optional `topic` hint and `lane` (`docs` or `experience`; omit to route automatically). The docs lane answers how Canopy works (tools, CLI, configuration, concepts) with excerpts from the embedded documentation and their sources, with no model involved unless the `help` role is configured, which then writes a short answer from those excerpts (falling back to the excerpts on any failure). The experience lane forwards judgment, trade-off and lab-experience questions to the advisor (`advisor_ask`) and returns its citations. Never operates anything |
 
 ## Interactive sessions (5)
 

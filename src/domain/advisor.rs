@@ -120,7 +120,7 @@ const OP_OBJECTS: &[&str] = &[
     "file",
 ];
 
-fn words_lowered(text: &str) -> Vec<String> {
+pub fn words_lowered(text: &str) -> Vec<String> {
     text.to_lowercase()
         .split(|c: char| !c.is_alphanumeric())
         .filter(|w| !w.is_empty())

@@ -50,7 +50,7 @@ pub(crate) fn blocking_spawn_json(
     json
 }
 
-/// The 42-tool map every `get_tools` scope serves: one line per tool,
+/// The 43-tool map every `get_tools` scope serves: one line per tool,
 /// each naming the tool, its actions, and what it is for. Alphabetical by
 /// tool name, matching the canonical listing. The sync protocol is retired,
 /// so every scope carries the same map — the scopes differ only in their
@@ -77,6 +77,7 @@ fn tool_map_entries() -> Vec<&'static str> {
         "graph_report_blocker — report a blocker for an active graph node",
         "handoff_save — save a model-invoked handoff record and schedule its delivery to a session in one call",
         "harness — models, probe, probe_recent, refresh_registry, roster_list, roster_set, roster_clear, roster_check; inspect catalogs, probe liveness, manage the roster",
+        "help — how Canopy works (tools, CLI, configuration, concepts) from the embedded docs with sources, or judgment questions routed to the advisor; read-only",
         "intelligence_admin — delete_node, delete_relation, walk, list_projects, link_projects; prune the knowledge graph and link projects",
         "intelligence_get_context — curated project context for session start",
         "intelligence_search — full-text search across intelligence nodes",

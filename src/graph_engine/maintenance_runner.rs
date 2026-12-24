@@ -33,6 +33,7 @@ async fn invoke(cfg: &CanopyConfig, platform: &str, model: &str, prompt: &str) -
     let mut cmd = strategy.build_command(prompt, model, None, None)?;
     cmd.stdout(std::process::Stdio::piped());
     cmd.stderr(std::process::Stdio::piped());
+    cmd.kill_on_drop(true);
     let child = cmd.spawn()?;
     let secs = cfg.gardener.timeout_seconds.max(MIN_TIMEOUT_SECS);
     let output = tokio::time::timeout(

@@ -30,7 +30,8 @@ impl TaskTriggerHandler {
         description = "Return the right tools and action protocol for the requested scope. \
         Scopes: session_start (what to do first), file_write (read before modifying), \
         test_run (run and report), close_session (wrap up + summary), \
-        multi_agent (session coordination). Call this before acting — it tells you exactly what to use."
+        multi_agent (session coordination). Call this before acting — it tells you exactly what to use. \
+        Protocol and schema discovery only: for how Canopy works or judgment questions, call the help tool."
     )]
     pub(crate) async fn get_tools(
         &self,

@@ -42,37 +42,59 @@ impl TaskTriggerHandler {
         if let Err(e) = validate_non_empty(&params.question, "question") {
             return Ok(error_result(&e));
         }
-        if is_operation_request(&params.question) {
-            return Ok(error_result(&format!(
-                "{ADVISOR_NO_OPS}: el consejero no escribe specs, no corre grafos y no \
-toca repos. Reformula la pregunta como juicio (qué conviene, cómo manejar, qué decisión tomar)."
-            )));
+        match advise(&self.db, &params.question, params.project_hash.as_deref()) {
+            Ok(out) => Ok(success_json(&out)),
+            Err(AdviseError::Refused(msg)) => Ok(error_result(&msg)),
+            Err(AdviseError::Internal(msg)) => Err(McpError::internal_error(msg, None)),
         }
-
-        let (nodes, proposals) =
-            fetch_advisor_evidence(&self.db, &params.question, params.project_hash.as_deref())
-                .map_err(|e| McpError::internal_error(e.to_string(), None))?;
-        let terms = question_terms(&params.question);
-        let gardener = relevant_gardener(&proposals, &terms);
-
-        if nodes.is_empty() && gardener.is_empty() {
-            let out = serde_json::json!({
-                "question": params.question,
-                "scope": ADVISOR_SCOPE_OUT,
-                "system": ADVISOR_SYSTEM,
-                "advice": render_out_of_scope(&params.question),
-                "citations": [],
-                "gardener": [],
-            });
-            return Ok(success_json(&out));
-        }
-
-        Ok(success_json(&compose_advice(
-            &params.question,
-            &nodes,
-            &gardener,
-        )))
     }
+}
+
+/// Why `advise` returned no counsel: a refused operation request (a tool
+/// error for the caller) or a failed evidence read (an internal error).
+#[derive(Debug)]
+pub(crate) enum AdviseError {
+    Refused(String),
+    Internal(String),
+}
+
+impl AdviseError {
+    pub(crate) fn into_message(self) -> String {
+        match self {
+            AdviseError::Refused(msg) | AdviseError::Internal(msg) => msg,
+        }
+    }
+}
+
+/// The advisor's counsel for one question, as the `advisor_ask` JSON. Shared
+/// with the `help` tool's experience lane so both answer identically.
+pub(crate) fn advise(
+    db: &Database,
+    question: &str,
+    project_hash: Option<&str>,
+) -> Result<serde_json::Value, AdviseError> {
+    if is_operation_request(question) {
+        return Err(AdviseError::Refused(format!(
+            "{ADVISOR_NO_OPS}: el consejero no escribe specs, no corre grafos y no \
+toca repos. Reformula la pregunta como juicio (qué conviene, cómo manejar, qué decisión tomar)."
+        )));
+    }
+    let (nodes, proposals) = fetch_advisor_evidence(db, question, project_hash)
+        .map_err(|e| AdviseError::Internal(e.to_string()))?;
+    let terms = question_terms(question);
+    let gardener = relevant_gardener(&proposals, &terms);
+
+    if nodes.is_empty() && gardener.is_empty() {
+        return Ok(serde_json::json!({
+            "question": question,
+            "scope": ADVISOR_SCOPE_OUT,
+            "system": ADVISOR_SYSTEM,
+            "advice": render_out_of_scope(question),
+            "citations": [],
+            "gardener": [],
+        }));
+    }
+    Ok(compose_advice(question, &nodes, &gardener))
 }
 
 /// Inteligencia que respalda la pregunta: nodos que la búsqueda encuentra
@@ -172,7 +194,7 @@ fn compose_advice(
     })
 }
 
-fn success_json(value: &serde_json::Value) -> CallToolResult {
+pub(crate) fn success_json(value: &serde_json::Value) -> CallToolResult {
     CallToolResult::success(vec![ContentBlock::text(
         serde_json::to_string_pretty(value).unwrap_or_default(),
     )])

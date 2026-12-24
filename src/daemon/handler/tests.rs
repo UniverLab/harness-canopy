@@ -84,6 +84,7 @@ const EXPECTED_TOOL_NAMES: &[&str] = &[
     "graph_report_blocker",
     "handoff_save",
     "harness",
+    "help",
     "intelligence_admin",
     "intelligence_get_context",
     "intelligence_search",
@@ -177,6 +178,9 @@ const EXPECTED_TOOL_NAMES: &[&str] = &[
 /// `yolo`/`conversation_id` params and the description began documenting
 /// yolo mode and resume (description + schema changed). The `advisor_ask`
 /// row was added for the read-only A2A lab advisor (new tool + schema).
+/// The `help` row was added for the single read-only help tool (docs and
+/// experience lanes). The `get_tools` row was re-pinned when its description
+/// began pointing judgment and concept questions at `help` (description changed).
 /// The `handoff_save`
 /// row was added for the model-invoked handoff tool (new tool + schema). The
 /// `sandbox` row was re-pinned when sandbox mode was removed and every action
@@ -203,7 +207,7 @@ const EXPECTED_TOOL_ROWS: &[&str] = &[
     "catalogue|5084e83660b0e00c3592158b31c8407706d10cbd8a3387e08c927a7536f98712|54b0d07012084989914328de42d7bddc35ad16ebe2f14dec04aecbdaa7292a51",
     "config|f0619829eab5bcbc69c6494540772fdfe1299dcb1895157ecc7be016ffb67a9b|06f30f23ffb8816807eb7f95996c0763cdd10a5242ae5ebd030ec39a817a8b04",
     "crew|405e1b00f7be3fb6f7f33d49d1beba271b8b6f8ba0eb82911698d1f2dd3bee22|46ab7d121d89df1ce4d5b0a09e7a1a12dff71da051a8e47c9c46049bca950d97",
-    "get_tools|1e7a235797cc4043ef72fbe9821989c7fdf78c19dfb4afa2f97dec22b28ad2b9|8d1085667f9f7b280bc979a52911ce87934bee573c8dd9a35175afad22365c8f",
+    "get_tools|7af63ca06f1b8eb06dec76ca21b4bf1f894b0f5744362a8c254072cdb052ea8e|8d1085667f9f7b280bc979a52911ce87934bee573c8dd9a35175afad22365c8f",
     "graph|4b00ac8bac7cbf5073c9c1ea15be786d96c3cc49cbb9d1ef0336601c25075159|551767d827611b5e6bda964db8194f0ebb45541bfbc820e85a58550d4a8f029b",
     "graph_complete_node|cd65852e0bb702902c8fc61858fb514f0f75d749de39d9014f2ae037d39a5a24|174f4383731a376d4ffd07080c26cbc61bd66839093939ea3f6defaebd64cd5e",
     "graph_control|f647c8917c90702cc4ad5728bbecff75b5e3d9712bb9d1a83d61f6f0a9dda216|0b143c4bcd7d98a5d3b52913bd84c652a64df00e94f34f50d2c8970cd64083da",
@@ -215,6 +219,7 @@ const EXPECTED_TOOL_ROWS: &[&str] = &[
     "graph_report_blocker|0af53e5791486ff4aacdfd49ff7e2a12171ff71ba4825fe03147683c8bea8d95|55366b14da2aae0cf6af2fb6f92900d8db343c7051e7d01dc025f8196b8bf599",
     "handoff_save|9f6f5b73d41a066b4dc8234fb3520f06e6a4d59ae66156a8f3b9c6734cfac2d7|8be1a75f8bf47edf0278cc4d709abd8781a231b158eba5eb40c7867c2912dbff",
     "harness|059ab2d487f4740c696909f05886053ef5816f6c49458ce59f8d0362fff7e278|a2875ead8e8040dad93a198a2d145c6fc2da1797e5f1574c0ace7d46f0923c02",
+    "help|16b2ec2660c889c43b994a93736e67b5a50dc85c1f1b1336c2e8b0b975378cd9|07ab0df85247b7963a885656f181a0119589e1be85ff8b77e77bd158a016313a",
     "intelligence_admin|1aee555ee8c98073508ca397bb20492d8f07b721a0f3af96ba7a0bb5024f8e14|d103b8ee2fb509c4aaa6ebea071dd2b8aef84fb233ec86c53970c3d1c5254032",
     "intelligence_get_context|9c8be989ddd087ddd5afacc928a60f9f7387609356d0c8b921f64ba51829fb02|a850adb97d3e15af1d159060446eb0ee75226f7bcad37c2c993430c9c3adf7b1",
     "intelligence_search|a91c69fe51924face0f4a2a6c4777b9dde708606f68cc44c7c46d16719d3f67c|fd79c1b344098cd433d7e1e518180554a0389aa0ba8fce621308453b5eee0683",
