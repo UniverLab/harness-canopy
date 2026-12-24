@@ -2,6 +2,15 @@
 //! relies on, verified against the installed `muse` in scratch dirs
 //! (never the live store). Each test skips when no `muse` is on `PATH`.
 //!
+//! The tests are `#[ignore]`d: the default suite and every gate never start
+//! a harness CLI from `PATH`. The same expectations run against per-version
+//! format doubles in `tests/muse_double_contract.rs`. Opt-in, against the
+//! installed muse (prints its version):
+//!
+//! ```text
+//! cargo nextest run --run-ignored only real_muse
+//! ```
+//!
 //! * the session store honors `XDG_DATA_HOME`, else `~/.local/share`;
 //! * a saved session records its workspace root in `session.jsonl`;
 //! * two sessions have distinct ids;
@@ -111,11 +120,18 @@ fn with_muse(name: &str) -> Option<(PathBuf, Scratch)> {
         eprintln!("SKIP {name}: no `muse` on PATH");
         return None;
     };
+    let version = Command::new(&real).arg("--version").output();
+    let version = version.map_or_else(
+        |_| "unknown (--version failed)".to_string(),
+        |out| String::from_utf8_lossy(&out.stdout).trim().to_string(),
+    );
+    eprintln!("real muse under test ({name}): {version}");
     Some((real, Scratch::setup()))
 }
 
 #[test]
-fn help_has_no_session_id_flag() {
+#[ignore = "real muse: opt-in, run with `cargo nextest run --run-ignored only real_muse`"]
+fn real_muse_help_has_no_session_id_flag() {
     let Some((real, _)) = with_muse("help_has_no_session_id_flag") else {
         return;
     };
@@ -132,7 +148,8 @@ fn help_has_no_session_id_flag() {
 }
 
 #[test]
-fn resume_help_documents_ref_and_root_opts_either_side() {
+#[ignore = "real muse: opt-in, run with `cargo nextest run --run-ignored only real_muse`"]
+fn real_muse_resume_help_documents_ref_and_root_opts_either_side() {
     let Some((real, _)) = with_muse("resume_help") else {
         return;
     };
@@ -153,7 +170,8 @@ fn resume_help_documents_ref_and_root_opts_either_side() {
 }
 
 #[test]
-fn exec_records_session_with_workspace_root_under_xdg() {
+#[ignore = "real muse: opt-in, run with `cargo nextest run --run-ignored only real_muse`"]
+fn real_muse_exec_records_session_with_workspace_root_under_xdg() {
     let Some((real, scratch)) = with_muse("exec_under_xdg") else {
         return;
     };
@@ -189,7 +207,8 @@ fn exec_records_session_with_workspace_root_under_xdg() {
 }
 
 #[test]
-fn exec_falls_back_to_home_local_share() {
+#[ignore = "real muse: opt-in, run with `cargo nextest run --run-ignored only real_muse`"]
+fn real_muse_exec_falls_back_to_home_local_share() {
     let Some((real, scratch)) = with_muse("exec_home_fallback") else {
         return;
     };
@@ -216,7 +235,8 @@ fn exec_falls_back_to_home_local_share() {
 }
 
 #[test]
-fn two_execs_have_distinct_session_ids() {
+#[ignore = "real muse: opt-in, run with `cargo nextest run --run-ignored only real_muse`"]
+fn real_muse_two_execs_have_distinct_session_ids() {
     let Some((real, scratch)) = with_muse("two_execs") else {
         return;
     };
@@ -241,7 +261,8 @@ fn two_execs_have_distinct_session_ids() {
 }
 
 #[test]
-fn resume_bogus_id_fails_fast_with_no_saved_log() {
+#[ignore = "real muse: opt-in, run with `cargo nextest run --run-ignored only real_muse`"]
+fn real_muse_resume_bogus_id_fails_fast_with_no_saved_log() {
     let Some((real, scratch)) = with_muse("resume_bogus") else {
         return;
     };

@@ -6,8 +6,17 @@
 //!
 //! The fake-muse fixtures below pin shapes; the `real_muse_*` tests prove
 //! the identity round-trip against the REAL muse binary in scratch dirs
-//! (never the live daemon, store or database) and skip when no `muse` is
-//! on `PATH`.
+//! (never the live daemon, store or database). They are `#[ignore]`d, so
+//! the default suite and every gate never start a harness CLI from `PATH`.
+//! The same expectations run against per-version format doubles in
+//! `muse_double_tests.rs` (default suite).
+//!
+//! Opt-in, against the installed muse (prints its `--version`, skips when
+//! none is on `PATH`):
+//!
+//! ```text
+//! cargo nextest run --run-ignored only real_muse
+//! ```
 
 use super::*;
 use crate::db::session::{RegistrationOutcome, SessionRegistration};
@@ -594,7 +603,7 @@ use crate::domain::canopy_config::CanopyConfig;
 /// Serializes the real-muse tests: they prepend a `PATH` shim, which is
 /// process-global. The shim dir holds only `muse`, so every other spawn
 /// in the suite resolves exactly as before.
-static ENV_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+pub(super) static ENV_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
 /// Scratch muse world: home, XDG store, workdir, a `muse` shim that logs
 /// its argv and execs the real binary with the scratch environment, and the
@@ -614,6 +623,7 @@ impl ScratchMuse {
     /// `None` when no `muse` is on `PATH`: the caller skips.
     fn setup() -> Option<Self> {
         let real = find_real_muse()?;
+        eprintln!("real muse under test: {}", real_muse_version(&real));
         let root = tempfile::tempdir().ok()?;
         let home = root.path().join("home");
         let xdg = root.path().join("xdg");
@@ -692,6 +702,19 @@ fn find_real_muse() -> Option<PathBuf> {
     std::env::split_paths(&path)
         .map(|dir| dir.join("muse"))
         .find(|candidate| candidate.is_file())
+}
+
+/// The version line the real binary reports, for the opt-in run's log.
+fn real_muse_version(real: &std::path::Path) -> String {
+    Command::new(real)
+        .arg("--version")
+        .stdin(Stdio::null())
+        .output()
+        .ok()
+        .map_or_else(
+            || "unknown (--version failed)".to_string(),
+            |out| String::from_utf8_lossy(&out.stdout).trim().to_string(),
+        )
 }
 
 /// Run the real binary with the scratch environment, killing it after
@@ -813,7 +836,7 @@ fn find_child_dir(store: &std::path::Path, id: &str, marker: &str) -> Option<Pat
     None
 }
 
-fn poll_until(timeout: Duration, mut done: impl FnMut() -> bool) -> bool {
+pub(super) fn poll_until(timeout: Duration, mut done: impl FnMut() -> bool) -> bool {
     let start = Instant::now();
     while start.elapsed() < timeout {
         if done() {
@@ -839,7 +862,7 @@ fn wait_for_argv_lines(
 }
 
 /// A canopy data dir whose config carries the muse resume machinery.
-fn write_muse_config(data_dir: &std::path::Path) {
+pub(super) fn write_muse_config(data_dir: &std::path::Path) {
     std::fs::write(
         data_dir.join("config.toml"),
         "[[clis]]\n\
@@ -855,7 +878,7 @@ fn write_muse_config(data_dir: &std::path::Path) {
 /// A canopy data dir whose muse entry has an identity resume command but no
 /// shared most-recent fallback: id-less sessions relaunch their own command
 /// line, so the single-`--last` guard must not fire.
-fn write_muse_config_without_resume_args(data_dir: &std::path::Path) {
+pub(super) fn write_muse_config_without_resume_args(data_dir: &std::path::Path) {
     std::fs::write(
         data_dir.join("config.toml"),
         "[[clis]]\n\
@@ -867,7 +890,13 @@ fn write_muse_config_without_resume_args(data_dir: &std::path::Path) {
     .expect("write test config");
 }
 
-fn insert_muse_row(db: &Database, id: &str, name: &str, workdir: &str, harness_id: Option<&str>) {
+pub(super) fn insert_muse_row(
+    db: &Database,
+    id: &str,
+    name: &str,
+    workdir: &str,
+    harness_id: Option<&str>,
+) {
     db.insert_interactive_session(
         id,
         name,
@@ -886,6 +915,7 @@ fn insert_muse_row(db: &Database, id: &str, name: &str, workdir: &str, harness_i
 }
 
 #[test]
+#[ignore = "real muse: opt-in, run with `cargo nextest run --run-ignored only real_muse`"]
 fn real_muse_two_sessions_have_distinct_discoverable_ids() {
     let _lock = ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
     let Some(scratch) = ScratchMuse::setup() else {
@@ -914,6 +944,7 @@ fn real_muse_two_sessions_have_distinct_discoverable_ids() {
 }
 
 #[test]
+#[ignore = "real muse: opt-in, run with `cargo nextest run --run-ignored only real_muse`"]
 fn real_muse_restart_resumes_each_session_by_its_own_id() {
     let _lock = ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
     let Some(scratch) = ScratchMuse::setup() else {
@@ -1030,6 +1061,7 @@ fn real_muse_restart_resumes_each_session_by_its_own_id() {
 }
 
 #[test]
+#[ignore = "real muse: opt-in, run with `cargo nextest run --run-ignored only real_muse`"]
 fn real_muse_last_fallback_resumes_at_most_one_idless_session() {
     let _lock = ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
     let Some(scratch) = ScratchMuse::setup() else {
@@ -1087,6 +1119,7 @@ fn real_muse_last_fallback_resumes_at_most_one_idless_session() {
 }
 
 #[test]
+#[ignore = "real muse: opt-in, run with `cargo nextest run --run-ignored only real_muse`"]
 fn real_muse_interactive_spawn_records_its_conversation_id() {
     let _lock = ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
     let Some(scratch) = ScratchMuse::setup() else {
@@ -1202,10 +1235,10 @@ fn real_muse_interactive_spawn_records_its_conversation_id() {
 }
 
 /// Restores `PATH` when dropped; the caller holds [`ENV_LOCK`].
-struct PathGuard(Option<OsString>);
+pub(super) struct PathGuard(Option<OsString>);
 
 impl PathGuard {
-    fn prepend(dir: &std::path::Path) -> Self {
+    pub(super) fn prepend(dir: &std::path::Path) -> Self {
         let old = std::env::var_os("PATH");
         let mut paths = vec![dir.to_path_buf()];
         paths.extend(std::env::split_paths(&old.clone().unwrap_or_default()));
@@ -1310,6 +1343,7 @@ fn hub_records_only_fresh_muse_agent_spawns() {
 }
 
 #[test]
+#[ignore = "real muse: opt-in, run with `cargo nextest run --run-ignored only real_muse`"]
 fn real_muse_cmd_without_fallback_resumes_every_idless_session() {
     let _lock = ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
     let Some(scratch) = ScratchMuse::setup() else {
@@ -1348,6 +1382,7 @@ fn real_muse_cmd_without_fallback_resumes_every_idless_session() {
 }
 
 #[test]
+#[ignore = "real muse: opt-in, run with `cargo nextest run --run-ignored only real_muse`"]
 fn real_muse_failed_resume_records_error_with_tail() {
     let _lock = ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
     let Some(scratch) = ScratchMuse::setup() else {
