@@ -6,7 +6,7 @@ order: 17
 
 # MCP Tools
 
-The daemon exposes **43 MCP tools** over Streamable HTTP (port 7755) and
+The daemon advertises **36 MCP tools** over Streamable HTTP (port 7755) and
 stdio. Connect any MCP-capable AI CLI with `canopy mcp`. Canopy is also
 listed in the official MCP Registry (`registry.modelcontextprotocol.io`) as
 `io.github.UniverLab/canopy` with `.mcpb` release bundles that launch
@@ -124,7 +124,7 @@ If the platform has neither a `models_list_cmd` nor a catalogue provider
 mapping, the error names both gaps and suggests omitting `platform` to list
 all providers.
 
-## Intelligence (5)
+## Intelligence (4)
 
 | Tool | Description |
 |---|---|
@@ -139,7 +139,7 @@ The multi-agent sync tools are retired: coordination now goes through
 session later instead of polling), and `intelligence_upsert` /
 `intelligence_search` (persist and find shared findings).
 
-## Graph engine (10)
+## Graph engine (8)
 
 | Tool | Description |
 |---|---|
@@ -189,7 +189,7 @@ See [Graphs](graphs.md).
 
 Kept callable for the whole 3.x line, but excluded from tool listings
 (`tools/list`) so nothing new adopts them — call the 3.x name instead. Not
-counted in the 43 tools above.
+counted in the 36 tools above.
 
 | Deprecated name | Renamed to (3.0.0) |
 |---|---|
@@ -301,10 +301,11 @@ ensembles — a crew.
 | `get_tools` | Scope-sensitive action protocols with recommended tool sets; the `session_start` scope also returns the caller's own session id. Protocol and schema discovery only: for how Canopy works or judgment questions, use `help` |
 | `help` | Read-only. `question` (required), optional `topic` hint and `lane` (`docs` or `experience`; omit to route automatically). The docs lane answers how Canopy works (tools, CLI, configuration, concepts) with excerpts from the embedded documentation and their sources, with no model involved unless the `help` role is configured, which then writes a short answer from those excerpts (falling back to the excerpts on any failure). The experience lane forwards judgment, trade-off and lab-experience questions to the advisor (formerly `advisor_ask`, now `help` with `lane: experience`) and returns its citations. Never operates anything |
 
-## Interactive sessions (5)
+## Interactive sessions (1)
 
 | Tool | Description |
 |---|---|
+| `session` | Work with interactive agent sessions and handoffs. Actions: `list`, `open`, `rename`, `set_conversation`, `screen`, `handoff_save` — pass `action` plus the parameters listed for that action in the tool schema. Replaces the `session_*` tools below and `handoff_save`, which stay as deprecated aliases for one version |
 | `session_list` | Deprecated alias of `session` with `action: list`; answers the same as that action and adds a deprecation notice. Hidden from `tools/list`. |
 | `session_open` | Deprecated alias of `session` with `action: open`; answers the same as that action and adds a deprecation notice. Hidden from `tools/list`. |
 | `session_rename` | Deprecated alias of `session` with `action: rename`; answers the same as that action and adds a deprecation notice. Hidden from `tools/list`. |
@@ -317,7 +318,7 @@ ensembles — a crew.
 |---|---|
 | `scheduled_prompts` | Schedule a prompt for future delivery to a session (own session by default), and list and cancel pending scheduled sends. Actions: `create` (`prompt`, exactly one of `at`/`in_seconds`, optional `target_session_id` or `target_session_name`, optional `raw`; `target_session_id` may also carry a live session name when no live session has that UUID; if both are given they must resolve to the same session; when `raw: true`, the prompt is delivered exact-as-typed with no paste envelope and never merged with other sends so slash commands run, single-line only — e.g. `{"action":"create","prompt":"/compact","raw":true,"in_seconds":5}`), `list` (a session's pending sends, soonest first; optional `session_id`; a held send shows `| held:<Ns>` for how long it has waited), `cancel` (`id`) — pass `action` plus the params the refusal/table lists. `create` also accepts a live terminal session as the target (by id or name): the text is delivered as a command line the shell runs as if typed, and delivery to a terminal is always raw whatever `raw` says — no paste envelope, never grouped with other sends — with the same typing hold as agent sessions. Name resolution is deterministic: an ambiguous name is refused listing `name (id)` matches sorted by id (a name held by both an agent session and a terminal lists every id), an unknown name is refused listing live session names sorted alphabetically (or `none`). |
 
-## Handoff (1)
+## Handoff (3)
 
 | Tool | Description |
 |---|---|
@@ -326,10 +327,11 @@ ensembles — a crew.
 | `handoff_get` | Read one handoff record in full by `id`: goal, state, running work, report-back address, rules, numbered next steps, status, and who received it and when. Read-only. |
 | `handoff_mark_received` | Mark one handoff received with one call. Records when and by which session (the calling session). Repeating the call on a received handoff changes nothing and reports the original acknowledgement. |
 
-## Session shelf (3)
+## Session shelf (1)
 
 | Tool | Description |
 |---|---|
+| `shelf` | Session file tray. Actions: `send`, `list`, `read` — pass `action` plus the parameters listed for that action in the tool schema. Replaces the `session_*_file` and `session_list_files` tools below, which stay as deprecated aliases for one version |
 | `session_send_file` | Deprecated alias of `shelf` with `action: send`; answers the same as that action and adds a deprecation notice. Hidden from `tools/list`. |
 | `session_list_files` | Deprecated alias of `shelf` with `action: list`; answers the same as that action and adds a deprecation notice. Hidden from `tools/list`. |
 | `session_read_file` | Deprecated alias of `shelf` with `action: read`; answers the same as that action and adds a deprecation notice. Hidden from `tools/list`. |
