@@ -347,11 +347,15 @@ unknown, already rolled back, or not `applied`. It also refuses, naming the late
 run, when a later applied run of the same project touched a node or edge this run
 touched; roll that later run back first. A later run on other nodes does not block it.
 
-`canopy intelligence refresh-light-cache --project <hash>` recomputes the pinned
-order that `intelligence_get_context` uses at scope `light`: the top 20 active facts
-and the top 20 active patterns, ranked by reads in the last 30 days, then most recent
-update. The order is otherwise fixed between gardener runs, so the prompt cache stays
-warm; this command is the only other way to re-rank it.
+`intelligence_get_context` at scope `light` returns knowledge in a pinned order: the
+top 20 active facts and the top 20 active patterns of the project, ranked by hits in
+the last 30 days, then most recent update, then id. The order is stored when it is
+first needed and again after each applied maintenance run, and is otherwise kept as
+stored, so new queries do not reshuffle it and the prompt cache stays warm. A pinned
+node that is no longer active is skipped; the rest keep their order.
+
+`canopy intelligence refresh-light-cache --project <hash>` recomputes that order now.
+It is the only other way to re-rank it.
 
 The pipeline also starts on its own when a project's active session summaries or
 active facts and patterns reach `maintenance.volume_threshold` (default 50). Set

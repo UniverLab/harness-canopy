@@ -60,6 +60,8 @@ Canopy persists what agents learn, scoped to projects.
   trims `message` (200 chars) and `payload` (300 chars), any
   dropped items are counted in `truncated`, and `hint` points to
   `intelligence_search` for full node bodies; `full` returns complete nodes.
+  In `light` scope, facts and patterns come in a pinned order that stays the same
+  between maintenance runs (see [Intelligence maintenance](cli-reference.md#intelligence-maintenance)).
 
 ## Gardener — knowledge maintenance
 
@@ -85,6 +87,11 @@ nothing is ever permanently deleted. See
 `canopy intelligence maintain` / `maintenance-log` and the `maintenance.*`
 settings. Any applied run can be undone with `canopy intelligence rollback <run_id>`,
 as long as no later applied run touched the same nodes or edges.
+
+The planner also sees a read-only digest of recent reads (the last 30 days): the most
+queried nodes, pairs of nodes that are returned together often without a direct edge,
+and active nodes with no reads for 30 days. It can use these to propose relations or
+archives. Read events are kept locally for 30 days, with their query text, and then purged.
 
 ## Project registry
 
