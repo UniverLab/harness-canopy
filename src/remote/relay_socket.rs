@@ -15,6 +15,7 @@ use futures::SinkExt as _;
 use serde_json::{json, Value};
 use tokio_tungstenite::tungstenite::Message;
 
+use super::mcp_token_sync::TokenSync;
 use super::relay::{RelayRuntime, SignalTx, WsStream};
 use super::removal_notice;
 use crate::db::Database;
@@ -63,11 +64,11 @@ pub async fn serve_socket_with_idle_timeout(
     // The join publishes the guest allowlist first: the room admits only
     // hub-invited guests, and an empty list denies all (explicit beats
     // absent). A closed socket ends the serve; the reconnect re-publishes.
-    if let Some(body) = runtime.maybe_guest_allow(true).await {
-        if !send_body(&mut socket, "room", &body).await? {
-            tracing::warn!("remote: the relay room missed the guest allowlist on join");
-            return Ok(());
-        }
+    // The room learns this host's active Remote MCP tokens the same way: the
+    // full set on join, then changes on the tick.
+    let mut token_sync = TokenSync::default();
+    if !publish_on_join(&mut socket, &runtime, &mut token_sync).await? {
+        return Ok(());
     }
     if !send_removal_notices(&mut socket, &runtime.db).await? {
         return Ok(());
@@ -103,6 +104,9 @@ pub async fn serve_socket_with_idle_timeout(
                 if !send_removal_notices(&mut socket, &runtime.db).await? {
                     return Ok(());
                 }
+                if !send_token_frames(&mut socket, &mut token_sync, &runtime.db, false).await? {
+                    return Ok(());
+                }
                 if !remote_enabled(&data_dir) {
                     return Ok(());
                 }
@@ -123,6 +127,22 @@ pub async fn serve_socket_with_idle_timeout(
             }
         }
     }
+}
+
+/// The join's publishes to the room, in order: the guest allowlist, then the
+/// full Remote MCP token set. `false` when the socket is gone.
+async fn publish_on_join(
+    socket: &mut WsStream,
+    runtime: &RelayRuntime,
+    token_sync: &mut TokenSync,
+) -> Result<bool> {
+    if let Some(body) = runtime.maybe_guest_allow(true).await {
+        if !send_body(socket, "room", &body).await? {
+            tracing::warn!("remote: the relay room missed the guest allowlist on join");
+            return Ok(false);
+        }
+    }
+    send_token_frames(socket, token_sync, &runtime.db, true).await
 }
 
 /// Re-read `[remote] enabled` from the config file.
@@ -170,7 +190,24 @@ async fn answer_text(
     };
     // The relay's own error (an older relay answers `device_removed` with
     // `bad_frame`) is an answer, not a request: no echo, and the socket stays.
-    if from == "relay" && body.get("t").and_then(Value::as_str) == Some("error") {
+    if from == RELAY_SENDER && body.get("t").and_then(Value::as_str) == Some("error") {
+        return Ok(true);
+    }
+    if body.get("type").and_then(Value::as_str) == Some("mcp_req") {
+        // Only the relay may tunnel a Remote MCP call. A device or guest can
+        // send this body too, knowing only a token id: it is dropped unanswered.
+        if !mcp_req_admitted(from) {
+            return Ok(true);
+        }
+        // Spawned so a slow local call (up to 30 s) never stalls the socket;
+        // the reply rejoins the serve loop through the signal channel, to the room.
+        let db = runtime.db.clone();
+        let data_dir = runtime.data_dir.clone();
+        let signal = signal.clone();
+        tokio::spawn(async move {
+            let reply = super::mcp_tunnel::answer(&db, &data_dir, &body).await;
+            let _ = signal.send((ROOM.to_string(), reply));
+        });
         return Ok(true);
     }
     if let Some(reply) = runtime.route(&body, chrono::Utc::now().timestamp(), from, signal) {
@@ -189,6 +226,31 @@ async fn send_removal_notices(socket: &mut WsStream, db: &Database) -> Result<bo
             return Ok(false);
         }
         removal_notice::ack(db, &id);
+    }
+    Ok(true)
+}
+
+/// The envelope sender a Remote MCP call must carry: the relay itself.
+const RELAY_SENDER: &str = "relay";
+/// The room address every reply and sync frame goes to.
+const ROOM: &str = "room";
+
+/// Whether a `mcp_req` from `from` may reach the tunnel: only the relay's own.
+pub(crate) fn mcp_req_admitted(from: &str) -> bool {
+    from == RELAY_SENDER
+}
+
+/// Send the token frames due now to the room; `false` when the socket is gone.
+async fn send_token_frames(
+    socket: &mut WsStream,
+    sync: &mut TokenSync,
+    db: &Database,
+    force: bool,
+) -> Result<bool> {
+    for frame in sync.frames(db, chrono::Utc::now(), force) {
+        if !send_body(socket, ROOM, &frame).await? {
+            return Ok(false);
+        }
     }
     Ok(true)
 }

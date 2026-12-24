@@ -20,6 +20,16 @@ pub mod hostkey;
 pub mod invite;
 pub mod label;
 pub mod live;
+pub mod mcp_scope;
+pub mod mcp_token_cli;
+pub mod mcp_token_sync;
+#[cfg(test)]
+#[path = "mcp_token_sync_tests.rs"]
+mod mcp_token_sync_tests;
+pub mod mcp_tunnel;
+#[cfg(test)]
+#[path = "mcp_tunnel_tests.rs"]
+mod mcp_tunnel_tests;
 pub mod metrics;
 pub mod pairing;
 pub mod panel;

@@ -345,22 +345,23 @@ async fn join_publishes_the_guest_allowlist_to_the_room() {
         harness.data_dir().to_path_buf(),
         Duration::from_secs(30),
     ));
-    let first = tokio::time::timeout(Duration::from_secs(10), rx.recv())
-        .await
-        .expect("the join publishes in time")
-        .expect("the relay stays open");
-    let frame: Value = serde_json::from_str(&first).expect("frames are JSON");
+    let frame = next_guest_allow(&mut rx).await;
     assert_eq!(frame["to"], "room");
     assert_eq!(
         frame["body"],
         json!({"t": "guest_allow", "uids": [7], "invites": []})
     );
-    // Past two ticks with no grant change, the room hears nothing more.
+    // Past two ticks with no grant change, the room hears no guest allowlist
+    // again (the join's token-sync frame is the only other frame, and it is
+    // not repeated either).
     tokio::time::sleep(Duration::from_millis(2200)).await;
-    assert!(
-        rx.try_recv().is_err(),
-        "an unchanged store republishes nothing"
-    );
+    while let Ok(extra) = rx.try_recv() {
+        let extra: Value = serde_json::from_str(&extra).expect("frames are JSON");
+        assert_eq!(
+            extra["body"]["type"], "mcp_token_sync",
+            "an unchanged store republishes no guest allowlist: {extra}"
+        );
+    }
     serving.abort();
 }
 
@@ -393,11 +394,7 @@ async fn grant_change_republishes_the_guest_allowlist_to_the_room() {
         Duration::from_secs(30),
     ));
     // The join's frame carries the one trusted guest.
-    let first = tokio::time::timeout(Duration::from_secs(10), rx.recv())
-        .await
-        .expect("the join publishes in time")
-        .expect("the relay stays open");
-    let frame: Value = serde_json::from_str(&first).expect("frames are JSON");
+    let frame = next_guest_allow(&mut rx).await;
     assert_eq!(frame["to"], "room");
     assert_eq!(
         frame["body"],
@@ -405,17 +402,28 @@ async fn grant_change_republishes_the_guest_allowlist_to_the_room() {
     );
     // Trusting one more guest republishes with both uids on the next tick.
     harness.db.upsert_trust("newbie", true).expect("trust");
-    let second = tokio::time::timeout(Duration::from_secs(10), rx.recv())
-        .await
-        .expect("the grant change republishes in time")
-        .expect("the relay stays open");
-    let frame: Value = serde_json::from_str(&second).expect("frames are JSON");
+    let frame = next_guest_allow(&mut rx).await;
     assert_eq!(frame["to"], "room");
     assert_eq!(
         frame["body"],
         json!({"t": "guest_allow", "uids": [7, 9], "invites": []})
     );
     serving.abort();
+}
+
+/// The next room frame that carries the guest allowlist. Token-sync frames
+/// (`mcp_token_sync`) are skipped: they are a separate publish on the same socket.
+async fn next_guest_allow(rx: &mut mpsc::UnboundedReceiver<String>) -> Value {
+    loop {
+        let raw = tokio::time::timeout(Duration::from_secs(10), rx.recv())
+            .await
+            .expect("the room hears the guest allowlist in time")
+            .expect("the relay stays open");
+        let frame: Value = serde_json::from_str(&raw).expect("frames are JSON");
+        if frame["body"]["type"] != "mcp_token_sync" {
+            return frame;
+        }
+    }
 }
 
 async fn serve_against(
