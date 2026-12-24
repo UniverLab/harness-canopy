@@ -10,12 +10,14 @@ use crate::db::Database;
 
 mod containment;
 mod lifecycle;
+pub mod light_snapshot;
 pub mod maintenance;
 pub mod maintenance_rollback;
 mod node_crud;
 mod projects;
 mod relation_targets;
 mod search;
+pub mod telemetry;
 mod traversal;
 
 use lifecycle::{lifecycle_filter_sql, LIFECYCLE_ACTIVE};

@@ -12,6 +12,7 @@ mod maintenance_schema;
 mod mutex_schema;
 mod pause_kinds_schema;
 mod project_health_schema;
+mod query_events_schema;
 mod spec_review_mode_schema;
 mod trigger_prompt_schema;
 

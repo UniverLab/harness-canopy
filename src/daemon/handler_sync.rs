@@ -15,6 +15,7 @@ use crate::shared::sync_identity::header_str;
 use crate::shared::sync_identity::CANOPY_AGENT_ID_ENV;
 use crate::shared::sync_identity::CANOPY_AGENT_ID_HEADER;
 use axum::http::request::Parts;
+use chrono::Utc;
 use rmcp::model::{CallToolResult, ContentBlock};
 use rmcp::ErrorData as McpError;
 
@@ -207,6 +208,7 @@ impl TaskTriggerHandler {
         const TOTAL_CAP: usize = 60;
         let root_limit = if scope == "full" { 50 } else { 20 };
         let per_project_limit = if scope == "full" { 20 } else { 8 };
+        let read = ProjectRead::for_scope(scope, include_inactive);
         let traversal = self
             .db
             .traverse_project_scope(project_hash, depth)
@@ -225,7 +227,7 @@ impl TaskTriggerHandler {
                 tp.via_relation.as_deref(),
                 limit,
                 TOTAL_CAP,
-                include_inactive,
+                read,
             )? {
                 break;
             }
@@ -280,11 +282,17 @@ impl TaskTriggerHandler {
         via_relation: Option<&str>,
         limit: usize,
         total_cap: usize,
-        include_inactive: bool,
+        read: ProjectRead,
     ) -> Result<bool, String> {
-        let rows = db
-            .list_project_knowledge_with(via_hash, None, limit, include_inactive)
-            .map_err(|e| e.to_string())?;
+        let rows = match read {
+            ProjectRead::Recent { include_inactive } => {
+                db.list_project_knowledge_with(via_hash, None, limit, include_inactive)
+            }
+            ProjectRead::Pinned => {
+                db.list_pinned_light_knowledge(via_hash, limit, Utc::now().timestamp())
+            }
+        }
+        .map_err(|e| e.to_string())?;
         for row in rows {
             if tagged.len() >= total_cap {
                 return Ok(false);
@@ -292,6 +300,24 @@ impl TaskTriggerHandler {
             tagged.push((row, via_hash.to_string(), via_relation.map(str::to_string)));
         }
         Ok(tagged.len() < total_cap)
+    }
+}
+
+/// How one project's knowledge rows are read. `Pinned` is the light scope:
+/// the stored snapshot order, see `db::intelligence::light_snapshot`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum ProjectRead {
+    Recent { include_inactive: bool },
+    Pinned,
+}
+
+impl ProjectRead {
+    pub(crate) fn for_scope(scope: &str, include_inactive: bool) -> Self {
+        if scope == "light" {
+            Self::Pinned
+        } else {
+            Self::Recent { include_inactive }
+        }
     }
 }
 

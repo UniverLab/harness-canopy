@@ -24,7 +24,7 @@ pub(crate) use connection::ConnLock;
 /// columns to `agents` for `send_to_session` delivery (CM53).
 /// Version 12 drops the retired `blueprints` and `ensemble_blueprints`
 /// tables — see `migrate_drop_blueprint_tables`.
-const SCHEMA_VERSION: i64 = 13;
+const SCHEMA_VERSION: i64 = 14;
 
 /// CM40: how long every daemon SQLite connection waits for a concurrent writer
 /// before failing with `SQLITE_BUSY`. Applied once, at open, in

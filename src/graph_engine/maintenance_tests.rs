@@ -235,6 +235,106 @@ fn dry_run_rejects_a_relation_outside_the_plan_vocabulary() {
     assert!(statuses(&db, PROJECT).is_empty());
 }
 
+/// The planner prompt carries the telemetry digest as read-only input: the
+/// test fails when the digest is no longer passed to the planner.
+#[tokio::test]
+async fn planner_prompt_carries_read_only_telemetry() {
+    let (_dir, db) = test_db();
+    put(&db, "tele-a", PROJECT, &[]);
+    put(&db, "tele-b", PROJECT, &[]);
+    let now = chrono::Utc::now().timestamp();
+    for _ in 0..3 {
+        db.record_query_event(&hit_event(&["tele-a"]), now).unwrap();
+    }
+    let seen = std::sync::Arc::new(std::sync::Mutex::new(String::new()));
+    let runner = capturing_runner(archive_plan("tele-b"), APPROVED, &seen);
+    let outcome = run_maintenance(&db, &CanopyConfig::default(), &runner, PROJECT, "volume")
+        .await
+        .unwrap();
+    assert_eq!(outcome.status, RUN_APPLIED);
+    let prompt = seen.lock().unwrap().clone();
+    assert!(
+        prompt.contains("Telemetry (read-only"),
+        "the planner must see the telemetry block"
+    );
+    assert!(
+        prompt.contains("- tele-a hits=3"),
+        "the digest must rank the queried node: {prompt}"
+    );
+}
+
+/// An applied run re-pins the light snapshot. `snap-c` is archived by the
+/// plan while new hits favour `snap-b`: without the post-run refresh the
+/// stored order would still put `snap-a` first.
+#[tokio::test]
+async fn applied_run_refreshes_light_snapshot() {
+    let (_dir, db) = test_db();
+    put(&db, "snap-a", PROJECT, &[]);
+    put(&db, "snap-b", PROJECT, &[]);
+    put(&db, "snap-c", PROJECT, &[]);
+    let now = chrono::Utc::now().timestamp();
+    for _ in 0..3 {
+        db.record_query_event(&hit_event(&["snap-a"]), now).unwrap();
+    }
+    db.refresh_light_snapshot(PROJECT, now).unwrap();
+    assert_eq!(pinned_ids(&db, now)[0], "snap-a");
+
+    for _ in 0..5 {
+        db.record_query_event(&hit_event(&["snap-b"]), now).unwrap();
+    }
+    let runner = mock_runner(archive_plan("snap-c"), APPROVED);
+    let outcome = run_maintenance(&db, &CanopyConfig::default(), &runner, PROJECT, "volume")
+        .await
+        .unwrap();
+    assert_eq!(outcome.status, RUN_APPLIED);
+    assert_eq!(
+        pinned_ids(&db, now),
+        vec!["snap-b".to_string(), "snap-a".to_string()],
+        "an applied run must re-pin the snapshot"
+    );
+}
+
+/// One hit event for `ids`, stamped by the caller.
+fn hit_event(ids: &[&str]) -> crate::db::intelligence::telemetry::QueryEvent {
+    crate::db::intelligence::telemetry::QueryEvent {
+        project_hash: PROJECT.to_string(),
+        tool: "intelligence_search".to_string(),
+        query_text: "q".to_string(),
+        seed_nodes: Vec::new(),
+        visited_nodes: ids.iter().map(|id| id.to_string()).collect(),
+        traversed_edges: Vec::new(),
+        hit_count: ids.len(),
+    }
+}
+
+/// Pinned light ids for the project, in stored order.
+fn pinned_ids(db: &Database, now: i64) -> Vec<String> {
+    db.list_pinned_light_knowledge(PROJECT, 10, now)
+        .unwrap()
+        .into_iter()
+        .map(|node| node.id)
+        .collect()
+}
+
+/// Like [`mock_runner`] but records the planner prompt for assertions.
+fn capturing_runner(
+    plan: String,
+    review: &str,
+    seen: &std::sync::Arc<std::sync::Mutex<String>>,
+) -> MaintenanceRunner {
+    let review = review.to_string();
+    let seen = std::sync::Arc::clone(seen);
+    std::sync::Arc::new(move |_platform: String, _model: String, prompt: String| {
+        let out = if prompt.contains("adversarial reviewer") {
+            review.clone()
+        } else {
+            *seen.lock().unwrap() = prompt;
+            plan.clone()
+        };
+        Box::pin(async move { Ok(out) }) as Pin<Box<dyn Future<Output = Result<String>> + Send>>
+    })
+}
+
 #[test]
 fn volume_trigger_fires_at_threshold_on_either_counter() {
     assert!(!should_maintain(4, 4, 5));

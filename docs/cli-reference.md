@@ -347,6 +347,12 @@ unknown, already rolled back, or not `applied`. It also refuses, naming the late
 run, when a later applied run of the same project touched a node or edge this run
 touched; roll that later run back first. A later run on other nodes does not block it.
 
+`canopy intelligence refresh-light-cache --project <hash>` recomputes the pinned
+order that `intelligence_get_context` uses at scope `light`: the top 20 active facts
+and the top 20 active patterns, ranked by reads in the last 30 days, then most recent
+update. The order is otherwise fixed between gardener runs, so the prompt cache stays
+warm; this command is the only other way to re-rank it.
+
 The pipeline also starts on its own when a project's active session summaries or
 active facts and patterns reach `maintenance.volume_threshold` (default 50). Set
 `maintenance.enabled = false` in `config.toml` to stop automatic runs; the manual

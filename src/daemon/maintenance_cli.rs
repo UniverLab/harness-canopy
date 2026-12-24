@@ -1,5 +1,6 @@
 //! CLI handlers for `canopy intelligence maintain`,
-//! `canopy intelligence maintenance-log` and `canopy intelligence rollback`.
+//! `canopy intelligence maintenance-log`, `canopy intelligence rollback` and
+//! `canopy intelligence refresh-light-cache`.
 //!
 //! Both read and write the local database directly, like `canopy gardener`,
 //! and never require the daemon. A manual `maintain` always runs, regardless
@@ -32,6 +33,13 @@ pub(crate) enum IntelligenceAction {
         #[arg(long)]
         project: String,
     },
+    /// Recompute the pinned light-scope ordering of one project now, without
+    /// waiting for a gardener run.
+    RefreshLightCache {
+        /// Project hash whose light snapshot to recompute.
+        #[arg(long)]
+        project: String,
+    },
     /// Undo one applied maintenance run completely. Refused when a later
     /// applied run of the same project touched the same nodes or edges.
     Rollback {
@@ -45,7 +53,16 @@ pub(crate) async fn handle_intelligence_action(action: IntelligenceAction) -> Re
         IntelligenceAction::Maintain { project } => handle_maintain(&project).await,
         IntelligenceAction::MaintenanceLog { project } => handle_maintenance_log(&project),
         IntelligenceAction::Rollback { run_id } => handle_rollback(&run_id),
+        IntelligenceAction::RefreshLightCache { project } => handle_refresh_light_cache(&project),
     }
+}
+
+fn handle_refresh_light_cache(project: &str) -> Result<()> {
+    let data_dir = crate::ensure_data_dir()?;
+    let db = Database::new_safe(&database_path(&data_dir), &data_dir)?;
+    let pinned = db.refresh_light_snapshot(project, chrono::Utc::now().timestamp())?;
+    println!("refreshed light cache for project {project}: {pinned} node(s) pinned");
+    Ok(())
 }
 
 async fn handle_maintain(project: &str) -> Result<()> {

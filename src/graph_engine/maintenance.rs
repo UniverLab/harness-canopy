@@ -16,6 +16,7 @@ use chrono::Utc;
 use crate::db::intelligence::maintenance::{
     MaintenanceRunRecord, RUN_APPLIED, RUN_REJECTED_DRY_RUN, RUN_REJECTED_REVIEW,
 };
+use crate::db::intelligence::telemetry::TelemetryDigest;
 use crate::db::intelligence::IntelligenceNodeRecord;
 use crate::db::Database;
 use crate::domain::canopy_config::{
@@ -34,6 +35,10 @@ Below are the project's active nodes. Propose a maintenance plan. You may
 compact several session summaries into one new fact or pattern, supersede an
 old node by a replacement, archive a node, or add a missing relation. Never
 delete. Give every operation a rationale.
+
+The telemetry block is read-only evidence of how the nodes were read over the
+last 30 days. Propose an add_relation for a co-accessed pair that has no
+direct edge, and an archive for a dead node nobody has read in that window.
 
 Return exactly one JSON object and nothing else:
 {"operations":[{"op":"compact","source_ids":["..."],"replacement":{"kind":"fact"|"pattern","title":"...","body":"..."},"rationale":"..."},{"op":"supersede","old_id":"...","new_id":"...","rationale":"..."},{"op":"archive","id":"...","rationale":"..."},{"op":"add_relation","from_id":"...","to_id":"...","relation":"supersedes"|"contradicts"|"evidence_for"|"depends_on"|"extends"|"part_of","rationale":"..."}]}
@@ -82,10 +87,11 @@ pub async fn run_maintenance(
     let planner = cfg.resolve_internal_model(ROLE_INTELLIGENCE_PRUNER);
     let reviewer = cfg.resolve_internal_model(ROLE_ADVERSARIAL_REVIEWER);
     let nodes = project_nodes(db, project_hash)?;
+    let digest = planning_digest(db, project_hash);
     let planner_out = runner(
         planner.harness.clone(),
         planner.model.clone(),
-        build_planner_prompt(&nodes),
+        build_planner_prompt(&nodes, &digest),
     )
     .await?;
     let run = new_run(project_hash, reason, &planner_out);
@@ -132,6 +138,7 @@ fn execute_approved(
         let notes = format!("execution rolled back: {e}");
         return reject(db, run, RUN_REJECTED_DRY_RUN, verdict, &notes);
     }
+    refresh_snapshot_after_run(db, &run.project_hash);
     Ok(MaintenanceOutcome {
         run_id: run.id,
         status: RUN_APPLIED.to_string(),
@@ -184,7 +191,7 @@ fn project_nodes(db: &Database, project_hash: &str) -> Result<Vec<IntelligenceNo
         .collect())
 }
 
-fn build_planner_prompt(nodes: &[IntelligenceNodeRecord]) -> String {
+fn build_planner_prompt(nodes: &[IntelligenceNodeRecord], digest: &TelemetryDigest) -> String {
     let mut prompt = format!("{PLANNER_PROMPT}\nActive nodes:\n");
     for node in nodes {
         prompt.push_str(&format!(
@@ -192,7 +199,49 @@ fn build_planner_prompt(nodes: &[IntelligenceNodeRecord]) -> String {
             node.id, node.kind, node.title, node.body
         ));
     }
+    prompt.push_str(&telemetry_block(digest));
     prompt
+}
+
+/// Read-only telemetry for the planner. A failed read is logged and the plan
+/// is made without it, so telemetry can never block maintenance.
+fn planning_digest(db: &Database, project_hash: &str) -> TelemetryDigest {
+    db.telemetry_digest(project_hash, Utc::now().timestamp())
+        .unwrap_or_else(|e| {
+            tracing::warn!("maintenance telemetry digest: {e:#}");
+            TelemetryDigest {
+                project_hash: project_hash.to_string(),
+                ..TelemetryDigest::default()
+            }
+        })
+}
+
+/// Pins the new ordering after an applied run. The run is already committed,
+/// so a failed refresh is logged and the previous snapshot stays in place.
+fn refresh_snapshot_after_run(db: &Database, project_hash: &str) {
+    if let Err(e) = db.refresh_light_snapshot(project_hash, Utc::now().timestamp()) {
+        tracing::warn!("light snapshot refresh after maintenance: {e:#}");
+    }
+}
+
+fn telemetry_block(digest: &TelemetryDigest) -> String {
+    let mut block = String::from("Telemetry (read-only, last 30 days):\n");
+    block.push_str("Most queried nodes:\n");
+    for hit in &digest.top_queried {
+        block.push_str(&format!("- {} hits={}\n", hit.node_id, hit.hits));
+    }
+    block.push_str("Co-accessed without a direct edge:\n");
+    for pair in &digest.co_access {
+        block.push_str(&format!(
+            "- {} + {} queries={}\n",
+            pair.first, pair.second, pair.queries
+        ));
+    }
+    block.push_str("Dead nodes (no hit in 30 days):\n");
+    for id in &digest.dead_nodes {
+        block.push_str(&format!("- {id}\n"));
+    }
+    block
 }
 
 fn build_reviewer_prompt(plan: &MaintenancePlan, nodes: &[IntelligenceNodeRecord]) -> String {

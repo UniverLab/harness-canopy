@@ -60,6 +60,8 @@ impl Database {
         Self::migrate_intelligence_nodes_lifecycle_column(conn)?;
         // Schema version 13: the maintenance run log, see maintenance_schema.rs.
         Self::migrate_intelligence_maintenance_runs(conn)?;
+        // Schema version 14: query telemetry and the light snapshot, see query_events_schema.rs.
+        Self::migrate_intelligence_query_events(conn)?;
         Ok(())
     }
 

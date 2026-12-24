@@ -93,6 +93,7 @@ impl HealthRoutine {
                     self.maybe_run().await;
                     self.expire_subagent_runs().await;
                     self.prune_operational_sessions().await;
+                    crate::daemon::intel_telemetry::prune_query_events(Arc::clone(&self.db)).await;
                 }
             }
         }
