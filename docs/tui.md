@@ -285,9 +285,11 @@ in this dialog.
   `fail`, route names alphabetically, `always`, each ` ×N` when repeated,
   joined by ` · ` — drawn on the arrival row and shortened with `…` when it
   does not fit; each visible return keeps its own label beside the cell
-  where it leaves its source. Standalone joins render as `[join]` (ensemble-owned quorum
-  nodes keep
-  `[quorum]`). Wide ranks wrap to additional rows. The spec strip, the `Graph`
+  where it leaves its source. A return that cannot get a lane at the current
+  width keeps only its `↺` line inside the target box, with no connector; this
+  happens only when the terminal is too narrow for any lane. Standalone joins
+  render as `[join]` (ensemble-owned quorum nodes keep `[quorum]`). Wide ranks
+  wrap to additional rows. The spec strip, the `Graph`
   heading, and a compact color legend (agent, check, router, join, approval,
   ensemble, and the dotted return style; shown when the graph has nodes and the
   panel is at least 20 columns wide) stay pinned at the top while the diagram
