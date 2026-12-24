@@ -335,7 +335,7 @@ by reconstructing what ran from the run history.
 A queue member that a daemon restart returned to `pending` behaves differently when its last recorded run
 settled with a verdict (`pass` or `fail`). `graph_control` `continue` with `mode: retry_current_node`
 then resumes along that node's edge, without running the settled node again. The reply says so with
-`Resumes after settled node '<name>' (<status>), not rerun.` An interrupted node, or one with no verdict,
+`Resumes after settled node '<name>' (Pass), not rerun.`, or `(Fail)` when the verdict was a fail. An interrupted node, or one with no verdict,
 still reruns. An explicit `run_from_node` always starts at the node it names.
 
 **Dirty-tree guard between specs.** The launch guard that refuses a dirty
