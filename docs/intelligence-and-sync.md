@@ -144,4 +144,5 @@ hook firings are written directly into the activity log, attributed as
 `get_tools` returns scope-sensitive action protocols (`session_start`,
 `file_write`, `test_run`, `close_session`, `multi_agent`) with risk
 levels and recommended tool sets — a built-in playbook agents consult
-before acting.
+before acting. It stays the protocol and schema discovery tool; for how
+Canopy works or for judgment questions, call `help` ([MCP Tools](mcp-tools.md)).
