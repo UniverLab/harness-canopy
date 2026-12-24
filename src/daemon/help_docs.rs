@@ -61,8 +61,8 @@ const EMBEDDED_DOCS: &[(&str, &str)] = &[
         include_str!("../../docs/installation.md"),
     ),
     (
-        "intelligence-and-sync.md",
-        include_str!("../../docs/intelligence-and-sync.md"),
+        "intelligence.md",
+        include_str!("../../docs/intelligence.md"),
     ),
     ("mcp-tools.md", include_str!("../../docs/mcp-tools.md")),
     (

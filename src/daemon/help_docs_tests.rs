@@ -69,3 +69,45 @@ fn embedded_docs_always_offer_a_non_empty_fallback_source() {
     assert!(!picked.is_empty());
     assert!(picked.iter().all(|e| e.source.starts_with("docs/")));
 }
+
+const RETIRED_SYNC_NAMES: &[&str] = &[
+    "sync_messages",
+    "sync_broadcast",
+    "sync_declare_intent",
+    "sync_get_context",
+    "sync_report_status",
+    "sync_locks",
+];
+
+#[test]
+fn retired_sync_names_absent_from_embedded_docs() {
+    let top_level = [("README.md", include_str!("../../README.md"))];
+    for (name, content) in EMBEDDED_DOCS.iter().chain(top_level.iter()) {
+        for retired in RETIRED_SYNC_NAMES {
+            assert!(
+                !content.contains(retired),
+                "{name} presents retired `{retired}` as current"
+            );
+        }
+    }
+    for section in embedded_sections() {
+        for retired in RETIRED_SYNC_NAMES {
+            assert!(
+                !section.heading.contains(retired) && !section.body.contains(retired),
+                "{} presents retired `{retired}` as current",
+                section.source
+            );
+        }
+    }
+}
+
+#[test]
+fn intelligence_page_is_named_for_intelligence() {
+    let names: Vec<&str> = EMBEDDED_DOCS.iter().map(|(name, _)| *name).collect();
+    assert!(names.contains(&"intelligence.md"), "{names:?}");
+    assert!(!names.contains(&"intelligence-and-sync.md"), "{names:?}");
+    let old = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("docs")
+        .join("intelligence-and-sync.md");
+    assert!(!old.exists(), "{} should be renamed", old.display());
+}

@@ -18,7 +18,7 @@ repos or worktrees, and never HOME credentials or MCP auth material
 (missing files, symlinks and non-regular files are skipped).
 
 Repo docs keep at most a one-line pointer here; see
-[Intelligence & Sync](intelligence-and-sync.md) for the tool reference.
+[Intelligence](intelligence.md) for the tool reference.
 
 ## The snippet (exact text)
 

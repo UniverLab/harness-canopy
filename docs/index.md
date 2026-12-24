@@ -40,7 +40,7 @@ no external services, no cloud account.
 - [Your First Graph](first-graph.md) — one check node, run and log, in five minutes.
 - [The TUI — Canopy Hub](tui.md) — the interactive terminal interface.
 - [Agents](agents.md) — interactive, background and terminal agents.
-- [Intelligence & Sync](intelligence-and-sync.md) — knowledge graph and multi-agent coordination.
+- [Intelligence](intelligence.md) — knowledge graph and advisor.
 - [Global Harness PIL Snippet](global-harness-pil.md) — canonical protocol snippet and per-harness install locations.
 - [Graphs](graphs.md) — the DAG graph engine: overview and structure.
 - [Template Variables](graphs-templates.md) — placeholders in agent prompts and check commands.

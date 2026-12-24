@@ -123,7 +123,7 @@ Canopy is published to the official MCP Registry (`registry.modelcontextprotocol
 
 Full documentation lives in [`docs/`](docs/): installation, quick start,
 [your first graph](docs/first-graph.md), the
-TUI, agents, intelligence & sync, graphs, the RAG
+TUI, agents, intelligence, graphs, the RAG
 pipeline, all MCP tools, the complete CLI reference,
 and [network and privacy](docs/network-and-privacy.md).
 

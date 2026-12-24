@@ -1,10 +1,10 @@
 ---
-title: Intelligence & Sync
-description: The project-scoped knowledge graph and multi-agent workspace coordination.
+title: Intelligence
+description: The project-scoped knowledge graph, advisor and workspace activity.
 order: 6
 ---
 
-# Intelligence & Sync
+# Intelligence
 
 ## Intelligence — the knowledge graph
 
@@ -114,20 +114,7 @@ transition writes one warn-level activity entry, and `health_warnings` in
 `intelligence_get_context` plus a `[missing]` badge in the TUI surface it
 until the directory is back.
 
-## Sync — retired
-
-The live protocol lives only in your harness global file ([snippet](global-harness-pil.md)).
-The multi-agent sync protocol (mission declaration, workspace status,
-broadcast messaging, active context) is retired: the live broadcast channels
-and their MCP tools are gone, and `intelligence_get_context` no longer
-returns the old `sync_messages` feed. What remains is the durable history —
-past missions and chatter stay in the database, still counted and removed
-by `canopy clean`. Sessions coordinate through
-`session_list` (see every live session), `scheduled_prompts` (wake a
-session later instead of polling), `handoff_save` (hand work to a future
-session with goal, state, running work, rules and the next three steps),
-and `intelligence_upsert` /
-`intelligence_search` (persist and find shared findings).
+## Workspace activity
 
 Recent workspace activity is still surfaced: `intelligence_get_context`
 returns the latest activity-log entries under `activity` in both scopes,
