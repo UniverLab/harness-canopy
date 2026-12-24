@@ -270,21 +270,22 @@ in this dialog.
   top-to-bottom horizontal ranks, joined by orthogonal connectors with
   separate gutter rails, dedicated arrival arrowheads, and color-coded
   condition labels (`fail`, `error`, `always`, and route names) on non-`pass`
-  edges. `fail`/`error` edges and edges returning to an earlier rank are
-  return edges: they render as dotted rails (`┄ return (focused)` in the
-  legend) that share one lane per target and enter the target box through a
-  side arrow (`▶` or `◀`) on its first body row instead of the top `▼`,
-  choosing whichever side keeps clearance from neighboring boxes (preferring
-  two columns, falling back to one). Only return edges connected to the
-  focused node, the animated running node, or a failed/errored current node
-  while the graph is running are drawn, highlighted in the running accent
-  color; the rest stay hidden at rest so forward `▼` rails stay uncluttered,
-  while their `↺` summaries remain inside the target node boxes. The labels of all
-  edges arriving at one target merge into a single grouped label — the
-  distinct conditions in the order `error`, `fail`, route names
-  alphabetically, `always`,
-  each ` ×N` when repeated, joined by ` · ` — shortened with `…` when it
-  does not fit. Standalone joins render as `[join]` (ensemble-owned quorum
+  edges. A return edge is one whose target sits on the same or an earlier
+  rank; a `fail`/`error` edge to a later node stays forward. Return edges
+  render as dotted rails (`┄ return (focused)` in the legend), each on its
+  own gutter lane, entering the target box through a side arrow (`▶` or
+  `◀`) on its own body row instead of the top `▼`, choosing whichever side
+  keeps clearance from neighbouring boxes. Only return edges connected to
+  the focused node, the animated running node, or a failed/errored current
+  node while the graph is running are drawn, highlighted in the running
+  accent color; the rest stay hidden at rest so forward `▼` rails stay
+  uncluttered, while their `↺` summaries remain inside the target node
+  boxes. Forward edges arriving at one target merge their labels into a
+  single grouped label — the distinct conditions in the order `error`,
+  `fail`, route names alphabetically, `always`, each ` ×N` when repeated,
+  joined by ` · ` — drawn on the arrival row and shortened with `…` when it
+  does not fit; each visible return keeps its own label beside the cell
+  where it leaves its source. Standalone joins render as `[join]` (ensemble-owned quorum
   nodes keep
   `[quorum]`). Wide ranks wrap to additional rows. The spec strip, the `Graph`
   heading, and a compact color legend (agent, check, router, join, approval,

@@ -40,13 +40,15 @@ pub(super) struct DiagramAnim<'a> {
 }
 
 struct DfsAnalysis {
-    /// `from -> [(to, label, is_fail_or_error)]` for edges the DFS walk did
-    /// not classify as back edges; the bool marks return edges.
+    /// `from -> [(to, label)]` for edges the DFS walk did not classify as
+    /// back edges.
     non_back_edges: NonBackEdges,
-    /// `from -> [(to, label, is_fail_or_error)]` for DFS back edges: they
-    /// always point at an earlier rank, so they render as dotted return
-    /// edges entering the target's side, never through a top `▼`.
+    /// `from -> [(to, label)]` for DFS back edges: they point at an
+    /// earlier rank, so they render as dotted return edges entering the
+    /// target's side, never through a top `▼`.
     back_edges: NonBackEdges,
+    /// `target -> [source]` in DFS discovery order, for the `↺` summaries
+    /// drawn inside target boxes.
     back_edges_by_target: HashMap<String, Vec<String>>,
     dfs_order: HashMap<String, usize>,
 }
@@ -152,8 +154,9 @@ pub(super) fn diagram_lines(
         &collapsed_nodes,
     );
     let active_return_ref = (!active_return_keys.is_empty()).then_some(&active_return_keys);
+    let mut placed = layout.placed;
     let (grid, edge_paths) = draw_connectors(
-        &layout.placed,
+        &placed,
         &analysis.non_back_edges,
         &analysis.back_edges,
         area_width as usize,
@@ -161,8 +164,14 @@ pub(super) fn diagram_lines(
         layout.box_width,
         active_return_ref,
     );
+    clear_routed_return_markers(
+        &mut placed,
+        &analysis.back_edges_by_target,
+        &edge_paths,
+        layout.box_width,
+    );
     let (lines, anim_drawn) = compose_canvas(
-        layout.placed,
+        placed,
         &grid,
         &edge_paths,
         compose::CanvasLayout {
@@ -181,6 +190,33 @@ pub(super) fn diagram_lines(
         highlighted_span: layout.highlighted_span,
         anim_drawn,
     })
+}
+
+/// A return drawn onto its target's `↺` line takes that line over: the
+/// text goes blank so the arrow reads as the entry (FR5). A source whose
+/// return fell back keeps its `↺` text. The line of the j-th back source is
+/// line `2 + j`, as `build_box_lines` lays them out.
+fn clear_routed_return_markers(
+    placed: &mut [PlacedBox],
+    back_edges_by_target: &HashMap<String, Vec<String>>,
+    edge_paths: &[EdgePath],
+    box_width: usize,
+) {
+    for p in placed.iter_mut() {
+        let Some(sources) = back_edges_by_target.get(p.key.as_str()) else {
+            continue;
+        };
+        for (j, src) in sources.iter().enumerate() {
+            let routed = edge_paths
+                .iter()
+                .any(|((from, to, _), _, is_return)| *is_return && from == src && *to == p.key);
+            let line = 2 + j;
+            if routed && line < p.lines.len() {
+                let blank = format!("│{}│", " ".repeat(box_width.saturating_sub(2)));
+                p.lines[line] = Line::from(Span::raw(blank));
+            }
+        }
+    }
 }
 
 /// Overlays the pass/fail badge on the current node's box bottom line.
@@ -298,10 +334,6 @@ fn dfs_walk(
     if let Some(adj) = edges.get(key) {
         for (target, condition) in adj {
             let label = condition_label(condition);
-            let flag = matches!(
-                condition,
-                GraphEdgeCondition::Fail | GraphEdgeCondition::Error
-            );
             if on_stack.contains(target.as_str()) {
                 let back_list = analysis
                     .back_edges_by_target
@@ -314,14 +346,12 @@ fn dfs_walk(
                     analysis.back_edges.entry(key.to_string()).or_default(),
                     target,
                     label,
-                    flag,
                 );
             } else {
                 push_condensed_edge(
                     analysis.non_back_edges.entry(key.to_string()).or_default(),
                     target,
                     label,
-                    flag,
                 );
                 if !visited.contains(target.as_str()) {
                     dfs_walk(target, edges, visited, on_stack, analysis);
@@ -333,20 +363,18 @@ fn dfs_walk(
     on_stack.remove(key);
 }
 
-/// Records one `(target, label, flag)` edge in a condensed adjacency
+/// Records one `(target, label)` edge in a condensed adjacency
 /// list, deduplicated by target: the first label wins, and a later edge
 /// only fills in when the earlier one carried no label.
 fn push_condensed_edge(
-    list: &mut Vec<(String, Option<String>, bool)>,
+    list: &mut Vec<(String, Option<String>)>,
     target: &str,
     label: Option<String>,
-    flag: bool,
 ) {
-    match list.iter().position(|(t, _, _)| t == target) {
-        None => list.push((target.to_string(), label, flag)),
+    match list.iter().position(|(t, _)| t == target) {
+        None => list.push((target.to_string(), label)),
         Some(pos) if list[pos].1.is_none() => {
             list[pos].1 = label;
-            list[pos].2 = flag;
         }
         Some(_) => {}
     }
@@ -358,7 +386,7 @@ fn compute_ranks(
 ) -> Option<Vec<Vec<String>>> {
     let mut in_degree: HashMap<&str, usize> = nodes.keys().map(|k| (k.as_str(), 0)).collect();
     for targets in analysis.non_back_edges.values() {
-        for (target, _, _) in targets {
+        for (target, _) in targets {
             if let Some(deg) = in_degree.get_mut(target.as_str()) {
                 *deg += 1;
             }
@@ -390,7 +418,7 @@ fn compute_ranks(
         let Some(targets) = analysis.non_back_edges.get(&u) else {
             continue;
         };
-        for (v, _, _) in targets {
+        for (v, _) in targets {
             let entry = rank.entry(v.clone()).or_insert(0);
             *entry = (*entry).max(u_rank + 1);
             let Some(deg) = in_degree.get_mut(v.as_str()) else {
@@ -415,7 +443,7 @@ fn compute_ranks(
     while let Some(u) = bfs_queue.pop_front() {
         ranks[rank[&u]].push(u.clone());
         if let Some(targets) = analysis.non_back_edges.get(&u) {
-            for (v, _, _) in targets {
+            for (v, _) in targets {
                 if bfs_visited.insert(v.clone()) {
                     bfs_queue.push_back(v.clone());
                 }
@@ -461,8 +489,12 @@ fn layout_ranks(
     for (rank_idx, rank_keys) in ranks.iter().enumerate() {
         for sub_row in rank_keys.chunks(max_cols) {
             let count = sub_row.len();
-            let group_width = count * box_width + count.saturating_sub(1) * COL_GAP;
+            let extras = row_gap_extras(sub_row, back_edges_by_target, box_width, area_width);
+            let group_width = count * box_width
+                + count.saturating_sub(1) * COL_GAP
+                + extras.iter().sum::<usize>();
             let left_offset = (area_width - group_width) / 2;
+            let mut x = left_offset;
             let mut rank_height = 0usize;
 
             for (i, key) in sub_row.iter().enumerate() {
@@ -486,13 +518,17 @@ fn layout_ranks(
                     highlighted_offset = Some(cur_y as u16);
                     highlighted_span = Some(box_h as u16);
                 }
+                if i > 0 {
+                    x += COL_GAP + extras[i - 1];
+                }
                 placed.push(PlacedBox {
                     key: key.clone(),
-                    x: left_offset + i * (box_width + COL_GAP),
+                    x,
                     y: cur_y,
                     rank: rank_idx,
                     lines,
                 });
+                x += box_width;
             }
             cur_y += rank_height;
             rendered_rows += 1;
@@ -509,6 +545,34 @@ fn layout_ranks(
         highlighted_span,
         box_width,
     })
+}
+
+/// FR5: a box that receives return edges gets two extra columns in each
+/// gap beside it, so a return can enter it from the free side when its
+/// other side is blocked. Returns one extra width per gap in the row, or
+/// none at all when the widened row would no longer fit `area_width`.
+fn row_gap_extras(
+    sub_row: &[String],
+    back_edges_by_target: &HashMap<String, Vec<String>>,
+    box_width: usize,
+    area_width: usize,
+) -> Vec<usize> {
+    let gaps = sub_row.len().saturating_sub(1);
+    let receives = |key: &String| back_edges_by_target.contains_key(key.as_str());
+    let extras: Vec<usize> = (0..gaps)
+        .map(|i| {
+            if receives(&sub_row[i]) || receives(&sub_row[i + 1]) {
+                COL_GAP * 2
+            } else {
+                0
+            }
+        })
+        .collect();
+    let base = sub_row.len() * box_width + gaps * COL_GAP;
+    if base + extras.iter().sum::<usize>() > area_width {
+        return vec![0; gaps];
+    }
+    extras
 }
 
 fn build_box_lines(
@@ -584,6 +648,10 @@ mod tests;
 #[cfg(test)]
 #[path = "diagram/return_edges_tests.rs"]
 mod return_edges_tests;
+
+#[cfg(test)]
+#[path = "diagram/return_lanes_tests.rs"]
+mod return_lanes_tests;
 
 #[cfg(test)]
 #[path = "diagram_anim_tests.rs"]

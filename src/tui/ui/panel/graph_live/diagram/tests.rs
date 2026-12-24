@@ -734,15 +734,15 @@ fn fail_and_route_edges_show_labels_while_pass_edges_do_not() {
         "labels must not sit centred over the split: {rows:#?}"
     );
     assert!(rows[5].contains("quick"), "route label missing: {rows:#?}");
-    // `fail` is a return edge: dotted, side-entering, labelled on c's
-    // first body row instead of the top arrival row.
+    // r -> c goes to a later node, so `fail` is forward (FR8): labelled on
+    // c's arrival row, not as a side-entering return.
     assert!(
-        rows[7].contains("fail"),
-        "fail label missing on side row: {rows:#?}"
+        rows[5].contains("fail"),
+        "fail label missing on arrival row: {rows:#?}"
     );
     assert!(
-        rows[7].contains('▶'),
-        "return edge must side-enter with ▶: {rows:#?}"
+        !rows.iter().any(|r| r.contains('▶')),
+        "forward edge must not side-enter: {rows:#?}"
     );
     let fail_line = result
         .lines
@@ -753,7 +753,7 @@ fn fail_and_route_edges_show_labels_while_pass_edges_do_not() {
                 .any(|span| span.content.contains('f') && span.style.fg == Some(theme.status_fail))
         })
         .expect("fail label must use status_fail");
-    assert_eq!(fail_line, 7, "fail label must sit on the side row");
+    assert_eq!(fail_line, 5, "fail label must sit on the arrival row");
     let route_styled = result
         .lines
         .iter()
@@ -847,15 +847,15 @@ fn error_and_always_edges_use_interrupted_and_dim_styles() {
         !rows[4].contains("error") && !rows[4].contains("always"),
         "labels must not sit centred over the split: {rows:#?}"
     );
-    // `error` is a return edge: dotted, side-entering, labelled on b's
-    // first body row; `always` stays a forward label on the arrival row.
+    // a -> b goes to a later node, so `error` is forward (FR8): both
+    // labels sit on the arrival row.
     assert!(
         rows[5].contains("always"),
         "always label missing: {rows:#?}"
     );
     assert!(
-        rows[7].contains("error"),
-        "error label missing on side row: {rows:#?}"
+        rows[5].contains("error"),
+        "error label missing on arrival row: {rows:#?}"
     );
     let error_styled = result
         .lines
@@ -866,7 +866,7 @@ fn error_and_always_edges_use_interrupted_and_dim_styles() {
             })
         })
         .expect("error label must use status_interrupted");
-    assert_eq!(error_styled, 7, "error label must sit on the side row");
+    assert_eq!(error_styled, 5, "error label must sit on the arrival row");
     let always_styled = result.lines[5]
         .spans
         .iter()
@@ -897,14 +897,18 @@ fn collapsed_duplicate_edges_preserve_first_non_pass_label() {
     )
     .expect("duplicate-edge graph should render");
     let rows = line_strings(&result);
-    // The collapsed `fail` edge is a return edge: its label sits on b's
-    // first body row (side entry), not the top arrival row.
+    // a -> b goes to a later node, so the collapsed `fail` edge is forward
+    // (FR8): its label sits on b's arrival row, next to the `▼` arrows.
+    let label_row = rows
+        .iter()
+        .position(|r| r.contains("fail"))
+        .expect("expected first non-Pass label 'fail'");
     assert!(
-        rows[7].contains("fail"),
-        "expected first non-Pass label 'fail': {rows:#?}"
+        rows[label_row].contains('▼'),
+        "the forward label sits on the arrival row: {rows:#?}"
     );
     assert!(
-        !rows[7].contains("error"),
+        !rows[label_row].contains("error"),
         "subsequent non-Pass label must not override first: {rows:#?}"
     );
 }
@@ -964,15 +968,23 @@ fn long_edge_only_source_and_multiple_labels_render_cleanly() {
         !two_rows[3].contains("fail") && !two_rows[3].contains("error"),
         "long-edge labels must not sit on the shared departure row: {two_rows:#?}"
     );
-    // Both long edges are returns (fail/error): dotted side entries with
-    // their labels on each target's first body row.
+    // a -> c and a -> d go to later nodes, so both are forward long edges
+    // (FR8): each label sits on its target's arrival row, by the `▼`.
+    let fail_row = two_rows
+        .iter()
+        .position(|r| r.contains("fail"))
+        .expect("forward fail label drawn");
     assert!(
-        two_rows[13].contains("fail"),
-        "return fail label must sit on c's side row: {two_rows:#?}"
+        two_rows[fail_row].contains('▼'),
+        "forward fail label must sit on c's arrival row: {two_rows:#?}"
     );
+    let error_row = two_rows
+        .iter()
+        .position(|r| r.contains("error"))
+        .expect("forward error label drawn");
     assert!(
-        two_rows[19].contains("error"),
-        "return error label must sit on d's side row: {two_rows:#?}"
+        two_rows[error_row].contains('▼'),
+        "forward error label must sit on d's arrival row: {two_rows:#?}"
     );
 }
 
@@ -1208,10 +1220,10 @@ fn approval_renders_approval_tag_with_warning_border_and_legend() {
 }
 
 #[test]
-fn two_way_split_fail_edge_side_enters_with_grouped_label() {
-    // a -> b (pass) and a -> c (fail): the pass edge keeps its `▼`
-    // arrival while the fail edge becomes a dotted return that enters c
-    // through the side wall with its label on c's first body row.
+fn two_way_split_fail_edge_is_forward_with_label_on_arrival_row() {
+    // a -> b (pass) and a -> c (fail): c comes later, so the fail edge is
+    // forward (FR8). Both arrivals keep the top `▼` row and the label sits
+    // beside c's arrow there, with no side-entering return.
     let mut state = blank_state();
     state.effective_nodes = vec![node("a", 0), node("b", 1), node("c", 2)];
     state.effective_edges = vec![
@@ -1232,33 +1244,20 @@ fn two_way_split_fail_edge_side_enters_with_grouped_label() {
     .expect("split should render");
     let rows = line_strings(&result);
     let arrival = &rows[5];
-    assert!(
-        arrival.contains('▼'),
-        "pass edge must keep its top arrival arrow: {rows:#?}"
-    );
     assert_eq!(
         arrival.chars().filter(|&ch| ch == '▼').count(),
-        1,
-        "only the pass edge may use the top arrow: {rows:#?}"
+        2,
+        "both forward edges use the top arrow: {rows:#?}"
     );
     assert!(
-        !arrival.contains("fail"),
-        "fail label must not sit on the top arrival row: {rows:#?}"
-    );
-    let side = &rows[7];
-    assert!(
-        side.contains('◀'),
-        "fail edge must side-enter c's first body row through the clear right wall: {rows:#?}"
+        arrival.contains("fail"),
+        "fail label sits on the arrival row: {rows:#?}"
     );
     assert!(
-        side.contains("fail"),
-        "fail label must sit on the side row: {rows:#?}"
-    );
-    // The dotted lane is visible as `┆`/`┄` glyphs in the connector rows.
-    assert!(
-        rows.iter()
-            .any(|row| row.contains('┆') || row.contains('┄')),
-        "return edge must render dotted connectors: {rows:#?}"
+        !rows
+            .iter()
+            .any(|row| row.contains('◀') || row.contains('▶')),
+        "a forward edge must not side-enter: {rows:#?}"
     );
 }
 

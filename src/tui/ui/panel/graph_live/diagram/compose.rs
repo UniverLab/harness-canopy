@@ -4,7 +4,7 @@ use ratatui::style::{Color, Style};
 use ratatui::text::{Line, Span};
 
 use super::{
-    connectors::{connector_char, DIR_ARROW, DIR_DOTTED, DIR_DOWN, DIR_UP},
+    connectors::{connector_char, DIR_ARROW, DIR_DOTTED, DIR_DOWN, DIR_LEFT, DIR_RIGHT, DIR_UP},
     PlacedBox,
 };
 use crate::tui::ui::theme::Theme;
@@ -380,22 +380,18 @@ fn trim_side_run(
     (trimmed_s, trimmed_e)
 }
 
-/// Return (side-entering) grouped label: drawn once on the target's first
-/// body row (`b.y + 1`) inside the free run nearest the box that fits —
-/// the full label first, then shorter truncations.
-fn place_side_label(
+/// Draws a label on `row` beside the box `b`: the nearest free run on that
+/// row that fits the label, trimmed away from any line it would touch. The
+/// full label is tried first, then shorter truncations.
+fn place_label_on_row(
     out: &mut HashMap<(usize, usize), (char, Color)>,
     candidates: &[Vec<(char, Color)>],
+    row: usize,
     b: &PlacedBox,
     placed: &[PlacedBox],
     grid: &[Vec<u8>],
-    total_height: usize,
     box_width: usize,
 ) {
-    let row = b.y + 1;
-    if row >= total_height || row >= grid.len() {
-        return;
-    }
     let width = grid[row].len();
     let box_cols = box_columns(placed, row, box_width);
     // Which wall the shared side arrow sits on, so the label hugs the
@@ -414,7 +410,7 @@ fn place_side_label(
     };
     let cell_free = |col: usize| {
         !in_box_cols(&box_cols, col)
-            && grid[row][col] & (DIR_UP | DIR_DOWN | DIR_ARROW) == 0
+            && grid[row][col] & (DIR_UP | DIR_DOWN | DIR_LEFT | DIR_RIGHT | DIR_ARROW) == 0
             && !label_blocked(col)
     };
     let mut runs: Vec<(usize, usize)> = Vec::new();
@@ -476,17 +472,16 @@ fn place_side_label(
 #[derive(Default)]
 struct LabelGroup {
     top: HashMap<String, usize>,
-    side: HashMap<String, usize>,
 }
 
 /// Cell positions for edge labels: the labels of all edges arriving at
-/// one target on the same side are merged into a single grouped label —
-/// the distinct conditions in the fixed order `error`, `fail`, route
-/// names alphabetically, `always`, each ` ×N` when N > 1 edges carry it,
-/// joined by ` · `. The top group is drawn once on the target's arrival
-/// row (`b.y - 1`) next to the `▼` arrows; the side group once on the
-/// first body row (`b.y + 1`) next to the side arrow. When a label does
-/// not fit it is shortened to its leading segments plus `…`.
+/// one target are merged into a single grouped label — the distinct
+/// conditions in the fixed order `error`, `fail`, route names
+/// alphabetically, `always`, each ` ×N` when N > 1 edges carry it, joined
+/// by ` · `. The group is drawn once on the target's arrival row
+/// (`b.y - 1`) next to the `▼` arrows. Return edges are labelled one by
+/// one on their departure row. When a label does not fit it is shortened
+/// to its leading segments plus `…`.
 fn collect_edge_labels(
     placed: &[PlacedBox],
     edge_paths: &[super::EdgePath],
@@ -499,14 +494,12 @@ fn collect_edge_labels(
     let by_key: HashMap<&str, &PlacedBox> = placed.iter().map(|b| (b.key.as_str(), b)).collect();
     let mut groups: HashMap<&str, LabelGroup> = HashMap::new();
     for ((_, to, label), _, is_return) in edge_paths {
+        if *is_return {
+            continue;
+        }
         let group = groups.entry(to.as_str()).or_default();
-        let counts = if *is_return {
-            &mut group.side
-        } else {
-            &mut group.top
-        };
         if let Some(text) = label.as_deref() {
-            *counts.entry(text.to_string()).or_default() += 1;
+            *group.top.entry(text.to_string()).or_default() += 1;
         }
     }
     let mut ordered: Vec<(&str, LabelGroup)> = groups.into_iter().collect();
@@ -528,21 +521,40 @@ fn collect_edge_labels(
                 box_width,
             );
         }
-        if !group.side.is_empty() {
-            let segments = ordered_segments(&group.side);
-            let candidates = label_candidates(&segments, theme);
-            place_side_label(
-                &mut out,
-                &candidates,
-                b,
-                placed,
-                grid,
-                total_height,
-                box_width,
-            );
-        }
     }
+    place_return_labels(&mut out, placed, edge_paths, grid, box_width, theme);
     out
+}
+
+/// FR6: each return edge's label sits on its own edge, beside the cell
+/// where the edge leaves its source (the first cell of its path).
+fn place_return_labels(
+    out: &mut HashMap<(usize, usize), (char, Color)>,
+    placed: &[PlacedBox],
+    edge_paths: &[super::EdgePath],
+    grid: &[Vec<u8>],
+    box_width: usize,
+    theme: &Theme,
+) {
+    let by_key: HashMap<&str, &PlacedBox> = placed.iter().map(|b| (b.key.as_str(), b)).collect();
+    for ((from, _, label), path, is_return) in edge_paths {
+        let (Some(text), true) = (label.as_deref(), *is_return) else {
+            continue;
+        };
+        let (Some(src), Some(&(_, row))) = (by_key.get(from.as_str()), path.first()) else {
+            continue;
+        };
+        if row >= grid.len() {
+            continue;
+        }
+        let mut counts = HashMap::new();
+        counts.insert(text.to_string(), 1usize);
+        // FR6: a return label is never cut, so only its full form is tried;
+        // when it does not fit on free cells it is not drawn at all.
+        let mut candidates = label_candidates(&ordered_segments(&counts), theme);
+        candidates.truncate(1);
+        place_label_on_row(out, &candidates, row, src, placed, grid, box_width);
+    }
 }
 pub(super) fn compose_canvas(
     placed: Vec<PlacedBox>,

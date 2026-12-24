@@ -3,12 +3,12 @@
 //!
 //! Forward edges keep the solid rails: adjacent edges fan out on the gap
 //! row below their rank and arrive through the top-centre `▼`, while edges
-//! that skip ranks take a pair-keyed left-gutter lane. Return edges —
-//! `fail`/`error` conditions and edges whose target sits on the same or an
-//! earlier rank — are drawn dotted (`┆`/`┄`): every return edge into one
-//! target shares a single target-keyed gutter lane and enters the target
-//! box through a side arrow (`▶`/`◀`) on its first body row instead of the
-//! top-centre `▼`.
+//! that skip ranks take a pair-keyed left-gutter lane. Return edges — edges
+//! whose target sits on the same or an earlier rank — are drawn dotted
+//! (`┆`/`┄`): each return owns a gutter lane and enters the target box on
+//! its own body row through a side arrow (`▶`/`◀`) instead of the
+//! top-centre `▼`. A `fail`/`error` condition only makes an edge a return
+//! when its target is not later; otherwise it stays forward (FR8).
 
 use std::collections::{HashMap, HashSet};
 
@@ -25,9 +25,8 @@ pub(super) const DIR_DOTTED: u8 = 1 << 5;
 /// edge (dotted, side-entering).
 pub(super) type EdgePath = ((String, String, Option<String>), Vec<(usize, usize)>, bool);
 
-/// Collapsed forward-edge adjacency: source key ->
-/// `(target key, edge label, is_fail_or_error)`.
-pub(super) type NonBackEdges = HashMap<String, Vec<(String, Option<String>, bool)>>;
+/// Collapsed forward-edge adjacency: source key -> `(target key, edge label)`.
+pub(super) type NonBackEdges = HashMap<String, Vec<(String, Option<String>)>>;
 
 fn collect_adjacent_incoming(
     placed: &[PlacedBox],
@@ -43,7 +42,7 @@ fn collect_adjacent_incoming(
         let Some(&rank_bottom) = rank_bottoms.get(&a.y) else {
             continue;
         };
-        for (target_key, _, _) in targets {
+        for (target_key, _) in targets {
             let Some(b) = by_key.get(target_key.as_str()) else {
                 continue;
             };
@@ -55,101 +54,39 @@ fn collect_adjacent_incoming(
     adjacent_incoming
 }
 
-/// A return edge is a `fail`/`error` edge or one whose target sits on the
-/// same or an earlier rank — provided the target box leaves room for the
-/// side entry (a row above it and a first body row inside the canvas) and
-/// at least one side column exists beside the box.
+/// A return edge is one whose target sits on the same or an earlier rank —
+/// provided the target box leaves room for the side entry (a body row
+/// inside the canvas) and a side column exists beside the box. The
+/// `fail`/`error` condition alone never makes an edge a return (FR8).
 fn is_return_edge(
     a: &PlacedBox,
     b: &PlacedBox,
-    flag: bool,
     total_height: usize,
     box_width: usize,
     width: usize,
 ) -> bool {
-    (flag || b.rank <= a.rank)
-        && b.y >= 2
-        && b.y + 1 < total_height
-        && (b.x > 0 || b.x + box_width < width)
+    b.rank <= a.rank && b.y + 1 < total_height && (b.x > 0 || b.x + box_width < width)
 }
 
-/// A side column is clear when its own cells are empty on the rows the
-/// side segment crosses (`b.y - 1..=b.y + 1`) and no other box overlaps
-/// the reserved `range` on those rows, so the arrow and its `fail` label
-/// never collide with an adjacent node border.
-fn side_col_clear(
+/// True when every cell of `row` from `lo` to `hi` is free for a return
+/// run: no box cell, no arrowhead and no other horizontal run.
+fn arrival_span_free(
     placed: &[PlacedBox],
     grid: &[Vec<u8>],
-    b: &PlacedBox,
-    col: usize,
-    range: std::ops::RangeInclusive<usize>,
+    row: usize,
+    lo: usize,
+    hi: usize,
     box_width: usize,
 ) -> bool {
-    let total = grid.len();
-    let lo = b.y.saturating_sub(1);
-    let hi = (b.y + 1).min(total.saturating_sub(1));
-    for y in lo..=hi {
-        if grid
-            .get(y)
-            .and_then(|row| row.get(col))
-            .copied()
-            .unwrap_or(0)
-            != 0
-        {
-            return false;
-        }
-    }
-    let (rs, re) = (*range.start(), *range.end());
-    for p in placed {
-        if p.key == b.key {
-            continue;
-        }
-        let prow_lo = p.y;
-        let prow_hi = p.y + p.lines.len().saturating_sub(1);
-        if prow_hi < lo || prow_lo > hi {
-            continue;
-        }
-        let p_lo = p.x;
-        let p_hi = p.x + box_width;
-        if p_lo <= re && p_hi >= rs {
-            return false;
-        }
-    }
-    true
-}
-
-/// The column just outside the target's left wall (`▶`) or right wall
-/// (`◀`). The left column wins when it keeps two columns of clearance;
-/// the right column is next when it keeps two; each falls back to a
-/// single clear column. Returns `None` when the box spans the whole
-/// canvas width.
-fn pick_side_col(
-    placed: &[PlacedBox],
-    grid: &[Vec<u8>],
-    b: &PlacedBox,
-    box_width: usize,
-    width: usize,
-) -> Option<usize> {
-    if b.x >= 3 {
-        let left = b.x - 1;
-        if side_col_clear(placed, grid, b, left, (left - 2)..=left, box_width) {
-            return Some(left);
-        }
-    }
-    let right = b.x + box_width;
-    if right + 2 < width && side_col_clear(placed, grid, b, right, right..=(right + 2), box_width) {
-        return Some(right);
-    }
-    if b.x > 0 {
-        let left = b.x - 1;
-        if side_col_clear(placed, grid, b, left, left..=left, box_width) {
-            return Some(left);
-        }
-    }
-    if right < width && side_col_clear(placed, grid, b, right, right..=right, box_width) {
-        return Some(right);
-    }
-    None
+    let cells_free = (lo..=hi).all(|x| {
+        grid.get(row).and_then(|r| r.get(x)).copied().unwrap_or(0)
+            & (DIR_ARROW | DIR_LEFT | DIR_RIGHT)
+            == 0
+    });
+    cells_free
+        && placed
+            .iter()
+            .all(|p| row < p.y || row >= p.y + p.lines.len() || p.x > hi || p.x + box_width <= lo)
 }
 
 /// Assigns gutter lane numbers from one counter shared by the forward
@@ -160,7 +97,12 @@ fn pick_side_col(
 struct LaneAllocator {
     count: usize,
     long: HashMap<(String, String), usize>,
-    returns: HashMap<String, (usize, usize)>,
+    /// Return gutter lane keyed by the (source, target) pair, so each
+    /// return owns its own vertical run.
+    returns: HashMap<(String, String), usize>,
+    /// Number of returns already routed into each target; the next one
+    /// arrives on the body row after them.
+    arrivals: HashMap<String, usize>,
 }
 
 impl LaneAllocator {
@@ -177,26 +119,26 @@ impl LaneAllocator {
         }
     }
 
-    /// Lane and side column for one return target, assigned once and
-    /// shared by every return edge into it.
-    fn ret(
-        &mut self,
-        placed: &[PlacedBox],
-        grid: &[Vec<u8>],
-        target_key: &str,
-        b: &PlacedBox,
-        box_width: usize,
-        width: usize,
-    ) -> Option<(usize, usize)> {
-        if let Some(&lane) = self.returns.get(target_key) {
-            return Some(lane);
+    /// Gutter lane for one return edge, keyed by its (source, target) pair.
+    fn ret_lane(&mut self, from: &str, to: &str) -> usize {
+        let pair = (from.to_string(), to.to_string());
+        if let Some(&lane) = self.returns.get(&pair) {
+            return lane;
         }
-        let side_col = pick_side_col(placed, grid, b, box_width, width)?;
         let lane = self.count;
         self.count += 1;
-        self.returns
-            .insert(target_key.to_string(), (lane, side_col));
-        Some((lane, side_col))
+        self.returns.insert(pair, lane);
+        lane
+    }
+
+    /// Index of the next return to arrive at `target`: 0 for the first,
+    /// 1 for the second, and so on. Committed only once routed.
+    fn arrival_index(&self, target: &str) -> usize {
+        self.arrivals.get(target).copied().unwrap_or(0)
+    }
+
+    fn commit_arrival(&mut self, target: &str) {
+        *self.arrivals.entry(target.to_string()).or_insert(0) += 1;
     }
 }
 
@@ -222,13 +164,12 @@ struct ConnectorCtx<'a> {
     box_width: usize,
 }
 
-/// One collapsed edge endpoint triple plus its DFS fail/error flag.
+/// One collapsed edge endpoint: source, target and the edge label.
 #[derive(Clone, Copy)]
 struct EdgeRef<'a> {
     from: &'a str,
     target: &'a str,
     label: &'a Option<String>,
-    flag: bool,
 }
 
 /// Geometry derived from the source box once per source rank row.
@@ -275,11 +216,11 @@ pub(super) fn draw_connectors(
         let Some(targets) = non_back_edges.get(a.key.as_str()) else {
             continue;
         };
-        for (target_key, _, flag) in targets {
+        for (target_key, _) in targets {
             let Some(b) = by_key.get(target_key.as_str()) else {
                 continue;
             };
-            if !is_return_edge(a, b, *flag, total_height, box_width, width) {
+            if !is_return_edge(a, b, total_height, box_width, width) {
                 solid_sources.insert(a.key.as_str());
             }
         }
@@ -335,11 +276,31 @@ fn route_source(
         gap2_y,
         dotted_stub: !ctx.solid_sources.contains(a.key.as_str()),
     };
-    // Returns route before solid forwards: a forward run drawn afterwards
-    // overlaps the return's departure row and clears its dotted marks, so a
-    // shared cell can never render half-dotted.
+    // Solid forwards route before returns: a return departure must see the
+    // cells forwards already own and take another departure or fall back,
+    // so two edges never share a collinear run (FR3).
+    let mut pending_returns = Vec::new();
+    if geom.gap2_y < ctx.total_height {
+        if let Some(targets) = forward {
+            for (target, label) in targets {
+                let edge = EdgeRef {
+                    from: a.key.as_str(),
+                    target,
+                    label,
+                };
+                let is_return = ctx.by_key.get(target.as_str()).is_some_and(|&b| {
+                    is_return_edge(a, b, ctx.total_height, ctx.box_width, ctx.width)
+                });
+                if is_return {
+                    pending_returns.push(edge);
+                } else {
+                    route_edge(ctx, lanes, grid, edge_paths, a, edge, &geom);
+                }
+            }
+        }
+    }
     if let Some(targets) = back {
-        for (target, label, flag) in targets {
+        for (target, label) in targets {
             route_back_edge(
                 ctx,
                 lanes,
@@ -350,36 +311,13 @@ fn route_source(
                     from: a.key.as_str(),
                     target,
                     label,
-                    flag: *flag,
                 },
                 &geom,
             );
         }
     }
-    if gap2_y < ctx.total_height {
-        if let Some(targets) = forward {
-            let mut returns = Vec::new();
-            let mut forwards = Vec::new();
-            for (target, label, flag) in targets {
-                let edge = EdgeRef {
-                    from: a.key.as_str(),
-                    target,
-                    label,
-                    flag: *flag,
-                };
-                let is_return = ctx.by_key.get(target.as_str()).is_some_and(|&b| {
-                    is_return_edge(a, b, *flag, ctx.total_height, ctx.box_width, ctx.width)
-                });
-                if is_return {
-                    returns.push(edge);
-                } else {
-                    forwards.push(edge);
-                }
-            }
-            for edge in returns.into_iter().chain(forwards) {
-                route_edge(ctx, lanes, grid, edge_paths, a, edge, &geom);
-            }
-        }
+    for edge in pending_returns {
+        route_edge(ctx, lanes, grid, edge_paths, a, edge, &geom);
     }
 }
 
@@ -400,7 +338,7 @@ fn route_back_edge(
     let Some(b) = ctx.by_key.get(edge.target) else {
         return;
     };
-    if !is_return_edge(a, b, edge.flag, ctx.total_height, ctx.box_width, ctx.width) {
+    if !is_return_edge(a, b, ctx.total_height, ctx.box_width, ctx.width) {
         return;
     }
     if !is_return_active(ctx.active_return_keys, a.key.as_str(), edge.target) {
@@ -429,7 +367,7 @@ fn route_edge(
         return;
     };
     let mut path = Vec::new();
-    let is_return = is_return_edge(a, b, edge.flag, ctx.total_height, ctx.box_width, ctx.width);
+    let is_return = is_return_edge(a, b, ctx.total_height, ctx.box_width, ctx.width);
     if is_return && !is_return_active(ctx.active_return_keys, a.key.as_str(), edge.target) {
         return;
     }
@@ -468,9 +406,133 @@ fn side_stub_clear(
     boxes_clear && arrows_clear
 }
 
-/// Dotted return route into the target's shared lane; returns `false`
-/// when the target has no usable side column and the edge must fall back
-/// to forward routing, or when a last-rank source has no clear side stub.
+/// Where one return's entry run comes from: the arrowhead column beside
+/// the target's wall, the gutter column the run leaves from, and whether
+/// that gutter lies right of the boxes.
+#[derive(Clone, Copy)]
+struct Entry {
+    side_col: usize,
+    gutter_x: usize,
+    from_right: bool,
+}
+
+/// The entry for one return on `arrival_y`: the left wall when its run is
+/// clear, otherwise the right wall (FR5). `None` when neither side is.
+fn pick_entry(
+    ctx: &ConnectorCtx<'_>,
+    grid: &[Vec<u8>],
+    b: &PlacedBox,
+    arrival_y: usize,
+    lane: usize,
+) -> Option<Entry> {
+    let bw = ctx.box_width;
+    if b.x >= 1 {
+        if let Some(gutter_x) = ctx.min_box_x.checked_sub(4 + lane * 4) {
+            let side_col = b.x - 1;
+            if arrival_span_free(ctx.placed, grid, arrival_y, gutter_x, side_col, bw) {
+                return Some(Entry {
+                    side_col,
+                    gutter_x,
+                    from_right: false,
+                });
+            }
+        }
+    }
+    let side_col = b.x + bw;
+    let right_edge = ctx.placed.iter().map(|p| p.x + bw).max().unwrap_or(0);
+    let gutter_x = right_edge + 3 + lane * 4;
+    let fits = side_col < ctx.width && gutter_x < ctx.width;
+    (fits && arrival_span_free(ctx.placed, grid, arrival_y, side_col, gutter_x, bw)).then_some(
+        Entry {
+            side_col,
+            gutter_x,
+            from_right: true,
+        },
+    )
+}
+
+/// True when a return's departure stub, its gap-row run and its gutter run
+/// touch no cell another edge already drew. A second return from the same
+/// source would otherwise share its departure column or lay a collinear
+/// run over the first, merging two edges (FR3); it falls back instead.
+fn departure_clear(
+    grid: &[Vec<u8>],
+    geom: &SourceGeom,
+    (dep_x, run_y): (usize, usize),
+    gutter_x: usize,
+    arrival_y: usize,
+) -> bool {
+    let stub_free = (geom.a_below_y..run_y).all(|y| grid[y][dep_x] & (DIR_UP | DIR_DOWN) == 0);
+    let (lo, hi) = if dep_x < gutter_x {
+        (dep_x, gutter_x)
+    } else {
+        (gutter_x, dep_x)
+    };
+    let run_free = (lo..=hi).all(|x| grid[run_y][x] & (DIR_LEFT | DIR_RIGHT) == 0);
+    let gutter_free = (arrival_y..run_y).all(|y| grid[y][gutter_x] & (DIR_UP | DIR_DOWN) == 0);
+    stub_free && run_free && gutter_free
+}
+
+/// Where a return leaves its source, as `(column, run row)`. The first
+/// return takes the inner corner column on the gap row under the box; a
+/// later return from the same source takes another interior column (never
+/// the forward centre column, FR4) and runs along the next gap row, so its
+/// run never lies over the first one's. `None` when no departure is clear.
+fn departure_for(
+    grid: &[Vec<u8>],
+    geom: &SourceGeom,
+    a: &PlacedBox,
+    box_width: usize,
+    entry: Entry,
+    arrival_y: usize,
+) -> Option<(usize, usize)> {
+    let default = if entry.from_right {
+        a.x + box_width - 2
+    } else {
+        a.x + 1
+    };
+    if departure_clear(
+        grid,
+        geom,
+        (default, geom.gap1_y),
+        entry.gutter_x,
+        arrival_y,
+    ) {
+        return Some((default, geom.gap1_y));
+    }
+    (a.x + 1..a.x + box_width - 1)
+        .filter(|&x| x != geom.ax && x != default)
+        .find(|&x| departure_clear(grid, geom, (x, geom.gap2_y), entry.gutter_x, arrival_y))
+        .map(|x| (x, geom.gap2_y))
+}
+
+/// Draws a return's departure: a dotted stub from below the source box down
+/// to `run_y`, then one run along `run_y` to the gutter and up the gutter
+/// to the arrival row.
+fn draw_departure(
+    grid: &mut [Vec<u8>],
+    path: &mut Vec<(usize, usize)>,
+    geom: &SourceGeom,
+    (dep_x, run_y): (usize, usize),
+    gutter_x: usize,
+    arrival_y: usize,
+) {
+    let dotted_stub = if geom.dotted_stub { DIR_DOTTED } else { 0 };
+    for (y, row) in grid.iter_mut().enumerate().take(run_y).skip(geom.a_below_y) {
+        row[dep_x] |= DIR_UP | DIR_DOWN | dotted_stub;
+        path.push((dep_x, y));
+    }
+    grid[run_y][dep_x] |= DIR_UP | DIR_DOTTED;
+    add_horizontal_segment(grid, path, run_y, dep_x, gutter_x, DIR_DOTTED);
+    add_vertical_segment(grid, path, gutter_x, run_y, arrival_y, DIR_DOTTED);
+}
+
+/// Dotted return route: it leaves the source through its own gutter lane
+/// and enters the target on its own body row with one straight run that
+/// ends at the arrowhead touching the target's wall. Returns `false` when
+/// the target has no body row left for this return or no entry run is
+/// clear; the caller then falls back (forward routing, or the `↺` line
+/// for back edges).
 fn route_return_lane(
     ctx: &ConnectorCtx<'_>,
     lanes: &mut LaneAllocator,
@@ -480,56 +542,51 @@ fn route_return_lane(
     b: &PlacedBox,
     geom: &SourceGeom,
 ) -> bool {
-    let Some((lane, side_col)) = lanes.ret(
-        ctx.placed,
-        grid,
-        b.key.as_str(),
-        b,
-        ctx.box_width,
-        ctx.width,
-    ) else {
+    // Body rows of the target are `b.y + 1 ..= b.y + lines.len() - 2`.
+    let k = lanes.arrival_index(b.key.as_str());
+    if k + 2 >= b.lines.len() {
+        return false;
+    }
+    let arrival_y = b.y + 1 + k;
+    let lane = lanes.ret_lane(a.key.as_str(), b.key.as_str());
+    let Some(entry) = pick_entry(ctx, grid, b, arrival_y, lane) else {
         return false;
     };
-    let gutter_x = ctx.min_box_x.saturating_sub(4 + lane * 4);
-    let arrive_y = b.y - 1;
-    let arrow_y = b.y + 1;
     if geom.gap2_y < ctx.total_height {
-        // Normal departure: a short dotted stub below the source box
-        // into the shared gutter lane.
-        let stub = if geom.dotted_stub { DIR_DOTTED } else { 0 };
-        for (y, row) in grid
-            .iter_mut()
-            .enumerate()
-            .take(geom.gap1_y)
-            .skip(geom.a_below_y)
-        {
-            row[geom.ax] |= DIR_UP | DIR_DOWN | stub;
-            path.push((geom.ax, y));
-        }
-        grid[geom.gap1_y][geom.ax] |= DIR_UP | DIR_DOTTED;
-        add_horizontal_segment(grid, path, geom.gap1_y, geom.ax, gutter_x, DIR_DOTTED);
-        add_vertical_segment(grid, path, gutter_x, geom.gap1_y, arrive_y, DIR_DOTTED);
+        // Normal departure: a short dotted stub below the source box, then
+        // along a gap row into the gutter (see `departure_for`).
+        let Some(departure) = departure_for(grid, geom, a, ctx.box_width, entry, arrival_y) else {
+            return false;
+        };
+        draw_departure(grid, path, geom, departure, entry.gutter_x, arrival_y);
     } else {
         // Last rank: no connector row below the box, so the stub leaves
         // through the left wall on the first body row. Only the leftmost
         // box covering that row has a clear run to the gutter.
         let stub_row = a.y + 1;
         let src_side = a.x.wrapping_sub(1);
-        if a.x == 0 || !side_stub_clear(ctx, grid, a, stub_row, gutter_x, src_side) {
+        if entry.from_right
+            || a.x == 0
+            || !side_stub_clear(ctx, grid, a, stub_row, entry.gutter_x, src_side)
+        {
             return false;
         }
-        add_horizontal_segment(grid, path, stub_row, gutter_x, src_side, DIR_DOTTED);
-        add_vertical_segment(grid, path, gutter_x, stub_row, arrive_y, DIR_DOTTED);
+        add_horizontal_segment(grid, path, stub_row, entry.gutter_x, src_side, DIR_DOTTED);
+        add_vertical_segment(grid, path, entry.gutter_x, stub_row, arrival_y, DIR_DOTTED);
     }
-    add_horizontal_segment(grid, path, arrive_y, gutter_x, side_col, DIR_DOTTED);
-    add_vertical_segment(grid, path, side_col, arrive_y, arrow_y, DIR_DOTTED);
-    let arrow = if side_col < b.x {
-        DIR_ARROW | DIR_RIGHT
+    // The entry: one straight run on the arrival row, stopping one cell
+    // short of the arrowhead, which points into the target's wall.
+    let (run_lo, run_hi, arrow_dir) = if entry.from_right {
+        (entry.side_col, entry.gutter_x, DIR_LEFT)
     } else {
-        DIR_ARROW | DIR_LEFT
+        (entry.gutter_x, entry.side_col, DIR_RIGHT)
     };
-    grid[arrow_y][side_col] |= arrow | DIR_UP | DIR_DOWN | DIR_DOTTED;
-    path.push((side_col, arrow_y));
+    add_horizontal_segment(grid, path, arrival_y, run_lo, run_hi, DIR_DOTTED);
+    // The arrowhead cell carries only its own direction, so it reads as
+    // `▶` on a left wall and `◀` on a right one.
+    grid[arrival_y][entry.side_col] = DIR_ARROW | arrow_dir | DIR_UP | DIR_DOWN | DIR_DOTTED;
+    path.push((entry.side_col, arrival_y));
+    lanes.commit_arrival(b.key.as_str());
     true
 }
 
