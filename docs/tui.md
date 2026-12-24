@@ -686,6 +686,13 @@ state. `U` opens the autorun scheduler for any live graph. The live graph view
 shows the same pending gate under the node detail — a `? Awaiting approval:
 <node>` line with the rendered prompt and artifact paths.
 
+Press `W` on the home screen to review pending **workspace** approvals: parked
+`exec` requests from a Remote MCP token with the `workspace` scope. The modal
+lists each request with its short id, token name, project, redacted command and
+request time. `↑`/`↓` select a row, `a` approves it (it runs once, when the token
+retries), `r` rejects it and `Esc` closes. The modal closes when none are left;
+with nothing pending, `W` shows a one-line notice instead.
+
 Wherever a spec is named — the live graph view and the node-tail waiting
 line — a spec with a type shows its code first
 (`[FIX-7] name`), like the Backlog badge above. The graph-face card

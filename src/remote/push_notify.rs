@@ -20,6 +20,9 @@ pub const KIND_FAILED: &str = "graph_failed";
 pub const KIND_BLOCKED: &str = "graph_blocked";
 pub const KIND_APPROVAL: &str = "graph_approval";
 pub const KIND_ENABLED: &str = "push_enabled";
+/// A `workspace` exec is waiting for the owner. Payload carries the approval
+/// id only, never the command.
+pub const KIND_WORKSPACE_APPROVAL: &str = "workspace_approval";
 
 /// Whether `kind` is one of the four graph outcomes that fan out to
 /// every subscribed device.
@@ -62,6 +65,26 @@ pub fn notify_graph(
     graph_id: &str,
 ) {
     debug_assert!(is_graph_kind(kind));
+    let payload = payload_json(kind, title, body, graph_id);
+    fan_out(db, canopy_dir, payload);
+}
+
+/// Tell every subscribed device that a `workspace` exec waits for approval.
+/// The payload names the approval id and nothing of the command.
+pub fn notify_workspace_approval(db: &Database, canopy_dir: &Path, approval_id: &str) {
+    let payload = serde_json::json!({
+        "v": 1,
+        "kind": KIND_WORKSPACE_APPROVAL,
+        "title": "Workspace command needs approval",
+        "body": "Approve or reject it in canopy.",
+        "approval_id": approval_id,
+    })
+    .to_string();
+    fan_out(db, canopy_dir, payload);
+}
+
+/// Post one encrypted payload to every subscription, on a background thread.
+fn fan_out(db: &Database, canopy_dir: &Path, payload: String) {
     let subscriptions = match db.list_push_subscriptions() {
         Ok(subscriptions) => subscriptions,
         Err(err) => {
@@ -72,7 +95,6 @@ pub fn notify_graph(
     if subscriptions.is_empty() {
         return;
     }
-    let payload = payload_json(kind, title, body, graph_id);
     let db = db.clone();
     let canopy_dir = canopy_dir.to_path_buf();
     std::thread::spawn(move || {

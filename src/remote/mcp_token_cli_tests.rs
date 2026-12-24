@@ -169,3 +169,29 @@ fn revoke_all_revokes_both_origins_and_emits_one_revoke_per_id() {
         .unwrap()
         .is_empty());
 }
+
+#[test]
+fn a_workspace_token_needs_the_risk_flag_and_other_scopes_do_not() {
+    use super::mcp_token_cli::require_workspace_risk_ack;
+    let workspace = vec!["read".to_string(), "workspace".to_string()];
+    let refused = require_workspace_risk_ack(&workspace, false).unwrap_err();
+    assert!(
+        refused.to_string().contains("--allow-workspace-risk"),
+        "{refused}"
+    );
+    assert!(require_workspace_risk_ack(&workspace, true).is_ok());
+    let plain = vec!["read".to_string(), "orchestrate".to_string()];
+    assert!(require_workspace_risk_ack(&plain, false).is_ok());
+}
+
+#[test]
+fn a_workspace_scope_token_is_accepted_at_create() {
+    let dir = tempfile::tempdir().unwrap();
+    let db = open_db(&dir);
+    let now = Utc::now();
+    let scopes = vec!["workspace".to_string()];
+    create(&db, "cloud", &scopes, Duration::hours(2), now, 7).unwrap();
+    let stored = db.list_remote_mcp_tokens().unwrap();
+    assert_eq!(stored.len(), 1);
+    assert_eq!(stored[0].scopes, "workspace");
+}

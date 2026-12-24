@@ -360,6 +360,10 @@ pub struct App {
     /// `awaiting_approval` — `None` when not open. See
     /// [`crate::tui::app::dialog::GraphApprovalDialog`].
     pub(crate) graph_approval_dialog: Option<crate::tui::app::dialog::GraphApprovalDialog>,
+    /// Owner modal listing parked `workspace` exec requests (`W` on home) —
+    /// `None` when not open. See [`crate::tui::app::dialog::WorkspaceApprovalDialog`].
+    pub(crate) workspace_approval_dialog:
+        Option<crate::tui::app::dialog::workspace_approval::WorkspaceApprovalDialog>,
     /// CT3 live-tail viewer for a running check node. Diagnostic-only: all
     /// reads, so dismissing it can never affect execution. `Some` while
     /// open (including after the node finishes, showing the final banner).

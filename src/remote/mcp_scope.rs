@@ -10,6 +10,9 @@
 pub const READ: &str = "read";
 /// Mutating calls; implies [`READ`].
 pub const ORCHESTRATE: &str = "orchestrate";
+/// The `workspace` tool (`exec`, `read`, `edit`). Opt-in only; never implied
+/// by any other scope and never implies one.
+pub const WORKSPACE: &str = "workspace";
 
 /// JSON-RPC methods a Remote MCP caller may send at all. Any other method is
 /// refused before a scope is even looked up.
@@ -60,12 +63,13 @@ pub fn required_scope(tool: &str, action: Option<&str>) -> Option<&'static str> 
             _ => None,
         },
         "intelligence_upsert" | "scheduled_prompts" => Some(ORCHESTRATE),
+        "workspace" => Some(WORKSPACE),
         _ => None,
     }
 }
 
 /// Whether a granted scope list satisfies `required`, with `orchestrate`
-/// implying `read`.
+/// implying `read`. `workspace` is an exact match only.
 pub fn grants(granted: &[String], required: &str) -> bool {
     granted
         .iter()
@@ -105,5 +109,5 @@ pub fn known_scopes(scopes: &[String]) -> bool {
     !scopes.is_empty()
         && scopes
             .iter()
-            .all(|scope| scope == READ || scope == ORCHESTRATE)
+            .all(|scope| scope == READ || scope == ORCHESTRATE || scope == WORKSPACE)
 }

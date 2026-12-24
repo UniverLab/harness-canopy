@@ -58,6 +58,16 @@ Remote MCP lets an AI client call this host's MCP tools through `remote.univerla
 
 Access is governed by revocable bearer tokens created with `canopy remote mcp token create --label <name> --scopes read[,orchestrate] [--ttl 30d]`. `--ttl` takes `30m`, `2h`, `24h` or `30d` (default `30d`, between 5 minutes and 90 days). The secret is printed once; canopy stores only its SHA-256 hash. `read` allows read-only tools; `orchestrate` adds spec edits, queue writes, graph control, intelligence upserts, project changes and scheduled prompts, and implies `read`. `orchestrate` lets the caller make your local agents work: it can edit specs, start and pause graphs, and change projects. Treat an `orchestrate` token like access to the machine. Each token has a fixed expiry and can be revoked with `canopy remote mcp token revoke <token_id>`, or every token at once with `canopy remote mcp token revoke --all`; `canopy remote mcp token list` shows the tokens of both the CLI and OAuth origins. The relay learns of a token while Remote is on and connected, and of a revocation within about a second; this host refuses a revoked token at once. Outbound responses are passed through secret redaction before they leave the host, and each call is capped at 256 KiB in, 512 KiB out, 30 seconds, and 10 in flight.
 
+The `workspace` scope lets a cloud agent work inside one registered project when your local quotas are used up. It is never granted by default: `canopy remote mcp token create --scopes workspace --allow-workspace-risk` is required, and it prints a risk banner. Tokens with only `read` or `orchestrate` get `scope_denied` on it. The tool is `workspace` with three actions, each naming the registered project by path:
+
+- `read` returns a file or a line range inside the project.
+- `edit` replaces one exact text that occurs exactly once in a file, and fails on zero or several matches.
+- `exec` runs a command in a persistent bash shell per token and project. The working directory and environment survive between calls, and a `cwd` outside the project is refused.
+
+The project root is a jail: paths are canonicalized and traversal or symlinks that resolve outside it are refused. `read` and `edit` also refuse `.git/config`, `.git/hooks`, `.env*`, `*.pem`, `*.key` and `id_rsa*`. Output is capped at 64 KiB and redacted, and each command times out after 30 seconds. Each `exec` without trust mode parks as a pending approval and returns its `approval_id`; you approve or reject it with `canopy remote mcp workspace approve <approval_id>` or `reject <approval_id>`, and an approval runs one command once. Trust mode lets `exec` run without asking for a set time: `canopy remote mcp workspace trust <token_id> --project <path> --minutes N` (at most 240 minutes, and never past the token's expiry). End it early with `untrust`. Every `workspace` call, and every trust change, is written to the project's activity log.
+
+**Commands are not sandboxed.** An approved `exec` runs as your own account, with your own files, network access and credentials. The jail limits `read` and `edit` only; it does not limit what a shell command can reach. Approve only commands you would run yourself, and prefer short trust windows.
+
 ## Connections with no switch
 
 These rows have no setting and no command that turns them off:

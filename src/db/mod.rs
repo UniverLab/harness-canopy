@@ -114,6 +114,7 @@ impl Database {
         Self::migrate_remote_devices(&conn)?;
         Self::migrate_remote_trust(&conn)?;
         Self::migrate_remote_mcp_tokens(&conn)?;
+        Self::migrate_workspace_approvals(&conn)?;
         Self::migrate_agent_action_columns(&conn)?;
         Self::migrate_ensemble_mutex_column(&conn)?;
         Self::migrate_graph_events_mutex_kinds(&conn)?;
@@ -197,6 +198,7 @@ pub mod state;
 pub(crate) mod subagent_runs;
 pub mod sync;
 mod verdict_notify;
+pub mod workspace_approvals;
 
 #[cfg(test)]
 pub use crate::application::ports::{AgentRepository, RunRepository, StateRepository};

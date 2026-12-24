@@ -15,6 +15,7 @@ use serde_json::{json, Value};
 use tokio::sync::{Semaphore, SemaphorePermit};
 
 use super::mcp_scope;
+use super::workspace;
 use crate::daemon::bridge::{
     close_daemon_session_with_token, forward_request_with_token, DaemonReply,
 };
@@ -92,7 +93,18 @@ pub(crate) async fn serve(
     check_call(&granted, &body)?;
     let permit =
         try_claim(slots).ok_or_else(|| Refusal::new(429, "too many in-flight remote MCP calls"))?;
-    let reply = forward(data_dir, &body).await;
+    let reply = if workspace::handler::is_workspace_call(&body) {
+        // `exec` waits on a shell for up to its timeout: keep that blocking
+        // work off the async runtime's worker threads.
+        let (db, dir, token_id) = (db.clone(), data_dir.to_path_buf(), token.token_id.clone());
+        tokio::task::spawn_blocking(move || workspace::handler::reply(&db, &dir, &token_id, &body))
+            .await
+            .map_err(|_| Refusal::new(500, "workspace call failed"))
+    } else {
+        forward(data_dir, &body)
+            .await
+            .map(|reply| workspace::handler::advertise(&body, &granted, reply))
+    };
     drop(permit);
     finish(&reply?)
 }

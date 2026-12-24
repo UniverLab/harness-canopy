@@ -63,3 +63,4 @@ pub mod tunnel_http;
 #[cfg(test)]
 #[path = "tunnel_tests.rs"]
 mod tunnel_tests;
+pub mod workspace;

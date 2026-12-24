@@ -426,3 +426,61 @@ async fn an_unreachable_daemon_is_a_502_refusal() {
         .expect_err("nothing listens on port 1");
     assert_eq!(refusal.status, 502);
 }
+
+#[test]
+fn phase_one_tokens_get_scope_denied_on_workspace() {
+    use super::mcp_scope::WORKSPACE;
+    for granted in [vec![READ.to_string()], vec![ORCHESTRATE.to_string()]] {
+        let denied = check_scope(&granted, "workspace", Some("exec")).unwrap_err();
+        assert_eq!(
+            denied,
+            "scope_denied: tool 'workspace' requires scope 'workspace'"
+        );
+    }
+    let with_workspace = vec![WORKSPACE.to_string()];
+    assert!(check_scope(&with_workspace, "workspace", Some("read")).is_ok());
+    let read_only = vec![READ.to_string()];
+    assert!(check_scope(&read_only, "workspace", None).is_err());
+}
+
+#[test]
+fn a_workspace_token_sees_the_workspace_tool_in_tools_list() {
+    use crate::remote::workspace::handler::{advertise, TOOL};
+    let list = json!({ "jsonrpc": "2.0", "id": 2, "method": "tools/list" });
+    let daemon_reply =
+        json!({ "jsonrpc": "2.0", "id": 2, "result": { "tools": [{ "name": "task" }] } });
+    let granted = vec![super::mcp_scope::WORKSPACE.to_string()];
+    let advertised = advertise(&list, &granted, daemon_reply);
+    let tools = advertised
+        .pointer("/result/tools")
+        .and_then(|t| t.as_array())
+        .unwrap();
+    assert_eq!(tools.len(), 2);
+    let entry = tools
+        .iter()
+        .find(|t| t["name"] == TOOL)
+        .expect("workspace listed");
+    let actions = &entry["inputSchema"]["properties"]["action"]["enum"];
+    assert_eq!(actions, &json!(["exec", "read", "edit"]));
+    let twice = advertise(&list, &granted, advertised.clone());
+    assert_eq!(twice, advertised, "workspace is listed once");
+}
+
+#[test]
+fn a_phase_one_token_does_not_see_the_workspace_tool() {
+    use crate::remote::workspace::handler::advertise;
+    let list = json!({ "jsonrpc": "2.0", "id": 2, "method": "tools/list" });
+    let daemon_reply =
+        json!({ "jsonrpc": "2.0", "id": 2, "result": { "tools": [{ "name": "task" }] } });
+    let granted = vec![READ.to_string()];
+    assert_eq!(
+        advertise(&list, &granted, daemon_reply.clone()),
+        daemon_reply
+    );
+    let call = json!({ "jsonrpc": "2.0", "id": 3, "method": "tools/call" });
+    let workspace_granted = vec![super::mcp_scope::WORKSPACE.to_string()];
+    assert_eq!(
+        advertise(&call, &workspace_granted, daemon_reply.clone()),
+        daemon_reply
+    );
+}

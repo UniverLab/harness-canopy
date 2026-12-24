@@ -276,6 +276,7 @@ fn plain_toast_shortcut_allowed(app: &App) -> bool {
         || app.graph_reset_confirm
         || app.graph_autorun_dialog.is_some()
         || app.graph_approval_dialog.is_some()
+        || app.workspace_approval_dialog.is_some()
         || app.playground_active
     {
         return false;

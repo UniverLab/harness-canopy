@@ -32,6 +32,11 @@ pub enum McpAction {
         #[command(subcommand)]
         action: TokenAction,
     },
+    /// Approve, reject, or trust the `workspace` tool's exec requests.
+    Workspace {
+        #[command(subcommand)]
+        action: super::workspace::owner::OwnerAction,
+    },
     /// Keep the daemon connected to the relay for Remote MCP without a QR session.
     Autoconnect {
         #[command(subcommand)]
@@ -47,7 +52,8 @@ pub enum TokenAction {
         /// Human label shown in `list`.
         #[arg(long)]
         label: String,
-        /// Comma-separated scopes: `read`, `orchestrate` or both.
+        /// Comma-separated scopes: `read`, `orchestrate`, and `workspace`
+        /// (opt-in, needs `--allow-workspace-risk`).
         #[arg(long, value_delimiter = ',', required = true)]
         scopes: Vec<String>,
         /// How long the token lives: a number and `m`, `h` or `d`, from 5m to
@@ -57,6 +63,10 @@ pub enum TokenAction {
         /// Old spelling of `--ttl N` in days. Hidden; use `--ttl`.
         #[arg(long, hide = true, conflicts_with = "ttl")]
         ttl_days: Option<i64>,
+        /// Required with the `workspace` scope: confirms that cloud agents
+        /// may run unsandboxed commands under this owner's account.
+        #[arg(long)]
+        allow_workspace_risk: bool,
     },
     /// List tokens with their origin and status. Secrets are never shown.
     List,
@@ -78,6 +88,11 @@ pub fn handle_mcp_action(action: McpAction) -> Result<()> {
             return super::mcp_autoconnect::handle_autoconnect(action);
         }
         McpAction::Token { action } => action,
+        McpAction::Workspace { action } => {
+            let data_dir = crate::ensure_data_dir()?;
+            let db = super::cli::open_db(&data_dir)?;
+            return super::workspace::owner::handle(&db, action, Utc::now());
+        }
     };
     let data_dir = crate::ensure_data_dir()?;
     let db = super::cli::open_db(&data_dir)?;
@@ -87,7 +102,9 @@ pub fn handle_mcp_action(action: McpAction) -> Result<()> {
             scopes,
             ttl,
             ttl_days,
+            allow_workspace_risk,
         } => {
+            require_workspace_risk_ack(&scopes, allow_workspace_risk)?;
             let lifetime = resolve_ttl(&ttl, ttl_days)?;
             let Some(identity) = crate::remote::auth::load_identity(&data_dir) else {
                 bail!(
@@ -103,6 +120,23 @@ pub fn handle_mcp_action(action: McpAction) -> Result<()> {
             (None, false) => bail!("name a token id to revoke, or pass --all"),
         },
     }
+}
+
+/// The risk banner printed before a `workspace` token is minted.
+pub(crate) const WORKSPACE_RISK_BANNER: &str = "WARNING: a `workspace` token lets remote cloud agents run shell commands \
+on this machine under your account. Commands are NOT sandboxed. Each exec needs your approval unless you enable trust mode.";
+
+/// A token with the `workspace` scope is refused unless the owner passed
+/// `--allow-workspace-risk`. Other scope sets pass untouched.
+pub(crate) fn require_workspace_risk_ack(scopes: &[String], allowed: bool) -> Result<()> {
+    if !scopes.iter().any(|scope| scope == mcp_scope::WORKSPACE) {
+        return Ok(());
+    }
+    if !allowed {
+        bail!("the workspace scope needs --allow-workspace-risk: {WORKSPACE_RISK_BANNER}");
+    }
+    eprintln!("{WORKSPACE_RISK_BANNER}");
+    Ok(())
 }
 
 /// The lifetime for `create`: the hidden `--ttl-days N` when given, else
