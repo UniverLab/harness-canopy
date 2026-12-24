@@ -29,6 +29,9 @@ pub struct RemoteConfig {
     /// applies to the next connection.
     #[serde(default = "default_stun_fallback")]
     pub stun_fallback: String,
+    /// Connect to `/ws/host` on daemon start without a QR session. Off by default.
+    #[serde(default)]
+    pub mcp_autoconnect: bool,
 }
 
 impl Default for RemoteConfig {
@@ -40,6 +43,7 @@ impl Default for RemoteConfig {
             host_label: String::new(),
             shelf_max_file_mb: default_shelf_max_file_mb(),
             stun_fallback: default_stun_fallback(),
+            mcp_autoconnect: false,
         }
     }
 }

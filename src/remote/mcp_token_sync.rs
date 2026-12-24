@@ -11,6 +11,8 @@ use chrono::{DateTime, Utc};
 use serde_json::{json, Value};
 
 use super::mcp_tunnel::is_expired;
+use super::reaper::drain_queue;
+use super::relay::queue_device_id;
 use crate::db::remote_mcp_tokens::RemoteMcpToken;
 use crate::db::Database;
 
@@ -84,6 +86,36 @@ fn is_revoked(db: &Database, token_id: &str) -> bool {
         .ok()
         .flatten()
         .is_some_and(|token| token.revoked_at.is_some())
+}
+
+/// `daemon_state` key holding Remote MCP token ids revoked by a CLI process,
+/// waiting for the running daemon to tell the relay.
+pub const REMOTE_MCP_REVOKE_KEY: &str = "remote_mcp_revoke";
+
+/// Queue token ids for the daemon's socket loop to send as `mcp_token_revoke`
+/// on its next tick. Called by `token revoke` and `token revoke --all`.
+pub fn queue_revocations(db: &Database, ids: &[String]) {
+    for id in ids {
+        queue_device_id(db, REMOTE_MCP_REVOKE_KEY, id);
+    }
+}
+
+/// Take every queued token id, each once. The socket loop sends them before
+/// the token set, so the relay drops a revoked token ahead of the new set.
+pub fn take_pending_revocations(db: &Database) -> Vec<String> {
+    drain_queue(db, REMOTE_MCP_REVOKE_KEY, |_| {})
+}
+
+/// Put ids back after a failed send, so the next socket delivers them.
+pub fn requeue_revocations(db: &Database, ids: &[String]) {
+    queue_revocations(db, ids);
+}
+
+/// One `mcp_token_revoke` frame per id, in the order given.
+pub fn revoke_frames(ids: &[String]) -> Vec<Value> {
+    ids.iter()
+        .map(|id| json!({ "type": "mcp_token_revoke", "token_id": id }))
+        .collect()
 }
 
 fn sync_frame(tokens: &[Published]) -> Value {

@@ -1,0 +1,171 @@
+//! `canopy remote mcp token` behaviour: the `--ttl` parser, the create
+//! lifetime, the `list` rows for both origins, and `revoke --all`. Each test
+//! breaks when its branch regresses: a bad duration accepted, a lifetime
+//! ignored, an OAuth row missing from the listing, or a revoke that skips one
+//! origin or emits the wrong frames.
+
+use chrono::{DateTime, Duration, Utc};
+
+use super::mcp_token_cli::{create, format_row, parse_ttl, resolve_ttl, revoke, revoke_all};
+use super::mcp_token_sync::{requeue_revocations, revoke_frames, take_pending_revocations};
+use crate::db::remote_mcp_tokens::{hash_token, RemoteMcpToken, ORIGIN_CLI};
+use crate::db::Database;
+
+fn open_db(dir: &tempfile::TempDir) -> Database {
+    Database::new(&dir.path().join("cli.db")).expect("database")
+}
+
+/// A stored row minted by `origin`, expiring in 30 days, not revoked.
+fn row(id: &str, origin: &str, client_name: Option<&str>) -> RemoteMcpToken {
+    RemoteMcpToken {
+        token_id: id.to_string(),
+        label: format!("label-{id}"),
+        token_hash: hash_token(&format!("cnpy_42_{id}")),
+        scopes: "read".to_string(),
+        created_at: Utc::now().to_rfc3339(),
+        expires_at: Some((Utc::now() + Duration::days(30)).to_rfc3339()),
+        revoked_at: None,
+        origin: origin.to_string(),
+        client_name: client_name.map(str::to_string),
+    }
+}
+
+#[test]
+fn parse_ttl_accepts_the_documented_forms_and_bounds() {
+    assert_eq!(parse_ttl("30m").unwrap(), Duration::minutes(30));
+    assert_eq!(parse_ttl("2h").unwrap(), Duration::hours(2));
+    assert_eq!(parse_ttl("24h").unwrap(), Duration::hours(24));
+    assert_eq!(parse_ttl("30d").unwrap(), Duration::days(30));
+    assert_eq!(parse_ttl("5m").unwrap(), Duration::minutes(5));
+    assert_eq!(parse_ttl("90d").unwrap(), Duration::days(90));
+}
+
+#[test]
+fn parse_ttl_refuses_out_of_bounds_and_malformed_values() {
+    for bad in [
+        "4m",
+        "91d",
+        "0h",
+        "abc",
+        "",
+        "30",
+        "-5h",
+        "2w",
+        "h",
+        "99999999999999999999d",
+    ] {
+        assert!(parse_ttl(bad).is_err(), "{bad:?} must be refused");
+    }
+}
+
+#[test]
+fn ttl_days_is_a_day_alias_for_ttl() {
+    assert_eq!(resolve_ttl("30d", Some(1)).unwrap(), Duration::hours(24));
+    assert_eq!(resolve_ttl("2h", None).unwrap(), Duration::hours(2));
+    assert!(resolve_ttl("30d", Some(0)).is_err());
+}
+
+#[test]
+fn a_two_hour_token_expires_two_hours_after_creation() {
+    let dir = tempfile::tempdir().unwrap();
+    let db = open_db(&dir);
+    let now: DateTime<Utc> = Utc::now();
+    create(
+        &db,
+        "ci",
+        &["read".to_string()],
+        Duration::hours(2),
+        now,
+        42,
+    )
+    .unwrap();
+    let tokens = db.list_remote_mcp_tokens().unwrap();
+    assert_eq!(tokens.len(), 1);
+    let expires = DateTime::parse_from_rfc3339(tokens[0].expires_at.as_deref().unwrap())
+        .unwrap()
+        .with_timezone(&Utc);
+    assert_eq!(expires, now + Duration::hours(2));
+    assert_eq!(tokens[0].origin, ORIGIN_CLI);
+}
+
+#[test]
+fn list_rows_show_both_origins() {
+    let dir = tempfile::tempdir().unwrap();
+    let db = open_db(&dir);
+    db.insert_remote_mcp_token(&row("cli1", ORIGIN_CLI, None))
+        .unwrap();
+    db.insert_remote_mcp_token(&row("oa1", "oauth", Some("claude-desktop")))
+        .unwrap();
+    let now = Utc::now();
+    let tokens = db.list_remote_mcp_tokens().unwrap();
+    let rows: Vec<String> = tokens.iter().map(|token| format_row(token, now)).collect();
+    let cli = rows
+        .iter()
+        .find(|line| line.starts_with("cli1"))
+        .expect("cli row");
+    let oauth = rows
+        .iter()
+        .find(|line| line.starts_with("oa1"))
+        .expect("oauth row");
+    assert!(cli.contains("cli") && cli.contains("label-cli1") && cli.contains("active"));
+    assert!(
+        oauth.contains("oauth")
+            && oauth.contains("claude-desktop")
+            && oauth.contains("scopes=read")
+    );
+    assert!(oauth.contains("expires_at=") && oauth.ends_with("active"));
+}
+
+/// `token revoke` and `revoke --all` queue each id for the running daemon,
+/// which sends `mcp_token_revoke` on its next tick. A failed send requeues
+/// the ids. Breaks when the CLI stops queueing: the relay would then learn
+/// of a revoke only from the next sync, or never.
+#[test]
+fn a_revoke_queues_its_frames_for_the_daemon_and_a_failed_send_requeues_them() {
+    let dir = tempfile::tempdir().unwrap();
+    let db = open_db(&dir);
+    db.insert_remote_mcp_token(&row("cli1", ORIGIN_CLI, None))
+        .unwrap();
+    db.insert_remote_mcp_token(&row("oa1", "oauth", Some("claude-desktop")))
+        .unwrap();
+    revoke(&db, "cli1", Utc::now()).unwrap();
+    assert_eq!(take_pending_revocations(&db), vec!["cli1".to_string()]);
+    revoke_all(&db, Utc::now()).unwrap();
+    assert_eq!(take_pending_revocations(&db), vec!["oa1".to_string()]);
+    assert!(
+        take_pending_revocations(&db).is_empty(),
+        "each id is taken once"
+    );
+    requeue_revocations(&db, &["oa1".to_string()]);
+    assert_eq!(take_pending_revocations(&db), vec!["oa1".to_string()]);
+}
+
+#[test]
+fn revoke_all_revokes_both_origins_and_emits_one_revoke_per_id() {
+    let dir = tempfile::tempdir().unwrap();
+    let db = open_db(&dir);
+    db.insert_remote_mcp_token(&row("cli1", ORIGIN_CLI, None))
+        .unwrap();
+    db.insert_remote_mcp_token(&row("oa1", "oauth", Some("claude-desktop")))
+        .unwrap();
+    let ids = db
+        .revoke_all_remote_mcp_tokens(&Utc::now().to_rfc3339())
+        .unwrap();
+    assert_eq!(ids, vec!["cli1".to_string(), "oa1".to_string()]);
+    for token in db.list_remote_mcp_tokens().unwrap() {
+        assert!(
+            token.revoked_at.is_some(),
+            "{} must be revoked",
+            token.token_id
+        );
+    }
+    let frames = revoke_frames(&ids);
+    assert_eq!(frames.len(), 2);
+    assert_eq!(frames[0]["type"], "mcp_token_revoke");
+    assert_eq!(frames[0]["token_id"], "cli1");
+    assert_eq!(frames[1]["token_id"], "oa1");
+    assert!(db
+        .revoke_all_remote_mcp_tokens(&Utc::now().to_rfc3339())
+        .unwrap()
+        .is_empty());
+}

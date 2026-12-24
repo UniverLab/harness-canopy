@@ -3,8 +3,9 @@
 //!
 //! `create` mints a 256-bit secret, prints it once, and stores only its
 //! SHA-256 hash with the public `token_id`, scopes and expiry. `list` never
-//! shows a secret. `revoke` marks the row revoked; the tunnel refuses a
-//! revoked token from the next request on.
+//! shows a secret and shows both origins (`cli` and `oauth`). `revoke` marks
+//! the row revoked; the tunnel refuses a revoked token from the next request
+//! on, and the daemon's token sync tells the room on its next tick.
 
 use anyhow::{bail, Context as _, Result};
 use chrono::{DateTime, Duration, Utc};
@@ -12,9 +13,16 @@ use clap::Subcommand;
 use rand::RngExt as _;
 
 use super::mcp_scope;
-use super::mcp_token_sync::MAX_ACTIVE_TOKENS;
-use crate::db::remote_mcp_tokens::{hash_token, RemoteMcpToken};
+use super::mcp_token_sync::{queue_revocations, MAX_ACTIVE_TOKENS};
+use crate::db::remote_mcp_tokens::{hash_token, RemoteMcpToken, ORIGIN_CLI};
 use crate::db::Database;
+
+/// Shortest lifetime `--ttl` accepts: 5 minutes.
+const MIN_TTL_SECS: i64 = 5 * 60;
+/// Longest lifetime `--ttl` accepts: 90 days.
+const MAX_TTL_SECS: i64 = 90 * 24 * 60 * 60;
+/// Tokens this short or shorter get the `short-lived token` hint on create.
+const SHORT_LIVED_SECS: i64 = 24 * 60 * 60;
 
 /// `canopy remote mcp …`
 #[derive(Subcommand, Debug)]
@@ -23,6 +31,11 @@ pub enum McpAction {
     Token {
         #[command(subcommand)]
         action: TokenAction,
+    },
+    /// Keep the daemon connected to the relay for Remote MCP without a QR session.
+    Autoconnect {
+        #[command(subcommand)]
+        action: super::mcp_autoconnect::AutoconnectAction,
     },
 }
 
@@ -37,40 +50,93 @@ pub enum TokenAction {
         /// Comma-separated scopes: `read`, `orchestrate` or both.
         #[arg(long, value_delimiter = ',', required = true)]
         scopes: Vec<String>,
-        /// Days until the token expires.
-        #[arg(long, default_value_t = 30)]
-        ttl_days: i64,
+        /// How long the token lives: a number and `m`, `h` or `d`, from 5m to
+        /// 90d (`30m`, `2h`, `24h`, `30d`).
+        #[arg(long, default_value = "30d")]
+        ttl: String,
+        /// Old spelling of `--ttl N` in days. Hidden; use `--ttl`.
+        #[arg(long, hide = true, conflicts_with = "ttl")]
+        ttl_days: Option<i64>,
     },
-    /// List tokens with their status. Secrets are never shown.
+    /// List tokens with their origin and status. Secrets are never shown.
     List,
-    /// Revoke a token by its `token_id`.
+    /// Revoke a token by its `token_id`, or every active token with `--all`.
     Revoke {
         /// The public id printed by `create` and shown by `list`.
-        token_id: String,
+        #[arg(required_unless_present = "all", conflicts_with = "all")]
+        token_id: Option<String>,
+        /// Revoke every active Remote MCP token, of both origins.
+        #[arg(long)]
+        all: bool,
     },
 }
 
 /// Handle one `canopy remote mcp` subcommand.
 pub fn handle_mcp_action(action: McpAction) -> Result<()> {
-    let McpAction::Token { action } = action;
+    let action = match action {
+        McpAction::Autoconnect { action } => {
+            return super::mcp_autoconnect::handle_autoconnect(action);
+        }
+        McpAction::Token { action } => action,
+    };
     let data_dir = crate::ensure_data_dir()?;
     let db = super::cli::open_db(&data_dir)?;
     match action {
         TokenAction::Create {
             label,
             scopes,
+            ttl,
             ttl_days,
         } => {
+            let lifetime = resolve_ttl(&ttl, ttl_days)?;
             let Some(identity) = crate::remote::auth::load_identity(&data_dir) else {
                 bail!(
                     "not signed in: run `canopy remote login` first, then create the token again"
                 );
             };
-            create(&db, &label, &scopes, ttl_days, Utc::now(), identity.id)
+            create(&db, &label, &scopes, lifetime, Utc::now(), identity.id)
         }
         TokenAction::List => list(&db, Utc::now()),
-        TokenAction::Revoke { token_id } => revoke(&db, &token_id, Utc::now()),
+        TokenAction::Revoke { token_id, all } => match (token_id, all) {
+            (_, true) => revoke_all(&db, Utc::now()),
+            (Some(id), false) => revoke(&db, &id, Utc::now()),
+            (None, false) => bail!("name a token id to revoke, or pass --all"),
+        },
     }
+}
+
+/// The lifetime for `create`: the hidden `--ttl-days N` when given, else
+/// `--ttl`. Both are checked against the same 5m..=90d bounds.
+pub(crate) fn resolve_ttl(ttl: &str, ttl_days: Option<i64>) -> Result<Duration> {
+    match ttl_days {
+        Some(days) if days <= 0 => bail!("--ttl-days must be at least 1"),
+        Some(days) => parse_ttl(&format!("{days}d")),
+        None => parse_ttl(ttl),
+    }
+}
+
+/// Parse `30m`, `2h`, `24h` or `30d` into a lifetime. Accepts 5 minutes to 90
+/// days; anything else, including a zero or unitless value, is an error.
+pub(crate) fn parse_ttl(raw: &str) -> Result<Duration> {
+    let raw = raw.trim();
+    let Some(unit) = raw.chars().last() else {
+        bail!("--ttl needs a number and a unit: 30m, 2h, 24h or 30d");
+    };
+    let digits = raw.get(..raw.len() - unit.len_utf8()).unwrap_or_default();
+    let factor: i64 = match unit {
+        'm' => 60,
+        'h' => 60 * 60,
+        'd' => 24 * 60 * 60,
+        _ => bail!("--ttl unit must be m, h or d: got {raw:?}"),
+    };
+    let amount: i64 = digits
+        .parse()
+        .map_err(|_| anyhow::anyhow!("--ttl needs a whole number before the unit: got {raw:?}"))?;
+    let secs = amount.checked_mul(factor).unwrap_or(i64::MAX);
+    if !(MIN_TTL_SECS..=MAX_TTL_SECS).contains(&secs) {
+        bail!("--ttl must be between 5m and 90d: got {raw:?}");
+    }
+    Ok(Duration::seconds(secs))
 }
 
 /// Mint, store and print one token. `owner_uid` is the GitHub id of this
@@ -79,33 +145,39 @@ pub(crate) fn create(
     db: &Database,
     label: &str,
     scopes: &[String],
-    ttl_days: i64,
+    lifetime: Duration,
     now: DateTime<Utc>,
     owner_uid: u64,
 ) -> Result<()> {
     if !mcp_scope::known_scopes(scopes) {
         bail!("unknown scope: use read, orchestrate or both");
     }
-    if ttl_days <= 0 {
-        bail!("--ttl-days must be at least 1");
+    if lifetime <= Duration::zero() {
+        bail!("--ttl must be at least 5m");
     }
     if active_count(db, now)? >= MAX_ACTIVE_TOKENS {
         bail!("this host already holds {MAX_ACTIVE_TOKENS} active Remote MCP tokens; revoke one first");
     }
     let (secret, token_id) = mint(owner_uid);
+    let expires = now + lifetime;
     let token = RemoteMcpToken {
         token_id: token_id.clone(),
         label: label.to_string(),
         token_hash: hash_token(&secret),
         scopes: scopes.join(","),
         created_at: now.to_rfc3339(),
-        expires_at: Some((now + Duration::days(ttl_days)).to_rfc3339()),
+        expires_at: Some(expires.to_rfc3339()),
         revoked_at: None,
+        origin: ORIGIN_CLI.to_string(),
+        client_name: None,
     };
     db.insert_remote_mcp_token(&token)
         .context("cannot store the token")?;
     println!("token_id: {token_id}");
     println!("token: {secret}");
+    if lifetime <= Duration::seconds(SHORT_LIVED_SECS) {
+        println!("short-lived token: expires {}", expires.to_rfc3339());
+    }
     println!("This token is shown once. Store it now; it cannot be recovered.");
     eprintln!("note: the relay learns of this token while Remote is on and connected.");
     Ok(())
@@ -120,7 +192,8 @@ fn active_count(db: &Database, now: DateTime<Utc>) -> Result<usize> {
         .count())
 }
 
-/// Print every token, newest first, with its status. No secret is read.
+/// Print every token, newest first, with its origin and status. No secret is
+/// read.
 fn list(db: &Database, now: DateTime<Utc>) -> Result<()> {
     let tokens = db.list_remote_mcp_tokens()?;
     if tokens.is_empty() {
@@ -134,23 +207,42 @@ fn list(db: &Database, now: DateTime<Utc>) -> Result<()> {
 }
 
 /// Mark one token revoked. Refuses an unknown or already revoked id.
-fn revoke(db: &Database, token_id: &str, now: DateTime<Utc>) -> Result<()> {
+pub(crate) fn revoke(db: &Database, token_id: &str, now: DateTime<Utc>) -> Result<()> {
     if !db.revoke_remote_mcp_token(token_id, &now.to_rfc3339())? {
         bail!("no active Remote MCP token with id {token_id}");
     }
+    queue_revocations(db, &[token_id.to_string()]);
     println!("revoked {token_id}");
-    eprintln!("note: this host refuses the token now; the relay learns of the revocation while Remote is on and connected.");
+    eprintln!("note: this host refuses the token now; the relay learns of the revocation within a second while Remote is on and connected.");
     Ok(())
 }
 
-/// One `list` line: id, status, scopes, label. Holds no secret by construction.
+/// Revoke every active token of both origins, then say how many went.
+pub(crate) fn revoke_all(db: &Database, now: DateTime<Utc>) -> Result<()> {
+    let ids = db.revoke_all_remote_mcp_tokens(&now.to_rfc3339())?;
+    if ids.is_empty() {
+        println!("no active Remote MCP tokens to revoke");
+        return Ok(());
+    }
+    queue_revocations(db, &ids);
+    println!("revoked {} token(s): {}", ids.len(), ids.join(" "));
+    eprintln!("note: this host refuses these tokens now; the relay learns of each revocation within a second while Remote is on and connected.");
+    Ok(())
+}
+
+/// One `list` line: id, origin, label or OAuth client, scopes, expiry and
+/// status. Holds no secret by construction.
 pub(crate) fn format_row(token: &RemoteMcpToken, now: DateTime<Utc>) -> String {
+    let who = token.client_name.as_deref().unwrap_or(&token.label);
+    let expires = token.expires_at.as_deref().unwrap_or("never");
     format!(
-        "{}  {:<8}  scopes={}  label={}",
+        "{}  {:<6}  {}  scopes={}  expires_at={}  {}",
         token.token_id,
-        status_of(token, now),
+        token.origin,
+        who,
         token.scopes,
-        token.label
+        expires,
+        status_of(token, now)
     )
 }
 

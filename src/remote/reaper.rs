@@ -239,7 +239,7 @@ fn close_removed_devices(
 
 /// Close every id queued under `key`, returning the drained ids. Ids that
 /// land while closing stay queued for the next tick.
-fn drain_queue(db: &Database, key: &str, mut close: impl FnMut(&str)) -> Vec<String> {
+pub(super) fn drain_queue(db: &Database, key: &str, mut close: impl FnMut(&str)) -> Vec<String> {
     let Ok(Some(value)) = db.get_state(key) else {
         return Vec::new();
     };

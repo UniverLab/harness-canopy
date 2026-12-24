@@ -745,6 +745,15 @@ pub static REGISTRY: &[SettingDef] = &[
         wizard: false,
     },
     SettingDef {
+        key: "remote.mcp_autoconnect",
+        kind: Kind::Bool,
+        default: DefaultValue::Literal("false"),
+        description: "Keep the daemon connected to the Remote relay for Remote MCP without a QR session, with backoff on failure. Off by default.",
+        group: Group::General,
+        apply: Apply::NextRun,
+        wizard: false,
+    },
+    SettingDef {
         key: "daemon.cpu_quota_percent",
         kind: Kind::Int { min: 0, max: 25600 },
         default: DefaultValue::Computed(crate::domain::daemon_config::default_quota_percent),
@@ -780,7 +789,7 @@ mod tests {
 
     #[test]
     fn registry_has_one_entry_per_setting_and_they_are_unique() {
-        assert_eq!(REGISTRY.len(), 80);
+        assert_eq!(REGISTRY.len(), 81);
         for def in REGISTRY {
             assert_eq!(find(def.key).map(|d| d.key), Some(def.key));
         }

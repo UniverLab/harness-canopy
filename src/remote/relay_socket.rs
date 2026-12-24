@@ -15,7 +15,9 @@ use futures::SinkExt as _;
 use serde_json::{json, Value};
 use tokio_tungstenite::tungstenite::Message;
 
-use super::mcp_token_sync::TokenSync;
+use super::mcp_token_sync::{
+    requeue_revocations, revoke_frames, take_pending_revocations, TokenSync,
+};
 use super::relay::{RelayRuntime, SignalTx, WsStream};
 use super::removal_notice;
 use crate::db::Database;
@@ -30,8 +32,9 @@ pub const RELAY_IDLE_TIMEOUT: Duration = Duration::from_secs(45);
 /// declared dead, and a dead one is noticed inside a minute.
 pub const RELAY_PING_INTERVAL: Duration = Duration::from_secs(20);
 
-/// Serve one connected socket until it closes, fails, or `remote.enabled`
-/// is switched off (`canopy remote off` takes effect on the next tick).
+/// Serve one connected socket until it closes, fails, or neither
+/// `remote.enabled` nor `remote.mcp_autoconnect` is on (`canopy remote off`
+/// takes effect on the next tick).
 pub async fn serve_socket(
     socket: WsStream,
     runtime: Arc<RelayRuntime>,
@@ -104,10 +107,13 @@ pub async fn serve_socket_with_idle_timeout(
                 if !send_removal_notices(&mut socket, &runtime.db).await? {
                     return Ok(());
                 }
+                if !send_revocations(&mut socket, &runtime.db).await? {
+                    return Ok(());
+                }
                 if !send_token_frames(&mut socket, &mut token_sync, &runtime.db, false).await? {
                     return Ok(());
                 }
-                if !remote_enabled(&data_dir) {
+                if !relay_wanted(&data_dir) {
                     return Ok(());
                 }
                 if last_inbound.elapsed() > idle_timeout {
@@ -145,9 +151,11 @@ async fn publish_on_join(
     send_token_frames(socket, token_sync, &runtime.db, true).await
 }
 
-/// Re-read `[remote] enabled` from the config file.
-fn remote_enabled(data_dir: &Path) -> bool {
-    CanopyConfig::load(data_dir).remote.enabled
+/// Re-read the config: the socket stays up while `[remote] enabled` is on, or
+/// while `mcp_autoconnect` keeps it dialed for Remote MCP without a QR session.
+fn relay_wanted(data_dir: &Path) -> bool {
+    let remote = CanopyConfig::load(data_dir).remote;
+    remote.enabled || remote.mcp_autoconnect
 }
 
 /// Handle one frame. `Ok(false)` means the socket should close.
@@ -238,6 +246,20 @@ const ROOM: &str = "room";
 /// Whether a `mcp_req` from `from` may reach the tunnel: only the relay's own.
 pub(crate) fn mcp_req_admitted(from: &str) -> bool {
     from == RELAY_SENDER
+}
+
+/// Send the `mcp_token_revoke` frames queued by `token revoke`, once each. A
+/// failed send puts the ids back so the next socket delivers them.
+async fn send_revocations(socket: &mut WsStream, db: &Database) -> Result<bool> {
+    let ids = take_pending_revocations(db);
+    for frame in revoke_frames(&ids) {
+        let sent = send_body(socket, ROOM, &frame).await;
+        if !matches!(sent, Ok(true)) {
+            requeue_revocations(db, &ids);
+            return sent;
+        }
+    }
+    Ok(true)
 }
 
 /// Send the token frames due now to the room; `false` when the socket is gone.

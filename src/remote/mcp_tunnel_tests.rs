@@ -18,7 +18,7 @@ use super::mcp_tunnel::{
 };
 use super::relay_socket::mcp_req_admitted;
 use crate::daemon::db_runtime::tests::{real_mcp_router, serve};
-use crate::db::remote_mcp_tokens::{hash_token, RemoteMcpToken};
+use crate::db::remote_mcp_tokens::{hash_token, RemoteMcpToken, ORIGIN_CLI};
 use crate::db::Database;
 use crate::sessions::ws::SessionsState;
 use std::sync::Arc;
@@ -41,6 +41,8 @@ fn token(token_id: &str, granted: &str, expires_at: Option<String>) -> RemoteMcp
         created_at: Utc::now().to_rfc3339(),
         expires_at,
         revoked_at: None,
+        origin: ORIGIN_CLI.to_string(),
+        client_name: None,
     }
 }
 
@@ -156,7 +158,15 @@ fn create_stores_only_the_hash_and_the_listing_omits_the_secret() {
     let dir = tempfile::tempdir().expect("tempdir");
     let db = open_db(&dir);
     let now = Utc::now();
-    create(&db, "laptop", &scopes(&["read"]), 30, now, 42).expect("create");
+    create(
+        &db,
+        "laptop",
+        &scopes(&["read"]),
+        Duration::days(30),
+        now,
+        42,
+    )
+    .expect("create");
     let rows = db.list_remote_mcp_tokens().expect("list");
     assert_eq!(rows.len(), 1);
     let row = &rows[0];
@@ -178,8 +188,8 @@ fn create_refuses_unknown_scopes_and_a_non_positive_ttl() {
     let dir = tempfile::tempdir().expect("tempdir");
     let db = open_db(&dir);
     let now = Utc::now();
-    assert!(create(&db, "x", &scopes(&["admin"]), 30, now, 42).is_err());
-    assert!(create(&db, "x", &scopes(&["read"]), 0, now, 42).is_err());
+    assert!(create(&db, "x", &scopes(&["admin"]), Duration::days(30), now, 42).is_err());
+    assert!(create(&db, "x", &scopes(&["read"]), Duration::zero(), now, 42).is_err());
     assert!(db.list_remote_mcp_tokens().expect("list").is_empty());
 }
 
@@ -360,9 +370,9 @@ fn create_refuses_the_101st_active_token_and_a_revoke_frees_a_slot() {
         row.expires_at = Some((now + Duration::days(1)).to_rfc3339());
         db.insert_remote_mcp_token(&row).unwrap();
     }
-    assert!(create(&db, "x", &scopes(&[READ]), 30, now, 42).is_err());
+    assert!(create(&db, "x", &scopes(&[READ]), Duration::days(30), now, 42).is_err());
     db.revoke_remote_mcp_token("t0", &now.to_rfc3339()).unwrap();
-    create(&db, "x", &scopes(&[READ]), 30, now, 42).expect("a slot is free");
+    create(&db, "x", &scopes(&[READ]), Duration::days(30), now, 42).expect("a slot is free");
 }
 
 #[tokio::test]

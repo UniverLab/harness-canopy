@@ -1158,6 +1158,7 @@ mod tests {
                 host_label: "home-server".to_string(),
                 shelf_max_file_mb: 20,
                 stun_fallback: "stun:custom.example:3478".to_string(),
+                mcp_autoconnect: false,
             },
             ..CanopyConfig::default()
         };

@@ -787,6 +787,8 @@ impl Database {
     pub(in crate::db) fn migrate_remote_mcp_tokens(conn: &Connection) -> Result<()> {
         conn.execute_batch(super::remote_mcp_tokens::REMOTE_MCP_TOKENS_SCHEMA)
             .map_err(|e| anyhow::anyhow!("Migration failed: {e}"))?;
+        super::remote_mcp_tokens::add_origin_columns(conn)
+            .map_err(|e| anyhow::anyhow!("Migration failed: {e}"))?;
         Ok(())
     }
 }

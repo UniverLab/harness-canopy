@@ -7,7 +7,7 @@ use chrono::{DateTime, Duration, Utc};
 use serde_json::Value;
 
 use super::mcp_token_sync::TokenSync;
-use crate::db::remote_mcp_tokens::{hash_token, RemoteMcpToken};
+use crate::db::remote_mcp_tokens::{hash_token, RemoteMcpToken, ORIGIN_CLI};
 use crate::db::Database;
 
 fn open_db(dir: &tempfile::TempDir) -> Database {
@@ -24,6 +24,8 @@ fn row(id: &str, expires_at: Option<DateTime<Utc>>) -> RemoteMcpToken {
         created_at: Utc::now().to_rfc3339(),
         expires_at: expires_at.map(|at| at.to_rfc3339()),
         revoked_at: None,
+        origin: ORIGIN_CLI.to_string(),
+        client_name: None,
     }
 }
 
