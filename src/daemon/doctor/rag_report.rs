@@ -55,8 +55,9 @@ pub(super) fn report_embeddings(
 ) {
     match diagnose_embeddings_config(&config.embeddings_model) {
         EmbeddingsConfigDiagnosis::NotConfigured => {
-            println!(" \x1b[31m✗\x1b[0m Embeddings model not configured (run 'canopy setup')");
-            issues.push("Configure embeddings model via 'canopy setup'".to_string());
+            // FR1: RAG is an optional feature. Without a model it is off —
+            // one neutral line, no error mark, no suggestion.
+            println!(" \x1b[90m–\x1b[0m RAG is off");
         }
         EmbeddingsConfigDiagnosis::ProviderUnavailable { provider_name } => {
             println!(

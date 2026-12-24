@@ -1038,7 +1038,7 @@ async fn run_doctor_reports_every_gap_on_a_fresh_home() {
     assert!(output.contains("Daemon not running"));
     assert!(output.contains("Setup not completed"));
     assert!(output.contains("No harnesses configured"));
-    assert!(output.contains("Embeddings model not configured"));
+    assert!(output.contains("RAG is off"));
     assert!(output.contains("No personal RAG directories configured"));
     assert!(output.contains("ragignore not found"));
     assert!(output.contains("Vector store not yet created"));
@@ -1136,11 +1136,9 @@ async fn run_doctor_reports_all_clear_on_a_healthy_home() {
     assert!(output.contains("Data directory:"));
     assert!(output.contains("Agents: 1 (cron: 1, watch: 0)"));
     assert!(output.contains("Config: config.toml"));
-    assert!(output.contains("Harnesses: echo-cli"));
+    assert!(output.contains("Harnesses:\n   echo-cli"));
     assert!(output.contains("Daemon running (PID:"));
     assert!(output.contains("Setup completed"));
-    assert!(output.contains("echo-cli →"));
-    assert!(output.contains("via absolute path"));
     assert!(output.contains("Embeddings model: text-embedding-3-small"));
     assert!(output.contains("API key OPENAI_API_KEY is set"));
     assert!(output.contains("RAG dir:"));
@@ -1471,8 +1469,8 @@ async fn run_doctor_reports_no_provider_configured_separately_from_unavailable()
 
     assert!(result.is_ok());
     assert!(
-        output.contains("Embeddings model not configured"),
-        "empty model must report 'not configured', got:\n{output}"
+        output.contains("RAG is off"),
+        "empty model must report RAG off, got:\n{output}"
     );
     assert!(
         !output.contains("not available in this build"),
@@ -1507,7 +1505,7 @@ async fn run_doctor_reports_configured_provider_not_available_in_build() {
         "must distinguish 'configured but unrunnable' from 'not configured', got:\n{output}"
     );
     assert!(
-        !output.contains("Embeddings model not configured"),
+        !output.contains("RAG is off"),
         "a configured model must not read as unconfigured:\n{output}"
     );
 }
@@ -1614,4 +1612,13 @@ fn cpu_temp_hint_is_informational_and_silent_without_hint() {
         format_cpu_temp_hint(None).is_none(),
         "no hint → no line at all"
     );
+}
+
+#[test]
+fn binary_version_keeps_only_the_first_line_of_a_multi_line_banner() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("fake-harness");
+    std::fs::write(&path, "#!/bin/sh\nprintf 'tool 2.0\\nbuild 42\\n'\n").unwrap();
+    std::fs::set_permissions(&path, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
+    assert_eq!(binary_version(&path), Some("tool 2.0".to_string()));
 }

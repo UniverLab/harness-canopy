@@ -3,7 +3,7 @@ use crate::setup_module::daemon_service::{
     install_service_if_needed, start_daemon_if_needed, stop_daemon,
 };
 use crate::setup_module::models::{
-    is_platform_available, load_mcp_fs_root, save_mcp_fs_root, Platform,
+    available_platforms, load_mcp_fs_root, save_mcp_fs_root, Platform,
 };
 use crate::setup_module::registry_fetch::{fetch_registry, print_banner};
 use crate::setup_module::sync_and_skills::{
@@ -82,11 +82,7 @@ pub fn run_setup(force_skills: bool) -> Result<SetupOutcome> {
     // ── Step 1: Fetch registry ──────────────────────────────────
     let registry = fetch_registry_step()?;
 
-    let detected: Vec<&Platform> = registry
-        .platforms
-        .iter()
-        .filter(|p| is_platform_available(p))
-        .collect();
+    let detected: Vec<&Platform> = available_platforms(&registry.platforms);
     record_registry_detection(&mut wiz, &detected);
 
     let is_tty = io::stdin().is_terminal() && io::stdout().is_terminal();
@@ -1331,7 +1327,7 @@ mod tests {
         // Registry still knows about "ghost" (it's in platforms_with_cli),
         // but its binary can never resolve to an executable file, so
         // `cli_registry.available_clis` does not include it
-        // (CliRegistry::detect_available filters on is_installed()).
+        // (CliRegistry::detect_available filters on installed_names()).
         let ghost_registry_entry = cb58_cli("ghost", "canopy-test-fixture-cli-missing-xyz");
         let cli_registry = crate::domain::cli_config::CliRegistry {
             version: 2,

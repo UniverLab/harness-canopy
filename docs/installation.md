@@ -497,9 +497,11 @@ previous backup. It runs only while the daemon is idle (no graph running, no TUI
 attached). Sessions whose process is already gone are reconciled shut first —
 at daemon startup and before each check — so stale rows never block it. A
 busy daemon defers it, and after 72 hours of deferral it runs
-anyway. `canopy doctor` reports the routine's last outcome, the backup and
-its age, and how many times it has been deferred, and warns when it has never
-completed. The same routine also prunes storage growth: graph run payloads
+anyway. `canopy doctor` reports the routine's last outcome and the backup and
+its age. When the routine has not passed for more than 48 hours, doctor warns
+with the time since the last pass and why the last attempt was deferred; the
+number of deferrals is shown only in that case. A routine that has never
+completed is measured from its first deferral. The same routine also prunes storage growth: graph run payloads
 older than `retention.graph_runs_days` (default 60) are stripped to metadata,
 then deleted past twice that age — runs of graphs that are running, pausing
 or paused, and of specs still running, pending or interrupted, are never

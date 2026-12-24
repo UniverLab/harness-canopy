@@ -371,6 +371,36 @@ fn clear_script() -> String {
     )
 }
 
+/// Whether this process can deliver a desktop notification (FR5): the
+/// program the platform's sender starts (`notify-send`, `powershell.exe`,
+/// `osascript`) must be on `PATH`. `Err` names the missing program.
+pub fn sender_available() -> Result<(), String> {
+    sender_available_for(
+        crate::domain::cli_strategy::daemon_path().as_deref(),
+        &std::env::var("PATH").unwrap_or_default(),
+    )
+}
+
+/// FR5 over the daemon's PATH: the daemon is the process that sends, so its
+/// captured PATH decides. Doctor's own PATH is used only when the daemon's is
+/// unknown (no systemd unit declares one).
+fn sender_available_for(daemon_path: Option<&str>, own_path: &str) -> Result<(), String> {
+    let program = sender_program(detect_platform());
+    let path = daemon_path.unwrap_or(own_path);
+    crate::domain::cli_strategy::resolve_binary_in(program, path)
+        .map(|_| ())
+        .map_err(|_| format!("{program} is not on PATH"))
+}
+
+/// The program the platform's sender starts.
+fn sender_program(platform: Platform) -> &'static str {
+    match platform {
+        Platform::Wsl => "powershell.exe",
+        Platform::MacOs => "osascript",
+        Platform::Linux => "notify-send",
+    }
+}
+
 /// Whether desktop notifications are enabled (`notifications.enabled`).
 pub(crate) fn notifications_enabled() -> bool {
     notifications_enabled_in(&crate::domain::prompts::canopy_dir())
@@ -522,5 +552,47 @@ mod tests {
         assert!(first_time(cause.clone()));
         assert!(!first_time(cause));
         assert!(first_time("test-program: PermissionDenied".to_string()));
+    }
+
+    #[cfg(unix)]
+    fn fake_sender_dir(program: &str) -> tempfile::TempDir {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = tempfile::TempDir::new().unwrap();
+        let file = dir.path().join(program);
+        std::fs::write(&file, "#!/bin/sh\n").unwrap();
+        std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o755)).unwrap();
+        dir
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn sender_in_daemon_path_only_counts_as_available() {
+        let program = sender_program(detect_platform());
+        let daemon = fake_sender_dir(program);
+        let doctor = tempfile::TempDir::new().unwrap();
+        let daemon_str = daemon.path().display().to_string();
+        let doctor_str = doctor.path().display().to_string();
+        assert!(sender_available_for(Some(&daemon_str), &doctor_str).is_ok());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn sender_only_in_doctor_path_does_not_count_when_daemon_path_is_known() {
+        let program = sender_program(detect_platform());
+        let doctor = fake_sender_dir(program);
+        let daemon = tempfile::TempDir::new().unwrap();
+        let daemon_str = daemon.path().display().to_string();
+        let doctor_str = doctor.path().display().to_string();
+        let err = sender_available_for(Some(&daemon_str), &doctor_str).unwrap_err();
+        assert!(err.contains(program), "{err}");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn doctor_path_is_used_only_when_daemon_path_is_unknown() {
+        let program = sender_program(detect_platform());
+        let doctor = fake_sender_dir(program);
+        let doctor_str = doctor.path().display().to_string();
+        assert!(sender_available_for(None, &doctor_str).is_ok());
     }
 }

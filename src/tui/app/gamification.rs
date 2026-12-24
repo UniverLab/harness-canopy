@@ -374,7 +374,14 @@ impl App {
 
 fn registered_harness_names(config: &CanopyConfig) -> Vec<String> {
     if !config.clis.is_empty() {
-        return config.clis.iter().map(|c| c.name.clone()).collect();
+        // FR2: a configured harness whose command is another harness's does not count.
+        let installed = crate::domain::cli_strategy::ownership::installed_names(&config.clis);
+        return config
+            .clis
+            .iter()
+            .filter(|c| installed.contains(&c.name))
+            .map(|c| c.name.clone())
+            .collect();
     }
     crate::domain::models::Cli::detect_available()
         .iter()

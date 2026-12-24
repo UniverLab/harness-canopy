@@ -1,4 +1,4 @@
-use crate::setup_module::models::{is_platform_available, Platform};
+use crate::setup_module::models::{available_platforms, Platform};
 use crate::setup_module::platform_adapter::run_install_our_servers;
 use crate::setup_module::registry_fetch::fetch_registry;
 use crate::setup_module::PlatformWithCli;
@@ -113,11 +113,7 @@ pub fn run_setup_silent() -> Result<()> {
 
     let (registry, _) = fetch_registry()?;
 
-    let detected: Vec<&Platform> = registry
-        .platforms
-        .iter()
-        .filter(|p| is_platform_available(p))
-        .collect();
+    let detected: Vec<&Platform> = available_platforms(&registry.platforms);
 
     run_install_our_servers(&home, &detected, &registry.canonical_servers)?;
 

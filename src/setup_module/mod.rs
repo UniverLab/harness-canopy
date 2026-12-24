@@ -23,7 +23,7 @@ pub mod wizard;
 pub use config_manip::strip_jsonc_comments;
 pub use daemon_service::needs_setup;
 pub use harness_list::run_list_harnesses;
-pub use models::{is_platform_available, Platform, PlatformWithCli};
+pub use models::{available_platforms, Platform, PlatformWithCli};
 pub use platform_adapter::adapt_config;
 pub use public_api::{
     remove_json_key_pub, remove_toml_server_pub, upsert_json_key_pub, upsert_toml_array_pub,

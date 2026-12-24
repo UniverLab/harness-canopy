@@ -265,12 +265,20 @@ impl NewAgentDialog {
     fn configured_cli_pairs() -> Option<Vec<(Cli, Option<crate::domain::cli_config::CliConfig>)>> {
         let home = dirs::home_dir()?;
         let config = crate::domain::canopy_config::CanopyConfig::load(&home.join(".canopy"));
-        if config.clis.is_empty() {
+        Self::pairs_from_clis(&config.clis)
+    }
+
+    fn pairs_from_clis(
+        clis: &[crate::domain::cli_config::CliConfig],
+    ) -> Option<Vec<(Cli, Option<crate::domain::cli_config::CliConfig>)>> {
+        if clis.is_empty() {
             return None;
         }
-        let pairs: Vec<_> = config
-            .clis
+        // FR2: only harnesses whose command is their own are offered.
+        let installed = crate::domain::cli_strategy::ownership::installed_names(clis);
+        let pairs: Vec<_> = clis
             .iter()
+            .filter(|c| installed.contains(&c.name))
             .filter_map(|c| {
                 Cli::resolve(Some(&c.name))
                     .ok()

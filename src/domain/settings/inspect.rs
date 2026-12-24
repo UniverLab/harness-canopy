@@ -523,7 +523,9 @@ fn unknown_leaves(doc: Option<&DocumentMut>) -> Vec<(String, String)> {
     };
     let mut found = Vec::new();
     for (key, item) in doc.as_table().iter() {
-        if key == "clis" || key == "configured_at" {
+        // FR8: `projects_root` was written by earlier versions; it is retired
+        // and must not read as an unknown key.
+        if key == "clis" || key == "configured_at" || key == "projects_root" {
             continue;
         }
         walk_leaves(item, key, &mut found);
@@ -599,20 +601,33 @@ mod tests {
     #[test]
     fn hand_edit_unknown_key_reported_and_kept() {
         let dir = TempDir::new().unwrap();
-        let original = "projects_root = \"/x\"\ntheme = \"classic\"\n";
+        let original = "theme = \"classic\"\nmade_up_key = 1\n";
         std::fs::write(dir.path().join("config.toml"), original).unwrap();
 
         let rows = list(dir.path(), None);
         let row = rows
             .iter()
-            .find(|row| row.key == "projects_root")
-            .expect("projects_root is reported");
+            .find(|row| row.key == "made_up_key")
+            .expect("made_up_key is reported");
         assert_eq!(row.status, Status::Unknown);
 
         let value: Value = "\"modern\"".parse().unwrap();
         writer::write_keys(dir.path(), &[("theme", Some(value))]).unwrap();
         let after = std::fs::read_to_string(dir.path().join("config.toml")).unwrap();
-        assert!(after.contains("projects_root = \"/x\""));
+        assert!(after.contains("made_up_key = 1"));
+    }
+
+    #[test]
+    fn retired_projects_root_key_is_not_an_unknown_key() {
+        let dir = TempDir::new().unwrap();
+        let original = "projects_root = \"/x\"\ntheme = \"classic\"\n";
+        std::fs::write(dir.path().join("config.toml"), original).unwrap();
+
+        let rows = list(dir.path(), None);
+        assert!(
+            rows.iter().all(|row| row.key != "projects_root"),
+            "retired key must not be reported as unknown"
+        );
     }
 
     /// The spec review timeout is a `spec_review.*` setting like the rest:
