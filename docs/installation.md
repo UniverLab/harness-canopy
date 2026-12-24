@@ -122,10 +122,11 @@ in the F1 hub (Settings) or with `canopy config set announcements_enabled false`
 It then writes `~/.canopy/config.toml` (re-running `canopy setup` starts each
 prompt from the values already saved there). At the end of an
 interactive run, the final summary states the harnesses that are
-ready, the ones that still need a sign-in (with the login commands),
-where the configuration was saved, and the next step: install a graph
-with `canopy graph install <slug>`, then open it with `canopy`.
-Every line wraps to the terminal width.
+ready, the ones that still need a sign-in (with the sign-in commands),
+the ones Canopy cannot verify (listed apart, never as not ready), where
+the configuration was saved, and the next step: install a graph with
+`canopy graph install <slug>`, then open it with `canopy`. Empty groups are
+left out. Every line wraps to the terminal width.
 After that it asks `Open canopy now? [Y/n]` to launch the TUI
 directly (answering no or pressing `Esc` prints `Run 'canopy' to open
 the TUI.` and exits `0`). The wizard runs as a full-screen interface
@@ -140,11 +141,20 @@ opens a directory browser to change the root it exposes (saved as
 `mcp_filesystem_root`). For installed harnesses with a vendor
 login command, `l` opens the login flow in a PTY (Esc cancels) and `r`
 retries a failed check. After the harnesses are configured, a sign-in
-step shows each chosen harness as `signed in`, `not signed in`, or
-`unknown` and offers to sign in to each one from there (Esc skips the
-rest); without a terminal it prints the statuses and the
+step shows one list of the chosen harnesses, each as `signed in`,
+`not signed in` or `cannot be checked`. Nothing is preselected: pick any
+number of harnesses with `Space` and start with `Enter`, or press `Enter`
+with none picked, or `Esc`, to move on. Harnesses already signed in and
+harnesses with no login command are listed but cannot be picked. A login
+command that is still waiting for registry approval is shown once, with
+the picked harnesses together, and asks for one approval: approving applies
+only those login commands and starts the sign-ins; declining starts none
+of them. The picked sign-ins then run one after another; each names its
+harness, shows the vendor's output and link, and ends with its state.
+Cancelling one moves on to the next. Without a terminal it prints the
+same states and summary and asks nothing; use the
 `canopy setup --login <name>` and `canopy setup --check-logins`
-commands to use later instead of asking anything. On an install that still holds the
+commands to sign in later. On an install that still holds the
 previous STUN fallback, setup prints `STUN fallback is set to the
 previous default (stun.l.google.com); change it with canopy config set
 remote.stun_fallback`. Its flags are `--local-registry` (use a

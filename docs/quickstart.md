@@ -40,7 +40,8 @@ install one (press `i` on its row in the harness picker, or run `canopy
 setup --install <platform>`), make sure it is on your `PATH`, and re-run
 `canopy setup`. You can also sign in to an installed harness by pressing
 `l` on its row (or running `canopy setup --login <platform>`), and check
-login status with `canopy setup --check-logins`. See
+login status with `canopy setup --check-logins`. The sign-in step at the end
+of setup lists your harnesses once and lets you pick which ones to sign in to. See
 [Installation](installation.md#installing-a-harness-from-setup).
 
 ## 3. Launch the TUI

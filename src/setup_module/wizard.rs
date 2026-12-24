@@ -25,6 +25,7 @@ pub(crate) mod harnesses;
 mod merge_cli;
 mod platform_view;
 mod rag;
+mod signin_list;
 mod signin_step;
 mod state;
 #[cfg(test)]
@@ -40,6 +41,7 @@ use rag::{
     disabled_rag, local_embeddings_model_choices, local_model_label, rag_browser_starting_dir,
 };
 use rag::{rag_keep_current_configuration, resolve_kept_rag_configuration, run_rag_setup};
+pub(crate) use signin_step::print_silent_signin_summary;
 use signin_step::SigninOutcome;
 
 /// Human label for a registry platform in wizard output: the product
@@ -294,7 +296,7 @@ fn record_registry_detection(wiz: &mut WizardState, detected: &[&Platform]) {
         .map(format_platform_label)
         .collect();
     wiz.add(format!(
-        "\x1b[32m✓\x1b[0m Fetched registry — {} detected: {}",
+        "\x1b[32m✓\x1b[0m Registry: {} detected: {}",
         detected.len(),
         if detected_names.is_empty() {
             "(none)".to_string()
@@ -579,8 +581,9 @@ fn record_config_and_summary(
     print!(
         "{}",
         summary::build_summary(
-            &signin.ready,
-            &signin.pending,
+            &signin.signed_in,
+            &signin.needs_sign_in,
+            &signin.cannot_check,
             canopy_dir,
             crate::setup_module::mcp_overview::term_width(),
         )

@@ -50,12 +50,15 @@ pub(crate) enum LoginStatus {
 }
 
 /// Short status word for the setup sign-in step: signed in, not signed in,
-/// or unknown (covers not-verifiable, no-command and unchecked harnesses).
+/// or cannot be checked (covers not-verifiable, no-command and unchecked
+/// harnesses).
 pub(crate) fn signin_word(status: LoginStatus) -> &'static str {
     match status {
         LoginStatus::Authenticated => "signed in",
         LoginStatus::NotAuthenticated => "not signed in",
-        LoginStatus::NotVerifiable | LoginStatus::NoCommand | LoginStatus::Unknown => "unknown",
+        LoginStatus::NotVerifiable | LoginStatus::NoCommand | LoginStatus::Unknown => {
+            "cannot be checked"
+        }
     }
 }
 
@@ -632,9 +635,9 @@ mod tests {
     fn signin_word_maps_every_status() {
         assert_eq!(signin_word(LoginStatus::Authenticated), "signed in");
         assert_eq!(signin_word(LoginStatus::NotAuthenticated), "not signed in");
-        assert_eq!(signin_word(LoginStatus::Unknown), "unknown");
-        assert_eq!(signin_word(LoginStatus::NotVerifiable), "unknown");
-        assert_eq!(signin_word(LoginStatus::NoCommand), "unknown");
+        assert_eq!(signin_word(LoginStatus::Unknown), "cannot be checked");
+        assert_eq!(signin_word(LoginStatus::NotVerifiable), "cannot be checked");
+        assert_eq!(signin_word(LoginStatus::NoCommand), "cannot be checked");
     }
 
     #[cfg(unix)]

@@ -139,6 +139,7 @@ pub fn run_setup_silent() -> Result<()> {
     config.clis = cli_registry.available_clis;
     write_silent_config(&canopy_dir, &config)?;
 
+    crate::setup_module::wizard::print_silent_signin_summary(&detected, &canopy_dir);
     Ok(())
 }
 
