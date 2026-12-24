@@ -7,6 +7,7 @@ use tokio_util::sync::CancellationToken;
 use crate::application::notification_service::NotificationService;
 use crate::application::ports::StateRepository;
 use crate::db::Database;
+use crate::domain::announcement_inbox::{self as inbox, Announcement};
 
 const FEED_URL: &str = "https://announcements.univerlab.org/?limit=10";
 const POLL_INTERVAL: Duration = Duration::from_secs(3600);
@@ -36,7 +37,7 @@ struct FeedEntry {
 }
 
 pub(crate) struct AnnouncementsClient {
-    db: Arc<Database>,
+    store: Arc<dyn StateRepository + Send + Sync>,
     notification_service: Arc<dyn NotificationService>,
     http: reqwest::Client,
     feed_url: String,
@@ -52,7 +53,7 @@ impl AnnouncementsClient {
             .build()
             .unwrap_or_else(|_| reqwest::Client::new());
         Self {
-            db,
+            store: db,
             notification_service,
             http,
             feed_url: FEED_URL.to_string(),
@@ -62,6 +63,12 @@ impl AnnouncementsClient {
     #[cfg(test)]
     fn with_feed_url(mut self, url: &str) -> Self {
         self.feed_url = url.to_string();
+        self
+    }
+
+    #[cfg(test)]
+    fn with_store(mut self, store: Arc<dyn StateRepository + Send + Sync>) -> Self {
+        self.store = store;
         self
     }
 
@@ -115,8 +122,9 @@ impl AnnouncementsClient {
             return;
         }
 
-        // The feed arrives newest first; notify oldest first.
+        // The feed arrives newest first; keep oldest first.
         let mut seen = self.load_seen_ids();
+        let mut fresh = Vec::new();
         for entry in entries.iter().rev() {
             let (Some(id), Some(title)) = (entry.id.as_deref(), entry.title.as_deref()) else {
                 continue;
@@ -124,11 +132,32 @@ impl AnnouncementsClient {
             if seen.iter().any(|s| s == id) {
                 continue;
             }
-            self.notification_service
-                .notify_announcement(title, entry.body.as_deref().unwrap_or_default());
             seen.push(id.to_string());
+            let body = entry.body.as_deref().unwrap_or_default();
+            fresh.push(Announcement::sanitized(id, title, body));
+        }
+        if fresh.is_empty() {
+            return;
+        }
+
+        // The pending list is the record that the person will see the
+        // announcement, so it is saved first: a failed save leaves the ids
+        // unseen and the next poll tries again.
+        let mut pending = inbox::load(self.store.as_ref());
+        inbox::append_new(&mut pending, fresh.iter().cloned());
+        if let Err(reason) = inbox::save(self.store.as_ref(), &pending) {
+            tracing::warn!(
+                "Announcements could not be queued ({reason}); will retry at the next read"
+            );
+            return;
         }
         self.save_seen_ids(&seen);
+
+        // A desktop notification is best effort and never changes what is seen.
+        for announcement in &fresh {
+            self.notification_service
+                .notify_announcement(&announcement.title, &announcement.body);
+        }
     }
 
     async fn fetch_feed(&self) -> Result<Feed, String> {
@@ -149,7 +178,7 @@ impl AnnouncementsClient {
     }
 
     fn never_polled_successfully(&self) -> bool {
-        self.db
+        self.store
             .get_state(SEEN_IDS_STATE_KEY)
             .ok()
             .flatten()
@@ -175,7 +204,7 @@ impl AnnouncementsClient {
     /// the front. Order matters so pruning can drop the oldest and keep the
     /// most recent — a `HashSet` round-trip would lose it and prune at random.
     fn load_seen_ids(&self) -> Vec<String> {
-        self.db
+        self.store
             .get_state(SEEN_IDS_STATE_KEY)
             .ok()
             .flatten()
@@ -190,7 +219,7 @@ impl AnnouncementsClient {
             ids
         };
         if let Ok(json) = serde_json::to_string(pruned) {
-            let _ = self.db.set_state(SEEN_IDS_STATE_KEY, &json);
+            let _ = self.store.set_state(SEEN_IDS_STATE_KEY, &json);
         }
     }
 }
@@ -231,6 +260,24 @@ mod tests {
     #[derive(Default)]
     struct RecordingService {
         announcements: Mutex<Vec<(String, String)>>,
+        /// When set, desktop sends fail silently: nothing is delivered.
+        desktop_fails: bool,
+    }
+
+    /// Store whose pending-list write always fails; every other key passes through.
+    struct FailingPending(Arc<Database>);
+
+    impl StateRepository for FailingPending {
+        fn set_state(&self, key: &str, value: &str) -> anyhow::Result<()> {
+            if key == inbox::PENDING_STATE_KEY {
+                anyhow::bail!("disk full");
+            }
+            self.0.set_state(key, value)
+        }
+
+        fn get_state(&self, key: &str) -> anyhow::Result<Option<String>> {
+            self.0.get_state(key)
+        }
     }
 
     impl RecordingService {
@@ -266,6 +313,9 @@ mod tests {
         fn notify_graph_finished(&self, _l: &str, _o: GraphFinishOutcome<'_>) {}
         fn notify_graph_completion_hook_failed(&self, _l: &str, _e: &str) {}
         fn notify_announcement(&self, title: &str, body: &str) {
+            if self.desktop_fails {
+                return;
+            }
             self.announcements
                 .lock()
                 .unwrap()
@@ -527,5 +577,125 @@ mod tests {
         client.poll_once(&mut false).await;
 
         assert_eq!(notifications.announcement_count(), 1);
+    }
+
+    #[tokio::test]
+    async fn first_read_queues_nothing_for_the_panel() {
+        let stub = StubCatalogue::start(routes(vec![(
+            "/",
+            StubRoute::ok(
+                &serde_json::json!({ "entries": [entry("old-1", "Old")],
+                    "total": 1, "hasMore": false })
+                .to_string(),
+            ),
+        )]));
+        let db = Arc::new(test_db());
+        let (client, _) = client(Arc::clone(&db), &feed_url(&stub));
+
+        client.poll_once(&mut false).await;
+
+        assert!(inbox::load(db.as_ref()).is_empty());
+    }
+
+    #[tokio::test]
+    async fn new_entries_land_in_pending_oldest_first_and_in_seen() {
+        let stub = StubCatalogue::start(routes(vec![(
+            "/",
+            StubRoute::ok(
+                &serde_json::json!({ "entries": [entry("new", "New"), entry("old", "Old")],
+                    "total": 2, "hasMore": false })
+                .to_string(),
+            ),
+        )]));
+        let db = Arc::new(test_db());
+        let (client, notifications) = client(Arc::clone(&db), &feed_url(&stub));
+        client.save_seen_ids(&["seeded".to_string()]);
+
+        client.poll_once(&mut false).await;
+
+        let pending: Vec<String> = inbox::load(db.as_ref())
+            .into_iter()
+            .map(|item| item.id)
+            .collect();
+        assert_eq!(pending, vec!["old".to_string(), "new".to_string()]);
+        assert!(client.is_already_seen("old"));
+        assert!(client.is_already_seen("new"));
+        assert_eq!(notifications.titles().len(), 2);
+    }
+
+    #[tokio::test]
+    async fn pending_text_has_control_characters_removed() {
+        let stub = StubCatalogue::start(routes(vec![(
+            "/",
+            StubRoute::ok(
+                &serde_json::json!({ "entries": [
+                        {"id": "esc", "date": "2026-09-01", "title": "Hi\u{1b}[2J", "body": "line\none"},
+                    ], "total": 1, "hasMore": false })
+                .to_string(),
+            ),
+        )]));
+        let db = Arc::new(test_db());
+        let (client, _) = client(Arc::clone(&db), &feed_url(&stub));
+        client.save_seen_ids(&[]);
+
+        client.poll_once(&mut false).await;
+
+        let pending = inbox::load(db.as_ref());
+        assert_eq!(pending.len(), 1);
+        assert_eq!(pending[0].title, "Hi[2J");
+        assert_eq!(pending[0].body, "lineone");
+    }
+
+    #[tokio::test]
+    async fn failed_pending_save_leaves_seen_unchanged() {
+        let stub = StubCatalogue::start(routes(vec![(
+            "/",
+            StubRoute::ok(
+                &serde_json::json!({ "entries": [entry("new", "New")],
+                    "total": 1, "hasMore": false })
+                .to_string(),
+            ),
+        )]));
+        let db = Arc::new(test_db());
+        let (client, notifications) = client(Arc::clone(&db), &feed_url(&stub));
+        let client = client.with_store(Arc::new(FailingPending(Arc::clone(&db))));
+        client.save_seen_ids(&["seeded".to_string()]);
+
+        client.poll_once(&mut false).await;
+
+        assert!(!client.is_already_seen("new"));
+        assert_eq!(client.load_seen_ids(), vec!["seeded".to_string()]);
+        assert_eq!(notifications.announcement_count(), 0);
+        assert!(inbox::load(db.as_ref()).is_empty());
+    }
+
+    #[tokio::test]
+    async fn failed_desktop_send_does_not_change_seen_or_pending() {
+        let stub = StubCatalogue::start(routes(vec![(
+            "/",
+            StubRoute::ok(
+                &serde_json::json!({ "entries": [entry("new", "New")],
+                    "total": 1, "hasMore": false })
+                .to_string(),
+            ),
+        )]));
+        let db = Arc::new(test_db());
+        let silent = Arc::new(RecordingService {
+            desktop_fails: true,
+            ..Default::default()
+        });
+        let client = AnnouncementsClient::new(Arc::clone(&db), Arc::clone(&silent) as Arc<_>)
+            .with_feed_url(&feed_url(&stub));
+        client.save_seen_ids(&["seeded".to_string()]);
+
+        client.poll_once(&mut false).await;
+
+        assert!(client.is_already_seen("new"));
+        let pending: Vec<String> = inbox::load(db.as_ref())
+            .into_iter()
+            .map(|item| item.id)
+            .collect();
+        assert_eq!(pending, vec!["new".to_string()]);
+        assert_eq!(silent.announcement_count(), 0);
     }
 }

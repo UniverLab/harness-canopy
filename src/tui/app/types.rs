@@ -414,6 +414,8 @@ pub struct App {
     pub(crate) hint_marker: Option<ratatui::layout::Rect>,
     /// Global non-blocking calendar reminder toast queue.
     pub(crate) toast: crate::tui::toast::ToastQueue,
+    /// Announcements waiting for the person; the panel lists them until closed.
+    pub(crate) announcements: Vec<crate::domain::announcement_inbox::Announcement>,
     /// Last-rendered tip action rows, for click hit-testing.
     pub(crate) hint_tip_got_it: Option<ratatui::layout::Rect>,
     pub(crate) hint_tip_hide_all: Option<ratatui::layout::Rect>,

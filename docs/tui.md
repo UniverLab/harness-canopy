@@ -713,6 +713,15 @@ The hold ends when the line clears, or after `scheduler.max_hold_s`
 seconds without a keystroke (`0` disables the cap), so an idle session
 never holds a send indefinitely.
 
+### Announcements
+
+New announcements from the public feed appear in an **Announcements** panel
+centered over the TUI, with each title and text. Several that
+arrive together share one list. The panel stays until you close it with
+**Enter** or **Esc**; other keys keep working underneath it. An announcement
+that arrives while canopy is closed is shown the next time canopy opens. The
+first read of the feed in a new installation shows nothing old.
+
 ### Calendar reminder toasts
 
 When a personal calendar event or cached `.ics` feed item reaches its alert

@@ -5,6 +5,7 @@
 //! competes with the TUI for every key the terminal sends. Every such helper
 //! is built through [`background_command`], so the rule lives in one place.
 
+use std::ffi::OsStr;
 use std::process::{Command, Stdio};
 
 /// Detach standard input, output and error from the terminal.
@@ -15,7 +16,7 @@ pub(crate) fn detach_stdio(cmd: &mut Command) -> &mut Command {
 }
 
 /// A `Command` for a background helper with all three standard streams detached.
-pub(crate) fn background_command(program: &str) -> Command {
+pub(crate) fn background_command(program: impl AsRef<OsStr>) -> Command {
     let mut cmd = Command::new(program);
     detach_stdio(&mut cmd);
     cmd

@@ -14,6 +14,10 @@
 //!   `Registry::HKEY_CURRENT_USER\Software\Classes\AppUserModelId\Canopy`
 //! with `DisplayName` and optional `IconUri`.
 
+use std::collections::HashSet;
+use std::ffi::OsStr;
+use std::sync::{Mutex, OnceLock};
+
 use crate::domain::background_process::background_command;
 
 /// Canonical AppUserModelId for Canopy toast notifications.
@@ -136,7 +140,7 @@ pub fn register_aumid() {
             ),
             APP_ID, APP_ID, icon_uri,
         );
-        let _ = background_command("powershell.exe")
+        let _ = background_command(crate::domain::wsl_powershell::powershell_program())
             .arg("-NoProfile")
             .arg("-NonInteractive")
             .arg("-Command")
@@ -149,6 +153,30 @@ pub fn register_aumid() {
 
 // ── Platform senders ─────────────────────────────────────────────────
 
+/// Causes already logged by [`log_send_failure_once`], as `program: kind`.
+fn logged_causes() -> &'static Mutex<HashSet<String>> {
+    static LOGGED: OnceLock<Mutex<HashSet<String>>> = OnceLock::new();
+    LOGGED.get_or_init(|| Mutex::new(HashSet::new()))
+}
+
+/// Record `cause` and report whether it is new. A poisoned lock counts as
+/// already logged, so a broken logger never floods the log.
+fn first_time(cause: String) -> bool {
+    logged_causes()
+        .lock()
+        .is_ok_and(|mut causes| causes.insert(cause))
+}
+
+/// Log why a desktop notification could not be started, once per cause (the
+/// program and the kind of failure). Without this a daemon that cannot reach
+/// PowerShell would log the same line for every notification it sends.
+fn log_send_failure_once(program: &OsStr, error: &std::io::Error) {
+    let program = program.to_string_lossy();
+    if first_time(format!("{program}: {:?}", error.kind())) {
+        tracing::warn!("desktop notification via {program} failed: {error}");
+    }
+}
+
 fn send_linux(title: &str, body: &str, level: NotificationLevel) {
     let mut cmd = background_command("notify-send");
     cmd.arg("--app-name=Canopy")
@@ -157,12 +185,15 @@ fn send_linux(title: &str, body: &str, level: NotificationLevel) {
         // Critical alerts stay on screen until dismissed on most daemons.
         cmd.arg("--urgency=critical");
     }
-    let _ = cmd
+    if let Err(error) = cmd
         .arg(title)
         .arg(body)
         .stdout(std::process::Stdio::null())
         .stderr(std::process::Stdio::null())
-        .spawn();
+        .spawn()
+    {
+        log_send_failure_once(OsStr::new("notify-send"), &error);
+    }
 }
 
 fn send_macos(title: &str, body: &str) {
@@ -171,12 +202,15 @@ fn send_macos(title: &str, body: &str) {
         applescript_escape(body),
         applescript_escape(title),
     );
-    let _ = background_command("osascript")
+    if let Err(error) = background_command("osascript")
         .arg("-e")
         .arg(&script)
         .stdout(std::process::Stdio::null())
         .stderr(std::process::Stdio::null())
-        .spawn();
+        .spawn()
+    {
+        log_send_failure_once(OsStr::new("osascript"), &error);
+    }
 }
 
 fn send_wsl(title: &str, body: &str, tag: &str) {
@@ -219,14 +253,18 @@ fn send_wsl(title: &str, body: &str, tag: &str) {
         ps_escape(APP_ID),
         ps_escape(APP_ID),
     );
-    let _ = background_command("powershell.exe")
+    let program = crate::domain::wsl_powershell::powershell_program();
+    if let Err(error) = background_command(&program)
         .arg("-NoProfile")
         .arg("-NonInteractive")
         .arg("-Command")
         .arg(&ps_script)
         .stdout(std::process::Stdio::null())
         .stderr(std::process::Stdio::null())
-        .spawn();
+        .spawn()
+    {
+        log_send_failure_once(program.as_os_str(), &error);
+    }
 }
 
 // ── Public API ───────────────────────────────────────────────────────
@@ -259,7 +297,7 @@ pub fn clear_stale_notifications() {
              catch {{ Write-Error $_.Exception.Message; exit 1 }}",
             ps_escape(APP_ID),
         );
-        let result = background_command("powershell.exe")
+        let result = background_command(crate::domain::wsl_powershell::powershell_program())
             .arg("-NoProfile")
             .arg("-NonInteractive")
             .arg("-Command")
@@ -296,7 +334,7 @@ pub fn clear_notifications_on_exit() {
     if detect_platform() != Platform::Wsl {
         return;
     }
-    let _ = background_command("powershell.exe")
+    let _ = background_command(crate::domain::wsl_powershell::powershell_program())
         .arg("-NoProfile")
         .arg("-NonInteractive")
         .arg("-Command")
@@ -313,7 +351,7 @@ pub fn clear_notifications_detached() {
         return;
     }
     // The child is dropped unwaited on purpose: it runs on after Canopy exits.
-    let _ = background_command("powershell.exe")
+    let _ = background_command(crate::domain::wsl_powershell::powershell_program())
         .arg("-NoProfile")
         .arg("-NonInteractive")
         .arg("-Command")
@@ -476,5 +514,13 @@ mod tests {
         // CanopyConfig::load expects the canopy dir itself (containing config.toml),
         // not its parent: pass dir/.canopy.
         assert!(!super::notifications_enabled_in(&dir.join(".canopy")));
+    }
+
+    #[test]
+    fn a_send_failure_cause_is_reported_once() {
+        let cause = "test-program: NotFound".to_string();
+        assert!(first_time(cause.clone()));
+        assert!(!first_time(cause));
+        assert!(first_time("test-program: PermissionDenied".to_string()));
     }
 }

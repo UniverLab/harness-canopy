@@ -27,6 +27,7 @@ pub(crate) fn build_snapshot(
     // Graphs before projects: the preview cache's `graph_running` badge reads
     // the running workdirs off the graphs just built.
     build_graphs(db, request, &mut snapshot);
+    snapshot.announcements = crate::domain::announcement_inbox::load(db);
     build_projects(db, request, &mut snapshot);
     build_project_graph(db, &mut snapshot);
     build_rag(db, request, &mut snapshot);

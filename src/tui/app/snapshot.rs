@@ -49,6 +49,7 @@ pub(crate) struct SlowSnapshot {
     pub graphs: Vec<Graph>,
     pub archived_graphs: Vec<Graph>,
     pub archived_graph_count: usize,
+    pub announcements: Vec<crate::domain::announcement_inbox::Announcement>,
     pub graph_sidebar_meta: HashMap<String, GraphSidebarMeta>,
     pub subagent_runs: Vec<SubagentCardInfo>,
     pub graph_details: Option<GraphDetails>,
@@ -392,6 +393,7 @@ impl App {
         self.daemon_port = snapshot.daemon_port;
         self.daemon_pid = snapshot.daemon_pid;
         self.snapshot_log_tail = snapshot.log_tail;
+        self.announcements = snapshot.announcements;
         self.apply_settings_revision(snapshot.settings_revision);
         self.apply_snapshot_agents(snapshot.agents, snapshot.corrupt_agents);
         self.apply_snapshot_runs(

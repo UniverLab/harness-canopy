@@ -5,6 +5,7 @@
 //! in a card-based sidebar with a live log panel.
 
 pub(crate) mod agent;
+mod announcement_panel;
 mod app;
 mod atmosphere;
 mod brians_brain;

@@ -414,6 +414,7 @@ fn draw_top_overlays(frame: &mut Frame, app: &mut App, theme: &Theme) {
     }
     draw_shelf_toast(frame, app, theme);
     crate::tui::toast::draw_toasts(frame, app, theme);
+    crate::tui::announcement_panel::draw(frame, app, theme);
 
     // Atmosphere particles — absolute top layer, drawn last over everything.
     // CM52: `tui.atmosphere = false` skips both the scene tick and the draw.

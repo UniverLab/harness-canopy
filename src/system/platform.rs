@@ -31,7 +31,7 @@ pub(super) fn run_powershell_json<T>(script: &str) -> Option<T>
 where
     T: for<'de> Deserialize<'de>,
 {
-    let output = background_command("powershell.exe")
+    let output = background_command(crate::domain::wsl_powershell::powershell_program())
         .arg("-NoProfile")
         .arg("-NonInteractive")
         .arg("-Command")

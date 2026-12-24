@@ -250,6 +250,10 @@ pub fn handle_key(app: &mut App, code: KeyCode, modifiers: KeyModifiers) -> Resu
     if app.version_notice.is_some() {
         return version_notice::handle_version_notice_key(app, code);
     }
+    // The announcement panel closes on Enter or Esc; every other key passes on.
+    if crate::tui::announcement_panel::handle_key(app, code) {
+        return Ok(());
+    }
     // Global Alt+D / Alt+S toast shortcuts work over every view (including
     // Agent PTY and Hub) without stealing focus.
     if crate::tui::toast::handle_toast_global_key(app, code, modifiers) {
