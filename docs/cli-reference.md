@@ -842,8 +842,7 @@ alternate screen (`?1049h`) after the main buffer, and when any client
 resizes a session every connection attached to it receives
 `resized{id,cols,rows}` (only when the size actually changes). The frame
 carries `remote:true` only when a remote owner device holds the size; it
-is absent otherwise. The host
-coalesces terminal output into larger `out` frames: the first output
+is absent otherwise. The host coalesces terminal output into larger `out` frames: the first output
 after a quiet spell is sent at once (a keystroke echo never waits), and
 what follows within 25 ms of a sent frame is batched and sent once 12 KiB
 has accumulated or the 25 ms have passed. The data channel paces that

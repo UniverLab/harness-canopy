@@ -130,7 +130,10 @@ in this dialog.
   unreachable at the moment of the drag.
   While a paired device sizes the session narrower, the panel fills the freed
   strip on its own and cannot be dragged; when the device lets go or
-  disconnects, the panel returns to the TUI's own layout. A session shared
+  disconnects, the panel returns to the width you chose and the session
+  follows the pane again. A chosen width holds while graphs, sessions, and
+  panel faces change, and comes back once a too-narrow terminal grows again.
+  A session shared
   by several TUIs at once takes the smallest attached terminal: attaching,
   typing, or resizing in any TUI hands the session back to the local side
   at that smallest size, while a resize from the owner's paired device hands
