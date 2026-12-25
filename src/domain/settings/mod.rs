@@ -57,6 +57,8 @@ pub enum Kind {
     PathList,
     /// A table or array-of-tables that `config set` refuses (D6).
     Structured,
+    /// A TOML array of non-empty strings (a program and its arguments).
+    StringList,
 }
 
 /// The unit a [`Kind::Duration`] value is counted in.
@@ -206,6 +208,7 @@ impl SettingDef {
             }
             Kind::PathList => "path_list".to_string(),
             Kind::Structured => "structured".to_string(),
+            Kind::StringList => "string_list".to_string(),
         }
     }
 }

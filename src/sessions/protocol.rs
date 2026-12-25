@@ -16,12 +16,16 @@ pub use super::host_frame::{parse_host_frame, HostFrame};
 mod protocol_frames;
 #[path = "protocol_graph.rs"]
 mod protocol_graph;
+#[path = "protocol_prompt.rs"]
+mod protocol_prompt;
 #[path = "protocol_put.rs"]
 mod protocol_put;
 #[path = "protocol_release.rs"]
 mod protocol_release;
 #[path = "protocol_schedule.rs"]
 mod protocol_schedule;
+#[path = "protocol_transcribe.rs"]
+mod protocol_transcribe;
 #[path = "protocol_tunnel.rs"]
 mod protocol_tunnel;
 pub use super::protocol_dir::{dir_list_frame, DirEntry};
@@ -48,6 +52,9 @@ pub use protocol_put::{
     shelf_put_abort_frame, shelf_put_begin_frame, shelf_put_end_frame, shelf_put_part_frame,
 };
 pub use protocol_put::{shelf_put_ack_frame, shelf_put_ready_frame};
+pub use protocol_transcribe::transcribed_frame;
+#[cfg(test)]
+pub use protocol_transcribe::{transcribe_cancel_frame, transcribe_frame};
 pub use protocol_tunnel::HttpReqArgs;
 
 /// Protocol version the hub speaks.
@@ -257,6 +264,21 @@ pub enum ClientFrame {
     ShelfPutAbort {
         file_id: String,
     },
+    /// `transcribe{req,mime,part,parts,data_b64}`: one base64 chunk of a
+    /// dictation recording, numbered from 0 of `parts`. The host answers
+    /// `transcribed{req,text}` once every part has arrived, or an error.
+    Transcribe {
+        req: String,
+        mime: String,
+        part: u32,
+        parts: u32,
+        data: Vec<u8>,
+    },
+    /// `transcribe_cancel{req}`: drop the parts received and stop the
+    /// transcriber if it runs. No answer.
+    TranscribeCancel {
+        req: String,
+    },
     /// `compose{req,draft}`: build the text hub-side and answer `composed`.
     Compose {
         req: String,
@@ -449,8 +471,10 @@ pub fn parse_client_frame(text: &str) -> Result<ClientFrame, FrameError> {
             let data = data_field(&value, &frame)?;
             Ok(ClientFrame::Input { id, data })
         }
-        "prompt" => parse_prompt_frame(&value, &frame),
-        "quick_prompt" | "quick_prompts" => parse_quick_prompt_frame(&value, &frame),
+        "prompt" => protocol_prompt::parse_prompt_frame(&value, &frame),
+        "quick_prompt" | "quick_prompts" => {
+            protocol_prompt::parse_quick_prompt_frame(&value, &frame)
+        }
         "prompt_schedule" | "scheduled_list" | "scheduled_cancel" => {
             protocol_schedule::parse(&value, &frame)
         }
@@ -481,6 +505,7 @@ pub fn parse_client_frame(text: &str) -> Result<ClientFrame, FrameError> {
         "shelf_put_begin" | "shelf_put_part" | "shelf_put_end" | "shelf_put_abort" => {
             protocol_put::parse(&value, &frame)
         }
+        "transcribe" | "transcribe_cancel" => protocol_transcribe::parse(&value, &frame),
         "compose" => {
             let req = req_field(&value, &frame)?;
             let draft = draft_field(&value, &frame)?;
@@ -588,46 +613,6 @@ fn parse_shelf_get_frame(value: &Value, frame: &str) -> Result<ClientFrame, Fram
         file_id,
         from_part,
     })
-}
-
-/// Parse a `prompt` frame: `text` xor `draft`.
-fn parse_prompt_frame(value: &Value, frame: &str) -> Result<ClientFrame, FrameError> {
-    let req = req_field(value, frame)?;
-    let id = id_field(value, frame)?;
-    match (present_field(value, "text"), present_field(value, "draft")) {
-        (true, false) => {
-            let text = str_field(value, frame, "text")?;
-            Ok(ClientFrame::Prompt { req, id, text })
-        }
-        (false, true) => {
-            let draft = draft_field(value, frame)?;
-            Ok(ClientFrame::PromptDraft { req, id, draft })
-        }
-        (true, true) => Err(bad_request(
-            None,
-            format!("{frame}: fields 'text' and 'draft' are mutually exclusive"),
-        )),
-        (false, false) => Err(bad_request(
-            None,
-            format!("{frame}: missing field 'text' or 'draft'"),
-        )),
-    }
-}
-
-/// Parse `quick_prompts{req}`, or `quick_prompt` as the named form (with
-/// `name`) or the text form.
-fn parse_quick_prompt_frame(value: &Value, frame: &str) -> Result<ClientFrame, FrameError> {
-    let req = req_field(value, frame)?;
-    if frame == "quick_prompts" {
-        return Ok(ClientFrame::QuickPrompts { req });
-    }
-    let id = id_field(value, frame)?;
-    if value.get("name").is_some() {
-        let name = str_field(value, frame, "name")?;
-        return Ok(ClientFrame::QuickPromptNamed { req, id, name });
-    }
-    let text = str_field(value, frame, "text")?;
-    Ok(ClientFrame::QuickPrompt { req, id, text })
 }
 
 /// Parse a `spawn` frame with its agent launch extras.

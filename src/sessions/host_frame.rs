@@ -293,6 +293,8 @@ enum HostFrameWire {
         projects: Vec<CatalogProject>,
         presets: Vec<CatalogPreset>,
         skills: Vec<CatalogSkill>,
+        #[serde(default)]
+        stt: bool,
     },
     Graphs {
         req: String,
@@ -409,6 +411,7 @@ pub fn parse_host_frame(text: &str) -> Result<HostFrame, String> {
             projects,
             presets,
             skills,
+            stt,
         } => HostFrame::Catalog {
             req,
             data: CatalogData {
@@ -416,6 +419,7 @@ pub fn parse_host_frame(text: &str) -> Result<HostFrame, String> {
                 projects,
                 presets,
                 skills,
+                stt,
             },
         },
         HostFrameWire::Unknown => HostFrame::Unknown,

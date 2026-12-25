@@ -68,6 +68,32 @@ The project root is a jail: paths are canonicalized and traversal or symlinks th
 
 **Commands are not sandboxed.** An approved `exec` runs as your own account, with your own files, network access and credentials. The jail limits `read` and `edit` only; it does not limit what a shell command can reach. Approve only commands you would run yourself, and prefer short trust windows.
 
+## Dictation transcription
+
+The Remote can record a voice note from a browser and send it to this host for transcription. Canopy does not transcribe anything itself. You choose the transcriber with `remote.transcribe_command`, a program and its arguments, for example a script of your own, a local speech model, or a paid service. It is empty by default, and while it is empty the Remote offers no microphone.
+
+The contract:
+
+- Canopy runs the command without a shell. It appends the path of the audio file as the last argument. The file is `.webm` or `.m4a`, readable only by your user, and deleted when the command ends in any way.
+- The command writes the text to standard output and exits with `0`. Surrounding blank space is trimmed.
+- Any other exit code, or empty text, is an error. The message shows the exit code and the last line the command wrote to standard error.
+- A recording is limited to 2 MiB, and the command may run for 60 seconds. Only one transcription runs per device at a time. A cancel, or a device that disconnects, stops the command and its child processes.
+- Only the owner's devices can transcribe. Guests are refused.
+- Canopy never writes the audio or the text to its logs.
+
+**The audio goes wherever that command sends it.** If the command calls a paid service, the recording is sent to that service. If it runs a local model, it stays on this host.
+
+A minimal script that uses a local `whisper` command (replace it with your own transcriber):
+
+```sh
+#!/bin/sh
+# $1 is the audio file Canopy appends; print the transcript and nothing else.
+whisper "$1" --output_format txt --output_dir /tmp/transcripts >/dev/null 2>&1 || exit 1
+cat "/tmp/transcripts/$(basename "${1%.*}").txt"
+```
+
+Set it with `canopy config set remote.transcribe_command '["/home/you/bin/transcribe.sh"]'`, or edit the value in the Settings tab of the TUI. It takes effect on the next request, with no restart.
+
 ## Connections with no switch
 
 These rows have no setting and no command that turns them off:

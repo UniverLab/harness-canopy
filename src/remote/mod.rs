@@ -57,6 +57,10 @@ pub mod token_retry;
 #[cfg(test)]
 #[path = "token_retry_tests.rs"]
 mod token_retry_tests;
+pub mod transcribe;
+#[cfg(test)]
+#[path = "transcribe_tests.rs"]
+mod transcribe_tests;
 pub mod trust;
 pub mod tunnel;
 pub mod tunnel_http;

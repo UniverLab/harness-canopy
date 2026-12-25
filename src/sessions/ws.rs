@@ -362,6 +362,8 @@ async fn handle_client_text(
         | ClientFrame::TunnelClose { .. }
         | ClientFrame::HttpReq(..)
         | ClientFrame::HttpCancel { .. }) => handle_misc_client_frame(state, out_tx, frame),
+        // Dictation is served over the remote bridge only.
+        ClientFrame::Transcribe { .. } | ClientFrame::TranscribeCancel { .. } => {}
     }
 }
 

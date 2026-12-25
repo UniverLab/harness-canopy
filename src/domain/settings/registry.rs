@@ -745,6 +745,15 @@ pub static REGISTRY: &[SettingDef] = &[
         wizard: false,
     },
     SettingDef {
+        key: "remote.transcribe_command",
+        kind: Kind::StringList,
+        default: DefaultValue::Literal("[]"),
+        description: "Program and arguments that transcribe a dictation recording for the Remote. Canopy appends the audio file's path, runs it without a shell, and reads the text from stdout. Empty turns dictation off. The audio goes wherever this command sends it. See docs/network-and-privacy.md.",
+        group: Group::General,
+        apply: Apply::Hot,
+        wizard: false,
+    },
+    SettingDef {
         key: "remote.mcp_autoconnect",
         kind: Kind::Bool,
         default: DefaultValue::Literal("false"),
@@ -789,7 +798,7 @@ mod tests {
 
     #[test]
     fn registry_has_one_entry_per_setting_and_they_are_unique() {
-        assert_eq!(REGISTRY.len(), 81);
+        assert_eq!(REGISTRY.len(), 82);
         for def in REGISTRY {
             assert_eq!(find(def.key).map(|d| d.key), Some(def.key));
         }

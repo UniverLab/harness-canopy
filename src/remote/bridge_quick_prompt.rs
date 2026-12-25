@@ -31,3 +31,12 @@ impl RemoteBridge {
         named_quick_prompt(session, req, name, out);
     }
 }
+
+/// Refuse a `quick_prompt` send: only the named form is served remotely.
+pub(super) fn refuse_quick_prompt(out: &OutTx, req: &str) {
+    let _ = out.send(error_frame(
+        Some(req),
+        ERR_FORBIDDEN,
+        "quick prompts are not served over the remote bridge",
+    ));
+}

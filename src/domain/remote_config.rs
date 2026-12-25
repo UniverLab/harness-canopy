@@ -32,6 +32,12 @@ pub struct RemoteConfig {
     /// Connect to `/ws/host` on daemon start without a QR session. Off by default.
     #[serde(default)]
     pub mcp_autoconnect: bool,
+    /// Program and arguments that turn a dictation recording into text. The
+    /// host appends the audio file's path as the last argument and runs it
+    /// without a shell; it writes the text to stdout and exits 0. Empty (the
+    /// default) means no transcriber: the Remote offers no microphone.
+    #[serde(default)]
+    pub transcribe_command: Vec<String>,
 }
 
 impl Default for RemoteConfig {
@@ -44,6 +50,7 @@ impl Default for RemoteConfig {
             shelf_max_file_mb: default_shelf_max_file_mb(),
             stun_fallback: default_stun_fallback(),
             mcp_autoconnect: false,
+            transcribe_command: Vec::new(),
         }
     }
 }

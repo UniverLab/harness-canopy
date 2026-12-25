@@ -44,7 +44,7 @@ use crate::remote::metrics::{
     MetricsWatch,
 };
 use crate::remote::trust::{Grant, GrantScope};
-use crate::sessions::catalog::{handle_catalog, handle_compose, handle_prompt_draft};
+use crate::sessions::catalog::{handle_catalog_for, handle_compose, handle_prompt_draft};
 use crate::sessions::dir_list::handle_dir_list;
 use crate::sessions::graphs::{
     handle_graph_control, handle_graph_unwatch, handle_graph_watch, handle_graphs,
@@ -58,7 +58,7 @@ use crate::sessions::protocol::{
 use crate::sessions::protocol_resume::{handle_resumable_list, handle_session_resume};
 use crate::sessions::ws::no_such_session;
 use crate::sessions::ws::{handle_shelf_delete, quick_prompts_frame, OutTx, SessionsState};
-use crate::sessions::{HubEvent, HubSession, SessionHub, SessionKind, SessionStatus, SpawnRequest};
+use crate::sessions::{HubEvent, SessionHub, SessionKind, SessionStatus, SpawnRequest};
 
 /// Hard limit for one outbound JSON frame on a data channel.
 pub const MAX_FRAME_BYTES: usize = 16 * 1024;
@@ -111,6 +111,8 @@ pub struct RemoteBridge {
     /// `http_req` bodies still collecting (`last: false` seen so far).
     pub(crate) tunnel_pending:
         std::collections::HashMap<String, crate::sessions::protocol::HttpReqArgs>,
+    /// The device's dictation transcription, if one is collecting or running.
+    pub(crate) transcription: Option<transcribe::Transcription>,
 }
 
 /// The hub request a remote `spawn` frame describes. The kind is parsed
@@ -215,6 +217,7 @@ impl RemoteBridge {
             tunnel: crate::remote::tunnel::TunnelTable::new(),
             tunnel_tasks: std::collections::HashMap::new(),
             tunnel_pending: std::collections::HashMap::new(),
+            transcription: None,
         }
     }
 
@@ -246,13 +249,7 @@ impl RemoteBridge {
                 }
                 handle_prompt_draft(&self.state, out, req, &id, draft);
             }
-            ClientFrame::QuickPrompt { req, .. } => {
-                let _ = out.send(error_frame(
-                    Some(&req),
-                    ERR_FORBIDDEN,
-                    "quick prompts are not served over the remote bridge",
-                ));
-            }
+            ClientFrame::QuickPrompt { req, .. } => quick_prompt::refuse_quick_prompt(out, &req),
             ClientFrame::QuickPrompts { req } => send(out, quick_prompts_frame(&req)),
             ClientFrame::QuickPromptNamed { req, id, name } => {
                 self.handle_quick_prompt_named(req, &id, &name, out);
@@ -300,6 +297,9 @@ impl RemoteBridge {
             | ClientFrame::HttpReq(..)
             | ClientFrame::HttpCancel { .. }) => {
                 self.handle_tunnel_text(frame, out).await;
+            }
+            frame @ (ClientFrame::Transcribe { .. } | ClientFrame::TranscribeCancel { .. }) => {
+                self.handle_dictation(frame, out);
             }
             frame @ ClientFrame::ShelfPutBegin { .. } => self.handle_shelf_put_begin(frame, out),
             frame @ ClientFrame::ShelfPutPart { .. } => self.handle_shelf_put_part(frame, out),
@@ -352,7 +352,7 @@ impl RemoteBridge {
             }
             ClientFrame::Catalog { req } => {
                 if self.owner_allowed(out, &req, "catalog") {
-                    handle_catalog(&self.state, out, req);
+                    handle_catalog_for(&self.state, out, req, self.scope.is_owner());
                 }
             }
             ClientFrame::Graphs { req } => {
@@ -416,6 +416,8 @@ impl RemoteBridge {
             | ClientFrame::ShelfPutPart { .. }
             | ClientFrame::ShelfPutEnd { .. }
             | ClientFrame::ShelfPutAbort { .. }
+            | ClientFrame::Transcribe { .. }
+            | ClientFrame::TranscribeCancel { .. }
             | ClientFrame::TunnelPorts { .. }
             | ClientFrame::TunnelOpen { .. }
             | ClientFrame::TunnelClose { .. }
@@ -604,6 +606,7 @@ impl RemoteBridge {
             self.state.shelf.abort_upload(&file_id);
         }
         self.upload_permits.clear();
+        self.transcription = None;
         self.metrics_watch = None;
         self.abort_tunnel();
     }
@@ -734,22 +737,6 @@ fn owner_denied(out: &OutTx, req: Option<&str>, frame: &str) {
     ));
 }
 
-fn deliver_prompt(session: Arc<HubSession>, req: String, text: String, out: OutTx) {
-    tokio::spawn(async move {
-        match tokio::task::spawn_blocking(move || session.prompt(&text)).await {
-            Ok(Ok(())) => send(&out, ok_frame(&req)),
-            Ok(Err(error)) => send(
-                &out,
-                error_frame(Some(&req), ERR_DELIVERY_FAILED, &error.to_string()),
-            ),
-            Err(_) => send(
-                &out,
-                error_frame(Some(&req), ERR_INTERNAL, "prompt task failed"),
-            ),
-        }
-    });
-}
-
 fn deliver_kill(hub: SessionHub, req: String, id: String, out: OutTx) {
     tokio::spawn(async move {
         let kill_id = id.clone();
@@ -775,11 +762,18 @@ fn deliver_kill(hub: SessionHub, req: String, id: String, out: OutTx) {
 #[path = "bridge_tests.rs"]
 mod tests;
 
+#[cfg(test)]
+#[path = "bridge_transcribe_tests.rs"]
+mod transcribe_tests;
+
 #[path = "bridge_read.rs"]
 mod read;
 
 #[path = "bridge_upload.rs"]
 mod upload;
+
+#[path = "bridge_transcribe.rs"]
+mod transcribe;
 
 #[path = "bridge_resize.rs"]
 pub(crate) mod resize;
