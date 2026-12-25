@@ -850,6 +850,20 @@ is submitted as one message; in a plain terminal session it is inserted and
 not submitted. The `text` form of `quick_prompt` stays refused on the remote
 bridge with `error{code:"forbidden"}`.
 
+A host that has `[remote] transcribe_command` set says so with `stt: true` in
+its `catalog` reply, for the owner's devices only; guests and a host with the
+setting empty get no `stt` field. `{"t": "transcribe", "req": …, "mime": …,
+"part": n, "parts": N, "data_b64": …}` sends a recording (`mime` is
+`audio/webm` or `audio/mp4`) in parts from `0`, each within the data channel's
+frame size. Once every part has arrived the host answers
+`{"t": "transcribed", "req": …, "text": …}`, or an `error` with that `req`:
+`forbidden` for a guest, `bad_request` for a part, size or type outside the
+limits, and `busy` while another transcription runs on the device. The
+command's own failures come back as `error` too (see
+[network-and-privacy](network-and-privacy.md#dictation-transcription)).
+`{"t": "transcribe_cancel", "req": …}` drops the parts received and stops the
+command; it is sent without an answer.
+
 Output and snapshot frames are chunked to stay under
 16 KiB; a snapshot's first part carries `cols`/`rows`, the
 rest travels as `snapshot_more`, and the final `snapshot_more` carries
@@ -1093,7 +1107,10 @@ UniverLab's "Canopy Remote" OAuth App — no configuration needed),
 `20`, clamped to at least 1) — the largest file a remote upload may send
 onto a session shelf; the TUI- and MCP-side `session_send_file` cap stays
 at 20 MiB. The value is read when the daemon starts, so changing it takes
-a restart. Overriding `github_client_id`
+a restart. `transcribe_command` (default empty, a list of the program and its
+arguments) is the transcriber for browser dictation; it is read at each
+request, so a change needs no restart. See
+[network-and-privacy](network-and-privacy.md#dictation-transcription). Overriding `github_client_id`
 with an empty string makes `login` stop before any request:
 `remote.github_client_id is not set in ~/.canopy/config.toml`.
 
