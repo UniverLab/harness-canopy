@@ -98,6 +98,7 @@ impl HealthRoutine {
                     self.maybe_run().await;
                     self.expire_subagent_runs().await;
                     self.prune_operational_sessions().await;
+                    self.prune_notifications().await;
                 }
             }
         }
@@ -116,6 +117,28 @@ impl HealthRoutine {
             }
             Err(e) => {
                 tracing::warn!("operational sessions cleanup: task panicked: {e}");
+            }
+            _ => {}
+        }
+    }
+
+    /// Drop notifications older than 30 days (the notification centre keeps
+    /// nothing longer).
+    async fn prune_notifications(&self) {
+        let db = Arc::clone(&self.db);
+        match tokio::task::spawn_blocking(move || db.prune_notifications_older_than(30, Utc::now()))
+            .await
+        {
+            Ok(Ok(count)) if count > 0 => {
+                tracing::info!(
+                    "notifications cleanup: pruned {count} notification(s) older than 30 days"
+                );
+            }
+            Ok(Err(e)) => {
+                tracing::warn!("notifications cleanup: {e}");
+            }
+            Err(e) => {
+                tracing::warn!("notifications cleanup: task panicked: {e}");
             }
             _ => {}
         }

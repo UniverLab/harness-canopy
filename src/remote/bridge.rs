@@ -50,7 +50,7 @@ use crate::sessions::graphs::{
     handle_graph_control, handle_graph_unwatch, handle_graph_watch, handle_graphs,
 };
 use crate::sessions::protocol::{
-    error_frame, exited_frame, ok_frame, parse_client_frame, resized_frame, session_added_frame,
+    error_frame, exited_frame, parse_client_frame, resized_frame, session_added_frame,
     session_removed_frame, session_renamed_frame, sessions_frame, shelf_added_frame,
     shelf_missing_frame, shelf_removed_frame, toast_frame, ClientFrame, SessionItem, SpawnExt,
     ERR_BAD_REQUEST, ERR_DELIVERY_FAILED, ERR_FORBIDDEN, ERR_INTERNAL, ERR_NOT_FOUND,
@@ -58,7 +58,7 @@ use crate::sessions::protocol::{
 use crate::sessions::protocol_resume::{handle_resumable_list, handle_session_resume};
 use crate::sessions::ws::no_such_session;
 use crate::sessions::ws::{handle_shelf_delete, quick_prompts_frame, OutTx, SessionsState};
-use crate::sessions::{HubEvent, SessionHub, SessionKind, SessionStatus, SpawnRequest};
+use crate::sessions::{HubEvent, SessionKind, SessionStatus, SpawnRequest};
 
 /// Hard limit for one outbound JSON frame on a data channel.
 pub const MAX_FRAME_BYTES: usize = 16 * 1024;
@@ -286,11 +286,13 @@ impl RemoteBridge {
                     owner_denied(out, Some(&req), "kill");
                     return;
                 }
-                deliver_kill(self.state.hub.clone(), req, id, out.clone());
+                kill::deliver_kill(self.state.hub.clone(), req, id, out.clone());
             }
             frame @ (ClientFrame::PushKey { .. }
             | ClientFrame::PushSubscribe { .. }
             | ClientFrame::PushUnsubscribe { .. }) => self.handle_push_frame(frame, out),
+            frame @ (ClientFrame::NotificationsList { .. }
+            | ClientFrame::NotificationsRead { .. }) => self.handle_notification_frame(&frame, out),
             frame @ (ClientFrame::TunnelPorts { .. }
             | ClientFrame::TunnelOpen { .. }
             | ClientFrame::TunnelClose { .. }
@@ -412,6 +414,8 @@ impl RemoteBridge {
             | ClientFrame::PushKey { .. }
             | ClientFrame::PushSubscribe { .. }
             | ClientFrame::PushUnsubscribe { .. }
+            | ClientFrame::NotificationsList { .. }
+            | ClientFrame::NotificationsRead { .. }
             | ClientFrame::ShelfPutBegin { .. }
             | ClientFrame::ShelfPutPart { .. }
             | ClientFrame::ShelfPutEnd { .. }
@@ -569,8 +573,9 @@ impl RemoteBridge {
                     send(out, shelf_removed_frame(&file_id));
                 }
             }
-            HubEvent::Toast(toast) => {
-                send(out, toast_frame(&toast));
+            HubEvent::Toast(toast) => send(out, toast_frame(&toast)),
+            HubEvent::Notification { .. } | HubEvent::NotificationsRead { .. } => {
+                self.forward_notification(&event, out);
             }
         }
     }
@@ -737,27 +742,6 @@ fn owner_denied(out: &OutTx, req: Option<&str>, frame: &str) {
     ));
 }
 
-fn deliver_kill(hub: SessionHub, req: String, id: String, out: OutTx) {
-    tokio::spawn(async move {
-        let kill_id = id.clone();
-        match tokio::task::spawn_blocking(move || hub.kill(&kill_id)).await {
-            Ok(Some(_)) => send(&out, ok_frame(&req)),
-            Ok(None) => send(
-                &out,
-                error_frame(
-                    Some(&req),
-                    ERR_NOT_FOUND,
-                    &format!("no such session '{id}'"),
-                ),
-            ),
-            Err(_) => send(
-                &out,
-                error_frame(Some(&req), ERR_INTERNAL, "kill task failed"),
-            ),
-        }
-    });
-}
-
 #[cfg(test)]
 #[path = "bridge_tests.rs"]
 mod tests;
@@ -783,6 +767,12 @@ mod forward;
 
 #[path = "bridge_push.rs"]
 mod push_frames;
+
+#[path = "bridge_notify.rs"]
+mod notify_frames;
+
+#[path = "bridge_kill.rs"]
+mod kill;
 
 #[path = "bridge_tunnel.rs"]
 mod tunnel_frames;

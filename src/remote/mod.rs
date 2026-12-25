@@ -13,6 +13,7 @@ pub mod cli;
 pub mod connection;
 mod connection_registry;
 pub mod devices;
+pub mod file_notify;
 pub mod guest;
 mod guest_allow;
 pub mod guest_bind;

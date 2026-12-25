@@ -24,7 +24,9 @@ pub(crate) use connection::ConnLock;
 /// columns to `agents` for `send_to_session` delivery (CM53).
 /// Version 12 drops the retired `blueprints` and `ensemble_blueprints`
 /// tables — see `migrate_drop_blueprint_tables`.
-const SCHEMA_VERSION: i64 = 12;
+/// Version 13 adds the `notifications` table (the Remote's notification
+/// centre) — see `migrate_notifications_table`.
+const SCHEMA_VERSION: i64 = 13;
 
 /// CM40: how long every daemon SQLite connection waits for a concurrent writer
 /// before failing with `SQLITE_BUSY`. Applied once, at open, in
@@ -132,6 +134,7 @@ impl Database {
         Self::migrate_handoffs_table(&conn)?;
         Self::migrate_gardener_tables(&conn)?;
         Self::migrate_project_health_columns(&conn)?;
+        Self::migrate_notifications_table(&conn)?;
 
         Self::set_schema_version(&conn)?;
 
@@ -169,6 +172,7 @@ pub mod intelligence;
 pub mod last_prompts;
 mod migration;
 pub mod mutex_store;
+pub mod notifications;
 pub mod project;
 pub mod push_subscriptions;
 pub mod queues;

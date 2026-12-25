@@ -8,6 +8,7 @@ mod ensemble_kind_schema;
 mod ideas_schema;
 mod late;
 mod mutex_schema;
+mod notifications_schema;
 mod pause_kinds_schema;
 mod project_health_schema;
 mod spec_review_mode_schema;

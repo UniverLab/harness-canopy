@@ -94,6 +94,7 @@ impl SessionsState {
         let max_mb = u64::from(config.remote.shelf_max_file_mb.max(1));
         shelf.set_max_file_bytes(max_mb * 1024 * 1024);
         hub.wire_shelf(shelf.clone());
+        shelf.raise_pending_file_batches();
         shelf.maintenance();
         Ok(Arc::new(Self {
             hub,
@@ -357,6 +358,8 @@ async fn handle_client_text(
         | ClientFrame::PushKey { .. }
         | ClientFrame::PushSubscribe { .. }
         | ClientFrame::PushUnsubscribe { .. }
+        | ClientFrame::NotificationsList { .. }
+        | ClientFrame::NotificationsRead { .. }
         | ClientFrame::TunnelPorts { .. }
         | ClientFrame::TunnelOpen { .. }
         | ClientFrame::TunnelClose { .. }
@@ -383,6 +386,12 @@ fn handle_misc_client_frame(state: &Arc<SessionsState>, out_tx: &OutTx, frame: C
         ClientFrame::PushKey { req } => reject_push_frame(out_tx, &req, "push_key"),
         ClientFrame::PushSubscribe { req, .. } => reject_push_frame(out_tx, &req, "push_subscribe"),
         ClientFrame::PushUnsubscribe { req } => reject_push_frame(out_tx, &req, "push_unsubscribe"),
+        ClientFrame::NotificationsList { req, .. } => {
+            reject_push_frame(out_tx, &req, "notifications_list");
+        }
+        ClientFrame::NotificationsRead { req, .. } => {
+            reject_push_frame(out_tx, &req, "notifications_read");
+        }
         ClientFrame::TunnelPorts { req } => {
             ws_spawn::reject_tunnel_frame(out_tx, &req, "tunnel_ports");
         }
@@ -670,6 +679,8 @@ fn handle_hub_event(out_tx: &OutTx, attached: &mut Attached, event: HubEvent) {
         HubEvent::Toast(toast) => {
             let _ = out_tx.send(toast_frame(&toast));
         }
+        // Notifications are served over the remote bridge only.
+        HubEvent::Notification { .. } | HubEvent::NotificationsRead { .. } => {}
     }
 }
 

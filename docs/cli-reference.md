@@ -864,6 +864,26 @@ command's own failures come back as `error` too (see
 `{"t": "transcribe_cancel", "req": …}` drops the parts received and stops the
 command; it is sent without an answer.
 
+The notification centre works the same way. `hello.features` includes
+`notifications` for the owner's devices. A notification is raised when a graph
+completes, fails, blocks or asks for approval, and when an agent sends a file
+onto a session shelf (`file_received`; files reaching the same shelf within 10
+seconds form one notification, and a file a user uploads raises none). Each one
+is kept for 30 days. Owner devices only (`forbidden` for guests):
+`{"t": "notifications_list", "req": …, "before": id?}` answers
+`{"t": "notifications", "req": …, "items": [...], "unread": n, "more": bool}`,
+50 items per page, newest first; `before` is the id of the last item received,
+and the first page has no `before`. Each item is
+`{id, kind, title, body, graph_id, session_id, file_id, created_at, read_at}`,
+with `null` where a field does not apply. `{"t": "notifications_read", "req": …,
+"id": n}` or `{"t": "notifications_read", "req": …, "all": true}` marks one or
+all read and answers `ok`; an unknown id answers `not_found`. When a
+notification is raised the host sends `{"t": "notification", "item": {...},
+"unread": n}`, and when notifications are marked read it sends
+`{"t": "notifications_state", "ids": [...], "all": bool, "unread": n}`, both to
+every connected owner browser. A `file_received` item carries no path and no
+file content: open the file from the session's shelf.
+
 Output and snapshot frames are chunked to stay under
 16 KiB; a snapshot's first part carries `cols`/`rows`, the
 rest travels as `snapshot_more`, and the final `snapshot_more` carries

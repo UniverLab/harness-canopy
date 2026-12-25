@@ -16,6 +16,8 @@ pub use super::host_frame::{parse_host_frame, HostFrame};
 mod protocol_frames;
 #[path = "protocol_graph.rs"]
 mod protocol_graph;
+#[path = "protocol_notify.rs"]
+mod protocol_notify;
 #[path = "protocol_prompt.rs"]
 mod protocol_prompt;
 #[path = "protocol_put.rs"]
@@ -47,6 +49,7 @@ pub use protocol_frames::{
 #[cfg(test)]
 pub use protocol_frames::{resumable_list_frame, session_resume_frame, OWNER_FEATURES};
 pub use protocol_graph::GraphControlAction;
+pub use protocol_notify::{notification_frame, notifications_frame, notifications_state_frame};
 #[cfg(test)]
 pub use protocol_put::{
     shelf_put_abort_frame, shelf_put_begin_frame, shelf_put_end_frame, shelf_put_part_frame,
@@ -377,6 +380,20 @@ pub enum ClientFrame {
     PushUnsubscribe {
         req: String,
     },
+    /// `notifications_list{req,before?}`: one page of the notification
+    /// centre, newest first; `before` is the id of the last item received.
+    /// Owner-only on the remote bridge.
+    NotificationsList {
+        req: String,
+        before: Option<i64>,
+    },
+    /// `notifications_read{req,id}` or `{req,all:true}`: mark one or every
+    /// notification read; the host answers `ok{req}`. Owner-only.
+    NotificationsRead {
+        req: String,
+        id: Option<i64>,
+        all: bool,
+    },
     /// `tunnel_ports{req}`: list the forwarded loopback ports; the host
     /// answers `tunnel_list`. Owner-only on the remote bridge.
     TunnelPorts {
@@ -454,23 +471,7 @@ pub fn parse_client_frame(text: &str) -> Result<ClientFrame, FrameError> {
         None => return Err(bad_request(None, "missing field 't'".to_string())),
     };
     match frame.as_str() {
-        "list" => {
-            let req = req_field(&value, &frame)?;
-            Ok(ClientFrame::List { req })
-        }
-        "attach" => {
-            let id = id_field(&value, &frame)?;
-            Ok(ClientFrame::Attach { id })
-        }
-        "detach" => {
-            let id = id_field(&value, &frame)?;
-            Ok(ClientFrame::Detach { id })
-        }
-        "input" => {
-            let id = id_field(&value, &frame)?;
-            let data = data_field(&value, &frame)?;
-            Ok(ClientFrame::Input { id, data })
-        }
+        "list" | "attach" | "detach" | "input" => parse_session_frame(&value, &frame),
         "prompt" => protocol_prompt::parse_prompt_frame(&value, &frame),
         "quick_prompt" | "quick_prompts" => {
             protocol_prompt::parse_quick_prompt_frame(&value, &frame)
@@ -536,10 +537,31 @@ pub fn parse_client_frame(text: &str) -> Result<ClientFrame, FrameError> {
         }
         "toast_dismiss" | "toast_snooze" => parse_toast_frame(&value, &frame),
         "push_key" | "push_subscribe" | "push_unsubscribe" => parse_push_frame(&value, &frame),
+        "notifications_list" | "notifications_read" => protocol_notify::parse(&value, &frame),
         "tunnel_ports" | "tunnel_open" | "tunnel_close" | "http_req" | "http_cancel" => {
             protocol_tunnel::parse_tunnel_frame(&value, &frame)
         }
         _ => Err(bad_request(None, format!("unknown frame '{frame}'"))),
+    }
+}
+
+/// Parse the session-level client frames: `list`, `attach`, `detach`, `input`.
+fn parse_session_frame(value: &Value, frame: &str) -> Result<ClientFrame, FrameError> {
+    match frame {
+        "list" => Ok(ClientFrame::List {
+            req: req_field(value, frame)?,
+        }),
+        "attach" => Ok(ClientFrame::Attach {
+            id: id_field(value, frame)?,
+        }),
+        "detach" => Ok(ClientFrame::Detach {
+            id: id_field(value, frame)?,
+        }),
+        _ => {
+            let id = id_field(value, frame)?;
+            let data = data_field(value, frame)?;
+            Ok(ClientFrame::Input { id, data })
+        }
     }
 }
 
