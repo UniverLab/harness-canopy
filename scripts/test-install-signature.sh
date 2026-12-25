@@ -194,11 +194,18 @@ else
   printf 'PASS docs-gate\n'
 fi
 asset_url='https://github.com/UniverLab/harness-canopy/releases/latest/download/install.sh'
-for f in "$REPO_ROOT/README.md" "$REPO_ROOT/docs/installation.md" "$INSTALL_SH"; do
-  if grep -qF "$asset_url" "$f"; then
-    printf 'PASS release-url-present: %s\n' "${f#$REPO_ROOT/}"
+if grep -qF "$asset_url" "$REPO_ROOT/docs/installation.md"; then
+  printf 'PASS release-url-present: docs/installation.md\n'
+else
+  printf 'FAIL release-url-present: docs/installation.md does not fetch install.sh from the latest release asset\n'
+  FAILURES=$((FAILURES + 1))
+fi
+install_cmd='curl -fsSL https://install.univerlab.org/canopy | sh'
+for f in "$REPO_ROOT/README.md" "$REPO_ROOT/docs/installation.md"; do
+  if grep -qF "$install_cmd" "$f"; then
+    printf 'PASS install-command-present: %s\n' "${f#$REPO_ROOT/}"
   else
-    printf 'FAIL release-url-present: %s does not fetch install.sh from the latest release asset\n' "${f#$REPO_ROOT/}"
+    printf 'FAIL install-command-present: %s does not give the install command\n' "${f#$REPO_ROOT/}"
     FAILURES=$((FAILURES + 1))
   fi
 done

@@ -9,19 +9,23 @@ order: 2
 ## Requirements
 
 canopy orchestrates AI agent tools — it doesn't ship one. You need at
-least one supported **platform installed and authenticated** first (a
-terminal AI CLI like `claude`/`codex`/`gemini`, or an editor that ships
-one, like Cursor/Antigravity/Qoder). See the
-[Requirements section in the README](../README.md#requirements) for the
-full platform list and how to check a platform is usable.
+least one supported **platform installed and authenticated** first —
+some platforms are terminal commands, others are editors with a command
+of their own. See the
+[Supported platforms section in the README](../README.md#supported-platforms)
+for the list, and the
+[Requirements section](../README.md#requirements) for how to check a
+platform is usable.
 
 ## Quick install
 
 **Linux / macOS:**
 
 ```bash
-curl -fsSL https://github.com/UniverLab/harness-canopy/releases/latest/download/install.sh | sh
+curl -fsSL https://install.univerlab.org/canopy | sh
 ```
+
+The address redirects to the install script on GitHub. To go straight to GitHub, use `curl -fsSL https://github.com/UniverLab/harness-canopy/releases/latest/download/install.sh | sh`.
 
 When a terminal is attached (`/dev/tty` is readable and writable),
 `scripts/install.sh` runs `canopy setup` automatically after installing

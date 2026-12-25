@@ -27,36 +27,15 @@ on this machine. "Installed" is not enough: the most common first failure
 is a platform that's present but not logged in, and canopy has no way to
 tell you apart from "canopy is broken."
 
-canopy calls each supported AI tool a **platform**. Most ship as a
-standalone terminal command (`claude`, `codex`, `gemini`, ...); a few —
-Cursor, Antigravity, Qoder — ship as a code editor with one built in.
-canopy drives either kind the same way, through the CLI binary each one
-exposes, so editors show up in the same list as terminal tools.
+canopy calls each supported AI tool a **platform**. Some ship as a standalone
+terminal command, such as Claude Code (`claude`); others are code editors with
+a command of their own, such as Cursor (`agent`). canopy drives either kind the
+same way, through the CLI binary each one exposes.
 
 ### Supported platforms
 
-| Platform | Binary | Ships as |
-|---|---|---|
-| claude | `claude` | terminal (Claude Code) |
-| codex | `codex` | terminal (Codex CLI) |
-| gemini | `gemini` | terminal (Gemini CLI) |
-| copilot | `copilot` | terminal (GitHub Copilot CLI) |
-| qwen | `qwen` | terminal (Qwen Code) |
-| mistral | `vibe` | terminal (Mistral's Vibe CLI) |
-| opencode | `opencode` | terminal (OpenCode) |
-| kiro | `kiro-cli` | terminal (Kiro) |
-| kilo | `kilo` | terminal (Kilo Code) |
-| cline | `cline` | editor (Cline, VS Code) |
-| continue | `cn` | editor (Continue, VS Code/JetBrains) |
-| blackbox | `blackbox` | terminal (Blackbox AI CLI) |
-| mimocode | `mimo` | terminal (Mimo Code) |
-| cursor | `agent` | editor (Cursor) |
-| antigravity | `agy` | editor (Antigravity) |
-| qoder | `qoder` | editor (Qoder) |
-
-This list is drawn from the live [platform registry](https://github.com/UniverLab/canopy-registry)
-(`index.toml`); `canopy setup` re-fetches it, so newly added platforms show
-up there before they show up here.
+canopy supports the platforms of the [platform registry](https://github.com/UniverLab/canopy-registry/blob/main/index.toml).
+`canopy setup` shows that list on your machine, with what is installed.
 
 ### Check that a platform is usable
 
@@ -94,8 +73,10 @@ it is on your `PATH`, then re-run `canopy setup`.
 **Linux / macOS:**
 
 ```bash
-curl -fsSL https://github.com/UniverLab/harness-canopy/releases/latest/download/install.sh | sh
+curl -fsSL https://install.univerlab.org/canopy | sh
 ```
+
+The address redirects to the install script on GitHub.
 
 The script verifies the release signature with [minisign](https://jedisct1.github.io/minisign/) against the release public key (`RWRDOZx1ameWKtWCHDVp3YmIsBiJszM2U4SJbCMkZ8/iSkW9Pi1yWzDD`), then checks the SHA-256 checksum; either failure aborts the install. Without minisign on your machine, the script uses a temporary copy whose checksum it pins.
 
