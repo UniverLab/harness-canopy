@@ -38,6 +38,10 @@ pub struct RemoteConfig {
     /// default) means no transcriber: the Remote offers no microphone.
     #[serde(default)]
     pub transcribe_command: Vec<String>,
+    /// Scopes an OAuth grant from the relay may use on this computer. Empty,
+    /// the default, refuses every OAuth call. A token created here ignores it.
+    #[serde(default)]
+    pub mcp_oauth: Vec<String>,
 }
 
 impl Default for RemoteConfig {
@@ -51,6 +55,7 @@ impl Default for RemoteConfig {
             stun_fallback: default_stun_fallback(),
             mcp_autoconnect: false,
             transcribe_command: Vec::new(),
+            mcp_oauth: Vec::new(),
         }
     }
 }

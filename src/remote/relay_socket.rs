@@ -15,6 +15,7 @@ use futures::SinkExt as _;
 use serde_json::{json, Value};
 use tokio_tungstenite::tungstenite::Message;
 
+use super::mcp_grant_sync;
 use super::mcp_token_sync::{
     requeue_revocations, revoke_frames, take_pending_revocations, TokenSync,
 };
@@ -201,6 +202,9 @@ async fn answer_text(
     if from == RELAY_SENDER && body.get("t").and_then(Value::as_str) == Some("error") {
         return Ok(true);
     }
+    if body.get("type").and_then(Value::as_str) == Some("mcp_grant_sync") {
+        return apply_grant_sync(socket, runtime, from, &body).await;
+    }
     if body.get("type").and_then(Value::as_str) == Some("mcp_req") {
         // Only the relay may tunnel a Remote MCP call. A device or guest can
         // send this body too, knowing only a token id: it is dropped unanswered.
@@ -224,6 +228,36 @@ async fn answer_text(
         }
     }
     Ok(true)
+}
+
+/// Apply the relay's list of OAuth grants, then send the revokes it causes.
+/// Only the relay may send it: a device or guest body is dropped unanswered.
+async fn apply_grant_sync(
+    socket: &mut WsStream,
+    runtime: &Arc<RelayRuntime>,
+    from: &str,
+    body: &Value,
+) -> Result<bool> {
+    for frame in grant_sync_replies(&runtime.db, from, body, chrono::Utc::now()) {
+        if !send_body(socket, ROOM, &frame).await? {
+            return Ok(false);
+        }
+    }
+    Ok(true)
+}
+
+/// The room frames one `mcp_grant_sync` from `from` causes. A sender other
+/// than the relay causes nothing and leaves the store untouched.
+pub(crate) fn grant_sync_replies(
+    db: &Database,
+    from: &str,
+    body: &Value,
+    now: chrono::DateTime<chrono::Utc>,
+) -> Vec<Value> {
+    if !mcp_req_admitted(from) {
+        return Vec::new();
+    }
+    mcp_grant_sync::apply(db, &mcp_grant_sync::parse_grants(body), now)
 }
 
 /// Send each pending removal notice to the room, acknowledging it once the
@@ -252,7 +286,7 @@ pub(crate) fn mcp_req_admitted(from: &str) -> bool {
 /// failed send puts the ids back so the next socket delivers them.
 async fn send_revocations(socket: &mut WsStream, db: &Database) -> Result<bool> {
     let ids = take_pending_revocations(db);
-    for frame in revoke_frames(&ids) {
+    for frame in revoke_frames(db, &ids) {
         let sent = send_body(socket, ROOM, &frame).await;
         if !matches!(sent, Ok(true)) {
             requeue_revocations(db, &ids);

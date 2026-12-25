@@ -13,6 +13,7 @@ use crate::domain::canopy_config::CanopyConfig;
 pub mod crew_override_registry;
 pub mod inspect;
 pub mod registry;
+pub mod registry_remote;
 pub mod validate;
 pub mod writer;
 
@@ -22,12 +23,19 @@ mod docs_network_tests;
 
 pub use crew_override_registry::CREW_OVERRIDE_REGISTRY;
 pub use registry::REGISTRY;
+pub use registry_remote::REMOTE_REGISTRY;
 
-/// Every setting, in order: the base registry plus the consumer crew
-/// overrides. Iterating settings always goes through here so the split
-/// across two files stays invisible to readers and writers.
+/// Every setting, in order: the base registry, its `remote.*` block, then the
+/// consumer crew overrides. Iterating settings always goes through here so the
+/// split across files stays invisible to readers and writers.
 pub fn all_settings() -> impl Iterator<Item = &'static SettingDef> {
-    REGISTRY.iter().chain(CREW_OVERRIDE_REGISTRY.iter())
+    base_settings().chain(CREW_OVERRIDE_REGISTRY.iter())
+}
+
+/// The base registry: `registry.rs` and the `remote.*` block of
+/// `registry_remote.rs`, in that order.
+pub fn base_settings() -> impl Iterator<Item = &'static SettingDef> {
+    REGISTRY.iter().chain(REMOTE_REGISTRY.iter())
 }
 
 /// The value type a setting accepts.
@@ -455,7 +463,7 @@ mod tests {
     fn registry_defaults_match_canopy_config_default() {
         let value = default_config_value();
 
-        for def in REGISTRY {
+        for def in base_settings() {
             if matches!(def.kind, Kind::Structured) {
                 continue;
             }

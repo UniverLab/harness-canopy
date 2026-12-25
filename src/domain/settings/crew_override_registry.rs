@@ -113,9 +113,7 @@ mod tests {
         for def in CREW_OVERRIDE_REGISTRY {
             assert_eq!(find(def.key).map(|d| d.key), Some(def.key));
             assert!(
-                !super::super::registry::REGISTRY
-                    .iter()
-                    .any(|base| base.key == def.key),
+                !super::super::base_settings().any(|base| base.key == def.key),
                 "{} collides with the base registry",
                 def.key
             );

@@ -15,14 +15,20 @@ use serde_json::{json, Value};
 use tokio::sync::{Semaphore, SemaphorePermit};
 
 use super::mcp_scope;
+use super::mcp_token_sync::{WIRE_HOST, WIRE_OAUTH};
 use super::workspace;
 use crate::daemon::bridge::{
     close_daemon_session_with_token, forward_request_with_token, DaemonReply,
 };
 use crate::daemon::handler_seeds_skills::redact_sensitive_value;
-use crate::db::remote_mcp_tokens::RemoteMcpToken;
+use crate::db::remote_mcp_tokens::{RemoteMcpToken, ORIGIN_CLI, ORIGIN_OAUTH};
 use crate::db::Database;
+use crate::domain::canopy_config::CanopyConfig;
 use crate::sessions::auth::token_path;
+
+/// The refusal for an OAuth call while `remote.mcp_oauth` is empty.
+pub const OAUTH_OFF: &str =
+    "OAuth access is off on this computer; turn it on with: canopy remote mcp oauth read,orchestrate";
 
 /// Largest inbound `body` the tunnel forwards: 256 KiB.
 pub const MAX_INBOUND_BYTES: usize = 256 * 1024;
@@ -89,7 +95,7 @@ pub(crate) async fn serve(
     if serde_json::to_vec(&body).map_or(true, |bytes| bytes.len() > MAX_INBOUND_BYTES) {
         return Err(Refusal::new(413, "request body exceeds 256 KiB"));
     }
-    let granted = mcp_scope::parse_scopes(&token.scopes);
+    let granted = granted_scopes(&token, data_dir, &body)?;
     check_call(&granted, &body)?;
     let permit =
         try_claim(slots).ok_or_else(|| Refusal::new(429, "too many in-flight remote MCP calls"))?;
@@ -120,16 +126,43 @@ pub(crate) fn finish(reply: &Value) -> Result<Value, Refusal> {
     Ok(reply)
 }
 
-/// The live token row for the frame's `token_id`: present, not revoked, not
-/// expired. Anything else is a 401 with no detail about which check failed.
+/// The scopes this call may use. A host token has its own scopes and ignores
+/// `remote.mcp_oauth`. An OAuth grant gets its scopes that the setting also
+/// lists; with the setting empty every call is refused, with a JSON-RPC error.
+pub(crate) fn granted_scopes(
+    token: &RemoteMcpToken,
+    data_dir: &Path,
+    body: &Value,
+) -> Result<Vec<String>, Refusal> {
+    let granted = mcp_scope::parse_scopes(&token.scopes);
+    if token.origin != ORIGIN_OAUTH {
+        return Ok(granted);
+    }
+    let setting = CanopyConfig::load(data_dir).remote.mcp_oauth;
+    if setting.is_empty() {
+        let id = body.get("id").cloned().unwrap_or(Value::Null);
+        return Err(jsonrpc_refusal(403, &id, -32603, OAUTH_OFF));
+    }
+    Ok(mcp_scope::oauth_allowed(&granted, &setting))
+}
+
+/// The live row for the frame's `origin` and `token_id`: `host` names a token
+/// created on this computer, `oauth` a relay grant. Present, not revoked, not
+/// expired. Anything else, including a missing or unknown origin, is a 401
+/// with no detail about which check failed.
 pub(crate) fn authorize(db: &Database, frame: &Value) -> Result<RemoteMcpToken, Refusal> {
     let unauthorized = || Refusal::new(401, "invalid remote MCP token");
     let token_id = frame
         .get("token_id")
         .and_then(Value::as_str)
         .ok_or_else(unauthorized)?;
+    let origin = match frame.get("origin").and_then(Value::as_str) {
+        Some(WIRE_HOST) => ORIGIN_CLI,
+        Some(WIRE_OAUTH) => ORIGIN_OAUTH,
+        _ => return Err(unauthorized()),
+    };
     let token = db
-        .get_remote_mcp_token(token_id)
+        .get_remote_mcp_token_by_origin(origin, token_id)
         .ok()
         .flatten()
         .ok_or_else(unauthorized)?;

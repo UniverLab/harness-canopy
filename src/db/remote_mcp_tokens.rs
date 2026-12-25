@@ -32,6 +32,9 @@ const TOKEN_COLUMNS: &str =
 
 /// The origin of a token minted by `canopy remote mcp token create`.
 pub const ORIGIN_CLI: &str = "cli";
+/// The origin of an OAuth grant the relay created. The row holds no hash:
+/// the relay checks the bearer, this host checks the grant.
+pub const ORIGIN_OAUTH: &str = "oauth";
 /// One Remote MCP token. Carries the hash, never the secret.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct RemoteMcpToken {
@@ -132,16 +135,74 @@ impl Database {
         Ok(token)
     }
 
-    /// Mark a token revoked. `revoked_at` is kept on the first revocation.
-    /// Returns whether an active token was found and revoked.
+    /// One token by its origin and public id. A host token and a grant are
+    /// never looked up by id alone.
+    pub fn get_remote_mcp_token_by_origin(
+        &self,
+        origin: &str,
+        token_id: &str,
+    ) -> Result<Option<RemoteMcpToken>> {
+        let conn = self.conn.lock_read().map_err(|e| anyhow::anyhow!("{e}"))?;
+        let token = conn
+            .query_row(
+                &format!(
+                    "SELECT {TOKEN_COLUMNS} FROM remote_mcp_tokens
+                     WHERE token_id = ?1 AND origin = ?2"
+                ),
+                params![token_id, origin],
+                row_to_token,
+            )
+            .optional()?;
+        Ok(token)
+    }
+
+    /// Mark a host token (origin `cli`) revoked. `revoked_at` is kept on the
+    /// first revocation. Returns whether an active token was found and revoked.
     pub fn revoke_remote_mcp_token(&self, token_id: &str, revoked_at: &str) -> Result<bool> {
+        self.revoke_remote_mcp_token_by_origin(ORIGIN_CLI, token_id, revoked_at)
+    }
+
+    /// Mark the row of `origin` and `token_id` revoked, if it is active.
+    pub fn revoke_remote_mcp_token_by_origin(
+        &self,
+        origin: &str,
+        token_id: &str,
+        revoked_at: &str,
+    ) -> Result<bool> {
         let conn = self.conn.lock().map_err(|e| anyhow::anyhow!("{e}"))?;
         let changed = conn.execute(
-            "UPDATE remote_mcp_tokens SET revoked_at = ?2
-             WHERE token_id = ?1 AND revoked_at IS NULL",
-            params![token_id, revoked_at],
+            "UPDATE remote_mcp_tokens SET revoked_at = ?3
+             WHERE token_id = ?1 AND origin = ?2 AND revoked_at IS NULL",
+            params![token_id, origin, revoked_at],
         )?;
         Ok(changed > 0)
+    }
+
+    /// Create or refresh an OAuth grant row. A row that is revoked, or that is
+    /// a host token, is never touched: a revoked grant stays revoked.
+    pub fn upsert_oauth_grant(&self, grant: &RemoteMcpToken) -> Result<()> {
+        let conn = self.conn.lock().map_err(|e| anyhow::anyhow!("{e}"))?;
+        conn.execute(
+            "INSERT INTO remote_mcp_tokens
+                (token_id, label, token_hash, scopes, created_at, expires_at, revoked_at, origin, client_name)
+             VALUES (?1, ?2, '', ?3, ?4, ?5, NULL, ?6, ?7)
+             ON CONFLICT(token_id) DO UPDATE SET
+                label = excluded.label,
+                scopes = excluded.scopes,
+                expires_at = excluded.expires_at,
+                client_name = excluded.client_name
+             WHERE remote_mcp_tokens.origin = 'oauth' AND remote_mcp_tokens.revoked_at IS NULL",
+            params![
+                grant.token_id,
+                grant.label,
+                grant.scopes,
+                grant.created_at,
+                grant.expires_at,
+                ORIGIN_OAUTH,
+                grant.client_name
+            ],
+        )?;
+        Ok(())
     }
 
     /// Revoke every active token of both origins in one step. Returns the ids

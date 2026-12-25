@@ -514,6 +514,7 @@ WebSocket — the CLI never writes the shelf itself. `file_id` is the
 | `canopy remote mcp workspace trust <token_id> --project <path> --minutes N` | Turn trust mode on for one token in one registered project: its `exec` runs without asking until the window ends. At most 240 minutes, and never past the token's expiry. Logged |
 | `canopy remote mcp workspace untrust <token_id> --project <path>` | End trust mode early for that token and project. Logged |
 | `canopy remote mcp autoconnect on\|off\|status` | Set `remote.mcp_autoconnect` (default off). When on, the daemon keeps the relay connection (`/ws/host`) open for Remote MCP without a QR session, reconnecting with backoff from 1 s to 60 s and re-sending the token set on each reconnect. Still needs a stored sign-in; `status` says `waiting for sign-in` until then. While it is on, `canopy remote off` does not drop the relay socket: turn autoconnect off too |
+| `canopy remote mcp oauth off\|status\|<scopes>` | Set `remote.mcp_oauth`, the scopes an OAuth grant from the relay may use on this computer: a comma-separated list of `read` and `orchestrate` (for example `read,orchestrate`). Off by default: with it off, every OAuth call is refused with status 403 and a JSON-RPC error that names this command. A grant uses only the scopes it holds that this list also has. An unknown scope is refused, naming `read` and `orchestrate`. Tokens created on this computer are not affected. See `docs/network-and-privacy.md` |
 
 The same actions live in the TUI: `F1`, then `5` opens the hub's **Remote**
 tab — GitHub sign-in with the device flow, the relay switch and phase,
@@ -1300,6 +1301,7 @@ it came from. **Apply** says when a change takes effect: `applied` (at once),
 | `remote.host_label` | empty | — | next run | Label shown for this host; empty means the hostname |
 | `remote.stun_fallback` | empty | `stun:`/`stuns:` URL | applied | STUN fallback server used when the relay returns no ICE servers; empty means no fallback |
 | `remote.mcp_autoconnect` | `false` | bool | next run | Keep the daemon dialing `/ws/host` for Remote MCP without a QR session, reconnecting with backoff (1 s to 60 s); needs a stored sign-in. Set with `canopy remote mcp autoconnect on\|off` |
+| `remote.mcp_oauth` | `[]` | string list | next run | Scopes an OAuth grant from the Remote relay may use on this computer (`read`, `orchestrate`). Empty, the default, refuses every OAuth call. Set with `canopy remote mcp oauth read,orchestrate` or `off` |
 | `daemon.cpu_quota_percent` | half the host's logical CPUs | 0–25600 | applied | CPU cap for every agent and gate the daemon spawns, in percent of one core (600 = 6 cores); `0` disables the cap ([CPU quota cap](graphs-isolation.md#cpu-quota-cap)) |
 | `calendar.feeds` | `[]` | list of tables | restart the daemon | Read-only external `.ics` feeds as `[[calendar.feeds]]` entries with `name`, `source` (HTTP(S) URL or local path), and `refresh_minutes` (default 15); edit by hand |
 

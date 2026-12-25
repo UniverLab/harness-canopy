@@ -22,6 +22,10 @@ pub mod invite;
 pub mod label;
 pub mod live;
 pub mod mcp_autoconnect;
+pub mod mcp_grant_sync;
+#[cfg(test)]
+#[path = "mcp_grant_sync_tests.rs"]
+mod mcp_grant_sync_tests;
 pub mod mcp_scope;
 pub mod mcp_token_cli;
 #[cfg(test)]

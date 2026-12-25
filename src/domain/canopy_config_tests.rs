@@ -554,6 +554,7 @@ fn remote_section_round_trips_via_config_toml() {
             stun_fallback: "stun:custom.example:3478".to_string(),
             mcp_autoconnect: false,
             transcribe_command: Vec::new(),
+            mcp_oauth: Vec::new(),
         },
         ..CanopyConfig::default()
     };

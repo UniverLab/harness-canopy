@@ -14,8 +14,10 @@ use rand::RngExt as _;
 
 use super::mcp_scope;
 use super::mcp_token_sync::{queue_revocations, MAX_ACTIVE_TOKENS};
-use crate::db::remote_mcp_tokens::{hash_token, RemoteMcpToken, ORIGIN_CLI};
+use crate::db::remote_mcp_tokens::{hash_token, RemoteMcpToken, ORIGIN_CLI, ORIGIN_OAUTH};
 use crate::db::Database;
+use crate::domain::canopy_config::CanopyConfig;
+use crate::domain::settings::writer::write_keys;
 
 /// Shortest lifetime `--ttl` accepts: 5 minutes.
 const MIN_TTL_SECS: i64 = 5 * 60;
@@ -41,6 +43,12 @@ pub enum McpAction {
     Autoconnect {
         #[command(subcommand)]
         action: super::mcp_autoconnect::AutoconnectAction,
+    },
+    /// Let OAuth grants from the relay use scopes here: `off`, `status`, or a
+    /// comma-separated list of `read` and `orchestrate`. Off by default.
+    Oauth {
+        /// `off`, `status`, or scopes such as `read,orchestrate`.
+        target: String,
     },
 }
 
@@ -86,6 +94,10 @@ pub fn handle_mcp_action(action: McpAction) -> Result<()> {
     let action = match action {
         McpAction::Autoconnect { action } => {
             return super::mcp_autoconnect::handle_autoconnect(action);
+        }
+        McpAction::Oauth { target } => {
+            let data_dir = crate::ensure_data_dir()?;
+            return handle_oauth(&data_dir, &target);
         }
         McpAction::Token { action } => action,
         McpAction::Workspace { action } => {
@@ -222,6 +234,7 @@ fn active_count(db: &Database, now: DateTime<Utc>) -> Result<usize> {
     Ok(db
         .list_remote_mcp_tokens()?
         .iter()
+        .filter(|token| token.origin == ORIGIN_CLI)
         .filter(|token| status_of(token, now) == "active")
         .count())
 }
@@ -240,9 +253,67 @@ fn list(db: &Database, now: DateTime<Utc>) -> Result<()> {
     Ok(())
 }
 
-/// Mark one token revoked. Refuses an unknown or already revoked id.
+/// Run `canopy remote mcp oauth <target>`: `off`, `status`, or a scope list.
+pub(crate) fn handle_oauth(data_dir: &std::path::Path, target: &str) -> Result<()> {
+    let target = target.trim();
+    if target == "status" {
+        let scopes = CanopyConfig::load(data_dir).remote.mcp_oauth;
+        let shown = if scopes.is_empty() {
+            "off".to_string()
+        } else {
+            scopes.join(",")
+        };
+        println!("mcp oauth: {shown}");
+        return Ok(());
+    }
+    let scopes = oauth_scopes(target)?;
+    let mut array = toml_edit::Array::new();
+    for scope in &scopes {
+        array.push(scope.as_str());
+    }
+    write_keys(
+        data_dir,
+        &[("remote.mcp_oauth", Some(toml_edit::Value::Array(array)))],
+    )?;
+    let shown = if scopes.is_empty() {
+        "off".to_string()
+    } else {
+        scopes.join(",")
+    };
+    println!("mcp oauth: {shown}");
+    Ok(())
+}
+
+/// The scopes named by an `oauth` target: `off` is none; otherwise a
+/// comma-separated list where every entry is `read` or `orchestrate`.
+pub(crate) fn oauth_scopes(target: &str) -> Result<Vec<String>> {
+    if target == "off" {
+        return Ok(Vec::new());
+    }
+    let scopes: Vec<String> = target
+        .split(',')
+        .map(str::trim)
+        .filter(|scope| !scope.is_empty())
+        .map(str::to_string)
+        .collect();
+    if let Some(unknown) = scopes
+        .iter()
+        .find(|scope| !mcp_scope::OAUTH_SCOPES.contains(&scope.as_str()))
+    {
+        bail!("unknown OAuth scope {unknown:?}: use read, orchestrate, or off");
+    }
+    if scopes.is_empty() {
+        bail!("name the scopes OAuth grants may use: read, orchestrate, or off");
+    }
+    Ok(scopes)
+}
+
+/// Mark one token revoked, a host token first and then an OAuth grant. Refuses
+/// an unknown or already revoked id. A grant's revoke names its origin.
 pub(crate) fn revoke(db: &Database, token_id: &str, now: DateTime<Utc>) -> Result<()> {
-    if !db.revoke_remote_mcp_token(token_id, &now.to_rfc3339())? {
+    let stamp = now.to_rfc3339();
+    let by_host = db.revoke_remote_mcp_token(token_id, &stamp)?;
+    if !by_host && !db.revoke_remote_mcp_token_by_origin(ORIGIN_OAUTH, token_id, &stamp)? {
         bail!("no active Remote MCP token with id {token_id}");
     }
     queue_revocations(db, &[token_id.to_string()]);

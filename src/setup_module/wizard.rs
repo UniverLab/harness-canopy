@@ -536,8 +536,7 @@ fn record_config_and_summary(
         )),
     ))
     .chain(
-        crate::domain::settings::REGISTRY
-            .iter()
+        crate::domain::settings::base_settings()
             .filter(|def| def.wizard)
             .map(|def| {
                 (

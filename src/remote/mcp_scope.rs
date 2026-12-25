@@ -111,3 +111,17 @@ pub fn known_scopes(scopes: &[String]) -> bool {
             .iter()
             .all(|scope| scope == READ || scope == ORCHESTRATE || scope == WORKSPACE)
 }
+
+/// The scopes `canopy remote mcp oauth` accepts. `workspace` is never an
+/// OAuth scope: it stays opt-in for host-minted tokens only.
+pub const OAUTH_SCOPES: &[&str] = &[READ, ORCHESTRATE];
+
+/// The scopes an OAuth grant may use on this host: the grant's own scopes
+/// that the `remote.mcp_oauth` setting also lists. Empty when they share none.
+pub fn oauth_allowed(grant: &[String], setting: &[String]) -> Vec<String> {
+    grant
+        .iter()
+        .filter(|scope| setting.contains(scope))
+        .cloned()
+        .collect()
+}

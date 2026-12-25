@@ -61,7 +61,11 @@ fn the_join_publishes_only_the_active_tokens_with_their_hashes() {
     assert_eq!(sync["type"], "mcp_token_sync");
     assert_eq!(ids_in(sync), vec!["active".to_string()]);
     assert_eq!(sync["tokens"][0]["hash"], hash_token("cnpy_42_active"));
-    assert_eq!(sync["tokens"][0]["scopes"], serde_json::json!(["read"]));
+    // The token's real scopes, not the fixed `read` the sync sent before.
+    assert_eq!(
+        sync["tokens"][0]["scopes"],
+        serde_json::json!(["read", "orchestrate"])
+    );
     assert!(
         !sync.to_string().contains("cnpy_42_"),
         "the secret never reaches the room"
@@ -125,4 +129,55 @@ fn a_new_socket_publishes_the_full_set_and_no_stale_revoke() {
     let frames = TokenSync::default().frames(&db, Utc::now(), true);
     assert_eq!(frames.len(), 1, "{frames:?}");
     assert_eq!(ids_in(&frames[0]), vec!["b".to_string()]);
+}
+
+/// One literal `mcp_token_sync` frame with a host token that has an expiry,
+/// as the room receives it: real scopes, `expires_at` a whole unix second.
+/// A change of the wire breaks this test.
+#[test]
+fn the_sync_frame_carries_real_scopes_and_a_numeric_expiry() {
+    let dir = tempfile::tempdir().unwrap();
+    let db = open_db(&dir);
+    let stamp = DateTime::from_timestamp(1_798_761_600, 0).unwrap();
+    db.insert_remote_mcp_token(&row("a1", Some(stamp))).unwrap();
+    let frames = TokenSync::default().frames(&db, Utc::now(), true);
+    let expected = serde_json::json!({
+        "type": "mcp_token_sync",
+        "tokens": [{
+            "token_id": "a1",
+            "hash": hash_token("cnpy_42_a1"),
+            "scopes": ["read", "orchestrate"],
+            "expires_at": 1_798_761_600,
+        }],
+    });
+    assert_eq!(frames, vec![expected]);
+}
+
+#[test]
+fn a_token_without_expiry_is_sent_with_a_null_expiry() {
+    let dir = tempfile::tempdir().unwrap();
+    let db = open_db(&dir);
+    db.insert_remote_mcp_token(&row("forever", None)).unwrap();
+    let frames = TokenSync::default().frames(&db, Utc::now(), true);
+    assert!(frames[0]["tokens"][0]["expires_at"].is_null());
+}
+
+#[test]
+fn oauth_grants_are_never_published_and_a_host_revoke_names_its_origin() {
+    let dir = tempfile::tempdir().unwrap();
+    let db = open_db(&dir);
+    db.insert_remote_mcp_token(&row("host1", future())).unwrap();
+    let mut grant = row("grant1", future());
+    grant.origin = "oauth".to_string();
+    grant.token_hash = String::new();
+    db.insert_remote_mcp_token(&grant).unwrap();
+    let mut sync = TokenSync::default();
+    let first = sync.frames(&db, Utc::now(), true);
+    assert_eq!(ids_in(&first[0]), vec!["host1".to_string()]);
+    db.revoke_remote_mcp_token("host1", &Utc::now().to_rfc3339())
+        .unwrap();
+    let second = sync.frames(&db, Utc::now(), false);
+    assert_eq!(second[0]["type"], "mcp_token_revoke");
+    assert_eq!(second[0]["token_id"], "host1");
+    assert_eq!(second[0]["origin"], "host");
 }

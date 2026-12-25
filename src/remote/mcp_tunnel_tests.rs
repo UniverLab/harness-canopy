@@ -13,12 +13,12 @@ use super::mcp_token_cli::{create, format_row, mint, status_of};
 use super::mcp_tunnel::forward_to;
 use super::mcp_tunnel::serve as serve_frame;
 use super::mcp_tunnel::{
-    answer, authorize, check_call, finish, is_expired, try_claim, MAX_INBOUND_BYTES, MAX_IN_FLIGHT,
-    MAX_OUTBOUND_BYTES,
+    answer, authorize, check_call, finish, granted_scopes, is_expired, try_claim,
+    MAX_INBOUND_BYTES, MAX_IN_FLIGHT, MAX_OUTBOUND_BYTES,
 };
 use super::relay_socket::mcp_req_admitted;
 use crate::daemon::db_runtime::tests::{real_mcp_router, serve};
-use crate::db::remote_mcp_tokens::{hash_token, RemoteMcpToken, ORIGIN_CLI};
+use crate::db::remote_mcp_tokens::{hash_token, RemoteMcpToken, ORIGIN_CLI, ORIGIN_OAUTH};
 use crate::db::Database;
 use crate::sessions::ws::SessionsState;
 use std::sync::Arc;
@@ -47,7 +47,139 @@ fn token(token_id: &str, granted: &str, expires_at: Option<String>) -> RemoteMcp
 }
 
 fn frame(token_id: &str, body: &Value) -> Value {
-    json!({ "type": "mcp_req", "req_id": "r1", "token_id": token_id, "scopes": [], "body": body })
+    json!({ "type": "mcp_req", "req_id": "r1", "origin": "host", "token_id": token_id, "scopes": [], "body": body })
+}
+
+/// A `mcp_req` frame for an OAuth grant: `origin` `oauth`, `token_id` the grant id.
+fn grant_frame(grant_id: &str, body: &Value) -> Value {
+    json!({ "type": "mcp_req", "req_id": "r2", "origin": "oauth", "token_id": grant_id, "scopes": [], "body": body })
+}
+
+/// An OAuth grant row with `granted` scopes and no hash.
+fn grant_row(grant_id: &str, granted: &str) -> RemoteMcpToken {
+    RemoteMcpToken {
+        token_id: grant_id.to_string(),
+        label: "claude-desktop".to_string(),
+        token_hash: String::new(),
+        scopes: granted.to_string(),
+        created_at: Utc::now().to_rfc3339(),
+        expires_at: None,
+        revoked_at: None,
+        origin: ORIGIN_OAUTH.to_string(),
+        client_name: Some("claude-desktop".to_string()),
+    }
+}
+
+fn tools_list() -> Value {
+    json!({ "jsonrpc": "2.0", "id": 9, "method": "tools/list" })
+}
+
+/// `remote.mcp_oauth` set to `scopes` in the config under `dir`.
+fn set_oauth_setting(dir: &std::path::Path, scopes: &[&str]) {
+    let mut array = toml_edit::Array::new();
+    for scope in scopes {
+        array.push(*scope);
+    }
+    crate::domain::settings::writer::write_keys(
+        dir,
+        &[("remote.mcp_oauth", Some(toml_edit::Value::Array(array)))],
+    )
+    .expect("write setting");
+}
+
+#[test]
+fn an_oauth_call_with_the_setting_empty_is_refused_403_naming_the_command() {
+    let dir = tempfile::tempdir().unwrap();
+    let db = open_db(&dir);
+    db.insert_remote_mcp_token(&grant_row("g1", "read,orchestrate"))
+        .unwrap();
+    let row = authorize(&db, &grant_frame("g1", &tools_list())).expect("grant admitted");
+    let refusal = granted_scopes(&row, dir.path(), &tools_list()).unwrap_err();
+    assert_eq!(refusal.status, 403);
+    let message = refusal.body["error"]["message"].as_str().unwrap();
+    assert!(message.contains("OAuth access is off"), "{message}");
+    assert!(
+        message.contains("canopy remote mcp oauth read,orchestrate"),
+        "{message}"
+    );
+}
+
+#[test]
+fn an_oauth_grant_gets_only_the_scopes_the_setting_also_lists() {
+    let dir = tempfile::tempdir().unwrap();
+    let db = open_db(&dir);
+    db.insert_remote_mcp_token(&grant_row("g1", "read,orchestrate"))
+        .unwrap();
+    let row = authorize(&db, &grant_frame("g1", &tools_list())).unwrap();
+    set_oauth_setting(dir.path(), &["read"]);
+    assert_eq!(
+        granted_scopes(&row, dir.path(), &tools_list()).unwrap(),
+        vec!["read"]
+    );
+    set_oauth_setting(dir.path(), &["read", "orchestrate"]);
+    assert_eq!(
+        granted_scopes(&row, dir.path(), &tools_list()).unwrap(),
+        vec!["read", "orchestrate"]
+    );
+}
+
+#[test]
+fn a_host_token_ignores_the_oauth_setting_entirely() {
+    let dir = tempfile::tempdir().unwrap();
+    let db = open_db(&dir);
+    db.insert_remote_mcp_token(&token("host1", "read,orchestrate", None))
+        .unwrap();
+    let row = authorize(&db, &frame("host1", &tools_list())).unwrap();
+    assert_eq!(
+        granted_scopes(&row, dir.path(), &tools_list()).unwrap(),
+        vec!["read", "orchestrate"]
+    );
+}
+
+#[test]
+fn a_call_with_no_origin_or_an_unknown_one_is_refused_401() {
+    let dir = tempfile::tempdir().unwrap();
+    let db = open_db(&dir);
+    db.insert_remote_mcp_token(&token("host1", "read", None))
+        .unwrap();
+    let no_origin =
+        json!({ "type": "mcp_req", "req_id": "r", "token_id": "host1", "body": tools_list() });
+    assert_eq!(authorize(&db, &no_origin).unwrap_err().status, 401);
+    let mut unknown = frame("host1", &tools_list());
+    unknown["origin"] = json!("device");
+    assert_eq!(authorize(&db, &unknown).unwrap_err().status, 401);
+}
+
+#[test]
+fn an_origin_only_finds_rows_of_its_own_origin() {
+    let dir = tempfile::tempdir().unwrap();
+    let db = open_db(&dir);
+    db.insert_remote_mcp_token(&token("shared", "read", None))
+        .unwrap();
+    assert_eq!(
+        authorize(&db, &grant_frame("shared", &tools_list()))
+            .unwrap_err()
+            .status,
+        401,
+        "an OAuth call never reaches a host token"
+    );
+    assert!(authorize(&db, &frame("shared", &tools_list())).is_ok());
+}
+
+#[test]
+fn a_revoked_grant_is_refused_401() {
+    let dir = tempfile::tempdir().unwrap();
+    let db = open_db(&dir);
+    db.insert_remote_mcp_token(&grant_row("g1", "read"))
+        .unwrap();
+    db.revoke_remote_mcp_token_by_origin(ORIGIN_OAUTH, "g1", &Utc::now().to_rfc3339())
+        .unwrap();
+    assert_eq!(
+        authorize(&db, &grant_frame("g1", &tools_list()))
+            .unwrap_err()
+            .status,
+        401
+    );
 }
 
 fn tool_call(name: &str, action: Option<&str>) -> Value {

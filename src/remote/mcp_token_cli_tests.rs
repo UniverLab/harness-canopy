@@ -6,8 +6,12 @@
 
 use chrono::{DateTime, Duration, Utc};
 
-use super::mcp_token_cli::{create, format_row, parse_ttl, resolve_ttl, revoke, revoke_all};
-use super::mcp_token_sync::{requeue_revocations, revoke_frames, take_pending_revocations};
+use super::mcp_token_cli::{
+    create, format_row, oauth_scopes, parse_ttl, resolve_ttl, revoke, revoke_all,
+};
+use super::mcp_token_sync::{
+    requeue_revocations, revoke_frames, take_pending_revocations, MAX_ACTIVE_TOKENS,
+};
 use crate::db::remote_mcp_tokens::{hash_token, RemoteMcpToken, ORIGIN_CLI};
 use crate::db::Database;
 
@@ -159,11 +163,16 @@ fn revoke_all_revokes_both_origins_and_emits_one_revoke_per_id() {
             token.token_id
         );
     }
-    let frames = revoke_frames(&ids);
+    let frames = revoke_frames(&db, &ids);
     assert_eq!(frames.len(), 2);
     assert_eq!(frames[0]["type"], "mcp_token_revoke");
     assert_eq!(frames[0]["token_id"], "cli1");
+    assert_eq!(frames[0]["origin"], "host");
     assert_eq!(frames[1]["token_id"], "oa1");
+    assert_eq!(
+        frames[1]["origin"], "oauth",
+        "a grant's revoke names its origin so the relay drops the grant"
+    );
     assert!(db
         .revoke_all_remote_mcp_tokens(&Utc::now().to_rfc3339())
         .unwrap()
@@ -194,4 +203,58 @@ fn a_workspace_scope_token_is_accepted_at_create() {
     let stored = db.list_remote_mcp_tokens().unwrap();
     assert_eq!(stored.len(), 1);
     assert_eq!(stored[0].scopes, "workspace");
+}
+
+/// `token revoke <grant_id>` revokes the OAuth row when no host token has the
+/// id, and the queued frame carries `origin: oauth`.
+#[test]
+fn revoke_by_id_covers_an_oauth_grant() {
+    let dir = tempfile::tempdir().unwrap();
+    let db = open_db(&dir);
+    db.insert_remote_mcp_token(&row("oa1", "oauth", Some("claude-desktop")))
+        .unwrap();
+    revoke(&db, "oa1", Utc::now()).unwrap();
+    let row = db
+        .get_remote_mcp_token_by_origin(crate::db::remote_mcp_tokens::ORIGIN_OAUTH, "oa1")
+        .unwrap()
+        .unwrap();
+    assert!(row.revoked_at.is_some());
+    let frames = revoke_frames(&db, &take_pending_revocations(&db));
+    assert_eq!(frames.len(), 1);
+    assert_eq!(frames[0]["token_id"], "oa1");
+    assert_eq!(frames[0]["origin"], "oauth");
+}
+
+/// `canopy remote mcp oauth <target>`: `off` is none, a scope list keeps the
+/// known scopes, and an unknown scope is refused naming the accepted ones.
+#[test]
+fn oauth_scopes_parses_off_and_lists_and_refuses_the_unknown() {
+    assert!(oauth_scopes("off").unwrap().is_empty());
+    assert_eq!(
+        oauth_scopes("read,orchestrate").unwrap(),
+        vec!["read".to_string(), "orchestrate".to_string()]
+    );
+    assert_eq!(oauth_scopes(" read ").unwrap(), vec!["read".to_string()]);
+    let refused = oauth_scopes("read,workspace").unwrap_err();
+    let message = refused.to_string();
+    assert!(message.contains("workspace"), "{message}");
+    assert!(
+        message.contains("read") && message.contains("orchestrate"),
+        "{message}"
+    );
+    assert!(oauth_scopes("").is_err() && oauth_scopes(" , ").is_err());
+}
+
+/// OAuth rows do not count toward the 100 active tokens this host may create.
+#[test]
+fn live_grants_do_not_block_a_token_create() {
+    let dir = tempfile::tempdir().unwrap();
+    let db = open_db(&dir);
+    for index in 0..MAX_ACTIVE_TOKENS {
+        db.insert_remote_mcp_token(&row(&format!("oa{index}"), "oauth", Some("client")))
+            .unwrap();
+    }
+    let scopes = vec!["read".to_string()];
+    create(&db, "phone", &scopes, Duration::hours(2), Utc::now(), 7)
+        .expect("a grant does not take a host token's slot");
 }
