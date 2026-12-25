@@ -662,3 +662,99 @@ fn hovered_box_draws_its_returns_like_a_selected_one() {
     );
     assert_eq!(arrowheads(&hovered_grid), arrowheads(&selected_grid));
 }
+
+/// FR1: the labels of two return lanes never share a row, whatever their
+/// text: no row holds `fail` twice or `fail` beside `normal`, at 120 and 160
+/// columns.
+#[test]
+fn return_labels_never_share_a_row() {
+    let cases = [
+        (tiered_graph(), "reviewer"),
+        (two_returns_from_one_source(), "d"),
+        (two_returns_into_b(), "d"),
+        (two_returns_into_b(), "c"),
+    ];
+    for (state, focused) in cases {
+        for width in [120u16, 160] {
+            let grid = render_grid(&state, focused, width);
+            for (y, row) in grid.iter().enumerate() {
+                let text: String = row.iter().collect();
+                assert!(
+                    text.matches("fail").count() <= 1,
+                    "two `fail` labels share row {y} at width {width}: {grid:?}"
+                );
+                assert!(
+                    !(text.contains("fail") && text.contains("normal")),
+                    "`fail` and `normal` share row {y} at width {width}: {grid:?}"
+                );
+            }
+        }
+    }
+}
+
+/// FR2: the lane leaving a last node reaches its box wall with no gap.
+#[test]
+fn last_node_return_lane_meets_its_wall_with_no_gap() {
+    for width in [120u16, 160] {
+        let grid = render_grid(&two_returns_into_b(), "d", width);
+        let (x0, y0, _, _) = box_with_text(&grid, "› d").expect("box d must render");
+        assert_eq!(
+            cell(&grid, x0 - 1, y0 + 1),
+            '┄',
+            "gap between the return lane and d at width {width}: {grid:?}"
+        );
+    }
+}
+
+/// FR3: the label of that lane sits on the lane's side of the box, on the
+/// lane's own row, with a free column before the lane.
+#[test]
+fn last_node_return_label_sits_on_the_lane_side() {
+    for width in [120u16, 160] {
+        let grid = render_grid(&two_returns_into_b(), "d", width);
+        let (x0, y0, _, _) = box_with_text(&grid, "› d").expect("box d must render");
+        let row = &grid[y0 + 1];
+        let start = (0..row.len().saturating_sub(3))
+            .find(|&x| row[x..x + 4] == ['f', 'a', 'i', 'l'])
+            .unwrap_or_else(|| {
+                panic!("`fail` must sit on d's lane row at width {width}: {grid:?}")
+            });
+        assert!(
+            start + 4 + 2 <= x0,
+            "`fail` must end two cells left of d's wall at width {width}: {grid:?}"
+        );
+    }
+}
+
+/// FR4: a return label that fits on no free row of its lane is left out,
+/// the lane stays drawn, and the target keeps its `↺` marker. `normal`
+/// from c to b at focus d has no room beside its lane (the `fail` lane
+/// runs alongside it), so it is absent, at 120 columns.
+#[test]
+fn return_label_that_fits_nowhere_is_left_out() {
+    let grid = render_grid(&two_returns_into_b(), "d", 120);
+    let rows: Vec<String> = grid.iter().map(|r| r.iter().collect()).collect();
+    assert!(
+        !rows.iter().any(|r| r.contains("normal")),
+        "no label may touch a line or box: {rows:#?}"
+    );
+    assert!(
+        grid.iter().flatten().any(|&ch| ch == '┆'),
+        "the lane must stay drawn without its label: {rows:#?}"
+    );
+    let b = box_with_text(&grid, "b").expect("box b must render");
+    assert!(
+        box_has_text(&grid, b, "↺ c"),
+        "the target keeps its `↺` marker: {rows:#?}"
+    );
+}
+
+/// FR4 at 160 columns: of two `fail` returns leaving d, the one with no room
+/// beside its lane is left out, so only one `fail` is drawn.
+#[test]
+fn second_return_label_with_no_room_is_left_out_at_160() {
+    let grid = render_grid(&two_returns_from_one_source(), "d", 160);
+    let rows: Vec<String> = grid.iter().map(|r| r.iter().collect()).collect();
+    let drawn = rows.iter().filter(|r| r.contains("fail")).count();
+    assert_eq!(drawn, 1, "one `fail` label has no room: {rows:#?}");
+}

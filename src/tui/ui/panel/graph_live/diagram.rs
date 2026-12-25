@@ -21,6 +21,7 @@ use crate::tui::ui::theme::Theme;
 
 mod compose;
 mod connectors;
+mod return_labels;
 use compose::compose_canvas;
 pub(super) use compose::legend_line;
 #[cfg(test)]

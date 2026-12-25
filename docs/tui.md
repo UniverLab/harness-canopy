@@ -293,9 +293,12 @@ in this dialog.
   distinct conditions in the order `error`, `fail`, route names
   alphabetically, `always`, each ` ×N` when repeated, joined by ` · ` —
   drawn on the arrival row and shortened with `…` when it does not fit; each
-  visible return keeps its own label beside the cell where it leaves its
-  source. A return that cannot get a lane at the current
-  width keeps only its `↺` line inside the target box, with no connector; this
+  visible return keeps its own label on its own lane, on a row of that lane,
+  so two returns never share a row (a source with a forward exit keeps its
+  label beside the cell where the return leaves it while that row is free); a
+  label with no free room is left out, and the `↺` line stays as the only sign
+  of that return. A return that cannot get a lane at the current width keeps
+  only its `↺` line inside the target box, with no connector; this
   happens only when the terminal is too narrow for any lane. Standalone joins
   render as `[join]` (ensemble-owned quorum nodes keep `[quorum]`). Wide ranks
   wrap to additional rows. The spec strip, the `Graph`

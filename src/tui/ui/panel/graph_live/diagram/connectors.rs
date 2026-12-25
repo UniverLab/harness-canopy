@@ -572,6 +572,9 @@ fn route_return_lane(
             return false;
         }
         add_horizontal_segment(grid, path, stub_row, entry.gutter_x, src_side, DIR_DOTTED);
+        // The stub's end cell touches the wall, so the lane reaches the box
+        // with no gap (the label then sits beside the lane, see compose.rs).
+        grid[stub_row][src_side] |= DIR_LEFT | DIR_RIGHT;
         add_vertical_segment(grid, path, entry.gutter_x, stub_row, arrival_y, DIR_DOTTED);
     }
     // The entry: one straight run on the arrival row, stopping one cell
