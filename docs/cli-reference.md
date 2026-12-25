@@ -789,8 +789,8 @@ Once the data channel is open, the browser speaks the same protocol v2 as
 `session_resume`, `dir_list`, `resize`,
 `resize_release`, `host.metrics`, `host.metrics.watch`, `push_key`,
 `push_subscribe`, `push_unsubscribe`, `tunnel_ports`, `tunnel_open`,
-`tunnel_close`, `http_req` and `http_cancel` answer only the
-host owner's own paired device. A guest
+`tunnel_close`, `http_req`, `http_cancel`, `notifications_list` and
+`notifications_read` answer only the host owner's own paired device. A guest
 inside its grant answers `error{code:"forbidden"}` naming the frame —
 `spawn is only available to the host owner's devices`, and so on — `kill`
 outside its grant stays `not_found`, and `graph_unwatch` stays a silent
@@ -956,12 +956,12 @@ and at most three uploads run per device — a fourth `begin` answers
 target session receives one automatic `📎 the user attached NAME (N.N MB) →
 SHELF_PATH` line. `hello` carries `proto: 2` and
 `features: ["shelf", "shelf_upload"]` — plus `"graph_control"`,
-`"session_resume"`, `"dir_list"` and `"push"` for the host owner's own paired device; a client offers
+`"session_resume"`, `"dir_list"`, `"push"` and `"notifications"` for the host owner's own paired device; a client offers
 upload only when `shelf_upload` is listed, so an older host without it
 stays usable.
 
-Push notifications let a paired owner device hear about graphs without
-keeping the remote open. `push_key{req}` answers `push_key{req,key}` with
+Push notifications let a paired owner device hear about graphs and shelf
+files without keeping the remote open. `push_key{req}` answers `push_key{req,key}` with
 the host's VAPID public key; `push_subscribe{req,endpoint,p256dh,auth}`
 stores that device's subscription (replacing a previous one), answers
 `ok{req}`, and sends the device one `push_enabled` confirmation;
