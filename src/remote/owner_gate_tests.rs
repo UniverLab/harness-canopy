@@ -170,6 +170,11 @@ async fn assert_guest_refusals(grant: Grant) {
             json!({"t": "push_unsubscribe", "req": "pu1"}),
             "push_unsubscribe",
         ),
+        (json!({"t": "push_prefs", "req": "pp1"}), "push_prefs"),
+        (
+            json!({"t": "push_prefs_set", "req": "pps1", "kinds": {"graph_failed": false}}),
+            "push_prefs_set",
+        ),
         (
             json!({"t": "notifications_list", "req": "nl1"}),
             "notifications_list",
@@ -365,6 +370,62 @@ async fn owner_push_subscribe_stores_and_replaces() {
             .len(),
         1,
         "re-subscribing must replace, not add"
+    );
+}
+
+/// `push_prefs_set` changes only the named kinds of the asking device, a
+/// refused set changes nothing, and a second device keeps its own choices.
+#[tokio::test]
+async fn owner_push_prefs_are_per_device() {
+    let fx = fixture();
+    let (mut laptop, out, mut rx) = push_owner_bridge(&fx);
+    let set = ask(
+        &mut laptop,
+        &out,
+        &mut rx,
+        &json!({"t": "push_prefs_set", "req": "s1", "kinds": {"graph_failed": false}}),
+    )
+    .await;
+    assert_eq!(set["t"], "push_prefs", "got {set}");
+    assert_eq!(set["req"], "s1");
+    assert_eq!(set["kinds"]["graph_failed"], false);
+    assert_eq!(set["kinds"]["graph_completed"], true, "others stay on");
+
+    let refused = ask(
+        &mut laptop,
+        &out,
+        &mut rx,
+        &json!({"t": "push_prefs_set", "req": "s2", "kinds": {"graph_blocked": false, "bogus": true}}),
+    )
+    .await;
+    assert_eq!(refused["t"], "error", "got {refused}");
+    assert_eq!(refused["code"], "bad_request");
+    let read = ask(
+        &mut laptop,
+        &out,
+        &mut rx,
+        &json!({"t": "push_prefs", "req": "p1"}),
+    )
+    .await;
+    assert_eq!(
+        read["kinds"]["graph_blocked"], true,
+        "a refused set stores nothing"
+    );
+
+    let (phone_out, mut phone_rx) = crate::sessions::outbound::channel();
+    let mut phone = RemoteBridge::with_grant(Arc::clone(&fx.state), Grant::All, true);
+    phone.set_owner(true);
+    phone.set_push_context("device-phone-2", fx._dir.path());
+    let phone_read = ask(
+        &mut phone,
+        &phone_out,
+        &mut phone_rx,
+        &json!({"t": "push_prefs", "req": "p2"}),
+    )
+    .await;
+    assert_eq!(
+        phone_read["kinds"]["graph_failed"], true,
+        "the phone keeps the defaults"
     );
 }
 

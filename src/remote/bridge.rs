@@ -276,21 +276,12 @@ impl RemoteBridge {
                 let request = spawn_request(cli, model, workdir, name, prompt, *ext);
                 self.handle_spawn(req, &kind, request, out);
             }
-            ClientFrame::Kill { req, id } => {
-                // The grant check runs first, so a session outside the grant
-                // still answers `not_found` and never confirms it exists.
-                if !self.scope.granted(&self.state.hub, Some(&req), &id, out) {
-                    return;
-                }
-                if !self.scope.is_owner() {
-                    owner_denied(out, Some(&req), "kill");
-                    return;
-                }
-                kill::deliver_kill(self.state.hub.clone(), req, id, out.clone());
-            }
+            ClientFrame::Kill { req, id } => self.handle_kill(req, &id, out),
             frame @ (ClientFrame::PushKey { .. }
             | ClientFrame::PushSubscribe { .. }
-            | ClientFrame::PushUnsubscribe { .. }) => self.handle_push_frame(frame, out),
+            | ClientFrame::PushUnsubscribe { .. }
+            | ClientFrame::PushPrefs { .. }
+            | ClientFrame::PushPrefsSet { .. }) => self.handle_push_frame(frame, out),
             frame @ (ClientFrame::NotificationsList { .. }
             | ClientFrame::NotificationsRead { .. }) => self.handle_notification_frame(&frame, out),
             frame @ (ClientFrame::TunnelPorts { .. }
@@ -327,6 +318,19 @@ impl RemoteBridge {
         }
     }
 
+    /// Kill a session: the grant check runs first, so a session outside the
+    /// grant still answers `not_found` and never confirms it exists.
+    fn handle_kill(&self, req: String, id: &str, out: &OutTx) {
+        if !self.scope.granted(&self.state.hub, Some(&req), id, out) {
+            return;
+        }
+        if !self.scope.is_owner() {
+            owner_denied(out, Some(&req), "kill");
+            return;
+        }
+        kill::deliver_kill(self.state.hub.clone(), req, id.to_string(), out.clone());
+    }
+
     /// Answer one read frame: shelf, catalog, graphs and host metrics, plus
     /// the owner-only `graph_control` that pauses or continues a graph.
     /// The session-mutating arms stay in [`Self::handle_text`], which only
@@ -334,16 +338,12 @@ impl RemoteBridge {
     /// new frame fails to compile until both sides name it.
     async fn handle_read_frame(&mut self, frame: ClientFrame, out: &OutTx) {
         match frame {
-            ClientFrame::ShelfList { req, id } => {
-                self.handle_shelf_list(req, id, out);
-            }
+            ClientFrame::ShelfList { req, id } => self.handle_shelf_list(req, id, out),
             ClientFrame::ShelfGet {
                 req,
                 file_id,
                 from_part,
-            } => {
-                self.handle_shelf_get(req, file_id, from_part, out);
-            }
+            } => self.handle_shelf_get(req, file_id, from_part, out),
             ClientFrame::ShelfDelete { req, file_id } => {
                 self.handle_shelf_delete_frame(req, file_id, out);
             }
@@ -414,6 +414,8 @@ impl RemoteBridge {
             | ClientFrame::PushKey { .. }
             | ClientFrame::PushSubscribe { .. }
             | ClientFrame::PushUnsubscribe { .. }
+            | ClientFrame::PushPrefs { .. }
+            | ClientFrame::PushPrefsSet { .. }
             | ClientFrame::NotificationsList { .. }
             | ClientFrame::NotificationsRead { .. }
             | ClientFrame::ShelfPutBegin { .. }

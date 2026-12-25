@@ -358,6 +358,8 @@ async fn handle_client_text(
         | ClientFrame::PushKey { .. }
         | ClientFrame::PushSubscribe { .. }
         | ClientFrame::PushUnsubscribe { .. }
+        | ClientFrame::PushPrefs { .. }
+        | ClientFrame::PushPrefsSet { .. }
         | ClientFrame::NotificationsList { .. }
         | ClientFrame::NotificationsRead { .. }
         | ClientFrame::TunnelPorts { .. }
@@ -386,6 +388,8 @@ fn handle_misc_client_frame(state: &Arc<SessionsState>, out_tx: &OutTx, frame: C
         ClientFrame::PushKey { req } => reject_push_frame(out_tx, &req, "push_key"),
         ClientFrame::PushSubscribe { req, .. } => reject_push_frame(out_tx, &req, "push_subscribe"),
         ClientFrame::PushUnsubscribe { req } => reject_push_frame(out_tx, &req, "push_unsubscribe"),
+        ClientFrame::PushPrefs { req } => reject_push_frame(out_tx, &req, "push_prefs"),
+        ClientFrame::PushPrefsSet { req, .. } => reject_push_frame(out_tx, &req, "push_prefs_set"),
         ClientFrame::NotificationsList { req, .. } => {
             reject_push_frame(out_tx, &req, "notifications_list");
         }

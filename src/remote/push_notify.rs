@@ -94,7 +94,7 @@ pub fn store_and_fan_out(
         }
     };
     let payload = notification_payload(new, stored.as_ref().map(|row| row.id));
-    fan_out(db, canopy_dir, payload);
+    fan_out(db, canopy_dir, &new.kind, payload);
     if let Some(row) = stored.as_ref() {
         crate::remote::file_notify::publish_stored(db, row);
     }
@@ -136,12 +136,13 @@ pub fn notify_workspace_approval(db: &Database, canopy_dir: &Path, approval_id: 
         "approval_id": approval_id,
     })
     .to_string();
-    fan_out(db, canopy_dir, payload);
+    fan_out(db, canopy_dir, KIND_WORKSPACE_APPROVAL, payload);
 }
 
-/// Post one encrypted payload to every subscription, on a background thread.
-fn fan_out(db: &Database, canopy_dir: &Path, payload: String) {
-    let subscriptions = match db.list_push_subscriptions() {
+/// Post one encrypted payload to every subscription whose device has `kind`
+/// on, on a background thread.
+fn fan_out(db: &Database, canopy_dir: &Path, kind: &str, payload: String) {
+    let subscriptions = match db.list_push_subscriptions_for_kind(kind) {
         Ok(subscriptions) => subscriptions,
         Err(err) => {
             tracing::warn!("push: could not list subscriptions: {err:#}");
@@ -336,6 +337,39 @@ mod tests {
         assert_eq!(value["id"], 7);
         assert_eq!(value["graph_id"], "graph-1");
         assert!(value.get("session_id").is_none());
+    }
+
+    #[test]
+    fn a_kind_turned_off_is_still_stored_and_returned() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let db = Database::new(&dir.path().join("test.db")).expect("database");
+        db.upsert_push_subscription(&crate::db::push_subscriptions::PushSubscription {
+            device_id: "laptop".to_string(),
+            endpoint: "https://fcm.googleapis.com/x".to_string(),
+            p256dh: vec![0x04; 65],
+            auth: vec![0x07; 16],
+        })
+        .expect("subscribe");
+        db.set_push_kinds("laptop", &[(KIND_FAILED.to_string(), false)])
+            .expect("turn off");
+        let new = NewNotification {
+            kind: KIND_FAILED.to_string(),
+            title: "g".to_string(),
+            body: "Failed · spec-x".to_string(),
+            graph_id: Some("graph-1".to_string()),
+            session_id: None,
+            file_id: None,
+        };
+        let stored = store_and_fan_out(&db, dir.path(), &new).expect("stored row");
+        assert_eq!(stored.kind, KIND_FAILED);
+        assert_eq!(
+            db.list_notifications_page(None).expect("page").items.len(),
+            1
+        );
+        assert!(
+            !dir.path().join("remote").join("vapid_key").exists(),
+            "no device has the kind on, so nothing is sent"
+        );
     }
 
     #[test]

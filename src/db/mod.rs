@@ -174,6 +174,7 @@ mod migration;
 pub mod mutex_store;
 pub mod notifications;
 pub mod project;
+pub mod push_kind_prefs;
 pub mod push_subscriptions;
 pub mod queues;
 pub mod remote_devices;

@@ -789,7 +789,8 @@ Once the data channel is open, the browser speaks the same protocol v2 as
 `graph_watch`, `graph_control`, `catalog`, `compose`, `resumable_list`,
 `session_resume`, `dir_list`, `resize`,
 `resize_release`, `host.metrics`, `host.metrics.watch`, `push_key`,
-`push_subscribe`, `push_unsubscribe`, `tunnel_ports`, `tunnel_open`,
+`push_subscribe`, `push_unsubscribe`, `push_prefs`, `push_prefs_set`,
+`tunnel_ports`, `tunnel_open`,
 `tunnel_close`, `http_req`, `http_cancel`, `notifications_list` and
 `notifications_read` answer only the host owner's own paired device. A guest
 inside its grant answers `error{code:"forbidden"}` naming the frame —
@@ -957,7 +958,7 @@ and at most three uploads run per device — a fourth `begin` answers
 target session receives one automatic `📎 the user attached NAME (N.N MB) →
 SHELF_PATH` line. `hello` carries `proto: 2` and
 `features: ["shelf", "shelf_upload"]` — plus `"graph_control"`,
-`"session_resume"`, `"dir_list"`, `"push"` and `"notifications"` for the host owner's own paired device; a client offers
+`"session_resume"`, `"dir_list"`, `"push"`, `"push_kinds"` and `"notifications"` for the host owner's own paired device; a client offers
 upload only when `shelf_upload` is listed, so an older host without it
 stays usable.
 
@@ -975,6 +976,22 @@ frame, or any push frame on the local socket, answers
 `error{code:"forbidden"}` naming the frame. What the host sends on these
 subscriptions, and what the push service learns, is described under
 [Web Push notifications](network-and-privacy.md#web-push-notifications-to-paired-phones).
+
+Each owner device chooses which kinds of push it gets. The kinds are
+`graph_completed`, `graph_failed`, `graph_blocked`, `graph_approval` and
+`file_received`, and all five are on until a device turns one off. The
+`push_kinds` feature in `hello` says the host supports this.
+`push_prefs{req}` answers `push_prefs{req,kinds}`, where `kinds` maps each
+of the five kinds to a boolean for that device. `push_prefs_set{req,kinds}`
+changes only the kinds it names (one or more, each with a boolean), answers
+the full `push_prefs{req,kinds}`, and stores nothing when any entry is
+refused: an empty object, an unknown kind or a value that is not a boolean
+answers `error{code:"bad_request"}`. Both frames work whether or not the
+device is subscribed. A kind turned off stops only that device's pushes; the
+notification is still stored, listed, counted as unread and sent live to open
+pages. The choice survives a restart, a new `push_subscribe` and a
+`push_unsubscribe`, and only revoking the device deletes it. A guest gets
+`error{code:"forbidden"}` for both frames, as for the other push frames.
 
 The phone tunnel lets an owner session on the data channel open a
 port the owner forwarded and fetch HTTP from `127.0.0.1` through it — for example

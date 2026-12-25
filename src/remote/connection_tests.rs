@@ -816,6 +816,7 @@ async fn a_paired_device_gets_the_session_hub_over_a_webrtc_data_channel() {
             "session_resume",
             "dir_list",
             "push",
+            "push_kinds",
             "notifications"
         ]),
         "the data channel advertises the shelf: {}",
@@ -882,6 +883,7 @@ async fn assert_hello(peer: &mut Loopback, what: &str) {
             "session_resume",
             "dir_list",
             "push",
+            "push_kinds",
             "notifications"
         ]),
         "the data channel advertises the shelf: {}",

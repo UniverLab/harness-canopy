@@ -46,6 +46,7 @@ pub const OWNER_FEATURES: &[&str] = &[
     "session_resume",
     "dir_list",
     "push",
+    "push_kinds",
     "notifications",
 ];
 
@@ -354,6 +355,12 @@ pub fn toast_frame(toast: &ToastNotification) -> String {
 /// `toast_dismiss{req,event_id}`: dismiss a calendar reminder toast.
 pub fn toast_dismiss_frame(req: &str, event_id: &str) -> String {
     serde_json::json!({"t": "toast_dismiss", "req": req, "event_id": event_id}).to_string()
+}
+
+/// `push_prefs{req,kinds}`: the answer to `push_prefs` and `push_prefs_set`,
+/// the device's switch per push kind, keyed by kind (`true` = on).
+pub fn push_prefs_frame(req: &str, kinds: &std::collections::BTreeMap<String, bool>) -> String {
+    serde_json::json!({"t": "push_prefs", "req": req, "kinds": kinds}).to_string()
 }
 
 /// `push_key{req,key}`: the answer to `push_key`, carrying the host's

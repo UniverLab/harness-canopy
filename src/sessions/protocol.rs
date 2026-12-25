@@ -20,6 +20,8 @@ mod protocol_graph;
 mod protocol_notify;
 #[path = "protocol_prompt.rs"]
 mod protocol_prompt;
+#[path = "protocol_push.rs"]
+mod protocol_push;
 #[path = "protocol_put.rs"]
 mod protocol_put;
 #[path = "protocol_release.rs"]
@@ -38,13 +40,13 @@ pub(crate) use protocol_frames::harnesses_in;
 pub use protocol_frames::{
     attach_frame, detach_frame, error_frame, exited_frame, file_frame, hello_frame,
     http_body_frame, http_err_frame, http_res_frame, input_frame, installed_harnesses, kill_frame,
-    list_frame, ok_frame, out_frame, prompt_frame, push_key_frame, quick_prompt_frame,
-    resize_frame, resized_frame, session_added_frame, session_removed_frame, session_renamed_frame,
-    sessions_frame, shelf_added_frame, shelf_delete_frame, shelf_frame, shelf_get_frame,
-    shelf_get_from_frame, shelf_list_frame, shelf_missing_frame, shelf_removed_frame,
-    size_released_frame, snapshot_frame, snapshot_more_frame, spawn_frame, spawn_frame_full,
-    spawned_frame, toast_dismiss_frame, toast_frame, toast_snooze_frame, tunnel_closed_frame,
-    tunnel_list_frame, SpawnFrameArgs,
+    list_frame, ok_frame, out_frame, prompt_frame, push_key_frame, push_prefs_frame,
+    quick_prompt_frame, resize_frame, resized_frame, session_added_frame, session_removed_frame,
+    session_renamed_frame, sessions_frame, shelf_added_frame, shelf_delete_frame, shelf_frame,
+    shelf_get_frame, shelf_get_from_frame, shelf_list_frame, shelf_missing_frame,
+    shelf_removed_frame, size_released_frame, snapshot_frame, snapshot_more_frame, spawn_frame,
+    spawn_frame_full, spawned_frame, toast_dismiss_frame, toast_frame, toast_snooze_frame,
+    tunnel_closed_frame, tunnel_list_frame, SpawnFrameArgs,
 };
 #[cfg(test)]
 pub use protocol_frames::{resumable_list_frame, session_resume_frame, OWNER_FEATURES};
@@ -380,6 +382,19 @@ pub enum ClientFrame {
     PushUnsubscribe {
         req: String,
     },
+    /// `push_prefs{req}`: ask for this device's choice per push kind; the
+    /// host answers `push_prefs{req,kinds}`. Works subscribed or not.
+    /// Owner-only on the remote bridge.
+    PushPrefs {
+        req: String,
+    },
+    /// `push_prefs_set{req,kinds}`: set one or more kinds of this device to
+    /// on or off, leaving the others as they were; the host answers the full
+    /// `push_prefs{req,kinds}`. Owner-only on the remote bridge.
+    PushPrefsSet {
+        req: String,
+        kinds: Vec<(String, bool)>,
+    },
     /// `notifications_list{req,before?}`: one page of the notification
     /// centre, newest first; `before` is the id of the last item received.
     /// Owner-only on the remote bridge.
@@ -536,7 +551,10 @@ pub fn parse_client_frame(text: &str) -> Result<ClientFrame, FrameError> {
             parse_host_metrics_frame(&value, &frame)
         }
         "toast_dismiss" | "toast_snooze" => parse_toast_frame(&value, &frame),
-        "push_key" | "push_subscribe" | "push_unsubscribe" => parse_push_frame(&value, &frame),
+        "push_key" | "push_subscribe" | "push_unsubscribe" => {
+            protocol_push::parse_subscription(&value, &frame)
+        }
+        "push_prefs" | "push_prefs_set" => protocol_push::parse(&value, &frame),
         "notifications_list" | "notifications_read" => protocol_notify::parse(&value, &frame),
         "tunnel_ports" | "tunnel_open" | "tunnel_close" | "http_req" | "http_cancel" => {
             protocol_tunnel::parse_tunnel_frame(&value, &frame)
@@ -577,26 +595,6 @@ fn parse_host_metrics_frame(value: &Value, frame: &str) -> Result<ClientFrame, F
         }
         _ => Ok(ClientFrame::HostMetricsUnwatch),
     }
-}
-
-/// Parse a `push_key`, `push_subscribe` or `push_unsubscribe` frame.
-fn parse_push_frame(value: &Value, frame: &str) -> Result<ClientFrame, FrameError> {
-    let req = req_field(value, frame)?;
-    if frame == "push_key" {
-        return Ok(ClientFrame::PushKey { req });
-    }
-    if frame == "push_unsubscribe" {
-        return Ok(ClientFrame::PushUnsubscribe { req });
-    }
-    let endpoint = str_field(value, frame, "endpoint")?;
-    let p256dh = str_field(value, frame, "p256dh")?;
-    let auth = str_field(value, frame, "auth")?;
-    Ok(ClientFrame::PushSubscribe {
-        req,
-        endpoint,
-        p256dh,
-        auth,
-    })
 }
 
 fn parse_toast_frame(value: &Value, frame: &str) -> Result<ClientFrame, FrameError> {

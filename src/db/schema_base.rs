@@ -588,6 +588,8 @@ pub(super) const BASE_SCHEMA_BATCHES: &[&str] = &[
             );",
     // Web Push subscriptions, one row per paired device (`IF NOT EXISTS` creates it).
     push_subscriptions::PUSH_SUBSCRIPTIONS_SCHEMA,
+    // Per-device push kind switches; an absent row means on.
+    push_kind_prefs::PUSH_KIND_PREFS_SCHEMA,
     // The session shelf: one row per file (`shelf::SHELF_FILES_SCHEMA`).
     // No FK on `session_id` — files outlive the session by design.
     shelf::SHELF_FILES_SCHEMA,
