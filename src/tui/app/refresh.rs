@@ -351,6 +351,7 @@ impl App {
                     autorun_label,
                     done: fields.node_done,
                     total: fields.node_total,
+                    node_states: fields.node_states,
                     specs_done: fields.specs_done,
                     specs_total: fields.specs_total,
                     current_spec_code: fields.code,

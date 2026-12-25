@@ -679,12 +679,29 @@ spec has no code). The counter is the queue; the bar is the running
 spec's progress through the graph's expected path — the nodes a spec is
 defined to pass through. Only `pass`/`always`/router-route edges count
 toward the path (fail and error edges, retry-back edges and verdict nodes
-stay off it), an ensemble counts as a single step (its join), and a
-retried node never moves the bar back — it fills as each path node
-records a passed run, holds at `total - 1` while the spec runs, and
-reads full once every spec has completed. With no spec running the bar
-rests empty at `0/total` of the next spec's path, and a graph with no
-nodes shows the counter alone.
+stay off it), and an ensemble counts as a single step (its join).
+
+The bar has one segment per path node, in path order. Each segment is
+full blocks ending in a half block (`█…█▌`), so the empty half column
+separates it from the next. A passed node is a muted turquoise, a node
+still to run is a dim grey, and the current node is the bright header
+colour; while the graph awaits approval, the current node turns amber.
+Only one node is current: the one with a run in progress that started
+last (a tie goes to the later node in the path). While the spec runs and
+no node is in progress, the current node is the first path node without
+a passed run; once every node has passed, it is the last one. A paused
+or failed graph has no bright segment, so its unfinished nodes stay
+grey. Extra columns go one each to the first segments.
+
+When the path has more nodes than columns, neighbouring passed segments
+merge first, starting with the one farthest from the current node, then
+neighbouring pending segments the same way; the current node never
+merges. In a very narrow bar only the current segment, then the passed
+and then the pending one are kept. A retried node never moves the bar
+back: a node counts once it has a passed run. The bar reads all passed
+once every spec has completed. With no spec running it rests all grey
+over the next spec's path, and a graph with no nodes shows the counter
+alone.
 Each subagent card shows its status icon (`▶` running, `✓` finished, `✗`
 failed) with the `subagent platform/model` label, the last two segments of
 its workdir, the elapsed or total duration, and the first line of its

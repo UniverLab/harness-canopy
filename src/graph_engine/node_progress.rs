@@ -4,42 +4,75 @@
 //! a full bar when every spec completed, and `0/0` when there is nothing to
 //! show. Lives here — not in the TUI — so the sessions layer can use it
 //! without depending on the TUI.
+//!
+//! The same read also yields one [`NodeState`] per path node, so the card's
+//! segmented bar and its counter cannot disagree about the path.
 
 use std::collections::{HashMap, HashSet};
 
+use chrono::{DateTime, Utc};
 use serde_json::Value;
 
 use crate::db::Database;
 use crate::domain::graphs::{
     Graph, GraphDetails, GraphEdge, GraphNode, GraphNodeKind, GraphRunStatus, GraphSpecStatus,
+    GraphStatus,
 };
 
 use super::{expected_path, GraphShape};
+
+/// One expected-path node's colour state in the card bar.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum NodeState {
+    /// The node has a passed run.
+    Passed,
+    /// Not passed and not current.
+    Pending,
+    /// The one node the running spec is on.
+    Current,
+    /// The current node of a graph waiting for approval.
+    Approval,
+}
+
+/// The card bar's data for one graph: the `(done, total)` pair and one state
+/// per expected-path node, in path order.
+#[derive(Clone, Debug, PartialEq, Eq, Default)]
+pub(crate) struct NodeBar {
+    pub done: usize,
+    pub total: usize,
+    pub states: Vec<NodeState>,
+}
 
 /// The `(done, total)` the card bar — and the remote row — show for a graph:
 /// the running spec's passed-path count (clamped below `total` while it
 /// runs), an empty `0/total` for the next pending spec, a full bar when
 /// every spec completed, and `0/0` when there is nothing to show.
 pub(crate) fn node_progress_for_graph(db: &Database, graph: &Graph) -> (usize, usize) {
+    let bar = node_bar_for_graph(db, graph);
+    (bar.done, bar.total)
+}
+
+/// The card bar's [`NodeBar`] for a graph: the `(done, total)` pair of
+/// [`node_progress_for_graph`] plus the per-node states, from one read.
+pub(crate) fn node_bar_for_graph(db: &Database, graph: &Graph) -> NodeBar {
     let entries = db
         .graph_queue_spec_states(&graph.id, graph.active_run_queue_id.as_deref())
         .unwrap_or_default();
-    node_progress(db, graph, &entries)
+    node_bar(db, graph, &entries)
 }
 
-/// The `(done, total)` the card bar shows: the running spec's passed-path
-/// count, an empty `0/total` for the next pending spec, a full bar when
-/// every spec completed, and `0/0` (no bar) when there is nothing to show.
-fn node_progress(
+/// The bar for the spec the card shows: the running spec, else the next
+/// pending one, else the last spec of a finished queue, else nothing.
+fn node_bar(
     db: &Database,
     graph: &Graph,
     entries: &[crate::db::graphs::GraphSpecQueueState],
-) -> (usize, usize) {
+) -> NodeBar {
     if let Some(running) = entries
         .iter()
         .find(|e| e.status == GraphSpecStatus::Running)
     {
-        return spec_node_progress(db, graph, Some(&running.spec_id), Progress::Running);
+        return spec_node_bar(db, graph, Some(&running.spec_id), Progress::Running);
     }
     if let Some(next) = entries.iter().find(|e| {
         matches!(
@@ -47,7 +80,7 @@ fn node_progress(
             GraphSpecStatus::Pending | GraphSpecStatus::Interrupted
         )
     }) {
-        return spec_node_progress(db, graph, Some(&next.spec_id), Progress::Idle);
+        return spec_node_bar(db, graph, Some(&next.spec_id), Progress::Idle);
     }
     let all_completed = !entries.is_empty()
         && entries
@@ -55,9 +88,9 @@ fn node_progress(
             .all(|e| e.status == GraphSpecStatus::Completed);
     if all_completed {
         let last = entries.last().expect("non-empty checked above");
-        return spec_node_progress(db, graph, Some(&last.spec_id), Progress::Full);
+        return spec_node_bar(db, graph, Some(&last.spec_id), Progress::Full);
     }
-    (0, 0)
+    NodeBar::default()
 }
 
 #[derive(Clone, Copy)]
@@ -72,33 +105,95 @@ enum Progress {
 
 /// Resolve the spec's effective graph, build its [`GraphShape`] and expected
 /// path, and fold in this spec's node runs.
-fn spec_node_progress(
+fn spec_node_bar(
     db: &Database,
     graph: &Graph,
     spec_id: Option<&str>,
     progress: Progress,
-) -> (usize, usize) {
+) -> NodeBar {
     let Some(details) = db.get_graph_details(&graph.id).ok().flatten() else {
-        return (0, 0);
+        return NodeBar::default();
     };
     let (nodes, edges) = resolve_effective_graph(db, &details, spec_id);
     if nodes.is_empty() {
-        return (0, 0);
+        return NodeBar::default();
     }
     let shape = build_shape(db, &nodes, &edges);
-    let (chosen_routes, passed) = spec_runs(db, spec_id);
-    let path = expected_path(&shape, &chosen_routes);
+    let runs = spec_runs(db, spec_id);
+    let path = expected_path(&shape, &runs.chosen_routes);
     let total = path.len();
     let done = match progress {
         Progress::Running => path
             .iter()
-            .filter(|id| passed.contains(id.as_str()))
+            .filter(|id| runs.passed.contains(id.as_str()))
             .count()
             .min(total.saturating_sub(1)),
         Progress::Idle => 0,
         Progress::Full => total,
     };
-    (done, total)
+    let states = node_states(&path, &runs, progress, graph.status);
+    NodeBar {
+        done,
+        total,
+        states,
+    }
+}
+
+/// The state of each path node. A finished spec is all passed, a spec not
+/// started is all pending; a running spec has one current node, when the
+/// graph is still doing work, and passed or pending nodes otherwise.
+fn node_states(
+    path: &[String],
+    runs: &SpecRuns,
+    progress: Progress,
+    status: GraphStatus,
+) -> Vec<NodeState> {
+    match progress {
+        Progress::Full => return vec![NodeState::Passed; path.len()],
+        Progress::Idle => return vec![NodeState::Pending; path.len()],
+        Progress::Running => {}
+    }
+    let current = current_index(path, runs, status);
+    path.iter()
+        .enumerate()
+        .map(|(index, id)| match current {
+            Some(cur) if cur == index && status == GraphStatus::AwaitingApproval => {
+                NodeState::Approval
+            }
+            Some(cur) if cur == index => NodeState::Current,
+            _ if runs.passed.contains(id.as_str()) => NodeState::Passed,
+            _ => NodeState::Pending,
+        })
+        .collect()
+}
+
+/// The index of the one current path node. Only a graph still doing work
+/// (running, pausing, or awaiting approval) has one: the path node whose run
+/// started last (a tie goes to the later node) and is in progress; else the
+/// first path node without a passed run; else the last one.
+fn current_index(path: &[String], runs: &SpecRuns, status: GraphStatus) -> Option<usize> {
+    if !matches!(
+        status,
+        GraphStatus::Running | GraphStatus::Pausing | GraphStatus::AwaitingApproval
+    ) {
+        return None;
+    }
+    in_flight_index(path, runs)
+        .or_else(|| {
+            path.iter()
+                .position(|id| !runs.passed.contains(id.as_str()))
+        })
+        .or_else(|| path.len().checked_sub(1))
+}
+
+/// The path node with a run in progress that started last; a tie goes to the
+/// later node in the path.
+fn in_flight_index(path: &[String], runs: &SpecRuns) -> Option<usize> {
+    path.iter()
+        .enumerate()
+        .filter_map(|(index, id)| runs.in_flight.get(id).map(|started| (*started, index)))
+        .max()
+        .map(|(_, index)| index)
 }
 
 /// The [`GraphShape`] for one effective graph: nodes and edges as fetched,
@@ -122,24 +217,45 @@ fn build_shape(db: &Database, nodes: &[GraphNode], edges: &[GraphEdge]) -> Graph
     }
 }
 
-/// One `list_graph_runs_for_spec` read producing both inputs the path needs:
-/// each router's latest chosen route and the set of node ids with a passed
-/// run. A retried node stays one entry — the bar counts nodes, not runs.
-fn spec_runs(db: &Database, spec_id: Option<&str>) -> (HashMap<String, String>, HashSet<String>) {
-    let mut chosen_routes = HashMap::new();
-    let mut passed = HashSet::new();
+/// What one spec's node runs say about its path.
+#[derive(Default)]
+struct SpecRuns {
+    /// Each router's latest chosen route.
+    chosen_routes: HashMap<String, String>,
+    /// Node ids with a passed run.
+    passed: HashSet<String>,
+    /// Node ids with a run in progress (`running` or `waiting`), each with the
+    /// latest such run's `started_at`.
+    in_flight: HashMap<String, DateTime<Utc>>,
+}
+
+/// One `list_graph_runs_for_spec` read producing every input the path and
+/// the states need. A retried node stays one entry — the bar counts nodes,
+/// not runs.
+fn spec_runs(db: &Database, spec_id: Option<&str>) -> SpecRuns {
+    let mut runs = SpecRuns::default();
     let Some(spec_id) = spec_id else {
-        return (chosen_routes, passed);
+        return runs;
     };
     for run in db.list_graph_runs_for_spec(spec_id).unwrap_or_default() {
         if run.status == GraphRunStatus::Pass {
-            passed.insert(run.node_id.clone());
+            runs.passed.insert(run.node_id.clone());
+        }
+        if matches!(
+            run.status,
+            GraphRunStatus::Running | GraphRunStatus::Waiting
+        ) {
+            let latest = runs
+                .in_flight
+                .entry(run.node_id.clone())
+                .or_insert(run.started_at);
+            *latest = (*latest).max(run.started_at);
         }
         if let Some(route) = extract_chosen_route(&run.output) {
-            chosen_routes.insert(run.node_id.clone(), route);
+            runs.chosen_routes.insert(run.node_id.clone(), route);
         }
     }
-    (chosen_routes, passed)
+    runs
 }
 
 /// Resolve the effective graph: spec's own graph if it has nodes, else the

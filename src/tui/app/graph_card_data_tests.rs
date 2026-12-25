@@ -8,6 +8,7 @@ use crate::domain::graphs::{
     Graph, GraphEdge, GraphEdgeCondition, GraphNode, GraphNodeKind, GraphNodeRun, GraphRunStatus,
     GraphSpec, GraphSpecStatus, GraphStatus, SpecReviewState,
 };
+use crate::graph_engine::NodeState::{Approval, Current, Passed, Pending};
 use chrono::{DateTime, Utc};
 use serde_json::Value;
 use std::collections::BTreeMap;
@@ -193,4 +194,101 @@ fn idle_graph_shows_empty_bar_over_next_spec_path() {
     assert_eq!(fields.node_total, 3);
     assert_eq!(fields.specs_done, 0);
     assert_eq!(fields.specs_total, 1);
+}
+
+/// A run of `node` in `status` that started at `started_at`.
+fn run_at(node: &str, status: GraphRunStatus, started_at: DateTime<Utc>) -> GraphNodeRun {
+    GraphNodeRun {
+        started_at,
+        ..make_run("g1", "s1", node, status, None)
+    }
+}
+
+/// The node states of the card bar for the graph `g` in its current status.
+fn bar_states(db: &Database, g: &Graph) -> Vec<crate::graph_engine::NodeState> {
+    graph_card_fields(db, g).node_states
+}
+
+#[test]
+fn running_spec_marks_first_unpassed_node_current() {
+    let (db, g) = seeded(GraphSpecStatus::Running);
+    db.insert_graph_run(&make_run("g1", "s1", "n1", GraphRunStatus::Pass, None))
+        .unwrap();
+    assert_eq!(bar_states(&db, &g), [Passed, Current, Pending]);
+}
+
+#[test]
+fn in_flight_node_is_current_even_after_an_earlier_pass() {
+    let (db, g) = seeded(GraphSpecStatus::Running);
+    db.insert_graph_run(&make_run("g1", "s1", "n1", GraphRunStatus::Pass, None))
+        .unwrap();
+    db.insert_graph_run(&run_at("n1", GraphRunStatus::Running, Utc::now()))
+        .unwrap();
+    // n1 passed earlier and runs again: it is the current node, not passed.
+    assert_eq!(bar_states(&db, &g), [Current, Pending, Pending]);
+}
+
+#[test]
+fn of_two_in_flight_nodes_the_latest_started_is_current() {
+    let t0 = Utc::now() - chrono::Duration::seconds(60);
+    let t1 = Utc::now();
+    let (db, g) = seeded(GraphSpecStatus::Running);
+    // n1 is the earlier node but started earlier; n2 started last.
+    db.insert_graph_run(&run_at("n1", GraphRunStatus::Waiting, t0))
+        .unwrap();
+    db.insert_graph_run(&run_at("n2", GraphRunStatus::Running, t1))
+        .unwrap();
+    assert_eq!(bar_states(&db, &g), [Pending, Current, Pending]);
+}
+
+#[test]
+fn tied_in_flight_nodes_give_the_later_node_current() {
+    let now = Utc::now();
+    let (db, g) = seeded(GraphSpecStatus::Running);
+    db.insert_graph_run(&run_at("n1", GraphRunStatus::Running, now))
+        .unwrap();
+    db.insert_graph_run(&run_at("n2", GraphRunStatus::Running, now))
+        .unwrap();
+    assert_eq!(bar_states(&db, &g), [Pending, Current, Pending]);
+}
+
+#[test]
+fn all_passed_while_running_keeps_last_node_current() {
+    let (db, g) = seeded(GraphSpecStatus::Running);
+    for node in ["n1", "n2", "n3"] {
+        db.insert_graph_run(&make_run("g1", "s1", node, GraphRunStatus::Pass, None))
+            .unwrap();
+    }
+    assert_eq!(bar_states(&db, &g), [Passed, Passed, Current]);
+}
+
+#[test]
+fn paused_graph_has_no_current_node() {
+    let (db, mut g) = seeded(GraphSpecStatus::Running);
+    g.status = GraphStatus::Paused;
+    db.insert_graph_run(&make_run("g1", "s1", "n1", GraphRunStatus::Pass, None))
+        .unwrap();
+    db.insert_graph_run(&run_at("n2", GraphRunStatus::Interrupted, Utc::now()))
+        .unwrap();
+    assert_eq!(bar_states(&db, &g), [Passed, Pending, Pending]);
+}
+
+#[test]
+fn graph_awaiting_approval_marks_the_waiting_node_approval() {
+    let (db, mut g) = seeded(GraphSpecStatus::Running);
+    g.status = GraphStatus::AwaitingApproval;
+    db.insert_graph_run(&make_run("g1", "s1", "n1", GraphRunStatus::Pass, None))
+        .unwrap();
+    db.insert_graph_run(&run_at("n2", GraphRunStatus::Waiting, Utc::now()))
+        .unwrap();
+    assert_eq!(bar_states(&db, &g), [Passed, Approval, Pending]);
+}
+
+#[test]
+fn spec_not_started_is_all_pending_and_finished_queue_all_passed() {
+    let (db, g) = seeded(GraphSpecStatus::Pending);
+    assert_eq!(bar_states(&db, &g), [Pending, Pending, Pending]);
+
+    let (db, g) = seeded(GraphSpecStatus::Completed);
+    assert_eq!(bar_states(&db, &g), [Passed, Passed, Passed]);
 }
