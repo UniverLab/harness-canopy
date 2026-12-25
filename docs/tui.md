@@ -724,9 +724,13 @@ session`. When the graph or agent no longer exists, the first 8
 characters of its id stand in for the name. A send held because the user
 is typing in the target session raises one `Scheduled send held`
 notification naming that session once it has been held for over a minute.
-The hold ends when the line clears, or after `scheduler.max_hold_s`
+A first prompt held by a startup question on screen (such as a folder-trust
+prompt) raises one `Scheduled send held` notification too, after fifteen
+seconds, reading `Delivery held: startup question on screen in <name>`.
+The typing hold ends when the line clears, or after `scheduler.max_hold_s`
 seconds without a keystroke (`0` disables the cap), so an idle session
-never holds a send indefinitely.
+never holds a send indefinitely. A startup question hold has no time limit:
+it ends when the question is answered, and Canopy never answers it itself.
 
 ### Announcements
 

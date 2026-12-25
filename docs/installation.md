@@ -468,7 +468,11 @@ substrings that mark a startup question the harness asks before it is ready
 for input (matched case-insensitively, never as regex). `antigravity` and
 `claude` match their folder-trust question; an entry with none gates the
 first prompt of `session_open` on the drawn-screen and quiet conditions
-only. See [MCP tools](mcp-tools.md).
+only. Either way, once the screen is drawn and no question is showing, the
+first prompt goes out when output has been quiet for two seconds or fifteen
+seconds have passed since the session started, so an animated start screen
+cannot hold it. A startup question still holds it with no time limit. See
+[MCP tools](mcp-tools.md).
 
 An entry (other than `muse`) that sets both `session_id_set_flag` (for
 example `--session-id`) and `session_resume_cmd` (for example `--resume`)
