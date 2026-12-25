@@ -118,6 +118,7 @@ fn terminal_sends_deliver_raw_and_never_merge() {
     assert!(all.contains("echo first"), "{all:?}");
     assert!(all.contains("echo second"), "{all:?}");
     assert!(!all.contains("--- delivery"), "{all:?}");
+    assert!(!all.contains(" → "), "a shell is never stamped: {all:?}");
     assert!(!all.contains("\x1b[200~"), "{all:?}");
     assert!(!all.contains("\x1b[201~"), "{all:?}");
     let _ = hub.kill(&session.id);

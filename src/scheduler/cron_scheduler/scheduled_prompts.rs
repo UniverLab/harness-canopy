@@ -12,6 +12,7 @@ use std::time::Duration;
 use tokio::sync::Notify;
 use tokio_util::sync::CancellationToken;
 
+use super::delivery_header;
 use super::delivery_merge::{self, ResolvedPart};
 use super::held_sends::{hold_sleep, HeldTracker, MergeWindows};
 use crate::application::ports::AgentRepository;
@@ -247,7 +248,7 @@ fn hold_group(hub: &SessionHub, group: &[&ScheduledPrompt], held: &mut HeldTrack
     }
 }
 
-/// One send plus the display names its origin line needs.
+/// One send plus the display names its origin and destination header needs.
 fn resolve_part<'a>(
     db: &Database,
     hub: &SessionHub,
@@ -263,6 +264,7 @@ fn resolve_part<'a>(
     let agent_name = provenance.and_then(|provenance| trigger_agent_name(db, provenance));
     ResolvedPart {
         send,
+        destination_name: delivery_header::session_display_name(hub, &send.target_session_id),
         graph_name,
         session_name,
         agent_name,
@@ -567,6 +569,16 @@ fn deliver_live_scheduled_prompt(ctx: &GroupCtx<'_>, send: &ScheduledPrompt) -> 
     let db = ctx.db;
     let hub = ctx.hub;
     let max_hold_s = ctx.max_hold_s;
+    // Terminal targets always take the raw path, whatever the provenance
+    // flag says: the text is written followed by the submit key. A shell
+    // would run a stamped header as a command, so they are never stamped.
+    let raw_target = terminal::is_raw_target(hub, send);
+    // The text written to the session: header and body, or a raw send as typed.
+    let text = if raw_target {
+        send.prompt.clone()
+    } else {
+        delivery_header::delivered_text(&resolve_part(db, hub, send))
+    };
     let Some(session) = hub.get(&send.target_session_id) else {
         return Delivery::Delivered;
     };
@@ -576,9 +588,6 @@ fn deliver_live_scheduled_prompt(ctx: &GroupCtx<'_>, send: &ScheduledPrompt) -> 
     if ScheduledPromptProvenance::is_first_prompt(send) && !session.is_first_prompt_ready(ctx.now) {
         return Delivery::Held;
     }
-    // Terminal targets always take the raw path, whatever the provenance
-    // flag says: the text is written followed by the submit key.
-    let raw_target = terminal::is_raw_target(hub, send);
     // The cap only forces delivery while the session is actually composing:
     // an idle session takes the idle path below so its delivery is logged
     // as `line_cleared`, never `max_hold_passed`. A waiting spawn prompt
@@ -587,9 +596,9 @@ fn deliver_live_scheduled_prompt(ctx: &GroupCtx<'_>, send: &ScheduledPrompt) -> 
     if session.user_is_composing() && !ScheduledPromptProvenance::is_first_prompt(send) {
         if let Some(reason) = max_hold_exceeded(hub, &send.target_session_id, max_hold_s) {
             let result = if raw_target {
-                session.prompt_raw(&send.prompt)
+                session.prompt_raw(&text)
             } else {
-                session.prompt(&send.prompt)
+                session.prompt(&text)
             };
             match result {
                 Ok(()) => {
@@ -617,9 +626,9 @@ fn deliver_live_scheduled_prompt(ctx: &GroupCtx<'_>, send: &ScheduledPrompt) -> 
         &ctx.escape.pre_escaped(),
     );
     let result = if raw_target {
-        session.prompt_raw_if_idle_with_pre_escape(&send.prompt, pre_escape)
+        session.prompt_raw_if_idle_with_pre_escape(&text, pre_escape)
     } else {
-        session.prompt_if_idle_with_pre_escape(&send.prompt, pre_escape)
+        session.prompt_if_idle_with_pre_escape(&text, pre_escape)
     };
     match result {
         Ok(Delivery::Delivered) => {

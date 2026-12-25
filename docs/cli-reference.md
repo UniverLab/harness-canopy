@@ -1258,15 +1258,18 @@ seconds of each other, the session receives one message gathering them in
 when the session's first pending send becomes due and closes that many
 seconds later; a lone send is delivered when its window closes, and `0`
 restores one-message-per-send. Each part keeps its prompt text unchanged,
-preceded by `--- delivery <n> of <total> ---` and one origin line (`from:
-graph hook <graph> (<event>)`, `from: session <name>`, `from: background
-agent <agent> (<trigger>)`, `from: spec review (graph <graph>)`, `from:
-deliver (graph <graph>)`, or `from: you (scheduled <fire_at>)`). One merged
+preceded by `--- delivery <n> of <total> ---` and one header line
+`<origin> → <destination>`. The origin is `graph <graph>` for a graph hook
+or deliver node, `spec review` for a spec review notice, the sending
+session's name, `background agent <agent>` for an agent trigger, or `you`
+for a prompt built by hand; the destination is the target session's name.
+A session without a name shows as `unnamed session`, never by its id. The
+header is stamped once by the engine and the body follows unchanged. One merged
 message holds at most 20 parts and 64 KiB; the rest follows in consecutive
 messages, and a single part over 64 KiB goes alone, never split. A send
-created through `scheduled_prompts` with `raw: true` is exempt: it is
-written to the session exactly as typed — no paste envelope, no separator,
-no origin line — and never merged, so a slash command such as `/compact`
+created through `scheduled_prompts` with `raw: true`, and any send to a live
+terminal session, is exempt: it is written exactly as typed — no paste
+envelope, no separator, no header — and never merged, so a slash command such as `/compact`
 runs (single line only; see `scheduled_prompts`). A send
 whose target session is being typed in stays held until the line is
 submitted or cleared; `scheduler.max_hold_s` caps that hold from the

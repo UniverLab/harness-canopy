@@ -151,10 +151,16 @@ fn two_sends_ten_seconds_apart_arrive_as_one_ordered_message() {
     let contents = wait_for_output(&session, "--- delivery 2 of 2 ---");
     assert!(contents.contains("--- delivery 1 of 2 ---"), "{contents:?}");
     assert!(
-        contents.contains("from: graph hook merge-graph (on_failed)"),
+        contents.contains(&format!(
+            "graph merge-graph → {}\nmerge-first-AAA",
+            session.name()
+        )),
         "{contents:?}"
     );
-    assert!(contents.contains("from: you (scheduled"), "{contents:?}");
+    assert!(
+        contents.contains(&format!("you → {}\n", session.name())),
+        "{contents:?}"
+    );
     let first = contents.find("merge-first-AAA").expect("first echoed");
     let second = contents.find("merge-second-BBB").expect("second echoed");
     assert!(first < second, "parts stay in fire_at order: {contents:?}");
@@ -395,24 +401,34 @@ fn spec_review_and_deliver_origins_render() {
     assert!(due_ids(&db).is_empty(), "the group is consumed");
     let contents = wait_for_output(&session, "deliver-body");
     assert!(
-        contents.contains("from: spec review (graph review-graph)"),
+        contents.contains(&format!("spec review → {}\nreview-body", session.name())),
         "{contents:?}"
     );
     assert!(
-        contents.contains("from: deliver (graph review-graph)"),
+        contents.contains(&format!(
+            "graph review-graph → {}\ndeliver-body",
+            session.name()
+        )),
         "{contents:?}"
     );
     let _ = hub.kill(&session.id);
 }
 
-/// The builder origin names the row's own `fire_at`.
+/// A prompt-builder send (no provenance) is stamped `you → <destination>`:
+/// no fire time, and the destination is named, never its id.
 #[test]
-fn builder_origin_carries_the_rows_fire_at() {
+fn builder_origin_is_you_and_destination_is_named() {
     let (db, _dir) = test_db();
     let hub = test_hub(&db);
     let session = hub.spawn(&agent_spawn("cat")).expect("spawn cat session");
-    let fire_at = whole_seconds_ago(3600);
-    due_send(&db, "ss-t1", "time-one", &session.id, fire_at, None);
+    due_send(
+        &db,
+        "ss-t1",
+        "time-one",
+        &session.id,
+        whole_seconds_ago(3600),
+        None,
+    );
     due_send(
         &db,
         "ss-t2",
@@ -425,12 +441,13 @@ fn builder_origin_carries_the_rows_fire_at() {
     deliver_due_scheduled_prompts_with_window(&db, &hub, &mut HeldTracker::new(), 60, 600);
 
     assert!(due_ids(&db).is_empty(), "the group is consumed");
-    let expected = fire_at.to_rfc3339_opts(chrono::SecondsFormat::Secs, true);
     let contents = wait_for_output(&session, "time-two");
     assert!(
-        contents.contains(&format!("from: you (scheduled {expected})")),
+        contents.contains(&format!("you → {}\ntime-one", session.name())),
         "{contents:?}"
     );
+    assert!(!contents.contains("scheduled "), "{contents:?}");
+    assert!(!contents.contains(&session.id), "{contents:?}");
     let _ = hub.kill(&session.id);
 }
 
@@ -509,4 +526,33 @@ fn dead_target_fails_each_row() {
         .list_failed_scheduled_prompts_for_workdir(workdir)
         .expect("list failed");
     assert_eq!(failed.len(), 2, "one failed row per send: {failed:?}");
+}
+
+/// A scheduled prompt from one named session to another arrives with the
+/// engine's `<origin> → <destination>` header, and no id appears in it.
+#[test]
+fn named_session_to_named_session_is_stamped_once() {
+    let (db, _dir) = test_db();
+    let hub = test_hub(&db);
+    let caller = hub.spawn(&agent_spawn("cat")).expect("spawn caller");
+    let target = hub.spawn(&agent_spawn("cat")).expect("spawn target");
+    due_send(
+        &db,
+        "ss-named",
+        "named-body",
+        &target.id,
+        whole_seconds_ago(120),
+        Some(&ScheduledPromptProvenance::agent(&caller.id)),
+    );
+
+    deliver_due_scheduled_prompts_with_window(&db, &hub, &mut HeldTracker::new(), 0, 600);
+
+    assert!(due_ids(&db).is_empty(), "the send is consumed");
+    let header = format!("{} → {}\nnamed-body", caller.name(), target.name());
+    let contents = wait_for_output(&target, &header);
+    assert!(contents.contains(&header), "{contents:?}");
+    assert!(!contents.contains(&caller.id), "{contents:?}");
+    assert!(!contents.contains(&target.id), "{contents:?}");
+    let _ = hub.kill(&caller.id);
+    let _ = hub.kill(&target.id);
 }

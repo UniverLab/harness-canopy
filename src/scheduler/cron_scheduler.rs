@@ -34,6 +34,7 @@ const RECONCILE_INTERVAL: Duration = Duration::from_secs(5 * 60);
 pub use retry::RetryPolicy;
 
 mod autorun;
+mod delivery_header;
 mod delivery_merge;
 pub(crate) mod held_sends;
 mod retry;
