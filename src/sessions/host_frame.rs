@@ -39,12 +39,14 @@ pub enum HostFrame {
         id: String,
         code: i32,
     },
-    /// `resized{id,cols,rows}`: another client changed the session's size.
-    /// The TUI tracks it as a remote-owned size (see `session_hub`).
+    /// `resized{id,cols,rows,remote?}`: the session's size changed. Only
+    /// `remote: true` marks a size a remote owner device holds (see
+    /// `session_hub`); the TUI never infers ownership from the sizes.
     Resized {
         id: String,
         cols: u16,
         rows: u16,
+        remote: bool,
     },
     /// `size_released{id}`: the sizing device let go (or vanished). The TUI
     /// clears the remote size and re-asserts its own pane size.
@@ -223,6 +225,9 @@ enum HostFrameWire {
         id: String,
         cols: u16,
         rows: u16,
+        /// Absent on frames from older daemons: read as a local size.
+        #[serde(default)]
+        remote: bool,
     },
     SizeReleased {
         id: String,
@@ -341,7 +346,17 @@ pub fn parse_host_frame(text: &str) -> Result<HostFrame, String> {
         },
         HostFrameWire::Out { id, seq, data } => HostFrame::Out { id, seq, data },
         HostFrameWire::Exited { id, code } => HostFrame::Exited { id, code },
-        HostFrameWire::Resized { id, cols, rows } => HostFrame::Resized { id, cols, rows },
+        HostFrameWire::Resized {
+            id,
+            cols,
+            rows,
+            remote,
+        } => HostFrame::Resized {
+            id,
+            cols,
+            rows,
+            remote,
+        },
         HostFrameWire::SizeReleased { id } => HostFrame::SizeReleased { id },
         HostFrameWire::SessionAdded { item } => HostFrame::SessionAdded {
             item: Box::new(item),

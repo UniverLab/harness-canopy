@@ -620,10 +620,12 @@ impl SessionHub {
         if !session.resize(cols, rows) {
             return false;
         }
+        let remote = self.inner.sizes.remote_active(&session.id);
         self.emit(HubEvent::Resized {
             id: session.id.clone(),
             cols,
             rows,
+            remote,
         });
         true
     }

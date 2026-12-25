@@ -25,10 +25,12 @@ pub enum HubEvent {
         name: String,
     },
     /// The session's PTY size changed; forwarded to attached connections.
+    /// `remote` is true when a remote owner device holds the size.
     Resized {
         id: String,
         cols: u16,
         rows: u16,
+        remote: bool,
     },
     /// The device that sized the session let go (or vanished); forwarded
     /// to attached connections, which re-assert their own size.

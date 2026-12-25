@@ -517,10 +517,15 @@ impl RemoteBridge {
                     send(out, exited_frame(&id, code));
                 }
             }
-            HubEvent::Resized { id, cols, rows } => {
+            HubEvent::Resized {
+                id,
+                cols,
+                rows,
+                remote,
+            } => {
                 // Attach is grant-checked, so an attached session is granted.
                 if self.attached.contains_key(&id) {
-                    send(out, resized_frame(&id, cols, rows));
+                    send(out, resized_frame(&id, cols, rows, remote));
                 }
             }
             // Releases stay host-local: remote peers never size, so they
