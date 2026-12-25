@@ -21,8 +21,8 @@ use tokio::sync::mpsc::{unbounded_channel, UnboundedReceiver, UnboundedSender};
 
 use super::protocol::{
     attach_frame, detach_frame, input_frame, kill_frame, parse_host_frame, prompt_frame,
-    resize_frame, shelf_delete_frame, shelf_get_frame, shelf_get_from_frame, shelf_list_frame,
-    HostFrame, ShelfItem, PROTO_VERSION,
+    quick_prompt_frame, resize_frame, shelf_delete_frame, shelf_get_frame, shelf_get_from_frame,
+    shelf_list_frame, HostFrame, ShelfItem, PROTO_VERSION,
 };
 
 pub mod active;
@@ -455,6 +455,9 @@ pub enum SessionEvent {
     Out { seq: u64, data: Vec<u8> },
     /// The child exited.
     Exited { code: i32 },
+    /// The hub refused a request sent on this socket (for example a quick
+    /// prompt held while input is unsent); `code` is the protocol error code.
+    Refused { code: String },
     /// The WebSocket dropped; the session keeps running in the hub.
     Closed,
 }
@@ -531,6 +534,13 @@ impl SessionSend {
     pub fn prompt(&self, text: &str) {
         let req = self.next_req();
         let _ = self.tx.send(prompt_frame(&req, &self.id, text));
+    }
+
+    /// One quick prompt: submitted as one message unless the session holds
+    /// unsent input, in which case the hub refuses it with `unsent_input`.
+    pub fn quick_prompt(&self, text: &str) {
+        let req = self.next_req();
+        let _ = self.tx.send(quick_prompt_frame(&req, &self.id, text));
     }
 
     /// End the session.
@@ -744,6 +754,9 @@ fn pump_session_text(
             let _ = inbound.send(SessionEvent::Closed);
             true
         }
+        HostFrame::Error {
+            req: Some(_), code, ..
+        } => inbound.send(SessionEvent::Refused { code }).is_err(),
         // The TUI is the size authority for its own view: it resizes the
         // hub to its panel and rebuilds its parser at every snapshot's size.
         // Following `resized` echoes would make a fast window drag jitter

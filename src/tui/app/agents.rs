@@ -408,6 +408,7 @@ impl App {
     pub(super) fn poll_interactive_agents(&mut self) {
         self.mark_selected_interactive_viewed();
         poll_agents(&mut self.interactive_agents);
+        self.deliver_quick_refusals();
 
         let exited_indices = self.exited_interactive_indices();
         for &idx in &exited_indices {

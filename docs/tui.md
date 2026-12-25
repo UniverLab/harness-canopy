@@ -600,8 +600,14 @@ row: `/` filters, `n` creates, `e` edits and `F4` deletes.
   column (clamped inside the screen and above any warp input box,
   hiding when the pointer leaves, without stealing focus or keystrokes),
   and hovering the `+` overflow tile shows `more prompts`. A mouse
-  click inserts that prompt into the session's input box via bracketed
-  paste, without submitting. The set is canopy's built-in prompts
+  click, a letter, or `Enter` in the menu sends that prompt to a harness
+  session as one message: it is submitted at once, with nothing more to
+  press. Multi-line prompts arrive as one message. If the session's input
+  box holds text you have not sent, the prompt is not sent and nothing is
+  written to the session; the status line asks you to finish or clear the
+  current prompt first, and your unsent text stays as it was. In a plain
+  terminal session the prompt is inserted at the cursor without being
+  submitted. The set is canopy's built-in prompts
   (`context`, `schedule`, `save`, `graph`, `tutor`, `recap`, `handoff`)
   plus every `*.md` file in `~/.canopy/prompts/quick/` (named by file
   stem, sorted; a file whose stem matches a built-in overrides that
@@ -616,7 +622,8 @@ row: `/` filters, `n` creates, `e` edits and `F4` deletes.
   inserted body), or fall back to the first non-empty line of the body.
   `F5` opens the same set as a menu dialog listing each letter, name
   and one-line description: pressing a letter chooses that prompt,
-  `↑`/`↓` + `Enter` (or a click) picks any row, `Esc` closes. There is
+  `↑`/`↓` + `Enter` (or a click) picks any row, `Esc` closes. Choosing a
+  row follows the same rules as a tile. There is
   no builder tile; `Ctrl+B` opens the prompt builder. When
   there are more than 9 items or fewer rows than items the last tile is
   a `+` overflow marker (which opens the menu); when no column fits

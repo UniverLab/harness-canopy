@@ -80,6 +80,33 @@ impl super::HubSession {
         Ok(Delivery::Delivered)
     }
 
+    /// Submit a quick prompt as one message, unless the session holds input
+    /// the user has not sent: then nothing is written and the result is
+    /// [`Delivery::Held`]. The check and the write share the writer lock, so
+    /// a keystroke cannot land between them. Multi-line text is normalised
+    /// to `\n` and always sent bracketed, so it arrives as one paste.
+    pub fn quick_prompt_if_clear(&self, text: &str) -> anyhow::Result<Delivery> {
+        let bracketed = self.bracketed_paste_enabled();
+        let spec = Cli::new(self.cli.as_str()).paste_submit_spec();
+        let mut writer = self
+            .writer
+            .lock()
+            .map_err(|_| anyhow::anyhow!("pty writer lock poisoned"))?;
+        let has_unsent = self
+            .compose
+            .lock()
+            .map(|state| state.has_unsent_input())
+            // A poisoned state cannot prove the line is clean: hold instead.
+            .unwrap_or(true);
+        if has_unsent {
+            return Ok(Delivery::Held);
+        }
+        let text = text.replace("\r\n", "\n");
+        let multiline = text.contains('\n');
+        write_submitted_prompt(&mut *writer, &text, bracketed || multiline, spec)?;
+        Ok(Delivery::Delivered)
+    }
+
     /// Resize the PTY and the parser through the same shrink-safe path the
     /// TUI uses: rows that would fall off go to scrollback first, and both
     /// steps run under one lock acquisition.

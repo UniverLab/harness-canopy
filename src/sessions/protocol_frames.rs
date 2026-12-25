@@ -209,6 +209,12 @@ pub fn prompt_frame(req: &str, id: &str, text: &str) -> String {
     serde_json::json!({"t": "prompt", "req": req, "id": id, "text": text}).to_string()
 }
 
+/// `quick_prompt{req,id,text}`: one quick prompt, held hub-side while the
+/// session holds unsent input.
+pub fn quick_prompt_frame(req: &str, id: &str, text: &str) -> String {
+    serde_json::json!({"t": "quick_prompt", "req": req, "id": id, "text": text}).to_string()
+}
+
 /// `resize{id,cols,rows}`: resize one session's PTY and parser.
 pub fn resize_frame(id: &str, cols: u16, rows: u16) -> String {
     serde_json::json!({"t": "resize", "id": id, "cols": cols, "rows": rows}).to_string()

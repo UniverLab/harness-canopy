@@ -51,6 +51,11 @@ mod ws_shelf;
 #[path = "ws_spawn.rs"]
 mod ws_spawn;
 
+#[path = "ws_quick_prompt.rs"]
+mod ws_quick_prompt;
+
+pub use ws_quick_prompt::{ERR_UNSENT_INPUT, UNSENT_INPUT_MESSAGE};
+
 pub(crate) use ws_shelf::{handle_shelf_delete, resume_start};
 
 /// Shared state for the sessions endpoint: the hub, the shelf it broadcasts
@@ -292,6 +297,9 @@ async fn handle_client_text(
             text: prompt,
         } => {
             handle_prompt(state, out_tx, req, &id, prompt);
+        }
+        ClientFrame::QuickPrompt { req, id, text } => {
+            ws_quick_prompt::handle_quick_prompt(state, out_tx, req, &id, text);
         }
         ClientFrame::PromptDraft { req, id, draft } => {
             handle_prompt_draft(state, out_tx, req, &id, draft);

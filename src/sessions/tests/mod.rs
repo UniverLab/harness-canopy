@@ -11,6 +11,7 @@ mod graphs;
 mod hello;
 mod muse_resume;
 mod outbound;
+mod quick_prompt;
 mod resize_kill;
 mod resume;
 mod resume_protocol;

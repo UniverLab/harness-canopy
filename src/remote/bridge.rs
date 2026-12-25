@@ -240,6 +240,13 @@ impl RemoteBridge {
                 }
                 handle_prompt_draft(&self.state, out, req, &id, draft);
             }
+            ClientFrame::QuickPrompt { req, .. } => {
+                let _ = out.send(error_frame(
+                    Some(&req),
+                    ERR_FORBIDDEN,
+                    "quick prompts are not served over the remote bridge",
+                ));
+            }
             frame @ (ClientFrame::PromptSchedule { .. }
             | ClientFrame::ScheduledList { .. }
             | ClientFrame::ScheduledCancel { .. }) => self.handle_schedule(frame, out),
@@ -388,6 +395,7 @@ impl RemoteBridge {
             | ClientFrame::Detach { .. }
             | ClientFrame::Input { .. }
             | ClientFrame::Prompt { .. }
+            | ClientFrame::QuickPrompt { .. }
             | ClientFrame::PromptDraft { .. }
             | ClientFrame::PromptSchedule { .. }
             | ClientFrame::ScheduledList { .. }

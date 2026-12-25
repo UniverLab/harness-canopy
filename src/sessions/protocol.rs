@@ -32,13 +32,13 @@ pub(crate) use protocol_frames::harnesses_in;
 pub use protocol_frames::{
     attach_frame, detach_frame, error_frame, exited_frame, file_frame, hello_frame,
     http_body_frame, http_err_frame, http_res_frame, input_frame, installed_harnesses, kill_frame,
-    list_frame, ok_frame, out_frame, prompt_frame, push_key_frame, resize_frame, resized_frame,
-    session_added_frame, session_removed_frame, session_renamed_frame, sessions_frame,
-    shelf_added_frame, shelf_delete_frame, shelf_frame, shelf_get_frame, shelf_get_from_frame,
-    shelf_list_frame, shelf_missing_frame, shelf_removed_frame, size_released_frame,
-    snapshot_frame, snapshot_more_frame, spawn_frame, spawn_frame_full, spawned_frame,
-    toast_dismiss_frame, toast_frame, toast_snooze_frame, tunnel_closed_frame, tunnel_list_frame,
-    SpawnFrameArgs,
+    list_frame, ok_frame, out_frame, prompt_frame, push_key_frame, quick_prompt_frame,
+    resize_frame, resized_frame, session_added_frame, session_removed_frame, session_renamed_frame,
+    sessions_frame, shelf_added_frame, shelf_delete_frame, shelf_frame, shelf_get_frame,
+    shelf_get_from_frame, shelf_list_frame, shelf_missing_frame, shelf_removed_frame,
+    size_released_frame, snapshot_frame, snapshot_more_frame, spawn_frame, spawn_frame_full,
+    spawned_frame, toast_dismiss_frame, toast_frame, toast_snooze_frame, tunnel_closed_frame,
+    tunnel_list_frame, SpawnFrameArgs,
 };
 #[cfg(test)]
 pub use protocol_frames::{resumable_list_frame, session_resume_frame, OWNER_FEATURES};
@@ -137,6 +137,13 @@ pub enum ClientFrame {
         data: Vec<u8>,
     },
     Prompt {
+        req: String,
+        id: String,
+        text: String,
+    },
+    /// `quick_prompt{req,id,text}`: one quick prompt, submitted as one
+    /// message only when the session holds no unsent input.
+    QuickPrompt {
         req: String,
         id: String,
         text: String,
@@ -431,6 +438,12 @@ pub fn parse_client_frame(text: &str) -> Result<ClientFrame, FrameError> {
             Ok(ClientFrame::Input { id, data })
         }
         "prompt" => parse_prompt_frame(&value, &frame),
+        "quick_prompt" => {
+            let req = req_field(&value, &frame)?;
+            let id = id_field(&value, &frame)?;
+            let text = str_field(&value, &frame, "text")?;
+            Ok(ClientFrame::QuickPrompt { req, id, text })
+        }
         "prompt_schedule" | "scheduled_list" | "scheduled_cancel" => {
             protocol_schedule::parse(&value, &frame)
         }
