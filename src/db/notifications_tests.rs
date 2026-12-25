@@ -114,7 +114,7 @@ fn a_real_v12_database_keeps_its_rows_and_gains_the_table() {
     assert_eq!(db.list_push_subscriptions().unwrap().len(), 1, "data kept");
     assert_eq!(
         db.get_state("schema_version").unwrap().as_deref(),
-        Some("13")
+        Some("16")
     );
     let row = db
         .insert_notification(&new_row("graph_completed", "after"))

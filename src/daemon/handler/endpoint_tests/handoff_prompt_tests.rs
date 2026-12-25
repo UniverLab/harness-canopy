@@ -7,6 +7,7 @@ use crate::domain::quick_prompts::HANDOFF_BODY;
 /// Argument names the prompt mentions in backticks or as plain words. They
 /// contain underscores but are fields, not tools.
 const HANDOFF_FIELD_NAMES: &[&str] = &[
+    "handoff_save",
     "goal",
     "state",
     "running_work",
@@ -38,17 +39,19 @@ fn handoff_prompt_names_only_exposed_tools() {
         .map(|tool| tool.name.to_string())
         .collect();
     assert!(
-        visible.iter().any(|name| name == "handoff_save"),
-        "handoff_save must be visible: {visible:?}"
+        visible.iter().any(|name| name == "session"),
+        "session must be visible: {visible:?}"
     );
+    // `handoff_save` and `list` are actions of `session`, not tools.
     assert!(
-        visible.iter().any(|name| name == "session_list"),
-        "session_list must be visible: {visible:?}"
+        HANDOFF_BODY.contains("`session` (action `handoff_save`")
+            && HANDOFF_BODY.contains("`session` (action `list`)"),
+        "prompt must name the session actions it relies on"
     );
     let tokens = backticked_identifiers(HANDOFF_BODY);
     assert!(
-        tokens.contains(&"handoff_save") && tokens.contains(&"session_list"),
-        "prompt must name the tools it relies on: {tokens:?}"
+        tokens.contains(&"handoff_save"),
+        "prompt must name the action it relies on: {tokens:?}"
     );
     for token in tokens {
         if HANDOFF_FIELD_NAMES.contains(&token) {
