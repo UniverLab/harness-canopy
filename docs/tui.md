@@ -614,7 +614,11 @@ row: `/` filters, `n` creates, `e` edits and `F4` deletes.
   (`context`, `schedule`, `save`, `graph`, `tutor`, `recap`, `handoff`)
   plus every `*.md` file in `~/.canopy/prompts/quick/` (named by file
   stem, sorted; a file whose stem matches a built-in overrides that
-  built-in's description and body). Each prompt is chosen by the first
+  built-in's description and body). The `handoff` prompt saves its handoff
+  with `handoff_save` and delivers it at once to the receiving session; if
+  you have not named that session, the agent lists the live sessions and
+  asks you once which one receives it. Without canopy's tools it writes the
+  handoff to a file and says the path. Each prompt is chosen by the first
   free letter of its own name (`c` for context, `s` for schedule, `a`
   for save, `g` for graph, `t` for tutor, `r` for recap, `h` for
   handoff): names are scanned in set order, an already-taken letter is
