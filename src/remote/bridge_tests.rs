@@ -1128,3 +1128,169 @@ async fn recv_released(events: &mut tokio::sync::broadcast::Receiver<HubEvent>, 
     .await
     .expect("the hub announces the release");
 }
+
+fn named_quick_prompt_frame(req: &str, id: &str, name: &str) -> String {
+    serde_json::json!({"t": "quick_prompt", "req": req, "id": id, "name": name}).to_string()
+}
+
+/// Collect the output a session produces within `window`.
+fn drain_output(
+    rx: &mut tokio::sync::broadcast::Receiver<(u64, Vec<u8>)>,
+    window: Duration,
+) -> Vec<u8> {
+    let mut seen = Vec::new();
+    let deadline = std::time::Instant::now() + window;
+    while std::time::Instant::now() < deadline {
+        match rx.try_recv() {
+            Ok((_, chunk)) => seen.extend_from_slice(&chunk),
+            Err(_) => std::thread::sleep(Duration::from_millis(20)),
+        }
+    }
+    seen
+}
+
+fn has_bytes(haystack: &[u8], needle: &[u8]) -> bool {
+    haystack.windows(needle.len()).any(|w| w == needle)
+}
+
+#[tokio::test]
+async fn quick_prompts_list_names_and_descriptions_never_bodies() {
+    let (state, _dir) = test_state();
+    let mut bridge = RemoteBridge::new(state);
+    let (out, mut rx) = outbound::channel();
+
+    bridge
+        .handle_text(r#"{"t":"quick_prompts","req":"q1"}"#, &out)
+        .await;
+    let frame = recv_frame(&mut rx, "quick_prompts").await;
+    assert_eq!(frame["t"], "quick_prompts");
+    assert_eq!(frame["req"], "q1");
+    let items = frame["items"].as_array().expect("items is an array");
+    let names: Vec<&str> = items.iter().filter_map(|i| i["name"].as_str()).collect();
+    assert_eq!(
+        &names[..7],
+        ["context", "schedule", "save", "graph", "tutor", "recap", "handoff"],
+        "built-ins lead, in F5 order"
+    );
+    for item in items {
+        assert!(
+            item["description"].is_string(),
+            "each item has a description"
+        );
+        assert!(
+            item.get("body").is_none(),
+            "bodies stay on the host: {item}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn named_quick_prompt_delivers_the_body_and_answers_ok() {
+    let (state, _dir) = test_state();
+    let session = spawn_cat(&state.hub, "/tmp");
+    let (_snapshot, mut output) = session.attach().expect("attach");
+    let mut bridge = RemoteBridge::new(Arc::clone(&state));
+    let (out, mut rx) = outbound::channel();
+
+    bridge
+        .handle_text(&named_quick_prompt_frame("n1", &session.id, "recap"), &out)
+        .await;
+    let answer = recv_frame(&mut rx, "ok").await;
+    assert_eq!(answer["t"], "ok");
+    assert_eq!(answer["req"], "n1");
+    let echoed = drain_output(&mut output, Duration::from_secs(3));
+    assert!(
+        has_bytes(&echoed, b"Deliver a recap of this session"),
+        "the host delivers the body it read: {echoed:?}"
+    );
+    let _ = state.hub.kill(&session.id);
+}
+
+#[tokio::test]
+async fn named_quick_prompt_is_composing_and_writes_nothing_while_input_is_unsent() {
+    let (state, _dir) = test_state();
+    let session = spawn_cat(&state.hub, "/tmp");
+    let (_snapshot, mut output) = session.attach().expect("attach");
+    session.write_to_pty(b"typed").expect("type");
+    drain_output(&mut output, Duration::from_millis(500));
+    let mut bridge = RemoteBridge::new(Arc::clone(&state));
+    let (out, mut rx) = outbound::channel();
+
+    bridge
+        .handle_text(&named_quick_prompt_frame("n2", &session.id, "recap"), &out)
+        .await;
+    let refusal = recv_frame(&mut rx, "composing").await;
+    assert_eq!(refusal["code"], "composing");
+    assert_eq!(refusal["req"], "n2");
+    let after = drain_output(&mut output, Duration::from_millis(800));
+    assert!(
+        !has_bytes(&after, b"Deliver a recap"),
+        "a refused quick prompt writes nothing: {after:?}"
+    );
+    let _ = state.hub.kill(&session.id);
+}
+
+#[tokio::test]
+async fn named_quick_prompt_unknown_or_missing_is_not_found() {
+    let (state, _dir) = test_state();
+    let session = spawn_cat(&state.hub, "/tmp");
+    let mut bridge = RemoteBridge::new(Arc::clone(&state));
+    let (out, mut rx) = outbound::channel();
+
+    bridge
+        .handle_text(
+            &named_quick_prompt_frame("u1", &session.id, "no-such-prompt"),
+            &out,
+        )
+        .await;
+    assert_eq!(recv_frame(&mut rx, "unknown").await["code"], ERR_NOT_FOUND);
+
+    bridge
+        .handle_text(
+            &named_quick_prompt_frame("m1", "no-such-session", "recap"),
+            &out,
+        )
+        .await;
+    let missing = recv_frame(&mut rx, "missing").await;
+    assert_eq!(missing["code"], ERR_NOT_FOUND);
+    assert_eq!(missing["req"], "m1");
+    let _ = state.hub.kill(&session.id);
+}
+
+#[tokio::test]
+async fn named_quick_prompt_to_an_exited_session_is_forbidden() {
+    let (state, _dir) = test_state();
+    let session = spawn_cat(&state.hub, "/tmp");
+    session.mark_exited_for_test(0);
+    let mut bridge = RemoteBridge::new(Arc::clone(&state));
+    let (out, mut rx) = outbound::channel();
+
+    bridge
+        .handle_text(&named_quick_prompt_frame("e1", &session.id, "recap"), &out)
+        .await;
+    let refusal = recv_frame(&mut rx, "forbidden").await;
+    assert_eq!(refusal["code"], ERR_FORBIDDEN);
+    assert_eq!(refusal["message"], "session has exited");
+}
+
+#[tokio::test]
+async fn guest_outside_its_grant_cannot_send_a_named_quick_prompt() {
+    let (state, _dir) = test_state();
+    let session = spawn_cat(&state.hub, "/tmp");
+    let (_snapshot, mut output) = session.attach().expect("attach");
+    let grant = Grant::Sessions(std::collections::HashSet::from(["elsewhere".to_string()]));
+    let mut guest = RemoteBridge::with_grant(Arc::clone(&state), grant, true);
+    let (out, mut rx) = outbound::channel();
+
+    guest
+        .handle_text(&named_quick_prompt_frame("g1", &session.id, "recap"), &out)
+        .await;
+    let refusal = recv_frame(&mut rx, "not_found").await;
+    assert_eq!(refusal["code"], ERR_NOT_FOUND);
+    let written = drain_output(&mut output, Duration::from_millis(500));
+    assert!(
+        !has_bytes(&written, b"Deliver a recap"),
+        "nothing written: {written:?}"
+    );
+    let _ = state.hub.kill(&session.id);
+}

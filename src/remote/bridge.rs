@@ -15,6 +15,12 @@
 //!   `forbidden` naming the frame, and `kill` outside the grant stays
 //!   `not_found`.
 //!
+//!   `quick_prompts` lists the quick prompts' names and descriptions for
+//!   any peer (bodies never leave the host). `quick_prompt{id,name}`
+//!   delivers the named prompt inside the peer's grant, answering `composing`
+//!   while the session holds unsent input. A bare `quick_prompt{text}` stays
+//!   refused here.
+//!
 //! Terminal sessions are first-class here, as on the local socket: they
 //! list, attach, and (for the owner) spawn without `cli` they open the
 //! default shell. Only their shelf files stay hidden (see
@@ -51,7 +57,7 @@ use crate::sessions::protocol::{
 };
 use crate::sessions::protocol_resume::{handle_resumable_list, handle_session_resume};
 use crate::sessions::ws::no_such_session;
-use crate::sessions::ws::{handle_shelf_delete, OutTx, SessionsState};
+use crate::sessions::ws::{handle_shelf_delete, quick_prompts_frame, OutTx, SessionsState};
 use crate::sessions::{HubEvent, HubSession, SessionHub, SessionKind, SessionStatus, SpawnRequest};
 
 /// Hard limit for one outbound JSON frame on a data channel.
@@ -247,6 +253,10 @@ impl RemoteBridge {
                     "quick prompts are not served over the remote bridge",
                 ));
             }
+            ClientFrame::QuickPrompts { req } => send(out, quick_prompts_frame(&req)),
+            ClientFrame::QuickPromptNamed { req, id, name } => {
+                self.handle_quick_prompt_named(req, &id, &name, out);
+            }
             frame @ (ClientFrame::PromptSchedule { .. }
             | ClientFrame::ScheduledList { .. }
             | ClientFrame::ScheduledCancel { .. }) => self.handle_schedule(frame, out),
@@ -333,14 +343,7 @@ impl RemoteBridge {
                 self.handle_shelf_get(req, file_id, from_part, out);
             }
             ClientFrame::ShelfDelete { req, file_id } => {
-                if self
-                    .scope
-                    .hidden_shelf_file(&self.state.hub, &self.state.shelf, &file_id)
-                {
-                    let _ = out.send(shelf_missing_frame(&req, &file_id));
-                } else {
-                    handle_shelf_delete(&self.state, out, req, file_id);
-                }
+                self.handle_shelf_delete_frame(req, file_id, out);
             }
             ClientFrame::Compose { req, draft } => {
                 if self.owner_allowed(out, &req, "compose") {
@@ -396,6 +399,8 @@ impl RemoteBridge {
             | ClientFrame::Input { .. }
             | ClientFrame::Prompt { .. }
             | ClientFrame::QuickPrompt { .. }
+            | ClientFrame::QuickPrompts { .. }
+            | ClientFrame::QuickPromptNamed { .. }
             | ClientFrame::PromptDraft { .. }
             | ClientFrame::PromptSchedule { .. }
             | ClientFrame::ScheduledList { .. }
@@ -453,6 +458,19 @@ impl RemoteBridge {
                 }
             }
             _ => {}
+        }
+    }
+
+    /// Delete a shelf file unless the grant hides it, which answers as if it
+    /// were missing.
+    fn handle_shelf_delete_frame(&self, req: String, file_id: String, out: &OutTx) {
+        if self
+            .scope
+            .hidden_shelf_file(&self.state.hub, &self.state.shelf, &file_id)
+        {
+            let _ = out.send(shelf_missing_frame(&req, &file_id));
+        } else {
+            handle_shelf_delete(&self.state, out, req, file_id);
         }
     }
 
@@ -777,3 +795,6 @@ mod tunnel_frames;
 
 #[path = "bridge_prompt.rs"]
 mod prompt;
+
+#[path = "bridge_quick_prompt.rs"]
+mod quick_prompt;

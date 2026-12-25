@@ -148,6 +148,18 @@ pub enum ClientFrame {
         id: String,
         text: String,
     },
+    /// `quick_prompts{req}`: the names and descriptions of the quick prompts
+    /// (remote bridge only; the local socket answers `bad_request`).
+    QuickPrompts {
+        req: String,
+    },
+    /// `quick_prompt{req,id,name}`: deliver the named quick prompt's body,
+    /// submitted by the host (remote bridge only).
+    QuickPromptNamed {
+        req: String,
+        id: String,
+        name: String,
+    },
     /// `prompt{req,id,draft}`: build the text hub-side, then deliver it like
     /// [`ClientFrame::Prompt`].
     PromptDraft {
@@ -438,12 +450,7 @@ pub fn parse_client_frame(text: &str) -> Result<ClientFrame, FrameError> {
             Ok(ClientFrame::Input { id, data })
         }
         "prompt" => parse_prompt_frame(&value, &frame),
-        "quick_prompt" => {
-            let req = req_field(&value, &frame)?;
-            let id = id_field(&value, &frame)?;
-            let text = str_field(&value, &frame, "text")?;
-            Ok(ClientFrame::QuickPrompt { req, id, text })
-        }
+        "quick_prompt" | "quick_prompts" => parse_quick_prompt_frame(&value, &frame),
         "prompt_schedule" | "scheduled_list" | "scheduled_cancel" => {
             protocol_schedule::parse(&value, &frame)
         }
@@ -605,6 +612,22 @@ fn parse_prompt_frame(value: &Value, frame: &str) -> Result<ClientFrame, FrameEr
             format!("{frame}: missing field 'text' or 'draft'"),
         )),
     }
+}
+
+/// Parse `quick_prompts{req}`, or `quick_prompt` as the named form (with
+/// `name`) or the text form.
+fn parse_quick_prompt_frame(value: &Value, frame: &str) -> Result<ClientFrame, FrameError> {
+    let req = req_field(value, frame)?;
+    if frame == "quick_prompts" {
+        return Ok(ClientFrame::QuickPrompts { req });
+    }
+    let id = id_field(value, frame)?;
+    if value.get("name").is_some() {
+        let name = str_field(value, frame, "name")?;
+        return Ok(ClientFrame::QuickPromptNamed { req, id, name });
+    }
+    let text = str_field(value, frame, "text")?;
+    Ok(ClientFrame::QuickPrompt { req, id, text })
 }
 
 /// Parse a `spawn` frame with its agent launch extras.

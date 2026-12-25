@@ -84,7 +84,9 @@ impl super::HubSession {
     /// the user has not sent: then nothing is written and the result is
     /// [`Delivery::Held`]. The check and the write share the writer lock, so
     /// a keystroke cannot land between them. Multi-line text is normalised
-    /// to `\n` and always sent bracketed, so it arrives as one paste.
+    /// to `\n` and always sent bracketed, so it arrives as one paste. A plain
+    /// terminal session gets the paste without the submit key: it is
+    /// inserted, and the user sends it.
     pub fn quick_prompt_if_clear(&self, text: &str) -> anyhow::Result<Delivery> {
         let bracketed = self.bracketed_paste_enabled();
         let spec = Cli::new(self.cli.as_str()).paste_submit_spec();
@@ -102,8 +104,12 @@ impl super::HubSession {
             return Ok(Delivery::Held);
         }
         let text = text.replace("\r\n", "\n");
-        let multiline = text.contains('\n');
-        write_submitted_prompt(&mut *writer, &text, bracketed || multiline, spec)?;
+        let bracketed = bracketed || text.contains('\n');
+        if self.kind == super::SessionKind::Terminal {
+            write_inserted_text(&mut *writer, &text, bracketed)?;
+        } else {
+            write_submitted_prompt(&mut *writer, &text, bracketed, spec)?;
+        }
         Ok(Delivery::Delivered)
     }
 
@@ -172,4 +178,20 @@ impl super::HubSession {
             exit_code: status.exit_code(),
         }
     }
+}
+
+/// Insert `text` into the child's input without a submit key: the paste
+/// brackets are added when the child enabled bracketed paste (or the text
+/// spans lines), so it arrives as one paste either way.
+fn write_inserted_text(
+    writer: &mut impl Write,
+    text: &str,
+    bracketed: bool,
+) -> std::io::Result<()> {
+    if bracketed {
+        writer.write_all(format!("\x1b[200~{text}\x1b[201~").as_bytes())?;
+    } else {
+        writer.write_all(text.as_bytes())?;
+    }
+    writer.flush()
 }

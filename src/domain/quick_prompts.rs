@@ -184,6 +184,14 @@ pub fn load(canopy_dir: &Path) -> Vec<QuickItem> {
     items
 }
 
+/// The item named `name` in the current set (the same order and rules as
+/// [`load`]), or `None` for an unknown name.
+pub fn find(canopy_dir: &Path, name: &str) -> Option<QuickItem> {
+    load(canopy_dir)
+        .into_iter()
+        .find(|item| item.name() == name)
+}
+
 fn read_quick_dir(dir: &Path) -> HashMap<String, (String, String)> {
     let Ok(entries) = std::fs::read_dir(dir) else {
         return HashMap::new();

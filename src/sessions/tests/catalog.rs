@@ -354,3 +354,19 @@ async fn prompt_draft_delivered_to_live_session_answers_ok() {
     assert_eq!(ok["req"], "p1");
     server.abort();
 }
+
+#[test]
+fn catalog_advertises_quick_prompts_support() {
+    let data = CatalogData {
+        clis: vec![],
+        projects: vec![],
+        presets: vec![],
+        skills: vec![],
+    };
+    let frame: serde_json::Value =
+        serde_json::from_str(&catalog_frame("c3", &data)).expect("catalog is JSON");
+    assert_eq!(
+        frame["quick_prompts"], true,
+        "the host serves named quick prompts"
+    );
+}

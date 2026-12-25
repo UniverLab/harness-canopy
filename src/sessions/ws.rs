@@ -54,6 +54,7 @@ mod ws_spawn;
 #[path = "ws_quick_prompt.rs"]
 mod ws_quick_prompt;
 
+pub(crate) use ws_quick_prompt::{named_quick_prompt, quick_prompts_frame};
 pub use ws_quick_prompt::{ERR_UNSENT_INPUT, UNSENT_INPUT_MESSAGE};
 
 pub(crate) use ws_shelf::{handle_shelf_delete, resume_start};
@@ -300,6 +301,13 @@ async fn handle_client_text(
         }
         ClientFrame::QuickPrompt { req, id, text } => {
             ws_quick_prompt::handle_quick_prompt(state, out_tx, req, &id, text);
+        }
+        ClientFrame::QuickPrompts { req } | ClientFrame::QuickPromptNamed { req, .. } => {
+            let _ = out_tx.send(error_frame(
+                Some(&req),
+                ERR_BAD_REQUEST,
+                "quick prompts by name are remote-only",
+            ));
         }
         ClientFrame::PromptDraft { req, id, draft } => {
             handle_prompt_draft(state, out_tx, req, &id, draft);

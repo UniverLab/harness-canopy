@@ -833,7 +833,24 @@ with no `yolo_flag` refuses it
 with `spawn: harness '<cli>' has no yolo mode`, and a `terminal` spawn with
 `spawn: field 'yolo' is not allowed for kind 'terminal'`. Each `catalog` CLI
 row carries `yolo: true|false`, so the browser only offers the switch where
-the host can honor it. Output and snapshot frames are chunked to stay under
+the host can honor it.
+
+Quick prompts reach a phone as they do in the terminal. A host that serves
+them says so with `quick_prompts: true` in its `catalog` reply; a host
+without the field does not. `{"t": "quick_prompts", "req": …}` answers
+`{"t": "quick_prompts", "req": …, "items": [{"name": …, "description": …}]}`:
+the built-in prompts and the user's own files, in the F5 menu's order, read
+at the time of the request. Bodies never leave the host. `{"t":
+"quick_prompt", "req": …, "id": <session>, "name": …}` delivers that prompt:
+`ok` once sent; `error{code:"not_found"}` for an unknown name, a missing
+session or a session outside the grant; `error{code:"forbidden"}` for an
+exited session; and `error{code:"composing"}` while the session holds input
+the user has not sent, with nothing written. In a harness session the prompt
+is submitted as one message; in a plain terminal session it is inserted and
+not submitted. The `text` form of `quick_prompt` stays refused on the remote
+bridge with `error{code:"forbidden"}`.
+
+Output and snapshot frames are chunked to stay under
 16 KiB; a snapshot's first part carries `cols`/`rows`, the
 rest travels as `snapshot_more`, and the final `snapshot_more` carries
 `last: true` (an empty one when the snapshot fit the first part). A

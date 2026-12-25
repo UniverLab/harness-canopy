@@ -141,13 +141,16 @@ pub fn composed_frame(req: &str, text: &str) -> String {
     serde_json::json!({"t": "composed", "req": req, "text": text}).to_string()
 }
 
-/// `catalog{req,clis,projects,presets,skills}`: the answer to `catalog`.
-/// Each `clis` row carries `yolo`, true exactly when that harness's registry
-/// entry defines a `yolo_flag` — the switch the New dialog offers.
+/// `catalog{req,clis,projects,presets,skills,quick_prompts}`: the answer to
+/// `catalog`. Each `clis` row carries `yolo`, true exactly when that
+/// harness's registry entry defines a `yolo_flag` — the switch the New dialog
+/// offers. `quick_prompts: true` says the host serves named quick prompts
+/// (`quick_prompts` / `quick_prompt{name}`); a host without the field does not.
 pub fn catalog_frame(req: &str, data: &CatalogData) -> String {
     serde_json::json!({
         "t": "catalog", "req": req, "clis": data.clis,
         "projects": data.projects, "presets": data.presets, "skills": data.skills,
+        "quick_prompts": true,
     })
     .to_string()
 }

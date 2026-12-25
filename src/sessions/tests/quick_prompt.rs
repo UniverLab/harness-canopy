@@ -3,7 +3,7 @@
 
 use std::time::{Duration, Instant};
 
-use super::{agent_spawn, test_db, test_hub};
+use super::{agent_spawn, terminal_spawn, test_db, test_hub};
 use crate::sessions::compose_guard::Delivery;
 
 /// Collect every output chunk the PTY produces within `window`.
@@ -84,4 +84,44 @@ fn quick_prompt_without_text_is_rejected() {
     use crate::sessions::protocol::parse_client_frame;
     let bare = r#"{"t":"quick_prompt","req":"r","id":"x"}"#;
     assert!(parse_client_frame(bare).is_err());
+}
+
+#[test]
+fn named_quick_prompt_frames_parse_beside_the_text_form() {
+    use crate::sessions::protocol::{parse_client_frame, ClientFrame};
+    let list = parse_client_frame(r#"{"t":"quick_prompts","req":"q1"}"#).expect("list parses");
+    assert!(matches!(list, ClientFrame::QuickPrompts { ref req } if req == "q1"));
+    let named = parse_client_frame(r#"{"t":"quick_prompt","req":"n1","id":"s1","name":"recap"}"#)
+        .expect("named parses");
+    assert!(matches!(
+        named,
+        ClientFrame::QuickPromptNamed { ref req, ref id, ref name }
+            if req == "n1" && id == "s1" && name == "recap"
+    ));
+    let text = parse_client_frame(r#"{"t":"quick_prompt","req":"t1","id":"s1","text":"hi"}"#)
+        .expect("text form still parses");
+    assert!(matches!(text, ClientFrame::QuickPrompt { .. }));
+}
+
+#[test]
+fn quick_prompt_in_a_plain_terminal_is_inserted_and_not_submitted() {
+    let (db, _dir) = test_db();
+    let hub = test_hub(&db);
+    let session = hub
+        .spawn(&terminal_spawn("cat", "/tmp"))
+        .expect("spawn terminal cat");
+    let (_snapshot, mut rx) = session.attach().expect("attach");
+
+    let delivery = session
+        .quick_prompt_if_clear("quick-term")
+        .expect("quick prompt");
+    assert_eq!(delivery, Delivery::Delivered);
+    // The tty echoes the typed text once; a submit would make cat print it again.
+    let echoed = output_for(&mut rx, Duration::from_secs(2));
+    let count = echoed
+        .windows(b"quick-term".len())
+        .filter(|w| *w == b"quick-term")
+        .count();
+    assert_eq!(count, 1, "inserted once, never submitted: {echoed:?}");
+    let _ = hub.kill(&session.id);
 }
