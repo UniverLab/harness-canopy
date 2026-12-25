@@ -11,6 +11,7 @@ use ratatui::crossterm::event::KeyCode;
 
 use crate::daemon::handler_seeds_skills::redact_secrets;
 use crate::db::Database;
+use crate::remote::mcp_client_name::clean_client_name;
 use crate::remote::workspace::approval;
 use crate::tui::app::dialog::graph_control::GraphActionMessage;
 use crate::tui::app::types::App;
@@ -63,7 +64,10 @@ pub(crate) fn load_rows(db: &Database) -> Result<Vec<WorkspaceApprovalRow>> {
     let mut rows = Vec::new();
     for pending in db.list_pending_workspace_approvals()? {
         let token_name = match db.get_remote_mcp_token(&pending.token_id)? {
-            Some(token) => token.label,
+            Some(token) => match token.client_name.as_deref() {
+                Some(name) => clean_client_name(name),
+                None => token.label,
+            },
             None => pending.token_id.clone(),
         };
         let project_name = projects

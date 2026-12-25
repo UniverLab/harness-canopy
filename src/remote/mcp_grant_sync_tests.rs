@@ -224,3 +224,24 @@ fn a_grant_frame_from_a_device_or_a_guest_is_ignored_and_the_relays_is_applied()
     assert_eq!(frames.len(), 1, "the relay's empty list revokes g1");
     assert!(live_ids(&db).is_empty());
 }
+
+/// A client name is cleaned when the grant is read, so a right-to-left
+/// override and a trailing newline never reach the store.
+#[test]
+fn a_client_name_is_stored_without_control_or_direction_characters() {
+    let frame = json!({ "grants": [{
+        "grant_id": "g9", "client_name": "\u{202E}ab\n", "scopes": ["read"], "expires_at": null
+    }] });
+    let parsed = parse_grants(&frame);
+    assert_eq!(parsed.len(), 1);
+    assert_eq!(parsed[0].client_name, "ab");
+    let dir = tempfile::tempdir().unwrap();
+    let db = open_db(&dir);
+    apply(&db, &parsed, Utc::now());
+    let stored = db
+        .get_remote_mcp_token_by_origin(ORIGIN_OAUTH, "g9")
+        .unwrap()
+        .unwrap();
+    assert_eq!(stored.client_name.as_deref(), Some("ab"));
+    assert_eq!(stored.label, "ab");
+}

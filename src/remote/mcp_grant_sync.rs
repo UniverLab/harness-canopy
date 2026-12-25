@@ -11,6 +11,7 @@
 use chrono::{DateTime, Utc};
 use serde_json::{json, Value};
 
+use super::mcp_client_name::clean_client_name;
 use super::mcp_token_sync::WIRE_OAUTH;
 use crate::db::remote_mcp_tokens::{RemoteMcpToken, ORIGIN_OAUTH};
 use crate::db::Database;
@@ -41,11 +42,12 @@ pub fn parse_grants(frame: &Value) -> Vec<Grant> {
 
 fn parse_grant(entry: &Value) -> Option<Grant> {
     let grant_id = entry.get("grant_id")?.as_str()?.to_string();
-    let client_name = entry
-        .get("client_name")
-        .and_then(Value::as_str)
-        .unwrap_or_default()
-        .to_string();
+    let client_name = clean_client_name(
+        entry
+            .get("client_name")
+            .and_then(Value::as_str)
+            .unwrap_or_default(),
+    );
     let scopes = entry
         .get("scopes")?
         .as_array()?

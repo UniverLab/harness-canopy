@@ -128,7 +128,8 @@ pub(crate) fn finish(reply: &Value) -> Result<Value, Refusal> {
 
 /// The scopes this call may use. A host token has its own scopes and ignores
 /// `remote.mcp_oauth`. An OAuth grant gets its scopes that the setting also
-/// lists; with the setting empty every call is refused, with a JSON-RPC error.
+/// lists, counting only `read` and `orchestrate` on both sides; with no valid
+/// scope in the setting every call is refused, with a JSON-RPC error.
 pub(crate) fn granted_scopes(
     token: &RemoteMcpToken,
     data_dir: &Path,
@@ -138,7 +139,7 @@ pub(crate) fn granted_scopes(
     if token.origin != ORIGIN_OAUTH {
         return Ok(granted);
     }
-    let setting = CanopyConfig::load(data_dir).remote.mcp_oauth;
+    let setting = mcp_scope::valid_oauth_setting(&CanopyConfig::load(data_dir).remote.mcp_oauth);
     if setting.is_empty() {
         let id = body.get("id").cloned().unwrap_or(Value::Null);
         return Err(jsonrpc_refusal(403, &id, -32603, OAUTH_OFF));

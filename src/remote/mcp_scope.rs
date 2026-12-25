@@ -116,12 +116,22 @@ pub fn known_scopes(scopes: &[String]) -> bool {
 /// OAuth scope: it stays opt-in for host-minted tokens only.
 pub const OAUTH_SCOPES: &[&str] = &[READ, ORCHESTRATE];
 
-/// The scopes an OAuth grant may use on this host: the grant's own scopes
-/// that the `remote.mcp_oauth` setting also lists. Empty when they share none.
-pub fn oauth_allowed(grant: &[String], setting: &[String]) -> Vec<String> {
-    grant
-        .iter()
-        .filter(|scope| setting.contains(scope))
+/// The entries of a `remote.mcp_oauth` setting that are OAuth scopes. Any
+/// other entry (`workspace`, an unknown name) is dropped, never an error.
+pub fn valid_oauth_setting(raw: &[String]) -> Vec<String> {
+    raw.iter()
+        .filter(|scope| OAUTH_SCOPES.contains(&scope.as_str()))
         .cloned()
+        .collect()
+}
+
+/// The scopes an OAuth grant may use on this host: the grant's own scopes
+/// that are OAuth scopes and that the setting also lists. Empty when they
+/// share none.
+pub fn oauth_allowed(grant: &[String], setting: &[String]) -> Vec<String> {
+    let allowed = valid_oauth_setting(setting);
+    valid_oauth_setting(grant)
+        .into_iter()
+        .filter(|scope| allowed.contains(scope))
         .collect()
 }

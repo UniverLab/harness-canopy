@@ -258,3 +258,59 @@ fn live_grants_do_not_block_a_token_create() {
     create(&db, "phone", &scopes, Duration::hours(2), Utc::now(), 7)
         .expect("a grant does not take a host token's slot");
 }
+
+/// `oauth status` prints the setting's valid scopes on line one.
+#[test]
+fn oauth_status_shows_only_the_valid_setting_scopes() {
+    use super::mcp_token_cli::oauth_status_lines;
+    let now = Utc::now();
+    let setting = vec!["workspace".to_string(), "read".to_string()];
+    assert_eq!(oauth_status_lines(&setting, &[], now)[0], "mcp oauth: read");
+    let none = vec!["workspace".to_string()];
+    assert_eq!(oauth_status_lines(&none, &[], now)[0], "mcp oauth: off");
+}
+
+/// A grant's line shows the scopes it really gets: its own scopes that the
+/// setting also lists, never `workspace`.
+#[test]
+fn oauth_status_shows_each_grant_effective_scopes() {
+    use super::mcp_token_cli::oauth_status_lines;
+    let now = Utc::now();
+    let mut grant = row("oa1", "oauth", Some("claude"));
+    grant.scopes = "read,workspace".to_string();
+    let setting = vec!["read".to_string(), "workspace".to_string()];
+    let lines = oauth_status_lines(&setting, std::slice::from_ref(&grant), now);
+    assert_eq!(lines.len(), 2);
+    assert_eq!(lines[1], "  oa1  claude  scopes=read");
+    let off = vec!["workspace".to_string()];
+    let lines = oauth_status_lines(&off, std::slice::from_ref(&grant), now);
+    assert_eq!(lines[1], "  oa1  claude  scopes=off");
+}
+
+/// A dirty client name is printed without its control or direction
+/// characters, in the status line and in `list`.
+#[test]
+fn a_dirty_client_name_is_printed_clean() {
+    use super::mcp_token_cli::oauth_status_lines;
+    let now = Utc::now();
+    let dirty = "\u{202E}evil\u{0007}\n";
+    let grant = row("oa2", "oauth", Some(dirty));
+    let lines = oauth_status_lines(&["read".to_string()], std::slice::from_ref(&grant), now);
+    assert_eq!(lines[1], "  oa2  evil  scopes=read");
+    let listed = format_row(&grant, now);
+    assert!(listed.contains("evil"), "{listed}");
+    assert!(
+        !listed.contains('\u{202E}') && !listed.contains('\u{7}') && !listed.contains('\n'),
+        "{listed:?}"
+    );
+}
+
+/// A CLI token's label is printed as stored: the cleaning covers OAuth names.
+#[test]
+fn a_cli_token_row_keeps_its_label_unchanged() {
+    let now = Utc::now();
+    let mut cli = row("cli2", ORIGIN_CLI, None);
+    cli.label = "ci\u{202E}x".to_string();
+    let line = format_row(&cli, now);
+    assert!(line.contains("ci\u{202E}x"), "{line:?}");
+}

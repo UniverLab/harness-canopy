@@ -616,3 +616,76 @@ fn a_phase_one_token_does_not_see_the_workspace_tool() {
         daemon_reply
     );
 }
+
+/// The JSON-RPC message of a refusal.
+fn refusal_message(refusal: &super::mcp_tunnel::Refusal) -> String {
+    refusal.body["error"]["message"]
+        .as_str()
+        .unwrap_or_default()
+        .to_string()
+}
+
+/// `workspace` in the setting never opens the tool to an OAuth grant: the
+/// grant's own `workspace` is not an OAuth scope, so the call is still 403.
+#[test]
+fn a_workspace_setting_with_a_workspace_grant_is_refused_as_oauth_off() {
+    let dir = tempfile::tempdir().unwrap();
+    let db = open_db(&dir);
+    db.insert_remote_mcp_token(&grant_row("g1", "read,workspace"))
+        .unwrap();
+    let row = authorize(&db, &grant_frame("g1", &tools_list())).unwrap();
+    set_oauth_setting(dir.path(), &["workspace"]);
+    let refusal = granted_scopes(&row, dir.path(), &tools_list()).unwrap_err();
+    assert_eq!(refusal.status, 403);
+    assert!(refusal_message(&refusal).contains("OAuth access is off"));
+}
+
+/// A setting whose entries are all invalid counts as off, not as an error.
+#[test]
+fn a_setting_with_only_invalid_entries_is_off() {
+    let dir = tempfile::tempdir().unwrap();
+    let db = open_db(&dir);
+    db.insert_remote_mcp_token(&grant_row("g1", "read"))
+        .unwrap();
+    let row = authorize(&db, &grant_frame("g1", &tools_list())).unwrap();
+    set_oauth_setting(dir.path(), &["workspace", "admin"]);
+    let refusal = granted_scopes(&row, dir.path(), &tools_list()).unwrap_err();
+    assert_eq!(refusal.status, 403);
+    assert!(refusal_message(&refusal).contains("OAuth access is off"));
+}
+
+/// The effective scopes are grant ∩ setting; with `workspace` on both sides
+/// the grant gets `orchestrate` only: `read` works, `workspace` is refused.
+#[test]
+fn an_oauth_grant_with_workspace_on_both_sides_still_cannot_reach_workspace() {
+    let dir = tempfile::tempdir().unwrap();
+    let db = open_db(&dir);
+    db.insert_remote_mcp_token(&grant_row("g1", "workspace,orchestrate"))
+        .unwrap();
+    let row = authorize(&db, &grant_frame("g1", &tools_list())).unwrap();
+    set_oauth_setting(dir.path(), &["read", "workspace", "orchestrate"]);
+    let granted = granted_scopes(&row, dir.path(), &tools_list()).unwrap();
+    assert_eq!(granted, vec!["orchestrate"]);
+    assert!(check_call(&granted, &tool_call("get_tools", None)).is_ok());
+    let refused = check_call(&granted, &tool_call("workspace", Some("exec"))).unwrap_err();
+    assert_eq!(refused.status, 403);
+    assert_eq!(
+        refusal_message(&refused),
+        "scope_denied: tool 'workspace' requires scope 'workspace'"
+    );
+}
+
+/// A host token keeps its own scopes whatever `remote.mcp_oauth` says.
+#[test]
+fn a_host_token_keeps_its_own_workspace_scope_under_a_workspace_setting() {
+    let dir = tempfile::tempdir().unwrap();
+    let db = open_db(&dir);
+    db.insert_remote_mcp_token(&token("host2", "read,workspace", None))
+        .unwrap();
+    let row = authorize(&db, &frame("host2", &tools_list())).unwrap();
+    set_oauth_setting(dir.path(), &["workspace"]);
+    assert_eq!(
+        granted_scopes(&row, dir.path(), &tools_list()).unwrap(),
+        vec!["read", "workspace"]
+    );
+}

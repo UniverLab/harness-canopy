@@ -12,6 +12,7 @@ use chrono::{DateTime, Duration, Utc};
 use clap::Subcommand;
 use rand::RngExt as _;
 
+use super::mcp_client_name::clean_client_name;
 use super::mcp_scope;
 use super::mcp_token_sync::{queue_revocations, MAX_ACTIVE_TOKENS};
 use crate::db::remote_mcp_tokens::{hash_token, RemoteMcpToken, ORIGIN_CLI, ORIGIN_OAUTH};
@@ -257,13 +258,12 @@ fn list(db: &Database, now: DateTime<Utc>) -> Result<()> {
 pub(crate) fn handle_oauth(data_dir: &std::path::Path, target: &str) -> Result<()> {
     let target = target.trim();
     if target == "status" {
-        let scopes = CanopyConfig::load(data_dir).remote.mcp_oauth;
-        let shown = if scopes.is_empty() {
-            "off".to_string()
-        } else {
-            scopes.join(",")
-        };
-        println!("mcp oauth: {shown}");
+        let setting = CanopyConfig::load(data_dir).remote.mcp_oauth;
+        let db = super::cli::open_db(data_dir)?;
+        let tokens = db.list_remote_mcp_tokens()?;
+        for line in oauth_status_lines(&setting, &tokens, Utc::now()) {
+            println!("{line}");
+        }
         return Ok(());
     }
     let scopes = oauth_scopes(target)?;
@@ -338,7 +338,10 @@ pub(crate) fn revoke_all(db: &Database, now: DateTime<Utc>) -> Result<()> {
 /// One `list` line: id, origin, label or OAuth client, scopes, expiry and
 /// status. Holds no secret by construction.
 pub(crate) fn format_row(token: &RemoteMcpToken, now: DateTime<Utc>) -> String {
-    let who = token.client_name.as_deref().unwrap_or(&token.label);
+    let who = match token.client_name.as_deref() {
+        Some(name) => clean_client_name(name),
+        None => token.label.clone(),
+    };
     let expires = token.expires_at.as_deref().unwrap_or("never");
     format!(
         "{}  {:<6}  {}  scopes={}  expires_at={}  {}",
@@ -349,6 +352,42 @@ pub(crate) fn format_row(token: &RemoteMcpToken, now: DateTime<Utc>) -> String {
         expires,
         status_of(token, now)
     )
+}
+
+/// The `oauth status` lines: the valid scopes of the setting (or `off`), then
+/// one line per live OAuth grant with the scopes that really apply to it.
+pub(crate) fn oauth_status_lines(
+    setting: &[String],
+    tokens: &[RemoteMcpToken],
+    now: DateTime<Utc>,
+) -> Vec<String> {
+    let valid = mcp_scope::valid_oauth_setting(setting);
+    let mut lines = vec![format!("mcp oauth: {}", scopes_or_off(&valid))];
+    for grant in tokens
+        .iter()
+        .filter(|token| token.origin == ORIGIN_OAUTH)
+        .filter(|token| status_of(token, now) == "active")
+    {
+        let granted = mcp_scope::parse_scopes(&grant.scopes);
+        let effective = mcp_scope::oauth_allowed(&granted, &valid);
+        let name = grant.client_name.as_deref().unwrap_or(&grant.label);
+        lines.push(format!(
+            "  {}  {}  scopes={}",
+            grant.token_id,
+            clean_client_name(name),
+            scopes_or_off(&effective)
+        ));
+    }
+    lines
+}
+
+/// The scopes joined by commas, or `off` when there are none.
+fn scopes_or_off(scopes: &[String]) -> String {
+    if scopes.is_empty() {
+        "off".to_string()
+    } else {
+        scopes.join(",")
+    }
 }
 
 /// `active`, `expired` or `revoked`.
