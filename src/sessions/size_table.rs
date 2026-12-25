@@ -175,6 +175,16 @@ impl SizeTable {
         entry.target()
     }
 
+    /// Whether a remote owner device currently holds the session's size.
+    /// Unknown sessions are local.
+    pub fn remote_active(&self, session_id: &str) -> bool {
+        self.inner.lock().is_ok_and(|inner| {
+            inner
+                .get(session_id)
+                .is_some_and(|entry| entry.active == Side::Remote)
+        })
+    }
+
     /// Forget a session outright (it exited or was killed).
     pub fn drop_session(&self, session_id: &str) {
         if let Ok(mut inner) = self.inner.lock() {
@@ -189,6 +199,18 @@ mod tests {
 
     fn table() -> SizeTable {
         SizeTable::default()
+    }
+
+    #[test]
+    fn remote_active_follows_the_owner_device() {
+        let t = table();
+        assert!(!t.remote_active("s"), "an unknown session is local");
+        t.upsert("s", "tui", true, 100, 30);
+        assert!(!t.remote_active("s"));
+        t.upsert("s", "dev", false, 200, 50);
+        assert!(t.remote_active("s"));
+        t.release_remote("s", "dev");
+        assert!(!t.remote_active("s"), "a release hands the size back");
     }
 
     /// Two locals share a session: the target is the smallest columns and

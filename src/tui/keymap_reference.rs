@@ -89,6 +89,12 @@ pub static KEY_REFS: &[KeyRef] = &[
     },
     // ── Home and sidebar ──────────────────────────────────────────
     KeyRef {
+        key: "W",
+        context: "Home and sidebar",
+        action: "review pending workspace approvals",
+        code: "Char('W')",
+    },
+    KeyRef {
         key: "F1",
         context: "Home and sidebar",
         action: "open the hub (the hint tip shows alongside when one is open)",

@@ -5,7 +5,15 @@
 //! (harness ready) or waits as the session's pending scheduled send until
 //! the screen is drawn, quiet, and free of startup questions.
 
+use chrono::{DateTime, Utc};
+
 use super::{HubSession, SessionHub};
+
+/// Hold reason of a first prompt waiting on the harness's startup question.
+pub const STARTUP_QUESTION_REASON: &str = "startup question on screen";
+
+/// Hold reason of a first prompt waiting on the harness to draw its screen.
+pub const HARNESS_NOT_READY_REASON: &str = "harness not ready";
 
 /// Whether the spawn prompt of a session opened with one went out at
 /// spawn or waits as that session's pending scheduled send.
@@ -33,6 +41,12 @@ impl HubSession {
             .ok()
             .map(|s| *s)
             .unwrap_or(FirstPrompt::Delivered)
+    }
+
+    /// Whether a startup question has held this session's first prompt past
+    /// the bound: the case the user must be told about on the session.
+    pub fn startup_question_overdue(&self, now: DateTime<Utc>) -> bool {
+        self.has_startup_question() && self.bound_passed(now)
     }
 
     /// Record the spawn-prompt outcome once, at the end of `spawn`.

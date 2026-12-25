@@ -240,8 +240,10 @@ or `interrupted`, the directed run is refused and that node is named: a failed p
 treated as passed. An upstream `failed` or `error` is met when the graph's own edges route that status
 toward the start node — `fail`/`always` edges for a `failed` run, `error` edges only for an `error` run
 (`always` does not route it; the join node's edges for a quorum verdict); `interrupted` is never met this
-way. An upstream node that belongs to an ensemble is judged by the ensemble's quorum result — its join
-node's run for this spec — not by any member's own latest run: a member that failed while the quorum
+way. A `failed` or `error` upstream is also met when a `pass` or `always` edge leads from it to a node
+whose latest run passed after the failure (the spec moved past it); a `fail` edge or an unrelated node's
+later pass does not count. An upstream node that belongs to an ensemble is judged by the ensemble's quorum
+result — its join node's run for this spec — not by any member's own latest run: a member that failed while the quorum
 passed is a satisfied prerequisite, while a failed quorum refuses the run and names the ensemble. A
 quorum only governs the pass it settled: a member that ran again after the last join (a crash between the
 two) has no verdict for that attempt yet, so the run is refused naming the ensemble and its missing
@@ -364,7 +366,8 @@ one `## <owner_name>` section per note — and exports its path as `CANOPY_SPEC_
 check like `grep -q '^## Designer' "$CANOPY_SPEC_NOTES_FILE"` needs no `canopy` binary inside a check
 command. Prefer the `CANOPY_*` environment variables; markers expand to single-quoted words, so
 write each marker bare as its own word or read `"$CANOPY_*"` instead — double quotes, backticks,
-single-quoted text and `<<` heredocs are refused at save and at run.
+single-quoted text, `<<` heredocs, and a shell fed a marker's value as program text (`sh -c`, `eval`,
+`ssh`, a pipe into `sh`) are refused at save and at run.
 
 
 ## Parallel Router/Join blocks

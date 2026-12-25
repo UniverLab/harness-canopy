@@ -477,6 +477,8 @@ mod graph_card_data_tests;
 #[cfg(test)]
 mod panel_width_tests;
 #[cfg(test)]
+mod session_hub_size_tests;
+#[cfg(test)]
 mod sidebar_nav_automation_tests;
 #[cfg(test)]
 mod snapshot_tests;

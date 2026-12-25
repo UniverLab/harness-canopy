@@ -379,10 +379,10 @@ async fn run_proxy_graph(port: u16, agent_id: &str) -> Result<()> {
 }
 
 #[derive(Debug)]
-struct DaemonReply {
+pub(crate) struct DaemonReply {
     /// JSON-RPC messages to emit on stdout (empty for accepted notifications).
-    messages: Vec<String>,
-    session_id: Option<String>,
+    pub(crate) messages: Vec<String>,
+    pub(crate) session_id: Option<String>,
 }
 
 async fn forward_request(
@@ -391,6 +391,19 @@ async fn forward_request(
     agent_id: &str,
     line: &str,
     session_id: Option<&str>,
+) -> Result<DaemonReply> {
+    forward_request_with_token(client, endpoint, agent_id, line, session_id, bridge_token()).await
+}
+
+/// [`forward_request`] with the daemon bearer token given by the caller, for
+/// a caller that is not the stdio bridge (the Remote MCP tunnel).
+pub(crate) async fn forward_request_with_token(
+    client: &Client,
+    endpoint: &str,
+    agent_id: &str,
+    line: &str,
+    session_id: Option<&str>,
+    token: Option<String>,
 ) -> Result<DaemonReply> {
     let mut request = client
         .post(endpoint)
@@ -418,7 +431,7 @@ async fn forward_request(
     if let Some(sid) = session_id {
         request = request.header(MCP_SESSION_HEADER, sid);
     }
-    request = with_daemon_auth(request, bridge_token());
+    request = with_daemon_auth(request, token);
 
     let response = match request.send().await {
         Ok(response) => response,
@@ -469,7 +482,7 @@ async fn forward_request(
 /// Extract the `data:` payloads from an SSE body, one message per event.
 /// Multi-line data fields within one event are joined per the SSE spec;
 /// events with empty data (keep-alive pings) are skipped.
-fn parse_sse_messages(body: &str) -> Vec<String> {
+pub(crate) fn parse_sse_messages(body: &str) -> Vec<String> {
     let mut messages = Vec::new();
     let mut current: Vec<&str> = Vec::new();
 
@@ -498,6 +511,16 @@ fn flush_sse_event(current: &mut Vec<&str>, messages: &mut Vec<String>) {
 
 /// Best-effort DELETE so the daemon can drop the MCP session state.
 async fn close_daemon_session(client: &Client, endpoint: &str, session_id: Option<&str>) {
+    close_daemon_session_with_token(client, endpoint, session_id, bridge_token()).await;
+}
+
+/// [`close_daemon_session`] with the daemon bearer token given by the caller.
+pub(crate) async fn close_daemon_session_with_token(
+    client: &Client,
+    endpoint: &str,
+    session_id: Option<&str>,
+    token: Option<String>,
+) {
     let Some(sid) = session_id else {
         return;
     };
@@ -506,7 +529,7 @@ async fn close_daemon_session(client: &Client, endpoint: &str, session_id: Optio
             .delete(endpoint)
             .header(MCP_SESSION_HEADER, sid)
             .timeout(Duration::from_secs(2)),
-        bridge_token(),
+        token,
     )
     .send()
     .await;

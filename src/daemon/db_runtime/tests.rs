@@ -138,7 +138,7 @@ async fn echo_round_trip(ws: &mut Ws, id: &str, last_seq: &mut u64, marker: &str
 }
 
 /// Serve `app` on an ephemeral loopback port and return the port.
-async fn serve(app: axum::Router) -> u16 {
+pub(crate) async fn serve(app: axum::Router) -> u16 {
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
         .await
         .expect("bind");
@@ -187,7 +187,7 @@ where
 }
 
 /// The production `/mcp` router, built the way `run_http_server` builds it.
-fn real_mcp_router(
+pub(crate) fn real_mcp_router(
     db: &Arc<Database>,
     sessions: &Arc<SessionsState>,
     data_dir: &Path,

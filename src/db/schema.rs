@@ -781,4 +781,14 @@ impl Database {
             .map_err(|e| anyhow::anyhow!("Migration failed: {e}"))?;
         Ok(())
     }
+
+    /// Create the `remote_mcp_tokens` table on databases that predate it.
+    /// Guarded `CREATE TABLE IF NOT EXISTS`, like `migrate_remote_devices`.
+    pub(in crate::db) fn migrate_remote_mcp_tokens(conn: &Connection) -> Result<()> {
+        conn.execute_batch(super::remote_mcp_tokens::REMOTE_MCP_TOKENS_SCHEMA)
+            .map_err(|e| anyhow::anyhow!("Migration failed: {e}"))?;
+        super::remote_mcp_tokens::add_origin_columns(conn)
+            .map_err(|e| anyhow::anyhow!("Migration failed: {e}"))?;
+        Ok(())
+    }
 }

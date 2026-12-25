@@ -78,7 +78,9 @@ impl Database {
         Ok(sub)
     }
 
-    /// Every stored subscription, oldest device first.
+    /// Every stored subscription, oldest device first (tests only: the
+    /// fan-out lists per kind, see `list_push_subscriptions_for_kind`).
+    #[cfg(test)]
     pub fn list_push_subscriptions(&self) -> Result<Vec<PushSubscription>> {
         let conn = self.conn.lock_read().map_err(|e| anyhow::anyhow!("{e}"))?;
         let mut stmt = conn.prepare(

@@ -98,7 +98,7 @@ mod tests {
         (app, data_dir)
     }
 
-    fn attach_cat_session(app: &mut App) {
+    fn attach_cat_session(app: &mut App) -> tokio::sync::mpsc::UnboundedReceiver<String> {
         let workdir = app.current_workdir().to_string_lossy().to_string();
         let agent = crate::tui::agent::InteractiveAgent::spawn_terminal(
             "cat",
@@ -115,6 +115,10 @@ mod tests {
         app.selected = 0;
         app.focus = Focus::Agent;
         app.interactive_agents[0].test_sink = Some(Arc::new(Mutex::new(Vec::new())));
+        let (tx, rx) = tokio::sync::mpsc::unbounded_channel();
+        app.interactive_agents[0].stream =
+            crate::sessions::client::SessionSend::detached("hover-test", tx);
+        rx
     }
 
     fn draw_tiles(app: &mut App, outer: Rect, width: u16, height: u16) -> ratatui::buffer::Buffer {
@@ -275,9 +279,9 @@ mod tests {
     }
 
     #[test]
-    fn clicking_hovered_tile_inserts_prompt_without_submit() {
+    fn clicking_hovered_tile_sends_prompt_as_one_message() {
         let (mut app, _data) = test_app();
-        attach_cat_session(&mut app);
+        let mut rx = attach_cat_session(&mut app);
         let outer = Rect::new(0, 0, 60, 10);
         draw_tiles(&mut app, outer, 80, 24);
 
@@ -296,14 +300,12 @@ mod tests {
         };
         assert!(handle_quick_menu_mouse(&mut app, &click));
         assert_eq!(app.quick_tab_hover, None);
-        let sink = app.interactive_agents[0]
-            .test_sink
-            .as_ref()
-            .unwrap()
-            .lock()
-            .unwrap()
-            .clone();
-        assert!(!sink.is_empty());
-        assert!(!sink.contains(&b'\r'));
+        let frames: Vec<serde_json::Value> = std::iter::from_fn(|| rx.try_recv().ok())
+            .map(|frame| serde_json::from_str(&frame).unwrap())
+            .collect();
+        assert_eq!(frames.len(), 1, "one quick_prompt frame: {frames:?}");
+        assert_eq!(frames[0]["t"], "quick_prompt");
+        assert_eq!(frames[0]["id"], "hover-test");
+        assert!(!frames[0]["text"].as_str().unwrap().is_empty());
     }
 }

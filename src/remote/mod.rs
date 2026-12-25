@@ -13,6 +13,7 @@ pub mod cli;
 pub mod connection;
 mod connection_registry;
 pub mod devices;
+pub mod file_notify;
 pub mod guest;
 mod guest_allow;
 pub mod guest_bind;
@@ -20,6 +21,28 @@ pub mod hostkey;
 pub mod invite;
 pub mod label;
 pub mod live;
+pub mod mcp_autoconnect;
+pub mod mcp_client_name;
+#[cfg(test)]
+#[path = "mcp_client_name_tests.rs"]
+mod mcp_client_name_tests;
+pub mod mcp_grant_sync;
+#[cfg(test)]
+#[path = "mcp_grant_sync_tests.rs"]
+mod mcp_grant_sync_tests;
+pub mod mcp_scope;
+pub mod mcp_token_cli;
+#[cfg(test)]
+#[path = "mcp_token_cli_tests.rs"]
+mod mcp_token_cli_tests;
+pub mod mcp_token_sync;
+#[cfg(test)]
+#[path = "mcp_token_sync_tests.rs"]
+mod mcp_token_sync_tests;
+pub mod mcp_tunnel;
+#[cfg(test)]
+#[path = "mcp_tunnel_tests.rs"]
+mod mcp_tunnel_tests;
 pub mod metrics;
 pub mod pairing;
 pub mod panel;
@@ -37,14 +60,20 @@ mod reconnect_tests;
 pub mod relay;
 mod relay_offer;
 pub mod relay_socket;
+pub mod removal_notice;
 pub mod signaling;
 pub mod token_retry;
 #[cfg(test)]
 #[path = "token_retry_tests.rs"]
 mod token_retry_tests;
+pub mod transcribe;
+#[cfg(test)]
+#[path = "transcribe_tests.rs"]
+mod transcribe_tests;
 pub mod trust;
 pub mod tunnel;
 pub mod tunnel_http;
 #[cfg(test)]
 #[path = "tunnel_tests.rs"]
 mod tunnel_tests;
+pub mod workspace;

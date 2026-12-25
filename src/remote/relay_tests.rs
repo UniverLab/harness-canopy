@@ -476,10 +476,10 @@ fn live_connections_survive_a_reconnect() {
 }
 
 #[test]
-fn backoff_starts_at_one_second_and_caps_at_thirty() {
+fn backoff_starts_at_one_second_and_caps_at_sixty() {
     for attempt in 0..8 {
         let delay = backoff_delay(attempt);
-        let base = (1u64 << attempt.min(6)).min(30) as f64;
+        let base = (1u64 << attempt.min(6)).min(60) as f64;
         let millis = delay.as_millis() as f64;
         assert!(
             millis >= base * 800.0 && millis <= base * 1200.0,

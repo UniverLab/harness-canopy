@@ -408,6 +408,7 @@ impl App {
     pub(super) fn poll_interactive_agents(&mut self) {
         self.mark_selected_interactive_viewed();
         poll_agents(&mut self.interactive_agents);
+        self.deliver_quick_refusals();
 
         let exited_indices = self.exited_interactive_indices();
         for &idx in &exited_indices {
@@ -469,8 +470,6 @@ impl App {
         // Flush coalesced terminal-history and catalog writes so no recorded
         // command is lost.
         self.history_writer.flush();
-        // Clear any lingering toast notifications from the Windows Action Center
-        crate::domain::notification::clear_notifications_on_exit();
     }
 }
 

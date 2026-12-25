@@ -546,17 +546,6 @@ impl CliConfig {
         )
     }
 
-    /// Is this harness's binary really on disk? `resolve()` alone is not
-    /// enough: its absolute-path step accepts the string as-is without
-    /// checking the file exists, so a stale absolute path in config.toml
-    /// would otherwise resolve `Ok`. Gating the resolved path on
-    /// [`is_executable_file`] closes that gap the way doctor's service-unit
-    /// check already does.
-    pub fn is_installed(&self) -> bool {
-        self.resolve()
-            .is_ok_and(|(path, _)| is_executable_file(&path))
-    }
-
     /// Resolve this CLI's binary using the shared resolver, returning the
     /// absolute path and which step of the resolution order matched.
     ///
@@ -598,19 +587,17 @@ impl CliRegistry {
     }
 
     /// Detect which CLIs from a list are really installed: the binary
-    /// resolves and names an executable file, so a stale absolute path in
-    /// the registry can never come back as "available" (see
-    /// [`CliConfig::is_installed`]).
+    /// resolves and names an executable file that is the harness's own
+    /// (see [`super::cli_strategy::ownership::installed_flags`]), so a stale absolute
+    /// path or another harness's command never comes back as "available".
     pub fn detect_available(platforms: &[crate::setup_module::PlatformWithCli]) -> Self {
         let mut registry = Self::new();
-
-        for platform in platforms {
-            if let Some(ref cli) = platform.cli {
-                if cli.is_installed() {
-                    registry.available_clis.push(cli.clone());
-                }
-            }
-        }
+        let clis: Vec<CliConfig> = platforms.iter().filter_map(|p| p.cli.clone()).collect();
+        let installed = super::cli_strategy::ownership::installed_names(&clis);
+        registry.available_clis = clis
+            .into_iter()
+            .filter(|cli| installed.contains(&cli.name))
+            .collect();
 
         registry
     }
@@ -785,13 +772,16 @@ mod tests {
     fn detect_available_rejects_a_stale_absolute_path() {
         // The absolute-path resolver step accepts the string as-is without
         // checking the file exists, so detection must gate on the executable
-        // bit (is_installed): a stale absolute path from the registry must
+        // bit (installed_flags): a stale absolute path from the registry must
         // never come back as "available" and resurrect a pruned entry.
         let mut stale = sample_cli_config();
         stale.name = "stale".to_string();
         stale.binary = "/nonexistent/somewhere/opencode".to_string();
         assert!(stale.resolve().is_ok());
-        assert!(!stale.is_installed());
+        assert_eq!(
+            crate::domain::cli_strategy::ownership::installed_flags(std::slice::from_ref(&stale)),
+            vec![false]
+        );
         let registry = CliRegistry::detect_available(&[crate::setup_module::PlatformWithCli {
             name: "stale".to_string(),
             config_path: "stale.marker".to_string(),

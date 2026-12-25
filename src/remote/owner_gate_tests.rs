@@ -1,6 +1,6 @@
 //! The owner gate: `spawn`, `kill`, `graphs`, `graph_watch`, `graph_control`,
-//! `catalog`, `compose` and `host.metrics` answer only the host owner's own
-//! devices.
+//! `catalog`, `compose`, `host.metrics` and the notification centre answer
+//! only the host owner's own devices.
 //!
 //! A guest — full grant or narrow — answers `forbidden` naming the frame for
 //! each of them, and the refusal has no side effect: nothing spawns, nothing
@@ -169,6 +169,19 @@ async fn assert_guest_refusals(grant: Grant) {
         (
             json!({"t": "push_unsubscribe", "req": "pu1"}),
             "push_unsubscribe",
+        ),
+        (json!({"t": "push_prefs", "req": "pp1"}), "push_prefs"),
+        (
+            json!({"t": "push_prefs_set", "req": "pps1", "kinds": {"graph_failed": false}}),
+            "push_prefs_set",
+        ),
+        (
+            json!({"t": "notifications_list", "req": "nl1"}),
+            "notifications_list",
+        ),
+        (
+            json!({"t": "notifications_read", "req": "nr1", "all": true}),
+            "notifications_read",
         ),
     ];
     for (frame, name) in &cases {
@@ -360,6 +373,62 @@ async fn owner_push_subscribe_stores_and_replaces() {
     );
 }
 
+/// `push_prefs_set` changes only the named kinds of the asking device, a
+/// refused set changes nothing, and a second device keeps its own choices.
+#[tokio::test]
+async fn owner_push_prefs_are_per_device() {
+    let fx = fixture();
+    let (mut laptop, out, mut rx) = push_owner_bridge(&fx);
+    let set = ask(
+        &mut laptop,
+        &out,
+        &mut rx,
+        &json!({"t": "push_prefs_set", "req": "s1", "kinds": {"graph_failed": false}}),
+    )
+    .await;
+    assert_eq!(set["t"], "push_prefs", "got {set}");
+    assert_eq!(set["req"], "s1");
+    assert_eq!(set["kinds"]["graph_failed"], false);
+    assert_eq!(set["kinds"]["graph_completed"], true, "others stay on");
+
+    let refused = ask(
+        &mut laptop,
+        &out,
+        &mut rx,
+        &json!({"t": "push_prefs_set", "req": "s2", "kinds": {"graph_blocked": false, "bogus": true}}),
+    )
+    .await;
+    assert_eq!(refused["t"], "error", "got {refused}");
+    assert_eq!(refused["code"], "bad_request");
+    let read = ask(
+        &mut laptop,
+        &out,
+        &mut rx,
+        &json!({"t": "push_prefs", "req": "p1"}),
+    )
+    .await;
+    assert_eq!(
+        read["kinds"]["graph_blocked"], true,
+        "a refused set stores nothing"
+    );
+
+    let (phone_out, mut phone_rx) = crate::sessions::outbound::channel();
+    let mut phone = RemoteBridge::with_grant(Arc::clone(&fx.state), Grant::All, true);
+    phone.set_owner(true);
+    phone.set_push_context("device-phone-2", fx._dir.path());
+    let phone_read = ask(
+        &mut phone,
+        &phone_out,
+        &mut phone_rx,
+        &json!({"t": "push_prefs", "req": "p2"}),
+    )
+    .await;
+    assert_eq!(
+        phone_read["kinds"]["graph_failed"], true,
+        "the phone keeps the defaults"
+    );
+}
+
 /// Unknown push services and malformed keys are refused without storing,
 /// and `push_unsubscribe` deletes the row.
 #[tokio::test]
@@ -404,4 +473,66 @@ async fn owner_push_bad_input_refused_and_unsubscribe_deletes() {
     .await;
     assert_eq!(unsubscribed["t"], "ok", "got {unsubscribed}");
     assert!(stored_endpoint(&fx).is_none());
+}
+
+/// The owner's `notifications_list` answers the newest page with the unread
+/// count; `notifications_read` marks one, then all, and an unknown id is
+/// `not_found`.
+#[tokio::test]
+async fn owner_notifications_list_and_read() {
+    let fx = fixture();
+    let db = fx.state.hub.db().clone();
+    let new = crate::db::notifications::NewNotification {
+        kind: "graph_completed".to_string(),
+        title: "g".to_string(),
+        body: "Completed".to_string(),
+        graph_id: Some("graph-1".to_string()),
+        session_id: None,
+        file_id: None,
+    };
+    let first = db.insert_notification(&new).expect("insert");
+    db.insert_notification(&new).expect("insert");
+    let (mut bridge, out, mut rx) = push_owner_bridge(&fx);
+
+    let listed = ask(
+        &mut bridge,
+        &out,
+        &mut rx,
+        &json!({"t": "notifications_list", "req": "nl1"}),
+    )
+    .await;
+    assert_eq!(listed["t"], "notifications", "got {listed}");
+    assert_eq!(listed["unread"], 2);
+    assert_eq!(listed["more"], false);
+    assert_eq!(listed["items"].as_array().expect("items").len(), 2);
+
+    let read = ask(
+        &mut bridge,
+        &out,
+        &mut rx,
+        &json!({"t": "notifications_read", "req": "nr1", "id": first.id}),
+    )
+    .await;
+    assert_eq!(read["t"], "ok", "got {read}");
+    assert_eq!(db.unread_notification_count().expect("count"), 1);
+
+    let all = ask(
+        &mut bridge,
+        &out,
+        &mut rx,
+        &json!({"t": "notifications_read", "req": "nr2", "all": true}),
+    )
+    .await;
+    assert_eq!(all["t"], "ok", "got {all}");
+    assert_eq!(db.unread_notification_count().expect("count"), 0);
+
+    let missing = ask(
+        &mut bridge,
+        &out,
+        &mut rx,
+        &json!({"t": "notifications_read", "req": "nr3", "id": 987_654}),
+    )
+    .await;
+    assert_eq!(missing["t"], "error", "got {missing}");
+    assert_eq!(missing["code"], ERR_NOT_FOUND);
 }

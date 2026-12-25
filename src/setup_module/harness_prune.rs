@@ -47,9 +47,10 @@ pub fn prune_absent(
     now: SystemTime,
 ) -> Vec<String> {
     let referenced = referenced_harnesses(db);
+    let installed = crate::domain::cli_strategy::ownership::installed_names(&config.clis);
     let mut pruned = Vec::new();
     config.clis.retain(|cli| {
-        if cli.is_installed() {
+        if installed.contains(&cli.name) {
             let _ = db.set_state(&absent_key(&cli.name), "");
             return true;
         }
@@ -140,8 +141,9 @@ fn readd_baseline_installed(config: &mut CanopyConfig, data_dir: &Path) {
         return;
     };
     let known: HashSet<String> = config.clis.iter().map(|c| c.name.clone()).collect();
+    let installed = crate::domain::cli_strategy::ownership::installed_names(&baseline.clis);
     for cli in &baseline.clis {
-        if !known.contains(cli.name.as_str()) && cli.is_installed() {
+        if !known.contains(cli.name.as_str()) && installed.contains(&cli.name) {
             config.clis.push(cli.clone());
         }
     }

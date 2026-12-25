@@ -1,5 +1,7 @@
 use chrono::{DateTime, Utc};
 
+use crate::graph_engine::NodeState;
+
 /// The sidebar's three thematic tabs, shown one at a time below the pinned
 /// RAG summary (top) and above the sysinfo dashboard (bottom).
 /// `App::sidebar_layer` tracks which one is currently active.
@@ -165,6 +167,9 @@ pub(crate) struct GraphSidebarMeta {
     pub done: usize,
     /// Length of the shown spec's expected path — the bar's total.
     pub total: usize,
+    /// One state per node of the shown spec's expected path, in path order:
+    /// the bar's segments. Empty when there is no path.
+    pub node_states: Vec<NodeState>,
     /// Completed spec count in the active queue or bound specs — the
     /// card counter's numerator.
     pub specs_done: usize,
@@ -189,6 +194,7 @@ impl Default for GraphSidebarMeta {
             autorun_label: None,
             done: 0,
             total: 0,
+            node_states: Vec::new(),
             specs_done: 0,
             specs_total: 0,
             current_spec_code: String::new(),

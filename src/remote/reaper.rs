@@ -22,23 +22,27 @@ use crate::remote::devices::RemoteDevices;
 use crate::remote::relay::{
     ConnectionRegistry, REMOTE_DISCONNECT_KEY, REMOTE_REVOKE_KEY, REMOTE_TRUST_REVOKE_KEY,
 };
+use crate::remote::removal_notice;
 use crate::remote::trust;
 
 /// Drain the three revocation queues (`remote_revoke`, `remote_disconnect`,
 /// `remote_trust_revoke`), closing the live peers they name. A revoked peer
 /// hears `error{code:"revoked"}` before its close; a disconnected one just
-/// closes and may reconnect. Returns how many live peers closed.
+/// closes and may reconnect. Each drained revocation also queues a
+/// `device_removed` notice for the relay (see `removal_notice`), so a removal
+/// made while the socket is down goes out on the next join. Returns how many
+/// live peers closed.
 pub fn drain_queues(db: &Database, peers: &DevicePeers, connections: &ConnectionRegistry) -> usize {
     let live: HashSet<String> = peers.live_ids().into_iter().collect();
     let mut closed = 0;
-    for id in drain_queue(db, REMOTE_REVOKE_KEY, |id| {
+    let revoked = drain_queue(db, REMOTE_REVOKE_KEY, |id| {
         peers.close_revoked(id);
         connections.close(id);
-    }) {
-        if live.contains(&id) {
-            closed += 1;
-        }
+    });
+    for id in &revoked {
+        removal_notice::queue(db, id);
     }
+    closed += revoked.iter().filter(|id| live.contains(*id)).count();
     for id in drain_queue(db, REMOTE_DISCONNECT_KEY, |id| {
         connections.close(id);
         peers.close(id);
@@ -235,7 +239,7 @@ fn close_removed_devices(
 
 /// Close every id queued under `key`, returning the drained ids. Ids that
 /// land while closing stay queued for the next tick.
-fn drain_queue(db: &Database, key: &str, mut close: impl FnMut(&str)) -> Vec<String> {
+pub(super) fn drain_queue(db: &Database, key: &str, mut close: impl FnMut(&str)) -> Vec<String> {
     let Ok(Some(value)) = db.get_state(key) else {
         return Vec::new();
     };
@@ -260,4 +264,4 @@ fn drain_queue(db: &Database, key: &str, mut close: impl FnMut(&str)) -> Vec<Str
 
 #[cfg(test)]
 #[path = "reaper_tests.rs"]
-mod tests;
+pub(super) mod tests;

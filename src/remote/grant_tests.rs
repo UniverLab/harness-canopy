@@ -452,6 +452,7 @@ async fn resized_reaches_attached_remote_peers_only() {
                 id: id.clone(),
                 cols: 132,
                 rows: 43,
+                remote: false,
             },
             &out_tx,
         );
@@ -466,6 +467,7 @@ async fn resized_reaches_attached_remote_peers_only() {
             id: hub.beta.id.clone(),
             cols: 132,
             rows: 43,
+            remote: false,
         },
         &out_tx,
     );
@@ -520,7 +522,7 @@ async fn owner_device_resize_applies_clamped_and_reaches_other_peers() {
     other.handle_event(event, &other_tx);
     assert_eq!(
         recv_frame(&mut other_rx).await,
-        json!({"t": "resized", "id": hub.alpha.id, "cols": 500, "rows": 5})
+        json!({"t": "resized", "id": hub.alpha.id, "cols": 500, "rows": 5, "remote": true})
     );
 
     tokio::time::sleep(Duration::from_millis(150)).await;

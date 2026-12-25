@@ -18,6 +18,7 @@ pub fn validate_value(def: &SettingDef, value: &toml_edit::Value) -> Result<(), 
         Kind::ChronoFormat => require_chrono_format(def.key, value),
         Kind::Duration { unit, min, max } => require_duration(def, value, unit, min, max),
         Kind::PathList => require_path_list(def.key, value),
+        Kind::StringList => require_string_list(def.key, value),
         // Structured values are validated by parsing the file, not here.
         Kind::Structured => Ok(()),
     }
@@ -219,6 +220,22 @@ fn require_path_list(key: &str, value: &toml_edit::Value) -> Result<(), String> 
         };
         if !Path::new(path).is_dir() {
             return Err(format!("{key}: \"{path}\" is not a directory"));
+        }
+    }
+    Ok(())
+}
+
+/// A list of non-empty strings: a program and its arguments.
+fn require_string_list(key: &str, value: &toml_edit::Value) -> Result<(), String> {
+    let Some(entries) = value.as_array() else {
+        return Err(format!("{key}: {} is not a list of strings", shown(value)));
+    };
+    for entry in entries.iter() {
+        let Some(text) = entry.as_str() else {
+            return Err(format!("{key}: {} is not a string", shown(entry)));
+        };
+        if text.trim().is_empty() {
+            return Err(format!("{key}: an empty entry is not allowed"));
         }
     }
     Ok(())

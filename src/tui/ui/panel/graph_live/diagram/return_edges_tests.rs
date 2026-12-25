@@ -1,5 +1,5 @@
-//! Tests for dotted return edges: one shared lane per target, side
-//! arrows on the first body row, and grouped edge labels.
+//! Tests for dotted return edges: per-edge gutter lanes, side arrows on
+//! their own body rows, departure-row labels, and the `↺` fallback.
 
 use super::tests::{blank_state, edge, line_strings, node};
 use super::*;
@@ -21,6 +21,7 @@ fn render_focused(
         width,
         &Theme::classic(),
         &DiagramAnim {
+            hovered_key: None,
             running_node_id: running,
             tick: None,
         },
@@ -122,35 +123,26 @@ fn many_error_edges_and_one_fail_share_one_dotted_lane_and_grouped_label() {
     let result = render_focused(&state, Some("t"), None, 800);
     let rows = line_strings(&result);
 
-    // Exactly one dotted gutter lane in the left margin (x < 100) for the
-    // focused target; the unfocused return target draws none.
+    // The `error`/`fail` edges run from earlier ranks into t, a later node,
+    // so they are forward edges (FR8): no dotted lane and no side arrow
+    // for the focused target, and the unfocused back edge stays hidden.
     let margin_lanes: Vec<usize> = dotted_columns(&rows)
         .into_iter()
         .filter(|&c| c < 100)
         .collect();
-    assert_eq!(
-        margin_lanes.len(),
-        1,
-        "expected exactly one dotted lane for the focused target: {rows:#?}"
-    );
-
-    // One shared side arrow for the focused target on its first body row.
-    assert_eq!(
-        side_arrows(&rows),
-        1,
-        "one side arrow for the focused target: {rows:#?}"
-    );
     assert!(
-        rows.iter().any(|r| r.contains('◀')),
-        "focused return must side-enter through the clear right wall: {rows:#?}"
+        margin_lanes.is_empty(),
+        "forward error edges draw no dotted lane: {rows:#?}"
     );
+    assert_eq!(side_arrows(&rows), 0, "no side arrow: {rows:#?}");
 
-    // Only the three forward pass edges of the p -> r -> u1 -> u2 chain
-    // keep the top-centre arrow; return edges never use `▼`.
+    // The three pass edges of the p -> r -> u1 -> u2 chain each keep the
+    // top-centre arrow, and the twelve forward edges into t share one `▼`
+    // above it; no return edge uses `▼`.
     assert_eq!(
         down_arrows(&rows),
-        3,
-        "return edges must not use ▼: {rows:#?}"
+        4,
+        "forward edges use ▼, returns never do: {rows:#?}"
     );
 
     // Grouped label: eleven error + one fail -> `error ×11 · fail`,
@@ -178,10 +170,10 @@ fn many_error_edges_and_one_fail_share_one_dotted_lane_and_grouped_label() {
 }
 
 #[test]
-fn fail_and_route_back_edges_merge_into_one_grouped_label() {
+fn fail_and_route_back_edges_label_their_own_edges() {
     // a -> b -> c -> d with c -> b (route `normal`) and d -> b (`fail`):
-    // both are DFS back edges into b, so both labels merge into
-    // `fail · normal` on b's single shared side row.
+    // both are DFS back edges into b. FR6: each return carries its own
+    // label on its departure row, so the labels are never merged.
     let mut state = blank_state();
     state.effective_nodes = vec![node("a", 0), node("b", 1), node("c", 2), node("d", 3)];
     state.effective_edges = vec![
@@ -198,30 +190,33 @@ fn fail_and_route_back_edges_merge_into_one_grouped_label() {
     ];
     let result = render_focused(&state, Some("b"), None, 120);
     let rows = line_strings(&result);
-    let merged: Vec<usize> = rows
-        .iter()
-        .enumerate()
-        .filter(|(_, r)| r.contains("fail · normal"))
-        .map(|(y, _)| y)
-        .collect();
-    assert_eq!(merged.len(), 1, "merged label drawn once: {rows:#?}");
-    // Both back edges share one lane and one side arrow.
-    assert_eq!(side_arrows(&rows), 1, "one shared side arrow: {rows:#?}");
-    // Neither condition may appear glued separately anywhere.
+    for label in ["fail", "normal"] {
+        let drawn = rows.iter().filter(|r| r.contains(label)).count();
+        assert_eq!(drawn, 1, "`{label}` drawn once on its own edge: {rows:#?}");
+    }
+    assert!(
+        !rows.iter().any(|r| r.contains("fail · normal")),
+        "return labels are not merged: {rows:#?}"
+    );
+    // Each back edge enters b on its own body row: one side arrow apiece.
+    assert_eq!(
+        side_arrows(&rows),
+        2,
+        "one side arrow per return: {rows:#?}"
+    );
     assert!(
         !rows
             .iter()
             .any(|r| r.contains("failnormal") || r.contains("normalfail")),
-        "labels must be joined by ` · `, not glued: {rows:#?}"
+        "labels must not be glued: {rows:#?}"
     );
 }
 
 #[test]
-fn forward_long_edge_stays_solid_where_return_run_overlaps() {
-    // a -> b (`fail`, return) and a -> c (`pass`, long forward skipping
-    // rank 1) leave the same rank-0 gap row: the return run is drawn first
-    // and the forward run overlaps it collinearly. The shared cells must
-    // stay solid `─`, never turn into the dotted `┄`.
+fn forward_long_edge_stays_solid_on_the_shared_departure_row() {
+    // a -> b (`fail`, forward because b is later) and a -> c (`pass`, long
+    // forward skipping rank 1) leave the same rank-0 gap row: the solid
+    // runs must stay solid `─`, never turn into the dotted `┄`.
     let mut state = blank_state();
     state.effective_nodes = vec![node("a", 0), node("b", 1), node("c", 2)];
     state.effective_edges = vec![

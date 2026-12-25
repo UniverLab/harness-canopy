@@ -40,6 +40,8 @@ use crate::sessions::ws::SessionsState;
 pub const REMOTE_ERROR_KEY: &str = "remote_error";
 /// `daemon_state` key holding device ids revoked by another process.
 pub const REMOTE_REVOKE_KEY: &str = "remote_revoke";
+/// `daemon_state` key holding removed device ids the relay has not heard of yet.
+pub const REMOTE_REMOVED_KEY: &str = "remote_removed";
 /// `daemon_state` key holding device ids disconnected by another process.
 pub const REMOTE_DISCONNECT_KEY: &str = "remote_disconnect";
 /// `daemon_state` key holding guest logins whose trust narrowed or ended.
@@ -49,7 +51,7 @@ pub const REMOTE_RECONNECT_KEY: &str = "remote_reconnect";
 /// Shortest reconnect delay; attempts double from here.
 pub const MIN_BACKOFF: Duration = Duration::from_secs(1);
 /// Longest reconnect delay.
-pub const MAX_BACKOFF: Duration = Duration::from_secs(30);
+pub const MAX_BACKOFF: Duration = Duration::from_secs(60);
 
 /// A connected relay socket.
 pub type WsStream = WebSocketStream<MaybeTlsStream<TcpStream>>;
@@ -112,7 +114,7 @@ pub fn websocket_url(relay_url: &str) -> String {
     }
 }
 
-/// Reconnect delay for `attempt` (0-based): 1 s doubling to 30 s, ±20%.
+/// Reconnect delay for `attempt` (0-based): 1 s doubling to 60 s, ±20%.
 pub fn backoff_delay(attempt: u32) -> Duration {
     let exponent = attempt.min(6);
     let base = (MIN_BACKOFF.as_secs() << exponent).min(MAX_BACKOFF.as_secs());
@@ -411,7 +413,7 @@ pub fn queue_trust_revocation(db: &Database, login: &str) {
 }
 
 /// Append a device id to one daemon queue, once.
-fn queue_device_id(db: &Database, key: &str, device_id: &str) {
+pub(super) fn queue_device_id(db: &Database, key: &str, device_id: &str) {
     let existing = db.get_state(key).ok().flatten();
     let mut ids: Vec<&str> = existing
         .as_deref()
@@ -519,7 +521,9 @@ pub(crate) fn next_action(decision: &Decision<'_>) -> Next {
         return Next::Wait(Wait::SignedOut);
     };
     let config = CanopyConfig::load(data_dir);
-    if !config.remote.enabled {
+    // `remote.mcp_autoconnect` keeps the relay dialing for Remote MCP without
+    // a QR session, so it counts as enabled. Sign-in is still required above.
+    if !config.remote.enabled && !config.remote.mcp_autoconnect {
         return Next::Wait(Wait::Disabled);
     }
     if let Err(msg) = crate::domain::remote_config::validate_relay_url(&config.remote.relay_url) {

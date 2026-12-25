@@ -90,6 +90,17 @@ non-interrupting pause is also honored between member attempts once the graph
 is `paused`: an in-flight member is allowed to finish, but the next member is
 not started. Continue with `retry_current_node` to retry the ensemble.
 
+A continue after a pause resumes at the next node. A node that already
+finished before the pause (passed, or failed) is not run again: its recorded
+verdict is replayed and the graph continues along the edge that verdict
+selects; when no edge matches, the spec ends on that verdict. An ensemble
+settles through its join, so a finished ensemble is not run again either; a
+member that passed before the pause is kept while the rest of the ensemble
+runs. A node that was interrupted, or an ensemble
+without a verdict, runs again as before. The same applies to
+`retry_current_node`, scheduled continues, and a continue after a daemon
+restart that paused the graph.
+
 A run records the branch its working copy is on when it starts. Every
 continuation of that run — `continue`, a directed `run_from_node`, a
 scheduled continue, or an automatic resume after a restart — compares the

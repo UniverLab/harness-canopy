@@ -183,3 +183,35 @@ fn readme_and_index_link_the_page() {
         "docs/index.md must link the network and privacy page"
     );
 }
+
+#[test]
+fn announcement_reads_are_counted_section() {
+    let text = page_text();
+    let heading = "## Announcement reads are counted";
+    let start = text
+        .find(heading)
+        .expect("page must have an `Announcement reads are counted` section");
+    let row = text
+        .find("| `https://announcements.univerlab.org")
+        .expect("page must have the announcements row");
+    let next = text
+        .find("## What the relay receives")
+        .expect("page must have the `What the relay receives` section");
+    assert!(
+        row < start && start < next,
+        "the section must sit between the announcements row and `What the relay receives`"
+    );
+    let section = &text[start..next];
+    assert!(
+        section.contains("canopy version"),
+        "section must say the reads are counted by canopy version"
+    );
+    assert!(
+        section.contains("90 days"),
+        "section must state the 90 day retention"
+    );
+    assert!(
+        section.contains("canopy config set announcements_enabled false"),
+        "section must name the off command"
+    );
+}

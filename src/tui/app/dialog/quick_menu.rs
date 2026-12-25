@@ -5,8 +5,10 @@
 //! vertical column of single-character letter tiles on the top-right edge
 //! of the focus border; `F5` opens a menu dialog listing
 //! every item by name, letter and one-line preview. Choosing a prompt
-//! inserts its text into the focused agent's PTY input via bracketed paste
-//! as-is — never submitting. The tile column never takes focus.
+//! sends it as one submitted message. A harness session refuses it (with a
+//! status-line note) while its input holds unsent text; a plain terminal
+//! session gets the text inserted without submitting. The tile column never
+//! takes focus.
 
 use anyhow::Result;
 use ratatui::crossterm::event::{KeyCode, KeyModifiers, MouseButton, MouseEvent, MouseEventKind};
@@ -18,6 +20,7 @@ use ratatui::Frame;
 
 use crate::domain::quick_prompt_keys::assign_hotkeys;
 use crate::domain::quick_prompts::{self, QuickItem};
+use crate::sessions::ws::{ERR_UNSENT_INPUT, UNSENT_INPUT_MESSAGE};
 use crate::tui::app::types::{AgentEntry, App};
 use crate::tui::ui::theme::Theme;
 
@@ -93,17 +96,16 @@ fn tile_glyph(key: Option<char>) -> char {
     key.map(|letter| letter.to_ascii_uppercase()).unwrap_or('•')
 }
 
-/// What choosing set index `index` does: insert text as-is. Pure so tests
-/// can assert the no-`\r` contract without a live PTY: the text travels
-/// byte-identical into `paste_to_pty`.
+/// What choosing set index `index` does: deliver the prompt text as-is.
+/// Pure so tests can assert the text without a live session.
 #[derive(Debug, PartialEq, Eq)]
 pub enum QuickChoice {
-    InsertText(String),
+    Text(String),
 }
 
 pub fn choice_for(items: &[QuickItem], index: usize) -> Option<QuickChoice> {
     let item = items.get(index)?;
-    Some(QuickChoice::InsertText(item.body()?.to_string()))
+    Some(QuickChoice::Text(item.body()?.to_string()))
 }
 
 /// Set index of the item holding `key` (matched case-insensitively), or
@@ -132,8 +134,8 @@ impl App {
         self.quick_menu_rect = None;
     }
 
-    /// Apply set index `index`: insert the prompt text at the focused
-    /// agent's PTY input cursor (as-is, no submit). The menu is closed
+    /// Apply set index `index`: deliver the prompt text to the focused
+    /// agent (see [`Self::insert_quick_text`]). The menu is closed
     /// either way. Loads the set on demand so a tile
     /// click works with no menu open.
     pub fn choose_quick_item(&mut self, index: usize) {
@@ -148,11 +150,15 @@ impl App {
             .and_then(|menu| choice_for(&menu.items, index));
         self.quick_menu = None;
         self.quick_menu_rect = None;
-        if let Some(QuickChoice::InsertText(text)) = choice {
+        if let Some(QuickChoice::Text(text)) = choice {
             self.insert_quick_text(&text);
         }
     }
 
+    /// Harness sessions get the prompt as one submitted message through the
+    /// hub; the hub refuses it while input is unsent, and that refusal comes
+    /// back as an error frame (see [`Self::note_quick_refusal`]). A plain
+    /// terminal gets the text inserted without submitting.
     fn insert_quick_text(&mut self, text: &str) {
         let target = match self.selected_agent() {
             Some(AgentEntry::Interactive(index)) => Some((*index, false)),
@@ -168,7 +174,38 @@ impl App {
             self.interactive_agents.get(index)
         };
         if let Some(agent) = agent {
-            let _ = agent.paste_to_pty(text);
+            if is_terminal {
+                let _ = agent.paste_to_pty(text);
+            } else {
+                agent.stream.quick_prompt(text);
+            }
+        }
+    }
+
+    /// Show every hub refusal the harness streams have received since the
+    /// last frame, so a held quick prompt is visible on the status line.
+    pub(crate) fn deliver_quick_refusals(&mut self) {
+        let codes: Vec<String> = self
+            .interactive_agents
+            .iter()
+            .flat_map(|agent| {
+                agent
+                    .refusals
+                    .lock()
+                    .map(|mut pending| std::mem::take(&mut *pending))
+                    .unwrap_or_default()
+            })
+            .collect();
+        for code in codes {
+            self.note_quick_refusal(&code);
+        }
+    }
+
+    /// Show the hub's refusal of a quick prompt on the status line. Other
+    /// error codes are not this path's concern and are ignored.
+    pub fn note_quick_refusal(&mut self, code: &str) {
+        if code == ERR_UNSENT_INPUT {
+            self.set_status_message(true, UNSENT_INPUT_MESSAGE);
         }
     }
 }

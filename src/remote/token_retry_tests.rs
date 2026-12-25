@@ -239,3 +239,43 @@ fn disabled_or_signed_out_never_dials() {
         RelayPhase::Off
     );
 }
+
+/// Set `remote.mcp_autoconnect` in the harness config.
+fn set_mcp_autoconnect(harness: &Harness, on: bool) {
+    let mut config = CanopyConfig::load(harness.dir.path());
+    config.remote.mcp_autoconnect = on;
+    config.save_for_tests(harness.dir.path()).expect("config");
+}
+
+#[test]
+fn mcp_autoconnect_dials_with_remote_disabled_when_signed_in() {
+    let harness = Harness::new();
+    harness.set_enabled(false);
+    harness.sign_in(NEW_TOKEN);
+    set_mcp_autoconnect(&harness, true);
+    let now = Instant::now();
+    assert!(
+        matches!(harness.decide(None, now), Next::Connect { .. }),
+        "autoconnect on with remote disabled must dial once signed in"
+    );
+}
+
+#[test]
+fn mcp_autoconnect_off_with_remote_disabled_does_not_dial() {
+    let harness = Harness::new();
+    harness.set_enabled(false);
+    harness.sign_in(NEW_TOKEN);
+    set_mcp_autoconnect(&harness, false);
+    let waiting = harness.decide(None, Instant::now());
+    assert!(is_wait(&waiting, Wait::Disabled));
+}
+
+#[test]
+fn mcp_autoconnect_on_while_signed_out_waits_for_sign_in() {
+    let harness = Harness::new();
+    harness.set_enabled(false);
+    auth::logout(harness.dir.path()).expect("logout");
+    set_mcp_autoconnect(&harness, true);
+    let waiting = harness.decide(None, Instant::now());
+    assert!(is_wait(&waiting, Wait::SignedOut));
+}

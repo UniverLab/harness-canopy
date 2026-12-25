@@ -98,23 +98,17 @@ fn toggle_changes_step_values_and_enter_advances_in_exact_order() {
 
     app.toggle();
     assert_eq!(app.temp, TemperatureUnit::Fahrenheit);
-    assert_eq!(app.apply_key(KeyCode::Enter), AppOutcome::Continue);
-    assert_eq!(app.step, Step::Announce);
-
-    app.toggle();
-    assert!(app.announce);
+    // Temperature goes straight to the theme: announcements are not asked.
     assert_eq!(app.apply_key(KeyCode::Enter), AppOutcome::Continue);
     assert_eq!(app.step, Step::Theme);
+    assert!(app.announce, "announcements keep their on-by-default value");
 
     app.toggle();
     assert_eq!(app.theme, "modern");
     assert_eq!(app.apply_key(KeyCode::Enter), AppOutcome::Continue);
     assert_eq!(app.step, Step::Rag);
 
-    // Keep existing RAG -> advances directly to McpSummary
-    assert_eq!(app.apply_key(KeyCode::Enter), AppOutcome::Continue);
-    assert_eq!(app.step, Step::McpSummary);
-
+    // Keep existing RAG -> advances directly to the final screen
     assert_eq!(app.apply_key(KeyCode::Enter), AppOutcome::Continue);
     assert_eq!(app.step, Step::Confirm);
 
@@ -128,16 +122,10 @@ fn esc_backs_through_steps_and_cancels_at_platforms() {
     app.step = Step::Confirm;
 
     assert_eq!(app.apply_key(KeyCode::Esc), AppOutcome::Continue);
-    assert_eq!(app.step, Step::McpSummary);
-
-    assert_eq!(app.apply_key(KeyCode::Esc), AppOutcome::Continue);
     assert_eq!(app.step, Step::Rag);
 
     assert_eq!(app.apply_key(KeyCode::Esc), AppOutcome::Continue);
     assert_eq!(app.step, Step::Theme);
-
-    assert_eq!(app.apply_key(KeyCode::Esc), AppOutcome::Continue);
-    assert_eq!(app.step, Step::Announce);
 
     assert_eq!(app.apply_key(KeyCode::Esc), AppOutcome::Continue);
     assert_eq!(app.step, Step::Temp);
@@ -182,7 +170,7 @@ fn rag_keep_preserves_existing_values_or_disables_when_unavailable() {
     let mut keep_ok = app_with_one_installed(&cfg, true);
     keep_ok.step = Step::Rag;
     assert_eq!(keep_ok.apply_key(KeyCode::Enter), AppOutcome::Continue);
-    assert_eq!(keep_ok.step, Step::McpSummary);
+    assert_eq!(keep_ok.step, Step::Confirm);
     assert!(keep_ok.rag.disabled_reason.is_none());
     assert_eq!(keep_ok.rag.embeddings_model, "baai/bge-base-en-v1.5");
     assert_eq!(keep_ok.rag.similarity_threshold, 0.42);
@@ -195,7 +183,7 @@ fn rag_keep_preserves_existing_values_or_disables_when_unavailable() {
         keep_unavailable.apply_key(KeyCode::Enter),
         AppOutcome::Continue
     );
-    assert_eq!(keep_unavailable.step, Step::McpSummary);
+    assert_eq!(keep_unavailable.step, Step::Confirm);
     assert!(keep_unavailable.rag.disabled_reason.is_some());
     assert_eq!(keep_unavailable.rag.embeddings_model, "");
     assert!(keep_unavailable.rag.rag_personal_dirs.is_empty());
@@ -264,9 +252,30 @@ fn rag_reconfigure_validates_empty_dirs_and_max_file_mb() {
     assert_eq!(app.rag.stage, RagStage::MaxFileMb);
     assert!(app.rag.error.is_some());
 
-    // Valid value advances to McpSummary
+    // Valid value advances to the final screen
     app.rag.max_file_mb_input = "15".to_string();
     assert_eq!(app.apply_key(KeyCode::Enter), AppOutcome::Continue);
-    assert_eq!(app.step, Step::McpSummary);
+    assert_eq!(app.step, Step::Confirm);
     assert_eq!(app.rag.rag_max_file_mb, 15);
+}
+
+#[test]
+fn wizard_has_five_steps_and_the_last_is_the_final_screen() {
+    assert_eq!(Step::TOTAL, 5);
+    assert_eq!(Step::Platforms.number(), 1);
+    assert_eq!(Step::Confirm.number(), Step::TOTAL);
+}
+
+#[test]
+fn filesystem_root_can_be_changed_on_the_final_screen() {
+    let cfg = CanopyConfig::default();
+    let mut app =
+        app_with_one_installed(&cfg, true).with_mcp("/tmp/workspace".to_string(), true, Vec::new());
+    app.step = Step::Confirm;
+
+    assert_eq!(app.apply_key(KeyCode::Char('b')), AppOutcome::Continue);
+    assert!(
+        app.browsing_mcp_root,
+        "b must open the fs root browser on the final screen"
+    );
 }

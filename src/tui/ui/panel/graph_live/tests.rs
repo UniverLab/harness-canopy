@@ -224,6 +224,7 @@ fn idle_graph_has_no_animation_tick_or_draw() {
         100,
         &crate::tui::ui::theme::Theme::classic(),
         &super::diagram::DiagramAnim {
+            hovered_key: None,
             running_node_id: None,
             tick,
         },

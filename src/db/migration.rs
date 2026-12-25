@@ -10,6 +10,7 @@ mod late;
 mod lifecycle_schema;
 mod maintenance_schema;
 mod mutex_schema;
+mod notifications_schema;
 mod pause_kinds_schema;
 mod project_health_schema;
 mod query_events_schema;

@@ -15,7 +15,13 @@ use futures::SinkExt as _;
 use serde_json::{json, Value};
 use tokio_tungstenite::tungstenite::Message;
 
+use super::mcp_grant_sync;
+use super::mcp_token_sync::{
+    requeue_revocations, revoke_frames, take_pending_revocations, TokenSync,
+};
 use super::relay::{RelayRuntime, SignalTx, WsStream};
+use super::removal_notice;
+use crate::db::Database;
 use crate::domain::canopy_config::CanopyConfig;
 
 /// Seconds without any inbound frame before the socket is declared dead and
@@ -27,8 +33,9 @@ pub const RELAY_IDLE_TIMEOUT: Duration = Duration::from_secs(45);
 /// declared dead, and a dead one is noticed inside a minute.
 pub const RELAY_PING_INTERVAL: Duration = Duration::from_secs(20);
 
-/// Serve one connected socket until it closes, fails, or `remote.enabled`
-/// is switched off (`canopy remote off` takes effect on the next tick).
+/// Serve one connected socket until it closes, fails, or neither
+/// `remote.enabled` nor `remote.mcp_autoconnect` is on (`canopy remote off`
+/// takes effect on the next tick).
 pub async fn serve_socket(
     socket: WsStream,
     runtime: Arc<RelayRuntime>,
@@ -61,11 +68,14 @@ pub async fn serve_socket_with_idle_timeout(
     // The join publishes the guest allowlist first: the room admits only
     // hub-invited guests, and an empty list denies all (explicit beats
     // absent). A closed socket ends the serve; the reconnect re-publishes.
-    if let Some(body) = runtime.maybe_guest_allow(true).await {
-        if !send_body(&mut socket, "room", &body).await? {
-            tracing::warn!("remote: the relay room missed the guest allowlist on join");
-            return Ok(());
-        }
+    // The room learns this host's active Remote MCP tokens the same way: the
+    // full set on join, then changes on the tick.
+    let mut token_sync = TokenSync::default();
+    if !publish_on_join(&mut socket, &runtime, &mut token_sync).await? {
+        return Ok(());
+    }
+    if !send_removal_notices(&mut socket, &runtime.db).await? {
+        return Ok(());
     }
     // The join's uid lookups are host-side network, not relay silence: the
     // idle clock starts once the room heard the allowlist, so a slow GitHub
@@ -95,7 +105,16 @@ pub async fn serve_socket_with_idle_timeout(
                         return Ok(());
                     }
                 }
-                if !remote_enabled(&data_dir) {
+                if !send_removal_notices(&mut socket, &runtime.db).await? {
+                    return Ok(());
+                }
+                if !send_revocations(&mut socket, &runtime.db).await? {
+                    return Ok(());
+                }
+                if !send_token_frames(&mut socket, &mut token_sync, &runtime.db, false).await? {
+                    return Ok(());
+                }
+                if !relay_wanted(&data_dir) {
                     return Ok(());
                 }
                 if last_inbound.elapsed() > idle_timeout {
@@ -117,9 +136,27 @@ pub async fn serve_socket_with_idle_timeout(
     }
 }
 
-/// Re-read `[remote] enabled` from the config file.
-fn remote_enabled(data_dir: &Path) -> bool {
-    CanopyConfig::load(data_dir).remote.enabled
+/// The join's publishes to the room, in order: the guest allowlist, then the
+/// full Remote MCP token set. `false` when the socket is gone.
+async fn publish_on_join(
+    socket: &mut WsStream,
+    runtime: &RelayRuntime,
+    token_sync: &mut TokenSync,
+) -> Result<bool> {
+    if let Some(body) = runtime.maybe_guest_allow(true).await {
+        if !send_body(socket, "room", &body).await? {
+            tracing::warn!("remote: the relay room missed the guest allowlist on join");
+            return Ok(false);
+        }
+    }
+    send_token_frames(socket, token_sync, &runtime.db, true).await
+}
+
+/// Re-read the config: the socket stays up while `[remote] enabled` is on, or
+/// while `mcp_autoconnect` keeps it dialed for Remote MCP without a QR session.
+fn relay_wanted(data_dir: &Path) -> bool {
+    let remote = CanopyConfig::load(data_dir).remote;
+    remote.enabled || remote.mcp_autoconnect
 }
 
 /// Handle one frame. `Ok(false)` means the socket should close.
@@ -160,8 +197,114 @@ async fn answer_text(
     ) else {
         return Ok(true);
     };
+    // The relay's own error (an older relay answers `device_removed` with
+    // `bad_frame`) is an answer, not a request: no echo, and the socket stays.
+    if from == RELAY_SENDER && body.get("t").and_then(Value::as_str) == Some("error") {
+        return Ok(true);
+    }
+    if body.get("type").and_then(Value::as_str) == Some("mcp_grant_sync") {
+        return apply_grant_sync(socket, runtime, from, &body).await;
+    }
+    if body.get("type").and_then(Value::as_str) == Some("mcp_req") {
+        // Only the relay may tunnel a Remote MCP call. A device or guest can
+        // send this body too, knowing only a token id: it is dropped unanswered.
+        if !mcp_req_admitted(from) {
+            return Ok(true);
+        }
+        // Spawned so a slow local call (up to 30 s) never stalls the socket;
+        // the reply rejoins the serve loop through the signal channel, to the room.
+        let db = runtime.db.clone();
+        let data_dir = runtime.data_dir.clone();
+        let signal = signal.clone();
+        tokio::spawn(async move {
+            let reply = super::mcp_tunnel::answer(&db, &data_dir, &body).await;
+            let _ = signal.send((ROOM.to_string(), reply));
+        });
+        return Ok(true);
+    }
     if let Some(reply) = runtime.route(&body, chrono::Utc::now().timestamp(), from, signal) {
         if !send_body(socket, from, &reply).await? {
+            return Ok(false);
+        }
+    }
+    Ok(true)
+}
+
+/// Apply the relay's list of OAuth grants, then send the revokes it causes.
+/// Only the relay may send it: a device or guest body is dropped unanswered.
+async fn apply_grant_sync(
+    socket: &mut WsStream,
+    runtime: &Arc<RelayRuntime>,
+    from: &str,
+    body: &Value,
+) -> Result<bool> {
+    for frame in grant_sync_replies(&runtime.db, from, body, chrono::Utc::now()) {
+        if !send_body(socket, ROOM, &frame).await? {
+            return Ok(false);
+        }
+    }
+    Ok(true)
+}
+
+/// The room frames one `mcp_grant_sync` from `from` causes. A sender other
+/// than the relay causes nothing and leaves the store untouched.
+pub(crate) fn grant_sync_replies(
+    db: &Database,
+    from: &str,
+    body: &Value,
+    now: chrono::DateTime<chrono::Utc>,
+) -> Vec<Value> {
+    if !mcp_req_admitted(from) {
+        return Vec::new();
+    }
+    mcp_grant_sync::apply(db, &mcp_grant_sync::parse_grants(body), now)
+}
+
+/// Send each pending removal notice to the room, acknowledging it once the
+/// socket took it. `false` when the socket is gone; the notice stays queued.
+async fn send_removal_notices(socket: &mut WsStream, db: &Database) -> Result<bool> {
+    for id in removal_notice::pending(db) {
+        if !send_body(socket, "room", &removal_notice::frame(&id)).await? {
+            return Ok(false);
+        }
+        removal_notice::ack(db, &id);
+    }
+    Ok(true)
+}
+
+/// The envelope sender a Remote MCP call must carry: the relay itself.
+const RELAY_SENDER: &str = "relay";
+/// The room address every reply and sync frame goes to.
+const ROOM: &str = "room";
+
+/// Whether a `mcp_req` from `from` may reach the tunnel: only the relay's own.
+pub(crate) fn mcp_req_admitted(from: &str) -> bool {
+    from == RELAY_SENDER
+}
+
+/// Send the `mcp_token_revoke` frames queued by `token revoke`, once each. A
+/// failed send puts the ids back so the next socket delivers them.
+async fn send_revocations(socket: &mut WsStream, db: &Database) -> Result<bool> {
+    let ids = take_pending_revocations(db);
+    for frame in revoke_frames(db, &ids) {
+        let sent = send_body(socket, ROOM, &frame).await;
+        if !matches!(sent, Ok(true)) {
+            requeue_revocations(db, &ids);
+            return sent;
+        }
+    }
+    Ok(true)
+}
+
+/// Send the token frames due now to the room; `false` when the socket is gone.
+async fn send_token_frames(
+    socket: &mut WsStream,
+    sync: &mut TokenSync,
+    db: &Database,
+    force: bool,
+) -> Result<bool> {
+    for frame in sync.frames(db, chrono::Utc::now(), force) {
+        if !send_body(socket, ROOM, &frame).await? {
             return Ok(false);
         }
     }

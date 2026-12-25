@@ -17,6 +17,7 @@ fn running_graph_renders_header_queue_graph_and_footer_with_current_node_highlig
             frame,
             area,
             &LiveViewContext {
+                hovered_key: None,
                 state: &state,
                 follow: true,
                 follow_anchor: None,
@@ -85,6 +86,7 @@ fn manual_selection_switches_footer_to_the_picked_node() {
             frame,
             area,
             &LiveViewContext {
+                hovered_key: None,
                 state: &state,
                 follow: false,
                 follow_anchor: None,
@@ -133,6 +135,7 @@ fn spec_strip_shows_distinct_markers_and_selected_detail_with_failure_reason() {
             frame,
             area,
             &LiveViewContext {
+                hovered_key: None,
                 state: &state,
                 follow: true,
                 follow_anchor: None,
@@ -195,6 +198,7 @@ fn spec_strip_wraps_across_multiple_lines_when_many_specs_fit() {
             frame,
             area,
             &LiveViewContext {
+                hovered_key: None,
                 state: &state,
                 follow: true,
                 follow_anchor: None,
@@ -279,6 +283,7 @@ fn spec_strip_wraps_21_specs_across_rows_and_click_map_tracks_row() {
             frame,
             area,
             &LiveViewContext {
+                hovered_key: None,
                 state: &state,
                 follow: true,
                 follow_anchor: None,
@@ -340,6 +345,7 @@ fn spec_strip_falls_back_to_scroll_when_height_is_tight() {
             frame,
             area,
             &LiveViewContext {
+                hovered_key: None,
                 state: &state,
                 follow: true,
                 follow_anchor: None,
@@ -389,6 +395,7 @@ fn spec_strip_single_line_when_few_specs() {
             frame,
             area,
             &LiveViewContext {
+                hovered_key: None,
                 state: &state,
                 follow: true,
                 follow_anchor: None,
@@ -424,6 +431,7 @@ fn spec_strip_click_map_matches_rendered_chip_positions() {
                 frame,
                 area,
                 &LiveViewContext {
+                    hovered_key: None,
                     state: &state,
                     follow: true,
                     follow_anchor: None,
@@ -493,6 +501,7 @@ fn narrow_width_render_does_not_panic() {
     let state = running_state();
     let node_info = NodeRunInfo::default();
     let ctx = LiveViewContext {
+        hovered_key: None,
         state: &state,
         follow: true,
         follow_anchor: None,
@@ -538,6 +547,7 @@ fn completed_graph_renders_statically_with_completed_icon() {
             frame,
             area,
             &LiveViewContext {
+                hovered_key: None,
                 state: &state,
                 follow: true,
                 follow_anchor: None,
@@ -688,7 +698,7 @@ fn ensemble_box_rows_share_one_width_with_a_trailing_blank_column() {
     let long = "openrouter/very-long-model-name-that-will-not-fit-in-the-box";
     let ensemble = ensemble_fixture_with_labels(&[long, long, long, long]);
     let inner = 20;
-    let lines = ensemble_box_lines(&ensemble, false, false, inner, &Theme::classic(), 0);
+    let lines = ensemble_box_lines(&ensemble, false, false, inner, &Theme::classic(), 0, false);
 
     // top border, header, summary, bottom border — idle members earn no rows
     assert_eq!(lines.len(), 4);
@@ -718,7 +728,7 @@ fn ensemble_box_rows_equal_width_with_wide_characters() {
     let wide = "漢字漢字漢字漢字漢字漢字漢字漢字漢字漢字";
     let ensemble = ensemble_fixture_with_labels(&[wide, wide, wide, wide]);
     let inner = 20;
-    let lines = ensemble_box_lines(&ensemble, false, false, inner, &Theme::classic(), 0);
+    let lines = ensemble_box_lines(&ensemble, false, false, inner, &Theme::classic(), 0, false);
     let expected_width = lines[0].width();
     for (i, line) in lines.iter().enumerate() {
         assert_eq!(
@@ -750,7 +760,7 @@ fn pending_cascade_ensemble_with_crew_renders_four_line_summary() {
             .collect(),
     };
     let inner = 46;
-    let lines = ensemble_box_lines(&ensemble, false, false, inner, &Theme::classic(), 0);
+    let lines = ensemble_box_lines(&ensemble, false, false, inner, &Theme::classic(), 0, false);
 
     // top border, header, summary, bottom border — no rows for pending members
     assert_eq!(lines.len(), 4);
@@ -778,7 +788,7 @@ fn ensemble_with_one_running_member_shows_only_that_member() {
     }
     ensemble.members[2].status = Some(GraphRunStatus::Running);
     let inner = 30;
-    let lines = ensemble_box_lines(&ensemble, false, false, inner, &Theme::classic(), 0);
+    let lines = ensemble_box_lines(&ensemble, false, false, inner, &Theme::classic(), 0, false);
 
     // top border, header, summary, the running member, bottom border
     assert_eq!(lines.len(), 5);
@@ -800,7 +810,7 @@ fn node_box_rows_share_one_width_with_a_trailing_blank_column() {
         GraphNodeKind::Router,
     );
     let inner = 20;
-    let lines = node_box_lines(&node, false, false, inner, &Theme::classic(), 0);
+    let lines = node_box_lines(&node, false, false, inner, &Theme::classic(), 0, false);
     assert_eq!(lines.len(), 3);
     let expected_width = lines[0].width();
     for (i, line) in lines.iter().enumerate() {
@@ -823,7 +833,7 @@ fn node_box_rows_share_one_width_with_a_trailing_blank_column() {
 fn node_box_rows_equal_width_with_wide_characters() {
     let node = node_fixture("漢字漢字漢字漢字漢字漢字漢字漢字", GraphNodeKind::Agent);
     let inner = 20;
-    let lines = node_box_lines(&node, false, false, inner, &Theme::classic(), 0);
+    let lines = node_box_lines(&node, false, false, inner, &Theme::classic(), 0, false);
     let expected_width = lines[0].width();
     for (i, line) in lines.iter().enumerate() {
         assert_eq!(
@@ -937,6 +947,7 @@ fn router_diagram_renders_all_targets_and_shows_the_chosen_route() {
             frame,
             area,
             &LiveViewContext {
+                hovered_key: None,
                 state: &state,
                 follow: true,
                 follow_anchor: None,
@@ -984,6 +995,7 @@ fn graph_taller_than_panel_is_clipped_with_indicators() {
             frame,
             area,
             &LiveViewContext {
+                hovered_key: None,
                 state: &state,
                 follow: false,
                 follow_anchor: None,
@@ -1017,6 +1029,7 @@ fn graph_taller_than_panel_is_clipped_with_indicators() {
             frame,
             area,
             &LiveViewContext {
+                hovered_key: None,
                 state: &state,
                 follow: false,
                 follow_anchor: None,
@@ -1054,6 +1067,7 @@ fn graph_that_fits_has_no_indicators() {
             frame,
             area,
             &LiveViewContext {
+                hovered_key: None,
                 state: &state,
                 follow: true,
                 follow_anchor: None,
@@ -1098,6 +1112,7 @@ fn scroll_clamped_to_valid_range() {
                 frame,
                 area,
                 &LiveViewContext {
+                    hovered_key: None,
                     state: &state,
                     follow: false,
                     follow_anchor: None,
@@ -1144,6 +1159,7 @@ fn auto_follow_keeps_highlighted_node_visible() {
             frame,
             area,
             &LiveViewContext {
+                hovered_key: None,
                 state: &state,
                 follow: true,
                 follow_anchor: None,
@@ -1417,6 +1433,7 @@ fn graph_canvas_sits_on_info_bg() {
                 frame,
                 area,
                 &LiveViewContext {
+                    hovered_key: None,
                     state: &state,
                     follow: true,
                     follow_anchor: None,

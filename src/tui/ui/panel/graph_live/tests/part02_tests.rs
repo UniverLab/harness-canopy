@@ -166,6 +166,7 @@ fn ct8_auto_follow_user_scroll_survives_when_current_node_unchanged() {
                 frame,
                 area,
                 &LiveViewContext {
+                    hovered_key: None,
                     state: &state,
                     follow: true,
                     follow_anchor: None,
@@ -201,6 +202,7 @@ fn ct8_auto_follow_user_scroll_survives_when_current_node_unchanged() {
                 frame,
                 area,
                 &LiveViewContext {
+                    hovered_key: None,
                     state: &state,
                     follow: true,
                     follow_anchor: anchor.as_deref(),
@@ -245,6 +247,7 @@ fn ct8_auto_follow_recentres_when_current_node_changes() {
             frame,
             area,
             &LiveViewContext {
+                hovered_key: None,
                 state: &state,
                 follow: true,
                 follow_anchor: Some("m0"),
@@ -374,6 +377,7 @@ fn ct27_auto_follow_centres_a_tall_ensemble_box_in_the_panel() {
             frame,
             area,
             &LiveViewContext {
+                hovered_key: None,
                 state: &state,
                 follow: true,
                 // The engine just moved off the previous node, so this
@@ -464,6 +468,7 @@ fn ct8_auto_follow_ignores_status_or_elapsed_change_for_same_node() {
                 frame,
                 area,
                 &LiveViewContext {
+                    hovered_key: None,
                     state: &state,
                     follow: true,
                     follow_anchor: None,
@@ -499,6 +504,7 @@ fn ct8_auto_follow_ignores_status_or_elapsed_change_for_same_node() {
                 frame,
                 area,
                 &LiveViewContext {
+                    hovered_key: None,
                     state: &state,
                     follow: true,
                     follow_anchor: Some("m1"),
@@ -541,6 +547,7 @@ fn ct8_manual_navigation_keeps_selection_below_viewport_on_screen() {
             frame,
             area,
             &LiveViewContext {
+                hovered_key: None,
                 state: &state,
                 follow: false,
                 follow_anchor: None,
@@ -581,6 +588,7 @@ fn ct8_manual_navigation_keeps_selection_above_viewport_on_screen() {
             frame,
             area,
             &LiveViewContext {
+                hovered_key: None,
                 state: &state,
                 follow: false,
                 follow_anchor: None,
@@ -616,6 +624,7 @@ fn strip_absent_after_ct11() {
             frame,
             area,
             &LiveViewContext {
+                hovered_key: None,
                 state: &state,
                 follow: true,
                 follow_anchor: None,
@@ -644,6 +653,7 @@ fn strip_absent_after_ct11() {
             frame,
             area,
             &LiveViewContext {
+                hovered_key: None,
                 state: &state,
                 follow: false,
                 follow_anchor: None,
@@ -681,6 +691,7 @@ fn header_shows_single_width_glyphs_for_paused_pausing_and_blocked() {
                 frame,
                 area,
                 &LiveViewContext {
+                    hovered_key: None,
                     state: &state,
                     follow: true,
                     follow_anchor: None,
@@ -752,6 +763,7 @@ fn pausing_header_names_the_nodes_it_waits_for() {
             frame,
             area,
             &LiveViewContext {
+                hovered_key: None,
                 state: &state,
                 follow: true,
                 follow_anchor: None,
@@ -794,6 +806,7 @@ fn header_shows_single_width_glyph_for_autorun() {
             frame,
             area,
             &LiveViewContext {
+                hovered_key: None,
                 state: &state,
                 follow: true,
                 follow_anchor: None,
@@ -847,6 +860,7 @@ fn awaiting_approval_renders_warning_icon_prompt_and_artifacts() {
             frame,
             area,
             &LiveViewContext {
+                hovered_key: None,
                 state: &state,
                 follow: true,
                 follow_anchor: None,

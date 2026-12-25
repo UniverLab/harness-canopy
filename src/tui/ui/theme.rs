@@ -54,6 +54,12 @@ pub struct Theme {
     pub warn_bg: Color,
     pub error_bg: Color,
     pub stage_bg: Color,
+    /// Graph-card bar segment of a node that has passed: the essence
+    /// turquoise, muted.
+    pub progress_passed: Color,
+    /// Graph-card bar segment of a node still to run: a dim grey, fainter
+    /// than `progress_passed`.
+    pub progress_pending: Color,
 }
 
 impl Theme {
@@ -88,6 +94,8 @@ impl Theme {
             warn_bg: rgb(brand::TINT_WARN),
             error_bg: rgb(brand::TINT_ERROR),
             stage_bg: rgb(brand::STAGE),
+            progress_passed: Color::Rgb(0, 108, 102),
+            progress_pending: Color::Rgb(58, 74, 73),
         }
     }
 
@@ -123,6 +131,8 @@ impl Theme {
             warn_bg: Color::Rgb(30, 18, 28),
             error_bg: Color::Rgb(30, 16, 20),
             stage_bg: Color::Rgb(10, 10, 16),
+            progress_passed: Color::Rgb(0, 108, 102),
+            progress_pending: Color::Rgb(62, 62, 74),
         }
     }
 
@@ -405,6 +415,26 @@ mod tests {
         assert_ne!(classic.warn_bg, modern.warn_bg);
         assert_ne!(classic.error_bg, modern.error_bg);
         assert_ne!(classic.stage_bg, modern.stage_bg);
+        assert_ne!(classic.progress_pending, modern.progress_pending);
+    }
+
+    /// The graph-card bar's three segment colours are told apart in each
+    /// theme, and none of them vanishes into the panel ground.
+    #[test]
+    fn progress_bar_colors_are_distinct_per_theme() {
+        for theme in [Theme::classic(), Theme::modern()] {
+            let colors = [
+                theme.header_color,
+                theme.progress_passed,
+                theme.progress_pending,
+            ];
+            for (i, a) in colors.iter().enumerate() {
+                assert_ne!(*a, theme.panel_bg, "segment matches panel ground");
+                for b in &colors[i + 1..] {
+                    assert_ne!(a, b, "two bar colours are equal");
+                }
+            }
+        }
     }
 
     #[test]

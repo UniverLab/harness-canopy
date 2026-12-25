@@ -14,7 +14,11 @@
 //!   `Registry::HKEY_CURRENT_USER\Software\Classes\AppUserModelId\Canopy`
 //! with `DisplayName` and optional `IconUri`.
 
-use std::process::Command;
+use std::collections::HashSet;
+use std::ffi::OsStr;
+use std::sync::{Mutex, OnceLock};
+
+use crate::domain::background_process::background_command;
 
 /// Canonical AppUserModelId for Canopy toast notifications.
 /// Must match exactly between registry key name and `CreateToastNotifier()` calls.
@@ -136,7 +140,7 @@ pub fn register_aumid() {
             ),
             APP_ID, APP_ID, icon_uri,
         );
-        let _ = Command::new("powershell.exe")
+        let _ = background_command(crate::domain::wsl_powershell::powershell_program())
             .arg("-NoProfile")
             .arg("-NonInteractive")
             .arg("-Command")
@@ -149,20 +153,47 @@ pub fn register_aumid() {
 
 // ── Platform senders ─────────────────────────────────────────────────
 
+/// Causes already logged by [`log_send_failure_once`], as `program: kind`.
+fn logged_causes() -> &'static Mutex<HashSet<String>> {
+    static LOGGED: OnceLock<Mutex<HashSet<String>>> = OnceLock::new();
+    LOGGED.get_or_init(|| Mutex::new(HashSet::new()))
+}
+
+/// Record `cause` and report whether it is new. A poisoned lock counts as
+/// already logged, so a broken logger never floods the log.
+fn first_time(cause: String) -> bool {
+    logged_causes()
+        .lock()
+        .is_ok_and(|mut causes| causes.insert(cause))
+}
+
+/// Log why a desktop notification could not be started, once per cause (the
+/// program and the kind of failure). Without this a daemon that cannot reach
+/// PowerShell would log the same line for every notification it sends.
+fn log_send_failure_once(program: &OsStr, error: &std::io::Error) {
+    let program = program.to_string_lossy();
+    if first_time(format!("{program}: {:?}", error.kind())) {
+        tracing::warn!("desktop notification via {program} failed: {error}");
+    }
+}
+
 fn send_linux(title: &str, body: &str, level: NotificationLevel) {
-    let mut cmd = Command::new("notify-send");
+    let mut cmd = background_command("notify-send");
     cmd.arg("--app-name=Canopy")
         .arg(format!("--icon={}", level.icon_name()));
     if level.is_critical() {
         // Critical alerts stay on screen until dismissed on most daemons.
         cmd.arg("--urgency=critical");
     }
-    let _ = cmd
+    if let Err(error) = cmd
         .arg(title)
         .arg(body)
         .stdout(std::process::Stdio::null())
         .stderr(std::process::Stdio::null())
-        .spawn();
+        .spawn()
+    {
+        log_send_failure_once(OsStr::new("notify-send"), &error);
+    }
 }
 
 fn send_macos(title: &str, body: &str) {
@@ -171,12 +202,15 @@ fn send_macos(title: &str, body: &str) {
         applescript_escape(body),
         applescript_escape(title),
     );
-    let _ = Command::new("osascript")
+    if let Err(error) = background_command("osascript")
         .arg("-e")
         .arg(&script)
         .stdout(std::process::Stdio::null())
         .stderr(std::process::Stdio::null())
-        .spawn();
+        .spawn()
+    {
+        log_send_failure_once(OsStr::new("osascript"), &error);
+    }
 }
 
 fn send_wsl(title: &str, body: &str, tag: &str) {
@@ -219,14 +253,18 @@ fn send_wsl(title: &str, body: &str, tag: &str) {
         ps_escape(APP_ID),
         ps_escape(APP_ID),
     );
-    let _ = Command::new("powershell.exe")
+    let program = crate::domain::wsl_powershell::powershell_program();
+    if let Err(error) = background_command(&program)
         .arg("-NoProfile")
         .arg("-NonInteractive")
         .arg("-Command")
         .arg(&ps_script)
         .stdout(std::process::Stdio::null())
         .stderr(std::process::Stdio::null())
-        .spawn();
+        .spawn()
+    {
+        log_send_failure_once(program.as_os_str(), &error);
+    }
 }
 
 // ── Public API ───────────────────────────────────────────────────────
@@ -259,7 +297,7 @@ pub fn clear_stale_notifications() {
              catch {{ Write-Error $_.Exception.Message; exit 1 }}",
             ps_escape(APP_ID),
         );
-        let result = Command::new("powershell.exe")
+        let result = background_command(crate::domain::wsl_powershell::powershell_program())
             .arg("-NoProfile")
             .arg("-NonInteractive")
             .arg("-Command")
@@ -296,21 +334,71 @@ pub fn clear_notifications_on_exit() {
     if detect_platform() != Platform::Wsl {
         return;
     }
-    let clear_script = format!(
+    let _ = background_command(crate::domain::wsl_powershell::powershell_program())
+        .arg("-NoProfile")
+        .arg("-NonInteractive")
+        .arg("-Command")
+        .arg(clear_script())
+        .status();
+}
+
+/// Start the same Action Center cleanup as [`clear_notifications_on_exit`]
+/// without waiting for it, for the TUI's quit path: the terminal is handed
+/// back to the shell first, and the cleanup finishes in the background.
+/// Only runs on WSL; no-op on other platforms.
+pub fn clear_notifications_detached() {
+    if detect_platform() != Platform::Wsl {
+        return;
+    }
+    // The child is dropped unwaited on purpose: it runs on after Canopy exits.
+    let _ = background_command(crate::domain::wsl_powershell::powershell_program())
+        .arg("-NoProfile")
+        .arg("-NonInteractive")
+        .arg("-Command")
+        .arg(clear_script())
+        .spawn();
+}
+
+/// PowerShell that clears Canopy's Action Center entries. Shared by the
+/// blocking exit cleanup and the detached TUI quit cleanup.
+fn clear_script() -> String {
+    format!(
         "[Windows.UI.Notifications.ToastNotificationManager, Windows.UI.Notifications, \
          ContentType = WindowsRuntime] > $null; \
          try {{ [Windows.UI.Notifications.ToastNotificationManager]::\
          CreateToastNotifier('{}').Clear() }} catch {{}}",
         ps_escape(APP_ID),
-    );
-    let _ = Command::new("powershell.exe")
-        .arg("-NoProfile")
-        .arg("-NonInteractive")
-        .arg("-Command")
-        .arg(&clear_script)
-        .stdout(std::process::Stdio::null())
-        .stderr(std::process::Stdio::null())
-        .status();
+    )
+}
+
+/// Whether this process can deliver a desktop notification (FR5): the
+/// program the platform's sender starts (`notify-send`, `powershell.exe`,
+/// `osascript`) must be on `PATH`. `Err` names the missing program.
+pub fn sender_available() -> Result<(), String> {
+    sender_available_for(
+        crate::domain::cli_strategy::daemon_path().as_deref(),
+        &std::env::var("PATH").unwrap_or_default(),
+    )
+}
+
+/// FR5 over the daemon's PATH: the daemon is the process that sends, so its
+/// captured PATH decides. Doctor's own PATH is used only when the daemon's is
+/// unknown (no systemd unit declares one).
+fn sender_available_for(daemon_path: Option<&str>, own_path: &str) -> Result<(), String> {
+    let program = sender_program(detect_platform());
+    let path = daemon_path.unwrap_or(own_path);
+    crate::domain::cli_strategy::resolve_binary_in(program, path)
+        .map(|_| ())
+        .map_err(|_| format!("{program} is not on PATH"))
+}
+
+/// The program the platform's sender starts.
+fn sender_program(platform: Platform) -> &'static str {
+    match platform {
+        Platform::Wsl => "powershell.exe",
+        Platform::MacOs => "osascript",
+        Platform::Linux => "notify-send",
+    }
 }
 
 /// Whether desktop notifications are enabled (`notifications.enabled`).
@@ -456,5 +544,55 @@ mod tests {
         // CanopyConfig::load expects the canopy dir itself (containing config.toml),
         // not its parent: pass dir/.canopy.
         assert!(!super::notifications_enabled_in(&dir.join(".canopy")));
+    }
+
+    #[test]
+    fn a_send_failure_cause_is_reported_once() {
+        let cause = "test-program: NotFound".to_string();
+        assert!(first_time(cause.clone()));
+        assert!(!first_time(cause));
+        assert!(first_time("test-program: PermissionDenied".to_string()));
+    }
+
+    #[cfg(unix)]
+    fn fake_sender_dir(program: &str) -> tempfile::TempDir {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = tempfile::TempDir::new().unwrap();
+        let file = dir.path().join(program);
+        std::fs::write(&file, "#!/bin/sh\n").unwrap();
+        std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o755)).unwrap();
+        dir
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn sender_in_daemon_path_only_counts_as_available() {
+        let program = sender_program(detect_platform());
+        let daemon = fake_sender_dir(program);
+        let doctor = tempfile::TempDir::new().unwrap();
+        let daemon_str = daemon.path().display().to_string();
+        let doctor_str = doctor.path().display().to_string();
+        assert!(sender_available_for(Some(&daemon_str), &doctor_str).is_ok());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn sender_only_in_doctor_path_does_not_count_when_daemon_path_is_known() {
+        let program = sender_program(detect_platform());
+        let doctor = fake_sender_dir(program);
+        let daemon = tempfile::TempDir::new().unwrap();
+        let daemon_str = daemon.path().display().to_string();
+        let doctor_str = doctor.path().display().to_string();
+        let err = sender_available_for(Some(&daemon_str), &doctor_str).unwrap_err();
+        assert!(err.contains(program), "{err}");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn doctor_path_is_used_only_when_daemon_path_is_unknown() {
+        let program = sender_program(detect_platform());
+        let doctor = fake_sender_dir(program);
+        let doctor_str = doctor.path().display().to_string();
+        assert!(sender_available_for(None, &doctor_str).is_ok());
     }
 }

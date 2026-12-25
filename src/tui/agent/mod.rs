@@ -24,6 +24,7 @@ use crate::sessions::{format_accent_rgb, preserve_rows_on_shrink, VT_SCROLLBACK_
 
 use hub_spawn::{spawn_on_hub, spawn_on_hub_terminal, HubSpawnArgs};
 
+pub mod command_rows;
 pub mod input;
 pub mod naming;
 pub mod pty;
@@ -133,6 +134,8 @@ pub struct InteractiveAgent {
     stream_gen: Arc<AtomicU64>,
     /// Exit code from the `exited` frame; `EXIT_UNKNOWN` while running.
     exit_code: Arc<AtomicI32>,
+    /// Hub refusal codes (`SessionEvent::Refused`) not yet shown by the app.
+    pub(crate) refusals: Arc<std::sync::Mutex<Vec<String>>>,
     /// False once the stream drops; the session keeps running in the hub.
     connected: Arc<AtomicBool>,
     /// Protocol mismatch observed while attaching, if any.
@@ -382,6 +385,7 @@ impl InteractiveAgent {
             last_seq: Arc::new(AtomicU64::new(0)),
             stream_gen: Arc::new(AtomicU64::new(0)),
             exit_code: Arc::new(AtomicI32::new(EXIT_UNKNOWN)),
+            refusals: Arc::new(std::sync::Mutex::new(Vec::new())),
             connected: Arc::new(AtomicBool::new(true)),
             proto_error: None,
             scroll_offset: 0,
@@ -538,6 +542,13 @@ impl InteractiveAgent {
         }
     }
 
+    /// Record a hub refusal for the app to show on its next frame.
+    fn push_refusal(refusals: &std::sync::Mutex<Vec<String>>, code: String) {
+        if let Ok(mut pending) = refusals.lock() {
+            pending.push(code);
+        }
+    }
+
     /// Spawn the background stream reader: `out` frames newer than the
     /// last applied go through [`Self::process_pty_chunk`], a lag-resync
     /// snapshot rebuilds the parser, `exited` records the code for
@@ -549,6 +560,7 @@ impl InteractiveAgent {
         let activity_suppressed_until = Arc::clone(&self.activity_suppressed_until);
         let last_seq = Arc::clone(&self.last_seq);
         let exit_code = Arc::clone(&self.exit_code);
+        let refusals = Arc::clone(&self.refusals);
         let connected = Arc::clone(&self.connected);
         let stream_gen = Arc::clone(&self.stream_gen);
         let my_gen = stream_gen.load(Ordering::SeqCst);
@@ -588,6 +600,7 @@ impl InteractiveAgent {
                     SessionEvent::Exited { code } => {
                         exit_code.store(code, Ordering::Relaxed);
                     }
+                    SessionEvent::Refused { code } => Self::push_refusal(&refusals, code),
                     SessionEvent::Closed => {
                         mark_disconnected(&stream_gen, my_gen, &connected);
                         return;

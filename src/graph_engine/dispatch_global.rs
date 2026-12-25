@@ -62,10 +62,6 @@ impl GraphEngine {
                     .unwrap_or_else(|| "opencode".to_string())
             })
             .unwrap_or_else(|| "opencode".to_string());
-        crate::domain::instruction_file::ensure_global_protocol(
-            &cli,
-            &home,
-            crate::domain::instruction_file::canopy_protocol_block(),
-        );
+        crate::domain::instruction_file::ensure_canopy_block(&cli, &home);
     }
 }

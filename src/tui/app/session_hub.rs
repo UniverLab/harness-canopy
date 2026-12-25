@@ -216,7 +216,12 @@ impl App {
             HostFrame::SessionRemoved { id } => self.remove_hub_session(&id),
             HostFrame::SessionRenamed { id, name } => self.rename_hub_session(&id, &name),
             HostFrame::Exited { id, code } => self.note_hub_session_exited(&id, code),
-            HostFrame::Resized { id, cols, rows } => self.note_remote_resized(&id, cols, rows),
+            HostFrame::Resized {
+                id,
+                cols,
+                rows,
+                remote,
+            } => self.note_remote_resized(&id, cols, rows, remote),
             HostFrame::SizeReleased { id } => self.note_remote_size_released(&id),
             HostFrame::ShelfAdded { item } => self.note_shelf_added(*item),
             HostFrame::ShelfRemoved { file_id } => self.note_shelf_removed(&file_id),
@@ -237,25 +242,24 @@ impl App {
         }
     }
 
-    /// A `resized` frame from another device: when it differs from what the
-    /// TUI last set, the device owns the size now — track it and resize only
-    /// the local screen, without answering `resize` back. When it equals the
-    /// TUI's own size it is the echo of a TUI `resize` and is ignored. An
-    /// unknown id is ignored.
-    fn note_remote_resized(&mut self, id: &str, cols: u16, rows: u16) {
-        for agent in self
+    /// A `resized` frame. Only the daemon's `remote` flag marks a size as
+    /// remote-owned; sizes are never compared, so a late echo of the TUI's
+    /// own resize cannot look like a remote device. A local-owned size
+    /// clears a stale remote size and re-asserts the pane size.
+    fn note_remote_resized(&mut self, id: &str, cols: u16, rows: u16, remote: bool) {
+        let Some(agent) = self
             .interactive_agents
             .iter_mut()
             .chain(self.terminal_agents.iter_mut())
-        {
-            if agent.id == id {
-                if (cols, rows) == (agent.last_pty_cols, agent.last_pty_rows) {
-                    return;
-                }
-                agent.remote_size = Some((cols, rows));
-                agent.resize_vt_only(cols, rows);
-                return;
-            }
+            .find(|agent| agent.id == id)
+        else {
+            return;
+        };
+        if remote {
+            agent.remote_size = Some((cols, rows));
+            agent.resize_vt_only(cols, rows);
+        } else if agent.remote_size.take().is_some() {
+            self.resize_interactive_agents();
         }
     }
 
@@ -1065,6 +1069,7 @@ mod tests {
             id: id.clone(),
             cols: 80,
             rows: 24,
+            remote: false,
         });
         let agent = app
             .interactive_agents
@@ -1087,6 +1092,7 @@ mod tests {
             id: id.clone(),
             cols: 60,
             rows: 20,
+            remote: true,
         });
         let agent = app
             .interactive_agents
@@ -1120,6 +1126,7 @@ mod tests {
             id: id.clone(),
             cols: 60,
             rows: 20,
+            remote: true,
         });
         app.last_panel_inner = (80, 24);
 
@@ -1150,6 +1157,7 @@ mod tests {
             id: "no-such-session".to_string(),
             cols: 60,
             rows: 20,
+            remote: true,
         });
         app.handle_hub_frame(HostFrame::SizeReleased {
             id: "no-such-session".to_string(),

@@ -359,7 +359,7 @@ fn try_fetch_v5(client: &reqwest::blocking::Client, base: &str) -> Option<Regist
 use crate::shared::banner;
 
 pub(crate) fn print_banner() {
-    banner::print_banner_with_gradient("Agent Hub — Setup Wizard");
+    banner::print_banner_with_gradient("Canopy — Setup Wizard");
 }
 
 /// State-table key holding the RFC 3339 timestamp of the last *successful*

@@ -278,7 +278,7 @@ fn select_rag_max_file_mb(current: u32) -> Result<u32> {
     CustomType::<u32>::new("Per-file indexing size limit (MB):")
         .with_default(current)
         .with_help_message(&format!(
-            "Files larger than this are skipped during indexing | ceiling: {} MB",
+            "Files larger than this are skipped during indexing; ceiling: {} MB",
             crate::domain::canopy_config::RAG_MAX_FILE_MB_CEILING
         ))
         .with_validator(|mb: &u32| {
@@ -351,7 +351,7 @@ fn select_local_embeddings_model(current: &str) -> Result<String> {
     let selected = Select::new("Embeddings model (local, no API key required):", options)
         .with_starting_cursor(start)
         .with_help_message(
-            "Downloaded once to ~/.canopy/models/ — no internet needed after that | ↑↓: navigate | enter: confirm",
+            "Downloaded once to ~/.canopy/models/ — no internet needed after that; ↑↓: navigate; enter: confirm",
         )
         .prompt()
         .map_err(|e| anyhow::anyhow!("Embeddings model selection cancelled: {}", e))?;
@@ -487,7 +487,7 @@ impl RagState {
     }
 
     /// Advance within RAG; returns `true` when RAG is complete and the wizard
-    /// should move to `Step::McpSummary`.
+    /// should move to `Step::Confirm`.
     pub(in crate::setup_module::wizard) fn advance(&mut self) -> bool {
         self.error = None;
         match self.stage {
@@ -635,7 +635,7 @@ impl RagState {
     }
 
     /// Handle one key press inside `Step::Rag`.
-    /// Returns `Some(true)` to advance to `McpSummary`, `Some(false)` to step
+    /// Returns `Some(true)` to advance to `Confirm`, `Some(false)` to step
     /// back to `Theme`, or `None` to stay inside `Step::Rag`.
     pub(in crate::setup_module::wizard) fn apply_key(
         &mut self,
@@ -723,7 +723,7 @@ impl RagState {
 }
 
 /// Shared pure navigation handler for inline directory browsers (`RagStage::Dirs`
-/// and `McpSummary` filesystem root).
+/// and the final screen's filesystem root).
 pub(in crate::setup_module::wizard) fn apply_dir_browser_nav(
     browser: &mut crate::setup_module::dir_browser::DirBrowserState,
     code: super::state::KeyCode,

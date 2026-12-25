@@ -118,10 +118,7 @@ fn fetch_registry() -> Result<(crate::setup_module::models::RegistryRaw, String)
 }
 
 fn detect_available_platforms(platforms: &[Platform]) -> Vec<&Platform> {
-    platforms
-        .iter()
-        .filter(|platform| setup::is_platform_available(platform))
-        .collect()
+    setup::available_platforms(platforms)
 }
 
 fn print_no_supported_platforms(platforms: &[Platform]) {

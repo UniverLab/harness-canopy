@@ -16,12 +16,20 @@ pub use super::host_frame::{parse_host_frame, HostFrame};
 mod protocol_frames;
 #[path = "protocol_graph.rs"]
 mod protocol_graph;
+#[path = "protocol_notify.rs"]
+mod protocol_notify;
+#[path = "protocol_prompt.rs"]
+mod protocol_prompt;
+#[path = "protocol_push.rs"]
+mod protocol_push;
 #[path = "protocol_put.rs"]
 mod protocol_put;
 #[path = "protocol_release.rs"]
 mod protocol_release;
 #[path = "protocol_schedule.rs"]
 mod protocol_schedule;
+#[path = "protocol_transcribe.rs"]
+mod protocol_transcribe;
 #[path = "protocol_tunnel.rs"]
 mod protocol_tunnel;
 pub use super::protocol_dir::{dir_list_frame, DirEntry};
@@ -32,22 +40,26 @@ pub(crate) use protocol_frames::harnesses_in;
 pub use protocol_frames::{
     attach_frame, detach_frame, error_frame, exited_frame, file_frame, hello_frame,
     http_body_frame, http_err_frame, http_res_frame, input_frame, installed_harnesses, kill_frame,
-    list_frame, ok_frame, out_frame, prompt_frame, push_key_frame, resize_frame, resized_frame,
-    session_added_frame, session_removed_frame, session_renamed_frame, sessions_frame,
-    shelf_added_frame, shelf_delete_frame, shelf_frame, shelf_get_frame, shelf_get_from_frame,
-    shelf_list_frame, shelf_missing_frame, shelf_removed_frame, size_released_frame,
-    snapshot_frame, snapshot_more_frame, spawn_frame, spawn_frame_full, spawned_frame,
-    toast_dismiss_frame, toast_frame, toast_snooze_frame, tunnel_closed_frame, tunnel_list_frame,
-    SpawnFrameArgs,
+    list_frame, ok_frame, out_frame, prompt_frame, push_key_frame, push_prefs_frame,
+    quick_prompt_frame, resize_frame, resized_frame, session_added_frame, session_removed_frame,
+    session_renamed_frame, sessions_frame, shelf_added_frame, shelf_delete_frame, shelf_frame,
+    shelf_get_frame, shelf_get_from_frame, shelf_list_frame, shelf_missing_frame,
+    shelf_removed_frame, size_released_frame, snapshot_frame, snapshot_more_frame, spawn_frame,
+    spawn_frame_full, spawned_frame, toast_dismiss_frame, toast_frame, toast_snooze_frame,
+    tunnel_closed_frame, tunnel_list_frame, SpawnFrameArgs,
 };
 #[cfg(test)]
 pub use protocol_frames::{resumable_list_frame, session_resume_frame, OWNER_FEATURES};
 pub use protocol_graph::GraphControlAction;
+pub use protocol_notify::{notification_frame, notifications_frame, notifications_state_frame};
 #[cfg(test)]
 pub use protocol_put::{
     shelf_put_abort_frame, shelf_put_begin_frame, shelf_put_end_frame, shelf_put_part_frame,
 };
 pub use protocol_put::{shelf_put_ack_frame, shelf_put_ready_frame};
+pub use protocol_transcribe::transcribed_frame;
+#[cfg(test)]
+pub use protocol_transcribe::{transcribe_cancel_frame, transcribe_frame};
 pub use protocol_tunnel::HttpReqArgs;
 
 /// Protocol version the hub speaks.
@@ -140,6 +152,25 @@ pub enum ClientFrame {
         req: String,
         id: String,
         text: String,
+    },
+    /// `quick_prompt{req,id,text}`: one quick prompt, submitted as one
+    /// message only when the session holds no unsent input.
+    QuickPrompt {
+        req: String,
+        id: String,
+        text: String,
+    },
+    /// `quick_prompts{req}`: the names and descriptions of the quick prompts
+    /// (remote bridge only; the local socket answers `bad_request`).
+    QuickPrompts {
+        req: String,
+    },
+    /// `quick_prompt{req,id,name}`: deliver the named quick prompt's body,
+    /// submitted by the host (remote bridge only).
+    QuickPromptNamed {
+        req: String,
+        id: String,
+        name: String,
     },
     /// `prompt{req,id,draft}`: build the text hub-side, then deliver it like
     /// [`ClientFrame::Prompt`].
@@ -237,6 +268,21 @@ pub enum ClientFrame {
     /// `shelf_put_abort{file_id}`: delete the partial upload, no answer.
     ShelfPutAbort {
         file_id: String,
+    },
+    /// `transcribe{req,mime,part,parts,data_b64}`: one base64 chunk of a
+    /// dictation recording, numbered from 0 of `parts`. The host answers
+    /// `transcribed{req,text}` once every part has arrived, or an error.
+    Transcribe {
+        req: String,
+        mime: String,
+        part: u32,
+        parts: u32,
+        data: Vec<u8>,
+    },
+    /// `transcribe_cancel{req}`: drop the parts received and stop the
+    /// transcriber if it runs. No answer.
+    TranscribeCancel {
+        req: String,
     },
     /// `compose{req,draft}`: build the text hub-side and answer `composed`.
     Compose {
@@ -336,6 +382,33 @@ pub enum ClientFrame {
     PushUnsubscribe {
         req: String,
     },
+    /// `push_prefs{req}`: ask for this device's choice per push kind; the
+    /// host answers `push_prefs{req,kinds}`. Works subscribed or not.
+    /// Owner-only on the remote bridge.
+    PushPrefs {
+        req: String,
+    },
+    /// `push_prefs_set{req,kinds}`: set one or more kinds of this device to
+    /// on or off, leaving the others as they were; the host answers the full
+    /// `push_prefs{req,kinds}`. Owner-only on the remote bridge.
+    PushPrefsSet {
+        req: String,
+        kinds: Vec<(String, bool)>,
+    },
+    /// `notifications_list{req,before?}`: one page of the notification
+    /// centre, newest first; `before` is the id of the last item received.
+    /// Owner-only on the remote bridge.
+    NotificationsList {
+        req: String,
+        before: Option<i64>,
+    },
+    /// `notifications_read{req,id}` or `{req,all:true}`: mark one or every
+    /// notification read; the host answers `ok{req}`. Owner-only.
+    NotificationsRead {
+        req: String,
+        id: Option<i64>,
+        all: bool,
+    },
     /// `tunnel_ports{req}`: list the forwarded loopback ports; the host
     /// answers `tunnel_list`. Owner-only on the remote bridge.
     TunnelPorts {
@@ -413,24 +486,11 @@ pub fn parse_client_frame(text: &str) -> Result<ClientFrame, FrameError> {
         None => return Err(bad_request(None, "missing field 't'".to_string())),
     };
     match frame.as_str() {
-        "list" => {
-            let req = req_field(&value, &frame)?;
-            Ok(ClientFrame::List { req })
+        "list" | "attach" | "detach" | "input" => parse_session_frame(&value, &frame),
+        "prompt" => protocol_prompt::parse_prompt_frame(&value, &frame),
+        "quick_prompt" | "quick_prompts" => {
+            protocol_prompt::parse_quick_prompt_frame(&value, &frame)
         }
-        "attach" => {
-            let id = id_field(&value, &frame)?;
-            Ok(ClientFrame::Attach { id })
-        }
-        "detach" => {
-            let id = id_field(&value, &frame)?;
-            Ok(ClientFrame::Detach { id })
-        }
-        "input" => {
-            let id = id_field(&value, &frame)?;
-            let data = data_field(&value, &frame)?;
-            Ok(ClientFrame::Input { id, data })
-        }
-        "prompt" => parse_prompt_frame(&value, &frame),
         "prompt_schedule" | "scheduled_list" | "scheduled_cancel" => {
             protocol_schedule::parse(&value, &frame)
         }
@@ -461,6 +521,7 @@ pub fn parse_client_frame(text: &str) -> Result<ClientFrame, FrameError> {
         "shelf_put_begin" | "shelf_put_part" | "shelf_put_end" | "shelf_put_abort" => {
             protocol_put::parse(&value, &frame)
         }
+        "transcribe" | "transcribe_cancel" => protocol_transcribe::parse(&value, &frame),
         "compose" => {
             let req = req_field(&value, &frame)?;
             let draft = draft_field(&value, &frame)?;
@@ -490,11 +551,35 @@ pub fn parse_client_frame(text: &str) -> Result<ClientFrame, FrameError> {
             parse_host_metrics_frame(&value, &frame)
         }
         "toast_dismiss" | "toast_snooze" => parse_toast_frame(&value, &frame),
-        "push_key" | "push_subscribe" | "push_unsubscribe" => parse_push_frame(&value, &frame),
+        "push_key" | "push_subscribe" | "push_unsubscribe" => {
+            protocol_push::parse_subscription(&value, &frame)
+        }
+        "push_prefs" | "push_prefs_set" => protocol_push::parse(&value, &frame),
+        "notifications_list" | "notifications_read" => protocol_notify::parse(&value, &frame),
         "tunnel_ports" | "tunnel_open" | "tunnel_close" | "http_req" | "http_cancel" => {
             protocol_tunnel::parse_tunnel_frame(&value, &frame)
         }
         _ => Err(bad_request(None, format!("unknown frame '{frame}'"))),
+    }
+}
+
+/// Parse the session-level client frames: `list`, `attach`, `detach`, `input`.
+fn parse_session_frame(value: &Value, frame: &str) -> Result<ClientFrame, FrameError> {
+    match frame {
+        "list" => Ok(ClientFrame::List {
+            req: req_field(value, frame)?,
+        }),
+        "attach" => Ok(ClientFrame::Attach {
+            id: id_field(value, frame)?,
+        }),
+        "detach" => Ok(ClientFrame::Detach {
+            id: id_field(value, frame)?,
+        }),
+        _ => {
+            let id = id_field(value, frame)?;
+            let data = data_field(value, frame)?;
+            Ok(ClientFrame::Input { id, data })
+        }
     }
 }
 
@@ -510,26 +595,6 @@ fn parse_host_metrics_frame(value: &Value, frame: &str) -> Result<ClientFrame, F
         }
         _ => Ok(ClientFrame::HostMetricsUnwatch),
     }
-}
-
-/// Parse a `push_key`, `push_subscribe` or `push_unsubscribe` frame.
-fn parse_push_frame(value: &Value, frame: &str) -> Result<ClientFrame, FrameError> {
-    let req = req_field(value, frame)?;
-    if frame == "push_key" {
-        return Ok(ClientFrame::PushKey { req });
-    }
-    if frame == "push_unsubscribe" {
-        return Ok(ClientFrame::PushUnsubscribe { req });
-    }
-    let endpoint = str_field(value, frame, "endpoint")?;
-    let p256dh = str_field(value, frame, "p256dh")?;
-    let auth = str_field(value, frame, "auth")?;
-    Ok(ClientFrame::PushSubscribe {
-        req,
-        endpoint,
-        p256dh,
-        auth,
-    })
 }
 
 fn parse_toast_frame(value: &Value, frame: &str) -> Result<ClientFrame, FrameError> {
@@ -568,30 +633,6 @@ fn parse_shelf_get_frame(value: &Value, frame: &str) -> Result<ClientFrame, Fram
         file_id,
         from_part,
     })
-}
-
-/// Parse a `prompt` frame: `text` xor `draft`.
-fn parse_prompt_frame(value: &Value, frame: &str) -> Result<ClientFrame, FrameError> {
-    let req = req_field(value, frame)?;
-    let id = id_field(value, frame)?;
-    match (present_field(value, "text"), present_field(value, "draft")) {
-        (true, false) => {
-            let text = str_field(value, frame, "text")?;
-            Ok(ClientFrame::Prompt { req, id, text })
-        }
-        (false, true) => {
-            let draft = draft_field(value, frame)?;
-            Ok(ClientFrame::PromptDraft { req, id, draft })
-        }
-        (true, true) => Err(bad_request(
-            None,
-            format!("{frame}: fields 'text' and 'draft' are mutually exclusive"),
-        )),
-        (false, false) => Err(bad_request(
-            None,
-            format!("{frame}: missing field 'text' or 'draft'"),
-        )),
-    }
 }
 
 /// Parse a `spawn` frame with its agent launch extras.

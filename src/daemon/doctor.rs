@@ -24,6 +24,8 @@ mod retention;
 use retention::*;
 mod stale_names;
 use stale_names::*;
+mod notices;
+use notices::*;
 
 /// Print doctor's "verified" line — the ✓ glyph reserved for a check that
 /// actually exercised the capability it reports on (opened the database,
@@ -88,6 +90,8 @@ async fn run_doctor_inner(verbose: bool) -> Result<()> {
 
     let daemon = resolve_daemon_facts(&canopy_dir, &db_path);
     report_daemon_status(&daemon, &mut issues);
+    report_registry_pending(&canopy_dir, &mut issues);
+    report_notifications(&canopy_dir, &mut issues);
 
     // ── Legacy/new data layout split ────────────────────────────────
     // `usage.toml` and `cache/` migrations defer deleting their legacy
@@ -140,15 +144,30 @@ async fn run_doctor_inner(verbose: bool) -> Result<()> {
     let config = crate::domain::canopy_config::CanopyConfig::load(&canopy_dir);
 
     report_embeddings(&config, &db_path, &canopy_dir, &mut issues);
-    report_rag_size_limit(&config, &mut issues);
-    report_rag_directories(&canopy_dir, &config, &mut issues);
-    report_ragignore(&canopy_dir);
-    report_vector_store(&config, &mut issues).await;
-    report_rag_queue(&db_path, &canopy_dir);
-    report_rag_store_health(&db_path, &canopy_dir, &config, &mut issues);
+    // FR1: with RAG off, the only RAG line is the neutral "RAG is off" above.
+    if !config.embeddings_model.is_empty() {
+        report_rag_section(&config, &db_path, &canopy_dir, &mut issues).await;
+        report_ragignore(&canopy_dir);
+        report_rag_queue(&db_path, &canopy_dir);
+    }
     print_doctor_suggestions(&issues);
 
     Ok(())
+}
+
+/// The RAG checks that only mean something once an embeddings model is
+/// configured: size limit, personal directories, vector store, store health.
+/// Skipped entirely when RAG is off (FR1), so no folder or store is judged.
+async fn report_rag_section(
+    config: &crate::domain::canopy_config::CanopyConfig,
+    db_path: &PathBuf,
+    canopy_dir: &Path,
+    issues: &mut Vec<String>,
+) {
+    report_rag_size_limit(config, issues);
+    report_rag_directories(canopy_dir, config, issues);
+    report_vector_store(config, issues).await;
+    report_rag_store_health(db_path, canopy_dir, config, issues);
 }
 
 /// Doctor's data-directory stat. Capability: `exists()` is a live stat, not
@@ -278,22 +297,13 @@ fn report_health_routine(health_status: &DbHealthStatus, issues: &mut Vec<String
     match health_status.last_run_at {
         None => {
             if health_status.deferred_count > 0 {
-                let first = format_ts(health_status.first_deferred_at);
-                let last = format_ts(health_status.last_skip_at);
-                let busy = health_status
-                    .last_skip_reason
-                    .as_deref()
-                    .unwrap_or("unknown");
-                println!(
-                    " \x1b[33m⚠\x1b[0m Daily health routine: never completed — deferred {} times \
-                     since {}, last {} (busy: {}); it runs anyway after 72h of deferral",
-                    health_status.deferred_count, first, last, busy
-                );
-                issues.push(format!(
-                    "Daily database health routine has never completed — deferred {} times since \
-                     {} (busy: {}); run 'canopy daemon health-check' to run it now.",
-                    health_status.deferred_count, first, busy
-                ));
+                // FR6: past 48h of deferral, the age, the reason and the count;
+                // below that, the plain line with no count.
+                if !report_never_completed_stale(health_status, now, issues) {
+                    println!(
+                        " \x1b[33m⚠\x1b[0m Daily health routine: never completed — deferred while the daemon was busy; it runs anyway after 72h of deferral"
+                    );
+                }
             } else {
                 println!(" \x1b[33m⚠\x1b[0m Daily health routine: never run");
             }
@@ -343,12 +353,7 @@ fn report_completed_health_routine(
     if let Some(age) = backup_age(health_status, now) {
         println!("     backup: {age}");
     }
-    if health_status.deferred_count > 0 {
-        println!(
-            "     deferred {} times since the last run",
-            health_status.deferred_count
-        );
-    }
+    report_stale_routine(health_status, now, issues);
 }
 
 /// "path (age: 2h)" for the routine's recorded backup, when that file still
@@ -363,11 +368,6 @@ fn backup_age(health_status: &DbHealthStatus, now: chrono::DateTime<Utc>) -> Opt
         .unwrap_or_default();
     let age = crate::daemon::handler_formatting::format_duration_short(age);
     Some(format!("{} (age: {})", path.display(), age))
-}
-
-fn format_ts(ts: Option<chrono::DateTime<Utc>>) -> String {
-    ts.map(|t| t.to_rfc3339())
-        .unwrap_or_else(|| "unknown".to_string())
 }
 
 /// Doctor's config.toml section: presence, harness list, legacy fallback.
@@ -385,7 +385,11 @@ fn report_configuration(
         if entries.is_empty() && config.clis.is_empty() {
             println!(" Harnesses: (none configured)");
         } else {
-            println!(" {}", installed_summary(entries));
+            println!(" Harnesses:");
+            let unreachable = harnesses::daemon_unreachable_names(&config.clis);
+            for row in installed_rows(entries, &unreachable) {
+                println!("   {row}");
+            }
         }
         report_tui_perf_log(config);
         report_settings_problems(canopy_dir);

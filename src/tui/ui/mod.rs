@@ -203,6 +203,10 @@ fn draw_modal_dialogs(frame: &mut Frame, app: &mut App, theme: &Theme) {
         dialogs::draw_graph_approval_dialog(frame, app, theme);
     }
 
+    if app.workspace_approval_dialog.is_some() {
+        dialogs::draw_workspace_approval_dialog(frame, app, theme);
+    }
+
     if app.graph_action_message.is_some() {
         dialogs::draw_graph_action_message(frame, app, theme);
     }
@@ -414,6 +418,7 @@ fn draw_top_overlays(frame: &mut Frame, app: &mut App, theme: &Theme) {
     }
     draw_shelf_toast(frame, app, theme);
     crate::tui::toast::draw_toasts(frame, app, theme);
+    crate::tui::announcement_panel::draw(frame, app, theme);
 
     // Atmosphere particles — absolute top layer, drawn last over everything.
     // CM52: `tui.atmosphere = false` skips both the scene tick and the draw.

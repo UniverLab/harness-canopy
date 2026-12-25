@@ -266,7 +266,7 @@ fn other_clients_keep_their_cursor_position() {
 #[test]
 fn split_warp_areas_reserves_one_row_for_empty_input() {
     let area = Rect::new(0, 0, 80, 20);
-    let (pty_area, input_area) = split_warp_areas(area, "");
+    let (pty_area, input_area) = split_warp_areas(area, "", "");
     assert_eq!(input_area.height, 1);
     assert_eq!(pty_area.height, 19);
 }
@@ -274,38 +274,38 @@ fn split_warp_areas_reserves_one_row_for_empty_input() {
 #[test]
 fn split_warp_areas_places_input_directly_below_output() {
     let area = Rect::new(0, 0, 80, 20);
-    let (pty_area, input_area) = split_warp_areas(area, "hello");
+    let (pty_area, input_area) = split_warp_areas(area, "hello", "");
     assert_eq!(input_area.y, pty_area.y + pty_area.height);
 }
 
 #[test]
 fn warp_input_height_short_text_stays_at_base() {
-    assert_eq!(warp::input_height("hello", 40), 1);
+    assert_eq!(warp::box_height("hello", 40, ""), 1);
 }
 
 #[test]
 fn warp_input_height_hundred_chars_at_forty_cols_is_three_rows() {
     let text = "a".repeat(100);
-    assert_eq!(warp::input_height(&text, 40), 3);
+    assert_eq!(warp::box_height(&text, 40, ""), 3);
 }
 
 #[test]
 fn warp_input_height_long_text_grows() {
     let text = "a".repeat(200);
-    assert_eq!(warp::input_height(&text, 40), 5);
+    assert_eq!(warp::box_height(&text, 40, ""), 6);
 }
 
 #[test]
 fn warp_input_height_explicit_newlines_grow_and_cap_at_max() {
     let text = "a\nb\nc\nd\ne\nf\ng"; // 7 lines
-    assert_eq!(warp::input_height(text, 40), 7);
+    assert_eq!(warp::box_height(text, 40, ""), 7);
     let text = "a\nb\nc\nd\ne\nf\ng\nh\ni"; // 9 lines
-    assert_eq!(warp::input_height(text, 40), 8);
+    assert_eq!(warp::box_height(text, 40, ""), 8);
 }
 
 #[test]
 fn warp_input_height_empty_is_base() {
-    assert_eq!(warp::input_height("", 40), 1);
+    assert_eq!(warp::box_height("", 40, ""), 1);
 }
 
 #[test]
@@ -333,7 +333,7 @@ fn warp_input_box_renders_single_line_with_default_background() {
     app.terminal_agents.push(agent);
     crate::test_support::hold(data_dir);
     let area = Rect::new(0, 0, 80, 5);
-    let (pty_area, input_area) = split_warp_areas(area, "");
+    let (pty_area, input_area) = split_warp_areas(area, "", "");
     assert_eq!(input_area.height, 1);
     assert_eq!(input_area.y, pty_area.y + pty_area.height);
     let backend = TestBackend::new(area.width, area.height);
@@ -359,6 +359,140 @@ fn warp_input_box_renders_single_line_with_default_background() {
         }
     }
     app.terminal_agents[0].kill();
+}
+
+/// Draws the warp box for `text` at `box_width` x `box_height` (cwd `/tmp`,
+/// so the prompt is `/tmp ❯ ` and 7 columns wide) and returns the buffer.
+fn drawn_warp_box(text: &str, box_width: u16, box_height: u16) -> ratatui::buffer::Buffer {
+    let path = crate::test_support::temp_db_path();
+    let db = Arc::new(crate::db::Database::new(&path).unwrap());
+    let data_dir = tempfile::tempdir().unwrap();
+    let mut app = App::new(
+        db,
+        data_dir.path(),
+        &crate::domain::canopy_config::CanopyConfig::default(),
+    )
+    .unwrap();
+    let mut agent = crate::tui::agent::InteractiveAgent::spawn_terminal(
+        "cat",
+        "/tmp",
+        80,
+        24,
+        Some("t"),
+        &[],
+        Color::White,
+    )
+    .expect("spawn");
+    agent.warp_mode = true;
+    *agent.input_buffer.lock().unwrap() = text.to_string();
+    agent.warp_cursor = text.len();
+    app.terminal_agents.push(agent);
+    crate::test_support::hold(data_dir);
+    let area = Rect::new(0, 0, box_width, box_height);
+    let mut terminal = Terminal::new(TestBackend::new(box_width, box_height)).unwrap();
+    terminal
+        .draw(|frame| {
+            // A frame that is not the terminal default, so a box that does
+            // not repaint its background shows up in the buffer.
+            frame
+                .buffer_mut()
+                .set_style(area, Style::default().bg(Color::Rgb(1, 2, 3)));
+            draw_warp_input_box(frame, area, &app, 0);
+        })
+        .unwrap();
+    let buffer = terminal.backend().buffer().clone();
+    app.terminal_agents[0].kill();
+    buffer
+}
+
+/// The text of one buffer row, trailing blanks removed. A wide symbol
+/// covers two cells; the second one is skipped.
+fn rendered_row(buffer: &ratatui::buffer::Buffer, y: u16) -> String {
+    let width = buffer.area.width;
+    let mut text = String::new();
+    let mut x = 0;
+    while x < width {
+        let symbol = buffer[(x, y)].symbol();
+        text.push_str(symbol);
+        x += unicode_width::UnicodeWidthStr::width(symbol).max(1) as u16;
+    }
+    text.trim_end().to_string()
+}
+
+#[test]
+fn drawn_box_one_before_the_edge_stays_on_one_row() {
+    // Box 20 wide, prompt 7 columns, so 13 columns for the command.
+    let buffer = drawn_warp_box(&"a".repeat(12), 20, 3);
+    assert_eq!(
+        rendered_row(&buffer, 0),
+        format!("/tmp ❯ {}", "a".repeat(12))
+    );
+    assert_eq!(rendered_row(&buffer, 1), "");
+}
+
+#[test]
+fn drawn_box_at_the_edge_keeps_first_row_and_prompt() {
+    let buffer = drawn_warp_box(&"a".repeat(13), 20, 3);
+    assert_eq!(
+        rendered_row(&buffer, 0),
+        format!("/tmp ❯ {}", "a".repeat(13))
+    );
+    assert_eq!(rendered_row(&buffer, 1), "");
+}
+
+#[test]
+fn drawn_box_one_past_the_edge_opens_a_second_row_under_the_text() {
+    let buffer = drawn_warp_box(&"a".repeat(14), 20, 3);
+    assert_eq!(
+        rendered_row(&buffer, 0),
+        format!("/tmp ❯ {}", "a".repeat(13))
+    );
+    assert_eq!(rendered_row(&buffer, 1), "       a");
+}
+
+#[test]
+fn drawn_box_with_three_rows_indents_every_continuation_row() {
+    let buffer = drawn_warp_box(&"b".repeat(39), 20, 4);
+    assert_eq!(
+        rendered_row(&buffer, 0),
+        format!("/tmp ❯ {}", "b".repeat(13))
+    );
+    assert_eq!(
+        rendered_row(&buffer, 1),
+        format!("       {}", "b".repeat(13))
+    );
+    assert_eq!(
+        rendered_row(&buffer, 2),
+        format!("       {}", "b".repeat(13))
+    );
+}
+
+#[test]
+fn drawn_box_wide_character_moves_whole_to_the_next_row() {
+    // 7 wide characters are 14 columns; one column is left after 6 of them.
+    let buffer = drawn_warp_box(&"中".repeat(7), 20, 3);
+    assert_eq!(
+        rendered_row(&buffer, 0),
+        format!("/tmp ❯ {}", "中".repeat(6))
+    );
+    assert_eq!(rendered_row(&buffer, 1), "       中");
+}
+
+#[test]
+fn drawn_box_emoji_at_the_edge_moves_whole_to_the_next_row() {
+    let buffer = drawn_warp_box(&format!("{}👍", "a".repeat(12)), 20, 3);
+    assert_eq!(
+        rendered_row(&buffer, 0),
+        format!("/tmp ❯ {}", "a".repeat(12))
+    );
+    assert_eq!(rendered_row(&buffer, 1), "       👍");
+}
+
+#[test]
+fn drawn_box_takes_the_terminal_background_not_the_frame_colour() {
+    let buffer = drawn_warp_box("ab", 20, 2);
+    assert_eq!(buffer[(0, 0)].bg, Color::Reset);
+    assert_eq!(buffer[(19, 1)].bg, Color::Reset);
 }
 
 #[test]

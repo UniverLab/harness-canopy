@@ -141,7 +141,8 @@ pub(crate) fn build_get_tools_response(scope: &str) -> serde_json::Value {
             "protocol": [
                 "1. Call session with action list to see every live session before addressing one.",
                 "2. Use scheduled_prompts to wake another session (or your future self) instead of polling.",
-                "3. Persist shared findings with intelligence_upsert so other agents find them via intelligence_search."
+                "3. Persist shared findings with intelligence_upsert so other agents find them via intelligence_search.",
+                "4. Write only the message body in a scheduled prompt; never add a sender or 'from' line: the engine adds the header."
             ],
         }),
         _ => unreachable!(),

@@ -14,8 +14,18 @@ async fn node_at_last_iteration_survives_pause_and_continue() {
         None,
     )
     .unwrap();
-    // Four genuine prior attempts: the node's next attempt is iteration 5,
-    // the last one `graphs.max_iterations_per_node` allows.
+    // Four genuine prior attempts, each failed with a retry edge back into
+    // the node: the node's next attempt is iteration 5, the last one
+    // `graphs.max_iterations_per_node` allows.
+    db.insert_graph_edge(&GraphEdge {
+        id: "cb31-retry".to_string(),
+        spec_id: Some(spec_id.clone()),
+        graph_id: None,
+        from_node: "cb31-node".to_string(),
+        to_node: "cb31-node".to_string(),
+        condition: GraphEdgeCondition::Fail,
+    })
+    .unwrap();
     for i in 1..=4 {
         db.insert_graph_run(&GraphNodeRun {
             id: format!("cb31-seed-{i}"),

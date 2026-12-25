@@ -19,7 +19,6 @@ pub(super) struct HttpCore {
     pub(super) watcher_engine: Arc<WatcherEngine>,
     pub(super) ingestion: Arc<IngestionManager>,
     pub(super) dynamic_skills: Arc<crate::dynamic_skills::SkillStore>,
-    pub(super) canopy_config: crate::domain::canopy_config::CanopyConfig,
 }
 
 pub(super) fn build_http_core(db: &Arc<Database>, data_dir: &std::path::Path) -> HttpCore {
@@ -72,7 +71,6 @@ pub(super) fn build_http_core(db: &Arc<Database>, data_dir: &std::path::Path) ->
         watcher_engine,
         ingestion,
         dynamic_skills,
-        canopy_config,
     }
 }
 

@@ -681,7 +681,7 @@ async fn reupdate_after_drain_opens_new_set_without_resending_old() {
 }
 
 /// The drain send carries the reviewed specs' graph id, so a merged delivery
-/// can name it in the `from: spec review (graph ...)` origin line.
+/// can name it in the `spec review` header of a merged delivery.
 #[tokio::test]
 async fn drain_send_carries_the_specs_graph_id() {
     let (_dir, db) = test_db();

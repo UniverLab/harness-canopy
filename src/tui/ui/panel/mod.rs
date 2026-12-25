@@ -23,6 +23,7 @@ mod playground;
 use playground::*;
 mod activity_sections;
 mod crews;
+mod graph_bar;
 pub(crate) mod graph_cards;
 mod subagent_cards;
 
@@ -161,9 +162,10 @@ fn pane_selection(app: &App, is_terminal: bool, idx: usize) -> Option<vt100::Pan
 
 /// Splits the terminal-warp panel into the PTY output area and the input
 /// box directly below it, with no gap. `input_text` is the current buffer
-/// contents (used to size the input box for wrapped/multiline content).
-fn split_warp_areas(area: Rect, input_text: &str) -> (Rect, Rect) {
-    let input_height = warp::input_height(input_text, area.width);
+/// contents (used to size the input box for wrapped/multiline content); `cwd`
+/// is the working directory the prompt shows.
+fn split_warp_areas(area: Rect, input_text: &str, cwd: &str) -> (Rect, Rect) {
+    let input_height = warp::box_height(input_text, area.width, cwd);
     let chunks =
         Layout::vertical([Constraint::Min(0), Constraint::Length(input_height)]).split(area);
     (chunks[0], chunks[1])

@@ -396,10 +396,10 @@ pub static REGISTRY: &[SettingDef] = &[
     SettingDef {
         key: "announcements_enabled",
         kind: Kind::Bool,
-        default: DefaultValue::Literal("false"),
+        default: DefaultValue::Literal("true"),
         group: Group::Notifications,
-        description: "Show upgrade and tip announcements (hourly HTTPS read of https://announcements.univerlab.org). Asked at setup; see docs/network-and-privacy.md. Turn off with `canopy config set announcements_enabled false`.",
-        apply: Apply::NextRun,
+        description: "Show upgrade and tip announcements (hourly HTTPS read of https://announcements.univerlab.org), on by default; see docs/network-and-privacy.md. Turn off with `canopy config set announcements_enabled false`.",
+        apply: Apply::Hot,
         wizard: false,
     },
     SettingDef {
@@ -709,60 +709,6 @@ pub static REGISTRY: &[SettingDef] = &[
         wizard: false,
     },
     SettingDef {
-        key: "remote.enabled",
-        kind: Kind::Bool,
-        default: DefaultValue::Literal("false"),
-        group: Group::General,
-        description: "Whether this host accepts owner-only remote control via the relay.",
-        apply: Apply::Hot,
-        wizard: false,
-    },
-    SettingDef {
-        key: "remote.relay_url",
-        kind: Kind::String,
-        default: DefaultValue::Literal("\"https://remote.univerlab.org\""),
-        group: Group::General,
-        description: "Relay URL for owner-only remote control.",
-        apply: Apply::NextRun,
-        wizard: false,
-    },
-    SettingDef {
-        key: "remote.github_client_id",
-        kind: Kind::String,
-        default: DefaultValue::Literal("\"Ov23liVCfE58kUb3ssDy\""),
-        group: Group::General,
-        description: "Public Client ID of UniverLab's \"Canopy Remote\" OAuth App (device flow, identity only).",
-        apply: Apply::NextRun,
-        wizard: false,
-    },
-    SettingDef {
-        key: "remote.host_label",
-        kind: Kind::String,
-        default: DefaultValue::Literal("\"\""),
-        description: "Label shown for this host; empty means the hostname.",
-        group: Group::General,
-        apply: Apply::NextRun,
-        wizard: false,
-    },
-    SettingDef {
-        key: "remote.shelf_max_file_mb",
-        kind: Kind::Int { min: 1, max: 1024 },
-        default: DefaultValue::Literal("20"),
-        description: "Largest file a remote upload may send onto a session shelf, in MiB.",
-        group: Group::General,
-        apply: Apply::NextRun,
-        wizard: false,
-    },
-    SettingDef {
-        key: "remote.stun_fallback",
-        kind: Kind::String,
-        default: DefaultValue::Literal("\"\""),
-        description: "STUN fallback server used when the relay returns no ICE servers (replaces the previous hard-coded default stun:stun.l.google.com:19302). Empty means no fallback. See docs/network-and-privacy.md.",
-        group: Group::General,
-        apply: Apply::Hot,
-        wizard: false,
-    },
-    SettingDef {
         key: "daemon.cpu_quota_percent",
         kind: Kind::Int { min: 0, max: 25600 },
         default: DefaultValue::Computed(crate::domain::daemon_config::default_quota_percent),
@@ -798,7 +744,10 @@ mod tests {
 
     #[test]
     fn registry_has_one_entry_per_setting_and_they_are_unique() {
-        assert_eq!(REGISTRY.len(), 82);
+        assert_eq!(
+            REGISTRY.len() + super::super::registry_remote::REMOTE_REGISTRY.len(),
+            85
+        );
         for def in REGISTRY {
             assert_eq!(find(def.key).map(|d| d.key), Some(def.key));
         }

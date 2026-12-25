@@ -8,10 +8,14 @@ use super::utils::{is_process_running, relative_time, tail_lines};
 
 impl App {
     pub(super) fn refresh_daemon_status(&mut self) {
-        let pid_path = self.data_dir.join("daemon.pid");
-        self.daemon_pid = std::fs::read_to_string(&pid_path)
-            .ok()
-            .and_then(|s| s.trim().parse().ok());
+        // Worker mode: the snapshot worker reads `daemon.pid` off this thread
+        // and `apply_snapshot` copies it in.
+        if self.snapshot_worker.is_none() {
+            let pid_path = self.data_dir.join("daemon.pid");
+            self.daemon_pid = std::fs::read_to_string(&pid_path)
+                .ok()
+                .and_then(|s| s.trim().parse().ok());
+        }
         let daemon_running_by_pid = self.daemon_pid.map(is_process_running).unwrap_or(false);
         if self.snapshot_worker.is_none() {
             self.daemon_version = self
@@ -180,12 +184,7 @@ impl App {
             }
             _ => {
                 let id = agent.id(self).to_string();
-                let log_path = self.data_dir.join("logs").join(format!("{id}.log"));
-
-                let mut content = match std::fs::read_to_string(&log_path) {
-                    Ok(c) => tail_lines(&c, 200),
-                    Err(_) => String::new(),
-                };
+                let mut content = self.agent_log_tail(&id);
 
                 if let Some(run) = self.active_runs.get(&id) {
                     let header = format!(
@@ -208,11 +207,28 @@ impl App {
         }
     }
 
+    /// The last 200 lines of `id`'s log file. Without a snapshot worker the
+    /// file is read here; in worker mode the worker already read it and the
+    /// snapshot carries it, so this thread does no file I/O.
+    fn agent_log_tail(&self, id: &str) -> String {
+        if self.snapshot_worker.is_some() {
+            return match &self.snapshot_log_tail {
+                Some((tail_id, tail)) if tail_id == id => tail.clone(),
+                _ => String::new(),
+            };
+        }
+        let log_path = self.data_dir.join("logs").join(format!("{id}.log"));
+        match std::fs::read_to_string(&log_path) {
+            Ok(c) => tail_lines(&c, 200),
+            Err(_) => String::new(),
+        }
+    }
+
     /// The log pane draws whenever the sidebar is visible and no modal owns
     /// the frame. Mirrors the draw path (`draw_log_panel` is reached for
     /// every body frame); conservative on modals — copying while one is open
     /// costs nothing visible but keeps `log_content` fresh underneath.
-    fn log_panel_visible(&self) -> bool {
+    pub(super) fn log_panel_visible(&self) -> bool {
         self.sidebar_visible
     }
 

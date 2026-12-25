@@ -10,7 +10,11 @@ pub(crate) fn hold_sleep() -> Duration {
 }
 
 /// How long a send stays held before the user gets one desktop notification.
-const HELD_NOTIFY_AFTER: Duration = Duration::from_secs(60);
+pub(crate) const HELD_NOTIFY_AFTER: Duration = Duration::from_secs(60);
+
+/// How long a first prompt held by a startup question on screen waits before
+/// the user gets its one notification: the question will not clear by itself.
+pub(crate) const HELD_QUESTION_NOTIFY_AFTER: Duration = Duration::from_secs(15);
 
 /// Per-session merge windows: for each target session, when its window
 /// closes. Seeded fresh every delivery pass from that session's earliest due
@@ -104,12 +108,9 @@ impl HeldTracker {
         self.since.retain(|id, _| due_ids.contains(id));
     }
 
-    /// True once when `id` has been held past the notify threshold.
-    pub(crate) fn held_overdue(&mut self, id: &str) -> bool {
-        self.held_overdue_after(id, HELD_NOTIFY_AFTER)
-    }
-
-    fn held_overdue_after(&mut self, id: &str, after: Duration) -> bool {
+    /// True once when `id` has been held at least `after`. The notified flag
+    /// is shared by every threshold, so one send gives one notification.
+    pub(crate) fn held_overdue_after(&mut self, id: &str, after: Duration) -> bool {
         match self.since.get_mut(id) {
             Some((since, notified)) if !*notified && since.elapsed() >= after => {
                 *notified = true;
@@ -134,6 +135,17 @@ mod tests {
         assert!(!tracker.held_overdue_after("ss-1", Duration::ZERO));
     }
 
+    #[test]
+    fn question_threshold_fires_once_then_the_ordinary_one_is_silent() {
+        let mut tracker = HeldTracker::new();
+        tracker.record_held("fp-1");
+        assert!(tracker.held_overdue_after("fp-1", Duration::ZERO));
+        assert!(
+            !tracker.held_overdue_after("fp-1", HELD_NOTIFY_AFTER),
+            "the question notice already used the one notification"
+        );
+        assert!(!tracker.held_overdue_after("fp-1", Duration::ZERO));
+    }
     #[test]
     fn unknown_send_is_never_overdue() {
         let mut tracker = HeldTracker::new();

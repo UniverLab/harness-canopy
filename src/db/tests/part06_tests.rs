@@ -453,14 +453,14 @@ fn cb43_rfc3339_usage_rows_with_unparseable_started_at_are_dropped() {
 /// drift from what `init()` actually executes.
 #[test]
 fn base_schema_batch_indexes_reference_only_columns_in_same_batch() {
-    let source = include_str!("../mod.rs");
+    let source = include_str!("../schema_base.rs");
     let batch_start = source.find("\"CREATE TABLE IF NOT EXISTS agents (").expect(
-        "base schema batch start marker not found in mod.rs — did the batch move or get reordered?",
+        "base schema batch start marker not found in schema_base.rs — did the batch move or get reordered?",
     );
     let close_marker = "\n            );\",";
     let close_rel = source[batch_start..]
         .find(close_marker)
-        .expect("base schema batch end marker not found in mod.rs — did the batch move?");
+        .expect("base schema batch end marker not found in schema_base.rs — did the batch move?");
     let sql_close_offset = close_marker.find(");").unwrap() + 2;
     let batch_end = batch_start + close_rel + sql_close_offset;
     let batch = &source[batch_start..batch_end];

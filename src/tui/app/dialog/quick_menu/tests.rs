@@ -28,7 +28,7 @@ fn write_quick_files(data_dir: &std::path::Path, names: &[&str]) {
     }
 }
 
-fn attach_cat_session(app: &mut App) {
+fn attach_cat_session(app: &mut App) -> tokio::sync::mpsc::UnboundedReceiver<String> {
     let workdir = app.current_workdir().to_string_lossy().to_string();
     let agent = crate::tui::agent::InteractiveAgent::spawn_terminal(
         "cat",
@@ -44,6 +44,19 @@ fn attach_cat_session(app: &mut App) {
     app.agents.push(AgentEntry::Interactive(0));
     app.selected = 0;
     app.interactive_agents[0].test_sink = Some(Arc::new(Mutex::new(Vec::new())));
+    let (tx, rx) = tokio::sync::mpsc::unbounded_channel();
+    app.interactive_agents[0].stream =
+        crate::sessions::client::SessionSend::detached("session-under-test", tx);
+    rx
+}
+
+/// Texts of the `quick_prompt` frames the harness stream was sent so far.
+fn quick_texts(rx: &mut tokio::sync::mpsc::UnboundedReceiver<String>) -> Vec<String> {
+    std::iter::from_fn(|| rx.try_recv().ok())
+        .map(|frame| serde_json::from_str::<serde_json::Value>(&frame).unwrap())
+        .filter(|frame| frame["t"] == "quick_prompt")
+        .map(|frame| frame["text"].as_str().unwrap().to_string())
+        .collect()
 }
 
 fn render_menu_text(app: &mut App, width: u16, height: u16) -> String {
@@ -187,7 +200,7 @@ fn narrow_viewport_hides_tiles_without_panic() {
 fn clicking_overflow_and_letter_tiles_dispatches_actions() {
     use ratatui::crossterm::event::KeyModifiers;
     let (mut app, _data) = test_app();
-    attach_cat_session(&mut app);
+    let mut rx = attach_cat_session(&mut app);
     let outer = Rect::new(0, 0, 20, 5);
     draw_tiles(&mut app, outer, 40, 10);
     let overflow = *app.quick_tab_click_map.last().unwrap();
@@ -212,9 +225,8 @@ fn clicking_overflow_and_letter_tiles_dispatches_actions() {
         &mut app,
         &click_at(second.x0, second.row)
     ));
-    let sink = sink_bytes(&app);
-    assert_eq!(sink, quick_prompts::SCHEDULE_BODY.as_bytes());
-    assert!(!sink.contains(&b'\r'));
+    assert_eq!(quick_texts(&mut rx), vec![quick_prompts::SCHEDULE_BODY]);
+    assert!(sink_bytes(&app).is_empty());
 }
 
 #[test]
@@ -265,6 +277,34 @@ fn tiles_skip_when_right_panel_abuts_outer_area() {
 
 fn press(app: &mut App, code: KeyCode, modifiers: KeyModifiers) {
     handle_quick_menu_key(app, code, modifiers).unwrap();
+}
+
+fn attach_cat_terminal(app: &mut App) {
+    let workdir = app.current_workdir().to_string_lossy().to_string();
+    let agent = crate::tui::agent::InteractiveAgent::spawn_terminal(
+        "cat",
+        &workdir,
+        80,
+        24,
+        Some("terminal-under-test"),
+        &[],
+        ratatui::style::Color::Reset,
+    )
+    .expect("spawn cat as a plain terminal");
+    app.terminal_agents.push(agent);
+    app.agents.push(AgentEntry::Terminal(0));
+    app.selected = 0;
+    app.terminal_agents[0].test_sink = Some(Arc::new(Mutex::new(Vec::new())));
+}
+
+fn terminal_sink_bytes(app: &App) -> Vec<u8> {
+    app.terminal_agents[0]
+        .test_sink
+        .as_ref()
+        .unwrap()
+        .lock()
+        .unwrap()
+        .clone()
 }
 
 fn sink_bytes(app: &App) -> Vec<u8> {
@@ -349,9 +389,9 @@ fn letter_falls_through_taken_letters_and_reserved_y_n() {
 }
 
 #[test]
-fn pressing_c_inserts_context_without_submit() {
+fn pressing_c_sends_context_as_one_quick_prompt() {
     let (mut app, _data) = test_app();
-    attach_cat_session(&mut app);
+    let mut rx = attach_cat_session(&mut app);
     app.open_quick_menu();
     let body = app.quick_menu.as_ref().unwrap().items[0]
         .body()
@@ -359,17 +399,14 @@ fn pressing_c_inserts_context_without_submit() {
         .to_string();
     press(&mut app, KeyCode::Char('c'), KeyModifiers::empty());
     assert!(app.quick_menu.is_none());
-    assert_eq!(sink_bytes(&app), body.as_bytes());
-    assert!(
-        !sink_bytes(&app).contains(&b'\r'),
-        "choosing a prompt must never submit"
-    );
+    assert_eq!(quick_texts(&mut rx), vec![body]);
+    assert!(sink_bytes(&app).is_empty(), "harness input is not typed");
 }
 
 #[test]
-fn pressing_s_inserts_schedule() {
+fn pressing_s_sends_schedule_as_one_quick_prompt() {
     let (mut app, _data) = test_app();
-    attach_cat_session(&mut app);
+    let mut rx = attach_cat_session(&mut app);
     app.open_quick_menu();
     let body = app.quick_menu.as_ref().unwrap().items[1]
         .body()
@@ -378,8 +415,7 @@ fn pressing_s_inserts_schedule() {
     assert_eq!(app.quick_menu.as_ref().unwrap().items[1].name(), "schedule");
     press(&mut app, KeyCode::Char('S'), KeyModifiers::SHIFT);
     assert!(app.quick_menu.is_none());
-    assert_eq!(sink_bytes(&app), body.as_bytes());
-    assert!(!sink_bytes(&app).contains(&b'\r'));
+    assert_eq!(quick_texts(&mut rx), vec![body]);
 }
 
 #[test]
@@ -425,7 +461,7 @@ fn arrows_wrap_and_enter_confirms() {
 fn extra_items_are_reached_with_arrows_and_enter() {
     let (mut app, data_dir) = test_app();
     write_quick_files(data_dir.path(), &["zeta", "alpha", "m1", "m2", "m3"]);
-    attach_cat_session(&mut app);
+    let mut rx = attach_cat_session(&mut app);
     app.open_quick_menu();
     let items = app.quick_menu.as_ref().unwrap().items.clone();
     // 7 builtins + 5 user files, extras sorted after builtins.
@@ -440,12 +476,7 @@ fn extra_items_are_reached_with_arrows_and_enter() {
     assert_eq!(app.quick_menu.as_ref().unwrap().selected, 8);
     press(&mut app, KeyCode::Enter, KeyModifiers::empty());
     assert!(app.quick_menu.is_none());
-    let body = items[8].body().unwrap().as_bytes().to_vec();
-    assert_eq!(sink_bytes(&app), body);
-    assert!(
-        !sink_bytes(&app).contains(&b'\r'),
-        "choosing a prompt must never submit: {body:?}"
-    );
+    assert_eq!(quick_texts(&mut rx), vec![items[8].body().unwrap()]);
 }
 
 #[test]
@@ -491,9 +522,9 @@ fn menu_lists_names_letters_and_previews() {
 }
 
 #[test]
-fn choosing_a_prompt_writes_its_text_without_submit() {
+fn choosing_a_prompt_sends_its_text_as_one_message() {
     let (mut app, _data) = test_app();
-    attach_cat_session(&mut app);
+    let mut rx = attach_cat_session(&mut app);
     app.open_quick_menu();
     let body = app.quick_menu.as_ref().unwrap().items[1]
         .body()
@@ -502,12 +533,39 @@ fn choosing_a_prompt_writes_its_text_without_submit() {
     assert!(!body.is_empty());
     app.choose_quick_item(1);
 
-    assert_eq!(sink_bytes(&app), body.as_bytes());
-    assert!(
-        !sink_bytes(&app).contains(&b'\r'),
-        "choosing a prompt must never submit: {body:?}"
-    );
+    assert_eq!(quick_texts(&mut rx), vec![body]);
     assert!(app.quick_menu.is_none());
+}
+
+#[test]
+fn choosing_a_prompt_in_a_terminal_inserts_without_submit() {
+    let (mut app, _data) = test_app();
+    attach_cat_terminal(&mut app);
+    app.open_quick_menu();
+    let body = app.quick_menu.as_ref().unwrap().items[1]
+        .body()
+        .unwrap()
+        .to_string();
+    app.choose_quick_item(1);
+
+    assert_eq!(terminal_sink_bytes(&app), body.as_bytes());
+    assert!(
+        !terminal_sink_bytes(&app).contains(&b'\r'),
+        "a plain terminal must never be submitted: {body:?}"
+    );
+}
+
+#[test]
+fn unsent_input_refusal_shows_a_status_message() {
+    let (mut app, _data) = test_app();
+    app.note_quick_refusal("busy");
+    assert!(app.graph_action_message.is_none());
+    app.note_quick_refusal("unsent_input");
+    let message = app.graph_action_message.as_ref().expect("status message");
+    assert!(message.is_error);
+    assert!(message
+        .text
+        .contains("finish or clear the current prompt first"));
 }
 
 #[test]
@@ -531,7 +589,28 @@ fn choice_for_maps_prompts() {
     ];
     assert_eq!(
         choice_for(&items, 1),
-        Some(QuickChoice::InsertText("exact body".to_string()))
+        Some(QuickChoice::Text("exact body".to_string()))
     );
     assert_eq!(choice_for(&items, 7), None);
+}
+
+#[test]
+fn refusal_received_on_the_stream_shows_on_the_status_line() {
+    let (mut app, _data) = test_app();
+    let _rx = attach_cat_session(&mut app);
+    app.interactive_agents[0]
+        .refusals
+        .lock()
+        .unwrap()
+        .push("unsent_input".to_string());
+    app.deliver_quick_refusals();
+    let message = app.graph_action_message.as_ref().expect("status message");
+    assert!(message
+        .text
+        .contains("finish or clear the current prompt first"));
+    assert!(app.interactive_agents[0]
+        .refusals
+        .lock()
+        .unwrap()
+        .is_empty());
 }

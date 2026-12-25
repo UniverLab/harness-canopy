@@ -5,6 +5,7 @@
 //! running task is held. `graph_control approve`/`reject` (or the CLI
 //! verbs) settle that run `Pass`/`Fail` and resume the graph, which then
 //! routes the recorded verdict down the matching `pass`/`fail` edge.
+use super::settled_resume::{settled_resume_step, SettledStep};
 use super::*;
 use crate::db::connection::with_busy_retry;
 
@@ -255,6 +256,10 @@ pub(crate) struct SpecStartResolution {
     /// The approval node's name when its verdict routed onward — seeds
     /// `previous_node_name` so the next node's feedback names the gate.
     pub(crate) approval_routed_node_name: Option<String>,
+    /// A settled non-approval step (a passed or failed node, or a settled
+    /// ensemble join) the resume replays instead of rerunning. The cursor
+    /// above still names the node; the replay routes past it.
+    pub(crate) settled_step: Option<SettledStep>,
 }
 
 /// [`resolve_spec_start`] plus the FEAT-98 resume-after-approval routing:
@@ -310,6 +315,20 @@ pub(crate) fn resolve_spec_start_with_approval(
                 })
         })
         .flatten();
+    // A settled non-approval node resumes by replaying its verdict, gated on
+    // the same conditions as the rerun cursor above: a resume of an
+    // interrupted or running spec, not a directed start. A settled approval
+    // gate owns the resume, so a generic settled step only applies when no
+    // gate verdict does.
+    let settled_step = (is_resume
+        && directed.filter(|d| d.spec_id == spec.id).is_none()
+        && matches!(
+            spec.status,
+            GraphSpecStatus::Running | GraphSpecStatus::Interrupted
+        ))
+    .then(|| settled_resume_step(nodes, edges, ensembles, existing_runs))
+    .flatten()
+    .filter(|_| settled_approval.is_none());
     if let Some((run, node)) = settled_approval {
         node_outputs = retained_node_outputs(nodes, existing_runs);
         previous_output = run.output.clone();
@@ -328,39 +347,6 @@ pub(crate) fn resolve_spec_start_with_approval(
         iterations,
         approval_terminal,
         approval_routed_node_name,
+        settled_step,
     })
-}
-
-impl GraphEngine {
-    /// FEAT-98 terminal path: a settled approval gate with no matching
-    /// outgoing edge finishes the spec on the recorded verdict — `pass`
-    /// completes it, `fail` fails it naming the node and the human's
-    /// comment — without running any downstream node. Reuses
-    /// [`Self::apply_spec_step`] with a synthetic step so attempt
-    /// bookkeeping, hooks and the idle rule behave exactly as if the gate
-    /// had just routed.
-    pub(crate) async fn run_settled_approval_terminal(
-        &self,
-        ctx: &SpecStepCtx<'_>,
-        state: &mut SpecRunState,
-        terminal: (GraphNodeRun, GraphNode),
-    ) -> Result<SpecExecutionOutcome> {
-        let (run, node) = terminal;
-        let summary = approval_terminal_summary(&node, &run);
-        state.previous_node_name = Some(node.name.clone());
-        let step = NodeStepResult {
-            execution: NodeExecution {
-                status: run.status,
-                output: run.output.clone().unwrap_or(Value::Null),
-                summary,
-            },
-            from_node_id: node.id.clone(),
-            run_id: Some(run.id.clone()),
-            had_infra_crash: false,
-        };
-        match self.apply_spec_step(ctx, state, step).await? {
-            SpecLoopFlow::Done(outcome) => Ok(outcome),
-            SpecLoopFlow::Continue => self.run_spec_loop(ctx, state).await,
-        }
-    }
 }

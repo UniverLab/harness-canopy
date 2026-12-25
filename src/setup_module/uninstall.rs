@@ -251,7 +251,7 @@ fn collect_user_instruction_files(platforms: &[Platform], home: &Path) -> Vec<Pa
         let Ok(content) = std::fs::read_to_string(&path) else {
             continue;
         };
-        if crate::domain::instruction_file::remove_skill_block(&content).is_some()
+        if crate::domain::instruction_file::remove_canopy_blocks(&content).is_some()
             && !files.contains(&path)
         {
             files.push(path);
@@ -310,13 +310,10 @@ pub fn print_dry_run(plan: &UninstallPlan) {
     }
 
     if plan.user_instruction_files.is_empty() {
-        println!("  [skip]  No user instruction files contain canopy skill block");
+        println!("  [skip]  No user instruction files contain a canopy block");
     } else {
         for file in &plan.user_instruction_files {
-            println!(
-                "  [edit]  Remove canopy skill block from: {}",
-                file.display()
-            );
+            println!("  [edit]  Remove canopy block from: {}", file.display());
         }
     }
 
@@ -493,8 +490,9 @@ fn remove_canopy_dir(dir: &Path) {
 fn revert_user_instruction_files(files: &[PathBuf]) -> Result<()> {
     for path in files {
         if let Ok(content) = std::fs::read_to_string(path) {
-            if let Some(stripped) = crate::domain::instruction_file::remove_skill_block(&content) {
-                println!("  Removing canopy skill block from: {}", path.display());
+            if let Some(stripped) = crate::domain::instruction_file::remove_canopy_blocks(&content)
+            {
+                println!("  Removing canopy block from: {}", path.display());
                 atomic_write(path, &stripped)?;
             }
         }
@@ -1104,15 +1102,15 @@ mod tests {
     }
 
     #[test]
-    fn uninstall_removes_skill_block_and_restores_original_content() {
+    fn uninstall_removes_canopy_block_and_restores_original_content() {
         let dir = tempfile::tempdir().unwrap();
         let home = dir.path();
         let user_file = home.join(".test_harness/USER.md");
         std::fs::create_dir_all(user_file.parent().unwrap()).unwrap();
         let original = "# User Instructions\nKeep this.\n";
-        let amended = crate::domain::instruction_file::amend_with_skill_line(
+        let amended = crate::domain::instruction_file::amend_with_protocol(
             original,
-            crate::domain::instruction_file::SKILL_LINE,
+            crate::domain::instruction_file::canopy_protocol_block(),
         );
         std::fs::write(&user_file, &amended).unwrap();
 

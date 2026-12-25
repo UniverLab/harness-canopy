@@ -51,6 +51,12 @@ mod ws_shelf;
 #[path = "ws_spawn.rs"]
 mod ws_spawn;
 
+#[path = "ws_quick_prompt.rs"]
+mod ws_quick_prompt;
+
+pub(crate) use ws_quick_prompt::{named_quick_prompt, quick_prompts_frame};
+pub use ws_quick_prompt::{ERR_UNSENT_INPUT, UNSENT_INPUT_MESSAGE};
+
 pub(crate) use ws_shelf::{handle_shelf_delete, resume_start};
 
 /// Shared state for the sessions endpoint: the hub, the shelf it broadcasts
@@ -88,6 +94,7 @@ impl SessionsState {
         let max_mb = u64::from(config.remote.shelf_max_file_mb.max(1));
         shelf.set_max_file_bytes(max_mb * 1024 * 1024);
         hub.wire_shelf(shelf.clone());
+        shelf.raise_pending_file_batches();
         shelf.maintenance();
         Ok(Arc::new(Self {
             hub,
@@ -293,6 +300,16 @@ async fn handle_client_text(
         } => {
             handle_prompt(state, out_tx, req, &id, prompt);
         }
+        ClientFrame::QuickPrompt { req, id, text } => {
+            ws_quick_prompt::handle_quick_prompt(state, out_tx, req, &id, text);
+        }
+        ClientFrame::QuickPrompts { req } | ClientFrame::QuickPromptNamed { req, .. } => {
+            let _ = out_tx.send(error_frame(
+                Some(&req),
+                ERR_BAD_REQUEST,
+                "quick prompts by name are remote-only",
+            ));
+        }
         ClientFrame::PromptDraft { req, id, draft } => {
             handle_prompt_draft(state, out_tx, req, &id, draft);
         }
@@ -341,11 +358,17 @@ async fn handle_client_text(
         | ClientFrame::PushKey { .. }
         | ClientFrame::PushSubscribe { .. }
         | ClientFrame::PushUnsubscribe { .. }
+        | ClientFrame::PushPrefs { .. }
+        | ClientFrame::PushPrefsSet { .. }
+        | ClientFrame::NotificationsList { .. }
+        | ClientFrame::NotificationsRead { .. }
         | ClientFrame::TunnelPorts { .. }
         | ClientFrame::TunnelOpen { .. }
         | ClientFrame::TunnelClose { .. }
         | ClientFrame::HttpReq(..)
         | ClientFrame::HttpCancel { .. }) => handle_misc_client_frame(state, out_tx, frame),
+        // Dictation is served over the remote bridge only.
+        ClientFrame::Transcribe { .. } | ClientFrame::TranscribeCancel { .. } => {}
     }
 }
 
@@ -365,6 +388,14 @@ fn handle_misc_client_frame(state: &Arc<SessionsState>, out_tx: &OutTx, frame: C
         ClientFrame::PushKey { req } => reject_push_frame(out_tx, &req, "push_key"),
         ClientFrame::PushSubscribe { req, .. } => reject_push_frame(out_tx, &req, "push_subscribe"),
         ClientFrame::PushUnsubscribe { req } => reject_push_frame(out_tx, &req, "push_unsubscribe"),
+        ClientFrame::PushPrefs { req } => reject_push_frame(out_tx, &req, "push_prefs"),
+        ClientFrame::PushPrefsSet { req, .. } => reject_push_frame(out_tx, &req, "push_prefs_set"),
+        ClientFrame::NotificationsList { req, .. } => {
+            reject_push_frame(out_tx, &req, "notifications_list");
+        }
+        ClientFrame::NotificationsRead { req, .. } => {
+            reject_push_frame(out_tx, &req, "notifications_read");
+        }
         ClientFrame::TunnelPorts { req } => {
             ws_spawn::reject_tunnel_frame(out_tx, &req, "tunnel_ports");
         }
@@ -628,9 +659,14 @@ fn handle_hub_event(out_tx: &OutTx, attached: &mut Attached, event: HubEvent) {
                 let _ = out_tx.send(exited_frame(&id, code));
             }
         }
-        HubEvent::Resized { id, cols, rows } => {
+        HubEvent::Resized {
+            id,
+            cols,
+            rows,
+            remote,
+        } => {
             if attached.contains_key(&id) {
-                let _ = out_tx.send(resized_frame(&id, cols, rows));
+                let _ = out_tx.send(resized_frame(&id, cols, rows, remote));
             }
         }
         HubEvent::SizeReleased { id } => {
@@ -647,6 +683,8 @@ fn handle_hub_event(out_tx: &OutTx, attached: &mut Attached, event: HubEvent) {
         HubEvent::Toast(toast) => {
             let _ = out_tx.send(toast_frame(&toast));
         }
+        // Notifications are served over the remote bridge only.
+        HubEvent::Notification { .. } | HubEvent::NotificationsRead { .. } => {}
     }
 }
 

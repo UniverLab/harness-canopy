@@ -23,6 +23,7 @@ use tokio::sync::broadcast;
 
 use crate::db::shelf::ShelfRow;
 use crate::db::Database;
+use crate::remote::file_notify::FileBatcher;
 
 use super::hub::HubEvent;
 use super::protocol::ShelfItem;
@@ -250,6 +251,8 @@ pub struct ShelfStore {
     cap_bytes: u64,
     gate: Mutex<()>,
     bus: Mutex<Option<broadcast::Sender<HubEvent>>>,
+    /// Raises the `file_received` notification of agent-sent files.
+    files: Arc<FileBatcher>,
     /// In-flight uploads, keyed by their reserved `file_id`.
     uploads: Mutex<HashMap<String, UploadState>>,
     /// Largest file an upload may declare (`[remote] shelf_max_file_mb`).
@@ -260,12 +263,14 @@ impl ShelfStore {
     /// Open (and create, mode 0700) the shelf at `dir`.
     pub fn new(db: Arc<Database>, dir: PathBuf) -> anyhow::Result<Arc<Self>> {
         create_shelf_dir(&dir)?;
+        let files = FileBatcher::new(Arc::clone(&db), crate::domain::prompts::canopy_dir());
         Ok(Arc::new(Self {
             db,
             dir,
             cap_bytes: CAP_BYTES,
             gate: Mutex::new(()),
             bus: Mutex::new(None),
+            files,
             uploads: Mutex::new(HashMap::new()),
             max_file_bytes: AtomicU64::new(MAX_FILE_BYTES),
         }))
@@ -291,6 +296,7 @@ impl ShelfStore {
     /// clients see `shelf_added` / `shelf_removed`. Daemon wiring calls this
     /// once, after the hub exists.
     pub fn attach_bus(&self, sender: broadcast::Sender<HubEvent>) {
+        crate::remote::file_notify::attach_events(sender.clone());
         *self.bus.lock().unwrap_or_else(|e| e.into_inner()) = Some(sender);
     }
 
@@ -509,11 +515,28 @@ impl ShelfStore {
 
         let item = ShelfItem::from(&row);
         self.emit(HubEvent::ShelfAdded(Box::new(item.clone())));
+        // Only agent-sent files notify; a user's upload never reaches here.
+        if row.origin == "agent" {
+            self.files
+                .add(row.session_id.as_deref(), &row.name, &row.file_id);
+        }
         // Retention, cap and orphan checks run after every insert (FR4).
         for file_id in self.maintenance_locked() {
             self.emit(HubEvent::ShelfRemoved { file_id });
         }
         Ok(item)
+    }
+
+    /// Raise the `file_received` batches a previous daemon left open. Called
+    /// once at daemon start, after the bus is attached.
+    pub fn raise_pending_file_batches(&self) {
+        self.files.raise_pending();
+    }
+
+    /// Open `file_received` batches (for tests).
+    #[cfg(test)]
+    pub fn pending_file_batches(&self) -> usize {
+        self.files.pending()
     }
 
     /// Run the lifecycle checks now: 7-day retention for removed sessions,

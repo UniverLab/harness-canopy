@@ -143,3 +143,27 @@ fn detach_returns_the_size_to_the_remaining_client() {
         "a stranger's detach changes nothing"
     );
 }
+
+/// Each `Resized` event says whether a remote owner holds the size: the
+/// remote takeover says so, and the local reclaim says it did not.
+#[test]
+fn resized_events_flag_only_the_remote_owned_sizes() {
+    let (db, _db_dir) = test_db();
+    let workdir = tempfile::tempdir().expect("workdir");
+    let hub = test_hub(&db);
+    let (session, _guard) = KillGuard::spawn(
+        &hub,
+        &terminal_spawn("cat", &workdir.path().to_string_lossy()),
+    );
+    hub.resize_session(&session, "tui", true, 100, 30);
+    let mut events = hub.subscribe_events();
+
+    hub.resize_session(&session, "dev", false, 200, 50);
+    hub.note_local_input(&session);
+
+    let mut flags = Vec::new();
+    while let Ok(HubEvent::Resized { remote, .. }) = events.try_recv() {
+        flags.push(remote);
+    }
+    assert_eq!(flags, vec![true, false]);
+}

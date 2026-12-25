@@ -19,6 +19,7 @@ use base64::Engine as _;
 use serde_json::{json, Value};
 use tokio::sync::mpsc;
 
+use crate::db::remote_mcp_tokens::{hash_token, RemoteMcpToken, ORIGIN_CLI};
 use crate::db::Database;
 use crate::domain::canopy_config::CanopyConfig;
 use crate::remote::connection::{
@@ -345,21 +346,166 @@ async fn join_publishes_the_guest_allowlist_to_the_room() {
         harness.data_dir().to_path_buf(),
         Duration::from_secs(30),
     ));
-    let first = tokio::time::timeout(Duration::from_secs(10), rx.recv())
-        .await
-        .expect("the join publishes in time")
-        .expect("the relay stays open");
-    let frame: Value = serde_json::from_str(&first).expect("frames are JSON");
+    let frame = next_guest_allow(&mut rx).await;
     assert_eq!(frame["to"], "room");
     assert_eq!(
         frame["body"],
         json!({"t": "guest_allow", "uids": [7], "invites": []})
     );
-    // Past two ticks with no grant change, the room hears nothing more.
+    // Past two ticks with no grant change, the room hears no guest allowlist
+    // again (the join's token-sync frame is the only other frame, and it is
+    // not repeated either).
     tokio::time::sleep(Duration::from_millis(2200)).await;
+    while let Ok(extra) = rx.try_recv() {
+        let extra: Value = serde_json::from_str(&extra).expect("frames are JSON");
+        assert_eq!(
+            extra["body"]["type"], "mcp_token_sync",
+            "an unchanged store republishes no guest allowlist: {extra}"
+        );
+    }
+    serving.abort();
+}
+
+/// A `token revoke` made by the CLI while the daemon runs reaches the room as
+/// `mcp_token_revoke` on the socket's next tick, with no sync needed. Breaks
+/// when the tick stops draining the revoke queue: the relay keeps the token.
+#[tokio::test]
+async fn a_queued_cli_revoke_reaches_the_room_on_the_next_tick() {
+    let harness = Harness::new();
+    crate::remote::mcp_token_sync::queue_revocations(&harness.db, &["tok_gone".to_string()]);
+    let (tx, mut rx) = mpsc::unbounded_channel();
+    let url = start_capturing_relay(tx).await;
+    let socket = connect_ws(&websocket_url(&url), &test_headers(&harness.host_id))
+        .await
+        .expect("connect");
+    let runtime = Arc::new(RelayRuntime::new(
+        HostKey::from_scalar_bytes(&[0x13; 32]).expect("host key"),
+        harness.db.clone(),
+        OWNER.to_string(),
+        PairingState::new(harness.data_dir()),
+        harness.connections.clone(),
+    ));
+    let serving = tokio::spawn(serve_socket_with_idle_timeout(
+        socket,
+        runtime,
+        harness.data_dir().to_path_buf(),
+        Duration::from_secs(30),
+    ));
+    let mut revoked = Vec::new();
+    while revoked.is_empty() {
+        let raw = tokio::time::timeout(Duration::from_secs(10), rx.recv())
+            .await
+            .expect("the room hears the revoke in time")
+            .expect("the relay stays open");
+        let frame: Value = serde_json::from_str(&raw).expect("frames are JSON");
+        if frame["body"]["type"] == "mcp_token_revoke" {
+            revoked.push(frame["body"]["token_id"].clone());
+        }
+    }
+    assert_eq!(revoked, vec![json!("tok_gone")]);
+    serving.abort();
+}
+
+/// Wait for the next `mcp_token_sync` frame, skipping any other room frame.
+async fn next_token_sync(rx: &mut mpsc::UnboundedReceiver<String>) -> Value {
+    loop {
+        let raw = tokio::time::timeout(Duration::from_secs(10), rx.recv())
+            .await
+            .expect("the room hears the token set in time")
+            .expect("the relay stays open");
+        let frame: Value = serde_json::from_str(&raw).expect("frames are JSON");
+        if frame["body"]["type"] == "mcp_token_sync" {
+            return frame["body"].clone();
+        }
+    }
+}
+
+/// Every reconnect re-sends the full active Remote MCP token set on its new
+/// socket: the first dial and the redial after a dropped link each publish
+/// `mcp_token_sync` with the stored token. Breaks when the join stops
+/// publishing the set on a fresh socket, so a reconnected relay would hold
+/// no token hashes.
+#[tokio::test]
+async fn a_reconnect_resends_the_active_token_set() {
+    let harness = Harness::new();
+    harness
+        .db
+        .insert_remote_mcp_token(&RemoteMcpToken {
+            token_id: "tok_reconnect".to_string(),
+            label: "reconnect".to_string(),
+            token_hash: hash_token("cnpy_42_tok_reconnect"),
+            scopes: "read".to_string(),
+            created_at: chrono::Utc::now().to_rfc3339(),
+            expires_at: None,
+            revoked_at: None,
+            origin: ORIGIN_CLI.to_string(),
+            client_name: None,
+        })
+        .expect("token");
+    let (tx, mut rx) = mpsc::unbounded_channel();
+    let url = start_capturing_relay(tx).await;
+    let runtime = Arc::new(RelayRuntime::new(
+        HostKey::from_scalar_bytes(&[0x12; 32]).expect("host key"),
+        harness.db.clone(),
+        OWNER.to_string(),
+        PairingState::new(harness.data_dir()),
+        harness.connections.clone(),
+    ));
+    for dial in 0..2 {
+        let socket = connect_ws(&websocket_url(&url), &test_headers(&harness.host_id))
+            .await
+            .expect("connect");
+        let serving = tokio::spawn(serve_socket_with_idle_timeout(
+            socket,
+            runtime.clone(),
+            harness.data_dir().to_path_buf(),
+            Duration::from_secs(30),
+        ));
+        let sync = next_token_sync(&mut rx).await;
+        let ids: Vec<&str> = sync["tokens"]
+            .as_array()
+            .expect("tokens array")
+            .iter()
+            .map(|token| token["token_id"].as_str().expect("id"))
+            .collect();
+        assert_eq!(ids, ["tok_reconnect"], "dial {dial} re-sent the set");
+        serving.abort();
+    }
+}
+
+/// With `remote.enabled` off and `remote.mcp_autoconnect` on, the socket stays
+/// up past the one-second tick that closes a socket whose gate is off.
+/// Breaks when the tick checks `remote.enabled` alone: the autoconnect dial
+/// would drop within a second and redial forever.
+#[tokio::test]
+async fn mcp_autoconnect_keeps_the_socket_up_with_remote_off() {
+    let harness = Harness::new();
+    let mut config = CanopyConfig::load(harness.data_dir());
+    config.remote.enabled = false;
+    config.remote.mcp_autoconnect = true;
+    config.save_for_tests(harness.data_dir()).expect("config");
+    let (tx, _rx) = mpsc::unbounded_channel();
+    let url = start_capturing_relay(tx).await;
+    let socket = connect_ws(&websocket_url(&url), &test_headers(&harness.host_id))
+        .await
+        .expect("connect");
+    let runtime = Arc::new(RelayRuntime::new(
+        HostKey::from_scalar_bytes(&[0x14; 32]).expect("host key"),
+        harness.db.clone(),
+        OWNER.to_string(),
+        PairingState::new(harness.data_dir()),
+        harness.connections.clone(),
+    ));
+    let serving = tokio::spawn(serve_socket_with_idle_timeout(
+        socket,
+        runtime,
+        harness.data_dir().to_path_buf(),
+        Duration::from_secs(30),
+    ));
+    tokio::time::sleep(Duration::from_millis(2500)).await;
     assert!(
-        rx.try_recv().is_err(),
-        "an unchanged store republishes nothing"
+        !serving.is_finished(),
+        "autoconnect must keep the socket open with remote off"
     );
     serving.abort();
 }
@@ -393,11 +539,7 @@ async fn grant_change_republishes_the_guest_allowlist_to_the_room() {
         Duration::from_secs(30),
     ));
     // The join's frame carries the one trusted guest.
-    let first = tokio::time::timeout(Duration::from_secs(10), rx.recv())
-        .await
-        .expect("the join publishes in time")
-        .expect("the relay stays open");
-    let frame: Value = serde_json::from_str(&first).expect("frames are JSON");
+    let frame = next_guest_allow(&mut rx).await;
     assert_eq!(frame["to"], "room");
     assert_eq!(
         frame["body"],
@@ -405,17 +547,28 @@ async fn grant_change_republishes_the_guest_allowlist_to_the_room() {
     );
     // Trusting one more guest republishes with both uids on the next tick.
     harness.db.upsert_trust("newbie", true).expect("trust");
-    let second = tokio::time::timeout(Duration::from_secs(10), rx.recv())
-        .await
-        .expect("the grant change republishes in time")
-        .expect("the relay stays open");
-    let frame: Value = serde_json::from_str(&second).expect("frames are JSON");
+    let frame = next_guest_allow(&mut rx).await;
     assert_eq!(frame["to"], "room");
     assert_eq!(
         frame["body"],
         json!({"t": "guest_allow", "uids": [7, 9], "invites": []})
     );
     serving.abort();
+}
+
+/// The next room frame that carries the guest allowlist. Token-sync frames
+/// (`mcp_token_sync`) are skipped: they are a separate publish on the same socket.
+async fn next_guest_allow(rx: &mut mpsc::UnboundedReceiver<String>) -> Value {
+    loop {
+        let raw = tokio::time::timeout(Duration::from_secs(10), rx.recv())
+            .await
+            .expect("the room hears the guest allowlist in time")
+            .expect("the relay stays open");
+        let frame: Value = serde_json::from_str(&raw).expect("frames are JSON");
+        if frame["body"]["type"] != "mcp_token_sync" {
+            return frame;
+        }
+    }
 }
 
 async fn serve_against(

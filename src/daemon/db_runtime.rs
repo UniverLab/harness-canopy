@@ -62,4 +62,4 @@ pub(crate) async fn run_on_db_runtime(
 }
 
 #[cfg(test)]
-mod tests;
+pub(crate) mod tests;

@@ -178,6 +178,7 @@ fn compose_and_catalog_shapes_roundtrip() {
             name: "s".to_string(),
             label: "skill:s".to_string(),
         }],
+        stt: false,
     };
     match parse_host_frame(&catalog_frame("c2", &data)) {
         Ok(HostFrame::Catalog { req, data }) => {
@@ -353,4 +354,21 @@ async fn prompt_draft_delivered_to_live_session_answers_ok() {
     assert_eq!(ok["t"], "ok");
     assert_eq!(ok["req"], "p1");
     server.abort();
+}
+
+#[test]
+fn catalog_advertises_quick_prompts_support() {
+    let data = CatalogData {
+        clis: vec![],
+        projects: vec![],
+        presets: vec![],
+        skills: vec![],
+        stt: false,
+    };
+    let frame: serde_json::Value =
+        serde_json::from_str(&catalog_frame("c3", &data)).expect("catalog is JSON");
+    assert_eq!(
+        frame["quick_prompts"], true,
+        "the host serves named quick prompts"
+    );
 }

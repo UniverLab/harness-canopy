@@ -2,7 +2,8 @@
 //! device's subscribe/unsubscribe. Split from `bridge.rs` for the file-size gate.
 
 use crate::sessions::protocol::{
-    error_frame, ok_frame, push_key_frame, ClientFrame, ERR_BAD_REQUEST, ERR_INTERNAL,
+    error_frame, ok_frame, push_key_frame, push_prefs_frame, ClientFrame, ERR_BAD_REQUEST,
+    ERR_INTERNAL,
 };
 use crate::sessions::ws::OutTx;
 
@@ -39,6 +40,10 @@ impl RemoteBridge {
                 auth,
             } => self.handle_push_subscribe(&req, &endpoint, &p256dh, &auth, out),
             ClientFrame::PushUnsubscribe { req } => self.handle_push_unsubscribe(&req, out),
+            ClientFrame::PushPrefs { req } => self.handle_push_prefs(&req, out),
+            ClientFrame::PushPrefsSet { req, kinds } => {
+                self.handle_push_prefs_set(&req, &kinds, out);
+            }
             _ => {}
         }
     }
@@ -157,5 +162,52 @@ impl RemoteBridge {
             return;
         }
         let _ = out.send(ok_frame(req));
+    }
+
+    /// Answer `push_prefs` with the device's switch per push kind. Works
+    /// whether or not the device is subscribed.
+    fn handle_push_prefs(&self, req: &str, out: &OutTx) {
+        let Some(push) = self.push_context(out, req, "push_prefs") else {
+            return;
+        };
+        self.answer_push_prefs(req, &push.device_id, out, "could not read the push choices");
+    }
+
+    /// Store the given switches for the device, leaving the other kinds as
+    /// they were, and answer the full `push_prefs`. Nothing is stored when
+    /// the store fails; no notification is sent.
+    fn handle_push_prefs_set(&self, req: &str, kinds: &[(String, bool)], out: &OutTx) {
+        let Some(push) = self.push_context(out, req, "push_prefs_set") else {
+            return;
+        };
+        if let Err(err) = self.state.hub.db().set_push_kinds(&push.device_id, kinds) {
+            tracing::warn!("push: could not store the push kinds: {err:#}");
+            let _ = out.send(error_frame(
+                Some(req),
+                ERR_INTERNAL,
+                "could not store the push choices",
+            ));
+            return;
+        }
+        self.answer_push_prefs(
+            req,
+            &push.device_id,
+            out,
+            "could not store the push choices",
+        );
+    }
+
+    /// Send the device's full `push_prefs` answer, or `internal` with
+    /// `failure` when the choices cannot be read.
+    fn answer_push_prefs(&self, req: &str, device_id: &str, out: &OutTx, failure: &str) {
+        match self.state.hub.db().push_kinds_for(device_id) {
+            Ok(kinds) => {
+                let _ = out.send(push_prefs_frame(req, &kinds));
+            }
+            Err(err) => {
+                tracing::warn!("push: could not read the push kinds: {err:#}");
+                let _ = out.send(error_frame(Some(req), ERR_INTERNAL, failure));
+            }
+        }
     }
 }

@@ -163,6 +163,9 @@ pub struct App {
     /// Rendered as the project row's first meta line.
     pub(crate) project_last_activity: HashMap<String, i64>,
     pub(crate) log_content: String,
+    /// Worker mode: the selected agent's log tail as the snapshot worker read
+    /// it, keyed by agent id. `refresh_log` never reads the file itself then.
+    pub(crate) snapshot_log_tail: Option<(String, String)>,
     pub(crate) log_scroll: u16,
     /// Last live-session output sequence `refresh_log` copied. The log copy
     /// is skipped while the sequence is unchanged; `None` forces the next
@@ -330,6 +333,15 @@ pub struct App {
     /// Mouse hit-test cells for the marker strip, populated during draw:
     /// `(spec id, row, col_start, col_end)` — mirrors `sidebar_tab_click_map`.
     pub(crate) graph_spec_strip_click_map: Vec<(String, u16, u16, u16)>,
+    /// Screen cell under the mouse while the live graph diagram is in view,
+    /// for the hover preview of return edges. `None` off the graph view.
+    pub(crate) graph_hover_pos: Option<(u16, u16)>,
+    /// Collapse key of the diagram box under `graph_hover_pos`, as of the
+    /// last frame that drew the diagram.
+    pub(crate) graph_hover_key: Option<String>,
+    /// Screen rect of each diagram box on the last frame, keyed by its
+    /// collapse key (the hit-test table for `graph_hover_key`).
+    pub(crate) graph_box_rects: Vec<(String, ratatui::layout::Rect)>,
     /// Vertical scroll offset (in text lines) for the live graph view's main
     /// content area. Clamped to `[0, total_lines - panel_height]` on every
     /// render. Reset to 0 whenever the selected graph changes.
@@ -348,6 +360,10 @@ pub struct App {
     /// `awaiting_approval` — `None` when not open. See
     /// [`crate::tui::app::dialog::GraphApprovalDialog`].
     pub(crate) graph_approval_dialog: Option<crate::tui::app::dialog::GraphApprovalDialog>,
+    /// Owner modal listing parked `workspace` exec requests (`W` on home) —
+    /// `None` when not open. See [`crate::tui::app::dialog::WorkspaceApprovalDialog`].
+    pub(crate) workspace_approval_dialog:
+        Option<crate::tui::app::dialog::workspace_approval::WorkspaceApprovalDialog>,
     /// CT3 live-tail viewer for a running check node. Diagnostic-only: all
     /// reads, so dismissing it can never affect execution. `Some` while
     /// open (including after the node finishes, showing the final banner).
@@ -411,6 +427,8 @@ pub struct App {
     pub(crate) hint_marker: Option<ratatui::layout::Rect>,
     /// Global non-blocking calendar reminder toast queue.
     pub(crate) toast: crate::tui::toast::ToastQueue,
+    /// Announcements waiting for the person; the panel lists them until closed.
+    pub(crate) announcements: Vec<crate::domain::announcement_inbox::Announcement>,
     /// Last-rendered tip action rows, for click hit-testing.
     pub(crate) hint_tip_got_it: Option<ratatui::layout::Rect>,
     pub(crate) hint_tip_hide_all: Option<ratatui::layout::Rect>,

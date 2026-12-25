@@ -105,9 +105,9 @@ for `canopy update`. See
 | `canopy mcp` | MCP wizard — sync/add/remove canopy's MCP entry across platforms |
 | `canopy mcp --local-registry <path>` | Run the MCP wizard against a local registry directory instead of GitHub (same flag as `canopy setup --local-registry`) |
 | `canopy mcp` → Add | Add a server via pasted README JSON, local stdio command (with args + env), or remote URL (with headers); previews entries, marks `(replaces existing)` overwrites, then asks `Install on N platform(s)?` |
-| `canopy uninstall --dry-run` | Preview removal: stop daemon, remove service unit + `canopy.service.d/` drop-ins, revert platform configs, remove installed `canopy` skill directories, remove user-instruction skill pointer blocks (changes nothing) |
+| `canopy uninstall --dry-run` | Preview removal: stop daemon, remove service unit + `canopy.service.d/` drop-ins, revert platform configs, remove installed `canopy` skill directories, remove canopy blocks from user instruction files (changes nothing) |
 | `canopy uninstall --keep-shared-servers` | Only remove canopy's own `canopy` server entry; leave shared `fetch`/`filesystem` entries in place |
-| `canopy doctor` | Full health diagnostics (installed harnesses list with versions; an uninstalled harness stays silent unless something still references it; one `Retention:` line with `graph_runs` / session row counts and the active retention settings; one `TUI perf log` line with the log path and whether `tui.perf_log` is enabled) |
+| `canopy doctor` | Full health diagnostics (one `Harnesses:` row per installed harness with its version; a harness counts as installed only when the command found is its own, so `agent` linked into Grok's install does not count for Cursor; an uninstalled harness stays silent unless something still references it; with no embeddings model, one neutral `RAG is off` line and no RAG checks; a warning when registry changes await approval, naming `canopy registry pending` and `canopy registry apply`; a warning when desktop notifications are on but cannot be sent, with the reason; a warning when the daily health routine has not passed for more than 48 hours, with its age and why the last attempt was deferred; one `Retention:` line with `graph_runs` / session row counts and the active retention settings; one `TUI perf log` line with the log path and whether `tui.perf_log` is enabled) |
 | `canopy doctor --verbose` | Same, plus the searched PATH for missing harnesses (hidden otherwise) |
 | `canopy doctor --restore [--from <file>]` | Restore the verified backup over a damaged database (the damaged file is kept as `<name>.damaged-<UTC>`), then verify the restored file; refuses while the daemon is running |
 
@@ -543,6 +543,15 @@ WebSocket — the CLI never writes the shelf itself. `file_id` is the
 | `canopy remote invites [--json]` | List guest invites (`login`, expiry, `live`/`used`/`expired`) |
 | `canopy remote uninvite <code-or-login>` | Revoke one invite by code, or every live invite by login |
 | `canopy remote forward <port> \| --list \| --close <port>` | Enter a host-local port (`127.0.0.1`) into the phone tunnel forward list (`<port>` must be 1024..=65535 and listen on `127.0.0.1` now, same allow rules as `tunnel_open` (at most four per host) via the daemon); `--list` shows the union of CLI and session forwards, `--close` drops one from both. Owner-only; the daemon holds CLI forwards in memory (never persisted) and idle ones close with `tunnel_closed` after 15 minutes |
+| `canopy remote mcp token create --label <name> --scopes read[,orchestrate][,workspace] [--ttl <duration>] [--allow-workspace-risk]` | Create a scoped Remote MCP bearer token (256-bit secret, printed once). `workspace` lets a cloud agent run shell commands, read and edit files in one registered project, unsandboxed under your account; it requires `--allow-workspace-risk`, which prints a risk banner, and is never granted by default. Tokens with only `read` or `orchestrate` get `scope_denied` on the `workspace` tool. `--ttl` takes `30m`, `2h`, `24h` or `30d` (default `30d`; minimum `5m`, maximum `90d`); a token of 24 hours or less prints a short-lived hint. `--ttl-days N` is a hidden alias for `--ttl Nd`. Refuses while signed out (``not signed in: run `canopy remote login` first, then create the token again``) and when 100 tokens are already active. Only the SHA-256 hash, the `token_id`, the scopes and the expiry are stored. `orchestrate` lets the caller make your local agents work: treat it like access to the machine |
+| `canopy remote mcp token list` | List Remote MCP tokens with their `token_id`, `origin` (`cli` or `oauth`), label or client, scopes, `expires_at` and status (`active`, `expired` or `revoked`); never shows a secret |
+| `canopy remote mcp token revoke <token_id>` | Revoke a token. This host refuses it at once; the running daemon sends `mcp_token_revoke` to the relay within about a second while remote is on and connected |
+| `canopy remote mcp token revoke --all` | Revoke every active token of both origins (`cli` and `oauth`). This host refuses them at once; the running daemon sends each `mcp_token_revoke` to the relay within about a second |
+| `canopy remote mcp workspace approve <approval_id>` / `reject <approval_id>` | Decide one parked `workspace` `exec` by the `approval_id` the tool returned as `pending_approval`. An approval runs its command once, when the token retries. Logged in the project's activity log |
+| `canopy remote mcp workspace trust <token_id> --project <path> --minutes N` | Turn trust mode on for one token in one registered project: its `exec` runs without asking until the window ends. At most 240 minutes, and never past the token's expiry. Logged |
+| `canopy remote mcp workspace untrust <token_id> --project <path>` | End trust mode early for that token and project. Logged |
+| `canopy remote mcp autoconnect on\|off\|status` | Set `remote.mcp_autoconnect` (default off). When on, the daemon keeps the relay connection (`/ws/host`) open for Remote MCP without a QR session, reconnecting with backoff from 1 s to 60 s and re-sending the token set on each reconnect. Still needs a stored sign-in; `status` says `waiting for sign-in` until then. While it is on, `canopy remote off` does not drop the relay socket: turn autoconnect off too |
+| `canopy remote mcp oauth off\|status\|<scopes>` | Set `remote.mcp_oauth`, the scopes an OAuth grant from the relay may use on this computer: a comma-separated list of `read` and `orchestrate` (for example `read,orchestrate`). Off by default: with it off, every OAuth call is refused with status 403 and a JSON-RPC error that names this command. A grant uses only the scopes it holds that this list also has. An unknown scope is refused, naming `read` and `orchestrate`. `status` prints the valid scopes of the setting, then each live OAuth grant with the scopes that really apply to it. Tokens created on this computer are not affected. See `docs/network-and-privacy.md` |
 
 The same actions live in the TUI: `F1`, then `5` opens the hub's **Remote**
 tab — GitHub sign-in with the device flow, the relay switch and phase,
@@ -591,7 +600,11 @@ or as a JSON array; `no paired devices` when there are none. `canopy
 remote revoke <device_id>` deletes the device and closes its live
 connection at once, printing `revoked <device_id>` followed by `closed 1
 live connection` (`no live connection` when nothing was live), and refuses
-an unknown id with `no paired device with id <device_id>`. `canopy
+an unknown id with `no paired device with id <device_id>`. The relay is
+told the device was removed (see [What the relay
+receives](network-and-privacy.md)), so it can revoke that device's TURN
+credentials; while the relay link is down the notice waits for the next
+connection. `canopy
 remote disconnect <device_id>` closes the live connection the same way
 but keeps the pairing, printing `disconnected <device_id>` and refusing
 an unknown id the same way. `pair`, `on` and `revoke` ask
@@ -813,9 +826,10 @@ Once the data channel is open, the browser speaks the same protocol v2 as
 `graph_watch`, `graph_control`, `catalog`, `compose`, `resumable_list`,
 `session_resume`, `dir_list`, `resize`,
 `resize_release`, `host.metrics`, `host.metrics.watch`, `push_key`,
-`push_subscribe`, `push_unsubscribe`, `tunnel_ports`, `tunnel_open`,
-`tunnel_close`, `http_req` and `http_cancel` answer only the
-host owner's own paired device. A guest
+`push_subscribe`, `push_unsubscribe`, `push_prefs`, `push_prefs_set`,
+`tunnel_ports`, `tunnel_open`,
+`tunnel_close`, `http_req`, `http_cancel`, `notifications_list` and
+`notifications_read` answer only the host owner's own paired device. A guest
 inside its grant answers `error{code:"forbidden"}` naming the frame —
 `spawn is only available to the host owner's devices`, and so on — `kill`
 outside its grant stays `not_found`, and `graph_unwatch` stays a silent
@@ -858,15 +872,67 @@ with no `yolo_flag` refuses it
 with `spawn: harness '<cli>' has no yolo mode`, and a `terminal` spawn with
 `spawn: field 'yolo' is not allowed for kind 'terminal'`. Each `catalog` CLI
 row carries `yolo: true|false`, so the browser only offers the switch where
-the host can honor it. Output and snapshot frames are chunked to stay under
+the host can honor it.
+
+Quick prompts reach a phone as they do in the terminal. A host that serves
+them says so with `quick_prompts: true` in its `catalog` reply; a host
+without the field does not. `{"t": "quick_prompts", "req": …}` answers
+`{"t": "quick_prompts", "req": …, "items": [{"name": …, "description": …}]}`:
+the built-in prompts and the user's own files, in the F5 menu's order, read
+at the time of the request. Bodies never leave the host. `{"t":
+"quick_prompt", "req": …, "id": <session>, "name": …}` delivers that prompt:
+`ok` once sent; `error{code:"not_found"}` for an unknown name, a missing
+session or a session outside the grant; `error{code:"forbidden"}` for an
+exited session; and `error{code:"composing"}` while the session holds input
+the user has not sent, with nothing written. In a harness session the prompt
+is submitted as one message; in a plain terminal session it is inserted and
+not submitted. The `text` form of `quick_prompt` stays refused on the remote
+bridge with `error{code:"forbidden"}`.
+
+A host that has `[remote] transcribe_command` set says so with `stt: true` in
+its `catalog` reply, for the owner's devices only; guests and a host with the
+setting empty get no `stt` field. `{"t": "transcribe", "req": …, "mime": …,
+"part": n, "parts": N, "data_b64": …}` sends a recording (`mime` is
+`audio/webm` or `audio/mp4`) in parts from `0`, each within the data channel's
+frame size. Once every part has arrived the host answers
+`{"t": "transcribed", "req": …, "text": …}`, or an `error` with that `req`:
+`forbidden` for a guest, `bad_request` for a part, size or type outside the
+limits, and `busy` while another transcription runs on the device. The
+command's own failures come back as `error` too (see
+[network-and-privacy](network-and-privacy.md#dictation-transcription)).
+`{"t": "transcribe_cancel", "req": …}` drops the parts received and stops the
+command; it is sent without an answer.
+
+The notification centre works the same way. `hello.features` includes
+`notifications` for the owner's devices. A notification is raised when a graph
+completes, fails, blocks or asks for approval, and when an agent sends a file
+onto a session shelf (`file_received`; files reaching the same shelf within 10
+seconds form one notification, and a file a user uploads raises none). Each one
+is kept for 30 days. Owner devices only (`forbidden` for guests):
+`{"t": "notifications_list", "req": …, "before": id?}` answers
+`{"t": "notifications", "req": …, "items": [...], "unread": n, "more": bool}`,
+50 items per page, newest first; `before` is the id of the last item received,
+and the first page has no `before`. Each item is
+`{id, kind, title, body, graph_id, session_id, file_id, created_at, read_at}`,
+with `null` where a field does not apply. `{"t": "notifications_read", "req": …,
+"id": n}` or `{"t": "notifications_read", "req": …, "all": true}` marks one or
+all read and answers `ok`; an unknown id answers `not_found`. When a
+notification is raised the host sends `{"t": "notification", "item": {...},
+"unread": n}`, and when notifications are marked read it sends
+`{"t": "notifications_state", "ids": [...], "all": bool, "unread": n}`, both to
+every connected owner browser. A `file_received` item carries no path and no
+file content: open the file from the session's shelf.
+
+Output and snapshot frames are chunked to stay under
 16 KiB; a snapshot's first part carries `cols`/`rows`, the
 rest travels as `snapshot_more`, and the final `snapshot_more` carries
 `last: true` (an empty one when the snapshot fit the first part). A
 snapshot taken while a full-screen app runs switches the client to its
 alternate screen (`?1049h`) after the main buffer, and when any client
 resizes a session every connection attached to it receives
-`resized{id,cols,rows}` (only when the size actually changes). The host
-coalesces terminal output into larger `out` frames: the first output
+`resized{id,cols,rows}` (only when the size actually changes). The frame
+carries `remote:true` only when a remote owner device holds the size; it
+is absent otherwise. The host coalesces terminal output into larger `out` frames: the first output
 after a quiet spell is sent at once (a keystroke echo never waits), and
 what follows within 25 ms of a sent frame is batched and sent once 12 KiB
 has accumulated or the 25 ms have passed. The data channel paces that
@@ -929,12 +995,12 @@ and at most three uploads run per device — a fourth `begin` answers
 target session receives one automatic `📎 the user attached NAME (N.N MB) →
 SHELF_PATH` line. `hello` carries `proto: 2` and
 `features: ["shelf", "shelf_upload"]` — plus `"graph_control"`,
-`"session_resume"`, `"dir_list"` and `"push"` for the host owner's own paired device; a client offers
+`"session_resume"`, `"dir_list"`, `"push"`, `"push_kinds"` and `"notifications"` for the host owner's own paired device; a client offers
 upload only when `shelf_upload` is listed, so an older host without it
 stays usable.
 
-Push notifications let a paired owner device hear about graphs without
-keeping the remote open. `push_key{req}` answers `push_key{req,key}` with
+Push notifications let a paired owner device hear about graphs and shelf
+files without keeping the remote open. `push_key{req}` answers `push_key{req,key}` with
 the host's VAPID public key; `push_subscribe{req,endpoint,p256dh,auth}`
 stores that device's subscription (replacing a previous one), answers
 `ok{req}`, and sends the device one `push_enabled` confirmation;
@@ -947,6 +1013,22 @@ frame, or any push frame on the local socket, answers
 `error{code:"forbidden"}` naming the frame. What the host sends on these
 subscriptions, and what the push service learns, is described under
 [Web Push notifications](network-and-privacy.md#web-push-notifications-to-paired-phones).
+
+Each owner device chooses which kinds of push it gets. The kinds are
+`graph_completed`, `graph_failed`, `graph_blocked`, `graph_approval` and
+`file_received`, and all five are on until a device turns one off. The
+`push_kinds` feature in `hello` says the host supports this.
+`push_prefs{req}` answers `push_prefs{req,kinds}`, where `kinds` maps each
+of the five kinds to a boolean for that device. `push_prefs_set{req,kinds}`
+changes only the kinds it names (one or more, each with a boolean), answers
+the full `push_prefs{req,kinds}`, and stores nothing when any entry is
+refused: an empty object, an unknown kind or a value that is not a boolean
+answers `error{code:"bad_request"}`. Both frames work whether or not the
+device is subscribed. A kind turned off stops only that device's pushes; the
+notification is still stored, listed, counted as unread and sent live to open
+pages. The choice survives a restart, a new `push_subscribe` and a
+`push_unsubscribe`, and only revoking the device deletes it. A guest gets
+`error{code:"forbidden"}` for both frames, as for the other push frames.
 
 The phone tunnel lets an owner session on the data channel open a
 port the owner forwarded and fetch HTTP from `127.0.0.1` through it — for example
@@ -1100,7 +1182,10 @@ UniverLab's "Canopy Remote" OAuth App — no configuration needed),
 `20`, clamped to at least 1) — the largest file a remote upload may send
 onto a session shelf; the TUI- and MCP-side `shelf` (action `send`) cap stays
 at 20 MiB. The value is read when the daemon starts, so changing it takes
-a restart. Overriding `github_client_id`
+a restart. `transcribe_command` (default empty, a list of the program and its
+arguments) is the transcriber for browser dictation; it is read at each
+request, so a change needs no restart. See
+[network-and-privacy](network-and-privacy.md#dictation-transcription). Overriding `github_client_id`
 with an empty string makes `login` stop before any request:
 `remote.github_client_id is not set in ~/.canopy/config.toml`.
 
@@ -1123,7 +1208,8 @@ so hand-written comments, key order and unknown keys survive every change.
 `canopy config set` reports what the user must do for the value to take
 effect: `applied`, `applies on next run`, `restart the daemon`, or `restart
 the TUI`. A hand edit is picked up by the daemon's file watcher without a
-restart, and an invalid value keeps the previous effective value — it is
+restart, and an open TUI picks it up within about two seconds, also without a
+restart. An invalid value keeps the previous effective value — it is
 reported by `canopy config list` and as a `canopy doctor` warning rather than
 being applied. `pending_restart` marks a restart-only setting whose value on
 disk differs from the one the running daemon loaded, including a key the file
@@ -1208,7 +1294,7 @@ it came from. **Apply** says when a change takes effect: `applied` (at once),
 | `notifications.enabled` | `true` | bool | applied | Desktop notifications |
 | `update.check_enabled` | `true` | bool | applied | Automatic update checks |
 | `update.check_interval_hours` | 24 | 1–720 | applied | Hours between automatic update checks |
-| `announcements_enabled` | `false` | bool | next run | Upgrade and tip announcements (asked at setup; hourly HTTPS read of https://announcements.univerlab.org) |
+| `announcements_enabled` | `true` | bool | applied | Upgrade and tip announcements, on by default (hourly HTTPS read of https://announcements.univerlab.org); turn off with `canopy config set announcements_enabled false` or in the hub's Settings |
 | `embeddings_model` | empty | — | restart the daemon | Embedding model used by the knowledge layer |
 | `embeddings_idle_unload_secs` | 600 | 1–86400 s | restart the daemon | Idle time before the embedding model is unloaded |
 | `similarity_threshold` | 0.25 | 0.0–1.0 | next run | Lexical-cohesion threshold for semantic chunk merging |
@@ -1270,6 +1356,8 @@ it came from. **Apply** says when a change takes effect: `applied` (at once),
 | `remote.github_client_id` | `Ov23liVCfE58kUb3ssDy` | — | next run | Public Client ID of UniverLab's "Canopy Remote" OAuth App (identity only; empty disables `remote login`) |
 | `remote.host_label` | empty | — | next run | Label shown for this host; empty means the hostname |
 | `remote.stun_fallback` | empty | `stun:`/`stuns:` URL | applied | STUN fallback server used when the relay returns no ICE servers; empty means no fallback |
+| `remote.mcp_autoconnect` | `false` | bool | next run | Keep the daemon dialing `/ws/host` for Remote MCP without a QR session, reconnecting with backoff (1 s to 60 s); needs a stored sign-in. Set with `canopy remote mcp autoconnect on\|off` |
+| `remote.mcp_oauth` | `[]` | string list | applied | Scopes an OAuth grant from the Remote relay may use on this computer (`read`, `orchestrate`). Empty, the default, refuses every OAuth call; so does a list with no `read` or `orchestrate` in it, and any other entry is ignored. Set with `canopy remote mcp oauth read,orchestrate` or `off` |
 | `daemon.cpu_quota_percent` | half the host's logical CPUs | 0–25600 | applied | CPU cap for every agent and gate the daemon spawns, in percent of one core (600 = 6 cores); `0` disables the cap ([CPU quota cap](graphs-isolation.md#cpu-quota-cap)) |
 | `calendar.feeds` | `[]` | list of tables | restart the daemon | Read-only external `.ics` feeds as `[[calendar.feeds]]` entries with `name`, `source` (HTTP(S) URL or local path), and `refresh_minutes` (default 15); edit by hand |
 
@@ -1283,15 +1371,18 @@ seconds of each other, the session receives one message gathering them in
 when the session's first pending send becomes due and closes that many
 seconds later; a lone send is delivered when its window closes, and `0`
 restores one-message-per-send. Each part keeps its prompt text unchanged,
-preceded by `--- delivery <n> of <total> ---` and one origin line (`from:
-graph hook <graph> (<event>)`, `from: session <name>`, `from: background
-agent <agent> (<trigger>)`, `from: spec review (graph <graph>)`, `from:
-deliver (graph <graph>)`, or `from: you (scheduled <fire_at>)`). One merged
+preceded by `--- delivery <n> of <total> ---` and one header line
+`<origin> → <destination>`. The origin is `graph <graph>` for a graph hook
+or deliver node, `spec review` for a spec review notice, the sending
+session's name, `background agent <agent>` for an agent trigger, or `you`
+for a prompt built by hand; the destination is the target session's name.
+A session without a name shows as `unnamed session`, never by its id. The
+header is stamped once by the engine and the body follows unchanged. One merged
 message holds at most 20 parts and 64 KiB; the rest follows in consecutive
 messages, and a single part over 64 KiB goes alone, never split. A send
-created through `scheduled_prompts` with `raw: true` is exempt: it is
-written to the session exactly as typed — no paste envelope, no separator,
-no origin line — and never merged, so a slash command such as `/compact`
+created through `scheduled_prompts` with `raw: true`, and any send to a live
+terminal session, is exempt: it is written exactly as typed — no paste
+envelope, no separator, no header — and never merged, so a slash command such as `/compact`
 runs (single line only; see `scheduled_prompts`). A send
 whose target session is being typed in stays held until the line is
 submitted or cleared; `scheduler.max_hold_s` caps that hold from the
