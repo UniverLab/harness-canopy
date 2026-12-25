@@ -282,7 +282,8 @@ impl TaskTriggerHandler {
                 )));
             };
 
-            return Ok(success_result(&format_session_info(&session)));
+            let info = format_session_info(&session) + self.pending_first_prompt_note(&session.id);
+            return Ok(success_result(&info));
         }
 
         let sessions = self
@@ -297,7 +298,9 @@ impl TaskTriggerHandler {
             "Found {} live interactive session(s):\n",
             sessions.len()
         )];
-        lines.extend(sessions.iter().map(format_session_info));
+        lines.extend(sessions.iter().map(|session| {
+            format_session_info(session) + self.pending_first_prompt_note(&session.id)
+        }));
         Ok(CallToolResult::success(vec![ContentBlock::text(
             lines.join("\n"),
         )]))

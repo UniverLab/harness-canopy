@@ -14,15 +14,20 @@ use tokio_util::sync::CancellationToken;
 
 use super::delivery_header;
 use super::delivery_merge::{self, ResolvedPart};
-use super::held_sends::{hold_sleep, HeldTracker, MergeWindows};
-use crate::application::ports::AgentRepository;
+use super::held_sends::{
+    hold_sleep, HeldTracker, MergeWindows, HELD_NOTIFY_AFTER, HELD_QUESTION_NOTIFY_AFTER,
+};
 use crate::db::scheduled_prompts::{is_target_alive, ScheduledPrompt, ScheduledPromptProvenance};
 use crate::db::Database;
 use crate::domain::notification::{send_notification, NotificationLevel};
 use crate::sessions::compose_guard::Delivery;
+use crate::sessions::hub::{HARNESS_NOT_READY_REASON, STARTUP_QUESTION_REASON};
 use crate::sessions::{SessionHub, SessionKind, SessionStatus};
 
+mod notify;
 mod pre_escape;
+
+pub(crate) use notify::{hook_graph_name, notify_hook_delivery, trigger_agent_name};
 mod raw_sends;
 mod terminal;
 
@@ -546,19 +551,22 @@ fn live_session_ids(hub: &SessionHub) -> Vec<String> {
         .collect()
 }
 
-/// Why a send is held: a waiting spawn prompt names the harness, which
-/// may still be drawing its screen or its startup question; anything else
+/// Why a send is held: a waiting spawn prompt names its startup question when
+/// one is on screen, otherwise the harness it still waits on; anything else
 /// is the user typing.
 fn hold_reason(ctx: &GroupCtx<'_>, send: &ScheduledPrompt) -> &'static str {
-    let waiting = ScheduledPromptProvenance::is_first_prompt(send)
-        && ctx
-            .hub
-            .get(&send.target_session_id)
-            .is_some_and(|session| !session.is_first_prompt_ready(ctx.now));
-    if waiting {
-        "harness not ready"
-    } else {
-        "user is typing"
+    if !ScheduledPromptProvenance::is_first_prompt(send) {
+        return "user is typing";
+    }
+    match ctx.hub.get(&send.target_session_id) {
+        Some(session) if !session.is_first_prompt_ready(ctx.now) => {
+            if session.has_startup_question() {
+                STARTUP_QUESTION_REASON
+            } else {
+                HARNESS_NOT_READY_REASON
+            }
+        }
+        _ => "user is typing",
     }
 }
 
@@ -654,7 +662,12 @@ fn deliver_live_scheduled_prompt(ctx: &GroupCtx<'_>, send: &ScheduledPrompt) -> 
 fn hold_send(hub: &SessionHub, send: &ScheduledPrompt, held: &mut HeldTracker, reason: &str) {
     log_send_held(send, held, reason);
     held.record_held(&send.id);
-    if held.held_overdue(&send.id) {
+    let after = if reason == STARTUP_QUESTION_REASON {
+        HELD_QUESTION_NOTIFY_AFTER
+    } else {
+        HELD_NOTIFY_AFTER
+    };
+    if held.held_overdue_after(&send.id, after) {
         let name = hub
             .get(&send.target_session_id)
             .map(|session| session.name())
@@ -665,57 +678,6 @@ fn hold_send(hub: &SessionHub, send: &ScheduledPrompt, held: &mut HeldTracker, r
             NotificationLevel::Info,
         );
     }
-}
-
-pub(crate) fn notify_hook_delivery(db: &Database, send: &ScheduledPrompt) -> bool {
-    let Some(provenance) = send.provenance.as_ref() else {
-        return false;
-    };
-    match provenance.kind.as_str() {
-        "hook" => {
-            let name = hook_graph_name(db, provenance);
-            send_notification(
-                "Hook message delivered",
-                &hook_delivery_body(provenance, name.as_deref()),
-                NotificationLevel::Info,
-            );
-            true
-        }
-        "agent_trigger" => {
-            let name = trigger_agent_name(db, provenance);
-            send_notification(
-                "Agent message delivered",
-                &agent_trigger_delivery_body(provenance, name.as_deref()),
-                NotificationLevel::Info,
-            );
-            true
-        }
-        _ => false,
-    }
-}
-
-/// Name of the graph behind a hook delivery; `None` once it is gone.
-pub(crate) fn hook_graph_name(
-    db: &Database,
-    provenance: &ScheduledPromptProvenance,
-) -> Option<String> {
-    db.get_graph(&provenance.graph_id)
-        .ok()
-        .flatten()
-        .map(|g| g.name)
-}
-
-/// Name of the agent behind an agent-trigger delivery; `None` once it is
-/// gone. An agent's name is its id, so the id is what the user sees.
-pub(crate) fn trigger_agent_name(
-    db: &Database,
-    provenance: &ScheduledPromptProvenance,
-) -> Option<String> {
-    provenance
-        .agent_id
-        .as_deref()
-        .and_then(|id| db.get_agent(id).ok().flatten())
-        .map(|a| a.id)
 }
 
 /// Keep the prompt of a send whose target is gone recoverable, and tell the
