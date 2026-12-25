@@ -1301,7 +1301,7 @@ it came from. **Apply** says when a change takes effect: `applied` (at once),
 | `remote.host_label` | empty | — | next run | Label shown for this host; empty means the hostname |
 | `remote.stun_fallback` | empty | `stun:`/`stuns:` URL | applied | STUN fallback server used when the relay returns no ICE servers; empty means no fallback |
 | `remote.mcp_autoconnect` | `false` | bool | next run | Keep the daemon dialing `/ws/host` for Remote MCP without a QR session, reconnecting with backoff (1 s to 60 s); needs a stored sign-in. Set with `canopy remote mcp autoconnect on\|off` |
-| `remote.mcp_oauth` | `[]` | string list | next run | Scopes an OAuth grant from the Remote relay may use on this computer (`read`, `orchestrate`). Empty, the default, refuses every OAuth call. Set with `canopy remote mcp oauth read,orchestrate` or `off` |
+| `remote.mcp_oauth` | `[]` | string list | applied | Scopes an OAuth grant from the Remote relay may use on this computer (`read`, `orchestrate`). Empty, the default, refuses every OAuth call. Set with `canopy remote mcp oauth read,orchestrate` or `off` |
 | `daemon.cpu_quota_percent` | half the host's logical CPUs | 0–25600 | applied | CPU cap for every agent and gate the daemon spawns, in percent of one core (600 = 6 cores); `0` disables the cap ([CPU quota cap](graphs-isolation.md#cpu-quota-cap)) |
 | `calendar.feeds` | `[]` | list of tables | restart the daemon | Read-only external `.ics` feeds as `[[calendar.feeds]]` entries with `name`, `source` (HTTP(S) URL or local path), and `refresh_minutes` (default 15); edit by hand |
 
