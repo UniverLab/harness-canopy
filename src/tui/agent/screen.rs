@@ -1,4 +1,7 @@
-use crate::tui::agent::sanitize::{command_after_shell_prompt, sanitize_line};
+use crate::tui::agent::command_rows::join_wrapped_rows;
+use crate::tui::agent::sanitize::{
+    command_after_shell_prompt, sanitize_line, strip_shell_prompt_prefix,
+};
 #[cfg(test)]
 use crate::tui::agent::sanitize::{is_ui_line, strip_borders};
 use crate::tui::agent::InteractiveAgent;
@@ -15,6 +18,59 @@ fn read_screen_line(screen: &vt100::Screen, row: u16, cols: u16) -> Option<Strin
         line
     }))
     .ok()
+}
+
+/// The command on the logical line under the cursor, with the cursor's byte
+/// offset in it. Rows the shell wrapped are joined; the prompt is stripped.
+fn command_from_screen(screen: &vt100::Screen) -> Option<(String, usize)> {
+    let (rows, cols) = screen.size();
+    if rows == 0 || cols == 0 {
+        return None;
+    }
+    let (cursor_row, cursor_col) = screen.cursor_position();
+    let cursor_row = cursor_row.min(rows - 1);
+    let first = logical_line_start(screen, cursor_row);
+    let last = logical_line_end(screen, cursor_row, rows);
+
+    let texts = (first..=last)
+        .map(|row| read_screen_line(screen, row, cols))
+        .collect::<Option<Vec<String>>>()?;
+    let cursor_bytes = cursor_bytes_in_row(screen, cursor_row, cursor_col.min(cols));
+    let (joined, cursor) =
+        join_wrapped_rows(&texts, (usize::from(cursor_row - first), cursor_bytes));
+
+    let command = strip_shell_prompt_prefix(&joined);
+    let removed = joined.len() - command.len();
+    let cursor = cursor.saturating_sub(removed).min(command.len());
+    Some((command, cursor))
+}
+
+/// First screen row of the logical line that holds `row`: walks up while the
+/// row above wraps into it.
+fn logical_line_start(screen: &vt100::Screen, row: u16) -> u16 {
+    let mut first = row;
+    while first > 0 && screen.row_wrapped(first - 1) {
+        first -= 1;
+    }
+    first
+}
+
+/// Last screen row of the logical line that holds `row`: walks down while the
+/// row wraps into the next one.
+fn logical_line_end(screen: &vt100::Screen, row: u16, rows: u16) -> u16 {
+    let mut last = row;
+    while last + 1 < rows && screen.row_wrapped(last) {
+        last += 1;
+    }
+    last
+}
+
+/// Byte length of the text in `row` left of column `col`.
+fn cursor_bytes_in_row(screen: &vt100::Screen, row: u16, col: u16) -> usize {
+    (0..col)
+        .filter_map(|c| screen.cell(row, c))
+        .map(|cell| cell.contents().len())
+        .sum()
 }
 
 /// Read absolute buffer lines [from_abs, to_abs) from a vt100 parser.
@@ -260,6 +316,14 @@ impl InteractiveAgent {
         }
 
         Some(sanitize_line(&line).trim_end().to_string())
+    }
+
+    /// The command the shell is editing, with the cursor's byte offset in it.
+    /// The whole logical line is read, including rows the shell wrapped, and
+    /// the shell prompt in front of the command is dropped.
+    pub(crate) fn current_command_text(&self) -> Option<(String, usize)> {
+        let vt = self.vt.try_lock().ok()?;
+        command_from_screen(vt.screen())
     }
 
     /// Return the text of the *current command* — what the user is typing after
@@ -980,5 +1044,42 @@ mod tests {
                 "{line:?} missing at max scroll offset: {text:?}"
             );
         }
+    }
+}
+
+#[cfg(test)]
+mod command_text_tests {
+    use super::command_from_screen;
+
+    fn screen_with(bytes: &[u8], rows: u16, cols: u16) -> vt100::Parser {
+        let mut parser = vt100::Parser::new(rows, cols, 0);
+        parser.process(bytes);
+        parser
+    }
+
+    #[test]
+    fn command_wrapped_over_two_rows_reads_back_whole_with_cursor_at_end() {
+        // 13-column prompt, then a 15-column command in a 20-column screen.
+        let parser = screen_with(b"user@host:~$ echo bbbbbbbbbb", 4, 20);
+        let (command, cursor) = command_from_screen(parser.screen()).expect("command");
+        assert_eq!(command, "echo bbbbbbbbbb");
+        assert_eq!(cursor, "echo bbbbbbbbbb".len());
+    }
+
+    #[test]
+    fn cursor_moved_back_into_the_first_row_maps_into_the_command() {
+        let mut parser = screen_with(b"user@host:~$ echo bbbbbbbbbb", 4, 20);
+        parser.process(b"\x1b[1;16H"); // first row, 0-based column 15: inside "echo"
+        let (command, cursor) = command_from_screen(parser.screen()).expect("command");
+        assert_eq!(command, "echo bbbbbbbbbb");
+        assert_eq!(cursor, 2);
+    }
+
+    #[test]
+    fn single_row_command_keeps_its_cursor_offset() {
+        let parser = screen_with(b"user@host:~$ ls -la", 4, 40);
+        let (command, cursor) = command_from_screen(parser.screen()).expect("command");
+        assert_eq!(command, "ls -la");
+        assert_eq!(cursor, 6);
     }
 }

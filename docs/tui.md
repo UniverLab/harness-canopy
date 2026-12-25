@@ -231,7 +231,8 @@ in this dialog.
 
 - **Warp-like input** — keystrokes accumulate in the input box and are
   sent to the shell on `Enter`, with per-session history (`↑↓`) and
-  cross-session autocomplete.
+  cross-session autocomplete. The box grows with the command, up to 8
+  rows; past that it scrolls to keep the cursor in view.
 - **While a command runs the box withdraws** — from `Enter` until the
   shell is back at an idle prompt, every keystroke (and paste) goes
   straight to the running program, so wizards, `y/n` questions, and

@@ -51,14 +51,15 @@ pub fn sync_terminal_warp_buffer_from_pty(app: &mut App, idx: usize, wait_ms: u6
         return;
     }
 
-    let Some(input) = agent.sync_warp_input_from_pty(Duration::from_millis(wait_ms)) else {
+    let Some((input, cursor)) = agent.sync_warp_input_from_pty(Duration::from_millis(wait_ms))
+    else {
         return;
     };
     let Some(()) = replace_input_buffer(agent, &input) else {
         return;
     };
 
-    app.terminal_agents[idx].warp_cursor = input.len();
+    app.terminal_agents[idx].warp_cursor = cursor.min(input.len());
     app.terminal_agents[idx].warp_passthrough = true;
 }
 

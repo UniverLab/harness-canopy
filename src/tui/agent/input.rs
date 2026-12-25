@@ -1,7 +1,5 @@
 use crate::domain::cli_config::PasteSubmitSpec;
-use crate::tui::agent::sanitize::{
-    command_after_shell_prompt, line_looks_sensitive_prompt, strip_shell_prompt_prefix,
-};
+use crate::tui::agent::sanitize::{command_after_shell_prompt, line_looks_sensitive_prompt};
 use crate::tui::agent::{
     AgentStatus, InteractiveAgent, PromptEntry, ACTIVITY_IDLE_THRESHOLD_MS, MAX_PROMPT_HISTORY,
 };
@@ -221,13 +219,14 @@ impl InteractiveAgent {
         Ok(())
     }
 
-    pub fn sync_warp_input_from_pty(&self, wait: Duration) -> Option<String> {
+    /// The command the shell is editing and the cursor's byte offset in it,
+    /// read after `wait` so the shell has had time to redraw the line.
+    pub fn sync_warp_input_from_pty(&self, wait: Duration) -> Option<(String, usize)> {
         if wait > Duration::ZERO {
             std::thread::sleep(wait);
         }
 
-        self.current_visible_line_text()
-            .map(|line| strip_shell_prompt_prefix(&line))
+        self.current_command_text()
     }
 
     /// Whether the child process is using alternate screen mode.

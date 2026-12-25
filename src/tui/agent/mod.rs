@@ -24,6 +24,7 @@ use crate::sessions::{format_accent_rgb, preserve_rows_on_shrink, VT_SCROLLBACK_
 
 use hub_spawn::{spawn_on_hub, spawn_on_hub_terminal, HubSpawnArgs};
 
+pub mod command_rows;
 pub mod input;
 pub mod naming;
 pub mod pty;

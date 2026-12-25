@@ -342,7 +342,11 @@ pub(super) fn draw_terminal_warp_mode(
     snap: Option<&crate::tui::agent::ScreenSnapshot>,
     _sensitive: bool,
 ) {
-    let (pty_area, input_area) = split_warp_areas(area, &warp_input_text(app, idx));
+    let cwd = app
+        .terminal_agents
+        .get(idx)
+        .map_or("", |agent| agent.working_dir.as_str());
+    let (pty_area, input_area) = split_warp_areas(area, &warp_input_text(app, idx), cwd);
     if let Some(snap) = snap {
         render_snapshot(
             frame,
