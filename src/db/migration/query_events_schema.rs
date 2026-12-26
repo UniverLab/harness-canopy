@@ -24,6 +24,20 @@ const QUERY_EVENTS_TABLE: &str = "CREATE TABLE IF NOT EXISTS intelligence_query_
 const QUERY_EVENTS_INDEX: &str = "CREATE INDEX IF NOT EXISTS idx_intelligence_query_events_project
     ON intelligence_query_events(project_hash, created_at)";
 
+/// Single row: when the first query event was ever recorded. The purge never
+/// touches it, so it proves how long telemetry has been collected.
+const QUERY_TELEMETRY_META_TABLE: &str = "CREATE TABLE IF NOT EXISTS query_telemetry_meta (
+    id INTEGER PRIMARY KEY CHECK (id = 1),
+    first_event_at INTEGER NOT NULL
+)";
+
+/// Backfills the meta row from the oldest surviving event. Idempotent: a
+/// row that exists is never moved, and no events means no row.
+const QUERY_TELEMETRY_META_BACKFILL: &str =
+    "INSERT OR IGNORE INTO query_telemetry_meta (id, first_event_at)
+    SELECT 1, (SELECT MIN(created_at) FROM intelligence_query_events)
+    WHERE EXISTS (SELECT 1 FROM intelligence_query_events)";
+
 const LIGHT_SNAPSHOT_TABLE: &str = "CREATE TABLE IF NOT EXISTS intelligence_light_snapshot (
     project_hash TEXT NOT NULL,
     kind TEXT NOT NULL,
@@ -42,6 +56,10 @@ impl Database {
              {LIGHT_SNAPSHOT_TABLE};"
         ))
         .map_err(|e| anyhow::anyhow!("Migration failed: {e}"))?;
+        conn.execute(QUERY_TELEMETRY_META_TABLE, [])
+            .map_err(|e| anyhow::anyhow!("Migration failed: {e}"))?;
+        conn.execute(QUERY_TELEMETRY_META_BACKFILL, [])
+            .map_err(|e| anyhow::anyhow!("Migration failed: {e}"))?;
         Ok(())
     }
 }

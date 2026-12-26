@@ -37,7 +37,7 @@ delete. Give every operation a rationale.
 
 The telemetry block is read-only evidence of how the nodes were read over the
 last 30 days. Propose an add_relation for a co-accessed pair that has no
-direct edge, and an archive for a dead node nobody has read in that window.
+direct edge, and an archive for a dead node nobody has read in that window. Archive a node as dead only when the Dead nodes list below names it.
 
 Return exactly one JSON object and nothing else:
 {"operations":[{"op":"compact","source_ids":["..."],"replacement":{"kind":"fact"|"pattern","title":"...","body":"..."},"rationale":"..."},{"op":"supersede","old_id":"...","new_id":"...","rationale":"..."},{"op":"archive","id":"...","rationale":"..."},{"op":"add_relation","from_id":"...","to_id":"...","relation":"supersedes"|"contradicts"|"evidence_for"|"depends_on"|"extends"|"part_of","rationale":"..."}]}
@@ -219,7 +219,11 @@ fn refresh_snapshot_after_run(db: &Database, project_hash: &str) {
     }
 }
 
-fn telemetry_block(digest: &TelemetryDigest) -> String {
+/// Printed in place of the dead-node ids while telemetry is too short.
+const NO_DEAD_EVIDENCE_LINE: &str =
+    "No dead-node evidence yet: telemetry covers less than 30 days.";
+
+pub(super) fn telemetry_block(digest: &TelemetryDigest) -> String {
     let mut block = String::from("Telemetry (read-only, last 30 days):\n");
     block.push_str("Most queried nodes:\n");
     for hit in &digest.top_queried {
@@ -233,6 +237,10 @@ fn telemetry_block(digest: &TelemetryDigest) -> String {
         ));
     }
     block.push_str("Dead nodes (no hit in 30 days):\n");
+    if !digest.window_complete {
+        block.push_str(NO_DEAD_EVIDENCE_LINE);
+        block.push('\n');
+    }
     for id in &digest.dead_nodes {
         block.push_str(&format!("- {id}\n"));
     }

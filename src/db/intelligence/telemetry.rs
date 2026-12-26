@@ -6,7 +6,7 @@
 
 use std::collections::{BTreeSet, HashMap};
 
-use rusqlite::{params, Connection};
+use rusqlite::{params, Connection, OptionalExtension};
 
 use super::*;
 
@@ -50,6 +50,9 @@ pub struct TelemetryDigest {
     pub top_queried: Vec<HitCount>,
     pub co_access: Vec<CoAccessPair>,
     pub dead_nodes: Vec<String>,
+    /// True once telemetry has covered [`QUERY_RETENTION_DAYS`]. Until then
+    /// `dead_nodes` is empty: a short history cannot prove a node unread.
+    pub window_complete: bool,
 }
 
 impl Database {
@@ -74,6 +77,10 @@ impl Database {
                 now,
             ],
         )?;
+        conn.execute(
+            "INSERT OR IGNORE INTO query_telemetry_meta (id, first_event_at) VALUES (1, ?1)",
+            params![now],
+        )?;
         Ok(())
     }
 
@@ -93,7 +100,8 @@ impl Database {
 
     /// Digest of the last [`QUERY_RETENTION_DAYS`] for one project: most
     /// queried nodes, co-accessed pairs without a direct edge, and active
-    /// nodes nobody has hit in that window.
+    /// nodes nobody has hit in that window. Dead nodes are listed only once
+    /// the window is complete (see [`window_complete`]).
     pub fn telemetry_digest(&self, project_hash: &str, now: i64) -> Result<TelemetryDigest> {
         let conn = self
             .conn
@@ -102,13 +110,33 @@ impl Database {
         let since = now - RETENTION_SECS;
         let sets = recent_visited_sets(&conn, project_hash, since)?;
         let hits = count_hits(&sets);
+        let complete = window_complete(&conn, now)?;
+        let dead_nodes = if complete {
+            dead_active_nodes(&conn, project_hash, &hits, since)?
+        } else {
+            Vec::new()
+        };
         Ok(TelemetryDigest {
             project_hash: project_hash.to_string(),
             top_queried: top_hits(&hits, DIGEST_LIMIT),
             co_access: co_access_pairs(&conn, &sets)?,
-            dead_nodes: dead_active_nodes(&conn, project_hash, &hits, since)?,
+            dead_nodes,
+            window_complete: complete,
         })
     }
+}
+
+/// True when the meta row exists and telemetry has run for at least
+/// [`QUERY_RETENTION_DAYS`] since its first event. Purging never moves it.
+fn window_complete(conn: &Connection, now: i64) -> Result<bool> {
+    let first: Option<i64> = conn
+        .query_row(
+            "SELECT first_event_at FROM query_telemetry_meta WHERE id = 1",
+            [],
+            |row| row.get(0),
+        )
+        .optional()?;
+    Ok(first.is_some_and(|first| now - first >= RETENTION_SECS))
 }
 
 /// Visited-node sets of every event for `project_hash` since `since`, one
@@ -250,20 +278,23 @@ fn has_direct_edge(conn: &Connection, a: &str, b: &str) -> Result<bool> {
     Ok(count > 0)
 }
 
-/// Active nodes of the project, last updated before `since`, with no hit in
-/// the window. Oldest update first.
+/// Active nodes of the project created at or before `created_before` (at
+/// least [`QUERY_RETENTION_DAYS`] old), with no hit in the window. Oldest
+/// creation first.
 fn dead_active_nodes(
     conn: &Connection,
     project_hash: &str,
     hits: &HashMap<String, usize>,
-    since: i64,
+    created_before: i64,
 ) -> Result<Vec<String>> {
     let mut stmt = conn.prepare(
         "SELECT id FROM intelligence_nodes
-         WHERE project_hash = ?1 AND lifecycle = 'active' AND updated_at < ?2
-         ORDER BY updated_at ASC, id ASC",
+         WHERE project_hash = ?1 AND lifecycle = 'active' AND created_at <= ?2
+         ORDER BY created_at ASC, id ASC",
     )?;
-    let rows = stmt.query_map(params![project_hash, since], |row| row.get::<_, String>(0))?;
+    let rows = stmt.query_map(params![project_hash, created_before], |row| {
+        row.get::<_, String>(0)
+    })?;
     Ok(rows
         .filter_map(|row| row.ok())
         .filter(|id| !hits.contains_key(id))

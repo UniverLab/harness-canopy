@@ -15,7 +15,8 @@ fn fresh_db() -> (TempDir, Database) {
     (dir, db)
 }
 
-fn add_node(db: &Database, id: &str, updated_at: i64) {
+/// Sets the node's creation and update time to `at`.
+fn add_node(db: &Database, id: &str, at: i64) {
     db.upsert_intelligence_node(IntelligenceNodeInput {
         id: Some(id.to_string()),
         kind: Some("fact".to_string()),
@@ -33,10 +34,27 @@ fn add_node(db: &Database, id: &str, updated_at: i64) {
         .lock()
         .unwrap()
         .execute(
-            "UPDATE intelligence_nodes SET updated_at = ?1 WHERE id = ?2",
-            rusqlite::params![updated_at, id],
+            "UPDATE intelligence_nodes SET created_at = ?1, updated_at = ?1 WHERE id = ?2",
+            rusqlite::params![at, id],
         )
         .unwrap();
+}
+
+/// Makes the telemetry window start at `first` by recording one event there.
+fn seed_first_event(db: &Database, first: i64) {
+    db.record_query_event(&search_event(&[]), first).unwrap();
+}
+
+fn meta_first_event(db: &Database) -> Option<i64> {
+    db.conn
+        .lock()
+        .unwrap()
+        .query_row(
+            "SELECT first_event_at FROM query_telemetry_meta WHERE id = 1",
+            [],
+            |r| r.get(0),
+        )
+        .ok()
 }
 
 fn search_event(visited: &[&str]) -> QueryEvent {
@@ -149,6 +167,7 @@ fn co_access_needs_three_distinct_queries_and_no_direct_edge() {
 #[test]
 fn digest_lists_active_nodes_without_a_recent_hit_as_dead() {
     let (_dir, db) = fresh_db();
+    seed_first_event(&db, NOW - 31 * DAY);
     add_node(&db, "old", NOW - 40 * DAY);
     add_node(&db, "hit", NOW - 40 * DAY);
     add_node(&db, "fresh", NOW - DAY);
@@ -157,4 +176,84 @@ fn digest_lists_active_nodes_without_a_recent_hit_as_dead() {
     assert_eq!(digest.dead_nodes, vec!["old".to_string()]);
     assert_eq!(digest.top_queried[0].node_id, "hit");
     assert_eq!(digest.top_queried[0].hits, 1);
+}
+
+#[test]
+fn dead_nodes_stay_empty_while_the_window_is_incomplete() {
+    let (_dir, db) = fresh_db();
+    seed_first_event(&db, NOW - 29 * DAY);
+    add_node(&db, "old", NOW - 40 * DAY);
+    let digest = db.telemetry_digest("proj", NOW).unwrap();
+    assert!(!digest.window_complete);
+    assert!(
+        digest.dead_nodes.is_empty(),
+        "29 days of telemetry proves nothing"
+    );
+}
+
+#[test]
+fn dead_nodes_need_a_meta_row_to_exist() {
+    let (_dir, db) = fresh_db();
+    add_node(&db, "old", NOW - 40 * DAY);
+    let digest = db.telemetry_digest("proj", NOW).unwrap();
+    assert!(!digest.window_complete);
+    assert!(digest.dead_nodes.is_empty());
+}
+
+#[test]
+fn complete_window_lists_only_old_unread_nodes() {
+    let (_dir, db) = fresh_db();
+    seed_first_event(&db, NOW - 31 * DAY);
+    add_node(&db, "old", NOW - 40 * DAY);
+    add_node(&db, "read", NOW - 40 * DAY);
+    add_node(&db, "young", NOW - 10 * DAY);
+    db.record_query_event(&search_event(&["read"]), NOW - 10 * DAY)
+        .unwrap();
+    let digest = db.telemetry_digest("proj", NOW).unwrap();
+    assert!(digest.window_complete);
+    assert_eq!(digest.dead_nodes, vec!["old".to_string()]);
+}
+
+#[test]
+fn first_recorded_event_sets_the_meta_row_and_later_events_do_not_move_it() {
+    let (_dir, db) = fresh_db();
+    assert_eq!(meta_first_event(&db), None, "no events, no row");
+    db.record_query_event(&search_event(&["a"]), NOW - 5 * DAY)
+        .unwrap();
+    db.record_query_event(&search_event(&["b"]), NOW).unwrap();
+    assert_eq!(meta_first_event(&db), Some(NOW - 5 * DAY));
+}
+
+#[test]
+fn purge_of_old_events_leaves_the_meta_row() {
+    let (_dir, db) = fresh_db();
+    db.record_query_event(&search_event(&["a"]), NOW - 40 * DAY)
+        .unwrap();
+    assert_eq!(db.purge_query_events(NOW).unwrap(), 1);
+    assert_eq!(event_count(&db), 0);
+    assert_eq!(meta_first_event(&db), Some(NOW - 40 * DAY));
+}
+
+#[test]
+fn migration_backfills_a_missing_meta_row_from_the_oldest_event() {
+    let (_dir, db) = fresh_db();
+    db.record_query_event(&search_event(&["a"]), NOW - 12 * DAY)
+        .unwrap();
+    db.record_query_event(&search_event(&["b"]), NOW - 3 * DAY)
+        .unwrap();
+    let conn = db.conn.lock().unwrap();
+    conn.execute("DELETE FROM query_telemetry_meta", [])
+        .unwrap();
+    Database::migrate_intelligence_query_events(&conn).unwrap();
+    drop(conn);
+    assert_eq!(meta_first_event(&db), Some(NOW - 12 * DAY));
+}
+
+#[test]
+fn migration_writes_no_meta_row_without_events() {
+    let (_dir, db) = fresh_db();
+    let conn = db.conn.lock().unwrap();
+    Database::migrate_intelligence_query_events(&conn).unwrap();
+    drop(conn);
+    assert_eq!(meta_first_event(&db), None);
 }

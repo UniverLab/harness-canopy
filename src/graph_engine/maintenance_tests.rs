@@ -10,11 +10,14 @@ use std::sync::Arc;
 use anyhow::Result;
 use tempfile::TempDir;
 
-use super::maintenance::{run_maintenance, should_maintain, MaintenanceRunner};
+use super::maintenance::{
+    run_maintenance, should_maintain, telemetry_block, MaintenanceRunner, PLANNER_PROMPT,
+};
 use super::maintenance_review::read_review;
 use crate::db::intelligence::maintenance::{
     RUN_APPLIED, RUN_REJECTED_DRY_RUN, RUN_REJECTED_REVIEW,
 };
+use crate::db::intelligence::telemetry::TelemetryDigest;
 use crate::db::intelligence::IntelligenceNodeInput;
 use crate::db::Database;
 use crate::domain::canopy_config::CanopyConfig;
@@ -509,4 +512,52 @@ async fn reviewer_prompt_prints_an_empty_body_as_empty() {
         prompt.contains("  Node blank [fact] node blank\n  Body: (empty)\n"),
         "an empty body must print as (empty): {prompt}"
     );
+}
+
+const EVIDENCE_LINE: &str = "No dead-node evidence yet: telemetry covers less than 30 days.";
+
+fn digest_with_dead(window_complete: bool, dead: &[&str]) -> TelemetryDigest {
+    TelemetryDigest {
+        project_hash: PROJECT.to_string(),
+        dead_nodes: dead.iter().map(|id| id.to_string()).collect(),
+        window_complete,
+        ..TelemetryDigest::default()
+    }
+}
+
+#[test]
+fn dead_block_states_no_evidence_while_the_window_is_incomplete() {
+    let block = telemetry_block(&digest_with_dead(false, &[]));
+    assert!(
+        block.contains(&format!(
+            "Dead nodes (no hit in 30 days):\n{EVIDENCE_LINE}\n"
+        )),
+        "an incomplete window must say so under the dead-node header: {block}"
+    );
+}
+
+#[test]
+fn dead_block_lists_ids_when_the_window_is_complete() {
+    let block = telemetry_block(&digest_with_dead(true, &["old-a", "old-b"]));
+    assert!(
+        block.ends_with("Dead nodes (no hit in 30 days):\n- old-a\n- old-b\n"),
+        "complete telemetry lists the dead ids: {block}"
+    );
+    assert!(!block.contains(EVIDENCE_LINE));
+}
+
+#[test]
+fn dead_block_is_empty_under_the_header_when_complete_and_nothing_is_dead() {
+    let block = telemetry_block(&digest_with_dead(true, &[]));
+    assert!(
+        block.ends_with("Dead nodes (no hit in 30 days):\n"),
+        "nothing follows the header: {block}"
+    );
+    assert!(!block.contains(EVIDENCE_LINE));
+}
+
+#[test]
+fn planner_prompt_tells_the_planner_to_archive_only_named_dead_nodes() {
+    assert!(PLANNER_PROMPT
+        .contains("Archive a node as dead only when the Dead nodes list below names it."));
 }
