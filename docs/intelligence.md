@@ -94,11 +94,11 @@ nothing is ever permanently deleted. See
 settings. Any applied run can be undone with `canopy intelligence rollback <run_id>`,
 as long as no later applied run touched the same nodes or edges.
 
-The planner sees every active node of the project, with no row limit. It also sees a read-only digest of recent reads (the last 30 days): the most
+The planner sees every active node of the project except its `project` node, with no row limit. It also sees a read-only digest of recent reads (the last 30 days): the most
 queried nodes, and pairs of nodes that are returned together often without a direct edge.
-Active nodes with no reads for 30 days are listed as dead only once telemetry has
+The digest never names a `project` node. Active nodes with no reads for 30 days are listed as dead only once telemetry has
 covered 30 days, counted from the first read event ever recorded, and only when the
-node itself is at least 30 days old. Until then the digest says there is not yet
+node itself is at least 30 days old. A `project` node is never listed as dead. Until then the digest says there is not yet
 enough evidence and lists no dead nodes. The planner may archive only the nodes
 the digest names. It can use these to propose relations or archives. Read events
 are kept locally for 30 days, with their query text, and then purged; the start of
