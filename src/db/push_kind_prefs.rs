@@ -13,12 +13,13 @@ use crate::db::push_subscriptions::PushSubscription;
 use crate::db::Database;
 
 /// The push kinds a device can choose, in the order the frames list them.
-pub const PUSH_KINDS: [&str; 5] = [
+pub const PUSH_KINDS: [&str; 6] = [
     "graph_completed",
     "graph_failed",
     "graph_blocked",
     "graph_approval",
     "file_received",
+    "agent_message",
 ];
 
 /// The `push_kind_prefs` table, shared by the base schema and tests.
@@ -191,7 +192,13 @@ mod tests {
     }
 
     #[test]
-    fn a_kind_outside_the_choosable_five_reaches_every_device() {
+    fn agent_message_is_the_last_choosable_kind() {
+        assert_eq!(PUSH_KINDS.len(), 6);
+        assert_eq!(PUSH_KINDS[5], "agent_message");
+    }
+
+    #[test]
+    fn a_kind_outside_the_choosable_six_reaches_every_device() {
         let dir = tempfile::tempdir().expect("tempdir");
         let db = test_db(&dir);
         db.upsert_push_subscription(&sub("laptop")).expect("sub");

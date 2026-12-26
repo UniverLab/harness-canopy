@@ -21,6 +21,18 @@ pub struct RemoteDisconnectParams {
     pub device_id: String,
 }
 
+/// `remote` `notify` action parameters.
+#[derive(Debug, Deserialize, schemars::JsonSchema)]
+pub struct RemoteNotifyParams {
+    /// Short title, 1 to 80 characters of plain text.
+    pub title: String,
+    /// Short body, 1 to 200 characters of plain text.
+    pub body: String,
+    /// `needs_you` (a decision only the owner can take), `review_ready` or
+    /// `finished` (a long job is done).
+    pub kind: String,
+}
+
 /// `remote` `trust_add` action parameters.
 #[derive(Debug, Deserialize, schemars::JsonSchema)]
 pub struct RemoteTrustAddParams {

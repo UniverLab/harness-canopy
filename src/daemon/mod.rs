@@ -77,6 +77,10 @@ pub(crate) mod handler_read;
 pub(crate) mod handler_read_pause;
 pub(crate) mod handler_registry;
 pub(crate) mod handler_remote;
+pub(crate) mod handler_remote_notify;
+#[cfg(test)]
+#[path = "handler_remote_notify_tests.rs"]
+mod handler_remote_notify_tests;
 pub(crate) mod handler_report_ids;
 pub(crate) mod handler_resource_tables;
 pub(crate) mod handler_resource_tools;

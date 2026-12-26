@@ -13,12 +13,13 @@ use rmcp::tool_router;
 use rmcp::ErrorData as McpError;
 use serde_json::json;
 
-use crate::daemon::handler::TaskTriggerHandler;
+use crate::daemon::handler::{OptionalExtension, TaskTriggerHandler};
 use crate::daemon::handler_formatting::build_json_result;
 use crate::daemon::helpers::{data_dir, error_result};
 use crate::daemon::params::*;
 use crate::daemon::params_extract::Parameters;
 use crate::remote::{live, panel};
+use axum::http::request::Parts;
 
 pub(crate) static REMOTE: ToolSpec = ToolSpec {
     name: "remote",
@@ -38,6 +39,11 @@ pub(crate) static REMOTE: ToolSpec = ToolSpec {
             required: &["login"],
             optional: &[],
         },
+        ActionSpec {
+            name: "notify",
+            required: &["title", "body", "kind"],
+            optional: &[],
+        },
     ],
 };
 
@@ -49,6 +55,7 @@ resource_action_object!(
     [
         ("disconnect", RemoteDisconnectParams),
         ("trust_remove", RemoteTrustRemoveParams),
+        ("notify", RemoteNotifyParams),
     ]
 );
 
@@ -61,11 +68,13 @@ impl TaskTriggerHandler {
         `status` (required: none; optional: none) — sign-in state, whether remote is enabled, the relay URL, the relay phase (connected, connecting, token rejected: sign in again, relay rejected: see remote status, off), the live device ids and every paired device with its live flag. \
         `disconnect` (required: device_id; optional: none) — disconnect a paired device: close its live peer at once, keeping the pairing so it may reconnect. \
         `trust_remove` (required: login; optional: none) — forget a GitHub profile and kick its live guest peers at once. \
+        `notify` (required: title, body, kind; optional: none) — tell the owner something they must know outside this session: a decision only they can take (`needs_you`), a review that is ready (`review_ready`), or a long job that finished (`finished`). Never routine progress. `title` 1 to 80 characters, `body` 1 to 200, plain text. Rate limit 6 per session per 10 minutes. Graph nodes cannot use it. Answers `{sent, devices}`. \
         Pairing, trusting, revoking and switching remote on are not agent actions: use the CLI or the TUI."
     )]
     pub(crate) async fn remote(
         &self,
         Parameters(params): Parameters<RemoteObject>,
+        OptionalExtension(parts): OptionalExtension<Parts>,
     ) -> Result<CallToolResult, McpError> {
         let mut params = params.into_value();
         RemoteObject::coerce(&mut params);
@@ -80,6 +89,10 @@ impl TaskTriggerHandler {
             "trust_remove" => {
                 let params: RemoteTrustRemoveParams = action_params(&params, spec)?;
                 self.remote_trust_remove_impl(params.login.trim())
+            }
+            "notify" => {
+                let params: RemoteNotifyParams = action_params(&params, spec)?;
+                self.remote_notify_impl(&params, parts.as_ref())
             }
             _ => unreachable!("validated action"),
         }

@@ -1104,7 +1104,10 @@ async fn call_remote(
         .expect("object params")
         .clone();
     handler
-        .remote(Parameters(RemoteObject(ActionObject(object))))
+        .remote(
+            Parameters(RemoteObject(ActionObject(object))),
+            crate::daemon::handler::OptionalExtension(None),
+        )
         .await
         .expect("the tool call succeeds")
 }
@@ -1120,9 +1123,12 @@ async fn call_remote_raw(
     use crate::daemon::params_extract::Parameters;
 
     handler
-        .remote(Parameters(RemoteObject(ActionObject(
-            params.as_object().expect("object params").clone(),
-        ))))
+        .remote(
+            Parameters(RemoteObject(ActionObject(
+                params.as_object().expect("object params").clone(),
+            ))),
+            crate::daemon::handler::OptionalExtension(None),
+        )
         .await
 }
 

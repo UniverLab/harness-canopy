@@ -7,6 +7,10 @@
 //! trusted GitHub profiles grant guests some or all of the hub's sessions.
 
 pub mod admin_client;
+pub mod agent_notify;
+#[cfg(test)]
+#[path = "agent_notify_tests.rs"]
+mod agent_notify_tests;
 pub mod auth;
 pub mod bridge;
 pub mod cli;
