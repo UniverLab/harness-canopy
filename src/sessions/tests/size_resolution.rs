@@ -1,6 +1,7 @@
 //! Shared-session size resolution: two locals share the smallest size,
-//! a remote owner overrides it, and releasing or disconnecting hands it
-//! back to the locals (or keeps the last size with no local entry).
+//! a remote owner overrides it. Releasing or disconnecting keeps the
+//! remote's size until a local attach or input hands it back to the
+//! locals (with no local entry the last size always stands).
 
 use super::{terminal_spawn, test_db, test_hub, KillGuard};
 use crate::sessions::HubEvent;
@@ -38,8 +39,8 @@ fn two_local_clients_share_the_smallest_size() {
     assert_eq!(resized, vec![(100, 30), (80, 30)]);
 }
 
-/// A remote owner overrides the local minimum; its release — and its
-/// disconnect — hand the session back to the locals.
+/// A remote owner overrides the local minimum; its release and its
+/// disconnect keep that size until a local action hands it back.
 #[test]
 fn remote_size_wins_until_release_or_disconnect() {
     let (db, _db_dir) = test_db();
@@ -57,8 +58,8 @@ fn remote_size_wins_until_release_or_disconnect() {
     hub.release_remote(&session.id, "dev");
     assert_eq!(
         (session.item().cols, session.item().rows),
-        (100, 30),
-        "the release hands the session back to the local client"
+        (200, 50),
+        "the release keeps the size until a local action"
     );
 
     hub.resize_session(&session, "dev", false, 200, 50);
@@ -66,9 +67,46 @@ fn remote_size_wins_until_release_or_disconnect() {
     hub.remove_client("dev");
     assert_eq!(
         (session.item().cols, session.item().rows),
-        (100, 30),
-        "the disconnect hands the session back too"
+        (200, 50),
+        "the disconnect keeps it too"
     );
+
+    hub.note_local_input(&session);
+    assert_eq!(
+        (session.item().cols, session.item().rows),
+        (100, 30),
+        "a local keystroke hands the size back"
+    );
+}
+
+/// After a remote device leaves, a local TUI resize changes nothing, and
+/// the device coming back at the same size emits no `Resized` event.
+#[test]
+fn a_remote_that_leaves_and_returns_at_the_same_size_resizes_nothing() {
+    let (db, _db_dir) = test_db();
+    let workdir = tempfile::tempdir().expect("workdir");
+    let hub = test_hub(&db);
+    let (session, _guard) = KillGuard::spawn(
+        &hub,
+        &terminal_spawn("cat", &workdir.path().to_string_lossy()),
+    );
+    hub.resize_session(&session, "tui", true, 31, 50);
+    hub.resize_session(&session, "dev", false, 60, 40);
+    assert_eq!((session.item().cols, session.item().rows), (60, 40));
+
+    let mut events = hub.subscribe_events();
+    hub.release_remote(&session.id, "dev");
+    assert!(!hub.resize_session(&session, "tui", true, 31, 50));
+    assert_eq!((session.item().cols, session.item().rows), (60, 40));
+    assert!(!hub.resize_session(&session, "dev", false, 60, 40));
+    assert_eq!((session.item().cols, session.item().rows), (60, 40));
+    assert!(
+        events.try_recv().is_err(),
+        "a short reconnection at the same size emits no Resized event"
+    );
+
+    hub.note_local_input(&session);
+    assert_eq!((session.item().cols, session.item().rows), (31, 50));
 }
 
 /// With no local entry the session keeps its last size instead of

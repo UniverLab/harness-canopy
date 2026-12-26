@@ -836,8 +836,8 @@ outside its grant stays `not_found`, and `graph_unwatch` stays a silent
 no-op. `resize` is clamped to 20–500 columns and 5–200 rows, at most one
 resize per session every 100 ms, the latest winning; a resize from the
 owner's device hands the session to that device until `resize_release`
-or disconnect hands it back to the smallest attached TUI (or keeps its
-size with none attached). The browser otherwise
+or disconnect; the session then keeps that size until a local TUI attaches
+or types, which hands it back to the smallest attached TUI. The browser otherwise
 renders the host's size scaled, following `resized`. Terminal sessions
 are first-class for the owner, as on the local socket: they list, attach,
 and spawn — a terminal

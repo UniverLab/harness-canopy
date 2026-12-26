@@ -137,8 +137,10 @@ in this dialog.
   by several TUIs at once takes the smallest attached terminal: attaching,
   typing, or resizing in any TUI hands the session back to the local side
   at that smallest size, while a resize from the owner's paired device hands
-  it to the device until it lets go. A panel larger than the session draws
-  the session from the top-left corner and leaves the rest blank.
+  it to the device; when the device lets go or disconnects the session keeps
+  that size until you attach or type on the PC. A panel larger than the
+  session draws the session from the top-left corner and leaves the rest
+  blank.
 - **Interrupting a session** — a platform whose registry entry sets
   `ctrl_c_exits = true` (opencode) exits on a *single* `Ctrl+C`. To protect
   the copy reflex, the first `Ctrl+C` of such a session is held back and the

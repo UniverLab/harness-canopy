@@ -601,8 +601,8 @@ impl RemoteBridge {
             task.abort();
         }
         // A device that vanishes lets go of every session it sized: each
-        // falls back to the local side first, then one release per sized
-        // session, so attached TUIs re-assert their size.
+        // keeps its last size until a local attach or input takes it back.
+        // One release per sized session tells the attached TUIs.
         let sized: Vec<String> = self.resize_gates.keys().cloned().collect();
         self.resize_gates.clear();
         for id in sized {

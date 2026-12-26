@@ -548,8 +548,10 @@ impl SessionHub {
     /// tell every attached connection (`resized`). The one resize path
     /// for the local socket and the remote bridge alike. `key`
     /// identifies the client (socket id for a TUI, device key for a
-    /// remote); `is_local` tells which side it sizes for. Returns whether
-    /// the session's size changed.
+    /// remote); `is_local` tells which side it sizes for. A local resize
+    /// after a remote device left is recorded but never resizes the
+    /// session (only a local attach or input takes the size back). Returns
+    /// whether the session's size changed.
     pub fn resize_session(
         &self,
         session: &HubSession,
@@ -590,8 +592,9 @@ impl SessionHub {
 
     /// Drop one client everywhere it appears (its socket or device went
     /// away): every touched session moves to its recomputed target when
-    /// that differs. A disconnected remote that owned a session hands it
-    /// back to the local side this way.
+    /// that differs. A disconnected remote that owned a session leaves it
+    /// at its last size; the local side takes it back only on a local
+    /// attach or input.
     pub fn remove_client(&self, key: &str) {
         for (id, target) in self.inner.sizes.remove_client(key) {
             if let Some(session) = self.get(&id) {
@@ -601,8 +604,9 @@ impl SessionHub {
     }
 
     /// The active remote device lets go of one session (or vanishes): the
-    /// local side becomes active and the session moves to the local
-    /// minimum, or keeps its last size when no local entry exists.
+    /// session keeps its last size. The local side takes it back only on a
+    /// local attach or input (`note_local_attach`, `note_local_input`), and
+    /// a local TUI resize in the meantime never resizes it.
     pub fn release_remote(&self, session_id: &str, key: &str) {
         let target = self.inner.sizes.release_remote(session_id, key);
         if let Some(session) = self.get(session_id) {

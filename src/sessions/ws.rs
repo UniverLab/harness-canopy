@@ -267,8 +267,8 @@ async fn handle_connection(socket: WebSocket, state: Arc<SessionsState>) {
     for task in watches.into_values() {
         task.abort();
     }
-    // The socket is gone: its sizes die with it, and any session it owned
-    // hands back to the remaining locals.
+    // The socket is gone: its sizes die with it. A session it owned keeps
+    // its last size until a local attach or input takes it back.
     state.hub.remove_client(&conn_id);
     send_task.abort();
 }

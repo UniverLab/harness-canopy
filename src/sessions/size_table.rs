@@ -8,6 +8,14 @@
 //! local entries; while a remote device is active it takes that device's
 //! size. A client that detaches or disconnects loses its entry, and when
 //! no local entry exists the session keeps its last size.
+//!
+//! When the remote device that owned the size leaves (it releases the
+//! session, or it disconnects), the session enters `RemoteGone`: it keeps
+//! its last size and the local entries do not take it back. Only an action
+//! of the person at the PC (attach, or input: keys and mouse) makes the
+//! local side active again. A local resize while `RemoteGone` is recorded
+//! but never resizes the session. A remote device that sizes the session
+//! again takes it for the remote side.
 
 use std::collections::HashMap;
 use std::sync::Mutex;
@@ -17,6 +25,9 @@ use std::sync::Mutex;
 enum Side {
     Local,
     Remote,
+    /// The remote device that owned the size left; no local action has
+    /// happened since, so the session keeps its last size.
+    RemoteGone,
 }
 
 /// One session's per-client sizes and which side is active.
@@ -45,8 +56,11 @@ impl PerSession {
     /// The size the session should have now: the active remote device's
     /// size, or the smallest columns and rows across the local entries.
     /// `None` means no entry covers the active side, so the session keeps
-    /// its last size.
+    /// its last size; that is always the case while `RemoteGone`.
     fn target(&self) -> Option<(u16, u16)> {
+        if self.active == Side::RemoteGone {
+            return None;
+        }
         if self.active == Side::Remote {
             if let Some(key) = self.active_remote.as_ref() {
                 if let Some(size) = self.remote.get(key) {
@@ -55,6 +69,13 @@ impl PerSession {
             }
         }
         min_size(self.local.values().copied())
+    }
+
+    /// The active remote device left: the session keeps its size and no
+    /// side owns it until a local action or a remote resize.
+    fn let_go(&mut self) {
+        self.active = Side::RemoteGone;
+        self.active_remote = None;
     }
 }
 
@@ -82,9 +103,10 @@ pub struct SizeTable {
 }
 
 impl SizeTable {
-    /// Record one client's size and make its side active: any TUI resize
-    /// (or input, or attach) makes the local side active, an owner-device
-    /// resize makes that device active.
+    /// Record one client's size and make its side active: a TUI resize
+    /// makes the local side active (but never leaves `RemoteGone`, where it
+    /// only records the entry), an owner-device resize makes that device
+    /// active.
     pub fn upsert(
         &self,
         session_id: &str,
@@ -99,8 +121,10 @@ impl SizeTable {
             .or_insert_with(PerSession::new);
         if is_local {
             entry.local.insert(key.to_string(), (cols, rows));
-            entry.active = Side::Local;
-            entry.active_remote = None;
+            if entry.active != Side::RemoteGone {
+                entry.active = Side::Local;
+                entry.active_remote = None;
+            }
         } else {
             entry.remote.insert(key.to_string(), (cols, rows));
             entry.active = Side::Remote;
@@ -111,7 +135,8 @@ impl SizeTable {
 
     /// A local attach or keystroke makes the local side active without
     /// changing any entry (the TUI's `resize` right after attach records
-    /// its own size).
+    /// its own size). This is the only way out of `RemoteGone` besides a
+    /// remote device sizing the session again.
     pub fn mark_local_active(&self, session_id: &str) -> Option<(u16, u16)> {
         let mut inner = self.inner.lock().ok()?;
         let entry = inner
@@ -123,7 +148,7 @@ impl SizeTable {
     }
 
     /// Drop one client's entry for one session. When the dropped client
-    /// owned the size, the local side becomes active.
+    /// was the active remote device, the session enters `RemoteGone`.
     pub fn remove_from_session(&self, session_id: &str, key: &str) -> Option<(u16, u16)> {
         let mut inner = self.inner.lock().ok()?;
         let entry = inner.get_mut(session_id)?;
@@ -133,14 +158,15 @@ impl SizeTable {
             return entry.target();
         }
         if entry.active == Side::Remote && entry.active_remote.as_deref() == Some(key) {
-            entry.active = Side::Local;
-            entry.active_remote = None;
+            entry.let_go();
         }
         entry.target()
     }
 
     /// Drop one client everywhere it appears (a socket or device going
-    /// away), returning the recomputed target per session it touched.
+    /// away), returning the recomputed target per session it touched. A
+    /// session whose active remote device left enters `RemoteGone` and
+    /// keeps its size.
     pub fn remove_client(&self, key: &str) -> Vec<(String, Option<(u16, u16)>)> {
         let Ok(mut inner) = self.inner.lock() else {
             return Vec::new();
@@ -154,34 +180,33 @@ impl SizeTable {
                 continue;
             }
             if entry.active == Side::Remote && was_active {
-                entry.active = Side::Local;
-                entry.active_remote = None;
+                entry.let_go();
             }
             out.push((id.clone(), entry.target()));
         }
         out
     }
 
-    /// The active remote device lets go of one session (or vanishes): the
-    /// local side becomes active again.
+    /// The active remote device lets go of one session: the session enters
+    /// `RemoteGone` and keeps its last size until a local action.
     pub fn release_remote(&self, session_id: &str, key: &str) -> Option<(u16, u16)> {
         let mut inner = self.inner.lock().ok()?;
         let entry = inner.get_mut(session_id)?;
         entry.remote.remove(key);
         if entry.active == Side::Remote && entry.active_remote.as_deref() == Some(key) {
-            entry.active = Side::Local;
-            entry.active_remote = None;
+            entry.let_go();
         }
         entry.target()
     }
 
-    /// Whether a remote owner device currently holds the session's size.
-    /// Unknown sessions are local.
+    /// Whether a remote owner device holds the session's size, or held it
+    /// and left (`RemoteGone`), so the session is still shown as remote-
+    /// sized. Unknown sessions are local.
     pub fn remote_active(&self, session_id: &str) -> bool {
         self.inner.lock().is_ok_and(|inner| {
             inner
                 .get(session_id)
-                .is_some_and(|entry| entry.active == Side::Remote)
+                .is_some_and(|entry| entry.active != Side::Local)
         })
     }
 
@@ -210,7 +235,12 @@ mod tests {
         t.upsert("s", "dev", false, 200, 50);
         assert!(t.remote_active("s"));
         t.release_remote("s", "dev");
-        assert!(!t.remote_active("s"), "a release hands the size back");
+        assert!(
+            t.remote_active("s"),
+            "a released session keeps its remote size"
+        );
+        t.mark_local_active("s");
+        assert!(!t.remote_active("s"), "a local action hands the size back");
     }
 
     /// Two locals share a session: the target is the smallest columns and
@@ -240,26 +270,73 @@ mod tests {
         assert_eq!(sizes.upsert("s", "dev", false, 200, 50), Some((200, 50)));
     }
 
-    /// Releasing the active device hands the size back to the local
-    /// minimum; releasing an unknown device changes nothing.
+    /// Releasing the active device keeps the session's size (no target)
+    /// until a local action hands it to the local minimum; releasing an
+    /// unknown device changes nothing.
     #[test]
     fn release_remote_returns_to_the_local_minimum() {
         let sizes = table();
         sizes.upsert("s", "a", true, 100, 30);
         sizes.upsert("s", "dev", false, 200, 50);
-        assert_eq!(sizes.release_remote("s", "dev"), Some((100, 30)));
-        assert_eq!(sizes.release_remote("s", "dev"), Some((100, 30)));
+        assert_eq!(sizes.release_remote("s", "dev"), None);
+        assert_eq!(sizes.release_remote("s", "dev"), None);
+        assert_eq!(sizes.mark_local_active("s"), Some((100, 30)));
     }
 
-    /// Disconnecting the active device mid-session hands the size back to
-    /// the remaining locals.
+    /// Disconnecting the active device mid-session keeps the session's size;
+    /// the remaining locals take it back only on a local action.
     #[test]
     fn removing_the_active_remote_falls_back_to_local() {
         let sizes = table();
         sizes.upsert("s", "a", true, 100, 30);
         sizes.upsert("s", "dev", false, 200, 50);
         let touched = sizes.remove_client("dev");
-        assert_eq!(touched, vec![("s".to_string(), Some((100, 30)))]);
+        assert_eq!(touched, vec![("s".to_string(), None)]);
+        assert_eq!(sizes.mark_local_active("s"), Some((100, 30)));
+    }
+
+    /// Remote device 60x40 over local 31x50 leaves: the session keeps its
+    /// size. A local resize is recorded without resizing it, and the local
+    /// action then restores the local minimum.
+    #[test]
+    fn remote_gone_keeps_the_size_until_a_local_action() {
+        let sizes = table();
+        sizes.upsert("s", "local", true, 31, 50);
+        sizes.upsert("s", "dev", false, 60, 40);
+        assert_eq!(sizes.release_remote("s", "dev"), None);
+        assert_eq!(sizes.upsert("s", "local", true, 31, 50), None);
+        assert!(sizes.remote_active("s"), "RemoteGone still reads as remote");
+        assert_eq!(sizes.mark_local_active("s"), Some((31, 50)));
+        assert!(!sizes.remote_active("s"));
+    }
+
+    /// A remote device sizing the session again after it left takes the
+    /// size for the remote side, at its own size.
+    #[test]
+    fn a_returning_remote_takes_the_size_again() {
+        let sizes = table();
+        sizes.upsert("s", "local", true, 31, 50);
+        sizes.upsert("s", "dev", false, 60, 40);
+        sizes.release_remote("s", "dev");
+        assert_eq!(sizes.upsert("s", "dev", false, 60, 40), Some((60, 40)));
+        assert_eq!(sizes.upsert("s", "dev", false, 70, 45), Some((70, 45)));
+        assert!(sizes.remote_active("s"));
+    }
+
+    /// A second device that never sized the session cannot change it: after
+    /// the active device leaves, that device's own departures change nothing.
+    #[test]
+    fn a_non_active_remote_leaving_changes_nothing() {
+        let sizes = table();
+        sizes.upsert("s", "local", true, 31, 50);
+        sizes.upsert("s", "dev", false, 60, 40);
+        assert_eq!(sizes.release_remote("s", "dev"), None);
+        assert_eq!(sizes.release_remote("s", "dev2"), None);
+        assert!(sizes.remove_client("dev2").is_empty());
+        assert!(
+            sizes.remote_active("s"),
+            "dev2 did not touch the RemoteGone side"
+        );
     }
 
     /// A detach drops only its own entry; strangers are untouched.

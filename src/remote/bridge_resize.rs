@@ -141,9 +141,9 @@ impl RemoteBridge {
             return;
         }
         self.resize_gates.remove(id);
-        // This device lets go: the session falls back to the local side
-        // (or keeps its last size with no local entry), then every
-        // attached TUI re-asserts its own size on the release.
+        // This device lets go: the session keeps its last size until a
+        // local attach or input takes it back; the attached TUIs are told
+        // by the size_released event below.
         self.state.hub.release_remote(id, &self.resize_key);
         self.state
             .hub
