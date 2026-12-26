@@ -914,7 +914,8 @@ is kept for 30 days. Owner devices only (`forbidden` for guests):
 50 items per page, newest first; `before` is the id of the last item received,
 and the first page has no `before`. Each item is
 `{id, kind, title, body, graph_id, session_id, file_id, created_at, read_at}`,
-with `null` where a field does not apply. `{"t": "notifications_read", "req": …,
+with `null` where a field does not apply. `body` is kept at most 300 characters
+long (the first 300, nothing appended; the push payload is not cut). `{"t": "notifications_read", "req": …,
 "id": n}` or `{"t": "notifications_read", "req": …, "all": true}` marks one or
 all read and answers `ok`; an unknown id answers `not_found`. When a
 notification is raised the host sends `{"t": "notification", "item": {...},
