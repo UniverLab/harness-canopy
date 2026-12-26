@@ -26,9 +26,6 @@ use crate::domain::maintenance_plan::{parse_plan, MaintenancePlan};
 use crate::graph_engine::maintenance_review::read_review;
 use crate::graph_engine::maintenance_runner::production_runner;
 
-/// Nodes the planner and reviewer see for one project at most.
-const NODE_CONTEXT_LIMIT: usize = 500;
-
 pub const PLANNER_PROMPT: &str = r#"You are the intelligence pruner for a knowledge base.
 
 Below are the project's active nodes. Propose a maintenance plan. You may
@@ -184,11 +181,7 @@ fn new_run(project_hash: &str, reason: &str, planner_out: &str) -> MaintenanceRu
 
 /// Read-only: the project's active nodes, newest first.
 fn project_nodes(db: &Database, project_hash: &str) -> Result<Vec<IntelligenceNodeRecord>> {
-    let nodes = db.list_intelligence_nodes_with(None, NODE_CONTEXT_LIMIT, false)?;
-    Ok(nodes
-        .into_iter()
-        .filter(|node| node.project_hash.as_deref() == Some(project_hash))
-        .collect())
+    db.list_project_active_nodes(project_hash)
 }
 
 fn build_planner_prompt(nodes: &[IntelligenceNodeRecord], digest: &TelemetryDigest) -> String {

@@ -363,3 +363,41 @@ fn plan_schema_has_no_delete_and_no_unknown_fields() {
     assert!(parse_plan(r#"{"operations":[{"op":"archive","id":"a","rationale":""}]}"#).is_err());
     assert!(parse_plan(&archive_plan("a")).is_ok());
 }
+
+#[test]
+fn project_nodes_ignore_newer_nodes_of_other_projects() {
+    let (_dir, db) = test_db();
+    for i in 0..40 {
+        put(&db, &format!("m{i}"), "mine", &[]);
+    }
+    for i in 0..600 {
+        put(&db, &format!("o{i}"), "other", &[]);
+    }
+    let nodes = db.list_project_active_nodes("mine").unwrap();
+    assert_eq!(nodes.len(), 40);
+    assert!(nodes
+        .iter()
+        .all(|node| node.project_hash.as_deref() == Some("mine")));
+}
+
+#[test]
+fn archived_nodes_of_project_are_not_returned() {
+    let (_dir, db) = test_db();
+    put(&db, "a1", "mine", &[]);
+    put(&db, "a2", "mine", &[]);
+    assert!(db.archive_intelligence_node("a1").unwrap());
+    let ids: Vec<String> = db
+        .list_project_active_nodes("mine")
+        .unwrap()
+        .into_iter()
+        .map(|node| node.id)
+        .collect();
+    assert_eq!(ids, vec!["a2".to_string()]);
+}
+
+#[test]
+fn project_without_nodes_returns_empty() {
+    let (_dir, db) = test_db();
+    put(&db, "o1", "other", &[]);
+    assert!(db.list_project_active_nodes("none").unwrap().is_empty());
+}

@@ -390,6 +390,26 @@ impl Database {
         rows.collect::<rusqlite::Result<Vec<_>>>()
             .map_err(Into::into)
     }
+
+    /// Active nodes of one project, newest first, no row limit. Read-only.
+    pub fn list_project_active_nodes(
+        &self,
+        project_hash: &str,
+    ) -> Result<Vec<IntelligenceNodeRecord>> {
+        let conn = self
+            .conn
+            .lock_read()
+            .map_err(|e| anyhow!("Lock poisoned: {}", e))?;
+        let mut stmt = conn.prepare(
+            "SELECT id, kind, status, title, body, metadata, project_hash, session_id, created_at, updated_at, lifecycle
+             FROM intelligence_nodes
+             WHERE project_hash = ?1 AND lifecycle = 'active'
+             ORDER BY updated_at DESC",
+        )?;
+        let rows = stmt.query_map(params![project_hash], Self::read_intelligence_node)?;
+        rows.collect::<rusqlite::Result<Vec<_>>>()
+            .map_err(Into::into)
+    }
 }
 
 #[cfg(test)]
