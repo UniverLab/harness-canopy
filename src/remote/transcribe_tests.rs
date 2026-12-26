@@ -151,6 +151,22 @@ fn only_the_dictation_audio_types_are_accepted() {
     assert_eq!(audio_extension(""), None);
 }
 
+#[test]
+fn codec_parameters_after_the_semicolon_are_ignored() {
+    assert_eq!(audio_extension("audio/webm;codecs=opus"), Some("webm"));
+    assert_eq!(audio_extension("audio/webm; codecs=opus"), Some("webm"));
+    assert_eq!(audio_extension("AUDIO/WEBM;codecs=opus"), Some("webm"));
+    assert_eq!(audio_extension("audio/mp4;codecs=mp4a.40.2"), Some("m4a"));
+}
+
+#[test]
+fn a_codec_parameter_does_not_accept_a_rejected_type() {
+    assert_eq!(audio_extension("text/plain;codecs=opus"), None);
+    assert_eq!(audio_extension(";codecs=opus"), None);
+    assert_eq!(audio_extension("audio/ogg;codecs=opus"), None);
+    assert_eq!(audio_extension(""), None);
+}
+
 async fn wait_for_pid(file: &Path) -> i32 {
     for _ in 0..200 {
         if let Ok(text) = std::fs::read_to_string(file) {

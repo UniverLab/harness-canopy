@@ -142,6 +142,18 @@ async fn an_unsupported_mime_type_is_refused() {
 }
 
 #[tokio::test]
+async fn a_mime_with_a_codec_parameter_reaches_the_collector() {
+    let (mut bridge, out, mut rx) = owner_bridge();
+    let frame_text = transcribe_frame("codec", "audio/webm;codecs=opus", 0, 2, b"aa");
+    bridge.handle_text(&frame_text, &out).await;
+    assert!(no_frame(&mut rx).await, "an accepted part answers nothing");
+    assert!(
+        bridge.transcription.is_some(),
+        "the part is collected, not refused"
+    );
+}
+
+#[tokio::test]
 async fn a_repeated_part_is_refused() {
     let (mut bridge, out, mut rx) = owner_bridge();
     bridge.handle_text(&part("dup", 0, 2, b"aa"), &out).await;

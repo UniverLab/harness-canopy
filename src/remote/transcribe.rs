@@ -28,9 +28,11 @@ pub enum RunError {
 }
 
 /// The temp-file extension for an accepted audio MIME type, or `None` when
-/// the type is not one dictation records.
+/// the type is not one dictation records. Parameters after the first `;`
+/// (`codecs=...`) are ignored.
 pub fn audio_extension(mime: &str) -> Option<&'static str> {
-    match mime.trim().to_ascii_lowercase().as_str() {
+    let base = mime.split(';').next().unwrap_or_default();
+    match base.trim().to_ascii_lowercase().as_str() {
         "audio/webm" => Some("webm"),
         "audio/mp4" | "audio/m4a" | "audio/x-m4a" => Some("m4a"),
         _ => None,
