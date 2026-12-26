@@ -79,7 +79,10 @@ proposes; nothing is deleted without a recorded confirmation. See
 Maintenance compacts session summaries, supersedes, archives and relates
 nodes in four steps: a planner proposes, an adversarial reviewer must approve
 the whole batch, a dry-run checks every referenced node, then the batch is
-applied in one transaction. A run starts when a project's active session
+applied in one transaction. The reviewer sees the plan's operations in order, and
+under each one the nodes that operation names with their bodies (a compaction also
+shows its proposed replacement). A named id the project does not have is flagged
+as not found, so the reviewer can reject that operation. A run starts when a project's active session
 summaries or active facts and patterns reach `maintenance.volume_threshold`,
 or on demand. Every run is recorded in a run log, including rejected ones, and
 nothing is ever permanently deleted. See
