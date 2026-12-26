@@ -1388,9 +1388,10 @@ envelope, no separator, no header — and never merged, so a slash command such 
 runs (single line only; see `scheduled_prompts`). A session's waiting first
 prompt — the spawn prompt of `session open` queued until the harness is
 ready — is exempt from the window as well: it goes out in the first pass
-once the harness has drawn its screen, gone quiet, and shows no startup
-question, and the session's other sends wait behind it instead of merging
-with it. A send
+once the harness has drawn its screen and shows no startup question, and
+its output has been quiet for two seconds or fifteen seconds have passed
+since the session started; the session's other sends wait behind it instead
+of merging with it. A send
 whose target session is being typed in stays held until the line is
 submitted or cleared; `scheduler.max_hold_s` caps that hold from the
 session's last keystroke, and `scheduled_prompts list` shows a held send
