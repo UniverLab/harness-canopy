@@ -893,7 +893,8 @@ A host that has `[remote] transcribe_command` set says so with `stt: true` in
 its `catalog` reply, for the owner's devices only; guests and a host with the
 setting empty get no `stt` field. `{"t": "transcribe", "req": …, "mime": …,
 "part": n, "parts": N, "data_b64": …}` sends a recording (`mime` is
-`audio/webm` or `audio/mp4`) in parts from `0`, each within the data channel's
+`audio/webm` or `audio/mp4`, and anything after a `;` such as `codecs=opus` is
+ignored) in parts from `0`, each within the data channel's
 frame size. Once every part has arrived the host answers
 `{"t": "transcribed", "req": …, "text": …}`, or an `error` with that `req`:
 `forbidden` for a guest, `bad_request` for a part, size or type outside the
