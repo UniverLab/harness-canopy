@@ -159,6 +159,43 @@ impl Database {
         })
     }
 
+    /// Ids of every decision node in the database, whatever its project or
+    /// status: the set a review finding's citations are checked against.
+    pub fn decision_node_ids(&self) -> Result<Vec<String>> {
+        let conn = self
+            .conn
+            .lock_read()
+            .map_err(|e| anyhow!("Lock poisoned: {}", e))?;
+        let mut stmt = conn.prepare("SELECT id FROM intelligence_nodes WHERE kind = 'decision'")?;
+        let rows = stmt.query_map([], |row| row.get::<_, String>(0))?;
+        Ok(rows.filter_map(|row| row.ok()).collect())
+    }
+
+    /// Hash of the project that directly contains `project_hash` (its
+    /// `contains` edge comes from the parent), or `None` for a root project.
+    pub fn parent_project_hash(&self, project_hash: &str) -> Result<Option<String>> {
+        let Some(node) = self.find_project_node(project_hash)? else {
+            return Ok(None);
+        };
+        let conn = self
+            .conn
+            .lock_read()
+            .map_err(|e| anyhow!("Lock poisoned: {}", e))?;
+        let mut stmt = conn.prepare(
+            "SELECT n.project_hash
+             FROM intelligence_edges e
+             JOIN intelligence_nodes n ON n.id = e.from_node_id
+             WHERE e.relation = 'contains' AND e.to_node_id = ?1
+               AND n.kind = 'project' AND n.project_hash IS NOT NULL
+             LIMIT 1",
+        )?;
+        let mut rows = stmt.query(rusqlite::params![node.id])?;
+        match rows.next()? {
+            Some(row) => Ok(Some(row.get::<_, String>(0)?)),
+            None => Ok(None),
+        }
+    }
+
     /// Find a project node by its hash (project_hash column or id match).
     pub(super) fn find_project_node(
         &self,

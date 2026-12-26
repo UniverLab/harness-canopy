@@ -12,4 +12,5 @@ mod settled_queue_resume_tests;
 mod settled_resume_tests;
 // Re-export helpers other modules reached as `graph_engine::tests::{…}`.
 pub(crate) use fixtures_a::{graph_fixture, insert_run_row, HomeGuard};
+mod spec_review_decision_tests;
 mod spec_review_tests;

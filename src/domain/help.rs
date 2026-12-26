@@ -60,7 +60,7 @@ const ES_TO_EN: &[(&str, &str)] = &[
 ];
 
 /// Question words too common to find a section by.
-const STOPWORDS: &[&str] = &[
+pub(crate) const STOPWORDS: &[&str] = &[
     "como", "cómo", "para", "pero", "este", "esta", "estos", "estas", "cual", "cuál", "cuales",
     "donde", "dónde", "cuando", "cuándo", "sobre", "entre", "tiene", "puedo", "puede", "hacer",
     "usar", "what", "how", "does", "with", "from", "that", "this", "which", "where", "when",

@@ -1225,7 +1225,7 @@ async fn contradicting_spec_is_rejected_citing_node() {
         "Store metadata in flat files.",
         &hash,
     );
-    let mut spec = make_spec("s1", "use flat files", Some("i"));
+    let mut spec = make_spec("s1", "store metadata in flat files", Some("i"));
     spec.workdir = Some("/tmp/proj".to_string());
     db.insert_graph_spec(&spec).unwrap();
     let seen = Arc::new(std::sync::Mutex::new(String::new()));

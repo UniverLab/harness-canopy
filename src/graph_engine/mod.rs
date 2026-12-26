@@ -35,6 +35,7 @@ mod cold_start;
 mod commit_guard;
 mod crew_resolve;
 mod decision;
+mod decision_rank;
 mod deliver;
 mod directed;
 mod dirty_commit;

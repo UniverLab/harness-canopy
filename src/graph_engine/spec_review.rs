@@ -11,6 +11,8 @@ use tokio::sync::Notify;
 use crate::db::Database;
 use crate::domain::canopy_config::CanopyConfig;
 use crate::domain::graphs::{SpecReviewFinding, SpecReviewState};
+use crate::domain::specs::SpecSection;
+use crate::graph_engine::decision_rank::{self, section_text, Selection};
 
 pub const SPEC_REVIEW_PROMPT: &str = r#"You are an adversarial spec reviewer.
 
@@ -134,7 +136,11 @@ pub(crate) async fn review_one(
     // specs and operator-approved specs are untouched.
     let _ = db.mark_spec_in_review_if_unreviewed(&spec.id)?;
     let cfg = current_config();
-    let prompt = build_prompt(&db, &spec);
+    let selection = decision_rank::select(&db, &spec).unwrap_or_else(|e| {
+        tracing::warn!("spec '{}' review sent no decisions: {e:#}", spec.id);
+        Selection::default()
+    });
+    let prompt = build_prompt(&spec, &selection);
     let session_id = spec.created_by_session.clone();
     let resolved = cfg.resolve_internal_model("adversarial_reviewer");
     let crew = resolved.crew.trim().to_string();
@@ -175,7 +181,7 @@ pub(crate) async fn review_one(
         };
         match out.and_then(|text| parse_verdict(&text)) {
             Ok(v) => {
-                apply_verdict(&db, &spec.id, &v)?;
+                apply_verdict(&db, &spec.id, &v, &selection)?;
                 crate::graph_engine::spec_review_drain::drain_if_ready(
                     &db,
                     session_id.as_deref(),
@@ -200,56 +206,23 @@ pub(crate) async fn review_one(
     Ok(())
 }
 
-fn active_decisions(
-    db: &Database,
-    spec: &crate::domain::graphs::GraphSpec,
-) -> Vec<crate::db::intelligence::IntelligenceNodeRecord> {
-    let workdir: Option<String> = spec
-        .workdir
-        .clone()
-        .or_else(|| {
-            spec.graph_id.as_ref().and_then(|graph_id| {
-                db.get_graph(graph_id)
-                    .ok()
-                    .flatten()
-                    .map(|graph| graph.workdir)
-            })
-        })
-        .or_else(|| {
-            spec.created_by_session
-                .as_ref()
-                .and_then(|session| db.get_session_workdir(session).ok().flatten())
-        });
-    let Some(workdir) = workdir else {
-        return Vec::new();
-    };
-    let hash = crate::domain::project::workdir_hash(&workdir);
-    db.list_project_knowledge(&hash, Some("decision"), 20)
-        .unwrap_or_default()
-        .into_iter()
-        .filter(|node| node.status != "superseded" && node.status != "deprecated")
-        .collect()
-}
-
-fn build_prompt(db: &Database, spec: &crate::domain::graphs::GraphSpec) -> String {
+fn build_prompt(spec: &crate::domain::graphs::GraphSpec, selection: &Selection) -> String {
     let intent = spec.intent.as_deref().unwrap_or("none");
     let objective = spec.description.as_deref().unwrap_or("");
-    let decisions = active_decisions(db, spec);
-    let decisions = if decisions.is_empty() {
+    let requirements = section_text(objective, SpecSection::FunctionalRequirements);
+    let decisions = if selection.sent.is_empty() {
         "none".to_string()
     } else {
-        decisions
+        selection
+            .sent
             .iter()
-            .map(|node| {
-                let body: String = node.body.chars().take(500).collect();
-                format!("- [{}] {}: {}", node.id, node.title, body)
-            })
+            .map(|(node, excerpt)| format!("- [{}] {}: {}", node.id, node.title, excerpt))
             .collect::<Vec<_>>()
             .join("\n")
     };
     format!(
         "{SPEC_REVIEW_PROMPT}\n\nSpec name: {}\nIntent: {}\nObjective: {}\nRequirements: {}\nActive project decisions:\n{}\n",
-        spec.name, intent, objective, objective, decisions
+        spec.name, intent, objective, requirements, decisions
     )
 }
 
@@ -271,7 +244,24 @@ fn parse_verdict(text: &str) -> Result<ReviewVerdict> {
     Ok(verdict)
 }
 
-fn apply_verdict(db: &Database, spec_id: &str, v: &ReviewVerdict) -> Result<()> {
+fn apply_verdict(
+    db: &Database,
+    spec_id: &str,
+    v: &ReviewVerdict,
+    selection: &Selection,
+) -> Result<()> {
+    // A finding may cite a decision the reviewer was not sent. The finding
+    // stays an ordinary finding and the verdict stands; only the id is logged.
+    let uncited = decision_rank::unsent_citations(
+        selection,
+        v.findings.iter().map(|finding| finding.text.as_str()),
+    );
+    if !uncited.is_empty() {
+        tracing::warn!(
+            "spec '{spec_id}' review cited decisions it was not sent: {}",
+            uncited.join(", ")
+        );
+    }
     let state = match v.verdict.as_str() {
         "approved" => SpecReviewState::Approved,
         "rejected" => SpecReviewState::Rejected,
