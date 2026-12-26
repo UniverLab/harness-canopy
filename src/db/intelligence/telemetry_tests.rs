@@ -257,3 +257,34 @@ fn migration_writes_no_meta_row_without_events() {
     drop(conn);
     assert_eq!(meta_first_event(&db), None);
 }
+
+#[test]
+fn project_nodes_never_reach_the_digest() {
+    let (_dir, db) = fresh_db();
+    seed_first_event(&db, NOW - 31 * DAY);
+    add_node(&db, "root", NOW - 40 * DAY);
+    db.conn
+        .lock()
+        .unwrap()
+        .execute(
+            "UPDATE intelligence_nodes SET kind = 'project' WHERE id = 'root'",
+            [],
+        )
+        .unwrap();
+    add_node(&db, "hit", NOW - 40 * DAY);
+    db.record_query_event(&search_event(&["root", "hit"]), NOW)
+        .unwrap();
+    let digest = db.telemetry_digest("proj", NOW).unwrap();
+    assert!(digest.window_complete);
+    let queried: Vec<&str> = digest
+        .top_queried
+        .iter()
+        .map(|h| h.node_id.as_str())
+        .collect();
+    assert_eq!(queried, vec!["hit"], "a project node is never listed");
+    assert!(
+        digest.dead_nodes.is_empty(),
+        "an unread project node is never listed as dead: {:?}",
+        digest.dead_nodes
+    );
+}

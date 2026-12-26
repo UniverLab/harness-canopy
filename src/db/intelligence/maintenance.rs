@@ -25,6 +25,9 @@ pub const RUN_REJECTED_REVIEW: &str = "rejected_review";
 pub const RUN_REJECTED_DRY_RUN: &str = "rejected_dry_run";
 /// Run status: an applied run whose effects were undone by a rollback.
 pub const RUN_ROLLED_BACK: &str = "rolled_back";
+/// Kind of the structural node that stands for a project. No maintenance
+/// operation may name one.
+pub const PROJECT_KIND: &str = "project";
 
 /// Columns read by [`read_run`], in its order.
 pub(super) const RUN_COLUMNS: &str = "id, project_hash, trigger_reason, status, plan_json, verdict,
@@ -78,9 +81,9 @@ pub struct RunPreImage {
 
 /// Read-only verification: the plan has the required shape (four known
 /// operations, allowed relations and kinds, non-empty rationales), every
-/// referenced node exists and belongs to `project_hash`, no supersede
-/// closes a replacement cycle, and no relation loops a node onto itself.
-/// Any violation rejects the batch.
+/// referenced node exists, belongs to `project_hash` and is not a `project`
+/// node, no supersede closes a replacement cycle, and no relation loops a
+/// node onto itself. Any violation rejects the batch.
 pub(crate) fn dry_run_on(
     conn: &Connection,
     project_hash: &str,
@@ -90,6 +93,9 @@ pub(crate) fn dry_run_on(
     for id in referenced_ids(plan) {
         let node =
             node_on(conn, &id)?.ok_or_else(|| anyhow!("plan references missing node '{id}'"))?;
+        if node.kind == PROJECT_KIND {
+            bail!("plan references project node '{id}': maintenance never touches a project node");
+        }
         if node.project_hash.as_deref() != Some(project_hash) {
             bail!("plan references node '{id}' from another project");
         }

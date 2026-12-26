@@ -4,10 +4,11 @@
 //! A "hit" is a node that appeared in a response. Events are append-only
 //! until the health routine purges rows older than [`QUERY_RETENTION_DAYS`].
 
-use std::collections::{BTreeSet, HashMap};
+use std::collections::{BTreeSet, HashMap, HashSet};
 
 use rusqlite::{params, Connection, OptionalExtension};
 
+use super::maintenance::PROJECT_KIND;
 use super::*;
 
 /// Events and hit windows older than this many days are ignored or purged.
@@ -108,7 +109,11 @@ impl Database {
             .lock_read()
             .map_err(|e| anyhow!("Lock poisoned: {}", e))?;
         let since = now - RETENTION_SECS;
-        let sets = recent_visited_sets(&conn, project_hash, since)?;
+        let sets = without_project_nodes(
+            &conn,
+            project_hash,
+            recent_visited_sets(&conn, project_hash, since)?,
+        )?;
         let hits = count_hits(&sets);
         let complete = window_complete(&conn, now)?;
         let dead_nodes = if complete {
@@ -156,6 +161,30 @@ pub(super) fn recent_visited_sets(
         .map(|json| {
             let ids: Vec<String> = serde_json::from_str(&json).unwrap_or_default();
             ids.into_iter().collect()
+        })
+        .collect())
+}
+
+/// The visited sets with the project's `project`-kind node ids removed, so
+/// the planner never sees them through telemetry.
+fn without_project_nodes(
+    conn: &Connection,
+    project_hash: &str,
+    sets: Vec<BTreeSet<String>>,
+) -> Result<Vec<BTreeSet<String>>> {
+    let mut stmt =
+        conn.prepare("SELECT id FROM intelligence_nodes WHERE project_hash = ?1 AND kind = ?2")?;
+    let project_ids: HashSet<String> = stmt
+        .query_map(params![project_hash, PROJECT_KIND], |row| {
+            row.get::<_, String>(0)
+        })?
+        .collect::<rusqlite::Result<_>>()?;
+    Ok(sets
+        .into_iter()
+        .map(|set| {
+            set.into_iter()
+                .filter(|id| !project_ids.contains(id))
+                .collect()
         })
         .collect())
 }
@@ -290,6 +319,7 @@ fn dead_active_nodes(
     let mut stmt = conn.prepare(
         "SELECT id FROM intelligence_nodes
          WHERE project_hash = ?1 AND lifecycle = 'active' AND created_at <= ?2
+           AND kind <> 'project'
          ORDER BY created_at ASC, id ASC",
     )?;
     let rows = stmt.query_map(params![project_hash, created_before], |row| {

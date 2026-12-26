@@ -14,7 +14,7 @@ use anyhow::Result;
 use chrono::Utc;
 
 use crate::db::intelligence::maintenance::{
-    MaintenanceRunRecord, RUN_APPLIED, RUN_REJECTED_DRY_RUN, RUN_REJECTED_REVIEW,
+    MaintenanceRunRecord, PROJECT_KIND, RUN_APPLIED, RUN_REJECTED_DRY_RUN, RUN_REJECTED_REVIEW,
 };
 use crate::db::intelligence::telemetry::TelemetryDigest;
 use crate::db::intelligence::IntelligenceNodeRecord;
@@ -188,7 +188,7 @@ fn project_nodes(db: &Database, project_hash: &str) -> Result<Vec<IntelligenceNo
 
 fn build_planner_prompt(nodes: &[IntelligenceNodeRecord], digest: &TelemetryDigest) -> String {
     let mut prompt = format!("{PLANNER_PROMPT}\nActive nodes:\n");
-    for node in nodes {
+    for node in nodes.iter().filter(|n| n.kind != PROJECT_KIND) {
         prompt.push_str(&format!(
             "- {} [{}] {}: {}\n",
             node.id, node.kind, node.title, node.body
@@ -303,6 +303,9 @@ fn named_ids(op: &MaintenanceOp) -> Vec<&str> {
 /// A named node's block, or a line saying the id is not in this project.
 fn node_block(id: &str, nodes: &[IntelligenceNodeRecord]) -> String {
     match nodes.iter().find(|node| node.id == id) {
+        Some(node) if node.kind == PROJECT_KIND => {
+            format!("  Node {} [project]: body not shown\n", node.id)
+        }
         Some(node) => format!(
             "  Node {} [{}] {}\n  Body: {}\n",
             node.id,

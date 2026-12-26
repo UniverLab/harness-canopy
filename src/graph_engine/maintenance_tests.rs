@@ -15,7 +15,7 @@ use super::maintenance::{
 };
 use super::maintenance_review::read_review;
 use crate::db::intelligence::maintenance::{
-    RUN_APPLIED, RUN_REJECTED_DRY_RUN, RUN_REJECTED_REVIEW,
+    MaintenanceRunRecord, RUN_APPLIED, RUN_REJECTED_DRY_RUN, RUN_REJECTED_REVIEW,
 };
 use crate::db::intelligence::telemetry::TelemetryDigest;
 use crate::db::intelligence::IntelligenceNodeInput;
@@ -60,6 +60,23 @@ fn put(db: &Database, id: &str, project: &str, links: &[(&str, &str)]) {
         project_hash: Some(Some(project.to_string())),
         session_id: None,
         relations,
+    })
+    .unwrap();
+}
+
+/// A node of `kind` with no relations, in `project`.
+fn put_kind(db: &Database, id: &str, project: &str, kind: &str) {
+    db.upsert_intelligence_node(IntelligenceNodeInput {
+        id: Some(id.to_string()),
+        kind: Some(kind.to_string()),
+        status: None,
+        title: Some(format!("node {id}")),
+        body: Some(format!("body of {id}")),
+        body_replace: None,
+        metadata: None,
+        project_hash: Some(Some(project.to_string())),
+        session_id: None,
+        relations: None,
     })
     .unwrap();
 }
@@ -560,4 +577,155 @@ fn dead_block_is_empty_under_the_header_when_complete_and_nothing_is_dead() {
 fn planner_prompt_tells_the_planner_to_archive_only_named_dead_nodes() {
     assert!(PLANNER_PROMPT
         .contains("Archive a node as dead only when the Dead nodes list below names it."));
+}
+
+/// Plans a dry run must refuse: the run is recorded as `rejected_dry_run`,
+/// the caller gets that status back, and this returns the audit row.
+async fn dry_run_rejection(db: &Database, plan: &str) -> MaintenanceRunRecord {
+    let runner = mock_runner(plan.to_string(), APPROVED);
+    let outcome = run_maintenance(db, &CanopyConfig::default(), &runner, PROJECT, "manual")
+        .await
+        .unwrap();
+    assert_eq!(outcome.status, RUN_REJECTED_DRY_RUN);
+    db.list_maintenance_runs(PROJECT).unwrap().remove(0)
+}
+
+#[tokio::test]
+async fn compact_of_project_nodes_of_two_projects_is_rejected() {
+    let (_dir, db) = test_db();
+    put_kind(&db, "pa", PROJECT, "project");
+    put_kind(&db, "pb", OTHER, "project");
+    let plan = r#"{"operations":[{"op":"compact","source_ids":["pa","pb"],"replacement":{"kind":"fact","title":"merged","body":"merged body"},"rationale":"merge"}]}"#;
+    let run = dry_run_rejection(&db, plan).await;
+    assert_eq!(run.status, RUN_REJECTED_DRY_RUN);
+    assert!(
+        run.review_notes.contains("project node 'pa'"),
+        "the rejection must name the project node: {}",
+        run.review_notes
+    );
+    assert_eq!(lifecycle(&db, "pa"), LIFECYCLE_ACTIVE);
+    assert_eq!(lifecycle(&db, "pb"), LIFECYCLE_ACTIVE);
+    assert_eq!(edges(&db), 0);
+    assert_eq!(
+        statuses(&db, PROJECT),
+        vec![RUN_REJECTED_DRY_RUN.to_string()]
+    );
+}
+
+#[tokio::test]
+async fn supersede_of_a_node_of_another_project_is_rejected() {
+    let (_dir, db) = test_db();
+    put(&db, "a", PROJECT, &[]);
+    put(&db, "x", OTHER, &[]);
+    let plan =
+        r#"{"operations":[{"op":"supersede","old_id":"a","new_id":"x","rationale":"replace"}]}"#;
+    let run = dry_run_rejection(&db, plan).await;
+    assert!(
+        run.review_notes.contains("node 'x' from another project"),
+        "the rejection must name the foreign node: {}",
+        run.review_notes
+    );
+    assert_eq!(lifecycle(&db, "a"), LIFECYCLE_ACTIVE);
+    assert_eq!(lifecycle(&db, "x"), LIFECYCLE_ACTIVE);
+    assert_eq!(edges(&db), 0);
+    assert_eq!(
+        statuses(&db, PROJECT),
+        vec![RUN_REJECTED_DRY_RUN.to_string()]
+    );
+}
+
+#[tokio::test]
+async fn add_relation_to_a_node_of_another_project_is_rejected() {
+    let (_dir, db) = test_db();
+    put(&db, "a", PROJECT, &[]);
+    put(&db, "x", OTHER, &[]);
+    let plan = r#"{"operations":[{"op":"add_relation","from_id":"a","to_id":"x","relation":"extends","rationale":"link"}]}"#;
+    let run = dry_run_rejection(&db, plan).await;
+    assert!(
+        run.review_notes.contains("node 'x' from another project"),
+        "the rejection must name the foreign node: {}",
+        run.review_notes
+    );
+    assert_eq!(edges(&db), 0);
+    assert_eq!(lifecycle(&db, "a"), LIFECYCLE_ACTIVE);
+    assert_eq!(
+        statuses(&db, PROJECT),
+        vec![RUN_REJECTED_DRY_RUN.to_string()]
+    );
+}
+
+#[tokio::test]
+async fn archive_of_a_project_node_is_rejected() {
+    let (_dir, db) = test_db();
+    put_kind(&db, "root", PROJECT, "project");
+    let run = dry_run_rejection(&db, &archive_plan("root")).await;
+    assert!(
+        run.review_notes.contains("project node 'root'"),
+        "the rejection must name the project node: {}",
+        run.review_notes
+    );
+    assert_eq!(lifecycle(&db, "root"), LIFECYCLE_ACTIVE);
+    assert_eq!(edges(&db), 0);
+    assert_eq!(
+        statuses(&db, PROJECT),
+        vec![RUN_REJECTED_DRY_RUN.to_string()]
+    );
+}
+
+#[tokio::test]
+async fn plan_naming_a_missing_id_is_rejected() {
+    let (_dir, db) = test_db();
+    put(&db, "a", PROJECT, &[]);
+    let run = dry_run_rejection(&db, &archive_plan("ghost")).await;
+    assert!(
+        run.review_notes.contains("missing node 'ghost'"),
+        "the rejection must name the missing id: {}",
+        run.review_notes
+    );
+    assert_eq!(lifecycle(&db, "a"), LIFECYCLE_ACTIVE);
+    assert_eq!(edges(&db), 0);
+    assert_eq!(
+        statuses(&db, PROJECT),
+        vec![RUN_REJECTED_DRY_RUN.to_string()]
+    );
+}
+
+#[tokio::test]
+async fn planner_prompt_omits_project_nodes() {
+    let (_dir, db) = test_db();
+    put_kind(&db, "root-PROJ-ZQX", PROJECT, "project");
+    put(&db, "a", PROJECT, &[]);
+    let seen = std::sync::Arc::new(std::sync::Mutex::new(String::new()));
+    let runner = capturing_runner(archive_plan("a"), APPROVED, &seen);
+    let outcome = run_maintenance(&db, &CanopyConfig::default(), &runner, PROJECT, "volume")
+        .await
+        .unwrap();
+    assert_eq!(outcome.status, RUN_APPLIED);
+    let prompt = seen.lock().unwrap().clone();
+    assert!(
+        prompt.contains("- a [fact]"),
+        "the fact must be listed: {prompt}"
+    );
+    assert!(
+        !prompt.contains("root-PROJ-ZQX"),
+        "the planner prompt must not carry a project node: {prompt}"
+    );
+}
+
+#[tokio::test]
+async fn compact_of_three_facts_of_the_project_is_applied() {
+    let (_dir, db) = test_db();
+    put(&db, "f1", PROJECT, &[]);
+    put(&db, "f2", PROJECT, &[]);
+    put(&db, "f3", PROJECT, &[]);
+    let plan = r#"{"operations":[{"op":"compact","source_ids":["f1","f2","f3"],"replacement":{"kind":"fact","title":"merged","body":"merged body"},"rationale":"merge"}]}"#;
+    let runner = mock_runner(plan.to_string(), APPROVED);
+    let outcome = run_maintenance(&db, &CanopyConfig::default(), &runner, PROJECT, "volume")
+        .await
+        .unwrap();
+    assert_eq!(outcome.status, RUN_APPLIED);
+    for id in ["f1", "f2", "f3"] {
+        assert_eq!(lifecycle(&db, id), "archived");
+    }
+    assert_eq!(statuses(&db, PROJECT), vec![RUN_APPLIED.to_string()]);
 }
