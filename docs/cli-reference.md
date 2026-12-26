@@ -1422,7 +1422,17 @@ and findings. It also contrasts each spec against the project's active
 `decision` nodes from Intelligence (superseded and deprecated ones excluded)
 and rejects a spec that contradicts one, citing its id and title in the
 finding; a spec that intends to change an earlier decision must say so
-explicitly instead of contradicting it silently. Only approved specs can run; value routers can read `spec_type`,
+explicitly instead of contradicting it silently. The decisions it is shown
+come from the spec's project and from every project that contains it (its
+parent, and so on up to the root). Only decisions that share a term with the
+spec's name, intent, objective or functional requirements are shown, the
+best-matching first (ties go to the more recent), at most 20; a term shared
+by most candidates does not count, and stop words are ignored. A long
+decision is shown as a stretch of at most 500 characters with the most of the
+spec's terms. When nothing relates, the reviewer is shown no decisions. A
+finding that cites a decision id the reviewer was not shown is kept as an
+ordinary finding, and the dropped id is written to the log at warn level.
+Only approved specs can run; value routers can read `spec_type`,
 `spec_scope` or `previous_output`. `spec_edit` `create` accepts an optional
 `queue_id`: while the review is active the spec is appended to that queue
 once its review turns `approved` (never on `rejected` or `review_error`),
