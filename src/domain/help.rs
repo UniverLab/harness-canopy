@@ -112,6 +112,19 @@ pub fn docs_terms(question: &str, topic: Option<&str>) -> Vec<String> {
     terms
 }
 
+/// Search terms for the experience lane: the question's words of four
+/// letters or more, minus the same stopwords as the docs lane. Deduplicated,
+/// order kept.
+pub fn experience_terms(question: &str) -> Vec<String> {
+    let mut terms: Vec<String> = Vec::new();
+    for term in question_terms(question) {
+        if !STOPWORDS.contains(&term.as_str()) {
+            push_unique(&mut terms, term);
+        }
+    }
+    terms
+}
+
 fn push_unique(terms: &mut Vec<String>, term: String) {
     if !terms.contains(&term) {
         terms.push(term);

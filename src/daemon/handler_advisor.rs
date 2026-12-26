@@ -25,7 +25,7 @@ use rmcp::ErrorData as McpError;
 
 const ADVISOR_SEARCH_LIMIT: usize = 10;
 const ADVISOR_PROPOSAL_LIMIT: i64 = 20;
-const ADVISOR_CITED_NODES: usize = 5;
+pub(crate) const ADVISOR_CITED_NODES: usize = 5;
 const ADVISOR_EXCERPT_CHARS: usize = 300;
 
 #[tool_router(router = tool_router_advisor, vis = "pub(crate)")]
@@ -74,14 +74,6 @@ pub(crate) enum AdviseError {
     Internal(String),
 }
 
-impl AdviseError {
-    pub(crate) fn into_message(self) -> String {
-        match self {
-            AdviseError::Refused(msg) | AdviseError::Internal(msg) => msg,
-        }
-    }
-}
-
 /// The advisor's counsel for one question, as the `advisor_ask` JSON. Shared
 /// with the `help` tool's experience lane so both answer identically.
 pub(crate) fn advise(
@@ -90,10 +82,7 @@ pub(crate) fn advise(
     project_hash: Option<&str>,
 ) -> Result<serde_json::Value, AdviseError> {
     if is_operation_request(question) {
-        return Err(AdviseError::Refused(format!(
-            "{ADVISOR_NO_OPS}: el consejero no escribe specs, no corre grafos y no \
-toca repos. Reformula la pregunta como juicio (qué conviene, cómo manejar, qué decisión tomar)."
-        )));
+        return Err(AdviseError::Refused(refusal_message()));
     }
     let (nodes, proposals) = fetch_advisor_evidence(db, question, project_hash)
         .map_err(|e| AdviseError::Internal(e.to_string()))?;
@@ -113,9 +102,18 @@ toca repos. Reformula la pregunta como juicio (qué conviene, cómo manejar, qu�
     Ok(compose_advice(question, &nodes, &gardener))
 }
 
+/// The refusal for an operation request, shared with the `help` experience
+/// lane so both answer it identically.
+pub(crate) fn refusal_message() -> String {
+    format!(
+        "{ADVISOR_NO_OPS}: el consejero no escribe specs, no corre grafos y no \
+toca repos. Reformula la pregunta como juicio (qué conviene, cómo manejar, qué decisión tomar)."
+    )
+}
+
 /// Inteligencia que respalda la pregunta: nodos que la búsqueda encuentra
 /// más las propuestas recientes del jardinero (solo lectura).
-fn fetch_advisor_evidence(
+pub(crate) fn fetch_advisor_evidence(
     db: &Database,
     question: &str,
     project_hash: Option<&str>,
@@ -143,7 +141,7 @@ fn fetch_advisor_evidence(
 /// El jardinero registra las podas como `duplicate` (nodos que comparten
 /// título y cuerpo) y las fusiones como `merge`; `prune` se acepta por
 /// compatibilidad con propuestas sembradas a mano.
-fn relevant_gardener<'a>(
+pub(crate) fn relevant_gardener<'a>(
     proposals: &'a [GardenerProposal],
     terms: &[String],
 ) -> Vec<&'a GardenerProposal> {
@@ -165,6 +163,19 @@ fn excerpt(body: &str) -> String {
     }
 }
 
+/// One line of the advice for a confirmed gardener proposal.
+pub(crate) fn gardener_line(proposal: &GardenerProposal) -> String {
+    let action = if proposal.kind == "merge" {
+        "fusionó"
+    } else {
+        "podó"
+    };
+    format!(
+        "- El jardinero {} (propuesta #{} confirmada): {}",
+        action, proposal.id, proposal.rationale
+    )
+}
+
 /// Consejo con citas `[titulo:id]` y sección del jardinero cuando aplica.
 fn compose_advice(
     question: &str,
@@ -180,17 +191,7 @@ fn compose_advice(
             excerpt(&node.body)
         ));
     }
-    for proposal in gardener {
-        let action = if proposal.kind == "merge" {
-            "fusionó"
-        } else {
-            "podó"
-        };
-        lines.push(format!(
-            "- El jardinero {} (propuesta #{} confirmada): {}",
-            action, proposal.id, proposal.rationale
-        ));
-    }
+    lines.extend(gardener.iter().map(|proposal| gardener_line(proposal)));
     let citations: Vec<serde_json::Value> = nodes
         .iter()
         .take(ADVISOR_CITED_NODES)

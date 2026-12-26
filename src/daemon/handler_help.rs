@@ -4,7 +4,8 @@
 //! advisor. It never operates anything.
 
 use crate::daemon::handler::{OptionalExtension, TaskTriggerHandler};
-use crate::daemon::handler_advisor::{advise, success_json, AdviseError};
+use crate::daemon::handler_advisor::success_json;
+use crate::daemon::handler_help_experience;
 use crate::daemon::handler_validate::validate_non_empty;
 use crate::daemon::help_docs::{embedded_sections, select_excerpts, Excerpt};
 use crate::daemon::help_model::synthesize;
@@ -78,11 +79,9 @@ fn excerpt_json(excerpt: &Excerpt) -> Value {
     json!({"source": excerpt.source, "text": excerpt.text})
 }
 
-/// Delegates to the advisor and tags its output with the lane. The advisor
-/// output itself is unchanged, so `help` and `advisor_ask` agree.
+/// Answers from the experience lane and tags the answer with the lane.
 fn experience_answer(db: &Database, params: &HelpParams) -> Result<Value, String> {
-    let mut out = advise(db, &params.question, params.project_hash.as_deref())
-        .map_err(AdviseError::into_message)?;
+    let mut out = handler_help_experience::experience_answer(db, params)?;
     if let Some(map) = out.as_object_mut() {
         map.insert("lane".to_string(), json!(Lane::Experience.as_str()));
     }

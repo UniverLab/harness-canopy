@@ -24,6 +24,7 @@ pub mod gamification;
 pub mod graph_transfer;
 pub mod graphs;
 pub mod help;
+pub mod help_passage;
 pub mod ics;
 pub mod instruction_file;
 pub mod maintenance_plan;
