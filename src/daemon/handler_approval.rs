@@ -55,6 +55,9 @@ impl TaskTriggerHandler {
             Err(e) => return Ok(e),
         };
         let decision = if approved { "approved" } else { "rejected" };
+        // The generation the decision is made under: the resume below is
+        // pinned to it, so a pause or newer request that lands first wins.
+        let generation = self.graph_engine.run_generation(&graph_id);
         let outcome = self
             .db
             .settle_graph_approval(&graph_id, approved, comment.as_deref(), chrono::Utc::now())
@@ -114,7 +117,7 @@ impl TaskTriggerHandler {
             },
         );
 
-        Arc::clone(&self.graph_engine).resume_background(graph_id.clone(), None);
+        Arc::clone(&self.graph_engine).resume_background_pinned(graph_id.clone(), generation);
         Ok(success_result(&format!(
             "Graph '{graph_id}' approval at node '{}' {}{}; execution resumed along the {} edge.",
             pending.node_name,

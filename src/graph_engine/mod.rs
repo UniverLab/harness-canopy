@@ -76,6 +76,7 @@ pub mod maintenance_runner;
 mod maintenance_tests;
 mod mutex_gate;
 mod node_attempt;
+mod node_attempt_record;
 mod node_dispatch;
 mod node_progress;
 mod output_tee;
@@ -90,6 +91,7 @@ mod read_only_tests;
 mod roster_filter;
 mod router_subset;
 mod routing;
+mod run_generation;
 mod run_spec;
 mod run_spec_node;
 pub(crate) mod settled_resume;
@@ -160,6 +162,7 @@ pub(crate) use read_only::*;
 pub(crate) use roster_filter::*;
 pub(crate) use router_subset::*;
 pub(crate) use routing::*;
+pub(crate) use run_generation::RunGenerations;
 #[allow(unused_imports)]
 pub(crate) use run_spec::*;
 pub(crate) use shell_utils::*;
@@ -182,6 +185,7 @@ impl GraphEngine {
             spec_attempt_limit: crate::domain::settings::default_int("spec_attempt_limit") as usize,
             random_seed: None,
             shutdown: Arc::new(AtomicBool::new(false)),
+            runs: Arc::new(RunGenerations::default()),
             canopy_dir: crate::domain::prompts::canopy_dir(),
             scheduled_prompt_notify: Arc::new(Notify::new()),
             #[cfg(test)]
@@ -302,6 +306,8 @@ pub struct GraphEngine {
     /// `run_spec`/`spec_step`/ensemble loops check it before routing any edge
     /// so a shutdown kill never traverses a fail edge.
     shutdown: Arc<AtomicBool>,
+    /// Per-graph run generations and retry waits (see `run_generation`).
+    runs: Arc<RunGenerations>,
     /// Canopy home dir (`~/.canopy` parent) this engine reads
     /// `graphs.*` settings from at the point of use. A path, not a cached
     /// value, so `NextRun`/`Hot` settings stay live. Tests override it with
@@ -448,6 +454,9 @@ fn build_nodes_by_id(nodes: &[GraphNode]) -> HashMap<&str, &GraphNode> {
 /// The idle rule keys on the run, so a spec bound mid-run cannot reset it.
 #[derive(Default)]
 pub(crate) struct RunActivity {
+    /// The graph's run generation this dispatch started under (see
+    /// `run_generation`). Zero until the dispatch sets it.
+    pub(crate) generation: u64,
     pub(crate) agent_ran: AtomicBool,
     pub(crate) fail_edge_routed: AtomicBool,
 }

@@ -400,6 +400,7 @@ async fn corrupt_subject_fails_committing_ensemble_member() {
             &[],
             true,
             false,
+            0,
         )
         .await
         .unwrap();
@@ -458,6 +459,7 @@ async fn corrupt_subject_fails_member_with_own_commit_rights() {
             &[],
             false,
             false,
+            0,
         )
         .await
         .unwrap();

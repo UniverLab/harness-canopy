@@ -101,6 +101,14 @@ without a verdict, runs again as before. The same applies to
 `retry_current_node`, scheduled continues, and a continue after a daemon
 restart that paused the graph.
 
+A `pause` with `interrupt=true` settles at once any run of the graph that is
+only waiting: a retry wait (a cascade member's or a plain node's) ends and the
+run is recorded `interrupted`, and a parked approval is closed without a
+decision. The run starts no further node. A node that is executing when the
+interrupt arrives is interrupted as before. An accepted newer start, `continue`
+or reset does the same to waiting runs. A request is still refused while a node
+of the graph is executing, and a refused request changes nothing.
+
 A run records the branch its working copy is on when it starts. Every
 continuation of that run — `continue`, a directed `run_from_node`, a
 scheduled continue, or an automatic resume after a restart — compares the

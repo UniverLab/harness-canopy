@@ -77,6 +77,9 @@ pub(crate) struct ParallelBranchTask {
     pub(crate) route: String,
     pub(crate) entry: SpecCursor,
     pub(crate) join_id: String,
+    /// The spawning dispatch's run generation: a branch of a replaced run
+    /// must start no node either (see `run_generation`).
+    pub(crate) generation: u64,
     pub(crate) previous_output: Option<Value>,
     pub(crate) node_outputs: HashMap<String, Value>,
     pub(crate) workdir: String,
@@ -117,7 +120,10 @@ pub(crate) async fn run_parallel_branch(task: ParallelBranchTask) -> BranchOutco
         .map(|node| (node.id.as_str(), node))
         .collect();
     let all_node_names: Vec<String> = task.nodes.iter().map(|node| node.name.clone()).collect();
-    let run_activity = RunActivity::default();
+    let run_activity = RunActivity {
+        generation: task.generation,
+        ..RunActivity::default()
+    };
     let previous = task.previous_output.clone();
     let last_output = previous.clone().unwrap_or(Value::Null);
     let ctx = SpecStepCtx {
@@ -497,7 +503,25 @@ async fn run_branch_gate(
         executed_platform: None,
         executed_model: None,
     };
-    if engine.db.insert_graph_run(&row).is_err() {
+    // A replaced dispatch records no gate run and runs no gate node.
+    let inserted = engine
+        .runs
+        .insert_if_current(&ctx.lp.id, ctx.run_activity.generation, || {
+            engine.db.insert_graph_run(&row)
+        });
+    if let Ok(None) = inserted {
+        return GateStep::Outcome(BranchOutcome {
+            route: route.to_string(),
+            status: BranchStatus::Interrupted,
+            output: Value::Null,
+            summary: format!(
+                "Parallel branch gate '{}' interrupted: a newer run replaced it.",
+                node.name
+            ),
+            ran_agent: false,
+        });
+    }
+    if inserted.is_err() {
         return GateStep::Outcome(BranchOutcome {
             route: route.to_string(),
             status: BranchStatus::Error,

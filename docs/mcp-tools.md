@@ -153,6 +153,7 @@ session later instead of polling), and `intelligence_upsert` /
 | `graph_report_blocker` | Report a blocker for an active graph node (same optional-ids resolution and prefix correction as `graph_complete_node`) |
 | `graph_enqueue_idea` | Deprecated alias of `graph_control` with `action: enqueue_idea`; answers the same as that action and adds a deprecation notice. Hidden from `tools/list`. |
 
+A `graph_control` `pause` with `interrupt=true` also settles at once a run of the graph that is waiting for a retry or parked for an approval: the run is recorded `interrupted`, and a parked approval is closed without a decision (see [graph operations](graphs-operations.md)). A plain `pause` keeps its behaviour and does not close a parked approval.
 A `graph_control` `pause` while a node runs records a pending pause instead
 of pausing at once: `graph` `get`/`list` keep reporting status `running`
 with `pause_pending: true` and the waited-for node names in

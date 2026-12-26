@@ -121,7 +121,7 @@ impl GraphEngine {
         // parallel quorum, no-verdict join): while shutting down, stop
         // silently — never the `Error` edge in `apply_no_verdict_step`,
         // never any routed edge.
-        if self.is_shutting_down() {
+        if self.is_shutting_down() || self.is_run_stale(ctx) {
             return Ok(SpecLoopFlow::Done(SpecExecutionOutcome::Superseded));
         }
         if Self::is_no_verdict_execution(&step.execution) {

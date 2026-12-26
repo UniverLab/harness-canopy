@@ -8,6 +8,7 @@ mod idea_queue_tests;
 mod mutex_gate_tests;
 mod parallel_block_tests;
 mod parallel_block_unit_tests;
+mod run_generation_tests;
 mod settled_queue_resume_tests;
 mod settled_resume_tests;
 // Re-export helpers other modules reached as `graph_engine::tests::{…}`.

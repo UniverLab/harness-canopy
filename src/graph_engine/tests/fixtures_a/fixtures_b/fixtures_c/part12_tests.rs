@@ -965,6 +965,7 @@ async fn round_robin_pins_the_member_actually_used_not_the_skipped_one() {
             &[],
             &mut resumable_sessions,
             &mut round_robin_pins,
+            0,
         )
         .await
         .unwrap();

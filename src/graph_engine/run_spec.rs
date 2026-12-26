@@ -461,6 +461,7 @@ impl GraphEngine {
                 ctx.all_node_names,
                 &mut state.resumable_sessions,
                 &mut state.round_robin_pins,
+                ctx.run_activity.generation,
             )
             .await?;
 

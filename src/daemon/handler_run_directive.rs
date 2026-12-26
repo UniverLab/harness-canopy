@@ -169,6 +169,7 @@ pub(crate) fn restart_at_node(
     };
     let limit = limit_reset_note(&spec.name);
     persist_continue_workdir(db, graph_id, workdir)?;
+    engine.accept_run_request(graph_id, "graph restarted");
     Arc::clone(engine).resume_background(
         graph_id.to_string(),
         Some(DirectedStart {

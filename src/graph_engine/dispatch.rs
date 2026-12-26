@@ -166,14 +166,17 @@ impl GraphEngine {
             return Err(EmptySpecSetError(message).into());
         }
         let claimed_at = chrono::Utc::now();
-        if !self.db.claim_graph_for_run(&graph_id, claimed_at)? {
+        let Some(claim) = self
+            .claim_for_dispatch(&graph_id, claimed_at, mode.pinned_generation)
+            .await?
+        else {
             tracing::info!(
-                "Graph '{}' is already running; this launch is a duplicate and was refused \
-                 (another dispatch owns the run).",
+                "Graph '{}' is already running, or this launch's run was replaced; this launch \
+                 was refused (another dispatch owns the run).",
                 graph_id
             );
             return Ok(());
-        }
+        };
         self.clear_directed_spec_limit(directed.map(|d| d.spec_id.as_str()))?;
         self.db
             .set_graph_active_run_queue(&graph_id, queue_id.as_deref())?;
@@ -197,7 +200,10 @@ impl GraphEngine {
             directed,
             claimed_at,
             idle_run: mode.tick,
-            run_activity: RunActivity::default(),
+            run_activity: RunActivity {
+                generation: claim.generation,
+                ..RunActivity::default()
+            },
             daemon_trigger: mode.daemon_trigger,
             watch_fire: mode.watch_fire.clone(),
         };
@@ -678,76 +684,6 @@ impl GraphEngine {
             return Ok(Some(spec.clone()));
         }
         Ok(None)
-    }
-
-    /// FR2 (directed): a bound spec before the directed target does not run in
-    /// this dispatch. Announce it once and — for a spec still runnable —
-    /// materialize it `Skipped`, the same status the queue pick loop gives a
-    /// member before its directed target. A `pending` row left as-is would come
-    /// back at the head of this very dispatch's next live read and then leave a
-    /// pending spec behind at finish.
-    ///
-    /// A spec that already reached a verdict keeps it: rewriting
-    /// `completed`/`failed` to `skipped` erases the verdict and drops the spec
-    /// out of `spec_progress`'s done count, turning the completion line into
-    /// `Completed (n/m)` with n < m — the message FR4 exists to make
-    /// impossible. A stale `running` row is left alone too (the queue path
-    /// defers its strays rather than skipping them); the finish guard names it
-    /// instead of letting the graph report completion over in-flight work.
-    fn skip_bound_spec_before_directed(
-        &self,
-        ctx: &DispatchCtx<'_>,
-        spec: &GraphSpec,
-        settled: &mut Vec<String>,
-    ) -> Result<()> {
-        let label = activity::spec_label(spec);
-        activity::record(
-            &self.db,
-            activity::GraphEvent {
-                graph_id: ctx.graph_id,
-                graph_name: &ctx.lp.name,
-                workdir: ctx.workdir,
-                spec_id: Some(&spec.id),
-                node_id: None,
-                run_id: None,
-                kind: activity::GraphEventKind::SpecSkipped,
-                message: format!("Spec {label} skipped (directed run starts later)."),
-                payload: None,
-            },
-        );
-        if matches!(
-            spec.status,
-            GraphSpecStatus::Pending | GraphSpecStatus::Interrupted
-        ) {
-            self.db.update_graph_spec_status(
-                &spec.id,
-                GraphSpecStatus::Skipped,
-                None,
-                Some(chrono::Utc::now()),
-            )?;
-        }
-        settled.push(spec.id.clone());
-        Ok(())
-    }
-
-    /// Announce a spec that was already terminal when this dispatch's live read
-    /// saw it — once per dispatch, never for a spec this dispatch ran itself.
-    fn announce_settled_bound_spec(&self, ctx: &DispatchCtx<'_>, spec: &GraphSpec) {
-        let label = activity::spec_label(spec);
-        activity::record(
-            &self.db,
-            activity::GraphEvent {
-                graph_id: ctx.graph_id,
-                graph_name: &ctx.lp.name,
-                workdir: ctx.workdir,
-                spec_id: Some(&spec.id),
-                node_id: None,
-                run_id: None,
-                kind: activity::GraphEventKind::SpecSkipped,
-                message: format!("Spec {label} already completed; skipping."),
-                payload: None,
-            },
-        );
     }
 
     /// Build the actionable error text for [`Self::empty_launch_check`].

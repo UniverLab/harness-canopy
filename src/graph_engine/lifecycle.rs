@@ -156,7 +156,10 @@ impl GraphEngine {
         match lp.status {
             GraphStatus::Running => {
                 if interrupt {
-                    // Immediate termination mode: mark paused and interrupt running nodes
+                    // Immediate termination mode: mark paused and interrupt running nodes.
+                    // The accepted pause also replaces this graph's runs: waiting
+                    // ones settle at once, and stale ones start nothing more.
+                    self.accept_run_request(graph_id, "operator requested interrupt");
                     let result = self.record_paused_if_accepted(
                         self.db
                             .update_graph_status(graph_id, GraphStatus::Paused, None, None),
@@ -193,6 +196,7 @@ impl GraphEngine {
             GraphStatus::Pausing => {
                 if interrupt {
                     // Already pausing, but interrupt requested: terminate now
+                    self.accept_run_request(graph_id, "operator requested interrupt");
                     for run in self
                         .db
                         .list_running_graph_runs(graph_id)
@@ -208,6 +212,24 @@ impl GraphEngine {
                 } else {
                     Ok(true) // Already pausing, nothing to do
                 }
+            }
+            GraphStatus::AwaitingApproval if interrupt => {
+                // A parked approval is closed without a decision, and the
+                // graph's run is replaced: the late decision starts nothing.
+                self.accept_run_request(graph_id, "operator requested interrupt");
+                let _ = self.db.interrupt_pending_approval_runs(graph_id);
+                self.record_paused_if_accepted(
+                    self.db
+                        .update_graph_status(graph_id, GraphStatus::Paused, None, None),
+                    &lp,
+                )
+            }
+            GraphStatus::Paused if interrupt => {
+                // Nothing runs on a paused graph, but a resume dispatch (an
+                // approval decision) may not have claimed it yet: the
+                // interrupt replaces that run too.
+                self.accept_run_request(graph_id, "operator requested interrupt");
+                Ok(true)
             }
             GraphStatus::Paused => Ok(true), // Already paused
             _ => Ok(false),                  // Not running
@@ -442,12 +464,6 @@ impl GraphEngine {
         directed: Option<DirectedStart>,
         trigger: Option<GraphRunTrigger>,
     ) {
-        let queue_id = self
-            .db
-            .get_graph(&graph_id)
-            .ok()
-            .flatten()
-            .and_then(|lp| lp.active_run_queue_id);
         let mut mode = match directed {
             Some(d) => DispatchMode::resume_from(d),
             None => DispatchMode::resume(),
@@ -455,6 +471,29 @@ impl GraphEngine {
         if let Some(trigger) = trigger {
             mode = mode.with_daemon_trigger(trigger);
         }
+        self.spawn_resume(graph_id, mode, trigger);
+    }
+
+    /// Resume a graph as the dispatch of an approval decided under
+    /// `generation`: if a pause or newer request replaced that generation
+    /// before the dispatch claims the graph, the resume starts nothing.
+    pub(crate) fn resume_background_pinned(self: Arc<Self>, graph_id: String, generation: u64) {
+        let mode = DispatchMode::resume().pinned_to_generation(generation);
+        self.spawn_resume(graph_id, mode, None);
+    }
+
+    fn spawn_resume(
+        self: Arc<Self>,
+        graph_id: String,
+        mode: DispatchMode,
+        trigger: Option<GraphRunTrigger>,
+    ) {
+        let queue_id = self
+            .db
+            .get_graph(&graph_id)
+            .ok()
+            .flatten()
+            .and_then(|lp| lp.active_run_queue_id);
         tokio::spawn(async move {
             let engine = Arc::clone(&self);
             let dispatch_graph_id = graph_id.clone();

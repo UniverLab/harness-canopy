@@ -114,4 +114,74 @@ impl GraphEngine {
             agent_ran,
         })
     }
+
+    /// FR2 (directed): a bound spec before the directed target does not run in
+    /// this dispatch. Announce it once and — for a spec still runnable —
+    /// materialize it `Skipped`, the same status the queue pick loop gives a
+    /// member before its directed target. A `pending` row left as-is would come
+    /// back at the head of this very dispatch's next live read and then leave a
+    /// pending spec behind at finish.
+    ///
+    /// A spec that already reached a verdict keeps it: rewriting
+    /// `completed`/`failed` to `skipped` erases the verdict and drops the spec
+    /// out of `spec_progress`'s done count, turning the completion line into
+    /// `Completed (n/m)` with n < m — the message FR4 exists to make
+    /// impossible. A stale `running` row is left alone too (the queue path
+    /// defers its strays rather than skipping them); the finish guard names it
+    /// instead of letting the graph report completion over in-flight work.
+    pub(crate) fn skip_bound_spec_before_directed(
+        &self,
+        ctx: &DispatchCtx<'_>,
+        spec: &GraphSpec,
+        settled: &mut Vec<String>,
+    ) -> Result<()> {
+        let label = activity::spec_label(spec);
+        activity::record(
+            &self.db,
+            activity::GraphEvent {
+                graph_id: ctx.graph_id,
+                graph_name: &ctx.lp.name,
+                workdir: ctx.workdir,
+                spec_id: Some(&spec.id),
+                node_id: None,
+                run_id: None,
+                kind: activity::GraphEventKind::SpecSkipped,
+                message: format!("Spec {label} skipped (directed run starts later)."),
+                payload: None,
+            },
+        );
+        if matches!(
+            spec.status,
+            GraphSpecStatus::Pending | GraphSpecStatus::Interrupted
+        ) {
+            self.db.update_graph_spec_status(
+                &spec.id,
+                GraphSpecStatus::Skipped,
+                None,
+                Some(chrono::Utc::now()),
+            )?;
+        }
+        settled.push(spec.id.clone());
+        Ok(())
+    }
+
+    /// Announce a spec that was already terminal when this dispatch's live read
+    /// saw it — once per dispatch, never for a spec this dispatch ran itself.
+    pub(crate) fn announce_settled_bound_spec(&self, ctx: &DispatchCtx<'_>, spec: &GraphSpec) {
+        let label = activity::spec_label(spec);
+        activity::record(
+            &self.db,
+            activity::GraphEvent {
+                graph_id: ctx.graph_id,
+                graph_name: &ctx.lp.name,
+                workdir: ctx.workdir,
+                spec_id: Some(&spec.id),
+                node_id: None,
+                run_id: None,
+                kind: activity::GraphEventKind::SpecSkipped,
+                message: format!("Spec {label} already completed; skipping."),
+                payload: None,
+            },
+        );
+    }
 }

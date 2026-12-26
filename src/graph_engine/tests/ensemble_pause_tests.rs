@@ -251,6 +251,7 @@ async fn dispatch_walk(
                     &node_outputs,
                     &all_node_names,
                     &mut resumable_sessions,
+                    0,
                 )
                 .await
         }
@@ -269,6 +270,7 @@ async fn dispatch_walk(
                     &all_node_names,
                     &mut resumable_sessions,
                     &mut round_robin_pins,
+                    0,
                 )
                 .await
         }
@@ -288,6 +290,7 @@ async fn dispatch_walk(
                     &all_node_names,
                     &mut resumable_sessions,
                     &mut rng,
+                    0,
                 )
                 .await
         }
@@ -445,4 +448,88 @@ fn ensemble_paused_stop_returns_none_for_running_and_pausing() {
         .ensemble_paused_stop(&pausing_lp, "m2", "Pause Test Ensemble", "round-robin")
         .unwrap()
         .is_none());
+}
+
+/// `run_walk_case(.., true)` with a newer accepted request in place of the
+/// pause: the graph stays `Running` and no wait is registered. The request
+/// lands while member 1 runs, so the walk must stop before member 2.
+async fn run_replaced_case(
+    kind: EnsembleKind,
+) -> (tempfile::TempDir, Arc<Database>, String, NodeExecution) {
+    let (dir, db, engine, graph_id, spec_id) = graph_fixture().unwrap();
+    let started_file = dir.path().join("m1.started");
+    let resume_file = dir.path().join("m1.resume");
+    let m1_body = format!(
+        "touch '{}'\nwhile [ ! -f '{}' ]; do sleep 0.02; done\nexit 1",
+        started_file.display(),
+        resume_file.display(),
+    );
+    let fake_home = setup_clis(&[
+        ("plat-1", &write_script(dir.path(), "m1.sh", &m1_body)),
+        ("plat-2", &write_script(dir.path(), "m2.sh", "exit 1")),
+    ]);
+    insert_two_member_ensemble(&db, &spec_id, kind, &[("m1", "plat-1"), ("m2", "plat-2")]);
+    db.update_graph_status(&graph_id, GraphStatus::Running, None, None)
+        .unwrap();
+
+    let lp = db.get_graph(&graph_id).unwrap().unwrap();
+    let spec = db.get_graph_spec(&spec_id).unwrap().unwrap();
+    let details = db.get_ensemble_details("ens1").unwrap().unwrap();
+
+    let _home = HomeGuard::set(fake_home.path());
+    let walk_fut = dispatch_walk(&engine, &lp, &spec, &details, kind);
+    let replace_fut = async {
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(10);
+        while !started_file.exists() {
+            assert!(
+                tokio::time::Instant::now() < deadline,
+                "member 1 never wrote its started marker"
+            );
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        engine.accept_run_request(&graph_id, "test: newer start");
+        std::fs::write(&resume_file, b"go").unwrap();
+    };
+    let (exec_res, ()) = tokio::join!(walk_fut, replace_fut);
+    let execution = exec_res.unwrap();
+    drop(_home);
+
+    (dir, db, spec_id, execution)
+}
+
+#[tokio::test]
+async fn cascade_stops_before_second_member_when_replaced() {
+    let (_dir, db, spec_id, execution) = run_replaced_case(EnsembleKind::Cascade).await;
+    assert_replaced_before_second(&db, &spec_id, &execution);
+}
+
+#[tokio::test]
+async fn round_robin_stops_before_second_member_when_replaced() {
+    let (_dir, db, spec_id, execution) = run_replaced_case(EnsembleKind::RoundRobin).await;
+    assert_replaced_before_second(&db, &spec_id, &execution);
+}
+
+fn assert_replaced_before_second(db: &Database, spec_id: &str, execution: &NodeExecution) {
+    assert_eq!(
+        execution.output.get("interrupted").and_then(Value::as_bool),
+        Some(true),
+        "a replaced walk ends interrupted"
+    );
+    assert!(
+        execution.summary.contains("a newer run replaced it"),
+        "unexpected summary: {}",
+        execution.summary
+    );
+    assert!(
+        !member_runs(db, spec_id, "m1").is_empty(),
+        "member 1 started under the old generation"
+    );
+    assert!(
+        member_runs(db, spec_id, "m2").is_empty(),
+        "member 2 must never start once a newer run replaced the dispatch"
+    );
+    assert!(
+        member_runs(db, spec_id, "join1").is_empty(),
+        "no join row may be written when the walk stops for a replacement"
+    );
 }

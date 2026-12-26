@@ -49,12 +49,19 @@ impl TaskTriggerHandler {
             Ok(id) => id,
             Err(e) => return Ok(e),
         };
-        perform_graph_reset(
+        let result = perform_graph_reset(
             &self.db,
             &graph_id,
             params.specs.as_deref(),
             params.clear_notes,
-        )
+        )?;
+        // Only an accepted reset replaces the graph's runs; a refused one
+        // (`is_error`) changed nothing and must not bump the generation.
+        if result.is_error != Some(true) {
+            self.graph_engine
+                .accept_run_request(&graph_id, "graph reset");
+        }
+        Ok(result)
     }
 
     /// Schedule a one-shot future resume for a graph (e.g. a graph that failed
@@ -177,11 +184,16 @@ impl TaskTriggerHandler {
         };
         let interrupt = params.interrupt.unwrap_or(false);
         // FEAT-98: nothing is executing while a graph awaits approval —
-        // pause has nothing to act on; the decision verbs are approve/reject.
-        if let Some(message) =
+        // a plain pause has nothing to act on; the decision verbs are
+        // approve/reject. An interrupting pause settles the parked approval
+        // (closed without a decision), so it is let through.
+        let refusal = if interrupt {
+            None
+        } else {
             crate::daemon::handler_approval::awaiting_approval_refusal(&self.db, &graph_id)
                 .map_err(internal_error)?
-        {
+        };
+        if let Some(message) = refusal {
             return Ok(error_result(&message));
         }
         if !interrupt
@@ -395,6 +407,8 @@ impl TaskTriggerHandler {
         };
 
         persist_continue_workdir(&self.db, &graph_id, continue_workdir.as_deref())?;
+        self.graph_engine
+            .accept_run_request(&graph_id, "graph continued");
         Arc::clone(&self.graph_engine).resume_background(graph_id.clone(), None);
 
         Ok(success_result(&format!(
@@ -479,6 +493,8 @@ impl TaskTriggerHandler {
         // FR1: the engine zeroes the count when the directed run starts.
         let limit = limit_reset_note(&spec.name);
         persist_continue_workdir(&self.db, &graph_id, workdir)?;
+        self.graph_engine
+            .accept_run_request(&graph_id, "graph continued");
         Arc::clone(&self.graph_engine).resume_background(
             graph_id.clone(),
             Some(crate::graph_engine::DirectedStart {

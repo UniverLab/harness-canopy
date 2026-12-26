@@ -68,7 +68,15 @@ impl GraphEngine {
             executed_platform: None,
             executed_model: None,
         };
-        with_busy_retry("insert_graph_run", || self.db.insert_graph_run(&run_row))?;
+        // A stale dispatch parks nothing: its generation was replaced.
+        let inserted =
+            self.runs
+                .insert_if_current(&ctx.lp.id, ctx.run_activity.generation, || {
+                    with_busy_retry("insert_graph_run", || self.db.insert_graph_run(&run_row))
+                })?;
+        if inserted.is_none() {
+            return Ok(SpecStepFlow::Done(SpecExecutionOutcome::Superseded));
+        }
 
         // Park the graph: the spec stays `Running` — only the status
         // moves, so a daemon restart leaves the wait intact

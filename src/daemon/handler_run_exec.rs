@@ -116,6 +116,8 @@ impl TaskTriggerHandler {
                 directed: None,
             },
         };
+        self.graph_engine
+            .accept_run_request(&graph_id, "graph started");
         Arc::clone(&self.graph_engine).start_background_run(
             graph_id.clone(),
             queue_id.map(str::to_string),
