@@ -401,3 +401,112 @@ fn project_without_nodes_returns_empty() {
     put(&db, "o1", "other", &[]);
     assert!(db.list_project_active_nodes("none").unwrap().is_empty());
 }
+
+/// A node whose body is `body` exactly, so prompt checks match its token.
+fn put_body(db: &Database, id: &str, body: &str) {
+    db.upsert_intelligence_node(IntelligenceNodeInput {
+        id: Some(id.to_string()),
+        kind: Some("fact".to_string()),
+        status: None,
+        title: Some(format!("node {id}")),
+        body: Some(body.to_string()),
+        body_replace: None,
+        metadata: None,
+        project_hash: Some(Some(PROJECT.to_string())),
+        session_id: None,
+        relations: None,
+    })
+    .unwrap();
+}
+
+/// The reviewer prompt built for `plan_json` over the project's nodes.
+async fn reviewer_prompt(db: &Database, plan_json: &str) -> String {
+    let seen = Arc::new(std::sync::Mutex::new(String::new()));
+    let sink = Arc::clone(&seen);
+    let plan = plan_json.to_string();
+    let runner: MaintenanceRunner =
+        Arc::new(move |_platform: String, _model: String, prompt: String| {
+            let out = if prompt.contains("adversarial reviewer") {
+                *sink.lock().unwrap() = prompt;
+                APPROVED.to_string()
+            } else {
+                plan.clone()
+            };
+            Box::pin(async move { Ok(out) }) as Pin<Box<dyn Future<Output = Result<String>> + Send>>
+        });
+    run_maintenance(db, &CanopyConfig::default(), &runner, PROJECT, "volume")
+        .await
+        .unwrap();
+    let prompt = seen.lock().unwrap().clone();
+    prompt
+}
+
+#[tokio::test]
+async fn reviewer_prompt_names_only_the_plan_nodes() {
+    let (_dir, db) = test_db();
+    for i in 0..30 {
+        put_body(&db, &format!("n-{i:02}"), &format!("BODY-{i:02}-ZQX"));
+    }
+    let plan = r#"{"operations":[{"op":"compact","source_ids":["n-00","n-01"],"replacement":{"kind":"fact","title":"T","body":"PROPOSED-ZQX"},"rationale":"merge"},{"op":"supersede","old_id":"n-02","new_id":"n-03","rationale":"newer"},{"op":"archive","id":"n-04","rationale":"stale"},{"op":"add_relation","from_id":"n-05","to_id":"n-06","relation":"extends","rationale":"links"}]}"#;
+    let prompt = reviewer_prompt(&db, plan).await;
+    for i in 0..7 {
+        assert!(
+            prompt.contains(&format!("BODY-{i:02}-ZQX")),
+            "named node {i} must show its body: {prompt}"
+        );
+    }
+    for i in 7..30 {
+        assert!(
+            !prompt.contains(&format!("BODY-{i:02}-ZQX")),
+            "unnamed node {i} must not be printed: {prompt}"
+        );
+    }
+    for (n, tag) in ["compact", "supersede", "archive", "add_relation"]
+        .iter()
+        .enumerate()
+    {
+        assert!(
+            prompt.contains(&format!("Operation {} ({tag}):", n + 1)),
+            "operation {} must be headed: {prompt}",
+            n + 1
+        );
+    }
+}
+
+#[tokio::test]
+async fn reviewer_prompt_flags_an_unknown_id() {
+    let (_dir, db) = test_db();
+    put_body(&db, "known", "BODY-KNOWN-ZQX");
+    let plan = r#"{"operations":[{"op":"archive","id":"ghost-1","rationale":"stale"}]}"#;
+    let prompt = reviewer_prompt(&db, plan).await;
+    assert!(
+        prompt.contains("  Node ghost-1: not found in this project"),
+        "an unknown id must be flagged: {prompt}"
+    );
+    assert!(!prompt.contains("BODY-KNOWN-ZQX"));
+}
+
+#[tokio::test]
+async fn reviewer_prompt_prints_the_compact_replacement() {
+    let (_dir, db) = test_db();
+    put_body(&db, "s-1", "BODY-S1-ZQX");
+    put_body(&db, "s-2", "BODY-S2-ZQX");
+    let plan = r#"{"operations":[{"op":"compact","source_ids":["s-1","s-2"],"replacement":{"kind":"fact","title":"T-ZQX","body":"NEW-BODY-ZQX"},"rationale":"merge"}]}"#;
+    let prompt = reviewer_prompt(&db, plan).await;
+    assert!(
+        prompt.contains("  Proposed new node [fact] T-ZQX\n  Body: NEW-BODY-ZQX\n"),
+        "a compact must print its proposed node: {prompt}"
+    );
+}
+
+#[tokio::test]
+async fn reviewer_prompt_prints_an_empty_body_as_empty() {
+    let (_dir, db) = test_db();
+    put_body(&db, "blank", "");
+    let plan = r#"{"operations":[{"op":"archive","id":"blank","rationale":"stale"}]}"#;
+    let prompt = reviewer_prompt(&db, plan).await;
+    assert!(
+        prompt.contains("  Node blank [fact] node blank\n  Body: (empty)\n"),
+        "an empty body must print as (empty): {prompt}"
+    );
+}

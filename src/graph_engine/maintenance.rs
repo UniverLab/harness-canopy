@@ -22,7 +22,9 @@ use crate::db::Database;
 use crate::domain::canopy_config::{
     CanopyConfig, ROLE_ADVERSARIAL_REVIEWER, ROLE_INTELLIGENCE_PRUNER,
 };
-use crate::domain::maintenance_plan::{parse_plan, MaintenancePlan};
+use crate::domain::maintenance_plan::{
+    op_rationale, parse_plan, CompactReplacement, MaintenanceOp, MaintenancePlan,
+};
 use crate::graph_engine::maintenance_review::read_review;
 use crate::graph_engine::maintenance_runner::production_runner;
 
@@ -237,15 +239,89 @@ fn telemetry_block(digest: &TelemetryDigest) -> String {
     block
 }
 
+/// The reviewer's prompt: the instructions, the plan, then only the nodes the
+/// plan names, each shown under the operation that names it.
 fn build_reviewer_prompt(plan: &MaintenancePlan, nodes: &[IntelligenceNodeRecord]) -> String {
     let mut prompt = format!(
-        "{REVIEWER_PROMPT}\nPlan:\n{}\nNodes:\n",
+        "{REVIEWER_PROMPT}\nPlan:\n{}\nOperations:\n",
         serde_json::to_string(plan).unwrap_or_default()
     );
-    for node in nodes {
-        prompt.push_str(&format!("- {}: {}\n", node.id, node.body));
-    }
+    prompt.push_str(&named_node_blocks(plan, nodes));
     prompt
+}
+
+/// One group per operation in plan order: its header, then a block for each
+/// node it names. A compact also shows the proposed replacement it creates.
+fn named_node_blocks(plan: &MaintenancePlan, nodes: &[IntelligenceNodeRecord]) -> String {
+    let mut out = String::new();
+    for (i, op) in plan.operations.iter().enumerate() {
+        out.push_str(&format!(
+            "Operation {} ({}): {}\n",
+            i + 1,
+            op_tag(op),
+            op_rationale(op)
+        ));
+        for id in named_ids(op) {
+            out.push_str(&node_block(id, nodes));
+        }
+        if let MaintenanceOp::Compact { replacement, .. } = op {
+            out.push_str(&proposed_block(replacement));
+        }
+    }
+    out
+}
+
+fn op_tag(op: &MaintenanceOp) -> &'static str {
+    match op {
+        MaintenanceOp::Compact { .. } => "compact",
+        MaintenanceOp::Supersede { .. } => "supersede",
+        MaintenanceOp::Archive { .. } => "archive",
+        MaintenanceOp::AddRelation { .. } => "add_relation",
+    }
+}
+
+/// The node ids an operation names, in the order it names them.
+fn named_ids(op: &MaintenanceOp) -> Vec<&str> {
+    match op {
+        MaintenanceOp::Compact { source_ids, .. } => {
+            source_ids.iter().map(String::as_str).collect()
+        }
+        MaintenanceOp::Supersede { old_id, new_id, .. } => vec![old_id.as_str(), new_id.as_str()],
+        MaintenanceOp::Archive { id, .. } => vec![id.as_str()],
+        MaintenanceOp::AddRelation { from_id, to_id, .. } => vec![from_id.as_str(), to_id.as_str()],
+    }
+}
+
+/// A named node's block, or a line saying the id is not in this project.
+fn node_block(id: &str, nodes: &[IntelligenceNodeRecord]) -> String {
+    match nodes.iter().find(|node| node.id == id) {
+        Some(node) => format!(
+            "  Node {} [{}] {}\n  Body: {}\n",
+            node.id,
+            node.kind,
+            node.title,
+            body_text(&node.body)
+        ),
+        None => format!("  Node {id}: not found in this project\n"),
+    }
+}
+
+fn proposed_block(replacement: &CompactReplacement) -> String {
+    format!(
+        "  Proposed new node [{}] {}\n  Body: {}\n",
+        replacement.kind,
+        replacement.title,
+        body_text(&replacement.body)
+    )
+}
+
+/// The body as stored, or `(empty)` when it has no visible text.
+fn body_text(body: &str) -> &str {
+    if body.trim().is_empty() {
+        "(empty)"
+    } else {
+        body
+    }
 }
 
 /// Run every project whose volume crosses the threshold. Projects below it
