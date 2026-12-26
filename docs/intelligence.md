@@ -88,7 +88,7 @@ nothing is ever permanently deleted. See
 settings. Any applied run can be undone with `canopy intelligence rollback <run_id>`,
 as long as no later applied run touched the same nodes or edges.
 
-The planner also sees a read-only digest of recent reads (the last 30 days): the most
+The planner sees every active node of the project, with no row limit. It also sees a read-only digest of recent reads (the last 30 days): the most
 queried nodes, pairs of nodes that are returned together often without a direct edge,
 and active nodes with no reads for 30 days. It can use these to propose relations or
 archives. Read events are kept locally for 30 days, with their query text, and then purged.
