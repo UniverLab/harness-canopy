@@ -6,7 +6,7 @@
 //! shows up in `/proc/mounts` as a `X:\` source. This module finds the
 //! PowerShell binary under one of those mounts.
 
-use std::ffi::OsString;
+use std::ffi::{OsStr, OsString};
 use std::path::{Path, PathBuf};
 use std::sync::OnceLock;
 
@@ -22,12 +22,36 @@ pub(crate) fn powershell_program() -> OsString {
 }
 
 fn resolve_program() -> OsString {
-    if !is_wsl() || on_path(BARE_NAME) {
+    powershell_program_for_path(&std::env::var_os("PATH").unwrap_or_default())
+}
+
+/// The program the sender would start when `path` is its `PATH`: doctor uses
+/// the daemon's captured PATH so it checks the same choice the daemon makes,
+/// not the interactive shell's.
+pub(crate) fn powershell_program_for_path(path: &OsStr) -> OsString {
+    let wsl = is_wsl();
+    let on_path = wsl && on_path_in(path, BARE_NAME);
+    let mounts = if wsl && !on_path {
+        std::fs::read_to_string("/proc/mounts").unwrap_or_default()
+    } else {
+        String::new()
+    };
+    resolve_program_with(wsl, on_path, &mounts, |candidate| candidate.is_file())
+}
+
+/// Pure form of [`powershell_program`]'s choice: the bare name off WSL or when
+/// it is on PATH, otherwise the mounted PowerShell or the bare name again.
+/// `mounts` and `exists` are injected so tests never touch the disk.
+pub(crate) fn resolve_program_with(
+    wsl: bool,
+    on_path: bool,
+    mounts: &str,
+    exists: impl Fn(&Path) -> bool,
+) -> OsString {
+    if !wsl || on_path {
         return BARE_NAME.into();
     }
-    let mounts = std::fs::read_to_string("/proc/mounts").unwrap_or_default();
-    pick_powershell(&mounts, |path| path.is_file())
-        .map_or_else(|| BARE_NAME.into(), PathBuf::into_os_string)
+    pick_powershell(mounts, exists).map_or_else(|| BARE_NAME.into(), PathBuf::into_os_string)
 }
 
 fn is_wsl() -> bool {
@@ -35,9 +59,8 @@ fn is_wsl() -> bool {
         .is_ok_and(|version| version.to_lowercase().contains("microsoft"))
 }
 
-fn on_path(name: &str) -> bool {
-    std::env::var_os("PATH")
-        .is_some_and(|paths| std::env::split_paths(&paths).any(|dir| dir.join(name).is_file()))
+fn on_path_in(path: &OsStr, name: &str) -> bool {
+    !path.is_empty() && std::env::split_paths(path).any(|dir| dir.join(name).is_file())
 }
 
 /// Pick the PowerShell binary from a mount table: the first Windows drive

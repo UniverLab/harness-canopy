@@ -15,7 +15,8 @@
 //! with `DisplayName` and optional `IconUri`.
 
 use std::collections::HashSet;
-use std::ffi::OsStr;
+use std::ffi::{OsStr, OsString};
+use std::path::Path;
 use std::sync::{Mutex, OnceLock};
 
 use crate::domain::background_process::background_command;
@@ -372,27 +373,79 @@ fn clear_script() -> String {
 }
 
 /// Whether this process can deliver a desktop notification (FR5): the
-/// program the platform's sender starts (`notify-send`, `powershell.exe`,
-/// `osascript`) must be on `PATH`. `Err` names the missing program.
+/// program the platform's sender starts must be runnable — a bare name on
+/// the daemon's `PATH` (or this process's when the daemon's is unknown), an
+/// absolute path (the WSL mount lookup) when the file exists. `Err` names
+/// the missing program.
 pub fn sender_available() -> Result<(), String> {
-    sender_available_for(
+    sender_available_for_platform(
+        detect_platform(),
         crate::domain::cli_strategy::daemon_path().as_deref(),
         &std::env::var("PATH").unwrap_or_default(),
+        Path::is_file,
+        |path| crate::domain::wsl_powershell::powershell_program_for_path(OsStr::new(path)),
     )
 }
 
 /// FR5 over the daemon's PATH: the daemon is the process that sends, so its
 /// captured PATH decides. Doctor's own PATH is used only when the daemon's is
-/// unknown (no systemd unit declares one).
-fn sender_available_for(daemon_path: Option<&str>, own_path: &str) -> Result<(), String> {
-    let program = sender_program(detect_platform());
-    let path = daemon_path.unwrap_or(own_path);
-    crate::domain::cli_strategy::resolve_binary_in(program, path)
-        .map(|_| ())
-        .map_err(|_| format!("{program} is not on PATH"))
+/// unknown (no systemd unit declares one). The same PATH picks the WSL
+/// PowerShell program, so doctor checks the choice the daemon would make.
+fn sender_available_for_platform(
+    platform: Platform,
+    daemon_path: Option<&str>,
+    own_path: &str,
+    exists: impl Fn(&Path) -> bool,
+    powershell_program: impl FnOnce(&str) -> OsString,
+) -> Result<(), String> {
+    let program = sender_program_for(
+        platform,
+        daemon_path.unwrap_or(own_path),
+        powershell_program,
+    );
+    sender_available_for(&program, daemon_path, own_path, exists)
 }
 
-/// The program the platform's sender starts.
+/// FR5 over the daemon's PATH: the daemon is the process that sends, so its
+/// captured PATH decides. Doctor's own PATH is used only when the daemon's is
+/// unknown (no systemd unit declares one). An absolute `program` (the WSL
+/// mount lookup) counts as available when `exists` finds it; a bare name must
+/// resolve on the PATH.
+fn sender_available_for(
+    program: &OsStr,
+    daemon_path: Option<&str>,
+    own_path: &str,
+    exists: impl Fn(&Path) -> bool,
+) -> Result<(), String> {
+    let name = program.to_string_lossy();
+    if Path::new(program).is_absolute() {
+        return if exists(Path::new(program)) {
+            Ok(())
+        } else {
+            Err(format!("{name} does not exist"))
+        };
+    }
+    let path = daemon_path.unwrap_or(own_path);
+    crate::domain::cli_strategy::resolve_binary_in(&name, path)
+        .map(|_| ())
+        .map_err(|_| format!("{name} is not on PATH"))
+}
+
+/// The program the platform's sender starts: on WSL the one the PowerShell
+/// resolver returns for `lookup_path` (a mounted full path or the bare
+/// name), otherwise the bare name.
+fn sender_program_for(
+    platform: Platform,
+    lookup_path: &str,
+    powershell_program: impl FnOnce(&str) -> OsString,
+) -> OsString {
+    match platform {
+        Platform::Wsl => powershell_program(lookup_path),
+        other => sender_program(other).into(),
+    }
+}
+
+/// The bare program name the platform's sender starts.
 fn sender_program(platform: Platform) -> &'static str {
     match platform {
         Platform::Wsl => "powershell.exe",
@@ -572,7 +625,13 @@ mod tests {
         let doctor = tempfile::TempDir::new().unwrap();
         let daemon_str = daemon.path().display().to_string();
         let doctor_str = doctor.path().display().to_string();
-        assert!(sender_available_for(Some(&daemon_str), &doctor_str).is_ok());
+        assert!(sender_available_for(
+            OsStr::new(program),
+            Some(&daemon_str),
+            &doctor_str,
+            Path::is_file
+        )
+        .is_ok());
     }
 
     #[cfg(unix)]
@@ -583,7 +642,13 @@ mod tests {
         let daemon = tempfile::TempDir::new().unwrap();
         let daemon_str = daemon.path().display().to_string();
         let doctor_str = doctor.path().display().to_string();
-        let err = sender_available_for(Some(&daemon_str), &doctor_str).unwrap_err();
+        let err = sender_available_for(
+            OsStr::new(program),
+            Some(&daemon_str),
+            &doctor_str,
+            Path::is_file,
+        )
+        .unwrap_err();
         assert!(err.contains(program), "{err}");
     }
 
@@ -593,6 +658,112 @@ mod tests {
         let program = sender_program(detect_platform());
         let doctor = fake_sender_dir(program);
         let doctor_str = doctor.path().display().to_string();
-        assert!(sender_available_for(None, &doctor_str).is_ok());
+        assert!(
+            sender_available_for(OsStr::new(program), None, &doctor_str, Path::is_file).is_ok()
+        );
+    }
+
+    #[test]
+    fn sender_programs_outside_wsl_are_the_bare_names() {
+        assert_eq!(
+            sender_program_for(Platform::MacOs, "", |_| OsString::new()),
+            OsString::from("osascript")
+        );
+        assert_eq!(
+            sender_program_for(Platform::Linux, "", |_| OsString::new()),
+            OsString::from("notify-send")
+        );
+        assert_eq!(sender_program(Platform::MacOs), "osascript");
+        assert_eq!(sender_program(Platform::Linux), "notify-send");
+    }
+
+    #[cfg(unix)]
+    const WSL_D_PROGRAM: &str = "/mnt/d/Windows/System32/WindowsPowerShell/v1.0/powershell.exe";
+    #[cfg(unix)]
+    const WSL_D_MOUNTS: &str = "D:\\ /mnt/d drvfs rw 0 0\n";
+
+    /// The WSL choice `powershell_program_for_path` makes for `path`, with
+    /// the mount lookup and file probe injected the way its own tests do.
+    #[cfg(unix)]
+    fn wsl_program(path: &str, mounts: &str) -> OsString {
+        let on_path =
+            crate::domain::cli_strategy::resolve_binary_in("powershell.exe", path).is_ok();
+        crate::domain::wsl_powershell::resolve_program_with(true, on_path, mounts, |_| true)
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn wsl_powershell_mounted_but_not_on_daemon_path_shows_no_warning() {
+        let daemon = tempfile::TempDir::new().unwrap();
+        let doctor = fake_sender_dir("powershell.exe");
+        let daemon_str = daemon.path().display().to_string();
+        let doctor_str = doctor.path().display().to_string();
+        let result = sender_available_for_platform(
+            Platform::Wsl,
+            Some(&daemon_str),
+            &doctor_str,
+            |_| true,
+            |path| {
+                assert_eq!(path, daemon_str);
+                wsl_program(path, WSL_D_MOUNTS)
+            },
+        );
+        assert!(result.is_ok(), "{result:?}");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn wsl_powershell_on_daemon_path_shows_no_warning() {
+        let daemon = fake_sender_dir("powershell.exe");
+        let doctor = tempfile::TempDir::new().unwrap();
+        let daemon_str = daemon.path().display().to_string();
+        let doctor_str = doctor.path().display().to_string();
+        let result = sender_available_for_platform(
+            Platform::Wsl,
+            Some(&daemon_str),
+            &doctor_str,
+            Path::is_file,
+            |path| {
+                assert_eq!(path, daemon_str);
+                wsl_program(path, "")
+            },
+        );
+        assert!(result.is_ok(), "{result:?}");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn wsl_powershell_nothing_reachable_warns_naming_the_bare_name() {
+        let daemon = tempfile::TempDir::new().unwrap();
+        let doctor = tempfile::TempDir::new().unwrap();
+        let daemon_str = daemon.path().display().to_string();
+        let doctor_str = doctor.path().display().to_string();
+        let err = sender_available_for_platform(
+            Platform::Wsl,
+            Some(&daemon_str),
+            &doctor_str,
+            Path::is_file,
+            |path| wsl_program(path, ""),
+        )
+        .unwrap_err();
+        assert!(err.contains("powershell.exe"), "{err}");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn wsl_mount_lookup_with_missing_file_warns_naming_the_full_path() {
+        let daemon = tempfile::TempDir::new().unwrap();
+        let doctor = tempfile::TempDir::new().unwrap();
+        let daemon_str = daemon.path().display().to_string();
+        let doctor_str = doctor.path().display().to_string();
+        let err = sender_available_for_platform(
+            Platform::Wsl,
+            Some(&daemon_str),
+            &doctor_str,
+            |_| false,
+            |path| wsl_program(path, WSL_D_MOUNTS),
+        )
+        .unwrap_err();
+        assert!(err.contains(WSL_D_PROGRAM), "{err}");
     }
 }
