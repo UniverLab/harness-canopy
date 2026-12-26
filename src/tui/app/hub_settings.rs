@@ -650,6 +650,10 @@ fn fetch_settings_rows(port: &str) -> Result<Vec<SettingRow>, String> {
 }
 
 #[cfg(test)]
+#[path = "hub_settings_list_tests.rs"]
+mod list_tests;
+
+#[cfg(test)]
 mod tests {
     use super::*;
     use crate::db::Database;

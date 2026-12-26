@@ -39,13 +39,7 @@ impl TaskTriggerHandler {
         params: ConfigGetParams,
     ) -> Result<CallToolResult, McpError> {
         let dir = data_dir()?;
-        if settings::find(&params.key).is_none() {
-            return Ok(error_result(&format!("unknown setting: {}", params.key)));
-        }
-        match inspect::list(&dir, None)
-            .into_iter()
-            .find(|row| row.key == params.key)
-        {
+        match get_row(&dir, &params.key) {
             Some(row) => to_json(&row),
             None => Ok(error_result(&format!("unknown setting: {}", params.key))),
         }
@@ -72,6 +66,14 @@ impl TaskTriggerHandler {
             Err(error) => Ok(error_result(&error.to_string())),
         }
     }
+}
+
+/// The `config get` row for `key`, or `None` for an unknown setting.
+fn get_row(canopy_dir: &Path, key: &str) -> Option<inspect::Row> {
+    settings::find(key)?;
+    inspect::list(canopy_dir, None)
+        .into_iter()
+        .find(|row| row.key == key)
 }
 
 fn to_json<T: serde::Serialize>(value: &T) -> Result<CallToolResult, McpError> {
@@ -329,6 +331,10 @@ fn apply_prospective_override_field(
         ov.infra_backoff_seconds = value.as_integer();
     }
 }
+
+#[cfg(test)]
+#[path = "handler_settings_list_tests.rs"]
+mod list_tests;
 
 #[cfg(test)]
 mod tests {

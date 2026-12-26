@@ -21,6 +21,10 @@ pub mod writer;
 #[path = "docs_network_tests.rs"]
 mod docs_network_tests;
 
+#[cfg(test)]
+#[path = "inspect_list_tests.rs"]
+mod inspect_list_tests;
+
 pub use crew_override_registry::CREW_OVERRIDE_REGISTRY;
 pub use registry::REGISTRY;
 pub use registry_remote::REMOTE_REGISTRY;

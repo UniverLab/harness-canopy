@@ -374,7 +374,8 @@ fn remote_value(remote: &crate::domain::canopy_config::RemoteConfig, key: &str) 
         "remote.shelf_max_file_mb" => Value::from(remote.shelf_max_file_mb as i64),
         "remote.stun_fallback" => Value::from(remote.stun_fallback.clone()),
         "remote.mcp_autoconnect" => Value::from(remote.mcp_autoconnect),
-        "remote.mcp_oauth" => Value::from(remote.mcp_oauth.join(",")),
+        "remote.transcribe_command" => rag_dirs_value(&remote.transcribe_command),
+        "remote.mcp_oauth" => rag_dirs_value(&remote.mcp_oauth),
         _ => Value::from(String::new()),
     }
 }
@@ -415,7 +416,7 @@ fn tui_value(tui: &crate::domain::canopy_config::TuiConfig, key: &str) -> Value 
     }
 }
 
-/// Rendered `rag_personal_dirs` for `config list`.
+/// Rendered string list (`rag_personal_dirs`, `project.scan_roots`, the `[remote]` lists) for `config list`.
 fn rag_dirs_value(dirs: &[String]) -> Value {
     let mut array = toml_edit::Array::new();
     for dir in dirs {

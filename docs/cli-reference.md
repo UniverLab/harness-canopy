@@ -1203,6 +1203,8 @@ all use.
 | `canopy config reset <key>` | Write the setting's default back |
 | `canopy config path` | Print the path of `config.toml` |
 
+A list setting (a string list such as `remote.mcp_oauth` or `remote.transcribe_command`) shows its effective value as a TOML array of strings, for example `["read", "orchestrate"]` or `[]`, in `config get`, the answer of `config set`, and each `config list` row. The Settings tab of the TUI edits it in the same form.
+
 Only the daemon writes `config.toml`, and it edits the file with `toml_edit`,
 so hand-written comments, key order and unknown keys survive every change.
 `canopy config set` reports what the user must do for the value to take
