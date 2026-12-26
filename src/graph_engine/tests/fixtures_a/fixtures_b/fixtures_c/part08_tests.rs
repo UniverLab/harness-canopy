@@ -116,17 +116,146 @@ async fn graph_engine_notifies_failed_variant_with_failing_spec_name() {
 async fn graph_engine_notify_blocked_fires_graph_finished_blocked() {
     let (_dir, _db, engine, notifications, graph_id, _spec_id) = graph_fixture_with_mock().unwrap();
 
-    engine
-        .notify_blocked(&graph_id, "needs human review")
-        .unwrap();
+    engine.notify_blocked(&graph_id, None).unwrap();
 
     assert_eq!(
         notifications.events(),
         vec![RecordedNotification::GraphFinishedBlocked {
             graph_name: "Graph".to_string(),
-            summary: "needs human review".to_string(),
+            node_name: None,
         }],
     );
+}
+
+/// The stored notification bodies, oldest first.
+fn stored_bodies(db: &Database) -> Vec<String> {
+    let mut rows = db.list_notifications_page(None).unwrap().items;
+    rows.sort_by_key(|row| row.id);
+    rows.into_iter().map(|row| row.body).collect()
+}
+
+/// Fail the graph with no spec name, optionally while a node named `node`
+/// is still running, and return the stored `graph_failed` body.
+async fn failed_body(node: Option<&str>, spec_name: Option<&str>) -> String {
+    let (_dir, db, engine, _notifications, graph_id, spec_id) = graph_fixture_with_mock().unwrap();
+    if let Some(node) = node {
+        db.insert_graph_node(&GraphNode {
+            id: "node-ending".to_string(),
+            spec_id: Some(spec_id.clone()),
+            graph_id: None,
+            name: node.to_string(),
+            kind: GraphNodeKind::Check,
+            config: serde_json::json!({
+                "command": "exit 1",
+                "success_condition": "exit_code_0"
+            }),
+            position: 1,
+            created_at: chrono::Utc::now(),
+        })
+        .unwrap();
+        db.insert_graph_run(&GraphNodeRun {
+            id: "run-ending".to_string(),
+            graph_id: graph_id.clone(),
+            spec_id: spec_id.clone(),
+            node_id: "node-ending".to_string(),
+            status: GraphRunStatus::Running,
+            input: None,
+            output: None,
+            started_at: chrono::Utc::now(),
+            completed_at: None,
+            iteration: 1,
+            pid: None,
+            boot_id: None,
+            session_id: None,
+            executed_platform: None,
+            executed_model: None,
+        })
+        .unwrap();
+    }
+    engine
+        .fail_graph(
+            &graph_id,
+            crate::graph_engine::GraphFailure {
+                dispatch_started_at: None,
+                spec_name,
+                spec_id: None,
+                summary: "a summary that never reaches the body",
+                completed_specs: &[],
+                daemon_trigger: None,
+            },
+        )
+        .await
+        .unwrap();
+    stored_bodies(&db).pop().unwrap()
+}
+
+#[tokio::test]
+async fn failed_notification_without_spec_names_the_ending_node() {
+    assert_eq!(failed_body(Some("Fin"), None).await, "Failed · Fin");
+}
+
+#[tokio::test]
+async fn failed_notification_without_spec_or_node_is_the_status_word() {
+    assert_eq!(failed_body(None, None).await, "Failed");
+}
+
+#[tokio::test]
+async fn failed_notification_with_spec_name_is_unchanged() {
+    assert_eq!(
+        failed_body(Some("Fin"), Some("spec-x")).await,
+        "Failed · spec-x"
+    );
+}
+
+#[tokio::test]
+async fn blocked_notification_names_the_node_or_is_the_status_word() {
+    let (_dir, db, engine, _notifications, graph_id, _spec_id) = graph_fixture_with_mock().unwrap();
+
+    engine.notify_blocked(&graph_id, None).unwrap();
+    engine.notify_blocked(&graph_id, Some("Fin")).unwrap();
+    engine.notify_blocked(&graph_id, Some("")).unwrap();
+
+    assert_eq!(
+        stored_bodies(&db),
+        vec!["Blocked", "Blocked · Fin", "Blocked"]
+    );
+}
+
+#[tokio::test]
+async fn approval_notification_names_the_approval_node() {
+    assert_eq!(
+        approval_body("Review").await,
+        vec!["Approval required · Review"]
+    );
+}
+
+#[tokio::test]
+async fn approval_notification_without_node_name_is_the_status_word() {
+    assert_eq!(approval_body("").await, vec!["Approval required"]);
+}
+
+/// Park a graph on a single approval node named `name` and return the
+/// stored notification bodies.
+async fn approval_body(name: &str) -> Vec<String> {
+    let (_dir, db, engine, _notifications, graph_id, spec_id) = graph_fixture_with_mock().unwrap();
+    db.insert_graph_node(&GraphNode {
+        id: "node-review".to_string(),
+        spec_id: Some(spec_id.clone()),
+        graph_id: None,
+        name: name.to_string(),
+        kind: GraphNodeKind::Approval,
+        config: serde_json::json!({}),
+        position: 1,
+        created_at: chrono::Utc::now(),
+    })
+    .unwrap();
+
+    engine
+        .run_graph(graph_id, None, None, None, None)
+        .await
+        .unwrap();
+
+    stored_bodies(&db)
 }
 
 // ── B11: check nodes run under a non-login shell ─────────────────────

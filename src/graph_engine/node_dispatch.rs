@@ -189,6 +189,12 @@ impl GraphEngine {
         // Resolve the human-readable ending node name BEFORE sweeping the
         // running runs below — afterwards there is nothing left to resolve.
         let ending_node = self.ending_node_name(graph_id, failure.spec_name);
+        // The name the failure notifications carry: the spec's, else the
+        // ending node's; an empty string counts as absent.
+        let failed_name = failure
+            .spec_name
+            .filter(|name| !name.is_empty())
+            .or(ending_node.as_deref().filter(|name| !name.is_empty()));
         // B12 catch-all: whatever hard-error path got us here (a node
         // timeout already kills its own process before bubbling up, but a
         // DB error or any other error class reaching this point wouldn't
@@ -232,7 +238,7 @@ impl GraphEngine {
         self.notification_service.notify_graph_finished(
             &graph_name,
             GraphFinishOutcome::Failed {
-                spec_name: failure.spec_name.unwrap_or(failure.summary),
+                spec_name: failed_name,
             },
         );
         crate::remote::push_notify::notify_graph(
@@ -240,7 +246,7 @@ impl GraphEngine {
             &self.canopy_dir,
             crate::remote::push_notify::KIND_FAILED,
             &graph_name,
-            &format!("Failed · {}", failure.spec_name.unwrap_or(failure.summary)),
+            &crate::application::notification_service::outcome_body("Failed", failed_name),
             graph_id,
         );
         Ok(())
@@ -440,7 +446,7 @@ impl GraphEngine {
         {
             self.terminate_run(&run, "spec exceeded cross-run attempt budget");
         }
-        self.notify_blocked(graph_id, blocker)?;
+        self.notify_blocked(graph_id, ending_node.as_deref())?;
         self.fire_on_blocked_hooks(graph_id, blocker, ending_node.as_deref())
             .await;
         Ok(())

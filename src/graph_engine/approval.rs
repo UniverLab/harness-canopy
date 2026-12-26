@@ -109,7 +109,10 @@ impl GraphEngine {
             &self.canopy_dir,
             crate::remote::push_notify::KIND_APPROVAL,
             &ctx.lp.name,
-            &format!("Approval required · {}", node.name),
+            &crate::application::notification_service::outcome_body(
+                "Approval required",
+                Some(node.name.as_str()),
+            ),
             &ctx.lp.id,
         );
 
