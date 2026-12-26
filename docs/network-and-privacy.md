@@ -62,7 +62,7 @@ The payload is encrypted for the device (RFC 8291 `aes128gcm`) and the host auth
 
 Each paired device has one switch per notification kind: graph completed, graph failed, graph blocked, graph approval and file received. The switches are in the Remote's notification settings on that device, so turning a kind off on one phone does not change the others.
 
-A kind that is off sends nothing to that device. The notification itself is still kept and listed in the notification centre, so it can be read there later.
+A kind that is off sends nothing to that device. The notification itself is still kept and listed in the notification centre, so it can be read there later. The notification centre keeps at most the first 300 characters of a body; the push payload above carries the body in full.
 
 ## Remote MCP
 

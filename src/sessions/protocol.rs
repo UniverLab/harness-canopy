@@ -12,6 +12,8 @@ use crate::domain::prompt_draft::PromptDraft;
 
 pub use super::host_frame::{parse_host_frame, HostFrame};
 
+#[cfg(test)]
+mod fixture_tests;
 #[path = "protocol_frames.rs"]
 mod protocol_frames;
 #[path = "protocol_graph.rs"]

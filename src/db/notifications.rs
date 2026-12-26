@@ -23,6 +23,16 @@ pub struct NewNotification {
     pub file_id: Option<String>,
 }
 
+/// Longest body a stored notification keeps, in characters.
+pub const BODY_LIMIT: usize = 300;
+
+/// The body cut to at most [`BODY_LIMIT`] characters, at a character boundary.
+fn clip_body(body: &str) -> &str {
+    body.char_indices()
+        .nth(BODY_LIMIT)
+        .map_or(body, |(i, _)| &body[..i])
+}
+
 /// One stored notification, as the listing and the frames carry it.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct NotificationRow {
@@ -67,6 +77,7 @@ impl Database {
     /// Store one notification, stamped with the current time.
     pub fn insert_notification(&self, new: &NewNotification) -> Result<NotificationRow> {
         let created_at = Utc::now().to_rfc3339();
+        let body = clip_body(&new.body);
         let conn = self.conn.lock().map_err(|e| anyhow::anyhow!("{e}"))?;
         conn.execute(
             "INSERT INTO notifications
@@ -75,7 +86,7 @@ impl Database {
             params![
                 new.kind,
                 new.title,
-                new.body,
+                body,
                 new.graph_id,
                 new.session_id,
                 new.file_id,
@@ -86,7 +97,7 @@ impl Database {
             id: conn.last_insert_rowid(),
             kind: new.kind.clone(),
             title: new.title.clone(),
-            body: new.body.clone(),
+            body: body.to_string(),
             graph_id: new.graph_id.clone(),
             session_id: new.session_id.clone(),
             file_id: new.file_id.clone(),

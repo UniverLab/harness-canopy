@@ -121,3 +121,41 @@ fn a_real_v12_database_keeps_its_rows_and_gains_the_table() {
         .unwrap();
     assert_eq!(db.get_notification(row.id).unwrap(), Some(row));
 }
+
+fn stored_body(kind: &str, body: String) -> String {
+    let (_dir, db) = test_db();
+    let row = db
+        .insert_notification(&NewNotification {
+            body,
+            ..new_row(kind, "t")
+        })
+        .unwrap();
+    assert_eq!(db.get_notification(row.id).unwrap().unwrap().body, row.body);
+    row.body
+}
+
+#[test]
+fn a_body_longer_than_the_limit_is_stored_as_its_first_characters() {
+    let long = "x".repeat(1000);
+    let stored = stored_body("graph_completed", long.clone());
+    assert_eq!(stored.chars().count(), BODY_LIMIT);
+    assert_eq!(stored, long[..BODY_LIMIT]);
+}
+
+#[test]
+fn a_body_at_the_limit_is_stored_unchanged() {
+    let body = "y".repeat(BODY_LIMIT);
+    assert_eq!(stored_body("graph_failed", body.clone()), body);
+}
+
+#[test]
+fn a_multi_byte_body_at_the_limit_is_stored_unchanged() {
+    let body = "é".repeat(BODY_LIMIT);
+    assert_eq!(stored_body("graph_completed", body.clone()), body);
+}
+
+#[test]
+fn a_blocked_graph_body_is_bounded_like_every_other_kind() {
+    let stored = stored_body("graph_blocked", "b".repeat(1000));
+    assert_eq!(stored.chars().count(), BODY_LIMIT);
+}
