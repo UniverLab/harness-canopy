@@ -747,6 +747,12 @@ the daemon finds Windows PowerShell even when it is not on its `PATH` (as
 under a systemd user service) and when the Windows drive is mounted outside
 `/mnt/c`. Set `notifications.enabled = false` to silence them.
 
+A failed graph notification reads the status word, then ` · ` and the name it
+failed at: the spec's name, or the node's name when the spec has none
+(`Failed · Fin`). A graph with neither a spec nor a node name gets the status
+word alone (`Failed`). A blocked notification follows the same rule with the
+blocked node's name (`Blocked · <node>`).
+
 Under WSL, quitting the TUI also clears its lingering toasts from the Windows
 Action Center. The terminal is handed back to the shell first, and the clear
 runs in the background without making quit wait for it.
