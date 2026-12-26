@@ -80,6 +80,13 @@ impl ComposeState {
                 .is_some_and(|at| at.elapsed() < COMPOSE_RECENCY_WINDOW)
     }
 
+    /// Whether the current line holds input the user has not sent. Unlike
+    /// [`Self::is_composing`] there is no recency window: text left unsent
+    /// for any length of time still counts.
+    pub(crate) fn has_unsent_input(&self) -> bool {
+        self.line_len > 0
+    }
+
     /// The instant of the most recent keystroke seen by this state.
     pub(crate) fn last_keystroke(&self) -> Option<Instant> {
         self.last
@@ -237,6 +244,36 @@ mod tests {
         let mut state = ComposeState::new();
         state.observe(b"\x1b[200~hi\x1b[201~");
         assert!(state.line_len > 0);
+    }
+
+    #[test]
+    fn typed_byte_is_unsent_input() {
+        let mut state = ComposeState::new();
+        state.observe(b"a");
+        assert!(state.has_unsent_input());
+    }
+
+    #[test]
+    fn enter_leaves_no_unsent_input() {
+        let mut state = ComposeState::new();
+        state.observe(b"abc\r");
+        assert!(!state.has_unsent_input());
+    }
+
+    #[test]
+    fn backspace_to_empty_leaves_no_unsent_input() {
+        let mut state = ComposeState::new();
+        state.observe(b"ab");
+        state.observe(&[0x7f, 0x7f]);
+        assert!(!state.has_unsent_input());
+    }
+
+    #[test]
+    fn recent_keystroke_on_empty_line_is_not_unsent_input() {
+        let mut state = ComposeState::new();
+        state.observe(&[0x01]);
+        assert!(state.is_composing());
+        assert!(!state.has_unsent_input());
     }
 
     #[test]

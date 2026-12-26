@@ -84,15 +84,16 @@ impl RemoteDevices {
         self.db.touch_remote_device(id, &now_rfc3339())
     }
 
-    /// Delete a device, and its push subscription with it: a revoked
-    /// device must never be notified again. Returns whether a device
-    /// row was removed.
+    /// Delete a device, its push subscription and its push kind choices
+    /// with it: a revoked device must never be notified again. Returns
+    /// whether a device row was removed.
     pub fn revoke(&self, id: &str) -> Result<bool> {
         // The subscription delete cannot fail independently of the
         // device delete in a way the caller could act on (both are
         // single-row deletes on the same handle), so a failure here
         // surfaces before the device row goes away.
         self.db.delete_push_subscription(id)?;
+        self.db.delete_push_kinds(id)?;
         self.db.delete_remote_device(id)
     }
 
@@ -138,7 +139,17 @@ mod tests {
                 auth: vec![0x07; 16],
             })
             .expect("subscribe");
+        devices
+            .db
+            .set_push_kinds(&device.id, &[("graph_failed".to_string(), false)])
+            .expect("turn a kind off");
         assert!(devices.revoke(&device.id).expect("revoke"));
+        assert_eq!(
+            devices.db.push_kinds_for(&device.id).expect("kinds"),
+            devices.db.push_kinds_for("nobody").expect("defaults"),
+            "revoking the device must delete its push kind choices"
+        );
+        assert!(devices.db.push_kinds_for(&device.id).expect("kinds")["graph_failed"]);
         assert!(
             devices
                 .db

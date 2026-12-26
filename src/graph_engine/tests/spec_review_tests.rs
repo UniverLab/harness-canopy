@@ -681,7 +681,7 @@ async fn reupdate_after_drain_opens_new_set_without_resending_old() {
 }
 
 /// The drain send carries the reviewed specs' graph id, so a merged delivery
-/// can name it in the `from: spec review (graph ...)` origin line.
+/// can name it in the `spec review` header of a merged delivery.
 #[tokio::test]
 async fn drain_send_carries_the_specs_graph_id() {
     let (_dir, db) = test_db();
@@ -928,6 +928,64 @@ async fn crew_reviewer_rotates_across_members_on_failure() {
     );
 }
 
+/// The review consumer's override reaches the runner: a model swap on the
+/// base crew changes the pair the review runs with, without copying the
+/// crew.
+#[tokio::test]
+async fn crew_override_model_swap_reaches_the_runner() {
+    let home = tempfile::tempdir().unwrap();
+    let _home = HomeGuard::set(home.path());
+    let dir = home.path().join(".canopy");
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(
+        dir.join("config.toml"),
+        "[spec_review]\nenabled = true\ncrew = \"team\"\nmax_parallel = 1\n\
+         [spec_review.crew_override]\nmodel = \"strong\"\n",
+    )
+    .unwrap();
+    let (_dir, db) = test_db();
+    db.crew_create(
+        "team",
+        None,
+        &[CrewMember {
+            position: 0,
+            platform: "pa".to_string(),
+            model: Some("weak".to_string()),
+            model_ref: None,
+            timeout_minutes: None,
+            infra_retry_limit: None,
+            infra_crash_max_seconds: None,
+            infra_backoff_seconds: None,
+        }],
+        &[],
+    )
+    .unwrap();
+    db.insert_graph_spec(&make_spec("s1", "a", Some("i")))
+        .unwrap();
+    let seen = Arc::new(std::sync::Mutex::new(Vec::new()));
+    let seen2 = Arc::clone(&seen);
+    spec_review::set_review_runner_for_tests(Arc::new(move |platform, model, _prompt| {
+        let seen = seen2.clone();
+        Box::pin(async move {
+            seen.lock().unwrap().push((platform.clone(), model.clone()));
+            Ok(r#"{"verdict":"approved","findings":[]}"#.to_string())
+        })
+    }));
+    let spec = db.get_graph_spec("s1").unwrap().unwrap();
+    spec_review::review_one(Arc::clone(&db), spec)
+        .await
+        .unwrap();
+    spec_review::clear_review_runner_for_tests();
+    assert_eq!(
+        *seen.lock().unwrap(),
+        vec![("pa".to_string(), "strong".to_string())]
+    );
+    assert_eq!(
+        db.get_graph_spec("s1").unwrap().unwrap().review_state,
+        SpecReviewState::Approved
+    );
+}
+
 /// A missing crew cannot resolve a pair: the spec lands in `review_error`
 /// naming the crew instead of hanging.
 #[tokio::test]
@@ -1110,4 +1168,124 @@ async fn rejected_verdict_after_operator_override_changes_nothing() {
         "approved by operator: five rounds, wording only"
     );
     assert!(!db.queue_has_member("q1", "s1").unwrap());
+}
+
+// ── spec review vs Intelligence decisions ──
+
+fn seed_decision(
+    db: &Database,
+    id: &str,
+    status: &str,
+    title: &str,
+    body: &str,
+    project_hash: &str,
+) {
+    db.upsert_intelligence_node(crate::db::intelligence::IntelligenceNodeInput {
+        id: Some(id.to_string()),
+        kind: Some("decision".to_string()),
+        status: Some(status.to_string()),
+        title: Some(title.to_string()),
+        body: Some(body.to_string()),
+        body_replace: None,
+        project_hash: Some(Some(project_hash.to_string())),
+        session_id: None,
+        metadata: None,
+        relations: None,
+    })
+    .unwrap();
+}
+
+#[test]
+fn prompt_contrasts_specs_against_decisions() {
+    assert!(spec_review::SPEC_REVIEW_PROMPT.contains("(d)"));
+    assert!(spec_review::SPEC_REVIEW_PROMPT.contains("decisions"));
+    assert!(spec_review::SPEC_REVIEW_PROMPT.contains("id and title"));
+}
+
+#[tokio::test]
+async fn contradicting_spec_is_rejected_citing_node() {
+    let home = tempfile::tempdir().unwrap();
+    let _home = HomeGuard::set(home.path());
+    write_config(home.path(), true, 1);
+    let (_dir, db) = test_db();
+    let hash = crate::domain::project::workdir_hash("/tmp/proj");
+    seed_decision(
+        &db,
+        "dec-1",
+        "noted",
+        "SQLite for metadata",
+        "Store metadata in SQLite.",
+        &hash,
+    );
+    seed_decision(
+        &db,
+        "dec-old",
+        "deprecated",
+        "Legacy flat files",
+        "Store metadata in flat files.",
+        &hash,
+    );
+    let mut spec = make_spec("s1", "store metadata in flat files", Some("i"));
+    spec.workdir = Some("/tmp/proj".to_string());
+    db.insert_graph_spec(&spec).unwrap();
+    let seen = Arc::new(std::sync::Mutex::new(String::new()));
+    let seen2 = Arc::clone(&seen);
+    spec_review::set_review_runner_for_tests(Arc::new(move |_, _, prompt| {
+        let seen = seen2.clone();
+        Box::pin(async move {
+            *seen.lock().unwrap() = prompt;
+            Ok(r#"{"verdict":"rejected","findings":[{"severity":"high","text":"contradicts [dec-1] SQLite for metadata"}]}"#.into())
+        })
+    }));
+    process_all_sync(&db).await;
+    spec_review::clear_review_runner_for_tests();
+    let prompt = seen.lock().unwrap().clone();
+    assert!(prompt.contains("Active project decisions"), "{prompt}");
+    assert!(prompt.contains("dec-1"), "{prompt}");
+    assert!(prompt.contains("SQLite for metadata"), "{prompt}");
+    assert!(!prompt.contains("dec-old"), "{prompt}");
+    let stored = db.get_graph_spec("s1").unwrap().unwrap();
+    assert_eq!(stored.review_state, SpecReviewState::Rejected);
+    let findings = stored.review_findings.unwrap();
+    assert!(findings[0].text.contains("dec-1"), "{}", findings[0].text);
+    assert!(
+        findings[0].text.contains("SQLite for metadata"),
+        "{}",
+        findings[0].text
+    );
+}
+
+#[tokio::test]
+async fn compatible_spec_passes_with_decisions_listed() {
+    let home = tempfile::tempdir().unwrap();
+    let _home = HomeGuard::set(home.path());
+    write_config(home.path(), true, 1);
+    let (_dir, db) = test_db();
+    let hash = crate::domain::project::workdir_hash("/tmp/proj");
+    seed_decision(
+        &db,
+        "dec-1",
+        "noted",
+        "SQLite for metadata",
+        "Store metadata in SQLite.",
+        &hash,
+    );
+    let mut spec = make_spec("s1", "use sqlite", Some("i"));
+    spec.workdir = Some("/tmp/proj".to_string());
+    db.insert_graph_spec(&spec).unwrap();
+    let seen = Arc::new(std::sync::Mutex::new(String::new()));
+    let seen2 = Arc::clone(&seen);
+    spec_review::set_review_runner_for_tests(Arc::new(move |_, _, prompt| {
+        let seen = seen2.clone();
+        Box::pin(async move {
+            *seen.lock().unwrap() = prompt;
+            Ok(r#"{"verdict":"approved","findings":[]}"#.into())
+        })
+    }));
+    process_all_sync(&db).await;
+    spec_review::clear_review_runner_for_tests();
+    let prompt = seen.lock().unwrap().clone();
+    assert!(prompt.contains("dec-1"), "{prompt}");
+    let stored = db.get_graph_spec("s1").unwrap().unwrap();
+    assert_eq!(stored.review_state, SpecReviewState::Approved);
 }

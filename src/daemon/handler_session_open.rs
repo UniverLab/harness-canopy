@@ -1,4 +1,5 @@
 use crate::daemon::handler::{OptionalExtension, TaskTriggerHandler};
+use crate::daemon::handler_alias::with_deprecation;
 use crate::daemon::helpers::error_result;
 use crate::daemon::params::*;
 use crate::daemon::params_extract::Parameters;
@@ -17,12 +18,25 @@ const SESSION_LIMIT_MESSAGE: &str =
 impl TaskTriggerHandler {
     #[tool(
         name = "session_open",
-        description = "Open a new interactive agent session in a workdir and return its id and name. The session appears in the TUI like one a person opened. Pass `prompt` to give it a first task. Pass `yolo: true` to start with the harness's yolo flag so it runs without approval prompts (refused when the harness defines no yolo flag, and refused from inside a graph node). Pass `conversation_id` to resume that harness conversation instead of starting fresh. Use `session_list` to find it later and a scheduled send to message it."
+        description = "Deprecated alias: use `session` with action `open` instead. Open a new interactive agent session in a workdir and return its id and name. The session appears in the TUI like one a person opened. Pass `prompt` to give it a first task. Pass `yolo: true` to start with the harness's yolo flag so it runs without approval prompts (refused when the harness defines no yolo flag, and refused from inside a graph node). Pass `conversation_id` to resume that harness conversation instead of starting fresh. Use `session_list` to find it later and a scheduled send to message it."
     )]
     pub(crate) async fn session_open(
         &self,
         Parameters(params): Parameters<SessionOpenParams>,
         OptionalExtension(parts): OptionalExtension<Parts>,
+    ) -> Result<CallToolResult, McpError> {
+        let result = self.session_open_impl(params, parts).await?;
+        Ok(with_deprecation(
+            result,
+            "session_open",
+            "`session` with action `open`",
+        ))
+    }
+
+    pub(crate) async fn session_open_impl(
+        &self,
+        params: SessionOpenParams,
+        parts: Option<Parts>,
     ) -> Result<CallToolResult, McpError> {
         if params.yolo.unwrap_or(false)
             && crate::shared::sync_identity::graph_identity(parts.as_ref()).is_some()

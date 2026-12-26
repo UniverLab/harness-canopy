@@ -1,45 +1,26 @@
 ---
 title: Isolation
-description: Sandboxes, concurrency, and named mutexes.
+description: Concurrency, named mutexes, and the removed sandbox mode.
 order: 11
 ---
 
 # Isolation
 
-## Sandboxes
+## Sandbox removal
 
-`graph_control` `run` accepts `sandbox: true`: canopy creates a temporary git worktree
-under `~/.canopy/worktrees/<project-hash>/<sandbox-id>`, on a new
-`canopy/sandbox-*` branch cut from the workdir's current branch, and runs
-every node of that run inside it — your checkout is never edited. The canopy
-protocol goes into the worktree's instruction file rather than the prompt.
+Sandbox mode is removed. `graph_control` `run` with `sandbox: true` and the
+`canopy sandbox` commands fail with a redirect: `sandbox mode removed; protocol
+is now injected into your harness global instruction file (see
+docs/global-harness-pil.md)`. The `sandbox` [MCP tool](mcp-tools.md) is gone
+from the surface: it is not advertised, and a call to it fails as an unknown tool.
 
-A sandbox is temporary, but never at the cost of work:
-
-- A **completed** run removes its sandbox only when it provably holds
-  nothing: no commits that exist nowhere else **and** no uncommitted path —
-  tracked or untracked — other than the instruction file canopy itself wrote.
-  A sandbox holding anything is kept, and the reason is recorded with it
-  (how many uncommitted paths, and the first 20).
-- A **failed** graph never tears its sandbox down, whatever it holds. Only a
-  completed run cleans up; landing, continuing or discarding a failed run's
-  sandbox is your call.
-- When the check itself fails — git cannot say whether the worktree is dirty
-  — the sandbox is kept too. Uncertain means keep, like an unknown commit
-  count.
-
-`graph_control` `continue` on a failed sandboxed graph resumes **inside the kept
-worktree**, so a retry keeps the work that is already there. If that worktree
-is gone, the continue is refused, naming the sandbox id, instead of quietly
-running the graph against your original workdir.
-
-Leftover sandboxes are dealt with explicitly, never guessed at, and both
-surfaces share one implementation: the [`sandbox` MCP tool](mcp-tools.md)
-(`list`, `get`, `land`, `discard`), or the commands in the
-[CLI reference](cli-reference.md#sandboxes). `graph` `get` reports the
-graph's newest sandbox as `{id, status}` (`null` when it never ran
-sandboxed), so an agent can name the sandbox it is about to land or
-discard instead of inventing an id.
+The only surviving piece is the instruction-file injection mechanism,
+redirected at each harness global instruction file: every dispatch
+idempotently amends the harness's existing global file (missing files,
+symlinks and non-regular files are skipped, so HOME credentials and MCP
+auth material are untouched), and nothing is ever written into repos or
+worktrees. `graph` `get` reports `sandbox: null`, and `continue` resumes
+against the graph's stored workdir.
 
 ## Concurrency
 

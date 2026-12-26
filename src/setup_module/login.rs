@@ -5,7 +5,7 @@
 //! of `login_check_command` is used.
 
 use crate::domain::registry_baseline::RegistryBaseline;
-use crate::setup_module::models::{is_platform_available, Platform};
+use crate::setup_module::models::{available_platforms, Platform};
 use crate::setup_module::registry_pending::load_pending;
 use portable_pty::{native_pty_system, CommandBuilder, PtySize};
 use std::io::{IsTerminal, Read, Write};
@@ -50,12 +50,15 @@ pub(crate) enum LoginStatus {
 }
 
 /// Short status word for the setup sign-in step: signed in, not signed in,
-/// or unknown (covers not-verifiable, no-command and unchecked harnesses).
+/// or cannot be checked (covers not-verifiable, no-command and unchecked
+/// harnesses).
 pub(crate) fn signin_word(status: LoginStatus) -> &'static str {
     match status {
         LoginStatus::Authenticated => "signed in",
         LoginStatus::NotAuthenticated => "not signed in",
-        LoginStatus::NotVerifiable | LoginStatus::NoCommand | LoginStatus::Unknown => "unknown",
+        LoginStatus::NotVerifiable | LoginStatus::NoCommand | LoginStatus::Unknown => {
+            "cannot be checked"
+        }
     }
 }
 
@@ -452,7 +455,10 @@ pub(crate) fn run_login_cmd_with(
         eprintln!("Error: unknown platform '{platform_name}'");
         return 1;
     };
-    if !is_platform_available(fetched) {
+    if !available_platforms(&registry.platforms)
+        .iter()
+        .any(|p| p.name == fetched.name)
+    {
         eprintln!("Error: platform '{platform_name}' is not installed");
         return 1;
     }
@@ -522,10 +528,9 @@ pub(crate) fn run_check_logins_cmd_with(
             return 1;
         }
     };
-    let installed: Vec<Platform> = registry
-        .platforms
+    let installed: Vec<Platform> = available_platforms(&registry.platforms)
         .into_iter()
-        .filter(is_platform_available)
+        .cloned()
         .collect();
 
     let statuses = check_all_parallel(&installed, canopy_dir);
@@ -632,9 +637,9 @@ mod tests {
     fn signin_word_maps_every_status() {
         assert_eq!(signin_word(LoginStatus::Authenticated), "signed in");
         assert_eq!(signin_word(LoginStatus::NotAuthenticated), "not signed in");
-        assert_eq!(signin_word(LoginStatus::Unknown), "unknown");
-        assert_eq!(signin_word(LoginStatus::NotVerifiable), "unknown");
-        assert_eq!(signin_word(LoginStatus::NoCommand), "unknown");
+        assert_eq!(signin_word(LoginStatus::Unknown), "cannot be checked");
+        assert_eq!(signin_word(LoginStatus::NotVerifiable), "cannot be checked");
+        assert_eq!(signin_word(LoginStatus::NoCommand), "cannot be checked");
     }
 
     #[cfg(unix)]

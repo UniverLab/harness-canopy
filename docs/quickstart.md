@@ -24,11 +24,14 @@ canopy setup
 `canopy setup` is an interactive wizard — run it in a terminal. It
 shows every registry harness with its install status and a dated
 free-tier fact, pre-selects the installed ones to configure, and prompts
-for the temperature unit and RAG settings, asks whether to receive
-UniverLab announcements (default no), then writes `~/.canopy/config.toml`.
+for the temperature unit and RAG settings, then writes
+`~/.canopy/config.toml`. UniverLab announcements are on by default and
+the wizard does not ask; turn them off in the F1 hub (Settings) or with
+`canopy config set announcements_enabled false`.
 Setup also rewrites any legacy unauthenticated canopy MCP entry (the old
-URL form) to the stdio `canopy bridge` form, keeping a one-time
-`<config>.canopy-bak` backup.
+URL form) to the stdio `canopy bridge` form, keeping a
+`<config>.canopy-bak` backup of the pre-rewrite bytes (refreshed on every
+rewrite, so only the latest backup is kept).
 
 If no supported platform CLI is on `PATH`, setup prints `No supported
 platform CLI detected on PATH.`, lists every supported platform with its
@@ -37,7 +40,8 @@ install one (press `i` on its row in the harness picker, or run `canopy
 setup --install <platform>`), make sure it is on your `PATH`, and re-run
 `canopy setup`. You can also sign in to an installed harness by pressing
 `l` on its row (or running `canopy setup --login <platform>`), and check
-login status with `canopy setup --check-logins`. See
+login status with `canopy setup --check-logins`. The sign-in step at the end
+of setup lists your harnesses once and lets you pick which ones to sign in to. See
 [Installation](installation.md#installing-a-harness-from-setup).
 
 ## 3. Launch the TUI
@@ -52,7 +56,7 @@ working-directory picker, and keyboard/mouse flow across three modes
 (each preselected from last time):
 
 - **New agent** — a live PTY session with your chosen AI CLI: pick the
-  working directory, harness, and yolo/sandbox toggles.
+  working directory, harness, and the yolo toggle.
 - **Resume session** — pick the working directory and harness, then a
   session from the inline resumable list.
 - **Terminal** — a raw shell session with per-session history in the
@@ -76,7 +80,7 @@ Entries are previewed before writing — overwrites are marked
 `(replaces existing)` — and one confirm installs them everywhere.
 See the [CLI reference](cli-reference.md) for details.
 After that, your AI agents can call all
-[37 MCP tools](mcp-tools.md) — schedule background agents, open interactive
+[36 MCP tools](mcp-tools.md) — schedule background agents, open interactive
 sessions, store knowledge, coordinate with each other.
 
 ## 5. Run your first graph
@@ -97,6 +101,6 @@ canopy daemon logs     # tail the daemon log
 ## Where to go next
 
 - [Agents](agents.md) — the three agent kinds.
-- [Intelligence & Sync](intelligence-and-sync.md) — persistent knowledge.
+- [Intelligence](intelligence.md) — persistent knowledge.
 - [Graphs](graphs.md) — multi-step automation.
 - [RAG Pipeline](rag.md) — index and search your documents.

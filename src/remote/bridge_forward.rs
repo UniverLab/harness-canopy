@@ -60,10 +60,26 @@ pub(crate) fn spawn_forwarder(
         let mut coal = SessionCoal::remote();
         coal.allow_snapshot(snapshot_wire);
         loop {
+            // Register for drain wakes before reading the gauge so a drop
+            // between the read and the select is never missed.
+            let drained = out.drain_notified();
+            tokio::pin!(drained);
+            drained.as_mut().enable();
+            // Refresh the pace from the live gauge every pass, so the
+            // deadline below follows the link instead of a fixed interval.
+            coal.note_backlog(out.transport_backlog());
             let deadline = coal.next_deadline();
             tokio::select! {
                 outcome = rx.recv() => {
                     if !pump(&session, &mut next, outcome, &out, &mut coal) {
+                        return;
+                    }
+                }
+                () = &mut drained => {
+                    // The transport drained while output was held: release it
+                    // now instead of waiting for the next chunk or refresh.
+                    coal.note_backlog(out.transport_backlog());
+                    if !flush_coal(&session.id, &out, &mut coal) {
                         return;
                     }
                 }

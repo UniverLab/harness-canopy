@@ -82,7 +82,7 @@ impl Database {
     pub fn get_graph(&self, graph_id: &str) -> Result<Option<Graph>> {
         let conn = self
             .conn
-            .lock()
+            .lock_read()
             .map_err(|e| anyhow!("Lock poisoned: {}", e))?;
         let mut stmt = conn.prepare(
             "SELECT id, name, description, workdir, status, trigger_type, trigger_config, created_at, started_at, completed_at, autorun_at, active_run_queue_id, on_completed, auto_continue_at, auto_continue_action, archived, paused_by_reconciliation, infra_node_id, hooks, allow_dirty_start, require_spec_type, trigger_prompt, enabled, enable_at, expires_at, spec_review_mode
@@ -105,7 +105,7 @@ impl Database {
     pub fn list_graphs(&self, workdir: Option<&str>, include_archived: bool) -> Result<Vec<Graph>> {
         let conn = self
             .conn
-            .lock()
+            .lock_read()
             .map_err(|e| anyhow!("Lock poisoned: {}", e))?;
         let archived_clause = if include_archived {
             ""
@@ -204,7 +204,7 @@ impl Database {
     pub fn count_archived_graphs(&self) -> Result<i64> {
         let conn = self
             .conn
-            .lock()
+            .lock_read()
             .map_err(|e| anyhow!("Lock poisoned: {}", e))?;
         conn.query_row(
             "SELECT COUNT(*) FROM graphs WHERE archived = 1",
@@ -276,7 +276,7 @@ impl Database {
     pub fn count_running_graphs(&self) -> Result<i64> {
         let conn = self
             .conn
-            .lock()
+            .lock_read()
             .map_err(|e| anyhow!("Lock poisoned: {}", e))?;
         let count: i64 = conn.query_row(
             "SELECT COUNT(*) FROM graphs WHERE status = 'running'",
@@ -291,7 +291,7 @@ impl Database {
     pub fn has_running_graphs(&self) -> Result<bool> {
         let conn = self
             .conn
-            .lock()
+            .lock_read()
             .map_err(|e| anyhow!("Lock poisoned: {}", e))?;
         let count: i64 = conn.query_row(
             "SELECT COUNT(*) FROM graphs WHERE status = 'running'",
@@ -339,7 +339,7 @@ impl Database {
     pub fn list_pending_enable_graphs(&self) -> Result<Vec<Graph>> {
         let conn = self
             .conn
-            .lock()
+            .lock_read()
             .map_err(|e| anyhow!("Lock poisoned: {}", e))?;
         let mut stmt = conn.prepare(
             "SELECT id, name, description, workdir, status, trigger_type, trigger_config, created_at, started_at, completed_at, autorun_at, active_run_queue_id, on_completed, auto_continue_at, auto_continue_action, archived, paused_by_reconciliation, infra_node_id, hooks, allow_dirty_start, require_spec_type, trigger_prompt, enabled, enable_at, expires_at, spec_review_mode
@@ -481,7 +481,7 @@ impl Database {
     fn list_graphs_where_trigger(&self, trigger_type: &str) -> Result<Vec<Graph>> {
         let conn = self
             .conn
-            .lock()
+            .lock_read()
             .map_err(|e| anyhow!("Lock poisoned: {}", e))?;
         let mut stmt = conn.prepare(
             "SELECT id, name, description, workdir, status, trigger_type, trigger_config, created_at, started_at, completed_at, autorun_at, active_run_queue_id, on_completed, auto_continue_at, auto_continue_action, archived, paused_by_reconciliation, infra_node_id, hooks, allow_dirty_start, require_spec_type, trigger_prompt, enabled, enable_at, expires_at, spec_review_mode

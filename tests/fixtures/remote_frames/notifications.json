@@ -1,0 +1,30 @@
+{
+  "items": [
+    {
+      "body": "Graph finished: the body of the notification.",
+      "created_at": "2026-12-26T06:00:00Z",
+      "file_id": "file-1",
+      "graph_id": "graph-1",
+      "id": 7,
+      "kind": "graph_completed",
+      "read_at": "2026-12-26T07:00:00Z",
+      "session_id": "session-1",
+      "title": "Graph finished"
+    },
+    {
+      "body": "Graph blocked: the body of the notification.",
+      "created_at": "2026-12-25T18:30:00Z",
+      "file_id": "file-1",
+      "graph_id": "graph-1",
+      "id": 6,
+      "kind": "graph_blocked",
+      "read_at": "2026-12-26T07:00:00Z",
+      "session_id": "session-1",
+      "title": "Graph blocked"
+    }
+  ],
+  "more": true,
+  "req": "req-1",
+  "t": "notifications",
+  "unread": 1
+}

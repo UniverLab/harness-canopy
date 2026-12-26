@@ -1,15 +1,26 @@
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 use ratatui::style::{Color, Style};
 use ratatui::text::{Line, Span};
 
-use super::{connector_char, PlacedBox};
+use super::{
+    connectors::{connector_char, DIR_ARROW, DIR_DOTTED, DIR_DOWN, DIR_LEFT, DIR_RIGHT, DIR_UP},
+    return_labels::place_return_labels,
+    PlacedBox,
+};
 use crate::tui::ui::theme::Theme;
 
 #[derive(Clone, Copy)]
-pub(super) struct CanvasLayout {
+pub(super) struct CanvasLayout<'a> {
     pub total_height: usize,
     pub box_width: usize,
+    pub active_return_keys: Option<&'a HashSet<String>>,
+    /// The selected/running return keys alone (without the hovered key):
+    /// a hovered return that touches none of them is drawn in the primary
+    /// text colour instead of the return accent.
+    pub selected_return_keys: &'a HashSet<String>,
+    /// Collapse key of the box under the mouse, if any.
+    pub hovered_key: Option<&'a str>,
 }
 
 pub(super) fn bright_accent(c: Color) -> Color {
@@ -38,7 +49,7 @@ pub(in super::super) fn legend_line(theme: &Theme) -> Line<'static> {
         Span::styled("■ join ", Style::default().fg(theme.success)),
         Span::styled("■ approval ", Style::default().fg(theme.warning)),
         Span::styled("■ ensemble", Style::default().fg(theme.success)),
-        Span::styled("┄ return / failure ", Style::default().fg(theme.dim_text)),
+        Span::styled("┄ return (focused) ", Style::default().fg(theme.dim_text)),
     ])
 }
 
@@ -109,36 +120,71 @@ pub(super) fn status_badge_line(
 
 fn active_path_cells(
     edge_paths: &[super::EdgePath],
+    grid: &[Vec<u8>],
     running_key: Option<&str>,
+    layout: &CanvasLayout,
     tick: Option<u32>,
     theme: &Theme,
 ) -> HashMap<(usize, usize), (Option<char>, Color)> {
+    let active_return_keys = layout.active_return_keys;
     let mut map: HashMap<(usize, usize), (Option<char>, Color)> = HashMap::new();
-    let Some(rk) = running_key else {
-        return map;
-    };
     let accent = theme.status_running;
     let dim = dim_accent(accent, theme.dim_text);
-    for ((from, to, _), path, _) in edge_paths {
-        if (to != rk && from != rk) || path.is_empty() {
-            continue;
-        }
-        for &cell in path {
-            map.entry(cell).or_insert((None, accent));
-        }
-        if let Some(t) = tick {
-            let n = path.len();
-            let dot_idx = (t / 3) as usize % n;
-            map.insert(path[dot_idx], (Some('•'), accent));
-            if dot_idx >= 1 {
-                map.insert(path[dot_idx - 1], (Some('·'), dim));
+    if let Some(rk) = running_key {
+        for ((from, to, _), path, _) in edge_paths {
+            if (to != rk && from != rk) || path.is_empty() {
+                continue;
             }
-            if dot_idx >= 2 {
-                map.insert(path[dot_idx - 2], (Some('·'), dim));
+            for &cell in path {
+                map.entry(cell).or_insert((None, accent));
+            }
+            if let Some(t) = tick {
+                let n = path.len();
+                let dot_idx = (t / 3) as usize % n;
+                map.insert(path[dot_idx], (Some('•'), accent));
+                if dot_idx >= 1 {
+                    map.insert(path[dot_idx - 1], (Some('·'), dim));
+                }
+                if dot_idx >= 2 {
+                    map.insert(path[dot_idx - 2], (Some('·'), dim));
+                }
+            }
+        }
+    }
+    if let Some(keys) = active_return_keys {
+        let return_accent = bright_accent(theme.status_running);
+        for ((from, to, _), path, is_return) in edge_paths {
+            if !is_return
+                || path.is_empty()
+                || (!keys.contains(from.as_str()) && !keys.contains(to.as_str()))
+            {
+                continue;
+            }
+            let color = hover_only_color(from, to, layout, theme).unwrap_or(return_accent);
+            for &cell in path {
+                let (x, y) = cell;
+                let bits = grid.get(y).and_then(|row| row.get(x)).copied().unwrap_or(0);
+                // Only dotted cells that render a connector glyph take the
+                // accent: stub cells with no direction bits render as a
+                // blank, and accenting a blank leaks the highlight onto a
+                // non-connector cell.
+                if bits & DIR_DOTTED != 0 && connector_char(bits) != ' ' {
+                    map.entry(cell).or_insert((None, color));
+                }
             }
         }
     }
     map
+}
+
+/// The hover preview's colour for a return that touches the hovered box and
+/// none of the selected or running boxes; `None` leaves the accent alone.
+fn hover_only_color(from: &str, to: &str, layout: &CanvasLayout, theme: &Theme) -> Option<Color> {
+    let hovered = layout.hovered_key?;
+    let touches_hovered = from == hovered || to == hovered;
+    let touches_selected =
+        layout.selected_return_keys.contains(from) || layout.selected_return_keys.contains(to);
+    (touches_hovered && !touches_selected).then_some(theme.text_primary)
 }
 
 fn push_plain_run(
@@ -188,7 +234,7 @@ fn segment_rank(name: &str) -> u8 {
     }
 }
 
-fn ordered_segments(counts: &HashMap<String, usize>) -> Vec<(String, usize)> {
+pub(super) fn ordered_segments(counts: &HashMap<String, usize>) -> Vec<(String, usize)> {
     let mut segs: Vec<(String, usize)> =
         counts.iter().map(|(name, n)| (name.clone(), *n)).collect();
     segs.sort_by(|a, b| {
@@ -232,7 +278,10 @@ fn grouped_chars(segments: &[(String, usize)], keep: usize, theme: &Theme) -> Ve
 /// leading segments that still fit followed by `…` (a lone `…` last).
 /// Each entry is the label's characters with their colors: the condition
 /// name in its `label_style` color, ` ×N` counts and separators dim.
-fn label_candidates(segments: &[(String, usize)], theme: &Theme) -> Vec<Vec<(char, Color)>> {
+pub(super) fn label_candidates(
+    segments: &[(String, usize)],
+    theme: &Theme,
+) -> Vec<Vec<(char, Color)>> {
     (0..=segments.len())
         .rev()
         .map(|keep| grouped_chars(segments, keep, theme))
@@ -241,7 +290,11 @@ fn label_candidates(segments: &[(String, usize)], theme: &Theme) -> Vec<Vec<(cha
 
 /// X-ranges of every placed box covering `row`, used to keep labels out
 /// of box interiors.
-fn box_columns(placed: &[PlacedBox], row: usize, box_width: usize) -> Vec<(usize, usize)> {
+pub(super) fn box_columns(
+    placed: &[PlacedBox],
+    row: usize,
+    box_width: usize,
+) -> Vec<(usize, usize)> {
     placed
         .iter()
         .filter(|p| row >= p.y && row < p.y + p.lines.len())
@@ -249,7 +302,7 @@ fn box_columns(placed: &[PlacedBox], row: usize, box_width: usize) -> Vec<(usize
         .collect()
 }
 
-fn in_box_cols(box_cols: &[(usize, usize)], col: usize) -> bool {
+pub(super) fn in_box_cols(box_cols: &[(usize, usize)], col: usize) -> bool {
     box_cols.iter().any(|&(x0, x1)| col >= x0 && col < x1)
 }
 
@@ -311,8 +364,8 @@ fn place_top_label(
             if col >= width {
                 break;
             }
-            let is_arrow = grid[row][col] & super::DIR_ARROW != 0;
-            let is_corner_or_vert = grid[row][col] & (super::DIR_UP | super::DIR_DOWN) != 0;
+            let is_arrow = grid[row][col] & DIR_ARROW != 0;
+            let is_corner_or_vert = grid[row][col] & (DIR_UP | DIR_DOWN) != 0;
             if !is_arrow
                 && !is_corner_or_vert
                 && !in_box_cols(&box_cols, col)
@@ -323,6 +376,66 @@ fn place_top_label(
         }
         return;
     }
+}
+
+/// Labels arriving at one target, grouped per arrival side: `top`
+/// collects the forward edges entering through the `▼` row, `side` the
+/// return edges entering through the box wall.
+#[derive(Default)]
+struct LabelGroup {
+    top: HashMap<String, usize>,
+}
+
+/// Cell positions for edge labels: the labels of all edges arriving at
+/// one target are merged into a single grouped label — the distinct
+/// conditions in the fixed order `error`, `fail`, route names
+/// alphabetically, `always`, each ` ×N` when N > 1 edges carry it, joined
+/// by ` · `. The group is drawn once on the target's arrival row
+/// (`b.y - 1`) next to the `▼` arrows. Return edges are labelled one by
+/// one, each on a row of its own lane. When a label does not fit it is
+/// shortened to its leading segments plus `…`.
+fn collect_edge_labels(
+    placed: &[PlacedBox],
+    edge_paths: &[super::EdgePath],
+    grid: &[Vec<u8>],
+    total_height: usize,
+    box_width: usize,
+    theme: &Theme,
+) -> HashMap<(usize, usize), (char, Color)> {
+    let mut out = HashMap::new();
+    let by_key: HashMap<&str, &PlacedBox> = placed.iter().map(|b| (b.key.as_str(), b)).collect();
+    let mut groups: HashMap<&str, LabelGroup> = HashMap::new();
+    for ((_, to, label), _, is_return) in edge_paths {
+        if *is_return {
+            continue;
+        }
+        let group = groups.entry(to.as_str()).or_default();
+        if let Some(text) = label.as_deref() {
+            *group.top.entry(text.to_string()).or_default() += 1;
+        }
+    }
+    let mut ordered: Vec<(&str, LabelGroup)> = groups.into_iter().collect();
+    ordered.sort_by(|a, b| a.0.cmp(b.0));
+    for (to, group) in ordered {
+        let Some(b) = by_key.get(to) else {
+            continue;
+        };
+        if !group.top.is_empty() {
+            let segments = ordered_segments(&group.top);
+            let candidates = label_candidates(&segments, theme);
+            place_top_label(
+                &mut out,
+                &candidates,
+                b,
+                placed,
+                grid,
+                total_height,
+                box_width,
+            );
+        }
+    }
+    place_return_labels(&mut out, placed, edge_paths, grid, box_width, theme);
+    out
 }
 
 /// Shrink a free run `(s, e)` away from any adjacent non-arrow obstacle
@@ -337,9 +450,8 @@ fn trim_side_run(
 ) -> (usize, usize) {
     let width = grid[row].len();
     let is_non_arrow_obstacle = |col: usize| {
-        grid[row][col] & super::DIR_ARROW == 0
-            && (in_box_cols(box_cols, col)
-                || grid[row][col] & (super::DIR_UP | super::DIR_DOWN) != 0)
+        grid[row][col] & DIR_ARROW == 0
+            && (in_box_cols(box_cols, col) || grid[row][col] & (DIR_UP | DIR_DOWN) != 0)
     };
     let trimmed_s = if s > 0 && is_non_arrow_obstacle(s - 1) {
         s + 1
@@ -354,22 +466,18 @@ fn trim_side_run(
     (trimmed_s, trimmed_e)
 }
 
-/// Return (side-entering) grouped label: drawn once on the target's first
-/// body row (`b.y + 1`) inside the free run nearest the box that fits —
-/// the full label first, then shorter truncations.
-fn place_side_label(
+/// Draws a label on `row` beside the box `b`: the nearest free run on that
+/// row that fits the label, trimmed away from any line it would touch. The
+/// full label is tried first, then shorter truncations.
+pub(super) fn place_label_on_row(
     out: &mut HashMap<(usize, usize), (char, Color)>,
     candidates: &[Vec<(char, Color)>],
+    row: usize,
     b: &PlacedBox,
     placed: &[PlacedBox],
     grid: &[Vec<u8>],
-    total_height: usize,
     box_width: usize,
-) {
-    let row = b.y + 1;
-    if row >= total_height || row >= grid.len() {
-        return;
-    }
+) -> bool {
     let width = grid[row].len();
     let box_cols = box_columns(placed, row, box_width);
     // Which wall the shared side arrow sits on, so the label hugs the
@@ -377,8 +485,7 @@ fn place_side_label(
     let arrow_left = {
         let lo = b.x.saturating_sub(2);
         let hi = (b.x + box_width + 2).min(width);
-        (lo..hi)
-            .find_map(|c| (grid[row][c] & super::DIR_ARROW != 0).then(|| c < b.x + box_width / 2))
+        (lo..hi).find_map(|c| (grid[row][c] & DIR_ARROW != 0).then(|| c < b.x + box_width / 2))
     };
     // Reserve one free column on each side of an existing label so two
     // labels never end up adjacent.
@@ -389,7 +496,7 @@ fn place_side_label(
     };
     let cell_free = |col: usize| {
         !in_box_cols(&box_cols, col)
-            && grid[row][col] & (super::DIR_UP | super::DIR_DOWN | super::DIR_ARROW) == 0
+            && grid[row][col] & (DIR_UP | DIR_DOWN | DIR_LEFT | DIR_RIGHT | DIR_ARROW) == 0
             && !label_blocked(col)
     };
     let mut runs: Vec<(usize, usize)> = Vec::new();
@@ -441,84 +548,11 @@ fn place_side_label(
         for (i, &(ch, color)) in cand.iter().enumerate() {
             out.insert((start + i, row), (ch, color));
         }
-        return;
+        return true;
     }
+    false
 }
 
-/// Labels arriving at one target, grouped per arrival side: `top`
-/// collects the forward edges entering through the `▼` row, `side` the
-/// return edges entering through the box wall.
-#[derive(Default)]
-struct LabelGroup {
-    top: HashMap<String, usize>,
-    side: HashMap<String, usize>,
-}
-
-/// Cell positions for edge labels: the labels of all edges arriving at
-/// one target on the same side are merged into a single grouped label —
-/// the distinct conditions in the fixed order `error`, `fail`, route
-/// names alphabetically, `always`, each ` ×N` when N > 1 edges carry it,
-/// joined by ` · `. The top group is drawn once on the target's arrival
-/// row (`b.y - 1`) next to the `▼` arrows; the side group once on the
-/// first body row (`b.y + 1`) next to the side arrow. When a label does
-/// not fit it is shortened to its leading segments plus `…`.
-fn collect_edge_labels(
-    placed: &[PlacedBox],
-    edge_paths: &[super::EdgePath],
-    grid: &[Vec<u8>],
-    total_height: usize,
-    box_width: usize,
-    theme: &Theme,
-) -> HashMap<(usize, usize), (char, Color)> {
-    let mut out = HashMap::new();
-    let by_key: HashMap<&str, &PlacedBox> = placed.iter().map(|b| (b.key.as_str(), b)).collect();
-    let mut groups: HashMap<&str, LabelGroup> = HashMap::new();
-    for ((_, to, label), _, is_return) in edge_paths {
-        let group = groups.entry(to.as_str()).or_default();
-        let counts = if *is_return {
-            &mut group.side
-        } else {
-            &mut group.top
-        };
-        if let Some(text) = label.as_deref() {
-            *counts.entry(text.to_string()).or_default() += 1;
-        }
-    }
-    let mut ordered: Vec<(&str, LabelGroup)> = groups.into_iter().collect();
-    ordered.sort_by(|a, b| a.0.cmp(b.0));
-    for (to, group) in ordered {
-        let Some(b) = by_key.get(to) else {
-            continue;
-        };
-        if !group.top.is_empty() {
-            let segments = ordered_segments(&group.top);
-            let candidates = label_candidates(&segments, theme);
-            place_top_label(
-                &mut out,
-                &candidates,
-                b,
-                placed,
-                grid,
-                total_height,
-                box_width,
-            );
-        }
-        if !group.side.is_empty() {
-            let segments = ordered_segments(&group.side);
-            let candidates = label_candidates(&segments, theme);
-            place_side_label(
-                &mut out,
-                &candidates,
-                b,
-                placed,
-                grid,
-                total_height,
-                box_width,
-            );
-        }
-    }
-    out
-}
 pub(super) fn compose_canvas(
     placed: Vec<PlacedBox>,
     grid: &[Vec<u8>],
@@ -531,6 +565,7 @@ pub(super) fn compose_canvas(
     let CanvasLayout {
         total_height,
         box_width,
+        ..
     } = layout;
     let edge_labels =
         collect_edge_labels(&placed, edge_paths, grid, total_height, box_width, theme);
@@ -561,7 +596,7 @@ pub(super) fn compose_canvas(
         }
     }
 
-    let active = active_path_cells(edge_paths, running_key, tick, theme);
+    let active = active_path_cells(edge_paths, grid, running_key, &layout, tick, theme);
     let labels = edge_labels;
     let conn_style = Style::default().fg(theme.dim_text);
     let mut out = Vec::with_capacity(total_height);

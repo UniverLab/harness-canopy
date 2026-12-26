@@ -677,7 +677,7 @@ async fn fire_due_autorun_graphs_never_fires_a_c19_blocked_graph() {
     // exceed the attempt limit of 1 this fixture set up.
 
     graph_engine
-        .run_graph(graph_id.clone(), None, None, None, None, None)
+        .run_graph(graph_id.clone(), None, None, None, None)
         .await
         .unwrap();
     let lp = db.get_graph(&graph_id).unwrap().unwrap();

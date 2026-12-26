@@ -21,8 +21,8 @@ use tokio::sync::mpsc::{unbounded_channel, UnboundedReceiver, UnboundedSender};
 
 use super::protocol::{
     attach_frame, detach_frame, input_frame, kill_frame, parse_host_frame, prompt_frame,
-    resize_frame, shelf_delete_frame, shelf_get_frame, shelf_list_frame, HostFrame, ShelfItem,
-    PROTO_VERSION,
+    quick_prompt_frame, resize_frame, shelf_delete_frame, shelf_get_frame, shelf_get_from_frame,
+    shelf_list_frame, HostFrame, ShelfItem, PROTO_VERSION,
 };
 
 pub mod active;
@@ -36,7 +36,15 @@ pub use active::test_client;
 mod tests;
 
 /// How long [`HubClient::request`] and the stream handshake wait for the hub.
+///
+/// Test builds share one in-process hub across parallel tests, so a loaded
+/// machine can delay a reply past 5 s; the test value is wider to absorb that.
+#[cfg(not(test))]
 const REQUEST_TIMEOUT: Duration = Duration::from_secs(5);
+
+/// Test-build value of [`REQUEST_TIMEOUT`]; production keeps 5 s.
+#[cfg(test)]
+const REQUEST_TIMEOUT: Duration = Duration::from_secs(30);
 
 /// [`HubClient::request`] poll slice: short enough to feel instant.
 const REQUEST_POLL: Duration = Duration::from_millis(20);
@@ -177,7 +185,8 @@ impl HubClient {
         }
     }
 
-    /// Send `frame` and wait up to 5 s for the answer carrying `req`.
+    /// Send `frame` and wait up to [`REQUEST_TIMEOUT`] (5 s in production) for
+    /// the answer carrying `req`.
     /// Frames for other requests are stashed for [`Self::try_recv`]; an
     /// `error` answer for `req` is returned as `Err`.
     pub fn request(&self, req: &str, frame: String) -> anyhow::Result<HostFrame> {
@@ -259,10 +268,36 @@ impl HubClient {
     /// 0, 1, …); a part for another file or out of order is an error, not
     /// silent corruption.
     pub fn shelf_get(&self, file_id: &str) -> anyhow::Result<Vec<u8>> {
+        self.shelf_get_from(file_id, None)
+    }
+
+    /// `shelf_get` from `from_part`: the file's tail bytes, reassembled from
+    /// the `file` parts starting at that part. The first part anchors the
+    /// sequence (an older host that ignores `from_part` answers from part 0,
+    /// which still reassembles); later parts must follow by exactly one. A
+    /// part the file does not have falls back to the whole file from part 0.
+    pub fn shelf_get_from(&self, file_id: &str, from_part: Option<u32>) -> anyhow::Result<Vec<u8>> {
         let req = new_req();
-        let first = self.request(&req, shelf_get_frame(&req, file_id))?;
+        // `None` keeps the old frame byte-for-byte, so hosts that never
+        // learned `from_part` see no change.
+        let frame = match from_part {
+            Some(part) => shelf_get_from_frame(&req, file_id, Some(part)),
+            None => shelf_get_frame(&req, file_id),
+        };
+        let first = self.request(&req, frame)?;
+        self.reassemble_tail(file_id, &req, first)
+    }
+
+    /// Reassemble `file` parts for `req`: the first part anchors the
+    /// sequence and later parts must follow by exactly one.
+    fn reassemble_tail(
+        &self,
+        file_id: &str,
+        req: &str,
+        first: HostFrame,
+    ) -> anyhow::Result<Vec<u8>> {
         let mut bytes = Vec::new();
-        let mut next_part = 0u32;
+        let mut next_part: Option<u32> = None;
         let mut frame = first;
         let deadline = Instant::now() + REQUEST_TIMEOUT;
         loop {
@@ -277,10 +312,13 @@ impl HubClient {
                     if got != file_id {
                         anyhow::bail!("hub sent file parts for '{got}', asked for '{file_id}'");
                     }
-                    if part != next_part {
-                        anyhow::bail!("hub sent file part {part}, expected {next_part}");
+                    match next_part {
+                        Some(expected) if part != expected => {
+                            anyhow::bail!("hub sent file part {part}, expected {expected}");
+                        }
+                        _ => {}
                     }
-                    next_part += 1;
+                    next_part = Some(part.wrapping_add(1));
                     bytes.extend(data);
                     if last {
                         return Ok(bytes);
@@ -291,7 +329,7 @@ impl HubClient {
                 }
                 other => anyhow::bail!("unexpected shelf_get answer: {other:?}"),
             }
-            frame = self.recv_matching(&req, deadline)?;
+            frame = self.recv_matching(req, deadline)?;
         }
     }
 
@@ -417,6 +455,9 @@ pub enum SessionEvent {
     Out { seq: u64, data: Vec<u8> },
     /// The child exited.
     Exited { code: i32 },
+    /// The hub refused a request sent on this socket (for example a quick
+    /// prompt held while input is unsent); `code` is the protocol error code.
+    Refused { code: String },
     /// The WebSocket dropped; the session keeps running in the hub.
     Closed,
 }
@@ -493,6 +534,13 @@ impl SessionSend {
     pub fn prompt(&self, text: &str) {
         let req = self.next_req();
         let _ = self.tx.send(prompt_frame(&req, &self.id, text));
+    }
+
+    /// One quick prompt: submitted as one message unless the session holds
+    /// unsent input, in which case the hub refuses it with `unsent_input`.
+    pub fn quick_prompt(&self, text: &str) {
+        let req = self.next_req();
+        let _ = self.tx.send(quick_prompt_frame(&req, &self.id, text));
     }
 
     /// End the session.
@@ -706,6 +754,9 @@ fn pump_session_text(
             let _ = inbound.send(SessionEvent::Closed);
             true
         }
+        HostFrame::Error {
+            req: Some(_), code, ..
+        } => inbound.send(SessionEvent::Refused { code }).is_err(),
         // The TUI is the size authority for its own view: it resizes the
         // hub to its panel and rebuilds its parser at every snapshot's size.
         // Following `resized` echoes would make a fast window drag jitter

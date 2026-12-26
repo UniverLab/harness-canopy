@@ -7,27 +7,30 @@ use crate::daemon::params::*;
 use crate::db::scheduled_prompts::ScheduledPromptProvenance;
 use crate::db::session_target::ResolvedSessionTarget;
 use crate::db::Database;
+use crate::sessions::hub::STARTUP_QUESTION_REASON;
 use crate::sessions::SessionKind;
 
 /// A validated scheduled-send target: the session id, the working directory
 /// for the schedule row, and whether the target is a terminal (whose sends
 /// are always delivered raw).
-struct ValidatedSendTarget {
-    id: String,
-    workdir: Option<String>,
-    terminal: bool,
+pub(crate) struct ValidatedSendTarget {
+    pub(crate) id: String,
+    pub(crate) workdir: Option<String>,
+    pub(crate) terminal: bool,
 }
 
 /// How validating a scheduled-send target can fail: a user-facing message
 /// (returned as an error tool result) or an internal failure (an MCP error).
-enum SendTargetFailure {
+pub(crate) enum SendTargetFailure {
     User(String),
     Internal(McpError),
 }
 
 /// Validate a resolved session target for a scheduled send: agent targets
 /// must still be hookable, terminal targets must still be live.
-fn validated_send_target(
+/// Shared with the model-invoked handoff save, which delivers through the
+/// same scheduled-delivery path.
+pub(crate) fn validated_send_target(
     db: &Database,
     resolved: ResolvedSessionTarget,
 ) -> Result<ValidatedSendTarget, SendTargetFailure> {
@@ -226,6 +229,7 @@ impl TaskTriggerHandler {
             pending.len(),
             session_id
         )];
+        let question_overdue = self.first_prompt_question_overdue(&session_id);
         lines.extend(pending.iter().map(|send| {
             let preview: String = send.prompt.chars().take(80).collect();
             let ellipsis = if send.prompt.chars().count() > 80 {
@@ -241,14 +245,20 @@ impl TaskTriggerHandler {
                 .and_then(|tracker| tracker.held_duration(&send.id))
                 .map(|waited| format!(" | held:{}s", waited.as_secs()))
                 .unwrap_or_default();
+            let reason = if question_overdue && ScheduledPromptProvenance::is_first_prompt(send) {
+                format!(" | reason: {STARTUP_QUESTION_REASON}")
+            } else {
+                String::new()
+            };
             format!(
-                "- id: {} | fire_at: {}{} | prompt: {}{}{}",
+                "- id: {} | fire_at: {}{} | prompt: {}{}{}{}",
                 send.id,
                 send.fire_at.to_rfc3339(),
                 origin,
                 preview,
                 ellipsis,
-                held
+                held,
+                reason
             )
         }));
         Ok(CallToolResult::success(vec![ContentBlock::text(
@@ -291,6 +301,34 @@ pub(crate) fn pending_send_origin(provenance: Option<&ScheduledPromptProvenance>
         Some("deliver") => " | origin: deliver",
         Some("first_prompt") => " | origin: first_prompt",
         _ => "",
+    }
+}
+
+impl TaskTriggerHandler {
+    /// Whether a startup question on the session's screen has held its
+    /// waiting first prompt past the bound. The pending row decides whether
+    /// a first prompt is waiting at all.
+    pub(crate) fn first_prompt_question_overdue(&self, session_id: &str) -> bool {
+        self.hub
+            .as_ref()
+            .and_then(|hub| hub.get(session_id))
+            .is_some_and(|session| session.startup_question_overdue(chrono::Utc::now()))
+    }
+
+    /// Note appended to a listed session when its waiting first prompt is
+    /// held by a startup question past the bound; empty otherwise.
+    pub(crate) fn pending_first_prompt_note(&self, session_id: &str) -> &'static str {
+        let waiting = self
+            .db
+            .list_pending_scheduled_prompts_for_session(session_id)
+            .unwrap_or_default()
+            .iter()
+            .any(ScheduledPromptProvenance::is_first_prompt);
+        if waiting && self.first_prompt_question_overdue(session_id) {
+            " | pending first prompt: startup question on screen"
+        } else {
+            ""
+        }
     }
 }
 
@@ -374,6 +412,28 @@ mod tests {
             .filter_map(|b| b.as_text().map(|t| t.text.clone()))
             .collect::<Vec<_>>()
             .join("\n")
+    }
+
+    /// The alias's own result block: the deprecation notice is a second block.
+    fn first_block(result: &CallToolResult) -> String {
+        result.content[0]
+            .as_text()
+            .map(|t| t.text.clone())
+            .unwrap_or_default()
+    }
+
+    fn deprecation_notice(result: &CallToolResult, old: &str) {
+        assert_eq!(result.content.len(), 2, "alias adds one notice block");
+        let notice = result.content[1]
+            .as_text()
+            .expect("text notice")
+            .text
+            .clone();
+        assert!(
+            notice.contains(&format!("`{old}` is deprecated")),
+            "{notice}"
+        );
+        assert!(notice.contains("`session`"), "{notice}");
     }
 
     fn agent_parts(id: &str) -> axum::http::request::Parts {
@@ -540,7 +600,8 @@ mod tests {
             .unwrap();
         let out = text(&result);
         assert!(!result.is_error.unwrap_or(false), "{out}");
-        let v: serde_json::Value = serde_json::from_str(&out).unwrap();
+        deprecation_notice(&result, "session_rename");
+        let v: serde_json::Value = serde_json::from_str(&first_block(&result)).unwrap();
         assert_eq!(v["id"], "s1");
         assert_eq!(v["old_name"], "alpha");
         assert_eq!(v["new_name"], "beta");
@@ -565,7 +626,8 @@ mod tests {
             .unwrap();
         let out1 = text(&first);
         assert!(!first.is_error.unwrap_or(false), "{out1}");
-        let v1: serde_json::Value = serde_json::from_str(&out1).unwrap();
+        deprecation_notice(&first, "session_set_conversation");
+        let v1: serde_json::Value = serde_json::from_str(&first_block(&first)).unwrap();
         assert_eq!(v1["id"], "s1");
         assert_eq!(v1["name"], "alpha");
         assert_eq!(v1["cli"], "opencode");
@@ -583,7 +645,8 @@ mod tests {
             .unwrap();
         let out2 = text(&second);
         assert!(!second.is_error.unwrap_or(false), "{out2}");
-        let v2: serde_json::Value = serde_json::from_str(&out2).unwrap();
+        deprecation_notice(&second, "session_set_conversation");
+        let v2: serde_json::Value = serde_json::from_str(&first_block(&second)).unwrap();
         assert_eq!(v2["old_conversation_id"], "ses_first");
         assert_eq!(v2["new_conversation_id"], "ses_second");
         assert_eq!(

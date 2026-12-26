@@ -39,26 +39,13 @@ fn entry(name: &str, status: HarnessInstallStatus, free_tier: Option<&str>) -> H
 }
 
 fn state_from(entries: Vec<HarnessEntry>) -> PickerState {
-    let selected = entries
-        .iter()
-        .filter(|e| e.status != HarnessInstallStatus::NotInstalled)
-        .map(|e| e.platform.name.clone())
-        .collect();
-    let registry_names = entries.iter().map(|e| e.platform.name.clone()).collect();
-    PickerState {
-        entries,
-        registry_names,
-        free_first: false,
-        cursor: 0,
-        selected,
-        filter: String::new(),
-        filtering: false,
-        scroll: 0,
-        install_notes: HashMap::new(),
-        last_failure_tail: Vec::new(),
-        login_status: HashMap::new(),
-        login_check_rx: None,
-    }
+    PickerState::from_entries_offline(entries)
+}
+
+/// Press one key with the rows the picker currently shows.
+fn press(state: &mut PickerState, code: KeyCode) {
+    let rows = state.visible();
+    handle_key(state, &rows, code);
 }
 
 #[test]
@@ -69,28 +56,55 @@ fn picker_preselects_installed_toggles_only_installed_sorts_and_filters() {
     ]);
     assert!(state.selected.contains("a-free"));
     assert!(!state.selected.contains("z-paid"));
+    // Installed harnesses come first, so the installed one is row 0.
+    assert_eq!(state.entries[0].platform.name, "a-free");
 
-    // Space on missing harness (cursor 0 = z-paid) does nothing.
-    let rows = state.visible();
-    handle_key(&mut state, &rows, KeyCode::Char(' '));
+    // Space on the missing harness (row 1 = z-paid) does nothing.
+    press(&mut state, KeyCode::Down);
+    press(&mut state, KeyCode::Char(' '));
     assert!(!state.selected.contains("z-paid"));
 
-    // f sorts free-tier first (a-free moves to index 0), then restores.
-    handle_key(&mut state, &rows, KeyCode::Char('f'));
-    assert_eq!(state.entries[0].platform.name, "a-free");
-    let rows = state.visible();
-    handle_key(&mut state, &rows, KeyCode::Char(' '));
+    // Space on the installed harness (row 0) still toggles it.
+    press(&mut state, KeyCode::Up);
+    press(&mut state, KeyCode::Char(' '));
     assert!(!state.selected.contains("a-free"));
-    handle_key(&mut state, &rows, KeyCode::Char('f'));
-    assert_eq!(state.entries[0].platform.name, "z-paid");
+    press(&mut state, KeyCode::Char(' '));
+    assert!(state.selected.contains("a-free"));
 
     // / enters filter mode, typing narrows, Esc clears.
-    let rows = state.visible();
-    handle_key(&mut state, &rows, KeyCode::Char('/'));
-    handle_key(&mut state, &rows, KeyCode::Char('f'));
+    press(&mut state, KeyCode::Char('/'));
+    press(&mut state, KeyCode::Char('f'));
     assert_eq!(state.visible().len(), 1);
-    handle_key(&mut state, &rows, KeyCode::Esc);
+    press(&mut state, KeyCode::Esc);
     assert_eq!(state.visible().len(), 2);
+}
+
+#[test]
+fn installed_harnesses_come_first_whatever_the_sort() {
+    // Registry order is a, b, c; free-tier order puts b (yes) before a (no).
+    let mut state = state_from(vec![
+        entry("a-missing", HarnessInstallStatus::NotInstalled, Some("no")),
+        entry("b-missing", HarnessInstallStatus::NotInstalled, Some("yes")),
+        entry("c-installed", HarnessInstallStatus::Installed, Some("no")),
+    ]);
+    let names = |state: &PickerState| -> Vec<String> {
+        state
+            .entries
+            .iter()
+            .map(|e| e.platform.name.clone())
+            .collect()
+    };
+    assert_eq!(names(&state), ["c-installed", "a-missing", "b-missing"]);
+
+    // Free tier first: installed still leads, then the free missing harness.
+    press(&mut state, KeyCode::Char('f'));
+    assert!(state.free_first);
+    assert_eq!(names(&state), ["c-installed", "b-missing", "a-missing"]);
+
+    // Back to registry order: the installed one still leads.
+    press(&mut state, KeyCode::Char('f'));
+    assert!(!state.free_first);
+    assert_eq!(names(&state), ["c-installed", "a-missing", "b-missing"]);
 }
 
 fn cmd_for_running_os(
@@ -344,4 +358,19 @@ fn r_retry_key_only_triggers_on_not_authenticated_installed_row() {
         handle_key(&mut state3, &rows3, KeyCode::Char('r')),
         KeyAction::Continue
     ));
+}
+
+#[test]
+fn picker_row_joins_fields_without_pipes() {
+    let mut app_entry = entry("claude", HarnessInstallStatus::NotInstalled, Some("yes"));
+    app_entry.platform.docs_url = Some("https://docs.example.test/claude".to_string());
+    app_entry.platform.login_command = Some("claude login".to_string());
+    let state = state_from(vec![app_entry]);
+    let row = format_picker_row(&state, 0, None);
+    assert!(row.contains("claude"));
+    assert!(row.contains("not installed"));
+    assert!(
+        !row.contains(" | "),
+        "picker row still joins fields with pipes: {row}"
+    );
 }

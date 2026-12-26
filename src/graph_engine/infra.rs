@@ -386,9 +386,16 @@ pub(crate) fn execution_is_infra_failure(output: &Value) -> bool {
 /// matter which path — leaves the same distinct, marker-carrying run rows.
 /// The retry row starts `waiting` when `mutex_resources` is non-empty (the
 /// gate re-acquires ahead of the retry) and `running` otherwise.
+///
+/// `generation` is the run's generation (see `run_generation`). The backoff is
+/// a registered wait: an accepted pause/start/continue/reset settles the
+/// crashed row `interrupted` and cancels it. Returns `None` when the run is
+/// stale or was settled during the wait; the caller must start nothing.
 #[expect(clippy::too_many_arguments)]
 pub(crate) async fn begin_infra_retry(
     db: &Database,
+    runs: &RunGenerations,
+    generation: u64,
     lp: &crate::domain::graphs::Graph,
     spec: &GraphSpec,
     node: &GraphNode,
@@ -399,7 +406,7 @@ pub(crate) async fn begin_infra_retry(
     attempt: u32,
     backoff_secs: u64,
     mutex_resources: &[String],
-) -> Result<String> {
+) -> Result<Option<String>> {
     let crashed_tagged = merge_attempt_marker(crashed_output, attempt, true);
     let _ = persist_bookkeeping("update_graph_run_result", || {
         db.update_graph_run_result(
@@ -409,10 +416,19 @@ pub(crate) async fn begin_infra_retry(
             Some(chrono::Utc::now()),
         )
     })?;
-    tokio::time::sleep(std::time::Duration::from_secs(
-        backoff_secs * 2u64.pow(attempt),
-    ))
-    .await;
+    let Some(cancel) = runs.register_wait_if_current(&lp.id, generation, crashed_run_id) else {
+        settle_stale_crash(db, crashed_run_id);
+        return Ok(None);
+    };
+    let backoff = std::time::Duration::from_secs(backoff_secs * 2u64.pow(attempt));
+    let elapsed = tokio::select! {
+        () = tokio::time::sleep(backoff) => true,
+        () = cancel.cancelled() => false,
+    };
+    runs.finish_wait(&lp.id, crashed_run_id);
+    if !elapsed {
+        return Ok(None);
+    }
     let run_id = uuid::Uuid::new_v4().to_string();
     // CB43: the retry is the same dispatch as the crashed attempt — carry
     // its recorded pair (re-resolve from config only if the original has none,
@@ -453,6 +469,23 @@ pub(crate) async fn begin_infra_retry(
     };
     // An exhausted busy escapes to the spec-loop backstop, which routes it
     // as a Fail step — never an engine-fatal graph verdict.
-    with_busy_retry("insert_graph_run", || db.insert_graph_run(&retry_row))?;
-    Ok(run_id)
+    let inserted = runs.insert_if_current(&lp.id, generation, || {
+        with_busy_retry("insert_graph_run", || db.insert_graph_run(&retry_row))
+    })?;
+    if inserted.is_none() {
+        settle_stale_crash(db, crashed_run_id);
+    }
+    Ok(inserted.map(|()| run_id))
+}
+
+/// Settle a crashed attempt whose retry was refused as stale: `interrupted`,
+/// no retry row. Best-effort, like the other bookkeeping writes.
+fn settle_stale_crash(db: &Database, crashed_run_id: &str) {
+    let output = serde_json::json!({ "interrupted": true, "reason": "run replaced" });
+    let _ = db.update_graph_run_result(
+        crashed_run_id,
+        GraphRunStatus::Interrupted,
+        Some(&output),
+        Some(chrono::Utc::now()),
+    );
 }

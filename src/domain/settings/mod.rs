@@ -1,7 +1,7 @@
 //! CM51: the settings registry.
 //!
 //! Every setting in `~/.canopy/config.toml` is declared exactly once, here and
-//! in [`registry`]: its type, its default, its group, whether it needs a
+//! in [`registry`] or [`crew_override_registry`]: its type, its default, its group, whether it needs a
 //! restart and whether the setup wizard asks for it. The CLI, the MCP tools,
 //! the TUI and the setup wizard all read and write through this module, so a
 //! default or a valid range has exactly one definition.
@@ -10,8 +10,10 @@ use std::sync::OnceLock;
 
 use crate::domain::canopy_config::CanopyConfig;
 
+pub mod crew_override_registry;
 pub mod inspect;
 pub mod registry;
+pub mod registry_remote;
 pub mod validate;
 pub mod writer;
 
@@ -19,7 +21,26 @@ pub mod writer;
 #[path = "docs_network_tests.rs"]
 mod docs_network_tests;
 
+#[cfg(test)]
+#[path = "inspect_list_tests.rs"]
+mod inspect_list_tests;
+
+pub use crew_override_registry::CREW_OVERRIDE_REGISTRY;
 pub use registry::REGISTRY;
+pub use registry_remote::REMOTE_REGISTRY;
+
+/// Every setting, in order: the base registry, its `remote.*` block, then the
+/// consumer crew overrides. Iterating settings always goes through here so the
+/// split across files stays invisible to readers and writers.
+pub fn all_settings() -> impl Iterator<Item = &'static SettingDef> {
+    base_settings().chain(CREW_OVERRIDE_REGISTRY.iter())
+}
+
+/// The base registry: `registry.rs` and the `remote.*` block of
+/// `registry_remote.rs`, in that order.
+pub fn base_settings() -> impl Iterator<Item = &'static SettingDef> {
+    REGISTRY.iter().chain(REMOTE_REGISTRY.iter())
+}
 
 /// The value type a setting accepts.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -48,6 +69,8 @@ pub enum Kind {
     PathList,
     /// A table or array-of-tables that `config set` refuses (D6).
     Structured,
+    /// A TOML array of non-empty strings (a program and its arguments).
+    StringList,
 }
 
 /// The unit a [`Kind::Duration`] value is counted in.
@@ -197,6 +220,7 @@ impl SettingDef {
             }
             Kind::PathList => "path_list".to_string(),
             Kind::Structured => "structured".to_string(),
+            Kind::StringList => "string_list".to_string(),
         }
     }
 }
@@ -211,7 +235,7 @@ pub fn home_dir_string() -> String {
 
 /// Find one setting by its dotted key.
 pub fn find(key: &str) -> Option<&'static SettingDef> {
-    REGISTRY.iter().find(|def| def.key == key)
+    all_settings().find(|def| def.key == key)
 }
 
 /// The default integer for `key` (0 when the key is unknown — a build test
@@ -443,7 +467,7 @@ mod tests {
     fn registry_defaults_match_canopy_config_default() {
         let value = default_config_value();
 
-        for def in REGISTRY {
+        for def in base_settings() {
             if matches!(def.kind, Kind::Structured) {
                 continue;
             }
@@ -455,6 +479,16 @@ mod tests {
             // default config's TOML; its default is the empty string.
             if def.key == "rag_personal_root" {
                 assert_eq!(def.default_value().as_str(), Some(""));
+                continue;
+            }
+            // `None` is skipped by TOML serialization, so an unset
+            // default timeout has no serialized leaf; its registry
+            // default is the shared constant.
+            if def.key == "internal_model.default.timeout_secs" {
+                assert_eq!(
+                    def.default_value().as_integer(),
+                    Some(crate::domain::canopy_config::DEFAULT_TIMEOUT_SECS as i64)
+                );
                 continue;
             }
             if matches!(def.default, DefaultValue::Home) {
@@ -647,9 +681,10 @@ mod tests {
 
     #[test]
     fn every_registry_key_is_unique_and_findable() {
-        for (index, def) in REGISTRY.iter().enumerate() {
+        let all: Vec<_> = all_settings().collect();
+        for (index, def) in all.iter().enumerate() {
             assert!(
-                !REGISTRY[index + 1..].iter().any(|o| o.key == def.key),
+                !all[index + 1..].iter().any(|o| o.key == def.key),
                 "duplicate registry key {}",
                 def.key
             );

@@ -189,7 +189,7 @@ mod unix_tests {
     #[test]
     fn new_database_and_wal_shm_are_0600() {
         let tmp = tempfile::tempdir().expect("tempdir");
-        let db_path = tmp.path().join("background_agents.db");
+        let db_path = crate::domain::db_paths::database_path(tmp.path());
         let db = Database::new(&db_path).expect("Database::new");
         assert_eq!(mode_bits(&db_path), 0o600);
 
@@ -198,8 +198,8 @@ mod unix_tests {
         )
         .expect("write in WAL mode");
 
-        let wal = tmp.path().join("background_agents.db-wal");
-        let shm = tmp.path().join("background_agents.db-shm");
+        let wal = tmp.path().join("canopy.db-wal");
+        let shm = tmp.path().join("canopy.db-shm");
         assert!(wal.exists(), "WAL file must exist after write");
         assert!(shm.exists(), "SHM file must exist after write");
         assert_eq!(mode_bits(&wal), 0o600);
@@ -208,6 +208,54 @@ mod unix_tests {
         // Existing db must not be truncated when reopened via new_safe.
         let _db2 = Database::new_safe(&db_path, tmp.path()).expect("Database::new_safe");
         assert!(fs::metadata(&db_path).unwrap().len() > 0);
+    }
+
+    #[test]
+    fn new_safe_migrates_a_legacy_database_with_its_data() {
+        use crate::domain::db_paths::{database_path, old_database_path};
+        let tmp = tempfile::tempdir().expect("tempdir");
+        let old_path = old_database_path(tmp.path());
+        let new_path = database_path(tmp.path());
+        let legacy = Database::new(&old_path).expect("create legacy database");
+        legacy
+            .exec_test_sql(
+                "CREATE TABLE IF NOT EXISTS t_legacy (x INTEGER); \
+                 INSERT INTO t_legacy VALUES (42);",
+            )
+            .expect("write marker row");
+        drop(legacy);
+
+        let db = Database::new_safe(&new_path, tmp.path()).expect("new_safe migrates");
+        drop(db);
+        let check = rusqlite::Connection::open_with_flags(
+            &new_path,
+            rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY,
+        )
+        .expect("reopen migrated database");
+        let count: i64 = check
+            .query_row("SELECT COUNT(*) FROM t_legacy WHERE x = 42", [], |row| {
+                row.get(0)
+            })
+            .expect("marker row survives the migration");
+        assert_eq!(count, 1);
+
+        assert!(new_path.exists(), "the live database is canopy.db now");
+        assert!(!old_path.exists(), "the legacy file must move, not copy");
+        let backups: Vec<_> = fs::read_dir(tmp.path())
+            .unwrap()
+            .filter_map(|entry| entry.ok().map(|entry| entry.path()))
+            .filter(|path| {
+                path.file_name()
+                    .and_then(|name| name.to_str())
+                    .is_some_and(|name| name.starts_with("canopy.db.migration-"))
+            })
+            .collect();
+        assert_eq!(backups.len(), 1, "exactly one migration backup");
+        assert_eq!(
+            crate::db::health::integrity_check_file(&backups[0]).unwrap(),
+            "ok",
+            "the migration backup must verify"
+        );
     }
 
     #[test]

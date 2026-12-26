@@ -35,6 +35,13 @@ pub(crate) enum CrewAction {
         /// The crew name.
         name: String,
     },
+    /// Show what one consumer effectively runs: its crew's base plus the
+    /// consumer's override, every value labelled base, override or default.
+    Resolve {
+        /// Which consumer to show: `spec_review` or `gardener`.
+        #[arg(long)]
+        consumer: String,
+    },
     /// Name a model once so crews can reference it (`model_set` rewrites
     /// every tracking member to the entry's pair).
     Model {
@@ -91,6 +98,11 @@ pub async fn handle_crew_action(action: CrewAction, port_override: Option<u16>) 
             port_override,
             "crew",
             &serde_json::json!({ "action": "delete", "name": name }),
+        ),
+        CrewAction::Resolve { consumer } => print_tool(
+            port_override,
+            "crew",
+            &serde_json::json!({ "action": "resolve", "consumer": consumer }),
         ),
         CrewAction::Model { action } => match action {
             CrewModelAction::Set {

@@ -21,8 +21,8 @@ directory, falling back to the process's current directory:
 
 1. **Agent tab** — pick the harness (ordered deterministically by
    last-used, then 7-day launch count descending, then config order),
-   yolo toggle (preselected from last time when supported), and sandbox
-   toggle across one-line controls (`Harness → Yolo → Sandbox`), then
+   yolo toggle (preselected from last time when supported) across one-line
+   controls (`Harness → Yolo`), then
    pick the working directory in the browser below. Pressing `Enter`
    refreshes the resumable sessions for that harness *and* directory
    (up to 20 finished sessions newest first, deduplicated by harness
@@ -41,8 +41,8 @@ launches new immediately even when resumable sessions exist.
 
 `Shift+←`/`Shift+→` switches the `Agent`/`Terminal` tabs from any
 field, `Tab`/`Shift+Tab` and `↑`/`↓` move across Harness → Yolo →
-Sandbox → Directory (or Shell → Directory), `←`/`→` cycle the harness
-or shell and toggle the checkboxes (`Space` toggles Yolo/Sandbox), while
+Directory (or Shell → Directory), `←`/`→` cycle the harness
+or shell and toggle the checkbox (`Space` toggles Yolo), while
 `Space` or typing on Harness opens the filterable harness list (`↑`/`↓`
 moves, `Enter` confirms, `Esc` closes), and in the folder browser `↑`/`↓`
 scrolls, `→` enters, `←` ascends keeping the selection on the
@@ -68,7 +68,7 @@ in this dialog.
   - Picking a finished canopy session relaunches that same session: it keeps
     its id and its name — even when canopy never recorded the harness's own
     conversation id — so hooks and scheduled sends addressed to it still
-    reach it afterwards, and `session_list` shows one row, never the old one
+    reach it afterwards, and `session` (action `list`) shows one row, never the old one
     plus a newly-named one. Only when another live session already holds the
     name does the resumed session take a fresh name (keeping its id); the
     header then names both. A conversation picked out of the harness's own
@@ -130,12 +130,17 @@ in this dialog.
   unreachable at the moment of the drag.
   While a paired device sizes the session narrower, the panel fills the freed
   strip on its own and cannot be dragged; when the device lets go or
-  disconnects, the panel returns to the TUI's own layout. A session shared
+  disconnects, the panel returns to the width you chose and the session
+  follows the pane again. A chosen width holds while graphs, sessions, and
+  panel faces change, and comes back once a too-narrow terminal grows again.
+  A session shared
   by several TUIs at once takes the smallest attached terminal: attaching,
   typing, or resizing in any TUI hands the session back to the local side
   at that smallest size, while a resize from the owner's paired device hands
-  it to the device until it lets go. A panel larger than the session draws
-  the session from the top-left corner and leaves the rest blank.
+  it to the device; when the device lets go or disconnects the session keeps
+  that size until you attach or type on the PC. A panel larger than the
+  session draws the session from the top-left corner and leaves the rest
+  blank.
 - **Interrupting a session** — a platform whose registry entry sets
   `ctrl_c_exits = true` (opencode) exits on a *single* `Ctrl+C`. To protect
   the copy reflex, the first `Ctrl+C` of such a session is held back and the
@@ -148,16 +153,18 @@ in this dialog.
 - **Scrolling sidebar lists** — on the **Live** tab, turning the mouse
   wheel over the **interactive**, **terminal**, or **groups** list scrolls
   only that section's view by 1 row per notch (3 rows with `Shift`), leaving
-  the current selection untouched. Overflowing lists show scroll indicators;
-  keyboard navigation still scrolls a section to keep the selected row in
-  view, and adding or closing a session clamps the offset to the remaining
-  rows.
+  the current selection untouched. On the **Automation** tab, turning the
+  mouse wheel over the **graphs** list scrolls it independently in the same
+  way (1 row per notch, 3 with `Shift`, leaving graph and agent selection
+  untouched). Overflowing lists show scroll indicators; keyboard navigation
+  still scrolls a section to keep the selected row in view, and adding or
+  removing items clamps the offset to the remaining rows.
 - **Renaming a session** — with a live session card focused on the **Live**
   tab, `r` opens a picker of unused names from Canopy's curated botanical
   and mycological pool. Type to filter, use `↑`/`↓` to select, press `Enter`
   to rename, or `Esc` to cancel. Arbitrary names are not accepted. The new
   name appears at once in the sidebar and session cards, resolves through
-  `session_list` and live session-name lookups, and survives daemon restarts.
+  `session` (action `list`) and live session-name lookups, and survives daemon restarts.
 - **Overlays keep the panel live behind them** — opening the prompt
   builder, the knowledge list or viewer, context transfer, RAG transfer, the
   launchpad or the new-agent form never replaces the panel behind it: a
@@ -226,7 +233,10 @@ in this dialog.
 
 - **Warp-like input** — keystrokes accumulate in the input box and are
   sent to the shell on `Enter`, with per-session history (`↑↓`) and
-  cross-session autocomplete.
+  cross-session autocomplete. The box grows with the command, up to 8
+  rows; past that it scrolls to keep the cursor in view. When the folder
+  path would take more than half the box, it is shortened from the left
+  with an ellipsis (`…/`), keeping the last folder.
 - **While a command runs the box withdraws** — from `Enter` until the
   shell is back at an idle prompt, every keystroke (and paste) goes
   straight to the running program, so wizards, `y/n` questions, and
@@ -268,17 +278,32 @@ in this dialog.
   top-to-bottom horizontal ranks, joined by orthogonal connectors with
   separate gutter rails, dedicated arrival arrowheads, and color-coded
   condition labels (`fail`, `error`, `always`, and route names) on non-`pass`
-  edges. `fail`/`error` edges and edges returning to an earlier rank are
-  return edges: they render as dotted rails (`┄ return / failure` in the
-  legend) that share one lane per target and enter the target box through a
-  side arrow on its first body row instead of the top `▼`. The labels of all
-  edges arriving at one target merge into a single grouped label — the
+  edges. A return edge is one whose target sits on the same or an earlier
+  rank; a `fail`/`error` edge to a later node stays forward. Return edges
+  render as dotted rails (`┄ return (focused)` in the legend), each on its
+  own gutter lane, entering the target box through a side arrow (`▶` or
+  `◀`) on its own body row instead of the top `▼`, choosing whichever side
+  keeps clearance from neighbouring boxes. Only return edges connected to
+  the focused node, the animated running node, or a failed/errored current
+  node while the graph is running are drawn, highlighted in the running
+  accent color; the rest stay hidden at rest so forward `▼` rails stay
+  uncluttered, while their `↺` summaries remain inside the target node
+  boxes. Resting the mouse over a node or ensemble box draws that box's
+  return edges too, marks the box so it reads apart from the selected one,
+  and changes neither the selection nor the scroll. Forward edges arriving
+  at one target merge their labels into a single grouped label — the
   distinct conditions in the order `error`, `fail`, route names
-  alphabetically, `always`,
-  each ` ×N` when repeated, joined by ` · ` — shortened with `…` when it
-  does not fit. Standalone joins render as `[join]` (ensemble-owned quorum
-  nodes keep
-  `[quorum]`). Wide ranks wrap to additional rows. The spec strip, the `Graph`
+  alphabetically, `always`, each ` ×N` when repeated, joined by ` · ` —
+  drawn on the arrival row and shortened with `…` when it does not fit; each
+  visible return keeps its own label on its own lane, on a row of that lane,
+  so two returns never share a row (a source with a forward exit keeps its
+  label beside the cell where the return leaves it while that row is free); a
+  label with no free room is left out, and the `↺` line stays as the only sign
+  of that return. A return that cannot get a lane at the current width keeps
+  only its `↺` line inside the target box, with no connector; this
+  happens only when the terminal is too narrow for any lane. Standalone joins
+  render as `[join]` (ensemble-owned quorum nodes keep `[quorum]`). Wide ranks
+  wrap to additional rows. The spec strip, the `Graph`
   heading, and a compact color legend (agent, check, router, join, approval,
   ensemble, and the dotted return style; shown when the graph has nodes and the
   panel is at least 20 columns wide) stay pinned at the top while the diagram
@@ -449,7 +474,7 @@ to cancel.
 ### Session shelf
 
 - **Sending** — an agent delivers files to its session with the MCP tool
-  `session_send_file`: 1..10 absolute paths per call, up to 20 MiB each.
+  `shelf` (action `send`): 1..10 absolute paths per call, up to 20 MiB each.
   Only files inside the sending session's own workdir, the target session's
   workdir when `session_id` names a resolvable session, or the shelf
   directory are accepted — paths outside them, secret-looking names (`daemon.token`,
@@ -464,8 +489,8 @@ to cancel.
   with the `upload` grant sends files into its granted sessions through the
   `shelf_put_*` protocol frames; the session gets one `📎 the user
   attached …` line and the file lands with origin `user`.
-- **Reading** — an agent lists a shelf with `session_list_files` and reads
-  one file with `session_read_file` (text as UTF-8, binary as base64 capped
+- **Reading** — an agent lists a shelf with `shelf` (action `list`) and reads
+  one file with `shelf` (action `read`) (text as UTF-8, binary as base64 capped
   at 1 MiB).
 - **Listing** — the hub's **Shelf** tab (`F1`, then `4`) lists the files
   agents have sent — the host shelf plus one per session, merged newest
@@ -508,7 +533,10 @@ active first — a project's last activity is the newest of its registration,
 its indexing, its knowledge entries and its project history, so the projects
 you are actually working on stay at the top instead of being buried under old
 ones. Each row's first meta line shows how long ago that was, before the
-project hash.
+project hash. A project whose directory no longer exists shows a `[missing]`
+badge after its name in the list and the project views until the directory
+is back — run `project` `check_health` (or `canopy project check-health`)
+to re-check, and `project` `remap` to point it at its new path.
 
 Typing a plain letter filters the list the way a file browser does: the filter
 matches project names case-insensitively, the list keeps its recency order, and
@@ -551,14 +579,11 @@ row: `/` filters, `n` creates, `e` edits and `F4` deletes.
   A new agent session opens directly in its harness — the prompt
   builder no longer opens on its own (`Ctrl+B` opens it on demand).
   The Tools picker (opened from the `Tools` section in
-  the section-add menu) lists on-disk `[skill]:`/`[global]:` skills first,
-  then canopy's dynamic skills as `[canopy]:<name>` (name-sorted, local
-  cache only — no network). A name present both on disk and in canopy's
-  store appears under both prefixes, so you pick which one to reference.
+  the section-add menu) lists canopy's skills as `[canopy]:<name>` (store entries plus migrated redirect stubs, name-sorted, local
+  cache only — no network). The store is the single source of truth: a disk copy whose name the store carries is skipped, and a plain stale copy contributes nothing — only redirect stubs surface alongside the store rows.
   Selecting a `[canopy]:` entry renders
   `canopy skill <name> — load it with \`canopy skill get <name>\`` in the
-  built prompt's tools block, so the agent fetches it via the CLI; on-disk
-  skills keep their plain `skill:<name>` entry. Pasting text (including
+  built prompt's tools block, so the agent fetches it via the CLI. Pasting text (including
   multi-line or long text) inserts directly at the cursor in the focused
   section — or into the **Raw** tab's buffer when the Raw tab is active —
   with line endings normalized to `\n`, so arrow keys, `Home`/`End`
@@ -586,12 +611,22 @@ row: `/` filters, `n` creates, `e` edits and `F4` deletes.
   column (clamped inside the screen and above any warp input box,
   hiding when the pointer leaves, without stealing focus or keystrokes),
   and hovering the `+` overflow tile shows `more prompts`. A mouse
-  click inserts that prompt into the session's input box via bracketed
-  paste, without submitting. The set is canopy's built-in prompts
+  click, a letter, or `Enter` in the menu sends that prompt to a harness
+  session as one message: it is submitted at once, with nothing more to
+  press. Multi-line prompts arrive as one message. If the session's input
+  box holds text you have not sent, the prompt is not sent and nothing is
+  written to the session; the status line asks you to finish or clear the
+  current prompt first, and your unsent text stays as it was. In a plain
+  terminal session the prompt is inserted at the cursor without being
+  submitted. The set is canopy's built-in prompts
   (`context`, `schedule`, `save`, `graph`, `tutor`, `recap`, `handoff`)
   plus every `*.md` file in `~/.canopy/prompts/quick/` (named by file
   stem, sorted; a file whose stem matches a built-in overrides that
-  built-in's description and body). Each prompt is chosen by the first
+  built-in's description and body). The `handoff` prompt saves its handoff
+  with `handoff_save` and delivers it at once to the receiving session; if
+  you have not named that session, the agent lists the live sessions and
+  asks you once which one receives it. Without canopy's tools it writes the
+  handoff to a file and says the path. Each prompt is chosen by the first
   free letter of its own name (`c` for context, `s` for schedule, `a`
   for save, `g` for graph, `t` for tutor, `r` for recap, `h` for
   handoff): names are scanned in set order, an already-taken letter is
@@ -602,7 +637,8 @@ row: `/` filters, `n` creates, `e` edits and `F4` deletes.
   inserted body), or fall back to the first non-empty line of the body.
   `F5` opens the same set as a menu dialog listing each letter, name
   and one-line description: pressing a letter chooses that prompt,
-  `↑`/`↓` + `Enter` (or a click) picks any row, `Esc` closes. There is
+  `↑`/`↓` + `Enter` (or a click) picks any row, `Esc` closes. Choosing a
+  row follows the same rules as a tile. There is
   no builder tile; `Ctrl+B` opens the prompt builder. When
   there are more than 9 items or fewer rows than items the last tile is
   a `+` overflow marker (which opens the menu); when no column fits
@@ -645,12 +681,29 @@ spec has no code). The counter is the queue; the bar is the running
 spec's progress through the graph's expected path — the nodes a spec is
 defined to pass through. Only `pass`/`always`/router-route edges count
 toward the path (fail and error edges, retry-back edges and verdict nodes
-stay off it), an ensemble counts as a single step (its join), and a
-retried node never moves the bar back — it fills as each path node
-records a passed run, holds at `total - 1` while the spec runs, and
-reads full once every spec has completed. With no spec running the bar
-rests empty at `0/total` of the next spec's path, and a graph with no
-nodes shows the counter alone.
+stay off it), and an ensemble counts as a single step (its join).
+
+The bar has one segment per path node, in path order. Each segment is
+full blocks ending in a half block (`█…█▌`), so the empty half column
+separates it from the next. A passed node is a muted turquoise, a node
+still to run is a dim grey, and the current node is the bright header
+colour; while the graph awaits approval, the current node turns amber.
+Only one node is current: the one with a run in progress that started
+last (a tie goes to the later node in the path). While the spec runs and
+no node is in progress, the current node is the first path node without
+a passed run; once every node has passed, it is the last one. A paused
+or failed graph has no bright segment, so its unfinished nodes stay
+grey. Extra columns go one each to the first segments.
+
+When the path has more nodes than columns, neighbouring passed segments
+merge first, starting with the one farthest from the current node, then
+neighbouring pending segments the same way; the current node never
+merges. In a very narrow bar only the current segment, then the passed
+and then the pending one are kept. A retried node never moves the bar
+back: a node counts once it has a passed run. The bar reads all passed
+once every spec has completed. With no spec running it rests all grey
+over the next spec's path, and a graph with no nodes shows the counter
+alone.
 Each subagent card shows its status icon (`▶` running, `✓` finished, `✗`
 failed) with the `subagent platform/model` label, the last two segments of
 its workdir, the elapsed or total duration, and the first line of its
@@ -672,6 +725,13 @@ state. `U` opens the autorun scheduler for any live graph. The live graph view
 shows the same pending gate under the node detail — a `? Awaiting approval:
 <node>` line with the rendered prompt and artifact paths.
 
+Press `W` on the home screen to review pending **workspace** approvals: parked
+`exec` requests from a Remote MCP token with the `workspace` scope. The modal
+lists each request with its short id, token name, project, redacted command and
+request time. `↑`/`↓` select a row, `a` approves it (it runs once, when the token
+retries), `r` rejects it and `Esc` closes. The modal closes when none are left;
+with nothing pending, `W` shows a one-line notice instead.
+
 Wherever a spec is named — the live graph view and the node-tail waiting
 line — a spec with a type shows its code first
 (`[FIX-7] name`), like the Backlog badge above. The graph-face card
@@ -684,8 +744,20 @@ Native desktop notifications for task completions, failures, watcher
 triggers, calendar reminders, and graph lifecycle events (graph started,
 spec completed with progress, graph finished with outcome, blocker
 reported, completion hook failure). Platform auto-detected: WSL
-(PowerShell toasts), macOS (`osascript`), Linux (`notify-send`). Set
-`notifications.enabled = false` to silence them.
+(PowerShell toasts), macOS (`osascript`), Linux (`notify-send`). Under WSL
+the daemon finds Windows PowerShell even when it is not on its `PATH` (as
+under a systemd user service) and when the Windows drive is mounted outside
+`/mnt/c`. Set `notifications.enabled = false` to silence them.
+
+A failed graph notification reads the status word, then ` · ` and the name it
+failed at: the spec's name, or the node's name when the spec has none
+(`Failed · Fin`). A graph with neither a spec nor a node name gets the status
+word alone (`Failed`). A blocked notification follows the same rule with the
+blocked node's name (`Blocked · <node>`).
+
+Under WSL, quitting the TUI also clears its lingering toasts from the Windows
+Action Center. The terminal is handed back to the shell first, and the clear
+runs in the background without making quit wait for it.
 
 A message delivered into this session by a graph hook or by an agent's
 `send_to_session` trigger raises one too, naming the sender instead of
@@ -697,9 +769,27 @@ session`. When the graph or agent no longer exists, the first 8
 characters of its id stand in for the name. A send held because the user
 is typing in the target session raises one `Scheduled send held`
 notification naming that session once it has been held for over a minute.
-The hold ends when the line clears, or after `scheduler.max_hold_s`
+A first prompt held by a startup question on screen (such as a folder-trust
+prompt) raises one `Scheduled send held` notification too, after fifteen
+seconds, reading `Delivery held: startup question on screen in <name>`.
+The typing hold ends when the line clears, or after `scheduler.max_hold_s`
 seconds without a keystroke (`0` disables the cap), so an idle session
-never holds a send indefinitely.
+never holds a send indefinitely. A startup question hold has no time limit:
+it ends when the question is answered, and Canopy never answers it itself.
+
+### Announcements
+
+New announcements from the public feed appear in an **Announcements** panel
+centered over the TUI, with each title and text. Several that
+arrive together share one list. The panel stays until you close it with
+**Enter** or **Esc**; other keys keep working underneath it. An announcement
+that arrives while canopy is closed is shown the next time canopy opens. The
+first read of the feed in a new installation shows nothing old.
+
+Announcements are on by default. Turn them off, or back on, in the **F1** hub's
+**Settings** tab (`announcements_enabled`); the change applies within a minute
+without restarting the daemon. The command `canopy config set announcements_enabled false`
+does the same.
 
 ### Calendar reminder toasts
 

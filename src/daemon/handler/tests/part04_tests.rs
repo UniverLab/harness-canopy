@@ -801,7 +801,8 @@ const RESOURCE_TOOL_SPECS: &[(&str, &ToolSpec)] = &[
     ("queue", &crate::daemon::handler_resource_tools::QUEUE),
     ("rag", &crate::daemon::handler_resource_tools_final::RAG),
     ("remote", &crate::daemon::handler_remote::REMOTE),
-    ("sandbox", &crate::daemon::handler_sandbox::SANDBOX),
+    ("session", &crate::daemon::handler_session_tool::SESSION),
+    ("shelf", &crate::daemon::handler_session_tool::SHELF),
     (
         "scheduled_prompts",
         &crate::daemon::handler_resource_tools_final::SCHEDULED_PROMPTS,
@@ -855,8 +856,8 @@ fn schema_covers_every_action_param_of_every_resource_tool() {
     let tools = TaskTriggerHandler::tool_router().list_all();
     assert_eq!(
         RESOURCE_TOOL_SPECS.len(),
-        24,
-        "all 24 resource tools listed"
+        25,
+        "all 25 resource tools listed"
     );
     for (name, spec) in RESOURCE_TOOL_SPECS {
         let tool = tools
@@ -1103,7 +1104,10 @@ async fn call_remote(
         .expect("object params")
         .clone();
     handler
-        .remote(Parameters(RemoteObject(ActionObject(object))))
+        .remote(
+            Parameters(RemoteObject(ActionObject(object))),
+            crate::daemon::handler::OptionalExtension(None),
+        )
         .await
         .expect("the tool call succeeds")
 }
@@ -1119,9 +1123,12 @@ async fn call_remote_raw(
     use crate::daemon::params_extract::Parameters;
 
     handler
-        .remote(Parameters(RemoteObject(ActionObject(
-            params.as_object().expect("object params").clone(),
-        ))))
+        .remote(
+            Parameters(RemoteObject(ActionObject(
+                params.as_object().expect("object params").clone(),
+            ))),
+            crate::daemon::handler::OptionalExtension(None),
+        )
         .await
 }
 

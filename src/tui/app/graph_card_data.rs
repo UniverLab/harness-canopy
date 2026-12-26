@@ -2,7 +2,7 @@ use super::types::{App, Focus, SidebarLayer};
 use super::AutomationKind;
 use crate::db::Database;
 use crate::domain::graphs::{Graph, GraphSpecStatus};
-use crate::graph_engine::node_progress_for_graph;
+use crate::graph_engine::{node_bar_for_graph, NodeState};
 
 impl App {
     pub(crate) fn swap_cached_graph_state(&mut self, graph_id: &str) {
@@ -49,6 +49,8 @@ pub(crate) struct GraphCardFields {
     pub specs_done: usize,
     /// Total specs in the active queue or bound specs.
     pub specs_total: usize,
+    /// One state per node of the shown spec's expected path, in path order.
+    pub node_states: Vec<NodeState>,
     /// `spec_code` of the current spec (first Running, else
     /// Pending/Interrupted).
     pub code: String,
@@ -95,12 +97,13 @@ pub(crate) fn graph_card_fields(db: &Database, graph: &Graph) -> GraphCardFields
         None => (String::new(), String::new()),
     };
 
-    let (node_done, node_total) = node_progress_for_graph(db, graph);
+    let bar = node_bar_for_graph(db, graph);
     GraphCardFields {
-        node_done,
-        node_total,
+        node_done: bar.done,
+        node_total: bar.total,
         specs_done,
         specs_total,
+        node_states: bar.states,
         code,
         intent,
     }

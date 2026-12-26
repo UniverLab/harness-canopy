@@ -175,7 +175,7 @@ impl Database {
         let models: Vec<CrewModel> = {
             let conn = self
                 .conn
-                .lock()
+                .lock_read()
                 .map_err(|e| anyhow!("Lock poisoned: {}", e))?;
             let mut stmt =
                 conn.prepare("SELECT name, platform, model FROM crew_models ORDER BY name ASC")?;
@@ -195,7 +195,7 @@ impl Database {
     pub fn crew_model_referencing(&self, name: &str) -> Result<Vec<String>> {
         let conn = self
             .conn
-            .lock()
+            .lock_read()
             .map_err(|e| anyhow!("Lock poisoned: {}", e))?;
         let mut stmt = conn.prepare(
             "SELECT DISTINCT c.name FROM crews c

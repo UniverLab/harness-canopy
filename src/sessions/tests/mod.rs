@@ -9,8 +9,12 @@ mod dir_list;
 mod graph_control;
 mod graphs;
 mod hello;
+#[path = "../../../tests/support/muse_double.rs"]
+mod muse_double;
+mod muse_double_tests;
 mod muse_resume;
 mod outbound;
+mod quick_prompt;
 mod resize_kill;
 mod resume;
 mod resume_protocol;

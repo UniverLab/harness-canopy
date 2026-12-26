@@ -51,8 +51,8 @@ pub(crate) const CHECK_COMMAND_MARKERS: &[&str] = &[
 
 /// Everything a check command's markers and environment are rendered from.
 /// `workdir` is the directory the command actually runs in (the graph's
-/// workdir, or the run's sandbox worktree / `workdir_override` when one
-/// applies) — never `lp.workdir` read at a distance.
+/// workdir, or the run's `workdir_override` when one applies) — never
+/// `lp.workdir` read at a distance.
 pub(crate) struct CheckCommandCtx<'a> {
     pub(crate) graph_id: &'a str,
     pub(crate) graph_name: &'a str,

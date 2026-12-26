@@ -64,6 +64,7 @@ fn ensemble_member_params_with_prompt(
 /// B7 A1 frozen inventory: sorted MCP tool names. Any added, removed, or
 /// renamed tool fails `tool_inventory_is_byte_identical`.
 const EXPECTED_TOOL_NAMES: &[&str] = &[
+    "advisor_ask",
     "agent",
     "agent_edit",
     "agent_report",
@@ -81,7 +82,12 @@ const EXPECTED_TOOL_NAMES: &[&str] = &[
     "graph_ensemble",
     "graph_node",
     "graph_report_blocker",
+    "handoff_get",
+    "handoff_list",
+    "handoff_mark_received",
+    "handoff_save",
     "harness",
+    "help",
     "intelligence_admin",
     "intelligence_get_context",
     "intelligence_search",
@@ -93,8 +99,8 @@ const EXPECTED_TOOL_NAMES: &[&str] = &[
     "queue",
     "rag",
     "remote",
-    "sandbox",
     "scheduled_prompts",
+    "session",
     "session_list",
     "session_list_files",
     "session_open",
@@ -103,6 +109,7 @@ const EXPECTED_TOOL_NAMES: &[&str] = &[
     "session_screen",
     "session_send_file",
     "session_set_conversation",
+    "shelf",
     "spec",
     "spec_edit",
     "subagent",
@@ -173,47 +180,83 @@ const EXPECTED_TOOL_NAMES: &[&str] = &[
 /// schedule change (field docs are part of the input schema). The
 /// `session_open` row was re-pinned when it gained the optional
 /// `yolo`/`conversation_id` params and the description began documenting
-/// yolo mode and resume (description + schema changed).
+/// yolo mode and resume (description + schema changed). The `advisor_ask`
+/// row was added for the read-only A2A lab advisor (new tool + schema).
+/// The `help` row was added for the single read-only help tool (docs and
+/// experience lanes). The `get_tools` row was re-pinned when its description
+/// began pointing judgment and concept questions at `help` (description changed).
+/// The consolidated surface re-pinned every row: `session` and `shelf` were
+/// added, the session/shelf/handoff/advisor/enqueue names became deprecated
+/// aliases (descriptions now carry the "Deprecated alias" prefix), `sandbox`
+/// was removed, and `help` gained `project_hash` (schema changed).
+/// The `handoff_save`
+/// row was added for the model-invoked handoff tool (new tool + schema). The
+/// `sandbox` row was re-pinned when sandbox mode was removed and every action
+/// began returning the global-instruction redirect (description changed),
+/// and re-pinned again when its param field docs began saying the params
+/// are ignored (schema changed, params unchanged). The
+/// `graph_control` row was re-pinned when the `sandbox` field docs on `run`
+/// began documenting the removal redirect (field docs are part of the input
+/// schema). The `crew` row was re-pinned when it gained the `resolve`
+/// action showing one consumer's effective crew with `base`/`override`/
+/// `default` provenance (description + action specs changed). The `crew`
+/// row was re-pinned again when the `resolve` params struct joined the
+/// merged input schema so `consumer` is declared (schema changed). The
+/// `project` row was re-pinned when it gained the `list`/`unregister`
+/// actions (description + action specs changed). The `project` row was
+/// re-pinned when it gained the `check_health` action (description +
+/// action specs changed).
+/// The `handoff_save` row was re-pinned when it gained `transfer_graph_hooks`
+/// and the one-to-five steps bound (description + schema changed), and the
+/// `handoff_get`, `handoff_list` and `handoff_mark_received` rows were added
+/// for the receiver side of the relay.
 const EXPECTED_TOOL_ROWS: &[&str] = &[
+    "advisor_ask|39066a269cf03a4c497665a7a0226851d0220415343b5f910cc221b664a1b264|b7c2e6fffd54cffddff5ce99d1fb15040788640aeb2b0501cd50be6d51bc7adb",
     "agent|d8f9c6d2e27d78721e0e68301793b430eb079a49d68e003c0a36062ade4326c2|381ef2db3d433b5fab56193a363b0299256d4428ec4456736a9455f74b75c4b1",
     "agent_edit|9f9d97739be8934e8023b86d6ed35d9acf9209d18d42a8cafd8ffc99154965cf|22538e67a66e525e8bcc4f9f593c1148ca7253585ca93538b386506a6b825a9c",
     "agent_report|998eb6d649fe53809656f0a4db81248aa0feb0b045f957686d917fbcfe289224|f40f986d373435cf862cf0e260812d92f78eaf4bfcfbe98ffce5d724a1685d54",
     "calendar|267254ac76076a261ae214e394315b3c5396f84b017234febcd3771b2ba22906|3005101b1660efc1e56516e088e0571c41cb1f9e9a1df635b0397328367ac60f",
     "catalogue|5084e83660b0e00c3592158b31c8407706d10cbd8a3387e08c927a7536f98712|54b0d07012084989914328de42d7bddc35ad16ebe2f14dec04aecbdaa7292a51",
     "config|f0619829eab5bcbc69c6494540772fdfe1299dcb1895157ecc7be016ffb67a9b|06f30f23ffb8816807eb7f95996c0763cdd10a5242ae5ebd030ec39a817a8b04",
-    "crew|c7154fc66df92c3fa1553a020872ef66dff2d9650cb9d24aec0f5237ee14b202|96423db3f277c0218d6dccde2292906f2f25ed535e7c3a1ffa0bded62328464b",
-    "get_tools|1e7a235797cc4043ef72fbe9821989c7fdf78c19dfb4afa2f97dec22b28ad2b9|8d1085667f9f7b280bc979a52911ce87934bee573c8dd9a35175afad22365c8f",
+    "crew|405e1b00f7be3fb6f7f33d49d1beba271b8b6f8ba0eb82911698d1f2dd3bee22|46ab7d121d89df1ce4d5b0a09e7a1a12dff71da051a8e47c9c46049bca950d97",
+    "get_tools|7af63ca06f1b8eb06dec76ca21b4bf1f894b0f5744362a8c254072cdb052ea8e|8d1085667f9f7b280bc979a52911ce87934bee573c8dd9a35175afad22365c8f",
     "graph|4b00ac8bac7cbf5073c9c1ea15be786d96c3cc49cbb9d1ef0336601c25075159|551767d827611b5e6bda964db8194f0ebb45541bfbc820e85a58550d4a8f029b",
     "graph_complete_node|cd65852e0bb702902c8fc61858fb514f0f75d749de39d9014f2ae037d39a5a24|174f4383731a376d4ffd07080c26cbc61bd66839093939ea3f6defaebd64cd5e",
-    "graph_control|f647c8917c90702cc4ad5728bbecff75b5e3d9712bb9d1a83d61f6f0a9dda216|5abfcff4aaeec272c6757a7993583ceec3e566c32ceefe61eee436359ad7e5ea",
+    "graph_control|f647c8917c90702cc4ad5728bbecff75b5e3d9712bb9d1a83d61f6f0a9dda216|0b143c4bcd7d98a5d3b52913bd84c652a64df00e94f34f50d2c8970cd64083da",
     "graph_edge|dc837b1ca327d911a1f60b27d4546747dcb70411b35c7a51d4954256e73987de|726bec72fa10dbb9173f180202cec84965c94b85c54639f21fafa66457beef1f",
     "graph_edit|8249beac55595850ee6e3331bfe612da04fcd03e6b367a2e0606e3ce5d416ee9|f2a99ec0c3a5dd8a06c92abca2e4e12b9ae8c6a8915aaf5780c5a230c5022b2c",
-    "graph_enqueue_idea|8f1ff729d67d55f72eb8c43568e8c24c46050d43ba3c708d202979c03f5b89b5|15f7f3dad7a0f557dc3220a530189eee81f3b48bf86dd3cd40889306593a89eb",
+    "graph_enqueue_idea|d366a515169ec98ca6135d51c44b4b81d302284a979387c9ea3039b9ac3ef8ca|15f7f3dad7a0f557dc3220a530189eee81f3b48bf86dd3cd40889306593a89eb",
     "graph_ensemble|37df53df29a35fbecb10bb0fcc0764b2ae29a1a8d887035022e45878d8ae49fc|bd9f817fea97501d9996d061d65a34439e2340a072181d74e8042a83432eee78",
     "graph_node|a0015606086f7cac6541ce0707c99bd5c221820f86616c3b18adcb2f5ec96a5e|1cb57b1391d8761d576af4fa97615d441a5c4b2bcb985bfd61233fe70c19ab37",
     "graph_report_blocker|0af53e5791486ff4aacdfd49ff7e2a12171ff71ba4825fe03147683c8bea8d95|55366b14da2aae0cf6af2fb6f92900d8db343c7051e7d01dc025f8196b8bf599",
+    "handoff_get|ff52101769b542b3e2601b29c237ef3468d91fba221663592e88a3ca359f77fa|1a1b7f5a67d18573f5e48474287f4fc5d0b03f467159d4b8f0363285335bfe89",
+    "handoff_list|34bc2150058053cfeb267d51bde1b70c28501911c0a8b5222392b1618d0eee42|b680261f60d2201cef4a625d461b9d3a2cd7e38aeac7999136bf5e20832d369b",
+    "handoff_mark_received|1e4a73db9c615fbc0f858589ea0a680a13e7ad5f7d599c5bcf5701c609d08d60|1a1b7f5a67d18573f5e48474287f4fc5d0b03f467159d4b8f0363285335bfe89",
+    "handoff_save|e557348a8fc3c8b16ed12b665d57a1ea6b9b6f45758e044b36a535fa8d4c939b|70540dbf07e87f7ce5640c45c1667b095863255cff1e969a04c52ba41300190e",
     "harness|059ab2d487f4740c696909f05886053ef5816f6c49458ce59f8d0362fff7e278|a2875ead8e8040dad93a198a2d145c6fc2da1797e5f1574c0ace7d46f0923c02",
-    "intelligence_admin|530a0447f22ba50dc5945f1c5db22db37ec16b2377b3fccf2ec6da346b8dfd0e|e6e03cf941053844a43a87c8d0ef6d41375c7c1846914ad9c710fa43ffed4120",
-    "intelligence_get_context|9c8be989ddd087ddd5afacc928a60f9f7387609356d0c8b921f64ba51829fb02|21815b7ab3af1404c86b99df1bd52c8d73a656d5ffa2229c6ba6e7b95402b58f",
-    "intelligence_search|a91c69fe51924face0f4a2a6c4777b9dde708606f68cc44c7c46d16719d3f67c|fa7481fcecc2528cae994223e58076d4818ac3f55cb99577e71a45e5d85c395e",
+    "help|16b2ec2660c889c43b994a93736e67b5a50dc85c1f1b1336c2e8b0b975378cd9|7206e70952496d01e6a8bc3ad21e57b6a32d9818fa2073a594cb15097c85674f",
+    "intelligence_admin|1aee555ee8c98073508ca397bb20492d8f07b721a0f3af96ba7a0bb5024f8e14|d103b8ee2fb509c4aaa6ebea071dd2b8aef84fb233ec86c53970c3d1c5254032",
+    "intelligence_get_context|9c8be989ddd087ddd5afacc928a60f9f7387609356d0c8b921f64ba51829fb02|a850adb97d3e15af1d159060446eb0ee75226f7bcad37c2c993430c9c3adf7b1",
+    "intelligence_search|a91c69fe51924face0f4a2a6c4777b9dde708606f68cc44c7c46d16719d3f67c|fd79c1b344098cd433d7e1e518180554a0389aa0ba8fce621308453b5eee0683",
     "intelligence_upsert|164de5427fff75a57508a5da581435374ebd7176ced490cf2e21577294d1aa01|7f55a980873729de4e6ae987d684496da34ac296de5d6d75603bf72dc039db1d",
     "loop_complete_node|a3a48975f0dafdc50569ac00a150cb091479281e7339f112708580a1764f95e8|174f4383731a376d4ffd07080c26cbc61bd66839093939ea3f6defaebd64cd5e",
     "loop_report_blocker|9fb9038c5d224015aa25b157730b99339dd91372deb3c1460abb1e5e4fad2081|55366b14da2aae0cf6af2fb6f92900d8db343c7051e7d01dc025f8196b8bf599",
     "node|284184e4529388dd15b0175f6f2634fb4ea525ab2de26cb99886300eb5cc8867|48e3f24f4e8b1e1a9b94c5540c308c1d16e1cbe3bfda426059d4bb44980c2c84",
-    "project|c65b957f5281b52bc552e5d1b03c7647d3e9f4761341e52f06c61238c8f6a4bb|acbbfe9965b21579117247099efdb6e6acf80afa4eb645939febe5d977d4dd85",
+    "project|b597739e672c023380401c293493a26d26d0edc0bc33c1fb85eb8f71d237e5c0|95e230254adde9c5651ac853227ba7ca5a28c1774c0a5930e031e9f430321e3c",
     "queue|c9468c5708f09f8830ada49db64c145bc9dce653035ebc56499df454fc82143f|879766cedb6ac1c9f2f098c539930d11f89f69f1ae1da48c94f72707df77a83b",
     "rag|9e6c40757677f90c354176984896506760fe8b81b8102b4f277c9228e4add4a8|7c0d05f1bc861fb667ffe9e1ea64681d4495f39df2c1b25394fe258274f62feb",
-    "remote|30f6fd1f975400d14ca995dc0ab29383e79d2a884962e52736b422e3422377c7|f32820d7b7420d7193e439eacea1678949d59473f423a4d049fb9994836b7ae4",
-    "sandbox|aebc31a471c120da0dc64bcb6b8787f6161a8d28bbe7b956deca5121033bba5a|de952aab196a619af091cf09d43a4d422839ba3050e71fa42d7b5b8ca6e1f7a5",
+    "remote|e0d1441f12793e4385b76b347d9196dc8a62c2de1722064502ce0f91d7eb2982|d7bc8b5999b3d8dc36f8fd69e380b0aed90cf870d220d5ac39439f1a3e2d9b76",
     "scheduled_prompts|886b65f70d55528f4541fd1389480f9684712fe552b28cadcc5f83375617d5e5|70356b2d804c2bbd08ba8fb1ad68d583cb6cb689369f3d25cae26cd38a90d725",
-    "session_list|f983db33c96519c95584055f90c807dda350a17e9b12d402c0551590e772532b|adae59573f649012ccb3856be07ea7740581587cfeb6e9caba07ab66ca88ec84",
-    "session_list_files|afa7444761fb7f5d92c453122768ae9de1b6dc1a7f925cec3621cf16d18b340a|695a0cd5630c395f2a30cb253d744d41ac3ac0088d6fcf049d5761efce710c0d",
-    "session_open|96eea9013c798a962b631c381b3c295076f3ac41407141ac0990e06a4ad775c6|f404e8140c36c60a00c1b67e46a9286b0e0204fefcff0e6e85e14dbeba36f2e8",
-    "session_read_file|c344ccef462cd404d9eb2b14e6e18f41d1c494a463f0bc09a5b232ab5b44a1e0|30f081eb596d628c81069adfe68f04e23f4f4e70efba62750eb138516727a7a3",
-    "session_rename|df558cd56e15fa63c7ebeb7b2273e88106e55738eff390b032998710cc9c98d0|543ed2e5f0abb0a68b50ae7366a55bce4d55ef14f0bf104d0bee26c7abdf341c",
-    "session_screen|cce886c49ec62c97afdd27a016bdcde7ef445fb28ec5ea56f493f276114bebd9|b42584abfd81e4ee430596b5f0f48f1475834d8d148ccbfc05d863afc883bf5c",
-    "session_send_file|0ca6f762887bc481f8817bb0bf4d910d5457e67d81ea5f1df285a7ce6b874334|5847ce929eef50fec10757bee0bad1656e9679b6b03188a869966f6a0f8c5c05",
-    "session_set_conversation|55e88355570b2a0f9d165101e1362743c1765c76229720215c0d09aae8591d0e|bd9d0eb3be328be9efa321c9cfa564fb42f638a191c1827493afa86917b428db",
+    "session|e88a4b00e9c39a4ce495abddddb6b5f1a1cdfe1e7ce5e153bb5168f9fc40d26f|366e368a5b9ca0c7813d0a7b499837fb8a23ab9709fd1fa32e6550cf5b22963e",
+    "session_list|b34f1ba4411cd561a10fd7d0a60ec05bc93782e5449216caac6b8e2b27fca3a3|adae59573f649012ccb3856be07ea7740581587cfeb6e9caba07ab66ca88ec84",
+    "session_list_files|ceb1a1c5b1d55ea8c4745e87d55a76903ebfe8c7d4431776a79e1b1c73c15d22|695a0cd5630c395f2a30cb253d744d41ac3ac0088d6fcf049d5761efce710c0d",
+    "session_open|ba60ef3d55013e413f1b5373efce16478a6343d379337143590084dc4e4f59d9|f404e8140c36c60a00c1b67e46a9286b0e0204fefcff0e6e85e14dbeba36f2e8",
+    "session_read_file|0d8260b783c3c67ce8780c3c777ffb5f558597750a45f47ad9bc32bf3c11514b|30f081eb596d628c81069adfe68f04e23f4f4e70efba62750eb138516727a7a3",
+    "session_rename|a4752aceab02d7505d8fe9b82721ef5c499634abd179e31d67dee448d17d5f88|543ed2e5f0abb0a68b50ae7366a55bce4d55ef14f0bf104d0bee26c7abdf341c",
+    "session_screen|c39884ebc73529cb29665ead0d815c580c2438311cd8f2775ff61ec5ac36eb63|b42584abfd81e4ee430596b5f0f48f1475834d8d148ccbfc05d863afc883bf5c",
+    "session_send_file|cbe4bf9c626871c7840bc8efc467b5f2ee8725ac66f770f000a88f84d0104f78|5847ce929eef50fec10757bee0bad1656e9679b6b03188a869966f6a0f8c5c05",
+    "session_set_conversation|7a436c567d0e4eec64c105a4e2c5dc6ec34355462ab7ffd365a76de48a46413d|bd9d0eb3be328be9efa321c9cfa564fb42f638a191c1827493afa86917b428db",
+    "shelf|0840ac1820ffc889b4937dd0f21c93ce58c48f0a3deb351b5e887c12c7e06435|2cc24b91dffadac24572c0a11ee9ecd78150a1394e74f900a87ca31476b9b9fa",
     "spec|3a76fcb9ac04bc4e33bf9e92b34c5a16ab77d4f9fd73e8411eba177341ab04ea|b2988ed3918d1033f0eedda1ed1bdb0a587e0e6d72f47e1873603e1eb0b437b4",
     "spec_edit|fec05e6cd96c215d197e18b06bd08a69b24ce803ecada765ba7c3ef93426a075|21969bbfc706682968de95f96685c8f7a7b98d4279ee12f193a0ddea9021098f",
     "subagent|5e0c38144198037deab293244b2839d8b17dad4cd1afc1f9ea76952712e95657|be550368f0130b0a430b9456bb6f2c1eb6a2a0ab6c58a6aac4a8ab1f2bafb146",
@@ -347,6 +390,7 @@ fn queue_test_handler() -> (
     std::sync::Arc<Database>,
     TaskTriggerHandler,
 ) {
+    crate::shared::sync_identity::clear_identity_env_for_tests();
     use crate::application::notification_service::{
         DefaultNotificationService, NotificationService,
     };
@@ -784,3 +828,4 @@ mod part04_tests;
 mod part05_tests;
 mod part06_tests;
 mod part07_tests;
+mod part08_tests;

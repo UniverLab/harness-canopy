@@ -68,6 +68,7 @@ fn endpoint_test_handler() -> (
     TaskTriggerHandler,
 ) {
     isolate_home();
+    crate::shared::sync_identity::clear_identity_env_for_tests();
     let dir = tempdir().unwrap();
     let db = Arc::new(Database::new(&dir.path().join("test.db")).unwrap());
     let notif: Arc<dyn NotificationService> = Arc::new(DefaultNotificationService);
@@ -1400,7 +1401,9 @@ fn ensemble_update_params(ensemble_id: &str) -> GraphUpdateEnsembleParams {
 }
 
 mod approval_tests;
+mod default_branch_preflight_tests;
 mod ensemble_delete_tests;
+mod handoff_prompt_tests;
 mod part01_tests;
 mod part02_tests;
 mod part03_tests;
@@ -1431,4 +1434,9 @@ mod part27_tests;
 mod part28_tests;
 mod part29_tests;
 mod part30_tests;
+mod part31_tests;
+mod part32_tests;
+mod part33_tests;
+mod part34_tests;
+mod settled_queue_continue_tests;
 mod structured_join_tests;

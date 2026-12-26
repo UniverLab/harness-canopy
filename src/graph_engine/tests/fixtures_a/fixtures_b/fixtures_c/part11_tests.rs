@@ -105,7 +105,7 @@ async fn parallel_bounce_resumes_passer_and_cold_starts_straggler() {
 
     let _home = HomeGuard::set(home.path());
     engine
-        .run_graph(graph_id, None, None, None, None, None)
+        .run_graph(graph_id, None, None, None, None)
         .await
         .unwrap();
     drop(_home);
@@ -284,7 +284,7 @@ async fn round_robin_bounce_after_fail_advances_then_resumes_and_stays() {
 
     let _home = HomeGuard::set(home.path());
     engine
-        .run_graph(graph_id, None, None, None, None, None)
+        .run_graph(graph_id, None, None, None, None)
         .await
         .unwrap();
     drop(_home);
@@ -412,7 +412,7 @@ async fn cascade_bounce_resumes_previous_passer() {
 
     let _home = HomeGuard::set(home.path());
     engine
-        .run_graph(graph_id, None, None, None, None, None)
+        .run_graph(graph_id, None, None, None, None)
         .await
         .unwrap();
     drop(_home);
@@ -703,7 +703,7 @@ async fn ensemble_member_resume_false_forces_cold_start_on_bounce() {
 
     let _home = HomeGuard::set(home.path());
     engine
-        .run_graph(graph_id, None, None, None, None, None)
+        .run_graph(graph_id, None, None, None, None)
         .await
         .unwrap();
     drop(_home);
@@ -781,7 +781,7 @@ async fn ensemble_execute_waits_for_slowest_member_before_joining() {
     let _home = HomeGuard::set(fake_home.path());
     let started = std::time::Instant::now();
     engine
-        .run_graph("wf-test".to_string(), None, None, None, None, None)
+        .run_graph("wf-test".to_string(), None, None, None, None)
         .await
         .unwrap();
     let elapsed = started.elapsed();
@@ -862,7 +862,7 @@ async fn ensemble_execute_respects_configured_concurrency_cap() {
     let _home = HomeGuard::set(fake_home.path());
     let started = std::time::Instant::now();
     engine
-        .run_graph("wf-test".to_string(), None, None, None, None, None)
+        .run_graph("wf-test".to_string(), None, None, None, None)
         .await
         .unwrap();
     let elapsed = started.elapsed();
@@ -944,7 +944,7 @@ async fn ensemble_execute_unreported_members_route_to_on_fail_to() {
 
     let _home = HomeGuard::set(fake_home.path());
     engine
-        .run_graph("wf-test".to_string(), None, None, None, None, None)
+        .run_graph("wf-test".to_string(), None, None, None, None)
         .await
         .unwrap();
     drop(_home);
@@ -1012,7 +1012,7 @@ async fn ensemble_execute_min_pass_not_met_routes_to_on_fail_to() {
 
     let _home = HomeGuard::set(fake_home.path());
     engine
-        .run_graph("wf-test".to_string(), None, None, None, None, None)
+        .run_graph("wf-test".to_string(), None, None, None, None)
         .await
         .unwrap();
     drop(_home);
@@ -1068,7 +1068,7 @@ async fn ensemble_execute_consolidates_in_member_position_order() {
 
     let _home = HomeGuard::set(fake_home.path());
     engine
-        .run_graph("wf-test".to_string(), None, None, None, None, None)
+        .run_graph("wf-test".to_string(), None, None, None, None)
         .await
         .unwrap();
     drop(_home);
@@ -1242,7 +1242,7 @@ async fn ensemble_execute_attributes_members_sharing_platform_by_prompt_override
 
     let _home = HomeGuard::set(fake_home.path());
     engine
-        .run_graph("wf-test".to_string(), None, None, None, None, None)
+        .run_graph("wf-test".to_string(), None, None, None, None)
         .await
         .unwrap();
     drop(_home);
@@ -1339,7 +1339,7 @@ async fn ensemble_execute_straggler_timeout_kills_process_and_counts_as_fail() {
 
     let _home = HomeGuard::set(fake_home.path());
     engine
-        .run_graph("wf-test".to_string(), None, None, None, None, None)
+        .run_graph("wf-test".to_string(), None, None, None, None)
         .await
         .unwrap();
     drop(_home);

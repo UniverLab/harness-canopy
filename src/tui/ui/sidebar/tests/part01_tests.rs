@@ -507,6 +507,9 @@ fn drawing_the_knowledge_layer_populates_project_click_map() {
             description: None,
             tags: None,
             indexed_at: None,
+            health_status: "ok".to_string(),
+            last_checked_at: None,
+            remap_candidate: None,
             created_at: 0,
         })
         .unwrap();

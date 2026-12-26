@@ -1,4 +1,5 @@
-//! Node-profile `graph_enqueue_idea` tool coverage.
+//! Node-profile tool coverage: `graph_control` carries the idea hand-off;
+//! `graph_enqueue_idea` is its deprecated alias.
 use super::*;
 use crate::daemon::params::GraphEnqueueIdeaToolParams;
 use crate::daemon::params_extract::Parameters;
@@ -139,12 +140,12 @@ fn graph_enqueue_idea_schema_has_exactly_three_properties() {
 }
 
 #[test]
-fn node_tool_list_includes_graph_enqueue_idea_without_graph_control() {
+fn node_tool_list_includes_graph_control_not_the_enqueue_alias() {
     let names: std::collections::BTreeSet<String> = super::node_tool_list()
         .into_iter()
         .map(|tool| tool.name.to_string())
         .collect();
-    assert!(names.contains("graph_enqueue_idea"));
-    assert!(!names.contains("graph_control"));
+    assert!(names.contains("graph_control"));
+    assert!(!names.contains("graph_enqueue_idea"));
     assert_eq!(names.len(), super::NODE_TOOLS.len());
 }

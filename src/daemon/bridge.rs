@@ -30,7 +30,7 @@ use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
 use super::bridge_auth::{bridge_token, init_bridge_token, with_daemon_auth};
 use crate::application::ports::StateRepository;
 use crate::db::Database;
-use crate::domain::db_paths::database_path;
+use crate::domain::db_paths::{database_path, live_database_path};
 use crate::shared::sync_identity::{
     CANOPY_AGENT_ID_ENV, CANOPY_AGENT_ID_HEADER, CANOPY_GRAPH_ID_ENV, CANOPY_GRAPH_ID_HEADER,
     CANOPY_MCP_PROFILE_ENV, CANOPY_MCP_PROFILE_HEADER, CANOPY_NODE_ID_ENV, CANOPY_NODE_ID_HEADER,
@@ -379,10 +379,10 @@ async fn run_proxy_graph(port: u16, agent_id: &str) -> Result<()> {
 }
 
 #[derive(Debug)]
-struct DaemonReply {
+pub(crate) struct DaemonReply {
     /// JSON-RPC messages to emit on stdout (empty for accepted notifications).
-    messages: Vec<String>,
-    session_id: Option<String>,
+    pub(crate) messages: Vec<String>,
+    pub(crate) session_id: Option<String>,
 }
 
 async fn forward_request(
@@ -391,6 +391,19 @@ async fn forward_request(
     agent_id: &str,
     line: &str,
     session_id: Option<&str>,
+) -> Result<DaemonReply> {
+    forward_request_with_token(client, endpoint, agent_id, line, session_id, bridge_token()).await
+}
+
+/// [`forward_request`] with the daemon bearer token given by the caller, for
+/// a caller that is not the stdio bridge (the Remote MCP tunnel).
+pub(crate) async fn forward_request_with_token(
+    client: &Client,
+    endpoint: &str,
+    agent_id: &str,
+    line: &str,
+    session_id: Option<&str>,
+    token: Option<String>,
 ) -> Result<DaemonReply> {
     let mut request = client
         .post(endpoint)
@@ -418,7 +431,7 @@ async fn forward_request(
     if let Some(sid) = session_id {
         request = request.header(MCP_SESSION_HEADER, sid);
     }
-    request = with_daemon_auth(request, bridge_token());
+    request = with_daemon_auth(request, token);
 
     let response = match request.send().await {
         Ok(response) => response,
@@ -469,7 +482,7 @@ async fn forward_request(
 /// Extract the `data:` payloads from an SSE body, one message per event.
 /// Multi-line data fields within one event are joined per the SSE spec;
 /// events with empty data (keep-alive pings) are skipped.
-fn parse_sse_messages(body: &str) -> Vec<String> {
+pub(crate) fn parse_sse_messages(body: &str) -> Vec<String> {
     let mut messages = Vec::new();
     let mut current: Vec<&str> = Vec::new();
 
@@ -498,6 +511,16 @@ fn flush_sse_event(current: &mut Vec<&str>, messages: &mut Vec<String>) {
 
 /// Best-effort DELETE so the daemon can drop the MCP session state.
 async fn close_daemon_session(client: &Client, endpoint: &str, session_id: Option<&str>) {
+    close_daemon_session_with_token(client, endpoint, session_id, bridge_token()).await;
+}
+
+/// [`close_daemon_session`] with the daemon bearer token given by the caller.
+pub(crate) async fn close_daemon_session_with_token(
+    client: &Client,
+    endpoint: &str,
+    session_id: Option<&str>,
+    token: Option<String>,
+) {
     let Some(sid) = session_id else {
         return;
     };
@@ -506,7 +529,7 @@ async fn close_daemon_session(client: &Client, endpoint: &str, session_id: Optio
             .delete(endpoint)
             .header(MCP_SESSION_HEADER, sid)
             .timeout(Duration::from_secs(2)),
-        bridge_token(),
+        token,
     )
     .send()
     .await;
@@ -765,9 +788,11 @@ pub(crate) fn resolve_bridge_port(port_arg: Option<u16>) -> u16 {
     7755
 }
 
+/// Never waits: a migration in progress means falling back, not hanging the
+/// bridge for five minutes.
 fn read_port_from_state(data_dir: &Path) -> Option<u16> {
-    let db_path = database_path(data_dir);
-    let db = Database::new_safe(&db_path, data_dir).ok()?;
+    let db_path = live_database_path(data_dir);
+    let db = Database::new_safe_nowait(&db_path, data_dir).ok()?;
     let port_str = db.get_state("port").ok()??;
     port_str.trim().parse::<u16>().ok()
 }
@@ -1688,7 +1713,7 @@ mod tests {
     #[test]
     fn read_port_from_state_returns_none_for_missing_port() {
         let dir = tempfile::tempdir().unwrap();
-        let _db = Database::new(&dir.path().join("background_agents.db")).unwrap();
+        let _db = Database::new(&dir.path().join("canopy.db")).unwrap();
         // No port set in state
         assert!(read_port_from_state(dir.path()).is_none());
     }
@@ -1696,7 +1721,7 @@ mod tests {
     #[test]
     fn read_port_from_state_returns_port_when_set() {
         let dir = tempfile::tempdir().unwrap();
-        let db = Database::new(&dir.path().join("background_agents.db")).unwrap();
+        let db = Database::new(&dir.path().join("canopy.db")).unwrap();
         db.set_state("port", "8080").unwrap();
         assert_eq!(read_port_from_state(dir.path()), Some(8080));
     }
@@ -1704,7 +1729,7 @@ mod tests {
     #[test]
     fn read_port_from_state_returns_none_for_invalid_port() {
         let dir = tempfile::tempdir().unwrap();
-        let db = Database::new(&dir.path().join("background_agents.db")).unwrap();
+        let db = Database::new(&dir.path().join("canopy.db")).unwrap();
         db.set_state("port", "not-a-number").unwrap();
         assert!(read_port_from_state(dir.path()).is_none());
     }

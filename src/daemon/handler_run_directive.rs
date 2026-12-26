@@ -11,6 +11,7 @@ use crate::daemon::handler_run_exec::{
 use crate::daemon::helpers::{error_result, success_result};
 use crate::db::Database;
 use crate::domain::graphs::{Graph, GraphSpec, GraphSpecStatus, GraphStatus};
+use crate::graph_engine::settled_resume::settled_resume_step;
 use crate::graph_engine::{DirectedStart, GraphEngine};
 use rmcp::model::CallToolResult;
 use rmcp::ErrorData as McpError;
@@ -168,6 +169,7 @@ pub(crate) fn restart_at_node(
     };
     let limit = limit_reset_note(&spec.name);
     persist_continue_workdir(db, graph_id, workdir)?;
+    engine.accept_run_request(graph_id, "graph restarted");
     Arc::clone(engine).resume_background(
         graph_id.to_string(),
         Some(DirectedStart {
@@ -190,4 +192,63 @@ pub(crate) fn not_continuable_refusal(graph_id: &str, status: GraphStatus) -> St
          with `specs: [<spec id>]` then `graph_control run`.",
         status.as_str()
     )
+}
+
+/// FR1/FR5 for a queue member a daemon restart stranded: reconciliation
+/// returned it to `pending`, and the directed restart would then rerun the
+/// node its last run settled. When that run settled a verdict, the spec is
+/// set `interrupted` instead, so the resume replays the verdict through the
+/// settled-resume step, and its recorded start baseline is restored. Returns
+/// the reply note naming the node the run resumes after, or `None` when the
+/// resume keeps its existing path.
+pub(crate) fn settle_stranded_queue_resume(
+    db: &Database,
+    lp: &Graph,
+) -> Result<Option<String>, McpError> {
+    if lp.status != GraphStatus::Paused {
+        return Ok(None);
+    }
+    let Some(spec) = held_queue_spec(db, &lp.id)? else {
+        return Ok(None);
+    };
+    if spec.status != GraphSpecStatus::Pending {
+        return Ok(None);
+    }
+    let Some(details) = db
+        .get_graph_spec_details(&spec.id)
+        .map_err(internal_error)?
+    else {
+        return Ok(None);
+    };
+    let ensembles = if details.nodes.is_empty() {
+        db.list_ensembles_for_graph(&lp.id)
+    } else {
+        db.list_ensembles_for_spec(&spec.id)
+    }
+    .map_err(internal_error)?;
+    let runs = db
+        .list_graph_runs_for_spec(&spec.id)
+        .map_err(internal_error)?;
+    let Some(settled) = settled_resume_step(&details.nodes, &details.edges, &ensembles, &runs)
+    else {
+        return Ok(None);
+    };
+    let node_name = details
+        .nodes
+        .iter()
+        .find(|node| node.id == settled.from_node_id)
+        .map_or_else(|| settled.from_node_id.clone(), |node| node.name.clone());
+    if let Some((head, dirty)) = db
+        .spec_started_head(&lp.id, &spec.id)
+        .map_err(internal_error)?
+    {
+        db.set_graph_spec_start_state(&spec.id, head.as_deref(), dirty)
+            .map_err(internal_error)?;
+    }
+    db.update_graph_spec_status(&spec.id, GraphSpecStatus::Interrupted, None, None)
+        .map_err(internal_error)?;
+    Ok(Some(format!(
+        " Resumes after settled node '{node_name}' ({:?}), not rerun.",
+        settled.run.status
+    )))
 }

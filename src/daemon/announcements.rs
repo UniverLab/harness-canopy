@@ -1,5 +1,6 @@
+use std::path::PathBuf;
 use std::sync::Arc;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use serde::Deserialize;
 use tokio_util::sync::CancellationToken;
@@ -7,9 +8,15 @@ use tokio_util::sync::CancellationToken;
 use crate::application::notification_service::NotificationService;
 use crate::application::ports::StateRepository;
 use crate::db::Database;
+use crate::domain::announcement_inbox::{self as inbox, Announcement};
+use crate::domain::canopy_config::CanopyConfig;
 
 const FEED_URL: &str = "https://announcements.univerlab.org/?limit=10";
+/// How often the feed is read: once an hour while announcements are on.
 const POLL_INTERVAL: Duration = Duration::from_secs(3600);
+/// How often the loop wakes to check the setting, so a change made in the
+/// hub takes effect within a minute and no daemon restart is needed.
+const CHECK_INTERVAL: Duration = Duration::from_secs(60);
 const SEEN_IDS_STATE_KEY: &str = "announcements_seen";
 const SEEN_IDS_CAP: usize = 1000;
 const SEEN_IDS_PRUNE_TARGET: usize = 500;
@@ -35,33 +42,63 @@ struct FeedEntry {
     body: Option<String>,
 }
 
+/// What the read loop remembers between ticks.
+#[derive(Default)]
+struct ReadState {
+    last_read: Option<Instant>,
+    already_warned: bool,
+}
+
+/// Whether the feed is due: never read yet, or the last read is an hour old.
+fn read_is_due(last_read: Option<Instant>, now: Instant) -> bool {
+    match last_read {
+        None => true,
+        Some(at) => now.duration_since(at) >= POLL_INTERVAL,
+    }
+}
+
 pub(crate) struct AnnouncementsClient {
-    db: Arc<Database>,
+    store: Arc<dyn StateRepository + Send + Sync>,
     notification_service: Arc<dyn NotificationService>,
     http: reqwest::Client,
     feed_url: String,
+    /// The canopy data directory; `config.toml` there holds the setting.
+    config_dir: PathBuf,
 }
 
 impl AnnouncementsClient {
     pub(crate) fn new(
         db: Arc<Database>,
         notification_service: Arc<dyn NotificationService>,
+        config_dir: PathBuf,
     ) -> Self {
         let http = reqwest::Client::builder()
             .user_agent(format!("canopy/{}", env!("CARGO_PKG_VERSION")))
             .build()
             .unwrap_or_else(|_| reqwest::Client::new());
         Self {
-            db,
+            store: db,
             notification_service,
             http,
             feed_url: FEED_URL.to_string(),
+            config_dir,
         }
+    }
+
+    /// Reads `announcements_enabled` now, so a change applies on the next tick.
+    fn enabled(&self) -> bool {
+        CanopyConfig::load(&self.config_dir).announcements_enabled
     }
 
     #[cfg(test)]
     fn with_feed_url(mut self, url: &str) -> Self {
         self.feed_url = url.to_string();
+        self
+    }
+
+    #[cfg(test)]
+    fn with_store(mut self, store: Arc<dyn StateRepository + Send + Sync>) -> Self {
+        self.store = store;
         self
     }
 
@@ -79,15 +116,25 @@ impl AnnouncementsClient {
 
     async fn run_loop(&self, cancel: CancellationToken) {
         // The first tick fires immediately, so the feed is read once at
-        // startup and then once an hour.
-        let mut ticker = tokio::time::interval(POLL_INTERVAL);
-        let mut already_warned = false;
+        // startup when announcements are on, and then once an hour.
+        let mut ticker = tokio::time::interval(CHECK_INTERVAL);
+        let mut state = ReadState::default();
         loop {
             tokio::select! {
                 _ = cancel.cancelled() => break,
-                _ = ticker.tick() => self.poll_once(&mut already_warned).await,
+                _ = ticker.tick() => self.tick(&mut state).await,
             }
         }
+    }
+
+    /// One check: with announcements off nothing is requested; otherwise the
+    /// feed is read when it is due.
+    async fn tick(&self, state: &mut ReadState) {
+        if !self.enabled() || !read_is_due(state.last_read, Instant::now()) {
+            return;
+        }
+        state.last_read = Some(Instant::now());
+        self.poll_once(&mut state.already_warned).await;
     }
 
     async fn poll_once(&self, already_warned: &mut bool) {
@@ -115,8 +162,9 @@ impl AnnouncementsClient {
             return;
         }
 
-        // The feed arrives newest first; notify oldest first.
+        // The feed arrives newest first; keep oldest first.
         let mut seen = self.load_seen_ids();
+        let mut fresh = Vec::new();
         for entry in entries.iter().rev() {
             let (Some(id), Some(title)) = (entry.id.as_deref(), entry.title.as_deref()) else {
                 continue;
@@ -124,11 +172,32 @@ impl AnnouncementsClient {
             if seen.iter().any(|s| s == id) {
                 continue;
             }
-            self.notification_service
-                .notify_announcement(title, entry.body.as_deref().unwrap_or_default());
             seen.push(id.to_string());
+            let body = entry.body.as_deref().unwrap_or_default();
+            fresh.push(Announcement::sanitized(id, title, body));
+        }
+        if fresh.is_empty() {
+            return;
+        }
+
+        // The pending list is the record that the person will see the
+        // announcement, so it is saved first: a failed save leaves the ids
+        // unseen and the next poll tries again.
+        let mut pending = inbox::load(self.store.as_ref());
+        inbox::append_new(&mut pending, fresh.iter().cloned());
+        if let Err(reason) = inbox::save(self.store.as_ref(), &pending) {
+            tracing::warn!(
+                "Announcements could not be queued ({reason}); will retry at the next read"
+            );
+            return;
         }
         self.save_seen_ids(&seen);
+
+        // A desktop notification is best effort and never changes what is seen.
+        for announcement in &fresh {
+            self.notification_service
+                .notify_announcement(&announcement.title, &announcement.body);
+        }
     }
 
     async fn fetch_feed(&self) -> Result<Feed, String> {
@@ -149,7 +218,7 @@ impl AnnouncementsClient {
     }
 
     fn never_polled_successfully(&self) -> bool {
-        self.db
+        self.store
             .get_state(SEEN_IDS_STATE_KEY)
             .ok()
             .flatten()
@@ -175,7 +244,7 @@ impl AnnouncementsClient {
     /// the front. Order matters so pruning can drop the oldest and keep the
     /// most recent — a `HashSet` round-trip would lose it and prune at random.
     fn load_seen_ids(&self) -> Vec<String> {
-        self.db
+        self.store
             .get_state(SEEN_IDS_STATE_KEY)
             .ok()
             .flatten()
@@ -190,7 +259,7 @@ impl AnnouncementsClient {
             ids
         };
         if let Ok(json) = serde_json::to_string(pruned) {
-            let _ = self.db.set_state(SEEN_IDS_STATE_KEY, &json);
+            let _ = self.store.set_state(SEEN_IDS_STATE_KEY, &json);
         }
     }
 }
@@ -223,14 +292,36 @@ mod tests {
 
     fn client(db: Arc<Database>, url: &str) -> (AnnouncementsClient, Arc<RecordingService>) {
         let notifications = Arc::new(RecordingService::default());
-        let client =
-            AnnouncementsClient::new(db, Arc::clone(&notifications) as Arc<_>).with_feed_url(url);
+        let client = AnnouncementsClient::new(
+            db,
+            Arc::clone(&notifications) as Arc<_>,
+            std::path::PathBuf::new(),
+        )
+        .with_feed_url(url);
         (client, notifications)
     }
 
     #[derive(Default)]
     struct RecordingService {
         announcements: Mutex<Vec<(String, String)>>,
+        /// When set, desktop sends fail silently: nothing is delivered.
+        desktop_fails: bool,
+    }
+
+    /// Store whose pending-list write always fails; every other key passes through.
+    struct FailingPending(Arc<Database>);
+
+    impl StateRepository for FailingPending {
+        fn set_state(&self, key: &str, value: &str) -> anyhow::Result<()> {
+            if key == inbox::PENDING_STATE_KEY {
+                anyhow::bail!("disk full");
+            }
+            self.0.set_state(key, value)
+        }
+
+        fn get_state(&self, key: &str) -> anyhow::Result<Option<String>> {
+            self.0.get_state(key)
+        }
     }
 
     impl RecordingService {
@@ -266,6 +357,9 @@ mod tests {
         fn notify_graph_finished(&self, _l: &str, _o: GraphFinishOutcome<'_>) {}
         fn notify_graph_completion_hook_failed(&self, _l: &str, _e: &str) {}
         fn notify_announcement(&self, title: &str, body: &str) {
+            if self.desktop_fails {
+                return;
+            }
             self.announcements
                 .lock()
                 .unwrap()
@@ -405,7 +499,11 @@ mod tests {
         )]));
         let garbage = StubCatalogue::start(routes(vec![("/", StubRoute::ok("this is not json"))]));
         let db = Arc::new(test_db());
-        let seed = AnnouncementsClient::new(Arc::clone(&db), Arc::new(RecordingService::default()));
+        let seed = AnnouncementsClient::new(
+            Arc::clone(&db),
+            Arc::new(RecordingService::default()),
+            std::path::PathBuf::new(),
+        );
         seed.save_seen_ids(&["old".to_string()]);
 
         let (bad_status, bad_notifications) = client(Arc::clone(&db), &feed_url(&failing));
@@ -439,7 +537,11 @@ mod tests {
     #[test]
     fn seen_ids_persisted_via_db_state() {
         let db = test_db();
-        let client = AnnouncementsClient::new(Arc::new(db), Arc::new(RecordingService::default()));
+        let client = AnnouncementsClient::new(
+            Arc::new(db),
+            Arc::new(RecordingService::default()),
+            std::path::PathBuf::new(),
+        );
 
         client.save_seen_ids(&["id-1".to_string(), "id-2".to_string()]);
 
@@ -463,7 +565,11 @@ mod tests {
     #[test]
     fn save_seen_ids_prunes_oldest_and_keeps_most_recent() {
         let db = test_db();
-        let client = AnnouncementsClient::new(Arc::new(db), Arc::new(RecordingService::default()));
+        let client = AnnouncementsClient::new(
+            Arc::new(db),
+            Arc::new(RecordingService::default()),
+            std::path::PathBuf::new(),
+        );
 
         let ids: Vec<String> = (0..SEEN_IDS_CAP + 10).map(|i| format!("id-{i}")).collect();
         client.save_seen_ids(&ids);
@@ -479,14 +585,22 @@ mod tests {
     #[test]
     fn is_already_seen_returns_false_for_unknown_id() {
         let db = test_db();
-        let client = AnnouncementsClient::new(Arc::new(db), Arc::new(RecordingService::default()));
+        let client = AnnouncementsClient::new(
+            Arc::new(db),
+            Arc::new(RecordingService::default()),
+            std::path::PathBuf::new(),
+        );
         assert!(!client.is_already_seen("unknown-id"));
     }
 
     #[test]
     fn mark_seen_makes_id_seen() {
         let db = test_db();
-        let client = AnnouncementsClient::new(Arc::new(db), Arc::new(RecordingService::default()));
+        let client = AnnouncementsClient::new(
+            Arc::new(db),
+            Arc::new(RecordingService::default()),
+            std::path::PathBuf::new(),
+        );
         client.mark_seen("new-id");
         assert!(client.is_already_seen("new-id"));
     }
@@ -527,5 +641,181 @@ mod tests {
         client.poll_once(&mut false).await;
 
         assert_eq!(notifications.announcement_count(), 1);
+    }
+
+    #[tokio::test]
+    async fn first_read_queues_nothing_for_the_panel() {
+        let stub = StubCatalogue::start(routes(vec![(
+            "/",
+            StubRoute::ok(
+                &serde_json::json!({ "entries": [entry("old-1", "Old")],
+                    "total": 1, "hasMore": false })
+                .to_string(),
+            ),
+        )]));
+        let db = Arc::new(test_db());
+        let (client, _) = client(Arc::clone(&db), &feed_url(&stub));
+
+        client.poll_once(&mut false).await;
+
+        assert!(inbox::load(db.as_ref()).is_empty());
+    }
+
+    #[tokio::test]
+    async fn new_entries_land_in_pending_oldest_first_and_in_seen() {
+        let stub = StubCatalogue::start(routes(vec![(
+            "/",
+            StubRoute::ok(
+                &serde_json::json!({ "entries": [entry("new", "New"), entry("old", "Old")],
+                    "total": 2, "hasMore": false })
+                .to_string(),
+            ),
+        )]));
+        let db = Arc::new(test_db());
+        let (client, notifications) = client(Arc::clone(&db), &feed_url(&stub));
+        client.save_seen_ids(&["seeded".to_string()]);
+
+        client.poll_once(&mut false).await;
+
+        let pending: Vec<String> = inbox::load(db.as_ref())
+            .into_iter()
+            .map(|item| item.id)
+            .collect();
+        assert_eq!(pending, vec!["old".to_string(), "new".to_string()]);
+        assert!(client.is_already_seen("old"));
+        assert!(client.is_already_seen("new"));
+        assert_eq!(notifications.titles().len(), 2);
+    }
+
+    #[tokio::test]
+    async fn pending_text_has_control_characters_removed() {
+        let stub = StubCatalogue::start(routes(vec![(
+            "/",
+            StubRoute::ok(
+                &serde_json::json!({ "entries": [
+                        {"id": "esc", "date": "2026-09-01", "title": "Hi\u{1b}[2J", "body": "line\none"},
+                    ], "total": 1, "hasMore": false })
+                .to_string(),
+            ),
+        )]));
+        let db = Arc::new(test_db());
+        let (client, _) = client(Arc::clone(&db), &feed_url(&stub));
+        client.save_seen_ids(&[]);
+
+        client.poll_once(&mut false).await;
+
+        let pending = inbox::load(db.as_ref());
+        assert_eq!(pending.len(), 1);
+        assert_eq!(pending[0].title, "Hi[2J");
+        assert_eq!(pending[0].body, "lineone");
+    }
+
+    #[tokio::test]
+    async fn failed_pending_save_leaves_seen_unchanged() {
+        let stub = StubCatalogue::start(routes(vec![(
+            "/",
+            StubRoute::ok(
+                &serde_json::json!({ "entries": [entry("new", "New")],
+                    "total": 1, "hasMore": false })
+                .to_string(),
+            ),
+        )]));
+        let db = Arc::new(test_db());
+        let (client, notifications) = client(Arc::clone(&db), &feed_url(&stub));
+        let client = client.with_store(Arc::new(FailingPending(Arc::clone(&db))));
+        client.save_seen_ids(&["seeded".to_string()]);
+
+        client.poll_once(&mut false).await;
+
+        assert!(!client.is_already_seen("new"));
+        assert_eq!(client.load_seen_ids(), vec!["seeded".to_string()]);
+        assert_eq!(notifications.announcement_count(), 0);
+        assert!(inbox::load(db.as_ref()).is_empty());
+    }
+
+    #[tokio::test]
+    async fn failed_desktop_send_does_not_change_seen_or_pending() {
+        let stub = StubCatalogue::start(routes(vec![(
+            "/",
+            StubRoute::ok(
+                &serde_json::json!({ "entries": [entry("new", "New")],
+                    "total": 1, "hasMore": false })
+                .to_string(),
+            ),
+        )]));
+        let db = Arc::new(test_db());
+        let silent = Arc::new(RecordingService {
+            desktop_fails: true,
+            ..Default::default()
+        });
+        let client = AnnouncementsClient::new(
+            Arc::clone(&db),
+            Arc::clone(&silent) as Arc<_>,
+            std::path::PathBuf::new(),
+        )
+        .with_feed_url(&feed_url(&stub));
+        client.save_seen_ids(&["seeded".to_string()]);
+
+        client.poll_once(&mut false).await;
+
+        assert!(client.is_already_seen("new"));
+        let pending: Vec<String> = inbox::load(db.as_ref())
+            .into_iter()
+            .map(|item| item.id)
+            .collect();
+        assert_eq!(pending, vec!["new".to_string()]);
+        assert_eq!(silent.announcement_count(), 0);
+    }
+
+    fn config_client(enabled: bool, url: &str) -> (AnnouncementsClient, tempfile::TempDir) {
+        let dir = tempdir().unwrap();
+        let canopy_dir = dir.path().join(".canopy");
+        std::fs::create_dir_all(&canopy_dir).unwrap();
+        CanopyConfig {
+            announcements_enabled: enabled,
+            ..CanopyConfig::default()
+        }
+        .save_for_tests(&canopy_dir)
+        .unwrap();
+        let client = AnnouncementsClient::new(
+            Arc::new(test_db()),
+            Arc::new(RecordingService::default()),
+            canopy_dir,
+        )
+        .with_feed_url(url);
+        (client, dir)
+    }
+
+    #[test]
+    fn read_is_due_when_never_read_or_an_hour_old() {
+        let now = Instant::now();
+        assert!(read_is_due(None, now));
+        assert!(!read_is_due(Some(now), now));
+        assert!(read_is_due(Some(now - POLL_INTERVAL), now));
+    }
+
+    #[tokio::test]
+    async fn tick_with_announcements_off_makes_no_read() {
+        let (client, _dir) = config_client(false, "http://127.0.0.1:9/?limit=10");
+        let mut state = ReadState::default();
+        client.tick(&mut state).await;
+        assert!(
+            state.last_read.is_none(),
+            "announcements off must not read the feed"
+        );
+    }
+
+    #[tokio::test]
+    async fn tick_with_announcements_on_reads_then_waits_an_hour() {
+        let (client, _dir) = config_client(true, "http://127.0.0.1:9/?limit=10");
+        let mut state = ReadState::default();
+        client.tick(&mut state).await;
+        let first = state.last_read.expect("the first tick reads the feed");
+        client.tick(&mut state).await;
+        assert_eq!(
+            state.last_read,
+            Some(first),
+            "a second tick within the hour must not read again"
+        );
     }
 }

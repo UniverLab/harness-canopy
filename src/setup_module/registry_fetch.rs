@@ -2,7 +2,7 @@ use super::registry_platforms::{reconcile_platforms, warn_platform_reconciliatio
 use crate::application::ports::StateRepository;
 use crate::db::Database;
 use crate::domain::cli_config::CliConfig;
-use crate::domain::db_paths::database_path;
+use crate::domain::db_paths::{database_path, live_database_path};
 use crate::domain::registry_baseline::RegistryBaseline;
 use crate::setup_module::models::{resolve_config_path, CanonicalServers, Platform, RegistryRaw};
 use crate::setup_module::PlatformWithCli;
@@ -359,7 +359,7 @@ fn try_fetch_v5(client: &reqwest::blocking::Client, base: &str) -> Option<Regist
 use crate::shared::banner;
 
 pub(crate) fn print_banner() {
-    banner::print_banner_with_gradient("Agent Hub — Setup Wizard");
+    banner::print_banner_with_gradient("Canopy — Setup Wizard");
 }
 
 /// State-table key holding the RFC 3339 timestamp of the last *successful*
@@ -370,6 +370,13 @@ pub(crate) fn print_banner() {
 const REGISTRY_LAST_REFRESH_STATE_KEY: &str = "registry_last_refresh_at";
 
 pub fn maybe_refresh_registry() -> bool {
+    // Test-only: never touch the real `~/.canopy` database from a test
+    // process. `if cfg!(test)` (not `#[cfg(test)] return`) because the
+    // attribute form makes the rest of the body read as unreachable code
+    // under `-D warnings`; `cfg!` lets the compiler strip the branch.
+    if cfg!(test) {
+        return false;
+    }
     let Some(home) = dirs::home_dir() else {
         return false;
     };
@@ -397,7 +404,7 @@ pub fn maybe_refresh_registry() -> bool {
 /// recorded refresh (fresh database, or a database that doesn't exist yet)
 /// is treated the same as an overdue one.
 fn needs_refresh(canopy_dir: &Path) -> bool {
-    let db_path = database_path(canopy_dir);
+    let db_path = live_database_path(canopy_dir);
     let last_refresh = db_path
         .exists()
         .then(|| Database::new_safe(&db_path, canopy_dir).ok())
@@ -573,22 +580,76 @@ fn apply_registry_refresh(
     })
 }
 
+/// Prefix canopy itself uses for its pre-refresh `config.toml` backups.
+/// The writer ([`backup_config_before_first_refresh`]) and the recogniser
+/// ([`is_canopy_config_backup`]) share it, so pruning only ever sees what
+/// canopy wrote.
+const CONFIG_BACKUP_PREFIX: &str = "config.toml.bak-";
+
+/// Build the backup file name for `now`, the single definition of what
+/// canopy's own backups look like.
+fn config_backup_name(now: &chrono::DateTime<chrono::Utc>) -> String {
+    format!("{CONFIG_BACKUP_PREFIX}{}", now.to_rfc3339())
+}
+
+/// True only for backups canopy wrote itself: the shared prefix followed
+/// by its RFC 3339 timestamp. A hand-made copy such as
+/// `config.toml.bak-before-update` never matches, so it is never deleted
+/// and never counts as the latest one.
+fn is_canopy_config_backup(name: &str) -> bool {
+    name.strip_prefix(CONFIG_BACKUP_PREFIX)
+        .is_some_and(|ts| chrono::DateTime::parse_from_rfc3339(ts).is_ok())
+}
+
 /// Back up `config.toml` before the first-ever refresh adopts registry
 /// truth outright. Never copies when there is no config file yet — there is
 /// nothing to protect in that case.
 fn backup_config_before_first_refresh(canopy_dir: &Path, is_first_refresh: bool) -> Result<()> {
+    // Pre-install backups pile up: keep only the latest one, pruning both
+    // pre-existing piles and everything but the backup just made below.
+    // Never touches the live `config.toml` itself — only canopy's own
+    // `bak-` backups; hand-made copies are left alone.
+    prune_config_backups_to_newest(canopy_dir);
     if is_first_refresh {
         let config_path = canopy_dir.join("config.toml");
         if config_path.exists() {
-            let backup_path = canopy_dir.join(format!(
-                "config.toml.bak-{}",
-                chrono::Utc::now().to_rfc3339()
-            ));
+            let backup_path = canopy_dir.join(config_backup_name(&chrono::Utc::now()));
             std::fs::copy(&config_path, &backup_path)
                 .context("Failed to back up config.toml before first registry reconciliation")?;
+            prune_config_backups_to_newest(canopy_dir);
         }
     }
     Ok(())
+}
+
+/// Delete every backup canopy itself wrote but the newest by mtime (name
+/// breaks ties), so pre-install backups never accumulate. Best-effort and
+/// silent: a prune failure must never block the refresh that called for it.
+/// Hand-made copies never match [`is_canopy_config_backup`], so they are
+/// neither deleted nor counted as the latest one.
+fn prune_config_backups_to_newest(canopy_dir: &Path) {
+    let Ok(entries) = std::fs::read_dir(canopy_dir) else {
+        return;
+    };
+    let mut backups: Vec<(std::time::SystemTime, String)> = Vec::new();
+    for entry in entries.flatten() {
+        let name = entry.file_name().to_string_lossy().into_owned();
+        if !is_canopy_config_backup(&name) {
+            continue;
+        }
+        let mtime = entry
+            .metadata()
+            .and_then(|meta| meta.modified())
+            .unwrap_or(std::time::SystemTime::UNIX_EPOCH);
+        backups.push((mtime, name));
+    }
+    if backups.len() < 2 {
+        return;
+    }
+    backups.sort();
+    for (_, name) in backups.iter().take(backups.len() - 1) {
+        let _ = std::fs::remove_file(canopy_dir.join(name));
+    }
 }
 
 /// Three-way merge, per field, not per CLI: a field still equal to what
@@ -1144,6 +1205,110 @@ mod tests {
         std::fs::write(canopy_dir.join("config.toml"), "x = 1\n").unwrap();
         backup_config_before_first_refresh(&canopy_dir, false).unwrap();
         assert!(list_backups().is_empty());
+    }
+
+    #[test]
+    fn pre_install_backups_are_pruned_to_the_latest_only() {
+        use std::time::{Duration, SystemTime};
+        let dir = TempDir::new().unwrap();
+        let canopy_dir = dir.path().join(".canopy");
+        std::fs::create_dir_all(&canopy_dir).unwrap();
+
+        // Three pre-existing canopy backups with distinct mtimes: only the
+        // newest may survive, even when no new backup is made.
+        for (name, age_secs) in [
+            ("config.toml.bak-2024-01-01T00:00:00+00:00", 300),
+            ("config.toml.bak-2024-06-01T00:00:00+00:00", 200),
+            ("config.toml.bak-2024-12-01T00:00:00+00:00", 100),
+        ] {
+            let path = canopy_dir.join(name);
+            std::fs::write(&path, name).unwrap();
+            let mtime = SystemTime::now() - Duration::from_secs(age_secs);
+            std::fs::File::options()
+                .write(true)
+                .open(&path)
+                .unwrap()
+                .set_modified(mtime)
+                .unwrap();
+        }
+        // The live config is never a prune candidate, however old.
+        std::fs::write(canopy_dir.join("config.toml"), "x = 1\n").unwrap();
+
+        backup_config_before_first_refresh(&canopy_dir, false).unwrap();
+
+        let remaining: Vec<String> = std::fs::read_dir(&canopy_dir)
+            .unwrap()
+            .filter_map(|entry| entry.ok())
+            .map(|entry| entry.file_name().to_string_lossy().into_owned())
+            .filter(|name| name.starts_with("config.toml.bak-"))
+            .collect();
+        assert_eq!(
+            remaining,
+            vec!["config.toml.bak-2024-12-01T00:00:00+00:00".to_string()]
+        );
+        assert!(canopy_dir.join("config.toml").exists());
+
+        // A new first-refresh backup then replaces that survivor, so each
+        // new backup also leaves exactly the latest one behind.
+        backup_config_before_first_refresh(&canopy_dir, true).unwrap();
+        let remaining: Vec<String> = std::fs::read_dir(&canopy_dir)
+            .unwrap()
+            .filter_map(|entry| entry.ok())
+            .map(|entry| entry.file_name().to_string_lossy().into_owned())
+            .filter(|name| name.starts_with("config.toml.bak-"))
+            .collect();
+        assert_eq!(remaining.len(), 1, "{remaining:?}");
+        assert!(
+            !remaining.contains(&"config.toml.bak-2024-12-01T00:00:00+00:00".to_string()),
+            "the just-made backup wins: {remaining:?}"
+        );
+    }
+
+    #[test]
+    fn hand_made_backups_are_never_pruned_or_counted() {
+        use std::time::{Duration, SystemTime};
+        let dir = TempDir::new().unwrap();
+        let canopy_dir = dir.path().join(".canopy");
+        std::fs::create_dir_all(&canopy_dir).unwrap();
+
+        // Two canopy backups plus a hand-made copy older than both and one
+        // newer than both: only the latest canopy backup may be pruned away,
+        // and neither hand-made copy counts as the latest one.
+        for (name, age_secs) in [
+            ("config.toml.bak-before-update", 400),
+            ("config.toml.bak-2024-01-01T00:00:00+00:00", 300),
+            ("config.toml.bak-2024-06-01T00:00:00+00:00", 200),
+            ("config.toml.bak-after-update", 100),
+        ] {
+            let path = canopy_dir.join(name);
+            std::fs::write(&path, name).unwrap();
+            let mtime = SystemTime::now() - Duration::from_secs(age_secs);
+            std::fs::File::options()
+                .write(true)
+                .open(&path)
+                .unwrap()
+                .set_modified(mtime)
+                .unwrap();
+        }
+        std::fs::write(canopy_dir.join("config.toml"), "x = 1\n").unwrap();
+
+        backup_config_before_first_refresh(&canopy_dir, false).unwrap();
+
+        let mut remaining: Vec<String> = std::fs::read_dir(&canopy_dir)
+            .unwrap()
+            .filter_map(|entry| entry.ok())
+            .map(|entry| entry.file_name().to_string_lossy().into_owned())
+            .filter(|name| name.starts_with("config.toml.bak-"))
+            .collect();
+        remaining.sort();
+        assert_eq!(
+            remaining,
+            vec![
+                "config.toml.bak-2024-06-01T00:00:00+00:00".to_string(),
+                "config.toml.bak-after-update".to_string(),
+                "config.toml.bak-before-update".to_string(),
+            ]
+        );
     }
 
     #[test]

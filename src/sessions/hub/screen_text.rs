@@ -15,6 +15,11 @@ use super::HubSession;
 /// never lands ahead of a startup question the harness is still drawing.
 pub(crate) const FIRST_PROMPT_QUIET: Duration = Duration::from_secs(2);
 
+/// Bound, counted from the session's start, after which a drawn screen with
+/// no startup question delivers the first prompt even while its output keeps
+/// redrawing (an animated start screen never goes quiet). Fixed in code.
+pub(crate) const FIRST_PROMPT_BOUND: Duration = Duration::from_secs(15);
+
 impl HubSession {
     /// Current visible screen as plain text: one entry per visible row,
     /// trailing spaces trimmed per row and trailing blank rows dropped.
@@ -53,13 +58,24 @@ impl HubSession {
             .any(|pattern| screen.contains(&pattern.to_lowercase()))
     }
 
+    /// Whether [`FIRST_PROMPT_BOUND`] has passed since the session started.
+    /// Clock skew (a `now` before the start) reads as not yet passed.
+    pub(crate) fn bound_passed(&self, now: DateTime<Utc>) -> bool {
+        let Ok(bound) = chrono::Duration::from_std(FIRST_PROMPT_BOUND) else {
+            return false;
+        };
+        now.signed_duration_since(self.started_at) >= bound
+    }
+
     /// Whether the first prompt may go out now: the harness has drawn its
-    /// screen, its output has been quiet for [`FIRST_PROMPT_QUIET`], and
-    /// no startup question is on the screen.
+    /// screen, no startup question is on the screen, and either its output
+    /// has been quiet for [`FIRST_PROMPT_QUIET`] or [`FIRST_PROMPT_BOUND`]
+    /// has passed since the session started (an animated screen never goes
+    /// quiet).
     pub fn is_first_prompt_ready(&self, now: DateTime<Utc>) -> bool {
         !self.screen_text().is_empty()
-            && self.is_pty_quiet(FIRST_PROMPT_QUIET, now)
             && !self.has_startup_question()
+            && (self.is_pty_quiet(FIRST_PROMPT_QUIET, now) || self.bound_passed(now))
     }
 }
 
@@ -246,6 +262,76 @@ mod tests {
         assert!(
             session.is_first_prompt_ready(Utc::now()),
             "without declared patterns the trust text does not hold the prompt"
+        );
+        let _ = hub.kill(&session.id);
+    }
+
+    fn started_plus(session: &HubSession, secs: i64) -> DateTime<Utc> {
+        session.started_at + chrono::Duration::seconds(secs)
+    }
+
+    #[test]
+    fn redrawing_screen_is_ready_once_the_bound_passes() {
+        let (_dir, hub, session) = spawn_session("screen-redraw");
+        session.ingest_chunk(b"$ ");
+        // The animation redraws without pause: output is 0.5 s old at +14 s.
+        session.set_last_output_at_for_test(
+            session.started_at + chrono::Duration::milliseconds(13_500),
+        );
+        assert!(
+            !session.is_first_prompt_ready(started_plus(&session, 14)),
+            "a redrawing screen is not quiet and the bound has not passed"
+        );
+        // The animation is still redrawing right up to the check: only the
+        // bound can deliver the prompt here, not the quiet window.
+        session.set_last_output_at_for_test(
+            session.started_at + chrono::Duration::milliseconds(15_900),
+        );
+        assert!(
+            session.is_first_prompt_ready(started_plus(&session, 16)),
+            "the bound delivers a drawn, question-free screen that never settles"
+        );
+        let _ = hub.kill(&session.id);
+    }
+
+    #[test]
+    fn startup_question_beyond_the_bound_still_holds_the_prompt() {
+        let (_dir, hub, session) = spawn_named_harness("claude", "screen-question-bound");
+        session.ingest_chunk(b"Do you trust the contents of this project? [y/N]\r\n");
+        session.set_last_output_at_for_test(session.started_at);
+        assert!(
+            !session.is_first_prompt_ready(started_plus(&session, 60)),
+            "a startup question holds the prompt past the bound"
+        );
+        assert!(
+            session.startup_question_overdue(started_plus(&session, 16)),
+            "the question is reported once the bound has passed"
+        );
+        let _ = hub.kill(&session.id);
+    }
+
+    #[test]
+    fn screen_settling_inside_the_bound_is_ready_on_quiet_alone() {
+        let (_dir, hub, session) = spawn_session("screen-settles");
+        session.ingest_chunk(b"$ ");
+        session.set_last_output_at_for_test(started_plus(&session, 2));
+        assert!(
+            session.is_first_prompt_ready(started_plus(&session, 5)),
+            "three seconds quiet inside the bound is ready"
+        );
+        assert!(
+            !session.bound_passed(started_plus(&session, 5)),
+            "the bound did not decide this"
+        );
+        let _ = hub.kill(&session.id);
+    }
+
+    #[test]
+    fn blank_screen_is_never_ready_even_past_the_bound() {
+        let (_dir, hub, session) = spawn_session("screen-blank-bound");
+        assert!(
+            !session.is_first_prompt_ready(started_plus(&session, 60)),
+            "an undrawn screen is not ready, whatever the clock says"
         );
         let _ = hub.kill(&session.id);
     }

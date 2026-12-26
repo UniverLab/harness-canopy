@@ -29,13 +29,13 @@ impl Database {
     pub fn list_projects_by_activity(&self) -> Result<Vec<ProjectActivity>> {
         let conn = self
             .conn
-            .lock()
+            .lock_read()
             .map_err(|e| anyhow::anyhow!("Lock poisoned: {}", e))?;
 
         let mut projects: Vec<Project> = Vec::new();
         {
             let mut stmt = conn.prepare(
-                "SELECT hash,path,name,description,tags,indexed_at,created_at
+                "SELECT hash,path,name,description,tags,indexed_at,created_at,health_status,last_checked_at,remap_candidate
                  FROM projects",
             )?;
             let rows = stmt.query_map([], row_to_project)?;
@@ -146,6 +146,9 @@ mod tests {
             description: None,
             tags: None,
             indexed_at: None,
+            health_status: "ok".to_string(),
+            last_checked_at: None,
+            remap_candidate: None,
             created_at,
         }
     }

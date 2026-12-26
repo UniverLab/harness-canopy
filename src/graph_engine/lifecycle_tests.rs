@@ -1,6 +1,7 @@
 //! Lifecycle tests (split from `lifecycle` so that file stays under the
-//! 800-line gate): panic-guard behaviour, pause races, sandbox resume and
-//! workdir persistence.
+//! 800-line gate): panic-guard behaviour, pause races and workdir
+//! persistence. Sandbox mode is removed, so there are no sandbox resume
+//! tests: resumes always run against the graph's stored workdir.
 use super::*;
 use crate::application::notification_service::DefaultNotificationService;
 
@@ -222,37 +223,11 @@ async fn a_panicking_dispatch_fails_the_graph_and_leaves_the_engine_usable() {
     let second_id = insert_passing_graph(&db, &template_graph, &template_spec, &workdir);
     let second_engine = GraphEngine::new(Arc::clone(&db), Arc::new(DefaultNotificationService));
     second_engine
-        .run_graph_mode(
-            second_id.clone(),
-            None,
-            None,
-            None,
-            None,
-            DispatchMode::fresh(),
-        )
+        .run_graph_mode(second_id.clone(), None, None, None, DispatchMode::fresh())
         .await
         .expect("a second graph must run after the panic");
     let second = db.get_graph(&second_id).unwrap().unwrap();
     assert_eq!(second.status, GraphStatus::Completed);
-}
-
-fn test_sandbox(id: &str, worktree: &std::path::Path) -> Sandbox {
-    Sandbox {
-        id: id.to_string(),
-        project_hash: "abcd1234".to_string(),
-        base_branch: "main".to_string(),
-        sandbox_branch: "canopy/sandbox-test".to_string(),
-        worktree_path: worktree.to_path_buf(),
-        cli_name: "opencode".to_string(),
-        original_workdir: "/home/user/project".to_string(),
-        created_at: chrono::Utc::now(),
-    }
-}
-
-#[test]
-fn none_without_row() {
-    let (_dir, db) = test_db();
-    assert!(resolve_resume_sandbox(&db, "graph-1").unwrap().is_none());
 }
 
 #[test]
@@ -278,36 +253,123 @@ fn lost_pause_race_accepts_pausing_and_paused_only() {
     }
 }
 
+/// Dispatch injects the protocol into the harness global file and leaves
+/// the repo untouched: with a fake home carrying a registry baseline and
+/// an existing global instruction file, `ensure_dispatch_global_protocol`
+/// amends the global file once (a second call is byte-identical) while a
+/// marker file in the graph workdir stays byte-identical too. HOME
+/// credentials and MCP auth material are never touched because missing
+/// files are never created (see `instruction_file` unit tests).
 #[test]
-fn finds_kept() {
+fn dispatch_injects_global_protocol_and_leaves_repo_untouched() {
+    let home = tempfile::tempdir().expect("fake home");
+    let platform = crate::setup_module::models::Platform {
+        name: "opencode".to_string(),
+        config_path: ".config/opencode/opencode.json".to_string(),
+        config_format: None,
+        toml_array_format: false,
+        command_format: "separate".to_string(),
+        mcp_servers_key: vec![],
+        deprecated_keys: vec![],
+        unsupported_keys: vec![],
+        fields_mapping: std::collections::HashMap::new(),
+        required_fields: std::collections::HashMap::new(),
+        server_extras: std::collections::HashMap::new(),
+        skills_dir: None,
+        instruction_file: None,
+        instruction_precedence: vec![],
+        user_instruction_file: Some(".config/opencode/AGENTS.md".to_string()),
+        provider: None,
+        tool_name: None,
+        project_paths: vec![],
+        docs_url: None,
+        free_tier: None,
+        free_tier_checked_at: None,
+        free_tier_source: None,
+        install_paths: vec![],
+        install_commands: vec![],
+        login_command: None,
+        login_check_command: None,
+        login_checked_at: None,
+        cli: None,
+    };
+    crate::domain::registry_baseline::RegistryBaseline {
+        clis: vec![],
+        platforms: vec![platform],
+    }
+    .save(&home.path().join(".canopy"))
+    .expect("save baseline");
+    let global = home.path().join(".config/opencode/AGENTS.md");
+    std::fs::create_dir_all(global.parent().unwrap()).unwrap();
+    std::fs::write(&global, "# Rules\n").unwrap();
+
+    let repo = tempfile::tempdir().expect("repo workdir");
+    std::fs::write(repo.path().join("marker.txt"), "do not touch\n").unwrap();
+
     let (_dir, db) = test_db();
-    let worktree = tempfile::tempdir().expect("worktree dir");
-    let sandbox = test_sandbox("sb-kept", worktree.path());
-    db.insert_sandbox_run(&sandbox, "graph", "graph-1")
-        .expect("insert sandbox run");
-    db.update_sandbox_run_status("sb-kept", "kept")
-        .expect("mark kept");
+    let graph_id = uuid::Uuid::new_v4().to_string();
+    db.insert_graph(&crate::domain::graphs::Graph {
+        trigger_prompt: None,
+        archived: false,
+        paused_by_reconciliation: false,
+        allow_dirty_start: false,
+        require_spec_type: false,
+        spec_review_mode: Default::default(),
+        infra_node_id: None,
+        id: graph_id.clone(),
+        name: "Protocol Graph".to_string(),
+        description: None,
+        workdir: repo.path().to_string_lossy().to_string(),
+        status: crate::domain::graphs::GraphStatus::Draft,
+        trigger: None,
+        created_at: chrono::Utc::now(),
+        started_at: None,
+        completed_at: None,
+        autorun_at: None,
+        auto_continue_at: None,
+        auto_continue_action: None,
+        active_run_queue_id: None,
+        hooks: std::collections::BTreeMap::new(),
+        enabled: true,
+        enable_at: None,
+        expires_at: None,
+    })
+    .unwrap();
 
-    let found = resolve_resume_sandbox(&db, "graph-1")
-        .expect("kept sandbox resolves")
-        .expect("some sandbox");
-    assert_eq!(found.id, "sb-kept");
-    assert_eq!(found.worktree_path, worktree.path());
-}
+    // `ensure_dispatch_global_protocol` reads the home from
+    // `CANOPY_HOME_OVERRIDE` (else the real home): point it at the fake
+    // home for the synchronous call, then restore. A concurrent
+    // dispatch interleaving here would only redirect its own
+    // best-effort, idempotent injection at the same temp file.
+    let prev = std::env::var_os("CANOPY_HOME_OVERRIDE");
+    std::env::set_var("CANOPY_HOME_OVERRIDE", home.path());
+    GraphEngine::ensure_dispatch_global_protocol(&db, &graph_id);
+    match prev {
+        Some(value) => std::env::set_var("CANOPY_HOME_OVERRIDE", value),
+        None => std::env::remove_var("CANOPY_HOME_OVERRIDE"),
+    }
 
-#[test]
-fn refuses_missing_worktree() {
-    let (_dir, db) = test_db();
-    let dir = tempfile::tempdir().expect("parent dir");
-    let gone = dir.path().join("gone");
-    let sandbox = test_sandbox("sb-gone", &gone);
-    db.insert_sandbox_run(&sandbox, "graph", "graph-1")
-        .expect("insert sandbox run");
-
-    let err = resolve_resume_sandbox(&db, "graph-1").expect_err("missing worktree refuses");
+    let first = std::fs::read(&global).expect("global file still exists");
+    let text = String::from_utf8(first.clone()).expect("utf8");
     assert!(
-        err.contains("sb-gone"),
-        "refusal must name the sandbox id: {err}"
+        text.contains(crate::domain::instruction_file::PROTOCOL_BEGIN),
+        "global file must carry the protocol block: {text}"
+    );
+
+    let prev = std::env::var_os("CANOPY_HOME_OVERRIDE");
+    std::env::set_var("CANOPY_HOME_OVERRIDE", home.path());
+    GraphEngine::ensure_dispatch_global_protocol(&db, &graph_id);
+    match prev {
+        Some(value) => std::env::set_var("CANOPY_HOME_OVERRIDE", value),
+        None => std::env::remove_var("CANOPY_HOME_OVERRIDE"),
+    }
+    let second = std::fs::read(&global).expect("global file still exists");
+    assert_eq!(first, second, "second injection must be byte-identical");
+
+    assert_eq!(
+        std::fs::read(repo.path().join("marker.txt")).unwrap(),
+        b"do not touch\n",
+        "repo worktree files must stay byte-identical"
     );
 }
 
@@ -393,7 +455,6 @@ async fn refused_cron_launch_is_narrated_and_fires_on_failed() {
     ));
     engine.spawn_dispatch(
         graph_id.clone(),
-        None,
         None,
         None,
         None,

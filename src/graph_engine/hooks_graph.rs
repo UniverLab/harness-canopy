@@ -363,6 +363,7 @@ impl GraphEngine {
         let spec_attempt_limit = self.spec_attempt_limit;
         let random_seed = self.random_seed;
         let shutdown = Arc::clone(&self.shutdown);
+        let runs = Arc::clone(&self.runs);
         let canopy_dir = self.canopy_dir.clone();
         let scheduled_prompt_notify = Arc::clone(&self.scheduled_prompt_notify);
 
@@ -375,20 +376,14 @@ impl GraphEngine {
                 spec_attempt_limit,
                 random_seed,
                 shutdown,
+                runs,
                 canopy_dir,
                 scheduled_prompt_notify,
                 #[cfg(test)]
                 panic_at_dispatch: None,
             };
             if let Err(error) = engine
-                .run_graph(
-                    graph_id.clone(),
-                    queue_id,
-                    workdir_override,
-                    idea,
-                    None,
-                    None,
-                )
+                .run_graph(graph_id.clone(), queue_id, workdir_override, idea, None)
                 .await
             {
                 if error.downcast_ref::<EmptySpecSetError>().is_some() {

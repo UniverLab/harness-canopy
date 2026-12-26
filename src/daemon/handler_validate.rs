@@ -82,6 +82,48 @@ pub(crate) fn validate_spec_exists(db: &Database, spec_id: &str) -> Result<Graph
     }
 }
 
+/// Consumer crew overrides: `spec_review` and `gardener` each specialize
+/// the base crew without copying it. Validate one consumer's override
+/// before it is ever used — unknown `model_ref`, malformed added member,
+/// negative scalar, or a crew that does not exist. Errors name the
+/// consumer and field (`spec_review.crew_override.add_members[0]: ...`).
+/// Workers never validate; a resolve with an invalid override fails
+/// instead of running.
+pub(crate) fn validate_consumer_crew_override(
+    db: &Database,
+    consumer: &str,
+    crew_name: &str,
+    ov: &crate::domain::crews::CrewOverride,
+) -> Result<(), String> {
+    if consumer != "spec_review" && consumer != "gardener" {
+        return Err(format!(
+            "unknown consumer '{consumer}': expected 'spec_review' or 'gardener'"
+        ));
+    }
+    let base_len = if crew_name.trim().is_empty() {
+        0
+    } else {
+        match db.crew_get(crew_name).map_err(|e| e.to_string())? {
+            Some((_, members)) => members.len(),
+            None => {
+                return Err(format!(
+                    "{consumer}.crew '{crew_name}' not found. Create it with `crew create` first."
+                ));
+            }
+        }
+    };
+    let entries = db.crew_model_list().map_err(|e| e.to_string())?;
+    let max =
+        crate::domain::settings::default_int("graphs.ensemble_max_members_sequential") as usize;
+    crate::domain::crews::validate_crew_override(ov, base_len, max, &|name| {
+        Ok(entries
+            .iter()
+            .find(|(entry, _)| entry.name == name.trim())
+            .map(|(entry, _)| (entry.platform.clone(), entry.model.clone())))
+    })
+    .map_err(|e| format!("{consumer}.crew_override.{e}"))
+}
+
 pub(crate) fn validate_node_exists(db: &Database, node_id: &str) -> Result<GraphNode, String> {
     db.get_graph_node(node_id)
         .map_err(|e| e.to_string())?

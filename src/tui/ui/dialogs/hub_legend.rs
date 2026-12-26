@@ -128,11 +128,27 @@ fn draw_legend_summary(
     accent_style: Style,
 ) {
     let session_uptime = format_uptime_precise(app.process_start_time.elapsed().as_secs());
-    let canopy_uptime = format_uptime_precise(app.accumulated_uptime_secs());
-    let interactive_count = app.db.count_interactive_sessions().unwrap_or(0);
-    let terminal_count = app.db.count_terminal_sessions().unwrap_or(0);
-    let bg_count = app.db.count_background_agents().unwrap_or(0);
-    let runs_count = app.db.count_runs().unwrap_or(0);
+    // Worker mode draws the snapshot's uptime so the draw never touches the
+    // database; without a worker the query runs inline as before.
+    let canopy_uptime_secs = if app.snapshot_worker.is_some() {
+        app.canopy_uptime_secs
+    } else {
+        app.accumulated_uptime_secs()
+    };
+    let canopy_uptime = format_uptime_precise(canopy_uptime_secs);
+    // Worker mode draws the snapshot's counts so the draw never touches the
+    // database; without a worker the queries run inline as before.
+    let (interactive_count, terminal_count, bg_count, runs_count) = if app.snapshot_worker.is_some()
+    {
+        app.hub_counts_digest
+    } else {
+        (
+            app.db.count_interactive_sessions().unwrap_or(0),
+            app.db.count_terminal_sessions().unwrap_or(0),
+            app.db.count_background_agents().unwrap_or(0),
+            app.db.count_runs().unwrap_or(0),
+        )
+    };
     let total = MISSIONS.len();
     let unlocked_n = app.mission_manager.unlocked_count();
 

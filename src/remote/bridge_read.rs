@@ -1,7 +1,10 @@
 //! The remote bridge's shelf reads and its schedule frames, each behind the
 //! peer's grant. Split from `bridge.rs` for the file-size gate.
 
+use std::time::Duration;
+
 use crate::sessions::catalog::handle_schedule_frame;
+use crate::sessions::outbound::{BACKLOG_HOLD, SHELF_BUDGET};
 use crate::sessions::protocol::{
     error_frame, file_frame, shelf_frame, shelf_missing_frame, ClientFrame, ERR_BUSY,
     ERR_FORBIDDEN, ERR_INTERNAL, ERR_NOT_FOUND,
@@ -52,7 +55,13 @@ impl RemoteBridge {
         });
     }
 
-    pub(super) fn handle_shelf_get(&mut self, req: String, file_id: String, out: &OutTx) {
+    pub(super) fn handle_shelf_get(
+        &mut self,
+        req: String,
+        file_id: String,
+        from_part: Option<u32>,
+        out: &OutTx,
+    ) {
         let Some(row) = self.state.shelf.get(&file_id) else {
             let _ = out.send(shelf_missing_frame(&req, &file_id));
             return;
@@ -115,20 +124,51 @@ impl RemoteBridge {
                 return;
             }
             let total = bytes.len().div_ceil(CHUNK_BYTES);
-            for (index, chunk) in bytes.chunks(CHUNK_BYTES).enumerate() {
-                let last = index + 1 == total;
+            let start = crate::sessions::ws::resume_start(bytes.len(), CHUNK_BYTES, from_part);
+            for (offset, chunk) in bytes.chunks(CHUNK_BYTES).skip(start).enumerate() {
+                let part = start + offset;
+                let last = part + 1 == total;
+                // Terminal output never waits, so it always jumps ahead of
+                // the parts still to come: park here instead of queueing the
+                // whole file first (see `wait_for_shelf_send`).
+                wait_for_shelf_send(&out).await;
                 if out
-                    .send(file_frame(&req, &file_id, index as u32, chunk, last))
+                    .send(file_frame(&req, &file_id, part as u32, chunk, last))
                     .is_err()
                 {
                     return;
-                }
-                if !last {
-                    tokio::time::sleep(std::time::Duration::from_millis(1)).await;
                 }
             }
         });
         self.shelf_tasks.retain(|task| !task.is_finished());
         self.shelf_tasks.push(task);
+    }
+}
+
+/// Park a shelf transfer while the queued bytes are over budget, or while the
+/// transport itself still holds more than an echo may wait behind: feeding a
+/// slow link would hold the terminal for the whole transfer. A drain wakes
+/// the park; the short sleep re-checks after a missed wake, so a quiet link
+/// never strands the transfer. Returns on a closed connection, leaving the
+/// caller's send to report it.
+async fn wait_for_shelf_send(out: &OutTx) {
+    while out.pending() >= SHELF_BUDGET || out.transport_backlog() > BACKLOG_HOLD {
+        if out.is_closed() {
+            return;
+        }
+        out.wait_for_budget(SHELF_BUDGET).await;
+        // Register before re-checking the transport gauge so no falling-gauge
+        // wake is missed between the check and the select.
+        let drained = out.drain_notified();
+        tokio::pin!(drained);
+        drained.as_mut().enable();
+        if out.pending() < SHELF_BUDGET && out.transport_backlog() > BACKLOG_HOLD {
+            // Under the queue budget but transport-bound: the budget wait
+            // above returned at once, so wait out the drain here.
+            tokio::select! {
+                () = &mut drained => {}
+                () = tokio::time::sleep(Duration::from_millis(50)) => {}
+            }
+        }
     }
 }

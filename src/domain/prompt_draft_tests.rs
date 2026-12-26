@@ -221,7 +221,7 @@ fn protocol_appears_exactly_once_with_flag() {
         ..PromptContext::default()
     };
     let text = build_prompt_text(&draft, &ctx).expect("protocol draft builds");
-    let block = crate::domain::sandbox::canopy_protocol_block();
+    let block = crate::domain::instruction_file::canopy_protocol_block();
     assert_eq!(text.matches(block).count(), 1);
     assert!(text.starts_with("<system>\n"));
 }
@@ -238,7 +238,7 @@ fn canopy_protocol_section_alone_includes_no_block() {
         ..PromptDraft::default()
     };
     let text = build_prompt_text(&draft, &PromptContext::default()).expect("builds");
-    let block = crate::domain::sandbox::canopy_protocol_block();
+    let block = crate::domain::instruction_file::canopy_protocol_block();
     assert_eq!(text.matches(block).count(), 0);
     assert!(!text.contains("<system>"));
 }
@@ -253,6 +253,6 @@ fn no_protocol_block_by_default() {
         ..PromptDraft::default()
     };
     let text = build_prompt_text(&draft, &PromptContext::default()).expect("builds");
-    assert!(!text.contains(crate::domain::sandbox::canopy_protocol_block()));
+    assert!(!text.contains(crate::domain::instruction_file::canopy_protocol_block()));
     assert!(!text.contains("<system>"));
 }

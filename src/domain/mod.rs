@@ -4,7 +4,10 @@
 //! on infrastructure, frameworks, or external crates beyond basic utilities.
 
 pub mod activity;
+pub mod advisor;
 pub mod animations_mode;
+pub(crate) mod announcement_inbox;
+pub(crate) mod background_process;
 pub mod calendar;
 pub mod canopy_config;
 pub mod clean;
@@ -20,8 +23,11 @@ pub mod db_paths;
 pub mod gamification;
 pub mod graph_transfer;
 pub mod graphs;
+pub mod help;
+pub mod help_passage;
 pub mod ics;
 pub mod instruction_file;
+pub mod maintenance_plan;
 pub mod models;
 pub mod models_db;
 pub mod nodes;
@@ -37,7 +43,6 @@ pub mod quota_reset;
 pub mod registry_baseline;
 pub mod remote_config;
 pub mod roster;
-pub mod sandbox;
 pub mod settings;
 pub mod spec_review;
 pub mod spec_type;
@@ -51,6 +56,7 @@ pub mod usage_stats;
 pub mod validation;
 pub mod validation_mutex;
 pub mod validation_session;
+pub(crate) mod wsl_powershell;
 
 #[cfg(test)]
 mod domain_tests;

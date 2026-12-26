@@ -10,6 +10,10 @@ pub struct IntelligenceGetContextParams {
     pub project_hash: Option<String>,
     /// Traversal depth in project-graph hops (default 1, max 5).
     pub depth: Option<usize>,
+    /// Also return archived and superseded nodes (default false). Inactive
+    /// nodes come back with their `lifecycle` and, when superseded, `superseded_by`.
+    #[serde(default)]
+    pub include_inactive: bool,
 }
 
 #[derive(Debug, Deserialize, schemars::JsonSchema)]
@@ -117,6 +121,9 @@ pub struct IntelligenceSearchParams {
     pub project_hash: Option<String>,
     /// Traversal depth in project-graph hops (default 1, max 5).
     pub depth: Option<usize>,
+    /// Also return archived and superseded nodes (default false).
+    #[serde(default)]
+    pub include_inactive: bool,
 }
 
 #[derive(Debug, Serialize, Deserialize, schemars::JsonSchema)]
@@ -128,6 +135,9 @@ pub struct IntelligenceGraphWalkParams {
     /// Compact mode: omit `body` and `metadata` from returned nodes.
     /// Defaults to true; pass false for full bodies.
     pub compact: Option<bool>,
+    /// Also walk through archived and superseded nodes (default false).
+    #[serde(default)]
+    pub include_inactive: bool,
 }
 
 #[derive(Debug, Serialize, Deserialize, schemars::JsonSchema)]
@@ -179,4 +189,27 @@ pub struct IntelligenceLinkProjectsParams {
     pub relation: Option<String>,
     /// Optional edge weight (default: 1.0).
     pub weight: Option<f64>,
+}
+
+/// `intelligence_admin` `archive`: take a node out of default reads. Nothing is deleted.
+#[derive(Debug, Serialize, Deserialize, schemars::JsonSchema)]
+pub struct IntelligenceArchiveNodeParams {
+    /// ID (or unique prefix) of the node to archive.
+    pub node_id: String,
+}
+
+/// `intelligence_admin` `supersede`: mark a node replaced by another node.
+#[derive(Debug, Serialize, Deserialize, schemars::JsonSchema)]
+pub struct IntelligenceSupersedeNodeParams {
+    /// ID (or unique prefix) of the node being replaced.
+    pub node_id: String,
+    /// ID (or unique prefix) of the node that replaces it; same project required.
+    pub replacement_id: String,
+}
+
+/// `intelligence_admin` `restore`: return an archived or superseded node to `active`.
+#[derive(Debug, Serialize, Deserialize, schemars::JsonSchema)]
+pub struct IntelligenceRestoreNodeParams {
+    /// ID (or unique prefix) of the node to restore.
+    pub node_id: String,
 }

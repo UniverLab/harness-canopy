@@ -90,6 +90,36 @@ non-interrupting pause is also honored between member attempts once the graph
 is `paused`: an in-flight member is allowed to finish, but the next member is
 not started. Continue with `retry_current_node` to retry the ensemble.
 
+A continue after a pause resumes at the next node. A node that already
+finished before the pause (passed, or failed) is not run again: its recorded
+verdict is replayed and the graph continues along the edge that verdict
+selects; when no edge matches, the spec ends on that verdict. An ensemble
+settles through its join, so a finished ensemble is not run again either; a
+member that passed before the pause is kept while the rest of the ensemble
+runs. A node that was interrupted, or an ensemble
+without a verdict, runs again as before. The same applies to
+`retry_current_node`, scheduled continues, and a continue after a daemon
+restart that paused the graph.
+
+A `pause` with `interrupt=true` settles at once any run of the graph that is
+only waiting: a retry wait (a cascade member's or a plain node's) ends and the
+run is recorded `interrupted`, and a parked approval is closed without a
+decision. The run starts no further node. A node that is executing when the
+interrupt arrives is interrupted as before. An accepted newer start, `continue`
+or reset does the same to waiting runs. A request is still refused while a node
+of the graph is executing, and a refused request changes nothing.
+
+A run records the branch its working copy is on when it starts. Every
+continuation of that run — `continue`, a directed `run_from_node`, a
+scheduled continue, or an automatic resume after a restart — compares the
+recorded branch with the branch the working copy (or the `workdir`
+override, when one is given) is on now, before dispatching anything. On a
+mismatch nothing runs: the graph stays `paused` with a blocker naming both
+branches, so a commit node can never commit and push to the wrong branch.
+Switch the working copy back to the recorded branch, then continue, and
+the block clears. A detached head is recorded as-is and compares the same
+way; a working copy that is not a git repository never blocks.
+
 ## Cron triggers and trigger prompts
 
 A cron expression is evaluated in the host's local timezone, not UTC:

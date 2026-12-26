@@ -157,6 +157,10 @@ pub(crate) struct ParallelMemberTask {
     /// The engine's shutdown flag — the task is spawned detached, so the flag
     /// travels in the task.
     pub(crate) shutdown: Arc<AtomicBool>,
+    /// The engine's run-generation table and the generation this member
+    /// started under: its infra retries are refused once it is stale.
+    pub(crate) runs: Arc<RunGenerations>,
+    pub(crate) generation: u64,
     /// Read-only enforcement applies to this member run.
     pub(crate) read_only_enforced: bool,
 }
@@ -355,9 +359,11 @@ async fn retry_parallel_member(
     member_run_id: &str,
     execution: &NodeExecution,
     chain: &AttemptChain,
-) -> Result<String> {
+) -> Result<Option<String>> {
     begin_infra_retry(
         &task.db,
+        &task.runs,
+        task.generation,
         &task.lp,
         &task.spec,
         &task.node,
@@ -467,8 +473,13 @@ async fn drive_parallel_member_attempts(
             }
             kind => {
                 resume_candidate = run.session_id.clone();
-                member_run_id =
-                    retry_parallel_member(task, &member_run_id, &execution, &chain).await?;
+                let Some(next) =
+                    retry_parallel_member(task, &member_run_id, &execution, &chain).await?
+                else {
+                    let (execution, _) = stale_member_outcome(&task.node.name);
+                    return Ok((execution, run, member_run_id.clone(), false));
+                };
+                member_run_id = next;
                 chain.advance(kind);
                 continue;
             }

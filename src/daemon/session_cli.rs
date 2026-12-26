@@ -33,8 +33,8 @@ pub(crate) fn handle_session_action(action: SessionAction, port: Option<u16>) ->
 fn handle_rename(port: Option<u16>, target: &str, new_name: &str) -> Result<()> {
     call_session_tool(
         port,
-        "session_rename",
-        &serde_json::json!({ "target": target, "new_name": new_name }),
+        "session",
+        &serde_json::json!({ "action": "rename", "target": target, "new_name": new_name }),
         print_rename_result,
         || handle_rename_offline(target, new_name),
     )
@@ -43,8 +43,8 @@ fn handle_rename(port: Option<u16>, target: &str, new_name: &str) -> Result<()> 
 fn handle_set_conversation(port: Option<u16>, target: &str, conversation_id: &str) -> Result<()> {
     call_session_tool(
         port,
-        "session_set_conversation",
-        &serde_json::json!({ "target": target, "conversation_id": conversation_id }),
+        "session",
+        &serde_json::json!({ "action": "set_conversation", "target": target, "conversation_id": conversation_id }),
         print_set_conversation_result,
         || handle_set_conversation_offline(target, conversation_id),
     )
@@ -104,8 +104,12 @@ fn print_set_conversation_result(text: &str) -> Result<()> {
 fn open_offline_db() -> Result<crate::db::Database> {
     let home = dirs::home_dir().ok_or_else(|| anyhow::anyhow!("No home directory"))?;
     let canopy_dir = home.join(".canopy");
-    let db_path = crate::domain::db_paths::database_path(&canopy_dir);
-    crate::db::Database::new(&db_path)
+    let db_path = crate::domain::db_paths::live_database_path(&canopy_dir);
+    // `new_safe`, not `new`: on a pre-rename installation this must migrate
+    // `background_agents.db` instead of creating an empty `canopy.db`
+    // alongside it (a populated `canopy.db` would then win at startup and
+    // strand the legacy data).
+    crate::db::Database::new_safe(&db_path, &canopy_dir)
 }
 
 fn handle_rename_offline(target: &str, new_name: &str) -> Result<()> {

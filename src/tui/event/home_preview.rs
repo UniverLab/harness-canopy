@@ -4,6 +4,8 @@ use ratatui::crossterm::event::{KeyCode, KeyModifiers};
 use crate::tui::app::dialog::GraphApprovalDecision::{Approve, Reject};
 use crate::tui::app::types::{AgentEntry, App, Focus, GraphLiveFocus, ProjectTab, SidebarLayer};
 
+use project_relation_key::handle_project_relation_dialog_key;
+
 use super::project_filter::preview_project_filter_key;
 
 // ── Home: screensaver — arrows enter Preview ────────────────────────
@@ -121,6 +123,10 @@ pub fn handle_preview_key(app: &mut App, code: KeyCode, modifiers: KeyModifiers)
     if preview_graph_control_key(app, code, on_graph) {
         return Ok(());
     }
+    if !on_graph && code == KeyCode::Char('W') {
+        app.open_workspace_approval_dialog();
+        return Ok(());
+    }
     if app.open_session_rename_if_focused(code, modifiers) {
         return Ok(());
     }
@@ -167,6 +173,10 @@ fn preview_modal_intercept(
     }
     if app.graph_approval_dialog.is_some() {
         app.handle_graph_approval_dialog_key(code, modifiers);
+        return Some(Ok(()));
+    }
+    if app.workspace_approval_dialog.is_some() {
+        app.handle_workspace_approval_key(code);
         return Some(Ok(()));
     }
     None
@@ -754,41 +764,9 @@ pub(super) fn handle_playground_key(app: &mut App, code: KeyCode, modifiers: Key
     true
 }
 
-// ── Project Relation Dialog ──────────────────────────────────────
-
-fn handle_project_relation_dialog_key(app: &mut App, code: KeyCode) -> bool {
-    if !matches!(app.focus, Focus::ProjectRelationDialog) {
-        return false;
-    }
-    let Some(dialog) = app.project_relation_dialog.as_mut() else {
-        return false;
-    };
-
-    match code {
-        KeyCode::Esc => {
-            app.close_project_relation_dialog();
-        }
-        KeyCode::Enter => {
-            let _ = app.confirm_project_relation();
-        }
-        KeyCode::Up | KeyCode::Char('k') => dialog.move_up(),
-        KeyCode::Down | KeyCode::Char('j') => dialog.move_down(),
-        KeyCode::Left | KeyCode::Char('h') => dialog.cycle_relation(false),
-        KeyCode::Right | KeyCode::Char('l') => dialog.cycle_relation(true),
-        KeyCode::Backspace => {
-            dialog.filter_buffer.pop();
-            dialog.rebuild_filtered();
-        }
-        KeyCode::Char(c) if c.is_alphanumeric() || c == ' ' || c == '-' || c == '_' => {
-            dialog.filter_buffer.push(c);
-            dialog.rebuild_filtered();
-        }
-        _ => return true,
-    }
-    true
-}
-
 // ── Focus: PTY interaction or log scroll ────────────────────────────
+
+mod project_relation_key;
 
 #[cfg(test)]
 mod playground_key_tests;
@@ -798,3 +776,5 @@ mod home_key_tests;
 
 #[cfg(test)]
 mod preview_key_tests;
+#[cfg(test)]
+mod workspace_approval_key_tests;

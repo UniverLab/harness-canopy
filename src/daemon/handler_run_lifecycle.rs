@@ -5,7 +5,7 @@ use crate::daemon::handler::{OptionalExtension, TaskTriggerHandler};
 use crate::daemon::handler_formatting::internal_error;
 use crate::daemon::handler_run_directive::{
     limit_reset_note, not_continuable_refusal, persist_continue_workdir, reset_execution_limit,
-    restart_at_node, retry_restart_target,
+    restart_at_node, retry_restart_target, settle_stranded_queue_resume,
 };
 use crate::daemon::handler_run_exec::{
     cancel_pending_pause, directed_run_report, find_in_flight_run, handle_retry_current_node,
@@ -49,12 +49,19 @@ impl TaskTriggerHandler {
             Ok(id) => id,
             Err(e) => return Ok(e),
         };
-        perform_graph_reset(
+        let result = perform_graph_reset(
             &self.db,
             &graph_id,
             params.specs.as_deref(),
             params.clear_notes,
-        )
+        )?;
+        // Only an accepted reset replaces the graph's runs; a refused one
+        // (`is_error`) changed nothing and must not bump the generation.
+        if result.is_error != Some(true) {
+            self.graph_engine
+                .accept_run_request(&graph_id, "graph reset");
+        }
+        Ok(result)
     }
 
     /// Schedule a one-shot future resume for a graph (e.g. a graph that failed
@@ -177,11 +184,16 @@ impl TaskTriggerHandler {
         };
         let interrupt = params.interrupt.unwrap_or(false);
         // FEAT-98: nothing is executing while a graph awaits approval —
-        // pause has nothing to act on; the decision verbs are approve/reject.
-        if let Some(message) =
+        // a plain pause has nothing to act on; the decision verbs are
+        // approve/reject. An interrupting pause settles the parked approval
+        // (closed without a decision), so it is let through.
+        let refusal = if interrupt {
+            None
+        } else {
             crate::daemon::handler_approval::awaiting_approval_refusal(&self.db, &graph_id)
                 .map_err(internal_error)?
-        {
+        };
+        if let Some(message) = refusal {
             return Ok(error_result(&message));
         }
         if !interrupt
@@ -358,6 +370,9 @@ impl TaskTriggerHandler {
 
         let limit = match params.mode.trim() {
             "retry_current_node" => {
+                // FR1/FR3: a queue member stranded by a restart resumes after
+                // its settled node, so it never takes the directed restart.
+                let settled_note = settle_stranded_queue_resume(&self.db, &lp)?.unwrap_or_default();
                 // FR6/FR7: a failed graph, or a pending spec with a recorded
                 // current node, restarts as a directed run at that node.
                 if let Some((spec, node_id)) = retry_restart_target(&self.db, &lp)? {
@@ -378,13 +393,7 @@ impl TaskTriggerHandler {
                 {
                     return Ok(error_result(&refusal));
                 }
-                let spec = resolve_directed_spec(&self.db, &graph_id, None).ok();
-                handle_retry_current_node(&self.db, &graph_id)?;
-                // FR1: the directive clears the spec's execution limit before the run.
-                match spec {
-                    Some(spec) => reset_execution_limit(&self.db, &spec.id, &spec.name)?,
-                    None => String::new(),
-                }
+                retry_in_place_note(&self.db, &graph_id, &settled_note)?
             }
             "skip_next_spec" => {
                 handle_skip_next_spec(&self.db, &graph_id)?;
@@ -398,6 +407,8 @@ impl TaskTriggerHandler {
         };
 
         persist_continue_workdir(&self.db, &graph_id, continue_workdir.as_deref())?;
+        self.graph_engine
+            .accept_run_request(&graph_id, "graph continued");
         Arc::clone(&self.graph_engine).resume_background(graph_id.clone(), None);
 
         Ok(success_result(&format!(
@@ -482,6 +493,8 @@ impl TaskTriggerHandler {
         // FR1: the engine zeroes the count when the directed run starts.
         let limit = limit_reset_note(&spec.name);
         persist_continue_workdir(&self.db, &graph_id, workdir)?;
+        self.graph_engine
+            .accept_run_request(&graph_id, "graph continued");
         Arc::clone(&self.graph_engine).resume_background(
             graph_id.clone(),
             Some(crate::graph_engine::DirectedStart {
@@ -746,6 +759,24 @@ pub(crate) fn perform_graph_reset(
             )))
         }
     }
+}
+
+/// The in-place `retry_current_node`: resets the spec's execution limit and
+/// applies the retry, then returns the reply note (limit reset, then the
+/// settled-node sentence when a stranded queue member resumed after it).
+fn retry_in_place_note(
+    db: &crate::db::Database,
+    graph_id: &str,
+    settled_note: &str,
+) -> Result<String, McpError> {
+    let spec = resolve_directed_spec(db, graph_id, None).ok();
+    handle_retry_current_node(db, graph_id)?;
+    // FR1: the directive clears the spec's execution limit before the run.
+    let limit = match spec {
+        Some(spec) => reset_execution_limit(db, &spec.id, &spec.name)?,
+        None => String::new(),
+    };
+    Ok(format!("{limit}{settled_note}"))
 }
 
 #[cfg(test)]

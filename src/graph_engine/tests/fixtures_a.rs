@@ -122,7 +122,7 @@ pub(crate) enum RecordedNotification {
     },
     GraphFinishedBlocked {
         graph_name: String,
-        summary: String,
+        node_name: Option<String>,
     },
     CompletionHookFailed {
         graph_name: String,
@@ -203,12 +203,14 @@ impl NotificationService for MockNotificationService {
             },
             GraphFinishOutcome::Failed { spec_name } => RecordedNotification::GraphFinishedFailed {
                 graph_name: graph_name.to_string(),
-                spec_name: spec_name.to_string(),
+                spec_name: spec_name.unwrap_or_default().to_string(),
             },
-            GraphFinishOutcome::Blocked { summary } => RecordedNotification::GraphFinishedBlocked {
-                graph_name: graph_name.to_string(),
-                summary: summary.to_string(),
-            },
+            GraphFinishOutcome::Blocked { node_name } => {
+                RecordedNotification::GraphFinishedBlocked {
+                    graph_name: graph_name.to_string(),
+                    node_name: node_name.map(str::to_string),
+                }
+            }
         };
         self.events.lock().unwrap().push(event);
     }
@@ -1205,7 +1207,6 @@ async fn run_retry_restart(db: &Database, engine: &GraphEngine, graph_id: &str) 
                 spec_id: spec.id.clone(),
                 node_arg: node.clone(),
             }),
-            None,
             None,
         )
         .await

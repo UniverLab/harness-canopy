@@ -30,7 +30,9 @@ pub(crate) fn parse_spec_review_mode_param(
 
 /// Refuse `enabled` while the reviewer cannot run: the same platform /
 /// registry / roster check `config set spec_review.enabled true` applies,
-/// so specs on this graph can never stall in `unreviewed`.
+/// so specs on this graph can never stall in `unreviewed`. The review
+/// crew override is validated too — an invalid override fails here,
+/// before any review runs with it.
 pub(crate) fn refuse_unusable_reviewer_for_enabled_mode(
     db: &Database,
 ) -> Result<(), CallToolResult> {
@@ -41,7 +43,15 @@ pub(crate) fn refuse_unusable_reviewer_for_enabled_mode(
         "spec_review.enabled",
         &toml_edit::Value::from(true),
     )
-    .map_err(|error| error_result(&error.to_string()))
+    .map_err(|error| error_result(&error.to_string()))?;
+    let config = crate::domain::canopy_config::CanopyConfig::load(&dir);
+    crate::daemon::handler_validate::validate_consumer_crew_override(
+        db,
+        "spec_review",
+        &config.spec_review.crew,
+        &config.spec_review.crew_override,
+    )
+    .map_err(|error| error_result(&error))
 }
 
 /// Parse the `spec_review_mode` create/update param and pre-validate it:

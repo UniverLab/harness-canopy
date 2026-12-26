@@ -15,6 +15,7 @@ use crate::shared::sync_identity::header_str;
 use crate::shared::sync_identity::CANOPY_AGENT_ID_ENV;
 use crate::shared::sync_identity::CANOPY_AGENT_ID_HEADER;
 use axum::http::request::Parts;
+use chrono::Utc;
 use rmcp::model::{CallToolResult, ContentBlock};
 use rmcp::ErrorData as McpError;
 
@@ -185,11 +186,12 @@ impl TaskTriggerHandler {
         project_hash: Option<&str>,
         scope: &str,
         depth: usize,
+        include_inactive: bool,
     ) -> Result<ContextKnowledge, String> {
         if let Some(ph) = project_hash {
-            self.fetch_project_context_knowledge(ph, scope, depth)
+            self.fetch_project_context_knowledge(ph, scope, depth, include_inactive)
         } else {
-            self.fetch_generic_context_knowledge(scope)
+            self.fetch_generic_context_knowledge(scope, include_inactive)
         }
     }
 
@@ -201,10 +203,12 @@ impl TaskTriggerHandler {
         project_hash: &str,
         scope: &str,
         depth: usize,
+        include_inactive: bool,
     ) -> Result<ContextKnowledge, String> {
         const TOTAL_CAP: usize = 60;
         let root_limit = if scope == "full" { 50 } else { 20 };
         let per_project_limit = if scope == "full" { 20 } else { 8 };
+        let read = ProjectRead::for_scope(scope, include_inactive);
         let traversal = self
             .db
             .traverse_project_scope(project_hash, depth)
@@ -223,6 +227,7 @@ impl TaskTriggerHandler {
                 tp.via_relation.as_deref(),
                 limit,
                 TOTAL_CAP,
+                read,
             )? {
                 break;
             }
@@ -251,11 +256,12 @@ impl TaskTriggerHandler {
     pub(crate) fn fetch_generic_context_knowledge(
         &self,
         scope: &str,
+        include_inactive: bool,
     ) -> Result<ContextKnowledge, String> {
         let knowledge_limit = if scope == "full" { 20 } else { 5 };
         let generic = self
             .db
-            .list_intelligence_nodes(None, knowledge_limit)
+            .list_intelligence_nodes_with(None, knowledge_limit, include_inactive)
             .map_err(|e| e.to_string())?;
         Ok(ContextKnowledge {
             generic,
@@ -276,10 +282,17 @@ impl TaskTriggerHandler {
         via_relation: Option<&str>,
         limit: usize,
         total_cap: usize,
+        read: ProjectRead,
     ) -> Result<bool, String> {
-        let rows = db
-            .list_project_knowledge(via_hash, None, limit)
-            .map_err(|e| e.to_string())?;
+        let rows = match read {
+            ProjectRead::Recent { include_inactive } => {
+                db.list_project_knowledge_with(via_hash, None, limit, include_inactive)
+            }
+            ProjectRead::Pinned => {
+                db.list_pinned_light_knowledge(via_hash, limit, Utc::now().timestamp())
+            }
+        }
+        .map_err(|e| e.to_string())?;
         for row in rows {
             if tagged.len() >= total_cap {
                 return Ok(false);
@@ -287,6 +300,24 @@ impl TaskTriggerHandler {
             tagged.push((row, via_hash.to_string(), via_relation.map(str::to_string)));
         }
         Ok(tagged.len() < total_cap)
+    }
+}
+
+/// How one project's knowledge rows are read. `Pinned` is the light scope:
+/// the stored snapshot order, see `db::intelligence::light_snapshot`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum ProjectRead {
+    Recent { include_inactive: bool },
+    Pinned,
+}
+
+impl ProjectRead {
+    pub(crate) fn for_scope(scope: &str, include_inactive: bool) -> Self {
+        if scope == "light" {
+            Self::Pinned
+        } else {
+            Self::Recent { include_inactive }
+        }
     }
 }
 
@@ -316,6 +347,7 @@ pub(crate) fn inject_project_context(
     )],
     traversal: &serde_json::Value,
     dependents: &[crate::db::intelligence::IntelligenceProjectDependencyRecord],
+    replacements: &std::collections::HashMap<String, String>,
 ) {
     if let Some(ph) = project_hash {
         if let Some(obj) = out.as_object_mut() {
@@ -333,7 +365,7 @@ pub(crate) fn inject_project_context(
                     Some("contains") => serde_json::json!("inherited:contains"),
                     Some(other) => serde_json::json!(other),
                 };
-                serde_json::json!({
+                let mut row = serde_json::json!({
                     "id": n.id,
                     "kind": n.kind,
                     "title": n.title,
@@ -341,7 +373,9 @@ pub(crate) fn inject_project_context(
                     "project_hash": n.project_hash,
                     "via_project": via_project,
                     "via_relation": via_relation,
-                })
+                });
+                crate::daemon::handler_intel::mark_inactive(&mut row, n, replacements);
+                row
             })
             .collect();
         if let Some(obj) = out.as_object_mut() {

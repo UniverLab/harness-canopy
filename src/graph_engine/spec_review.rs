@@ -11,6 +11,8 @@ use tokio::sync::Notify;
 use crate::db::Database;
 use crate::domain::canopy_config::CanopyConfig;
 use crate::domain::graphs::{SpecReviewFinding, SpecReviewState};
+use crate::domain::specs::SpecSection;
+use crate::graph_engine::decision_rank::{self, section_text, Selection};
 
 pub const SPEC_REVIEW_PROMPT: &str = r#"You are an adversarial spec reviewer.
 
@@ -18,6 +20,7 @@ Review the spec below against its intent. Work in this order:
 (a) Check each functional requirement against the intent and name the first that contradicts or exceeds it. When the spec has no intent, the objective is the intent for this check.
 (b) Check that the spec decides everything and contains no "choose", "consider" or "if needed".
 (c) Check that no requirement asks the executor to measure, reproduce or report upstream.
+(d) Check the spec against the active project decisions listed below (if any) and reject any spec that contradicts one, citing its id and title in the finding text. A spec that explicitly proposes changing an earlier decision says so instead of contradicting it silently.
 
 Return exactly one JSON object and nothing else:
 {"verdict":"approved"|"rejected","findings":[{"severity":"high"|"medium"|"low","text":"..."}]}
@@ -68,7 +71,9 @@ pub fn start_worker(db: Arc<Database>, scheduled_prompt_notify: Arc<Notify>) {
     if STARTED.set(()).is_err() {
         return;
     }
-    tokio::spawn(async move {
+    // FR1: review bookkeeping is database work: run it on the database
+    // runtime, not on the threads that carry session output and input.
+    crate::daemon::db_runtime::handle().spawn(async move {
         let _ = db.requeue_in_review_specs();
         loop {
             if let Err(e) = run_pending_reviews(Arc::clone(&db)).await {
@@ -89,7 +94,12 @@ struct ReviewVerdict {
 pub(crate) async fn run_pending_reviews(db: Arc<Database>) -> Result<()> {
     loop {
         let cfg = current_config();
-        if cfg.spec_review.crew.trim().is_empty() && cfg.spec_review.platform.trim().is_empty() {
+        // The reviewer target resolves through `[internal_model]` with a
+        // legacy `[spec_review]` fallback; the gate stays on usability
+        // (a harness or a crew), exactly as before, so a globally
+        // disabled review still drains graphs that opt back in.
+        let resolved = cfg.resolve_internal_model("adversarial_reviewer");
+        if resolved.harness.trim().is_empty() && resolved.crew.trim().is_empty() {
             break;
         }
         let max_parallel = (cfg.spec_review.max_parallel as usize).max(1);
@@ -102,7 +112,7 @@ pub(crate) async fn run_pending_reviews(db: Arc<Database>) -> Result<()> {
             break;
         };
         let db2 = Arc::clone(&db);
-        tokio::spawn(async move {
+        crate::daemon::db_runtime::handle().spawn(async move {
             let _ = review_one(db2, spec).await;
             wake_spec_review_worker();
         });
@@ -126,9 +136,14 @@ pub(crate) async fn review_one(
     // specs and operator-approved specs are untouched.
     let _ = db.mark_spec_in_review_if_unreviewed(&spec.id)?;
     let cfg = current_config();
-    let prompt = build_prompt(&spec);
+    let selection = decision_rank::select(&db, &spec).unwrap_or_else(|e| {
+        tracing::warn!("spec '{}' review sent no decisions: {e:#}", spec.id);
+        Selection::default()
+    });
+    let prompt = build_prompt(&spec, &selection);
     let session_id = spec.created_by_session.clone();
-    let crew = cfg.spec_review.crew.trim().to_string();
+    let resolved = cfg.resolve_internal_model("adversarial_reviewer");
+    let crew = resolved.crew.trim().to_string();
     let mut last_err: Option<String> = None;
     let mut after: Option<usize> = None;
     for _ in 0..3 {
@@ -136,11 +151,11 @@ pub(crate) async fn review_one(
         let out = if let Some(runner) = runner {
             let (platform, model) = if crew.is_empty() {
                 (
-                    cfg.spec_review.platform.clone(),
-                    cfg.spec_review.model.clone(),
+                    resolved.harness.trim().to_string(),
+                    resolved.model.trim().to_string(),
                 )
             } else {
-                match db.resolve_crew_pair(&crew, after)? {
+                match db.resolve_crew_pair(&crew, after, &cfg.spec_review.crew_override)? {
                     Some((platform, model, index)) => {
                         after = Some(index);
                         (platform, model.unwrap_or_default())
@@ -156,7 +171,7 @@ pub(crate) async fn review_one(
         } else if crew.is_empty() {
             invoke_headless(&cfg, &prompt).await
         } else {
-            match db.resolve_crew_pair(&crew, after)? {
+            match db.resolve_crew_pair(&crew, after, &cfg.spec_review.crew_override)? {
                 Some((platform, model, index)) => {
                     after = Some(index);
                     invoke_with_pair(&cfg, &platform, model.as_deref(), &prompt).await
@@ -166,7 +181,7 @@ pub(crate) async fn review_one(
         };
         match out.and_then(|text| parse_verdict(&text)) {
             Ok(v) => {
-                apply_verdict(&db, &spec.id, &v)?;
+                apply_verdict(&db, &spec.id, &v, &selection)?;
                 crate::graph_engine::spec_review_drain::drain_if_ready(
                     &db,
                     session_id.as_deref(),
@@ -191,12 +206,23 @@ pub(crate) async fn review_one(
     Ok(())
 }
 
-fn build_prompt(spec: &crate::domain::graphs::GraphSpec) -> String {
+fn build_prompt(spec: &crate::domain::graphs::GraphSpec, selection: &Selection) -> String {
     let intent = spec.intent.as_deref().unwrap_or("none");
     let objective = spec.description.as_deref().unwrap_or("");
+    let requirements = section_text(objective, SpecSection::FunctionalRequirements);
+    let decisions = if selection.sent.is_empty() {
+        "none".to_string()
+    } else {
+        selection
+            .sent
+            .iter()
+            .map(|(node, excerpt)| format!("- [{}] {}: {}", node.id, node.title, excerpt))
+            .collect::<Vec<_>>()
+            .join("\n")
+    };
     format!(
-        "{SPEC_REVIEW_PROMPT}\n\nSpec name: {}\nIntent: {}\nObjective: {}\nRequirements: {}\n",
-        spec.name, intent, objective, objective
+        "{SPEC_REVIEW_PROMPT}\n\nSpec name: {}\nIntent: {}\nObjective: {}\nRequirements: {}\nActive project decisions:\n{}\n",
+        spec.name, intent, objective, requirements, decisions
     )
 }
 
@@ -218,7 +244,24 @@ fn parse_verdict(text: &str) -> Result<ReviewVerdict> {
     Ok(verdict)
 }
 
-fn apply_verdict(db: &Database, spec_id: &str, v: &ReviewVerdict) -> Result<()> {
+fn apply_verdict(
+    db: &Database,
+    spec_id: &str,
+    v: &ReviewVerdict,
+    selection: &Selection,
+) -> Result<()> {
+    // A finding may cite a decision the reviewer was not sent. The finding
+    // stays an ordinary finding and the verdict stands; only the id is logged.
+    let uncited = decision_rank::unsent_citations(
+        selection,
+        v.findings.iter().map(|finding| finding.text.as_str()),
+    );
+    if !uncited.is_empty() {
+        tracing::warn!(
+            "spec '{spec_id}' review cited decisions it was not sent: {}",
+            uncited.join(", ")
+        );
+    }
     let state = match v.verdict.as_str() {
         "approved" => SpecReviewState::Approved,
         "rejected" => SpecReviewState::Rejected,
@@ -259,11 +302,13 @@ pub(crate) fn enqueue_approved_spec(db: &Database, spec_id: &str, queue_id: &str
     Ok(true)
 }
 
-/// Seconds one spec review run may take. Clamped to at least 30 because the
-/// config cache parses `config.toml` without registry validation, so a
-/// hand-edited 0 must not mean "no timeout".
+/// Seconds one spec review run may take. Resolved through `[internal_model]`
+/// with the legacy `[spec_review]` fallback, then clamped to at least 30
+/// because a hand-edited 0 must not mean "no timeout".
 pub(crate) fn review_timeout_secs(cfg: &CanopyConfig) -> u64 {
-    cfg.spec_review.timeout_seconds.max(30)
+    cfg.resolve_internal_model("adversarial_reviewer")
+        .timeout
+        .max(30)
 }
 
 /// The error a timed-out review reports, naming the limit and the setting.
@@ -272,8 +317,9 @@ pub(crate) fn timeout_error(secs: u64) -> String {
 }
 
 async fn invoke_headless(cfg: &CanopyConfig, prompt: &str) -> Result<String> {
-    let platform = cfg.spec_review.platform.trim().to_string();
-    let model = cfg.spec_review.model.trim().to_string();
+    let resolved = cfg.resolve_internal_model("adversarial_reviewer");
+    let platform = resolved.harness.trim().to_string();
+    let model = resolved.model.trim().to_string();
     let model = (!model.is_empty()).then_some(model);
     invoke_with_pair(cfg, &platform, model.as_deref(), prompt).await
 }

@@ -38,9 +38,9 @@ use crate::remote::signaling::{offer_message, verify_offer, Refusal};
 use sha2::{Digest as _, Sha256};
 
 use crate::sessions::protocol::{
-    attach_frame, list_frame, resize_frame, shelf_delete_frame, shelf_get_frame, shelf_list_frame,
-    shelf_put_begin_frame, shelf_put_end_frame, shelf_put_part_frame, ERR_BUSY, ERR_FORBIDDEN,
-    ERR_NOT_FOUND,
+    attach_frame, list_frame, resize_frame, shelf_delete_frame, shelf_get_frame,
+    shelf_get_from_frame, shelf_list_frame, shelf_put_begin_frame, shelf_put_end_frame,
+    shelf_put_part_frame, ERR_BUSY, ERR_FORBIDDEN, ERR_NOT_FOUND,
 };
 use crate::sessions::ws::SessionsState;
 use crate::sessions::{HubEvent, HubSession, SessionHub, SessionKind, SpawnRequest};
@@ -452,6 +452,7 @@ async fn resized_reaches_attached_remote_peers_only() {
                 id: id.clone(),
                 cols: 132,
                 rows: 43,
+                remote: false,
             },
             &out_tx,
         );
@@ -466,6 +467,7 @@ async fn resized_reaches_attached_remote_peers_only() {
             id: hub.beta.id.clone(),
             cols: 132,
             rows: 43,
+            remote: false,
         },
         &out_tx,
     );
@@ -520,7 +522,7 @@ async fn owner_device_resize_applies_clamped_and_reaches_other_peers() {
     other.handle_event(event, &other_tx);
     assert_eq!(
         recv_frame(&mut other_rx).await,
-        json!({"t": "resized", "id": hub.alpha.id, "cols": 500, "rows": 5})
+        json!({"t": "resized", "id": hub.alpha.id, "cols": 500, "rows": 5, "remote": true})
     );
 
     tokio::time::sleep(Duration::from_millis(150)).await;
@@ -884,6 +886,53 @@ async fn scoped_grant_lists_only_its_shelf_files_and_hides_the_rest() {
     let file = recv_frame(&mut out_rx).await;
     assert_eq!(file["t"], "file", "{file}");
     bridge.abort();
+}
+
+/// A resume (`from_part`) runs the same grant checks as a full download: an
+/// ungranted file stays `not_found`, a terminal file stays `forbidden` for a
+/// full grant, and a granted out-of-range part falls back to part 0.
+#[tokio::test]
+async fn resume_from_part_keeps_the_grant_and_terminal_checks() {
+    let hub = grant_hub();
+    let alpha_file = shelve(&hub.state, "alpha.png", Some(&hub.alpha.id));
+    let beta_file = shelve(&hub.state, "beta.png", Some(&hub.beta.id));
+    let shell_file = shelve(&hub.state, "shell.png", Some(&hub.shell.id));
+
+    let grant = Grant::Sessions(HashSet::from(["alpha".to_string()]));
+    let (out_tx, mut out_rx) = crate::sessions::outbound::channel();
+    let mut scoped = RemoteBridge::with_grant(Arc::clone(&hub.state), grant, false);
+
+    // Outside the grant, a resume looks like the file does not exist.
+    scoped
+        .handle_text(&shelf_get_from_frame("s1", &beta_file, Some(0)), &out_tx)
+        .await;
+    let denied = recv_frame(&mut out_rx).await;
+    assert_eq!(denied["t"], "error");
+    assert_eq!(denied["code"], ERR_NOT_FOUND, "{denied}");
+
+    // The granted file resumes: one tiny part, so part 999 falls back to 0.
+    scoped
+        .handle_text(&shelf_get_from_frame("s2", &alpha_file, Some(999)), &out_tx)
+        .await;
+    let file = recv_frame(&mut out_rx).await;
+    assert_eq!(file["t"], "file", "{file}");
+    assert_eq!(
+        file["part"].as_u64(),
+        Some(0),
+        "an unknown part falls back to part 0"
+    );
+    assert_eq!(file["last"], true);
+    scoped.abort();
+
+    // A live terminal file keeps its `forbidden` even as a resume.
+    let (full_tx, mut full_rx) = crate::sessions::outbound::channel();
+    let mut full = RemoteBridge::with_grant(Arc::clone(&hub.state), Grant::All, false);
+    full.handle_text(&shelf_get_from_frame("s3", &shell_file, Some(0)), &full_tx)
+        .await;
+    let refused = recv_frame(&mut full_rx).await;
+    assert_eq!(refused["t"], "error");
+    assert_eq!(refused["code"], ERR_FORBIDDEN, "{refused}");
+    full.abort();
 }
 
 /// Host-shelf arrivals and removals never reach a session-scoped guest —

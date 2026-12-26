@@ -181,12 +181,13 @@ fn graphs_meta_digest(app: &App) -> u64 {
     for (id, meta) in sorted_entries(&app.graph_sidebar_meta) {
         let _ = writeln!(
             summary,
-            "{}|{}|{}|{}|{}|{}|{}|{}|{}",
+            "{}|{}|{}|{}|{}|{:?}|{}|{}|{}|{}",
             id,
             meta.last_activity.timestamp(),
             meta.blocked,
             meta.done,
             meta.total,
+            meta.node_states,
             meta.specs_done,
             meta.specs_total,
             meta.current_spec_code,

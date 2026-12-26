@@ -195,9 +195,10 @@ pub struct GraphRunParams {
     /// has no bound specs and no queue. The graph must still have a top-level
     /// graph. Mutually exclusive with `queue_id`.
     pub idea: Option<String>,
-    /// When true, run this graph in a sandbox (temporary worktree with
-    /// instruction file). The protocol is materialized in the worktree's
-    /// instruction file instead of being injected into the prompt.
+    /// Sandbox mode is removed: passing true fails the run with a
+    /// redirect to the harness global instruction file (see
+    /// `docs/global-harness-pil.md`). Kept so old callers fail loudly
+    /// instead of silently changing behaviour.
     pub sandbox: Option<bool>,
     /// When set, start the first spec this run executes at this graph node
     /// instead of at the graph's Start node: a node id, an unambiguous node-id
@@ -539,4 +540,53 @@ pub struct QueueSetGroupParams {
     /// member.
     #[serde(default)]
     pub group: Option<String>,
+}
+
+/// Model-invoked handoff ("relevo"): one structured record saved and
+/// delivered through the scheduled-delivery path in a single call.
+#[derive(Debug, Serialize, Deserialize, schemars::JsonSchema)]
+pub struct HandoffSaveParams {
+    /// The handoff goal: what the future session must achieve (max 500 chars).
+    pub goal: String,
+    /// Current state: session, graph, spec and run ids plus where work stands.
+    pub state: String,
+    /// Running work plus where it reports back.
+    pub running_work: String,
+    /// Address the future session reports back to.
+    pub report_back: String,
+    /// Rules the future session must follow.
+    pub rules: String,
+    /// The next steps, in order: one to five.
+    pub steps: Vec<String>,
+    /// ISO 8601 absolute time to deliver at. Mutually exclusive with `in_seconds`.
+    pub at: Option<String>,
+    /// Relative delay in whole seconds. Mutually exclusive with `at`.
+    pub in_seconds: Option<i64>,
+    /// Target interactive session id. Omit to deliver to the owning session.
+    pub target_session_id: Option<String>,
+    /// Target interactive session name. Omit to deliver to the owning session.
+    pub target_session_name: Option<String>,
+    /// When true, every interactive graph hook that names the calling session
+    /// by name is retargeted to the receiving session's name in the same call.
+    /// Omit or false to transfer nothing.
+    #[serde(default)]
+    pub transfer_graph_hooks: Option<bool>,
+}
+
+/// Filters for `handoff_list`. Both are optional and combine with AND.
+#[derive(Debug, Default, Serialize, Deserialize, schemars::JsonSchema)]
+pub struct HandoffListParams {
+    /// Only handoffs addressed to this receiver session id.
+    #[serde(default)]
+    pub receiver_session_id: Option<String>,
+    /// Only handoffs with this status: `pending` or `received`.
+    #[serde(default)]
+    pub status: Option<String>,
+}
+
+/// Addresses one handoff by id (`handoff_get`, `handoff_mark_received`).
+#[derive(Debug, Serialize, Deserialize, schemars::JsonSchema)]
+pub struct HandoffIdParams {
+    /// Handoff id, as returned by `handoff_save`.
+    pub id: String,
 }

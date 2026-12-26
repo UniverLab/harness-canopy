@@ -10,19 +10,17 @@
 //! run it" step: build the platform's real headless command, spawn it, and
 //! judge the *response*, never the exit code alone.
 //!
-//! ## What counts as "a usable response"
+//! ## What counts as "reachable"
 //!
-//! Non-empty stdout is the obvious rule and is too weak — `Error: Invalid
-//! API Key` is non-empty stdout that exits 0. Instead every probe asks the
-//! harness to echo a unique, per-probe token ([`probe_token`]) and the
-//! verdict is whether that exact token shows up anywhere in the captured
-//! stdout/stderr ([`probe_target`]). Containment rather than an exact match
-//! deliberately tolerates a harness that wraps or decorates its output
-//! (banners, ANSI, a leading "Assistant:" prefix) — the token is chosen
-//! random enough (`CANOPY-PROBE-<uuidv4>`) that a harness's own error text
-//! reflecting it back by coincidence is not a realistic failure mode, and an
-//! error message that doesn't echo the prompt (`Unsupported model ...`,
-//! `Invalid API Key`) correctly fails the check.
+//! Reachable means the model answered. Non-empty stdout is the obvious rule
+//! and is too weak — `Error: Invalid API Key` is non-empty stdout that exits
+//! 0, and a harness that echoes its prompt before failing on a usage limit
+//! prints text that looks like an answer. Instead every probe asks the model
+//! to join two halves ([`answer::ProbeAnswer`]) and the verdict is whether
+//! the joined text shows up anywhere in the captured stdout/stderr
+//! ([`probe_target`]). The prompt holds only the halves, so an echo of it
+//! never satisfies the check. A run without the joined text is not reachable,
+//! whatever its exit code, and reports the platform's own error line.
 
 use std::time::{Duration, Instant};
 
@@ -36,7 +34,13 @@ use crate::domain::cli_strategy::CliStrategy;
 #[cfg(test)]
 use crate::domain::graphs::{GraphDetails, GraphNodeKind};
 
+mod answer;
 mod targets;
+
+#[cfg(test)]
+mod answer_tests;
+
+use answer::ProbeAnswer;
 
 pub(crate) use targets::{
     graph_targets_with_crews, group_recent_usage, probe_targets, unknown_count, would_fail_count,
@@ -63,12 +67,13 @@ pub(crate) struct ProbeTarget {
 /// name vs. it simply never answered) — see [`ProbeReport::error`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum ProbeOutcome {
-    /// The harness echoed the probe token back — a real response came from
-    /// the model, not just a process that exited cleanly.
+    /// The model answered: the joined answer text came back on stdout or
+    /// stderr. A process that exited cleanly without it is not reachable.
     Reachable,
     /// The process ran to completion (any exit code) but the response never
-    /// contained the probe token — the defect class this module exists to
-    /// catch, including "exit 0 with an error and nothing else."
+    /// contained the joined answer — the defect class this module exists to
+    /// catch, including "exit 0 with an error and nothing else" and a prompt
+    /// echoed before a usage-limit error.
     Broken,
     /// The process ran to completion and its response carries the CLI's own
     /// argument-parser usage/error text — canopy called the platform wrong
@@ -118,7 +123,7 @@ pub(crate) enum ProbeOutcome {
     /// The harness accepted the request and answered, but its own response
     /// carries a "requested model not recognized, using a different one"
     /// warning (see [`detect_model_substitution`]) — the `gpt-5.6` case:
-    /// the probe token can still show up because the *substituted* model
+    /// the joined answer can still show up because the *substituted* model
     /// answered it, not the one that was actually requested. Reporting
     /// this `Reachable` would validate a pair a real node never actually
     /// runs.
@@ -183,20 +188,6 @@ impl ProbeReport {
     }
 }
 
-/// A fresh, hard-to-guess token this probe run asks the harness to echo
-/// back. Random per call so two concurrent probes (or a probe re-run) can
-/// never be confused by a stale token surviving in some cache/log the
-/// harness reads.
-fn probe_token() -> String {
-    format!("CANOPY-PROBE-{}", uuid::Uuid::new_v4().simple())
-}
-
-/// The prompt every probe sends: minimal in, minimal out (a few tokens each
-/// way) — this is a liveness check, not a capability benchmark.
-fn probe_prompt(token: &str) -> String {
-    format!("Reply with exactly this text and nothing else: {token}")
-}
-
 /// Marker substring of the harness's own "requested model not recognized,
 /// substituting a different one" warning — the 2026-08-13 incident's
 /// `Model metadata for 'gpt-5.6' not found. Defaulting to fallback
@@ -208,10 +199,10 @@ const MODEL_SUBSTITUTION_MARKER: &str = "defaulting to fallback metadata";
 
 /// Find the line (if any) in the captured response that shows the harness
 /// silently answered with a different model than the one requested. Checked
-/// against the *raw* stdout/stderr, independent of whether the probe token
+/// against the *raw* stdout/stderr, independent of whether the joined answer
 /// is present — the whole defect this catches is a response that both
-/// contains the token (a real, usable-looking answer) and this warning (the
-/// answer came from a model nobody asked for).
+/// contains the joined answer (a real, usable-looking answer) and this
+/// warning (the answer came from a model nobody asked for).
 fn detect_model_substitution(stdout: &str, stderr: &str) -> Option<String> {
     for text in [stderr, stdout] {
         if let Some(line) = text
@@ -261,7 +252,7 @@ fn detect_model_rejection(stdout: &str, stderr: &str) -> Option<String> {
 /// shell-quoted string — CB61. Quoted (via `shell_words::quote`, the same
 /// crate the registry side already uses to split `headless_mode`) because
 /// the probe prompt itself is a single argv element containing spaces
-/// ("Reply with exactly this text and nothing else: <token>") — an
+/// ("Join first= and second= ... first=<a> second=<b>") — an
 /// unquoted join would let a shell re-split it into several words and
 /// change what gets reproduced, defeating FR1's "paste it into a shell
 /// without reconstructing it." Reuses `redact_secrets` (the same
@@ -366,8 +357,8 @@ pub(crate) async fn probe_target(
         return report;
     }
 
-    let token = probe_token();
-    let prompt = probe_prompt(&token);
+    let answer = ProbeAnswer::new();
+    let prompt = answer.prompt();
 
     let (mut command, argv) =
         match build_probe_command(&strategy, &prompt, target.model.as_deref(), workdir) {
@@ -392,7 +383,7 @@ pub(crate) async fn probe_target(
     // Captured before `wait_with_output` takes ownership of `child`.
     let pid = child.id();
 
-    run_and_classify_probe(target, child, timeout, start, argv, pid, token).await
+    run_and_classify_probe(target, child, timeout, start, argv, pid, answer).await
 }
 
 /// Builds the platform's real headless command for the probe prompt and
@@ -578,7 +569,7 @@ async fn run_and_classify_probe(
     start: Instant,
     argv: String,
     pid: Option<u32>,
-    token: String,
+    answer: ProbeAnswer,
 ) -> ProbeReport {
     match tokio::time::timeout(timeout, child.wait_with_output()).await {
         Err(_elapsed) => probe_timeout_report(target, start, argv, pid),
@@ -589,7 +580,7 @@ async fn run_and_classify_probe(
             Some(argv),
             &error.to_string(),
         ),
-        Ok(Ok(output)) => classify_probe_output(target, &output, start, argv, &token),
+        Ok(Ok(output)) => classify_probe_output(target, &output, start, argv, &answer),
     }
 }
 
@@ -616,23 +607,22 @@ fn probe_timeout_report(
 }
 
 /// Judges a probe that actually answered, in the fixed order: substituted
-/// model, then rejected model, then the probe token, then the platform's
-/// own argument-parser text — each earlier verdict wins, because a
-/// substituted-model response can still contain the token (the fallback
-/// model answered it).
+/// model, then rejected model, then the joined answer, then the platform's
+/// own error text — each earlier verdict wins, because a substituted-model
+/// response can still contain the answer (the fallback model answered it).
 fn classify_probe_output(
     target: &ProbeTarget,
     output: &std::process::Output,
     start: Instant,
     argv: String,
-    token: &str,
+    answer: &ProbeAnswer,
 ) -> ProbeReport {
     let stdout = String::from_utf8_lossy(&output.stdout).trim().to_string();
     let stderr = String::from_utf8_lossy(&output.stderr).trim().to_string();
     let duration_ms = start.elapsed().as_millis();
 
-    // Checked before the token match: a substituted-model response
-    // can still contain the probe token (the fallback model
+    // Checked before the answer match: a substituted-model response
+    // can still contain the joined answer (the fallback model
     // answered it), which would otherwise be reported `Reachable`
     // for a model nobody actually validated — the 2026-08-13
     // `gpt-5.6` case.
@@ -659,7 +649,8 @@ fn classify_probe_output(
         }
     }
 
-    if stdout.contains(token) || stderr.contains(token) {
+    let joined = answer.joined();
+    if stdout.contains(&joined) || stderr.contains(&joined) {
         ProbeReport {
             platform: target.platform.clone(),
             model: target.model.clone(),
@@ -672,25 +663,19 @@ fn classify_probe_output(
         // CB61: the platform answered with its own argument-parser
         // usage/error text — canopy called it wrong, not a
         // credentials/network/quota failure on the platform's side.
-        // Checked before `raw_error` below moves stdout/stderr.
         let outcome = if detect_misconfigured_invocation(&stdout, &stderr).is_some() {
             ProbeOutcome::Misconfigured
         } else {
             ProbeOutcome::Broken
         };
-        // Prefer stderr (where an error is conventionally printed)
-        // but fall back to stdout — the mimocode incident printed
-        // its error to stdout with an empty stderr, exit code 0.
-        let raw_error = if !stderr.is_empty() {
-            stderr
-        } else if !stdout.is_empty() {
-            stdout
-        } else {
+        // The platform's own error line (never the prompt echo), else the
+        // exit status when nothing usable was printed.
+        let raw_error = answer::error_line(&stdout, &stderr, answer).unwrap_or_else(|| {
             format!(
-                "exited {} with no output and no probe token in the response",
+                "exited {} with no output and no joined answer in the response",
                 output.status.code().unwrap_or(-1)
             )
-        };
+        });
         ProbeReport {
             platform: target.platform.clone(),
             model: target.model.clone(),
@@ -738,6 +723,11 @@ mod tests {
             ..Default::default()
         }
     }
+
+    /// Shell expression that prints the joined answer found in the prompt
+    /// (`$1`): the `first=`/`second=` halves, concatenated. A fake CLI that
+    /// answers the probe the way a real model would.
+    const JOIN_ANSWER: &str = r#"$(printf '%s' "$1" | sed -n 's/.*first=\([A-Za-z0-9]*\) second=\([A-Za-z0-9]*\).*/\1\2/p')"#;
 
     fn write_script(dir: &tempfile::TempDir, name: &str, body: &str) -> std::path::PathBuf {
         let path = dir.path().join(name);
@@ -874,19 +864,17 @@ mod tests {
         );
     }
 
-    /// Real success shape: the harness echoes the probe token back on
-    /// stdout. Must be reported reachable regardless of decoration around
-    /// the token.
+    /// Real success shape: the harness prints the joined answer on stdout.
+    /// Must be reported reachable regardless of decoration around it.
     #[tokio::test]
     async fn probe_target_reports_reachable_for_healthy_response() {
         let dir = tempfile::tempdir().unwrap();
-        // Echoes argv[1] (the prompt, which embeds the token) back wrapped
-        // in some decoration, simulating a harness that doesn't print the
-        // token verbatim and alone.
+        // Extracts the two halves from argv[1] (the prompt) and prints their
+        // join, simulating a harness that decorates the answer.
         let script = write_script(
             &dir,
             "healthy-cli",
-            "echo \"Assistant: sure, here you go -> $1\"\n",
+            &format!("echo \"Assistant: sure, here you go -> {JOIN_ANSWER}\"\n"),
         );
         let config = config_with_cli("healthy", &script);
         let target = ProbeTarget {
@@ -903,11 +891,15 @@ mod tests {
     /// No-regression check for the healthy path with a *specific* model
     /// requested against a platform that actually has a model flag
     /// configured (unlike the `mistral` case below): a clean answer
-    /// containing the probe token must still be `Reachable`.
+    /// containing the joined answer must still be `Reachable`.
     #[tokio::test]
     async fn probe_target_reports_reachable_for_healthy_response_with_model() {
         let dir = tempfile::tempdir().unwrap();
-        let script = write_script(&dir, "healthy-model-cli", "echo \"ok: $1\"\n");
+        let script = write_script(
+            &dir,
+            "healthy-model-cli",
+            &format!("echo \"ok: {JOIN_ANSWER}\"\n"),
+        );
         let config = config_with_cli_and_model_flag("healthy-model", &script);
         let target = ProbeTarget {
             platform: "healthy-model".to_string(),
@@ -922,7 +914,7 @@ mod tests {
 
     /// The 2026-08-13 incident, reproduced as a fixture: the real 400 body
     /// Codex returned for `gpt-5.6` on a ChatGPT account. It never echoes
-    /// the probe token, so it must be reported `Broken` (not `Reachable`) —
+    /// the joined answer, so it must be reported `Broken` (not `Reachable`) —
     /// this was already true before this fix; this test pins it against
     /// regressions now that the substitution check runs in the same branch.
     #[tokio::test]
@@ -942,22 +934,24 @@ mod tests {
         assert!(report.error.unwrap().contains("not supported"));
     }
 
-    /// The gap the `detect_model_rejection` fix closes: the harness echoes the
-    /// prompt (which contains the probe token) inside its error output *and*
-    /// also carries a "model is not supported" rejection. A naive token check
-    /// would report `Reachable` because the token is present; rejection must
-    /// override token presence and report `Broken`.
+    /// The gap the `detect_model_rejection` fix closes: the harness answers
+    /// (the joined answer is present) *and* carries a "model is not
+    /// supported" rejection. A naive answer check would report `Reachable`
+    /// because the model answered; rejection must override the answer and
+    /// report `Broken`.
     #[tokio::test]
-    async fn probe_target_reports_broken_for_model_rejection_even_with_token_present() {
+    async fn probe_target_reports_broken_for_model_rejection_even_with_answer_present() {
         let dir = tempfile::tempdir().unwrap();
         let script = write_script(
             &dir,
-            "reject-with-token-cli",
-            "echo \"The 'gpt-5.6' model is not supported when using Codex with a ChatGPT account.\"\necho \"$1\"\n",
+            "reject-with-answer-cli",
+            &format!(
+                "echo \"The 'gpt-5.6' model is not supported when using Codex with a ChatGPT account.\"\necho \"{JOIN_ANSWER}\"\n"
+            ),
         );
-        let config = config_with_cli_and_model_flag("reject-with-token", &script);
+        let config = config_with_cli_and_model_flag("reject-with-answer", &script);
         let target = ProbeTarget {
-            platform: "reject-with-token".to_string(),
+            platform: "reject-with-answer".to_string(),
             model: Some("gpt-5.6".to_string()),
             effort: None,
         };
@@ -974,8 +968,8 @@ mod tests {
     /// The `invalid_request` + `model` branch of `detect_model_rejection`:
     /// a rejection whose wording ("Unknown model") none of the fixed
     /// markers match, but which the CLI still tags as an
-    /// `invalid_request_error`. Token is echoed too, so this also pins that
-    /// the rejection wins over token presence.
+    /// `invalid_request_error`. The joined answer is printed too, so this
+    /// also pins that the rejection wins over a real answer.
     #[tokio::test]
     async fn probe_target_reports_broken_for_invalid_request_model_rejection() {
         let dir = tempfile::tempdir().unwrap();
@@ -983,7 +977,7 @@ mod tests {
         let script = write_script(
             &dir,
             "invalid-request-cli",
-            &format!("echo '{body}'\necho \"$1\"\n"),
+            &format!("echo '{body}'\necho \"{JOIN_ANSWER}\"\n"),
         );
         let config = config_with_cli_and_model_flag("invalid-request", &script);
         let target = ProbeTarget {
@@ -1006,7 +1000,7 @@ mod tests {
         let script = write_script(
             &dir,
             "noisy-healthy-cli",
-            "echo 'note: pruned invalid cache entries for model gpt-5'\necho \"$1\"\n",
+            &format!("echo 'note: pruned invalid cache entries for model gpt-5'\necho \"{JOIN_ANSWER}\"\n"),
         );
         let config = config_with_cli_and_model_flag("noisy-healthy", &script);
         let target = ProbeTarget {
@@ -1020,7 +1014,7 @@ mod tests {
     }
 
     /// The other half of the 2026-08-13 incident: the harness answers with
-    /// the probe token present (so a naive check would call it healthy) but
+    /// the joined answer present (so a naive check would call it healthy) but
     /// its own output also carries the "requested model not recognized,
     /// substituting a different one" warning. Must be `Substituted`, never
     /// `Reachable` — the answer did not come from the model that was
@@ -1031,7 +1025,7 @@ mod tests {
         let script = write_script(
             &dir,
             "fallback-cli",
-            "echo \"warning: Model metadata for 'gpt-5.6' not found. Defaulting to fallback metadata\" 1>&2\necho \"$1\"\n",
+            &format!("echo \"warning: Model metadata for 'gpt-5.6' not found. Defaulting to fallback metadata\" 1>&2\necho \"{JOIN_ANSWER}\"\n"),
         );
         let config = config_with_cli_and_model_flag("fallback", &script);
         let target = ProbeTarget {
@@ -1049,7 +1043,7 @@ mod tests {
             .contains("fallback metadata"));
     }
 
-    /// A response with no substitution warning and no probe token at all
+    /// A response with no substitution warning and no joined answer at all
     /// must stay `Broken`, not `Substituted` — the substitution check must
     /// not fire on unrelated broken output.
     #[tokio::test]
@@ -1081,7 +1075,11 @@ mod tests {
         // If this script ran and its output were consulted, the probe would
         // wrongly look healthy — proving the `Unknown` verdict came from
         // the pre-spawn check, not from judging a response.
-        let script = write_script(&dir, "no-model-flag-cli", "echo \"$1\"\n");
+        let script = write_script(
+            &dir,
+            "no-model-flag-cli",
+            &format!("echo \"{JOIN_ANSWER}\"\n"),
+        );
         let config = config_with_cli("no-model-flag", &script);
         let target = ProbeTarget {
             platform: "no-model-flag".to_string(),
@@ -1101,7 +1099,11 @@ mod tests {
     #[tokio::test]
     async fn probe_target_without_model_ignores_missing_model_flag() {
         let dir = tempfile::tempdir().unwrap();
-        let script = write_script(&dir, "no-model-flag-default-cli", "echo \"$1\"\n");
+        let script = write_script(
+            &dir,
+            "no-model-flag-default-cli",
+            &format!("echo \"{JOIN_ANSWER}\"\n"),
+        );
         let config = config_with_cli("no-model-flag-default", &script);
         let target = ProbeTarget {
             platform: "no-model-flag-default".to_string(),
@@ -1120,7 +1122,11 @@ mod tests {
     #[tokio::test]
     async fn probe_target_reports_unknown_when_model_flag_is_blank() {
         let dir = tempfile::tempdir().unwrap();
-        let script = write_script(&dir, "blank-model-flag-cli", "echo \"$1\"\n");
+        let script = write_script(
+            &dir,
+            "blank-model-flag-cli",
+            &format!("echo \"{JOIN_ANSWER}\"\n"),
+        );
         let mut config = config_with_cli("blank-model-flag", &script);
         config.clis[0].model_flag = Some(String::new());
         let target = ProbeTarget {
@@ -1174,7 +1180,7 @@ mod tests {
         let script = write_script(
             &dir,
             "blackbox",
-            "if [ \"$1\" = \"--version\" ]; then echo \"blackbox: another window manager is already running on display ':0'\"; else echo \"$1\"; fi\n",
+            &format!("if [ \"$1\" = \"--version\" ]; then echo \"blackbox: another window manager is already running on display ':0'\"; else echo \"{JOIN_ANSWER}\"; fi\n"),
         );
         let mut config = config_with_cli("blackbox", &script);
         config.clis[0].identity_check = Some(IdentityCheck {
@@ -1204,8 +1210,9 @@ mod tests {
 
     /// CB44: once the identity check fails, the probe prompt is never built
     /// or spawned — the wrong program's output is evidence only, never
-    /// scraped for meaning. The fixture would echo the token back (looking
-    /// healthy) if the probe prompt ever ran; `WrongBinary` proves it didn't.
+    /// scraped for meaning. The fixture would print the joined answer
+    /// (looking healthy) if the probe prompt ever ran; `WrongBinary` proves
+    /// it didn't.
     #[tokio::test]
     async fn probe_target_does_not_run_probe_prompt_when_identity_fails() {
         use crate::domain::cli_config::IdentityCheck;
@@ -1213,7 +1220,7 @@ mod tests {
         let script = write_script(
             &dir,
             "blackbox",
-            "if [ \"$1\" = \"--version\" ]; then echo 'wrong program'; else echo \"$1\"; fi\n",
+            &format!("if [ \"$1\" = \"--version\" ]; then echo 'wrong program'; else echo \"{JOIN_ANSWER}\"; fi\n"),
         );
         let mut config = config_with_cli("blackbox-noprompt", &script);
         config.clis[0].identity_check = Some(IdentityCheck {
@@ -1231,15 +1238,15 @@ mod tests {
     }
 
     /// CB44: a binary that passes the identity check proceeds to the normal
-    /// probe prompt and is `Reachable` when it echoes the token.
+    /// probe prompt and is `Reachable` when it prints the joined answer.
     #[tokio::test]
-    async fn probe_target_reachable_when_identity_check_passes_then_token_echoed() {
+    async fn probe_target_reachable_when_identity_check_passes_then_answer_given() {
         use crate::domain::cli_config::IdentityCheck;
         let dir = tempfile::tempdir().unwrap();
         let script = write_script(
             &dir,
             "real-bb",
-            "if [ \"$1\" = \"--version\" ]; then echo 'Blackbox CLI v1.2.3'; else echo \"$1\"; fi\n",
+            &format!("if [ \"$1\" = \"--version\" ]; then echo 'Blackbox CLI v1.2.3'; else echo \"{JOIN_ANSWER}\"; fi\n"),
         );
         let mut config = config_with_cli("real-bb", &script);
         config.clis[0].identity_check = Some(IdentityCheck {
@@ -1288,7 +1295,7 @@ mod tests {
         let script = write_script(
             &dir,
             "blackbox",
-            "if [ \"$1\" = \"--version\" ]; then echo \"blackbox: another window manager is already running on display ':0'\"; else echo \"$1\"; fi\n",
+            &format!("if [ \"$1\" = \"--version\" ]; then echo \"blackbox: another window manager is already running on display ':0'\"; else echo \"{JOIN_ANSWER}\"; fi\n"),
         );
         let mut config = config_with_cli("blackbox", &script);
         config.clis[0].identity_args = Some(vec!["--version".to_string()]);
@@ -1318,15 +1325,15 @@ mod tests {
     }
 
     /// CB85: once the identity check fails, the probe prompt is never built
-    /// or spawned — the fixture would echo the token (looking healthy) if the
-    /// probe prompt ever ran; `spawn_failed` proves it didn't.
+    /// or spawned — the fixture would print the joined answer (looking
+    /// healthy) if the probe prompt ever ran; `spawn_failed` proves it didn't.
     #[tokio::test]
     async fn probe_target_does_not_run_probe_prompt_when_identity_args_fail() {
         let dir = tempfile::tempdir().unwrap();
         let script = write_script(
             &dir,
             "blackbox-noprompt",
-            "if [ \"$1\" = \"--version\" ]; then echo 'wrong program'; else echo \"$1\"; fi\n",
+            &format!("if [ \"$1\" = \"--version\" ]; then echo 'wrong program'; else echo \"{JOIN_ANSWER}\"; fi\n"),
         );
         let mut config = config_with_cli("blackbox-noprompt", &script);
         config.clis[0].identity_args = Some(vec!["--version".to_string()]);
@@ -1342,14 +1349,14 @@ mod tests {
     }
 
     /// CB85: a binary that passes the identity check proceeds to the normal
-    /// probe prompt and is `Reachable` when it echoes the token.
+    /// probe prompt and is `Reachable` when it prints the joined answer.
     #[tokio::test]
     async fn probe_target_reachable_when_identity_args_pattern_matches() {
         let dir = tempfile::tempdir().unwrap();
         let script = write_script(
             &dir,
             "real-bb",
-            "if [ \"$1\" = \"--version\" ]; then echo 'blackbox ai 1.2.3'; else echo \"$1\"; fi\n",
+            &format!("if [ \"$1\" = \"--version\" ]; then echo 'blackbox ai 1.2.3'; else echo \"{JOIN_ANSWER}\"; fi\n"),
         );
         let mut config = config_with_cli("real-bb", &script);
         config.clis[0].identity_args = Some(vec!["--version".to_string()]);
@@ -1410,12 +1417,11 @@ mod tests {
     }
 
     /// FR1: "a person can paste it into a shell without reconstructing it."
-    /// The probe prompt is one argv element containing spaces ("Reply with
-    /// exactly this text and nothing else: <token>") — a naive space-join
-    /// would let a shell re-split it into several words, changing what
-    /// gets reproduced. Assert the rendered argv round-trips through
-    /// `shell_words::split` back into the exact argv canopy ran, with the
-    /// prompt intact as a single word.
+    /// The probe prompt is one argv element containing spaces ("Join first=
+    /// and second= ...") — a naive space-join would let a shell re-split it
+    /// into several words, changing what gets reproduced. Assert the rendered
+    /// argv round-trips through `shell_words::split` back into the exact argv
+    /// canopy ran, with the prompt intact as a single word.
     #[tokio::test]
     async fn probe_target_argv_is_shell_pasteable_despite_multi_word_prompt() {
         let dir = tempfile::tempdir().unwrap();
@@ -1436,7 +1442,7 @@ mod tests {
         assert!(
             words
                 .iter()
-                .any(|w| w.starts_with("Reply with exactly this text and nothing else:")),
+                .any(|w| w.starts_with("Join first= and second= with nothing between them")),
             "prompt must survive as a single shell word, got: {words:?}"
         );
     }
@@ -1468,7 +1474,11 @@ mod tests {
     #[tokio::test]
     async fn probe_target_reachable_has_no_argv() {
         let dir = tempfile::tempdir().unwrap();
-        let script = write_script(&dir, "reachable-cli", "echo \"ok: $1\"\n");
+        let script = write_script(
+            &dir,
+            "reachable-cli",
+            &format!("echo \"ok: {JOIN_ANSWER}\"\n"),
+        );
         let config = config_with_cli("reachable-argv", &script);
         let target = ProbeTarget {
             platform: "reachable-argv".to_string(),

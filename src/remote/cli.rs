@@ -93,6 +93,11 @@ pub enum RemoteAction {
         #[arg(long)]
         close: Option<u16>,
     },
+    /// Remote MCP: scoped bearer tokens for `remote.univerlab.org`.
+    Mcp {
+        #[command(subcommand)]
+        action: super::mcp_token_cli::McpAction,
+    },
 }
 
 /// Handle one `canopy remote` subcommand.
@@ -111,6 +116,7 @@ pub async fn handle_remote_action(action: RemoteAction) -> Result<()> {
         RemoteAction::Invites { json } => handle_invites(json),
         RemoteAction::Uninvite { target } => handle_uninvite(&target),
         RemoteAction::Forward { port, list, close } => handle_forward(port, list, close),
+        RemoteAction::Mcp { action } => super::mcp_token_cli::handle_mcp_action(action),
     }
 }
 
@@ -565,8 +571,11 @@ fn format_unix(timestamp: i64) -> String {
         .unwrap_or_else(|| timestamp.to_string())
 }
 
-fn open_db(data_dir: &std::path::Path) -> Result<Database> {
-    Database::new_safe(&crate::domain::db_paths::database_path(data_dir), data_dir)
+pub(crate) fn open_db(data_dir: &std::path::Path) -> Result<Database> {
+    Database::new_safe(
+        &crate::domain::db_paths::live_database_path(data_dir),
+        data_dir,
+    )
 }
 
 fn open_devices(data_dir: &std::path::Path) -> Result<RemoteDevices> {

@@ -5,7 +5,7 @@ impl Database {
     pub fn list_running_graph_runs(&self, graph_id: &str) -> Result<Vec<GraphNodeRun>> {
         let conn = self
             .conn
-            .lock()
+            .lock_read()
             .map_err(|e| anyhow!("Lock poisoned: {}", e))?;
         let mut stmt = conn.prepare(
             "SELECT id, graph_id, spec_id, node_id, status, input, output, started_at, completed_at, iteration, pid, boot_id, session_id, executed_platform, executed_model
@@ -138,6 +138,12 @@ impl Database {
         }
 
         tx.commit()?;
+        // The orphan writes above file terminal verdicts through raw SQL,
+        // bypassing `update_graph_run_result`: wake any waiter parked on
+        // those rows, the same as the normal write path does.
+        if !reconciled.is_empty() {
+            self.notify_verdict_waiters();
+        }
         Ok(reconciled)
     }
 
@@ -354,6 +360,7 @@ impl Database {
         };
 
         let mut reset_count = 0;
+        let mut filed_verdict = false;
         let boot_id = crate::system::boot_id();
         let current_boot_id = boot_id.as_deref();
 
@@ -381,6 +388,7 @@ impl Database {
             for spec_id in &stranded_specs {
                 let interrupted =
                     Self::reconcile_stranded_spec(&tx, graph_id, spec_id, current_boot_id)?;
+                filed_verdict |= interrupted;
 
                 let new_status = if interrupted {
                     GraphSpecStatus::Interrupted
@@ -400,6 +408,12 @@ impl Database {
         }
 
         tx.commit()?;
+        // An interrupted stranded spec files its terminal verdict through
+        // raw SQL, bypassing `update_graph_run_result`: wake any waiter
+        // parked on that row, the same as the normal write path does.
+        if filed_verdict {
+            self.notify_verdict_waiters();
+        }
         Ok(reset_count)
     }
 
@@ -555,7 +569,7 @@ impl Database {
     ) -> Result<Option<String>> {
         let conn = self
             .conn
-            .lock()
+            .lock_read()
             .map_err(|e| anyhow!("Lock poisoned: {}", e))?;
         // SPECCODE: an engine-generated code (`FIX-7`) is accepted wherever a
         // spec id is. Exact match first (an id never looks like a code, so a
@@ -595,7 +609,7 @@ impl Database {
     pub fn resolve_graph_id_by_prefix(&self, prefix: &str) -> Result<Option<String>> {
         let conn = self
             .conn
-            .lock()
+            .lock_read()
             .map_err(|e| anyhow!("Lock poisoned: {}", e))?;
         Self::resolve_id_prefix("graphs", prefix, &conn)
     }
@@ -603,7 +617,7 @@ impl Database {
     pub fn resolve_graph_node_id_by_prefix(&self, prefix: &str) -> Result<Option<String>> {
         let conn = self
             .conn
-            .lock()
+            .lock_read()
             .map_err(|e| anyhow!("Lock poisoned: {}", e))?;
         Self::resolve_id_prefix("graph_nodes", prefix, &conn)
     }
@@ -611,7 +625,7 @@ impl Database {
     pub fn resolve_run_id_by_prefix(&self, prefix: &str) -> Result<Option<String>> {
         let conn = self
             .conn
-            .lock()
+            .lock_read()
             .map_err(|e| anyhow!("Lock poisoned: {}", e))?;
         Self::resolve_id_prefix("graph_runs", prefix, &conn)
     }
@@ -619,7 +633,7 @@ impl Database {
     pub fn resolve_edge_id_by_prefix(&self, prefix: &str) -> Result<Option<String>> {
         let conn = self
             .conn
-            .lock()
+            .lock_read()
             .map_err(|e| anyhow!("Lock poisoned: {}", e))?;
         Self::resolve_id_prefix("graph_edges", prefix, &conn)
     }
@@ -627,7 +641,7 @@ impl Database {
     pub fn resolve_ensemble_id_by_prefix(&self, prefix: &str) -> Result<Option<String>> {
         let conn = self
             .conn
-            .lock()
+            .lock_read()
             .map_err(|e| anyhow!("Lock poisoned: {}", e))?;
         Self::resolve_id_prefix("ensembles", prefix, &conn)
     }

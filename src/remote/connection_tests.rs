@@ -815,7 +815,9 @@ async fn a_paired_device_gets_the_session_hub_over_a_webrtc_data_channel() {
             "graph_control",
             "session_resume",
             "dir_list",
-            "push"
+            "push",
+            "push_kinds",
+            "notifications"
         ]),
         "the data channel advertises the shelf: {}",
         hello.raw
@@ -880,7 +882,9 @@ async fn assert_hello(peer: &mut Loopback, what: &str) {
             "graph_control",
             "session_resume",
             "dir_list",
-            "push"
+            "push",
+            "push_kinds",
+            "notifications"
         ]),
         "the data channel advertises the shelf: {}",
         hello.raw
@@ -1140,7 +1144,9 @@ async fn a_small_cap_peer_gets_frame_too_large_for_a_desktop_sized_list() {
 /// A 3 MiB host-shelf PNG fetched over the data channel reassembles to the
 /// same sha256, no frame exceeds the wire cap, and terminal output sent
 /// mid-transfer arrives between the file's first and last part instead of
-/// stalling behind it.
+/// stalling behind it. A burst past the hold cap resyncs the client with a
+/// snapshot instead of replaying the backlog: that counts as the output
+/// arriving too.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_remote_client_fetches_a_3mib_shelf_png_intact_while_output_interleaves() {
     let mut loopback = connected_loopback().await;
@@ -1180,6 +1186,7 @@ async fn a_remote_client_fetches_a_3mib_shelf_png_intact_while_output_interleave
     let mut reassembled = Vec::new();
     let mut parts = 0u32;
     let mut out_frames = 0usize;
+    let mut snapshots = 0usize;
     let mut output_sent = false;
     loop {
         let frame = loopback.recv("a file part or interleaved out").await;
@@ -1193,9 +1200,15 @@ async fn a_remote_client_fetches_a_3mib_shelf_png_intact_while_output_interleave
             out_frames += 1;
             continue;
         }
+        if frame.json["t"] == "snapshot" || frame.json["t"] == "snapshot_more" {
+            // The interleaved burst outgrew the hold cap, so the client
+            // resyncs from the visible screen instead of replaying it.
+            snapshots += 1;
+            continue;
+        }
         assert_eq!(
             frame.json["t"], "file",
-            "only file parts and out frames expected here: {}",
+            "only file parts, out frames and snapshots expected here: {}",
             frame.raw
         );
         assert_eq!(frame.json["req"], "g1");
@@ -1216,8 +1229,8 @@ async fn a_remote_client_fetches_a_3mib_shelf_png_intact_while_output_interleave
         }
     }
     assert!(
-        out_frames >= 1,
-        "terminal output must arrive between the first and last file part"
+        out_frames >= 1 || snapshots >= 1,
+        "terminal output must arrive between the first and last file part, as out frames or a resync snapshot"
     );
     assert_eq!(reassembled.len(), source.len());
     assert_eq!(

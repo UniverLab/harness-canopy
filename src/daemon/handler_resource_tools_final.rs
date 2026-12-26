@@ -60,7 +60,7 @@ pub(crate) static INTELLIGENCE_ADMIN: ToolSpec = ToolSpec {
         ActionSpec {
             name: "walk",
             required: &["node_id"],
-            optional: &["depth", "compact"],
+            optional: &["depth", "compact", "include_inactive"],
         },
         ActionSpec {
             name: "list_projects",
@@ -72,12 +72,32 @@ pub(crate) static INTELLIGENCE_ADMIN: ToolSpec = ToolSpec {
             required: &["from_project_hash", "to_project_hash"],
             optional: &["relation", "weight"],
         },
+        ActionSpec {
+            name: "archive",
+            required: &["node_id"],
+            optional: &[],
+        },
+        ActionSpec {
+            name: "supersede",
+            required: &["node_id", "replacement_id"],
+            optional: &[],
+        },
+        ActionSpec {
+            name: "restore",
+            required: &["node_id"],
+            optional: &[],
+        },
     ],
 };
 
 pub(crate) static PROJECT: ToolSpec = ToolSpec {
     name: "project",
     actions: &[
+        ActionSpec {
+            name: "list",
+            required: &[],
+            optional: &["include_stale"],
+        },
         ActionSpec {
             name: "register",
             required: &["path"],
@@ -94,9 +114,19 @@ pub(crate) static PROJECT: ToolSpec = ToolSpec {
             optional: &[],
         },
         ActionSpec {
+            name: "unregister",
+            required: &[],
+            optional: &["project_hash", "path"],
+        },
+        ActionSpec {
             name: "update",
             required: &["project_hash"],
             optional: &["description", "tags"],
+        },
+        ActionSpec {
+            name: "check_health",
+            required: &[],
+            optional: &[],
         },
     ],
 };
@@ -193,6 +223,9 @@ resource_action_object!(
         ("walk", IntelligenceGraphWalkParams),
         ("list_projects", IntelligenceListProjectsParams),
         ("link_projects", IntelligenceLinkProjectsParams),
+        ("archive", IntelligenceArchiveNodeParams),
+        ("supersede", IntelligenceSupersedeNodeParams),
+        ("restore", IntelligenceRestoreNodeParams),
     ]
 );
 
@@ -200,10 +233,13 @@ resource_action_object!(
     ProjectObject,
     PROJECT,
     [
+        ("list", ProjectListParams),
         ("register", ProjectRegisterParams),
         ("remap", ProjectRemapParams),
         ("search", ProjectSearchParams),
+        ("unregister", ProjectUnregisterParams),
         ("update", ProjectUpdateParams),
+        ("check_health", ProjectCheckHealthParams),
     ]
 );
 
@@ -270,9 +306,12 @@ impl TaskTriggerHandler {
         Actions (required params; optional params): \
         `delete_node` (required: node_id; optional: project_hash) — delete an intelligence node and every relation touching it, in one transaction (hard delete); errors if the node does not exist. \
         `delete_relation` (required: edge_id; optional: project_hash) — delete a single relation by ID, leaving both endpoint nodes intact; errors if it does not exist. \
-        `walk` (required: node_id; optional: depth, compact) — walk the project-context graph from a node up to depth; compact mode (default) omits bodies, and the root is returned in `root` only. \
+        `walk` (required: node_id; optional: depth, compact, include_inactive) — walk the project-context graph from a node up to depth; compact mode (default) omits bodies, and the root is returned in `root` only; archived and superseded neighbours are hidden unless include_inactive. \
         `list_projects` (required: none; optional: query, limit) — list all indexed projects for the project picker. \
-        `link_projects` (required: from_project_hash, to_project_hash; optional: relation, weight) — create a typed relationship between two indexed projects."
+        `link_projects` (required: from_project_hash, to_project_hash; optional: relation, weight) — create a typed relationship between two indexed projects. \
+        `archive` (required: node_id) — take a node out of default reads (lifecycle archived); nothing is deleted. \
+        `supersede` (required: node_id, replacement_id) — mark node_id replaced by replacement_id (same project, no cycle; lifecycle superseded, with a superseded_by edge); nothing is deleted. \
+        `restore` (required: node_id) — return an archived or superseded node to active."
     )]
     pub(crate) async fn intelligence_admin(
         &self,
@@ -310,18 +349,33 @@ impl TaskTriggerHandler {
                 self.intelligence_admin_link_projects_impl(action_params(&params, spec)?)
                     .await
             }
+            "archive" => {
+                self.intelligence_admin_archive_impl(action_params(&params, spec)?)
+                    .await
+            }
+            "supersede" => {
+                self.intelligence_admin_supersede_impl(action_params(&params, spec)?)
+                    .await
+            }
+            "restore" => {
+                self.intelligence_admin_restore_impl(action_params(&params, spec)?)
+                    .await
+            }
             _ => unreachable!("validated action"),
         }
     }
 
     #[tool(
         name = "project",
-        description = "Register, remap, search, and update project registry entries. Pass `action` plus the parameters listed for it. \
+        description = "Register, remap, search, unregister, update, list, and check project registry entries. Pass `action` plus the parameters listed for it. \
         Actions (required params; optional params): \
+        `list` (required: none; optional: include_stale) — list every registered project, ordered by name then hash. \
         `register` (required: path; optional: none) — explicitly register a project directory in the registry (no marker file required). \
         `remap` (required: project_hash, new_path; optional: dry_run, force) — remap a renamed or moved project to its new path, re-keying its sessions and history instead of losing them; dry_run previews without changing anything. \
         `search` (required: query; optional: none) — search projects by name/description. \
-        `update` (required: project_hash; optional: description, tags) — update project metadata."
+        `unregister` (required: project_hash or path (exactly one); optional: none) — remove a project from the registry. \
+        `update` (required: project_hash; optional: description, tags) — update project metadata. \
+        `check_health` (required: none; optional: none) — re-check every registered project against the disk; missing ones gain a remap candidate when exactly one is found."
     )]
     pub(crate) async fn project(
         &self,
@@ -332,6 +386,7 @@ impl TaskTriggerHandler {
         let action = PROJECT.validate(&params)?;
         let spec = PROJECT.action(action).expect("validated action");
         match action {
+            "list" => self.project_list_impl(action_params(&params, spec)?).await,
             "register" => {
                 self.project_register_impl(action_params(&params, spec)?)
                     .await
@@ -341,10 +396,15 @@ impl TaskTriggerHandler {
                 self.project_search_impl(action_params(&params, spec)?)
                     .await
             }
+            "unregister" => {
+                self.project_unregister_impl(action_params(&params, spec)?)
+                    .await
+            }
             "update" => {
                 self.project_update_impl(action_params(&params, spec)?)
                     .await
             }
+            "check_health" => self.project_check_health_impl().await,
             _ => unreachable!("validated action"),
         }
     }

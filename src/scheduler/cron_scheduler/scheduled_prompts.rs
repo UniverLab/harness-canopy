@@ -12,19 +12,28 @@ use std::time::Duration;
 use tokio::sync::Notify;
 use tokio_util::sync::CancellationToken;
 
+use super::delivery_header;
 use super::delivery_merge::{self, ResolvedPart};
-use super::held_sends::{hold_sleep, HeldTracker, MergeWindows};
-use crate::application::ports::AgentRepository;
+use super::held_sends::{
+    hold_sleep, HeldTracker, MergeWindows, HELD_NOTIFY_AFTER, HELD_QUESTION_NOTIFY_AFTER,
+};
 use crate::db::scheduled_prompts::{is_target_alive, ScheduledPrompt, ScheduledPromptProvenance};
 use crate::db::Database;
 use crate::domain::notification::{send_notification, NotificationLevel};
 use crate::sessions::compose_guard::Delivery;
+use crate::sessions::hub::{HARNESS_NOT_READY_REASON, STARTUP_QUESTION_REASON};
 use crate::sessions::{SessionHub, SessionKind, SessionStatus};
 
+mod first_prompts;
+mod notify;
 mod pre_escape;
+
+pub(crate) use notify::{hook_graph_name, notify_hook_delivery, trigger_agent_name};
 mod raw_sends;
 mod terminal;
 
+#[cfg(test)]
+pub(crate) use pre_escape::deliver_due_at;
 use pre_escape::PassEscape;
 pub use pre_escape::{deliver_due_scheduled_prompts_with_options, DeliveryOptions};
 
@@ -247,7 +256,7 @@ fn hold_group(hub: &SessionHub, group: &[&ScheduledPrompt], held: &mut HeldTrack
     }
 }
 
-/// One send plus the display names its origin line needs.
+/// One send plus the display names its origin and destination header needs.
 fn resolve_part<'a>(
     db: &Database,
     hub: &SessionHub,
@@ -263,6 +272,7 @@ fn resolve_part<'a>(
     let agent_name = provenance.and_then(|provenance| trigger_agent_name(db, provenance));
     ResolvedPart {
         send,
+        destination_name: delivery_header::session_display_name(hub, &send.target_session_id),
         graph_name,
         session_name,
         agent_name,
@@ -544,19 +554,22 @@ fn live_session_ids(hub: &SessionHub) -> Vec<String> {
         .collect()
 }
 
-/// Why a send is held: a waiting spawn prompt names the harness, which
-/// may still be drawing its screen or its startup question; anything else
+/// Why a send is held: a waiting spawn prompt names its startup question when
+/// one is on screen, otherwise the harness it still waits on; anything else
 /// is the user typing.
 fn hold_reason(ctx: &GroupCtx<'_>, send: &ScheduledPrompt) -> &'static str {
-    let waiting = ScheduledPromptProvenance::is_first_prompt(send)
-        && ctx
-            .hub
-            .get(&send.target_session_id)
-            .is_some_and(|session| !session.is_first_prompt_ready(ctx.now));
-    if waiting {
-        "harness not ready"
-    } else {
-        "user is typing"
+    if !ScheduledPromptProvenance::is_first_prompt(send) {
+        return "user is typing";
+    }
+    match ctx.hub.get(&send.target_session_id) {
+        Some(session) if !session.is_first_prompt_ready(ctx.now) => {
+            if session.has_startup_question() {
+                STARTUP_QUESTION_REASON
+            } else {
+                HARNESS_NOT_READY_REASON
+            }
+        }
+        _ => "user is typing",
     }
 }
 
@@ -567,6 +580,16 @@ fn deliver_live_scheduled_prompt(ctx: &GroupCtx<'_>, send: &ScheduledPrompt) -> 
     let db = ctx.db;
     let hub = ctx.hub;
     let max_hold_s = ctx.max_hold_s;
+    // Terminal targets always take the raw path, whatever the provenance
+    // flag says: the text is written followed by the submit key. A shell
+    // would run a stamped header as a command, so they are never stamped.
+    let raw_target = terminal::is_raw_target(hub, send);
+    // The text written to the session: header and body, or a raw send as typed.
+    let text = if raw_target {
+        send.prompt.clone()
+    } else {
+        delivery_header::delivered_text(&resolve_part(db, hub, send))
+    };
     let Some(session) = hub.get(&send.target_session_id) else {
         return Delivery::Delivered;
     };
@@ -576,9 +599,6 @@ fn deliver_live_scheduled_prompt(ctx: &GroupCtx<'_>, send: &ScheduledPrompt) -> 
     if ScheduledPromptProvenance::is_first_prompt(send) && !session.is_first_prompt_ready(ctx.now) {
         return Delivery::Held;
     }
-    // Terminal targets always take the raw path, whatever the provenance
-    // flag says: the text is written followed by the submit key.
-    let raw_target = terminal::is_raw_target(hub, send);
     // The cap only forces delivery while the session is actually composing:
     // an idle session takes the idle path below so its delivery is logged
     // as `line_cleared`, never `max_hold_passed`. A waiting spawn prompt
@@ -587,9 +607,9 @@ fn deliver_live_scheduled_prompt(ctx: &GroupCtx<'_>, send: &ScheduledPrompt) -> 
     if session.user_is_composing() && !ScheduledPromptProvenance::is_first_prompt(send) {
         if let Some(reason) = max_hold_exceeded(hub, &send.target_session_id, max_hold_s) {
             let result = if raw_target {
-                session.prompt_raw(&send.prompt)
+                session.prompt_raw(&text)
             } else {
-                session.prompt(&send.prompt)
+                session.prompt(&text)
             };
             match result {
                 Ok(()) => {
@@ -617,9 +637,9 @@ fn deliver_live_scheduled_prompt(ctx: &GroupCtx<'_>, send: &ScheduledPrompt) -> 
         &ctx.escape.pre_escaped(),
     );
     let result = if raw_target {
-        session.prompt_raw_if_idle_with_pre_escape(&send.prompt, pre_escape)
+        session.prompt_raw_if_idle_with_pre_escape(&text, pre_escape)
     } else {
-        session.prompt_if_idle_with_pre_escape(&send.prompt, pre_escape)
+        session.prompt_if_idle_with_pre_escape(&text, pre_escape)
     };
     match result {
         Ok(Delivery::Delivered) => {
@@ -645,7 +665,12 @@ fn deliver_live_scheduled_prompt(ctx: &GroupCtx<'_>, send: &ScheduledPrompt) -> 
 fn hold_send(hub: &SessionHub, send: &ScheduledPrompt, held: &mut HeldTracker, reason: &str) {
     log_send_held(send, held, reason);
     held.record_held(&send.id);
-    if held.held_overdue(&send.id) {
+    let after = if reason == STARTUP_QUESTION_REASON {
+        HELD_QUESTION_NOTIFY_AFTER
+    } else {
+        HELD_NOTIFY_AFTER
+    };
+    if held.held_overdue_after(&send.id, after) {
         let name = hub
             .get(&send.target_session_id)
             .map(|session| session.name())
@@ -656,57 +681,6 @@ fn hold_send(hub: &SessionHub, send: &ScheduledPrompt, held: &mut HeldTracker, r
             NotificationLevel::Info,
         );
     }
-}
-
-pub(crate) fn notify_hook_delivery(db: &Database, send: &ScheduledPrompt) -> bool {
-    let Some(provenance) = send.provenance.as_ref() else {
-        return false;
-    };
-    match provenance.kind.as_str() {
-        "hook" => {
-            let name = hook_graph_name(db, provenance);
-            send_notification(
-                "Hook message delivered",
-                &hook_delivery_body(provenance, name.as_deref()),
-                NotificationLevel::Info,
-            );
-            true
-        }
-        "agent_trigger" => {
-            let name = trigger_agent_name(db, provenance);
-            send_notification(
-                "Agent message delivered",
-                &agent_trigger_delivery_body(provenance, name.as_deref()),
-                NotificationLevel::Info,
-            );
-            true
-        }
-        _ => false,
-    }
-}
-
-/// Name of the graph behind a hook delivery; `None` once it is gone.
-pub(crate) fn hook_graph_name(
-    db: &Database,
-    provenance: &ScheduledPromptProvenance,
-) -> Option<String> {
-    db.get_graph(&provenance.graph_id)
-        .ok()
-        .flatten()
-        .map(|g| g.name)
-}
-
-/// Name of the agent behind an agent-trigger delivery; `None` once it is
-/// gone. An agent's name is its id, so the id is what the user sees.
-pub(crate) fn trigger_agent_name(
-    db: &Database,
-    provenance: &ScheduledPromptProvenance,
-) -> Option<String> {
-    provenance
-        .agent_id
-        .as_deref()
-        .and_then(|id| db.get_agent(id).ok().flatten())
-        .map(|a| a.id)
 }
 
 /// Keep the prompt of a send whose target is gone recoverable, and tell the

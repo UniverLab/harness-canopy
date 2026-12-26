@@ -1,18 +1,28 @@
-//! Tests for dotted return edges: one shared lane per target, side
-//! arrows on the first body row, and grouped edge labels.
+//! Tests for dotted return edges: per-edge gutter lanes, side arrows on
+//! their own body rows, departure-row labels, and the `↺` fallback.
 
 use super::tests::{blank_state, edge, line_strings, node};
 use super::*;
 
 fn render(state: &GraphLiveState, width: u16) -> GraphLinesResult<'static> {
+    render_focused(state, None, None, width)
+}
+
+fn render_focused(
+    state: &GraphLiveState,
+    highlighted: Option<&str>,
+    running: Option<&str>,
+    width: u16,
+) -> GraphLinesResult<'static> {
     diagram_lines(
         state,
-        None,
+        highlighted,
         false,
         width,
         &Theme::classic(),
         &DiagramAnim {
-            running_node_id: None,
+            hovered_key: None,
+            running_node_id: running,
             tick: None,
         },
     )
@@ -33,8 +43,9 @@ fn dotted_columns(rows: &[String]) -> Vec<usize> {
     cols
 }
 
-/// Label text may not be glued to another label: every occurrence must be
-/// separated from the surrounding diagram by a space or its side arrow.
+/// Label text may not be glued to another label or a box border: every
+/// occurrence must be separated from the surrounding diagram by a space
+/// or its side arrow, which a side label hugs directly by design.
 fn assert_label_isolated(rows: &[String], needle: &str) {
     for row in rows {
         let mut from = 0;
@@ -44,7 +55,7 @@ fn assert_label_isolated(rows: &[String], needle: &str) {
             let before = row[..start].chars().next_back();
             let after = row[end..].chars().next();
             assert!(
-                before.is_none_or(|c| c == ' '),
+                before.is_none_or(|c| c == ' ' || c == '▶' || c == '◀'),
                 "label {needle:?} is glued on the left: {row:?}"
             );
             assert!(
@@ -105,36 +116,33 @@ fn many_error_edges_and_one_fail_share_one_dotted_lane_and_grouped_label() {
     state.effective_edges = edges;
 
     // Wide panel: the 44-column box clamp leaves a real left gutter for
-    // the two return lanes.
-    let result = render(&state, 800);
+    // the return lane. Focusing `t` illuminates only its own return
+    // edges; the unfocused `u2 -> r` back edge stays hidden, and the
+    // two-column clearance rule picks `t`'s right wall (`◀`) because its
+    // rank neighbour `r` crowds the left side.
+    let result = render_focused(&state, Some("t"), None, 800);
     let rows = line_strings(&result);
 
-    // One dotted gutter lane per return target: `t` and `r` -> exactly
-    // two lane columns in the left margin (x < 100), left of the rank-0
-    // boxes which start near column 102.
+    // The `error`/`fail` edges run from earlier ranks into t, a later node,
+    // so they are forward edges (FR8): no dotted lane and no side arrow
+    // for the focused target, and the unfocused back edge stays hidden.
     let margin_lanes: Vec<usize> = dotted_columns(&rows)
         .into_iter()
         .filter(|&c| c < 100)
         .collect();
-    assert_eq!(
-        margin_lanes.len(),
-        2,
-        "expected exactly one dotted lane per return target: {rows:#?}"
+    assert!(
+        margin_lanes.is_empty(),
+        "forward error edges draw no dotted lane: {rows:#?}"
     );
+    assert_eq!(side_arrows(&rows), 0, "no side arrow: {rows:#?}");
 
-    // One shared side arrow per return target on its first body row.
-    assert_eq!(
-        side_arrows(&rows),
-        2,
-        "one side arrow per return target: {rows:#?}"
-    );
-
-    // Only the three forward pass edges of the p -> r -> u1 -> u2 chain
-    // keep the top-centre arrow; return edges never use `▼`.
+    // The three pass edges of the p -> r -> u1 -> u2 chain each keep the
+    // top-centre arrow, and the twelve forward edges into t share one `▼`
+    // above it; no return edge uses `▼`.
     assert_eq!(
         down_arrows(&rows),
-        3,
-        "return edges must not use ▼: {rows:#?}"
+        4,
+        "forward edges use ▼, returns never do: {rows:#?}"
     );
 
     // Grouped label: eleven error + one fail -> `error ×11 · fail`,
@@ -162,10 +170,10 @@ fn many_error_edges_and_one_fail_share_one_dotted_lane_and_grouped_label() {
 }
 
 #[test]
-fn fail_and_route_back_edges_merge_into_one_grouped_label() {
+fn fail_and_route_back_edges_label_their_own_edges() {
     // a -> b -> c -> d with c -> b (route `normal`) and d -> b (`fail`):
-    // both are DFS back edges into b, so both labels merge into
-    // `fail · normal` on b's single shared side row.
+    // both are DFS back edges into b. FR6: each return carries its own
+    // label on its departure row, so the labels are never merged.
     let mut state = blank_state();
     state.effective_nodes = vec![node("a", 0), node("b", 1), node("c", 2), node("d", 3)];
     state.effective_edges = vec![
@@ -180,32 +188,35 @@ fn fail_and_route_back_edges_merge_into_one_grouped_label() {
         ),
         edge("e5", "d", "b", GraphEdgeCondition::Fail),
     ];
-    let result = render(&state, 120);
+    let result = render_focused(&state, Some("b"), None, 120);
     let rows = line_strings(&result);
-    let merged: Vec<usize> = rows
-        .iter()
-        .enumerate()
-        .filter(|(_, r)| r.contains("fail · normal"))
-        .map(|(y, _)| y)
-        .collect();
-    assert_eq!(merged.len(), 1, "merged label drawn once: {rows:#?}");
-    // Both back edges share one lane and one side arrow.
-    assert_eq!(side_arrows(&rows), 1, "one shared side arrow: {rows:#?}");
-    // Neither condition may appear glued separately anywhere.
+    for label in ["fail", "normal"] {
+        let drawn = rows.iter().filter(|r| r.contains(label)).count();
+        assert_eq!(drawn, 1, "`{label}` drawn once on its own edge: {rows:#?}");
+    }
+    assert!(
+        !rows.iter().any(|r| r.contains("fail · normal")),
+        "return labels are not merged: {rows:#?}"
+    );
+    // Each back edge enters b on its own body row: one side arrow apiece.
+    assert_eq!(
+        side_arrows(&rows),
+        2,
+        "one side arrow per return: {rows:#?}"
+    );
     assert!(
         !rows
             .iter()
             .any(|r| r.contains("failnormal") || r.contains("normalfail")),
-        "labels must be joined by ` · `, not glued: {rows:#?}"
+        "labels must not be glued: {rows:#?}"
     );
 }
 
 #[test]
-fn forward_long_edge_stays_solid_where_return_run_overlaps() {
-    // a -> b (`fail`, return) and a -> c (`pass`, long forward skipping
-    // rank 1) leave the same rank-0 gap row: the return run is drawn first
-    // and the forward run overlaps it collinearly. The shared cells must
-    // stay solid `─`, never turn into the dotted `┄`.
+fn forward_long_edge_stays_solid_on_the_shared_departure_row() {
+    // a -> b (`fail`, forward because b is later) and a -> c (`pass`, long
+    // forward skipping rank 1) leave the same rank-0 gap row: the solid
+    // runs must stay solid `─`, never turn into the dotted `┄`.
     let mut state = blank_state();
     state.effective_nodes = vec![node("a", 0), node("b", 1), node("c", 2)];
     state.effective_edges = vec![
@@ -213,7 +224,7 @@ fn forward_long_edge_stays_solid_where_return_run_overlaps() {
         edge("e2", "b", "c", GraphEdgeCondition::Pass),
         edge("e3", "a", "c", GraphEdgeCondition::Pass),
     ];
-    let rows = line_strings(&render(&state, 120));
+    let rows = line_strings(&render_focused(&state, Some("b"), None, 120));
     // Rank 0 is a single 3-line box, so row 3 is its shared departure row.
     let departure = &rows[3];
     assert!(
@@ -239,6 +250,174 @@ fn forward_only_graph_renders_byte_identical_to_before() {
     let rows = line_strings(&render(&state, 80));
     let rendered = rows.join("\n");
     assert_eq!(rendered, EXPECTED_FORWARD_ONLY);
+}
+
+#[test]
+fn resting_diagram_hides_all_return_gutters_but_keeps_forward_rails() {
+    // a -> b -> c -> d with c -> b and d -> b (`fail`): both are return
+    // edges, so at rest no dotted lanes, side arrows, or floating fail
+    // labels may appear — while forward `▼` rails and the in-node `↺`
+    // summaries stay intact.
+    let mut state = blank_state();
+    state.effective_nodes = vec![node("a", 0), node("b", 1), node("c", 2), node("d", 3)];
+    state.effective_edges = vec![
+        edge("e1", "a", "b", GraphEdgeCondition::Pass),
+        edge("e2", "b", "c", GraphEdgeCondition::Pass),
+        edge("e3", "c", "d", GraphEdgeCondition::Pass),
+        edge("e4", "c", "b", GraphEdgeCondition::Fail),
+        edge("e5", "d", "b", GraphEdgeCondition::Fail),
+    ];
+    let rows = line_strings(&render(&state, 120));
+    assert!(
+        !rows.iter().any(|r| r.contains('┆') || r.contains('┄')),
+        "resting diagram must draw no dotted return lanes: {rows:#?}"
+    );
+    assert_eq!(
+        side_arrows(&rows),
+        0,
+        "resting diagram must draw no side arrows: {rows:#?}"
+    );
+    assert!(
+        !rows.iter().any(|r| r.contains("fail")),
+        "resting diagram must draw no floating fail labels: {rows:#?}"
+    );
+    assert_eq!(
+        down_arrows(&rows),
+        3,
+        "forward ▼ rails must stay intact: {rows:#?}"
+    );
+    for summary in ["↺ c", "↺ d"] {
+        assert!(
+            rows.iter().any(|r| r.contains(summary)),
+            "in-node {summary:?} summary must stay intact: {rows:#?}"
+        );
+    }
+}
+
+#[test]
+fn focused_node_illuminates_only_its_return_edge_with_clearance() {
+    // a -> b -> c -> d with d -> b (`fail`): focusing `b` draws only
+    // that dotted return in bright accent, while the forward `▼` rails
+    // keep their dim style and no box border crowds the side arrow.
+    let mut state = blank_state();
+    state.effective_nodes = vec![node("a", 0), node("b", 1), node("c", 2), node("d", 3)];
+    state.effective_edges = vec![
+        edge("e1", "a", "b", GraphEdgeCondition::Pass),
+        edge("e2", "b", "c", GraphEdgeCondition::Pass),
+        edge("e3", "c", "d", GraphEdgeCondition::Pass),
+        edge("e4", "d", "b", GraphEdgeCondition::Fail),
+    ];
+    let theme = Theme::classic();
+    let result = render_focused(&state, Some("b"), None, 120);
+    let rows = line_strings(&result);
+    assert_eq!(
+        side_arrows(&rows),
+        1,
+        "only the focused node's return edge may side-enter: {rows:#?}"
+    );
+    let expected = super::compose::bright_accent(theme.status_running);
+    for line in &result.lines {
+        for span in &line.spans {
+            if span.style.fg == Some(expected) {
+                // Dotted straight runs, side arrows, and junctions render
+                // as connector glyphs; the last-rank stub's wall-touch
+                // endpoint is a dotted cell that renders blank.
+                assert!(
+                    span.content
+                        .chars()
+                        .all(|c| c == ' ' || "┆┄▶◀│─┌┐└┘├┤┬┴┼".contains(c)),
+                    "bright accent must mark only return connector cells: {span:?}"
+                );
+            }
+        }
+    }
+    assert!(
+        result
+            .lines
+            .iter()
+            .flat_map(|l| &l.spans)
+            .any(|s| (s.content.contains('▶') || s.content.contains('◀'))
+                && s.style.fg == Some(expected)),
+        "focused side arrow must use bright accent: {rows:#?}"
+    );
+    assert!(
+        !result
+            .lines
+            .iter()
+            .flat_map(|l| &l.spans)
+            .any(|s| s.content.contains('▼') && s.style.fg == Some(expected)),
+        "forward ▼ rails must not use the focused-return accent: {rows:#?}"
+    );
+    // At least two columns of horizontal clearance outside the side
+    // arrow hold no adjacent node border (labels may hug the arrow).
+    let arrow_row = rows
+        .iter()
+        .find(|r| r.contains('▶') || r.contains('◀'))
+        .expect("side arrow row must exist");
+    let cells: Vec<char> = arrow_row.chars().collect();
+    let (pos, outboard) = match cells.iter().position(|&c| c == '▶') {
+        Some(i) => (i, vec![i.saturating_sub(2), i.saturating_sub(1)]),
+        None => {
+            let i = cells.iter().position(|&c| c == '◀').unwrap();
+            (i, vec![i + 1, i + 2])
+        }
+    };
+    assert!(pos > 0, "arrow must not sit at the canvas edge");
+    for col in outboard {
+        let ch = cells[col];
+        assert!(
+            !"│┌┐└┘├┤┬┴┼─".contains(ch),
+            "clearance column {col} must hold no node border, found {ch:?}: {arrow_row:?}"
+        );
+    }
+}
+
+#[test]
+fn active_return_stays_visible_when_another_node_is_focused() {
+    // a -> b -> c -> d with c -> b (`fail`). Highlighting unrelated `d`
+    // hides the return — unless `c -> b` is actively firing, either as
+    // the running node or as the failed current node of a running graph.
+    let mut state = blank_state();
+    state.effective_nodes = vec![node("a", 0), node("b", 1), node("c", 2), node("d", 3)];
+    state.effective_edges = vec![
+        edge("e1", "a", "b", GraphEdgeCondition::Pass),
+        edge("e2", "b", "c", GraphEdgeCondition::Pass),
+        edge("e3", "c", "d", GraphEdgeCondition::Pass),
+        edge("e4", "c", "b", GraphEdgeCondition::Fail),
+    ];
+    let hidden = line_strings(&render_focused(&state, Some("d"), None, 120));
+    assert_eq!(
+        side_arrows(&hidden),
+        0,
+        "unfocused, non-firing return must stay hidden: {hidden:#?}"
+    );
+    let firing = line_strings(&render_focused(&state, Some("d"), Some("c"), 120));
+    assert_eq!(
+        side_arrows(&firing),
+        1,
+        "running return must stay visible under another focus: {firing:#?}"
+    );
+    assert!(
+        firing.iter().any(|r| r.contains("fail")),
+        "firing return label must stay visible: {firing:#?}"
+    );
+
+    let mut failed = blank_state();
+    failed.effective_nodes = vec![node("a", 0), node("b", 1), node("c", 2), node("d", 3)];
+    failed.effective_edges = vec![
+        edge("e1", "a", "b", GraphEdgeCondition::Pass),
+        edge("e2", "b", "c", GraphEdgeCondition::Pass),
+        edge("e3", "c", "d", GraphEdgeCondition::Pass),
+        edge("e4", "c", "b", GraphEdgeCondition::Fail),
+    ];
+    failed.current_node_id = Some("c".to_string());
+    failed.current_node_status = Some(GraphRunStatus::Fail);
+    let failed_rows = line_strings(&render_focused(&failed, Some("d"), None, 120));
+    assert_eq!(
+        side_arrows(&failed_rows),
+        1,
+        "failed current return must stay visible under another focus: {failed_rows:#?}"
+    );
 }
 
 /// Golden output captured from the pre-change renderer: a forward-only

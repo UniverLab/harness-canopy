@@ -76,7 +76,7 @@ pub(crate) enum GraphAction {
         json: bool,
         /// Only show graphs whose status is `running`. Goes through the
         /// daemon instead of the database, so scripts can ask whether a
-        /// graph is running without opening `background_agents.db`.
+        /// graph is running without opening `canopy.db`.
         #[arg(long)]
         running: bool,
     },

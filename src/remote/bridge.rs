@@ -15,6 +15,12 @@
 //!   `forbidden` naming the frame, and `kill` outside the grant stays
 //!   `not_found`.
 //!
+//!   `quick_prompts` lists the quick prompts' names and descriptions for
+//!   any peer (bodies never leave the host). `quick_prompt{id,name}`
+//!   delivers the named prompt inside the peer's grant, answering `composing`
+//!   while the session holds unsent input. A bare `quick_prompt{text}` stays
+//!   refused here.
+//!
 //! Terminal sessions are first-class here, as on the local socket: they
 //! list, attach, and (for the owner) spawn without `cli` they open the
 //! default shell. Only their shelf files stay hidden (see
@@ -38,21 +44,21 @@ use crate::remote::metrics::{
     MetricsWatch,
 };
 use crate::remote::trust::{Grant, GrantScope};
-use crate::sessions::catalog::{handle_catalog, handle_compose, handle_prompt_draft};
+use crate::sessions::catalog::{handle_catalog_for, handle_compose, handle_prompt_draft};
 use crate::sessions::dir_list::handle_dir_list;
 use crate::sessions::graphs::{
     handle_graph_control, handle_graph_unwatch, handle_graph_watch, handle_graphs,
 };
 use crate::sessions::protocol::{
-    error_frame, exited_frame, ok_frame, parse_client_frame, resized_frame, session_added_frame,
+    error_frame, exited_frame, parse_client_frame, resized_frame, session_added_frame,
     session_removed_frame, session_renamed_frame, sessions_frame, shelf_added_frame,
     shelf_missing_frame, shelf_removed_frame, toast_frame, ClientFrame, SessionItem, SpawnExt,
     ERR_BAD_REQUEST, ERR_DELIVERY_FAILED, ERR_FORBIDDEN, ERR_INTERNAL, ERR_NOT_FOUND,
 };
 use crate::sessions::protocol_resume::{handle_resumable_list, handle_session_resume};
 use crate::sessions::ws::no_such_session;
-use crate::sessions::ws::{handle_shelf_delete, OutTx, SessionsState};
-use crate::sessions::{HubEvent, HubSession, SessionHub, SessionKind, SessionStatus, SpawnRequest};
+use crate::sessions::ws::{handle_shelf_delete, quick_prompts_frame, OutTx, SessionsState};
+use crate::sessions::{HubEvent, SessionKind, SessionStatus, SpawnRequest};
 
 /// Hard limit for one outbound JSON frame on a data channel.
 pub const MAX_FRAME_BYTES: usize = 16 * 1024;
@@ -105,6 +111,8 @@ pub struct RemoteBridge {
     /// `http_req` bodies still collecting (`last: false` seen so far).
     pub(crate) tunnel_pending:
         std::collections::HashMap<String, crate::sessions::protocol::HttpReqArgs>,
+    /// The device's dictation transcription, if one is collecting or running.
+    pub(crate) transcription: Option<transcribe::Transcription>,
 }
 
 /// The hub request a remote `spawn` frame describes. The kind is parsed
@@ -209,6 +217,7 @@ impl RemoteBridge {
             tunnel: crate::remote::tunnel::TunnelTable::new(),
             tunnel_tasks: std::collections::HashMap::new(),
             tunnel_pending: std::collections::HashMap::new(),
+            transcription: None,
         }
     }
 
@@ -240,6 +249,11 @@ impl RemoteBridge {
                 }
                 handle_prompt_draft(&self.state, out, req, &id, draft);
             }
+            ClientFrame::QuickPrompt { req, .. } => quick_prompt::refuse_quick_prompt(out, &req),
+            ClientFrame::QuickPrompts { req } => send(out, quick_prompts_frame(&req)),
+            ClientFrame::QuickPromptNamed { req, id, name } => {
+                self.handle_quick_prompt_named(req, &id, &name, out);
+            }
             frame @ (ClientFrame::PromptSchedule { .. }
             | ClientFrame::ScheduledList { .. }
             | ClientFrame::ScheduledCancel { .. }) => self.handle_schedule(frame, out),
@@ -262,27 +276,23 @@ impl RemoteBridge {
                 let request = spawn_request(cli, model, workdir, name, prompt, *ext);
                 self.handle_spawn(req, &kind, request, out);
             }
-            ClientFrame::Kill { req, id } => {
-                // The grant check runs first, so a session outside the grant
-                // still answers `not_found` and never confirms it exists.
-                if !self.scope.granted(&self.state.hub, Some(&req), &id, out) {
-                    return;
-                }
-                if !self.scope.is_owner() {
-                    owner_denied(out, Some(&req), "kill");
-                    return;
-                }
-                deliver_kill(self.state.hub.clone(), req, id, out.clone());
-            }
+            ClientFrame::Kill { req, id } => self.handle_kill(req, &id, out),
             frame @ (ClientFrame::PushKey { .. }
             | ClientFrame::PushSubscribe { .. }
-            | ClientFrame::PushUnsubscribe { .. }) => self.handle_push_frame(frame, out),
+            | ClientFrame::PushUnsubscribe { .. }
+            | ClientFrame::PushPrefs { .. }
+            | ClientFrame::PushPrefsSet { .. }) => self.handle_push_frame(frame, out),
+            frame @ (ClientFrame::NotificationsList { .. }
+            | ClientFrame::NotificationsRead { .. }) => self.handle_notification_frame(&frame, out),
             frame @ (ClientFrame::TunnelPorts { .. }
             | ClientFrame::TunnelOpen { .. }
             | ClientFrame::TunnelClose { .. }
             | ClientFrame::HttpReq(..)
             | ClientFrame::HttpCancel { .. }) => {
                 self.handle_tunnel_text(frame, out).await;
+            }
+            frame @ (ClientFrame::Transcribe { .. } | ClientFrame::TranscribeCancel { .. }) => {
+                self.handle_dictation(frame, out);
             }
             frame @ ClientFrame::ShelfPutBegin { .. } => self.handle_shelf_put_begin(frame, out),
             frame @ ClientFrame::ShelfPutPart { .. } => self.handle_shelf_put_part(frame, out),
@@ -308,6 +318,19 @@ impl RemoteBridge {
         }
     }
 
+    /// Kill a session: the grant check runs first, so a session outside the
+    /// grant still answers `not_found` and never confirms it exists.
+    fn handle_kill(&self, req: String, id: &str, out: &OutTx) {
+        if !self.scope.granted(&self.state.hub, Some(&req), id, out) {
+            return;
+        }
+        if !self.scope.is_owner() {
+            owner_denied(out, Some(&req), "kill");
+            return;
+        }
+        kill::deliver_kill(self.state.hub.clone(), req, id.to_string(), out.clone());
+    }
+
     /// Answer one read frame: shelf, catalog, graphs and host metrics, plus
     /// the owner-only `graph_control` that pauses or continues a graph.
     /// The session-mutating arms stay in [`Self::handle_text`], which only
@@ -315,21 +338,14 @@ impl RemoteBridge {
     /// new frame fails to compile until both sides name it.
     async fn handle_read_frame(&mut self, frame: ClientFrame, out: &OutTx) {
         match frame {
-            ClientFrame::ShelfList { req, id } => {
-                self.handle_shelf_list(req, id, out);
-            }
-            ClientFrame::ShelfGet { req, file_id } => {
-                self.handle_shelf_get(req, file_id, out);
-            }
+            ClientFrame::ShelfList { req, id } => self.handle_shelf_list(req, id, out),
+            ClientFrame::ShelfGet {
+                req,
+                file_id,
+                from_part,
+            } => self.handle_shelf_get(req, file_id, from_part, out),
             ClientFrame::ShelfDelete { req, file_id } => {
-                if self
-                    .scope
-                    .hidden_shelf_file(&self.state.hub, &self.state.shelf, &file_id)
-                {
-                    let _ = out.send(shelf_missing_frame(&req, &file_id));
-                } else {
-                    handle_shelf_delete(&self.state, out, req, file_id);
-                }
+                self.handle_shelf_delete_frame(req, file_id, out);
             }
             ClientFrame::Compose { req, draft } => {
                 if self.owner_allowed(out, &req, "compose") {
@@ -338,7 +354,7 @@ impl RemoteBridge {
             }
             ClientFrame::Catalog { req } => {
                 if self.owner_allowed(out, &req, "catalog") {
-                    handle_catalog(&self.state, out, req);
+                    handle_catalog_for(&self.state, out, req, self.scope.is_owner());
                 }
             }
             ClientFrame::Graphs { req } => {
@@ -384,6 +400,9 @@ impl RemoteBridge {
             | ClientFrame::Detach { .. }
             | ClientFrame::Input { .. }
             | ClientFrame::Prompt { .. }
+            | ClientFrame::QuickPrompt { .. }
+            | ClientFrame::QuickPrompts { .. }
+            | ClientFrame::QuickPromptNamed { .. }
             | ClientFrame::PromptDraft { .. }
             | ClientFrame::PromptSchedule { .. }
             | ClientFrame::ScheduledList { .. }
@@ -395,10 +414,16 @@ impl RemoteBridge {
             | ClientFrame::PushKey { .. }
             | ClientFrame::PushSubscribe { .. }
             | ClientFrame::PushUnsubscribe { .. }
+            | ClientFrame::PushPrefs { .. }
+            | ClientFrame::PushPrefsSet { .. }
+            | ClientFrame::NotificationsList { .. }
+            | ClientFrame::NotificationsRead { .. }
             | ClientFrame::ShelfPutBegin { .. }
             | ClientFrame::ShelfPutPart { .. }
             | ClientFrame::ShelfPutEnd { .. }
             | ClientFrame::ShelfPutAbort { .. }
+            | ClientFrame::Transcribe { .. }
+            | ClientFrame::TranscribeCancel { .. }
             | ClientFrame::TunnelPorts { .. }
             | ClientFrame::TunnelOpen { .. }
             | ClientFrame::TunnelClose { .. }
@@ -441,6 +466,19 @@ impl RemoteBridge {
                 }
             }
             _ => {}
+        }
+    }
+
+    /// Delete a shelf file unless the grant hides it, which answers as if it
+    /// were missing.
+    fn handle_shelf_delete_frame(&self, req: String, file_id: String, out: &OutTx) {
+        if self
+            .scope
+            .hidden_shelf_file(&self.state.hub, &self.state.shelf, &file_id)
+        {
+            let _ = out.send(shelf_missing_frame(&req, &file_id));
+        } else {
+            handle_shelf_delete(&self.state, out, req, file_id);
         }
     }
 
@@ -505,10 +543,15 @@ impl RemoteBridge {
                     send(out, exited_frame(&id, code));
                 }
             }
-            HubEvent::Resized { id, cols, rows } => {
+            HubEvent::Resized {
+                id,
+                cols,
+                rows,
+                remote,
+            } => {
                 // Attach is grant-checked, so an attached session is granted.
                 if self.attached.contains_key(&id) {
-                    send(out, resized_frame(&id, cols, rows));
+                    send(out, resized_frame(&id, cols, rows, remote));
                 }
             }
             // Releases stay host-local: remote peers never size, so they
@@ -532,8 +575,9 @@ impl RemoteBridge {
                     send(out, shelf_removed_frame(&file_id));
                 }
             }
-            HubEvent::Toast(toast) => {
-                send(out, toast_frame(&toast));
+            HubEvent::Toast(toast) => send(out, toast_frame(&toast)),
+            HubEvent::Notification { .. } | HubEvent::NotificationsRead { .. } => {
+                self.forward_notification(&event, out);
             }
         }
     }
@@ -557,8 +601,8 @@ impl RemoteBridge {
             task.abort();
         }
         // A device that vanishes lets go of every session it sized: each
-        // falls back to the local side first, then one release per sized
-        // session, so attached TUIs re-assert their size.
+        // keeps its last size until a local attach or input takes it back.
+        // One release per sized session tells the attached TUIs.
         let sized: Vec<String> = self.resize_gates.keys().cloned().collect();
         self.resize_gates.clear();
         for id in sized {
@@ -569,6 +613,7 @@ impl RemoteBridge {
             self.state.shelf.abort_upload(&file_id);
         }
         self.upload_permits.clear();
+        self.transcription = None;
         self.metrics_watch = None;
         self.abort_tunnel();
     }
@@ -699,52 +744,22 @@ fn owner_denied(out: &OutTx, req: Option<&str>, frame: &str) {
     ));
 }
 
-fn deliver_prompt(session: Arc<HubSession>, req: String, text: String, out: OutTx) {
-    tokio::spawn(async move {
-        match tokio::task::spawn_blocking(move || session.prompt(&text)).await {
-            Ok(Ok(())) => send(&out, ok_frame(&req)),
-            Ok(Err(error)) => send(
-                &out,
-                error_frame(Some(&req), ERR_DELIVERY_FAILED, &error.to_string()),
-            ),
-            Err(_) => send(
-                &out,
-                error_frame(Some(&req), ERR_INTERNAL, "prompt task failed"),
-            ),
-        }
-    });
-}
-
-fn deliver_kill(hub: SessionHub, req: String, id: String, out: OutTx) {
-    tokio::spawn(async move {
-        let kill_id = id.clone();
-        match tokio::task::spawn_blocking(move || hub.kill(&kill_id)).await {
-            Ok(Some(_)) => send(&out, ok_frame(&req)),
-            Ok(None) => send(
-                &out,
-                error_frame(
-                    Some(&req),
-                    ERR_NOT_FOUND,
-                    &format!("no such session '{id}'"),
-                ),
-            ),
-            Err(_) => send(
-                &out,
-                error_frame(Some(&req), ERR_INTERNAL, "kill task failed"),
-            ),
-        }
-    });
-}
-
 #[cfg(test)]
 #[path = "bridge_tests.rs"]
 mod tests;
+
+#[cfg(test)]
+#[path = "bridge_transcribe_tests.rs"]
+mod transcribe_tests;
 
 #[path = "bridge_read.rs"]
 mod read;
 
 #[path = "bridge_upload.rs"]
 mod upload;
+
+#[path = "bridge_transcribe.rs"]
+mod transcribe;
 
 #[path = "bridge_resize.rs"]
 pub(crate) mod resize;
@@ -755,8 +770,17 @@ mod forward;
 #[path = "bridge_push.rs"]
 mod push_frames;
 
+#[path = "bridge_notify.rs"]
+mod notify_frames;
+
+#[path = "bridge_kill.rs"]
+mod kill;
+
 #[path = "bridge_tunnel.rs"]
 mod tunnel_frames;
 
 #[path = "bridge_prompt.rs"]
 mod prompt;
+
+#[path = "bridge_quick_prompt.rs"]
+mod quick_prompt;

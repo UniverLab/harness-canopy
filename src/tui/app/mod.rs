@@ -203,6 +203,9 @@ impl App {
     pub fn toggle_graph_archive_view(&mut self) {
         self.graph_view_archived = !self.graph_view_archived;
         let _ = self.refresh_graphs();
+        // The selection may now sit outside the wheel-scrolled window of the
+        // new list; slide the view back to it.
+        self.ensure_automation_graph_selection_visible();
     }
 
     pub fn delete_selected_knowledge(&mut self) -> Result<()> {
@@ -436,7 +439,7 @@ impl App {
             workdir: Some(dialog.working_dir.clone()),
             kind: Some(kind.to_string()),
             yolo: dialog.yolo_mode,
-            sandbox: dialog.sandbox_mode,
+            sandbox: false,
         };
         if matches!(
             dialog.task_type,
@@ -473,5 +476,9 @@ mod ct14_sidebar_tests;
 mod graph_card_data_tests;
 #[cfg(test)]
 mod panel_width_tests;
+#[cfg(test)]
+mod session_hub_size_tests;
+#[cfg(test)]
+mod sidebar_nav_automation_tests;
 #[cfg(test)]
 mod snapshot_tests;

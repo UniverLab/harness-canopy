@@ -990,7 +990,7 @@ fn graph_get_response_surfaces_pinned_skills_on_a_node() {
 fn graph_get_response_exposes_autorun_at_so_agents_never_need_sql() {
     // B14: a failed graph's pending autorun schedule must be visible via
     // `graph` — before this, an agent had to query
-    // `background_agents.db` directly to learn whether a recovery wait
+    // `canopy.db` directly to learn whether a recovery wait
     // was already scheduled.
     let dir = tempdir().unwrap();
     let db = Database::new(&dir.path().join("test.db")).unwrap();

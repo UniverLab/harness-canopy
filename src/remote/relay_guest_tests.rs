@@ -658,33 +658,42 @@ fn redeeming_offer_without_proof_is_refused_valid_proof_binds_later() {
 }
 
 #[test]
-fn registered_key_is_never_overwritten() {
+fn fresh_invite_rekeys_registered_guest() {
     let dir = tempfile::tempdir().expect("tempdir");
     let db = test_db();
     db.upsert_trust("mallory", true).expect("trust");
-    let bound = guest_key();
-    db.set_guest_pubkey("mallory", &bound.spki_b64())
+    let old = guest_key();
+    db.set_guest_pubkey("mallory", &old.spki_b64())
         .expect("key");
-    crate::remote::invite::issue(&db, "mallory", 42, NOW_TS, 7).expect("issue");
+    let issued = crate::remote::invite::issue(&db, "mallory", 42, NOW_TS, 7).expect("issue");
     let runtime = runtime(&db, &dir);
     let (signal, mut inbox) = tokio::sync::mpsc::unbounded_channel();
     track_guest(&runtime, &signal, "9", "mallory", 42);
     let host = host_id();
-    let rival = other_key();
-    // Signed by the bound key (so it verifies) but carrying a rival key:
-    // accepted, yet the stored key does not move.
-    let squat = signed_body(
+    // A second browser redeems a fresh invite: signed by its own key, with
+    // a valid binding MAC and possession proof for that key.
+    let fresh = other_key();
+    let redeeming = with_bind(
+        signed_body(
+            &host,
+            "mallory",
+            42,
+            NOW_TS,
+            "v=0",
+            &fresh,
+            Some(&fresh.spki_b64()),
+        ),
+        &issued.secret,
         &host,
         "mallory",
         42,
         NOW_TS,
         "v=0",
-        &bound,
-        Some(&rival.spki_b64()),
     );
     assert_eq!(
-        offer(&runtime, &signal, &mut inbox, "d:9", &squat),
-        json!({"t": "connect_fail", "reason": "busy"})
+        offer(&runtime, &signal, &mut inbox, "d:9", &redeeming),
+        json!({"t": "connect_fail", "reason": "busy"}),
+        "a second browser with a fresh invite is accepted"
     );
     assert_eq!(
         db.get_trust("mallory")
@@ -692,8 +701,134 @@ fn registered_key_is_never_overwritten() {
             .expect("trusted")
             .guest_pubkey
             .as_deref(),
-        Some(bound.spki_b64()).as_deref(),
-        "a registered key is never overwritten"
+        Some(fresh.spki_b64()).as_deref(),
+        "the fresh invite replaces the registered key"
+    );
+    assert!(
+        crate::remote::invite::live(&db, NOW_TS).is_empty(),
+        "the accepted offer burns the invite"
+    );
+}
+
+#[test]
+fn old_browser_key_after_rekey_is_refused() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let db = test_db();
+    db.upsert_trust("mallory", true).expect("trust");
+    let fresh = other_key();
+    db.set_guest_pubkey("mallory", &fresh.spki_b64())
+        .expect("key");
+    crate::remote::invite::issue(&db, "mallory", 42, NOW_TS, 7).expect("issue");
+    let runtime = runtime(&db, &dir);
+    let (signal, mut inbox) = tokio::sync::mpsc::unbounded_channel();
+    track_guest(&runtime, &signal, "9", "mallory", 42);
+    let host = host_id();
+    // The replaced browser signs under a key that is no longer registered,
+    // with no binding proof: refused, binds nothing, burns nothing.
+    let old = guest_key();
+    let stale_browser = signed_body(&host, "mallory", 42, NOW_TS, "v=0", &old, None);
+    assert_eq!(
+        offer(&runtime, &signal, &mut inbox, "d:9", &stale_browser),
+        json!({"t": "connect_fail", "reason": "bad_signature"}),
+        "the replaced browser is refused"
+    );
+    assert_eq!(
+        db.get_trust("mallory")
+            .expect("get")
+            .expect("trusted")
+            .guest_pubkey
+            .as_deref(),
+        Some(fresh.spki_b64()).as_deref(),
+        "a refused offer binds nothing"
+    );
+    assert_eq!(
+        crate::remote::invite::live(&db, NOW_TS).len(),
+        1,
+        "a refused offer burns nothing"
+    );
+}
+
+#[test]
+fn rival_key_without_bind_refused_and_used_invite_replay_refused() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let db = test_db();
+    db.upsert_trust("mallory", true).expect("trust");
+    let bound = guest_key();
+    db.set_guest_pubkey("mallory", &bound.spki_b64())
+        .expect("key");
+    let issued = crate::remote::invite::issue(&db, "mallory", 42, NOW_TS, 7).expect("issue");
+    let runtime = runtime(&db, &dir);
+    let (signal, mut inbox) = tokio::sync::mpsc::unbounded_channel();
+    track_guest(&runtime, &signal, "9", "mallory", 42);
+    let host = host_id();
+    let bad = json!({"t": "connect_fail", "reason": "bad_signature"});
+    // A rival key with a MAC under the wrong secret: the F-04 binding
+    // still holds, so the offer is refused and the invite stays live.
+    let rival = other_key();
+    let forged = with_bind(
+        signed_body(
+            &host,
+            "mallory",
+            42,
+            NOW_TS,
+            "v=9",
+            &rival,
+            Some(&rival.spki_b64()),
+        ),
+        "AAAAAAAAAAAAAAAAAAAAAAAAAA",
+        &host,
+        "mallory",
+        42,
+        NOW_TS,
+        "v=9",
+    );
+    assert_eq!(offer(&runtime, &signal, &mut inbox, "d:9", &forged), bad);
+    assert_eq!(
+        crate::remote::invite::live(&db, NOW_TS).len(),
+        1,
+        "a refused offer burns nothing"
+    );
+    // The real second browser redeems the still-live invite and burns it.
+    let redeeming = with_bind(
+        signed_body(
+            &host,
+            "mallory",
+            42,
+            NOW_TS,
+            "v=0",
+            &rival,
+            Some(&rival.spki_b64()),
+        ),
+        &issued.secret,
+        &host,
+        "mallory",
+        42,
+        NOW_TS,
+        "v=0",
+    );
+    assert_eq!(
+        offer(&runtime, &signal, &mut inbox, "d:9", &redeeming),
+        json!({"t": "connect_fail", "reason": "busy"}),
+        "the redeeming offer is accepted"
+    );
+    assert!(
+        crate::remote::invite::live(&db, NOW_TS).is_empty(),
+        "the accepted offer burns the invite"
+    );
+    // Replaying those exact bytes redeems nothing: the invite is used.
+    assert_eq!(
+        offer(&runtime, &signal, &mut inbox, "d:9", &redeeming),
+        bad,
+        "a used invite cannot redeem again"
+    );
+    assert_eq!(
+        db.get_trust("mallory")
+            .expect("get")
+            .expect("trusted")
+            .guest_pubkey
+            .as_deref(),
+        Some(rival.spki_b64()).as_deref(),
+        "only the accepted redeeming offer binds"
     );
 }
 

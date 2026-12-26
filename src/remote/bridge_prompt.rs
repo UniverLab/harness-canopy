@@ -1,13 +1,15 @@
 //! Remote `prompt` frame handling. Split from `bridge.rs` for the
 //! file-size gate.
 
-use super::{deliver_prompt, send, RemoteBridge};
+use std::sync::Arc;
+
+use super::{send, RemoteBridge};
 use crate::sessions::protocol::{
-    error_frame, spawned_frame, ERR_BAD_REQUEST, ERR_FORBIDDEN, ERR_INTERNAL, ERR_NOT_FOUND,
-    ERR_SPAWN_FAILED,
+    error_frame, ok_frame, spawned_frame, ERR_BAD_REQUEST, ERR_DELIVERY_FAILED, ERR_FORBIDDEN,
+    ERR_INTERNAL, ERR_NOT_FOUND, ERR_SPAWN_FAILED,
 };
 use crate::sessions::ws::{no_such_session, validate_spawn_extensions, OutTx};
-use crate::sessions::{SessionKind, SessionStatus, SpawnRequest};
+use crate::sessions::{HubSession, SessionKind, SessionStatus, SpawnRequest};
 
 impl RemoteBridge {
     /// Answer one `prompt` frame: grant-checked, then delivered from a
@@ -79,4 +81,20 @@ impl RemoteBridge {
             }
         });
     }
+}
+
+pub(super) fn deliver_prompt(session: Arc<HubSession>, req: String, text: String, out: OutTx) {
+    tokio::spawn(async move {
+        match tokio::task::spawn_blocking(move || session.prompt(&text)).await {
+            Ok(Ok(())) => send(&out, ok_frame(&req)),
+            Ok(Err(error)) => send(
+                &out,
+                error_frame(Some(&req), ERR_DELIVERY_FAILED, &error.to_string()),
+            ),
+            Err(_) => send(
+                &out,
+                error_frame(Some(&req), ERR_INTERNAL, "prompt task failed"),
+            ),
+        }
+    });
 }

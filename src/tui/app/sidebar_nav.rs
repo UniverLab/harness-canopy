@@ -180,6 +180,7 @@ impl App {
         } else {
             self.automation_kind = AutomationKind::Graph;
             self.select_graph(&graph_ids[pos - agent_indices.len()]);
+            self.ensure_automation_graph_selection_visible();
         }
     }
 
@@ -273,10 +274,12 @@ impl App {
                     } else {
                         self.automation_kind = AutomationKind::Graph;
                         self.select_graph(&graph_ids[0]);
+                        self.ensure_automation_graph_selection_visible();
                     }
                 } else if !graph_ids.is_empty() {
                     self.automation_kind = AutomationKind::Graph;
                     self.select_graph(graph_ids.last().unwrap());
+                    self.ensure_automation_graph_selection_visible();
                 } else {
                     self.automation_kind = AutomationKind::Agent;
                     let prev = self.selected;
@@ -427,6 +430,7 @@ impl App {
             self.sidebar_scroll_offset = max_offset;
         }
         self.clamp_live_section_offsets();
+        self.clamp_automation_graphs_offset();
     }
 
     /// CT14 (selection bug): if `automation_kind` points at an empty sub-list

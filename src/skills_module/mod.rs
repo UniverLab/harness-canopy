@@ -80,6 +80,26 @@ pub fn find_skill_instructions(skill_dir: &Path) -> Option<PathBuf> {
         .find(|path| path.exists())
 }
 
+/// Marker every migration redirect stub carries in its `SKILL.md`.
+pub(crate) const REDIRECT_MARKER: &str = "canopy skill get ";
+
+/// Render the redirect stub that replaces a legacy skill copy whose name
+/// the store does not carry. Points at the exact fetch command.
+pub(crate) fn redirect_stub(name: &str) -> String {
+    format!(
+        "---\ndescription: \"Moved. Run: canopy skill get {name}\"\n---\n\n\
+         This skill moved to the canopy skill store.\n\n\
+         Run `canopy skill get {name}` to print its instructions.\n"
+    )
+}
+
+/// True when `dir/SKILL.md` is a migration redirect stub (see
+/// [`redirect_stub`]). Follows symlinks, like the rest of the loader.
+pub(crate) fn is_redirect_stub(dir: &Path) -> bool {
+    std::fs::read_to_string(dir.join("SKILL.md"))
+        .is_ok_and(|content| content.contains(REDIRECT_MARKER))
+}
+
 // ── Utilities (shared with submodules) ────────────────────────────────────
 
 pub(super) fn global_skills_dir_for(home: &Path) -> PathBuf {

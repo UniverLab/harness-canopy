@@ -43,6 +43,7 @@ fn scroll_inside_knowledge_list_rect_moves_only_list_offset() {
             id: format!("k{i}"),
             kind: "fact".to_string(),
             status: "active".to_string(),
+            lifecycle: "active".to_string(),
             title: format!("node {i}"),
             body: String::new(),
             metadata: None,

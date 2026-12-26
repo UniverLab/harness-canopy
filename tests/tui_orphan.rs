@@ -62,6 +62,16 @@ mod unix {
             assert!(stdout_raw >= 0, "dup slave for stdout failed");
             let stderr_raw = unsafe { libc::dup(slave) };
             assert!(stderr_raw >= 0, "dup slave for stderr failed");
+            // The child must not inherit the master side: an inherited
+            // master keeps the pty alive after close_terminal, so the slave
+            // never hangs up and the orphan watchdog under test sees a
+            // healthy terminal forever. CLOEXEC clears these across exec
+            // (the stdio dups below are dup2'd onto 0,1,2 first, which
+            // clears the flag on the targets).
+            for fd in [master, slave, stdout_raw, stderr_raw] {
+                let rc = unsafe { libc::fcntl(fd, libc::F_SETFD, libc::FD_CLOEXEC) };
+                assert_eq!(rc, 0, "fcntl FD_CLOEXEC failed");
+            }
 
             let mut cmd = Command::new(env!("CARGO_BIN_EXE_canopy"));
             cmd.stdin(Stdio::from(unsafe { OwnedFd::from_raw_fd(slave) }))

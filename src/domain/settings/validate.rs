@@ -18,6 +18,7 @@ pub fn validate_value(def: &SettingDef, value: &toml_edit::Value) -> Result<(), 
         Kind::ChronoFormat => require_chrono_format(def.key, value),
         Kind::Duration { unit, min, max } => require_duration(def, value, unit, min, max),
         Kind::PathList => require_path_list(def.key, value),
+        Kind::StringList => require_string_list(def.key, value),
         // Structured values are validated by parsing the file, not here.
         Kind::Structured => Ok(()),
     }
@@ -220,6 +221,70 @@ fn require_path_list(key: &str, value: &toml_edit::Value) -> Result<(), String> 
         if !Path::new(path).is_dir() {
             return Err(format!("{key}: \"{path}\" is not a directory"));
         }
+    }
+    Ok(())
+}
+
+/// A list of non-empty strings: a program and its arguments.
+fn require_string_list(key: &str, value: &toml_edit::Value) -> Result<(), String> {
+    let Some(entries) = value.as_array() else {
+        return Err(format!("{key}: {} is not a list of strings", shown(value)));
+    };
+    for entry in entries.iter() {
+        let Some(text) = entry.as_str() else {
+            return Err(format!("{key}: {} is not a string", shown(entry)));
+        };
+        if text.trim().is_empty() {
+            return Err(format!("{key}: an empty entry is not allowed"));
+        }
+    }
+    Ok(())
+}
+
+/// Validate the `[internal_model]` section of an already-parsed config:
+/// every `[internal_model.overrides.<role>]` key must name a supported
+/// role, and every timeout (the default and each override) must be within
+/// 1..=600 seconds. Overrides are dynamic keys outside the settings
+/// registry, so this whole-config check is the only validation they get;
+/// call it from the config load and the `config set` paths. Every refusal
+/// names the offending key.
+pub fn validate_internal_model(
+    config: &crate::domain::canopy_config::CanopyConfig,
+) -> Result<(), String> {
+    use crate::domain::canopy_config::SUPPORTED_ROLES;
+    check_internal_timeout(
+        "internal_model.default.timeout_secs",
+        config.internal_model.default.timeout_secs,
+    )?;
+    let mut roles: Vec<&String> = config.internal_model.overrides.keys().collect();
+    roles.sort();
+    for role in roles {
+        if !SUPPORTED_ROLES.contains(&role.as_str()) {
+            return Err(format!(
+                "internal_model.overrides.{role} is not valid; expected one of {}",
+                SUPPORTED_ROLES.join(", ")
+            ));
+        }
+        let over = &config.internal_model.overrides[role];
+        check_internal_timeout(
+            &format!("internal_model.overrides.{role}.timeout_secs"),
+            over.timeout_secs,
+        )?;
+    }
+    Ok(())
+}
+
+/// Refuse an `[internal_model]` timeout of zero or above the ceiling; an
+/// unset timeout (`None`) falls back down the precedence chain.
+fn check_internal_timeout(key: &str, timeout: Option<u64>) -> Result<(), String> {
+    use crate::domain::canopy_config::MAX_TIMEOUT_SECS;
+    let Some(secs) = timeout else {
+        return Ok(());
+    };
+    if secs == 0 || secs > MAX_TIMEOUT_SECS {
+        return Err(format!(
+            "{key}: {secs} is out of range; valid range is 1..={MAX_TIMEOUT_SECS}"
+        ));
     }
     Ok(())
 }

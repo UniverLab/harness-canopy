@@ -12,9 +12,7 @@ use super::{
 };
 use crate::application::ports::AgentRepository;
 use crate::tui::app::dialog::launchpad::{LaunchpadChoice, LaunchpadDialog};
-use crate::tui::app::dialog::new_agent::{
-    BackgroundTrigger, NewAgentDialog, NewTaskMode, NewTaskType,
-};
+use crate::tui::app::dialog::new_agent::{BackgroundTrigger, NewAgentDialog, NewTaskType};
 use crate::tui::app::types::App;
 
 impl App {
@@ -290,24 +288,7 @@ impl App {
         let cli = dialog.selected_cli();
         self.record_cli_usage(cli.as_str());
 
-        let dir = if dialog.sandbox_mode && !matches!(dialog.task_mode, NewTaskMode::Resume) {
-            let protocol = crate::domain::sandbox::canopy_protocol_block();
-            let workdir = dialog.working_dir.clone();
-            let cli_name = cli.as_str().to_string();
-            let sb = tokio::task::block_in_place(|| {
-                tokio::runtime::Handle::current().block_on(async {
-                    crate::domain::sandbox::create_sandbox(&workdir, &cli_name, protocol).await
-                })
-            })?;
-            let agent_id_placeholder = format!("interactive-{}", &sb.id[..8]);
-            let _ = self
-                .db
-                .insert_sandbox_run(&sb, "interactive", &agent_id_placeholder);
-            self.active_sandbox = Some(sb.clone());
-            sb.worktree_path.to_string_lossy().to_string()
-        } else {
-            dialog.working_dir.clone()
-        };
+        let dir = dialog.working_dir.clone();
 
         let args = yolo_launch_args(dialog);
         let fallback = dialog.selected_fallback_args();

@@ -3,7 +3,7 @@ use crate::setup_module::daemon_service::{
     install_service_if_needed, start_daemon_if_needed, stop_daemon,
 };
 use crate::setup_module::models::{
-    is_platform_available, load_mcp_fs_root, save_mcp_fs_root, Platform,
+    available_platforms, load_mcp_fs_root, save_mcp_fs_root, Platform,
 };
 use crate::setup_module::registry_fetch::{fetch_registry, print_banner};
 use crate::setup_module::sync_and_skills::{
@@ -23,7 +23,9 @@ pub enum SetupOutcome {
 
 pub(crate) mod harnesses;
 mod merge_cli;
+mod platform_view;
 mod rag;
+mod signin_list;
 mod signin_step;
 mod state;
 #[cfg(test)]
@@ -39,6 +41,7 @@ use rag::{
     disabled_rag, local_embeddings_model_choices, local_model_label, rag_browser_starting_dir,
 };
 use rag::{rag_keep_current_configuration, resolve_kept_rag_configuration, run_rag_setup};
+pub(crate) use signin_step::print_silent_signin_summary;
 use signin_step::SigninOutcome;
 
 /// Human label for a registry platform in wizard output: the product
@@ -79,11 +82,7 @@ pub fn run_setup(force_skills: bool) -> Result<SetupOutcome> {
     // ── Step 1: Fetch registry ──────────────────────────────────
     let registry = fetch_registry_step()?;
 
-    let detected: Vec<&Platform> = registry
-        .platforms
-        .iter()
-        .filter(|p| is_platform_available(p))
-        .collect();
+    let detected: Vec<&Platform> = available_platforms(&registry.platforms);
     record_registry_detection(&mut wiz, &detected);
 
     let is_tty = io::stdin().is_terminal() && io::stdout().is_terminal();
@@ -196,7 +195,8 @@ fn run_setup_non_tty(
     record_platform_selection(wiz, &selected);
 
     let temperature_unit = select_temperature_unit(existing_config.temperature_unit)?;
-    let announcements_enabled = select_announcements(existing_config.announcements_enabled)?;
+    // Announcements are not a question: the saved value (on by default) stands.
+    let announcements_enabled = existing_config.announcements_enabled;
     let theme = select_theme(&existing_config.theme)?;
     record_scalar_summaries(wiz, temperature_unit, announcements_enabled, &theme);
 
@@ -292,7 +292,7 @@ fn record_registry_detection(wiz: &mut WizardState, detected: &[&Platform]) {
         .map(format_platform_label)
         .collect();
     wiz.add(format!(
-        "\x1b[32m✓\x1b[0m Fetched registry — {} detected: {}",
+        "\x1b[32m✓\x1b[0m Registry: {} detected: {}",
         detected.len(),
         if detected_names.is_empty() {
             "(none)".to_string()
@@ -536,8 +536,7 @@ fn record_config_and_summary(
         )),
     ))
     .chain(
-        crate::domain::settings::REGISTRY
-            .iter()
+        crate::domain::settings::base_settings()
             .filter(|def| def.wizard)
             .map(|def| {
                 (
@@ -577,8 +576,9 @@ fn record_config_and_summary(
     print!(
         "{}",
         summary::build_summary(
-            &signin.ready,
-            &signin.pending,
+            &signin.signed_in,
+            &signin.needs_sign_in,
+            &signin.cannot_check,
             canopy_dir,
             crate::setup_module::mcp_overview::term_width(),
         )
@@ -672,7 +672,7 @@ fn select_temperature_unit(
     let options = ["Celsius (°C)", "Fahrenheit (°F)"];
     let selected = Select::new("Temperature unit for sysinfo:", options.to_vec())
         .with_starting_cursor(temperature_unit_starting_cursor(existing))
-        .with_help_message("enter: confirm | ↑↓: navigate")
+        .with_help_message("enter: confirm; ↑↓: navigate")
         .prompt()
         .map_err(|e| anyhow::anyhow!("Temperature selection cancelled: {}", e))?;
 
@@ -680,24 +680,6 @@ fn select_temperature_unit(
         "Fahrenheit (°F)" => crate::domain::canopy_config::TemperatureUnit::Fahrenheit,
         _ => crate::domain::canopy_config::TemperatureUnit::Celsius,
     })
-}
-
-pub(in crate::setup_module::wizard) fn announcements_default(saved: bool) -> bool {
-    saved
-}
-
-pub(in crate::setup_module::wizard) const ANNOUNCEMENTS_PROMPT: &str =
-    "Receive UniverLab announcements (hourly HTTPS read of announcements.univerlab.org)?";
-
-/// Ask whether announcements are wanted (defaulting to the saved value).
-/// The answer is always written as `announcements_enabled`, so every
-/// configured config holds the key.
-fn select_announcements(saved: bool) -> Result<bool> {
-    let answer = Confirm::new(ANNOUNCEMENTS_PROMPT)
-        .with_default(announcements_default(saved))
-        .prompt()
-        .map_err(|e| anyhow::anyhow!("Announcements selection cancelled: {}", e))?;
-    Ok(answer)
 }
 
 /// The explicit `announcements_enabled` edit the wizard always writes.
@@ -719,7 +701,7 @@ fn select_theme(current: &str) -> Result<String> {
         .unwrap_or(0);
     let selected = Select::new("TUI theme:", options)
         .with_starting_cursor(starting_cursor)
-        .with_help_message("enter: confirm | restart the TUI to apply")
+        .with_help_message("enter: confirm; restart the TUI to apply")
         .prompt()
         .map_err(|e| anyhow::anyhow!("Theme selection cancelled: {}", e))?;
 
@@ -807,24 +789,27 @@ mod tests {
         );
     }
 
-    // ── Announcements opt-in: the wizard asks and always writes ───
+    // ── Announcements are on by default and never asked ───────────
 
     #[test]
-    fn announcements_step_asks_and_writes_the_key() {
+    fn announcements_are_not_asked_and_keep_the_saved_value() {
         let source = include_str!("wizard.rs");
         let production = source
             .split("mod tests {")
             .next()
             .expect("wizard.rs always has a tests module");
         assert!(
-            production.contains(
-                "Receive UniverLab announcements (hourly HTTPS read of announcements.univerlab.org)?"
-            ),
-            "the wizard must ask the announcements opt-in question"
+            !production.contains("Receive UniverLab announcements"),
+            "the wizard must not ask the announcements question"
         );
         assert!(
-            production.contains("announcements_enabled"),
-            "the wizard must write the announcements_enabled key"
+            !production.contains("select_announcements"),
+            "no announcements prompt may remain in the wizard"
+        );
+        assert!(
+            production
+                .contains("let announcements_enabled = existing_config.announcements_enabled;"),
+            "the wizard must keep the saved announcements_enabled value"
         );
         assert!(
             production.contains("STUN fallback is set to the previous default (stun.l.google.com)"),
@@ -1341,7 +1326,7 @@ mod tests {
         // Registry still knows about "ghost" (it's in platforms_with_cli),
         // but its binary can never resolve to an executable file, so
         // `cli_registry.available_clis` does not include it
-        // (CliRegistry::detect_available filters on is_installed()).
+        // (CliRegistry::detect_available filters on installed_names()).
         let ghost_registry_entry = cb58_cli("ghost", "canopy-test-fixture-cli-missing-xyz");
         let cli_registry = crate::domain::cli_config::CliRegistry {
             version: 2,
@@ -1529,11 +1514,5 @@ mod tests {
             temperature_unit_starting_cursor(TemperatureUnit::Fahrenheit),
             1
         );
-    }
-
-    #[test]
-    fn announcements_default_mirrors_saved_bool() {
-        assert!(announcements_default(true));
-        assert!(!announcements_default(false));
     }
 }

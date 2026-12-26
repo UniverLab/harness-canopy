@@ -136,7 +136,7 @@ impl Database {
     pub fn count_in_review_specs(&self) -> Result<usize> {
         let conn = self
             .conn
-            .lock()
+            .lock_read()
             .map_err(|e| anyhow!("Lock poisoned: {}", e))?;
         let count: i64 = conn.query_row(
             "SELECT COUNT(*) FROM graph_specs WHERE review_state = 'in_review'",

@@ -27,36 +27,15 @@ on this machine. "Installed" is not enough: the most common first failure
 is a platform that's present but not logged in, and canopy has no way to
 tell you apart from "canopy is broken."
 
-canopy calls each supported AI tool a **platform**. Most ship as a
-standalone terminal command (`claude`, `codex`, `gemini`, ...); a few —
-Cursor, Antigravity, Qoder — ship as a code editor with one built in.
-canopy drives either kind the same way, through the CLI binary each one
-exposes, so editors show up in the same list as terminal tools.
+canopy calls each supported AI tool a **platform**. Some ship as a standalone
+terminal command, such as Claude Code (`claude`); others are code editors with
+a command of their own, such as Cursor (`agent`). canopy drives either kind the
+same way, through the CLI binary each one exposes.
 
 ### Supported platforms
 
-| Platform | Binary | Ships as |
-|---|---|---|
-| claude | `claude` | terminal (Claude Code) |
-| codex | `codex` | terminal (Codex CLI) |
-| gemini | `gemini` | terminal (Gemini CLI) |
-| copilot | `copilot` | terminal (GitHub Copilot CLI) |
-| qwen | `qwen` | terminal (Qwen Code) |
-| mistral | `vibe` | terminal (Mistral's Vibe CLI) |
-| opencode | `opencode` | terminal (OpenCode) |
-| kiro | `kiro-cli` | terminal (Kiro) |
-| kilo | `kilo` | terminal (Kilo Code) |
-| cline | `cline` | editor (Cline, VS Code) |
-| continue | `cn` | editor (Continue, VS Code/JetBrains) |
-| blackbox | `blackbox` | terminal (Blackbox AI CLI) |
-| mimocode | `mimo` | terminal (Mimo Code) |
-| cursor | `agent` | editor (Cursor) |
-| antigravity | `agy` | editor (Antigravity) |
-| qoder | `qoder` | editor (Qoder) |
-
-This list is drawn from the live [platform registry](https://github.com/UniverLab/canopy-registry)
-(`index.toml`); `canopy setup` re-fetches it, so newly added platforms show
-up there before they show up here.
+canopy supports the platforms of the [platform registry](https://github.com/UniverLab/canopy-registry/blob/main/index.toml).
+`canopy setup` shows that list on your machine, with what is installed.
 
 ### Check that a platform is usable
 
@@ -94,8 +73,10 @@ it is on your `PATH`, then re-run `canopy setup`.
 **Linux / macOS:**
 
 ```bash
-curl -fsSL https://raw.githubusercontent.com/UniverLab/harness-canopy/main/scripts/install.sh | sh
+curl -fsSL https://install.univerlab.org/canopy | sh
 ```
+
+The address redirects to the install script on GitHub.
 
 The script verifies the release signature with [minisign](https://jedisct1.github.io/minisign/) against the release public key (`RWRDOZx1ameWKtWCHDVp3YmIsBiJszM2U4SJbCMkZ8/iSkW9Pi1yWzDD`), then checks the SHA-256 checksum; either failure aborts the install. Without minisign on your machine, the script uses a temporary copy whose checksum it pins.
 
@@ -123,7 +104,7 @@ Canopy is published to the official MCP Registry (`registry.modelcontextprotocol
 
 Full documentation lives in [`docs/`](docs/): installation, quick start,
 [your first graph](docs/first-graph.md), the
-TUI, agents, intelligence & sync, graphs, the RAG
+TUI, agents, intelligence, graphs, the RAG
 pipeline, all MCP tools, the complete CLI reference,
 and [network and privacy](docs/network-and-privacy.md).
 
@@ -161,7 +142,8 @@ Build from source with plain `cargo build --release`. The repository pins the Ru
 ### 🧠 Intelligence V2 — Knowledge Graph
 
 - **Project-Scoped Knowledge** — Store facts, patterns, and session summaries scoped to individual projects via `project_hash` (SHA-256 of canonical workdir path, truncated to 8 hex). Auto-detected from the session workdir — agents never need to set it manually.
-- **Full-Text Search** — Search intelligence nodes by query and optional kind filter across all projects.
+- **Full-Text Search** — Search intelligence nodes by query and optional kind filter across all projects. Archived and superseded nodes are hidden unless `include_inactive` is passed.
+- **Lifecycle** — Every node is `active`, `archived` or `superseded`. `intelligence_admin` `archive`, `supersede` (with a `replacement_id` in the same project) and `restore` change the state and never delete a row; reads hide inactive nodes by default.
 - **Graph Walk** — Traverse the knowledge graph from any node up to a configurable depth, returning connected facts, patterns, and cross-references.
 - **Project Relationships** — Link projects with typed relations (`depends_on`, `complements`, `extends`, `publishes`; `relates_to` accepted as legacy, `contains` derived) and query related projects for context enrichment.
 - **Context Retrieval** — `intelligence_get_context` auto-detects the project, returns a curated mix of session knowledge, project facts, and related-project summaries.
@@ -169,8 +151,10 @@ Build from source with plain `cargo build --release`. The repository pins the Ru
 ### 🔄 Multi-Agent Coordination
 
 The sync protocol tools are retired. Sessions coordinate through
-`session_list` (see every live session), `scheduled_prompts` (wake a
-session later instead of polling), and `intelligence_upsert` /
+`session` with action `list` (see every live session), `scheduled_prompts` (wake a
+session later instead of polling), `session` with action `handoff_save` (hand work to a future
+session with goal, state, running work, rules and one to five next steps),
+and `intelligence_upsert` /
 `intelligence_search` (persist and find shared findings).
 
 ### 🔀 Graph DAG Engine
@@ -201,7 +185,7 @@ session later instead of polling), and `intelligence_upsert` /
 - **NewAgentDialog** — Unified launch dialog (New agent, Resume session, or Terminal) sharing one frame, working-directory picker, and keyboard/mouse flow, with last time's choices preselected (the directory starts in the selected session's working directory, else the last launch directory), deterministic harness ordering (last-used first, then 7-day use), and direct resume by harness conversation id.
 - **Detachable Sessions** — Sessions run in the daemon, not the TUI: quitting the TUI leaves them running, reopening it reattaches to them live with screen and scrollback, a daemon restart respawns every session still listed as active under the same id and name (a terminal comes back with a clean pane and a fresh prompt), sessions started or closed elsewhere update the sidebar live, and a dropped daemon connection reconnects on its own (0.5 s doubling to 5 s) and re-lists what the daemon still has.
 - **Scheduled Delivery** — `Shift+Enter` (Kitty keyboard protocol) sends prompts at a chosen time instead of immediately.
-- **Session Shelf** — an agent copies up to 10 files per call (any type, 20 MiB each; content sniffing only decides how it is displayed; only files inside its own workdir, the target session's workdir when `session_id` names a resolvable session, or the shelf directory — secrets such as the daemon token and key files are always refused with `forbidden`) onto its session's shelf with the `session_send_file` MCP tool, lists a shelf with `session_list_files`, and reads one file with `session_read_file` (text or base64, capped at 1 MiB). A trusted remote guest with the `upload` grant sends files into its granted sessions over the session protocol's `shelf_put_*` frames. The F1 hub's `Shelf` tab lists every shelf newest first, toasts each arrival as `📎 <name> — <from>`, and opens, copies the path of, or deletes the selected file, with `canopy shelf list`/`open` reaching the same files from the CLI.
+- **Session Shelf** — an agent copies up to 10 files per call (any type, 20 MiB each; content sniffing only decides how it is displayed; only files inside its own workdir, the target session's workdir when `session_id` names a resolvable session, or the shelf directory — secrets such as the daemon token and key files are always refused with `forbidden`) onto its session's shelf with the `shelf` with action `send` MCP tool, lists a shelf with `shelf` with action `list`, and reads one file with `shelf` with action `read` (text or base64, capped at 1 MiB). A trusted remote guest with the `upload` grant sends files into its granted sessions over the session protocol's `shelf_put_*` frames. The F1 hub's `Shelf` tab lists every shelf newest first, toasts each arrival as `📎 <name> — <from>`, and opens, copies the path of, or deletes the selected file, with `canopy shelf list`/`open` reaching the same files from the CLI.
 - **System Dashboard** — CPU, memory, disk, GPU (NVIDIA/Linux/macOS), temperatures with amber/red alert thresholds; a metric without a reading is omitted rather than shown as `n/a`. WSL queries Windows host metrics via PowerShell. Where ACPI thermal zones report nothing on Windows/WSL, `canopy doctor` prints an informational note: run LibreHardwareMonitor (WMI on) to expose CPU temperature.
 - **Live Graph View** — Real-time graph rendering with auto-follow on the running node, manual node inspection, and per-node run info (status, elapsed, output tail).
 - **Agent Status Colors** — Green for working (recent output), blue for idle, red for failed, gray for exited.
@@ -216,28 +200,28 @@ session later instead of polling), and `intelligence_upsert` /
 ### 🔧 Additional Features
 
 - **Prompt Template Engine** — Background agent prompts support `{{TIMESTAMP}}`, `{{TASK_ID}}`, `{{LOG_PATH}}`, `{{FILE_PATH}}`, `{{EVENT_TYPE}}` placeholders.
-- **Project Registry** — Automatic project index keyed by workdir hash. README descriptions extracted from project roots (min 20 words, before first `##` heading). Search and update via the `project` MCP tool (`search`, `update`).
+- **Project Registry** — Automatic project index keyed by workdir hash. README descriptions extracted from project roots (min 20 words, before first `##` heading). List, register, remap, search, update, check health, and unregister via the `project` MCP tool (`list`, `register`, `remap`, `search`, `update`, `check_health`, `unregister`). Registry health runs at daemon startup and on demand: a project whose directory is gone is marked `missing_path` (never deleted, history intact) with a remap candidate when exactly one same-named `.git` directory is found, surfaced via `health_warnings` in `intelligence_get_context` and a `[missing]` badge in the TUI.
 - **Action Protocol Advisor** — `get_tools` MCP tool returns scope-sensitive action protocols (`session_start`, `file_write`, `test_run`, `close_session`, `multi_agent`) with risk levels and recommended tool sets.
-- **Remote Access** — `canopy remote login` signs this host in to GitHub with the OAuth device flow (no browser on the host, no scopes), printing the code to enter at github.com/login/device and storing `{token, login, id}` in `~/.canopy/remote/github.json` (mode 0600); `canopy remote status [--json]` reports the signed-in login, whether remote control is enabled, the relay URL, the STUN fallback (`stun_fallback:`, the configured URL or `none`; `null` in `--json` when unconfigured), the relay phase (`relay:`, the daemon's live phase when it answers), the last relay error and reconnect time, and a `config invalid, ...` line while `config.toml` fails to parse (the last valid config stays live), and `canopy remote logout` deletes the identity. `canopy remote on [--yes]`/`off` turns the daemon's relay WebSocket on or off (P-256 host key in `~/.canopy/remote/host_key`); `on` asks `Type 'yes' to confirm` unless `--yes` is passed. `canopy remote pair [--yes]` prints a one-time `XXXXX-XXXXX` code with its `<relay_url>/pair#<code>` link and a terminal QR code so a browser pairs once for ten minutes (confirmation or `--yes`); it refuses with the fix and writes no code while signed out, while remote is off, or while the relay is not connected. `canopy remote devices [--json]` lists the paired browsers, `canopy remote revoke <device_id> [--yes]` deletes one and drops its live connection (confirmation or `--yes`), and `canopy remote disconnect <device_id>` drops one's live connection while keeping the pairing. `canopy remote invite <login> [--days N]` issues a single-use dotted `CNR-….<secret>` guest invite code for a GitHub login (printed once, door-hash plus secret at rest, 7 days unless told otherwise — the login still needs a trust grant), `canopy remote invites [--json]` lists the invites with expiry and state, and `canopy remote uninvite <code-or-login>` revokes one code or every live invite for a login, and `canopy remote forward <port> | --list | --close <port>` enters a listening `127.0.0.1` port into the phone tunnel forward list (at most four per host, in memory only, idle ones close after 15 minutes). A paired browser then reaches the session hub directly over a signed WebRTC data channel — the relay only carries signaling — where terminal sessions are first-class for the owner — they list, attach and spawn like agent sessions — and `spawn`, `kill`, `graphs`, `graph_watch`, `graph_control`, `catalog`, `compose`, `resumable_list`, `session_resume`, `dir_list`, `resize`, `resize_release`, `host.metrics`, `host.metrics.watch`, the push frames (`push_key`, `push_subscribe`, `push_unsubscribe`) and the tunnel frames (`tunnel_ports`, `tunnel_open`, `tunnel_close`, `http_req`, `http_cancel`) are owner-only (`forbidden` for guests). The token never appears in logs, errors, or status output. The F1 hub's `Remote` tab (`F1`, then `5`) offers the same from the TUI.
-- **Setup Wizard** — Interactive `canopy setup` shows every registry harness with its install status and a dated free-tier fact, pre-selects the installed ones, and configures binary paths, model flags, headless modes, environment variables, and temperature units; press `i` on a missing harness to run its vendor installer after a confirmation screen, or use `canopy setup --install <platform> [--yes]`. `canopy setup --list-harnesses [--json]` prints the same inventory non-interactively. Asks whether to enable UniverLab announcements (default no). Generates `~/.canopy/config.toml`. It also rewrites legacy unauthenticated URL-form canopy MCP entries to the stdio `canopy bridge` form, with a one-time `.canopy-bak` backup before the first rewrite.
+- **Remote Access** — `canopy remote login` signs this host in to GitHub with the OAuth device flow (no browser on the host, no scopes), printing the code to enter at github.com/login/device and storing `{token, login, id}` in `~/.canopy/remote/github.json` (mode 0600); `canopy remote status [--json]` reports the signed-in login, whether remote control is enabled, the relay URL, the STUN fallback (`stun_fallback:`, the configured URL or `none`; `null` in `--json` when unconfigured), the relay phase (`relay:`, the daemon's live phase when it answers), the last relay error and reconnect time, and a `config invalid, ...` line while `config.toml` fails to parse (the last valid config stays live), and `canopy remote logout` deletes the identity. `canopy remote on [--yes]`/`off` turns the daemon's relay WebSocket on or off (P-256 host key in `~/.canopy/remote/host_key`); `on` asks `Type 'yes' to confirm` unless `--yes` is passed. `canopy remote pair [--yes]` prints a one-time `XXXXX-XXXXX` code with its `<relay_url>/pair#<code>` link and a terminal QR code so a browser pairs once for ten minutes (confirmation or `--yes`); it refuses with the fix and writes no code while signed out, while remote is off, or while the relay is not connected. `canopy remote devices [--json]` lists the paired browsers, `canopy remote revoke <device_id> [--yes]` deletes one and drops its live connection (confirmation or `--yes`), and `canopy remote disconnect <device_id>` drops one's live connection while keeping the pairing. `canopy remote invite <login> [--days N]` issues a single-use dotted `CNR-….<secret>` guest invite code for a GitHub login (printed once, door-hash plus secret at rest, 7 days unless told otherwise — the login still needs a trust grant), `canopy remote invites [--json]` lists the invites with expiry and state, and `canopy remote uninvite <code-or-login>` revokes one code or every live invite for a login, and `canopy remote forward <port> | --list | --close <port>` enters a listening `127.0.0.1` port into the phone tunnel forward list (at most four per host, in memory only, idle ones close after 15 minutes). `canopy remote mcp token create|list|revoke` manages scoped (`read`, `orchestrate`, and the opt-in `workspace`, which lets a cloud agent run commands and edit files in one registered project and needs `--allow-workspace-risk`) bearer tokens for Remote MCP on `remote.univerlab.org`: the secret is printed once, only its hash is stored, and each token expires (30 days by default) or can be revoked. See [docs/network-and-privacy.md](docs/network-and-privacy.md#remote-mcp). A paired browser then reaches the session hub directly over a signed WebRTC data channel — the relay only carries signaling — where terminal sessions are first-class for the owner — they list, attach and spawn like agent sessions — and `spawn`, `kill`, `graphs`, `graph_watch`, `graph_control`, `catalog`, `compose`, `resumable_list`, `session_resume`, `dir_list`, `resize`, `resize_release`, `host.metrics`, `host.metrics.watch`, the push frames (`push_key`, `push_subscribe`, `push_unsubscribe`, `push_prefs`, `push_prefs_set`, which set each device's choice per push kind and advertise the `push_kinds` feature), the notification frames (`notifications_list`, `notifications_read`) and the tunnel frames (`tunnel_ports`, `tunnel_open`, `tunnel_close`, `http_req`, `http_cancel`) and the dictation frames (`transcribe`, `transcribe_cancel`, run through the owner's `[remote] transcribe_command`) are owner-only (`forbidden` for guests). The token never appears in logs, errors, or status output. The F1 hub's `Remote` tab (`F1`, then `5`) offers the same from the TUI.
+- **Setup Wizard** — Interactive `canopy setup` shows every registry harness with its install status and a dated free-tier fact, pre-selects the installed ones, and configures binary paths, model flags, headless modes, environment variables, and temperature units; press `i` on a missing harness to run its vendor installer after a confirmation screen, or use `canopy setup --install <platform> [--yes]`. `canopy setup --list-harnesses [--json]` prints the same inventory non-interactively. Does not ask about UniverLab announcements, which are on by default (turn them off in the F1 hub or with `canopy config set announcements_enabled false`). Generates `~/.canopy/config.toml`. It also rewrites legacy unauthenticated URL-form canopy MCP entries to the stdio `canopy bridge` form, with a `.canopy-bak` backup of the pre-rewrite bytes, refreshed on every rewrite.
 - **On-Demand Registry Refresh** — `canopy registry refresh` applies platform registry metadata and new CLIs to `config.toml` now, ignoring the 24-hour window the TUI's background refresh uses at startup. Executable CLI changes (command lines, flags, environment variables) are held in `registry-pending.json` until approved via `canopy registry pending` and `canopy registry apply` (or dropped with `canopy registry discard`). Reports the CLI fields it changed, the local overrides it kept, the changes held for approval, the platforms added, updated or removed, and the source commit (or branch fallback / local path) it read from. The `harness` `refresh_registry` action runs the refresh from an agent session (there is no MCP action to apply held changes).
 - **MCP Wizard** — `canopy mcp` subcommand for syncing, adding, and removing MCP server entries across all detected platforms with automatic format conversion (JSON ↔ TOML). It also rewrites legacy unauthenticated URL-form canopy MCP entries to the stdio `canopy bridge` form on start.
-- **Skills** — Installs the embedded `canopy` skill into each harness (`canopy skill install`), reads all other skills live via `canopy skill list` / `canopy skill get <name>` without copying them into harnesses, and cleans up legacy skill copies.
+- **Skills** — Installs the embedded `canopy` skill into each harness (`canopy skill install`), reads all other skills live via `canopy skill list` / `canopy skill get <name>` without copying them into harnesses, and migrates legacy skill copies in one pass (store-carried names deleted, others become `canopy skill get <name>` redirect stubs, leftovers reported).
 - **Doctor Diagnostics** — `canopy doctor` checks data directory, database, config, harnesses, RAG status, file watchers, daemon process, registry connectivity, and auto-update health.
 - **Desktop Notifications** — Cross-platform alerts for task completions, failures, watcher triggers, calendar reminders, RAG indexing events, and graph lifecycle (started, spec completed, finished with outcome, blocker, hook failure).
 
 ---
 
-## MCP Tools (40)
+## MCP Tools (36)
 
-Graph-node sessions (agent and ensemble nodes launched by the graph engine) receive a fixed node profile of 11 tools via `CANOPY_MCP_PROFILE=node`, so every node stays well under the 128-tool cap of OpenAI-compatible providers. All other sessions — the orchestrator, check nodes, hooks, TUI, subagents, and background agents — keep the full tool list.
+Graph-node sessions (agent and ensemble nodes launched by the graph engine) receive a fixed node profile of 11 tools via `CANOPY_MCP_PROFILE=node`, so every node stays well under the 128-tool cap of OpenAI-compatible providers. All other sessions — the orchestrator, check nodes, hooks, TUI, subagents, and background agents — keep the full tool list. Deprecated aliases of consolidated tools are hidden from the list; see [MCP tools](docs/mcp-tools.md#consolidated-surface).
 
 | Tools | Category |
 |---|---|
 | `agent`, `agent_edit`, `agent_report`, `subagent` | **Agent management** (4) |
 | `harness` | **Harness** (1) |
 | `intelligence_get_context`, `intelligence_upsert`, `intelligence_search`, `intelligence_admin` | **Intelligence** (4) |
-| `graph`, `graph_edit`, `graph_node`, `graph_edge`, `graph_ensemble`, `graph_control`, `graph_complete_node`, `graph_report_blocker`, `graph_enqueue_idea`, `sandbox` | **Graph engine** (10) |
+| `graph`, `graph_edit`, `graph_node`, `graph_edge`, `graph_ensemble`, `graph_control`, `graph_complete_node`, `graph_report_blocker` | **Graph engine** (8) |
 | `crew` | **Crews** (1) |
 | `config` | **Configuration** (1) |
 | `spec`, `spec_edit` | **Spec backlog** (2) |
@@ -246,10 +230,10 @@ Graph-node sessions (agent and ensemble nodes launched by the graph engine) rece
 | `catalogue` | **Catalogue** (1) |
 | `project` | **Project** (1) |
 | `rag` | **RAG** (1) |
-| `get_tools` | **Protocol** (1) |
-| `session_list`, `session_open`, `session_rename`, `session_screen`, `session_set_conversation` | **Interactive sessions** (5) |
+| `get_tools`, `help` | **Protocol** (2) |
+| `session`, `shelf` | **Interactive sessions and shelf** (2) |
 | `scheduled_prompts` | **Scheduled prompts** (1) |
-| `session_send_file`, `session_list_files`, `session_read_file` | **Session shelf** (3) |
+| `handoff_get`, `handoff_list`, `handoff_mark_received` | **Handoff** (3) |
 | `remote` | **Remote control** (1) |
 | `calendar` | **Calendar** (1) |
 
@@ -293,7 +277,7 @@ On Unix, `~/.canopy/` is private to the user: `~/.canopy/` and `~/.canopy/logs/`
 
 | Data | Location | Format |
 |------|----------|--------|
-| Structured data | `~/.canopy/background_agents.db` | SQLite (WAL mode) |
+| Structured data | `~/.canopy/canopy.db` | SQLite (WAL mode) |
 | Vector embeddings | `~/.canopy/rag/vectors.lancedb` | LanceDB |
 | Terminal history | `~/.canopy/terminals/<name>/history.toml` | TOML |
 | Configuration | `~/.canopy/config.toml` | TOML |

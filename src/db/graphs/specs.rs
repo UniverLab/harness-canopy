@@ -65,7 +65,7 @@ impl Database {
     pub fn get_graph_spec_cross_run_attempts(&self, spec_id: &str) -> Result<i64> {
         let conn = self
             .conn
-            .lock()
+            .lock_read()
             .map_err(|e| anyhow!("Lock poisoned: {}", e))?;
         conn.query_row(
             "SELECT cross_run_attempts FROM graph_specs WHERE id = ?1",
@@ -357,7 +357,7 @@ impl Database {
     pub fn list_graph_specs(&self, graph_id: &str) -> Result<Vec<GraphSpec>> {
         let conn = self
             .conn
-            .lock()
+            .lock_read()
             .map_err(|e| anyhow!("Lock poisoned: {}", e))?;
         let mut stmt = conn.prepare(
             "SELECT id, graph_id, name, description, position, parallelizable, status, started_at, completed_at, spec_start_head, spec_start_dirty, workdir, completed_via, completed_via_reason, completed_via_at, spec_committed_head, spec_end_dirty, spec_end_dirty_paths, spec_type, spec_scope, spec_code, intent, review_state, review_findings, created_by_session
@@ -372,7 +372,7 @@ impl Database {
     pub fn get_graph_spec(&self, spec_id: &str) -> Result<Option<GraphSpec>> {
         let conn = self
             .conn
-            .lock()
+            .lock_read()
             .map_err(|e| anyhow!("Lock poisoned: {}", e))?;
         let mut stmt = conn.prepare(
             "SELECT id, graph_id, name, description, position, parallelizable, status, started_at, completed_at, spec_start_head, spec_start_dirty, workdir, completed_via, completed_via_reason, completed_via_at, spec_committed_head, spec_end_dirty, spec_end_dirty_paths, spec_type, spec_scope, spec_code, intent, review_state, review_findings, created_by_session
@@ -393,7 +393,7 @@ impl Database {
     ) -> Result<Option<String>> {
         let conn = self
             .conn
-            .lock()
+            .lock_read()
             .map_err(|e| anyhow!("Lock poisoned: {}", e))?;
         conn.query_row(
             "SELECT id FROM graph_specs WHERE graph_id = ?1 AND name = ?2 LIMIT 1",
@@ -423,7 +423,7 @@ impl Database {
     pub fn count_specs(&self, workdir: Option<&str>, pending_only: bool) -> Result<usize> {
         let conn = self
             .conn
-            .lock()
+            .lock_read()
             .map_err(|e| anyhow!("Lock poisoned: {}", e))?;
         let count: i64 = conn.query_row(
             "SELECT COUNT(*) FROM graph_specs
@@ -449,7 +449,7 @@ impl Database {
     ) -> Result<Vec<GraphSpec>> {
         let conn = self
             .conn
-            .lock()
+            .lock_read()
             .map_err(|e| anyhow!("Lock poisoned: {}", e))?;
         let mut stmt = conn.prepare(
             "SELECT id, graph_id, name, description, position, parallelizable, status, started_at, completed_at, spec_start_head, spec_start_dirty, workdir, completed_via, completed_via_reason, completed_via_at, spec_committed_head, spec_end_dirty, spec_end_dirty_paths, spec_type, spec_scope, spec_code, intent, review_state, review_findings, created_by_session
@@ -480,7 +480,7 @@ impl Database {
     pub fn max_backlog_updated_at(&self, workdir: Option<&str>) -> Result<Option<i64>> {
         let conn = self
             .conn
-            .lock()
+            .lock_read()
             .map_err(|e| anyhow!("Lock poisoned: {}", e))?;
         conn.query_row(
             "SELECT MAX(updated_at) FROM graph_specs
@@ -547,7 +547,7 @@ impl Database {
     pub fn list_all_specs_for_conversion(&self) -> Result<Vec<GraphSpec>> {
         let conn = self
             .conn
-            .lock()
+            .lock_read()
             .map_err(|e| anyhow!("Lock poisoned: {}", e))?;
         let mut stmt = conn.prepare(
             "SELECT id, graph_id, name, description, position, parallelizable, status, started_at, completed_at, spec_start_head, spec_start_dirty, workdir, completed_via, completed_via_reason, completed_via_at, spec_committed_head, spec_end_dirty, spec_end_dirty_paths, spec_type, spec_scope, spec_code, intent, review_state, review_findings, created_by_session

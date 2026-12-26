@@ -3,9 +3,10 @@
 //!
 //! `canopy setup --list-harnesses` prints the same rows the setup wizard
 //! shows, and `--json` renders them for scripts. Detection shares
-//! [`resolve_harness_binary`] with `is_platform_available`, so the list,
+//! [`resolve_harness_binary`] and [`available_platforms`], so the list,
 //! the wizard and the spawner can never disagree about what is installed.
 
+use crate::domain::cli_strategy::ownership::{owned_flags, Claim};
 use crate::domain::cli_strategy::{ensure_binary_identity_blocking, BinaryIdentity};
 use crate::setup_module::models::Platform;
 use anyhow::Result;
@@ -125,10 +126,25 @@ fn collect_harnesses_with(
     home: Option<&Path>,
     path_env: &str,
 ) -> Vec<HarnessEntry> {
+    let found: Vec<(HarnessInstallStatus, Option<PathBuf>)> = platforms
+        .iter()
+        .map(|p| status_of(p, home, path_env))
+        .collect();
+    let bins: Vec<Option<PathBuf>> = found.iter().map(|(_, bin)| bin.clone()).collect();
+    let owned_by_peer = peer_owned_flags(platforms, &bins);
     platforms
         .iter()
-        .map(|p| {
-            let (status, binary_path) = status_of(p, home, path_env);
+        .zip(found)
+        .zip(owned_by_peer)
+        .map(|((p, (status, binary_path)), peer_owned)| {
+            if peer_owned {
+                // FR2: the command found is another harness's binary, not this one.
+                return HarnessEntry {
+                    platform: p.clone(),
+                    status: HarnessInstallStatus::NotInstalled,
+                    binary_path: None,
+                };
+            }
             HarnessEntry {
                 platform: p.clone(),
                 status,
@@ -136,6 +152,57 @@ fn collect_harnesses_with(
             }
         })
         .collect()
+}
+
+/// Per platform, whether the binary it resolved to belongs to another
+/// registry harness (see [`owned_flags`]).
+fn peer_owned_flags(platforms: &[Platform], found: &[Option<PathBuf>]) -> Vec<bool> {
+    let real: Vec<Option<PathBuf>> = found
+        .iter()
+        .map(|bin| {
+            bin.as_ref()
+                .map(|b| std::fs::canonicalize(b).unwrap_or(b.clone()))
+        })
+        .collect();
+    let claims: Vec<Claim<'_>> = platforms
+        .iter()
+        .zip(&real)
+        .map(|(p, path)| Claim {
+            name: &p.name,
+            binary: registry_binary(p),
+            path: path.as_deref(),
+        })
+        .collect();
+    let flags = owned_flags(&claims);
+    claims
+        .iter()
+        .zip(flags)
+        .map(|(claim, installed)| claim.path.is_some() && !installed)
+        .collect()
+}
+
+/// Per platform, whether it is available: its binary resolves and that
+/// binary is not another registry harness's own (FR2). The one ownership
+/// rule behind every setup detection site.
+pub fn available_flags(platforms: &[Platform], home: Option<&Path>, path_env: &str) -> Vec<bool> {
+    let bins: Vec<Option<PathBuf>> = platforms
+        .iter()
+        .map(|p| resolve_harness_binary(p, home, path_env))
+        .collect();
+    let peer_owned = peer_owned_flags(platforms, &bins);
+    bins.iter()
+        .zip(peer_owned)
+        .map(|(bin, owned)| bin.is_some() && !owned)
+        .collect()
+}
+
+/// The registry `cli.binary` command of a platform, or empty when absent.
+fn registry_binary(p: &Platform) -> &str {
+    p.cli
+        .as_ref()
+        .and_then(|cli| cli.get("binary"))
+        .and_then(|binary| binary.as_str())
+        .unwrap_or("")
 }
 
 /// Collect one entry per registry platform using the real home and `PATH`.
@@ -326,6 +393,42 @@ mod tests {
         let home = tempfile::tempdir().unwrap();
         let path_env = bin.path().display().to_string();
         (bin, home, path_env)
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn command_linked_into_another_harness_is_not_installed() {
+        // FR2: `agent` is a link into Grok's install, so Cursor (binary `agent`)
+        // is not installed while Grok is.
+        let (bin, home, path_env) = fixture_env();
+        let grok = stub_script(bin.path(), "grok", "exit 0");
+        std::os::unix::fs::symlink(&grok, bin.path().join("agent")).unwrap();
+        let platforms = vec![
+            fixture_platform("cursor", "agent"),
+            fixture_platform("grok", "grok"),
+        ];
+        let entries = collect_harnesses_with(&platforms, Some(home.path()), &path_env);
+        assert_eq!(entries[0].status, HarnessInstallStatus::NotInstalled);
+        assert_eq!(entries[0].binary_path, None);
+        assert_eq!(entries[1].status, HarnessInstallStatus::Installed);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn available_flags_exclude_a_command_linked_into_another_harness() {
+        // FR2, setup detection: the same rule as the list, so `agent` linked
+        // into Grok's binary is not an available Cursor.
+        let (bin, home, path_env) = fixture_env();
+        let grok = stub_script(bin.path(), "grok", "exit 0");
+        std::os::unix::fs::symlink(&grok, bin.path().join("agent")).unwrap();
+        let platforms = vec![
+            fixture_platform("cursor", "agent"),
+            fixture_platform("grok", "grok"),
+        ];
+        assert_eq!(
+            available_flags(&platforms, Some(home.path()), &path_env),
+            vec![false, true]
+        );
     }
 
     #[test]

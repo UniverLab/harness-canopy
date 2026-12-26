@@ -42,6 +42,12 @@ pub fn extract_readme_description(content: &str) -> Option<String> {
     None
 }
 
+/// Health status of a registered project: `"ok"` while its directory exists,
+/// `"missing_path"` once the registry-health check finds it gone.
+pub const HEALTH_OK: &str = "ok";
+/// See [`HEALTH_OK`].
+pub const HEALTH_MISSING: &str = "missing_path";
+
 /// A registered project in the Canopy project registry.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Project {
@@ -59,6 +65,21 @@ pub struct Project {
     pub indexed_at: Option<i64>,
     /// Unix timestamp of registration.
     pub created_at: i64,
+    /// Registry health: [`HEALTH_OK`] or [`HEALTH_MISSING`].
+    /// Serde-defaulted so rows written before the health migration still
+    /// deserialize.
+    #[serde(default = "default_health_ok")]
+    pub health_status: String,
+    /// Unix timestamp of the last registry-health check of this row.
+    #[serde(default)]
+    pub last_checked_at: Option<i64>,
+    /// Suggested remap target for a missing project, if exactly one was found.
+    #[serde(default)]
+    pub remap_candidate: Option<String>,
+}
+
+fn default_health_ok() -> String {
+    HEALTH_OK.to_string()
 }
 
 impl Project {
@@ -76,7 +97,15 @@ impl Project {
             tags: None,
             indexed_at: None,
             created_at: chrono::Utc::now().timestamp(),
+            health_status: HEALTH_OK.to_string(),
+            last_checked_at: None,
+            remap_candidate: None,
         }
+    }
+
+    /// Whether the registry-health check currently considers this project missing.
+    pub fn is_missing(&self) -> bool {
+        self.health_status == HEALTH_MISSING
     }
 }
 

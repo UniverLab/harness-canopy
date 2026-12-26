@@ -477,7 +477,6 @@ async fn queue_run_completes_past_a_stale_standalone_dirty_record() {
             None,
             DispatchMode::fresh(),
             None,
-            None,
         )
         .await
         .unwrap();
@@ -603,7 +602,6 @@ async fn directed_run_reuses_spec_start_head_from_first_spec_started_event() {
                 spec_id: spec.id.clone(),
                 node_arg: "B".to_string(),
             }),
-            None,
             None,
         )
         .await

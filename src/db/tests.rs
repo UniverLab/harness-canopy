@@ -340,6 +340,9 @@ fn cm9_register_at(db: &Database, path: &std::path::Path) -> String {
         description: None,
         tags: None,
         indexed_at: None,
+        health_status: "ok".to_string(),
+        last_checked_at: None,
+        remap_candidate: None,
         created_at: chrono::Utc::now().timestamp(),
     })
     .unwrap();
@@ -467,6 +470,8 @@ mod crew_includes_tests;
 mod graph_crew_tests;
 mod graph_crew_unbound_tests;
 #[cfg(test)]
+mod graph_hook_transfer_tests;
+#[cfg(test)]
 mod hooks_tests;
 mod mutex_tests;
 mod part01_tests;
@@ -475,8 +480,8 @@ mod part03_tests;
 mod part05_tests;
 mod part06_tests;
 mod part07_tests;
-mod part08_tests;
 mod snapshot_query_tests;
 mod spec_intent_tests;
 mod spec_name_repair_tests;
 mod spec_review_mode_tests;
+mod verdict_tests;

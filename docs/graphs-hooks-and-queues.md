@@ -112,7 +112,7 @@ session that no longer exists: firing fails loudly naming the id rather than
 redirecting the message anywhere else.
 `target_session_name` exists for exactly this case: a name-targeted hook is
 resolved against the live session set fresh on every fire — never cached —
-the same set `session_list` reads. Exactly one live session with that name resolves and
+the same set `session` (action `list`) reads. Exactly one live session with that name resolves and
 delivers; zero matches fails naming the name and listing the live session
 names sorted alphabetically (or `none`), and more than one match fails
 listing every `name (id)` match sorted by id, rather than guessing which one
@@ -296,7 +296,7 @@ busy, or enqueued plus launched in the background (`started: true`) while
 it is idle. Graph hooks without `idea` keep their existing behavior.
 
 A graph node can hand ideas to another spec-less graph by its id with
-`graph_enqueue_idea`, writing the text of each idea itself, once per item.
+`graph_control` with action `enqueue_idea`, writing the text of each idea itself, once per item.
 This complements hooks, whose idea is a template rendered per event.
 
 ## Spec queues
@@ -331,6 +331,12 @@ analysing the repo from cold. Ungrouped members never share a session.
 Queue membership is unaffected by `graph_control` `run` — specs stay standalone.
 The `graph info` CLI and `graph` `get` MCP tool show queue-driven progress
 by reconstructing what ran from the run history.
+
+A queue member that a daemon restart returned to `pending` behaves differently when its last recorded run
+settled with a verdict (`pass` or `fail`). `graph_control` `continue` with `mode: retry_current_node`
+then resumes along that node's edge, without running the settled node again. The reply says so with
+`Resumes after settled node '<name>' (Pass), not rerun.`, or `(Fail)` when the verdict was a fail. An interrupted node, or one with no verdict,
+still reruns. An explicit `run_from_node` always starts at the node it names.
 
 **Dirty-tree guard between specs.** The launch guard that refuses a dirty
 worktree at `graph_control` `run` also runs every time a queue run moves from one spec

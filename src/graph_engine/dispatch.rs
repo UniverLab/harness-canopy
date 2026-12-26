@@ -61,7 +61,7 @@ impl GraphEngine {
             // `awaiting_approval` and notified the operator. Ending the
             // dispatch here — before `finish_dispatch` — is the clean
             // exit: no `Completed`/`Failed`/`Paused` transition, no
-            // sandbox teardown, no running task held.
+            // exit, no running task held.
             SpecExecutionOutcome::AwaitingApproval => Ok(SpecOutcomeAction::Pause),
             SpecExecutionOutcome::Blocked(blocker) => {
                 self.block_graph(
@@ -74,6 +74,40 @@ impl GraphEngine {
                 Ok(SpecOutcomeAction::Pause) // returns early anyway
             }
         }
+    }
+
+    /// The switched-branch guard for a resume: the branch checked out in the
+    /// working copy the run will actually use must still be the branch the
+    /// run started on — otherwise a commit node would commit and push to the
+    /// wrong branch. A recorded `None` (legacy row, non-git workdir at
+    /// launch) never blocks; a match proceeds unchanged. On a mismatch no
+    /// node is dispatched and no spec is mutated: the graph is left paused
+    /// with a blocker naming both branches and the way out, so switching
+    /// back and continuing clears it. Returns whether the dispatch was
+    /// blocked (the caller returns `Ok` either way).
+    pub(crate) async fn refuse_switched_branch(
+        &self,
+        graph_id: &str,
+        workdir: &str,
+        claimed_at: chrono::DateTime<chrono::Utc>,
+        daemon_trigger: Option<crate::graph_engine::graph_run_log::GraphRunTrigger>,
+    ) -> Result<bool> {
+        let Some(recorded) = self.db.graph_active_run_branch(graph_id)? else {
+            return Ok(false);
+        };
+        let current = capture_workdir_branch(workdir);
+        if current.as_deref() == Some(recorded.as_str()) {
+            return Ok(false);
+        }
+        let current_label = current.as_deref().unwrap_or("(not a git repository)");
+        let blocker = format!(
+            "Run started on branch '{recorded}' but the working copy is now on \
+             '{current_label}': the branch was switched while the run was paused. \
+             Switch the working copy back to '{recorded}', then graph_control continue."
+        );
+        self.block_graph(graph_id, Some(claimed_at), &blocker, daemon_trigger)
+            .await?;
+        Ok(true)
     }
 
     /// Core of [`Self::run_graph`], plus the one bit `run_graph`'s public
@@ -99,7 +133,6 @@ impl GraphEngine {
         workdir_override: Option<String>,
         mode: DispatchMode,
         idea: Option<String>,
-        sandbox: Option<Sandbox>,
     ) -> Result<()> {
         #[cfg(test)]
         if let Some(panic_at_dispatch) = self.panic_at_dispatch {
@@ -110,6 +143,11 @@ impl GraphEngine {
         let Some(lp) = self.db.get_graph(&graph_id)? else {
             bail!("Graph '{}' not found.", graph_id);
         };
+        // Sandbox mode is removed: the only surviving mechanism is the
+        // protocol injection into each harness global instruction file.
+        // Best-effort and idempotent — never fails the dispatch, never
+        // touches repos or worktrees.
+        Self::ensure_dispatch_global_protocol(&self.db, &graph_id);
         // FR1/FR2: a resume (or directed start) of an idea graph resumes the
         // idea it last ran with — before the emptiness guard below and before
         // the placeholder is (re)created, so both see the stored idea exactly
@@ -128,25 +166,30 @@ impl GraphEngine {
             return Err(EmptySpecSetError(message).into());
         }
         let claimed_at = chrono::Utc::now();
-        if !self.db.claim_graph_for_run(&graph_id, claimed_at)? {
+        let Some(claim) = self
+            .claim_for_dispatch(&graph_id, claimed_at, mode.pinned_generation)
+            .await?
+        else {
             tracing::info!(
-                "Graph '{}' is already running; this launch is a duplicate and was refused \
-                 (another dispatch owns the run).",
+                "Graph '{}' is already running, or this launch's run was replaced; this launch \
+                 was refused (another dispatch owns the run).",
                 graph_id
             );
             return Ok(());
-        }
+        };
         self.clear_directed_spec_limit(directed.map(|d| d.spec_id.as_str()))?;
         self.db
             .set_graph_active_run_queue(&graph_id, queue_id.as_deref())?;
         self.persist_run_idea(&graph_id, idea.as_deref())?;
-        let workdir = self.resolve_and_persist_run_workdir(
-            &graph_id,
-            &lp,
-            workdir_override,
-            is_resume,
-            &sandbox,
-        )?;
+        let workdir =
+            self.resolve_and_persist_run_workdir(&graph_id, &lp, workdir_override, is_resume)?;
+        if is_resume
+            && self
+                .refuse_switched_branch(&graph_id, &workdir, claimed_at, mode.daemon_trigger)
+                .await?
+        {
+            return Ok(());
+        }
         self.announce_dispatch_start(&lp, &graph_id, queue_id.as_deref(), &workdir, is_resume)?;
         let mut completed_specs: Vec<(String, String)> = Vec::new();
         let ctx = DispatchCtx {
@@ -157,7 +200,10 @@ impl GraphEngine {
             directed,
             claimed_at,
             idle_run: mode.tick,
-            run_activity: RunActivity::default(),
+            run_activity: RunActivity {
+                generation: claim.generation,
+                ..RunActivity::default()
+            },
             daemon_trigger: mode.daemon_trigger,
             watch_fire: mode.watch_fire.clone(),
         };
@@ -175,7 +221,7 @@ impl GraphEngine {
                 crate::graph_engine::spec_review::bail_if_unqueued_specs_unapproved(
                     &self.db, &graph_id,
                 )?;
-                self.run_unqueued_dispatch(&ctx, &graph_id, idea, sandbox, &mut completed_specs)
+                self.run_unqueued_dispatch(&ctx, &graph_id, idea, &mut completed_specs)
                     .await?;
                 return Ok(());
             }
@@ -189,15 +235,8 @@ impl GraphEngine {
         {
             return Ok(());
         }
-        self.finish_dispatch(
-            &ctx,
-            queue_id.as_deref(),
-            sandbox,
-            &completed_specs,
-            false,
-            false,
-        )
-        .await?;
+        self.finish_dispatch(&ctx, queue_id.as_deref(), &completed_specs, false, false)
+            .await?;
         Ok(())
     }
 
@@ -206,7 +245,6 @@ impl GraphEngine {
         ctx: &DispatchCtx<'_>,
         graph_id: &str,
         idea: Option<String>,
-        sandbox: Option<Sandbox>,
         completed_specs: &mut Vec<(String, String)>,
     ) -> Result<()> {
         // FR4: a resumed (or directed) run of an IDEA graph keeps the
@@ -224,7 +262,7 @@ impl GraphEngine {
         }
         if is_idea_queue_dispatch(self, graph_id, idea.as_deref())? {
             return self
-                .run_unqueued_idea_dispatch(ctx, graph_id, idea, sandbox, completed_specs)
+                .run_unqueued_idea_dispatch(ctx, graph_id, idea, completed_specs)
                 .await;
         }
         self.ensure_placeholder_spec(ctx, graph_id, idea).await?;
@@ -232,15 +270,8 @@ impl GraphEngine {
         if bound.flow == DispatchFlow::Stop {
             return Ok(());
         }
-        self.finish_dispatch(
-            ctx,
-            None,
-            sandbox,
-            completed_specs,
-            bound.idle,
-            bound.agent_ran,
-        )
-        .await
+        self.finish_dispatch(ctx, None, completed_specs, bound.idle, bound.agent_ran)
+            .await
     }
 
     pub(crate) fn announce_dispatch_start(
@@ -655,76 +686,6 @@ impl GraphEngine {
         Ok(None)
     }
 
-    /// FR2 (directed): a bound spec before the directed target does not run in
-    /// this dispatch. Announce it once and — for a spec still runnable —
-    /// materialize it `Skipped`, the same status the queue pick loop gives a
-    /// member before its directed target. A `pending` row left as-is would come
-    /// back at the head of this very dispatch's next live read and then leave a
-    /// pending spec behind at finish.
-    ///
-    /// A spec that already reached a verdict keeps it: rewriting
-    /// `completed`/`failed` to `skipped` erases the verdict and drops the spec
-    /// out of `spec_progress`'s done count, turning the completion line into
-    /// `Completed (n/m)` with n < m — the message FR4 exists to make
-    /// impossible. A stale `running` row is left alone too (the queue path
-    /// defers its strays rather than skipping them); the finish guard names it
-    /// instead of letting the graph report completion over in-flight work.
-    fn skip_bound_spec_before_directed(
-        &self,
-        ctx: &DispatchCtx<'_>,
-        spec: &GraphSpec,
-        settled: &mut Vec<String>,
-    ) -> Result<()> {
-        let label = activity::spec_label(spec);
-        activity::record(
-            &self.db,
-            activity::GraphEvent {
-                graph_id: ctx.graph_id,
-                graph_name: &ctx.lp.name,
-                workdir: ctx.workdir,
-                spec_id: Some(&spec.id),
-                node_id: None,
-                run_id: None,
-                kind: activity::GraphEventKind::SpecSkipped,
-                message: format!("Spec {label} skipped (directed run starts later)."),
-                payload: None,
-            },
-        );
-        if matches!(
-            spec.status,
-            GraphSpecStatus::Pending | GraphSpecStatus::Interrupted
-        ) {
-            self.db.update_graph_spec_status(
-                &spec.id,
-                GraphSpecStatus::Skipped,
-                None,
-                Some(chrono::Utc::now()),
-            )?;
-        }
-        settled.push(spec.id.clone());
-        Ok(())
-    }
-
-    /// Announce a spec that was already terminal when this dispatch's live read
-    /// saw it — once per dispatch, never for a spec this dispatch ran itself.
-    fn announce_settled_bound_spec(&self, ctx: &DispatchCtx<'_>, spec: &GraphSpec) {
-        let label = activity::spec_label(spec);
-        activity::record(
-            &self.db,
-            activity::GraphEvent {
-                graph_id: ctx.graph_id,
-                graph_name: &ctx.lp.name,
-                workdir: ctx.workdir,
-                spec_id: Some(&spec.id),
-                node_id: None,
-                run_id: None,
-                kind: activity::GraphEventKind::SpecSkipped,
-                message: format!("Spec {label} already completed; skipping."),
-                payload: None,
-            },
-        );
-    }
-
     /// Build the actionable error text for [`Self::empty_launch_check`].
     ///
     /// Queue membership doesn't record which graph(s) normally draw from it
@@ -770,29 +731,5 @@ impl GraphEngine {
                 Ok(message)
             }
         }
-    }
-}
-
-impl GraphEngine {
-    /// Watch-fire start: like [`Self::start_background_with_trigger`] with a
-    /// watch trigger, plus the triggering path/event and the watch graph's
-    /// `trigger_prompt` as the run's idea (a spec-less graph cannot launch
-    /// on an empty idea). Migrated watch agents render `{{FILE_PATH}}` and
-    /// `{{EVENT_TYPE}}` and the watch block from this context. Lives here
-    /// rather than in `lifecycle.rs` so that file stays under the 800-line
-    /// gate.
-    pub fn start_background_watch_fire(
-        self: Arc<Self>,
-        graph_id: String,
-        idea: Option<String>,
-        file_path: String,
-        event_type: String,
-    ) {
-        let mut mode = DispatchMode::fresh().with_daemon_trigger(GraphRunTrigger::Watch);
-        mode.watch_fire = Some(WatchFireCtx {
-            file_path,
-            event_type,
-        });
-        self.spawn_dispatch(graph_id, None, None, idea, None, mode);
     }
 }

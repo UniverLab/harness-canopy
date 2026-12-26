@@ -82,7 +82,7 @@ impl AgentRepository for Database {
     fn get_agent(&self, id: &str) -> Result<Option<Agent>> {
         let conn = self
             .conn
-            .lock()
+            .lock_read()
             .map_err(|e| anyhow::anyhow!("Lock poisoned: {}", e))?;
         let mut stmt =
             conn.prepare(&format!("SELECT {AGENT_COLUMNS} FROM agents WHERE id = ?1"))?;
@@ -228,7 +228,7 @@ impl AgentRepository for Database {
     fn list_corrupt_agents(&self) -> Result<Vec<CorruptAgent>> {
         let conn = self
             .conn
-            .lock()
+            .lock_read()
             .map_err(|e| anyhow::anyhow!("Lock poisoned: {}", e))?;
         let sql = format!("SELECT {AGENT_COLUMNS} FROM agents ORDER BY created_at DESC");
         let mut stmt = conn.prepare(&sql)?;
@@ -266,7 +266,7 @@ impl Database {
     pub fn agent_notify_on_success(&self, id: &str) -> Result<bool> {
         let conn = self
             .conn
-            .lock()
+            .lock_read()
             .map_err(|e| anyhow::anyhow!("Lock poisoned: {}", e))?;
         let flag: Option<bool> = conn
             .query_row(
@@ -298,7 +298,7 @@ impl Database {
     pub(in crate::db) fn list_agents_where(&self, where_clause: &str) -> Result<Vec<Agent>> {
         let conn = self
             .conn
-            .lock()
+            .lock_read()
             .map_err(|e| anyhow::anyhow!("Lock poisoned: {}", e))?;
         let sql =
             format!("SELECT {AGENT_COLUMNS} FROM agents {where_clause} ORDER BY created_at DESC");

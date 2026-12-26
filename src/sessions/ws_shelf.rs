@@ -33,14 +33,16 @@ pub(crate) fn handle_shelf_list(
     });
 }
 
-/// `shelf_get`: stream one file back as `file` parts of at most 12 KiB raw.
-/// The id is matched against rows first, so nothing outside the shelf
-/// directory is ever read (FR: `shelf_get` takes a `file_id` only).
+/// `shelf_get`: stream one file back as `file` parts of at most 12 KiB raw,
+/// starting at `from_part` when it names a real part. The id is matched
+/// against rows first, so nothing outside the shelf directory is ever read
+/// (FR: `shelf_get` takes a `file_id`, plus the optional `from_part`).
 pub(crate) fn handle_shelf_get(
     state: &Arc<SessionsState>,
     out_tx: &OutTx,
     req: String,
     file_id: String,
+    from_part: Option<u32>,
 ) {
     let shelf = state.shelf.clone();
     let out_tx = out_tx.clone();
@@ -57,9 +59,11 @@ pub(crate) fn handle_shelf_get(
                     return;
                 }
                 let total = bytes.len().div_ceil(READ_CHUNK_BYTES);
-                for (index, chunk) in bytes.chunks(READ_CHUNK_BYTES).enumerate() {
-                    let last = index + 1 == total;
-                    let _ = out_tx.send(file_frame(&req, &file_id, index as u32, chunk, last));
+                let start = resume_start(bytes.len(), READ_CHUNK_BYTES, from_part);
+                for (offset, chunk) in bytes.chunks(READ_CHUNK_BYTES).skip(start).enumerate() {
+                    let part = start + offset;
+                    let last = part + 1 == total;
+                    let _ = out_tx.send(file_frame(&req, &file_id, part as u32, chunk, last));
                 }
             }
             Ok(None) => {
@@ -74,6 +78,15 @@ pub(crate) fn handle_shelf_get(
             }
         }
     });
+}
+
+/// First part to send: `from_part` when it names a real part, else 0.
+/// An empty file never reaches here (it answers one empty part 0).
+pub(crate) fn resume_start(len: usize, chunk_bytes: usize, from_part: Option<u32>) -> usize {
+    let total = len.div_ceil(chunk_bytes);
+    from_part
+        .filter(|part| (*part as usize) < total)
+        .map_or(0, |part| part as usize)
 }
 
 /// `shelf_delete`: remove one file; the store broadcasts `shelf_removed` to

@@ -102,16 +102,42 @@ pub(crate) fn probe_database(db_path: &Path) -> Option<String> {
 /// and return that line as the error. Any other open error propagates
 /// unchanged. The damaged file is never modified or deleted.
 pub(crate) fn open_database(data_dir: &Path) -> Result<Database> {
-    let db_path = database_path(data_dir);
-    match Database::new(&db_path) {
-        Ok(db) => Ok(db),
-        Err(error) if is_damage_error(&error) => {
-            let line = damage_message(&db_path, &format!("{error:#}"), &backup_path(data_dir));
-            tracing::error!("{line}");
-            Err(anyhow::anyhow!(line))
-        }
-        Err(error) => Err(error),
-    }
+    // The daemon holds its lock from here on, but at this point another
+    // instance may still be live (start refuses later) — resolve the
+    // `background_agents.db` → `canopy.db` rename through the same choke
+    // point every other opener uses, deferring while one may hold the file.
+    // The whole classify-then-open sequence runs inside one data-directory
+    // lock, so a waiter reclassifies from scratch after waiting.
+    let other_instance_may_be_running = super::process::other_instance_may_be_running(data_dir);
+    crate::domain::db_paths::open_resolved_locked(
+        data_dir,
+        other_instance_may_be_running,
+        crate::domain::db_paths::WaitPolicy::Bounded,
+        crate::domain::db_paths::note_upgrade_wait,
+        |db_path, warning| {
+            if let Some(warning) = warning {
+                tracing::warn!("{warning}");
+            }
+            // A deferred open lands on the legacy file, which a live older daemon
+            // still uses: open it without schema init or migrations.
+            let deferred = *db_path != database_path(data_dir);
+            let opened = if deferred {
+                Database::open_while_shared(db_path, data_dir)
+            } else {
+                Database::new(db_path)
+            };
+            match opened {
+                Ok(db) => Ok(db),
+                Err(error) if is_damage_error(&error) => {
+                    let line =
+                        damage_message(db_path, &format!("{error:#}"), &backup_path(data_dir));
+                    tracing::error!("{line}");
+                    Err(anyhow::anyhow!(line))
+                }
+                Err(error) => Err(error),
+            }
+        },
+    )
 }
 
 /// Restore the verified backup over a damaged database (`doctor --restore`).
@@ -176,7 +202,7 @@ fn refuse_unless_verified_backup(source: &Path) -> Result<()> {
 }
 
 /// `<data_dir>/<stem>.damaged-<UTC %Y%m%dT%H%M%SZ>`, e.g. the database
-/// `background_agents.db` becomes `background_agents.damaged-20260101T000000Z`.
+/// `canopy.db` becomes `canopy.damaged-20260101T000000Z`.
 fn damaged_path(data_dir: &Path, db_path: &Path) -> PathBuf {
     let stem = db_path
         .file_stem()
@@ -406,5 +432,49 @@ mod tests {
         );
         assert_eq!(std::fs::read(&db_path).unwrap(), before_db);
         assert_eq!(std::fs::read(&backup).unwrap(), before_backup);
+    }
+
+    /// While a live older daemon holds `background_agents.db`, the new
+    /// daemon's open lands on that file and must not run schema init on it.
+    #[test]
+    fn open_database_defers_without_initialising_the_live_legacy_file() {
+        use crate::daemon::process::{remove_pid_file, write_pid_file};
+        use crate::domain::db_paths::old_database_path;
+
+        let dir = tempfile::tempdir().unwrap();
+        let old_path = old_database_path(dir.path());
+        {
+            let conn = rusqlite::Connection::open(&old_path).unwrap();
+            conn.execute_batch(
+                "PRAGMA journal_mode=WAL; CREATE TABLE marker (id INTEGER PRIMARY KEY);",
+            )
+            .unwrap();
+        }
+        {
+            let conn = rusqlite::Connection::open(database_path(dir.path())).unwrap();
+            conn.execute_batch("PRAGMA journal_mode=WAL;").unwrap();
+        }
+        // This process's own live pid stands in for the older daemon.
+        write_pid_file(dir.path()).unwrap();
+        let opened = open_database(dir.path());
+        remove_pid_file(dir.path());
+        let _db = opened.unwrap();
+
+        let conn = rusqlite::Connection::open_with_flags(
+            &old_path,
+            rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY,
+        )
+        .unwrap();
+        let projects: i64 = conn
+            .query_row(
+                "SELECT count(*) FROM sqlite_master WHERE name = 'projects'",
+                [],
+                |row| row.get(0),
+            )
+            .unwrap();
+        assert_eq!(
+            projects, 0,
+            "the live legacy file must not gain canopy's schema"
+        );
     }
 }

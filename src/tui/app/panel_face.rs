@@ -461,6 +461,9 @@ mod tests {
             description: None,
             tags: None,
             indexed_at: None,
+            health_status: "ok".to_string(),
+            last_checked_at: None,
+            remap_candidate: None,
             created_at: Utc::now().timestamp(),
         }];
         app.panel_baselines_init = false;
@@ -508,6 +511,9 @@ mod tests {
             description: None,
             tags: None,
             indexed_at: None,
+            health_status: "ok".to_string(),
+            last_checked_at: None,
+            remap_candidate: None,
             created_at: Utc::now().timestamp(),
         }];
         app.panel_baselines_init = false;
@@ -543,6 +549,9 @@ mod tests {
             description: None,
             tags: None,
             indexed_at: None,
+            health_status: "ok".to_string(),
+            last_checked_at: None,
+            remap_candidate: None,
             created_at: Utc::now().timestamp(),
         }];
         app.panel_baselines_init = false;
@@ -605,6 +614,9 @@ mod tests {
             description: None,
             tags: None,
             indexed_at: None,
+            health_status: "ok".to_string(),
+            last_checked_at: None,
+            remap_candidate: None,
             created_at: Utc::now().timestamp(),
         }];
         app.panel_baselines_init = false;

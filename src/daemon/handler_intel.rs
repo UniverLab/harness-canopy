@@ -8,6 +8,7 @@ use crate::daemon::handler_helpers::resolve_effective_project_hash;
 use crate::daemon::handler_sync::inject_project_context;
 use crate::daemon::handler_validate::validate_non_empty;
 use crate::daemon::helpers::error_result;
+use crate::daemon::intel_telemetry;
 use crate::daemon::params::*;
 use crate::daemon::params_extract::Parameters;
 use axum::http::request::Parts;
@@ -57,10 +58,21 @@ impl TaskTriggerHandler {
             .collect();
 
         let knowledge = self
-            .fetch_context_knowledge(effective_project_hash.as_deref(), &scope, depth)
+            .fetch_context_knowledge(
+                effective_project_hash.as_deref(),
+                &scope,
+                depth,
+                params.include_inactive,
+            )
             .map_err(|e| McpError::internal_error(e, None))?;
         let (knowledge, project_knowledge, traversal) =
             (knowledge.generic, knowledge.project, knowledge.traversal);
+        let replacements = replacement_map(
+            &self.db,
+            knowledge
+                .iter()
+                .chain(project_knowledge.iter().map(|(node, _, _)| node)),
+        );
 
         // Bitácora: recent activity for the resolved project (or across all
         // workdirs when no project resolved), readable without the TUI.
@@ -128,7 +140,7 @@ impl TaskTriggerHandler {
                 knowledge.len(),
             ),
             "sessions": sessions.iter().map(intelligence_node_json).collect::<Vec<_>>(),
-            "knowledge": knowledge.iter().map(intelligence_node_json).collect::<Vec<_>>(),
+            "knowledge": nodes_json(&knowledge, &replacements),
             "activity": activity_entries.iter().map(activity_log_entry_json).collect::<Vec<_>>(),
             "cross_project_dependencies": cross_project_dependencies,
         });
@@ -140,6 +152,21 @@ impl TaskTriggerHandler {
             &related_projects,
             &traversal,
             &dependents,
+            &replacements,
+        );
+        if let Some(warnings) =
+            missing_project_warnings(&self.db, effective_project_hash.as_deref())
+        {
+            if let Some(obj) = out.as_object_mut() {
+                obj.insert("health_warnings".to_string(), warnings);
+            }
+        }
+        intel_telemetry::record_context(
+            &self.db,
+            effective_project_hash.as_deref(),
+            &scope,
+            &knowledge,
+            &project_knowledge,
         );
         if scope == "light" {
             crate::daemon::light_context::shrink_light_context(&mut out);
@@ -200,9 +227,9 @@ impl TaskTriggerHandler {
                     .and_then(|agent_id| self.db.get_session_workdir(&agent_id).ok())
                     .flatten()
                     .map(|workdir| {
-                        // A sandboxed workdir maps to the original project, so
-                        // the node lands in the project the sandbox was cut
-                        // from instead of a hash of the worktree path.
+                        // Sandbox mode is removed: sessions run in the
+                        // project workdir itself, so the identity mapping
+                        // below keeps the node in that project.
                         let mapped = self
                             .db
                             .map_workdir_out_of_sandbox(&workdir)
@@ -337,19 +364,23 @@ impl TaskTriggerHandler {
                 .collect();
             let search_result = self
                 .db
-                .search_intelligence_nodes_scoped(
+                .search_intelligence_nodes_scoped_with(
                     &params.query,
                     params.kind.as_deref(),
                     limit,
                     &hashes,
+                    params.include_inactive,
                 )
                 .map_err(|e| McpError::internal_error(e.to_string(), None))?;
+            intel_telemetry::record_search(&self.db, &ph, &params.query, &search_result.results);
+            let replacements = replacement_map(&self.db, &search_result.results);
 
             let results: Vec<serde_json::Value> = search_result
                 .results
                 .iter()
                 .map(|node| {
                     let mut value = intelligence_node_json(node);
+                    mark_inactive(&mut value, node, &replacements);
                     let via_relation = node
                         .project_hash
                         .as_deref()
@@ -386,8 +417,15 @@ impl TaskTriggerHandler {
 
         let search_result = self
             .db
-            .search_intelligence_nodes(&params.query, params.kind.as_deref(), limit)
+            .search_intelligence_nodes_with(
+                &params.query,
+                params.kind.as_deref(),
+                limit,
+                params.include_inactive,
+            )
             .map_err(|e| McpError::internal_error(e.to_string(), None))?;
+        intel_telemetry::record_search(&self.db, "", &params.query, &search_result.results);
+        let replacements = replacement_map(&self.db, &search_result.results);
 
         let out = serde_json::json!({
             "query": params.query,
@@ -395,7 +433,7 @@ impl TaskTriggerHandler {
             "count": search_result.results.len(),
             "examined_count": search_result.examined_count,
             "projects_reached": 1,
-            "results": search_result.results.iter().map(intelligence_node_json).collect::<Vec<_>>(),
+            "results": nodes_json(&search_result.results, &replacements),
         });
 
         Ok(CallToolResult::success(vec![ContentBlock::text(
@@ -419,7 +457,11 @@ impl TaskTriggerHandler {
             }
             Err(e) => return Ok(error_result(&e.to_string())),
         };
-        let graph = match self.db.walk_intelligence_graph(&effective_id, depth) {
+        let graph = match self.db.walk_intelligence_graph_with(
+            &effective_id,
+            depth,
+            params.include_inactive,
+        ) {
             Ok(Some(g)) => g,
             Ok(None) => {
                 return Ok(error_result(&format!(
@@ -430,6 +472,7 @@ impl TaskTriggerHandler {
             Err(e) => return Err(McpError::internal_error(e.to_string(), None)),
         };
 
+        intel_telemetry::record_walk(&self.db, &graph);
         // The database layer returns whole nodes including the root inside
         // `nodes`; the projection happens here at the MCP boundary, where
         // the budget lives, and the root is returned in `root` only.
@@ -440,19 +483,30 @@ impl TaskTriggerHandler {
                 intelligence_node_json(node)
             }
         };
+        let replacements = replacement_map(&self.db, &graph.nodes);
         let nodes: Vec<serde_json::Value> = graph
             .nodes
             .iter()
             .filter(|n| n.id != graph.root.id)
-            .map(project_node)
+            .map(|n| {
+                let mut value = project_node(n);
+                mark_inactive(&mut value, n, &replacements);
+                value
+            })
             .collect();
         let edges: Vec<serde_json::Value> =
             graph.edges.iter().map(intelligence_edge_json).collect();
         let node_count = nodes.len();
         let edge_count = edges.len();
 
+        // The root is always returned, even when it is archived or
+        // superseded: mark it like any other included inactive node so a
+        // caller can see its state and replacement.
+        let mut root_value = project_node(&graph.root);
+        mark_inactive(&mut root_value, &graph.root, &replacements);
+
         let mut out = serde_json::json!({
-            "root": project_node(&graph.root),
+            "root": root_value,
             "nodes": nodes,
             "edges": edges,
             "node_count": node_count,
@@ -584,81 +638,4 @@ impl TaskTriggerHandler {
     }
 }
 
-pub(crate) fn intelligence_node_json(
-    node: &crate::db::intelligence::IntelligenceNodeRecord,
-) -> serde_json::Value {
-    serde_json::json!({
-        "id": node.id,
-        "kind": node.kind,
-        "status": node.status,
-        "title": node.title,
-        "body": node.body,
-        "metadata": node.metadata,
-        "project_hash": node.project_hash,
-        "session_id": node.session_id,
-        "created_at": node.created_at,
-        "updated_at": node.updated_at,
-    })
-}
-
-/// Compact projection of an intelligence node for `intelligence_admin` `walk`:
-/// `id`, `kind`, `title`, `created_at`, `updated_at` and `project_hash`,
-/// omitting `body` and `metadata`. Uses the same field names as the rows
-/// `intelligence_search` emits where the fields overlap — no second compact
-/// shape for the same entity. The database layer keeps returning whole
-/// nodes; this projection happens at the MCP boundary, where the budget
-/// lives.
-pub(crate) fn intelligence_node_compact_json(
-    node: &crate::db::intelligence::IntelligenceNodeRecord,
-) -> serde_json::Value {
-    serde_json::json!({
-        "id": node.id,
-        "kind": node.kind,
-        "title": node.title,
-        "project_hash": node.project_hash,
-        "created_at": node.created_at,
-        "updated_at": node.updated_at,
-    })
-}
-
-/// JSON for one `intelligence_upsert` duplicate candidate — id, kind,
-/// title, project_hash and a short excerpt, never the full body. CB45.
-pub(crate) fn intelligence_duplicate_candidate_json(
-    candidate: &crate::db::intelligence::DuplicateCandidate,
-) -> serde_json::Value {
-    serde_json::json!({
-        "id": candidate.id,
-        "kind": candidate.kind,
-        "title": candidate.title,
-        "project_hash": candidate.project_hash,
-        "excerpt": candidate.excerpt,
-    })
-}
-
-pub(crate) fn intelligence_edge_json(
-    edge: &crate::db::intelligence::IntelligenceEdgeRecord,
-) -> serde_json::Value {
-    serde_json::json!({
-        "id": edge.id,
-        "from_node_id": edge.from_node_id,
-        "to_node_id": edge.to_node_id,
-        "relation": edge.relation,
-        "weight": edge.weight,
-        "created_at": edge.created_at,
-    })
-}
-
-pub(crate) fn activity_log_entry_json(
-    entry: &crate::db::activity_log::ActivityLogEntry,
-) -> serde_json::Value {
-    serde_json::json!({
-        "id": entry.id,
-        "workdir": entry.workdir,
-        "source": entry.source,
-        "source_id": entry.source_id,
-        "kind": entry.kind,
-        "message": entry.message,
-        "payload": entry.payload,
-        "created_at": entry.created_at,
-    })
-}
+pub(crate) use crate::daemon::handler_intel_json::*;

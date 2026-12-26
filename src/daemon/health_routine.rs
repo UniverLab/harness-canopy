@@ -32,14 +32,19 @@ use crate::application::ports::StateRepository;
 use crate::db::health::integrity_check_file;
 use crate::db::Database;
 use crate::domain::db_health::{
-    first_deferral_exceeded, is_due, DbHealthOutcome, DbHealthStatus, MAX_HEALTH_DEFERRAL,
-    STATE_KEY,
+    first_deferral_exceeded, is_due, with_pass_record, DbHealthOutcome, DbHealthStatus,
+    MAX_HEALTH_DEFERRAL, STATE_KEY,
 };
-use crate::domain::db_paths::{database_path, DB_FILE_NAME};
+use crate::domain::db_paths::{live_database_path, DB_FILE_NAME, OLD_DB_FILE_NAME};
 
-/// Where the single verified backup lives, under the canopy data directory.
+/// Where the single verified backup lives, under the canopy data directory:
+/// named after the current database file (FR7), so `canopy.db.backup`.
 pub fn backup_path(data_dir: &Path) -> PathBuf {
-    data_dir.join(format!("{DB_FILE_NAME}.backup"))
+    let db_name = live_database_path(data_dir).file_name().map_or_else(
+        || DB_FILE_NAME.to_string(),
+        |n| n.to_string_lossy().into_owned(),
+    );
+    data_dir.join(format!("{db_name}.backup"))
 }
 
 const TEMP_SUFFIX: &str = ".tmp";
@@ -93,6 +98,8 @@ impl HealthRoutine {
                     self.maybe_run().await;
                     self.expire_subagent_runs().await;
                     self.prune_operational_sessions().await;
+                    crate::daemon::intel_telemetry::prune_query_events(Arc::clone(&self.db)).await;
+                    self.prune_notifications().await;
                 }
             }
         }
@@ -111,6 +118,28 @@ impl HealthRoutine {
             }
             Err(e) => {
                 tracing::warn!("operational sessions cleanup: task panicked: {e}");
+            }
+            _ => {}
+        }
+    }
+
+    /// Drop notifications older than 30 days (the notification centre keeps
+    /// nothing longer).
+    async fn prune_notifications(&self) {
+        let db = Arc::clone(&self.db);
+        match tokio::task::spawn_blocking(move || db.prune_notifications_older_than(30, Utc::now()))
+            .await
+        {
+            Ok(Ok(count)) if count > 0 => {
+                tracing::info!(
+                    "notifications cleanup: pruned {count} notification(s) older than 30 days"
+                );
+            }
+            Ok(Err(e)) => {
+                tracing::warn!("notifications cleanup: {e}");
+            }
+            Err(e) => {
+                tracing::warn!("notifications cleanup: task panicked: {e}");
             }
             _ => {}
         }
@@ -253,7 +282,8 @@ impl HealthRoutine {
                 tracing::warn!("db health routine: finished with outcome {:?}", other);
             }
         }
-        if let Err(e) = save_status(db, new_status) {
+        let status = with_pass_record(&load_status(db), new_status.clone());
+        if let Err(e) = save_status(db, &status) {
             tracing::error!("db health routine: failed to persist status: {e}");
         }
     }
@@ -264,7 +294,7 @@ impl HealthRoutine {
     /// passes `false`, which is also the default.
     async fn run_and_record(&self, ran_while_busy: bool) {
         let db = Arc::clone(&self.db);
-        let db_path = database_path(&self.data_dir);
+        let db_path = live_database_path(&self.data_dir);
         let backup_path = backup_path(&self.data_dir);
         let Some(mut new_status) = Self::run_health_check_blocking(db, db_path, backup_path).await
         else {
@@ -284,7 +314,7 @@ impl HealthRoutine {
     async fn run_retention_prune_blocking(&self, allow_vacuum: bool) {
         let db = Arc::clone(&self.db);
         let data_dir = self.data_dir.clone();
-        let db_path = database_path(&self.data_dir);
+        let db_path = live_database_path(&self.data_dir);
         let outcome = tokio::task::spawn_blocking(move || {
             let config = crate::domain::canopy_config::CanopyConfig::load(&data_dir);
             crate::db::retention::run_retention_prune(&db, &config, &db_path, allow_vacuum)
@@ -349,6 +379,7 @@ pub fn run_health_check(db: &Database, db_path: &Path, backup_path: &Path) -> Db
     // by that interrupted run — this is purely tidying up, not a recovery
     // step.
     let _ = std::fs::remove_file(&temp_path);
+    adopt_superseded_backup(backup_path);
 
     if let Some(status) = insufficient_backup_space_status(
         now,
@@ -518,6 +549,7 @@ fn replace_verified_backup(
             ..Default::default()
         };
     }
+    remove_superseded_backup(backup_path);
 
     DbHealthStatus {
         last_run_at: Some(now),
@@ -526,6 +558,29 @@ fn replace_verified_backup(
         foreign_key_violations,
         backup_path: Some(backup_path.display().to_string()),
         ..Default::default()
+    }
+}
+
+/// The backup an earlier build wrote under the old database name
+/// (`background_agents.db.backup`) is superseded once the new verified
+/// backup is in place (FR7). Called only after that rename succeeded, so the
+/// old copy is never removed before a valid replacement exists.
+fn remove_superseded_backup(backup_path: &Path) {
+    let old = backup_path.with_file_name(format!("{OLD_DB_FILE_NAME}.backup"));
+    if old != backup_path {
+        let _ = std::fs::remove_file(old);
+    }
+}
+
+/// FR7: an old-name backup with no current-name copy beside it is renamed to
+/// the current name before the new backup is written. It stays a valid copy
+/// the whole time, so a failed run still leaves one backup behind.
+fn adopt_superseded_backup(backup_path: &Path) {
+    let old = backup_path.with_file_name(format!("{OLD_DB_FILE_NAME}.backup"));
+    if old != backup_path && old.exists() && !backup_path.exists() {
+        if let Err(e) = std::fs::rename(&old, backup_path) {
+            tracing::warn!("db health routine: could not rename old backup: {e}");
+        }
     }
 }
 
@@ -567,6 +622,7 @@ fn available_space(path: &Path) -> Option<u64> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::domain::db_paths::database_path;
     use crate::domain::graphs::{Graph, GraphStatus};
     use tempfile::tempdir;
 
@@ -1107,5 +1163,147 @@ mod tests {
         let status = load_status(&db);
         assert_eq!(status.outcome, Some(DbHealthOutcome::IntegrityFailed));
         assert_eq!(status.integrity_result.as_deref(), Some("page 3 failed"));
+    }
+
+    #[test]
+    fn last_passed_at_moves_only_on_a_pass() {
+        let dir = tempdir().unwrap();
+        let db = Database::new(&database_path(dir.path())).unwrap();
+        let passed_at = Utc::now() - chrono::Duration::days(3);
+
+        HealthRoutine::record_health_outcome(
+            &db,
+            &DbHealthStatus {
+                last_run_at: Some(passed_at),
+                outcome: Some(DbHealthOutcome::Passed),
+                ..Default::default()
+            },
+        );
+        HealthRoutine::record_health_outcome(
+            &db,
+            &DbHealthStatus {
+                last_run_at: Some(Utc::now()),
+                outcome: Some(DbHealthOutcome::IntegrityFailed),
+                ..Default::default()
+            },
+        );
+
+        let status = load_status(&db);
+        assert_eq!(status.last_passed_at, Some(passed_at));
+        assert_eq!(status.outcome, Some(DbHealthOutcome::IntegrityFailed));
+        assert_eq!(status.unpassed_since, None, "a recorded pass is the anchor");
+    }
+
+    #[test]
+    fn failing_run_anchor_starts_at_first_failure_and_clears_on_pass() {
+        let t0 = Utc::now() - chrono::Duration::days(5);
+        let fail = |at| DbHealthStatus {
+            last_run_at: Some(at),
+            outcome: Some(DbHealthOutcome::IntegrityFailed),
+            ..Default::default()
+        };
+        let first = with_pass_record(&DbHealthStatus::default(), fail(t0));
+        let second = with_pass_record(&first, fail(t0 + chrono::Duration::days(1)));
+        assert_eq!(second.unpassed_since, Some(t0));
+        assert_eq!(second.last_passed_at, None);
+
+        let passed = with_pass_record(
+            &second,
+            DbHealthStatus {
+                last_run_at: Some(t0 + chrono::Duration::days(2)),
+                outcome: Some(DbHealthOutcome::Passed),
+                ..Default::default()
+            },
+        );
+        assert_eq!(passed.unpassed_since, None);
+        assert_eq!(passed.last_passed_at, Some(t0 + chrono::Duration::days(2)));
+    }
+
+    #[test]
+    fn legacy_passed_status_keeps_its_run_as_the_last_pass() {
+        let run = Utc::now() - chrono::Duration::days(3);
+        let legacy = DbHealthStatus {
+            last_run_at: Some(run),
+            outcome: Some(DbHealthOutcome::Passed),
+            ..Default::default()
+        };
+        let next = with_pass_record(
+            &legacy,
+            DbHealthStatus {
+                last_run_at: Some(Utc::now()),
+                outcome: Some(DbHealthOutcome::BackupVerificationFailed),
+                ..Default::default()
+            },
+        );
+        assert_eq!(next.last_passed_at, Some(run));
+    }
+}
+
+#[cfg(test)]
+mod backup_name_tests {
+    use super::*;
+
+    #[test]
+    fn backup_is_named_after_the_live_database_file() {
+        let dir = tempfile::TempDir::new().unwrap();
+        assert_eq!(
+            backup_path(dir.path()),
+            dir.path().join(format!("{DB_FILE_NAME}.backup"))
+        );
+    }
+
+    #[test]
+    fn superseded_old_name_backup_is_removed_and_one_copy_remains() {
+        let dir = tempfile::TempDir::new().unwrap();
+        let old = dir.path().join(format!("{OLD_DB_FILE_NAME}.backup"));
+        std::fs::write(&old, "old").unwrap();
+        let new = backup_path(dir.path());
+        std::fs::write(&new, "new").unwrap();
+
+        remove_superseded_backup(&new);
+
+        assert!(!old.exists(), "old-name backup must be gone");
+        assert_eq!(std::fs::read_to_string(&new).unwrap(), "new");
+    }
+
+    #[test]
+    fn old_name_backup_is_renamed_to_the_current_name_before_a_new_backup() {
+        let dir = tempfile::TempDir::new().unwrap();
+        let old = dir.path().join(format!("{OLD_DB_FILE_NAME}.backup"));
+        std::fs::write(&old, "old").unwrap();
+        let new = backup_path(dir.path());
+
+        adopt_superseded_backup(&new);
+
+        assert!(!old.exists(), "old-name backup must be renamed away");
+        assert_eq!(std::fs::read_to_string(&new).unwrap(), "old");
+    }
+
+    #[test]
+    fn adopt_superseded_backup_keeps_an_existing_current_backup() {
+        let dir = tempfile::TempDir::new().unwrap();
+        let old = dir.path().join(format!("{OLD_DB_FILE_NAME}.backup"));
+        std::fs::write(&old, "old").unwrap();
+        let new = backup_path(dir.path());
+        std::fs::write(&new, "new").unwrap();
+
+        adopt_superseded_backup(&new);
+
+        assert_eq!(std::fs::read_to_string(&new).unwrap(), "new");
+        assert!(
+            old.exists(),
+            "old copy waits until a valid replacement exists"
+        );
+    }
+
+    #[test]
+    fn remove_superseded_backup_never_removes_the_current_backup() {
+        let dir = tempfile::TempDir::new().unwrap();
+        let new = dir.path().join(format!("{OLD_DB_FILE_NAME}.backup"));
+        std::fs::write(&new, "kept").unwrap();
+
+        remove_superseded_backup(&new);
+
+        assert_eq!(std::fs::read_to_string(&new).unwrap(), "kept");
     }
 }

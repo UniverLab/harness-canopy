@@ -61,6 +61,11 @@ struct NormalContentCtx<'a> {
 /// Pending scheduled sends targeting the currently selected session —
 /// shown next to the Schedule field and cancelable with Ctrl+K there.
 fn pending_scheduled_for_selection(app: &App) -> Vec<ScheduledPrompt> {
+    // Worker mode draws the snapshot's rows so the draw never touches the
+    // database; without a worker the query runs inline as before.
+    if app.snapshot_worker.is_some() {
+        return app.pending_sends_cache.clone();
+    }
     let selected_session_id = app.selected_agent().and_then(|a| match a {
         AgentEntry::Interactive(idx) => app.interactive_agents.get(*idx).map(|ia| ia.id.clone()),
         _ => None,

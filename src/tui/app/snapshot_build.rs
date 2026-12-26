@@ -27,6 +27,7 @@ pub(crate) fn build_snapshot(
     // Graphs before projects: the preview cache's `graph_running` badge reads
     // the running workdirs off the graphs just built.
     build_graphs(db, request, &mut snapshot);
+    snapshot.announcements = crate::domain::announcement_inbox::load(db);
     build_projects(db, request, &mut snapshot);
     build_project_graph(db, &mut snapshot);
     build_rag(db, request, &mut snapshot);
@@ -195,6 +196,7 @@ fn build_graphs(db: &Database, request: &SnapshotRequest, snapshot: &mut SlowSna
                 autorun_label,
                 done: fields.node_done,
                 total: fields.node_total,
+                node_states: fields.node_states,
                 specs_done: fields.specs_done,
                 specs_total: fields.specs_total,
                 current_spec_code: fields.code,
@@ -358,6 +360,19 @@ fn build_panel_inputs(db: &Database, request: &SnapshotRequest, snapshot: &mut S
         .flatten();
 }
 
+/// Distinct project languages for the mission snapshot. Marker-file stats
+/// run here on the worker thread so the UI-side merge does none per tick.
+fn distinct_project_languages(projects: &[crate::domain::project::Project]) -> usize {
+    use std::path::Path;
+    let mut languages = HashSet::new();
+    for project in projects {
+        if let Some(lang) = super::gamification::detect_project_language(Path::new(&project.path)) {
+            languages.insert(lang);
+        }
+    }
+    languages.len()
+}
+
 fn build_mission(
     db: &Database,
     state: &mut WorkerState,
@@ -397,6 +412,7 @@ fn build_mission(
         has_parallel_graph: has_parallel,
         intelligence_nodes: db.count_intelligence_nodes().unwrap_or(0),
         cross_project_links: db.count_cross_project_intelligence_links().unwrap_or(0),
+        distinct_project_languages: distinct_project_languages(&snapshot.projects),
         max_cpu_frequency_seen: state.max_cpu_frequency_seen,
         canopy_uptime_secs: state.tick_uptime_secs(db),
     };
@@ -487,13 +503,44 @@ fn build_digests(db: &Database, request: &SnapshotRequest, snapshot: &mut SlowSn
         db.count_runs().unwrap_or(0),
     );
 
-    // Pending sends digest for the selected session.
+    // Pending sends for the selected session: the rows the prompt dialog
+    // draws, plus their digest for the fingerprint.
     let mut sends = String::new();
     if let Some(session) = request.pending_sends_session.as_deref() {
         let pending = db
             .list_pending_scheduled_prompts_for_session(session)
             .unwrap_or_default();
         sends = format!("{pending:?}");
+        snapshot.pending_sends = pending;
+    } else {
+        snapshot.pending_sends = Vec::new();
     }
     snapshot.pending_sends_digest = calculate_log_hash(&sends);
+
+    // Spec-review notification sends: every pending `spec_review`-provenance
+    // prompt, as (id, first line) pairs for the header's exactly-once feed.
+    snapshot.spec_review_sends = db
+        .list_all_pending_scheduled_prompts()
+        .map(|prompts| {
+            prompts
+                .into_iter()
+                .filter(|prompt| {
+                    prompt
+                        .provenance
+                        .as_ref()
+                        .is_some_and(|provenance| provenance.kind == "spec_review")
+                })
+                .map(|prompt| {
+                    let first_line = prompt
+                        .prompt
+                        .lines()
+                        .next()
+                        .unwrap_or("spec review finished")
+                        .trim()
+                        .to_string();
+                    (prompt.id, first_line)
+                })
+                .collect()
+        })
+        .unwrap_or_default();
 }

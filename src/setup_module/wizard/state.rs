@@ -2,9 +2,7 @@
 
 use super::harnesses::{selected_platforms, PickerState};
 use super::rag::{apply_mcp_dir_browse, RagState};
-use super::{
-    announcements_default, theme_choice_to_config_value, THEME_OPTION_CLASSIC, THEME_OPTION_MODERN,
-};
+use super::{theme_choice_to_config_value, THEME_OPTION_CLASSIC, THEME_OPTION_MODERN};
 use crate::domain::canopy_config::{CanopyConfig, TemperatureUnit};
 use crate::setup_module::dir_browser::DirBrowserState;
 use crate::setup_module::models::Platform;
@@ -14,28 +12,24 @@ use std::collections::HashSet;
 pub(crate) enum Step {
     Platforms,
     Temp,
-    Announce,
     Theme,
     Rag,
-    McpSummary,
     Confirm,
 }
 
 impl Step {
-    pub(crate) const TOTAL: usize = 7;
+    pub(crate) const TOTAL: usize = 5;
 
     pub(crate) fn number(self) -> usize {
         self as usize + 1
     }
 
     pub(crate) fn title(self) -> &'static str {
-        const TITLES: [&str; 7] = [
+        const TITLES: [&str; 5] = [
             "Select Platforms",
             "Temperature Unit",
-            "Announcements",
             "TUI Theme",
             "Knowledge Indexing (RAG)",
-            "MCP & Skills Summary",
             "Finish & Launch",
         ];
         TITLES[self as usize]
@@ -52,6 +46,8 @@ pub(crate) enum KeyCode {
     Enter,
     Esc,
     Backspace,
+    PageUp,
+    PageDown,
     Char(char),
     Other,
 }
@@ -104,7 +100,7 @@ impl WizardApp {
             step: Step::Platforms,
             checked,
             temp: existing.temperature_unit,
-            announce: announcements_default(existing.announcements_enabled),
+            announce: existing.announcements_enabled,
             theme: theme_choice_to_config_value(theme_opt),
             rag: RagState::new(existing, local_embeddings_available),
             picker,
@@ -150,7 +146,6 @@ impl WizardApp {
                     TemperatureUnit::Fahrenheit => TemperatureUnit::Celsius,
                 };
             }
-            Step::Announce => self.announce = !self.announce,
             Step::Theme => {
                 let next = if self.theme == "modern" {
                     THEME_OPTION_CLASSIC
@@ -160,10 +155,6 @@ impl WizardApp {
                 self.theme = theme_choice_to_config_value(next);
             }
             Step::Rag => self.rag.toggle(),
-            Step::McpSummary if self.has_filesystem_mcp => {
-                self.browsing_mcp_root = !self.browsing_mcp_root;
-            }
-            Step::McpSummary => {}
             Step::Confirm => self.open_tui = !self.open_tui,
         }
     }
@@ -172,12 +163,10 @@ impl WizardApp {
         match self.step {
             Step::Platforms if self.checked.is_empty() => return AppOutcome::Done,
             Step::Platforms => self.step = Step::Temp,
-            Step::Temp => self.step = Step::Announce,
-            Step::Announce => self.step = Step::Theme,
+            Step::Temp => self.step = Step::Theme,
             Step::Theme => self.step = Step::Rag,
-            Step::Rag if self.rag.advance() => self.step = Step::McpSummary,
+            Step::Rag if self.rag.advance() => self.step = Step::Confirm,
             Step::Rag => {}
-            Step::McpSummary => self.step = Step::Confirm,
             Step::Confirm => return AppOutcome::Done,
         }
         AppOutcome::Continue
@@ -187,12 +176,10 @@ impl WizardApp {
         match self.step {
             Step::Platforms => return AppOutcome::Cancelled,
             Step::Temp => self.step = Step::Platforms,
-            Step::Announce => self.step = Step::Temp,
-            Step::Theme => self.step = Step::Announce,
+            Step::Theme => self.step = Step::Temp,
             Step::Rag if self.rag.back() => self.step = Step::Theme,
             Step::Rag => {}
-            Step::McpSummary => self.step = Step::Rag,
-            Step::Confirm => self.step = Step::McpSummary,
+            Step::Confirm => self.step = Step::Rag,
         }
         AppOutcome::Continue
     }
@@ -201,11 +188,11 @@ impl WizardApp {
         match self.step {
             Step::Platforms => self.apply_platforms_key(code),
             Step::Rag => match self.rag.apply_key(code) {
-                Some(true) => self.set_step(Step::McpSummary),
+                Some(true) => self.set_step(Step::Confirm),
                 Some(false) => self.set_step(Step::Theme),
                 None => AppOutcome::Continue,
             },
-            Step::McpSummary if self.browsing_mcp_root => {
+            Step::Confirm if self.browsing_mcp_root => {
                 apply_mcp_dir_browse(
                     &mut self.mcp_dir_browser,
                     &mut self.mcp_fs_root,
@@ -226,11 +213,9 @@ impl WizardApp {
     fn apply_common_key(&mut self, code: KeyCode) -> AppOutcome {
         match code {
             KeyCode::Up | KeyCode::Down | KeyCode::Space => self.toggle(),
-            KeyCode::Char('y' | 'Y') if self.step == Step::Announce => self.announce = true,
-            KeyCode::Char('n' | 'N') if self.step == Step::Announce => self.announce = false,
             KeyCode::Char('y' | 'Y') if self.step == Step::Confirm => self.open_tui = true,
             KeyCode::Char('n' | 'N') if self.step == Step::Confirm => self.open_tui = false,
-            KeyCode::Char('b') if self.step == Step::McpSummary && self.has_filesystem_mcp => {
+            KeyCode::Char('b') if self.step == Step::Confirm && self.has_filesystem_mcp => {
                 self.browsing_mcp_root = true;
             }
             KeyCode::Enter => return self.next(),

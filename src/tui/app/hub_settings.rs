@@ -488,7 +488,8 @@ impl App {
             | Kind::Duration { .. }
             | Kind::String
             | Kind::ChronoFormat
-            | Kind::PathList => self.open_setting_editor(),
+            | Kind::PathList
+            | Kind::StringList => self.open_setting_editor(),
         }
     }
 
@@ -518,6 +519,7 @@ impl App {
         };
         let key = row.key.clone();
         let current = display_value(&row.effective);
+        let effective_toml = row.effective.trim().to_string();
         let Some(def) = find(&key) else {
             return;
         };
@@ -534,6 +536,11 @@ impl App {
             | Kind::ChronoFormat => SettingsEditor::Text {
                 key,
                 buffer: current,
+            },
+            // A string list is edited as its TOML array text, which `config set` parses.
+            Kind::StringList => SettingsEditor::Text {
+                key,
+                buffer: effective_toml,
             },
             Kind::Bool | Kind::Enum { .. } | Kind::Structured => return,
         });
@@ -641,6 +648,10 @@ fn fetch_settings_rows(port: &str) -> Result<Vec<SettingRow>, String> {
     }
     parse_settings_rows(&outcome.text)
 }
+
+#[cfg(test)]
+#[path = "hub_settings_list_tests.rs"]
+mod list_tests;
 
 #[cfg(test)]
 mod tests {

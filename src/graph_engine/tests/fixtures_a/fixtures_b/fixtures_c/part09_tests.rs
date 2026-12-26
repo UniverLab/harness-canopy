@@ -61,7 +61,7 @@ async fn blank_bound_spec_is_rejected_before_any_agent_executes() {
 
     let guard = HomeGuard::set(home.path());
     let error = engine
-        .run_graph(graph_id.clone(), None, None, None, None, None)
+        .run_graph(graph_id.clone(), None, None, None, None)
         .await
         .unwrap_err();
     drop(guard);
@@ -129,7 +129,7 @@ async fn whitespace_only_bound_spec_is_rejected() {
     .unwrap();
 
     let error = engine
-        .run_graph(graph_id.clone(), None, None, None, None, None)
+        .run_graph(graph_id.clone(), None, None, None, None)
         .await
         .unwrap_err();
     assert!(
@@ -188,7 +188,7 @@ async fn description_only_bound_spec_is_executable() {
     .unwrap();
 
     engine
-        .run_graph(graph_id.clone(), None, None, None, None, None)
+        .run_graph(graph_id.clone(), None, None, None, None)
         .await
         .unwrap();
 
@@ -257,7 +257,6 @@ async fn queue_run_ignores_unrelated_blank_bound_spec() {
             None,
             None,
             None,
-            None,
         )
         .await
         .unwrap();
@@ -305,7 +304,6 @@ async fn blank_queue_member_is_rejected() {
         .run_graph(
             graph_id.clone(),
             Some("queue-1".to_string()),
-            None,
             None,
             None,
             None,
@@ -399,7 +397,6 @@ async fn explicit_idea_run_executes_graph_and_rerun_picks_up_new_idea() {
             None,
             Some("build a landing page".to_string()),
             None,
-            None,
         )
         .await
         .unwrap();
@@ -438,7 +435,6 @@ async fn explicit_idea_run_executes_graph_and_rerun_picks_up_new_idea() {
             None,
             None,
             Some("ship the docs site".to_string()),
-            None,
             None,
         )
         .await
@@ -547,7 +543,7 @@ async fn completed_blank_bookkeeping_does_not_block_real_bound_spec() {
     .unwrap();
 
     engine
-        .run_graph(graph_id.clone(), None, None, None, None, None)
+        .run_graph(graph_id.clone(), None, None, None, None)
         .await
         .unwrap();
 
@@ -612,7 +608,7 @@ async fn only_terminal_blank_bookkeeping_is_refused_before_claim() {
     .unwrap();
 
     let error = engine
-        .run_graph(graph_id.clone(), None, None, None, None, None)
+        .run_graph(graph_id.clone(), None, None, None, None)
         .await
         .unwrap_err();
     assert!(
@@ -658,7 +654,6 @@ async fn whitespace_only_idea_is_rejected_even_with_graph() {
             None,
             Some("   \n\t  ".to_string()),
             None,
-            None,
         )
         .await
         .unwrap_err();
@@ -694,7 +689,7 @@ async fn graph_engine_queue_less_relaunch_after_queue_run_names_last_queue() {
     // bound specs are still empty — every spec lives in the queue)
     // without passing `queue_id` back.
     let error = engine
-        .run_graph(graph_id.clone(), None, None, None, None, None)
+        .run_graph(graph_id.clone(), None, None, None, None)
         .await
         .unwrap_err();
     assert!(
@@ -732,7 +727,6 @@ async fn graph_engine_queue_run_with_all_members_completed_is_a_launch_error() {
         .run_graph(
             graph_id.clone(),
             Some("queue-1".to_string()),
-            None,
             None,
             None,
             None,
@@ -810,7 +804,6 @@ async fn graph_engine_normal_queue_run_still_completes_and_fires_hook_once() {
             None,
             None,
             None,
-            None,
         )
         .await;
     drop(_home);
@@ -868,7 +861,7 @@ async fn graph_engine_all_bound_specs_already_done_completes_without_firing_hook
 
     let _home = HomeGuard::set(fake_home.path());
     let result = engine
-        .run_graph(graph_id.clone(), None, None, None, None, None)
+        .run_graph(graph_id.clone(), None, None, None, None)
         .await;
     drop(_home);
     drop(fake_home);
@@ -1243,7 +1236,7 @@ async fn graph_engine_hook_failure_does_not_alter_graph_status() {
 
     let _home = HomeGuard::set(fake_home.path());
     let result = engine
-        .run_graph(graph_id.clone(), None, None, None, None, None)
+        .run_graph(graph_id.clone(), None, None, None, None)
         .await;
     drop(_home);
     drop(fake_home);
@@ -1311,7 +1304,7 @@ async fn graph_engine_on_spec_completed_fires_once_with_spec_name() {
 
     let _home = HomeGuard::set(fake_home.path());
     let result = engine
-        .run_graph(graph_id.clone(), None, None, None, None, None)
+        .run_graph(graph_id.clone(), None, None, None, None)
         .await;
     drop(_home);
     drop(fake_home);
@@ -1384,7 +1377,6 @@ async fn graph_engine_on_spec_completed_fires_for_queue_member() {
         .run_graph(
             graph_id.clone(),
             Some("queue-1".to_string()),
-            None,
             None,
             None,
             None,

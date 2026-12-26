@@ -211,7 +211,7 @@ fn fresh_home_with_db() -> (tempfile::TempDir, std::path::PathBuf, Database) {
     let home = tempfile::tempdir().unwrap();
     let canopy_dir = home.path().join(".canopy");
     std::fs::create_dir_all(&canopy_dir).unwrap();
-    let db_path = canopy_dir.join("background_agents.db");
+    let db_path = canopy_dir.join("canopy.db");
     let db = Database::new(&db_path).unwrap();
     db.upsert_agent(&sample_agent("agent-1")).unwrap();
     (home, canopy_dir, db)

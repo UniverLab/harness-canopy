@@ -76,6 +76,20 @@ pub(crate) fn graph_identity(parts: Option<&axum::http::request::Parts>) -> Opti
     })
 }
 
+/// Test-only: a test run inside a graph node inherits the node's identity
+/// variables, which the stdio graph_control guard reads. Handler test builders
+/// call this so they start with no identity; the guard itself keeps reading it.
+#[cfg(test)]
+pub(crate) fn clear_identity_env_for_tests() {
+    for var in [
+        CANOPY_GRAPH_ID_ENV,
+        CANOPY_NODE_ID_ENV,
+        CANOPY_NODE_RUN_ID_ENV,
+    ] {
+        std::env::remove_var(var);
+    }
+}
+
 /// Read an env var trimmed, `None` when unset, empty, or whitespace-only.
 fn non_empty_env(name: &str) -> Option<String> {
     std::env::var(name)

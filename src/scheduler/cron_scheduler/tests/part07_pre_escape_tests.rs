@@ -276,7 +276,10 @@ fn active_agent_receives_no_escape() {
         0,
         "recent output suppresses escape: {echoed:?}"
     );
-    assert_eq!(&echoed[..b"active-prompt".len()], b"active-prompt");
+    let text = String::from_utf8_lossy(&echoed);
+    // The pty turns each newline into CRLF in the echo.
+    let stamped = format!("you → {}\r\nactive-prompt", session.name());
+    assert!(text.contains(&stamped), "header then body: {text:?}");
     let _ = hub.kill(&session.id);
 }
 

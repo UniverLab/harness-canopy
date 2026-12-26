@@ -83,14 +83,19 @@ impl UpdateDaemonOps for RealUpdateDaemonOps {
         for pid in &targets {
             process::send_signal(*pid);
         }
-        for _ in 0..20 {
-            if targets.iter().all(|pid| !process::is_process_running(*pid)) {
-                break;
-            }
-            std::thread::sleep(std::time::Duration::from_millis(250));
+        // Same limit as `daemon stop`: a healthy shutdown always lands
+        // inside the wait. When the old daemon is still alive at the limit,
+        // the pid file stays and the error names its pid — the caller (`?`)
+        // then starts nothing.
+        let survivors = process::wait_until_gone_blocking(&targets, process::DAEMON_STOP_WAIT);
+        if survivors.is_empty() {
+            process::remove_pid_file(&self.data_dir);
+            Ok(())
+        } else {
+            Err(anyhow::anyhow!(process::restart_blocked_message(
+                &survivors
+            )))
         }
-        process::remove_pid_file(&self.data_dir);
-        Ok(())
     }
 
     fn start(&self) -> Result<()> {
@@ -155,6 +160,7 @@ mod tests {
         running: bool,
         managed: bool,
         restart_ok: bool,
+        stop_ok: bool,
         restarted: Cell<bool>,
         stopped: Cell<bool>,
         started: Cell<bool>,
@@ -172,7 +178,13 @@ mod tests {
 
         fn stop(&self) -> Result<()> {
             self.stopped.set(true);
-            Ok(())
+            if self.stop_ok {
+                Ok(())
+            } else {
+                Err(anyhow::anyhow!(
+                    "daemon (PID: 1234) is still shutting down after 30 seconds; not starting a new daemon"
+                ))
+            }
         }
 
         fn start(&self) -> Result<()> {
@@ -190,6 +202,7 @@ mod tests {
             running,
             managed,
             restart_ok: true,
+            stop_ok: true,
             restarted: Cell::new(false),
             stopped: Cell::new(false),
             started: Cell::new(false),
@@ -237,5 +250,18 @@ mod tests {
         let ops = fake(true, true);
         restart_daemon_after_update(&ops, true, &|| true).unwrap();
         assert!(ops.restarted.get());
+    }
+
+    #[test]
+    fn failed_stop_starts_nothing_and_names_the_pid() {
+        let mut ops = fake(true, false);
+        ops.stop_ok = false;
+        let err = restart_daemon_after_update(&ops, false, &|| true).unwrap_err();
+        assert!(ops.stopped.get());
+        assert!(!ops.started.get(), "a live old daemon must not be replaced");
+        assert!(
+            err.to_string().contains("1234"),
+            "the error names the still-alive pid: {err}"
+        );
     }
 }

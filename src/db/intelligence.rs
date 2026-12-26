@@ -9,17 +9,27 @@ use serde::{Deserialize, Serialize};
 use crate::db::Database;
 
 mod containment;
+mod lifecycle;
+pub mod light_snapshot;
+pub mod maintenance;
+pub mod maintenance_rollback;
 mod node_crud;
 mod projects;
 mod relation_targets;
 mod search;
+pub mod telemetry;
 mod traversal;
+
+use lifecycle::{lifecycle_filter_sql, LIFECYCLE_ACTIVE};
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct IntelligenceNodeRecord {
     pub id: String,
     pub kind: String,
     pub status: String,
+    /// `active`, `archived` or `superseded` (see [`LIFECYCLE_STATES`]). Orthogonal
+    /// to `status`: reads hide non-active nodes unless the caller asks for them.
+    pub lifecycle: String,
     pub title: String,
     pub body: String,
     pub metadata: Option<String>,
@@ -47,6 +57,7 @@ impl OperationalSessionRecord {
             id: self.id,
             kind: "session".to_string(),
             status: "noted".to_string(),
+            lifecycle: "active".to_string(),
             title: self.title,
             body: self.body,
             metadata: self.metadata,
@@ -214,6 +225,16 @@ pub const KNOWLEDGE_KINDS: &[&str] = &["fact", "pattern", "idea", "decision", "d
 /// Node status — applies to all nodes (knowledge + project).
 pub const NODE_STATUSES: &[&str] = &["noted", "verified", "resolved", "superseded", "deprecated"];
 
+/// Node lifecycle — orthogonal to [`NODE_STATUSES`]. `archived` and
+/// `superseded` nodes stay in the table (nothing is deleted) but reads hide
+/// them unless the caller passes `include_inactive`.
+pub const LIFECYCLE_STATES: &[&str] = &["active", "archived", "superseded"];
+
+/// Relation written only by the supersede operation (`lifecycle.rs`), which
+/// enforces the self, cycle and cross-project guards. Generic upsert input
+/// may not carry it.
+pub const SUPERSEDED_BY_RELATION: &str = "superseded_by";
+
 /// Edge relation types for knowledge-node edges.
 /// Project edges use their own vocabulary (`PROJECT_RELATIONS` in `domain/project.rs`).
 pub const KNOWLEDGE_EDGE_RELATIONS: &[&str] = &[
@@ -223,6 +244,7 @@ pub const KNOWLEDGE_EDGE_RELATIONS: &[&str] = &[
     "depends_on",
     "extends",
     "part_of",
+    SUPERSEDED_BY_RELATION,
 ];
 
 /// Minimum lexical search score for a same-kind node to count as a
@@ -270,6 +292,14 @@ pub fn validate_node_status(status: &str) -> Result<()> {
         anyhow::bail!(
             "unknown node status '{status}'; allowed: noted, verified, resolved, superseded, deprecated"
         )
+    }
+}
+
+pub fn validate_lifecycle(lifecycle: &str) -> Result<()> {
+    if LIFECYCLE_STATES.contains(&lifecycle) {
+        Ok(())
+    } else {
+        anyhow::bail!("unknown node lifecycle '{lifecycle}'; allowed: active, archived, superseded")
     }
 }
 

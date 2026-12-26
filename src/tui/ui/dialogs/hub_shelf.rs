@@ -16,7 +16,7 @@ pub(super) fn draw_shelf_tab(frame: &mut Frame, app: &App, theme: &Theme, area: 
     if app.hub.shelf.items.is_empty() {
         frame.render_widget(
             Paragraph::new(Line::from(Span::styled(
-                "No shelf files yet — ask an agent for `session_send_file`.",
+                "No shelf files yet — ask an agent to `shelf` with action `send`.",
                 Style::default().fg(theme.dim_text),
             ))),
             area,
@@ -265,7 +265,7 @@ mod tests {
         let app = test_app();
         let text = draw(&app, 100, 12);
         assert!(text.contains("No shelf files yet"), "{text}");
-        assert!(text.contains("session_send_file"), "{text}");
+        assert!(text.contains("`shelf` with action `send`"), "{text}");
     }
 
     #[test]

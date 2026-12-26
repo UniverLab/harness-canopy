@@ -1,3 +1,4 @@
+use super::settled_resume::SettledStep;
 use super::verdict_shutdown::merge_process_record;
 use super::*;
 
@@ -217,6 +218,7 @@ impl GraphEngine {
             iterations,
             approval_terminal,
             approval_routed_node_name,
+            settled_step,
         } = start;
         let (spec_start_head, spec_committed_head) = self
             .begin_spec_dispatch(&SpecDispatchStart {
@@ -274,10 +276,18 @@ impl GraphEngine {
         // FEAT-98: a settled approval gate with no matching outgoing edge
         // terminates the spec on the recorded verdict without running any
         // downstream node.
-        if let Some(terminal) = approval_terminal {
-            return self
-                .run_settled_approval_terminal(&ctx, &mut state, terminal)
-                .await;
+        if let Some((run, node)) = approval_terminal {
+            let settled = SettledStep {
+                from_node_id: node.id,
+                run,
+            };
+            return self.run_settled_step(&ctx, &mut state, settled).await;
+        }
+        // A passed or failed node the spec stopped on: replay its verdict
+        // so the resume continues along the edge it selects, never rerunning
+        // the node itself.
+        if let Some(settled) = settled_step {
+            return self.run_settled_step(&ctx, &mut state, settled).await;
         }
         self.run_spec_loop(&ctx, &mut state).await
     }
@@ -451,6 +461,7 @@ impl GraphEngine {
                 ctx.all_node_names,
                 &mut state.resumable_sessions,
                 &mut state.round_robin_pins,
+                ctx.run_activity.generation,
             )
             .await?;
 

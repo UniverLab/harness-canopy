@@ -81,7 +81,7 @@ impl TaskTriggerHandler {
                 row.id, current_graph.name
             )));
         }
-        Arc::clone(&self.graph_engine).start_background_run(graph_id, None, None, None, None, None);
+        Arc::clone(&self.graph_engine).start_background_run(graph_id, None, None, None, None);
         Ok(success_result(&format!(
             "Queued idea '{}' for graph '{}' (started: true).",
             row.id, current_graph.name

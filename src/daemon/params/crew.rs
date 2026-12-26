@@ -94,6 +94,12 @@ pub struct CrewDeleteParams {
 }
 
 #[derive(Debug, Clone, Deserialize, Serialize, schemars::JsonSchema)]
+pub struct CrewResolveParams {
+    /// Which consumer's effective crew to show: `spec_review` or `gardener`.
+    pub consumer: String,
+}
+
+#[derive(Debug, Clone, Deserialize, Serialize, schemars::JsonSchema)]
 pub struct CrewModelSetParams {
     /// The entry name (trimmed, 1 to 64 chars of `[A-Za-z0-9._-]`).
     pub name: String,

@@ -6,7 +6,6 @@ use rmcp::ServiceExt;
 use crate::application::notification_service::{DefaultNotificationService, NotificationService};
 use crate::daemon::handler::HandlerDeps;
 use crate::daemon::health_routine::HealthRoutine;
-use crate::daemon::port_holder::serve_bind_error;
 use crate::daemon::process::{acquire_daemon_lock, remove_pid_file, write_pid_file};
 use crate::daemon::TaskTriggerHandler;
 use crate::db::Database;
@@ -43,6 +42,10 @@ pub(crate) async fn run_http_server(port_override: Option<u16>) -> Result<()> {
     let daemon_start = std::time::Instant::now();
     let port = crate::resolve_port(port_override);
     let data_dir = crate::ensure_data_dir()?;
+    // Serve the daemon's config from the cache from here on: the watcher
+    // refreshes it on every `config.toml` change, so hot-path `load` calls
+    // (verdict watches, scheduler setup) read no file.
+    crate::domain::config_cache::watch(&crate::domain::prompts::canopy_dir());
     crate::daemon::seed_retirement::retire_legacy_seeds_dir(&data_dir);
     let tighten_root = data_dir.clone();
     drop(tokio::task::spawn_blocking(move || {
@@ -56,12 +59,15 @@ pub(crate) async fn run_http_server(port_override: Option<u16>) -> Result<()> {
     }
 
     let core = build_http_core(&db, &data_dir);
-    let _ingestion_cancel = Arc::clone(&core.ingestion).start();
 
     announce_daemon_start(port);
     write_pid_file(&data_dir)?;
     write_startup_state(&db, port)?;
 
+    // FR1: the reconciliation's spawned workers (spec review, gardener)
+    // start on the database runtime inside their own `start` fns; the
+    // synchronous part runs here before anything serves, so no session
+    // traffic exists yet to disturb.
     run_http_startup_reconciliations(&db, &data_dir, &core, port).await;
 
     // The session endpoint's state comes up before anything serves: the hub
@@ -83,16 +89,28 @@ pub(crate) async fn run_http_server(port_override: Option<u16>) -> Result<()> {
     crate::sessions::resume::reconcile_at_startup(&sessions_state.hub, &data_dir);
     reconcile_stale_sessions_on_startup(&db);
 
-    let background = start_background_tasks(&BackgroundTaskInputs {
-        db: &db,
-        executor: &core.executor,
-        graph_engine: &core.graph_engine,
-        watcher_engine: &core.watcher_engine,
-        notification_service: &core.notification_service,
-        data_dir: &data_dir,
-        announcements_enabled: core.canopy_config.announcements_enabled,
-        sessions: &sessions_state,
-    });
+    // FR1: background DB/file work starts on the database runtime, never on
+    // the threads that carry session output and input. `IngestionManager::start`
+    // spawns its loops on the database runtime itself, so starting it inside
+    // the guard covers it twice. Graph execution is driven by the scheduler
+    // below and by MCP handlers (which the `/mcp` middleware moves to the
+    // database runtime), so both enter through this same point. Scoped: the
+    // guard drops before serving, so `/sessions/ws` connection tasks stay on
+    // the main runtime.
+    let (_ingestion_cancel, background) = {
+        let _db_runtime_guard = super::db_runtime::entered();
+        let ingestion_cancel = Arc::clone(&core.ingestion).start();
+        let background = start_background_tasks(&BackgroundTaskInputs {
+            db: &db,
+            executor: &core.executor,
+            graph_engine: &core.graph_engine,
+            watcher_engine: &core.watcher_engine,
+            notification_service: &core.notification_service,
+            data_dir: &data_dir,
+            sessions: &sessions_state,
+        });
+        (ingestion_cancel, background)
+    };
 
     let ct = tokio_util::sync::CancellationToken::new();
     let router = build_mcp_router(
@@ -117,7 +135,7 @@ pub(crate) async fn run_http_server(port_override: Option<u16>) -> Result<()> {
         &data_dir,
     );
 
-    bind_and_serve(router, port, ct, &sessions_state).await?;
+    super::shutdown::bind_and_serve(router, port, ct, &sessions_state).await?;
     shutdown_http_server(
         background,
         core.watcher_engine,
@@ -132,7 +150,7 @@ pub(crate) async fn run_http_server(port_override: Option<u16>) -> Result<()> {
 
 /// The daemon's background tasks plus the tokens that stop them, started in
 /// the order the daemon has always started them: cron scheduler, health
-/// routine, then (only when enabled) the announcements client.
+/// routine, then the announcements client (it checks its setting each tick).
 struct HttpBackgroundTasks {
     scheduler_notify: Arc<tokio::sync::Notify>,
     scheduled_prompt_notify: Arc<tokio::sync::Notify>,
@@ -140,7 +158,7 @@ struct HttpBackgroundTasks {
     scheduler_cancel: tokio_util::sync::CancellationToken,
     health_routine_cancel: tokio_util::sync::CancellationToken,
     live_conversation_sync_cancel: tokio_util::sync::CancellationToken,
-    announcements_cancel: Option<tokio_util::sync::CancellationToken>,
+    announcements_cancel: tokio_util::sync::CancellationToken,
 }
 
 struct BackgroundTaskInputs<'a> {
@@ -150,7 +168,6 @@ struct BackgroundTaskInputs<'a> {
     watcher_engine: &'a Arc<WatcherEngine>,
     notification_service: &'a Arc<dyn NotificationService>,
     data_dir: &'a std::path::Path,
-    announcements_enabled: bool,
     sessions: &'a crate::sessions::ws::SessionsState,
 }
 
@@ -207,15 +224,14 @@ fn start_background_tasks(inputs: &BackgroundTaskInputs<'_>) -> HttpBackgroundTa
         inputs.data_dir.to_path_buf(),
     );
 
-    let announcements_cancel = if inputs.announcements_enabled {
-        let client = Arc::new(crate::daemon::announcements::AnnouncementsClient::new(
-            Arc::clone(inputs.db),
-            Arc::clone(inputs.notification_service),
-        ));
-        Some(client.start())
-    } else {
-        None
-    };
+    // Always running: the loop checks `announcements_enabled` each tick, so
+    // the hub's setting takes effect without a restart.
+    let announcements_cancel = Arc::new(crate::daemon::announcements::AnnouncementsClient::new(
+        Arc::clone(inputs.db),
+        Arc::clone(inputs.notification_service),
+        inputs.data_dir.to_path_buf(),
+    ))
+    .start();
 
     HttpBackgroundTasks {
         scheduler_notify,
@@ -236,7 +252,7 @@ fn start_background_tasks(inputs: &BackgroundTaskInputs<'_>) -> HttpBackgroundTa
 /// config wired to the shutdown cancellation token, layered with the
 /// error-status logger. Also serves the daemon session hub at
 /// `/sessions/ws` (see `crate::sessions::ws`).
-fn build_mcp_router(
+pub(crate) fn build_mcp_router(
     deps: HandlerDeps,
     ct: &tokio_util::sync::CancellationToken,
     sessions: Arc<crate::sessions::ws::SessionsState>,
@@ -302,10 +318,19 @@ fn build_mcp_router(
     let authed_mcp =
         super::mcp_auth::authed_mcp_route(axum::routing::any_service(service), data_dir);
 
-    axum::Router::new()
+    // FR1: MCP handler work runs on the database runtime, never on the
+    // threads that carry session output and input. Scoped to the `/mcp`
+    // routes only: `/sessions/ws` stays on the main runtime.
+    let mcp_router = axum::Router::new()
         .route("/mcp", authed_mcp.clone())
         .route("/mcp/", authed_mcp.clone())
         .route("/mcp/{*rest}", authed_mcp)
+        .layer(axum::middleware::from_fn(
+            super::db_runtime::run_on_db_runtime,
+        ));
+
+    axum::Router::new()
+        .merge(mcp_router)
         .merge(admin_router)
         .route(
             "/sessions/ws",
@@ -313,55 +338,6 @@ fn build_mcp_router(
         )
         .layer(axum::middleware::from_fn(log_mcp_error_responses))
         .with_state(sessions)
-}
-
-/// Binds, logs the listening address, and serves until the shutdown signal
-/// cancels `ct`. A stranger holding the port is named, never cleared.
-async fn bind_and_serve(
-    router: axum::Router,
-    port: u16,
-    ct: tokio_util::sync::CancellationToken,
-    sessions: &crate::sessions::ws::SessionsState,
-) -> Result<()> {
-    let bind_addr = format!("127.0.0.1:{port}");
-
-    // F-13: never clear the port — `daemon start` quotes the ERROR line as
-    // the fatal line. `serve_bind_error` logs it and maps other errors.
-    let tcp_listener = tokio::net::TcpListener::bind(&bind_addr)
-        .await
-        .map_err(|e| serve_bind_error(port, e, crate::daemon::process::resolve_port_pid(port)))?;
-
-    tracing::info!(
-        "Streamable HTTP MCP server listening on http://{}/mcp",
-        bind_addr
-    );
-
-    let hub = sessions.hub.clone();
-    axum::serve(tcp_listener, router)
-        .with_graceful_shutdown(async move {
-            await_shutdown(shutdown_signal(), &hub, &ct).await;
-        })
-        .await?;
-
-    Ok(())
-}
-
-/// The stop sequence at the signal edge: mark the hub as shutting down,
-/// then cancel the serve loop. Setting the flag first is what keeps the PTY
-/// children that die during the drain from finishing their rows, so the next
-/// start resumes them. `signal` is a parameter so a test can drive the order
-/// with a stub instead of a real SIGTERM.
-async fn await_shutdown<F>(
-    signal: F,
-    hub: &crate::sessions::SessionHub,
-    ct: &tokio_util::sync::CancellationToken,
-) where
-    F: std::future::Future<Output = ()>,
-{
-    signal.await;
-    hub.set_shutting_down();
-    tracing::info!("Shutdown signal received");
-    ct.cancel();
 }
 
 /// The shutdown sequence, in order: cancel the scheduler, the health
@@ -402,11 +378,9 @@ async fn shutdown_http_server_with_sync(
     background.scheduler_cancel.cancel();
     background.health_routine_cancel.cancel();
     background.live_conversation_sync_cancel.cancel();
-    if let Some(cancel) = background.announcements_cancel {
-        cancel.cancel();
-    }
+    background.announcements_cancel.cancel();
     watcher_engine.stop_all().await;
-    terminate_all_running_node_processes_at_shutdown(db).await;
+    super::shutdown::terminate_all_running_node_processes_at_shutdown(db).await;
     let sync_db = Arc::clone(db);
     if let Err(e) = tokio::task::spawn_blocking(move || sync_fn(&sync_db)).await {
         tracing::warn!("live conversation sync on shutdown failed: {e}");
@@ -442,91 +416,15 @@ async fn log_mcp_error_responses(
     response
 }
 
-/// Terminate every graph node run's process on the machine (B12), so a
-/// graceful daemon shutdown never leaves a `mimo run`/check process behind
-/// the way an abandoned timeout used to. Correct only because it is called
-/// exactly once, at daemon shutdown, from the sole process that ever holds
-/// the daemon lock (`acquire_daemon_lock` in [`run_http_server`]) — at that
-/// point every `Running` node run in the database genuinely is this
-/// process's own, so scanning all of them needs no ownership filter. Any
-/// caller without that guarantee (a bridge, an embedded stdio server, a CLI
-/// subcommand) must never call this; see the module-level invariant that
-/// only the daemon lifecycle process may act on graphs globally.
-/// `SIGTERM`s every process up front, waits out a single shared grace
-/// period, then `SIGKILL`s survivors — awaited inline (unlike the detached
-/// `terminate_process_group_async` used elsewhere) because the daemon
-/// process is about to exit, so a detached grace-kill task would never get
-/// to fire, and a *sequential* terminate-and-wait per process would
-/// multiply the shutdown delay by the number of processes instead of
-/// bounding it by one grace period total.
-///
-/// CB82: the shutdown flag is already set before this runs, so rows still
-/// `Running` here are ones whose dispatch died without finalizing — they are
-/// marked `interrupted` (not `terminated`) so the same output-based check
-/// covers late completions from both the engine finalizer and this sweep.
-async fn terminate_all_running_node_processes_at_shutdown(db: &Database) {
-    let Ok(runs) = db.list_all_running_graph_runs() else {
-        return;
-    };
-    if runs.is_empty() {
-        return;
-    }
-
-    #[cfg(unix)]
-    for run in &runs {
-        if let Some(pid) = run.pid {
-            let _ = crate::daemon::process::send_signal_to_group(pid as i32, libc::SIGTERM);
-        }
-    }
-    #[cfg(unix)]
-    {
-        tokio::time::sleep(crate::daemon::process::KILL_GRACE).await;
-        for run in &runs {
-            if let Some(pid) = run.pid {
-                let _ = crate::daemon::process::send_signal_to_group(pid as i32, libc::SIGKILL);
-            }
-        }
-    }
-
-    // CB84: after the SIGKILL pass, best-effort end every run's harness
-    // session concurrently — the opencode v2 service-side session keeps
-    // ticking after the client process group is gone, so this is the only
-    // way to stop it. One detached task per run so they run in parallel (and
-    // in parallel with the DB finalization below), each with its own 30s
-    // timeout: total wall time stays inside the existing KILL_GRACE budget
-    // plus at most 30s.
-    for run in &runs {
-        let Some(platform) = run.executed_platform.clone() else {
-            continue;
-        };
-        let workdir = db
-            .get_graph(&run.graph_id)
-            .ok()
-            .flatten()
-            .map(|g| g.workdir)
-            .unwrap_or_default();
-        let run = run.clone();
-        tokio::spawn(async move {
-            crate::graph_engine::end_harness_session(&platform, &run, &workdir).await;
-        });
-    }
-
-    for run in &runs {
-        let _ = db.update_graph_run_result(
-            &run.id,
-            crate::domain::graphs::GraphRunStatus::Fail,
-            Some(&serde_json::json!({ "interrupted": true, "reason": "daemon shutdown" })),
-            Some(chrono::Utc::now()),
-        );
-    }
-}
-
 pub(crate) async fn run_stdio_server() -> Result<()> {
     init_tracing();
     super::panic_hook::install_panic_hook();
     tracing::info!("Starting in stdio MCP transport mode");
 
     let data_dir = crate::ensure_data_dir()?;
+    // Same cache as the HTTP daemon: the stdio server runs the graph engine
+    // too, so its verdict watches must also skip the file read.
+    crate::domain::config_cache::watch(&crate::domain::prompts::canopy_dir());
     crate::daemon::seed_retirement::retire_legacy_seeds_dir(&data_dir);
     let db = Arc::new(Database::new_safe(&database_path(&data_dir), &data_dir)?);
     let startup = stdio_server_startup(Arc::clone(&db), &data_dir).await;
@@ -706,27 +604,6 @@ async fn stdio_server_startup(db: Arc<Database>, data_dir: &std::path::Path) -> 
         _ingestion_cancel: ingestion_cancel,
         _scheduler_cancel: scheduler_cancel,
         _health_routine_cancel: health_routine_cancel,
-    }
-}
-
-async fn shutdown_signal() {
-    let ctrl_c = tokio::signal::ctrl_c();
-
-    #[cfg(unix)]
-    {
-        use tokio::signal::unix::{signal, SignalKind};
-        let mut sigterm =
-            signal(SignalKind::terminate()).expect("failed to install SIGTERM handler");
-
-        tokio::select! {
-            _ = ctrl_c => {},
-            _ = sigterm.recv() => {},
-        }
-    }
-
-    #[cfg(not(unix))]
-    {
-        ctrl_c.await.ok();
     }
 }
 
@@ -1160,6 +1037,8 @@ mod hang_repro {
     // serialization", so opt out at the test level.
     #[allow(clippy::await_holding_lock)]
     async fn node_initiated_autorun_call_during_own_dispatch_over_http() {
+        // A test inside a graph node inherits its identity env; the stdio fallback would refuse.
+        crate::shared::sync_identity::clear_identity_env_for_tests();
         let _home_lock = HOME_LOCK.lock().unwrap_or_else(|p| p.into_inner());
         let fake_home = setup_sleeping_cli_home();
         let prev_home = std::env::var("CANOPY_HOME_OVERRIDE").ok();
@@ -1177,7 +1056,7 @@ mod hang_repro {
         let dispatch_graph_id = graph_id.clone();
         let dispatch = tokio::spawn(async move {
             graph_engine
-                .run_graph(dispatch_graph_id, None, None, None, None, None)
+                .run_graph(dispatch_graph_id, None, None, None, None)
                 .await
         });
 
@@ -1281,6 +1160,8 @@ mod hang_repro {
     /// the real HTTP transport.
     #[tokio::test]
     async fn quota_shaped_failure_schedules_correct_autorun_instant() {
+        // A test inside a graph node inherits its identity env; the stdio fallback would refuse.
+        crate::shared::sync_identity::clear_identity_env_for_tests();
         let dir = tempfile::tempdir().unwrap();
         let db = Arc::new(Database::new(&dir.path().join("test.db")).unwrap());
         let (graph_id, _spec_id) =
@@ -1341,6 +1222,8 @@ mod hang_repro {
     /// must be rejected up front, not silently prefer one.
     #[tokio::test]
     async fn at_and_quota_reset_message_are_mutually_exclusive() {
+        // A test inside a graph node inherits its identity env; the stdio fallback would refuse.
+        crate::shared::sync_identity::clear_identity_env_for_tests();
         let dir = tempfile::tempdir().unwrap();
         let db = Arc::new(Database::new(&dir.path().join("test.db")).unwrap());
         let (graph_id, _spec_id) =
@@ -1379,6 +1262,8 @@ mod hang_repro {
     /// pending schedule, at that instant, not a queued second one.
     #[tokio::test]
     async fn retried_schedule_call_is_idempotent() {
+        // A test inside a graph node inherits its identity env; the stdio fallback would refuse.
+        crate::shared::sync_identity::clear_identity_env_for_tests();
         let dir = tempfile::tempdir().unwrap();
         let db = Arc::new(Database::new(&dir.path().join("test.db")).unwrap());
         let (graph_id, _spec_id) =
@@ -1556,6 +1441,7 @@ mod mcp_error_logging_tests {
 mod stdio_startup_reconciliation_tests {
     use super::*;
     use crate::application::ports::StateRepository;
+    use crate::daemon::shutdown::await_shutdown;
     use crate::domain::graphs::{
         Graph, GraphNode, GraphNodeKind, GraphNodeRun, GraphRunStatus, GraphSpec, GraphSpecStatus,
         GraphStatus,
@@ -2060,7 +1946,7 @@ mod stdio_startup_reconciliation_tests {
             scheduler_cancel: tokio_util::sync::CancellationToken::new(),
             health_routine_cancel: tokio_util::sync::CancellationToken::new(),
             live_conversation_sync_cancel: tokio_util::sync::CancellationToken::new(),
-            announcements_cancel: None,
+            announcements_cancel: tokio_util::sync::CancellationToken::new(),
         };
         let sync_cancel_check = background.live_conversation_sync_cancel.clone();
         let pid_path_during_sync = pid_path.clone();

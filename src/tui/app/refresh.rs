@@ -351,6 +351,7 @@ impl App {
                     autorun_label,
                     done: fields.node_done,
                     total: fields.node_total,
+                    node_states: fields.node_states,
                     specs_done: fields.specs_done,
                     specs_total: fields.specs_total,
                     current_spec_code: fields.code,
@@ -392,6 +393,7 @@ impl App {
     }
 
     pub(crate) fn refresh_graphs_selection(&mut self) {
+        self.clamp_automation_graphs_offset();
         let visible = self.visible_graphs();
         if visible.is_empty() {
             self.selected_graph_id = None;

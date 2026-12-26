@@ -15,7 +15,7 @@ impl Database {
         }
         let conn = self
             .conn
-            .lock()
+            .lock_read()
             .map_err(|e| anyhow!("Lock poisoned: {}", e))?;
         Self::resolve_node_id_by_prefix_on(&conn, prefix)
     }
@@ -31,7 +31,6 @@ impl Database {
             .clone()
             .unwrap_or_else(|| uuid::Uuid::new_v4().to_string());
         let now = Utc::now().timestamp();
-        let content_touched_at = Utc::now().timestamp_millis();
         let mut conn = self
             .conn
             .lock()
@@ -42,6 +41,24 @@ impl Database {
         // upsert back, so a failing edge can never leave an orphan node or a
         // partial edge list behind.
         let tx = conn.transaction()?;
+        // `content_touched_at` must be strictly increasing across writes:
+        // wall-clock millis granularity can be coarser than the gap between
+        // successive upserts (coarse kernel ticks), so two rapid writes can
+        // observe the same `timestamp_millis()` and the later touch would be
+        // invisible to `count_changed_since`. Clamp inside the transaction so
+        // the read and the write below are one atomic unit.
+        let content_touched_at: i64 = {
+            let now_millis = Utc::now().timestamp_millis();
+            let prev_max: Option<i64> = tx.query_row(
+                "SELECT MAX(content_touched_at) FROM intelligence_nodes",
+                [],
+                |row| row.get(0),
+            )?;
+            match prev_max {
+                Some(m) => now_millis.max(m.saturating_add(1)),
+                None => now_millis,
+            }
+        };
         // Resolve relation target prefixes INSIDE the transaction so the
         // existence check and the node/edge writes are one atomic unit: a
         // missing target fails here — before any row is written — and the `?`
@@ -59,7 +76,7 @@ impl Database {
         // that omits a field preserves it without a second lock acquisition.
         let existing: Option<IntelligenceNodeRecord> = {
             let mut stmt = tx.prepare(
-                "SELECT id, kind, status, title, body, metadata, project_hash, session_id, created_at, updated_at
+                "SELECT id, kind, status, title, body, metadata, project_hash, session_id, created_at, updated_at, lifecycle
                  FROM intelligence_nodes WHERE id = ?1 LIMIT 1",
             )?;
             let mut rows = stmt.query(rusqlite::params![&node_id])?;
@@ -97,6 +114,7 @@ impl Database {
 
         tx.commit()?;
         drop(conn);
+        crate::db::gardener_state::note_gardener_touch();
         let record = self
             .get_intelligence_node(&node_id)?
             .ok_or_else(|| anyhow!("Failed to load intelligence node '{node_id}'"))?;
@@ -134,6 +152,13 @@ impl Database {
         if let Some(ref rels) = input.relations {
             for rel in rels {
                 validate_knowledge_edge_relation(&rel.relation)?;
+                // `superseded_by` moves a node out of reads; only the supersede
+                // operation may write it, because it owns the guards.
+                if rel.relation == SUPERSEDED_BY_RELATION {
+                    anyhow::bail!(
+                        "relation 'superseded_by' is written only by the supersede operation (intelligence_admin supersede), which checks the self, cycle and cross-project guards"
+                    );
+                }
             }
         }
 
@@ -501,7 +526,7 @@ impl Database {
     ) -> Result<Vec<DuplicateCandidate>> {
         let conn = self
             .conn
-            .lock()
+            .lock_read()
             .map_err(|e| anyhow!("Lock poisoned: {}", e))?;
         let mut stmt = conn.prepare(
             "SELECT id, kind, title, project_hash, substr(body, 1, 500)
@@ -563,10 +588,10 @@ impl Database {
     pub fn get_intelligence_node(&self, id: &str) -> Result<Option<IntelligenceNodeRecord>> {
         let conn = self
             .conn
-            .lock()
+            .lock_read()
             .map_err(|e| anyhow!("Lock poisoned: {}", e))?;
         let mut stmt = conn.prepare(
-            "SELECT id, kind, status, title, body, metadata, project_hash, session_id, created_at, updated_at
+            "SELECT id, kind, status, title, body, metadata, project_hash, session_id, created_at, updated_at, lifecycle
              FROM intelligence_nodes WHERE id = ?1",
         )?;
         let mut rows = stmt.query(rusqlite::params![id])?;
@@ -629,42 +654,23 @@ impl Database {
         Ok(Some(relations_removed as usize))
     }
 
-    /// Fetch a single relation (edge) by ID.
-    pub fn get_intelligence_edge(&self, edge_id: i64) -> Result<Option<IntelligenceEdgeRecord>> {
-        let conn = self
-            .conn
-            .lock()
-            .map_err(|e| anyhow!("Lock poisoned: {}", e))?;
-        let mut stmt = conn.prepare(
-            "SELECT id, from_node_id, to_node_id, relation, weight, created_at
-             FROM intelligence_edges WHERE id = ?1",
-        )?;
-        let mut rows = stmt.query(rusqlite::params![edge_id])?;
-        if let Some(row) = rows.next()? {
-            Ok(Some(Self::read_intelligence_edge(row)?))
-        } else {
-            Ok(None)
-        }
-    }
-
-    /// Remove a single relation (edge) without touching either endpoint
-    /// node. Returns `false` if no edge with `edge_id` exists.
-    pub fn delete_intelligence_edge(&self, edge_id: i64) -> Result<bool> {
-        let conn = self
-            .conn
-            .lock()
-            .map_err(|e| anyhow!("Lock poisoned: {}", e))?;
-        let rows_deleted = conn.execute(
-            "DELETE FROM intelligence_edges WHERE id = ?1",
-            rusqlite::params![edge_id],
-        )?;
-        Ok(rows_deleted > 0)
-    }
-
+    /// Recent nodes, visible (active) only (test convenience; the daemon calls
+    /// [`Database::list_intelligence_nodes_with`]).
+    #[cfg(test)]
     pub fn list_intelligence_nodes(
         &self,
         kind: Option<&str>,
         limit: usize,
+    ) -> Result<Vec<IntelligenceNodeRecord>> {
+        self.list_intelligence_nodes_with(kind, limit, false)
+    }
+
+    /// Recent nodes; `include_inactive` also returns archived and superseded nodes.
+    pub fn list_intelligence_nodes_with(
+        &self,
+        kind: Option<&str>,
+        limit: usize,
+        include_inactive: bool,
     ) -> Result<Vec<IntelligenceNodeRecord>> {
         // The bitácora lives in its own table, distinguishable from curated
         // knowledge from the first commit — never in `intelligence_nodes`.
@@ -681,23 +687,25 @@ impl Database {
         let mut nodes: Vec<IntelligenceNodeRecord> = {
             let conn = self
                 .conn
-                .lock()
+                .lock_read()
                 .map_err(|e| anyhow!("Lock poisoned: {}", e))?;
+            let visible = lifecycle_filter_sql(include_inactive);
             let mut stmt = if kind.is_some() {
-                conn.prepare(
-                    "SELECT id, kind, status, title, body, metadata, project_hash, session_id, created_at, updated_at
+                conn.prepare(&format!(
+                    "SELECT id, kind, status, title, body, metadata, project_hash, session_id, created_at, updated_at, lifecycle
                      FROM intelligence_nodes
-                     WHERE kind = ?1
+                     WHERE kind = ?1 AND {visible}
                      ORDER BY updated_at DESC
-                     LIMIT ?2",
-                )?
+                     LIMIT ?2"
+                ))?
             } else {
-                conn.prepare(
-                    "SELECT id, kind, status, title, body, metadata, project_hash, session_id, created_at, updated_at
+                conn.prepare(&format!(
+                    "SELECT id, kind, status, title, body, metadata, project_hash, session_id, created_at, updated_at, lifecycle
                      FROM intelligence_nodes
+                     WHERE {visible}
                      ORDER BY updated_at DESC
-                     LIMIT ?1",
-                )?
+                     LIMIT ?1"
+                ))?
             };
 
             let rows = if let Some(kind) = kind {
@@ -745,19 +753,7 @@ impl Database {
             session_id: row.get(7)?,
             created_at: row.get(8)?,
             updated_at: row.get(9)?,
-        })
-    }
-
-    pub(super) fn read_intelligence_edge(
-        row: &rusqlite::Row<'_>,
-    ) -> rusqlite::Result<IntelligenceEdgeRecord> {
-        Ok(IntelligenceEdgeRecord {
-            id: row.get(0)?,
-            from_node_id: row.get(1)?,
-            to_node_id: row.get(2)?,
-            relation: row.get(3)?,
-            weight: row.get(4)?,
-            created_at: row.get(5)?,
+            lifecycle: row.get(10)?,
         })
     }
 }

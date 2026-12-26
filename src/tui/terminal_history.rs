@@ -28,7 +28,7 @@ pub struct CommandEntry {
 /// Command history only: terminals always open clean, so no scrollback is
 /// stored. Legacy files may still carry `scrollback`/`version` keys; serde
 /// ignores unknown keys on load, and the next save drops them.
-#[derive(Debug, Default, Serialize, Deserialize)]
+#[derive(Debug, Default, Clone, Serialize, Deserialize)]
 pub struct SessionHistory {
     #[serde(default)]
     pub commands: Vec<CommandEntry>,
@@ -128,14 +128,14 @@ pub fn load_global_catalog(data_dir: &Path) -> SessionHistory {
     }
 }
 
-/// Record a command to the global catalog (idempotent — deduplicates by cmd).
-pub fn record_global_catalog(data_dir: &Path, cmd: &str, cwd: &str) {
-    let cmd = cmd.trim();
-    if cmd.is_empty() || cmd == "cd" || cmd.starts_with("cd ") || cmd.starts_with("cd\t") {
-        return;
-    }
-    let mut catalog = load_global_catalog(data_dir);
-    let now = chrono::Utc::now();
+/// Merge one command into a loaded catalog: idempotent,
+/// deduplicates by cmd.
+fn apply_catalog_record(
+    catalog: &mut SessionHistory,
+    cmd: &str,
+    cwd: &str,
+    now: chrono::DateTime<chrono::Utc>,
+) {
     // Idempotent: match by cmd only (ignore cwd for global catalog)
     if let Some(entry) = catalog.commands.iter_mut().find(|e| e.cmd == cmd) {
         entry.count += 1;
@@ -151,11 +151,16 @@ pub fn record_global_catalog(data_dir: &Path, cmd: &str, cwd: &str) {
         });
     }
     catalog.enforce_limit();
+}
+
+/// Write a catalog with the same path, format and error tolerance as the
+/// history writer uses.
+fn save_catalog(data_dir: &Path, catalog: &SessionHistory) {
     let path = global_catalog_path(data_dir);
     if let Some(parent) = path.parent() {
         let _ = fs::create_dir_all(parent);
     }
-    if let Ok(content) = toml::to_string_pretty(&catalog) {
+    if let Ok(content) = toml::to_string_pretty(catalog) {
         let _ = fs::write(&path, content);
     }
 }
@@ -245,6 +250,142 @@ pub fn load_all_histories(data_dir: &Path) -> SessionHistory {
         }
     }
     merged
+}
+
+// ── Background writer ─────────────────────────────────────────────
+//
+// The interface thread records into the in-memory history and enqueues the
+// file rewrite here; a single background thread performs the truncating
+// `fs::write` calls, coalescing bursts (only the latest snapshot per session
+// file is written, catalog records batch into one load-modify-write). A
+// pending write is flushed when the TUI exits so no recorded command is
+// lost. Files keep their format and content: the worker calls the same
+// `save_history` / catalog helpers as the synchronous path.
+enum HistoryJob {
+    Session {
+        data_dir: PathBuf,
+        name: String,
+        history: SessionHistory,
+    },
+    Catalog {
+        data_dir: PathBuf,
+        cmd: String,
+        cwd: String,
+    },
+    Barrier(std::sync::mpsc::Sender<()>),
+}
+
+pub struct HistoryWriter {
+    tx: Option<std::sync::mpsc::Sender<HistoryJob>>,
+    worker: Option<std::thread::JoinHandle<()>>,
+}
+
+impl HistoryWriter {
+    pub fn spawn() -> Self {
+        let (tx, rx) = std::sync::mpsc::channel::<HistoryJob>();
+        let worker = std::thread::spawn(move || Self::run(&rx));
+        Self {
+            tx: Some(tx),
+            worker: Some(worker),
+        }
+    }
+
+    fn send(&self, job: HistoryJob) {
+        if let Some(tx) = &self.tx {
+            let _ = tx.send(job);
+        }
+    }
+
+    /// Enqueue a session-history rewrite; keeps the interface thread off the
+    /// disk. The in-memory history is already updated by the caller.
+    pub fn queue_session(&self, data_dir: &Path, name: &str, history: &SessionHistory) {
+        self.send(HistoryJob::Session {
+            data_dir: data_dir.to_path_buf(),
+            name: name.to_string(),
+            history: history.clone(),
+        });
+    }
+
+    /// Enqueue a global-catalog record; keeps the interface thread off the
+    /// disk. `cd` commands are filtered here.
+    pub fn queue_catalog(&self, data_dir: &Path, cmd: &str, cwd: &str) {
+        let cmd = cmd.trim();
+        if cmd.is_empty() || cmd == "cd" || cmd.starts_with("cd ") || cmd.starts_with("cd\t") {
+            return;
+        }
+        self.send(HistoryJob::Catalog {
+            data_dir: data_dir.to_path_buf(),
+            cmd: cmd.to_string(),
+            cwd: cwd.to_string(),
+        });
+    }
+
+    /// Block until every job queued before the call is written.
+    pub fn flush(&self) {
+        let (tx, rx) = std::sync::mpsc::channel();
+        self.send(HistoryJob::Barrier(tx));
+        let _ = rx.recv();
+    }
+
+    fn run(rx: &std::sync::mpsc::Receiver<HistoryJob>) {
+        use std::collections::HashMap;
+        loop {
+            let Ok(first) = rx.recv() else {
+                return;
+            };
+            // Coalesce the burst behind the first job: keep only the latest
+            // snapshot per session file and batch catalog records into one
+            // load-modify-write per data dir.
+            let mut sessions: HashMap<(PathBuf, String), SessionHistory> = HashMap::new();
+            let mut catalogs: HashMap<PathBuf, Vec<(String, String)>> = HashMap::new();
+            let mut barriers: Vec<std::sync::mpsc::Sender<()>> = Vec::new();
+            let mut jobs = vec![first];
+            while let Ok(job) = rx.try_recv() {
+                jobs.push(job);
+            }
+            for job in jobs {
+                match job {
+                    HistoryJob::Session {
+                        data_dir,
+                        name,
+                        history,
+                    } => {
+                        sessions.insert((data_dir, name), history);
+                    }
+                    HistoryJob::Catalog { data_dir, cmd, cwd } => {
+                        catalogs.entry(data_dir).or_default().push((cmd, cwd));
+                    }
+                    HistoryJob::Barrier(tx) => barriers.push(tx),
+                }
+            }
+            for ((data_dir, name), history) in sessions {
+                save_history(&data_dir, &name, &history);
+            }
+            for (data_dir, records) in &catalogs {
+                let mut catalog = load_global_catalog(data_dir);
+                let now = chrono::Utc::now();
+                for (cmd, cwd) in records {
+                    apply_catalog_record(&mut catalog, cmd, cwd, now);
+                }
+                save_catalog(data_dir, &catalog);
+            }
+            for tx in barriers {
+                let _ = tx.send(());
+            }
+        }
+    }
+}
+
+/// Backstop for every exit: the event loop can end early on an error without
+/// reaching `App::cleanup`, so dropping the writer closes the queue and waits
+/// for the thread to write what is still pending.
+impl Drop for HistoryWriter {
+    fn drop(&mut self) {
+        self.tx.take();
+        if let Some(worker) = self.worker.take() {
+            let _ = worker.join();
+        }
+    }
 }
 
 fn merge_history_entry(
@@ -1200,5 +1341,60 @@ scrollback = ["stale output line"]
         assert_eq!(picker.items.len(), 12);
         assert_eq!(picker.selected, 11);
         assert_eq!(picker.scroll_offset, 11 + 1 - SuggestionPicker::MAX_VISIBLE);
+    }
+
+    #[test]
+    fn background_writer_coalesces_bursts_and_flushes_same_format() {
+        let data_dir = tempfile::tempdir().expect("tempdir");
+        let writer = HistoryWriter::spawn();
+        // A burst of session snapshots: only the latest is written.
+        let mut first = SessionHistory::default();
+        first.record("cmd-a", "/tmp");
+        let mut latest = first.clone();
+        latest.record("cmd-b", "/tmp");
+        writer.queue_session(data_dir.path(), "sess", &first);
+        writer.queue_session(data_dir.path(), "sess", &latest);
+        // A burst of catalog records: one load-modify-write, `cd` filtered.
+        writer.queue_catalog(data_dir.path(), "cmd-a", "/tmp");
+        writer.queue_catalog(data_dir.path(), "cmd-a", "/tmp");
+        writer.queue_catalog(data_dir.path(), "cd /tmp", "/tmp");
+        writer.flush();
+
+        let hist = load_history(data_dir.path(), "sess");
+        let mut cmds: Vec<&str> = hist.commands.iter().map(|e| e.cmd.as_str()).collect();
+        cmds.sort();
+        assert_eq!(cmds, vec!["cmd-a", "cmd-b"]);
+        let catalog = load_global_catalog(data_dir.path());
+        assert_eq!(catalog.commands.len(), 1);
+        assert_eq!(catalog.commands[0].cmd, "cmd-a");
+        assert_eq!(catalog.commands[0].count, 2);
+        // Same TOML format as the synchronous path (commands table only).
+        let raw = fs::read_to_string(
+            data_dir
+                .path()
+                .join("terminals")
+                .join("global_catalog.toml"),
+        )
+        .expect("read catalog file");
+        assert!(raw.contains("cmd-a"));
+        assert!(!raw.contains("scrollback"));
+    }
+
+    #[test]
+    fn dropping_the_writer_writes_pending_records() {
+        // An error exit skips `App::cleanup`, so no explicit flush runs: the
+        // drop alone must write the queued history and catalog.
+        let data_dir = tempfile::tempdir().expect("tempdir");
+        let writer = HistoryWriter::spawn();
+        let mut hist = SessionHistory::default();
+        hist.record("last-cmd", "/tmp");
+        writer.queue_session(data_dir.path(), "sess", &hist);
+        writer.queue_catalog(data_dir.path(), "last-cmd", "/tmp");
+        drop(writer);
+
+        let loaded = load_history(data_dir.path(), "sess");
+        assert_eq!(loaded.commands.len(), 1);
+        assert_eq!(loaded.commands[0].cmd, "last-cmd");
+        assert_eq!(load_global_catalog(data_dir.path()).commands.len(), 1);
     }
 }

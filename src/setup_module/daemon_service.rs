@@ -1,4 +1,4 @@
-use crate::setup_module::models::{is_platform_available, Platform};
+use crate::setup_module::models::{available_platforms, Platform};
 use crate::setup_module::platform_adapter::run_install_our_servers;
 use crate::setup_module::registry_fetch::fetch_registry;
 use crate::setup_module::PlatformWithCli;
@@ -113,11 +113,7 @@ pub fn run_setup_silent() -> Result<()> {
 
     let (registry, _) = fetch_registry()?;
 
-    let detected: Vec<&Platform> = registry
-        .platforms
-        .iter()
-        .filter(|p| is_platform_available(p))
-        .collect();
+    let detected: Vec<&Platform> = available_platforms(&registry.platforms);
 
     run_install_our_servers(&home, &detected, &registry.canonical_servers)?;
 
@@ -139,11 +135,13 @@ pub fn run_setup_silent() -> Result<()> {
     config.clis = cli_registry.available_clis;
     write_silent_config(&canopy_dir, &config)?;
 
+    crate::setup_module::wizard::print_silent_signin_summary(&detected, &canopy_dir);
     Ok(())
 }
 
-/// Persist a silent setup: `configured_at`, the CLI list, and
-/// `announcements_enabled = false` (no terminal to ask at).
+/// Persist a silent setup: `configured_at`, the CLI list, and the
+/// announcements choice already in `config` (on by default; a recorded
+/// `true` or `false` is kept).
 pub(crate) fn write_silent_config(
     canopy_dir: &std::path::Path,
     config: &crate::domain::canopy_config::CanopyConfig,
@@ -157,7 +155,10 @@ pub(crate) fn write_silent_config(
                     config.configured_at.clone().unwrap_or_default(),
                 )),
             ),
-            ("announcements_enabled", Some(toml_edit::Value::from(false))),
+            (
+                "announcements_enabled",
+                Some(toml_edit::Value::from(config.announcements_enabled)),
+            ),
         ],
     )?;
     crate::domain::settings::writer::write_clis(canopy_dir, &config.clis)?;
@@ -169,7 +170,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn silent_setup_writes_announcements_off() {
+    fn silent_setup_writes_announcements_on_by_default() {
         let dir = tempfile::TempDir::new().unwrap();
         let canopy_dir = dir.path().join(".canopy");
         let mut config = crate::domain::canopy_config::CanopyConfig::default();
@@ -178,10 +179,23 @@ mod tests {
 
         let text = std::fs::read_to_string(canopy_dir.join("config.toml")).unwrap();
         assert!(
-            text.contains("announcements_enabled = false"),
-            "silent setup must record announcements off:\n{text}"
+            text.contains("announcements_enabled = true"),
+            "silent setup must record announcements on by default:\n{text}"
         );
         let loaded = crate::domain::canopy_config::CanopyConfig::load(&canopy_dir);
-        assert!(!loaded.announcements_enabled);
+        assert!(loaded.announcements_enabled);
+    }
+
+    #[test]
+    fn silent_setup_keeps_a_recorded_announcements_off() {
+        let dir = tempfile::TempDir::new().unwrap();
+        let canopy_dir = dir.path().join(".canopy");
+        let mut config = crate::domain::canopy_config::CanopyConfig::default();
+        config.mark_configured();
+        config.announcements_enabled = false;
+        write_silent_config(&canopy_dir, &config).unwrap();
+
+        let loaded = crate::domain::canopy_config::CanopyConfig::load(&canopy_dir);
+        assert!(!loaded.announcements_enabled, "a recorded false must stay");
     }
 }

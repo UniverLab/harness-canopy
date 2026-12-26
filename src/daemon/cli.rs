@@ -22,7 +22,7 @@ use crate::daemon::service_install;
 use crate::daemon::service_reconcile;
 use crate::db::Database;
 use crate::domain::db_health::DbHealthOutcome;
-use crate::domain::db_paths::database_path;
+use crate::domain::db_paths::{database_path, live_database_path};
 
 #[derive(Subcommand)]
 pub(crate) enum DaemonAction {
@@ -72,12 +72,13 @@ pub(crate) async fn handle_daemon_action(
 /// Gated on the db file already existing: `Database::new` creates and
 /// seeds a fresh database as a side effect when the path is missing, and a
 /// read-only status/stop check must not do that on a machine that has
-/// never started the daemon.
+/// never started the daemon. Never waits either: a migration in progress
+/// means falling back, not hanging the status check.
 pub(crate) fn configured_port(data_dir: &std::path::Path) -> u16 {
-    let db_path = database_path(data_dir);
+    let db_path = live_database_path(data_dir);
     db_path
         .exists()
-        .then(|| Database::new_safe(&db_path, data_dir).ok())
+        .then(|| Database::new_safe_nowait(&db_path, data_dir).ok())
         .flatten()
         .and_then(|db| db.get_state("port").ok().flatten())
         .and_then(|s| s.parse().ok())
@@ -88,7 +89,7 @@ async fn handle_start(data_dir: &std::path::Path, port_override: Option<u16>) ->
     // A damaged database fails here, before any pid-file handling, spawn or
     // service-manager call, with the backup and the restore command named.
     // Read-only: the damaged file is never touched.
-    let db_path = database_path(data_dir);
+    let db_path = live_database_path(data_dir);
     if let Some(error) = super::db_recovery::probe_database(&db_path) {
         return Err(anyhow::anyhow!(super::db_recovery::damage_message(
             &db_path,
@@ -264,18 +265,7 @@ async fn handle_stop(data_dir: &std::path::Path) -> Result<()> {
     // different PID file; without checking the port directly, `daemon stop`
     // can never clear it and the only fix is hunting the PID down by hand.
     let raw_pid = read_pid(data_dir);
-    let believed = super::pid_truth::pid_file_is_live(
-        data_dir,
-        port,
-        &super::process::is_process_running,
-        &super::process::resolve_port_pid,
-    );
-    let targets = super::pid_truth::stop_targets(
-        raw_pid,
-        believed,
-        resolve_port_pid(port),
-        &super::process::is_process_running,
-    );
+    let targets = live_stop_targets(data_dir, port);
 
     if targets.is_empty() {
         if let Some(stale) = raw_pid {
@@ -298,32 +288,44 @@ async fn handle_stop(data_dir: &std::path::Path) -> Result<()> {
         .join(", ");
     println!("Sent stop signal to daemon (PID: {pid_list})");
 
-    for _ in 0..20 {
-        tokio::time::sleep(std::time::Duration::from_millis(250)).await;
-        if targets.iter().all(|&p| !is_process_running(p)) {
-            break;
-        }
+    // Wait up to DAEMON_STOP_WAIT for the daemon to disappear — longer than
+    // the longest bounded shutdown drain, so a healthy shutdown always lands
+    // inside the wait. Returns as soon as the daemon is gone.
+    let still_alive =
+        super::process::wait_until_gone(&targets, super::process::DAEMON_STOP_WAIT).await;
+    // Only the signalled daemon's confirmed absence removes the pid file:
+    // when it is still shutting down, the file stays so a later `start`
+    // still sees the previous daemon.
+    if still_alive.is_empty() {
+        remove_pid_file(data_dir);
     }
-
-    remove_pid_file(data_dir);
-
-    let still_alive: Vec<u32> = targets
-        .iter()
-        .copied()
-        .filter(|&p| is_process_running(p))
-        .collect();
-    if !still_alive.is_empty() {
-        let list = still_alive
-            .iter()
-            .map(u32::to_string)
-            .collect::<Vec<_>>()
-            .join(", ");
-        eprintln!("Warning: daemon (PID: {list}) did not stop within 5 seconds");
+    let message = super::process::stop_completion_message(&still_alive);
+    if still_alive.is_empty() {
+        println!("{message}");
     } else {
-        println!("Daemon stopped");
+        eprintln!("{message}");
     }
 
     Ok(())
+}
+
+/// The pids `handle_stop` would signal for `data_dir`/`port`: the believed
+/// PID-file pid plus the port's real occupant. Empty when nothing
+/// stop-worthy is live.
+pub(crate) fn live_stop_targets(data_dir: &std::path::Path, port: u16) -> Vec<u32> {
+    let raw_pid = read_pid(data_dir);
+    let believed = super::pid_truth::pid_file_is_live(
+        data_dir,
+        port,
+        &super::process::is_process_running,
+        &super::process::resolve_port_pid,
+    );
+    super::pid_truth::stop_targets(
+        raw_pid,
+        believed,
+        resolve_port_pid(port),
+        &super::process::is_process_running,
+    )
 }
 
 fn handle_status(data_dir: &std::path::Path) -> Result<()> {
@@ -441,11 +443,50 @@ async fn handle_restart(data_dir: &std::path::Path, port_override: Option<u16>) 
         return Ok(());
     }
 
-    let stop_result = Box::pin(handle_daemon_action(DaemonAction::Stop, port_override)).await;
-    if let Err(e) = stop_result {
-        eprintln!("Warning: stop failed: {}", e);
+    // Unmanaged fallback: stop-then-start with a single DAEMON_STOP_WAIT
+    // wait total (the same limit as `stop`). The old code called
+    // `handle_stop` (which waits the full limit and prints its own
+    // still-shutting-down line) and then waited the limit a second time,
+    // for up to 60 s and two messages. Signalling quietly here and waiting
+    // once keeps one wait and one blocked line naming the pid.
+    let manager = service_manager_facts();
+    let occupant = resolve_port_pid(port);
+    if should_stop_via_manager(manager.as_ref(), occupant) {
+        let name = manager.as_ref().map_or("the service manager", |m| m.name);
+        if !service_manager_stop() {
+            eprintln!("Warning: {name} did not confirm the stop — the daemon may still be running");
+        }
+        // The pid file stays until the old daemon is confirmed gone, as in
+        // `stop`: a refused start must still see the previous daemon.
+        let targets = live_stop_targets(data_dir, port);
+        let survivors =
+            super::process::wait_until_gone(&targets, super::process::DAEMON_STOP_WAIT).await;
+        if !survivors.is_empty() {
+            return Err(anyhow::anyhow!(super::process::restart_blocked_message(
+                &survivors
+            )));
+        }
+        remove_pid_file(data_dir);
+        return Box::pin(handle_daemon_action(DaemonAction::Start, port_override)).await;
     }
-    tokio::time::sleep(std::time::Duration::from_secs(1)).await;
+    let targets = live_stop_targets(data_dir, port);
+    if targets.is_empty() {
+        if read_pid(data_dir).is_some() {
+            remove_pid_file(data_dir);
+        }
+    } else {
+        for &pid in &targets {
+            send_signal(pid);
+        }
+        let survivors =
+            super::process::wait_until_gone(&targets, super::process::DAEMON_STOP_WAIT).await;
+        if !survivors.is_empty() {
+            return Err(anyhow::anyhow!(super::process::restart_blocked_message(
+                &survivors
+            )));
+        }
+        remove_pid_file(data_dir);
+    }
     Box::pin(handle_daemon_action(DaemonAction::Start, port_override)).await
 }
 
@@ -517,7 +558,7 @@ fn handle_install_service(port_override: Option<u16>) -> Result<()> {
 /// coordination with a running daemon process — it just opens the same
 /// database file directly, the way `doctor` and `daemon status` already do.
 fn handle_health_check(data_dir: &std::path::Path) -> Result<()> {
-    let db_path = database_path(data_dir);
+    let db_path = live_database_path(data_dir);
     if !db_path.exists() {
         println!(
             "No database found at {} — nothing to check.",
@@ -633,6 +674,20 @@ mod tests {
     }
 
     const FIFTY: usize = 50;
+
+    #[test]
+    fn live_stop_targets_is_empty_when_nothing_runs() {
+        let dir = tempfile::tempdir().unwrap();
+        let port = std::net::TcpListener::bind("127.0.0.1:0")
+            .unwrap()
+            .local_addr()
+            .unwrap()
+            .port();
+        assert!(
+            live_stop_targets(dir.path(), port).is_empty(),
+            "no pid file and nothing listening means nothing to signal"
+        );
+    }
 
     #[test]
     fn status_warns_only_when_the_daemon_version_differs() {

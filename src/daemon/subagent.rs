@@ -60,7 +60,7 @@ impl SubagentResult {
 /// (`std::fs::metadata`), so a link pointing at a real directory is
 /// accepted, while a dangling link fails the lookup and is refused like
 /// any other missing directory.
-fn validate_workdir(raw: &str) -> Result<String> {
+pub(crate) fn validate_workdir(raw: &str) -> Result<String> {
     let path = Path::new(raw);
     match std::fs::metadata(path) {
         Ok(meta) if meta.is_dir() => Ok(raw.to_string()),

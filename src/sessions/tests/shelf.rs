@@ -534,6 +534,101 @@ async fn shelf_get_streams_12kib_parts_that_reassemble_to_the_same_sha256() {
 }
 
 #[tokio::test]
+async fn resume_mid_returns_tail_with_real_parts() {
+    let (db, _dir) = test_db();
+    let state = SessionsState::for_test(test_hub(&db), "token".to_string());
+    let src = scratch_dir();
+    let bytes = png_bytes(40_000);
+    let item = state
+        .shelf
+        .insert(&write_src(&src, "big.png", &bytes), None, None, "host")
+        .unwrap();
+    let (addr, server) = serve_state(state.clone()).await;
+    let mut client = connect_client(addr, Some("token")).await;
+    assert_eq!(recv_json(&mut client, "hello").await["t"], "hello");
+
+    send_json(
+        &mut client,
+        &serde_json::json!({"t": "shelf_get", "req": "g1", "file_id": item.file_id, "from_part": 2}),
+    )
+    .await;
+
+    let mut reassembled = Vec::new();
+    let mut part = 2u32;
+    loop {
+        let frame = recv_json(&mut client, "file part").await;
+        assert_eq!(frame["t"], "file");
+        assert_eq!(frame["req"], "g1");
+        assert_eq!(frame["file_id"], item.file_id);
+        assert_eq!(
+            frame["part"].as_u64().expect("part index"),
+            u64::from(part),
+            "resumed parts keep their real indexes"
+        );
+        let chunk = decode_b64(frame["data"].as_str().expect("b64 data"));
+        assert!(
+            chunk.len() <= READ_CHUNK_BYTES,
+            "part {part} is {} bytes (> {READ_CHUNK_BYTES} raw)",
+            chunk.len()
+        );
+        reassembled.extend(chunk);
+        let last = frame["last"].as_bool().expect("last flag");
+        if last {
+            break;
+        }
+        part += 1;
+    }
+    assert_eq!(
+        reassembled,
+        bytes[2 * READ_CHUNK_BYTES..],
+        "a resume returns the tail from that part on"
+    );
+    server.abort();
+}
+
+#[tokio::test]
+async fn resume_oob_falls_back_to_zero() {
+    let (db, _dir) = test_db();
+    let state = SessionsState::for_test(test_hub(&db), "token".to_string());
+    let src = scratch_dir();
+    let bytes = png_bytes(40_000);
+    let item = state
+        .shelf
+        .insert(&write_src(&src, "big.png", &bytes), None, None, "host")
+        .unwrap();
+    let (addr, server) = serve_state(state.clone()).await;
+    let mut client = connect_client(addr, Some("token")).await;
+    assert_eq!(recv_json(&mut client, "hello").await["t"], "hello");
+
+    send_json(
+        &mut client,
+        &serde_json::json!({"t": "shelf_get", "req": "g1", "file_id": item.file_id, "from_part": 999}),
+    )
+    .await;
+
+    let mut reassembled = Vec::new();
+    let mut parts = 0u32;
+    loop {
+        let frame = recv_json(&mut client, "file part").await;
+        assert_eq!(frame["t"], "file");
+        assert_eq!(frame["req"], "g1");
+        assert_eq!(frame["file_id"], item.file_id);
+        assert_eq!(
+            frame["part"].as_u64().expect("part index"),
+            u64::from(parts),
+            "an unknown part falls back to the whole file from part 0"
+        );
+        reassembled.extend(decode_b64(frame["data"].as_str().expect("b64 data")));
+        parts += 1;
+        if frame["last"].as_bool().expect("last flag") {
+            break;
+        }
+    }
+    assert_eq!(reassembled, bytes, "the fallback sends the whole file");
+    server.abort();
+}
+
+#[tokio::test]
 async fn shelf_get_unknown_id_answers_not_found() {
     let (db, _dir) = test_db();
     let state = SessionsState::for_test(test_hub(&db), "token".to_string());

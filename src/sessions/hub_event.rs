@@ -3,6 +3,8 @@
 //! lifecycle, shelf arrivals/removals) can grow without pushing `hub.rs`
 //! over the file-size cap.
 
+use crate::db::notifications::NotificationRow;
+
 use super::protocol::{SessionItem, ShelfItem, ToastNotification};
 
 /// Hub lifecycle event, broadcast to every connection. `Exited` from a
@@ -25,10 +27,12 @@ pub enum HubEvent {
         name: String,
     },
     /// The session's PTY size changed; forwarded to attached connections.
+    /// `remote` is true when a remote owner device holds the size.
     Resized {
         id: String,
         cols: u16,
         rows: u16,
+        remote: bool,
     },
     /// The device that sized the session let go (or vanished); forwarded
     /// to attached connections, which re-assert their own size.
@@ -41,4 +45,17 @@ pub enum HubEvent {
     },
     /// Calendar reminder toast, broadcast to every connected TUI.
     Toast(ToastNotification),
+    /// A notification was stored (graph outcome or file received); `unread`
+    /// is the count after it. Owner browsers only.
+    Notification {
+        item: Box<NotificationRow>,
+        unread: i64,
+    },
+    /// Notifications were marked read: the ids (empty when `all`) and the
+    /// unread count after. Owner browsers only.
+    NotificationsRead {
+        ids: Vec<i64>,
+        all: bool,
+        unread: i64,
+    },
 }

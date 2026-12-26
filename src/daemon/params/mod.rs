@@ -1,6 +1,10 @@
 use rmcp::schemars;
 use serde::{Deserialize, Serialize};
 
+mod advisor;
+mod help;
+pub use advisor::*;
+pub use help::*;
 mod agents;
 pub use agents::*;
 mod sync_intel;
@@ -23,8 +27,6 @@ mod crew;
 pub use crew::*;
 mod settings;
 pub use settings::*;
-mod sandbox;
-pub use sandbox::*;
 mod shelf;
 pub use shelf::*;
 mod remote;

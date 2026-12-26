@@ -13,9 +13,13 @@ use crate::remote::metrics::{
     clamp_interval, host_metrics_frame, spawn_metrics_watch, MetricsSource,
 };
 use crate::remote::trust::Grant;
-use crate::sessions::outbound::{self, ConnRx, PushOut, SessionCoal};
-use crate::sessions::protocol::{parse_client_frame, ClientFrame, ERR_FORBIDDEN, ERR_NOT_FOUND};
+use crate::sessions::hub::HubVt;
+use crate::sessions::outbound::{self, ConnRx, PushOut, SessionCoal, BACKLOG_HOLD, SHELF_BUDGET};
+use crate::sessions::protocol::{
+    out_frame, parse_client_frame, ClientFrame, ERR_BUSY, ERR_FORBIDDEN, ERR_NOT_FOUND,
+};
 use crate::sessions::ws::SessionsState;
+use crate::sessions::VT_SCROLLBACK_LINES;
 use crate::sessions::{HubEvent, HubSession, SessionHub, SessionKind, SpawnRequest};
 use crate::system::host_metrics::{GpuMetrics, HostMetrics, PowerMetrics};
 use crate::system::{GpuInfo, PowerSource, SystemInfo};
@@ -433,10 +437,11 @@ fn spawn_cat(hub: &SessionHub, workdir: &str) -> Arc<HubSession> {
     hub.spawn(&request).expect("spawn cat")
 }
 
-/// A 50 Hz spinner on the remote data channel yields at most 20 `out`
-/// frames per second, coalescing several chunks into each frame.
+/// A 50 Hz spinner on a fast link batches by the coalescing window only: the
+/// old 20 frames/s cap is gone, but chunks still leave together and the final
+/// frame carries the latest seq.
 #[tokio::test]
-async fn a_fifty_hertz_spinner_yields_at_most_twenty_out_frames_per_second() {
+async fn a_fifty_hertz_spinner_on_a_fast_link_batches_by_window_only() {
     let (tx, mut rx) = outbound::channel();
     let mut coal = SessionCoal::remote();
     let chunk = vec![b'.'; 100];
@@ -471,8 +476,8 @@ async fn a_fifty_hertz_spinner_yields_at_most_twenty_out_frames_per_second() {
         largest = largest.max(data(&value).len());
     }
     assert!(
-        count <= 20,
-        "a 50 Hz spinner produced {count} out frames in one second"
+        count < 50,
+        "the window still coalesces a 50 Hz spinner: {count} out frames"
     );
     assert!(count >= 1, "the spinner does produce output");
     assert_eq!(last_seq, seq, "the final frame carries the latest seq");
@@ -624,11 +629,10 @@ async fn owner_release_and_abort_emit_size_released() {
     let _ = state.hub.kill(&second.id);
 }
 
-/// An owner release hands the session back to the local client: the size
-/// returns to the local minimum, and the release is still announced so
-/// the TUI re-asserts its own size.
+/// An owner release keeps the session's size; only a local keystroke hands
+/// it back to the local minimum. The release is still announced.
 #[tokio::test]
-async fn owner_release_hands_the_size_back_to_the_local_client() {
+async fn owner_release_keeps_the_size_until_a_local_keystroke() {
     let (state, _dir) = test_state();
     let workdir = tempfile::tempdir().expect("workdir");
     let session = spawn_cat(&state.hub, &workdir.path().to_string_lossy());
@@ -655,11 +659,18 @@ async fn owner_release_hands_the_size_back_to_the_local_client() {
         .await;
     assert_eq!(
         (session.item().cols, session.item().rows),
-        (100, 30),
-        "the release returns the local minimum"
+        (200, 50),
+        "the release keeps the size until a local action"
     );
     recv_released(&mut events, &session.id).await;
     owner.abort();
+
+    state.hub.note_local_input(&session);
+    assert_eq!(
+        (session.item().cols, session.item().rows),
+        (100, 30),
+        "a local keystroke hands the size back"
+    );
 
     let _ = state.hub.kill(&session.id);
 }
@@ -716,6 +727,400 @@ async fn attach_passes_the_snapshot_size_to_the_forwarder() {
     let _ = state.hub.kill(&session.id);
 }
 
+/// Output dropped while a snapshot drains must not leave a hole: once the
+/// queue drains, the forwarder resyncs with a fresh snapshot before live
+/// output resumes, so replaying what the client received ends with the hub's
+/// screen instead of a gap where the dropped chunks were.
+#[tokio::test]
+async fn drain_drop_resyncs_client() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let db = Arc::new(Database::new(&dir.path().join("test.db")).expect("test database"));
+    let workdir = tempfile::tempdir().expect("workdir");
+    let hub = SessionHub::with_broadcast_capacity(db, "test-host".to_string(), 8);
+    let session = spawn_cat(&hub, &workdir.path().to_string_lossy());
+
+    let (tx, mut rx) = outbound::channel();
+    let mut coal = SessionCoal::remote();
+    let mut next = 0u64;
+
+    // Saturate the connection so the first chunk falls back to a snapshot.
+    assert!(tx.push_control("s".repeat(600_000)));
+    session.ingest_chunk(b"one\r\n");
+    assert!(pump(
+        &session,
+        &mut next,
+        Ok((1, b"one\r\n".to_vec())),
+        &tx,
+        &mut coal
+    ));
+    assert_eq!(next, 1, "the fallback snapshot resumes at the ingested seq");
+
+    // Output arriving while that snapshot drains is dropped but still counted
+    // as seen: the hole it leaves must be resynced, never replayed.
+    session.ingest_chunk(b"two\r\n");
+    assert!(pump(
+        &session,
+        &mut next,
+        Ok((2, b"two\r\n".to_vec())),
+        &tx,
+        &mut coal
+    ));
+    session.ingest_chunk(b"three\r\n");
+    assert!(pump(
+        &session,
+        &mut next,
+        Ok((3, b"three\r\n".to_vec())),
+        &tx,
+        &mut coal
+    ));
+    assert_eq!(next, 3, "dropped chunks still advance the forwarder");
+
+    // Drain everything the client received, then keep producing: the next
+    // chunk must resync before any live output. The saturation filler is a
+    // raw control frame, not JSON: only wire frames count.
+    let mut frames: Vec<Value> = Vec::new();
+    while let Ok(frame) = rx.try_recv() {
+        if frame.starts_with('{') {
+            frames.push(json(&frame));
+        }
+    }
+    assert!(
+        frames.iter().any(|frame| frame["t"] == "snapshot"),
+        "the saturated forwarder sends a snapshot, not the burst"
+    );
+    assert_eq!(tx.pending(), 0, "the drain empties the queue");
+
+    session.ingest_chunk(b"four\r\n");
+    assert!(pump(
+        &session,
+        &mut next,
+        Ok((4, b"four\r\n".to_vec())),
+        &tx,
+        &mut coal
+    ));
+    session.ingest_chunk(b"five\r\n");
+    assert!(pump(
+        &session,
+        &mut next,
+        Ok((5, b"five\r\n".to_vec())),
+        &tx,
+        &mut coal
+    ));
+    tokio::time::sleep(Duration::from_millis(60)).await;
+    assert!(flush_coal(&session.id, &tx, &mut coal));
+    while let Ok(frame) = rx.try_recv() {
+        if frame.starts_with('{') {
+            frames.push(json(&frame));
+        }
+    }
+
+    // The resync snapshot arrives before any later live output.
+    let resync = frames
+        .iter()
+        .rposition(|frame| frame["t"] == "snapshot")
+        .expect("a resync snapshot after the drain");
+    assert_eq!(
+        frames[resync]["seq"], 4,
+        "the resync covers everything through the dropped chunks"
+    );
+    assert!(
+        frames[..resync].iter().all(|frame| frame["t"] != "out"),
+        "no live output slips out ahead of the resync snapshot"
+    );
+    assert!(
+        frames[resync..].iter().any(|frame| frame["t"] == "out"),
+        "live output still resumes after the resync"
+    );
+
+    // Replay what the client received into a fresh parser: snapshot, then
+    // every out after it. The client must end with the hub's screen.
+    let mut snapshot_bytes = Vec::new();
+    let mut outs: Vec<Vec<u8>> = Vec::new();
+    let mut in_snapshot = false;
+    for frame in &frames[resync..] {
+        match frame["t"].as_str() {
+            Some("snapshot") => in_snapshot = true,
+            Some("snapshot_more") => {}
+            Some("out") => {
+                in_snapshot = false;
+                outs.push(data(frame));
+                continue;
+            }
+            other => panic!("unexpected frame after the drain: {other:?}"),
+        }
+        if in_snapshot {
+            snapshot_bytes.extend_from_slice(&data(frame));
+            if frame["t"] == "snapshot_more" && frame["last"] == true {
+                in_snapshot = false;
+            }
+        }
+    }
+    let mut client = HubVt::new_with_callbacks(24, 80, VT_SCROLLBACK_LINES, ());
+    client.process(&snapshot_bytes);
+    for chunk in &outs {
+        client.process(chunk);
+    }
+    assert_eq!(
+        client.screen().contents(),
+        session.test_contents().expect("hub contents"),
+        "the resynced client ends with the hub's screen, not a hole"
+    );
+    let _ = hub.kill(&session.id);
+}
+
+/// The send pace follows the transport backlog instead of the old fixed
+/// 50 ms: a clear link serves a buffered batch at the window, while the same
+/// batch with the budget still unsent waits out the backlog-scaled pace.
+#[tokio::test]
+async fn paced_interval_grows_with_transport_backlog() {
+    let (tx, mut rx) = outbound::channel();
+    let mut coal = SessionCoal::remote();
+    assert_eq!(coal.push_out(&tx, 1, b"x"), PushOut::Buffered);
+    assert!(flush_coal("s", &tx, &mut coal));
+    assert_eq!(coal.push_out(&tx, 2, b"y"), PushOut::Buffered);
+    let clear = coal.next_deadline().expect("buffered output is due");
+
+    // Congestion appears before anything new arrives: the buffered batch
+    // waits out the backlog-scaled pace, not the old fixed 50 ms.
+    tx.set_transport_backlog(16 * BACKLOG_HOLD);
+    coal.note_backlog(tx.transport_backlog());
+    let congested = coal.next_deadline().expect("still buffered");
+    assert!(
+        congested > clear + Duration::from_millis(50),
+        "pace {congested:?} must exceed the clear-link deadline {clear:?} by more than the old cap"
+    );
+
+    // The link drains: the same batch is due at the window again, then sent.
+    tx.set_transport_backlog(0);
+    coal.note_backlog(tx.transport_backlog());
+    tokio::time::sleep(Duration::from_millis(30)).await;
+    assert!(flush_coal("s", &tx, &mut coal));
+    assert_eq!(recv_frame(&mut rx, "leading frame").await["t"], "out");
+    let second = recv_frame(&mut rx, "paced frame").await;
+    assert_eq!(second["t"], "out");
+    assert_eq!(second["seq"], 2, "nothing dropped, nothing resequenced");
+}
+
+/// Terminal output during a 4xSHELF_BUDGET download still flushes: the shelf
+/// loop parks on the transport gauge instead of feeding a slow link, so the
+/// A resume still answers `busy` when both transfer slots are full: the
+/// transfer limit runs before any byte is read.
+#[tokio::test]
+async fn resume_from_part_answers_busy_when_transfers_are_full() {
+    let (state, _dir) = test_state();
+    let scratch = tempfile::tempdir().expect("scratch");
+    let path = scratch.path().join("photo.png");
+    std::fs::write(&path, vec![0x89, b'P', b'N', b'G', 0x0D, 0x0A, 0x1A, 0x0A])
+        .expect("write source");
+    let item = state
+        .shelf
+        .insert(&path, None, None, "host")
+        .expect("shelf insert");
+
+    let mut bridge = RemoteBridge::with_grant(Arc::clone(&state), Grant::All, true);
+    bridge.set_owner(true);
+    let _first = bridge
+        .transfers
+        .clone()
+        .try_acquire_owned()
+        .expect("first slot");
+    let _second = bridge
+        .transfers
+        .clone()
+        .try_acquire_owned()
+        .expect("second slot");
+    let (out, mut rx) = outbound::channel();
+    bridge.handle_shelf_get("g9".to_string(), item.file_id.clone(), Some(1), &out);
+    let refused = recv_frame(&mut rx, "the busy refusal").await;
+    assert_eq!(refused["t"], "error");
+    assert_eq!(refused["req"], "g9");
+    assert_eq!(
+        refused["code"], ERR_BUSY,
+        "a resume counts against the transfer limit: {refused}"
+    );
+    bridge.abort();
+}
+
+/// terminal is never held for the whole transfer and the bytes reassemble.
+#[tokio::test]
+async fn terminal_output_flushes_during_a_large_download() {
+    let (state, _dir) = test_state();
+    // Four times the shelf budget, so the transfer must park mid-file.
+    let bytes: Vec<u8> = (0..4 * SHELF_BUDGET)
+        .map(|index| (index % 251) as u8)
+        .collect();
+    let scratch = tempfile::tempdir().expect("scratch");
+    let path = scratch.path().join("big.bin");
+    std::fs::write(&path, &bytes).expect("write source");
+    let item = state
+        .shelf
+        .insert(&path, None, None, "host")
+        .expect("shelf insert");
+
+    let mut bridge = RemoteBridge::with_grant(Arc::clone(&state), Grant::All, true);
+    bridge.set_owner(true);
+    let (out, mut rx) = outbound::channel();
+    // The link is already slow when the transfer starts: the shelf task parks
+    // at once instead of queueing the whole file behind the backlog.
+    out.set_transport_backlog(2 * BACKLOG_HOLD);
+    bridge.handle_shelf_get("g1".to_string(), item.file_id.clone(), None, &out);
+    tokio::time::sleep(Duration::from_millis(100)).await;
+    assert!(
+        out.pending() < SHELF_BUDGET,
+        "the shelf parks on the transport gauge, not at the queue budget: {}",
+        out.pending()
+    );
+
+    // Terminal output arrives mid-download: held while the link is slow, not
+    // dropped and never a second snapshot on its own.
+    let mut coal = SessionCoal::remote();
+    assert_eq!(coal.push_out(&out, 1, b"live terminal"), PushOut::Buffered);
+    assert_eq!(coal.next_deadline(), None, "held output has no deadline");
+    assert_eq!(coal.take_flush(), None, "held output never flushes");
+
+    // The gauge drains: the hold releases and the terminal frame jumps ahead
+    // of the file parts still to come.
+    out.set_transport_backlog(0);
+    assert_eq!(coal.push_out(&out, 2, b"more"), PushOut::Buffered);
+    assert!(flush_coal("s", &out, &mut coal));
+
+    // Drain everything: the terminal frame and every file part arrive, and
+    // the parts reassemble byte-for-byte.
+    let mut saw_terminal = false;
+    let mut saw_last = false;
+    let mut parts: Vec<(u32, Vec<u8>)> = Vec::new();
+    while !(saw_terminal && saw_last) {
+        let frame = tokio::time::timeout(Duration::from_secs(5), rx.recv())
+            .await
+            .expect("a frame arrives while draining")
+            .expect("channel open");
+        let value = json(&frame);
+        match value["t"].as_str() {
+            Some("file") => {
+                assert_eq!(value["req"], "g1");
+                if value["last"].as_bool().expect("last flag") {
+                    saw_last = true;
+                }
+                parts.push((
+                    value["part"].as_u64().expect("part index") as u32,
+                    data(&value),
+                ));
+            }
+            Some("out") => {
+                assert_eq!(data(&value), b"live terminalmore");
+                saw_terminal = true;
+            }
+            other => panic!("a download sends file parts, never {other:?}"),
+        }
+    }
+    parts.sort_by_key(|(part, _)| *part);
+    for (index, (part, _)) in parts.iter().enumerate() {
+        assert_eq!(*part, index as u32, "parts arrive in order with no gaps");
+    }
+    let reassembled: Vec<u8> = parts.into_iter().flat_map(|(_, chunk)| chunk).collect();
+    assert_eq!(reassembled, bytes, "parts reassemble byte-for-byte");
+    bridge.abort();
+}
+
+/// A download on a slow link neither drops terminal output nor forces a
+/// snapshot by itself: file parts park at the shelf budget, an `out` frame
+/// injected mid-download jumps ahead of the later parts, and the bytes
+/// reassemble.
+#[tokio::test]
+async fn slow_consumer_terminal_jumps_ahead_of_download() {
+    let (state, _dir) = test_state();
+    // Four times the shelf budget, so the transfer must park mid-file.
+    let bytes: Vec<u8> = (0..4 * SHELF_BUDGET)
+        .map(|index| (index % 251) as u8)
+        .collect();
+    let scratch = tempfile::tempdir().expect("scratch");
+    let path = scratch.path().join("big.bin");
+    std::fs::write(&path, &bytes).expect("write source");
+    let item = state
+        .shelf
+        .insert(&path, None, None, "host")
+        .expect("shelf insert");
+
+    let mut bridge = RemoteBridge::with_grant(Arc::clone(&state), Grant::All, true);
+    bridge.set_owner(true);
+    let (out, mut rx) = outbound::channel();
+    bridge.handle_shelf_get("g1".to_string(), item.file_id.clone(), None, &out);
+
+    // The receiver stalls: the transfer fills the budget, then parks instead
+    // of queueing the whole file ahead of terminal output.
+    tokio::time::timeout(Duration::from_secs(5), async {
+        while out.pending() < SHELF_BUDGET {
+            tokio::task::yield_now().await;
+        }
+    })
+    .await
+    .expect("the download fills the budget while stalled");
+    tokio::time::sleep(Duration::from_millis(100)).await;
+    assert!(
+        out.pending() <= SHELF_BUDGET + MAX_FRAME_BYTES,
+        "parts park at the budget plus one part, not the whole file: {}",
+        out.pending()
+    );
+
+    // Terminal output arrives mid-download and queues at once: the file task
+    // waits, the forwarder never does.
+    out.send(out_frame("term", 1, b"live terminal"))
+        .expect("terminal output queues during a download");
+
+    // A slow consumer drains one frame at a time; the transfer resumes as
+    // the backlog falls.
+    let mut order: Vec<&str> = Vec::new();
+    let mut parts: Vec<(u32, Vec<u8>)> = Vec::new();
+    let mut saw_terminal = false;
+    let mut saw_last = false;
+    while !(saw_terminal && saw_last) {
+        let frame = tokio::time::timeout(Duration::from_secs(5), rx.recv())
+            .await
+            .expect("a frame arrives while draining")
+            .expect("channel open");
+        let value = json(&frame);
+        match value["t"].as_str() {
+            Some("file") => {
+                assert_eq!(value["req"], "g1");
+                assert_eq!(value["file_id"], item.file_id.as_str());
+                if value["last"].as_bool().expect("last flag") {
+                    saw_last = true;
+                }
+                parts.push((
+                    value["part"].as_u64().expect("part index") as u32,
+                    data(&value),
+                ));
+                order.push("file");
+            }
+            Some("out") => {
+                assert_eq!(data(&value), b"live terminal");
+                saw_terminal = true;
+                order.push("out");
+            }
+            other => panic!("a download sends file parts, never {other:?}"),
+        }
+    }
+    let term_pos = order
+        .iter()
+        .position(|kind| *kind == "out")
+        .expect("terminal frame");
+    assert!(
+        term_pos > 0,
+        "earlier file parts queued before the injection"
+    );
+    assert!(
+        term_pos < order.len() - 1,
+        "later file parts queued after the terminal frame"
+    );
+    parts.sort_by_key(|(part, _)| *part);
+    for (index, (part, _)) in parts.iter().enumerate() {
+        assert_eq!(*part, index as u32, "parts arrive in order with no gaps");
+    }
+    let reassembled: Vec<u8> = parts.into_iter().flat_map(|(_, chunk)| chunk).collect();
+    assert_eq!(reassembled, bytes, "parts reassemble byte-for-byte");
+    bridge.abort();
+}
+
 async fn recv_released(events: &mut tokio::sync::broadcast::Receiver<HubEvent>, id: &str) {
     tokio::time::timeout(Duration::from_secs(5), async {
         loop {
@@ -728,4 +1133,170 @@ async fn recv_released(events: &mut tokio::sync::broadcast::Receiver<HubEvent>, 
     })
     .await
     .expect("the hub announces the release");
+}
+
+fn named_quick_prompt_frame(req: &str, id: &str, name: &str) -> String {
+    serde_json::json!({"t": "quick_prompt", "req": req, "id": id, "name": name}).to_string()
+}
+
+/// Collect the output a session produces within `window`.
+fn drain_output(
+    rx: &mut tokio::sync::broadcast::Receiver<(u64, Vec<u8>)>,
+    window: Duration,
+) -> Vec<u8> {
+    let mut seen = Vec::new();
+    let deadline = std::time::Instant::now() + window;
+    while std::time::Instant::now() < deadline {
+        match rx.try_recv() {
+            Ok((_, chunk)) => seen.extend_from_slice(&chunk),
+            Err(_) => std::thread::sleep(Duration::from_millis(20)),
+        }
+    }
+    seen
+}
+
+fn has_bytes(haystack: &[u8], needle: &[u8]) -> bool {
+    haystack.windows(needle.len()).any(|w| w == needle)
+}
+
+#[tokio::test]
+async fn quick_prompts_list_names_and_descriptions_never_bodies() {
+    let (state, _dir) = test_state();
+    let mut bridge = RemoteBridge::new(state);
+    let (out, mut rx) = outbound::channel();
+
+    bridge
+        .handle_text(r#"{"t":"quick_prompts","req":"q1"}"#, &out)
+        .await;
+    let frame = recv_frame(&mut rx, "quick_prompts").await;
+    assert_eq!(frame["t"], "quick_prompts");
+    assert_eq!(frame["req"], "q1");
+    let items = frame["items"].as_array().expect("items is an array");
+    let names: Vec<&str> = items.iter().filter_map(|i| i["name"].as_str()).collect();
+    assert_eq!(
+        &names[..7],
+        ["context", "schedule", "save", "graph", "tutor", "recap", "handoff"],
+        "built-ins lead, in F5 order"
+    );
+    for item in items {
+        assert!(
+            item["description"].is_string(),
+            "each item has a description"
+        );
+        assert!(
+            item.get("body").is_none(),
+            "bodies stay on the host: {item}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn named_quick_prompt_delivers_the_body_and_answers_ok() {
+    let (state, _dir) = test_state();
+    let session = spawn_cat(&state.hub, "/tmp");
+    let (_snapshot, mut output) = session.attach().expect("attach");
+    let mut bridge = RemoteBridge::new(Arc::clone(&state));
+    let (out, mut rx) = outbound::channel();
+
+    bridge
+        .handle_text(&named_quick_prompt_frame("n1", &session.id, "recap"), &out)
+        .await;
+    let answer = recv_frame(&mut rx, "ok").await;
+    assert_eq!(answer["t"], "ok");
+    assert_eq!(answer["req"], "n1");
+    let echoed = drain_output(&mut output, Duration::from_secs(3));
+    assert!(
+        has_bytes(&echoed, b"Deliver a recap of this session"),
+        "the host delivers the body it read: {echoed:?}"
+    );
+    let _ = state.hub.kill(&session.id);
+}
+
+#[tokio::test]
+async fn named_quick_prompt_is_composing_and_writes_nothing_while_input_is_unsent() {
+    let (state, _dir) = test_state();
+    let session = spawn_cat(&state.hub, "/tmp");
+    let (_snapshot, mut output) = session.attach().expect("attach");
+    session.write_to_pty(b"typed").expect("type");
+    drain_output(&mut output, Duration::from_millis(500));
+    let mut bridge = RemoteBridge::new(Arc::clone(&state));
+    let (out, mut rx) = outbound::channel();
+
+    bridge
+        .handle_text(&named_quick_prompt_frame("n2", &session.id, "recap"), &out)
+        .await;
+    let refusal = recv_frame(&mut rx, "composing").await;
+    assert_eq!(refusal["code"], "composing");
+    assert_eq!(refusal["req"], "n2");
+    let after = drain_output(&mut output, Duration::from_millis(800));
+    assert!(
+        !has_bytes(&after, b"Deliver a recap"),
+        "a refused quick prompt writes nothing: {after:?}"
+    );
+    let _ = state.hub.kill(&session.id);
+}
+
+#[tokio::test]
+async fn named_quick_prompt_unknown_or_missing_is_not_found() {
+    let (state, _dir) = test_state();
+    let session = spawn_cat(&state.hub, "/tmp");
+    let mut bridge = RemoteBridge::new(Arc::clone(&state));
+    let (out, mut rx) = outbound::channel();
+
+    bridge
+        .handle_text(
+            &named_quick_prompt_frame("u1", &session.id, "no-such-prompt"),
+            &out,
+        )
+        .await;
+    assert_eq!(recv_frame(&mut rx, "unknown").await["code"], ERR_NOT_FOUND);
+
+    bridge
+        .handle_text(
+            &named_quick_prompt_frame("m1", "no-such-session", "recap"),
+            &out,
+        )
+        .await;
+    let missing = recv_frame(&mut rx, "missing").await;
+    assert_eq!(missing["code"], ERR_NOT_FOUND);
+    assert_eq!(missing["req"], "m1");
+    let _ = state.hub.kill(&session.id);
+}
+
+#[tokio::test]
+async fn named_quick_prompt_to_an_exited_session_is_forbidden() {
+    let (state, _dir) = test_state();
+    let session = spawn_cat(&state.hub, "/tmp");
+    session.mark_exited_for_test(0);
+    let mut bridge = RemoteBridge::new(Arc::clone(&state));
+    let (out, mut rx) = outbound::channel();
+
+    bridge
+        .handle_text(&named_quick_prompt_frame("e1", &session.id, "recap"), &out)
+        .await;
+    let refusal = recv_frame(&mut rx, "forbidden").await;
+    assert_eq!(refusal["code"], ERR_FORBIDDEN);
+    assert_eq!(refusal["message"], "session has exited");
+}
+
+#[tokio::test]
+async fn guest_outside_its_grant_cannot_send_a_named_quick_prompt() {
+    let (state, _dir) = test_state();
+    let session = spawn_cat(&state.hub, "/tmp");
+    let (_snapshot, mut output) = session.attach().expect("attach");
+    let grant = Grant::Sessions(std::collections::HashSet::from(["elsewhere".to_string()]));
+    let mut guest = RemoteBridge::with_grant(Arc::clone(&state), grant, true);
+    let (out, mut rx) = outbound::channel();
+
+    guest
+        .handle_text(&named_quick_prompt_frame("g1", &session.id, "recap"), &out)
+        .await;
+    let refusal = recv_frame(&mut rx, "not_found").await;
+    assert_eq!(refusal["code"], ERR_NOT_FOUND);
+    let written = drain_output(&mut output, Duration::from_millis(500));
+    assert!(
+        !has_bytes(&written, b"Deliver a recap"),
+        "nothing written: {written:?}"
+    );
+    let _ = state.hub.kill(&session.id);
 }

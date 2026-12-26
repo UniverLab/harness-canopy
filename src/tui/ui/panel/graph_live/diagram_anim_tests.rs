@@ -110,6 +110,7 @@ fn diamond_dot_follows_path_and_trail() {
         80,
         &theme,
         &DiagramAnim {
+            hovered_key: None,
             running_node_id: Some("d"),
             tick: Some(0),
         },
@@ -131,6 +132,7 @@ fn diamond_dot_follows_path_and_trail() {
             80,
             &theme,
             &DiagramAnim {
+                hovered_key: None,
                 running_node_id: Some("d"),
                 tick: Some(t),
             },
@@ -160,6 +162,7 @@ fn diamond_dot_follows_path_and_trail() {
             80,
             &theme,
             &DiagramAnim {
+                hovered_key: None,
                 running_node_id: Some("d"),
                 tick: Some(t),
             },
@@ -209,6 +212,7 @@ fn pulse_border_alternates_every_8_ticks() {
             80,
             &theme,
             &DiagramAnim {
+                hovered_key: None,
                 running_node_id: Some("d"),
                 tick: Some(t),
             },
@@ -258,6 +262,7 @@ fn tick_none_gives_solid_accent_no_dot_and_bright_border() {
         80,
         &theme,
         &DiagramAnim {
+            hovered_key: None,
             running_node_id: Some("d"),
             tick: None,
         },
@@ -332,6 +337,7 @@ fn no_running_node_gives_no_dot_no_accent() {
         80,
         &theme,
         &DiagramAnim {
+            hovered_key: None,
             running_node_id: None,
             tick: Some(5),
         },
@@ -399,6 +405,7 @@ fn ensemble_member_maps_to_ensemble_box() {
         80,
         &theme,
         &DiagramAnim {
+            hovered_key: None,
             running_node_id: Some("m0"),
             tick: Some(0),
         },

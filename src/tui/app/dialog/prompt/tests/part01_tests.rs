@@ -1058,17 +1058,23 @@ fn append_tool_skill_canopy_formats_with_skill_get() {
 }
 
 #[test]
-fn collect_skills_for_picker_includes_canopy_and_disk() {
+fn collect_skills_for_picker_hides_stale_disk_copy() {
     use crate::dynamic_skills::SkillStore;
     use tempfile::tempdir;
     let temp = tempdir().unwrap();
     let workdir = temp.path();
-    // Create disk skill
+    // Stale plain copy on disk plus a migrated redirect stub.
     let disk_skills = workdir.join(".agents").join("skills");
-    std::fs::create_dir_all(disk_skills.join("texforge")).unwrap();
+    std::fs::create_dir_all(disk_skills.join("zzpicker-stale")).unwrap();
     std::fs::write(
-        disk_skills.join("texforge").join("SKILL.md"),
-        "---\nname: texforge\ndescription: TeX forge\n---\n# texforge\nbody\n",
+        disk_skills.join("zzpicker-stale").join("SKILL.md"),
+        "---\nname: zzpicker-stale\ndescription: TeX forge\n---\n# zzpicker-stale\nbody\n",
+    )
+    .unwrap();
+    std::fs::create_dir_all(disk_skills.join("zzpicker-stub")).unwrap();
+    std::fs::write(
+        disk_skills.join("zzpicker-stub").join("SKILL.md"),
+        crate::skills_module::redirect_stub("zzpicker-stub"),
     )
     .unwrap();
 
@@ -1085,60 +1091,88 @@ fn collect_skills_for_picker_includes_canopy_and_disk() {
     .unwrap();
     let store = SkillStore::new(store_dir.path().to_path_buf(), vec![], 15);
     let entries = SimplePromptDialog::collect_skills_for_picker(workdir, Some(&store));
-    // Find entries
-    let has_texforge = entries.iter().any(|(label, name, prefix)| {
-        label == "skill:texforge" && name == "texforge" && prefix == "skill"
-    });
+    // The stale plain copy contributes nothing; the stub and the store
+    // skill surface as canopy rows.
+    assert!(
+        !entries
+            .iter()
+            .any(|(l, n, _)| n == "zzpicker-stale" || l == "skill:zzpicker-stale"),
+        "stale disk copy must stay hidden; got: {entries:?}"
+    );
+    assert!(
+        entries.iter().any(|(label, name, prefix)| {
+            label == "canopy:zzpicker-stub" && name == "zzpicker-stub" && prefix == "canopy"
+        }),
+        "redirect stub must surface as a canopy row; got: {entries:?}"
+    );
     let has_canopy = entries.iter().any(|(label, name, prefix)| {
         label == "canopy:canopy-graph-design" && name == "canopy-graph-design" && prefix == "canopy"
     });
-    assert!(has_texforge, "should have texforge");
     assert!(has_canopy, "should have canopy skill");
-    // Canopy rows after disk? Check positions
-    let texforge_idx = entries.iter().position(|(l, _, _)| l == "skill:texforge");
-    let canopy_idx = entries
-        .iter()
-        .position(|(l, _, _)| l == "canopy:canopy-graph-design");
-    assert!(texforge_idx.is_some() && canopy_idx.is_some());
-    assert!(canopy_idx.unwrap() > texforge_idx.unwrap());
+    assert!(
+        !entries.iter().any(|(l, _, _)| l.starts_with("skill:")),
+        "no stale skill: labels may remain; got: {entries:?}"
+    );
 }
 
 #[test]
-fn collect_skills_for_picker_no_canopy_when_none() {
+fn collect_skills_for_picker_without_store_shows_only_stubs() {
     use tempfile::tempdir;
     let temp = tempdir().unwrap();
     let workdir = temp.path();
     let disk_skills = workdir.join(".agents").join("skills");
-    std::fs::create_dir_all(disk_skills.join("texforge")).unwrap();
+    std::fs::create_dir_all(disk_skills.join("zzpicker-stale")).unwrap();
     std::fs::write(
-        disk_skills.join("texforge").join("SKILL.md"),
-        "---\nname: texforge\ndescription: TeX forge\n---\n# texforge\nbody\n",
+        disk_skills.join("zzpicker-stale").join("SKILL.md"),
+        "---\nname: zzpicker-stale\ndescription: TeX forge\n---\n# zzpicker-stale\nbody\n",
+    )
+    .unwrap();
+    std::fs::create_dir_all(disk_skills.join("zzpicker-stub")).unwrap();
+    std::fs::write(
+        disk_skills.join("zzpicker-stub").join("SKILL.md"),
+        crate::skills_module::redirect_stub("zzpicker-stub"),
     )
     .unwrap();
     let entries = SimplePromptDialog::collect_skills_for_picker(workdir, None);
-    assert!(entries.iter().any(|(l, _, _)| l == "skill:texforge"));
-    assert!(!entries.iter().any(|(_, _, p)| p == "canopy"));
+    assert!(
+        !entries
+            .iter()
+            .any(|(l, n, _)| n == "zzpicker-stale" || l.starts_with("skill:")),
+        "plain copies stay hidden without a store; got: {entries:?}"
+    );
+    assert!(
+        entries
+            .iter()
+            .any(|(l, _, p)| l == "canopy:zzpicker-stub" && p == "canopy"),
+        "redirect stubs still surface without a store; got: {entries:?}"
+    );
 }
 
 /// FR5: a store that cannot be read (missing dir, unreachable source,
-/// no cached catalog) contributes no canopy rows — the disk skills
-/// still show up on their own.
+/// no cached catalog) contributes no store rows — but a migrated
+/// redirect stub still surfaces, while plain stale copies stay hidden.
 #[test]
-fn collect_skills_for_picker_unreadable_store_yields_only_disk_entries() {
+fn collect_skills_for_picker_unreadable_store_hides_plain_copies() {
     use crate::dynamic_skills::{GitSource, SkillStore};
     use tempfile::tempdir;
     let temp = tempdir().unwrap();
     let workdir = temp.path();
     let disk_skills = workdir.join(".agents").join("skills");
-    std::fs::create_dir_all(disk_skills.join("texforge")).unwrap();
+    std::fs::create_dir_all(disk_skills.join("zzpicker-stale")).unwrap();
     std::fs::write(
-        disk_skills.join("texforge").join("SKILL.md"),
-        "---\nname: texforge\ndescription: TeX forge\n---\n# texforge\nbody\n",
+        disk_skills.join("zzpicker-stale").join("SKILL.md"),
+        "---\nname: zzpicker-stale\ndescription: TeX forge\n---\n# zzpicker-stale\nbody\n",
+    )
+    .unwrap();
+    std::fs::create_dir_all(disk_skills.join("zzpicker-stub")).unwrap();
+    std::fs::write(
+        disk_skills.join("zzpicker-stub").join("SKILL.md"),
+        crate::skills_module::redirect_stub("zzpicker-stub"),
     )
     .unwrap();
 
     // Store dir does not exist and the source (a path that was never a
-    // repo) has no on-disk catalog cache, so nothing canopy-side is
+    // repo) has no on-disk catalog cache, so nothing store-side is
     // listable.
     let missing = temp.path().join("no-such-store");
     let store = SkillStore::new(
@@ -1154,53 +1188,70 @@ fn collect_skills_for_picker_unreadable_store_yields_only_disk_entries() {
     );
     let entries = SimplePromptDialog::collect_skills_for_picker(workdir, Some(&store));
     assert!(
-        entries
+        !entries
             .iter()
-            .any(|(l, _, p)| l == "skill:texforge" && p == "skill"),
-        "disk entries must survive an unreadable store; got: {entries:?}"
+            .any(|(l, n, _)| n == "zzpicker-stale" || l.starts_with("skill:")),
+        "plain copies stay hidden with an unreadable store; got: {entries:?}"
     );
     assert!(
-        !entries.iter().any(|(_, _, p)| p == "canopy"),
-        "unreadable store must yield no canopy rows; got: {entries:?}"
+        entries
+            .iter()
+            .any(|(l, _, p)| l == "canopy:zzpicker-stub" && p == "canopy"),
+        "redirect stub must survive an unreadable store; got: {entries:?}"
+    );
+    // An unreadable store contributes nothing beyond what the disk scan
+    // yields on its own: the same call with no store must return the same
+    // rows whatever the machine's real ~/.agents/skills holds. Sorted
+    // because directory iteration order is not stable across calls.
+    let mut entries = entries;
+    entries.sort();
+    let mut without_store = SimplePromptDialog::collect_skills_for_picker(workdir, None);
+    without_store.sort();
+    assert_eq!(
+        entries, without_store,
+        "unreadable store must add no rows; got: {entries:?} vs {without_store:?}"
     );
 }
 
-/// FR3: a name that exists both on disk and in the canopy store yields
-/// one row per prefix, so the user picks which one to reference.
+/// FR3: a name the store carries yields exactly one row — the store row.
+/// The stale disk copy never shadows it, and a disk stub of the same
+/// name is skipped because the store row already covers it.
 #[test]
-fn collect_skills_for_picker_same_name_in_both_prefixes() {
+fn collect_skills_for_picker_store_wins_over_disk_copy() {
     use crate::dynamic_skills::SkillStore;
     use tempfile::tempdir;
     let temp = tempdir().unwrap();
     let workdir = temp.path();
     let disk_skills = workdir.join(".agents").join("skills");
-    std::fs::create_dir_all(disk_skills.join("texforge")).unwrap();
+    std::fs::create_dir_all(disk_skills.join("zzpicker-stale")).unwrap();
     std::fs::write(
-        disk_skills.join("texforge").join("SKILL.md"),
-        "---\nname: texforge\ndescription: TeX forge\n---\n# texforge\nbody\n",
+        disk_skills.join("zzpicker-stale").join("SKILL.md"),
+        "---\nname: zzpicker-stale\ndescription: TeX forge\n---\n# zzpicker-stale\nbody\n",
     )
     .unwrap();
 
     let store_dir = tempdir().unwrap();
-    std::fs::create_dir_all(store_dir.path().join("texforge")).unwrap();
+    std::fs::create_dir_all(store_dir.path().join("zzpicker-stale")).unwrap();
     std::fs::write(
-        store_dir.path().join("texforge").join("SKILL.md"),
-        "---\nname: texforge\ndescription: Canopy texforge\n---\n# texforge\nbody\n",
+        store_dir.path().join("zzpicker-stale").join("SKILL.md"),
+        "---\nname: zzpicker-stale\ndescription: Canopy zzpicker-stale\n---\n# zzpicker-stale\nbody\n",
     )
     .unwrap();
     let store = SkillStore::new(store_dir.path().to_path_buf(), vec![], 15);
     let entries = SimplePromptDialog::collect_skills_for_picker(workdir, Some(&store));
-    assert!(
+    assert_eq!(
         entries
             .iter()
-            .any(|(l, _, p)| l == "skill:texforge" && p == "skill"),
-        "the disk row must stay; got: {entries:?}"
+            .filter(|(_, n, _)| *n == "zzpicker-stale")
+            .count(),
+        1,
+        "exactly one zzpicker-stale row; got: {entries:?}"
     );
     assert!(
         entries
             .iter()
-            .any(|(l, _, p)| l == "canopy:texforge" && p == "canopy"),
-        "the canopy row must appear alongside the disk row; got: {entries:?}"
+            .any(|(l, _, p)| l == "canopy:zzpicker-stale" && p == "canopy"),
+        "the surviving row is the store row; got: {entries:?}"
     );
 }
 

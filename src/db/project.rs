@@ -5,6 +5,7 @@
 //! Only the indexing queue (`rag_queue`) remains in SQLite for coordination.
 
 mod activity;
+mod health;
 mod history;
 mod rag_events;
 mod rag_queue;
@@ -167,19 +168,21 @@ impl Database {
 
     pub fn delete_project(&self, hash: &str) -> Result<()> {
         {
-            let conn = self
+            let mut conn = self
                 .conn
                 .lock()
                 .map_err(|e| anyhow::anyhow!("Lock poisoned: {}", e))?;
-            conn.execute(
+            let tx = conn.transaction()?;
+            tx.execute(
                 "DELETE FROM projects WHERE hash=?1",
                 rusqlite::params![hash],
             )?;
             // Remove the graph root node; incident edges CASCADE via FKs.
-            conn.execute(
+            tx.execute(
                 "DELETE FROM intelligence_nodes WHERE id=?1",
                 rusqlite::params![format!("project:{hash}")],
             )?;
+            tx.commit()?;
         }
         if let Err(e) = self.rebuild_containment_edges() {
             tracing::debug!("rebuild_containment_edges after delete failed: {e}");
@@ -197,10 +200,10 @@ impl Database {
     pub fn get_project(&self, hash: &str) -> Result<Option<Project>> {
         let conn = self
             .conn
-            .lock()
+            .lock_read()
             .map_err(|e| anyhow::anyhow!("Lock poisoned: {}", e))?;
         let mut stmt = conn.prepare(
-            "SELECT hash,path,name,description,tags,indexed_at,created_at
+            "SELECT hash,path,name,description,tags,indexed_at,created_at,health_status,last_checked_at,remap_candidate
              FROM projects WHERE hash=?1",
         )?;
         let mut rows = stmt.query_map(rusqlite::params![hash], row_to_project)?;
@@ -212,10 +215,10 @@ impl Database {
         let canonical_str = canonical.to_string_lossy().to_string();
         let conn = self
             .conn
-            .lock()
+            .lock_read()
             .map_err(|e| anyhow::anyhow!("Lock poisoned: {}", e))?;
         let mut stmt = conn.prepare(
-            "SELECT hash,path,name,description,tags,indexed_at,created_at
+            "SELECT hash,path,name,description,tags,indexed_at,created_at,health_status,last_checked_at,remap_candidate
              FROM projects WHERE path=?1",
         )?;
         let mut rows = stmt.query_map(rusqlite::params![canonical_str], row_to_project)?;
@@ -241,10 +244,10 @@ impl Database {
     pub fn list_projects(&self) -> Result<Vec<Project>> {
         let conn = self
             .conn
-            .lock()
+            .lock_read()
             .map_err(|e| anyhow::anyhow!("Lock poisoned: {}", e))?;
         let mut stmt = conn.prepare(
-            "SELECT hash,path,name,description,tags,indexed_at,created_at
+            "SELECT hash,path,name,description,tags,indexed_at,created_at,health_status,last_checked_at,remap_candidate
              FROM projects ORDER BY created_at DESC",
         )?;
         let rows = stmt.query_map([], row_to_project)?;
@@ -254,11 +257,11 @@ impl Database {
     pub fn search_projects(&self, query: &str) -> Result<Vec<Project>> {
         let conn = self
             .conn
-            .lock()
+            .lock_read()
             .map_err(|e| anyhow::anyhow!("Lock poisoned: {}", e))?;
         let pattern = format!("%{}%", query.to_lowercase());
         let mut stmt = conn.prepare(
-            "SELECT hash,path,name,description,tags,indexed_at,created_at FROM projects
+            "SELECT hash,path,name,description,tags,indexed_at,created_at,health_status,last_checked_at,remap_candidate FROM projects
              WHERE lower(name) LIKE ?1 OR lower(description) LIKE ?1
              ORDER BY created_at DESC LIMIT 20",
         )?;
@@ -309,6 +312,9 @@ fn row_to_project(row: &rusqlite::Row<'_>) -> rusqlite::Result<Project> {
         tags: row.get(4)?,
         indexed_at: row.get(5)?,
         created_at: row.get(6)?,
+        health_status: row.get(7)?,
+        last_checked_at: row.get(8)?,
+        remap_candidate: row.get(9)?,
     })
 }
 
@@ -360,6 +366,9 @@ mod tests {
             description: Some("Test project".to_string()),
             tags: None,
             indexed_at: None,
+            health_status: "ok".to_string(),
+            last_checked_at: None,
+            remap_candidate: None,
             created_at: chrono::Utc::now().timestamp(),
         }
     }
@@ -436,6 +445,9 @@ mod tests {
             description: Some("A Rust project".to_string()),
             tags: None,
             indexed_at: None,
+            health_status: "ok".to_string(),
+            last_checked_at: None,
+            remap_candidate: None,
             created_at: chrono::Utc::now().timestamp(),
         };
         let project2 = Project {
@@ -445,6 +457,9 @@ mod tests {
             description: Some("A Python project".to_string()),
             tags: None,
             indexed_at: None,
+            health_status: "ok".to_string(),
+            last_checked_at: None,
+            remap_candidate: None,
             created_at: chrono::Utc::now().timestamp(),
         };
         db.upsert_project(&project1).unwrap();
@@ -465,6 +480,9 @@ mod tests {
             description: Some("Contains Rust code".to_string()),
             tags: None,
             indexed_at: None,
+            health_status: "ok".to_string(),
+            last_checked_at: None,
+            remap_candidate: None,
             created_at: chrono::Utc::now().timestamp(),
         };
         db.upsert_project(&project).unwrap();
@@ -884,6 +902,9 @@ mod tests {
             description: None,
             tags: None,
             indexed_at: None,
+            health_status: "ok".to_string(),
+            last_checked_at: None,
+            remap_candidate: None,
             created_at: chrono::Utc::now().timestamp(),
         }
     }

@@ -51,14 +51,15 @@ pub fn sync_terminal_warp_buffer_from_pty(app: &mut App, idx: usize, wait_ms: u6
         return;
     }
 
-    let Some(input) = agent.sync_warp_input_from_pty(Duration::from_millis(wait_ms)) else {
+    let Some((input, cursor)) = agent.sync_warp_input_from_pty(Duration::from_millis(wait_ms))
+    else {
         return;
     };
     let Some(()) = replace_input_buffer(agent, &input) else {
         return;
     };
 
-    app.terminal_agents[idx].warp_cursor = input.len();
+    app.terminal_agents[idx].warp_cursor = cursor.min(input.len());
     app.terminal_agents[idx].warp_passthrough = true;
 }
 
@@ -559,13 +560,20 @@ pub fn record_terminal_command(app: &mut App, idx: usize, captured: &str) {
 
     let session_name = app.terminal_agents[idx].name.clone();
     let cwd = app.terminal_agents[idx].working_dir.clone();
-    let hist = app
-        .terminal_histories
-        .entry(session_name.clone())
-        .or_default();
-    hist.record(captured, &cwd);
-    crate::tui::terminal_history::save_history(&app.data_dir, &session_name, hist);
-    crate::tui::terminal_history::record_global_catalog(&app.data_dir, captured, &cwd);
+    let snapshot = {
+        let hist = app
+            .terminal_histories
+            .entry(session_name.clone())
+            .or_default();
+        hist.record(captured, &cwd);
+        hist.clone()
+    };
+    // The truncating rewrites run on the background writer so the interface
+    // thread never waits on the disk; a pending write flushes on TUI exit.
+    let data_dir = app.data_dir.clone();
+    app.history_writer
+        .queue_session(&data_dir, &session_name, &snapshot);
+    app.history_writer.queue_catalog(&data_dir, captured, &cwd);
 }
 
 /// Open the suggestion picker for a terminal agent.

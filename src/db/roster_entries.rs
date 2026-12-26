@@ -143,7 +143,7 @@ impl Database {
     pub fn roster_list(&self, platform: Option<&str>) -> Result<Vec<RosterEntry>> {
         let conn = self
             .conn
-            .lock()
+            .lock_read()
             .map_err(|e| anyhow!("Lock poisoned: {}", e))?;
         let mut stmt = conn.prepare(
             "SELECT id, platform, model_pattern, state, reason, until, updated_at
@@ -160,7 +160,7 @@ impl Database {
     pub fn roster_list_for_platform(&self, platform: &str) -> Result<Vec<RosterEntry>> {
         let conn = self
             .conn
-            .lock()
+            .lock_read()
             .map_err(|e| anyhow!("Lock poisoned: {}", e))?;
         let mut stmt = conn.prepare(
             "SELECT id, platform, model_pattern, state, reason, until, updated_at

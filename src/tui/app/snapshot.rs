@@ -49,6 +49,7 @@ pub(crate) struct SlowSnapshot {
     pub graphs: Vec<Graph>,
     pub archived_graphs: Vec<Graph>,
     pub archived_graph_count: usize,
+    pub announcements: Vec<crate::domain::announcement_inbox::Announcement>,
     pub graph_sidebar_meta: HashMap<String, GraphSidebarMeta>,
     pub subagent_runs: Vec<SubagentCardInfo>,
     pub graph_details: Option<GraphDetails>,
@@ -73,6 +74,17 @@ pub(crate) struct SlowSnapshot {
     pub overview_sessions_digest: u64,
     pub hub_counts_digest: (i64, i64, i64, i64),
     pub pending_sends_digest: u64,
+    /// Pending scheduled sends for the selected session, built off-thread so
+    /// the prompt dialog draws from the snapshot instead of querying.
+    pub pending_sends: Vec<crate::db::scheduled_prompts::ScheduledPrompt>,
+    /// Pending spec-review notification sends, built off-thread so the header
+    /// never queries them from the interface thread.
+    pub spec_review_sends: Vec<(String, String)>,
+    /// The daemon's pid from `daemon.pid`, read on the worker thread.
+    pub daemon_pid: Option<u32>,
+    /// The selected file-backed agent's id and log tail, read on the worker
+    /// thread (`None` when the request named no log file).
+    pub log_tail: Option<(String, String)>,
 }
 
 /// A finished background run for the daemonless-TUI completion toast.
@@ -106,6 +118,9 @@ pub(crate) struct MissionDbCounters {
     pub has_parallel_graph: bool,
     pub intelligence_nodes: i64,
     pub cross_project_links: i64,
+    /// Distinct project languages, counted on the worker thread so the
+    /// UI-side merge stats no marker files on the drawing thread.
+    pub distinct_project_languages: usize,
     pub max_cpu_frequency_seen: Option<u64>,
     pub canopy_uptime_secs: u64,
 }
@@ -129,6 +144,9 @@ pub(crate) struct SnapshotRequest {
     pub persist_unlocks: Vec<crate::domain::gamification::MissionId>,
     pub rag_embeddings_model: String,
     pub cpu_frequency_mhz: Option<u64>,
+    /// Agent whose log file the worker should tail: set only while the log
+    /// pane is visible and the selection is file-backed.
+    pub log_agent_id: Option<String>,
 }
 
 /// The background worker: owns a [`Database`] on its thread, builds one
@@ -219,12 +237,33 @@ fn worker_loop(
     };
     let mut state = WorkerState::default();
     for request in req_rx {
-        let snapshot = super::snapshot_build::build_snapshot(&db, &mut state, &request);
+        let mut snapshot = super::snapshot_build::build_snapshot(&db, &mut state, &request);
         state.has_parallel_seen = snapshot.mission.has_parallel_graph;
+        snapshot.daemon_pid = read_daemon_pid(data_dir);
+        snapshot.log_tail = request
+            .log_agent_id
+            .as_deref()
+            .map(|id| (id.to_string(), read_agent_log_tail(data_dir, id)));
         if snap_tx.send(snapshot).is_err() {
             return;
         }
     }
+}
+
+/// The daemon's pid from `daemon.pid`, if the file parses.
+fn read_daemon_pid(data_dir: &Path) -> Option<u32> {
+    std::fs::read_to_string(data_dir.join("daemon.pid"))
+        .ok()
+        .and_then(|s| s.trim().parse().ok())
+}
+
+/// The last 200 lines of an agent's log file; empty when it cannot be read.
+fn read_agent_log_tail(data_dir: &Path, id: &str) -> String {
+    let log_path = data_dir.join("logs").join(format!("{id}.log"));
+    std::fs::read_to_string(&log_path).map_or_else(
+        |_| String::new(),
+        |content| super::utils::tail_lines(&content, 200),
+    )
 }
 
 /// Worker-side sticky state: the monotonic mission inputs that used to live
@@ -328,6 +367,19 @@ impl App {
             persist_unlocks: std::mem::take(&mut self.mission_pending_persist),
             rag_embeddings_model: self.rag_embeddings_model.clone(),
             cpu_frequency_mhz: self.system_info.cpu_frequency_mhz,
+            log_agent_id: self.file_log_agent_id(),
+        }
+    }
+
+    /// The selected agent's id when its log is a file the worker should tail:
+    /// the log pane is visible and the selection is not a live PTY session.
+    fn file_log_agent_id(&self) -> Option<String> {
+        if !self.log_panel_visible() {
+            return None;
+        }
+        match self.selected_agent()? {
+            AgentEntry::Interactive(_) | AgentEntry::Terminal(_) => None,
+            entry => Some(entry.id(self).to_string()),
         }
     }
 
@@ -339,6 +391,9 @@ impl App {
     pub(crate) fn apply_snapshot(&mut self, snapshot: SlowSnapshot) -> anyhow::Result<()> {
         self.daemon_version = snapshot.daemon_version;
         self.daemon_port = snapshot.daemon_port;
+        self.daemon_pid = snapshot.daemon_pid;
+        self.snapshot_log_tail = snapshot.log_tail;
+        self.announcements = snapshot.announcements;
         self.apply_settings_revision(snapshot.settings_revision);
         self.apply_snapshot_agents(snapshot.agents, snapshot.corrupt_agents);
         self.apply_snapshot_runs(
@@ -382,6 +437,9 @@ impl App {
         self.overview_sessions_digest = snapshot.overview_sessions_digest;
         self.hub_counts_digest = snapshot.hub_counts_digest;
         self.pending_sends_digest = snapshot.pending_sends_digest;
+        self.canopy_uptime_secs = snapshot.mission.canopy_uptime_secs;
+        self.pending_sends_cache = snapshot.pending_sends;
+        self.note_spec_review_sends_from_snapshot(&snapshot.spec_review_sends);
         for (id, timestamp) in &snapshot.confirmed_unlocks {
             if let Some(title) =
                 self.mission_manager
@@ -525,6 +583,7 @@ impl App {
         }
         self.graph_sidebar_meta = graph_sidebar_meta;
         self.subagent_cards = subagent_runs;
+        self.clamp_automation_graphs_offset();
     }
 
     /// Swap the selected graph's detail — mirrors the selection, default-node

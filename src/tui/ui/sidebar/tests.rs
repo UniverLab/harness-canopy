@@ -67,6 +67,9 @@ fn render_sidebar_text_with(
             description: None,
             tags: None,
             indexed_at: None,
+            health_status: "ok".to_string(),
+            last_checked_at: None,
+            remap_candidate: None,
             created_at: 0,
         })
         .unwrap();

@@ -39,13 +39,7 @@ impl TaskTriggerHandler {
         params: ConfigGetParams,
     ) -> Result<CallToolResult, McpError> {
         let dir = data_dir()?;
-        if settings::find(&params.key).is_none() {
-            return Ok(error_result(&format!("unknown setting: {}", params.key)));
-        }
-        match inspect::list(&dir, None)
-            .into_iter()
-            .find(|row| row.key == params.key)
-        {
+        match get_row(&dir, &params.key) {
             Some(row) => to_json(&row),
             None => Ok(error_result(&format!("unknown setting: {}", params.key))),
         }
@@ -72,6 +66,14 @@ impl TaskTriggerHandler {
             Err(error) => Ok(error_result(&error.to_string())),
         }
     }
+}
+
+/// The `config get` row for `key`, or `None` for an unknown setting.
+fn get_row(canopy_dir: &Path, key: &str) -> Option<inspect::Row> {
+    settings::find(key)?;
+    inspect::list(canopy_dir, None)
+        .into_iter()
+        .find(|row| row.key == key)
 }
 
 fn to_json<T: serde::Serialize>(value: &T) -> Result<CallToolResult, McpError> {
@@ -103,11 +105,17 @@ fn apply_set(
         None => def.default_value(),
     };
     settings::validate::validate_value(def, &value).map_err(|reason| anyhow::anyhow!(reason))?;
+    validate_internal_model_write(canopy_dir, key, &value)?;
     validate_spec_review_write(db, canopy_dir, key, &value)?;
+    validate_consumer_override_write(db, canopy_dir, key, &value)?;
 
     // D8: an absent `pinned_panel_face` is automatic mode, so writing
     // "auto" (and resetting to it) removes the key instead of storing it.
-    let stored = if key == "pinned_panel_face" && value.as_str() == Some("auto") {
+    // The same holds for a numeric crew override of 0: 0 means "no
+    // override", so it removes the key instead of storing a no-op zero.
+    let stored = if (key == "pinned_panel_face" && value.as_str() == Some("auto"))
+        || is_unset_override_zero(key, &value)
+    {
         None
     } else {
         Some(value.clone())
@@ -142,6 +150,26 @@ fn apply_set(
     }
 
     Ok(result)
+}
+
+/// Refuse an `internal_model.*` write that would leave the section invalid
+/// (a zero or oversized timeout, or an unknown override role elsewhere in
+/// the file). The prospective value is merged into the parsed file before
+/// validating, so nothing is written when it is refused.
+fn validate_internal_model_write(
+    canopy_dir: &Path,
+    key: &str,
+    value: &toml_edit::Value,
+) -> Result<()> {
+    if !key.starts_with("internal_model.") {
+        return Ok(());
+    }
+    let mut doc = crate::domain::settings::writer::load_document(canopy_dir)?;
+    crate::domain::settings::writer::set_dotted(&mut doc, key, Some(value.clone()));
+    let prospective: CanopyConfig =
+        toml::from_str(&doc.to_string()).map_err(|error| anyhow::anyhow!("{key}: {error}"))?;
+    crate::domain::settings::validate::validate_internal_model(&prospective)
+        .map_err(|reason| anyhow::anyhow!(reason))
 }
 
 /// Refuse a `spec_review.*` write that would leave `spec_review.enabled` true
@@ -229,6 +257,84 @@ pub(crate) fn validate_spec_review_write(
     }
     Ok(())
 }
+
+/// The numeric `*.crew_override.*` keys: `0` (the registry default) means
+/// "no override", so `config set` and `config reset` remove the key.
+fn is_unset_override_zero(key: &str, value: &toml_edit::Value) -> bool {
+    matches!(
+        key,
+        "spec_review.crew_override.timeout_minutes"
+            | "spec_review.crew_override.infra_retry_limit"
+            | "spec_review.crew_override.infra_crash_max_seconds"
+            | "spec_review.crew_override.infra_backoff_seconds"
+            | "gardener.crew_override.timeout_minutes"
+            | "gardener.crew_override.infra_retry_limit"
+            | "gardener.crew_override.infra_crash_max_seconds"
+            | "gardener.crew_override.infra_backoff_seconds"
+    ) && value.as_integer() == Some(0)
+}
+
+/// Refuse a `spec_review.*` / `gardener.*` write that would leave that
+/// consumer's crew override invalid (unknown `model_ref`, malformed added
+/// member, negative scalar). The override for the key being written comes
+/// from the parsed `value`, the rest from the file — including
+/// hand-edited `add_members`, which `config set` cannot write itself.
+/// Errors name the consumer and field.
+fn validate_consumer_override_write(
+    db: &Database,
+    canopy_dir: &Path,
+    key: &str,
+    value: &toml_edit::Value,
+) -> Result<()> {
+    let consumer = if key.starts_with("spec_review.") {
+        "spec_review"
+    } else if key.starts_with("gardener.") {
+        "gardener"
+    } else {
+        return Ok(());
+    };
+    let config = CanopyConfig::load(canopy_dir);
+    // The prospective base: the written value when the key being set is
+    // the crew key itself (a new base revalidates the override), else the
+    // file's. The prospective override folds in the one field being set.
+    let (mut crew, mut ov) = if consumer == "spec_review" {
+        let section = config.spec_review;
+        (section.crew, section.crew_override)
+    } else {
+        let section = config.gardener;
+        (section.crew, section.crew_override)
+    };
+    if key == format!("{consumer}.crew") {
+        crew = value.as_str().unwrap_or("").to_string();
+    }
+    apply_prospective_override_field(&mut ov, key, value);
+    crate::daemon::handler_validate::validate_consumer_crew_override(db, consumer, &crew, &ov)
+        .map_err(|e| anyhow::anyhow!(e))
+}
+
+/// Fold the single override key being written into the prospective
+/// override; every other field keeps the file's value.
+fn apply_prospective_override_field(
+    ov: &mut crate::domain::crews::CrewOverride,
+    key: &str,
+    value: &toml_edit::Value,
+) {
+    if key.ends_with(".crew_override.model") {
+        ov.model = value.as_str().unwrap_or("").to_string();
+    } else if key.ends_with(".crew_override.timeout_minutes") {
+        ov.timeout_minutes = value.as_integer();
+    } else if key.ends_with(".crew_override.infra_retry_limit") {
+        ov.infra_retry_limit = value.as_integer();
+    } else if key.ends_with(".crew_override.infra_crash_max_seconds") {
+        ov.infra_crash_max_seconds = value.as_integer();
+    } else if key.ends_with(".crew_override.infra_backoff_seconds") {
+        ov.infra_backoff_seconds = value.as_integer();
+    }
+}
+
+#[cfg(test)]
+#[path = "handler_settings_list_tests.rs"]
+mod list_tests;
 
 #[cfg(test)]
 mod tests {
@@ -393,6 +499,119 @@ mod tests {
         }
         let result = apply_set(&db, dir.path(), "spec_review.max_parallel", Some("4")).unwrap();
         assert_eq!(result["effective"], "4");
+    }
+
+    fn override_crew_member(platform: &str) -> crate::domain::crews::CrewMember {
+        crate::domain::crews::CrewMember {
+            position: 0,
+            platform: platform.to_string(),
+            model: None,
+            model_ref: None,
+            timeout_minutes: None,
+            infra_retry_limit: None,
+            infra_crash_max_seconds: None,
+            infra_backoff_seconds: None,
+        }
+    }
+
+    /// A hand-edited override with an unknown `model_ref` is refused at the
+    /// next `config set` in its namespace, naming the consumer and field —
+    /// before anything runs with it.
+    #[test]
+    fn crew_override_with_unknown_model_ref_is_refused_at_set() {
+        let dir = TempDir::new().unwrap();
+        let db = test_db(&dir);
+        db.crew_create("team", None, &[override_crew_member("pa")], &[])
+            .unwrap();
+        std::fs::write(
+            dir.path().join("config.toml"),
+            "[spec_review]\nenabled = false\ncrew = \"team\"\n\
+             [[spec_review.crew_override.add_members]]\nmodel_ref = \"ghost\"\n",
+        )
+        .unwrap();
+        let error = apply_set(
+            &db,
+            dir.path(),
+            "spec_review.crew_override.model",
+            Some("strong"),
+        )
+        .unwrap_err()
+        .to_string();
+        assert!(
+            error.contains("spec_review.crew_override.add_members[0]"),
+            "{error}"
+        );
+        assert!(error.contains("unknown model_ref 'ghost'"), "{error}");
+    }
+
+    /// A valid override round-trips through `config set`, and writing `0`
+    /// to a numeric override removes the key instead of storing a no-op.
+    #[test]
+    fn crew_override_model_and_timeout_roundtrip_through_set() {
+        let dir = TempDir::new().unwrap();
+        let db = test_db(&dir);
+        db.crew_create("team", None, &[override_crew_member("pa")], &[])
+            .unwrap();
+        apply_set(&db, dir.path(), "spec_review.crew", Some("team")).unwrap();
+        apply_set(
+            &db,
+            dir.path(),
+            "spec_review.crew_override.model",
+            Some("strong"),
+        )
+        .unwrap();
+        let text = std::fs::read_to_string(dir.path().join("config.toml")).unwrap();
+        assert!(text.contains("strong"), "{text}");
+        apply_set(
+            &db,
+            dir.path(),
+            "spec_review.crew_override.timeout_minutes",
+            Some("30"),
+        )
+        .unwrap();
+        assert_eq!(
+            CanopyConfig::load(dir.path())
+                .spec_review
+                .crew_override
+                .timeout_minutes,
+            Some(30)
+        );
+        apply_set(
+            &db,
+            dir.path(),
+            "spec_review.crew_override.timeout_minutes",
+            Some("0"),
+        )
+        .unwrap();
+        let text = std::fs::read_to_string(dir.path().join("config.toml")).unwrap();
+        assert!(!text.contains("timeout_minutes"), "{text}");
+        let effective = CanopyConfig::load(dir.path());
+        assert_eq!(effective.spec_review.crew_override.timeout_minutes, None);
+        assert_eq!(effective.spec_review.crew_override.model, "strong");
+    }
+
+    /// The consumer check names the consumer: an unknown consumer and a
+    /// missing crew fail with the consumer in the message.
+    #[test]
+    fn consumer_override_validation_names_consumer_and_field() {
+        let dir = TempDir::new().unwrap();
+        let db = test_db(&dir);
+        let error = crate::daemon::handler_validate::validate_consumer_crew_override(
+            &db,
+            "nope",
+            "",
+            &crate::domain::crews::CrewOverride::default(),
+        )
+        .unwrap_err();
+        assert!(error.contains("unknown consumer 'nope'"), "{error}");
+        let error = crate::daemon::handler_validate::validate_consumer_crew_override(
+            &db,
+            "gardener",
+            "ghost",
+            &crate::domain::crews::CrewOverride::default(),
+        )
+        .unwrap_err();
+        assert!(error.contains("gardener.crew 'ghost' not found"), "{error}");
     }
 
     #[test]

@@ -1,6 +1,6 @@
 //! The F1 hub's Shelf tab: state, fetching and the selected item's actions.
 //!
-//! The shelf lists the files agents sent with `session_send_file`: the host
+//! The shelf lists the files agents sent with `shelf` (action `send`): the host
 //! shelf plus one shelf per tracked session, merged, deduped and kept
 //! newest first. Rendering lives in `tui/ui/dialogs/hub_shelf.rs`, the key
 //! handling in `tui/event/hub.rs`.

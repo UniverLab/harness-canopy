@@ -31,7 +31,7 @@ async fn graph_list_reports_blocked_for_a_spec_that_dead_ends_on_a_failing_node(
 
     handler
         .graph_engine
-        .run_graph(lp.id.clone(), None, None, None, None, None)
+        .run_graph(lp.id.clone(), None, None, None, None)
         .await
         .unwrap();
 

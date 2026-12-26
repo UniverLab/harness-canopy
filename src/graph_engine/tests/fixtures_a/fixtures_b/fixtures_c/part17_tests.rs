@@ -30,7 +30,7 @@ async fn ensemble_single_member_cascade_runs_end_to_end() {
 
     let _home = HomeGuard::set(fake_home.path());
     engine
-        .run_graph(graph_id, None, None, None, None, None)
+        .run_graph(graph_id, None, None, None, None)
         .await
         .unwrap();
     drop(_home);
@@ -86,7 +86,7 @@ async fn ensemble_single_member_round_robin_runs_end_to_end() {
 
     let _home = HomeGuard::set(fake_home.path());
     engine
-        .run_graph(graph_id, None, None, None, None, None)
+        .run_graph(graph_id, None, None, None, None)
         .await
         .unwrap();
     drop(_home);
@@ -147,7 +147,7 @@ async fn cm13_round_robin_self_reported_fail_stops_walk_no_fallthrough() {
 
     let _home = HomeGuard::set(fake_home.path());
     let _result = engine
-        .run_graph(_graph_id.clone(), None, None, None, None, None)
+        .run_graph(_graph_id.clone(), None, None, None, None)
         .await;
     drop(_home);
 
@@ -209,7 +209,7 @@ async fn cm13_cascade_self_reported_fail_stops_walk_no_fallthrough() {
 
     let _home = HomeGuard::set(fake_home.path());
     let _result = engine
-        .run_graph(_graph_id.clone(), None, None, None, None, None)
+        .run_graph(_graph_id.clone(), None, None, None, None)
         .await;
     drop(_home);
 
@@ -304,7 +304,7 @@ async fn round_robin_later_member_is_not_starved_by_earlier_members_elapsed_time
 
     let _home = HomeGuard::set(fake_home.path());
     engine
-        .run_graph(graph_id.clone(), None, None, None, None, None)
+        .run_graph(graph_id.clone(), None, None, None, None)
         .await
         .unwrap();
     drop(_home);
@@ -383,7 +383,7 @@ async fn cascade_later_member_is_not_starved_by_earlier_members_elapsed_time() {
 
     let _home = HomeGuard::set(fake_home.path());
     engine
-        .run_graph(graph_id.clone(), None, None, None, None, None)
+        .run_graph(graph_id.clone(), None, None, None, None)
         .await
         .unwrap();
     drop(_home);
@@ -442,7 +442,7 @@ async fn cb66_no_verdict_round_robin_routes_error_edge_not_fail() {
 
     let _home = HomeGuard::set(fake_home.path());
     let result = engine
-        .run_graph(graph_id.clone(), None, None, None, None, None)
+        .run_graph(graph_id.clone(), None, None, None, None)
         .await;
     drop(_home);
     result.unwrap();
@@ -512,7 +512,7 @@ async fn cb66_no_verdict_without_error_edge_pauses_with_blocker() {
 
     let _home = HomeGuard::set(fake_home.path());
     let result = engine
-        .run_graph(graph_id.clone(), None, None, None, None, None)
+        .run_graph(graph_id.clone(), None, None, None, None)
         .await;
     drop(_home);
     result.unwrap();
@@ -617,7 +617,7 @@ async fn no_verdict_block_is_resumable_via_retry_current_node() {
 
     let _home = HomeGuard::set(fake_home.path());
     engine
-        .run_graph(graph_id.clone(), None, None, None, None, None)
+        .run_graph(graph_id.clone(), None, None, None, None)
         .await
         .unwrap();
     drop(_home);
@@ -712,14 +712,7 @@ async fn no_verdict_block_is_resumable_via_retry_current_node() {
     // then `resume_background` dispatches with `is_resume: true`).
     let _home = HomeGuard::set(fake_home.path());
     engine
-        .run_graph_dispatch(
-            graph_id.clone(),
-            None,
-            None,
-            DispatchMode::resume(),
-            None,
-            None,
-        )
+        .run_graph_dispatch(graph_id.clone(), None, None, DispatchMode::resume(), None)
         .await
         .unwrap();
     drop(_home);
@@ -806,7 +799,7 @@ async fn cb66_verdict_plus_crash_stays_fail() {
 
     let _home = HomeGuard::set(fake_home.path());
     let _result = engine
-        .run_graph(graph_id.clone(), None, None, None, None, None)
+        .run_graph(graph_id.clone(), None, None, None, None)
         .await;
     drop(_home);
 
@@ -882,7 +875,7 @@ async fn cb66_no_verdict_does_not_consume_iteration() {
 
     let _home = HomeGuard::set(fake_home.path());
     let result = engine
-        .run_graph(graph_id.clone(), None, None, None, None, None)
+        .run_graph(graph_id.clone(), None, None, None, None)
         .await;
     drop(_home);
     result.unwrap();
@@ -980,7 +973,7 @@ fn run_self_reported_is_the_only_report_check() {
 }
 
 #[test]
-fn resolve_dispatch_workdir_prefers_sandbox_then_override_then_graph() {
+fn resolve_dispatch_workdir_prefers_override_then_graph() {
     let lp = crate::domain::graphs::Graph {
         trigger_prompt: None,
         archived: false,
@@ -1007,27 +1000,10 @@ fn resolve_dispatch_workdir_prefers_sandbox_then_override_then_graph() {
         enable_at: None,
         expires_at: None,
     };
+    assert_eq!(GraphEngine::resolve_dispatch_workdir(&lp, None), "/graph");
     assert_eq!(
-        GraphEngine::resolve_dispatch_workdir(&lp, None, &None),
-        "/graph"
-    );
-    assert_eq!(
-        GraphEngine::resolve_dispatch_workdir(&lp, Some("/override".to_string()), &None),
+        GraphEngine::resolve_dispatch_workdir(&lp, Some("/override".to_string())),
         "/override"
-    );
-    let sandbox = crate::domain::sandbox::Sandbox {
-        id: "s".to_string(),
-        project_hash: "h".to_string(),
-        base_branch: "main".to_string(),
-        sandbox_branch: "sandbox".to_string(),
-        worktree_path: std::path::PathBuf::from("/sandbox"),
-        cli_name: "claude".to_string(),
-        original_workdir: "/graph".to_string(),
-        created_at: chrono::Utc::now(),
-    };
-    assert_eq!(
-        GraphEngine::resolve_dispatch_workdir(&lp, Some("/override".to_string()), &Some(sandbox)),
-        "/sandbox"
     );
 }
 
@@ -1216,7 +1192,7 @@ async fn shutdown_check_kill_traverses_no_edge_and_marks_interrupted() {
     // without timing flakes.
     engine.mark_shutting_down();
     engine
-        .run_graph(graph_id, None, None, None, None, None)
+        .run_graph(graph_id, None, None, None, None)
         .await
         .unwrap();
 

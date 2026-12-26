@@ -7,10 +7,12 @@ use ratatui::widgets::{Block, Paragraph};
 use ratatui::Frame;
 
 use crate::domain::graphs::{Graph, GraphStatus};
+use crate::graph_engine::NodeState;
 use crate::tui::app::types::{App, GraphSidebarMeta};
 use crate::tui::ui::theme::Theme;
 use crate::tui::ui::{borders_for, last_two_segments, truncate_str};
 
+use super::graph_bar::{layout, Segment};
 use super::sync::{draw_panel_placeholder, graph_status_color};
 
 pub(super) const CARD_HEIGHT: u16 = 6;
@@ -286,8 +288,7 @@ fn draw_one_card(
     ));
 
     let row3 = progress_bar_line(
-        meta.done,
-        meta.total,
+        &meta.node_states,
         meta.specs_done,
         meta.specs_total,
         w,
@@ -311,39 +312,44 @@ fn draw_one_card(
     frame.render_widget(Paragraph::new(vec![row1, row2, row3, row4]), inner);
 }
 
-/// The card's progress row: the `specs_done/specs_total` queue counter,
-/// then a bar filled by the running spec's node-level `done/total`. A zero
-/// node total (no expected path) draws the counter alone.
+/// The card's progress row: the `specs_done/specs_total` queue counter, then
+/// one segment per expected-path node (see `graph_bar`), coloured by the
+/// node's state. No nodes (no expected path) or no columns left for the bar
+/// draws the counter alone.
 fn progress_bar_line(
-    node_done: usize,
-    node_total: usize,
+    states: &[NodeState],
     specs_done: usize,
     specs_total: usize,
     width: usize,
     theme: &Theme,
 ) -> Line<'static> {
     let counter = format!("{specs_done}/{specs_total} ");
-    let counter_w = counter.chars().count();
-    if node_total == 0 {
-        return Line::from(Span::styled(
-            truncate_str(&counter, width),
-            Style::default().fg(theme.dim_text),
-        ));
+    let bar_w = width.saturating_sub(counter.chars().count());
+    let mut spans = vec![Span::styled(
+        truncate_str(&counter, width),
+        Style::default().fg(theme.dim_text),
+    )];
+    if !states.is_empty() && bar_w > 0 {
+        spans.extend(
+            layout(states, bar_w)
+                .into_iter()
+                .map(|segment| segment_span(segment, theme)),
+        );
     }
-    let bar_w = width.saturating_sub(counter_w);
-    let filled = (node_done * bar_w)
-        .checked_div(node_total)
-        .unwrap_or(0)
-        .min(bar_w);
-    let empty = bar_w - filled;
-    Line::from(vec![
-        Span::styled(
-            truncate_str(&counter, width),
-            Style::default().fg(theme.dim_text),
-        ),
-        Span::styled("█".repeat(filled), Style::default().fg(theme.header_color)),
-        Span::styled("░".repeat(empty), Style::default().fg(theme.dim_text)),
-    ])
+    Line::from(spans)
+}
+
+/// One segment as a span: full blocks ending in a left half block `▌`, which
+/// leaves an empty half column before the next segment.
+fn segment_span(segment: Segment, theme: &Theme) -> Span<'static> {
+    let glyphs = format!("{}▌", "█".repeat(segment.cols - 1));
+    let color = match segment.state {
+        NodeState::Current => theme.header_color,
+        NodeState::Approval => theme.warning,
+        NodeState::Passed => theme.progress_passed,
+        NodeState::Pending => theme.progress_pending,
+    };
+    Span::styled(glyphs, Style::default().fg(color))
 }
 
 #[cfg(test)]
@@ -490,28 +496,57 @@ mod tests {
     }
 
     #[test]
-    fn progress_bar_renders_queue_counter_and_node_bar() {
+    fn progress_bar_renders_queue_counter_and_segments() {
         let theme = Theme::classic();
-        let line_text = |node_done, node_total, specs_done, specs_total| -> String {
-            progress_bar_line(node_done, node_total, specs_done, specs_total, 20, &theme)
+        let line_text = |states: &[NodeState], specs_done, specs_total| -> String {
+            progress_bar_line(states, specs_done, specs_total, 20, &theme)
                 .spans
                 .into_iter()
                 .map(|s| s.content.into_owned())
                 .collect()
         };
 
-        // "0/0 " = 4 chars, bar_w = 16 -> 0 filled, 16 empty
-        assert_eq!(line_text(0, 5, 0, 0), format!("0/0 {}", "░".repeat(16)));
-        // Counter is the queue (3/10), the bar the spec's nodes (2/5):
-        // "3/10 " = 5 chars, bar_w = 15 -> 2 * 15 / 5 = 6 filled, 9 empty.
+        // No expected path: counter alone, no bar glyphs.
+        assert_eq!(line_text(&[], 2, 7), "2/7 ");
+        // "0/0 " = 4 chars, bar_w = 16 over three segments: 6, 5, 5 columns.
         assert_eq!(
-            line_text(2, 5, 3, 10),
-            format!("3/10 {}{}", "█".repeat(6), "░".repeat(9))
+            line_text(
+                &[NodeState::Passed, NodeState::Current, NodeState::Pending],
+                0,
+                0
+            ),
+            format!("0/0 {}{}{}", "█████▌", "████▌", "████▌")
         );
-        // "10/10 " = 6 chars, bar_w = 14 -> 14 filled, 0 empty
-        assert_eq!(line_text(5, 5, 10, 10), format!("10/10 {}", "█".repeat(14)));
-        // No expected path (node_total 0): counter alone, no bar glyphs.
-        assert_eq!(line_text(0, 0, 2, 7), "2/7 ");
+        // "3/10 " = 5 chars, bar_w = 15 over five segments: 3 columns each.
+        let five = [
+            NodeState::Passed,
+            NodeState::Passed,
+            NodeState::Current,
+            NodeState::Pending,
+            NodeState::Pending,
+        ];
+        assert_eq!(line_text(&five, 3, 10), format!("3/10 {}", "██▌".repeat(5)));
+    }
+
+    #[test]
+    fn progress_bar_colors_each_segment_by_its_state() {
+        let theme = Theme::classic();
+        let states = [NodeState::Passed, NodeState::Current, NodeState::Pending];
+        let line = progress_bar_line(&states, 1, 2, 20, &theme);
+        assert_eq!(line.spans.len(), 4, "counter plus one span per segment");
+        assert_eq!(line.spans[0].style.fg, Some(theme.dim_text), "counter");
+        assert_eq!(line.spans[1].style.fg, Some(theme.progress_passed));
+        assert_eq!(line.spans[2].style.fg, Some(theme.header_color));
+        assert_eq!(line.spans[3].style.fg, Some(theme.progress_pending));
+        for span in &line.spans {
+            assert_ne!(span.style.fg, Some(Color::Blue), "no blue override");
+            assert_ne!(span.style.fg, Some(Color::Yellow), "no yellow override");
+            assert_ne!(span.style.fg, Some(Color::Red), "no red override");
+        }
+
+        let waiting =
+            progress_bar_line(&[NodeState::Passed, NodeState::Approval], 1, 2, 20, &theme);
+        assert_eq!(waiting.spans[2].style.fg, Some(theme.warning), "approval");
     }
 
     #[test]
@@ -690,27 +725,8 @@ mod tests {
     }
 
     #[test]
-    fn progress_bar_uses_theme_accent_and_icons_keep_status_colors() {
+    fn icons_keep_status_colors() {
         let theme = Theme::classic();
-        // Filled cells use the theme accent; the counter and empty cells
-        // use dim text — never the old raw status overrides.
-        for (node_done, node_total) in [(3, 10), (10, 10)] {
-            let line = progress_bar_line(node_done, node_total, 1, 2, 20, &theme);
-            assert_eq!(line.spans.len(), 3, "spans for {node_done}/{node_total}");
-            assert_eq!(line.spans[0].style.fg, Some(theme.dim_text), "counter");
-            assert_eq!(
-                line.spans[1].style.fg,
-                Some(theme.header_color),
-                "filled cells"
-            );
-            assert_eq!(line.spans[2].style.fg, Some(theme.dim_text), "empty cells");
-            for span in &line.spans {
-                assert_ne!(span.style.fg, Some(Color::Blue), "no blue override");
-                assert_ne!(span.style.fg, Some(Color::Yellow), "no yellow override");
-                assert_ne!(span.style.fg, Some(Color::Red), "no red override");
-            }
-        }
-
         // The row-1 status symbol keeps its status color per graph status.
         for (status, icon, expected) in [
             (

@@ -76,7 +76,7 @@ async fn infra_crash_then_success_retries_same_node_in_place() {
 
     let _home = HomeGuard::set(fake_home.path());
     let result = engine
-        .run_graph(graph_id.clone(), None, None, None, None, None)
+        .run_graph(graph_id.clone(), None, None, None, None)
         .await;
     drop(_home);
     result.unwrap();
@@ -250,7 +250,7 @@ async fn recovered_infra_retry_takes_pass_edge_not_error_edge() {
 
     let _home = HomeGuard::set(fake_home.path());
     let result = engine
-        .run_graph(graph_id.clone(), None, None, None, None, None)
+        .run_graph(graph_id.clone(), None, None, None, None)
         .await;
     drop(_home);
     result.unwrap();
@@ -571,7 +571,7 @@ async fn three_route_router_graph_takes_a_different_path_per_input() {
 
         let _home = HomeGuard::set(fake_home.path());
         let result = engine
-            .run_graph(graph_id.clone(), None, None, None, None, None)
+            .run_graph(graph_id.clone(), None, None, None, None)
             .await;
         drop(_home);
         result.unwrap();
@@ -686,7 +686,7 @@ async fn router_preserves_previous_output_for_next_node() {
 
     let _home = HomeGuard::set(fake_home.path());
     let result = engine
-        .run_graph(graph_id.clone(), None, None, None, None, None)
+        .run_graph(graph_id.clone(), None, None, None, None)
         .await;
     drop(_home);
     result.unwrap();
@@ -918,7 +918,7 @@ async fn graph_b_full_lifecycle_never_touches_graph_a_in_a_different_workdir() {
     let graph_b_id = graph_b.id.clone();
     let dispatch = tokio::spawn(async move {
         dispatch_engine
-            .run_graph(graph_b_id, None, None, None, None, None)
+            .run_graph(graph_b_id, None, None, None, None)
             .await
     });
 
@@ -966,7 +966,7 @@ async fn graph_b_full_lifecycle_never_touches_graph_a_in_a_different_workdir() {
     // Resume graph B — relaunching a paused graph directly is a
     // supported, documented entry point of `run_graph`.
     engine
-        .run_graph(graph_b.id.clone(), None, None, None, None, None)
+        .run_graph(graph_b.id.clone(), None, None, None, None)
         .await
         .unwrap();
 
@@ -1168,7 +1168,7 @@ async fn pausing_graph_b_never_signals_or_mutates_graph_a_run() {
     let graph_b_id = graph_b.id.clone();
     let dispatch = tokio::spawn(async move {
         dispatch_engine
-            .run_graph(graph_b_id, None, None, None, None, None)
+            .run_graph(graph_b_id, None, None, None, None)
             .await
     });
 
@@ -1216,7 +1216,7 @@ async fn pause_waits_for_node_and_reports_pausing_until_it_finishes() {
     let (_dir, db, engine, graph_id, spec_id) = cb31_fixture("sleep 2 && true");
     let disp = {
         let (e, id) = (Arc::clone(&engine), graph_id.clone());
-        tokio::spawn(async move { e.run_graph(id, None, None, None, None, None).await })
+        tokio::spawn(async move { e.run_graph(id, None, None, None, None).await })
     };
 
     cb31_wait_for_running_run(&db, &graph_id).await;
@@ -1257,7 +1257,7 @@ async fn explicit_interrupt_records_operator_interrupted_not_failure() {
     let (_dir, db, engine, graph_id, spec_id) = cb31_fixture("sleep 30 && true");
     let disp = {
         let (e, id) = (Arc::clone(&engine), graph_id.clone());
-        tokio::spawn(async move { e.run_graph(id, None, None, None, None, None).await })
+        tokio::spawn(async move { e.run_graph(id, None, None, None, None).await })
     };
 
     cb31_wait_for_running_run(&db, &graph_id).await;
@@ -1289,14 +1289,14 @@ async fn explicit_interrupt_records_operator_interrupted_not_failure() {
 }
 
 /// Req 5 + guideline 4 (waiting pause): a pause-and-continue cycle does not
-/// advance the node's iteration counter — the node re-runs on continue at
-/// the same iteration number it paused on.
+/// advance the node's iteration counter. A node that finished before the
+/// pause is not re-run on continue; its recorded verdict is replayed.
 #[tokio::test]
 async fn waiting_pause_and_continue_consumes_no_iteration() {
     let (_dir, db, engine, graph_id, spec_id) = cb31_fixture("sleep 2 && true");
     let disp = {
         let (e, id) = (Arc::clone(&engine), graph_id.clone());
-        tokio::spawn(async move { e.run_graph(id, None, None, None, None, None).await })
+        tokio::spawn(async move { e.run_graph(id, None, None, None, None).await })
     };
 
     cb31_wait_for_running_run(&db, &graph_id).await;
@@ -1309,23 +1309,28 @@ async fn waiting_pause_and_continue_consumes_no_iteration() {
 
     // Continue (the resume path behind graph_control).
     engine
-        .run_graph_dispatch(
-            graph_id.clone(),
-            None,
-            None,
-            DispatchMode::resume(),
-            None,
-            None,
-        )
+        .run_graph_dispatch(graph_id.clone(), None, None, DispatchMode::resume(), None)
         .await
         .unwrap();
 
+    // The pause waited for the node, which finished `Pass` first. Continue
+    // replays that verdict (spec FR1) instead of running the node again: no
+    // second row, no iteration consumed, and with no outgoing edge the spec
+    // completes.
     let after = db.list_graph_runs_for_spec(&spec_id).unwrap();
-    assert_eq!(after.len(), 2, "the node re-ran once on continue");
+    assert_eq!(
+        after.len(),
+        1,
+        "a node that passed before the pause is not re-run on continue"
+    );
     assert!(
         after.iter().all(|r| r.iteration == 1),
         "pause-and-continue must not consume an iteration; saw {:?}",
         after.iter().map(|r| r.iteration).collect::<Vec<_>>()
+    );
+    assert_eq!(
+        db.get_graph_spec(&spec_id).unwrap().unwrap().status,
+        GraphSpecStatus::Completed
     );
 }
 
@@ -1356,7 +1361,7 @@ async fn interrupt_and_continue_consumes_no_iteration() {
     };
     let disp = {
         let (e, id) = (Arc::clone(&engine), graph_id.clone());
-        tokio::spawn(async move { e.run_graph(id, None, None, None, None, None).await })
+        tokio::spawn(async move { e.run_graph(id, None, None, None, None).await })
     };
 
     cb31_wait_for_running_run(&db, &graph_id).await;
@@ -1366,14 +1371,7 @@ async fn interrupt_and_continue_consumes_no_iteration() {
     std::fs::write(dir.path().join("go.marker"), b"").unwrap();
 
     engine
-        .run_graph_dispatch(
-            graph_id.clone(),
-            None,
-            None,
-            DispatchMode::resume(),
-            None,
-            None,
-        )
+        .run_graph_dispatch(graph_id.clone(), None, None, DispatchMode::resume(), None)
         .await
         .unwrap();
 
@@ -1395,7 +1393,7 @@ async fn pause_request_writes_pending_event_naming_running_node() {
     let (_dir, db, engine, graph_id, _spec_id) = cb31_fixture("sleep 2 && true");
     let disp = {
         let (e, id) = (Arc::clone(&engine), graph_id.clone());
-        tokio::spawn(async move { e.run_graph(id, None, None, None, None, None).await })
+        tokio::spawn(async move { e.run_graph(id, None, None, None, None).await })
     };
 
     cb31_wait_for_running_run(&db, &graph_id).await;
@@ -1453,7 +1451,7 @@ async fn double_pause_request_writes_single_pending_event() {
     let (_dir, db, engine, graph_id, _spec_id) = cb31_fixture("sleep 2 && true");
     let disp = {
         let (e, id) = (Arc::clone(&engine), graph_id.clone());
-        tokio::spawn(async move { e.run_graph(id, None, None, None, None, None).await })
+        tokio::spawn(async move { e.run_graph(id, None, None, None, None).await })
     };
 
     cb31_wait_for_running_run(&db, &graph_id).await;

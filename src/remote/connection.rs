@@ -314,7 +314,9 @@ const REVOKED_FAREWELL_WAIT: Duration = Duration::from_millis(250);
 /// dropped while a snapshot drains never produces a frame, so
 /// `set_transport_backlog` cannot wait for `on_out_frame` alone:
 /// without this tick the gauge would stay high and output would stay dropped.
-const BACKLOG_REFRESH: Duration = Duration::from_millis(250);
+/// Held output also paces off this gauge, so the tick runs fast enough that
+/// a draining link releases promptly even between sends.
+const BACKLOG_REFRESH: Duration = Duration::from_millis(50);
 
 /// The largest frame a peer accepts, from its offer SDP: the minimum of
 /// every `a=max-message-size` it advertises (a zero advertises no limit and
@@ -474,7 +476,7 @@ async fn serve(session: &mut PeerSession, config: WatchdogConfig) {
                     out_tx.set_transport_backlog(session.peer.buffered_amount().await);
                     // Idle tunnel forwards close on their 15-minute clock
                     // even when no tunnel frame arrives: this tick runs
-                    // every 250 ms on a live peer, quiet or not.
+                    // every 50 ms on a live peer, quiet or not.
                     bridge.reap_idle_tunnel(&out_tx);
                 }
                 None

@@ -4,8 +4,10 @@
 //! binary with [`include_str!`] so it is never older than the binary itself.
 //! [`install_for_home`] writes the rendered text as a regular file into
 //! every configured harness skills directory (`<skills_dir>/canopy/SKILL.md`),
-//! refreshing it whenever the binary's version changes. Hand-written files
-//! without a `canopy_version` marker are left untouched.
+//! refreshing it whenever the binary's version changes. Files without a
+//! `canopy_version` marker (the long skill older setups left behind, or a
+//! hand-written copy) are replaced too, so every harness ends up with the
+//! same text.
 
 use std::path::Path;
 
@@ -25,12 +27,13 @@ pub fn binary_version() -> &'static str {
 pub enum InstallStatus {
     /// Freshly written (or a legacy symlink replaced by a regular file).
     Installed,
-    /// Rewritten because the on-disk version differed.
+    /// Rewritten because the on-disk version differed, or because the
+    /// on-disk file predates version tracking (the long skill setup used
+    /// to leave for Claude, or any hand-written copy): every harness ends
+    /// up with the same text.
     UpdatedFrom(String),
     /// Already at the binary's version.
     Current,
-    /// Hand-written file without a `canopy_version` marker; untouched.
-    SkippedUnmanaged,
 }
 
 /// Write the embedded skill into every platform skills directory that exists
@@ -83,7 +86,13 @@ fn install_for_platform(name: &str, dir: &Path, only_existing: bool) -> Option<S
     }
     match std::fs::read_to_string(&target) {
         Ok(content) => match skill_version(&content) {
-            None => write_status(name, InstallStatus::SkippedUnmanaged, &target),
+            // No version marker: a leftover long skill or a hand-written
+            // copy. Setup replaces it so every harness gets the same text.
+            None => write_fresh(
+                name,
+                &target,
+                InstallStatus::UpdatedFrom("unmanaged".to_string()),
+            ),
             Some(old) if old == binary_version() => {
                 write_status(name, InstallStatus::Current, &target)
             }
@@ -119,9 +128,6 @@ fn write_status(name: &str, status: InstallStatus, target: &Path) -> Option<Stri
         InstallStatus::Installed => format!("{name}: installed"),
         InstallStatus::UpdatedFrom(old) => format!("{name}: updated from {old}"),
         InstallStatus::Current => format!("{name}: current"),
-        InstallStatus::SkippedUnmanaged => {
-            format!("{name}: skipped: not managed by canopy")
-        }
     };
     Some(line)
 }
@@ -213,7 +219,7 @@ mod tests {
     }
 
     #[test]
-    fn hand_written_file_without_version_is_skipped() {
+    fn file_without_version_is_replaced() {
         let (home, platforms) = fixture_home();
         let path = skill_path(home.path(), "alpha");
         std::fs::create_dir_all(path.parent().unwrap()).unwrap();
@@ -223,12 +229,11 @@ mod tests {
 
         assert_eq!(
             lines,
-            vec!["alpha: skipped: not managed by canopy", "beta: installed"]
+            vec!["alpha: updated from unmanaged", "beta: installed"]
         );
-        assert_eq!(
-            std::fs::read_to_string(&path).unwrap(),
-            "---\nname: canopy\n---\nhand written\n"
-        );
+        let content = std::fs::read_to_string(&path).unwrap();
+        assert!(content.contains(binary_version()));
+        assert!(!content.contains("hand written"));
     }
 
     #[test]
@@ -242,6 +247,22 @@ mod tests {
     }
 
     #[test]
+    fn harness_without_skills_dir_is_skipped_silently() {
+        let home = TempDir::new().unwrap();
+        let platform: Platform = serde_json::from_value(serde_json::json!({
+            "name": "plain",
+            "config_path": ".config/test",
+            "mcp_servers_key": [],
+            "skills_dir": null,
+        }))
+        .unwrap();
+        let lines = install_for_home(home.path(), &[platform], false);
+
+        assert!(lines.is_empty());
+        assert!(!home.path().join("plain").exists());
+    }
+
+    #[test]
     fn only_existing_leaves_new_harnesses_alone() {
         let (home, platforms) = fixture_home();
         let lines = install_for_home(home.path(), &platforms, true);
@@ -251,60 +272,48 @@ mod tests {
     }
 
     #[test]
-    fn rendered_frontmatter_names_canopy_and_any_task() {
+    fn rendered_frontmatter_triggers_on_canopy_mentions() {
         let text = rendered();
         assert!(text.starts_with("---\nname: canopy\n"));
         assert!(text.contains("canopy_version: "));
         assert!(!text.contains("{{VERSION}}"));
         let frontmatter = text.split("---").nth(1).unwrap_or_default();
-        assert!(frontmatter.contains("ANY task"));
-        assert!(frontmatter.contains("canopy skill list"));
-        assert!(frontmatter.contains("canopy skill get"));
+        for token in [
+            "Canopy",
+            "skills",
+            "graphs",
+            "specs",
+            "Intelligence",
+            "canopy skill list",
+            "canopy skill get",
+        ] {
+            assert!(
+                frontmatter.contains(token),
+                "description must contain {token}"
+            );
+        }
     }
 
     #[test]
-    fn rendered_body_has_three_sections_and_key_commands() {
+    fn rendered_body_is_short_and_points_at_the_commands() {
         let text = rendered();
         assert!(text.contains(binary_version()));
         let body = text.splitn(3, "---").nth(2).unwrap_or_default();
-        assert!(body.contains("## 1."));
-        assert!(body.contains("## 2."));
-        assert!(body.contains("## 3."));
+        assert!(body.lines().count() < 15, "body must stay a few lines");
+        for token in ["canopy skill list", "canopy skill get"] {
+            assert!(body.contains(token), "body must contain {token}");
+        }
         for token in [
-            "canopy skill list",
-            "canopy skill get",
             "get_tools",
             "execution-mindset",
             "architect-mindset",
             "code-engineering",
+            "canopy-capabilities",
+            "canopy-graph-design",
+            "canopy-intelligence",
+            "canopy-sync",
         ] {
-            assert!(body.contains(token), "body must contain {token}");
+            assert!(!body.contains(token), "body must not contain {token}");
         }
-    }
-
-    #[test]
-    fn rendered_body_names_no_skill_besides_the_three_base_ones() {
-        let text = rendered();
-        let body = text.splitn(3, "---").nth(2).unwrap_or_default();
-        assert!(!body.contains("canopy-capabilities"));
-        let mut dashed: Vec<&str> = Vec::new();
-        let mut rest = body;
-        while let Some(start) = rest.find('`') {
-            let after = &rest[start + 1..];
-            let Some(end) = after.find('`') else {
-                break;
-            };
-            let token = &after[..end];
-            if token.contains('-') {
-                dashed.push(token);
-            }
-            rest = &after[end + 1..];
-        }
-        dashed.sort_unstable();
-        dashed.dedup();
-        assert_eq!(
-            dashed,
-            vec!["architect-mindset", "code-engineering", "execution-mindset"]
-        );
     }
 }

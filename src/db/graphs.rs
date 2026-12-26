@@ -18,6 +18,8 @@ mod approval;
 mod crud;
 pub mod events;
 mod hooks;
+#[cfg(test)]
+pub use hooks::HookRetarget;
 mod ideas;
 pub mod metrics;
 pub mod notes;

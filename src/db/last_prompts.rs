@@ -56,7 +56,7 @@ impl Database {
     pub fn get_last_prompt_for_workdir(&self, workdir: &str) -> Result<Option<LastPrompt>> {
         let conn = self
             .conn
-            .lock()
+            .lock_read()
             .map_err(|e| anyhow!("Lock poisoned: {}", e))?;
         let mut stmt = conn.prepare(
             "SELECT id, workdir, prompt_text, builder_state, created_at

@@ -523,7 +523,6 @@ mod check_command_tests {
         let hostile = "x'$(touch /tmp/f10)'";
         for command in [
             "echo 'spec: {{spec_name}}'",
-            "sh -c 'echo {{spec_name}}'",
             "cat <<EOF\n{{spec_name}}\nEOF",
         ] {
             let err = render_check_command(command, &ctx(hostile, None)).unwrap_err();
@@ -532,6 +531,12 @@ mod check_command_tests {
                 "{command} must refuse before running, got: {err}"
             );
         }
+        let err =
+            render_check_command("sh -c 'echo {{spec_name}}'", &ctx(hostile, None)).unwrap_err();
+        assert!(
+            err.to_string().contains("handed to `sh -c`"),
+            "a value handed to sh -c must refuse before running, got: {err}"
+        );
     }
 
     #[test]

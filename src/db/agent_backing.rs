@@ -28,7 +28,7 @@ impl Database {
     pub fn is_agent_migrated(&self, id: &str) -> Result<bool> {
         let conn = self
             .conn
-            .lock()
+            .lock_read()
             .map_err(|e| anyhow::anyhow!("Lock poisoned: {}", e))?;
         let flag: Option<bool> = conn
             .query_row(
@@ -138,7 +138,7 @@ impl Database {
     pub fn agent_backing_id_for_graph(&self, graph_id: &str) -> Result<Option<String>> {
         let conn = self
             .conn
-            .lock()
+            .lock_read()
             .map_err(|e| anyhow::anyhow!("Lock poisoned: {}", e))?;
         let id: Option<String> = conn
             .query_row(

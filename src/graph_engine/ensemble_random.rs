@@ -141,6 +141,7 @@ struct RandomCandidateCtx<'a> {
     ensemble_timeout_minutes: u64,
     node_outputs: &'a HashMap<String, Value>,
     all_node_names: &'a [String],
+    generation: u64,
 }
 
 impl GraphEngine {
@@ -172,6 +173,7 @@ impl GraphEngine {
                 &ctx.details.ensemble.mutex,
                 ctx.details.ensemble.commit_rights,
                 crate::graph_engine::read_only::member_is_read_only(ctx.details, &node),
+                ctx.generation,
             )
             .await?;
         Ok((node, execution, member_had_no_verdict))
@@ -197,6 +199,7 @@ impl GraphEngine {
         all_node_names: &[String],
         resumable_sessions: &mut HashMap<String, String>,
         rng: &mut StdRng,
+        generation: u64,
     ) -> Result<NodeExecution> {
         let ensemble = &details.ensemble;
         let ensemble_timeout_minutes = ensemble.timeout_minutes.max(0) as u64;
@@ -226,6 +229,7 @@ impl GraphEngine {
             ensemble_timeout_minutes,
             node_outputs,
             all_node_names,
+            generation,
         };
         let order = draw_order(available_members.len(), rng);
         let mut saw_verdict = false;
@@ -244,7 +248,7 @@ impl GraphEngine {
                 ));
             }
             if let Some(stop) =
-                self.ensemble_paused_stop(lp, &member.node_id, &ensemble.name, "random")?
+                self.ensemble_walk_stop(lp, details, member, generation, "random")?
             {
                 return Ok(stop);
             }

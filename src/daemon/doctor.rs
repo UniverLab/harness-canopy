@@ -1,4 +1,3 @@
-use std::collections::{BTreeMap, HashSet};
 use std::path::{Path, PathBuf};
 
 use anyhow::{Context, Result};
@@ -11,11 +10,7 @@ use crate::daemon::process::{
 };
 use crate::db::Database;
 use crate::domain::db_health::DbHealthStatus;
-use crate::domain::db_paths::database_path;
-use crate::domain::graphs::{
-    EnsembleDetails, GraphCompletionHook, GraphHookEvent, GraphNode, GraphStatus,
-};
-use crate::domain::validation::{find_stale_2x_names, StaleNameHit};
+use crate::domain::db_paths::live_database_path;
 
 mod service_unit;
 use service_unit::*;
@@ -27,137 +22,10 @@ mod rag_report;
 use rag_report::*;
 mod retention;
 use retention::*;
-
-/// CB68 FR3: aggregated result of scanning every non-archived graph's
-/// node/ensemble prompts and hooks, and every scheduled agent's prompt, for a
-/// stale 2.x `loop_<name>` tool name or the gone `canopy loop` CLI. Grouped
-/// one entry per graph (not one per node) so doctor prints a readable line per
-/// graph. Pure over an already-open `Database` — no printing — so tests can
-/// assert on a fixture DB directly (stdout-fd capture is unreliable in CI; see
-/// the `#[ignore]` notes on the `run_doctor_*` fixture tests below).
-pub(crate) struct StaleNameReport {
-    pub graphs: Vec<StaleGraphNames>,
-    pub agents: Vec<StaleAgentNames>,
-}
-
-/// Distinct stale names found in one graph, with the total reference count
-/// (hits, not distinct pairs) and the graph's current top-level status.
-pub(crate) struct StaleGraphNames {
-    pub graph_name: String,
-    pub status: GraphStatus,
-    pub ref_count: usize,
-    pub names: Vec<StaleNameHit>,
-}
-
-/// Distinct stale names found in one scheduled agent's prompt.
-pub(crate) struct StaleAgentNames {
-    pub agent_id: String,
-    pub ref_count: usize,
-    pub names: Vec<StaleNameHit>,
-}
-
-/// Unique old→new pairs, preserving first-seen order. O(n²) but n < ~10.
-fn distinct_hits(hits: Vec<StaleNameHit>) -> Vec<StaleNameHit> {
-    let mut distinct: Vec<StaleNameHit> = Vec::new();
-    for hit in hits {
-        if !distinct.contains(&hit) {
-            distinct.push(hit);
-        }
-    }
-    distinct
-}
-
-pub(crate) fn find_stale_2x_name_hits(db: &Database) -> anyhow::Result<StaleNameReport> {
-    let mut graphs = Vec::new();
-    for graph in db.list_graphs(None, false)? {
-        let Some(details) = db.get_graph_details(&graph.id)? else {
-            continue;
-        };
-        let mut hits: Vec<StaleNameHit> = Vec::new();
-        hits.extend(graph_node_hits(
-            details
-                .graph_nodes
-                .iter()
-                .chain(details.specs.iter().flat_map(|s| s.nodes.iter())),
-        ));
-        hits.extend(graph_hook_hits(&details.lp.hooks));
-        let mut ensembles = db.list_ensembles_for_graph(&graph.id)?;
-        for spec in &details.specs {
-            ensembles.extend(db.list_ensembles_for_spec(&spec.spec.id)?);
-        }
-        hits.extend(graph_ensemble_hits(&ensembles));
-        if !hits.is_empty() {
-            graphs.push(StaleGraphNames {
-                graph_name: graph.name,
-                status: details.lp.status,
-                ref_count: hits.len(),
-                names: distinct_hits(hits),
-            });
-        }
-    }
-
-    let mut agents = Vec::new();
-    for agent in db.list_agents()? {
-        let hits = find_stale_2x_names(&agent.prompt);
-        if !hits.is_empty() {
-            agents.push(StaleAgentNames {
-                agent_id: agent.id,
-                ref_count: hits.len(),
-                names: hits,
-            });
-        }
-    }
-
-    Ok(StaleNameReport { graphs, agents })
-}
-
-/// Stale-name hits in every node config of one graph: the top-level graph
-/// nodes and each spec's nodes, `prompt_template` then `command`.
-fn graph_node_hits<'a>(nodes: impl Iterator<Item = &'a GraphNode>) -> Vec<StaleNameHit> {
-    let mut hits = Vec::new();
-    for node in nodes {
-        for field in ["prompt_template", "command"] {
-            if let Some(text) = node.config.get(field).and_then(|v| v.as_str()) {
-                hits.extend(find_stale_2x_names(text));
-            }
-        }
-    }
-    hits
-}
-
-/// Stale-name hits in one graph's hooks, each hook's prompt then its command.
-fn graph_hook_hits(
-    hooks: &BTreeMap<GraphHookEvent, Vec<GraphCompletionHook>>,
-) -> Vec<StaleNameHit> {
-    let mut hits = Vec::new();
-    for hook_list in hooks.values() {
-        for hook in hook_list {
-            for text in [hook.prompt.as_deref(), hook.command.as_deref()]
-                .into_iter()
-                .flatten()
-            {
-                hits.extend(find_stale_2x_names(text));
-            }
-        }
-    }
-    hits
-}
-
-/// Stale-name hits in one graph's ensembles: the shared prompt first, then
-/// each member's prompt override.
-fn graph_ensemble_hits(ensembles: &[EnsembleDetails]) -> Vec<StaleNameHit> {
-    let mut hits = Vec::new();
-    for ens in ensembles {
-        hits.extend(find_stale_2x_names(&ens.ensemble.prompt_template));
-        for member in &ens.members {
-            let Some(prompt_override) = &member.prompt_override else {
-                continue;
-            };
-            hits.extend(find_stale_2x_names(prompt_override));
-        }
-    }
-    hits
-}
+mod stale_names;
+use stale_names::*;
+mod notices;
+use notices::*;
 
 /// Print doctor's "verified" line — the ✓ glyph reserved for a check that
 /// actually exercised the capability it reports on (opened the database,
@@ -196,12 +64,13 @@ async fn run_doctor_inner(verbose: bool) -> Result<()> {
 
     let home = dirs::home_dir().context("No home directory")?;
     let canopy_dir = home.join(".canopy");
-    let db_path = database_path(&canopy_dir);
+    let db_path = live_database_path(&canopy_dir);
 
     let mut issues: Vec<String> = Vec::new();
 
     report_data_directory(&canopy_dir, &mut issues);
     report_database(&db_path, &canopy_dir, &mut issues);
+    report_stale_legacy_database(&canopy_dir);
 
     let config = crate::domain::canopy_config::CanopyConfig::load(&canopy_dir);
     // Reference labels for harnesses something still names: opened once
@@ -211,7 +80,7 @@ async fn run_doctor_inner(verbose: bool) -> Result<()> {
     // then silent.
     let reference_labels = db_path
         .exists()
-        .then(|| Database::new_safe(&db_path, &canopy_dir).ok())
+        .then(|| Database::new_safe_nowait(&db_path, &canopy_dir).ok())
         .flatten()
         .map(|db| reference_labels_by_harness(&db))
         .unwrap_or_default();
@@ -221,6 +90,8 @@ async fn run_doctor_inner(verbose: bool) -> Result<()> {
 
     let daemon = resolve_daemon_facts(&canopy_dir, &db_path);
     report_daemon_status(&daemon, &mut issues);
+    report_registry_pending(&canopy_dir, &mut issues);
+    report_notifications(&canopy_dir, &mut issues);
 
     // ── Legacy/new data layout split ────────────────────────────────
     // `usage.toml` and `cache/` migrations defer deleting their legacy
@@ -273,15 +144,30 @@ async fn run_doctor_inner(verbose: bool) -> Result<()> {
     let config = crate::domain::canopy_config::CanopyConfig::load(&canopy_dir);
 
     report_embeddings(&config, &db_path, &canopy_dir, &mut issues);
-    report_rag_size_limit(&config, &mut issues);
-    report_rag_directories(&canopy_dir, &config, &mut issues);
-    report_ragignore(&canopy_dir);
-    report_vector_store(&config, &mut issues).await;
-    report_rag_queue(&db_path, &canopy_dir);
-    report_rag_store_health(&db_path, &canopy_dir, &config, &mut issues);
+    // FR1: with RAG off, the only RAG line is the neutral "RAG is off" above.
+    if !config.embeddings_model.is_empty() {
+        report_rag_section(&config, &db_path, &canopy_dir, &mut issues).await;
+        report_ragignore(&canopy_dir);
+        report_rag_queue(&db_path, &canopy_dir);
+    }
     print_doctor_suggestions(&issues);
 
     Ok(())
+}
+
+/// The RAG checks that only mean something once an embeddings model is
+/// configured: size limit, personal directories, vector store, store health.
+/// Skipped entirely when RAG is off (FR1), so no folder or store is judged.
+async fn report_rag_section(
+    config: &crate::domain::canopy_config::CanopyConfig,
+    db_path: &PathBuf,
+    canopy_dir: &Path,
+    issues: &mut Vec<String>,
+) {
+    report_rag_size_limit(config, issues);
+    report_rag_directories(canopy_dir, config, issues);
+    report_vector_store(config, issues).await;
+    report_rag_store_health(db_path, canopy_dir, config, issues);
 }
 
 /// Doctor's data-directory stat. Capability: `exists()` is a live stat, not
@@ -322,6 +208,30 @@ fn report_database(db_path: &PathBuf, canopy_dir: &Path, issues: &mut Vec<String
             ));
         }
     }
+}
+
+/// A leftover `background_agents.db` next to the live `canopy.db`: the engine
+/// uses `canopy.db` and leaves the old file untouched (migration moves it
+/// when it runs; when a populated `canopy.db` is already in use the
+/// migration refuses to overwrite it). Either way the old file is only ever
+/// a stale copy — but one an older binary would still open, which is what
+/// makes it worth one warning line. Deliberately not an issue: the live
+/// database is healthy, and deleting the file is the operator's call (it is
+/// also the rollback copy for going back to an older version).
+fn report_stale_legacy_database(canopy_dir: &Path) {
+    let old_path = canopy_dir.join(crate::domain::db_paths::OLD_DB_FILE_NAME);
+    if !old_path.exists() {
+        return;
+    }
+    if !crate::domain::db_paths::live_database_path(canopy_dir).exists() {
+        return;
+    }
+    println!(
+        " \x1b[33m⚠\x1b[0m Stale legacy database: {} (the engine now uses {}; \
+         the old file is unused and can be deleted once no older binary needs it)",
+        old_path.display(),
+        crate::domain::db_paths::database_path(canopy_dir).display(),
+    );
 }
 
 /// Everything printed from an already-opened database handle, in order:
@@ -387,22 +297,13 @@ fn report_health_routine(health_status: &DbHealthStatus, issues: &mut Vec<String
     match health_status.last_run_at {
         None => {
             if health_status.deferred_count > 0 {
-                let first = format_ts(health_status.first_deferred_at);
-                let last = format_ts(health_status.last_skip_at);
-                let busy = health_status
-                    .last_skip_reason
-                    .as_deref()
-                    .unwrap_or("unknown");
-                println!(
-                    " \x1b[33m⚠\x1b[0m Daily health routine: never completed — deferred {} times \
-                     since {}, last {} (busy: {}); it runs anyway after 72h of deferral",
-                    health_status.deferred_count, first, last, busy
-                );
-                issues.push(format!(
-                    "Daily database health routine has never completed — deferred {} times since \
-                     {} (busy: {}); run 'canopy daemon health-check' to run it now.",
-                    health_status.deferred_count, first, busy
-                ));
+                // FR6: past 48h of deferral, the age, the reason and the count;
+                // below that, the plain line with no count.
+                if !report_never_completed_stale(health_status, now, issues) {
+                    println!(
+                        " \x1b[33m⚠\x1b[0m Daily health routine: never completed — deferred while the daemon was busy; it runs anyway after 72h of deferral"
+                    );
+                }
             } else {
                 println!(" \x1b[33m⚠\x1b[0m Daily health routine: never run");
             }
@@ -452,12 +353,7 @@ fn report_completed_health_routine(
     if let Some(age) = backup_age(health_status, now) {
         println!("     backup: {age}");
     }
-    if health_status.deferred_count > 0 {
-        println!(
-            "     deferred {} times since the last run",
-            health_status.deferred_count
-        );
-    }
+    report_stale_routine(health_status, now, issues);
 }
 
 /// "path (age: 2h)" for the routine's recorded backup, when that file still
@@ -472,104 +368,6 @@ fn backup_age(health_status: &DbHealthStatus, now: chrono::DateTime<Utc>) -> Opt
         .unwrap_or_default();
     let age = crate::daemon::handler_formatting::format_duration_short(age);
     Some(format!("{} (age: {})", path.display(), age))
-}
-
-fn format_ts(ts: Option<chrono::DateTime<Utc>>) -> String {
-    ts.map(|t| t.to_rfc3339())
-        .unwrap_or_else(|| "unknown".to_string())
-}
-
-/// The stale-2.x-name section: one line per affected graph (not one per node),
-/// one line per affected scheduled agent, then the remediation suggestion.
-fn report_stale_names(db: &Database, issues: &mut Vec<String>) {
-    let report = match find_stale_2x_name_hits(db) {
-        Ok(r) => r,
-        Err(e) => {
-            println!(" \x1b[33m⚠\x1b[0m Could not scan for stale 2.x names: {e}");
-            return;
-        }
-    };
-    let graph_refs: usize = report.graphs.iter().map(|g| g.ref_count).sum();
-    let agent_refs: usize = report.agents.iter().map(|a| a.ref_count).sum();
-    let total = graph_refs + agent_refs;
-    if total == 0 {
-        success("Stale 2.x names: none found");
-        return;
-    }
-    if report.graphs.is_empty() {
-        // Only scheduled-agent prompts are stale (every affected graph is
-        // already archived): a "0 graph(s)" header would read as a bug.
-        println!(
-            " \x1b[31m✗\x1b[0m Stale 2.x names ({} found in {} scheduled agent(s)):",
-            total,
-            report.agents.len()
-        );
-    } else if report.agents.is_empty() {
-        println!(
-            " \x1b[31m✗\x1b[0m Stale 2.x names ({} found in {} graph(s)):",
-            total,
-            report.graphs.len()
-        );
-    } else {
-        println!(
-            " \x1b[31m✗\x1b[0m Stale 2.x names ({} found in {} graph(s), {} in scheduled agent(s)):",
-            total,
-            report.graphs.len(),
-            report.agents.len()
-        );
-    }
-    for g in &report.graphs {
-        println!(
-            "     • {} ({}, {} refs): {}",
-            g.graph_name,
-            g.status.as_str(),
-            g.ref_count,
-            format_hits(&g.names)
-        );
-    }
-    for a in &report.agents {
-        println!(
-            "     • scheduled agent '{}' ({} refs): {}",
-            a.agent_id,
-            a.ref_count,
-            format_hits(&a.names)
-        );
-    }
-    issues.push(stale_names_suggestion(&report, total));
-}
-
-fn format_hits(names: &[StaleNameHit]) -> String {
-    names
-        .iter()
-        .map(|n| format!("{} → {}", n.old, n.new))
-        .collect::<Vec<_>>()
-        .join(", ")
-}
-
-/// CB93 FR4: when every affected graph is completed/failed, archiving is the
-/// clean remediation (`graph_edit archive`, reversible with `graph_edit restore`); the
-/// scan already skips archived graphs, so archiving actually clears the
-/// report. Any graph in another status (or any scheduled agent) keeps the
-/// edit-to-3.x-names suggestion instead — archiving would not be enough.
-fn stale_names_suggestion(report: &StaleNameReport, total: usize) -> String {
-    let all_graphs_terminal = !report.graphs.is_empty()
-        && report
-            .graphs
-            .iter()
-            .all(|g| matches!(g.status, GraphStatus::Completed | GraphStatus::Failed));
-    if all_graphs_terminal && report.agents.is_empty() {
-        format!(
-            "{total} stale 2.x name(s) found in completed/failed graphs (listed above) — those \
-             graphs can be archived with `graph_edit archive` (reversible with `graph_edit restore`); the \
-             scan already skips archived graphs."
-        )
-    } else {
-        format!(
-            "{total} stale 2.x loop_*/canopy-loop reference(s) found in stored prompts, hooks, or \
-             scheduled agent prompts (listed above) — not rewritten automatically, edit them to \
-             the 3.x names shown."
-        )
-    }
 }
 
 /// Doctor's config.toml section: presence, harness list, legacy fallback.
@@ -587,7 +385,11 @@ fn report_configuration(
         if entries.is_empty() && config.clis.is_empty() {
             println!(" Harnesses: (none configured)");
         } else {
-            println!(" {}", installed_summary(entries));
+            println!(" Harnesses:");
+            let unreachable = harnesses::daemon_unreachable_names(&config.clis);
+            for row in installed_rows(entries, &unreachable) {
+                println!("   {row}");
+            }
         }
         report_tui_perf_log(config);
         report_settings_problems(canopy_dir);
@@ -658,7 +460,7 @@ fn resolve_daemon_facts(canopy_dir: &Path, db_path: &PathBuf) -> DoctorDaemonFac
     let state_pid = raw_pid.filter(|&p| is_process_running(p));
     let port: u16 = db_path
         .exists()
-        .then(|| Database::new_safe(db_path, canopy_dir).ok())
+        .then(|| Database::new_safe_nowait(db_path, canopy_dir).ok())
         .flatten()
         .and_then(|db| db.get_state("port").ok().flatten())
         .and_then(|s| s.parse().ok())

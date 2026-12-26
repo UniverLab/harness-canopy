@@ -270,9 +270,13 @@ impl SimplePromptDialog {
 
 pub(super) fn add_skills_from_dir(
     dir: &std::path::Path,
-    prefix: &str,
+    store_names: &std::collections::HashSet<String>,
     out: &mut Vec<(String, String, String)>,
 ) {
+    // Mirrors `prompt_catalog::scan_skill_dir`: the store is the single
+    // source of truth, so a disk skill the store carries is skipped (the
+    // store row covers it) and a plain stale copy contributes nothing.
+    // Only migration redirect stubs surface, as `canopy:<name>` rows.
     let Ok(rd) = std::fs::read_dir(dir) else {
         return;
     };
@@ -288,9 +292,15 @@ pub(super) fn add_skills_from_dir(
         else {
             continue;
         };
+        if store_names.contains(&raw_name) {
+            continue;
+        }
         if crate::skills_module::find_skill_instructions(&path).is_none() {
             continue;
         }
-        out.push((format!("skill:{raw_name}"), raw_name, prefix.to_string()));
+        if !crate::skills_module::is_redirect_stub(&path) {
+            continue;
+        }
+        out.push((format!("canopy:{raw_name}"), raw_name, "canopy".to_string()));
     }
 }

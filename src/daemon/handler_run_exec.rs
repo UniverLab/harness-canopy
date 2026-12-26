@@ -5,8 +5,8 @@ use crate::daemon::handler::TaskTriggerHandler;
 use crate::daemon::handler_formatting::internal_error;
 use crate::daemon::handler_run_directive::held_queue_spec;
 use crate::daemon::handler_run_prepare::{
-    create_launch_sandbox, refuse_blocked_plain_launch, refuse_in_flight_run,
-    validate_launch_guards, validate_launch_inputs, DirectedStartOutcome, LaunchInputs,
+    refuse_blocked_plain_launch, refuse_in_flight_run, validate_launch_guards,
+    validate_launch_inputs, DirectedStartOutcome, LaunchInputs,
 };
 use crate::daemon::handler_validate::resolve_prefix_or_error;
 use crate::daemon::helpers::{error_result, success_result, EarlyReturn};
@@ -98,11 +98,11 @@ impl TaskTriggerHandler {
             .await
         );
 
-        let sandbox = if params.sandbox == Some(true) {
-            or_early_return!(create_launch_sandbox(&self.db, &graph_id, workdir, &lp.workdir).await)
-        } else {
-            None
-        };
+        if params.sandbox == Some(true) {
+            return Ok(error_result(
+                crate::domain::instruction_file::SANDBOX_REMOVED_REDIRECT,
+            ));
+        }
 
         let outcome = match start_node_id {
             Some(start) => or_early_return!(self.plan_launch_directed_start(
@@ -116,12 +116,13 @@ impl TaskTriggerHandler {
                 directed: None,
             },
         };
+        self.graph_engine
+            .accept_run_request(&graph_id, "graph started");
         Arc::clone(&self.graph_engine).start_background_run(
             graph_id.clone(),
             queue_id.map(str::to_string),
             workdir.map(str::to_string),
             idea,
-            sandbox,
             outcome.directed,
         );
         let report = format!(

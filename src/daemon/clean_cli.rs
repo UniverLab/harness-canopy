@@ -10,16 +10,15 @@
 //! and prompts before deleting each orphan (and every row that references
 //! it) unless `--yes` or `--dry-run` is set.
 
-use std::path::{Path, PathBuf};
+use std::path::Path;
 
 use anyhow::Result;
 
 use crate::daemon::process;
 use crate::db::Database;
 use crate::domain::canopy_config::CanopyConfig;
-use crate::domain::clean::{self, CleanPlan, ProjectCandidate, SandboxCandidate};
-use crate::domain::db_paths::database_path;
-use crate::domain::graphs::GraphStatus;
+use crate::domain::clean::{self, CleanPlan, ProjectCandidate};
+use crate::domain::db_paths::live_database_path;
 
 mod hard_cascade;
 mod reclaim;
@@ -49,7 +48,7 @@ pub async fn handle_clean_action(
     stop_daemon: bool,
 ) -> Result<()> {
     let data_dir = crate::ensure_data_dir()?;
-    let db_path = database_path(&data_dir);
+    let db_path = live_database_path(&data_dir);
     let db = Database::new_safe(&db_path, &data_dir)?;
     let config = CanopyConfig::load(&data_dir);
     let retention_days = older_than.unwrap_or(config.clean.retention_days);
@@ -235,41 +234,8 @@ fn build_clean_plan(
     }
     let orphaned_projects = clean::plan_orphaned_projects(&project_candidates);
 
-    // CB42: bulk sandbox path — req 3's rule with force=false. Every
-    // finished sandbox row becomes a candidate; `run_over` is true when the
-    // owning graph is completed/failed (or its row is gone — nothing is left
-    // that could still need the sandbox) or the sandbox row itself is no
-    // longer active. `plan_sandbox_cleanup` then keeps only provably-empty
-    // branches; uncertain ones stay.
-    let mut sandbox_candidates = Vec::new();
-    for row in db.list_finished_sandbox_runs().unwrap_or_default() {
-        let graph_over = match db.get_graph(&row.owner_id) {
-            Ok(Some(lp)) => matches!(lp.status, GraphStatus::Completed | GraphStatus::Failed),
-            Ok(None) | Err(_) => true,
-        };
-        sandbox_candidates.push(SandboxCandidate {
-            id: row.id.clone(),
-            path: std::path::PathBuf::from(&row.worktree_path),
-            graph_id: row.owner_id.clone(),
-            branch: row.sandbox_branch.clone(),
-            run_over: graph_over || row.status != "active",
-            has_unique_commits: crate::domain::sandbox::has_unique_commits(&row),
-        });
-    }
-    let sandbox_removals = clean::plan_sandbox_cleanup(&sandbox_candidates);
-    // CB92: derive the worktrees root from the injected `data_dir` (equal to
-    // `canopy_dir()` in production) — never the real home — and split the
-    // untracked leaves into proven leaks (dangling gitdir + older than 2 h,
-    // deleted) and the rest (still reported, never touched).
-    let worktrees_base = data_dir.join("worktrees");
-    let untracked_paths = super::sandbox_cli::scan_untracked_sandbox_dirs_in(db, &worktrees_base);
-    let leak_facts = scans::scan_untracked_leak_facts(&untracked_paths);
-    let untracked_leaks = clean::plan_leaked_untracked(&leak_facts, now_ts);
-    let leaked_set: std::collections::HashSet<&PathBuf> = untracked_leaks.iter().collect();
-    let sandbox_untracked: Vec<PathBuf> = untracked_paths
-        .into_iter()
-        .filter(|p| !leaked_set.contains(p))
-        .collect();
+    // Sandbox mode is removed: no worktree is ever created, so there is
+    // nothing to reclaim and the worktrees root is never scanned.
 
     // CM46: aged-out durable graph events, for graphs that are not running.
     let graph_event_cutoff = clean::cutoff_timestamp(now_ts, graph_event_days);
@@ -286,9 +252,6 @@ fn build_clean_plan(
         terminal_dirs: orphan_terminals,
         rag_residue_files: rag_residue,
         orphaned_projects,
-        sandbox_removals,
-        sandbox_untracked,
-        untracked_leaks,
         graph_event_deletions,
         graph_event_cutoff,
     })
@@ -312,51 +275,9 @@ fn execute_plan(db: &Database, plan: &CleanPlan) -> Result<()> {
     for f in &plan.rag_residue_files {
         let _ = std::fs::remove_file(&f.path);
     }
-    // CB42 bulk path: each candidate is named BEFORE removal (req 7), and a
-    // failure never aborts the rest of clean. Always force=false in bulk —
-    // unique work is never deleted here.
-    for target in &plan.sandbox_removals {
-        println!(
-            "Will remove sandbox {} ({}, branch {})",
-            target.id,
-            target.path.display(),
-            target.branch
-        );
-        let row = match db.get_sandbox_run(&target.id) {
-            Ok(Some(row)) => row,
-            Ok(None) => {
-                eprintln!(" Failed to remove sandbox {}: run row is gone", target.id);
-                continue;
-            }
-            Err(e) => {
-                eprintln!(" Failed to remove sandbox {}: {e:#}", target.id);
-                continue;
-            }
-        };
-        match crate::domain::sandbox::discard_sandbox_blocking(&row, false) {
-            Ok(crate::domain::sandbox::DiscardOutcome::Discarded) => {
-                let _ = db.update_sandbox_run_status(&row.id, "discarded");
-            }
-            Ok(crate::domain::sandbox::DiscardOutcome::RefusedUniqueCommits) => {
-                eprintln!(
-                    " Skipped sandbox {}: branch holds commits that exist nowhere else",
-                    target.id
-                );
-            }
-            Err(e) => {
-                eprintln!(" Failed to remove sandbox {}: {e:#}", target.id);
-            }
-        }
-    }
-    // CB92: delete only the leaf of each proven leak — the parent `<hash>/`
-    // dir is deliberately left alone (pruning it would race with a
-    // concurrent run creating the same project dir).
-    for p in &plan.untracked_leaks {
-        println!("Will remove leaked untracked sandbox dir {}", p.display());
-        if let Err(e) = std::fs::remove_dir_all(p) {
-            eprintln!(" Failed to remove leaked dir {}: {e:#}", p.display());
-        }
-    }
+    // Sandbox mode is removed: `sandbox_removals` and `untracked_leaks`
+    // are always empty (see `build_clean_plan`), so there is nothing to
+    // execute here.
     Ok(())
 }
 
@@ -385,26 +306,6 @@ fn print_summary(plan: &CleanPlan, retention_days: u64, dry_run: bool) {
         " {verb} {} leftover RAG residue file(s)",
         plan.rag_residue_files.len()
     );
-    println!(
-        " {verb} {} sandbox worktree(s)",
-        plan.sandbox_removals.len()
-    );
-    for t in &plan.sandbox_removals {
-        println!("   {} ({}, branch {})", t.id, t.path.display(), t.branch);
-    }
-    println!(
-        " {verb} {} leaked untracked sandbox dir(s) (dangling gitdir, older than 2 h)",
-        plan.untracked_leaks.len()
-    );
-    if !plan.sandbox_untracked.is_empty() {
-        println!(
-            " Skipped {} untracked sandbox dir(s) (no sandbox run record; left untouched):",
-            plan.sandbox_untracked.len()
-        );
-        for p in &plan.sandbox_untracked {
-            println!("   {}", p.display());
-        }
-    }
     // Deliberately two separate lines: a row count is not a byte count, and
     // the row deletions above contribute nothing to this figure — it's
     // filesystem bytes from the log/terminal/RAG files only. Freed database
@@ -697,6 +598,9 @@ mod tests {
             description: None,
             tags: None,
             indexed_at: None,
+            health_status: "ok".to_string(),
+            last_checked_at: None,
+            remap_candidate: None,
             created_at: chrono::Utc::now().timestamp(),
         })
         .unwrap();
@@ -707,6 +611,9 @@ mod tests {
             description: None,
             tags: None,
             indexed_at: None,
+            health_status: "ok".to_string(),
+            last_checked_at: None,
+            remap_candidate: None,
             created_at: chrono::Utc::now().timestamp(),
         })
         .unwrap();
@@ -755,6 +662,9 @@ mod tests {
             description: None,
             tags: None,
             indexed_at: None,
+            health_status: "ok".to_string(),
+            last_checked_at: None,
+            remap_candidate: None,
             created_at: 1_700_000_000,
         }
     }
@@ -1721,157 +1631,7 @@ mod tests {
         );
     }
 
-    // ── CB42: sandbox bulk path ────────────────────────────────────────
-
-    fn init_git_repo(path: &Path) {
-        let run = |args: &[&str]| {
-            let output = std::process::Command::new("git")
-                .args(args)
-                .current_dir(path)
-                .env("GIT_AUTHOR_NAME", "Test")
-                .env("GIT_AUTHOR_EMAIL", "test@test.com")
-                .env("GIT_COMMITTER_NAME", "Test")
-                .env("GIT_COMMITTER_EMAIL", "test@test.com")
-                .output()
-                .expect("git command");
-            assert!(
-                output.status.success(),
-                "git {} failed: {}",
-                args.join(" "),
-                String::from_utf8_lossy(&output.stderr)
-            );
-        };
-        run(&["init", "-b", "main"]);
-        run(&["config", "user.email", "test@test.com"]);
-        run(&["config", "user.name", "Test"]);
-        std::fs::write(path.join("README.md"), "# Test\n").unwrap();
-        run(&["add", "."]);
-        run(&["commit", "-m", "initial"]);
-    }
-
-    fn git_branch_exists(repo: &Path, branch: &str) -> bool {
-        let output = std::process::Command::new("git")
-            .args(["branch", "--list", branch])
-            .current_dir(repo)
-            .output()
-            .unwrap();
-        String::from_utf8_lossy(&output.stdout).contains(branch)
-    }
-
-    #[test]
-    fn sandbox_dry_run_names_before_removing() {
-        let repo_dir = tempdir().unwrap();
-        init_git_repo(repo_dir.path());
-        // A sandbox branch with no unique commits (identical to base).
-        std::process::Command::new("git")
-            .args(["branch", "canopy/sandbox-cleantest"])
-            .current_dir(repo_dir.path())
-            .output()
-            .unwrap();
-
-        let dir = tempdir().unwrap();
-        let data_dir = dir.path();
-        let db = test_db(data_dir);
-
-        // No graph row for this owner: a missing graph means the run is over.
-        let sandbox = crate::domain::sandbox::Sandbox {
-            id: "sandbox-clean-fixture".to_string(),
-            project_hash: "cleanhash".to_string(),
-            base_branch: "main".to_string(),
-            sandbox_branch: "canopy/sandbox-cleantest".to_string(),
-            worktree_path: data_dir.join("wt"),
-            cli_name: "opencode".to_string(),
-            original_workdir: repo_dir.path().to_string_lossy().to_string(),
-            created_at: chrono::Utc::now(),
-        };
-        db.insert_sandbox_run(&sandbox, "graph", "graph-gone")
-            .unwrap();
-        db.update_sandbox_run_status(&sandbox.id, "kept").unwrap();
-
-        let now_ts = chrono::Utc::now().timestamp();
-        let plan = build_clean_plan(data_dir, &db, 7, 90, now_ts).unwrap();
-        // The finished, provably-empty sandbox is named as a removal target.
-        assert!(
-            plan.sandbox_removals
-                .iter()
-                .any(|t| t.id == sandbox.id && t.branch == "canopy/sandbox-cleantest"),
-            "expected sandbox-clean-fixture in removals, got {:?}",
-            plan.sandbox_removals
-        );
-
-        // A dry run removes nothing: branch, worktree path state, and row
-        // are all exactly as before.
-        let dry = run_clean(data_dir, &db, true, 7, 90, now_ts).unwrap();
-        assert!(dry.sandbox_removals.iter().any(|t| t.id == sandbox.id));
-        assert!(git_branch_exists(
-            repo_dir.path(),
-            "canopy/sandbox-cleantest"
-        ));
-        assert_eq!(
-            db.get_sandbox_run(&sandbox.id).unwrap().unwrap().status,
-            "kept"
-        );
-
-        std::process::Command::new("git")
-            .args(["branch", "-D", "canopy/sandbox-cleantest"])
-            .current_dir(repo_dir.path())
-            .output()
-            .unwrap();
-    }
-
-    // ── CB92: leaked untracked dirs ────────────────────────────────────
-
-    #[test]
-    fn clean_removes_dangling_old_untracked_and_keeps_live() {
-        let dir = tempdir().unwrap();
-        let data_dir = dir.path();
-        let db = test_db(data_dir);
-
-        // A leaked leaf: `.git` points at a gitdir that no longer exists
-        // (the shape the 693 real leaks are in — tempdir repo is gone).
-        let leak_path = data_dir.join("worktrees/hash-a/leak-id");
-        std::fs::create_dir_all(&leak_path).unwrap();
-        std::fs::write(
-            leak_path.join(".git"),
-            format!(
-                "gitdir: /definitely/does/not/exist-{}/x\n",
-                std::process::id()
-            ),
-        )
-        .unwrap();
-
-        // A live leaf: `.git` points at a real dir that stays alive for the
-        // whole test, so its gitdir exists.
-        let live_gitdir = tempdir().unwrap();
-        let live_path = data_dir.join("worktrees/hash-b/live-id");
-        std::fs::create_dir_all(&live_path).unwrap();
-        std::fs::write(
-            live_path.join(".git"),
-            format!("gitdir: {}\n", live_gitdir.path().display()),
-        )
-        .unwrap();
-
-        // Empty test DB → no sandbox rows → both leaves are untracked.
-        // Capture "now" AFTER creating the leaves so their mtimes are never
-        // in the future relative to the injected clock.
-        let now = chrono::Utc::now().timestamp();
-
-        // Too fresh (age ≈ 0 < 2 h): the age gate keeps both, dry run only
-        // projects that decision.
-        let plan = run_clean(data_dir, &db, true, 7, 90, now).unwrap();
-        assert!(
-            plan.untracked_leaks.is_empty(),
-            "fresh dirs must not be leaks: {:?}",
-            plan.untracked_leaks
-        );
-        assert!(leak_path.exists() && live_path.exists());
-
-        // 5 h later: the dangling leaf is a proven leak — deleted in a real
-        // run; the live-gitdir leaf is still reported, never touched.
-        let plan = run_clean(data_dir, &db, false, 7, 90, now + 5 * 3600).unwrap();
-        assert_eq!(plan.untracked_leaks, vec![leak_path.clone()]);
-        assert!(!leak_path.exists(), "dangling old leak must be removed");
-        assert!(live_path.exists(), "live-gitdir dir must be kept");
-        assert!(plan.sandbox_untracked.contains(&live_path));
-    }
+    // Sandbox mode is removed: the bulk sandbox path and the untracked
+    // worktree scan are gone, so there are no sandbox clean tests. The
+    // plan fields stay (always empty) so `CleanPlan` keeps its shape.
 }

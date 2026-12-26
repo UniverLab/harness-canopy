@@ -1330,6 +1330,9 @@ fn append_traversed_project_knowledge_reports_cap_full() {
         None,
         20,
         0,
+        crate::daemon::handler_sync::ProjectRead::Recent {
+            include_inactive: false,
+        },
     )
     .unwrap();
     assert!(!done, "total cap of zero stops traversal");
@@ -1362,6 +1365,9 @@ fn append_traversed_project_knowledge_appends_within_cap() {
         None,
         20,
         60,
+        crate::daemon::handler_sync::ProjectRead::Recent {
+            include_inactive: false,
+        },
     )
     .unwrap();
     assert!(more, "room remains under the total cap");

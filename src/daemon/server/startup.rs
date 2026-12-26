@@ -19,7 +19,6 @@ pub(super) struct HttpCore {
     pub(super) watcher_engine: Arc<WatcherEngine>,
     pub(super) ingestion: Arc<IngestionManager>,
     pub(super) dynamic_skills: Arc<crate::dynamic_skills::SkillStore>,
-    pub(super) canopy_config: crate::domain::canopy_config::CanopyConfig,
 }
 
 pub(super) fn build_http_core(db: &Arc<Database>, data_dir: &std::path::Path) -> HttpCore {
@@ -72,14 +71,13 @@ pub(super) fn build_http_core(db: &Arc<Database>, data_dir: &std::path::Path) ->
         watcher_engine,
         ingestion,
         dynamic_skills,
-        canopy_config,
     }
 }
 
 /// Refresh the embedded `canopy` skill files for harnesses that already
 /// have one, so an update done by any other means is corrected on the next
-/// start. Hand-written files and missing harness directories are skipped by
-/// the installer itself; failures are warn-only, never fatal.
+/// start. Missing harness directories are skipped by the installer itself;
+/// failures are warn-only, never fatal.
 fn refresh_canopy_skill_files(data_dir: &std::path::Path) {
     let baseline =
         crate::domain::registry_baseline::RegistryBaseline::load(data_dir).unwrap_or_default();
@@ -108,10 +106,13 @@ pub(super) async fn run_http_startup_reconciliations(
     if let Err(e) = db.requeue_in_review_specs() {
         tracing::warn!("Failed to requeue in_review specs: {e}");
     }
+    run_project_health_check_on_startup(db, data_dir);
     crate::graph_engine::spec_review::start_worker(
         Arc::clone(db),
         Arc::clone(&core.scheduled_prompt_notify),
     );
+    crate::graph_engine::gardener::start_gardener_worker(Arc::clone(db));
+    crate::graph_engine::maintenance::start_maintenance_worker(Arc::clone(db));
     // CT28: drop live-output chunks whose run is finished — leftovers from a
     // crash, since completion paths delete their own chunks.
     if let Err(e) = db.delete_graph_run_output_for_non_running() {
@@ -123,6 +124,40 @@ pub(super) async fn run_http_startup_reconciliations(
     // CB91: one maintenance pass at startup, after the reconciliations that
     // `startup_personal_rag` runs; the periodic tick continues from `start()`.
     core.ingestion.run_rag_maintenance().await;
+}
+
+/// Registry health, once per daemon start: mark projects whose directory is
+/// gone, suggest a remap candidate when exactly one exists, and warn once per
+/// newly missing project. Best-effort — a failure is logged, never fatal —
+/// and never on a timer.
+fn run_project_health_check_on_startup(db: &Database, data_dir: &std::path::Path) {
+    let scan_roots: Vec<std::path::PathBuf> =
+        crate::domain::canopy_config::CanopyConfig::load(data_dir)
+            .project
+            .scan_roots
+            .iter()
+            .map(std::path::PathBuf::from)
+            .collect();
+    match db.check_project_health(&scan_roots) {
+        Ok(transitions) => {
+            let newly_missing: Vec<_> = transitions
+                .iter()
+                .filter(|t| t.new_status == crate::domain::project::HEALTH_MISSING)
+                .collect();
+            if !newly_missing.is_empty() {
+                tracing::warn!(
+                    "Project registry health: {} project(s) newly missing ({})",
+                    newly_missing.len(),
+                    newly_missing
+                        .iter()
+                        .map(|t| t.hash.clone())
+                        .collect::<Vec<_>>()
+                        .join(", "),
+                );
+            }
+        }
+        Err(e) => tracing::warn!("Project health check failed: {e}"),
+    }
 }
 
 /// One graph per background agent: every agent row gets its spec-less

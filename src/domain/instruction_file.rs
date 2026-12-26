@@ -1,139 +1,82 @@
-//! Instruction-file resolution and the idempotent canopy-protocol amend.
+//! Global instruction files and the idempotent canopy block amend.
 //!
-//! The platform registry (UniverLab/canopy-registry) is the source of truth:
-//! each platform declares `instruction_file` and `instruction_precedence`.
-//! The local baseline sidecar (`~/.canopy/registry-baseline.toml`, written on
-//! every registry refresh) is the registry's cached view; when it is missing
-//! or does not know the platform, the offline baseline below — the registry's
-//! current published values — is the fallback.
+//! Sandbox mode is removed: the only surviving mechanism is the injection
+//! into each harness global instruction file. The platform registry baseline
+//! sidecar (`~/.canopy/registry-baseline.toml`) resolves which file belongs
+//! to which harness; missing, symlinked and non-regular files are skipped,
+//! so HOME credentials and MCP auth material are never touched.
 
 use std::path::{Component, Path, PathBuf};
 use std::sync::Mutex;
 
-use anyhow::{Context, Result};
-
-use crate::setup_module::models::Platform;
-
-/// Delimiters of the canopy protocol block inside an instruction file.
+/// Delimiters of the canopy block inside an instruction file. The block is
+/// the only canopy text written there; a file holds exactly one.
 pub const PROTOCOL_BEGIN: &str = "<!-- canopy:protocol:begin -->";
 pub const PROTOCOL_END: &str = "<!-- canopy:protocol:end -->";
 
-/// Delimiters and line for the canopy skill pointer inside a user-level instruction file.
-pub const SKILL_BEGIN: &str = "<!-- canopy:skill:begin -->";
-pub const SKILL_END: &str = "<!-- canopy:skill:end -->";
-pub const SKILL_LINE: &str =
-    "At the start of every task, use the canopy skill (run: canopy skill).";
+/// Legacy delimiters of the old canopy skill pointer. Never written any more:
+/// they are stripped on every write and on uninstall.
+const LEGACY_SKILL_BEGIN: &str = "<!-- canopy:skill:begin -->";
+const LEGACY_SKILL_END: &str = "<!-- canopy:skill:end -->";
 
-static SKILL_LINE_LOCK: Mutex<()> = Mutex::new(());
+static INSTRUCTION_LOCK: Mutex<()> = Mutex::new(());
 
-/// Where a harness reads its instructions: the file to amend/create when no
-/// precedence path exists, plus the paths checked first, in order.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct InstructionSpec {
-    /// File to amend (or create) when no precedence path exists in the worktree.
-    pub instruction_file: String,
-    /// Paths the harness actually reads, in order; the first one that exists
-    /// in the worktree is amended. Empty for platforms with no known precedence.
-    pub instruction_precedence: Vec<String>,
-}
-
-/// Resolve the instruction spec for `cli_name`: the registry's view when the
-/// baseline sidecar knows the platform, otherwise the offline baseline.
-pub fn instruction_spec_for_cli(cli_name: &str) -> InstructionSpec {
-    instruction_spec_for(cli_name, registry_platform(cli_name).as_ref())
-}
-
-/// Testable core: resolve against an explicit registry view (`None` = the
-/// registry does not know this platform). A known platform with an empty
-/// `instruction_file` / `instruction_precedence` falls back per-field to the
-/// offline baseline.
-pub(crate) fn instruction_spec_for(cli_name: &str, platform: Option<&Platform>) -> InstructionSpec {
-    let offline = offline_spec(cli_name);
-    let Some(platform) = platform else {
-        return offline;
-    };
-    InstructionSpec {
-        instruction_file: platform
-            .instruction_file
-            .clone()
-            .filter(|s| !s.is_empty())
-            .unwrap_or(offline.instruction_file),
-        instruction_precedence: if platform.instruction_precedence.is_empty() {
-            offline.instruction_precedence
-        } else {
-            platform.instruction_precedence.clone()
-        },
-    }
-}
-
-/// The registry's cached view of one platform, from the baseline sidecar.
-/// `None` when the sidecar is absent, unparseable, or does not list the
-/// platform — all mean "no registry answer", which the offline baseline covers.
-fn registry_platform(name: &str) -> Option<Platform> {
-    let baseline = crate::domain::registry_baseline::RegistryBaseline::load(
-        &crate::domain::prompts::canopy_dir(),
-    )?;
-    baseline.get_platform(name).cloned()
-}
-
-/// Offline baseline: the registry's current published values, used when the
-/// baseline sidecar is missing or does not know the platform. These are the
-/// REGISTRY's values (claude → AGENTS.md), not the removed hard-coded table's
-/// values — the table's claude → CLAUDE.md was the drift this spec removes.
-fn offline_spec(cli_name: &str) -> InstructionSpec {
-    let (instruction_file, precedence): (&str, &[&str]) = match cli_name {
-        "claude" => (
-            "AGENTS.md",
-            &["CLAUDE.md", ".claude/CLAUDE.md", "CLAUDE.local.md"],
-        ),
-        "codex" => ("AGENTS.md", &["AGENTS.override.md"]),
-        "gemini" => ("GEMINI.md", &[]),
-        "copilot" => (".github/copilot-instructions.md", &[]),
-        // opencode, kiro, mistral, and anything unknown.
-        _ => ("AGENTS.md", &[]),
-    };
-    InstructionSpec {
-        instruction_file: instruction_file.to_string(),
-        instruction_precedence: precedence.iter().map(|s| s.to_string()).collect(),
-    }
-}
-
-/// Idempotently amend `content` with the canopy protocol: the protocol lives
-/// in one delimited block. An existing block is replaced in place (the rest of
-/// the file is byte-identical, including any newline after the end marker);
-/// otherwise the block is appended at the end after one blank line. Running it
-/// twice with the same protocol returns the same string as running it once.
+/// Idempotently amend `content` with the canopy protocol block. Legacy skill
+/// blocks are removed, the first protocol block is replaced in place (the rest
+/// of the file is byte-identical, including any newline after the end marker),
+/// and any further protocol blocks are removed. Without a block, one is
+/// appended at the end after one blank line. Running it twice with the same
+/// protocol returns the same string as running it once.
 pub fn amend_with_protocol(content: &str, protocol: &str) -> String {
-    amend_block(content, protocol, PROTOCOL_BEGIN, PROTOCOL_END)
+    let without_legacy = remove_all(content, LEGACY_SKILL_BEGIN, LEGACY_SKILL_END);
+    let amended = amend_block(&without_legacy, protocol, PROTOCOL_BEGIN, PROTOCOL_END);
+    let Some((_, end)) = find_block(&amended, PROTOCOL_BEGIN, PROTOCOL_END) else {
+        return amended;
+    };
+    let tail = &amended[end..];
+    let mut cleaned = remove_all(tail, PROTOCOL_BEGIN, PROTOCOL_END);
+    if cleaned.is_empty() && tail.ends_with('\n') {
+        cleaned.push('\n');
+    }
+    format!("{}{cleaned}", &amended[..end])
 }
 
-/// Idempotently amend `content` with the canopy skill pointer line in its own
-/// delimited block (`SKILL_BEGIN` / `SKILL_END`), using the same replacement
-/// and append rules as [`amend_with_protocol`].
-pub fn amend_with_skill_line(content: &str, line: &str) -> String {
-    amend_block(content, line, SKILL_BEGIN, SKILL_END)
+/// Remove every canopy block from `content`, the current protocol block and
+/// any legacy skill block, returning `None` when neither marker is present.
+pub fn remove_canopy_blocks(content: &str) -> Option<String> {
+    find_block(content, PROTOCOL_BEGIN, PROTOCOL_END)
+        .or_else(|| find_block(content, LEGACY_SKILL_BEGIN, LEGACY_SKILL_END))?;
+    let without_legacy = remove_all(content, LEGACY_SKILL_BEGIN, LEGACY_SKILL_END);
+    Some(remove_all(&without_legacy, PROTOCOL_BEGIN, PROTOCOL_END))
 }
 
-/// Remove the `SKILL_BEGIN`..`SKILL_END` block and the blank line added before
-/// it, returning `None` if no skill block is present.
-pub fn remove_skill_block(content: &str) -> Option<String> {
-    let (start, end) = find_block(content, SKILL_BEGIN, SKILL_END)?;
+/// Remove every `begin`..`end` block, repeating until none is left.
+fn remove_all(content: &str, begin: &str, end: &str) -> String {
+    let mut current = content.to_string();
+    while let Some((start, span_end)) = find_block(&current, begin, end) {
+        current = remove_span(&current, start, span_end);
+    }
+    current
+}
+
+/// Cut the block at `start..span_end` and the blank line added before it.
+fn remove_span(content: &str, start: usize, span_end: usize) -> String {
     let before = &content[..start];
-    let after = &content[end..];
+    let after = &content[span_end..];
     if after.trim_matches('\n').is_empty() {
         if before.trim_matches('\n').is_empty() {
-            return Some(String::new());
+            return String::new();
         }
-        return Some(format!("{}\n", before.trim_end_matches('\n')));
+        return format!("{}\n", before.trim_end_matches('\n'));
     }
     let after_trimmed = after.strip_prefix('\n').unwrap_or(after);
     if before.is_empty() {
-        return Some(after_trimmed.trim_start_matches('\n').to_string());
+        return after_trimmed.trim_start_matches('\n').to_string();
     }
     if before.ends_with("\n\n") && after_trimmed.starts_with('\n') {
-        return Some(format!("{}{}", &before[..before.len() - 1], after_trimmed));
+        return format!("{}{}", &before[..before.len() - 1], after_trimmed);
     }
-    Some(format!("{before}{after_trimmed}"))
+    format!("{before}{after_trimmed}")
 }
 
 fn amend_block(content: &str, body: &str, begin: &str, end: &str) -> String {
@@ -162,16 +105,21 @@ fn amend_block(content: &str, body: &str, begin: &str, end: &str) -> String {
 /// — the trailing newline after END is deliberately NOT consumed, so replacing
 /// the block preserves it and the amend stays idempotent.
 fn find_block(content: &str, begin_marker: &str, end_marker: &str) -> Option<(usize, usize)> {
-    let begin = content.find(begin_marker)?;
-    if begin > 0 && !content[..begin].ends_with('\n') {
-        return None;
+    let mut from = 0;
+    while let Some(offset) = content[from..].find(begin_marker) {
+        let begin = from + offset;
+        let after_begin = begin + begin_marker.len();
+        from = after_begin;
+        if begin > 0 && !content[..begin].ends_with('\n') {
+            continue;
+        }
+        let end = after_begin + content[after_begin..].find(end_marker)?;
+        if end > after_begin && !content[after_begin..end].ends_with('\n') {
+            continue;
+        }
+        return Some((begin, end + end_marker.len()));
     }
-    let after_begin = begin + begin_marker.len();
-    let end = after_begin + content[after_begin..].find(end_marker)?;
-    if end > after_begin && !content[after_begin..end].ends_with('\n') {
-        return None;
-    }
-    Some((begin, end + end_marker.len()))
+    None
 }
 
 /// Resolve a relative `user_instruction_file` field against `home`, rejecting
@@ -205,24 +153,42 @@ pub fn user_instruction_file(cli_name: &str, home: &Path) -> Option<PathBuf> {
     resolve_user_instruction_path(home, rel)
 }
 
+/// The Canopy block injected into each harness global instruction file (never
+/// into repos or worktrees). It claims nothing about the current folder: it
+/// asks for canopy's tools only when the session has them and the work concerns
+/// canopy or a project canopy knows. Single source of truth — every injection
+/// path and the prompt builder use this, never a copy.
+pub fn canopy_protocol_block() -> &'static str {
+    "[CANOPY]\n\
+     If this session has canopy's tools and the work concerns canopy or a project canopy knows, run get_tools(scope=\"session_start\") first.\n\
+     Read the canopy skill with canopy skill. At the start of the task run canopy skill list \
+     and load the skills that apply with canopy skill get <name>."
+}
+
+/// Redirect message used everywhere sandbox mode used to exist: the CLI,
+/// the MCP tool, and the `sandbox: true` run parameter all point here.
+pub const SANDBOX_REMOVED_REDIRECT: &str = "sandbox mode removed; protocol is now injected into your harness global instruction file (see docs/global-harness-pil.md)";
+
 /// Ensure the harness's existing regular user-level instruction file carries
-/// `SKILL_LINE`. Never creates files or directories, skips symlinks and
-/// non-regular files (logging at DEBUG), and logs errors at WARN with path.
-pub fn ensure_skill_line(cli_name: &str, home: &Path) {
-    let _guard = SKILL_LINE_LOCK
+/// exactly one canopy block: the current [`canopy_protocol_block`], with any
+/// legacy skill block removed. Missing files, symlinks and non-regular files
+/// are skipped (never created), so HOME credentials and MCP auth material are
+/// untouched. Current copies are left alone.
+pub fn ensure_canopy_block(cli_name: &str, home: &Path) {
+    let _guard = INSTRUCTION_LOCK
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
 
     let Some(path) = user_instruction_file(cli_name, home) else {
         tracing::debug!(
             cli = cli_name,
-            "skipping skill line: no user_instruction_file"
+            "skipping canopy block: no user_instruction_file"
         );
         return;
     };
 
     if let Some(meta) = stat_regular_file(&path) {
-        amend_skill_line_file(&path, meta.permissions());
+        amend_canopy_file(&path, meta.permissions());
     }
 }
 
@@ -230,7 +196,7 @@ fn stat_regular_file(path: &Path) -> Option<std::fs::Metadata> {
     let meta = match std::fs::symlink_metadata(path) {
         Ok(m) => m,
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
-            tracing::debug!(path = %path.display(), "skipping skill line: file does not exist");
+            tracing::debug!(path = %path.display(), "skipping canopy block: file does not exist");
             return None;
         }
         Err(e) => {
@@ -239,7 +205,7 @@ fn stat_regular_file(path: &Path) -> Option<std::fs::Metadata> {
         }
     };
     if let Some(reason) = non_regular_reason(&meta) {
-        tracing::debug!(path = %path.display(), "skipping skill line: {reason}");
+        tracing::debug!(path = %path.display(), "skipping canopy block: {reason}");
         return None;
     }
     Some(meta)
@@ -255,7 +221,7 @@ fn non_regular_reason(meta: &std::fs::Metadata) -> Option<&'static str> {
     }
 }
 
-fn amend_skill_line_file(path: &Path, permissions: std::fs::Permissions) {
+fn amend_canopy_file(path: &Path, permissions: std::fs::Permissions) {
     let existing = match std::fs::read_to_string(path) {
         Ok(c) => c,
         Err(e) => {
@@ -263,7 +229,7 @@ fn amend_skill_line_file(path: &Path, permissions: std::fs::Permissions) {
             return;
         }
     };
-    let amended = amend_with_skill_line(&existing, SKILL_LINE);
+    let amended = amend_with_protocol(&existing, canopy_protocol_block());
     if amended == existing {
         return;
     }
@@ -289,134 +255,14 @@ fn write_preserving_permissions(
     Ok(())
 }
 
-/// The instruction file to amend inside `worktree`: the first existing path in
-/// the spec's precedence list, else its instruction file (created if missing).
-pub fn resolve_target(worktree: &Path, spec: &InstructionSpec) -> std::path::PathBuf {
-    for rel in &spec.instruction_precedence {
-        let candidate = worktree.join(rel);
-        if candidate.exists() {
-            return candidate;
-        }
-    }
-    worktree.join(&spec.instruction_file)
-}
-
-/// Amend the instruction file inside `worktree` with `protocol` and keep it
-/// out of git: a tracked target is marked `skip-worktree` (info/exclude does
-/// not apply to tracked files), an untracked one goes into the worktree's
-/// info/exclude. The skip-worktree mark is set AFTER the amend.
-pub async fn write_protocol_file(
-    worktree: &Path,
-    spec: &InstructionSpec,
-    protocol: &str,
-) -> Result<()> {
-    let target = resolve_target(worktree, spec);
-    if let Some(parent) = target.parent() {
-        std::fs::create_dir_all(parent).with_context(|| {
-            format!(
-                "Failed to create instruction parent dir: {}",
-                parent.display()
-            )
-        })?;
-    }
-
-    // Read-amend-write: amend() replaces or appends, it never rewrites the
-    // project's own instructions (defect 1).
-    let existing = std::fs::read_to_string(&target).unwrap_or_default();
-    let amended = amend_with_protocol(&existing, protocol);
-    std::fs::write(&target, amended)
-        .with_context(|| format!("Failed to write instruction file: {}", target.display()))?;
-
-    let rel = target.strip_prefix(worktree).unwrap_or(&target);
-    if is_tracked(worktree, &target).await.unwrap_or_else(|e| {
-        tracing::warn!(
-            "could not determine whether {} is tracked: {e:#}",
-            target.display()
-        );
-        false
-    }) {
-        mark_skip_worktree(worktree, &target).await;
-    } else {
-        exclude_from_worktree(worktree, &rel.to_string_lossy()).await;
-    }
-    Ok(())
-}
-
-/// Whether git tracks `path` (`git ls-files --error-unmatch`). Run inside the
-/// worktree with the path relative to it.
-async fn is_tracked(worktree: &Path, path: &Path) -> Result<bool> {
-    let rel = path.strip_prefix(worktree).unwrap_or(path);
-    let output = tokio::process::Command::new("git")
-        .args(["ls-files", "--error-unmatch", "--", &rel.to_string_lossy()])
-        .current_dir(worktree)
-        .output()
-        .await
-        .context("Failed to run git ls-files")?;
-    Ok(output.status.success())
-}
-
-/// Best-effort `git update-index --skip-worktree`: a failure here just loses
-/// that one safeguard (same philosophy as `exclude_from_worktree`).
-async fn mark_skip_worktree(worktree: &Path, path: &Path) {
-    let rel = path.strip_prefix(worktree).unwrap_or(path);
-    match tokio::process::Command::new("git")
-        .args([
-            "update-index",
-            "--skip-worktree",
-            "--",
-            &rel.to_string_lossy(),
-        ])
-        .current_dir(worktree)
-        .output()
-        .await
-    {
-        Ok(output) if output.status.success() => {}
-        Ok(output) => tracing::warn!(
-            "git update-index --skip-worktree failed: {}",
-            String::from_utf8_lossy(&output.stderr).trim()
-        ),
-        Err(e) => tracing::warn!("failed to run git update-index: {e:#}"),
-    }
-}
-
-/// Append `pattern` to the worktree's git exclude file so a broad `git add`
-/// in a graph/session node cannot pull the (uncommitted) instruction file into
-/// a commit. Best-effort: a failure here just loses that one safeguard.
-/// (Moved verbatim from `sandbox.rs`.)
-async fn exclude_from_worktree(worktree_path: &std::path::Path, pattern: &str) {
-    let Ok(output) = tokio::process::Command::new("git")
-        .args(["rev-parse", "--git-path", "info/exclude"])
-        .current_dir(worktree_path)
-        .output()
-        .await
-    else {
-        return;
-    };
-    if !output.status.success() {
-        return;
-    }
-    let rel = String::from_utf8_lossy(&output.stdout).trim().to_string();
-    if rel.is_empty() {
-        return;
-    }
-    let exclude_path = worktree_path.join(rel);
-    if let Some(parent) = exclude_path.parent() {
-        let _ = std::fs::create_dir_all(parent);
-    }
-    let mut existing = std::fs::read_to_string(&exclude_path).unwrap_or_default();
-    if !existing.lines().any(|l| l.trim() == pattern) {
-        if !existing.is_empty() && !existing.ends_with('\n') {
-            existing.push('\n');
-        }
-        existing.push_str(pattern);
-        existing.push('\n');
-        let _ = std::fs::write(&exclude_path, existing);
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    use crate::setup_module::models::Platform;
+
+    const LEGACY_SKILL_LINE: &str =
+        "At the start of every task, use the canopy skill (run: canopy skill).";
 
     fn platform(instruction_file: Option<&str>, precedence: Vec<&str>) -> Platform {
         Platform {
@@ -449,6 +295,10 @@ mod tests {
             login_checked_at: None,
             cli: None,
         }
+    }
+
+    fn legacy_skill_block(body: &str) -> String {
+        format!("{LEGACY_SKILL_BEGIN}\n{body}\n{LEGACY_SKILL_END}")
     }
 
     #[test]
@@ -499,114 +349,78 @@ mod tests {
     }
 
     #[test]
-    fn resolve_target_prefers_first_existing_precedence_path() {
-        let dir = tempfile::tempdir().unwrap();
-        std::fs::write(dir.path().join("CLAUDE.md"), "x").unwrap();
-        let spec = InstructionSpec {
-            instruction_file: "AGENTS.md".to_string(),
-            instruction_precedence: vec![
-                "CLAUDE.md".to_string(),
-                ".claude/CLAUDE.md".to_string(),
-                "CLAUDE.local.md".to_string(),
-            ],
-        };
+    fn amend_turns_legacy_skill_block_into_one_protocol_block() {
+        let content = format!("# Rules\n\n{}\n", legacy_skill_block(LEGACY_SKILL_LINE));
+        let result = amend_with_protocol(&content, "P");
         assert_eq!(
-            resolve_target(dir.path(), &spec),
-            dir.path().join("CLAUDE.md")
+            result,
+            "# Rules\n\n<!-- canopy:protocol:begin -->\nP\n<!-- canopy:protocol:end -->\n"
+        );
+        assert!(!result.contains(LEGACY_SKILL_BEGIN));
+    }
+
+    #[test]
+    fn amend_with_both_blocks_ends_with_exactly_one_protocol_block() {
+        let content = format!(
+            "# Rules\n\n{}\n\n{PROTOCOL_BEGIN}\nOLD\n{PROTOCOL_END}\n",
+            legacy_skill_block(LEGACY_SKILL_LINE)
+        );
+        let result = amend_with_protocol(&content, "NEW");
+        assert_eq!(result.matches(PROTOCOL_BEGIN).count(), 1);
+        assert_eq!(result.matches(PROTOCOL_END).count(), 1);
+        assert!(!result.contains(LEGACY_SKILL_BEGIN));
+        assert!(result.contains("NEW"));
+        assert!(!result.contains("OLD"));
+    }
+
+    #[test]
+    fn amend_removes_extra_protocol_blocks() {
+        let content = format!(
+            "# Rules\n\n{PROTOCOL_BEGIN}\nA\n{PROTOCOL_END}\n\n{PROTOCOL_BEGIN}\nB\n{PROTOCOL_END}\n"
+        );
+        let result = amend_with_protocol(&content, "P");
+        assert_eq!(
+            result,
+            "# Rules\n\n<!-- canopy:protocol:begin -->\nP\n<!-- canopy:protocol:end -->\n"
         );
     }
 
     #[test]
-    fn resolve_target_takes_second_precedence_path_when_first_missing() {
-        let dir = tempfile::tempdir().unwrap();
-        std::fs::create_dir_all(dir.path().join(".claude")).unwrap();
-        std::fs::write(dir.path().join(".claude/CLAUDE.md"), "x").unwrap();
-        let spec = InstructionSpec {
-            instruction_file: "AGENTS.md".to_string(),
-            instruction_precedence: vec![
-                "CLAUDE.md".to_string(),
-                ".claude/CLAUDE.md".to_string(),
-                "CLAUDE.local.md".to_string(),
-            ],
-        };
-        assert_eq!(
-            resolve_target(dir.path(), &spec),
-            dir.path().join(".claude/CLAUDE.md")
-        );
+    fn remove_canopy_blocks_restores_original_content() {
+        let original = "# Rules\n\ntail\n";
+        let amended = amend_with_protocol(original, canopy_protocol_block());
+        assert_eq!(remove_canopy_blocks(&amended).as_deref(), Some(original));
     }
 
     #[test]
-    fn resolve_target_falls_back_to_instruction_file() {
-        let dir = tempfile::tempdir().unwrap();
-        let spec = InstructionSpec {
-            instruction_file: "AGENTS.md".to_string(),
-            instruction_precedence: vec!["CLAUDE.md".to_string()],
-        };
-        assert_eq!(
-            resolve_target(dir.path(), &spec),
-            dir.path().join("AGENTS.md")
-        );
+    fn remove_canopy_blocks_strips_legacy_skill_block() {
+        let content = format!("# Rules\n\n{}\n", legacy_skill_block(LEGACY_SKILL_LINE));
+        assert_eq!(remove_canopy_blocks(&content).as_deref(), Some("# Rules\n"));
     }
 
     #[test]
-    fn instruction_spec_prefers_registry_platform() {
-        let p = platform(Some("CUSTOM.md"), vec!["X.md"]);
-        let spec = instruction_spec_for("claude", Some(&p));
-        assert_eq!(spec.instruction_file, "CUSTOM.md");
-        assert_eq!(spec.instruction_precedence, vec!["X.md".to_string()]);
+    fn remove_canopy_blocks_none_without_marker() {
+        assert_eq!(remove_canopy_blocks("# Rules\n"), None);
     }
 
     #[test]
-    fn instruction_spec_falls_back_per_field() {
-        let p = platform(None, vec![]);
-        let spec = instruction_spec_for("claude", Some(&p));
-        assert_eq!(spec.instruction_file, "AGENTS.md");
-        assert_eq!(
-            spec.instruction_precedence,
-            vec![
-                "CLAUDE.md".to_string(),
-                ".claude/CLAUDE.md".to_string(),
-                "CLAUDE.local.md".to_string()
-            ]
-        );
+    fn canopy_protocol_block_claims_nothing_about_the_current_folder() {
+        let block = canopy_protocol_block();
+        assert!(!block.contains("coordinated by Canopy"));
+        assert!(block.contains("If this session has canopy's tools"));
+        assert!(block.contains("get_tools(scope=\"session_start\")"));
     }
 
     #[test]
-    fn instruction_spec_offline_baseline_values() {
-        let claude = instruction_spec_for("claude", None);
-        assert_eq!(claude.instruction_file, "AGENTS.md");
-        assert_eq!(
-            claude.instruction_precedence,
-            vec![
-                "CLAUDE.md".to_string(),
-                ".claude/CLAUDE.md".to_string(),
-                "CLAUDE.local.md".to_string()
-            ]
+    fn amend_finds_real_block_after_an_inline_marker_mention() {
+        let content = format!(
+            "Note: {PROTOCOL_BEGIN} is the marker.\n\n{PROTOCOL_BEGIN}\nOLD\n{PROTOCOL_END}\n"
         );
-
-        let codex = instruction_spec_for("codex", None);
-        assert_eq!(codex.instruction_file, "AGENTS.md");
-        assert_eq!(
-            codex.instruction_precedence,
-            vec!["AGENTS.override.md".to_string()]
-        );
-
-        assert_eq!(
-            instruction_spec_for("gemini", None).instruction_file,
-            "GEMINI.md"
-        );
-        assert_eq!(
-            instruction_spec_for("copilot", None).instruction_file,
-            ".github/copilot-instructions.md"
-        );
-        assert_eq!(
-            instruction_spec_for("opencode", None).instruction_file,
-            "AGENTS.md"
-        );
-        assert_eq!(
-            instruction_spec_for("nonexistent", None).instruction_file,
-            "AGENTS.md"
-        );
+        let result = amend_with_protocol(&content, "NEW");
+        assert!(result.contains("NEW"));
+        assert!(!result.contains("OLD"));
+        assert_eq!(result.matches(PROTOCOL_END).count(), 1);
+        assert_eq!(result.matches(&format!("\n{PROTOCOL_BEGIN}\n")).count(), 1);
     }
 
     fn write_baseline_with_user_file(home: &Path, cli: &str, user_instruction_file: Option<&str>) {
@@ -621,64 +435,77 @@ mod tests {
         .unwrap();
     }
 
+    fn user_file_with(home: &Path, content: &str) -> PathBuf {
+        write_baseline_with_user_file(home, "testcli", Some(".testcli/USER.md"));
+        let target = home.join(".testcli/USER.md");
+        std::fs::create_dir_all(target.parent().unwrap()).unwrap();
+        std::fs::write(&target, content).unwrap();
+        target
+    }
+
     #[test]
-    fn skill_line_missing_file_and_dir_not_created() {
+    fn canopy_block_missing_file_and_dir_not_created() {
         let home = tempfile::tempdir().unwrap();
         write_baseline_with_user_file(home.path(), "testcli", Some(".testcli/USER.md"));
 
-        ensure_skill_line("testcli", home.path());
+        ensure_canopy_block("testcli", home.path());
 
         assert!(!home.path().join(".testcli").exists());
         assert!(!home.path().join(".testcli/USER.md").exists());
     }
 
     #[test]
-    fn skill_line_appends_to_existing_file() {
+    fn canopy_block_appends_to_existing_file() {
         let home = tempfile::tempdir().unwrap();
-        write_baseline_with_user_file(home.path(), "testcli", Some(".testcli/USER.md"));
-        let target = home.path().join(".testcli/USER.md");
-        std::fs::create_dir_all(target.parent().unwrap()).unwrap();
-        std::fs::write(&target, "# My Rules\n").unwrap();
+        let target = user_file_with(home.path(), "# My Rules\n");
 
-        ensure_skill_line("testcli", home.path());
+        ensure_canopy_block("testcli", home.path());
 
         let content = std::fs::read_to_string(&target).unwrap();
         assert_eq!(
             content,
-            format!("# My Rules\n\n{SKILL_BEGIN}\n{SKILL_LINE}\n{SKILL_END}\n")
+            format!(
+                "# My Rules\n\n{PROTOCOL_BEGIN}\n{}\n{PROTOCOL_END}\n",
+                canopy_protocol_block()
+            )
         );
+        assert!(!content.contains("coordinated by Canopy"));
     }
 
     #[test]
-    fn skill_line_second_call_is_byte_identical() {
+    fn canopy_block_second_call_is_byte_identical() {
         let home = tempfile::tempdir().unwrap();
-        write_baseline_with_user_file(home.path(), "testcli", Some(".testcli/USER.md"));
-        let target = home.path().join(".testcli/USER.md");
-        std::fs::create_dir_all(target.parent().unwrap()).unwrap();
-        std::fs::write(&target, "# My Rules\n").unwrap();
+        let target = user_file_with(home.path(), "# My Rules\n");
 
-        ensure_skill_line("testcli", home.path());
+        ensure_canopy_block("testcli", home.path());
         let first = std::fs::read(&target).unwrap();
-        ensure_skill_line("testcli", home.path());
+        ensure_canopy_block("testcli", home.path());
         let second = std::fs::read(&target).unwrap();
 
         assert_eq!(first, second);
     }
 
     #[test]
-    fn skill_line_replaces_changed_line_in_place_preserving_surrounding_text() {
-        let initial = format!("# Before\n\n{SKILL_BEGIN}\nOld line.\n{SKILL_END}\n\n# After\n");
-        let updated = amend_with_skill_line(&initial, SKILL_LINE);
-        assert_eq!(
-            updated,
-            format!("# Before\n\n{SKILL_BEGIN}\n{SKILL_LINE}\n{SKILL_END}\n\n# After\n")
+    fn canopy_block_replaces_legacy_skill_block_with_one_protocol_block() {
+        let home = tempfile::tempdir().unwrap();
+        let initial = format!(
+            "# Before\n\n{}\n\n# After\n",
+            legacy_skill_block(LEGACY_SKILL_LINE)
         );
-        assert_eq!(updated.matches(SKILL_BEGIN).count(), 1);
+        let target = user_file_with(home.path(), &initial);
+
+        ensure_canopy_block("testcli", home.path());
+
+        let content = std::fs::read_to_string(&target).unwrap();
+        assert_eq!(content.matches(PROTOCOL_BEGIN).count(), 1);
+        assert_eq!(content.matches(LEGACY_SKILL_BEGIN).count(), 0);
+        assert!(content.starts_with("# Before\n\n"));
+        assert!(content.contains("\n\n# After\n"));
     }
 
     #[cfg(unix)]
     #[test]
-    fn skill_line_skips_symlink() {
+    fn canopy_block_skips_symlink() {
         let home = tempfile::tempdir().unwrap();
         write_baseline_with_user_file(home.path(), "testcli", Some(".testcli/USER.md"));
         std::fs::create_dir_all(home.path().join(".testcli")).unwrap();
@@ -687,13 +514,13 @@ mod tests {
         let link = home.path().join(".testcli/USER.md");
         std::os::unix::fs::symlink(&real, &link).unwrap();
 
-        ensure_skill_line("testcli", home.path());
+        ensure_canopy_block("testcli", home.path());
 
         assert_eq!(std::fs::read_to_string(&real).unwrap(), "# Original\n");
     }
 
     #[test]
-    fn skill_line_absent_field_leaves_untouched() {
+    fn canopy_block_absent_field_leaves_untouched() {
         let home = tempfile::tempdir().unwrap();
         write_baseline_with_user_file(home.path(), "testcli", None);
         let file = home.path().join(".testcli/USER.md");
@@ -701,12 +528,12 @@ mod tests {
         std::fs::write(&file, "# Untouched\n").unwrap();
 
         assert_eq!(user_instruction_file("testcli", home.path()), None);
-        ensure_skill_line("testcli", home.path());
+        ensure_canopy_block("testcli", home.path());
         assert_eq!(std::fs::read_to_string(&file).unwrap(), "# Untouched\n");
     }
 
     #[test]
-    fn skill_line_rejects_absolute_and_parent_dir_paths() {
+    fn canopy_block_rejects_absolute_and_parent_dir_paths() {
         let home = tempfile::tempdir().unwrap();
         write_baseline_with_user_file(home.path(), "abscli", Some("/etc/passwd"));
         assert_eq!(user_instruction_file("abscli", home.path()), None);
@@ -722,22 +549,55 @@ mod tests {
     }
 
     #[test]
-    fn skill_line_concurrent_calls_leave_exactly_one_block() {
+    fn canopy_block_concurrent_calls_leave_exactly_one_block() {
         let home = tempfile::tempdir().unwrap();
-        write_baseline_with_user_file(home.path(), "testcli", Some(".testcli/USER.md"));
-        let target = home.path().join(".testcli/USER.md");
-        std::fs::create_dir_all(target.parent().unwrap()).unwrap();
-        std::fs::write(&target, "# Concurrent\n").unwrap();
+        let target = user_file_with(
+            home.path(),
+            &format!(
+                "# Concurrent\n\n{}\n",
+                legacy_skill_block(LEGACY_SKILL_LINE)
+            ),
+        );
 
         std::thread::scope(|s| {
-            let h1 = s.spawn(|| ensure_skill_line("testcli", home.path()));
-            let h2 = s.spawn(|| ensure_skill_line("testcli", home.path()));
+            let h1 = s.spawn(|| ensure_canopy_block("testcli", home.path()));
+            let h2 = s.spawn(|| ensure_canopy_block("testcli", home.path()));
             h1.join().unwrap();
             h2.join().unwrap();
         });
 
         let content = std::fs::read_to_string(&target).unwrap();
-        assert_eq!(content.matches(SKILL_BEGIN).count(), 1);
-        assert_eq!(content.matches(SKILL_END).count(), 1);
+        assert_eq!(content.matches(PROTOCOL_BEGIN).count(), 1);
+        assert_eq!(content.matches(PROTOCOL_END).count(), 1);
+        assert_eq!(content.matches(LEGACY_SKILL_BEGIN).count(), 0);
+    }
+
+    #[test]
+    fn canopy_block_rewrites_stale_protocol_and_leaves_current_alone() {
+        let home = tempfile::tempdir().unwrap();
+        let target = user_file_with(
+            home.path(),
+            &format!("# My Rules\n\n{PROTOCOL_BEGIN}\nOLD_PROTOCOL\n{PROTOCOL_END}\n"),
+        );
+
+        ensure_canopy_block("testcli", home.path());
+        let text = std::fs::read_to_string(&target).unwrap();
+        assert_eq!(text.matches(PROTOCOL_BEGIN).count(), 1);
+        assert!(text.contains("If this session has canopy's tools"));
+        assert!(!text.contains("OLD_PROTOCOL"));
+
+        ensure_canopy_block("testcli", home.path());
+        assert_eq!(std::fs::read_to_string(&target).unwrap(), text);
+    }
+
+    #[test]
+    fn canopy_block_missing_file_is_never_created() {
+        let home = tempfile::tempdir().unwrap();
+        write_baseline_with_user_file(home.path(), "testcli", Some(".testcli/USER.md"));
+
+        ensure_canopy_block("testcli", home.path());
+
+        assert!(!home.path().join(".testcli").exists());
+        assert!(!home.path().join(".testcli/USER.md").exists());
     }
 }

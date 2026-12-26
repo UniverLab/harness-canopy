@@ -414,6 +414,235 @@ fn worker_snapshot_matches_sync_refresh() {
     assert_eq!(worker_app.has_parallel_graph, sync_app.has_parallel_graph);
 }
 
+/// FR1-FR3: with a worker attached, the slow tick, the header's spec-review
+/// feed, and the draws that used to query per frame (the prompt dialog's
+/// pending sends, the hub legend's counts) touch no database on the
+/// interface thread — the `with_ui_tick` guard panics naming the call site
+/// if one slips through. The prompt draw still shows the pending send and
+/// the header records the spec-review row exactly once.
+#[test]
+fn worker_tick_and_dialog_draws_touch_no_database() {
+    use crate::db::scheduled_prompts::ScheduledPromptProvenance;
+    use crate::tui::app::dialog::SimplePromptDialog;
+    use crate::tui::ui::dialogs::{draw_hub, draw_simple_prompt_dialog};
+
+    let db = test_db();
+    let (mut app, _dir) = test_app(&db);
+
+    // One live interactive session, selected in the sidebar.
+    let agent = crate::tui::agent::InteractiveAgent::spawn_terminal(
+        "cat",
+        "/tmp",
+        80,
+        24,
+        Some("sess-guard"),
+        &[],
+        ratatui::style::Color::White,
+    )
+    .expect("spawn stand-in session");
+    let session_id = agent.id.clone();
+    app.interactive_agents.push(agent);
+    app.agents = vec![AgentEntry::Interactive(0)];
+    app.selected = 0;
+
+    // One pending send for the selected session, plus one spec-review feed row.
+    let fire_at = chrono::Utc::now() + chrono::Duration::hours(1);
+    db.insert_scheduled_prompt(
+        "send-1",
+        "run the build",
+        &session_id,
+        None,
+        fire_at,
+        None,
+        None,
+    )
+    .unwrap();
+    db.insert_scheduled_prompt(
+        "review-1",
+        "spec review finished\nall green",
+        "other-session",
+        None,
+        fire_at,
+        None,
+        Some(&ScheduledPromptProvenance::spec_review()),
+    )
+    .unwrap();
+
+    let (worker, snap_tx) = SnapshotWorker::fake();
+    app.snapshot_worker = Some(worker);
+    app.simple_prompt_dialog = Some(SimplePromptDialog::new());
+    app.hub_open = true;
+    app.hub.tab = HubTab::Missions;
+
+    let request = app.build_snapshot_request();
+    let snapshot = build_snapshot(&db, &mut WorkerState::default(), &request);
+    assert_eq!(
+        snapshot.pending_sends.len(),
+        1,
+        "snapshot carries the prompt send"
+    );
+    assert_eq!(
+        snapshot.spec_review_sends.len(),
+        1,
+        "snapshot carries the spec-review feed row"
+    );
+    snap_tx.send(snapshot).unwrap();
+
+    let theme = Theme::classic();
+    let mut prompt_text = String::new();
+    let mut hub_text = String::new();
+    with_ui_tick(|| {
+        app.refresh_slow().expect("worker refresh");
+        // The header's fast-tick feed also stays off the database now.
+        app.update_whimsg_context();
+        let backend = ratatui::backend::TestBackend::new(100, 30);
+        let mut terminal = ratatui::Terminal::new(backend).unwrap();
+        terminal
+            .draw(|frame| {
+                draw_simple_prompt_dialog(frame, &app, &theme);
+            })
+            .unwrap();
+        prompt_text = text_of(terminal.backend().buffer());
+        let backend = ratatui::backend::TestBackend::new(100, 30);
+        let mut terminal = ratatui::Terminal::new(backend).unwrap();
+        terminal
+            .draw(|frame| {
+                draw_hub(frame, &mut app, &theme);
+            })
+            .unwrap();
+        hub_text = text_of(terminal.backend().buffer());
+        // A second slow tick with no new snapshot must not re-record the feed.
+        app.refresh_slow().expect("second worker refresh");
+    });
+
+    assert_eq!(app.pending_sends_cache.len(), 1, "prompt rows swapped in");
+    assert!(
+        prompt_text.contains("run the build"),
+        "prompt dialog still shows the pending send:\n{prompt_text}"
+    );
+    for label in ["Interactive", "Terminal", "BG", "Runs"] {
+        assert!(
+            hub_text.contains(label),
+            "hub legend still shows {label}:\n{hub_text}"
+        );
+    }
+    let feed: Vec<_> = app
+        .recent_activity_events
+        .iter()
+        .filter(|event| event.summary.contains("spec review finished"))
+        .collect();
+    assert_eq!(feed.len(), 1, "spec-review feed recorded exactly once");
+
+    for agent in &mut app.interactive_agents {
+        agent.kill();
+    }
+}
+
+fn text_of(buffer: &ratatui::buffer::Buffer) -> String {
+    let mut out = String::new();
+    for y in 0..buffer.area.height {
+        for x in 0..buffer.area.width {
+            out.push_str(buffer[(x, y)].symbol());
+        }
+        out.push('\n');
+    }
+    out
+}
+
+/// FR2: the prompt dialog follows the selected session in worker mode — a
+/// rebuilt snapshot for the new selection carries that session's sends, and
+/// the draw (off the database via the `with_ui_tick` guard) shows them.
+#[test]
+fn worker_prompt_sends_follow_selection() {
+    use crate::tui::app::dialog::SimplePromptDialog;
+    use crate::tui::ui::dialogs::draw_simple_prompt_dialog;
+
+    let db = test_db();
+    let (mut app, _dir) = test_app(&db);
+    let mut ids = Vec::new();
+    for name in ["sess-alpha", "sess-beta"] {
+        let agent = crate::tui::agent::InteractiveAgent::spawn_terminal(
+            "cat",
+            "/tmp",
+            80,
+            24,
+            Some(name),
+            &[],
+            ratatui::style::Color::White,
+        )
+        .expect("spawn stand-in session");
+        ids.push(agent.id.clone());
+        app.interactive_agents.push(agent);
+    }
+    app.agents = vec![AgentEntry::Interactive(0), AgentEntry::Interactive(1)];
+
+    let fire_at = chrono::Utc::now() + chrono::Duration::hours(1);
+    db.insert_scheduled_prompt("send-a", "alpha task", &ids[0], None, fire_at, None, None)
+        .unwrap();
+    db.insert_scheduled_prompt("send-b", "beta task", &ids[1], None, fire_at, None, None)
+        .unwrap();
+
+    let (worker, snap_tx) = SnapshotWorker::fake();
+    app.snapshot_worker = Some(worker);
+    app.simple_prompt_dialog = Some(SimplePromptDialog::new());
+    let theme = Theme::classic();
+
+    let draw_prompt = |app: &App| -> String {
+        let backend = ratatui::backend::TestBackend::new(100, 30);
+        let mut terminal = ratatui::Terminal::new(backend).unwrap();
+        terminal
+            .draw(|frame| {
+                draw_simple_prompt_dialog(frame, app, &theme);
+            })
+            .unwrap();
+        text_of(terminal.backend().buffer())
+    };
+
+    app.selected = 0;
+    let request = app.build_snapshot_request();
+    assert_eq!(request.pending_sends_session, Some(ids[0].clone()));
+    snap_tx
+        .send(build_snapshot(&db, &mut WorkerState::default(), &request))
+        .unwrap();
+    let mut first_text = String::new();
+    with_ui_tick(|| {
+        app.refresh_slow().expect("worker refresh");
+        first_text = draw_prompt(&app);
+    });
+    assert!(
+        first_text.contains("alpha task"),
+        "first selection:\n{first_text}"
+    );
+    assert!(
+        !first_text.contains("beta task"),
+        "other session hidden:\n{first_text}"
+    );
+
+    app.selected = 1;
+    let request = app.build_snapshot_request();
+    assert_eq!(request.pending_sends_session, Some(ids[1].clone()));
+    snap_tx
+        .send(build_snapshot(&db, &mut WorkerState::default(), &request))
+        .unwrap();
+    let mut second_text = String::new();
+    with_ui_tick(|| {
+        app.refresh_slow().expect("worker refresh");
+        second_text = draw_prompt(&app);
+    });
+    assert!(
+        second_text.contains("beta task"),
+        "second selection:\n{second_text}"
+    );
+    assert!(
+        !second_text.contains("alpha task"),
+        "old session hidden:\n{second_text}"
+    );
+
+    for agent in &mut app.interactive_agents {
+        agent.kill();
+    }
+}
+
 /// A dead worker retires itself and the tick falls back to synchronous reads.
 #[test]
 fn dead_worker_falls_back_to_sync() {

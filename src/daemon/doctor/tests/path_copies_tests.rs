@@ -1,5 +1,7 @@
 //! Part 02 of `tests` (split from `src/daemon/doctor.rs`, pure move).
 use super::*;
+use crate::domain::graphs::GraphStatus;
+use crate::domain::validation::StaleNameHit;
 
 #[tokio::test]
 async fn gather_path_copies_report_two_dirs_different_versions_diverges_in_path_order() {
@@ -663,7 +665,7 @@ async fn run_doctor_health_routine_never_completed_but_deferred() {
 #[ignore]
 async fn run_doctor_health_routine_ran_with_backup_and_deferral() {
     let (home, canopy_dir, db) = fresh_home_with_db();
-    let backup = canopy_dir.join("background_agents.db.backup");
+    let backup = canopy_dir.join("canopy.db.backup");
     std::fs::write(&backup, b"backup bytes").unwrap();
     crate::daemon::health_routine::save_status(
         &db,

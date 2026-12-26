@@ -73,7 +73,6 @@ struct DialogFields {
     extra_field: usize,
     dir_field: usize,
     yolo_field: usize,
-    sandbox_field: usize,
 }
 
 impl DialogFields {
@@ -82,8 +81,8 @@ impl DialogFields {
         let is_terminal = matches!(dialog.task_type, NewTaskType::Terminal);
         let is_background = matches!(dialog.task_type, NewTaskType::Background);
 
-        // Interactive (CT34: the Mode row is gone, its step follows the form):
-        // 0 Type · 1 Harness · 2 Yolo · 3 Sandbox · 4 Dir.
+        // Interactive (CT34: the Mode row is gone, its step follows the form;
+        // sandbox mode is removed): 0 Type · 1 Harness · 2 Yolo · 3 Dir.
         // Terminal/Background keep their own numbering.
         Self {
             is_interactive,
@@ -100,14 +99,13 @@ impl DialogFields {
             prompt_field: 4,
             extra_field: 5,
             dir_field: if is_interactive {
-                4
+                3
             } else if is_terminal {
                 1
             } else {
                 6
             },
             yolo_field: if is_interactive { 2 } else { 4 },
-            sandbox_field: if is_interactive { 3 } else { 0 },
         }
     }
 
@@ -141,7 +139,7 @@ impl DialogFields {
         if is_watch_dir {
             self.prompt_field
         } else if self.is_interactive {
-            self.sandbox_field
+            self.yolo_field
         } else if self.is_terminal {
             0
         } else {
@@ -151,7 +149,7 @@ impl DialogFields {
 
     fn next_dir_field(self, current_field: usize) -> usize {
         if self.is_interactive {
-            self.sandbox_field
+            self.yolo_field
         } else if self.is_terminal {
             2
         } else {
@@ -294,9 +292,6 @@ fn handle_dialog_field_key(
         2 if fields.is_terminal => handle_shell_field(dialog, code, fields),
         n if n == fields.yolo_field && fields.is_interactive => {
             handle_yolo_field(dialog, code, fields);
-        }
-        n if n == fields.sandbox_field && fields.is_interactive => {
-            handle_sandbox_field(dialog, code, fields);
         }
         _ => {}
     }
@@ -524,17 +519,6 @@ fn handle_yolo_field(dialog: &mut NewAgentDialog, code: KeyCode, fields: DialogF
         }
         KeyCode::Char(' ') => {}
         KeyCode::Up | KeyCode::BackTab => dialog.field = fields.cli_field,
-        KeyCode::Down | KeyCode::Tab => dialog.field = fields.sandbox_field,
-        _ => {}
-    }
-}
-
-fn handle_sandbox_field(dialog: &mut NewAgentDialog, code: KeyCode, fields: DialogFields) {
-    match code {
-        KeyCode::Char(' ') => {
-            dialog.sandbox_mode = !dialog.sandbox_mode;
-        }
-        KeyCode::Up | KeyCode::BackTab => dialog.field = fields.yolo_field,
         KeyCode::Down | KeyCode::Tab => dialog.field = fields.dir_field,
         _ => {}
     }
@@ -1006,13 +990,13 @@ mod tests {
     fn tab_and_backtab_cycle_agent_then_terminal_fields() {
         let mut app = app_with(interactive_form("/tmp/proj"));
 
-        // Agent tab: 0 Harness · 1 Yolo · 2 Sandbox · 3 Directory, then wrap.
-        for expected in [1, 2, 3, 0] {
+        // Agent tab: 0 Harness · 1 Yolo · 2 Directory, then wrap.
+        for expected in [1, 2, 0] {
             handle_dialog_key(&mut app, KeyCode::Tab, KeyModifiers::NONE).unwrap();
             assert_eq!(app.new_agent_dialog.as_ref().unwrap().field, expected);
         }
         handle_dialog_key(&mut app, KeyCode::BackTab, KeyModifiers::NONE).unwrap();
-        assert_eq!(app.new_agent_dialog.as_ref().unwrap().field, 3);
+        assert_eq!(app.new_agent_dialog.as_ref().unwrap().field, 2);
 
         // Terminal tab: 0 Shell · 1 Directory, then wrap.
         app.new_agent_dialog
@@ -1031,29 +1015,29 @@ mod tests {
         std::fs::create_dir(root.path().join("alpha")).unwrap();
         std::fs::create_dir(root.path().join("bravo")).unwrap();
         let mut d = interactive_form(root.path().to_string_lossy().as_ref());
-        d.field = 3;
+        d.field = 2;
         d.dir_selected = 0;
         let mut app = app_with(d);
 
         // Down scrolls inside the dir list without leaving the field
         handle_dialog_key(&mut app, KeyCode::Down, KeyModifiers::NONE).unwrap();
-        assert_eq!(app.new_agent_dialog.as_ref().unwrap().field, 3);
+        assert_eq!(app.new_agent_dialog.as_ref().unwrap().field, 2);
         assert_eq!(app.new_agent_dialog.as_ref().unwrap().dir_selected, 1);
 
         // Down at the end wraps inside the list, still on the Directory field
         handle_dialog_key(&mut app, KeyCode::Down, KeyModifiers::NONE).unwrap();
-        assert_eq!(app.new_agent_dialog.as_ref().unwrap().field, 3);
+        assert_eq!(app.new_agent_dialog.as_ref().unwrap().field, 2);
         assert_eq!(app.new_agent_dialog.as_ref().unwrap().dir_selected, 0);
 
-        // Up at entry 0 returns focus to Sandbox (field 2 on Agent)
+        // Up at entry 0 returns focus to Yolo (field 1 on Agent)
         handle_dialog_key(&mut app, KeyCode::Up, KeyModifiers::NONE).unwrap();
-        assert_eq!(app.new_agent_dialog.as_ref().unwrap().field, 2);
+        assert_eq!(app.new_agent_dialog.as_ref().unwrap().field, 1);
     }
 
     #[test]
     fn shift_arrows_switch_tabs_and_preserve_directory() {
         let mut app = app_with(interactive_form("/tmp/shared-dir"));
-        app.new_agent_dialog.as_mut().unwrap().field = 3;
+        app.new_agent_dialog.as_mut().unwrap().field = 2;
 
         handle_dialog_key(&mut app, KeyCode::Right, KeyModifiers::SHIFT).unwrap();
         let d = app.new_agent_dialog.as_ref().unwrap();

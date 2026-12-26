@@ -41,7 +41,14 @@ pub(crate) fn harnesses_in(canopy_dir: &Path) -> Vec<String> {
 
 /// Features only the host owner's own devices are offered, on top of the
 /// guest list.
-pub const OWNER_FEATURES: &[&str] = &["graph_control", "session_resume", "dir_list", "push"];
+pub const OWNER_FEATURES: &[&str] = &[
+    "graph_control",
+    "session_resume",
+    "dir_list",
+    "push",
+    "push_kinds",
+    "notifications",
+];
 
 /// `hello{proto,host_label,features,harnesses}`, sent on connect. `features`
 /// advertises the optional extensions this host speaks — `shelf` plus
@@ -94,11 +101,16 @@ pub fn exited_frame(id: &str, code: i32) -> String {
     serde_json::json!({"t": "exited", "id": id, "code": code}).to_string()
 }
 
-/// `resized{id,cols,rows}`: the session's PTY size changed (some client
-/// resized it). Sent to every connection attached to the session, only when
-/// the size actually changes.
-pub fn resized_frame(id: &str, cols: u16, rows: u16) -> String {
-    serde_json::json!({"t": "resized", "id": id, "cols": cols, "rows": rows}).to_string()
+/// `resized{id,cols,rows,remote?}`: the session's PTY size changed (some
+/// client resized it). Sent to every connection attached to the session,
+/// only when the size actually changes. `remote: true` is added only when a
+/// remote owner device holds the size, so older clients see the same frame.
+pub fn resized_frame(id: &str, cols: u16, rows: u16, remote: bool) -> String {
+    let mut frame = serde_json::json!({"t": "resized", "id": id, "cols": cols, "rows": rows});
+    if remote {
+        frame["remote"] = serde_json::Value::Bool(true);
+    }
+    frame.to_string()
 }
 
 /// `size_released{id}`: the device that sized the session let go (or
@@ -209,6 +221,12 @@ pub fn prompt_frame(req: &str, id: &str, text: &str) -> String {
     serde_json::json!({"t": "prompt", "req": req, "id": id, "text": text}).to_string()
 }
 
+/// `quick_prompt{req,id,text}`: one quick prompt, held hub-side while the
+/// session holds unsent input.
+pub fn quick_prompt_frame(req: &str, id: &str, text: &str) -> String {
+    serde_json::json!({"t": "quick_prompt", "req": req, "id": id, "text": text}).to_string()
+}
+
 /// `resize{id,cols,rows}`: resize one session's PTY and parser.
 pub fn resize_frame(id: &str, cols: u16, rows: u16) -> String {
     serde_json::json!({"t": "resize", "id": id, "cols": cols, "rows": rows}).to_string()
@@ -286,7 +304,19 @@ pub fn shelf_list_frame(req: &str, id: Option<&str>) -> String {
 
 /// `shelf_get{req,file_id}`: ask for one file's bytes as `file` parts.
 pub fn shelf_get_frame(req: &str, file_id: &str) -> String {
-    serde_json::json!({"t": "shelf_get", "req": req, "file_id": file_id}).to_string()
+    shelf_get_from_frame(req, file_id, None)
+}
+
+/// `shelf_get{req,file_id,from_part?}`: ask for one file's bytes starting at
+/// `from_part`; `None` sends the whole file from the start.
+pub fn shelf_get_from_frame(req: &str, file_id: &str, from_part: Option<u32>) -> String {
+    match from_part {
+        Some(part) => {
+            serde_json::json!({"t": "shelf_get", "req": req, "file_id": file_id, "from_part": part})
+                .to_string()
+        }
+        None => serde_json::json!({"t": "shelf_get", "req": req, "file_id": file_id}).to_string(),
+    }
 }
 
 /// `shelf_delete{req,file_id}`: ask the host to remove one shelf file.
@@ -325,6 +355,12 @@ pub fn toast_frame(toast: &ToastNotification) -> String {
 /// `toast_dismiss{req,event_id}`: dismiss a calendar reminder toast.
 pub fn toast_dismiss_frame(req: &str, event_id: &str) -> String {
     serde_json::json!({"t": "toast_dismiss", "req": req, "event_id": event_id}).to_string()
+}
+
+/// `push_prefs{req,kinds}`: the answer to `push_prefs` and `push_prefs_set`,
+/// the device's switch per push kind, keyed by kind (`true` = on).
+pub fn push_prefs_frame(req: &str, kinds: &std::collections::BTreeMap<String, bool>) -> String {
+    serde_json::json!({"t": "push_prefs", "req": req, "kinds": kinds}).to_string()
 }
 
 /// `push_key{req,key}`: the answer to `push_key`, carrying the host's

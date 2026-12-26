@@ -48,7 +48,7 @@ impl Database {
     pub fn rag_events_for_file(&self, file_path: &str) -> Result<Vec<RagFileEvent>> {
         let conn = self
             .conn
-            .lock()
+            .lock_read()
             .map_err(|e| anyhow::anyhow!("Lock poisoned: {}", e))?;
         let mut stmt = conn.prepare(
             "SELECT id, file_path, event_type, detail, occurred_at
@@ -65,7 +65,7 @@ impl Database {
     pub fn list_rag_events(&self, limit: usize) -> Result<Vec<RagFileEvent>> {
         let conn = self
             .conn
-            .lock()
+            .lock_read()
             .map_err(|e| anyhow::anyhow!("Lock poisoned: {}", e))?;
         let mut stmt = conn.prepare(
             "SELECT id, file_path, event_type, detail, occurred_at
@@ -82,7 +82,7 @@ impl Database {
     pub fn rag_last_error_per_file(&self) -> Result<Vec<RagFileEvent>> {
         let conn = self
             .conn
-            .lock()
+            .lock_read()
             .map_err(|e| anyhow::anyhow!("Lock poisoned: {}", e))?;
         let mut stmt = conn.prepare(
             "SELECT id, file_path, event_type, detail, occurred_at
@@ -108,7 +108,7 @@ impl Database {
     pub fn indexed_files_timestamps(&self) -> Result<std::collections::HashMap<String, i64>> {
         let conn = self
             .conn
-            .lock()
+            .lock_read()
             .map_err(|e| anyhow::anyhow!("Lock poisoned: {}", e))?;
         // Keep the last successful index timestamp per file unless a later delete
         // exists. This avoids full startup re-index graphs after transient errors.
@@ -139,7 +139,7 @@ impl Database {
     pub fn rag_error_count(&self, file_path: &str) -> Result<i64> {
         let conn = self
             .conn
-            .lock()
+            .lock_read()
             .map_err(|e| anyhow::anyhow!("Lock poisoned: {}", e))?;
         let count: i64 = conn.query_row(
             "SELECT COUNT(*) FROM rag_file_events WHERE file_path = ?1 AND event_type = 'error'",
@@ -156,7 +156,7 @@ impl Database {
     pub fn permanently_failed_rag_files(&self) -> Result<std::collections::HashSet<String>> {
         let conn = self
             .conn
-            .lock()
+            .lock_read()
             .map_err(|e| anyhow::anyhow!("Lock poisoned: {}", e))?;
         let mut stmt = conn.prepare(
             "SELECT file_path
@@ -187,7 +187,7 @@ impl Database {
     pub fn rag_per_file_status(&self) -> Result<Vec<RagPerFileStatus>> {
         let conn = self
             .conn
-            .lock()
+            .lock_read()
             .map_err(|e| anyhow::anyhow!("Lock poisoned: {}", e))?;
         let mut stmt = conn.prepare(
             "SELECT

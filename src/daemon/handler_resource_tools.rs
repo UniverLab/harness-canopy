@@ -386,6 +386,7 @@ resource_action_object!(
         ("create", CrewCreateParams),
         ("update", CrewUpdateParams),
         ("delete", CrewDeleteParams),
+        ("resolve", CrewResolveParams),
         ("model_set", CrewModelSetParams),
         ("model_delete", CrewModelDeleteParams),
         ("assignments", GraphCrewParams),
@@ -685,6 +686,7 @@ impl TaskTriggerHandler {
         `create` (required: name; optional: description, members, from_ensemble, includes) — create a crew from an ordered member list, by seeding from an ensemble, or by including other crews; pass exactly one of members, from_ensemble or includes alone, or members plus includes. \
         `update` (required: name; optional: members, description, rename, includes) — replace the member list, the include list, the description, and/or rename. \
         `delete` (required: name; optional: none) — delete a crew; refused while anything still binds it or another crew includes it. \
+        `resolve` (required: consumer; optional: none) — show what one consumer (`spec_review` or `gardener`) effectively runs: its crew's base plus the consumer's override, every value labelled `base`, `override` or `default`. \
         `model_set` (required: name, platform; optional: model) — create or replace a named model entry; rewrites every tracking member and bumps each touched crew once. \
         `model_list` (required: none; optional: none) — list every entry with the crews referencing it. \
         `model_delete` (required: name; optional: none) — delete an entry; refused while any crew references it. \
@@ -704,6 +706,7 @@ impl TaskTriggerHandler {
             "create" => self.crew_create_impl(action_params(&params, spec)?).await,
             "update" => self.crew_update_impl(action_params(&params, spec)?).await,
             "delete" => self.crew_delete_impl(action_params(&params, spec)?).await,
+            "resolve" => self.crew_resolve_impl(action_params(&params, spec)?).await,
             "model_set" => {
                 self.crew_model_set_impl(action_params(&params, spec)?)
                     .await

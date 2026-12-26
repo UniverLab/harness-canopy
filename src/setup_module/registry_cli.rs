@@ -179,15 +179,15 @@ fn confirms(input: &str) -> bool {
 
 /// What one `apply` run did: lines for skipped entries plus the count of
 /// fields actually written.
-struct ApplyOutcome {
-    skipped: Vec<String>,
-    applied: usize,
+pub(crate) struct ApplyOutcome {
+    pub(crate) skipped: Vec<String>,
+    pub(crate) applied: usize,
 }
 
 /// Write the selected changes into the `config.toml` CLI entries and the
 /// baseline sidecar, and drop them from the staged file. A change whose CLI
 /// is no longer in `config.toml` is skipped and dropped.
-fn apply_pending(
+pub(crate) fn apply_pending(
     home: &std::path::Path,
     selected: &[super::registry_pending::PendingChange],
 ) -> anyhow::Result<ApplyOutcome> {
@@ -703,5 +703,43 @@ mod tests {
             updated.platforms[0].login_check_command.as_deref(),
             Some("new check")
         );
+    }
+
+    /// Applying one harness's login command (the sign-in step's approval) must
+    /// leave every other staged change of that harness, and any other harness,
+    /// waiting for its own approval.
+    #[test]
+    fn filtered_apply_leaves_other_staged_changes_waiting() {
+        let home = staged_home();
+        let canopy_dir = home.path().join(".canopy");
+        let login = crate::setup_module::registry_pending::PendingChange {
+            cli: "testcli".to_string(),
+            field: "login_command".to_string(),
+            old: serde_json::json!(null),
+            new: serde_json::json!("new login"),
+            fetched_at: "t".to_string(),
+        };
+        let other = crate::setup_module::registry_pending::PendingChange {
+            cli: "othercli".to_string(),
+            field: "headless_mode".to_string(),
+            old: serde_json::json!("--a"),
+            new: serde_json::json!("--b"),
+            fetched_at: "t".to_string(),
+        };
+        crate::setup_module::registry_pending::save_pending(
+            &canopy_dir,
+            &[staged("--new"), login.clone(), other.clone()],
+        )
+        .unwrap();
+
+        apply_pending(home.path(), std::slice::from_ref(&login)).unwrap();
+
+        let remaining = crate::setup_module::registry_pending::load_pending(&canopy_dir);
+        assert_eq!(remaining.len(), 2, "{remaining:?}");
+        assert!(remaining
+            .iter()
+            .any(|c| c.field == "headless_mode" && c.cli == "testcli"));
+        assert!(remaining.contains(&other));
+        assert!(!remaining.iter().any(|c| c.field == "login_command"));
     }
 }

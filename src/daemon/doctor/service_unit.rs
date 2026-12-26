@@ -293,7 +293,7 @@ pub(crate) fn diagnose_binary_identity(
     crate::domain::cli_strategy::ensure_binary_identity_blocking(resolved, &identity).err()
 }
 
-/// Best-effort `<binary> --version` output, trimmed. `None` on any failure —
+/// Best-effort `<binary> --version` output: its first line, trimmed. `None` on any failure —
 /// doctor reports a skew warning either way, just without a version string
 /// to show alongside a path that couldn't be run.
 pub(super) fn binary_version(path: &Path) -> Option<String> {
@@ -304,8 +304,13 @@ pub(super) fn binary_version(path: &Path) -> Option<String> {
     if !output.status.success() {
         return None;
     }
-    let text = String::from_utf8_lossy(&output.stdout).trim().to_string();
-    (!text.is_empty()).then_some(text)
+    // FR3: one row per harness, so only the first non-empty line of the
+    // version output is shown (a multi-line banner never breaks the row).
+    String::from_utf8_lossy(&output.stdout)
+        .lines()
+        .map(str::trim)
+        .find(|line| !line.is_empty())
+        .map(str::to_string)
 }
 
 /// Report a lingering legacy/new split for the data-layout migrations in
@@ -617,7 +622,7 @@ pub(super) fn report_service_unit(
 /// database yet, when it cannot be opened, or when nothing is orphaned.
 /// Never auto-repairs (C1): the issue pushed names the manual verbs.
 pub(super) fn report_orphan_joins(canopy_dir: &Path, issues: &mut Vec<String>) {
-    let db_path = database_path(canopy_dir);
+    let db_path = crate::domain::db_paths::live_database_path(canopy_dir);
     if !db_path.exists() {
         return;
     }

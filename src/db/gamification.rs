@@ -11,14 +11,14 @@ pub const GARDENER_PROJECTS_KEY: &str = "gamification:gardener_projects";
 
 impl Database {
     pub fn count_intelligence_nodes(&self) -> Result<i64> {
-        let conn = self.conn.lock().map_err(|e| anyhow::anyhow!("{e}"))?;
+        let conn = self.conn.lock_read().map_err(|e| anyhow::anyhow!("{e}"))?;
         let count: i64 =
             conn.query_row("SELECT COUNT(*) FROM intelligence_nodes", [], |r| r.get(0))?;
         Ok(count)
     }
 
     pub fn count_cross_project_intelligence_links(&self) -> Result<i64> {
-        let conn = self.conn.lock().map_err(|e| anyhow::anyhow!("{e}"))?;
+        let conn = self.conn.lock_read().map_err(|e| anyhow::anyhow!("{e}"))?;
         let count: i64 = conn.query_row(
             "SELECT COUNT(*)
              FROM intelligence_edges e
@@ -34,13 +34,13 @@ impl Database {
     }
 
     pub fn count_graph_node_runs(&self) -> Result<i64> {
-        let conn = self.conn.lock().map_err(|e| anyhow::anyhow!("{e}"))?;
+        let conn = self.conn.lock_read().map_err(|e| anyhow::anyhow!("{e}"))?;
         let count: i64 = conn.query_row("SELECT COUNT(*) FROM graph_runs", [], |r| r.get(0))?;
         Ok(count)
     }
 
     pub fn count_completed_graphs(&self) -> Result<i64> {
-        let conn = self.conn.lock().map_err(|e| anyhow::anyhow!("{e}"))?;
+        let conn = self.conn.lock_read().map_err(|e| anyhow::anyhow!("{e}"))?;
         let count: i64 = conn.query_row(
             "SELECT COUNT(*) FROM graphs WHERE status = 'completed'",
             [],
@@ -50,7 +50,7 @@ impl Database {
     }
 
     pub fn max_graph_nodes_in_any_graph(&self) -> Result<usize> {
-        let conn = self.conn.lock().map_err(|e| anyhow::anyhow!("{e}"))?;
+        let conn = self.conn.lock_read().map_err(|e| anyhow::anyhow!("{e}"))?;
         let max: i64 = conn.query_row(
             "SELECT COALESCE(MAX(node_count), 0) FROM (
                 SELECT ws.graph_id, COUNT(wn.id) AS node_count
@@ -68,7 +68,7 @@ impl Database {
     /// `parallel` ensemble. The `parallelizable` spec flag alone does not
     /// count — the engine never acts on it.
     pub fn has_parallel_graph_run(&self) -> Result<bool> {
-        let conn = self.conn.lock().map_err(|e| anyhow::anyhow!("{e}"))?;
+        let conn = self.conn.lock_read().map_err(|e| anyhow::anyhow!("{e}"))?;
         let count: i64 = conn.query_row(
             "SELECT COUNT(*)
              FROM graph_runs wr

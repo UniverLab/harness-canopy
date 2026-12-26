@@ -8,7 +8,7 @@ use std::path::Path;
 use serde::{Serialize, Serializer};
 use toml_edit::{DocumentMut, Item, Value};
 
-use super::{Apply, Source, REGISTRY};
+use super::{Apply, Source};
 use crate::domain::canopy_config::{CanopyConfig, TemperatureUnit};
 
 /// The status of one setting.
@@ -97,7 +97,7 @@ pub fn list_with_env(
     let doc: Option<DocumentMut> = text.parse().ok();
 
     let mut rows: Vec<Row> = Vec::new();
-    for def in REGISTRY {
+    for def in super::all_settings() {
         if let Some(filter) = group {
             if def.group.label() != filter {
                 continue;
@@ -209,7 +209,7 @@ pub fn effective_after_hand_edit(
     };
 
     let mut problems = Vec::new();
-    for def in REGISTRY {
+    for def in super::all_settings() {
         let Some(raw) = super::writer::read_dotted(&doc, def.key) else {
             continue;
         };
@@ -247,8 +247,7 @@ pub fn effective_after_hand_edit(
 
 /// Registry keys whose effective value differs between two configs.
 pub fn diff_keys(before: &CanopyConfig, after: &CanopyConfig) -> Vec<String> {
-    REGISTRY
-        .iter()
+    super::all_settings()
         .filter(|def| {
             config_value(before, def.key).to_string() != config_value(after, def.key).to_string()
         })
@@ -256,17 +255,28 @@ pub fn diff_keys(before: &CanopyConfig, after: &CanopyConfig) -> Vec<String> {
         .collect()
 }
 
+/// The value of a key that belongs to one config section, or `None`.
+fn section_value(config: &CanopyConfig, key: &str) -> Option<Value> {
+    if key.starts_with("gardener.") {
+        return Some(gardener_value(&config.gardener, key));
+    }
+    if key.starts_with("maintenance.") {
+        return Some(maintenance_value(&config.maintenance, key));
+    }
+    if key.starts_with("internal_model.") {
+        return Some(internal_model_value(&config.internal_model, key));
+    }
+    spec_review_override_value(&config.spec_review.crew_override, key)
+}
+
 /// The typed field behind a registry key.
 pub fn config_value(config: &CanopyConfig, key: &str) -> Value {
+    if let Some(value) = section_value(config, key) {
+        return value;
+    }
     match key {
         "mcp_filesystem_root" => Value::from(config.mcp_filesystem_root.clone()),
-        "temperature_unit" => Value::from(
-            match config.temperature_unit {
-                TemperatureUnit::Celsius => "celsius",
-                TemperatureUnit::Fahrenheit => "fahrenheit",
-            }
-            .to_string(),
-        ),
+        "temperature_unit" => temperature_unit_value(&config.temperature_unit),
         "embeddings_model" => Value::from(config.embeddings_model.clone()),
         // Through its own shortest round-trip form: `as f64` would widen the
         // f32 bits (0.42 → 0.41999998688697815), and the wizard writes this
@@ -279,6 +289,7 @@ pub fn config_value(config: &CanopyConfig, key: &str) -> Value {
                 .unwrap_or(config.similarity_threshold as f64),
         ),
         "rag_personal_dirs" => rag_dirs_value(&config.rag_personal_dirs),
+        "project.scan_roots" => rag_dirs_value(&config.project.scan_roots),
         "rag_personal_root" => Value::from(config.rag_personal_root.clone()),
         "embeddings_idle_unload_secs" => Value::from(config.embeddings_idle_unload_secs as i64),
         "ensemble_concurrency_cap" => Value::from(config.ensemble_concurrency_cap as i64),
@@ -344,12 +355,7 @@ pub fn config_value(config: &CanopyConfig, key: &str) -> Value {
         | "tui.scroll_step"
         | "tui.page_step"
         | "tui.animations" => tui_value(&config.tui, key),
-        "remote.enabled"
-        | "remote.relay_url"
-        | "remote.github_client_id"
-        | "remote.host_label"
-        | "remote.shelf_max_file_mb"
-        | "remote.stun_fallback" => remote_value(&config.remote, key),
+        key if key.starts_with("remote.") => remote_value(&config.remote, key),
         "daemon.cpu_quota_percent" => Value::from(config.daemon.cpu_quota_percent as i64),
         "calendar.feeds" => {
             Value::from(toml::to_string(&config.calendar.feeds).unwrap_or_else(|_| String::new()))
@@ -367,6 +373,9 @@ fn remote_value(remote: &crate::domain::canopy_config::RemoteConfig, key: &str) 
         "remote.host_label" => Value::from(remote.host_label.clone()),
         "remote.shelf_max_file_mb" => Value::from(remote.shelf_max_file_mb as i64),
         "remote.stun_fallback" => Value::from(remote.stun_fallback.clone()),
+        "remote.mcp_autoconnect" => Value::from(remote.mcp_autoconnect),
+        "remote.transcribe_command" => rag_dirs_value(&remote.transcribe_command),
+        "remote.mcp_oauth" => rag_dirs_value(&remote.mcp_oauth),
         _ => Value::from(String::new()),
     }
 }
@@ -407,13 +416,103 @@ fn tui_value(tui: &crate::domain::canopy_config::TuiConfig, key: &str) -> Value 
     }
 }
 
-/// Rendered `rag_personal_dirs` for `config list`.
+/// Rendered string list (`rag_personal_dirs`, `project.scan_roots`, the `[remote]` lists) for `config list`.
 fn rag_dirs_value(dirs: &[String]) -> Value {
     let mut array = toml_edit::Array::new();
     for dir in dirs {
         array.push(dir.clone());
     }
     Value::Array(array)
+}
+
+/// Rendered `[internal_model]` value for `config list`, by registry key.
+/// An unset default timeout shows the registry default.
+fn internal_model_value(
+    config: &crate::domain::canopy_config::InternalModelConfig,
+    key: &str,
+) -> Value {
+    match key {
+        "internal_model.default.harness" => Value::from(config.default.harness.clone()),
+        "internal_model.default.model" => Value::from(config.default.model.clone()),
+        "internal_model.default.crew" => Value::from(config.default.crew.clone()),
+        "internal_model.default.timeout_secs" => Value::from(
+            config
+                .default
+                .timeout_secs
+                .unwrap_or(crate::domain::canopy_config::DEFAULT_TIMEOUT_SECS) as i64,
+        ),
+        _ => Value::from(String::new()),
+    }
+}
+
+/// Rendered `[gardener]` value for `config list`, by registry key.
+/// The TUI temperature unit as its config string.
+fn temperature_unit_value(unit: &TemperatureUnit) -> Value {
+    Value::from(
+        match unit {
+            TemperatureUnit::Celsius => "celsius",
+            TemperatureUnit::Fahrenheit => "fahrenheit",
+        }
+        .to_string(),
+    )
+}
+
+/// The `spec_review.crew_override.*` leaves behind the registry's dotted
+/// keys. `None` for any other key.
+fn spec_review_override_value(ov: &crate::domain::crews::CrewOverride, key: &str) -> Option<Value> {
+    match key {
+        "spec_review.crew_override.model" => Some(Value::from(ov.model.clone())),
+        "spec_review.crew_override.timeout_minutes" => {
+            Some(Value::from(ov.timeout_minutes.unwrap_or(0)))
+        }
+        "spec_review.crew_override.infra_retry_limit" => {
+            Some(Value::from(ov.infra_retry_limit.unwrap_or(0)))
+        }
+        "spec_review.crew_override.infra_crash_max_seconds" => {
+            Some(Value::from(ov.infra_crash_max_seconds.unwrap_or(0)))
+        }
+        "spec_review.crew_override.infra_backoff_seconds" => {
+            Some(Value::from(ov.infra_backoff_seconds.unwrap_or(0)))
+        }
+        _ => None,
+    }
+}
+
+fn maintenance_value(
+    maintenance: &crate::domain::canopy_config::MaintenanceConfig,
+    key: &str,
+) -> Value {
+    match key {
+        "maintenance.enabled" => Value::from(maintenance.enabled),
+        "maintenance.volume_threshold" => Value::from(i64::from(maintenance.volume_threshold)),
+        _ => Value::from(String::new()),
+    }
+}
+
+fn gardener_value(gardener: &crate::domain::canopy_config::GardenerConfig, key: &str) -> Value {
+    match key {
+        "gardener.enabled" => Value::from(gardener.enabled),
+        "gardener.threshold" => Value::from(gardener.threshold as i64),
+        "gardener.interval_days" => Value::from(gardener.interval_days as i64),
+        "gardener.crew" => Value::from(gardener.crew.clone()),
+        "gardener.platform" => Value::from(gardener.platform.clone()),
+        "gardener.model" => Value::from(gardener.model.clone()),
+        "gardener.timeout_seconds" => Value::from(gardener.timeout_seconds as i64),
+        "gardener.crew_override.model" => Value::from(gardener.crew_override.model.clone()),
+        "gardener.crew_override.timeout_minutes" => {
+            Value::from(gardener.crew_override.timeout_minutes.unwrap_or(0))
+        }
+        "gardener.crew_override.infra_retry_limit" => {
+            Value::from(gardener.crew_override.infra_retry_limit.unwrap_or(0))
+        }
+        "gardener.crew_override.infra_crash_max_seconds" => {
+            Value::from(gardener.crew_override.infra_crash_max_seconds.unwrap_or(0))
+        }
+        "gardener.crew_override.infra_backoff_seconds" => {
+            Value::from(gardener.crew_override.infra_backoff_seconds.unwrap_or(0))
+        }
+        _ => Value::from(String::new()),
+    }
 }
 
 /// Rendered `[scheduler]` value for `config list`, by registry key.
@@ -441,7 +540,9 @@ fn unknown_leaves(doc: Option<&DocumentMut>) -> Vec<(String, String)> {
     };
     let mut found = Vec::new();
     for (key, item) in doc.as_table().iter() {
-        if key == "clis" || key == "configured_at" {
+        // FR8: `projects_root` was written by earlier versions; it is retired
+        // and must not read as an unknown key.
+        if key == "clis" || key == "configured_at" || key == "projects_root" {
             continue;
         }
         walk_leaves(item, key, &mut found);
@@ -517,20 +618,33 @@ mod tests {
     #[test]
     fn hand_edit_unknown_key_reported_and_kept() {
         let dir = TempDir::new().unwrap();
-        let original = "projects_root = \"/x\"\ntheme = \"classic\"\n";
+        let original = "theme = \"classic\"\nmade_up_key = 1\n";
         std::fs::write(dir.path().join("config.toml"), original).unwrap();
 
         let rows = list(dir.path(), None);
         let row = rows
             .iter()
-            .find(|row| row.key == "projects_root")
-            .expect("projects_root is reported");
+            .find(|row| row.key == "made_up_key")
+            .expect("made_up_key is reported");
         assert_eq!(row.status, Status::Unknown);
 
         let value: Value = "\"modern\"".parse().unwrap();
         writer::write_keys(dir.path(), &[("theme", Some(value))]).unwrap();
         let after = std::fs::read_to_string(dir.path().join("config.toml")).unwrap();
-        assert!(after.contains("projects_root = \"/x\""));
+        assert!(after.contains("made_up_key = 1"));
+    }
+
+    #[test]
+    fn retired_projects_root_key_is_not_an_unknown_key() {
+        let dir = TempDir::new().unwrap();
+        let original = "projects_root = \"/x\"\ntheme = \"classic\"\n";
+        std::fs::write(dir.path().join("config.toml"), original).unwrap();
+
+        let rows = list(dir.path(), None);
+        assert!(
+            rows.iter().all(|row| row.key != "projects_root"),
+            "retired key must not be reported as unknown"
+        );
     }
 
     /// The spec review timeout is a `spec_review.*` setting like the rest:

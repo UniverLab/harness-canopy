@@ -7,26 +7,31 @@
 //! row text, sorting and filtering live in `harness_list`.
 
 use crate::setup_module::harness_list::{
-    check_responding, collect_harnesses, filter_harnesses, format_free_tier_label,
-    resolve_harness_binary, sort_free_first, HarnessEntry, HarnessInstallStatus,
+    check_responding, collect_harnesses, filter_harnesses, resolve_harness_binary, sort_free_first,
+    HarnessEntry, HarnessInstallStatus,
 };
 use crate::setup_module::install::{
     format_confirmation_lines, format_no_command_label, post_install_path_notice, prompt_yes_no,
     resolve_approved_platform, run_vendor_install, select_install_command, InstallAvail,
 };
 use crate::setup_module::login::{
-    check_all_parallel, format_login_label, resolve_login_platform, run_check, run_login_pty,
-    LoginRun, LoginStatus, LOGIN_INSTRUCTION,
+    check_all_parallel, resolve_login_platform, run_check, run_login_pty, LoginRun, LoginStatus,
+    LOGIN_INSTRUCTION,
 };
 use crate::setup_module::models::Platform;
 use anyhow::Result;
+use picker_row::format_picker_row;
 use std::collections::{HashMap, HashSet};
 use std::io::Write;
 use std::path::Path;
 
+mod picker_row;
+
 /// Rows shown at once; the frame always prints this many row lines so the
 /// redraw cursor math stays fixed while filtering.
 pub(in crate::setup_module::wizard) const VISIBLE_ROWS: usize = 12;
+/// Detail-panel lines moved by one PgUp or PgDn.
+const DETAIL_PAGE: u16 = 5;
 /// Header lines (title, help, filter) plus the footer line.
 const CHROME_ROWS: usize = 4;
 
@@ -41,6 +46,8 @@ pub(in crate::setup_module::wizard) struct PickerState {
     pub(in crate::setup_module::wizard) filter: String,
     pub(in crate::setup_module::wizard) filtering: bool,
     pub(in crate::setup_module::wizard) scroll: usize,
+    /// Lines the detail panel is scrolled down by (PgUp/PgDn).
+    pub(in crate::setup_module::wizard) detail_scroll: u16,
     pub(in crate::setup_module::wizard) install_notes: HashMap<String, String>,
     last_failure_tail: Vec<String>,
     pub(in crate::setup_module::wizard) login_status: HashMap<String, LoginStatus>,
@@ -98,6 +105,8 @@ impl PickerState {
             .map(|e| e.platform.name.clone())
             .collect();
         let registry_names: Vec<String> = entries.iter().map(|e| e.platform.name.clone()).collect();
+        let mut entries = entries;
+        installed_first(&mut entries);
         Self {
             entries,
             registry_names,
@@ -107,6 +116,7 @@ impl PickerState {
             filter: String::new(),
             filtering: false,
             scroll: 0,
+            detail_scroll: 0,
             install_notes: HashMap::new(),
             last_failure_tail: Vec::new(),
             login_status: HashMap::new(),
@@ -124,6 +134,7 @@ impl PickerState {
 
     pub(in crate::setup_module::wizard) fn move_up(&mut self) {
         self.cursor = self.cursor.saturating_sub(1);
+        self.detail_scroll = 0;
     }
 
     pub(in crate::setup_module::wizard) fn move_down(&mut self) {
@@ -131,6 +142,7 @@ impl PickerState {
         if !rows.is_empty() {
             self.cursor = (self.cursor + 1).min(rows.len() - 1);
         }
+        self.detail_scroll = 0;
         self.clamp_cursor(&rows);
     }
 
@@ -194,6 +206,12 @@ impl PickerState {
         match code {
             KeyCode::Up => self.move_up(),
             KeyCode::Down => self.move_down(),
+            KeyCode::PageDown => {
+                self.detail_scroll = self.detail_scroll.saturating_add(DETAIL_PAGE);
+            }
+            KeyCode::PageUp => {
+                self.detail_scroll = self.detail_scroll.saturating_sub(DETAIL_PAGE);
+            }
             KeyCode::Space => self.toggle_cursor(),
             KeyCode::Char('f') => self.toggle_free_first(),
             KeyCode::Char('/') => self.filtering = true,
@@ -228,6 +246,7 @@ impl PickerState {
                     .unwrap_or(usize::MAX)
             });
         }
+        installed_first(&mut self.entries);
     }
 
     /// Clamp the cursor into the visible rows and keep it on screen.
@@ -244,6 +263,13 @@ impl PickerState {
             self.scroll = self.cursor - VISIBLE_ROWS + 1;
         }
     }
+}
+
+/// Move installed harnesses ahead of the rest, keeping the current order
+/// within each group. The cursor, Space and the install keys all index this
+/// order, so the table and the keys always agree.
+fn installed_first(entries: &mut [HarnessEntry]) {
+    entries.sort_by_key(|e| e.status == HarnessInstallStatus::NotInstalled);
 }
 
 /// Spawn background login checks for installed harnesses.
@@ -698,57 +724,6 @@ fn render_rows(state: &PickerState, rows: &[usize]) {
             None => print!("\r\x1b[2K\r\n"),
         }
     }
-}
-
-/// Format one harness row: checkbox, name, status, free-tier label, login state.
-pub(in crate::setup_module::wizard) fn format_picker_row(
-    state: &PickerState,
-    entry_pos: usize,
-    home: Option<&Path>,
-) -> String {
-    let entry = &state.entries[entry_pos];
-    let checkbox = if state.selected.contains(&entry.platform.name) {
-        "[x]"
-    } else {
-        "[ ]"
-    };
-    let status = match entry.status {
-        HarnessInstallStatus::Installed => "installed",
-        HarnessInstallStatus::InstalledNotResponding => "installed (not responding)",
-        HarnessInstallStatus::NotInstalled => "not installed",
-    };
-    let mut text = format!(
-        "{checkbox} {} | {status} | {}",
-        entry.platform.name,
-        format_free_tier_label(&entry.platform)
-    );
-    if entry.status == HarnessInstallStatus::NotInstalled {
-        if let Some(hint) = format_row_install_hint(entry, home) {
-            text.push_str(&format!(" | {hint}"));
-        }
-        text.push_str(&format!(" | {}", format_login_label(&entry.platform, None)));
-        if let Some(url) = entry.platform.docs_url.as_deref() {
-            text.push_str(&format!(" | docs: {url}"));
-        }
-    } else {
-        let login_status = state.login_status.get(&entry.platform.name).copied();
-        text.push_str(&format!(
-            " | {}",
-            format_login_label(&entry.platform, login_status)
-        ));
-        if entry.platform.login_command.is_some() {
-            let hint = if matches!(login_status, Some(LoginStatus::NotAuthenticated)) {
-                "r retry"
-            } else {
-                "l login"
-            };
-            text.push_str(&format!(" | {hint}"));
-        }
-    }
-    if let Some(note) = state.install_notes.get(&entry.platform.name) {
-        text.push_str(&format!(" | {note}"));
-    }
-    text
 }
 
 /// One harness row: checkbox, name, status, free-tier label, login state.
