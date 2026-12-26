@@ -24,6 +24,7 @@ use crate::sessions::compose_guard::Delivery;
 use crate::sessions::hub::{HARNESS_NOT_READY_REASON, STARTUP_QUESTION_REASON};
 use crate::sessions::{SessionHub, SessionKind, SessionStatus};
 
+mod first_prompts;
 mod notify;
 mod pre_escape;
 
@@ -31,6 +32,8 @@ pub(crate) use notify::{hook_graph_name, notify_hook_delivery, trigger_agent_nam
 mod raw_sends;
 mod terminal;
 
+#[cfg(test)]
+pub(crate) use pre_escape::deliver_due_at;
 use pre_escape::PassEscape;
 pub use pre_escape::{deliver_due_scheduled_prompts_with_options, DeliveryOptions};
 
