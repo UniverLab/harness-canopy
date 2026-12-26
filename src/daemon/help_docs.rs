@@ -168,10 +168,20 @@ fn slug(heading: &str) -> String {
         .collect()
 }
 
-/// Term hits in one section: the number of terms found in its heading or body.
+/// Term hits in one section. Each term counts once: 2 when it is in the
+/// heading, 1 when it is only in the body, so a section about the asked task
+/// outranks a reference table that merely mentions the same words.
 fn hits(section: &Section, terms: &[String]) -> usize {
-    let text = format!("{} {}", section.heading, section.body).to_lowercase();
-    terms.iter().filter(|t| text.contains(t.as_str())).count()
+    let heading = section.heading.to_lowercase();
+    let body = section.body.to_lowercase();
+    terms
+        .iter()
+        .map(|t| {
+            let in_heading = if heading.contains(t.as_str()) { 2 } else { 0 };
+            let in_body = usize::from(body.contains(t.as_str()));
+            in_heading + in_body
+        })
+        .sum()
 }
 
 /// The sections that best match the terms, most hits first (ties keep page

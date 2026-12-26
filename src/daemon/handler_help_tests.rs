@@ -144,6 +144,48 @@ async fn a_spanish_docs_question_always_carries_non_empty_sources() {
 }
 
 #[tokio::test]
+async fn how_to_open_a_session_with_a_first_prompt_finds_its_section_first() {
+    let (_dir, db) = test_db();
+    let (runner, _calls) = fake_runner(Ok("unused"), 0);
+    let out = answer_help(
+        &db,
+        &cfg_without_help(),
+        &runner,
+        &help(
+            "How do I open a session from an agent and give it a first prompt?",
+            None,
+        ),
+    )
+    .await
+    .unwrap();
+    assert_eq!(
+        out["sources"][0],
+        "docs/mcp-tools.md#open-a-session-from-an-agent-with-a-first-prompt"
+    );
+}
+
+#[tokio::test]
+async fn how_to_turn_each_phone_notification_on_or_off_finds_its_section_first() {
+    let (_dir, db) = test_db();
+    let (runner, _calls) = fake_runner(Ok("unused"), 0);
+    let out = answer_help(
+        &db,
+        &cfg_without_help(),
+        &runner,
+        &help(
+            "How do I turn each kind of phone notification on or off?",
+            None,
+        ),
+    )
+    .await
+    .unwrap();
+    assert_eq!(
+        out["sources"][0],
+        "docs/network-and-privacy.md#turn-each-kind-of-phone-notification-on-or-off"
+    );
+}
+
+#[tokio::test]
 async fn a_working_model_synthesizes_the_docs_answer() {
     let (_dir, db) = test_db();
     let (runner, calls) = fake_runner(Ok("Configura el modelo con help."), 0);

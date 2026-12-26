@@ -44,6 +44,17 @@ fn most_term_hits_come_first_and_the_limit_holds() {
 }
 
 #[test]
+fn heading_match_outranks_the_same_number_of_body_matches() {
+    let sections = vec![
+        section("docs/a.md#body", "Other", "alpha"),
+        section("docs/a.md#head", "Alpha topic", "nothing"),
+    ];
+    let picked = select_excerpts(&["alpha".to_string()], &sections);
+    assert_eq!(picked[0].source, "docs/a.md#head", "{picked:?}");
+    assert_eq!(picked[1].source, "docs/a.md#body");
+}
+
+#[test]
 fn no_hit_falls_back_to_the_first_section_of_the_index() {
     let sections = vec![
         section("docs/other.md#a", "A", "alpha"),

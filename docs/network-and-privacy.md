@@ -58,6 +58,12 @@ The host keeps each graph, file and agent message notification in its database f
 
 The payload is encrypted for the device (RFC 8291 `aes128gcm`) and the host authenticates with a per-host VAPID key pair (RFC 8292) kept under `~/.canopy/remote/vapid_key`, separate from the host identity key. The UniverLab relay takes no part and stores nothing. The push service of the browser's maker learns when a notification was sent, but cannot read it: only the subscribed device holds the decryption key.
 
+## Turn each kind of phone notification on or off
+
+Each paired device has one switch per notification kind: graph completed, graph failed, graph blocked, graph approval and file received. The switches are in the Remote's notification settings on that device, so turning a kind off on one phone does not change the others.
+
+A kind that is off sends nothing to that device. The notification itself is still kept and listed in the notification centre, so it can be read there later.
+
 ## Remote MCP
 
 Remote MCP lets an AI client call this host's MCP tools through `remote.univerlab.org`. It is not the browser path. Browser sessions over WebRTC are end-to-end encrypted, so the relay cannot read them. Remote MCP payloads are **not** end-to-end encrypted: the relay Worker at `remote.univerlab.org` reads every request and response in clear, and so does the cloud AI provider the client sends them to. Treat anything an MCP call reads or writes as visible to both.

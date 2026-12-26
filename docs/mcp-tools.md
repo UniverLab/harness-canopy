@@ -312,6 +312,22 @@ ensembles — a crew.
 | `session_set_conversation` | Deprecated alias of `session` with `action: set_conversation`; answers the same as that action and adds a deprecation notice. Hidden from `tools/list`. |
 | `session_screen` | Deprecated alias of `session` with `action: screen`; answers the same as that action and adds a deprecation notice. Hidden from `tools/list`. |
 
+## Open a session from an agent with a first prompt
+
+An agent opens a new interactive session with the `session` tool and action `open`. The session appears in the TUI like one a person opened. Its arguments are:
+
+- `cli`: the harness to run, by name.
+- `workdir`: the working folder, as an absolute path or a path starting with `~`.
+- `prompt` (optional): the first task. Canopy sends it to the session as its first prompt.
+- `name`, `model`, `yolo` and `conversation_id` (optional): the session's name, the model, the harness's yolo flag, and a harness conversation to resume instead of starting fresh.
+
+The answer carries `prompt_status`, which says when the first prompt goes out:
+
+- `delivered`: the prompt was sent at once.
+- `pending`: the prompt is held until the harness has drawn its screen with no startup question on it (such as a folder-trust prompt) and its output has been quiet for two seconds, or fifteen seconds have passed since the session started. Canopy sends it then.
+
+To message the session later, use a scheduled prompt.
+
 ## Scheduled prompts (1)
 
 | Tool | Description |
