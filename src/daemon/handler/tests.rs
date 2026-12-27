@@ -189,6 +189,9 @@ const EXPECTED_TOOL_NAMES: &[&str] = &[
 /// added, the session/shelf/handoff/advisor/enqueue names became deprecated
 /// aliases (descriptions now carry the "Deprecated alias" prefix), `sandbox`
 /// was removed, and `help` gained `project_hash` (schema changed).
+/// The `intelligence_admin` row was re-pinned when its description and action
+/// specs gained `maintenance_proposals`, `maintenance_confirm` and
+/// `maintenance_dismiss` (description + action specs changed).
 /// The `handoff_save`
 /// row was added for the model-invoked handoff tool (new tool + schema). The
 /// `sandbox` row was re-pinned when sandbox mode was removed and every action
@@ -235,7 +238,7 @@ const EXPECTED_TOOL_ROWS: &[&str] = &[
     "handoff_save|e557348a8fc3c8b16ed12b665d57a1ea6b9b6f45758e044b36a535fa8d4c939b|70540dbf07e87f7ce5640c45c1667b095863255cff1e969a04c52ba41300190e",
     "harness|059ab2d487f4740c696909f05886053ef5816f6c49458ce59f8d0362fff7e278|a2875ead8e8040dad93a198a2d145c6fc2da1797e5f1574c0ace7d46f0923c02",
     "help|16b2ec2660c889c43b994a93736e67b5a50dc85c1f1b1336c2e8b0b975378cd9|7206e70952496d01e6a8bc3ad21e57b6a32d9818fa2073a594cb15097c85674f",
-    "intelligence_admin|1aee555ee8c98073508ca397bb20492d8f07b721a0f3af96ba7a0bb5024f8e14|d103b8ee2fb509c4aaa6ebea071dd2b8aef84fb233ec86c53970c3d1c5254032",
+    "intelligence_admin|324db98ded288e894c9a8ea5019f308ced952007cd23174556c18e3ad699637c|99f27485c1341b875dff7b021e9c3d16e27e8fc144d8d4fc9ab78da7db42ed80",
     "intelligence_get_context|9c8be989ddd087ddd5afacc928a60f9f7387609356d0c8b921f64ba51829fb02|a850adb97d3e15af1d159060446eb0ee75226f7bcad37c2c993430c9c3adf7b1",
     "intelligence_search|a91c69fe51924face0f4a2a6c4777b9dde708606f68cc44c7c46d16719d3f67c|fd79c1b344098cd433d7e1e518180554a0389aa0ba8fce621308453b5eee0683",
     "intelligence_upsert|164de5427fff75a57508a5da581435374ebd7176ced490cf2e21577294d1aa01|7f55a980873729de4e6ae987d684496da34ac296de5d6d75603bf72dc039db1d",

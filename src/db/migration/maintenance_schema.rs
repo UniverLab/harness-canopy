@@ -13,7 +13,7 @@ const RUNS_TABLE_BODY: &str = "(
     id TEXT PRIMARY KEY,
     project_hash TEXT NOT NULL,
     trigger_reason TEXT NOT NULL DEFAULT '',
-    status TEXT NOT NULL CHECK (status IN ('applied', 'rejected_review', 'rejected_dry_run', 'rolled_back')),
+    status TEXT NOT NULL CHECK (status IN ('applied', 'rejected_review', 'rejected_dry_run', 'rolled_back', 'proposed', 'dismissed')),
     plan_json TEXT NOT NULL DEFAULT '[]',
     verdict TEXT NOT NULL DEFAULT '',
     review_notes TEXT NOT NULL DEFAULT '',
@@ -47,14 +47,18 @@ impl Database {
     }
 }
 
-/// True when the stored table definition already accepts `rolled_back`.
+/// True when the stored table definition already accepts `rolled_back`,
+/// `proposed` and `dismissed`.
 fn runs_table_is_current(conn: &Connection) -> Result<bool> {
     let sql: String = conn.query_row(
         "SELECT sql FROM sqlite_master WHERE type = 'table' AND name = 'intelligence_maintenance_runs'",
         [],
         |row| row.get(0),
     )?;
-    Ok(sql.contains("'rolled_back'") && sql.contains("rolled_back_at"))
+    Ok(sql.contains("'rolled_back'")
+        && sql.contains("'proposed'")
+        && sql.contains("'dismissed'")
+        && sql.contains("rolled_back_at"))
 }
 
 /// Rebuild the table with the current definition in one transaction, copying
@@ -105,7 +109,7 @@ mod tests {
         );
         assert!(
             bad.is_err(),
-            "status outside the four run states must be refused"
+            "status outside the six run states must be refused"
         );
         conn.execute(
             "INSERT INTO intelligence_maintenance_runs (id, project_hash, status, created_at)

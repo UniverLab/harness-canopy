@@ -25,6 +25,11 @@ pub const RUN_REJECTED_REVIEW: &str = "rejected_review";
 pub const RUN_REJECTED_DRY_RUN: &str = "rejected_dry_run";
 /// Run status: an applied run whose effects were undone by a rollback.
 pub const RUN_ROLLED_BACK: &str = "rolled_back";
+/// Run status: the review approved the plan; nothing is applied until an
+/// operator confirms it.
+pub const RUN_PROPOSED: &str = "proposed";
+/// Run status: a proposal an operator dismissed; nothing was applied.
+pub const RUN_DISMISSED: &str = "dismissed";
 /// Kind of the structural node that stands for a project. No maintenance
 /// operation may name one.
 pub const PROJECT_KIND: &str = "project";
@@ -102,6 +107,22 @@ pub(crate) fn dry_run_on(
     }
     for op in &plan.operations {
         check_op_on(conn, op)?;
+    }
+    Ok(())
+}
+
+/// Every node the plan names must be `active`: an archived or superseded
+/// node cannot be proposed for change or confirmed.
+fn ensure_plan_active_on(conn: &Connection, plan: &MaintenancePlan) -> Result<()> {
+    for id in referenced_ids(plan) {
+        if let Some(node) = node_on(conn, &id)? {
+            if node.lifecycle != "active" {
+                bail!(
+                    "plan references node '{id}' that is {}, not active",
+                    node.lifecycle
+                );
+            }
+        }
     }
     Ok(())
 }
@@ -277,6 +298,14 @@ fn insert_run_on(conn: &Connection, run: &MaintenanceRunRecord) -> Result<()> {
     Ok(())
 }
 
+fn join_notes<'a>(parts: impl IntoIterator<Item = &'a str>) -> String {
+    parts
+        .into_iter()
+        .filter(|part| !part.is_empty())
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
 pub(super) fn read_run(row: &rusqlite::Row<'_>) -> rusqlite::Result<MaintenanceRunRecord> {
     Ok(MaintenanceRunRecord {
         id: row.get(0)?,
@@ -300,37 +329,47 @@ impl Database {
             .conn
             .lock_read()
             .map_err(|e| anyhow!("Lock poisoned: {}", e))?;
-        dry_run_on(&conn, project_hash, plan)
+        dry_run_on(&conn, project_hash, plan)?;
+        ensure_plan_active_on(&conn, plan)
     }
 
-    /// Execute an approved plan in one transaction: re-verify, capture
-    /// pre-images, apply every operation and insert the `applied` run row
-    /// carrying the diff and pre-image. On any error the transaction rolls
-    /// back and the caller records a rejection instead.
-    pub fn maintenance_execute(
-        &self,
-        run: &MaintenanceRunRecord,
-        plan: &MaintenancePlan,
-    ) -> Result<()> {
+    /// The one apply path. Applies a `proposed` run in one transaction: claim
+    /// it (`status = 'proposed'` only), dry-run the stored plan against the
+    /// live graph, refuse a plan that names a node edited after the run was
+    /// created, then apply every operation, store the diff and pre-image and
+    /// set the run `applied`. A failed check records `rejected_dry_run` and
+    /// changes nothing; any other status is an error. Returns the project hash.
+    pub fn maintenance_execute(&self, run_id: &str, now_secs: i64) -> Result<String> {
         let mut conn = self
             .conn
             .lock()
             .map_err(|e| anyhow!("Lock poisoned: {}", e))?;
-        let tx = conn.transaction()?;
-        dry_run_on(&tx, &run.project_hash, plan)?;
-        let now = Utc::now().timestamp();
-        let (diff, pre) = apply_plan_on(&tx, &run.project_hash, plan, now)?;
-        let applied = MaintenanceRunRecord {
-            status: RUN_APPLIED.to_string(),
-            diff_json: serde_json::to_string(&diff)?,
-            pre_image_json: serde_json::to_string(&pre)?,
-            ..run.clone()
-        };
-        insert_run_on(&tx, &applied)?;
-        tx.commit()?;
+        let project_hash = execute_proposed(&mut conn, run_id, now_secs)?;
         drop(conn);
         crate::db::gardener_state::note_gardener_touch();
+        Ok(project_hash)
+    }
+
+    /// Confirm a `proposed` run: [`Self::maintenance_execute`], then refresh
+    /// the project's light snapshot. Any other status, or a failed check, is
+    /// an error, so a second confirm or a confirm racing a dismiss cannot
+    /// both succeed.
+    pub fn maintenance_confirm(&self, run_id: &str, now_secs: i64) -> Result<()> {
+        let project_hash = self.maintenance_execute(run_id, now_secs)?;
+        if let Err(e) = self.refresh_light_snapshot(&project_hash, now_secs) {
+            tracing::warn!("light snapshot refresh after maintenance confirm: {e:#}");
+        }
         Ok(())
+    }
+
+    /// Dismiss a `proposed` run: nothing is applied and the run is kept in
+    /// the log as `dismissed`. Any other status is refused.
+    pub fn maintenance_dismiss(&self, run_id: &str) -> Result<()> {
+        let conn = self
+            .conn
+            .lock()
+            .map_err(|e| anyhow!("Lock poisoned: {}", e))?;
+        claim_proposed_on(&conn, run_id, RUN_DISMISSED)
     }
 
     /// Append a run row without touching any node or edge (rejections).
@@ -396,6 +435,111 @@ impl Database {
     }
 }
 
+/// The apply transaction, inside the connection lock. Returns the project
+/// hash of the applied run. A failed check is recorded as `rejected_dry_run`
+/// after the transaction is dropped, and returned as an error.
+fn execute_proposed(conn: &mut Connection, run_id: &str, now: i64) -> Result<String> {
+    let tx = conn.transaction()?;
+    claim_proposed_on(&tx, run_id, RUN_APPLIED)?;
+    let run = read_run_on(&tx, run_id)?;
+    let plan: MaintenancePlan = serde_json::from_str(&run.plan_json)?;
+    if let Err(failure) = check_confirmable_on(&tx, &run, &plan) {
+        drop(tx);
+        let text = join_notes([run.review_notes.as_str(), &failure.to_string()]);
+        reject_proposed_on(conn, run_id, &text)?;
+        return Err(anyhow!("{text}"));
+    }
+    let (diff, pre) = apply_plan_on(&tx, &run.project_hash, &plan, now)?;
+    tx.execute(
+        "UPDATE intelligence_maintenance_runs
+            SET diff_json = ?1, pre_image_json = ?2
+          WHERE id = ?3",
+        params![
+            serde_json::to_string(&diff)?,
+            serde_json::to_string(&pre)?,
+            run_id
+        ],
+    )?;
+    tx.commit()?;
+    Ok(run.project_hash)
+}
+
+/// The dry run against the live graph, then the staleness check.
+fn check_confirmable_on(
+    conn: &Connection,
+    run: &MaintenanceRunRecord,
+    plan: &MaintenancePlan,
+) -> Result<()> {
+    dry_run_on(conn, &run.project_hash, plan)?;
+    ensure_plan_active_on(conn, plan)?;
+    ensure_unchanged_since_on(conn, plan, run.created_at)
+}
+
+/// Refuse when a node the plan names was edited after the review approved
+/// it. `content_touched_at` is in milliseconds, so the cut-off is the start of
+/// the second after the run's `created_at`: a node written in the same second
+/// as the proposal is still the reviewed content.
+fn ensure_unchanged_since_on(
+    conn: &Connection,
+    plan: &MaintenancePlan,
+    created_at: i64,
+) -> Result<()> {
+    let cutoff = (created_at + 1) * 1000;
+    for id in referenced_ids(plan) {
+        let touched: i64 = conn.query_row(
+            "SELECT content_touched_at FROM intelligence_nodes WHERE id = ?1",
+            params![id],
+            |row| row.get(0),
+        )?;
+        if touched >= cutoff {
+            bail!(
+                "plan names node '{id}', which changed after the review; the plan was not applied"
+            );
+        }
+    }
+    Ok(())
+}
+
+/// Move a `proposed` run to `to`. Any other status, or no run, is an error
+/// that names the run's current status.
+fn claim_proposed_on(conn: &Connection, run_id: &str, to: &str) -> Result<()> {
+    let changed = conn.execute(
+        "UPDATE intelligence_maintenance_runs SET status = ?1
+          WHERE id = ?2 AND status = ?3",
+        params![to, run_id, RUN_PROPOSED],
+    )?;
+    if changed == 1 {
+        return Ok(());
+    }
+    match conn.query_row(
+        "SELECT status FROM intelligence_maintenance_runs WHERE id = ?1",
+        params![run_id],
+        |row| row.get::<_, String>(0),
+    ) {
+        Ok(status) => bail!("run '{run_id}' is {status}, not proposed"),
+        Err(_) => bail!("no maintenance run '{run_id}'"),
+    }
+}
+
+/// Mark a proposed run rejected at confirmation, keeping its notes.
+fn reject_proposed_on(conn: &Connection, run_id: &str, notes: &str) -> Result<()> {
+    conn.execute(
+        "UPDATE intelligence_maintenance_runs SET status = ?1, review_notes = ?2
+          WHERE id = ?3 AND status = ?4",
+        params![RUN_REJECTED_DRY_RUN, notes, run_id, RUN_PROPOSED],
+    )?;
+    Ok(())
+}
+
+fn read_run_on(conn: &Connection, run_id: &str) -> Result<MaintenanceRunRecord> {
+    conn.query_row(
+        &format!("SELECT {RUN_COLUMNS} FROM intelligence_maintenance_runs WHERE id = ?1"),
+        params![run_id],
+        read_run,
+    )
+    .map_err(Into::into)
+}
+
 #[cfg(test)]
 impl Database {
     /// Number of edge rows, for asserting that a rejected run mutated nothing.
@@ -405,5 +549,15 @@ impl Database {
             row.get(0)
         })
         .unwrap()
+    }
+
+    /// Stamp a node's `content_touched_at`, to simulate an edit after a proposal.
+    pub(crate) fn set_content_touched_at_for_tests(&self, id: &str, millis: i64) {
+        let conn = self.conn.lock().unwrap();
+        conn.execute(
+            "UPDATE intelligence_nodes SET content_touched_at = ?1 WHERE id = ?2",
+            params![millis, id],
+        )
+        .unwrap();
     }
 }

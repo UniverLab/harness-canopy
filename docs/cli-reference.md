@@ -330,18 +330,34 @@ confirmation. Served from the local database — no daemon required.
 `canopy intelligence maintain --project <hash>` runs the maintenance pipeline for
 one project now: a planner proposes compaction, supersession, archiving and
 relation changes; an adversarial reviewer must approve the whole batch; a dry-run
-checks every referenced node and the supersede chains; then the batch is applied in
-one transaction. Every run, applied or rejected, is recorded in the run log.
+checks every referenced node and the supersede chains. An approved batch is saved as
+a **proposed** run: `maintain` changes no node until you confirm it. Every run, proposed,
+applied, dismissed or rejected, is recorded in the run log.
 Nothing is ever permanently deleted. Served from the local database; no daemon
 required. A project too large for one planner prompt is planned in batches, one run per
-batch, printed as one `maintenance run <run_id>: <status>` line each; a project with no
+batch, printed as one `maintenance run <run_id>: <status>` line each; an approved batch
+prints `proposed: <run_id>, <n> operation(s); confirm with canopy intelligence confirm <run_id>`; a project with no
 active node prints `no active nodes for project <hash>`. A node body longer than 4 000
 characters reaches the model cut and marked `…[clipped]`, and the model may not compact
 it or supersede it as the old node; the stored node is never changed.
 
+`canopy intelligence proposals --project <hash>` lists the proposed runs of a project:
+each run id, its date (UTC), and for every operation its kind, the titles of the nodes it
+names and its rationale. Nothing is applied by listing.
+
+`canopy intelligence confirm <run_id>` applies a proposed run. The stored plan is
+dry-run against the live graph in the same transaction that applies it, and the run is
+marked `applied`. It refuses, changing nothing, when the run is not `proposed` (for
+example a second confirm), and when a node the plan names is no longer active or was
+edited after the review; such a run is then recorded as `rejected_dry_run`.
+
+`canopy intelligence dismiss <run_id>` drops a proposed run without applying it; the
+run reads `dismissed` in the log. It refuses any run that is not `proposed`.
+
 `canopy intelligence maintenance-log --project <hash>` lists the runs of a project
-with their status, the number of changes, and, for a rolled-back run, the time of
-the rollback.
+with their status (`proposed`, `dismissed`, `applied`, `rejected_review`,
+`rejected_dry_run` or `rolled_back`), the number of changes, and, for a rolled-back run,
+the time of the rollback.
 
 `canopy intelligence rollback <run_id>` undoes one applied run completely: every
 lifecycle it changed goes back to its recorded value, the edges it inserted are

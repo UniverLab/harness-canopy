@@ -213,3 +213,18 @@ pub struct IntelligenceRestoreNodeParams {
     /// ID (or unique prefix) of the node to restore.
     pub node_id: String,
 }
+
+/// `intelligence_admin` `maintenance_proposals`: list a project's proposed runs.
+#[derive(Debug, Serialize, Deserialize, schemars::JsonSchema)]
+pub struct IntelligenceMaintenanceProposalsParams {
+    /// Project hash whose proposed maintenance runs to list.
+    pub project_hash: String,
+}
+
+/// `intelligence_admin` `maintenance_confirm` and `maintenance_dismiss`: the
+/// proposed run to apply or dismiss.
+#[derive(Debug, Serialize, Deserialize, schemars::JsonSchema)]
+pub struct IntelligenceMaintenanceRunParams {
+    /// Id of the proposed maintenance run.
+    pub run_id: String,
+}

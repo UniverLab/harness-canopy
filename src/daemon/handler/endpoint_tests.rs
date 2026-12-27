@@ -1404,6 +1404,7 @@ mod approval_tests;
 mod default_branch_preflight_tests;
 mod ensemble_delete_tests;
 mod handoff_prompt_tests;
+mod maintenance_admin_tests;
 mod part01_tests;
 mod part02_tests;
 mod part03_tests;

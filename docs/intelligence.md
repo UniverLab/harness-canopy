@@ -78,8 +78,13 @@ proposes; nothing is deleted without a recorded confirmation. See
 
 Maintenance compacts session summaries, supersedes, archives and relates
 nodes in four steps: a planner proposes, an adversarial reviewer must approve
-the whole batch, a dry-run checks every referenced node, then the batch is
-applied in one transaction. The reviewer sees the plan's operations in order, and
+the whole batch, a dry-run checks every referenced node, then the approved batch
+becomes a **proposal**. Nothing is applied without a confirmation: an operator lists
+the proposals of a project, then confirms one to apply it or dismisses it. A
+confirmation dry-runs the stored plan against the current graph again and refuses,
+recording the run as `rejected_dry_run`, when a node the plan names was archived,
+superseded or edited after the review. Proposals are a per-project list of their own;
+they are not graph approvals and do not use the approval queue. The reviewer sees the plan's operations in order, and
 under each one the nodes that operation names with their bodies (a compaction also
 shows its proposed replacement). A named id the project does not have is flagged
 as not found, so the reviewer can reject that operation. Maintenance never touches a
@@ -91,8 +96,8 @@ changed node also runs after seven days since its last run. A project that
 never ran starts on the volume alone. Every run is recorded in a run log, including
 rejected ones, and nothing is ever permanently deleted. See
 [Intelligence maintenance](cli-reference.md#intelligence-maintenance) for
-`canopy intelligence maintain` / `maintenance-log` and the `maintenance.*`
-settings. Any applied run can be undone with `canopy intelligence rollback <run_id>`,
+`canopy intelligence maintain`, `proposals`, `confirm`, `dismiss` and `maintenance-log`
+and the `maintenance.*` settings. Any applied run can be undone with `canopy intelligence rollback <run_id>`,
 as long as no later applied run touched the same nodes or edges.
 
 The planner sees every active node of the project except its `project` node, in batches that each fit one prompt. A node body longer than 4 000 characters is shown cut, and the planner may not compact it or supersede it as the old node. An operation that pairs nodes from two different batches is dropped and noted in the run's review notes, so a duplicate across batches is not merged in that run. It also sees a read-only digest of recent reads (the last 30 days): the most

@@ -18,7 +18,7 @@ use super::maintenance_tests::{
     LIFECYCLE_ACTIVE, PROJECT,
 };
 use crate::db::intelligence::maintenance::{
-    MaintenanceRunRecord, RUN_APPLIED, RUN_REJECTED_DRY_RUN,
+    MaintenanceRunRecord, RUN_PROPOSED, RUN_REJECTED_DRY_RUN,
 };
 use crate::db::intelligence::telemetry::{CoAccessPair, HitCount, TelemetryDigest};
 use crate::db::intelligence::IntelligenceNodeInput;
@@ -273,11 +273,11 @@ async fn clipped_node_cannot_be_compacted_or_superseded_as_old_id() {
 #[tokio::test]
 async fn clipped_node_may_be_new_id_archived_or_related() {
     let supersede_new = r#"{"operations":[{"op":"supersede","old_id":"small","new_id":"big","rationale":"newer"}]}"#;
-    assert_eq!(clipped_plan_outcome(supersede_new).await.0, RUN_APPLIED);
+    assert_eq!(clipped_plan_outcome(supersede_new).await.0, RUN_PROPOSED);
     let archive = r#"{"operations":[{"op":"archive","id":"big","rationale":"stale"}]}"#;
-    assert_eq!(clipped_plan_outcome(archive).await.0, RUN_APPLIED);
+    assert_eq!(clipped_plan_outcome(archive).await.0, RUN_PROPOSED);
     let relate = r#"{"operations":[{"op":"add_relation","from_id":"big","to_id":"small","relation":"extends","rationale":"links"}]}"#;
-    assert_eq!(clipped_plan_outcome(relate).await.0, RUN_APPLIED);
+    assert_eq!(clipped_plan_outcome(relate).await.0, RUN_PROPOSED);
 }
 
 #[test]
@@ -361,7 +361,7 @@ async fn one_failing_batch_leaves_the_other_runs_recorded() {
         .unwrap();
     assert_eq!(outcomes.len(), batches.len());
     assert_eq!(outcomes[0].status, RUN_REJECTED_DRY_RUN);
-    assert!(outcomes[1..].iter().all(|o| o.status == RUN_APPLIED));
+    assert!(outcomes[1..].iter().all(|o| o.status == RUN_PROPOSED));
     assert_eq!(statuses(&db, PROJECT).len(), batches.len());
 }
 

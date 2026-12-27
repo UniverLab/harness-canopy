@@ -17,7 +17,7 @@ use anyhow::Result;
 use chrono::Utc;
 
 use crate::db::intelligence::maintenance::{
-    MaintenanceRunRecord, PROJECT_KIND, RUN_APPLIED, RUN_REJECTED_DRY_RUN, RUN_REJECTED_REVIEW,
+    MaintenanceRunRecord, PROJECT_KIND, RUN_PROPOSED, RUN_REJECTED_DRY_RUN, RUN_REJECTED_REVIEW,
 };
 use crate::db::intelligence::telemetry::TelemetryDigest;
 use crate::db::intelligence::IntelligenceNodeRecord;
@@ -253,8 +253,8 @@ async fn call_model(
     runner(model.0.clone(), model.1.clone(), prompt).await
 }
 
-/// Dry-run then execute an approved plan. A failure at either step writes a
-/// `rejected_dry_run` row; the execute transaction rolls back on error.
+/// Dry-run an approved plan and record it as `proposed`. Nothing is applied
+/// here: the operator confirms the proposal, and the confirmation applies it.
 fn execute_approved(
     db: &Database,
     run: MaintenanceRunRecord,
@@ -273,15 +273,14 @@ fn execute_approved(
         let text = join_notes([run.review_notes.as_str(), failure.as_str()]);
         return reject(db, run, RUN_REJECTED_DRY_RUN, verdict, &text);
     }
-    if let Err(e) = db.maintenance_execute(&run, plan) {
-        let failure = format!("execution rolled back: {e}");
-        let text = join_notes([run.review_notes.as_str(), failure.as_str()]);
-        return reject(db, run, RUN_REJECTED_DRY_RUN, verdict, &text);
-    }
-    refresh_snapshot_after_run(db, &run.project_hash);
+    let proposed = MaintenanceRunRecord {
+        status: RUN_PROPOSED.to_string(),
+        ..run
+    };
+    db.record_maintenance_run(&proposed)?;
     Ok(MaintenanceOutcome {
-        run_id: run.id,
-        status: RUN_APPLIED.to_string(),
+        run_id: proposed.id,
+        status: RUN_PROPOSED.to_string(),
     })
 }
 
@@ -364,14 +363,6 @@ fn planning_digest(db: &Database, project_hash: &str) -> TelemetryDigest {
         })
 }
 
-/// Pins the new ordering after an applied run. The run is already committed,
-/// so a failed refresh is logged and the previous snapshot stays in place.
-fn refresh_snapshot_after_run(db: &Database, project_hash: &str) {
-    if let Err(e) = db.refresh_light_snapshot(project_hash, Utc::now().timestamp()) {
-        tracing::warn!("light snapshot refresh after maintenance: {e:#}");
-    }
-}
-
 /// Printed in place of the dead-node ids while telemetry is too short.
 const NO_DEAD_EVIDENCE_LINE: &str =
     "No dead-node evidence yet: telemetry covers less than 30 days.";
@@ -435,7 +426,7 @@ fn named_node_blocks(plan: &MaintenancePlan, nodes: &[IntelligenceNodeRecord]) -
     out
 }
 
-fn op_tag(op: &MaintenanceOp) -> &'static str {
+pub(super) fn op_tag(op: &MaintenanceOp) -> &'static str {
     match op {
         MaintenanceOp::Compact { .. } => "compact",
         MaintenanceOp::Supersede { .. } => "supersede",

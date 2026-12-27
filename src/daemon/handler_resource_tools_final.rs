@@ -87,6 +87,21 @@ pub(crate) static INTELLIGENCE_ADMIN: ToolSpec = ToolSpec {
             required: &["node_id"],
             optional: &[],
         },
+        ActionSpec {
+            name: "maintenance_proposals",
+            required: &["project_hash"],
+            optional: &[],
+        },
+        ActionSpec {
+            name: "maintenance_confirm",
+            required: &["run_id"],
+            optional: &[],
+        },
+        ActionSpec {
+            name: "maintenance_dismiss",
+            required: &["run_id"],
+            optional: &[],
+        },
     ],
 };
 
@@ -226,6 +241,12 @@ resource_action_object!(
         ("archive", IntelligenceArchiveNodeParams),
         ("supersede", IntelligenceSupersedeNodeParams),
         ("restore", IntelligenceRestoreNodeParams),
+        (
+            "maintenance_proposals",
+            IntelligenceMaintenanceProposalsParams
+        ),
+        ("maintenance_confirm", IntelligenceMaintenanceRunParams),
+        ("maintenance_dismiss", IntelligenceMaintenanceRunParams),
     ]
 );
 
@@ -311,7 +332,10 @@ impl TaskTriggerHandler {
         `link_projects` (required: from_project_hash, to_project_hash; optional: relation, weight) — create a typed relationship between two indexed projects. \
         `archive` (required: node_id) — take a node out of default reads (lifecycle archived); nothing is deleted. \
         `supersede` (required: node_id, replacement_id) — mark node_id replaced by replacement_id (same project, no cycle; lifecycle superseded, with a superseded_by edge); nothing is deleted. \
-        `restore` (required: node_id) — return an archived or superseded node to active."
+        `restore` (required: node_id) — return an archived or superseded node to active. \
+        `maintenance_proposals` (required: project_hash; optional: none) — list the project's proposed maintenance runs, each with its run_id, created_at and operations (kind, node titles, rationale); nothing is applied. \
+        `maintenance_confirm` (required: run_id; optional: none) — apply a proposed maintenance run after a dry run against the live graph; operator-only, refused for node sessions. \
+        `maintenance_dismiss` (required: run_id; optional: none) — dismiss a proposed maintenance run without applying it; operator-only, refused for node sessions."
     )]
     pub(crate) async fn intelligence_admin(
         &self,
@@ -360,6 +384,24 @@ impl TaskTriggerHandler {
             "restore" => {
                 self.intelligence_admin_restore_impl(action_params(&params, spec)?)
                     .await
+            }
+            "maintenance_proposals" => {
+                self.intelligence_admin_maintenance_proposals_impl(action_params(&params, spec)?)
+                    .await
+            }
+            "maintenance_confirm" => {
+                self.intelligence_admin_maintenance_confirm_impl(
+                    action_params(&params, spec)?,
+                    parts.as_ref(),
+                )
+                .await
+            }
+            "maintenance_dismiss" => {
+                self.intelligence_admin_maintenance_dismiss_impl(
+                    action_params(&params, spec)?,
+                    parts.as_ref(),
+                )
+                .await
             }
             _ => unreachable!("validated action"),
         }

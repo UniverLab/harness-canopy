@@ -11,9 +11,10 @@ use anyhow::Result;
 
 use super::maintenance::{run_due_maintenance, run_maintenance, MaintenanceRunner};
 use super::maintenance_tests::{
-    archive_plan, mock_runner, put, statuses, test_db, APPROVED, OTHER, PROJECT,
+    archive_plan, lifecycle, mock_runner, put, statuses, test_db, APPROVED, LIFECYCLE_ACTIVE,
+    OTHER, PROJECT,
 };
-use crate::db::intelligence::maintenance::RUN_REJECTED_DRY_RUN;
+use crate::db::intelligence::maintenance::{RUN_APPLIED, RUN_PROPOSED, RUN_REJECTED_DRY_RUN};
 use crate::domain::canopy_config::CanopyConfig;
 
 const DAY_SECS: i64 = 86_400;
@@ -202,4 +203,23 @@ async fn manual_run_sets_the_project_state() {
         state.seen_touched_at, before,
         "the run records the watermark it read before its first model call"
     );
+}
+
+/// The automatic trigger proposes and never applies: the planner's archive is
+/// recorded as `proposed` and the named node stays active.
+#[tokio::test]
+async fn run_due_proposes_and_applies_nothing() {
+    let (_dir, db) = test_db();
+    for i in 0..20 {
+        put(&db, &format!("c{i}"), PROJECT, &[]);
+    }
+    let mut cfg = configured();
+    cfg.maintenance.volume_threshold = 20;
+    let (runner, _calls) = counting_runner(&archive_plan("c0"), APPROVED);
+    let outcomes = run_due_maintenance(&db, &cfg, &runner).await.unwrap();
+    assert!(outcomes.iter().any(|o| o.status == RUN_PROPOSED));
+    assert_eq!(lifecycle(&db, "c0"), LIFECYCLE_ACTIVE);
+    let logged = statuses(&db, PROJECT);
+    assert!(logged.contains(&RUN_PROPOSED.to_string()));
+    assert!(!logged.contains(&RUN_APPLIED.to_string()));
 }

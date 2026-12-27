@@ -71,6 +71,9 @@ pub mod maintenance;
 #[cfg(test)]
 mod maintenance_batch_tests;
 mod maintenance_batches;
+#[cfg(test)]
+mod maintenance_proposal_tests;
+pub mod maintenance_proposals;
 pub mod maintenance_review;
 #[cfg(test)]
 mod maintenance_rollback_tests;

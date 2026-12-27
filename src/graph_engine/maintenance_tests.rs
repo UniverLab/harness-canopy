@@ -16,7 +16,7 @@ use super::maintenance::{
 };
 use super::maintenance_review::read_review;
 use crate::db::intelligence::maintenance::{
-    MaintenanceRunRecord, RUN_APPLIED, RUN_REJECTED_DRY_RUN, RUN_REJECTED_REVIEW,
+    MaintenanceRunRecord, RUN_APPLIED, RUN_PROPOSED, RUN_REJECTED_DRY_RUN, RUN_REJECTED_REVIEW,
 };
 use crate::db::intelligence::telemetry::TelemetryDigest;
 use crate::db::intelligence::IntelligenceNodeInput;
@@ -108,6 +108,12 @@ fn edges(db: &Database) -> i64 {
     db.intelligence_edge_count_for_tests()
 }
 
+/// Confirm a proposed run, as the operator does.
+pub(super) fn confirm(db: &Database, run_id: &str) {
+    db.maintenance_confirm(run_id, chrono::Utc::now().timestamp())
+        .unwrap();
+}
+
 pub(super) fn statuses(db: &Database, project: &str) -> Vec<String> {
     db.list_maintenance_runs(project)
         .unwrap()
@@ -125,7 +131,14 @@ async fn approved_plan_is_applied_and_logged() {
         .await
         .unwrap()
         .remove(0);
-    assert_eq!(outcome.status, RUN_APPLIED);
+    assert_eq!(outcome.status, RUN_PROPOSED);
+    assert_eq!(
+        lifecycle(&db, "a"),
+        LIFECYCLE_ACTIVE,
+        "a proposal changes no node"
+    );
+    assert_eq!(statuses(&db, PROJECT), vec![RUN_PROPOSED.to_string()]);
+    confirm(&db, &outcome.run_id);
     assert_eq!(lifecycle(&db, "a"), "archived");
     assert_eq!(statuses(&db, PROJECT), vec![RUN_APPLIED.to_string()]);
     let run = &db.list_maintenance_runs(PROJECT).unwrap()[0];
@@ -209,7 +222,8 @@ async fn compact_is_applied_with_provenance_and_pre_image() {
         .await
         .unwrap()
         .remove(0);
-    assert_eq!(outcome.status, RUN_APPLIED);
+    assert_eq!(outcome.status, RUN_PROPOSED);
+    confirm(&db, &outcome.run_id);
     assert_eq!(lifecycle(&db, "a"), "archived");
     assert_eq!(lifecycle(&db, "b"), "archived");
     assert_eq!(edges(&db), 2);
@@ -235,7 +249,8 @@ async fn supersede_is_applied_and_pre_image_names_the_edge() {
         .await
         .unwrap()
         .remove(0);
-    assert_eq!(outcome.status, RUN_APPLIED);
+    assert_eq!(outcome.status, RUN_PROPOSED);
+    confirm(&db, &outcome.run_id);
     assert_eq!(lifecycle(&db, "a"), "superseded");
     assert_eq!(edges(&db), 1);
     let run = &db.list_maintenance_runs(PROJECT).unwrap()[0];
@@ -279,7 +294,8 @@ async fn planner_prompt_carries_read_only_telemetry() {
         .await
         .unwrap()
         .remove(0);
-    assert_eq!(outcome.status, RUN_APPLIED);
+    assert_eq!(outcome.status, RUN_PROPOSED);
+    confirm(&db, &outcome.run_id);
     let prompt = seen.lock().unwrap().clone();
     assert!(
         prompt.contains("Telemetry (read-only"),
@@ -315,7 +331,8 @@ async fn applied_run_refreshes_light_snapshot() {
         .await
         .unwrap()
         .remove(0);
-    assert_eq!(outcome.status, RUN_APPLIED);
+    assert_eq!(outcome.status, RUN_PROPOSED);
+    confirm(&db, &outcome.run_id);
     assert_eq!(
         pinned_ids(&db, now),
         vec!["snap-b".to_string(), "snap-a".to_string()],
@@ -741,7 +758,8 @@ async fn planner_prompt_omits_project_nodes() {
         .await
         .unwrap()
         .remove(0);
-    assert_eq!(outcome.status, RUN_APPLIED);
+    assert_eq!(outcome.status, RUN_PROPOSED);
+    confirm(&db, &outcome.run_id);
     let prompt = seen.lock().unwrap().clone();
     assert!(
         prompt.contains("- a [fact]"),
@@ -765,7 +783,8 @@ async fn compact_of_three_facts_of_the_project_is_applied() {
         .await
         .unwrap()
         .remove(0);
-    assert_eq!(outcome.status, RUN_APPLIED);
+    assert_eq!(outcome.status, RUN_PROPOSED);
+    confirm(&db, &outcome.run_id);
     for id in ["f1", "f2", "f3"] {
         assert_eq!(lifecycle(&db, id), "archived");
     }

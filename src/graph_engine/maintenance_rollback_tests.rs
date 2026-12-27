@@ -3,11 +3,11 @@
 //! refusal and the independent later-run success.
 
 use crate::db::intelligence::maintenance::{
-    MaintenanceRunRecord, RunPreImage, RUN_APPLIED, RUN_REJECTED_REVIEW, RUN_ROLLED_BACK,
+    MaintenanceRunRecord, RunPreImage, RUN_APPLIED, RUN_PROPOSED, RUN_REJECTED_REVIEW,
+    RUN_ROLLED_BACK,
 };
 use crate::db::intelligence::IntelligenceNodeInput;
 use crate::db::Database;
-use crate::domain::maintenance_plan::parse_plan;
 
 const PROJECT: &str = "proj-a";
 const NOW: i64 = 99;
@@ -44,15 +44,18 @@ fn put(db: &Database, id: &str, links: &[(&str, &str)]) {
         relations,
     })
     .unwrap();
+    // Fixture nodes predate every run, so the confirm staleness check passes.
+    db.set_content_touched_at_for_tests(id, 0);
 }
 
-/// Execute `plan_json` as an applied run with the given id and timestamp.
+/// Record `plan_json` as a proposed run with the given id and timestamp, then
+/// apply it through the one execute path.
 fn apply(db: &Database, id: &str, created_at: i64, plan_json: &str) {
     let run = MaintenanceRunRecord {
         id: id.to_string(),
         project_hash: PROJECT.to_string(),
         trigger_reason: "test".to_string(),
-        status: String::new(),
+        status: RUN_PROPOSED.to_string(),
         plan_json: plan_json.to_string(),
         verdict: "approved".to_string(),
         review_notes: String::new(),
@@ -61,12 +64,20 @@ fn apply(db: &Database, id: &str, created_at: i64, plan_json: &str) {
         created_at,
         rolled_back_at: None,
     };
-    let plan = parse_plan(plan_json).unwrap();
-    db.maintenance_execute(&run, &plan).unwrap();
+    db.record_maintenance_run(&run).unwrap();
+    db.maintenance_execute(id, NOW).unwrap();
 }
 
 fn archive(id: &str) -> String {
     format!(r#"{{"operations":[{{"op":"archive","id":"{id}","rationale":"stale"}}]}}"#)
+}
+
+/// A later run that touches `from` without archiving it (archived nodes
+/// cannot be named by a plan), so it overlaps an earlier archive of `from`.
+fn relate(from: &str, to: &str) -> String {
+    format!(
+        r#"{{"operations":[{{"op":"add_relation","from_id":"{from}","to_id":"{to}","relation":"extends","rationale":"links"}}]}}"#
+    )
 }
 
 fn run(db: &Database, id: &str) -> MaintenanceRunRecord {
@@ -188,7 +199,8 @@ fn non_applied_and_unknown_runs_are_refused_and_changes_nothing() {
 fn later_run_on_same_node_blocks_rollback_naming_it() {
     let (_dir, db) = test_db();
     put(&db, "a", &[]);
-    apply(&db, "r1", 1, &archive("a"));
+    put(&db, "b", &[]);
+    apply(&db, "r1", 1, &relate("a", "b"));
     apply(&db, "r2", 2, &archive("a"));
     let before = snapshot(&db, &ids(&["a"]));
     let err = db.maintenance_rollback("r1", NOW).unwrap_err();
@@ -219,7 +231,8 @@ fn later_run_on_disjoint_nodes_does_not_block() {
 fn later_run_rolled_back_first_does_not_block() {
     let (_dir, db) = test_db();
     put(&db, "a", &[]);
-    apply(&db, "r1", 1, &archive("a"));
+    put(&db, "b", &[]);
+    apply(&db, "r1", 1, &relate("a", "b"));
     apply(&db, "r2", 2, &archive("a"));
     db.maintenance_rollback("r2", NOW).unwrap();
     db.maintenance_rollback("r1", NOW).unwrap();
