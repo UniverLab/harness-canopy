@@ -13,9 +13,6 @@ use crate::domain::canopy_config::CanopyConfig;
 use crate::domain::cli_strategy::CliStrategy;
 use crate::graph_engine::maintenance::MaintenanceRunner;
 
-/// Floor on the timeout, matching the gardener's.
-const MIN_TIMEOUT_SECS: u64 = 30;
-
 pub fn production_runner(cfg: CanopyConfig) -> MaintenanceRunner {
     Arc::new(move |platform: String, model: String, prompt: String| {
         let cfg = cfg.clone();
@@ -34,14 +31,9 @@ async fn invoke(cfg: &CanopyConfig, platform: &str, model: &str, prompt: &str) -
     cmd.stdout(std::process::Stdio::piped());
     cmd.stderr(std::process::Stdio::piped());
     cmd.kill_on_drop(true);
+    // The caller (`run_internal`) bounds the call; dropping it kills the child.
     let child = cmd.spawn()?;
-    let secs = cfg.gardener.timeout_seconds.max(MIN_TIMEOUT_SECS);
-    let output = tokio::time::timeout(
-        std::time::Duration::from_secs(secs),
-        child.wait_with_output(),
-    )
-    .await
-    .map_err(|_| anyhow!("maintenance timed out after {secs} s"))??;
+    let output = child.wait_with_output().await?;
     let stdout = String::from_utf8_lossy(&output.stdout).to_string();
     if !output.status.success() && stdout.trim().is_empty() {
         let stderr = String::from_utf8_lossy(&output.stderr);

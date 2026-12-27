@@ -13,6 +13,10 @@ use crate::domain::canopy_config::{CanopyConfig, CAP_SPEC_REVIEW};
 use crate::domain::graphs::{SpecReviewFinding, SpecReviewState};
 use crate::domain::specs::SpecSection;
 use crate::graph_engine::decision_rank::{self, section_text, Selection};
+use crate::graph_engine::internal_target::{
+    join_verdicts, run_internal, InternalOutput, ParsedVerdict,
+};
+use crate::graph_engine::maintenance::MaintenanceRunner;
 
 pub const SPEC_REVIEW_PROMPT: &str = r#"You are an adversarial spec reviewer.
 
@@ -142,68 +146,95 @@ pub(crate) async fn review_one(
     });
     let prompt = build_prompt(&spec, &selection);
     let session_id = spec.created_by_session.clone();
-    let resolved = cfg.resolve_internal_model(CAP_SPEC_REVIEW);
-    let crew = resolved.crew.trim().to_string();
-    let mut last_err: Option<String> = None;
-    let mut after: Option<usize> = None;
-    for _ in 0..3 {
-        let runner = runner_override().read().unwrap().clone();
-        let out = if let Some(runner) = runner {
-            let (platform, model) = if crew.is_empty() {
-                (
-                    resolved.harness.trim().to_string(),
-                    resolved.model.trim().to_string(),
-                )
-            } else {
-                match db.resolve_crew_pair(&crew, after, &resolved.crew_override)? {
-                    Some((platform, model, index)) => {
-                        after = Some(index);
-                        (platform, model.unwrap_or_default())
-                    }
-                    None => {
-                        last_err =
-                            Some(format!("spec_review crew '{crew}' has no available member"));
-                        continue;
-                    }
-                }
-            };
-            runner(platform, model, prompt.clone()).await
-        } else if crew.is_empty() {
-            invoke_headless(&cfg, &prompt).await
-        } else {
-            match db.resolve_crew_pair(&crew, after, &resolved.crew_override)? {
-                Some((platform, model, index)) => {
-                    after = Some(index);
-                    invoke_with_pair(&cfg, &platform, model.as_deref(), &prompt).await
-                }
-                None => Err(anyhow!("spec_review crew '{crew}' has no available member")),
-            }
-        };
-        match out.and_then(|text| parse_verdict(&text)) {
-            Ok(v) => {
-                apply_verdict(&db, &spec.id, &v, &selection)?;
-                crate::graph_engine::spec_review_drain::drain_if_ready(
-                    &db,
-                    session_id.as_deref(),
-                    delivery_notify().as_ref(),
-                )?;
-                return Ok(());
-            }
-            Err(e) => last_err = Some(e.to_string()),
+    match run_review(&db, &cfg, &prompt).await {
+        Ok(verdict) => {
+            apply_verdict(&db, &spec.id, &to_review_verdict(verdict), &selection)?;
+            crate::graph_engine::spec_review_drain::drain_if_ready(
+                &db,
+                session_id.as_deref(),
+                delivery_notify().as_ref(),
+            )?;
+        }
+        Err(e) => {
+            let findings = vec![SpecReviewFinding {
+                severity: "high".to_string(),
+                text: e.to_string(),
+            }];
+            db.set_spec_review_result(&spec.id, SpecReviewState::ReviewError, Some(&findings))?;
+            crate::graph_engine::spec_review_drain::drain_if_ready(
+                &db,
+                session_id.as_deref(),
+                delivery_notify().as_ref(),
+            )?;
         }
     }
-    let cause = last_err.unwrap_or_else(|| "unknown error".to_string());
-    let findings = vec![SpecReviewFinding {
-        severity: "high".to_string(),
-        text: cause,
-    }];
-    db.set_spec_review_result(&spec.id, SpecReviewState::ReviewError, Some(&findings))?;
-    crate::graph_engine::spec_review_drain::drain_if_ready(
-        &db,
-        session_id.as_deref(),
-        delivery_notify().as_ref(),
-    )?;
     Ok(())
+}
+
+/// Run the review on the spec review target. A rotating crew or an ensemble
+/// is one `run_internal` call; a single harness gets three attempts, as the
+/// review always had. The verdict parser is part of each call, so output
+/// that does not parse counts as a failed call and rotates on.
+async fn run_review(db: &Database, cfg: &CanopyConfig, prompt: &str) -> Result<ParsedVerdict> {
+    let resolved = cfg.resolve_internal_model(CAP_SPEC_REVIEW);
+    let attempts = if resolved.crew.trim().is_empty() {
+        3
+    } else {
+        1
+    };
+    let runner = review_runner(cfg);
+    let mut last_err = anyhow!("unknown error");
+    for _ in 0..attempts {
+        match run_internal(db, cfg, CAP_SPEC_REVIEW, prompt.to_string(), &runner).await {
+            Ok(InternalOutput::Single(text)) => return parse_verdict(&text),
+            Ok(InternalOutput::Opinions(opinions)) => {
+                return join_verdicts(&opinions, resolved.min_pass, parse_verdict);
+            }
+            Err(e) => last_err = e,
+        }
+    }
+    Err(last_err)
+}
+
+/// The call one review attempt makes: the test override, or the reviewer
+/// pair `run_internal` resolved. A reply that does not parse is an error.
+fn review_runner(cfg: &CanopyConfig) -> MaintenanceRunner {
+    let base: MaintenanceRunner = match runner_override().read().unwrap().clone() {
+        Some(runner) => runner,
+        None => {
+            let cfg = cfg.clone();
+            Arc::new(move |platform: String, model: String, prompt: String| {
+                let cfg = cfg.clone();
+                Box::pin(
+                    async move { invoke_with_pair(&cfg, &platform, Some(&model), &prompt).await },
+                ) as Pin<Box<dyn Future<Output = Result<String>> + Send>>
+            })
+        }
+    };
+    Arc::new(move |platform: String, model: String, prompt: String| {
+        let call = base(platform, model, prompt);
+        Box::pin(async move {
+            let text = call.await?;
+            parse_verdict(&text)?;
+            Ok(text)
+        }) as Pin<Box<dyn Future<Output = Result<String>> + Send>>
+    })
+}
+
+fn to_review_verdict(parsed: ParsedVerdict) -> ReviewVerdict {
+    ReviewVerdict {
+        verdict: if parsed.approved {
+            "approved"
+        } else {
+            "rejected"
+        }
+        .to_string(),
+        findings: parsed
+            .findings
+            .into_iter()
+            .map(|(severity, text)| SpecReviewFinding { severity, text })
+            .collect(),
+    }
 }
 
 fn build_prompt(spec: &crate::domain::graphs::GraphSpec, selection: &Selection) -> String {
@@ -226,7 +257,7 @@ fn build_prompt(spec: &crate::domain::graphs::GraphSpec, selection: &Selection) 
     )
 }
 
-fn parse_verdict(text: &str) -> Result<ReviewVerdict> {
+fn parse_verdict(text: &str) -> Result<ParsedVerdict> {
     let trimmed = text.trim();
     let verdict = serde_json::from_str::<ReviewVerdict>(trimmed)
         .ok()
@@ -241,7 +272,14 @@ fn parse_verdict(text: &str) -> Result<ReviewVerdict> {
     if !matches!(verdict.verdict.as_str(), "approved" | "rejected") {
         return Err(anyhow!("invalid verdict"));
     }
-    Ok(verdict)
+    Ok(ParsedVerdict {
+        approved: verdict.verdict == "approved",
+        findings: verdict
+            .findings
+            .into_iter()
+            .map(|finding| (finding.severity, finding.text))
+            .collect(),
+    })
 }
 
 fn apply_verdict(
@@ -314,14 +352,6 @@ pub(crate) fn timeout_error(secs: u64) -> String {
     format!("spec review timed out after {secs} s; raise spec_review.timeout_seconds")
 }
 
-async fn invoke_headless(cfg: &CanopyConfig, prompt: &str) -> Result<String> {
-    let resolved = cfg.resolve_internal_model(CAP_SPEC_REVIEW);
-    let platform = resolved.harness.trim().to_string();
-    let model = resolved.model.trim().to_string();
-    let model = (!model.is_empty()).then_some(model);
-    invoke_with_pair(cfg, &platform, model.as_deref(), prompt).await
-}
-
 /// Invoke one reviewer pair directly: the platform path passes its
 /// configured pair, the crew path the resolved member's pair.
 async fn invoke_with_pair(
@@ -340,13 +370,7 @@ async fn invoke_with_pair(
     cmd.stdout(std::process::Stdio::piped());
     cmd.stderr(std::process::Stdio::piped());
     let child = cmd.spawn()?;
-    let secs = review_timeout_secs(cfg);
-    let output = tokio::time::timeout(
-        std::time::Duration::from_secs(secs),
-        child.wait_with_output(),
-    )
-    .await
-    .map_err(|_| anyhow!(timeout_error(secs)))??;
+    let output = child.wait_with_output().await?;
     let stdout = String::from_utf8_lossy(&output.stdout).to_string();
     let stderr = String::from_utf8_lossy(&output.stderr).to_string();
     if !output.status.success() && stdout.trim().is_empty() {

@@ -6,6 +6,15 @@ use std::pin::Pin;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Arc;
 
+use tempfile::TempDir;
+
+/// A throwaway database: the synthesis path only reads it for crews.
+fn test_db() -> (TempDir, Database) {
+    let dir = tempfile::tempdir().unwrap();
+    let db = Database::new(&dir.path().join("test.db")).unwrap();
+    (dir, db)
+}
+
 fn active_cfg() -> CanopyConfig {
     let mut cfg: CanopyConfig = toml::from_str("").expect("empty TOML parses");
     cfg.internal_model.default.harness = "fake-harness".to_string();
@@ -37,27 +46,54 @@ fn fake_runner(reply: Result<&str, &str>, delay_ms: u64) -> (MaintenanceRunner, 
 
 #[tokio::test]
 async fn a_successful_model_reply_is_trimmed_and_used() {
+    let (_dir, db) = test_db();
     let (runner, calls) = fake_runner(Ok("  Un nodo ejecuta un prompt.\n"), 0);
-    let answer = synthesize(&active_cfg(), "¿Qué es un nodo?", &excerpts(), &runner).await;
+    let answer = synthesize(&db, &active_cfg(), "¿Qué es un nodo?", &excerpts(), &runner).await;
+    assert_eq!(answer.as_deref(), Some("Un nodo ejecuta un prompt."));
+    assert_eq!(calls.load(Ordering::SeqCst), 1);
+}
+
+#[tokio::test]
+async fn a_crew_without_a_harness_is_a_target_for_help() {
+    let (_dir, db) = test_db();
+    let member = crate::domain::crews::CrewMember {
+        position: 0,
+        platform: "fake-harness".to_string(),
+        model: None,
+        model_ref: None,
+        timeout_minutes: None,
+        infra_retry_limit: None,
+        infra_crash_max_seconds: None,
+        infra_backoff_seconds: None,
+    };
+    db.crew_create("help-crew", None, &[member], &[]).unwrap();
+    let mut cfg: CanopyConfig = toml::from_str("").expect("empty TOML parses");
+    cfg.internal_model.default.crew = "help-crew".to_string();
+    let (runner, calls) = fake_runner(Ok("Un nodo ejecuta un prompt."), 0);
+    let answer = synthesize(&db, &cfg, "¿Qué es un nodo?", &excerpts(), &runner).await;
     assert_eq!(answer.as_deref(), Some("Un nodo ejecuta un prompt."));
     assert_eq!(calls.load(Ordering::SeqCst), 1);
 }
 
 #[tokio::test]
 async fn an_inactive_help_role_never_calls_the_runner() {
+    let (_dir, db) = test_db();
     let cfg: CanopyConfig = toml::from_str("").expect("empty TOML parses");
     let (runner, calls) = fake_runner(Ok("unused"), 0);
-    assert!(synthesize(&cfg, "¿Qué es un nodo?", &excerpts(), &runner)
-        .await
-        .is_none());
+    assert!(
+        synthesize(&db, &cfg, "¿Qué es un nodo?", &excerpts(), &runner)
+            .await
+            .is_none()
+    );
     assert_eq!(calls.load(Ordering::SeqCst), 0);
 }
 
 #[tokio::test]
 async fn a_runner_error_falls_back_to_none() {
+    let (_dir, db) = test_db();
     let (runner, _calls) = fake_runner(Err("boom"), 0);
     assert!(
-        synthesize(&active_cfg(), "¿Qué es un nodo?", &excerpts(), &runner)
+        synthesize(&db, &active_cfg(), "¿Qué es un nodo?", &excerpts(), &runner)
             .await
             .is_none()
     );
@@ -65,9 +101,10 @@ async fn a_runner_error_falls_back_to_none() {
 
 #[tokio::test]
 async fn an_empty_reply_falls_back_to_none() {
+    let (_dir, db) = test_db();
     let (runner, _calls) = fake_runner(Ok("   \n"), 0);
     assert!(
-        synthesize(&active_cfg(), "¿Qué es un nodo?", &excerpts(), &runner)
+        synthesize(&db, &active_cfg(), "¿Qué es un nodo?", &excerpts(), &runner)
             .await
             .is_none()
     );
@@ -75,12 +112,15 @@ async fn an_empty_reply_falls_back_to_none() {
 
 #[tokio::test]
 async fn a_slow_model_times_out_to_none() {
+    let (_dir, db) = test_db();
     let mut cfg = active_cfg();
     cfg.internal_model.default.timeout_secs = Some(1);
     let (runner, _calls) = fake_runner(Ok("too late"), 5_000);
-    assert!(synthesize(&cfg, "¿Qué es un nodo?", &excerpts(), &runner)
-        .await
-        .is_none());
+    assert!(
+        synthesize(&db, &cfg, "¿Qué es un nodo?", &excerpts(), &runner)
+            .await
+            .is_none()
+    );
 }
 
 #[test]

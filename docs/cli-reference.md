@@ -1357,7 +1357,7 @@ it came from. **Apply** says when a change takes effect: `applied` (at once),
 | `internal_model.default.model` | empty | — | next run | Shared model every internal agent runs with; empty takes the platform-wide roster entry |
 | `internal_model.default.crew` | empty | — | next run | Shared crew every internal agent runs on; takes precedence over the harness (which is then ignored) |
 | `internal_model.default.timeout_secs` | 60 | 1–600 s | next run | Seconds a shared internal-model run may take; per-capability `[internal_model.overrides.<capability>]` timeouts win over it |
-| `internal_model.default.mode` | empty | `rotate`, `ensemble` | next run | How a shared crew runs: `rotate` (one member per run) or `ensemble` (every member; needs a crew); empty means `rotate` |
+| `internal_model.default.mode` | empty | `rotate`, `ensemble` | next run | How a shared crew runs: `rotate` (one member per run, the next one after a failed call) or `ensemble` (needs a crew; every member is asked, one model call each). `ensemble` applies to `spec_review` and `gardener_review` only, whose member verdicts are joined by `min_pass` (default: a majority); `help` and `gardener` rotate. Empty means `rotate` |
 | `internal_model.default.min_pass` | 1 | 1–16 | next run | Members that must pass for an ensemble run; refused when it exceeds the crew's member count |
 | `gardener.enabled` | `true` | bool | next run | Switch on the intelligence gardener; while on, a pass fires by volume or weekly floor |
 | `gardener.threshold` | 20 | 1–1000 | next run | Nodes created or changed since the last pass that trigger a gardener pass |

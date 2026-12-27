@@ -63,6 +63,7 @@ mod hooks_render;
 mod idea_queue;
 mod idea_run;
 mod infra;
+pub mod internal_target;
 mod launch_check;
 mod lifecycle;
 #[cfg(test)]

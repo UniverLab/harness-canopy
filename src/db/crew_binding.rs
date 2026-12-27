@@ -128,6 +128,31 @@ impl Database {
         Ok(Some(effective.len()))
     }
 
+    /// Every effective member of `crew_name` with `ov` applied, in crew order,
+    /// as `(platform, model)`. Unlike [`Database::resolve_crew_pair`] nothing
+    /// is filtered by availability: an ensemble starts every member. Empty
+    /// when the crew does not exist.
+    pub fn resolve_crew_members(
+        &self,
+        crew_name: &str,
+        ov: &crate::domain::crews::CrewOverride,
+    ) -> Result<Vec<(String, Option<String>)>> {
+        let Some((_crew, members)) = self.crew_get(crew_name)? else {
+            return Ok(Vec::new());
+        };
+        if members.is_empty() && ov.add_members.is_empty() {
+            return Ok(Vec::new());
+        }
+        let effective = crate::domain::crews::resolve_crew_override(&members, ov, &|name| {
+            self.crew_model_pair(name)
+        })
+        .map_err(|e| anyhow!("crew '{crew_name}' override: {e}"))?;
+        Ok(effective
+            .into_iter()
+            .map(|resolved| (resolved.member.platform, resolved.member.model))
+            .collect())
+    }
+
     /// The `(platform, model)` one model entry names, for override
     /// `model_ref` resolution. `None` when the entry does not exist.
     fn crew_model_pair(&self, name: &str) -> Result<Option<(String, Option<String>)>, String> {

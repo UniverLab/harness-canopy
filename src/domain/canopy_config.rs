@@ -12,9 +12,9 @@ use super::settings;
 mod internal_model;
 mod internal_model_resolve;
 pub use internal_model::{
-    canonical_capability, InternalModelConfig, Resolved, Source, CAP_GARDENER, CAP_GARDENER_REVIEW,
-    CAP_HELP, CAP_SPEC_REVIEW, DEFAULT_TIMEOUT_SECS, MAX_TIMEOUT_SECS, MIN_PASS_RANGE,
-    MODE_ENSEMBLE, MODE_ROTATE, SUPPORTED_CAPABILITIES,
+    canonical_capability, InternalModelConfig, Source, CAP_GARDENER, CAP_GARDENER_REVIEW, CAP_HELP,
+    CAP_SPEC_REVIEW, DEFAULT_TIMEOUT_SECS, MAX_TIMEOUT_SECS, MIN_PASS_RANGE, MODE_ENSEMBLE,
+    MODE_ROTATE, SUPPORTED_CAPABILITIES,
 };
 mod spec_review;
 pub use spec_review::SpecReviewConfig;

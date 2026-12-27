@@ -57,15 +57,20 @@ pub(crate) async fn answer_help(
 ) -> Result<Value, String> {
     validate_non_empty(&params.question, "question")?;
     match pick_lane(&params.question, params.lane.as_deref())? {
-        Lane::Docs => Ok(docs_answer(cfg, runner, params).await),
+        Lane::Docs => Ok(docs_answer(db, cfg, runner, params).await),
         Lane::Experience => experience_answer(db, params),
     }
 }
 
-async fn docs_answer(cfg: &CanopyConfig, runner: &MaintenanceRunner, params: &HelpParams) -> Value {
+async fn docs_answer(
+    db: &Database,
+    cfg: &CanopyConfig,
+    runner: &MaintenanceRunner,
+    params: &HelpParams,
+) -> Value {
     let terms = docs_terms(&params.question, params.topic.as_deref());
     let excerpts = select_excerpts(&terms, embedded_sections());
-    let answer = synthesize(cfg, &params.question, &excerpts, runner).await;
+    let answer = synthesize(db, cfg, &params.question, &excerpts, runner).await;
     json!({
         "lane": Lane::Docs.as_str(),
         "answer": answer,

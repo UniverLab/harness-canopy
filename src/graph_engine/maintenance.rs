@@ -13,7 +13,7 @@ use std::future::Future;
 use std::pin::Pin;
 use std::sync::Arc;
 
-use anyhow::{anyhow, Result};
+use anyhow::Result;
 use chrono::Utc;
 
 use crate::db::intelligence::maintenance::{
@@ -22,16 +22,16 @@ use crate::db::intelligence::maintenance::{
 use crate::db::intelligence::telemetry::TelemetryDigest;
 use crate::db::intelligence::IntelligenceNodeRecord;
 use crate::db::Database;
-use crate::domain::canopy_config::{CanopyConfig, Resolved, CAP_GARDENER, CAP_GARDENER_REVIEW};
-use crate::domain::crews::CrewOverride;
+use crate::domain::canopy_config::{CanopyConfig, CAP_GARDENER, CAP_GARDENER_REVIEW};
 use crate::domain::maintenance_plan::{
     op_rationale, parse_plan, CompactReplacement, MaintenanceOp, MaintenancePlan,
 };
+use crate::graph_engine::internal_target::run_internal;
 use crate::graph_engine::maintenance_batches::{
     check_clipped, clipped_ids, drop_cross_batch_ops, fit_reviewer, node_line, plan_batches,
     render_planner_prompt, FittedReview,
 };
-use crate::graph_engine::maintenance_review::read_review;
+use crate::graph_engine::maintenance_review::{review_from_output, ReviewVerdict};
 use crate::graph_engine::maintenance_runner::production_runner;
 
 pub const PLANNER_PROMPT: &str = r#"You are the intelligence pruner for a knowledge base.
@@ -92,33 +92,12 @@ pub fn should_maintain(changed: u64, threshold: u32, now_secs: i64, last_run_at:
     changed >= 1 && last_run_at != 0 && now_secs - last_run_at >= MAINTENANCE_WEEKLY_FLOOR_SECS
 }
 
-/// The model one maintenance capability runs on: a crew when set (its member
-/// is picked per call), else the harness and model.
-struct ModelTarget {
-    harness: String,
-    model: String,
-    crew: String,
-    crew_override: CrewOverride,
-}
-
-impl From<&Resolved> for ModelTarget {
-    fn from(resolved: &Resolved) -> Self {
-        Self {
-            harness: resolved.harness.clone(),
-            model: resolved.model.clone(),
-            crew: resolved.crew.clone(),
-            crew_override: resolved.crew_override.clone(),
-        }
-    }
-}
-
 /// What every batch of one run shares. The nodes and the telemetry are read
 /// once, at the start, so no batch sees what an earlier batch recorded.
 struct RunCtx<'a> {
     db: &'a Database,
+    cfg: &'a CanopyConfig,
     runner: &'a MaintenanceRunner,
-    planner: ModelTarget,
-    reviewer: ModelTarget,
     project_hash: &'a str,
     reason: &'a str,
     nodes: &'a [IntelligenceNodeRecord],
@@ -159,13 +138,10 @@ async fn run_project_batches(
     if batches.is_empty() {
         return Ok(Vec::new());
     }
-    let planner = cfg.resolve_internal_model(CAP_GARDENER);
-    let reviewer = cfg.resolve_internal_model(CAP_GARDENER_REVIEW);
     let ctx = RunCtx {
         db,
+        cfg,
         runner,
-        planner: ModelTarget::from(&planner),
-        reviewer: ModelTarget::from(&reviewer),
         project_hash,
         reason,
         nodes: &nodes,
@@ -192,7 +168,7 @@ async fn run_batch(
 ) -> Result<MaintenanceOutcome> {
     let db = ctx.db;
     let prompt = render_planner_prompt(batch, ctx.digest);
-    let planner_out = match call_model(ctx.db, ctx.runner, &ctx.planner, prompt).await {
+    let planner_out = match call_model(ctx.db, ctx.cfg, ctx.runner, CAP_GARDENER, prompt).await {
         Ok(out) => out,
         Err(e) => {
             let run = new_run(ctx.project_hash, ctx.reason, "");
@@ -248,14 +224,13 @@ async fn run_batch(
         prompt,
     } = fitted;
     notes.extend(fit_notes);
-    let review_out = match call_model(ctx.db, ctx.runner, &ctx.reviewer, prompt).await {
-        Ok(out) => out,
+    let verdict = match run_review(ctx, prompt).await {
+        Ok(verdict) => verdict,
         Err(e) => {
             let text = notes_with(&notes, &format!("reviewer failed: {e}"));
             return reject(db, run, RUN_REJECTED_DRY_RUN, "", &text);
         }
     };
-    let verdict = read_review(&review_out);
     if !verdict.approved {
         let text = notes_with(&notes, &verdict.notes);
         return reject(db, run, RUN_REJECTED_REVIEW, &verdict.verdict, &text);
@@ -264,23 +239,24 @@ async fn run_batch(
     execute_approved(db, run, &plan, &verdict.verdict, &kept)
 }
 
-/// Run one model call. A crew target picks its first available member, the
-/// same way the gardener does; a harness target runs as configured.
+/// One planner call on its capability's target, as text.
 async fn call_model(
     db: &Database,
+    cfg: &CanopyConfig,
     runner: &MaintenanceRunner,
-    target: &ModelTarget,
+    capability: &str,
     prompt: String,
 ) -> Result<String> {
-    let crew = target.crew.trim();
-    if crew.is_empty() {
-        return runner(target.harness.clone(), target.model.clone(), prompt).await;
-    }
-    let Some((platform, model, _)) = db.resolve_crew_pair(crew, None, &target.crew_override)?
-    else {
-        return Err(anyhow!("maintenance crew '{crew}' has no available member"));
-    };
-    runner(platform, model.unwrap_or_default(), prompt).await
+    run_internal(db, cfg, capability, prompt, runner)
+        .await?
+        .into_text()
+}
+
+/// One reviewer run: its verdict, joined when the reviewer is an ensemble.
+async fn run_review(ctx: &RunCtx<'_>, prompt: String) -> Result<ReviewVerdict> {
+    let min_pass = ctx.cfg.resolve_internal_model(CAP_GARDENER_REVIEW).min_pass;
+    let output = run_internal(ctx.db, ctx.cfg, CAP_GARDENER_REVIEW, prompt, ctx.runner).await?;
+    review_from_output(output, min_pass)
 }
 
 /// Dry-run an approved plan and record it as `proposed`. Nothing is applied

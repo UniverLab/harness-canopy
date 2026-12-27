@@ -3,10 +3,10 @@
 //! (inactive role, missing harness, runner error, timeout, empty output)
 //! resolves to `None`, so the caller falls back to the excerpts.
 
-use std::time::Duration;
-
 use crate::daemon::help_docs::Excerpt;
+use crate::db::Database;
 use crate::domain::canopy_config::{CanopyConfig, CAP_HELP};
+use crate::graph_engine::internal_target::run_internal;
 use crate::graph_engine::maintenance::MaintenanceRunner;
 
 /// Builds the synthesis prompt: the asker's language, the excerpts only, and
@@ -27,20 +27,21 @@ bastan para responder, dilo en vez de inventar. Sé breve.\n\n",
 
 /// A short answer from the excerpts, or `None` when the model cannot give one.
 pub(crate) async fn synthesize(
+    db: &Database,
     cfg: &CanopyConfig,
     question: &str,
     excerpts: &[Excerpt],
     runner: &MaintenanceRunner,
 ) -> Option<String> {
     let resolved = cfg.resolve_internal_model(CAP_HELP);
-    if !resolved.active || resolved.harness.trim().is_empty() {
+    if !resolved.active {
         return None;
     }
     let prompt = build_prompt(question, excerpts);
-    let run = runner(resolved.harness, resolved.model, prompt);
-    let output = tokio::time::timeout(Duration::from_secs(resolved.timeout), run)
+    let output = run_internal(db, cfg, CAP_HELP, prompt, runner)
         .await
         .ok()?
+        .into_text()
         .ok()?;
     let answer = output.trim();
     (!answer.is_empty()).then(|| answer.to_string())
