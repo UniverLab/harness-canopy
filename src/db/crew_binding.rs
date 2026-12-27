@@ -111,6 +111,23 @@ impl Database {
         Ok(None)
     }
 
+    /// The number of effective members a run of `crew_name` rotates over:
+    /// the base crew with `ov` applied. `None` when the crew does not exist.
+    pub fn crew_effective_member_count(
+        &self,
+        crew_name: &str,
+        ov: &crate::domain::crews::CrewOverride,
+    ) -> Result<Option<usize>> {
+        let Some((_crew, members)) = self.crew_get(crew_name)? else {
+            return Ok(None);
+        };
+        let effective = crate::domain::crews::resolve_crew_override(&members, ov, &|name| {
+            self.crew_model_pair(name)
+        })
+        .map_err(|e| anyhow!("crew '{crew_name}' override: {e}"))?;
+        Ok(Some(effective.len()))
+    }
+
     /// The `(platform, model)` one model entry names, for override
     /// `model_ref` resolution. `None` when the entry does not exist.
     fn crew_model_pair(&self, name: &str) -> Result<Option<(String, Option<String>)>, String> {

@@ -105,7 +105,7 @@ fn apply_set(
         None => def.default_value(),
     };
     settings::validate::validate_value(def, &value).map_err(|reason| anyhow::anyhow!(reason))?;
-    validate_internal_model_write(canopy_dir, key, &value)?;
+    validate_internal_model_write(db, canopy_dir, key, &value)?;
     validate_spec_review_write(db, canopy_dir, key, &value)?;
     validate_consumer_override_write(db, canopy_dir, key, &value)?;
 
@@ -157,6 +157,7 @@ fn apply_set(
 /// the file). The prospective value is merged into the parsed file before
 /// validating, so nothing is written when it is refused.
 fn validate_internal_model_write(
+    db: &Database,
     canopy_dir: &Path,
     key: &str,
     value: &toml_edit::Value,
@@ -169,7 +170,34 @@ fn validate_internal_model_write(
     let prospective: CanopyConfig =
         toml::from_str(&doc.to_string()).map_err(|error| anyhow::anyhow!("{key}: {error}"))?;
     crate::domain::settings::validate::validate_internal_model(&prospective)
-        .map_err(|reason| anyhow::anyhow!(reason))
+        .map_err(|reason| anyhow::anyhow!(reason))?;
+    check_min_pass_members(db, &prospective)
+}
+
+/// Refuse a `min_pass` above the effective member count of the crew its
+/// capability runs on. Checked when set; a consumer clamps it if the crew
+/// later shrinks.
+fn check_min_pass_members(db: &Database, cfg: &CanopyConfig) -> Result<()> {
+    use crate::domain::canopy_config::SUPPORTED_CAPABILITIES;
+    for cap in SUPPORTED_CAPABILITIES {
+        let target = cfg.resolve_internal_model(cap);
+        let crew = target.crew.trim();
+        let Some(min_pass) = target.min_pass else {
+            continue;
+        };
+        if crew.is_empty() {
+            continue;
+        }
+        let count = db
+            .crew_effective_member_count(crew, &target.crew_override)?
+            .unwrap_or(0);
+        if min_pass as usize > count {
+            anyhow::bail!(
+                "{cap}: min_pass {min_pass} is above the {count} member(s) of crew '{crew}'"
+            );
+        }
+    }
+    Ok(())
 }
 
 /// Refuse a `spec_review.*` write that would leave `spec_review.enabled` true
@@ -346,6 +374,25 @@ mod tests {
     }
 
     use crate::db::roster_entries::{NewRosterEntry, RosterState};
+
+    /// `min_pass` above the member count of the crew it runs on is refused at
+    /// set time. With no crew there is nothing to count against, so it passes.
+    #[test]
+    fn min_pass_above_the_crew_member_count_is_refused() {
+        let dir = TempDir::new().unwrap();
+        let db = test_db(&dir);
+        let mut cfg = CanopyConfig::default();
+        cfg.internal_model.default.min_pass = Some(2);
+        assert!(
+            check_min_pass_members(&db, &cfg).is_ok(),
+            "no crew to count"
+        );
+
+        cfg.internal_model.default.crew = "missing-crew".to_string();
+        let error = check_min_pass_members(&db, &cfg).unwrap_err().to_string();
+        assert!(error.contains("min_pass 2"), "{error}");
+        assert!(error.contains("missing-crew"), "{error}");
+    }
 
     fn write_platform(dir: &TempDir, platform: &str) {
         std::fs::write(

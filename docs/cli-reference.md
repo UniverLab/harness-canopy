@@ -380,9 +380,10 @@ It is the only other way to re-rank it.
 The pipeline also starts on its own when at least `maintenance.volume_threshold`
 (default 50) nodes of a project changed since its last run, or when one node
 changed and seven days passed since that run. A project that has never run starts
-on the volume alone. Automatic runs need both the `intelligence_pruner` (planner) and
-`adversarial_reviewer` (reviewer) internal roles to resolve to a configured harness or
-crew; without them no automatic run starts and nothing is recorded. Set
+on the volume alone. Automatic runs need both the `gardener` (planner) and the
+`gardener_review` (reviewer) capabilities to resolve to a configured harness or
+crew, and `[maintenance].enabled` on; without them no automatic run starts and nothing
+is recorded. Set
 `maintenance.enabled = false` in `config.toml` to stop automatic runs; the manual
 command still runs.
 
@@ -1352,10 +1353,12 @@ it came from. **Apply** says when a change takes effect: `applied` (at once),
 | `spec_review.crew_override.infra_retry_limit` | 0 | 0–10 | next run | Infra retry budget override for the spec review crew; 0 keeps each member's own budget |
 | `spec_review.crew_override.infra_crash_max_seconds` | 0 | 0–600 | next run | Infra crash window override in seconds for the spec review crew; 0 keeps each member's own window |
 | `spec_review.crew_override.infra_backoff_seconds` | 0 | 0–600 | next run | Infra backoff override in seconds for the spec review crew; 0 keeps each member's own backoff |
-| `internal_model.default.harness` | empty | — | next run | Shared harness every internal agent (`adversarial_reviewer`, `help`, `intelligence_pruner`) runs on unless its override names another; empty leaves `help`/`intelligence_pruner` inactive while the reviewer falls back to the legacy `[spec_review]` keys |
+| `internal_model.default.harness` | empty | — | next run | Shared harness every internal capability (`spec_review`, `help`, `gardener`, `gardener_review`) runs on unless its `[internal_model.overrides.<capability>]` names another; empty falls back to the legacy `[spec_review]` keys (and `[gardener]` for `gardener`), and leaves a capability inactive when none is set. The old names `adversarial_reviewer` and `intelligence_pruner` stay accepted as overrides aliases |
 | `internal_model.default.model` | empty | — | next run | Shared model every internal agent runs with; empty takes the platform-wide roster entry |
-| `internal_model.default.crew` | empty | — | next run | Shared crew every internal agent runs on; takes precedence over the harness |
-| `internal_model.default.timeout_secs` | 60 | 1–600 s | next run | Seconds a shared internal-model run may take; per-role `[internal_model.overrides.<role>]` timeouts win over it |
+| `internal_model.default.crew` | empty | — | next run | Shared crew every internal agent runs on; takes precedence over the harness (which is then ignored) |
+| `internal_model.default.timeout_secs` | 60 | 1–600 s | next run | Seconds a shared internal-model run may take; per-capability `[internal_model.overrides.<capability>]` timeouts win over it |
+| `internal_model.default.mode` | empty | `rotate`, `ensemble` | next run | How a shared crew runs: `rotate` (one member per run) or `ensemble` (every member; needs a crew); empty means `rotate` |
+| `internal_model.default.min_pass` | 1 | 1–16 | next run | Members that must pass for an ensemble run; refused when it exceeds the crew's member count |
 | `gardener.enabled` | `true` | bool | next run | Switch on the intelligence gardener; while on, a pass fires by volume or weekly floor |
 | `gardener.threshold` | 20 | 1–1000 | next run | Nodes created or changed since the last pass that trigger a gardener pass |
 | `gardener.interval_days` | 7 | 1–365 days | next run | Days without a pass after which the gardener fires anyway (the weekly floor) |
@@ -1479,8 +1482,10 @@ non-`inherit` graph. The `CANOPY_SPEC_REVIEW_ENABLED` environment variable
 overrides the global `spec_review.enabled` switch.
 
 The shared `[internal_model]` section sets one default target for the
-internal agents (`adversarial_reviewer`, `help`, `intelligence_pruner`),
-with per-role partial overrides. Only the `internal_model.default.*`
+internal capabilities (`spec_review`, `help`, `gardener`, `gardener_review`),
+with per-capability partial overrides. The old names `adversarial_reviewer`
+(now `spec_review`) and `intelligence_pruner` (now `gardener`) are still accepted
+as override names; using an alias and its capability name together is refused. Only the `internal_model.default.*`
 keys are registry settings (`config set`/`list`); overrides are edited
 by hand in `config.toml`:
 
@@ -1496,18 +1501,27 @@ timeout_secs = 20
 enabled = false
 ```
 
-Each `[internal_model.overrides.<role>]` table holds the same keys plus
-`enabled` (`harness`, `model`, `crew`, `timeout_secs`, `enabled`); an
-override field wins over the default, and `enabled = false` disables an
-inherited default. A role runs only while enabled with a harness or a
-crew: with neither set, `help` and `intelligence_pruner` stay inactive,
-while `adversarial_reviewer` resolves through the legacy `[spec_review]`
-keys exactly as before. An unset timeout resolves to 20 s for `help`
-and 120 s for `intelligence_pruner`; for the reviewer the
-override-then-default timeout wins, then `spec_review.timeout_seconds`,
-then 60 s. A timeout of zero
-or above 600 s, and an override role other than the three supported
-names, are refused with the offending key named — on `config set`
+Each `[internal_model.overrides.<capability>]` table holds `harness`, `model`,
+`crew`, `timeout_secs`, `enabled`, `mode` and `min_pass`. Each field merges in
+order: the capability's override, then `[internal_model.default]`, then the legacy
+keys, then the built-in. A field empty in one layer falls to the next. A capability
+runs only while its own switch is on, its override is not `enabled = false`, and it
+has a harness or a crew. The switch is `[spec_review].enabled` for `spec_review`,
+`[maintenance].enabled` for `gardener` and `gardener_review`, and none for `help`.
+
+The legacy keys still apply until the shared target sets the field. `spec_review`,
+`gardener_review` and `help` read `[spec_review]` (`platform`, `model`, `crew`,
+`crew_override`); `gardener` reads `[gardener]` and then `[spec_review]`. A legacy
+key in effect logs a deprecation warning once per process. Timeouts do not inherit
+across capabilities: each takes its override, then the default, then its own legacy
+timeout (`spec_review.timeout_seconds` or `gardener.timeout_seconds`; none for
+`help` and `gardener_review`), then the built-in: 20 s for `help`, 60 s for
+`spec_review` and `gardener_review`, 120 s for `gardener`.
+
+`mode` is `rotate` (the default) or `ensemble`; `ensemble` needs a crew. `min_pass`
+is 1 to 16 and may not exceed the crew's member count. A timeout of zero
+or above 600 s, a `mode` other than `rotate`, `ensemble` or empty, and an override
+name that is not a capability or alias are refused with the offending key named — on `config set`
 nothing is written, and a hand-edited fault keeps the last valid config
 live while it is reported.
 

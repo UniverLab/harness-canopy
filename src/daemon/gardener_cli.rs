@@ -48,9 +48,7 @@ async fn handle_gardener_run(force: bool) -> Result<()> {
     }
     let db = Arc::new(Database::new_safe(&database_path(&data_dir), &data_dir)?);
     let now_secs = chrono::Utc::now().timestamp();
-    let runner = cfg
-        .gardener
-        .is_active()
+    let runner = gardener::target_usable(&cfg)
         .then(|| gardener::production_runner(Arc::clone(&db), cfg.clone()));
     let report = gardener::run_pass(&db, &cfg.gardener, runner, now_secs).await?;
     println!(

@@ -265,7 +265,25 @@ pub static REGISTRY: &[SettingDef] = &[
         kind: Kind::Int { min: 1, max: 600 },
         default: DefaultValue::Literal("60"),
         group: Group::AgentsHarnesses,
-        description: "Seconds a shared internal-model run may take; per-role overrides win over it.",
+        description: "Seconds a shared internal-model run may take; per-capability overrides win over it.",
+        apply: Apply::NextRun,
+        wizard: false,
+    },
+    SettingDef {
+        key: "internal_model.default.mode",
+        kind: Kind::String,
+        default: DefaultValue::Literal("\"\""),
+        group: Group::AgentsHarnesses,
+        description: "How a shared crew runs: rotate (one member per run, the default) or ensemble (every member, needs a crew); empty means rotate.",
+        apply: Apply::NextRun,
+        wizard: false,
+    },
+    SettingDef {
+        key: "internal_model.default.min_pass",
+        kind: Kind::Int { min: 1, max: 16 },
+        default: DefaultValue::Literal("1"),
+        group: Group::AgentsHarnesses,
+        description: "Members that must pass for an ensemble run; unset is 1. Must not exceed the crew's member count.",
         apply: Apply::NextRun,
         wizard: false,
     },
@@ -746,7 +764,7 @@ mod tests {
     fn registry_has_one_entry_per_setting_and_they_are_unique() {
         assert_eq!(
             REGISTRY.len() + super::super::registry_remote::REMOTE_REGISTRY.len(),
-            85
+            87
         );
         for def in REGISTRY {
             assert_eq!(find(def.key).map(|d| d.key), Some(def.key));

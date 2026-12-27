@@ -10,9 +10,11 @@ pub use super::remote_config::RemoteConfig;
 use super::settings;
 
 mod internal_model;
+mod internal_model_resolve;
 pub use internal_model::{
-    InternalModelConfig, DEFAULT_TIMEOUT_SECS, MAX_TIMEOUT_SECS, ROLE_ADVERSARIAL_REVIEWER,
-    ROLE_HELP, ROLE_INTELLIGENCE_PRUNER, SUPPORTED_ROLES,
+    canonical_capability, InternalModelConfig, Resolved, Source, CAP_GARDENER, CAP_GARDENER_REVIEW,
+    CAP_HELP, CAP_SPEC_REVIEW, DEFAULT_TIMEOUT_SECS, MAX_TIMEOUT_SECS, MIN_PASS_RANGE,
+    MODE_ENSEMBLE, MODE_ROTATE, SUPPORTED_CAPABILITIES,
 };
 mod spec_review;
 pub use spec_review::SpecReviewConfig;
@@ -192,9 +194,8 @@ pub struct CanopyConfig {
     pub spec_review: SpecReviewConfig,
 
     /// `[internal_model]` unified target for internal agents, with
-    /// per-role overrides. Optional: when absent, `help` and
-    /// `intelligence_pruner` are inactive and the adversarial reviewer
-    /// resolves through the legacy `[spec_review]` keys.
+    /// per-capability overrides. Optional: when absent, every capability
+    /// falls through to the legacy `[spec_review]` and `[gardener]` keys.
     #[serde(default)]
     pub internal_model: InternalModelConfig,
 

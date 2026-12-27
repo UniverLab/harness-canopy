@@ -1,43 +1,56 @@
 //! Unified `[internal_model]` configuration for Canopy's internal agents.
 //!
 //! The `[internal_model.default]` table holds the shared harness, model,
-//! crew and timeout, and `[internal_model.overrides.<role>]` holds optional
-//! per-role partial overrides of the same keys plus `enabled`. The
-//! supported roles are `adversarial_reviewer`, `help` and
-//! `intelligence_pruner`.
+//! crew, timeout, mode and minimum pass, and `[internal_model.overrides.<cap>]`
+//! holds optional per-capability partial overrides of the same keys plus
+//! `enabled`. The capabilities are `spec_review`, `help`, `gardener` (the
+//! maintenance planner) and `gardener_review` (the maintenance reviewer).
+//! The old names `adversarial_reviewer` and `intelligence_pruner` stay
+//! accepted as aliases.
 //!
-//! [`CanopyConfig::resolve_internal_model`] merges one role into an
-//! effective target: the override wins over the default, and for the
-//! adversarial reviewer an empty merge falls back to the legacy
-//! `[spec_review]` keys exactly as before. Unknown role names are accepted
-//! by the parser (a plain map) and rejected by
-//! [`crate::domain::settings::validate::validate_internal_model`].
+//! [`CanopyConfig::resolve_internal_model`] merges one capability per field:
+//! the exception, then the default, then the legacy keys, then the built-in.
+//! The merge itself lives in `internal_model_resolve`.
 
 use std::collections::HashMap;
 
 use serde::{Deserialize, Serialize};
 
-use super::CanopyConfig;
+use crate::domain::crews::CrewOverride;
 
-/// Role key for the built-in adversarial spec review.
-pub const ROLE_ADVERSARIAL_REVIEWER: &str = "adversarial_reviewer";
-/// Role key for the built-in help agent.
-pub const ROLE_HELP: &str = "help";
-/// Role key for the intelligence pruner.
-pub const ROLE_INTELLIGENCE_PRUNER: &str = "intelligence_pruner";
+/// Capability for the built-in adversarial spec review.
+pub const CAP_SPEC_REVIEW: &str = "spec_review";
+/// Capability for the built-in help agent.
+pub const CAP_HELP: &str = "help";
+/// Capability for the maintenance planner (formerly `intelligence_pruner`).
+pub const CAP_GARDENER: &str = "gardener";
+/// Capability for the maintenance adversarial reviewer.
+pub const CAP_GARDENER_REVIEW: &str = "gardener_review";
 
-/// Every role name accepted under `[internal_model.overrides]`.
-pub const SUPPORTED_ROLES: &[&str] = &[
-    ROLE_ADVERSARIAL_REVIEWER,
-    ROLE_HELP,
-    ROLE_INTELLIGENCE_PRUNER,
+/// Every capability name, canonical form.
+pub const SUPPORTED_CAPABILITIES: &[&str] =
+    &[CAP_SPEC_REVIEW, CAP_HELP, CAP_GARDENER, CAP_GARDENER_REVIEW];
+
+/// Old role names still accepted under `[internal_model.overrides]`, each
+/// with the capability it means.
+pub const CAPABILITY_ALIASES: &[(&str, &str)] = &[
+    ("adversarial_reviewer", CAP_SPEC_REVIEW),
+    ("intelligence_pruner", CAP_GARDENER),
 ];
 
-/// Timeout used when no timeout is set anywhere for the role.
+/// Mode for one run of one member (the default).
+pub const MODE_ROTATE: &str = "rotate";
+/// Mode that runs every crew member and combines the results.
+pub const MODE_ENSEMBLE: &str = "ensemble";
+
+/// Smallest and largest `min_pass` a capability may carry.
+pub const MIN_PASS_RANGE: std::ops::RangeInclusive<u32> = 1..=16;
+
+/// Timeout used when no timeout is set anywhere for `help`.
 pub const HELP_DEFAULT_TIMEOUT_SECS: u64 = 20;
-/// Timeout used when no timeout is set anywhere for the role.
+/// Timeout used when no timeout is set anywhere for `spec_review` or `gardener_review`.
 pub const REVIEWER_DEFAULT_TIMEOUT_SECS: u64 = 60;
-/// Timeout used when no timeout is set anywhere for the role.
+/// Timeout used when no timeout is set anywhere for `gardener`.
 pub const PRUNER_DEFAULT_TIMEOUT_SECS: u64 = 120;
 
 /// Largest timeout any `[internal_model]` timeout may carry, in seconds.
@@ -46,9 +59,18 @@ pub const MAX_TIMEOUT_SECS: u64 = 600;
 /// Default shown for `internal_model.default.timeout_secs` in `config list`.
 pub const DEFAULT_TIMEOUT_SECS: u64 = 60;
 
+/// Canonical capability name for `name`: an alias maps to its capability,
+/// anything else is returned unchanged.
+pub fn canonical_capability(name: &str) -> &str {
+    CAPABILITY_ALIASES
+        .iter()
+        .find(|(alias, _)| *alias == name)
+        .map_or(name, |&(_, canonical)| canonical)
+}
+
 /// Shared `[internal_model.default]` target. Every field is empty when the
-/// section is absent, so resolution falls through to the per-role override
-/// (none) and then to the legacy keys or the role default.
+/// section is absent, so resolution falls through to the capability's
+/// exception (none) and then to the legacy keys or the built-in.
 #[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
 pub struct InternalModelDefault {
     #[serde(default)]
@@ -59,10 +81,17 @@ pub struct InternalModelDefault {
     pub crew: String,
     #[serde(default)]
     pub timeout_secs: Option<u64>,
+    /// `"rotate"` or `"ensemble"`; empty means `rotate`.
+    #[serde(default)]
+    pub mode: String,
+    /// Minimum passing members for an ensemble, 1 to 16 when set.
+    #[serde(default)]
+    pub min_pass: Option<u32>,
 }
 
-/// Optional partial `[internal_model.overrides.<role>]` target. `None`
-/// inherits the default; `enabled = false` disables an inherited default.
+/// Optional partial `[internal_model.overrides.<cap>]` target. An empty or
+/// `None` field inherits the default; `enabled = false` switches the
+/// capability off.
 #[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
 pub struct InternalModelOverride {
     #[serde(default)]
@@ -75,10 +104,16 @@ pub struct InternalModelOverride {
     pub timeout_secs: Option<u64>,
     #[serde(default)]
     pub enabled: Option<bool>,
+    /// `"rotate"` or `"ensemble"`; empty inherits the default.
+    #[serde(default)]
+    pub mode: String,
+    /// Minimum passing members for an ensemble, 1 to 16 when set.
+    #[serde(default)]
+    pub min_pass: Option<u32>,
 }
 
-/// The `[internal_model]` section: one shared default plus per-role
-/// overrides keyed by role name.
+/// The `[internal_model]` section: one shared default plus per-capability
+/// overrides keyed by name (canonical or alias).
 #[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
 pub struct InternalModelConfig {
     #[serde(default)]
@@ -87,120 +122,142 @@ pub struct InternalModelConfig {
     pub overrides: HashMap<String, InternalModelOverride>,
 }
 
-/// The effective model target for one internal role.
+/// Where one resolved field came from.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Source {
+    /// The capability's `[internal_model.overrides.<cap>]` entry.
+    Exception,
+    /// `[internal_model.default]`.
+    Default,
+    /// A legacy key, named by its dotted key (e.g. `spec_review.platform`).
+    Legacy(&'static str),
+    /// Nothing set: the built-in value.
+    Builtin,
+}
+
+/// The source of every resolved field.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Sources {
+    pub harness: Source,
+    pub model: Source,
+    pub crew: Source,
+    pub crew_override: Source,
+    pub mode: Source,
+    pub min_pass: Source,
+    pub timeout: Source,
+}
+
+/// The effective model target for one internal capability.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Resolved {
     pub harness: String,
     pub model: String,
+    /// Non-empty crew takes precedence: when set, `harness` and `model` are empty.
     pub crew: String,
+    pub crew_override: CrewOverride,
+    pub mode: String,
+    pub min_pass: Option<u32>,
     pub timeout: u64,
+    /// Enabled, and carries a harness or a crew.
     pub active: bool,
-}
-
-/// Timeout used when neither the override, the default nor a legacy key sets
-/// one for `role`.
-fn role_default_timeout(role: &str) -> u64 {
-    match role {
-        ROLE_HELP => HELP_DEFAULT_TIMEOUT_SECS,
-        ROLE_INTELLIGENCE_PRUNER => PRUNER_DEFAULT_TIMEOUT_SECS,
-        _ => REVIEWER_DEFAULT_TIMEOUT_SECS,
-    }
-}
-
-impl CanopyConfig {
-    /// Resolve the effective harness, model, crew, timeout and active state
-    /// for one internal role.
-    ///
-    /// Each field merges override-over-default; the timeout falls back to
-    /// the legacy key and then to the role default. A role is active only
-    /// when it is enabled and carries a harness or a crew. The adversarial
-    /// reviewer with an empty merge resolves through the legacy
-    /// `[spec_review]` keys exactly as before.
-    pub fn resolve_internal_model(&self, role: &str) -> Resolved {
-        let default = &self.internal_model.default;
-        let over = self.internal_model.overrides.get(role);
-        let harness = over
-            .and_then(|o| o.harness.clone())
-            .unwrap_or_else(|| default.harness.clone());
-        let model = over
-            .and_then(|o| o.model.clone())
-            .unwrap_or_else(|| default.model.clone());
-        let crew = over
-            .and_then(|o| o.crew.clone())
-            .unwrap_or_else(|| default.crew.clone());
-        let timeout = over.and_then(|o| o.timeout_secs).or(default.timeout_secs);
-        let enabled = over.and_then(|o| o.enabled).unwrap_or(true);
-        if role == ROLE_ADVERSARIAL_REVIEWER && harness.trim().is_empty() && crew.trim().is_empty()
-        {
-            let mut legacy = self.resolve_legacy_reviewer(timeout);
-            legacy.active = enabled && legacy.active;
-            return legacy;
-        }
-        Resolved {
-            timeout: timeout.unwrap_or_else(|| role_default_timeout(role)),
-            active: enabled && (!harness.trim().is_empty() || !crew.trim().is_empty()),
-            harness,
-            model,
-            crew,
-        }
-    }
-
-    /// The legacy `[spec_review]` fallback for the adversarial reviewer,
-    /// used when neither the override nor the default names a harness or a
-    /// crew. `timeout` is the already-merged override-over-default timeout,
-    /// which wins over the legacy key.
-    fn resolve_legacy_reviewer(&self, timeout: Option<u64>) -> Resolved {
-        let legacy = &self.spec_review;
-        Resolved {
-            harness: legacy.platform.clone(),
-            model: legacy.model.clone(),
-            crew: legacy.crew.clone(),
-            timeout: timeout
-                .or(Some(legacy.timeout_seconds))
-                .unwrap_or(REVIEWER_DEFAULT_TIMEOUT_SECS),
-            active: legacy.is_active(),
-        }
-    }
+    pub sources: Sources,
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::domain::canopy_config::internal_model_resolve::note_legacy_key;
+    use crate::domain::canopy_config::{CanopyConfig, SpecReviewConfig};
     use crate::domain::settings::validate::validate_internal_model;
 
     fn empty_config() -> CanopyConfig {
         toml::from_str("").expect("empty TOML parses to the default config")
     }
 
-    /// An empty config leaves `help` and `intelligence_pruner` inactive on
-    /// their role defaults, while the reviewer falls back to the legacy
-    /// `[spec_review]` keys exactly as before.
+    /// An empty config leaves `help`, `gardener` and `gardener_review`
+    /// inactive, and `spec_review` inactive without a reviewer.
     #[test]
-    fn empty_config_leaves_help_and_pruner_inactive_and_reviewer_on_legacy() {
+    fn empty_config_leaves_every_capability_inactive() {
+        let cfg = empty_config();
+        for cap in SUPPORTED_CAPABILITIES {
+            let resolved = cfg.resolve_internal_model(cap);
+            assert!(!resolved.active, "{cap} must be inactive when unset");
+            assert_eq!(resolved.harness, "", "{cap} harness");
+            assert_eq!(resolved.crew, "", "{cap} crew");
+        }
+        let reviewer = cfg.resolve_internal_model(CAP_SPEC_REVIEW);
+        assert_eq!(reviewer.timeout, cfg.spec_review.timeout_seconds);
+        assert_eq!(
+            reviewer.sources.timeout,
+            Source::Legacy("spec_review.timeout_seconds")
+        );
+    }
+
+    /// Only `[spec_review] platform/model` set: all four capabilities inherit
+    /// it, each field reporting the legacy key as its source.
+    #[test]
+    fn spec_review_platform_is_inherited_by_every_capability() {
         let mut cfg = empty_config();
         cfg.spec_review.platform = "legacy-plat".to_string();
         cfg.spec_review.model = "legacy-model".to_string();
-
-        for (role, role_timeout) in [
-            (ROLE_HELP, HELP_DEFAULT_TIMEOUT_SECS),
-            (ROLE_INTELLIGENCE_PRUNER, PRUNER_DEFAULT_TIMEOUT_SECS),
-        ] {
-            let resolved = cfg.resolve_internal_model(role);
-            assert!(!resolved.active, "{role} must be inactive when unset");
-            assert_eq!(resolved.harness, "");
-            assert_eq!(resolved.crew, "");
-            assert_eq!(resolved.timeout, role_timeout, "{role} timeout");
+        for cap in SUPPORTED_CAPABILITIES {
+            let resolved = cfg.resolve_internal_model(cap);
+            assert!(resolved.active, "{cap} inherits the legacy platform");
+            assert_eq!(resolved.harness, "legacy-plat", "{cap}");
+            assert_eq!(resolved.model, "legacy-model", "{cap}");
+            assert_eq!(
+                resolved.sources.harness,
+                Source::Legacy("spec_review.platform"),
+                "{cap}"
+            );
         }
+    }
 
-        let reviewer = cfg.resolve_internal_model(ROLE_ADVERSARIAL_REVIEWER);
+    /// An exception on `help` wins for `help` only.
+    #[test]
+    fn help_exception_wins_for_help_only() {
+        let mut cfg = empty_config();
+        cfg.spec_review.platform = "legacy-plat".to_string();
+        cfg.internal_model.overrides.insert(
+            CAP_HELP.to_string(),
+            InternalModelOverride {
+                harness: Some("help-h".to_string()),
+                ..Default::default()
+            },
+        );
+        let help = cfg.resolve_internal_model(CAP_HELP);
+        assert_eq!(help.harness, "help-h");
+        assert_eq!(help.sources.harness, Source::Exception);
+        let reviewer = cfg.resolve_internal_model(CAP_SPEC_REVIEW);
+        assert_eq!(reviewer.harness, "legacy-plat");
+        assert_eq!(
+            reviewer.sources.harness,
+            Source::Legacy("spec_review.platform")
+        );
+    }
+
+    /// The legacy `[spec_review]` platform and model still reach the reviewer
+    /// with its timeout; an unset `help` keeps its built-in timeout. This
+    /// replaces the old check that `help` and the pruner stay inactive under
+    /// `[spec_review].platform`: they now inherit it (requirements 3 and 7).
+    #[test]
+    fn legacy_platform_reaches_the_reviewer_and_sets_its_timeout() {
+        let mut cfg = empty_config();
+        cfg.spec_review.platform = "legacy-plat".to_string();
+        cfg.spec_review.model = "legacy-model".to_string();
+        let reviewer = cfg.resolve_internal_model(CAP_SPEC_REVIEW);
         assert_eq!(reviewer.harness, "legacy-plat");
         assert_eq!(reviewer.model, "legacy-model");
         assert_eq!(reviewer.crew, "");
         assert_eq!(reviewer.timeout, cfg.spec_review.timeout_seconds);
         assert!(reviewer.active);
+        assert_eq!(
+            cfg.resolve_internal_model(CAP_HELP).timeout,
+            HELP_DEFAULT_TIMEOUT_SECS
+        );
 
         let bare = empty_config();
-        let reviewer = bare.resolve_internal_model(ROLE_ADVERSARIAL_REVIEWER);
+        let reviewer = bare.resolve_internal_model(CAP_SPEC_REVIEW);
         assert!(!reviewer.active, "no legacy reviewer means inactive");
         assert_eq!(
             reviewer.timeout, bare.spec_review.timeout_seconds,
@@ -219,71 +276,237 @@ mod tests {
         cfg.internal_model.default.model = "default-m".to_string();
         cfg.internal_model.default.timeout_secs = Some(90);
 
-        let reviewer = cfg.resolve_internal_model(ROLE_ADVERSARIAL_REVIEWER);
+        let reviewer = cfg.resolve_internal_model(CAP_SPEC_REVIEW);
         assert_eq!(reviewer.harness, "default-h");
         assert_eq!(reviewer.model, "default-m");
         assert_eq!(reviewer.timeout, 90);
         assert!(reviewer.active);
 
         cfg.internal_model.overrides.insert(
-            ROLE_ADVERSARIAL_REVIEWER.to_string(),
+            CAP_SPEC_REVIEW.to_string(),
             InternalModelOverride {
                 harness: Some("over-h".to_string()),
                 timeout_secs: Some(45),
                 ..Default::default()
             },
         );
-        let reviewer = cfg.resolve_internal_model(ROLE_ADVERSARIAL_REVIEWER);
+        let reviewer = cfg.resolve_internal_model(CAP_SPEC_REVIEW);
         assert_eq!(reviewer.harness, "over-h");
         assert_eq!(reviewer.model, "default-m", "partial override inherits");
         assert_eq!(reviewer.timeout, 45);
         assert!(reviewer.active);
 
         // `help` has no legacy fallback: it resolves from the default alone.
-        let help = cfg.resolve_internal_model(ROLE_HELP);
+        let help = cfg.resolve_internal_model(CAP_HELP);
         assert_eq!(help.harness, "default-h");
         assert_eq!(help.timeout, 90);
         assert!(help.active);
     }
 
-    /// `enabled = false` on an override disables the role even when the
-    /// inherited default names a harness.
-    #[test]
-    fn explicit_disable_over_an_inherited_default_deactivates() {
-        let mut cfg = empty_config();
-        cfg.internal_model.default.harness = "default-h".to_string();
-        cfg.internal_model.overrides.insert(
-            ROLE_HELP.to_string(),
-            InternalModelOverride {
-                enabled: Some(false),
-                ..Default::default()
-            },
-        );
-        let help = cfg.resolve_internal_model(ROLE_HELP);
-        assert!(!help.active, "explicit disable wins over the default");
-        assert_eq!(help.harness, "default-h", "fields still merge");
-
-        let reviewer = cfg.resolve_internal_model(ROLE_ADVERSARIAL_REVIEWER);
-        assert!(reviewer.active, "other roles are unaffected");
-    }
-
     /// `enabled = false` on the reviewer override disables even the legacy
     /// fallback: the fields still resolve through `[spec_review]` but the
-    /// role reports inactive.
+    /// capability reports inactive.
     #[test]
     fn reviewer_disable_over_legacy_fallback_deactivates() {
         let mut cfg = empty_config();
         cfg.spec_review.platform = "legacy-plat".to_string();
         cfg.internal_model.overrides.insert(
-            ROLE_ADVERSARIAL_REVIEWER.to_string(),
+            CAP_SPEC_REVIEW.to_string(),
             InternalModelOverride {
                 enabled: Some(false),
                 ..Default::default()
             },
         );
-        let reviewer = cfg.resolve_internal_model(ROLE_ADVERSARIAL_REVIEWER);
+        let reviewer = cfg.resolve_internal_model(CAP_SPEC_REVIEW);
         assert!(!reviewer.active, "explicit disable wins over the legacy");
         assert_eq!(reviewer.harness, "legacy-plat", "fields still fall through");
+    }
+
+    /// `[internal_model.default]` wins over `[spec_review]`, and the legacy
+    /// key is shadowed (its source is not reported).
+    #[test]
+    fn default_wins_over_spec_review_and_shadows_it() {
+        let mut cfg = empty_config();
+        cfg.spec_review.platform = "legacy-plat".to_string();
+        cfg.internal_model.default.harness = "default-h".to_string();
+        let reviewer = cfg.resolve_internal_model(CAP_SPEC_REVIEW);
+        assert_eq!(reviewer.harness, "default-h");
+        assert_eq!(reviewer.sources.harness, Source::Default);
+    }
+
+    /// `[gardener] crew` with no exception is used by `gardener` only.
+    #[test]
+    fn gardener_crew_is_used_by_gardener_only() {
+        let mut cfg = empty_config();
+        cfg.gardener.crew = "gcrew".to_string();
+        let gardener = cfg.resolve_internal_model(CAP_GARDENER);
+        assert_eq!(gardener.crew, "gcrew");
+        assert_eq!(gardener.sources.crew, Source::Legacy("gardener.crew"));
+        assert!(gardener.active);
+        for cap in [CAP_SPEC_REVIEW, CAP_HELP, CAP_GARDENER_REVIEW] {
+            assert_eq!(cfg.resolve_internal_model(cap).crew, "", "{cap}");
+        }
+    }
+
+    /// A non-empty crew clears the harness and model it makes ignored.
+    #[test]
+    fn crew_clears_harness_and_model() {
+        let mut cfg = empty_config();
+        cfg.internal_model.default.crew = "shared".to_string();
+        cfg.internal_model.default.harness = "default-h".to_string();
+        cfg.internal_model.default.model = "default-m".to_string();
+        let reviewer = cfg.resolve_internal_model(CAP_SPEC_REVIEW);
+        assert_eq!(reviewer.crew, "shared");
+        assert_eq!(reviewer.harness, "");
+        assert_eq!(reviewer.model, "");
+        assert!(reviewer.active);
+    }
+
+    /// Timeouts do not inherit across capabilities: the legacy
+    /// `[spec_review].timeout_seconds` never reaches `help`.
+    #[test]
+    fn timeouts_do_not_inherit_across_capabilities() {
+        let mut cfg = empty_config();
+        cfg.spec_review.timeout_seconds = 300;
+        assert_eq!(cfg.resolve_internal_model(CAP_SPEC_REVIEW).timeout, 300);
+        assert_eq!(
+            cfg.resolve_internal_model(CAP_HELP).timeout,
+            HELP_DEFAULT_TIMEOUT_SECS
+        );
+        assert_eq!(
+            cfg.resolve_internal_model(CAP_GARDENER_REVIEW).timeout,
+            REVIEWER_DEFAULT_TIMEOUT_SECS
+        );
+        let gardener = cfg.resolve_internal_model(CAP_GARDENER);
+        assert_eq!(gardener.timeout, cfg.gardener.timeout_seconds);
+        assert_eq!(
+            gardener.sources.timeout,
+            Source::Legacy("gardener.timeout_seconds")
+        );
+    }
+
+    /// The default timeout applies to every capability, ahead of the legacy
+    /// key and the built-in; an exception beats the default.
+    #[test]
+    fn default_timeout_applies_to_every_capability_and_exception_wins() {
+        let mut cfg = empty_config();
+        cfg.spec_review.timeout_seconds = 300;
+        cfg.internal_model.default.timeout_secs = Some(90);
+        for cap in SUPPORTED_CAPABILITIES {
+            assert_eq!(cfg.resolve_internal_model(cap).timeout, 90, "{cap}");
+        }
+        cfg.internal_model.overrides.insert(
+            CAP_HELP.to_string(),
+            InternalModelOverride {
+                timeout_secs: Some(45),
+                ..Default::default()
+            },
+        );
+        let help = cfg.resolve_internal_model(CAP_HELP);
+        assert_eq!(help.timeout, 45);
+        assert_eq!(help.sources.timeout, Source::Exception);
+    }
+
+    /// Both alias names parse and resolve the same capability; an alias
+    /// together with its canonical name fails validation, naming both.
+    #[test]
+    fn alias_names_resolve_and_alias_plus_canonical_is_rejected() {
+        let cfg: CanopyConfig = toml::from_str(
+            "[internal_model.overrides.adversarial_reviewer]\nharness = \"alias-h\"\n\
+             [internal_model.overrides.intelligence_pruner]\nharness = \"pruner-h\"\n",
+        )
+        .expect("alias keys parse");
+        assert!(validate_internal_model(&cfg).is_ok());
+        assert_eq!(
+            cfg.resolve_internal_model(CAP_SPEC_REVIEW).harness,
+            "alias-h"
+        );
+        assert_eq!(
+            cfg.resolve_internal_model("adversarial_reviewer").harness,
+            "alias-h"
+        );
+        assert_eq!(cfg.resolve_internal_model(CAP_GARDENER).harness, "pruner-h");
+
+        let both: CanopyConfig = toml::from_str(
+            "[internal_model.overrides.adversarial_reviewer]\nharness = \"a\"\n\
+             [internal_model.overrides.spec_review]\nharness = \"b\"\n",
+        )
+        .expect("both keys parse");
+        let error = validate_internal_model(&both).unwrap_err();
+        assert!(error.contains("adversarial_reviewer"), "{error}");
+        assert!(error.contains("spec_review"), "{error}");
+    }
+
+    /// `enabled = false` makes a capability inactive even with a harness.
+    #[test]
+    fn explicit_disable_over_an_inherited_default_deactivates() {
+        let mut cfg = empty_config();
+        cfg.internal_model.default.harness = "default-h".to_string();
+        cfg.internal_model.overrides.insert(
+            CAP_HELP.to_string(),
+            InternalModelOverride {
+                enabled: Some(false),
+                ..Default::default()
+            },
+        );
+        let help = cfg.resolve_internal_model(CAP_HELP);
+        assert!(!help.active, "explicit disable wins over the default");
+        assert_eq!(help.harness, "default-h", "fields still merge");
+        assert!(cfg.resolve_internal_model(CAP_SPEC_REVIEW).active);
+    }
+
+    /// The legacy `[spec_review].enabled` switch turns the spec review off
+    /// even when the shared target names a harness.
+    #[test]
+    fn spec_review_switch_still_gates_the_reviewer() {
+        let mut cfg = empty_config();
+        cfg.spec_review.enabled = false;
+        cfg.internal_model.default.harness = "default-h".to_string();
+        assert!(!cfg.resolve_internal_model(CAP_SPEC_REVIEW).active);
+        assert!(cfg.resolve_internal_model(CAP_HELP).active);
+    }
+
+    /// `mode = "ensemble"` without a crew is a validation error; with one it passes.
+    #[test]
+    fn ensemble_mode_needs_a_crew() {
+        let mut cfg = empty_config();
+        cfg.internal_model.default.mode = MODE_ENSEMBLE.to_string();
+        cfg.internal_model.default.harness = "default-h".to_string();
+        let error = validate_internal_model(&cfg).unwrap_err();
+        assert!(error.contains("internal_model.default.mode"), "{error}");
+        assert!(error.contains("ensemble"), "{error}");
+
+        cfg.internal_model.default.crew = "shared".to_string();
+        assert!(validate_internal_model(&cfg).is_ok());
+        assert_eq!(
+            cfg.resolve_internal_model(CAP_HELP).mode,
+            MODE_ENSEMBLE,
+            "mode is inherited"
+        );
+    }
+
+    /// `min_pass` outside 1..=16 is refused naming its key; mode values
+    /// other than rotate, ensemble and empty are refused.
+    #[test]
+    fn min_pass_and_mode_are_range_checked() {
+        let mut cfg = empty_config();
+        cfg.internal_model.default.min_pass = Some(17);
+        let error = validate_internal_model(&cfg).unwrap_err();
+        assert!(error.contains("internal_model.default.min_pass"), "{error}");
+
+        let mut cfg = empty_config();
+        cfg.internal_model.overrides.insert(
+            CAP_HELP.to_string(),
+            InternalModelOverride {
+                mode: "round-robin".to_string(),
+                ..Default::default()
+            },
+        );
+        let error = validate_internal_model(&cfg).unwrap_err();
+        assert!(
+            error.contains("internal_model.overrides.help.mode"),
+            "{error}"
+        );
     }
 
     /// An unknown override role and a zero timeout are rejected, each error
@@ -309,7 +532,7 @@ mod tests {
 
         let mut cfg = empty_config();
         cfg.internal_model.overrides.insert(
-            ROLE_HELP.to_string(),
+            CAP_HELP.to_string(),
             InternalModelOverride {
                 timeout_secs: Some(0),
                 ..Default::default()
@@ -327,6 +550,103 @@ mod tests {
         assert!(
             error.contains("internal_model.default.timeout_secs"),
             "{error}"
+        );
+    }
+
+    /// The legacy key in effect is noted by resolution; a shadowed one is not.
+    /// Keys are unique to this test, so the first note is not taken by others.
+    #[test]
+    fn resolve_notes_the_legacy_key_in_effect_and_not_a_shadowed_one() {
+        let mut cfg = empty_config();
+        cfg.gardener.platform = "gplat".to_string();
+        cfg.internal_model.default.model = "dm".to_string();
+        cfg.gardener.model = "gm".to_string();
+        let gardener = cfg.resolve_internal_model(CAP_GARDENER);
+        assert_eq!(gardener.sources.model, Source::Default);
+        assert!(
+            !note_legacy_key("gardener.platform"),
+            "in effect: resolution already noted it"
+        );
+        assert!(
+            note_legacy_key("gardener.model"),
+            "shadowed by the default: resolution did not note it"
+        );
+    }
+
+    /// A legacy timeout at its serde default still supplies the value (source
+    /// stays legacy) but is not warned about; a changed one is. A shadowed one
+    /// is not reported.
+    #[test]
+    fn legacy_timeout_at_its_default_is_not_warned_but_changed_is() {
+        let mut cfg = empty_config();
+        cfg.spec_review.timeout_seconds = SpecReviewConfig::default().timeout_seconds;
+        let reviewer = cfg.resolve_internal_model(CAP_SPEC_REVIEW);
+        assert_eq!(
+            reviewer.sources.timeout,
+            Source::Legacy("spec_review.timeout_seconds")
+        );
+        assert!(reviewer.legacy_keys_in_effect().is_empty());
+
+        cfg.spec_review.timeout_seconds = 300 + 1;
+        let reviewer = cfg.resolve_internal_model(CAP_SPEC_REVIEW);
+        assert_eq!(
+            reviewer.legacy_keys_in_effect(),
+            vec!["spec_review.timeout_seconds"]
+        );
+
+        cfg.internal_model.default.timeout_secs = Some(90);
+        let reviewer = cfg.resolve_internal_model(CAP_SPEC_REVIEW);
+        assert!(
+            !reviewer
+                .legacy_keys_in_effect()
+                .contains(&"spec_review.timeout_seconds"),
+            "shadowed by the default"
+        );
+    }
+
+    /// A crew replaces the harness and model, so their legacy keys are not
+    /// in effect, while the crew's own legacy key is. A changed legacy
+    /// timeout is reported alongside it.
+    #[test]
+    fn crew_hides_legacy_harness_and_model_keys() {
+        let mut cfg = empty_config();
+        cfg.spec_review.platform = "legacy-plat".to_string();
+        cfg.spec_review.model = "legacy-model".to_string();
+        cfg.spec_review.crew = "legacy-crew".to_string();
+        let reviewer = cfg.resolve_internal_model(CAP_SPEC_REVIEW);
+        assert_eq!(reviewer.legacy_keys_in_effect(), vec!["spec_review.crew"]);
+
+        cfg.spec_review.timeout_seconds = 600;
+        let reviewer = cfg.resolve_internal_model(CAP_SPEC_REVIEW);
+        assert_eq!(
+            reviewer.legacy_keys_in_effect(),
+            vec!["spec_review.crew", "spec_review.timeout_seconds"],
+            "the changed legacy timeout still supplies its field"
+        );
+    }
+
+    /// The legacy-key warning fires once per key per process, and a shadowed
+    /// legacy key is not the source of any field.
+    #[test]
+    fn legacy_warning_fires_once_and_not_for_a_shadowed_key() {
+        assert!(note_legacy_key("test.once.key"));
+        assert!(!note_legacy_key("test.once.key"), "second note is silent");
+
+        let mut cfg = empty_config();
+        cfg.spec_review.platform = "legacy-plat".to_string();
+        cfg.internal_model.overrides.insert(
+            CAP_HELP.to_string(),
+            InternalModelOverride {
+                harness: Some("help-h".to_string()),
+                ..Default::default()
+            },
+        );
+        let help = cfg.resolve_internal_model(CAP_HELP);
+        assert_eq!(help.sources.harness, Source::Exception, "shadowed legacy");
+        assert_eq!(
+            cfg.resolve_internal_model(CAP_SPEC_REVIEW).sources.harness,
+            Source::Legacy("spec_review.platform"),
+            "the key in effect is still reported"
         );
     }
 }

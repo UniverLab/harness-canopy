@@ -21,7 +21,7 @@ use anyhow::{anyhow, Result};
 
 use crate::db::gardener_state::gardener_touch_notify;
 use crate::db::Database;
-use crate::domain::canopy_config::{CanopyConfig, GardenerConfig};
+use crate::domain::canopy_config::{CanopyConfig, GardenerConfig, CAP_GARDENER};
 
 pub const GARDENER_PROMPT: &str = r#"You are the adversarial gardener for a knowledge base.
 
@@ -219,7 +219,7 @@ pub fn start_gardener_worker(db: Arc<Database>) {
 
 async fn maybe_run_pass(db: Arc<Database>) -> Result<()> {
     let cfg = current_config();
-    if !cfg.gardener.is_active() {
+    if !target_usable(&cfg) {
         return Ok(());
     }
     let state = db.get_gardener_state()?;
@@ -239,6 +239,14 @@ async fn maybe_run_pass(db: Arc<Database>) -> Result<()> {
     Ok(())
 }
 
+/// Whether the gardener has a model to run on: `[gardener].enabled` is on
+/// and the shared `gardener` target carries a crew or a harness. Explicit
+/// `[gardener].enabled = false` always opts out.
+pub(crate) fn target_usable(cfg: &CanopyConfig) -> bool {
+    let target = cfg.resolve_internal_model(CAP_GARDENER);
+    cfg.gardener.enabled && (!target.crew.trim().is_empty() || !target.harness.trim().is_empty())
+}
+
 fn current_config() -> CanopyConfig {
     let dir =
         crate::daemon::helpers::data_dir().unwrap_or_else(|_| crate::domain::prompts::canopy_dir());
@@ -253,7 +261,11 @@ pub fn production_runner(db: Arc<Database>, cfg: CanopyConfig) -> GardenerRunner
         let db = Arc::clone(&db);
         let cfg = cfg.clone();
         Box::pin(async move {
-            let crew = cfg.gardener.crew.trim().to_string();
+            let crew = cfg
+                .resolve_internal_model(CAP_GARDENER)
+                .crew
+                .trim()
+                .to_string();
             let mut after: Option<usize> = None;
             for _ in 0..3 {
                 let Some((platform, model)) = next_pair(&db, &cfg, &crew, &mut after)? else {
@@ -279,14 +291,12 @@ pub(crate) fn next_pair(
     crew: &str,
     after: &mut Option<usize>,
 ) -> Result<Option<(String, String)>> {
+    let target = cfg.resolve_internal_model(CAP_GARDENER);
     if crew.is_empty() {
-        return Ok(Some((
-            cfg.gardener.platform.clone(),
-            cfg.gardener.model.clone(),
-        )));
+        return Ok(Some((target.harness, target.model)));
     }
     let Some((platform, model, index)) =
-        db.resolve_crew_pair(crew, *after, &cfg.gardener.crew_override)?
+        db.resolve_crew_pair(crew, *after, &target.crew_override)?
     else {
         return Ok(None);
     };

@@ -9,7 +9,7 @@ use serde::Deserialize;
 use tokio::sync::Notify;
 
 use crate::db::Database;
-use crate::domain::canopy_config::CanopyConfig;
+use crate::domain::canopy_config::{CanopyConfig, CAP_SPEC_REVIEW};
 use crate::domain::graphs::{SpecReviewFinding, SpecReviewState};
 use crate::domain::specs::SpecSection;
 use crate::graph_engine::decision_rank::{self, section_text, Selection};
@@ -98,7 +98,7 @@ pub(crate) async fn run_pending_reviews(db: Arc<Database>) -> Result<()> {
         // legacy `[spec_review]` fallback; the gate stays on usability
         // (a harness or a crew), exactly as before, so a globally
         // disabled review still drains graphs that opt back in.
-        let resolved = cfg.resolve_internal_model("adversarial_reviewer");
+        let resolved = cfg.resolve_internal_model(CAP_SPEC_REVIEW);
         if resolved.harness.trim().is_empty() && resolved.crew.trim().is_empty() {
             break;
         }
@@ -142,7 +142,7 @@ pub(crate) async fn review_one(
     });
     let prompt = build_prompt(&spec, &selection);
     let session_id = spec.created_by_session.clone();
-    let resolved = cfg.resolve_internal_model("adversarial_reviewer");
+    let resolved = cfg.resolve_internal_model(CAP_SPEC_REVIEW);
     let crew = resolved.crew.trim().to_string();
     let mut last_err: Option<String> = None;
     let mut after: Option<usize> = None;
@@ -155,7 +155,7 @@ pub(crate) async fn review_one(
                     resolved.model.trim().to_string(),
                 )
             } else {
-                match db.resolve_crew_pair(&crew, after, &cfg.spec_review.crew_override)? {
+                match db.resolve_crew_pair(&crew, after, &resolved.crew_override)? {
                     Some((platform, model, index)) => {
                         after = Some(index);
                         (platform, model.unwrap_or_default())
@@ -171,7 +171,7 @@ pub(crate) async fn review_one(
         } else if crew.is_empty() {
             invoke_headless(&cfg, &prompt).await
         } else {
-            match db.resolve_crew_pair(&crew, after, &cfg.spec_review.crew_override)? {
+            match db.resolve_crew_pair(&crew, after, &resolved.crew_override)? {
                 Some((platform, model, index)) => {
                     after = Some(index);
                     invoke_with_pair(&cfg, &platform, model.as_deref(), &prompt).await
@@ -306,9 +306,7 @@ pub(crate) fn enqueue_approved_spec(db: &Database, spec_id: &str, queue_id: &str
 /// with the legacy `[spec_review]` fallback, then clamped to at least 30
 /// because a hand-edited 0 must not mean "no timeout".
 pub(crate) fn review_timeout_secs(cfg: &CanopyConfig) -> u64 {
-    cfg.resolve_internal_model("adversarial_reviewer")
-        .timeout
-        .max(30)
+    cfg.resolve_internal_model(CAP_SPEC_REVIEW).timeout.max(30)
 }
 
 /// The error a timed-out review reports, naming the limit and the setting.
@@ -317,7 +315,7 @@ pub(crate) fn timeout_error(secs: u64) -> String {
 }
 
 async fn invoke_headless(cfg: &CanopyConfig, prompt: &str) -> Result<String> {
-    let resolved = cfg.resolve_internal_model("adversarial_reviewer");
+    let resolved = cfg.resolve_internal_model(CAP_SPEC_REVIEW);
     let platform = resolved.harness.trim().to_string();
     let model = resolved.model.trim().to_string();
     let model = (!model.is_empty()).then_some(model);

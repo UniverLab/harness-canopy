@@ -435,6 +435,10 @@ fn internal_model_value(
         "internal_model.default.harness" => Value::from(config.default.harness.clone()),
         "internal_model.default.model" => Value::from(config.default.model.clone()),
         "internal_model.default.crew" => Value::from(config.default.crew.clone()),
+        "internal_model.default.mode" => Value::from(config.default.mode.clone()),
+        "internal_model.default.min_pass" => {
+            Value::from(i64::from(config.default.min_pass.unwrap_or(1)))
+        }
         "internal_model.default.timeout_secs" => Value::from(
             config
                 .default

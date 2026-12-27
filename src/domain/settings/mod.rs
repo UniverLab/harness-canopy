@@ -491,6 +491,12 @@ mod tests {
                 );
                 continue;
             }
+            // `min_pass` is `None` by default, so it has no serialized leaf;
+            // its registry default is the value `config list` shows for it.
+            if def.key == "internal_model.default.min_pass" {
+                assert_eq!(def.default_value().as_integer(), Some(1));
+                continue;
+            }
             if matches!(def.default, DefaultValue::Home) {
                 assert_eq!(
                     def.default_value().as_str(),

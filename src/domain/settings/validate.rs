@@ -242,34 +242,105 @@ fn require_string_list(key: &str, value: &toml_edit::Value) -> Result<(), String
 }
 
 /// Validate the `[internal_model]` section of an already-parsed config:
-/// every `[internal_model.overrides.<role>]` key must name a supported
-/// role, and every timeout (the default and each override) must be within
-/// 1..=600 seconds. Overrides are dynamic keys outside the settings
-/// registry, so this whole-config check is the only validation they get;
-/// call it from the config load and the `config set` paths. Every refusal
-/// names the offending key.
+/// every `[internal_model.overrides.<cap>]` key must name a supported
+/// capability or one of its aliases (never both names of one capability),
+/// every timeout must be within 1..=600 seconds, `mode` must be `rotate`,
+/// `ensemble` or empty, `min_pass` must be 1..=16, and an effective
+/// `ensemble` mode needs a crew. Overrides are dynamic keys outside the
+/// settings registry, so this whole-config check is the only validation they
+/// get; call it from the config load and the `config set` paths. Every
+/// refusal names the offending key.
 pub fn validate_internal_model(
     config: &crate::domain::canopy_config::CanopyConfig,
 ) -> Result<(), String> {
-    use crate::domain::canopy_config::SUPPORTED_ROLES;
+    use crate::domain::canopy_config::{canonical_capability, SUPPORTED_CAPABILITIES};
+    let model = &config.internal_model;
     check_internal_timeout(
         "internal_model.default.timeout_secs",
-        config.internal_model.default.timeout_secs,
+        model.default.timeout_secs,
     )?;
-    let mut roles: Vec<&String> = config.internal_model.overrides.keys().collect();
-    roles.sort();
-    for role in roles {
-        if !SUPPORTED_ROLES.contains(&role.as_str()) {
+    check_mode_and_pass(
+        "internal_model.default",
+        &model.default.mode,
+        model.default.min_pass,
+    )?;
+    let mut names: Vec<&String> = model.overrides.keys().collect();
+    names.sort();
+    for name in &names {
+        let cap = canonical_capability(name);
+        if !SUPPORTED_CAPABILITIES.contains(&cap) {
             return Err(format!(
-                "internal_model.overrides.{role} is not valid; expected one of {}",
-                SUPPORTED_ROLES.join(", ")
+                "internal_model.overrides.{name} is not valid; expected one of {}",
+                SUPPORTED_CAPABILITIES.join(", ")
             ));
         }
-        let over = &config.internal_model.overrides[role];
+        let over = &model.overrides[*name];
         check_internal_timeout(
-            &format!("internal_model.overrides.{role}.timeout_secs"),
+            &format!("internal_model.overrides.{name}.timeout_secs"),
             over.timeout_secs,
         )?;
+        check_mode_and_pass(
+            &format!("internal_model.overrides.{name}"),
+            &over.mode,
+            over.min_pass,
+        )?;
+        check_alias_pair(model, name, cap)?;
+    }
+    check_ensemble_has_crew(config)
+}
+
+/// Refuse an alias and its canonical capability both set under
+/// `[internal_model.overrides]`: they name one capability twice.
+fn check_alias_pair(
+    model: &crate::domain::canopy_config::InternalModelConfig,
+    name: &str,
+    cap: &str,
+) -> Result<(), String> {
+    if name != cap && model.overrides.contains_key(cap) {
+        return Err(format!(
+            "internal_model.overrides.{name} and internal_model.overrides.{cap} name the same capability; keep one"
+        ));
+    }
+    Ok(())
+}
+
+/// Refuse a `mode` outside `rotate`, `ensemble` or empty, and a `min_pass`
+/// outside 1..=16. `prefix` names the table the keys sit in.
+fn check_mode_and_pass(prefix: &str, mode: &str, min_pass: Option<u32>) -> Result<(), String> {
+    use crate::domain::canopy_config::{MIN_PASS_RANGE, MODE_ENSEMBLE, MODE_ROTATE};
+    if !mode.is_empty() && mode != MODE_ROTATE && mode != MODE_ENSEMBLE {
+        return Err(format!(
+            "{prefix}.mode: '{mode}' is not valid; expected {MODE_ROTATE} or {MODE_ENSEMBLE}"
+        ));
+    }
+    if let Some(n) = min_pass {
+        if !MIN_PASS_RANGE.contains(&n) {
+            return Err(format!(
+                "{prefix}.min_pass: {n} is out of range; valid range is 1..=16"
+            ));
+        }
+    }
+    Ok(())
+}
+
+/// Refuse an effective `ensemble` mode on a capability with no crew. The
+/// message names the key the mode came from.
+fn check_ensemble_has_crew(
+    config: &crate::domain::canopy_config::CanopyConfig,
+) -> Result<(), String> {
+    use crate::domain::canopy_config::{Source, MODE_ENSEMBLE, SUPPORTED_CAPABILITIES};
+    for cap in SUPPORTED_CAPABILITIES {
+        let resolved = config.resolve_internal_model(cap);
+        if resolved.mode != MODE_ENSEMBLE || !resolved.crew.trim().is_empty() {
+            continue;
+        }
+        let key = match resolved.sources.mode {
+            Source::Exception => format!("internal_model.overrides.{cap}.mode"),
+            _ => "internal_model.default.mode".to_string(),
+        };
+        return Err(format!(
+            "{key}: mode '{MODE_ENSEMBLE}' needs a crew, and {cap} has none"
+        ));
     }
     Ok(())
 }

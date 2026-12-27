@@ -6,7 +6,7 @@
 use std::time::Duration;
 
 use crate::daemon::help_docs::Excerpt;
-use crate::domain::canopy_config::{CanopyConfig, ROLE_HELP};
+use crate::domain::canopy_config::{CanopyConfig, CAP_HELP};
 use crate::graph_engine::maintenance::MaintenanceRunner;
 
 /// Builds the synthesis prompt: the asker's language, the excerpts only, and
@@ -32,7 +32,7 @@ pub(crate) async fn synthesize(
     excerpts: &[Excerpt],
     runner: &MaintenanceRunner,
 ) -> Option<String> {
-    let resolved = cfg.resolve_internal_model(ROLE_HELP);
+    let resolved = cfg.resolve_internal_model(CAP_HELP);
     if !resolved.active || resolved.harness.trim().is_empty() {
         return None;
     }
