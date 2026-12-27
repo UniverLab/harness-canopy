@@ -381,8 +381,9 @@ The pipeline also starts on its own when at least `maintenance.volume_threshold`
 changed and seven days passed since that run. A project that has never run starts
 on the volume alone. Automatic runs need both the `gardener` (planner) and the
 `gardener_review` (reviewer) capabilities to resolve to a configured harness or
-crew, and `[maintenance].enabled` on; without them no automatic run starts and nothing
-is recorded. Set
+crew, and the automatic pass switched on (`[maintenance].enabled`, or, while that key
+is not written, `gardener.enabled` not set to false; see [Gardener](#gardener)); without
+them no automatic run starts and nothing is recorded. Set
 `maintenance.enabled = false` in `config.toml` to stop automatic runs; the manual
 command still runs.
 
