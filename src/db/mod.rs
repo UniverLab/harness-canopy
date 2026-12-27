@@ -68,6 +68,7 @@ impl Database {
         Self::migrate_scheduled_prompt_table_names(&conn)?;
 
         Self::create_base_schema(&conn)?;
+        Self::migrate_graph_completed_index_partial(&conn)?;
         Self::migrate_drop_sandbox_runs(&conn)?;
         Self::migrate_operational_sessions_from_intelligence(&conn)?;
         Self::migrate_intelligence_nodes_status_column(&conn)?;

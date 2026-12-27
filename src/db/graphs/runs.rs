@@ -1,5 +1,7 @@
 use super::*;
 
+use super::run_sql::{LAST_GRAPH_RUN_SUMMARY_SQL, LATEST_GRAPH_RUN_COMPLETED_SQL};
+
 impl Database {
     /// Most recent run per graph: `(graph_id, started_at, ok)` where `ok`
     /// reflects the newest node run's status. Derived from `graph_runs`.
@@ -38,20 +40,14 @@ impl Database {
     /// [`Self::list_graph_runs_for_graph`], which loads every row's output.
     pub fn last_graph_run_summary(&self, graph_id: &str) -> Result<Option<LastGraphRunSummary>> {
         let conn = self.conn.lock_read().map_err(|e| anyhow!("{e}"))?;
-        conn.query_row(
-            "SELECT id, node_id, status, (json_extract(output, '$.blocker') IS NOT NULL)
-             FROM graph_runs WHERE graph_id = ?1
-             ORDER BY started_at DESC, iteration DESC, rowid DESC LIMIT 1",
-            params![graph_id],
-            |row| {
-                Ok(LastGraphRunSummary {
-                    id: row.get(0)?,
-                    node_id: row.get(1)?,
-                    status: GraphRunStatus::from_str(&row.get::<_, String>(2)?),
-                    has_blocker: row.get(3)?,
-                })
-            },
-        )
+        conn.query_row(LAST_GRAPH_RUN_SUMMARY_SQL, params![graph_id], |row| {
+            Ok(LastGraphRunSummary {
+                id: row.get(0)?,
+                node_id: row.get(1)?,
+                status: GraphRunStatus::from_str(&row.get::<_, String>(2)?),
+                has_blocker: row.get(3)?,
+            })
+        })
         .optional()
         .map_err(Into::into)
     }
@@ -313,11 +309,10 @@ impl Database {
             params![graph_id],
             |row| row.get(0),
         )?;
-        let completed: Option<i64> = conn.query_row(
-            "SELECT MAX(completed_at) FROM graph_runs WHERE graph_id = ?1",
-            params![graph_id],
-            |row| row.get(0),
-        )?;
+        let completed: Option<i64> =
+            conn.query_row(LATEST_GRAPH_RUN_COMPLETED_SQL, params![graph_id], |row| {
+                row.get(0)
+            })?;
         let latest = started.into_iter().chain(completed).max();
         latest.map(from_timestamp).transpose().map_err(Into::into)
     }

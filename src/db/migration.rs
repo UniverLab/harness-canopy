@@ -427,6 +427,36 @@ impl Database {
         Ok(())
     }
 
+    /// Replace a non-partial `idx_graph_runs_graph_completed` (development
+    /// builds created it before it became partial) with the partial one. The
+    /// base schema's `IF NOT EXISTS` leaves an existing index alone, so this
+    /// is the only path that changes it. A definition already carrying a
+    /// WHERE clause is left untouched, so the common case costs one lookup.
+    pub(super) fn migrate_graph_completed_index_partial(conn: &Connection) -> Result<()> {
+        let sql: Option<String> = conn
+            .query_row(
+                "SELECT sql FROM sqlite_master WHERE type='index' AND name='idx_graph_runs_graph_completed'",
+                [],
+                |row| row.get(0),
+            )
+            .optional()?
+            .flatten();
+        let Some(sql) = sql else {
+            return Ok(());
+        };
+        if sql.to_ascii_lowercase().contains("where") {
+            return Ok(());
+        }
+        let tx = conn.unchecked_transaction()?;
+        tx.execute_batch(
+            "DROP INDEX IF EXISTS idx_graph_runs_graph_completed;
+             CREATE INDEX idx_graph_runs_graph_completed
+                 ON graph_runs(graph_id, completed_at) WHERE completed_at IS NOT NULL;",
+        )?;
+        tx.commit()?;
+        Ok(())
+    }
+
     /// Drop the retired `idx_loop_*` indexes and create their `idx_graph_*`
     /// replacements.
     fn rebuild_loop_indexes(conn: &Connection) -> Result<()> {

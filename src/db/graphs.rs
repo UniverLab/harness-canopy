@@ -25,6 +25,7 @@ pub mod metrics;
 pub mod notes;
 mod queue;
 mod reconcile;
+mod run_sql;
 mod runs;
 #[cfg(test)]
 mod runs_tests;

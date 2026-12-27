@@ -1,6 +1,7 @@
 //! `latest_graph_run_at` answers from two index lookups and agrees with the
 //! `MAX(COALESCE(completed_at, started_at))` it replaces.
 
+use super::run_sql::{LAST_GRAPH_RUN_SUMMARY_SQL, LATEST_GRAPH_RUN_COMPLETED_SQL};
 use crate::db::Database;
 use tempfile::tempdir;
 
@@ -101,7 +102,7 @@ fn latest_graph_run_at_lookups_use_an_index_not_a_scan() {
             "idx_graph_runs_graph_started",
         ),
         (
-            "SELECT MAX(completed_at) FROM graph_runs WHERE graph_id = ?1",
+            LATEST_GRAPH_RUN_COMPLETED_SQL,
             "idx_graph_runs_graph_completed",
         ),
     ];
@@ -116,4 +117,57 @@ fn latest_graph_run_at_lookups_use_an_index_not_a_scan() {
             "{sql} must not scan graph_runs, plan was {details:?}"
         );
     }
+}
+
+#[test]
+fn last_graph_run_summary_reaches_its_row_through_the_started_index() {
+    let (db, _dir) = test_db();
+    insert_run(&db, "g-summary", "s1", 10, Some(20));
+    let details = plan_details(&db, LAST_GRAPH_RUN_SUMMARY_SQL, "g-summary");
+    assert!(
+        details
+            .iter()
+            .any(|d| d.contains("idx_graph_runs_graph_started")),
+        "summary should use idx_graph_runs_graph_started, plan was {details:?}"
+    );
+    assert!(
+        details
+            .iter()
+            .all(|d| !d.contains("idx_graph_runs_graph_completed")),
+        "summary must not use the completed-at index, plan was {details:?}"
+    );
+}
+
+/// The SQL text of the completed-at index as currently stored.
+fn completed_index_sql(db: &Database) -> String {
+    let conn = db.conn.lock_read().unwrap();
+    conn.query_row(
+        "SELECT sql FROM sqlite_master WHERE type='index' AND name='idx_graph_runs_graph_completed'",
+        [],
+        |row| row.get(0),
+    )
+    .unwrap()
+}
+
+#[test]
+fn reopening_replaces_a_non_partial_completed_index_and_keeps_the_partial_one() {
+    let dir = tempdir().unwrap();
+    let path = dir.path().join("test.db");
+    {
+        let db = Database::new(&path).unwrap();
+        db.exec_test_sql(
+            "DROP INDEX idx_graph_runs_graph_completed;
+             CREATE INDEX idx_graph_runs_graph_completed ON graph_runs(graph_id, completed_at);",
+        )
+        .unwrap();
+    }
+    let db = Database::new(&path).unwrap();
+    let first = completed_index_sql(&db);
+    assert!(
+        first.to_ascii_lowercase().contains("where"),
+        "reopen should leave a partial index, got {first}"
+    );
+    drop(db);
+    let db = Database::new(&path).unwrap();
+    assert_eq!(completed_index_sql(&db), first);
 }
