@@ -31,9 +31,12 @@ const LAST_VALID_FILE_NAME: &str = "config.last-valid.json";
 #[cfg(test)]
 static LAST_VALID_WRITES: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
 
-/// Test-only count of `config.toml` reads performed by `refresh`.
+/// Test-only count of `config.toml` reads performed by `refresh`, per canopy
+/// dir, so tests running in parallel under `cargo test` never see each
+/// other's reads.
 #[cfg(test)]
-static DISK_REFRESHES: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+static DISK_REFRESHES: Mutex<std::collections::BTreeMap<PathBuf, usize>> =
+    Mutex::new(std::collections::BTreeMap::new());
 
 /// One cached canopy dir: the last config that parsed, plus fault state.
 struct Entry {
@@ -129,14 +132,36 @@ pub fn watch(canopy_dir: &Path) {
     lock_watch_state().watchers.insert(dir, watcher);
 }
 
-/// Whether `event` touches `canopy_dir`'s `config.toml` (atomic saves land
-/// as renames, hand edits as modifies, first creation as a create).
-fn touches_config(event: &Result<notify::Event, notify::Error>, canopy_dir: &Path) -> bool {
+/// Whether `event` changes `canopy_dir`'s `config.toml`: the one definition
+/// shared by the cache watcher and the hand-edit watcher. Creation, removal
+/// and data or name changes count (in-place edits, atomic-save renames, the
+/// first creation). Reads never count: their access events would feed the
+/// refresh they trigger, looping forever.
+pub(crate) fn touches_config(
+    event: &Result<notify::Event, notify::Error>,
+    canopy_dir: &Path,
+) -> bool {
     let Ok(event) = event else {
         return false;
     };
+    if !changes_content(&event.kind) {
+        return false;
+    }
     let target = canopy_dir.join("config.toml");
     event.paths.iter().any(|path| path == &target)
+}
+
+/// Event kinds that can mean the file's content changed. Access events
+/// (open, read, close) and metadata, other or unknown events never do.
+fn changes_content(kind: &notify::EventKind) -> bool {
+    use notify::event::ModifyKind;
+    use notify::EventKind;
+    matches!(
+        kind,
+        EventKind::Create(_)
+            | EventKind::Remove(_)
+            | EventKind::Modify(ModifyKind::Data(_) | ModifyKind::Name(_) | ModifyKind::Any)
+    )
 }
 
 /// Load the config for `canopy_dir`, keeping the last valid one across
@@ -158,7 +183,7 @@ pub fn load(canopy_dir: &Path) -> CanopyConfig {
 /// on demand. Returns the config `load` would return for an unwatched dir.
 pub fn refresh(canopy_dir: &Path) -> CanopyConfig {
     #[cfg(test)]
-    DISK_REFRESHES.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+    count_disk_refresh(canopy_dir);
     let config_path = canopy_dir.join("config.toml");
     let text = std::fs::read_to_string(&config_path).ok();
     let parsed = text.as_deref().map(toml::from_str::<CanopyConfig>);
@@ -233,6 +258,26 @@ pub(crate) fn reset() {
 pub(crate) fn mark_watched_for_tests(canopy_dir: &Path) {
     refresh(canopy_dir);
     lock_watch_state().marked.insert(canopy_dir.to_path_buf());
+}
+
+/// Record one disk read of `canopy_dir`'s `config.toml`. Test-only.
+#[cfg(test)]
+fn count_disk_refresh(canopy_dir: &Path) {
+    let mut counts = DISK_REFRESHES
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    *counts.entry(canopy_dir.to_path_buf()).or_insert(0) += 1;
+}
+
+/// How many times `refresh` has read `canopy_dir`'s `config.toml`. Test-only.
+#[cfg(test)]
+pub(crate) fn disk_refreshes(canopy_dir: &Path) -> usize {
+    DISK_REFRESHES
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .get(canopy_dir)
+        .copied()
+        .unwrap_or(0)
 }
 
 /// Serialize the cache-reset tests: the cache is process-wide, so two
@@ -588,15 +633,130 @@ mod tests {
         let canopy_dir = canopy_dir(&dir);
         write_config(&canopy_dir, "[remote]\nenabled = true\n");
         mark_watched_for_tests(&canopy_dir);
-        let refreshes = DISK_REFRESHES.load(std::sync::atomic::Ordering::SeqCst);
+        let refreshes = disk_refreshes(&canopy_dir);
 
         for _ in 0..100 {
             assert!(load(&canopy_dir).remote.enabled);
         }
         assert_eq!(
-            DISK_REFRESHES.load(std::sync::atomic::Ordering::SeqCst),
+            disk_refreshes(&canopy_dir),
             refreshes,
             "a watched load must be served from the cache, not from config.toml"
         );
+    }
+
+    /// Watch a fresh canopy dir, with `content` already on disk when given.
+    /// Returns the dir and the disk-read count after the startup read.
+    fn watched_dir(dir: &TempDir, content: Option<&str>) -> (PathBuf, usize) {
+        let canopy_dir = canopy_dir(dir);
+        if let Some(content) = content {
+            write_config(&canopy_dir, content);
+        }
+        watch(&canopy_dir);
+        let baseline = disk_refreshes(&canopy_dir);
+        (canopy_dir, baseline)
+    }
+
+    /// Poll until the watcher has read `canopy_dir`'s file past `after`.
+    fn wait_for_refresh_after(canopy_dir: &Path, after: usize) {
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+        while disk_refreshes(canopy_dir) <= after {
+            assert!(
+                std::time::Instant::now() < deadline,
+                "the watcher must refresh the cache after a change to config.toml"
+            );
+            std::thread::sleep(std::time::Duration::from_millis(20));
+        }
+    }
+
+    /// Poll until the served config's `remote.enabled` is `expected`. A
+    /// create or an in-place write can refresh before its content lands, so
+    /// the last refresh is the one that must show the new value.
+    fn wait_until_enabled(canopy_dir: &Path, expected: bool) {
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+        while load(canopy_dir).remote.enabled != expected {
+            assert!(
+                std::time::Instant::now() < deadline,
+                "the watcher must serve the new config.toml after a change"
+            );
+            std::thread::sleep(std::time::Duration::from_millis(20));
+        }
+    }
+
+    /// Longer than the hand-edit debounce, so any reaction would have run.
+    fn wait_past_debounce() {
+        std::thread::sleep(std::time::Duration::from_secs(2));
+    }
+
+    #[test]
+    fn reads_of_config_toml_never_refresh() {
+        let _guard = test_lock();
+        reset();
+        let dir = TempDir::new().unwrap();
+        let (canopy_dir, baseline) = watched_dir(&dir, Some("[remote]\nenabled = true\n"));
+
+        for _ in 0..5 {
+            std::fs::read_to_string(canopy_dir.join("config.toml")).unwrap();
+        }
+        wait_past_debounce();
+        assert_eq!(
+            disk_refreshes(&canopy_dir),
+            baseline,
+            "reading config.toml must not refresh the cache"
+        );
+        reset();
+    }
+
+    #[test]
+    fn in_place_edit_refreshes() {
+        let _guard = test_lock();
+        reset();
+        let dir = TempDir::new().unwrap();
+        let (canopy_dir, baseline) = watched_dir(&dir, Some("[remote]\nenabled = false\n"));
+
+        write_config(&canopy_dir, "[remote]\nenabled = true\n");
+        wait_for_refresh_after(&canopy_dir, baseline);
+        wait_until_enabled(&canopy_dir, true);
+        reset();
+    }
+
+    #[test]
+    fn atomic_save_refreshes() {
+        let _guard = test_lock();
+        reset();
+        let dir = TempDir::new().unwrap();
+        let (canopy_dir, baseline) = watched_dir(&dir, Some("[remote]\nenabled = false\n"));
+
+        let tmp = canopy_dir.join("config.toml.tmp");
+        std::fs::write(&tmp, "[remote]\nenabled = true\n").unwrap();
+        std::fs::rename(&tmp, canopy_dir.join("config.toml")).unwrap();
+        wait_for_refresh_after(&canopy_dir, baseline);
+        wait_until_enabled(&canopy_dir, true);
+        reset();
+    }
+
+    #[test]
+    fn first_creation_refreshes() {
+        let _guard = test_lock();
+        reset();
+        let dir = TempDir::new().unwrap();
+        let (canopy_dir, baseline) = watched_dir(&dir, None);
+
+        write_config(&canopy_dir, "[remote]\nenabled = true\n");
+        wait_for_refresh_after(&canopy_dir, baseline);
+        wait_until_enabled(&canopy_dir, true);
+        reset();
+    }
+
+    #[test]
+    fn removal_refreshes() {
+        let _guard = test_lock();
+        reset();
+        let dir = TempDir::new().unwrap();
+        let (canopy_dir, baseline) = watched_dir(&dir, Some("[remote]\nenabled = true\n"));
+
+        std::fs::remove_file(canopy_dir.join("config.toml")).unwrap();
+        wait_for_refresh_after(&canopy_dir, baseline);
+        reset();
     }
 }
