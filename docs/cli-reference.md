@@ -513,7 +513,7 @@ agent node or hook — it never edits a graph.
 | `canopy crew model set <name> <platform> [<model>]` | Create or replace a named model entry; every crew member tracking it is rewritten to the entry's pair |
 | `canopy crew model list` | List every named model entry with the crews referencing it |
 | `canopy crew model delete <name>` | Delete a named model entry (refused while any crew references it) |
-| `canopy crew resolve --consumer <spec_review\|gardener>` | Show what one consumer effectively runs: its crew's base plus the consumer's override, every value labelled `base`, `override` or `default` |
+| `canopy crew resolve --consumer <spec_review\|help\|gardener\|gardener_review>` | Show what one internal capability effectively runs. `spec_review` and `gardener` first print their crew's base plus the consumer's override, every value labelled `base`, `override` or `default`; all four then print an `internal_model:` block with `harness`, `model`, `crew`, `mode`, `min_pass`, `timeout_secs` and `enabled`, each with its source |
 
 A crew is a named, ordered member list ensembles and agent nodes/hooks bind
 to; member editing is MCP/TUI only (see
@@ -1358,7 +1358,12 @@ it came from. **Apply** says when a change takes effect: `applied` (at once),
 | `internal_model.default.crew` | empty | — | next run | Shared crew every internal agent runs on; takes precedence over the harness (which is then ignored) |
 | `internal_model.default.timeout_secs` | 60 | 1–600 s | next run | Seconds a shared internal-model run may take; per-capability `[internal_model.overrides.<capability>]` timeouts win over it |
 | `internal_model.default.mode` | empty | `rotate`, `ensemble` | next run | How a shared crew runs: `rotate` (one member per run, the next one after a failed call) or `ensemble` (needs a crew; every member is asked, one model call each). `ensemble` applies to `spec_review` and `gardener_review` only, whose member verdicts are joined by `min_pass` (default: a majority); `help` and `gardener` rotate. Empty means `rotate` |
-| `internal_model.default.min_pass` | empty | 1–16 | next run | Members that must pass for an ensemble run; empty means a majority (`members / 2 + 1`); a value above the crew's member count is clamped to it when verdicts are joined |
+| `internal_model.default.min_pass` | 1 | 0 (unset), 1–16 | next run | Members that must pass for an ensemble run; 0 or a reset leaves it unset, which means a majority (`members / 2 + 1`); a value above the crew's member count is clamped to it when verdicts are joined |
+| `internal_model.<cap>.harness` / `.model` / `.crew` | empty | — | next run | This capability's own target, for `<cap>` = `spec_review`, `help`, `gardener` or `gardener_review`; empty inherits. Stored under `[internal_model.overrides.<cap>]`. A crew wins over harness and model |
+| `internal_model.<cap>.mode` | empty | `rotate`, `ensemble` | next run | How this capability's crew runs; empty inherits. `ensemble` needs an effective crew |
+| `internal_model.<cap>.min_pass` | 0 | 0 (inherit), 1–16 | next run | Members that must pass for an ensemble run; refused above the effective crew's member count, and clamped by the consumer if the crew later shrinks |
+| `internal_model.<cap>.timeout_secs` | 0 | 0 (inherit), 1–600 s | next run | Seconds this capability's run may take; 0 inherits the shared default or the built-in timeout |
+| `internal_model.<cap>.enabled` | `true` | bool | next run | Whether this capability runs; a reset returns it to `true` |
 | `gardener.enabled` | `true` | bool | next run | Switch on the intelligence gardener; while on, a pass fires by volume or weekly floor |
 | `gardener.threshold` | 20 | 1–1000 | next run | Nodes created or changed since the last pass that trigger a gardener pass |
 | `gardener.interval_days` | 7 | 1–365 days | next run | Days without a pass after which the gardener fires anyway (the weekly floor) |
@@ -1391,6 +1396,10 @@ it came from. **Apply** says when a change takes effect: `applied` (at once),
 | `remote.mcp_oauth` | `[]` | string list | applied | Scopes an OAuth grant from the Remote relay may use on this computer (`read`, `orchestrate`). Empty, the default, refuses every OAuth call; so does a list with no `read` or `orchestrate` in it, and any other entry is ignored. Set with `canopy remote mcp oauth read,orchestrate` or `off` |
 | `daemon.cpu_quota_percent` | half the host's logical CPUs | 0–25600 | applied | CPU cap for every agent and gate the daemon spawns, in percent of one core (600 = 6 cores); `0` disables the cap ([CPU quota cap](graphs-isolation.md#cpu-quota-cap)) |
 | `calendar.feeds` | `[]` | list of tables | restart the daemon | Read-only external `.ics` feeds as `[[calendar.feeds]]` entries with `name`, `source` (HTTP(S) URL or local path), and `refresh_minutes` (default 15); edit by hand |
+
+The four capabilities take one of three target kinds: a model, a crew, or an ensemble (`mode = ensemble` over a crew, whose members are all asked and joined by `min_pass`). A crew wins over harness and model.
+
+Every `internal_model.<cap>.*` write is checked against the effective target after the change: a crew that does not exist, a harness not in the platform registry, `mode = ensemble` with no crew, or a `min_pass` above the crew's member count is refused and nothing is written. `config list` and `config get` show the source of each value: `exception` (the capability's own key), `default` (`internal_model.default.*`), `legacy:<dotted key>` (a legacy key such as `spec_review.platform` is in effect) or `builtin`. The legacy keys `spec_review.crew`, `spec_review.platform`, `spec_review.model` and `spec_review.timeout_seconds` keep working as the legacy layer.
 
 `scheduler.retry_*`, `spec_attempt_limit` and `spec_review.*` are not in
 `graphs.*`, which is why they are listed here.

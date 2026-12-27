@@ -12,7 +12,9 @@ use crate::domain::canopy_config::CanopyConfig;
 
 pub mod crew_override_registry;
 pub mod inspect;
+pub mod inspect_internal;
 pub mod registry;
+pub mod registry_internal;
 pub mod registry_remote;
 pub mod validate;
 pub mod writer;
@@ -27,6 +29,7 @@ mod inspect_list_tests;
 
 pub use crew_override_registry::CREW_OVERRIDE_REGISTRY;
 pub use registry::REGISTRY;
+pub use registry_internal::internal_settings;
 pub use registry_remote::REMOTE_REGISTRY;
 
 /// Every setting, in order: the base registry, its `remote.*` block, then the
@@ -36,10 +39,14 @@ pub fn all_settings() -> impl Iterator<Item = &'static SettingDef> {
     base_settings().chain(CREW_OVERRIDE_REGISTRY.iter())
 }
 
-/// The base registry: `registry.rs` and the `remote.*` block of
-/// `registry_remote.rs`, in that order.
+/// The base registry: `registry.rs`, the `remote.*` block of
+/// `registry_remote.rs`, then the per-capability `internal_model.<cap>.*`
+/// block of `registry_internal.rs`, in that order.
 pub fn base_settings() -> impl Iterator<Item = &'static SettingDef> {
-    REGISTRY.iter().chain(REMOTE_REGISTRY.iter())
+    REGISTRY
+        .iter()
+        .chain(REMOTE_REGISTRY.iter())
+        .chain(internal_settings().iter())
 }
 
 /// The value type a setting accepts.
@@ -495,6 +502,14 @@ mod tests {
             // its registry default is the value `config list` shows for it.
             if def.key == "internal_model.default.min_pass" {
                 assert_eq!(def.default_value().as_integer(), Some(1));
+                continue;
+            }
+            // Per-capability exceptions are unset by default, so they have no
+            // leaf in the default config; `enabled` is the one with a default.
+            if let Some((_, field)) = registry_internal::cap_field(def.key) {
+                if field == "enabled" {
+                    assert_eq!(def.default_value().as_bool(), Some(true));
+                }
                 continue;
             }
             if matches!(def.default, DefaultValue::Home) {

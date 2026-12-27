@@ -109,3 +109,109 @@ fn config_list_rows_show_the_empty_array_when_unset() {
         assert_eq!(row.effective, "[]", "{key}");
     }
 }
+
+/// The `config list` source of one key, from the rows of `dir`.
+fn origin_of(dir: &std::path::Path, key: &str) -> String {
+    list_with_env(dir, None, None, &|_| None)
+        .into_iter()
+        .find(|row| row.key == key)
+        .and_then(|row| row.origin)
+        .unwrap_or_default()
+}
+
+/// An unset shared `min_pass` shows 0 (not set) as its effective value with
+/// source `builtin`; the registry default column keeps its existing `1`.
+#[test]
+fn unset_shared_min_pass_shows_zero_as_builtin() {
+    let dir = TempDir::new().unwrap();
+    let row = list_with_env(dir.path(), None, None, &|_| None)
+        .into_iter()
+        .find(|row| row.key == "internal_model.default.min_pass")
+        .unwrap();
+    assert_eq!(row.effective, "0");
+    assert_eq!(row.origin.as_deref(), Some("builtin"));
+}
+
+/// A config with only `[spec_review]` set labels every inherited field with
+/// its legacy key; a shared default and then an exception take over one by one.
+#[test]
+fn internal_model_origin_labels_follow_the_layers() {
+    let dir = TempDir::new().unwrap();
+    std::fs::write(
+        dir.path().join("config.toml"),
+        "[spec_review]\nplatform = \"legacy-plat\"\nmodel = \"legacy-model\"\n",
+    )
+    .unwrap();
+    assert_eq!(
+        origin_of(dir.path(), "internal_model.help.harness"),
+        "legacy:spec_review.platform"
+    );
+    assert_eq!(
+        origin_of(dir.path(), "internal_model.help.model"),
+        "legacy:spec_review.model"
+    );
+    assert_eq!(origin_of(dir.path(), "internal_model.help.mode"), "builtin");
+    assert_eq!(
+        origin_of(dir.path(), "internal_model.help.enabled"),
+        "builtin"
+    );
+
+    writer::write_keys(
+        dir.path(),
+        &[("internal_model.default.harness", Some(Value::from("def-h")))],
+    )
+    .unwrap();
+    assert_eq!(
+        origin_of(dir.path(), "internal_model.help.harness"),
+        "default"
+    );
+    assert_eq!(
+        origin_of(dir.path(), "internal_model.default.harness"),
+        "default"
+    );
+
+    writer::write_keys(
+        dir.path(),
+        &[(
+            "internal_model.overrides.help.harness",
+            Some(Value::from("help-h")),
+        )],
+    )
+    .unwrap();
+    assert_eq!(
+        origin_of(dir.path(), "internal_model.help.harness"),
+        "exception"
+    );
+    assert_eq!(
+        origin_of(dir.path(), "internal_model.spec_review.harness"),
+        "default",
+        "an exception on help does not touch spec_review"
+    );
+}
+
+/// A hand-edited override the section validator rejects (`mode` outside
+/// `rotate`/`ensemble`, a `min_pass` out of range) faults the whole
+/// `[internal_model]` section exactly as `CanopyConfig::load` does: the rows
+/// fall back to the last valid values and a `config.toml` invalid row names
+/// the reason, instead of the bad value showing as an `ok` effective one.
+#[test]
+fn invalid_hand_edited_override_faults_the_section() {
+    let dir = TempDir::new().unwrap();
+    std::fs::write(
+        dir.path().join("config.toml"),
+        "[internal_model.overrides.help]\nmode = \"bogus\"\n",
+    )
+    .unwrap();
+    let rows = list_with_env(dir.path(), None, None, &|_| None);
+    let fault = rows
+        .iter()
+        .find(|row| row.key == "config.toml")
+        .expect("the invalid section gets a file row");
+    assert!(fault.status.label().starts_with("invalid:"), "{fault:?}");
+    let mode = rows
+        .iter()
+        .find(|row| row.key == "internal_model.help.mode")
+        .unwrap();
+    assert_eq!(mode.effective, "\"rotate\"", "the bad value is not shown");
+    assert_eq!(mode.origin.as_deref(), Some("builtin"));
+}

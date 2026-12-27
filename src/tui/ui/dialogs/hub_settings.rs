@@ -215,6 +215,10 @@ fn draw_setting_row(
         spans.push(Span::raw(" "));
         spans.push(Span::styled("env", Style::default().fg(theme.success)));
     }
+    if let Some(text) = source_text(row) {
+        spans.push(Span::raw("  "));
+        spans.push(Span::styled(text, Style::default().fg(theme.muted_text)));
+    }
     if row.status != "ok" {
         spans.push(Span::raw(" "));
         spans.push(Span::styled(row.status.clone(), status_style(row, theme)));
@@ -226,6 +230,13 @@ fn draw_setting_row(
         Line::from(spans)
     };
     frame.render_widget(Paragraph::new(line), area);
+}
+
+/// The source text the tab shows for an `internal_model.*` row: the same
+/// origin `config list` reports (`exception`, `default`, `legacy:<key>` or
+/// `builtin`). `None` for every other setting.
+pub(crate) fn source_text(row: &SettingRow) -> Option<String> {
+    (!row.origin.is_empty()).then(|| format!("source: {}", row.origin))
 }
 
 fn status_style(row: &SettingRow, theme: &Theme) -> Style {

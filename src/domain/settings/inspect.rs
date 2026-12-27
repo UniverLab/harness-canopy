@@ -52,6 +52,10 @@ pub struct Row {
     pub default: String,
     pub effective: String,
     pub source: Source,
+    /// Where an `internal_model.*` value comes from (`exception`, `default`,
+    /// `legacy:<key>` or `builtin`); absent for every other setting.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub origin: Option<String>,
     pub apply: String,
     pub status: Status,
 }
@@ -103,16 +107,21 @@ pub fn list_with_env(
                 continue;
             }
         }
-        let raw = doc
-            .as_ref()
-            .and_then(|doc| super::writer::read_dotted(doc, def.key));
+        let raw = doc.as_ref().and_then(|doc| {
+            super::writer::read_dotted(doc, &super::registry_internal::toml_path(def.key))
+        });
         let status = match problems.iter().find(|problem| problem.key == def.key) {
             Some(problem) => Status::Invalid(problem.reason.clone()),
             None => status_for(def.apply, &effective, snapshot, def.key),
         };
+        let origin = super::inspect_internal::origin_for(&effective, def.key);
+        // An exception set under an alias (`adversarial_reviewer`) lives at a
+        // TOML path `toml_path` does not name, so `raw` misses it; the origin
+        // still proves the file carries the value.
+        let in_file = raw.is_some() || origin.as_deref() == Some("exception");
         let source = if super::env_override_applies(def.key, env) {
             Source::Env
-        } else if raw.is_some() {
+        } else if in_file {
             Source::File
         } else {
             Source::Default
@@ -125,6 +134,7 @@ pub fn list_with_env(
             default: def.default_display(),
             effective: config_value(&effective, def.key).to_string(),
             source,
+            origin,
             apply: super::action_for(def.apply).to_string(),
             status,
         });
@@ -145,6 +155,7 @@ pub fn list_with_env(
                     default: String::new(),
                     effective: String::new(),
                     source: Source::File,
+                    origin: None,
                     apply: String::new(),
                     status: Status::Invalid(problem.reason.clone()),
                 },
@@ -159,6 +170,7 @@ pub fn list_with_env(
                 default: String::new(),
                 effective: rendered,
                 source: Source::File,
+                origin: None,
                 apply: String::new(),
                 status: Status::Unknown,
             });
@@ -224,6 +236,18 @@ pub fn effective_after_hand_edit(
 
     match toml::from_str::<CanopyConfig>(&doc.to_string()) {
         Ok(mut config) => {
+            // The same whole-section check `CanopyConfig::load` runs: a
+            // hand-edited `[internal_model]` value the registry kinds cannot
+            // see (a bad `mode`, an out-of-range `min_pass`, an alias pair)
+            // faults the file there, so it must fault here too — the
+            // per-key loop above never reaches `overrides.<cap>` leaves.
+            if let Err(reason) = super::validate::validate_internal_model(&config) {
+                problems.push(Problem {
+                    key: "*".to_string(),
+                    reason,
+                });
+                return (prev.clone(), problems);
+            }
             // The legacy single-root migration `load` performs.
             if config.rag_personal_dirs.is_empty() && !config.rag_personal_root.is_empty() {
                 config
@@ -264,7 +288,7 @@ fn section_value(config: &CanopyConfig, key: &str) -> Option<Value> {
         return Some(maintenance_value(&config.maintenance, key));
     }
     if key.starts_with("internal_model.") {
-        return Some(internal_model_value(&config.internal_model, key));
+        return super::inspect_internal::value_for(config, key);
     }
     spec_review_override_value(&config.spec_review.crew_override, key)
 }
@@ -425,30 +449,6 @@ fn rag_dirs_value(dirs: &[String]) -> Value {
     Value::Array(array)
 }
 
-/// Rendered `[internal_model]` value for `config list`, by registry key.
-/// An unset default timeout shows the registry default.
-fn internal_model_value(
-    config: &crate::domain::canopy_config::InternalModelConfig,
-    key: &str,
-) -> Value {
-    match key {
-        "internal_model.default.harness" => Value::from(config.default.harness.clone()),
-        "internal_model.default.model" => Value::from(config.default.model.clone()),
-        "internal_model.default.crew" => Value::from(config.default.crew.clone()),
-        "internal_model.default.mode" => Value::from(config.default.mode.clone()),
-        "internal_model.default.min_pass" => {
-            Value::from(i64::from(config.default.min_pass.unwrap_or(1)))
-        }
-        "internal_model.default.timeout_secs" => Value::from(
-            config
-                .default
-                .timeout_secs
-                .unwrap_or(crate::domain::canopy_config::DEFAULT_TIMEOUT_SECS) as i64,
-        ),
-        _ => Value::from(String::new()),
-    }
-}
-
 /// Rendered `[gardener]` value for `config list`, by registry key.
 /// The TUI temperature unit as its config string.
 fn temperature_unit_value(unit: &TemperatureUnit) -> Value {
@@ -553,7 +553,9 @@ fn unknown_leaves(doc: Option<&DocumentMut>) -> Vec<(String, String)> {
     }
     found
         .into_iter()
-        .filter(|(key, _)| super::find(key).is_none())
+        .filter(|(key, _)| {
+            super::find(key).is_none() && !super::registry_internal::is_toml_cap_key(key)
+        })
         .collect()
 }
 

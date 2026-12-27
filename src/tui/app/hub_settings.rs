@@ -38,6 +38,9 @@ pub(crate) struct SettingRow {
     pub default: String,
     /// "default" | "file" | "env"
     pub source: String,
+    /// Where an `internal_model.*` value comes from (`exception`, `default`,
+    /// `legacy:<key>` or `builtin`); empty for every other setting.
+    pub origin: String,
     /// "ok" | "invalid: …" | "pending_restart" | "unknown"
     pub status: String,
 }
@@ -160,6 +163,7 @@ fn parse_setting_row(item: &serde_json::Value) -> SettingRow {
         effective: field("effective"),
         default: field("default"),
         source: field("source"),
+        origin: field("origin"),
         status: field("status"),
     }
 }
@@ -679,6 +683,7 @@ mod tests {
             effective: effective.to_string(),
             default: "\"classic\"".to_string(),
             source: "file".to_string(),
+            origin: String::new(),
             status: "ok".to_string(),
         }
     }

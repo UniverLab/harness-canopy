@@ -208,6 +208,7 @@ fn enum_row() -> SettingRow {
         effective: "\"classic\"".to_string(),
         default: "\"classic\"".to_string(),
         source: "file".to_string(),
+        origin: String::new(),
         status: "ok".to_string(),
     }
 }
@@ -220,6 +221,7 @@ fn bool_row() -> SettingRow {
         effective: "true".to_string(),
         default: "true".to_string(),
         source: "file".to_string(),
+        origin: String::new(),
         status: "ok".to_string(),
     }
 }

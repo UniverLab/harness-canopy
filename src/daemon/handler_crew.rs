@@ -234,10 +234,12 @@ impl TaskTriggerHandler {
         }
     }
 
-    /// Show what one consumer (`spec_review` or `gardener`) effectively
-    /// runs: its crew's base plus the consumer's override, every value
-    /// labelled `base`, `override` or `default`. An invalid override fails
-    /// here — naming the consumer and field — before anything runs with it.
+    /// Show what one internal consumer effectively runs. `spec_review` and
+    /// `gardener` print their crew's base plus the consumer's override, every
+    /// value labelled `base`, `override` or `default`, then the shared
+    /// `internal_model:` block; `help` and `gardener_review` print only that
+    /// block. An invalid override fails here, naming the consumer and field,
+    /// before anything runs with it.
     pub(crate) async fn crew_resolve_impl(
         &self,
         params: CrewResolveParams,
@@ -245,41 +247,53 @@ impl TaskTriggerHandler {
         let consumer = params.consumer.trim().to_string();
         let dir = crate::daemon::helpers::data_dir()?;
         let config = crate::domain::canopy_config::CanopyConfig::load(&dir);
-        let (crew, ov, platform, model) = match consumer.as_str() {
-            "spec_review" => {
-                let section = config.spec_review;
-                (
-                    section.crew,
-                    section.crew_override,
-                    section.platform,
-                    section.model,
-                )
-            }
-            "gardener" => {
-                let section = config.gardener;
-                (
-                    section.crew,
-                    section.crew_override,
-                    section.platform,
-                    section.model,
-                )
-            }
-            _ => {
-                return Ok(error_result(&format!(
-                    "unknown consumer '{consumer}': expected 'spec_review' or 'gardener'"
-                )));
-            }
-        };
-        if let Err(e) = crate::daemon::handler_validate::validate_consumer_crew_override(
-            &self.db, &consumer, &crew, &ov,
-        ) {
-            return Ok(error_result(&e));
+        if !INTERNAL_CONSUMERS.contains(&consumer.as_str()) {
+            return Ok(error_result(&format!(
+                "unknown consumer '{consumer}': expected 'spec_review', 'help', 'gardener' or 'gardener_review'"
+            )));
         }
+        let block = internal_model_block(&config, &consumer);
+        if matches!(consumer.as_str(), "help" | "gardener_review") {
+            return Ok(success_result(&block));
+        }
+        match self.crew_resolve_lines(&consumer, &config) {
+            Ok(text) => Ok(success_result(&format!("{text}\n{block}"))),
+            Err(message) => Ok(error_result(&message)),
+        }
+    }
+
+    /// The JSON of a `spec_review` or `gardener` consumer's effective crew,
+    /// or the reason it cannot be shown.
+    fn crew_resolve_lines(
+        &self,
+        consumer: &str,
+        config: &crate::domain::canopy_config::CanopyConfig,
+    ) -> Result<String, String> {
+        let (crew, ov, platform, model) = if consumer == "spec_review" {
+            let section = &config.spec_review;
+            (
+                section.crew.clone(),
+                section.crew_override.clone(),
+                section.platform.clone(),
+                section.model.clone(),
+            )
+        } else {
+            let section = &config.gardener;
+            (
+                section.crew.clone(),
+                section.crew_override.clone(),
+                section.platform.clone(),
+                section.model.clone(),
+            )
+        };
+        crate::daemon::handler_validate::validate_consumer_crew_override(
+            &self.db, consumer, &crew, &ov,
+        )?;
         if crew.trim().is_empty() {
             if platform.trim().is_empty() {
-                return Ok(error_result(&format!(
+                return Err(format!(
                     "consumer '{consumer}' has no crew or platform configured"
-                )));
+                ));
             }
             let model_value = if model.trim().is_empty() {
                 serde_json::Value::Null
@@ -291,44 +305,79 @@ impl TaskTriggerHandler {
             } else {
                 "base"
             };
-            return Ok(success_result(
-                &serde_json::to_string_pretty(&serde_json::json!({
-                    "consumer": consumer,
-                    "crew": "",
-                    "platform": platform,
-                    "platform_source": "base",
-                    "model": model_value,
-                    "model_source": model_source,
-                    "members": [],
-                }))
-                .unwrap_or_default(),
-            ));
+            return Ok(serde_json::to_string_pretty(&serde_json::json!({
+                "consumer": consumer,
+                "crew": "",
+                "platform": platform,
+                "platform_source": "base",
+                "model": model_value,
+                "model_source": model_source,
+                "members": [],
+            }))
+            .unwrap_or_default());
         }
-        let Some((_, members)) = self.db.crew_get(&crew).map_err(internal_error)? else {
-            return Ok(error_result(&format!(
+        let Some((_, members)) = self.db.crew_get(&crew).map_err(|e| e.to_string())? else {
+            return Err(format!(
                 "{consumer}.crew '{crew}' not found. Create it with `crew create` first."
-            )));
+            ));
         };
-        let entries = self.db.crew_model_list().map_err(internal_error)?;
-        let resolved = match crate::domain::crews::resolve_crew_override(&members, &ov, &|name| {
+        let entries = self.db.crew_model_list().map_err(|e| e.to_string())?;
+        let resolved = crate::domain::crews::resolve_crew_override(&members, &ov, &|name| {
             Ok(entries
                 .iter()
                 .find(|(entry, _)| entry.name == name.trim())
                 .map(|(entry, _)| (entry.platform.clone(), entry.model.clone())))
-        }) {
-            Ok(resolved) => resolved,
-            Err(e) => return Ok(error_result(&e)),
-        };
+        })?;
         let body: Vec<serde_json::Value> = resolved.iter().map(resolved_member_json).collect();
-        Ok(success_result(
-            &serde_json::to_string_pretty(&serde_json::json!({
-                "consumer": consumer,
-                "crew": crew,
-                "members": body,
-            }))
-            .unwrap_or_default(),
-        ))
+        Ok(serde_json::to_string_pretty(&serde_json::json!({
+            "consumer": consumer,
+            "crew": crew,
+            "members": body,
+        }))
+        .unwrap_or_default())
     }
+}
+
+/// The consumers `crew resolve` accepts: the four internal capabilities.
+const INTERNAL_CONSUMERS: &[&str] = &["spec_review", "help", "gardener", "gardener_review"];
+
+/// The `internal_model:` block of `crew resolve`: one line per field,
+/// `<field> = <value> (<source>)`, for one capability's effective target.
+fn internal_model_block(
+    config: &crate::domain::canopy_config::CanopyConfig,
+    capability: &str,
+) -> String {
+    let resolved = config.resolve_internal_model(capability);
+    let sources = &resolved.sources;
+    let text = |value: &str| {
+        if value.is_empty() {
+            "\"\"".to_string()
+        } else {
+            value.to_string()
+        }
+    };
+    let lines = [
+        ("harness", text(&resolved.harness), sources.harness),
+        ("model", text(&resolved.model), sources.model),
+        ("crew", text(&resolved.crew), sources.crew),
+        ("mode", text(&resolved.mode), sources.mode),
+        (
+            "min_pass",
+            resolved.min_pass.unwrap_or(0).to_string(),
+            sources.min_pass,
+        ),
+        (
+            "timeout_secs",
+            resolved.timeout.to_string(),
+            sources.timeout,
+        ),
+        ("enabled", resolved.enabled.to_string(), sources.enabled),
+    ];
+    let mut out = String::from("internal_model:\n");
+    for (field, value, source) in lines {
+        out.push_str(&format!("  {field} = {value} ({})\n", source.label()));
+    }
+    out.trim_end().to_string()
 }
 
 fn resolved_member_json(row: &crate::domain::crews::ResolvedCrewMember) -> serde_json::Value {

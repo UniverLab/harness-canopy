@@ -280,10 +280,10 @@ pub static REGISTRY: &[SettingDef] = &[
     },
     SettingDef {
         key: "internal_model.default.min_pass",
-        kind: Kind::Int { min: 1, max: 16 },
+        kind: Kind::Int { min: 0, max: 16 },
         default: DefaultValue::Literal("1"),
         group: Group::AgentsHarnesses,
-        description: "Members that must pass for an ensemble run; unset is 1. Must not exceed the crew's member count.",
+        description: "Members that must pass for an ensemble run; 0 or reset leaves it unset, which means a majority. Must not exceed the crew's member count.",
         apply: Apply::NextRun,
         wizard: false,
     },

@@ -135,6 +135,19 @@ pub enum Source {
     Builtin,
 }
 
+impl Source {
+    /// The word every surface shows for this source: `exception`, `default`,
+    /// `legacy:<dotted key>` or `builtin`.
+    pub fn label(&self) -> String {
+        match self {
+            Self::Exception => "exception".to_string(),
+            Self::Default => "default".to_string(),
+            Self::Legacy(key) => format!("legacy:{key}"),
+            Self::Builtin => "builtin".to_string(),
+        }
+    }
+}
+
 /// The source of every resolved field.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Sources {
@@ -145,6 +158,7 @@ pub struct Sources {
     pub mode: Source,
     pub min_pass: Source,
     pub timeout: Source,
+    pub enabled: Source,
 }
 
 /// The effective model target for one internal capability.
@@ -160,6 +174,8 @@ pub struct Resolved {
     pub timeout: u64,
     /// Enabled, and carries a harness or a crew.
     pub active: bool,
+    /// The capability's own switch and its exception, before the harness check.
+    pub enabled: bool,
     pub sources: Sources,
 }
 

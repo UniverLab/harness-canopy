@@ -102,6 +102,7 @@ pub(crate) mod handler_session_open;
 pub(crate) mod handler_session_screen;
 pub(crate) mod handler_session_tool;
 pub(crate) mod handler_settings;
+pub(crate) mod handler_settings_internal;
 pub(crate) mod handler_shelf;
 pub(crate) mod handler_spec_review_mode;
 pub(crate) mod handler_spec_review_override;

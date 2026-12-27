@@ -59,7 +59,12 @@ async fn crew_resolve_reports_effective_crew_with_provenance() {
         .await
         .unwrap();
     assert!(!super::queue_is_err(&result));
-    let body: serde_json::Value = serde_json::from_str(&super::queue_raw_text(&result)).unwrap();
+    let text = super::queue_raw_text(&result);
+    let body: serde_json::Value = serde_json::Deserializer::from_str(&text)
+        .into_iter::<serde_json::Value>()
+        .next()
+        .unwrap()
+        .unwrap();
     assert_eq!(body["consumer"], "spec_review");
     assert_eq!(body["crew"], "team");
     let member = &body["members"][0];
@@ -116,4 +121,62 @@ async fn crew_resolve_rejects_unknown_consumer_and_invalid_override() {
         "{text}"
     );
     assert!(text.contains("unknown model_ref 'ghost'"), "{text}");
+}
+
+/// `crew resolve` for `help` prints only the `internal_model:` block, with
+/// every field and its source.
+#[tokio::test]
+async fn crew_resolve_help_prints_the_internal_model_block() {
+    let home = tempdir().unwrap();
+    let _guard = HomeEnvGuard::set(home.path());
+    write_home_config(
+        home.path(),
+        "[internal_model.overrides.help]\nharness = \"h1\"\n",
+    );
+    let (_dir, _db, handler) = super::queue_test_handler();
+    let result = handler
+        .crew_resolve_impl(crate::daemon::params::CrewResolveParams {
+            consumer: "help".to_string(),
+        })
+        .await
+        .unwrap();
+    assert!(!super::queue_is_err(&result));
+    let text = super::queue_raw_text(&result);
+    assert!(text.starts_with("internal_model:\n"), "{text}");
+    assert!(text.contains("  harness = h1 (exception)"), "{text}");
+    assert!(text.contains("  mode = rotate (builtin)"), "{text}");
+    assert!(text.contains("  enabled = true (builtin)"), "{text}");
+    for field in ["model", "crew", "min_pass", "timeout_secs"] {
+        assert!(text.contains(&format!("  {field} = ")), "{field}: {text}");
+    }
+}
+
+/// `crew resolve` for `spec_review` keeps its JSON lines and appends the
+/// `internal_model:` block after them.
+#[tokio::test]
+async fn crew_resolve_spec_review_appends_the_block_after_its_lines() {
+    let home = tempdir().unwrap();
+    let _guard = HomeEnvGuard::set(home.path());
+    write_home_config(
+        home.path(),
+        "[spec_review]\nenabled = true\ncrew = \"team\"\n",
+    );
+    let (_dir, db, handler) = super::queue_test_handler();
+    db.crew_create("team", None, &[resolve_crew_member()], &[])
+        .unwrap();
+    let result = handler
+        .crew_resolve_impl(crate::daemon::params::CrewResolveParams {
+            consumer: "spec_review".to_string(),
+        })
+        .await
+        .unwrap();
+    assert!(!super::queue_is_err(&result));
+    let text = super::queue_raw_text(&result);
+    let (json, block) = text.split_once("\ninternal_model:\n").expect("block");
+    let body: serde_json::Value = serde_json::from_str(json).unwrap();
+    assert_eq!(body["crew"], "team");
+    assert!(
+        block.contains("  crew = team (legacy:spec_review.crew)"),
+        "{block}"
+    );
 }

@@ -390,6 +390,15 @@ line, and resets the first-run hints (`r` or click). `Shift+←`/`Shift+→`
 switch tabs, as everywhere else in Canopy; `Tab`/`Shift+Tab` and `1`–`7`
 also switch, so every tab (Help included) stays reachable on narrow
 terminals where the tab bar hides and the title names the tab instead.
+The `internal_model.*` rows configure the shared internal model of the four
+capabilities: `spec_review`, `help`, `gardener` and `gardener_review`. Each
+capability takes a target of kind model, crew or ensemble (`mode = ensemble`
+over a crew), plus `min_pass`, `timeout_secs` and `enabled`; see
+`canopy config list` and the Settings reference in `docs/cli-reference.md`.
+Each row shows its source after the value, the same text `config list`
+reports: `source: exception`, `default`, `legacy:<key>` or `builtin`. Pressing
+`r` on such a row resets it, and the row then shows the layer that takes over.
+
 `F1` closes the hub from any state; `Esc` closes it from the top
 level of every tab. `F1` works everywhere — including inside a focused
 interactive session whose harness has claimed the keyboard (alternate screen

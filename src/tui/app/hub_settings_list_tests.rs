@@ -30,6 +30,7 @@ fn list_row(key: &str, items: &[&str]) -> SettingRow {
         effective: config_value(&config, key).to_string(),
         default: "[]".to_string(),
         source: "file".to_string(),
+        origin: String::new(),
         status: "ok".to_string(),
     }
 }
@@ -65,4 +66,45 @@ fn list_editors_show_the_toml_array_text() {
             assert_eq!(buffer, expected, "{key}");
         }
     }
+}
+
+/// A `config list` payload holding one `internal_model.help.model` row whose
+/// origin is `origin`.
+fn help_model_payload(origin: &str) -> String {
+    serde_json::json!([{
+        "key": "internal_model.help.model",
+        "group": "Agents & harnesses",
+        "description": "model of the help capability",
+        "effective": "\"opus\"",
+        "default": "\"\"",
+        "source": "file",
+        "origin": origin,
+        "status": "ok",
+    }])
+    .to_string()
+}
+
+/// The Settings tab shows an internal-model row's source (`config list`'s
+/// origin), and a reset sends `config reset` and then shows the origin the
+/// daemon reports afterwards (`builtin` or `default`).
+#[test]
+fn internal_model_row_shows_its_source_and_returns_after_reset() {
+    use crate::tui::ui::dialogs::hub_settings::source_text;
+    let key = "internal_model.help.model";
+
+    let rows = parse_settings_rows(&help_model_payload("exception")).unwrap();
+    assert_eq!(source_text(&rows[0]).as_deref(), Some("source: exception"));
+
+    let (tool, args) = plan_reset(key);
+    assert_eq!(tool, "config");
+    assert_eq!(args["action"], "reset");
+    assert_eq!(args["key"], key);
+
+    let rows = parse_settings_rows(&help_model_payload("builtin")).unwrap();
+    assert_eq!(source_text(&rows[0]).as_deref(), Some("source: builtin"));
+    let rows = parse_settings_rows(&help_model_payload("default")).unwrap();
+    assert_eq!(source_text(&rows[0]).as_deref(), Some("source: default"));
+
+    let plain = list_row("remote.mcp_oauth", &[]);
+    assert_eq!(source_text(&plain), None);
 }

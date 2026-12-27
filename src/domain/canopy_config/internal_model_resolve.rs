@@ -218,6 +218,11 @@ impl CanopyConfig {
         };
 
         let enabled = own_switch(self, cap) && over.and_then(|o| o.enabled) != Some(false);
+        let enabled_src = if over.and_then(|o| o.enabled).is_some() {
+            Source::Exception
+        } else {
+            Source::Builtin
+        };
         let active = enabled && (crew_set || !harness.trim().is_empty());
 
         if crew_set {
@@ -234,6 +239,7 @@ impl CanopyConfig {
             min_pass,
             timeout,
             active,
+            enabled,
             sources: Sources {
                 harness: harness_src,
                 model: model_src,
@@ -242,6 +248,7 @@ impl CanopyConfig {
                 mode: mode_src,
                 min_pass: min_pass_src,
                 timeout: timeout_src,
+                enabled: enabled_src,
             },
         };
         for key in resolved.legacy_keys_in_effect() {

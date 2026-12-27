@@ -16,6 +16,7 @@ use crate::daemon::config_watch;
 use crate::daemon::cpu_quota;
 use crate::daemon::handler::TaskTriggerHandler;
 use crate::daemon::handler_formatting::build_json_result;
+use crate::daemon::handler_settings_internal;
 use crate::daemon::helpers::{data_dir, error_result};
 use crate::daemon::params::*;
 use crate::daemon::process::RealRunner;
@@ -105,22 +106,27 @@ fn apply_set(
         None => def.default_value(),
     };
     settings::validate::validate_value(def, &value).map_err(|reason| anyhow::anyhow!(reason))?;
-    validate_internal_model_write(db, canopy_dir, key, &value)?;
-    validate_spec_review_write(db, canopy_dir, key, &value)?;
-    validate_consumer_override_write(db, canopy_dir, key, &value)?;
 
     // D8: an absent `pinned_panel_face` is automatic mode, so writing
     // "auto" (and resetting to it) removes the key instead of storing it.
     // The same holds for a numeric crew override of 0: 0 means "no
     // override", so it removes the key instead of storing a no-op zero.
+    // A per-capability `internal_model.<cap>.*` key is removed by a reset
+    // and by its empty or zero value, so the capability inherits again.
     let stored = if (key == "pinned_panel_face" && value.as_str() == Some("auto"))
         || is_unset_override_zero(key, &value)
+        || is_unset_cap_value(key, raw.is_none(), &value)
     {
         None
     } else {
         Some(value.clone())
     };
-    settings::writer::write_keys(canopy_dir, &[(key, stored)])?;
+    validate_internal_model_write(db, canopy_dir, key, stored.as_ref())?;
+    validate_spec_review_write(db, canopy_dir, key, &value)?;
+    validate_consumer_override_write(db, canopy_dir, key, &value)?;
+
+    let toml_key = settings::registry_internal::toml_path(key);
+    settings::writer::write_keys(canopy_dir, &[(toml_key.as_str(), stored)])?;
     config_watch::publish_revision(db, &[key.to_string()]);
 
     if key == "spec_review.enabled" && !value.as_bool().unwrap_or(false) {
@@ -160,11 +166,17 @@ fn validate_internal_model_write(
     db: &Database,
     canopy_dir: &Path,
     key: &str,
-    value: &toml_edit::Value,
+    stored: Option<&toml_edit::Value>,
 ) -> Result<()> {
     if !key.starts_with("internal_model.") {
         return Ok(());
     }
+    if settings::registry_internal::cap_field(key).is_some() {
+        return handler_settings_internal::validate_cap_write(db, canopy_dir, key, stored);
+    }
+    let Some(value) = stored else {
+        return Ok(());
+    };
     let mut doc = crate::domain::settings::writer::load_document(canopy_dir)?;
     crate::domain::settings::writer::set_dotted(&mut doc, key, Some(value.clone()));
     let prospective: CanopyConfig =
@@ -172,6 +184,17 @@ fn validate_internal_model_write(
     crate::domain::settings::validate::validate_internal_model(&prospective)
         .map_err(|reason| anyhow::anyhow!(reason))?;
     check_min_pass_members(db, &prospective)
+}
+
+/// Whether a per-capability `internal_model.<cap>.*` write means "not set":
+/// a reset, an empty string, or the zero that stands for inherit.
+fn is_unset_cap_value(key: &str, reset: bool, value: &toml_edit::Value) -> bool {
+    let shared = matches!(
+        key,
+        "internal_model.default.mode" | "internal_model.default.min_pass"
+    );
+    let capability = settings::registry_internal::cap_field(key).is_some();
+    (capability || shared) && (reset || value.as_str() == Some("") || value.as_integer() == Some(0))
 }
 
 /// Refuse a `min_pass` above the effective member count of the crew its
@@ -828,3 +851,7 @@ mod tests {
         );
     }
 }
+
+#[cfg(test)]
+#[path = "handler_settings_internal_tests.rs"]
+mod internal_tests;

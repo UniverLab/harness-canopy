@@ -169,6 +169,7 @@ mod tests {
             effective: effective.to_string(),
             default: "\"classic\"".to_string(),
             source: source.to_string(),
+            origin: String::new(),
             status: status.to_string(),
         }
     }
