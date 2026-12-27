@@ -1111,9 +1111,10 @@ blanks the answer.
 graph's `document` is the reduced drawing the plate draws: `format_version`,
 `name`, `nodes` (each with `name`, `kind`, `position` and a `config` holding
 only `platform`, `model`, `commit_rights` and the routes' labels), `edges`,
-`ensembles` and `infra_node` when the graph has one. It carries no prompt,
-command, instruction, template, hook, preset or description (`canopy graph
-export` still writes the full document), plus its live `state`, and then
+`ensembles` and `infra_node` when the graph has one. The `document` carries
+no prompt, command, instruction, template, hook, preset or description
+(`canopy graph export` still writes the full document). The answer also
+carries the graph's live `state`, and then
 pushes `graph_state{id,state}` only when
 that state differs from the last one sent on the connection, re-read
 every 2 seconds. `state` carries `status`, `blocked`/`blocker`,
