@@ -88,8 +88,8 @@ that names one, or a node of another project, is rejected by the dry-run with no
 to the graph. A run starts when at least `maintenance.volume_threshold` nodes of a
 project changed since its last run, or on demand. A project with at least one
 changed node also runs after seven days since its last run. A project that
-never ran starts on the volume alone. Every run is recorded in a run log, including rejected ones, and
-nothing is ever permanently deleted. See
+never ran starts on the volume alone. Every run is recorded in a run log, including
+rejected ones, and nothing is ever permanently deleted. See
 [Intelligence maintenance](cli-reference.md#intelligence-maintenance) for
 `canopy intelligence maintain` / `maintenance-log` and the `maintenance.*`
 settings. Any applied run can be undone with `canopy intelligence rollback <run_id>`,

@@ -363,7 +363,11 @@ It is the only other way to re-rank it.
 
 The pipeline also starts on its own when at least `maintenance.volume_threshold`
 (default 50) nodes of a project changed since its last run, or when one node
-changed and seven days passed since that run. Set `maintenance.enabled = false` in `config.toml` to stop automatic runs; the manual
+changed and seven days passed since that run. A project that has never run starts
+on the volume alone. Automatic runs need both the `intelligence_pruner` (planner) and
+`adversarial_reviewer` (reviewer) internal roles to resolve to a configured harness or
+crew; without them no automatic run starts and nothing is recorded. Set
+`maintenance.enabled = false` in `config.toml` to stop automatic runs; the manual
 command still runs.
 
 ## Missions
