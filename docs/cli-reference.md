@@ -333,7 +333,11 @@ relation changes; an adversarial reviewer must approve the whole batch; a dry-ru
 checks every referenced node and the supersede chains; then the batch is applied in
 one transaction. Every run, applied or rejected, is recorded in the run log.
 Nothing is ever permanently deleted. Served from the local database; no daemon
-required.
+required. A project too large for one planner prompt is planned in batches, one run per
+batch, printed as one `maintenance run <run_id>: <status>` line each; a project with no
+active node prints `no active nodes for project <hash>`. A node body longer than 4 000
+characters reaches the model cut and marked `…[clipped]`, and the model may not compact
+it or supersede it as the old node; the stored node is never changed.
 
 `canopy intelligence maintenance-log --project <hash>` lists the runs of a project
 with their status, the number of changes, and, for a rolled-back run, the time of

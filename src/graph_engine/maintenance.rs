@@ -1,11 +1,14 @@
 //! Intelligence maintenance pipeline: plan, adversarial review, dry-run,
-//! atomic execution. Every run leaves one row in the run log; a rollback
-//! later moves an applied row to `rolled_back`.
+//! atomic execution. The project's active nodes are planned in batches, each
+//! batch in its own prompts (see `maintenance_batches`). Every batch writes
+//! one row in the run log; a rollback later moves an applied row to
+//! `rolled_back`.
 //!
-//! A rejected plan writes its rejection row and returns before any node or
-//! edge changes. The planner and the reviewer run on the internal models
-//! configured for their roles; the runner is injected so tests mock both.
+//! A rejected plan writes its rejection row and changes no node or edge. The
+//! planner and the reviewer run on the internal models configured for their
+//! roles; the runner is injected so tests mock both.
 
+use std::collections::HashSet;
 use std::future::Future;
 use std::pin::Pin;
 use std::sync::Arc;
@@ -25,6 +28,10 @@ use crate::domain::canopy_config::{
 use crate::domain::maintenance_plan::{
     op_rationale, parse_plan, CompactReplacement, MaintenanceOp, MaintenancePlan,
 };
+use crate::graph_engine::maintenance_batches::{
+    check_clipped, clipped_ids, drop_cross_batch_ops, fit_reviewer, node_line, plan_batches,
+    render_planner_prompt, FittedReview,
+};
 use crate::graph_engine::maintenance_review::read_review;
 use crate::graph_engine::maintenance_runner::production_runner;
 
@@ -38,6 +45,8 @@ delete. Give every operation a rationale.
 The telemetry block is read-only evidence of how the nodes were read over the
 last 30 days. Propose an add_relation for a co-accessed pair that has no
 direct edge, and an archive for a dead node nobody has read in that window. Archive a node as dead only when the Dead nodes list below names it.
+
+A node whose body ends with …[clipped] was shown cut; for it propose only archive, add_relation, or supersede with it as new_id, each with a rationale, and never use it in compact or as old_id of supersede.
 
 Return exactly one JSON object and nothing else:
 {"operations":[{"op":"compact","source_ids":["..."],"replacement":{"kind":"fact"|"pattern","title":"...","body":"..."},"rationale":"..."},{"op":"supersede","old_id":"...","new_id":"...","rationale":"..."},{"op":"archive","id":"...","rationale":"..."},{"op":"add_relation","from_id":"...","to_id":"...","relation":"supersedes"|"contradicts"|"evidence_for"|"depends_on"|"extends"|"part_of","rationale":"..."}]}
@@ -61,7 +70,7 @@ pub type MaintenanceRunner = Arc<
         + Sync,
 >;
 
-/// What one run ended as.
+/// What one batch's run ended as.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct MaintenanceOutcome {
     pub run_id: String,
@@ -75,46 +84,146 @@ pub fn should_maintain(active_sessions: u64, active_nodes: u64, threshold: u32) 
     active_sessions >= limit || active_nodes >= limit
 }
 
-/// Run the whole pipeline for one project and record the outcome.
+/// What every batch of one run shares. The nodes and the telemetry are read
+/// once, at the start, so no batch sees what an earlier batch recorded.
+struct RunCtx<'a> {
+    db: &'a Database,
+    runner: &'a MaintenanceRunner,
+    planner: (String, String),
+    reviewer: (String, String),
+    project_hash: &'a str,
+    reason: &'a str,
+    nodes: &'a [IntelligenceNodeRecord],
+    project_ids: HashSet<&'a str>,
+    digest: &'a TelemetryDigest,
+}
+
+/// Run the pipeline for one project, one batch at a time, and record every
+/// batch. Empty for a project with no active node.
 pub async fn run_maintenance(
     db: &Database,
     cfg: &CanopyConfig,
     runner: &MaintenanceRunner,
     project_hash: &str,
     reason: &str,
-) -> Result<MaintenanceOutcome> {
-    let planner = cfg.resolve_internal_model(ROLE_INTELLIGENCE_PRUNER);
-    let reviewer = cfg.resolve_internal_model(ROLE_ADVERSARIAL_REVIEWER);
+) -> Result<Vec<MaintenanceOutcome>> {
     let nodes = project_nodes(db, project_hash)?;
     let digest = planning_digest(db, project_hash);
-    let planner_out = runner(
-        planner.harness.clone(),
-        planner.model.clone(),
-        build_planner_prompt(&nodes, &digest),
-    )
-    .await?;
-    let run = new_run(project_hash, reason, &planner_out);
+    let batches = plan_batches(&nodes, &digest);
+    if batches.is_empty() {
+        return Ok(Vec::new());
+    }
+    let planner = cfg.resolve_internal_model(ROLE_INTELLIGENCE_PRUNER);
+    let reviewer = cfg.resolve_internal_model(ROLE_ADVERSARIAL_REVIEWER);
+    let ctx = RunCtx {
+        db,
+        runner,
+        planner: (planner.harness.clone(), planner.model.clone()),
+        reviewer: (reviewer.harness.clone(), reviewer.model.clone()),
+        project_hash,
+        reason,
+        nodes: &nodes,
+        project_ids: nodes
+            .iter()
+            .filter(|node| node.kind != PROJECT_KIND)
+            .map(|node| node.id.as_str())
+            .collect(),
+        digest: &digest,
+    };
+    let mut outcomes = Vec::with_capacity(batches.len());
+    for batch in &batches {
+        outcomes.push(run_batch(&ctx, batch).await?);
+    }
+    Ok(outcomes)
+}
+
+/// One batch of the pipeline: planner, parse, drop, dry run, clipped check,
+/// reviewer, then execution of an approved plan. Every outcome except a
+/// database error is recorded as this batch's run row.
+async fn run_batch(
+    ctx: &RunCtx<'_>,
+    batch: &[IntelligenceNodeRecord],
+) -> Result<MaintenanceOutcome> {
+    let db = ctx.db;
+    let prompt = render_planner_prompt(batch, ctx.digest);
+    let planner_out = match call_model(ctx.runner, &ctx.planner, prompt).await {
+        Ok(out) => out,
+        Err(e) => {
+            let run = new_run(ctx.project_hash, ctx.reason, "");
+            let notes = format!("planner failed: {e}");
+            return reject(db, run, RUN_REJECTED_DRY_RUN, "", &notes);
+        }
+    };
+    let run = new_run(ctx.project_hash, ctx.reason, &planner_out);
     let plan = match parse_plan(&planner_out) {
         Ok(plan) => plan,
+        Err(_) if is_empty_plan(&planner_out) => {
+            return reject(
+                db,
+                run,
+                RUN_REJECTED_DRY_RUN,
+                "",
+                "no operation left to review",
+            );
+        }
         Err(e) => return reject(db, run, RUN_REJECTED_DRY_RUN, "", &e.to_string()),
     };
-    let review_out = runner(
-        reviewer.harness.clone(),
-        reviewer.model.clone(),
-        build_reviewer_prompt(&plan, &nodes),
-    )
-    .await?;
-    let verdict = read_review(&review_out);
-    if !verdict.approved {
+    let batch_ids: HashSet<&str> = batch.iter().map(|node| node.id.as_str()).collect();
+    let (plan, mut notes) = drop_cross_batch_ops(&plan, &batch_ids, &ctx.project_ids);
+    if plan.operations.is_empty() {
+        let text = notes_with(&notes, "no operation left to review");
+        return reject(db, run, RUN_REJECTED_DRY_RUN, "", &text);
+    }
+    if let Err(e) = db.maintenance_dry_run(ctx.project_hash, &plan) {
         return reject(
             db,
             run,
-            RUN_REJECTED_REVIEW,
-            &verdict.verdict,
-            &verdict.notes,
+            RUN_REJECTED_DRY_RUN,
+            "",
+            &notes_with(&notes, &e.to_string()),
         );
     }
-    execute_approved(db, run, &plan, &verdict.verdict)
+    if let Err(e) = check_clipped(&plan, &clipped_ids(batch)) {
+        return reject(
+            db,
+            run,
+            RUN_REJECTED_DRY_RUN,
+            "",
+            &notes_with(&notes, &e.to_string()),
+        );
+    }
+    let Some(fitted) = fit_reviewer(&plan, ctx.nodes) else {
+        let text = notes_with(&notes, "operation too large to review");
+        return reject(db, run, RUN_REJECTED_DRY_RUN, "", &text);
+    };
+    let FittedReview {
+        plan,
+        notes: fit_notes,
+        prompt,
+    } = fitted;
+    notes.extend(fit_notes);
+    let review_out = match call_model(ctx.runner, &ctx.reviewer, prompt).await {
+        Ok(out) => out,
+        Err(e) => {
+            let text = notes_with(&notes, &format!("reviewer failed: {e}"));
+            return reject(db, run, RUN_REJECTED_DRY_RUN, "", &text);
+        }
+    };
+    let verdict = read_review(&review_out);
+    if !verdict.approved {
+        let text = notes_with(&notes, &verdict.notes);
+        return reject(db, run, RUN_REJECTED_REVIEW, &verdict.verdict, &text);
+    }
+    let kept = join_notes(notes.iter().map(String::as_str));
+    execute_approved(db, run, &plan, &verdict.verdict, &kept)
+}
+
+async fn call_model(
+    runner: &MaintenanceRunner,
+    model: &(String, String),
+    prompt: String,
+) -> Result<String> {
+    runner(model.0.clone(), model.1.clone(), prompt).await
 }
 
 /// Dry-run then execute an approved plan. A failure at either step writes a
@@ -124,18 +233,23 @@ fn execute_approved(
     run: MaintenanceRunRecord,
     plan: &MaintenancePlan,
     verdict: &str,
+    notes: &str,
 ) -> Result<MaintenanceOutcome> {
     let run = MaintenanceRunRecord {
         plan_json: serde_json::to_string(plan)?,
         verdict: verdict.to_string(),
+        review_notes: notes.to_string(),
         ..run
     };
     if let Err(e) = db.maintenance_dry_run(&run.project_hash, plan) {
-        return reject(db, run, RUN_REJECTED_DRY_RUN, verdict, &e.to_string());
+        let failure = e.to_string();
+        let text = join_notes([run.review_notes.as_str(), failure.as_str()]);
+        return reject(db, run, RUN_REJECTED_DRY_RUN, verdict, &text);
     }
     if let Err(e) = db.maintenance_execute(&run, plan) {
-        let notes = format!("execution rolled back: {e}");
-        return reject(db, run, RUN_REJECTED_DRY_RUN, verdict, &notes);
+        let failure = format!("execution rolled back: {e}");
+        let text = join_notes([run.review_notes.as_str(), failure.as_str()]);
+        return reject(db, run, RUN_REJECTED_DRY_RUN, verdict, &text);
     }
     refresh_snapshot_after_run(db, &run.project_hash);
     Ok(MaintenanceOutcome {
@@ -165,6 +279,30 @@ fn reject(
     })
 }
 
+/// True when the planner output is a well-formed plan with no operation.
+fn is_empty_plan(planner_out: &str) -> bool {
+    serde_json::from_str::<MaintenancePlan>(planner_out.trim())
+        .is_ok_and(|plan| plan.operations.is_empty())
+}
+
+/// The notes so far, then one more line. Empty lines are skipped.
+fn notes_with(notes: &[String], last: &str) -> String {
+    join_notes(
+        notes
+            .iter()
+            .map(String::as_str)
+            .chain(std::iter::once(last)),
+    )
+}
+
+fn join_notes<'a>(parts: impl IntoIterator<Item = &'a str>) -> String {
+    parts
+        .into_iter()
+        .filter(|part| !part.is_empty())
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
 fn new_run(project_hash: &str, reason: &str, planner_out: &str) -> MaintenanceRunRecord {
     MaintenanceRunRecord {
         id: uuid::Uuid::new_v4().to_string(),
@@ -184,18 +322,6 @@ fn new_run(project_hash: &str, reason: &str, planner_out: &str) -> MaintenanceRu
 /// Read-only: the project's active nodes, newest first.
 fn project_nodes(db: &Database, project_hash: &str) -> Result<Vec<IntelligenceNodeRecord>> {
     db.list_project_active_nodes(project_hash)
-}
-
-fn build_planner_prompt(nodes: &[IntelligenceNodeRecord], digest: &TelemetryDigest) -> String {
-    let mut prompt = format!("{PLANNER_PROMPT}\nActive nodes:\n");
-    for node in nodes.iter().filter(|n| n.kind != PROJECT_KIND) {
-        prompt.push_str(&format!(
-            "- {} [{}] {}: {}\n",
-            node.id, node.kind, node.title, node.body
-        ));
-    }
-    prompt.push_str(&telemetry_block(digest));
-    prompt
 }
 
 /// Read-only telemetry for the planner. A failed read is logged and the plan
@@ -249,7 +375,10 @@ pub(super) fn telemetry_block(digest: &TelemetryDigest) -> String {
 
 /// The reviewer's prompt: the instructions, the plan, then only the nodes the
 /// plan names, each shown under the operation that names it.
-fn build_reviewer_prompt(plan: &MaintenancePlan, nodes: &[IntelligenceNodeRecord]) -> String {
+pub(super) fn build_reviewer_prompt(
+    plan: &MaintenancePlan,
+    nodes: &[IntelligenceNodeRecord],
+) -> String {
     let mut prompt = format!(
         "{REVIEWER_PROMPT}\nPlan:\n{}\nOperations:\n",
         serde_json::to_string(plan).unwrap_or_default()
@@ -258,7 +387,7 @@ fn build_reviewer_prompt(plan: &MaintenancePlan, nodes: &[IntelligenceNodeRecord
     prompt
 }
 
-/// One group per operation in plan order: its header, then a block for each
+/// One group per operation in plan order: its header, then a line for each
 /// node it names. A compact also shows the proposed replacement it creates.
 fn named_node_blocks(plan: &MaintenancePlan, nodes: &[IntelligenceNodeRecord]) -> String {
     let mut out = String::new();
@@ -289,7 +418,7 @@ fn op_tag(op: &MaintenanceOp) -> &'static str {
 }
 
 /// The node ids an operation names, in the order it names them.
-fn named_ids(op: &MaintenanceOp) -> Vec<&str> {
+pub(super) fn named_ids(op: &MaintenanceOp) -> Vec<&str> {
     match op {
         MaintenanceOp::Compact { source_ids, .. } => {
             source_ids.iter().map(String::as_str).collect()
@@ -300,19 +429,13 @@ fn named_ids(op: &MaintenanceOp) -> Vec<&str> {
     }
 }
 
-/// A named node's block, or a line saying the id is not in this project.
+/// A named node's line, or a line saying the id is not in this project.
 fn node_block(id: &str, nodes: &[IntelligenceNodeRecord]) -> String {
     match nodes.iter().find(|node| node.id == id) {
         Some(node) if node.kind == PROJECT_KIND => {
             format!("  Node {} [project]: body not shown\n", node.id)
         }
-        Some(node) => format!(
-            "  Node {} [{}] {}\n  Body: {}\n",
-            node.id,
-            node.kind,
-            node.title,
-            body_text(&node.body)
-        ),
+        Some(node) => format!("  {}", node_line(node)),
         None => format!("  Node {id}: not found in this project\n"),
     }
 }
@@ -336,7 +459,8 @@ fn body_text(body: &str) -> &str {
 }
 
 /// Run every project whose volume crosses the threshold. Projects below it
-/// are skipped without any model call.
+/// are skipped without any model call. A project whose run fails is logged
+/// and the next project still runs.
 pub async fn run_due_maintenance(
     db: &Database,
     cfg: &CanopyConfig,
@@ -352,7 +476,10 @@ pub async fn run_due_maintenance(
             continue;
         }
         let reason = format!("volume: {sessions} session summaries, {nodes} active nodes");
-        outcomes.push(run_maintenance(db, cfg, runner, &project, &reason).await?);
+        match run_maintenance(db, cfg, runner, &project, &reason).await {
+            Ok(project_outcomes) => outcomes.extend(project_outcomes),
+            Err(e) => tracing::warn!("maintenance project {project}: {e:#}"),
+        }
     }
     Ok(outcomes)
 }

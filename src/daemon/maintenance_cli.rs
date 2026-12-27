@@ -70,7 +70,7 @@ async fn handle_maintain(project: &str) -> Result<()> {
     let cfg = CanopyConfig::load(&data_dir);
     let db = Arc::new(Database::new_safe(&database_path(&data_dir), &data_dir)?);
     let runner = production_runner(cfg.clone());
-    let outcome = run_maintenance(
+    let outcomes = run_maintenance(
         &db,
         &cfg,
         &runner,
@@ -78,7 +78,12 @@ async fn handle_maintain(project: &str) -> Result<()> {
         "manual: canopy intelligence maintain",
     )
     .await?;
-    println!("maintenance run {}: {}", outcome.run_id, outcome.status);
+    if outcomes.is_empty() {
+        println!("no active nodes for project {project}");
+    }
+    for outcome in &outcomes {
+        println!("maintenance run {}: {}", outcome.run_id, outcome.status);
+    }
     Ok(())
 }
 

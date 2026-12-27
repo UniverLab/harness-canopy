@@ -11,7 +11,8 @@ use anyhow::Result;
 use tempfile::TempDir;
 
 use super::maintenance::{
-    run_maintenance, should_maintain, telemetry_block, MaintenanceRunner, PLANNER_PROMPT,
+    build_reviewer_prompt, run_maintenance, should_maintain, telemetry_block, MaintenanceRunner,
+    PLANNER_PROMPT,
 };
 use super::maintenance_review::read_review;
 use crate::db::intelligence::maintenance::{
@@ -23,20 +24,20 @@ use crate::db::Database;
 use crate::domain::canopy_config::CanopyConfig;
 use crate::domain::maintenance_plan::{parse_plan, MaintenanceOp, MaintenancePlan};
 
-const PROJECT: &str = "proj-a";
-const LIFECYCLE_ACTIVE: &str = "active";
+pub(super) const PROJECT: &str = "proj-a";
+pub(super) const LIFECYCLE_ACTIVE: &str = "active";
 const OTHER: &str = "proj-b";
-const APPROVED: &str = r#"{"verdict":"approved","findings":[]}"#;
+pub(super) const APPROVED: &str = r#"{"verdict":"approved","findings":[]}"#;
 const REJECTED: &str =
     r#"{"verdict":"rejected","findings":[{"severity":"high","text":"loses data"}]}"#;
 
-fn test_db() -> (TempDir, Database) {
+pub(super) fn test_db() -> (TempDir, Database) {
     let dir = tempfile::tempdir().unwrap();
     let db = Database::new(&dir.path().join("test.db")).unwrap();
     (dir, db)
 }
 
-fn put(db: &Database, id: &str, project: &str, links: &[(&str, &str)]) {
+pub(super) fn put(db: &Database, id: &str, project: &str, links: &[(&str, &str)]) {
     let relations = (!links.is_empty()).then(|| {
         links
             .iter()
@@ -83,7 +84,7 @@ fn put_kind(db: &Database, id: &str, project: &str, kind: &str) {
 
 /// A runner that answers the planner prompt with `plan` and the reviewer
 /// prompt with `review`, chosen by the role sentence in each prompt.
-fn mock_runner(plan: String, review: &str) -> MaintenanceRunner {
+pub(super) fn mock_runner(plan: String, review: &str) -> MaintenanceRunner {
     let review = review.to_string();
     Arc::new(move |_platform: String, _model: String, prompt: String| {
         let out = if prompt.contains("adversarial reviewer") {
@@ -95,11 +96,11 @@ fn mock_runner(plan: String, review: &str) -> MaintenanceRunner {
     })
 }
 
-fn archive_plan(id: &str) -> String {
+pub(super) fn archive_plan(id: &str) -> String {
     format!(r#"{{"operations":[{{"op":"archive","id":"{id}","rationale":"stale"}}]}}"#)
 }
 
-fn lifecycle(db: &Database, id: &str) -> String {
+pub(super) fn lifecycle(db: &Database, id: &str) -> String {
     db.get_intelligence_node(id).unwrap().unwrap().lifecycle
 }
 
@@ -107,7 +108,7 @@ fn edges(db: &Database) -> i64 {
     db.intelligence_edge_count_for_tests()
 }
 
-fn statuses(db: &Database, project: &str) -> Vec<String> {
+pub(super) fn statuses(db: &Database, project: &str) -> Vec<String> {
     db.list_maintenance_runs(project)
         .unwrap()
         .into_iter()
@@ -122,7 +123,8 @@ async fn approved_plan_is_applied_and_logged() {
     let runner = mock_runner(archive_plan("a"), APPROVED);
     let outcome = run_maintenance(&db, &CanopyConfig::default(), &runner, PROJECT, "volume")
         .await
-        .unwrap();
+        .unwrap()
+        .remove(0);
     assert_eq!(outcome.status, RUN_APPLIED);
     assert_eq!(lifecycle(&db, "a"), "archived");
     assert_eq!(statuses(&db, PROJECT), vec![RUN_APPLIED.to_string()]);
@@ -138,7 +140,8 @@ async fn review_rejection_leaves_zero_mutations() {
     let runner = mock_runner(archive_plan("a"), REJECTED);
     let outcome = run_maintenance(&db, &CanopyConfig::default(), &runner, PROJECT, "volume")
         .await
-        .unwrap();
+        .unwrap()
+        .remove(0);
     assert_eq!(outcome.status, RUN_REJECTED_REVIEW);
     assert_eq!(lifecycle(&db, "a"), LIFECYCLE_ACTIVE);
     assert_eq!(edges(&db), 0);
@@ -160,7 +163,8 @@ async fn cross_project_id_rejected_with_zero_mutations() {
     let runner = mock_runner(plan.to_string(), APPROVED);
     let outcome = run_maintenance(&db, &CanopyConfig::default(), &runner, PROJECT, "manual")
         .await
-        .unwrap();
+        .unwrap()
+        .remove(0);
     assert_eq!(outcome.status, RUN_REJECTED_DRY_RUN);
     assert_eq!(lifecycle(&db, "a"), LIFECYCLE_ACTIVE);
     assert_eq!(lifecycle(&db, "x"), LIFECYCLE_ACTIVE);
@@ -183,7 +187,8 @@ async fn replacement_cycle_rejected_with_zero_mutations() {
     let runner = mock_runner(plan.to_string(), APPROVED);
     let outcome = run_maintenance(&db, &CanopyConfig::default(), &runner, PROJECT, "manual")
         .await
-        .unwrap();
+        .unwrap()
+        .remove(0);
     assert_eq!(outcome.status, RUN_REJECTED_DRY_RUN);
     assert_eq!(lifecycle(&db, "b"), LIFECYCLE_ACTIVE);
     assert_eq!(edges(&db), edges_before);
@@ -202,7 +207,8 @@ async fn compact_is_applied_with_provenance_and_pre_image() {
     let runner = mock_runner(plan.to_string(), APPROVED);
     let outcome = run_maintenance(&db, &CanopyConfig::default(), &runner, PROJECT, "volume")
         .await
-        .unwrap();
+        .unwrap()
+        .remove(0);
     assert_eq!(outcome.status, RUN_APPLIED);
     assert_eq!(lifecycle(&db, "a"), "archived");
     assert_eq!(lifecycle(&db, "b"), "archived");
@@ -227,7 +233,8 @@ async fn supersede_is_applied_and_pre_image_names_the_edge() {
     let runner = mock_runner(plan.to_string(), APPROVED);
     let outcome = run_maintenance(&db, &CanopyConfig::default(), &runner, PROJECT, "manual")
         .await
-        .unwrap();
+        .unwrap()
+        .remove(0);
     assert_eq!(outcome.status, RUN_APPLIED);
     assert_eq!(lifecycle(&db, "a"), "superseded");
     assert_eq!(edges(&db), 1);
@@ -270,7 +277,8 @@ async fn planner_prompt_carries_read_only_telemetry() {
     let runner = capturing_runner(archive_plan("tele-b"), APPROVED, &seen);
     let outcome = run_maintenance(&db, &CanopyConfig::default(), &runner, PROJECT, "volume")
         .await
-        .unwrap();
+        .unwrap()
+        .remove(0);
     assert_eq!(outcome.status, RUN_APPLIED);
     let prompt = seen.lock().unwrap().clone();
     assert!(
@@ -305,7 +313,8 @@ async fn applied_run_refreshes_light_snapshot() {
     let runner = mock_runner(archive_plan("snap-c"), APPROVED);
     let outcome = run_maintenance(&db, &CanopyConfig::default(), &runner, PROJECT, "volume")
         .await
-        .unwrap();
+        .unwrap()
+        .remove(0);
     assert_eq!(outcome.status, RUN_APPLIED);
     assert_eq!(
         pinned_ids(&db, now),
@@ -423,7 +432,7 @@ fn project_without_nodes_returns_empty() {
 }
 
 /// A node whose body is `body` exactly, so prompt checks match its token.
-fn put_body(db: &Database, id: &str, body: &str) {
+pub(super) fn put_body(db: &Database, id: &str, body: &str) {
     db.upsert_intelligence_node(IntelligenceNodeInput {
         id: Some(id.to_string()),
         kind: Some("fact".to_string()),
@@ -493,17 +502,33 @@ async fn reviewer_prompt_names_only_the_plan_nodes() {
     }
 }
 
-#[tokio::test]
-async fn reviewer_prompt_flags_an_unknown_id() {
+#[test]
+fn reviewer_prompt_flags_an_unknown_id() {
     let (_dir, db) = test_db();
     put_body(&db, "known", "BODY-KNOWN-ZQX");
     let plan = r#"{"operations":[{"op":"archive","id":"ghost-1","rationale":"stale"}]}"#;
-    let prompt = reviewer_prompt(&db, plan).await;
+    let plan = parse_plan(plan).unwrap();
+    let nodes = db.list_project_active_nodes(PROJECT).unwrap();
+    let prompt = build_reviewer_prompt(&plan, &nodes);
     assert!(
         prompt.contains("  Node ghost-1: not found in this project"),
         "an unknown id must be flagged: {prompt}"
     );
     assert!(!prompt.contains("BODY-KNOWN-ZQX"));
+}
+
+#[tokio::test]
+async fn unknown_id_is_rejected_by_the_dry_run_before_the_reviewer() {
+    let (_dir, db) = test_db();
+    put_body(&db, "known", "BODY-KNOWN-ZQX");
+    let plan = r#"{"operations":[{"op":"archive","id":"ghost-1","rationale":"stale"}]}"#;
+    let run = dry_run_rejection(&db, plan).await;
+    assert!(
+        run.review_notes.contains("ghost-1"),
+        "the dry run must name the unknown id: {}",
+        run.review_notes
+    );
+    assert_eq!(run.verdict, "");
 }
 
 #[tokio::test]
@@ -526,7 +551,7 @@ async fn reviewer_prompt_prints_an_empty_body_as_empty() {
     let plan = r#"{"operations":[{"op":"archive","id":"blank","rationale":"stale"}]}"#;
     let prompt = reviewer_prompt(&db, plan).await;
     assert!(
-        prompt.contains("  Node blank [fact] node blank\n  Body: (empty)\n"),
+        prompt.contains("  - blank [fact] node blank: (empty)\n"),
         "an empty body must print as (empty): {prompt}"
     );
 }
@@ -585,7 +610,8 @@ async fn dry_run_rejection(db: &Database, plan: &str) -> MaintenanceRunRecord {
     let runner = mock_runner(plan.to_string(), APPROVED);
     let outcome = run_maintenance(db, &CanopyConfig::default(), &runner, PROJECT, "manual")
         .await
-        .unwrap();
+        .unwrap()
+        .remove(0);
     assert_eq!(outcome.status, RUN_REJECTED_DRY_RUN);
     db.list_maintenance_runs(PROJECT).unwrap().remove(0)
 }
@@ -699,7 +725,8 @@ async fn planner_prompt_omits_project_nodes() {
     let runner = capturing_runner(archive_plan("a"), APPROVED, &seen);
     let outcome = run_maintenance(&db, &CanopyConfig::default(), &runner, PROJECT, "volume")
         .await
-        .unwrap();
+        .unwrap()
+        .remove(0);
     assert_eq!(outcome.status, RUN_APPLIED);
     let prompt = seen.lock().unwrap().clone();
     assert!(
@@ -722,7 +749,8 @@ async fn compact_of_three_facts_of_the_project_is_applied() {
     let runner = mock_runner(plan.to_string(), APPROVED);
     let outcome = run_maintenance(&db, &CanopyConfig::default(), &runner, PROJECT, "volume")
         .await
-        .unwrap();
+        .unwrap()
+        .remove(0);
     assert_eq!(outcome.status, RUN_APPLIED);
     for id in ["f1", "f2", "f3"] {
         assert_eq!(lifecycle(&db, id), "archived");
