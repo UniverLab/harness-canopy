@@ -1358,7 +1358,7 @@ it came from. **Apply** says when a change takes effect: `applied` (at once),
 | `internal_model.default.crew` | empty | — | next run | Shared crew every internal agent runs on; takes precedence over the harness (which is then ignored) |
 | `internal_model.default.timeout_secs` | 60 | 1–600 s | next run | Seconds a shared internal-model run may take; per-capability `[internal_model.overrides.<capability>]` timeouts win over it |
 | `internal_model.default.mode` | empty | `rotate`, `ensemble` | next run | How a shared crew runs: `rotate` (one member per run, the next one after a failed call) or `ensemble` (needs a crew; every member is asked, one model call each). `ensemble` applies to `spec_review` and `gardener_review` only, whose member verdicts are joined by `min_pass` (default: a majority); `help` and `gardener` rotate. Empty means `rotate` |
-| `internal_model.default.min_pass` | 1 | 1–16 | next run | Members that must pass for an ensemble run; refused when it exceeds the crew's member count |
+| `internal_model.default.min_pass` | empty | 1–16 | next run | Members that must pass for an ensemble run; empty means a majority (`members / 2 + 1`); a value above the crew's member count is clamped to it when verdicts are joined |
 | `gardener.enabled` | `true` | bool | next run | Switch on the intelligence gardener; while on, a pass fires by volume or weekly floor |
 | `gardener.threshold` | 20 | 1–1000 | next run | Nodes created or changed since the last pass that trigger a gardener pass |
 | `gardener.interval_days` | 7 | 1–365 days | next run | Days without a pass after which the gardener fires anyway (the weekly floor) |
@@ -1520,7 +1520,8 @@ timeout (`spec_review.timeout_seconds` or `gardener.timeout_seconds`; none for
 `spec_review` and `gardener_review`, 120 s for `gardener`.
 
 `mode` is `rotate` (the default) or `ensemble`; `ensemble` needs a crew. `min_pass`
-is 1 to 16 and may not exceed the crew's member count. A timeout of zero
+is 1 to 16; when an ensemble's verdicts are joined it is clamped into 1 to the
+crew's member count, and when unset a majority of the members must approve. A timeout of zero
 or above 600 s, a `mode` other than `rotate`, `ensemble` or empty, and an override
 name that is not a capability or alias are refused with the offending key named — on `config set`
 nothing is written, and a hand-edited fault keeps the last valid config
