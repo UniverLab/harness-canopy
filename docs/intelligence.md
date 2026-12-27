@@ -94,7 +94,7 @@ nothing is ever permanently deleted. See
 settings. Any applied run can be undone with `canopy intelligence rollback <run_id>`,
 as long as no later applied run touched the same nodes or edges.
 
-The planner sees every active node of the project except its `project` node, in batches that each fit one prompt. A node body longer than 4 000 characters is shown cut, and the planner may not compact it or supersede it as the old node. It also sees a read-only digest of recent reads (the last 30 days): the most
+The planner sees every active node of the project except its `project` node, in batches that each fit one prompt. A node body longer than 4 000 characters is shown cut, and the planner may not compact it or supersede it as the old node. An operation that pairs nodes from two different batches is dropped and noted in the run's review notes, so a duplicate across batches is not merged in that run. It also sees a read-only digest of recent reads (the last 30 days): the most
 queried nodes, and pairs of nodes that are returned together often without a direct edge.
 The digest never names a `project` node. Active nodes with no reads for 30 days are listed as dead only once telemetry has
 covered 30 days, counted from the first read event ever recorded, and only when the
