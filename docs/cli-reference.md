@@ -1507,7 +1507,8 @@ order: the capability's override, then `[internal_model.default]`, then the lega
 keys, then the built-in. A field empty in one layer falls to the next. A capability
 runs only while its own switch is on, its override is not `enabled = false`, and it
 has a harness or a crew. The switch is `[spec_review].enabled` for `spec_review`,
-`[maintenance].enabled` for `gardener` and `gardener_review`, and none for `help`.
+`[maintenance].enabled` for `gardener` and `gardener_review` (the planner also
+needs `gardener.enabled` on before a pass runs), and none for `help`.
 
 The legacy keys still apply until the shared target sets the field. `spec_review`,
 `gardener_review` and `help` read `[spec_review]` (`platform`, `model`, `crew`,
