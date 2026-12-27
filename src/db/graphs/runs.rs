@@ -305,11 +305,20 @@ impl Database {
             .conn
             .lock_read()
             .map_err(|e| anyhow!("Lock poisoned: {}", e))?;
-        let latest: Option<i64> = conn.query_row(
-            "SELECT MAX(COALESCE(completed_at, started_at)) FROM graph_runs WHERE graph_id = ?1",
+        // Two index lookups instead of a scan of the graph's runs: each MAX
+        // is served by an index on (graph_id, column). A NULL (no run, or
+        // only runs still in flight for completed_at) is ignored.
+        let started: Option<i64> = conn.query_row(
+            "SELECT MAX(started_at) FROM graph_runs WHERE graph_id = ?1",
             params![graph_id],
             |row| row.get(0),
         )?;
+        let completed: Option<i64> = conn.query_row(
+            "SELECT MAX(completed_at) FROM graph_runs WHERE graph_id = ?1",
+            params![graph_id],
+            |row| row.get(0),
+        )?;
+        let latest = started.into_iter().chain(completed).max();
         latest.map(from_timestamp).transpose().map_err(Into::into)
     }
 

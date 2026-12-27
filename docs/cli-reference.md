@@ -1095,7 +1095,9 @@ spec's name), `current_node` (the node's *name*, never its id),
 `done`/`total` over the graph's queue or specs, `node_done`/`node_total`
 (the running spec's passed path nodes over its expected path — the same
 rule as the TUI card bar; `0`/`0` when there is nothing to show),
-`blocked` and `updated_at`:
+`node_states` (one string per bar node in path order: `passed`,
+`current`, `approval` or `pending`; its length is `node_total`, and it is
+`[]` when there is no bar), `blocked` and `updated_at`:
 
 ```json
 {"t": "graphs", "req": "g1"}
@@ -1106,8 +1108,13 @@ skip — instead of failing the whole list, so one corrupt row never
 blanks the answer.
 
 `graph_watch{req,id}` first answers `graph{req,id,document,state}` — the
-graph's export document, exactly what `canopy graph export` writes, plus
-its live `state` — and then pushes `graph_state{id,state}` only when
+graph's `document` is the reduced drawing the plate draws: `format_version`,
+`name`, `nodes` (each with `name`, `kind`, `position` and a `config` holding
+only `platform`, `model`, `commit_rights` and the routes' labels), `edges`,
+`ensembles` and `infra_node` when the graph has one. It carries no prompt,
+command, instruction, template, hook, preset or description (`canopy graph
+export` still writes the full document), plus its live `state`, and then
+pushes `graph_state{id,state}` only when
 that state differs from the last one sent on the connection, re-read
 every 2 seconds. `state` carries `status`, `blocked`/`blocker`,
 `current_spec_id`, the `current_node` name, the `nodes` map of the

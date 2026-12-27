@@ -13,12 +13,12 @@ use super::{
     connect_client, recv_json, send_json, serve_state, test_db, test_hub, try_recv_json, WsStream,
 };
 use crate::db::Database;
-use crate::domain::graph_transfer::GraphExportDocument;
 use crate::domain::graphs::{
     Graph, GraphEdge, GraphEdgeCondition, GraphNode, GraphNodeKind, GraphNodeRun, GraphRunStatus,
     GraphSpec, GraphSpecStatus, GraphStatus,
 };
 use crate::domain::queues::Queue;
+use crate::sessions::graph_drawing::GraphDrawing;
 use crate::sessions::graphs::{
     build_summaries, graph_frame, graph_state_frame, graphs_frame, GraphState, GraphSummary,
     MAX_SUMMARIES,
@@ -28,7 +28,7 @@ use crate::sessions::ws::SessionsState;
 
 // ── seeding ─────────────────────────────────────────────────────────────
 
-fn graph_row(id: &str, status: GraphStatus, workdir: &str) -> Graph {
+pub(super) fn graph_row(id: &str, status: GraphStatus, workdir: &str) -> Graph {
     Graph {
         trigger_prompt: None,
         id: id.to_string(),
@@ -847,6 +847,7 @@ fn graph_frames_round_trip_through_both_parsers() {
         total: 3,
         node_done: 1,
         node_total: 3,
+        node_states: vec!["passed".to_string()],
         blocked: false,
         updated_at: "2026-10-28T00:00:00+00:00".to_string(),
     }];
@@ -884,20 +885,13 @@ fn graph_frames_round_trip_through_both_parsers() {
         other => panic!("expected a graphs frame, got {other:?}"),
     }
 
-    let document = GraphExportDocument {
+    let document = GraphDrawing {
         format_version: 6,
         name: "plate".to_string(),
-        description: None,
         nodes: vec![],
         edges: vec![],
         ensembles: vec![],
         infra_node: None,
-        hooks: BTreeMap::new(),
-        prompt_presets: Vec::new(),
-        enabled: true,
-        enable_at: None,
-        expires_at: None,
-        spec_review_mode: Default::default(),
     };
     let state = GraphState {
         status: "running".to_string(),
@@ -1140,4 +1134,81 @@ async fn graph_watch_includes_pending_approval_when_awaiting_and_omits_otherwise
         run_frame["state"]
     );
     server.abort();
+}
+
+#[test]
+fn graphs_row_lists_node_states_in_path_order() {
+    let (db, _dir) = test_db();
+    seed_chain_graph(&db, GraphSpecStatus::Running, GraphStatus::Running);
+    pass_chain_node(&db, "c-n1", Utc::now());
+
+    let row = chain_summary(&db);
+    assert_eq!(row.node_states, ["passed", "current", "pending"]);
+    assert_eq!(row.node_states.len() as i64, row.node_total);
+}
+
+#[test]
+fn graphs_row_lists_approval_state_for_a_graph_awaiting_approval() {
+    let (db, _dir) = test_db();
+    seed_chain_graph(&db, GraphSpecStatus::Running, GraphStatus::AwaitingApproval);
+    pass_chain_node(&db, "c-n1", Utc::now());
+
+    let row = chain_summary(&db);
+    assert_eq!(row.node_states, ["passed", "approval", "pending"]);
+}
+
+#[test]
+fn graphs_row_lists_no_node_states_without_a_path() {
+    let (db, _dir) = test_db();
+    let graph = graph_row("g-empty", GraphStatus::Running, "/srv/work/empty");
+    db.insert_graph(&graph).unwrap();
+
+    let row = chain_summary(&db);
+    assert!(row.node_states.is_empty());
+    assert_eq!(row.node_total, 0);
+}
+
+#[test]
+fn graphs_list_orders_every_status_group_and_reports_updated_at() {
+    let (db, _dir) = test_db();
+    let now = Utc::now();
+    let hours_ago = |hours: i64| now - ChronoDuration::hours(hours);
+    // (id, status, created hours ago, completed hours ago)
+    let rows = [
+        ("c-run-old", GraphStatus::Running, 10, None),
+        ("c-run-new", GraphStatus::Running, 1, None),
+        ("c-await", GraphStatus::AwaitingApproval, 3, None),
+        ("c-paused", GraphStatus::Paused, 2, None),
+        ("c-failed", GraphStatus::Failed, 4, None),
+        ("c-done", GraphStatus::Completed, 5, Some(1)),
+        ("c-done-stale", GraphStatus::Completed, 31, Some(30)),
+        ("c-draft", GraphStatus::Draft, 6, None),
+    ];
+    for (id, status, created, completed) in rows {
+        let mut graph = graph_row(id, status, "/srv/work/mix");
+        graph.created_at = hours_ago(created);
+        graph.completed_at = completed.map(hours_ago);
+        db.insert_graph(&graph).unwrap();
+    }
+
+    let summaries = build_summaries(&db).unwrap();
+    let ids: Vec<&str> = summaries.iter().map(|row| row.id.as_str()).collect();
+    assert_eq!(
+        ids,
+        ["c-run-new", "c-await", "c-run-old", "c-paused", "c-failed", "c-done"],
+        "running and awaiting first by activity, then paused, failed, completed; stale and draft absent"
+    );
+    let stamps: Vec<i64> = summaries
+        .iter()
+        .map(|row| {
+            DateTime::parse_from_rfc3339(&row.updated_at)
+                .unwrap()
+                .timestamp()
+        })
+        .collect();
+    let expected: Vec<i64> = [1, 3, 10, 2, 4, 1]
+        .into_iter()
+        .map(|hours| hours_ago(hours).timestamp())
+        .collect();
+    assert_eq!(stamps, expected, "updated_at is the latest activity stamp");
 }

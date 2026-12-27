@@ -349,6 +349,10 @@ pub(super) const BASE_SCHEMA_BATCHES: &[&str] = &[
             CREATE INDEX IF NOT EXISTS idx_graph_runs_graph_started
                 ON graph_runs(graph_id, started_at DESC);
 
+            -- Serves latest_graph_run_at's MAX(completed_at) lookup.
+            CREATE INDEX IF NOT EXISTS idx_graph_runs_graph_completed
+                ON graph_runs(graph_id, completed_at);
+
             -- N2: firings of a graph's `on_completed` hook. Deliberately not
             -- `graph_runs` — that table's spec_id/node_id are NOT NULL FKs into
             -- a spec's graph, which a completion hook (no spec, no graph node)

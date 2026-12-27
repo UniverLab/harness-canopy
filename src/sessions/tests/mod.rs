@@ -7,6 +7,7 @@ mod badframe;
 mod catalog;
 mod dir_list;
 mod graph_control;
+mod graph_drawing;
 mod graphs;
 mod hello;
 #[path = "../../../tests/support/muse_double.rs"]

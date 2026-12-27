@@ -26,6 +26,8 @@ pub mod notes;
 mod queue;
 mod reconcile;
 mod runs;
+#[cfg(test)]
+mod runs_tests;
 pub use approval::{ApprovalSettleOutcome, PendingApproval};
 pub use metrics::GraphMetricsRunRow;
 pub use runs::GraphSpecQueueState;

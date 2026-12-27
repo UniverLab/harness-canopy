@@ -43,17 +43,8 @@ pub(crate) struct NodeBar {
     pub states: Vec<NodeState>,
 }
 
-/// The `(done, total)` the card bar — and the remote row — show for a graph:
-/// the running spec's passed-path count (clamped below `total` while it
-/// runs), an empty `0/total` for the next pending spec, a full bar when
-/// every spec completed, and `0/0` when there is nothing to show.
-pub(crate) fn node_progress_for_graph(db: &Database, graph: &Graph) -> (usize, usize) {
-    let bar = node_bar_for_graph(db, graph);
-    (bar.done, bar.total)
-}
-
-/// The card bar's [`NodeBar`] for a graph: the `(done, total)` pair of
-/// [`node_progress_for_graph`] plus the per-node states, from one read.
+/// The card bar's [`NodeBar`] for a graph: the `(done, total)` pair the card
+/// and the remote row show, plus the per-node states, from one read.
 pub(crate) fn node_bar_for_graph(db: &Database, graph: &Graph) -> NodeBar {
     let entries = db
         .graph_queue_spec_states(&graph.id, graph.active_run_queue_id.as_deref())

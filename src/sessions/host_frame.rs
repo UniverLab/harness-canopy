@@ -10,7 +10,7 @@ use super::catalog::{
 };
 use super::graphs::{GraphState, GraphSummary};
 use super::protocol::{SessionItem, ShelfItem, ToastNotification};
-use crate::domain::graph_transfer::GraphExportDocument;
+use crate::sessions::graph_drawing::GraphDrawing;
 
 /// One frame sent by the hub, parsed by [`parse_host_frame`].
 #[derive(Debug)]
@@ -151,7 +151,7 @@ pub enum HostFrame {
         #[allow(dead_code)]
         id: String,
         #[allow(dead_code)]
-        document: Box<GraphExportDocument>,
+        document: Box<GraphDrawing>,
         #[allow(dead_code)]
         state: Box<GraphState>,
     },
@@ -303,7 +303,7 @@ enum HostFrameWire {
     Graph {
         req: String,
         id: String,
-        document: Box<GraphExportDocument>,
+        document: Box<GraphDrawing>,
         state: Box<GraphState>,
     },
     GraphState {
