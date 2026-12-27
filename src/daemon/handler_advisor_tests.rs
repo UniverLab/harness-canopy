@@ -8,13 +8,19 @@ use crate::db::intelligence::IntelligenceNodeInput;
 use crate::executor::Executor;
 use crate::graph_engine::GraphEngine;
 use crate::rag::ingestion::IngestionManager;
+use crate::test_support::HomeEnvGuard;
 use crate::watchers::WatcherEngine;
 use std::sync::Arc;
 use tokio::sync::Notify;
 
-fn advisor_test_handler() -> (tempfile::TempDir, Arc<Database>, TaskTriggerHandler) {
+fn advisor_test_handler() -> (
+    tempfile::TempDir,
+    Arc<Database>,
+    TaskTriggerHandler,
+    HomeEnvGuard,
+) {
     let dir = tempfile::tempdir().unwrap();
-    unsafe { std::env::set_var("HOME", dir.path()) };
+    let home = HomeEnvGuard::set(dir.path());
     let db = Arc::new(Database::new(&dir.path().join("test.db")).unwrap());
     let notif: Arc<dyn NotificationService> = Arc::new(DefaultNotificationService);
     let executor = Arc::new(Executor::new(Arc::clone(&db), Arc::clone(&notif)));
@@ -49,7 +55,7 @@ fn advisor_test_handler() -> (tempfile::TempDir, Arc<Database>, TaskTriggerHandl
         start_time: std::time::Instant::now(),
         port: 0,
     });
-    (dir, db, handler)
+    (dir, db, handler, home)
 }
 
 fn seed_node(db: &Database, id: &str, kind: &str, title: &str, body: &str) {
@@ -74,7 +80,7 @@ fn body_of(result: &CallToolResult) -> String {
 
 #[tokio::test]
 async fn advisor_judgment_answers_with_cited_experience() {
-    let (_dir, _db, handler) = advisor_test_handler();
+    let (_dir, _db, handler, _home) = advisor_test_handler();
     seed_node(
         &_db,
         "node-paralelo",
@@ -110,7 +116,7 @@ bajó el ciclo de quince a seis minutos sin romper dependencias.",
 
 #[tokio::test]
 async fn advisor_cites_confirmed_gardener_prune_when_it_applies() {
-    let (_dir, db, handler) = advisor_test_handler();
+    let (_dir, db, handler, _home) = advisor_test_handler();
     seed_node(
         &db,
         "node-reintentos",
@@ -157,7 +163,7 @@ async fn advisor_cites_confirmed_gardener_prune_when_it_applies() {
 
 #[tokio::test]
 async fn advisor_rejects_operation_attempts() {
-    let (_dir, _db, handler) = advisor_test_handler();
+    let (_dir, _db, handler, _home) = advisor_test_handler();
     let result = handler
         .advisor_ask(
             Parameters(AdvisorAskParams {
@@ -183,7 +189,7 @@ async fn advisor_rejects_operation_attempts() {
 
 #[tokio::test]
 async fn advisor_declares_out_of_scope_without_backing() {
-    let (_dir, _db, handler) = advisor_test_handler();
+    let (_dir, _db, handler, _home) = advisor_test_handler();
     let result = handler
         .advisor_ask(
             Parameters(AdvisorAskParams {

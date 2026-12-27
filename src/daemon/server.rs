@@ -642,13 +642,6 @@ mod hang_repro {
     use crate::watchers::WatcherEngine;
     use std::os::unix::fs::PermissionsExt;
 
-    /// Serializes tests in this module that touch `CANOPY_HOME_OVERRIDE`
-    /// (process-wide env var) against each other. Mirrors the `HomeGuard`
-    /// pattern in `graph_engine.rs`'s test module (a distinct static — this is
-    /// a diagnostic test run in isolation, not meant to coexist with the
-    /// wider suite's parallelism).
-    static HOME_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
-
     fn setup_sleeping_cli_home() -> tempfile::TempDir {
         let fake_home = tempfile::tempdir().unwrap();
         let canopy_dir = fake_home.path().join(".canopy");
@@ -1028,18 +1021,9 @@ mod hang_repro {
     /// concurrent dispatch, not just against a synthetic `GraphStatus::Running`
     /// value.
     #[tokio::test]
-    // The HOME_LOCK guard is held for the entire test lifetime so concurrent
-    // runs of CANOPY_HOME_OVERRIDE-touching tests can't race on the env var.
-    // Holding a `std::sync::MutexGuard` across `.await` points is intentional
-    // here (the lock is process-wide and is *meant* to be serializing) — and
-    // clippy's await-holding-lock lint can't tell the difference between
-    // "unintentional deadlock risk" and "deliberate cross-async test
-    // serialization", so opt out at the test level.
-    #[allow(clippy::await_holding_lock)]
     async fn node_initiated_autorun_call_during_own_dispatch_over_http() {
         // A test inside a graph node inherits its identity env; the stdio fallback would refuse.
         crate::shared::sync_identity::clear_identity_env_for_tests();
-        let _home_lock = HOME_LOCK.lock().unwrap_or_else(|p| p.into_inner());
         let fake_home = setup_sleeping_cli_home();
         let prev_home = std::env::var("CANOPY_HOME_OVERRIDE").ok();
         unsafe {
@@ -1446,6 +1430,7 @@ mod stdio_startup_reconciliation_tests {
         Graph, GraphNode, GraphNodeKind, GraphNodeRun, GraphRunStatus, GraphSpec, GraphSpecStatus,
         GraphStatus,
     };
+    use crate::test_support::HomeEnvGuard;
     use tempfile::tempdir;
 
     fn test_db() -> Database {
@@ -1777,38 +1762,11 @@ mod stdio_startup_reconciliation_tests {
         );
     }
 
-    /// RAII guard: sets the real `$HOME` env var to `path` for the test body,
-    /// restoring the previous value on drop. `VectorStore::default_lancedb_path`
-    /// reads `dirs::home_dir()` (real `$HOME`), so a migration test that must
-    /// prove the production default path is untouched needs this to avoid
-    /// touching the real developer's `~/.canopy`. Safe under `cargo nextest`
-    /// (one process per test) but would race under plain `cargo test`.
-    struct HomeVar {
-        prev: Option<std::ffi::OsString>,
-    }
-
-    impl HomeVar {
-        fn set(path: &std::path::Path) -> Self {
-            let prev = std::env::var_os("HOME");
-            unsafe { std::env::set_var("HOME", path) };
-            HomeVar { prev }
-        }
-    }
-
-    impl Drop for HomeVar {
-        fn drop(&mut self) {
-            match &self.prev {
-                Some(v) => unsafe { std::env::set_var("HOME", v) },
-                None => unsafe { std::env::remove_var("HOME") },
-            }
-        }
-    }
-
     #[tokio::test]
     async fn personal_rag_migrations_never_touch_the_home_store() {
         use crate::application::ports::StateRepository;
         let home = tempdir().unwrap();
-        let _home = HomeVar::set(home.path());
+        let _home = HomeEnvGuard::set(home.path());
 
         let home_store = home.path().join(".canopy/rag/vectors.lancedb");
         std::fs::create_dir_all(&home_store).unwrap();

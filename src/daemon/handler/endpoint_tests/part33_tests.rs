@@ -253,7 +253,7 @@ async fn session_open_yolo_resume_reports_and_guards_the_live_session() {
     }
 
     let _non_node = ClearNodeEnv::clear();
-    isolate_home();
+    isolate_process_home();
     let home = dirs::home_dir().expect("home directory");
     std::fs::create_dir_all(home.join(".canopy")).expect("canopy dir");
     std::fs::write(

@@ -65,6 +65,77 @@ pub fn hold<T: 'static>(value: T) {
     HELD_TEMPS.with(|cell| cell.borrow_mut().push(Box::new(value)));
 }
 
+thread_local! {
+    static HOME_GUARD_DEPTH: std::cell::Cell<u32> = const { std::cell::Cell::new(0) };
+}
+
+/// Crate-wide lock for the process-wide `HOME` variable. Every test that
+/// sets or removes `HOME` does it through [`HomeEnvGuard`], so no two tests
+/// can change `HOME` under each other.
+static HOME_ENV_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+fn lock_home_env() -> std::sync::MutexGuard<'static, ()> {
+    HOME_ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner())
+}
+
+/// Points `HOME` at a directory for the life of the guard and restores the
+/// previous value on drop (removing the variable when there was none). It
+/// holds the crate-wide `HOME` lock the whole time. The lock is not
+/// reentrant: a test never holds two guards at once.
+pub struct HomeEnvGuard {
+    prev: Option<std::ffi::OsString>,
+    _lock: std::sync::MutexGuard<'static, ()>,
+}
+
+impl HomeEnvGuard {
+    pub fn set(path: &std::path::Path) -> HomeEnvGuard {
+        let lock = lock_home_env();
+        let prev = std::env::var_os("HOME");
+        std::env::set_var("HOME", path);
+        HOME_GUARD_DEPTH.with(|depth| depth.set(depth.get() + 1));
+        HomeEnvGuard { prev, _lock: lock }
+    }
+}
+
+impl Drop for HomeEnvGuard {
+    fn drop(&mut self) {
+        match self.prev.take() {
+            Some(value) => std::env::set_var("HOME", value),
+            None => std::env::remove_var("HOME"),
+        }
+        HOME_GUARD_DEPTH.with(|depth| depth.set(depth.get() - 1));
+    }
+}
+
+/// Point the test process at a disposable `$HOME` when it is still the
+/// developer's real one. `data_dir()` reads `dirs::home_dir()` directly (not
+/// `CANOPY_HOME_OVERRIDE`), so without this a machine whose live
+/// `~/.canopy/config.toml` enables spec review turns every `spec_edit`
+/// `create` into an "intent is required" refusal, and `make_log_path` writes
+/// into the developer's real logs. A thread already holding a
+/// [`HomeEnvGuard`] returns at once — its `HOME` is the guard's temp dir and
+/// the lock is not reentrant. Any other caller takes the lock first, so a
+/// temp `HOME` observed here can only be the leaked dir below (or a restored
+/// previous temp value), never another test's guard that could flip back to
+/// the real home mid-test. Leaked on purpose: dropping the `TempDir` would
+/// restore the real `$HOME` before the test body runs.
+pub fn isolate_process_home() {
+    use std::sync::OnceLock;
+    static HOME: OnceLock<tempfile::TempDir> = OnceLock::new();
+    if HOME_GUARD_DEPTH.with(|depth| depth.get() > 0) {
+        return;
+    }
+    let _lock = lock_home_env();
+    let already_temp = std::env::var_os("HOME")
+        .map(|value| std::path::Path::new(&value).starts_with(std::env::temp_dir()))
+        .unwrap_or(false);
+    if already_temp {
+        return;
+    }
+    let dir = HOME.get_or_init(|| tempfile::tempdir().expect("temp home"));
+    std::env::set_var("HOME", dir.path());
+}
+
 #[cfg(test)]
 mod tests {
     use std::path::{Path, PathBuf};

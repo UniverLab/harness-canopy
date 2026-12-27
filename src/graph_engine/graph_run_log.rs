@@ -151,11 +151,9 @@ mod tests {
         Graph, GraphNode, GraphNodeKind, GraphNodeRun, GraphRunStatus, GraphSpec, GraphSpecStatus,
         GraphStatus,
     };
+    use crate::test_support::HomeEnvGuard;
     use chrono::Utc;
-    use std::sync::Mutex;
     use tempfile::tempdir;
-
-    static ENV_LOCK: Mutex<()> = Mutex::new(());
 
     fn graph(id: &str) -> Graph {
         Graph {
@@ -256,10 +254,8 @@ mod tests {
 
     #[test]
     fn append_graph_run_block_writes_header_lines_and_blank_line() {
-        let _guard = ENV_LOCK.lock().unwrap();
         let home = tempdir().unwrap();
-        let prev = std::env::var_os("HOME");
-        std::env::set_var("HOME", home.path());
+        let _home = HomeEnvGuard::set(home.path());
         let db_dir = tempdir().unwrap();
         let db = Database::new(&db_dir.path().join("t.db")).unwrap();
         let started = Utc::now();
@@ -277,12 +273,6 @@ mod tests {
         )));
         assert!(content.contains("Build: pass\n"));
         assert!(content.ends_with("\n\n"));
-
-        if let Some(p) = prev {
-            std::env::set_var("HOME", p);
-        } else {
-            std::env::remove_var("HOME");
-        }
     }
 
     #[test]
@@ -291,10 +281,8 @@ mod tests {
         // the dispatch settle) with slightly different clock readings: the
         // full-precision claimed_at and the second-precision graph
         // started_at. Both must collapse into a single block.
-        let _guard = ENV_LOCK.lock().unwrap();
         let home = tempdir().unwrap();
-        let prev = std::env::var_os("HOME");
-        std::env::set_var("HOME", home.path());
+        let _home = HomeEnvGuard::set(home.path());
         let db_dir = tempdir().unwrap();
         let db = Database::new(&db_dir.path().join("t.db")).unwrap();
         let started = Utc::now();
@@ -314,20 +302,12 @@ mod tests {
             1,
             "one dispatch must append exactly one block, got:\n{content}"
         );
-
-        if let Some(p) = prev {
-            std::env::set_var("HOME", p);
-        } else {
-            std::env::remove_var("HOME");
-        }
     }
 
     #[test]
     fn append_graph_run_block_rotates_at_5mb() {
-        let _guard = ENV_LOCK.lock().unwrap();
         let home = tempdir().unwrap();
-        let prev = std::env::var_os("HOME");
-        std::env::set_var("HOME", home.path());
+        let _home = HomeEnvGuard::set(home.path());
         let db_dir = tempdir().unwrap();
         let db = Database::new(&db_dir.path().join("t.db")).unwrap();
         let started = Utc::now();
@@ -341,11 +321,5 @@ mod tests {
         assert!(old.exists());
         let content = std::fs::read_to_string(&log_path).unwrap();
         assert!(content.contains("--- [trigger watch] g-rot"));
-
-        if let Some(p) = prev {
-            std::env::set_var("HOME", p);
-        } else {
-            std::env::remove_var("HOME");
-        }
     }
 }

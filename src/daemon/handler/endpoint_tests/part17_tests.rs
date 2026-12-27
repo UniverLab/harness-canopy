@@ -198,7 +198,7 @@ async fn session_open_reports_first_prompt_status() {
 
     use crate::daemon::handler::HandlerDeps;
     use crate::sessions::SessionHub;
-    isolate_home();
+    isolate_process_home();
     let dir = tempdir().unwrap();
     let db = Arc::new(Database::new(&dir.path().join("test.db")).unwrap());
     let hub = Arc::new(SessionHub::with_broadcast_capacity(

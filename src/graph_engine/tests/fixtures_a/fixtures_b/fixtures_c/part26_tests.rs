@@ -3,6 +3,7 @@
 //! as its idea, an overlap skips, and a check that finds nothing to do
 //! completes idle instead of failing.
 use super::*;
+use crate::test_support::HomeEnvGuard;
 
 const TICK_PROMPT: &str = "PING-FROM-TICK sweep the inbox for news";
 
@@ -598,8 +599,7 @@ async fn manual_run_of_disabled_trigger_graph_works_without_log_append() {
 
     let home = dir.path().join("home");
     std::fs::create_dir_all(&home).unwrap();
-    let prev_home = std::env::var_os("HOME");
-    std::env::set_var("HOME", &home);
+    let _home = HomeEnvGuard::set(&home);
 
     engine
         .run_graph(
@@ -623,10 +623,4 @@ async fn manual_run_of_disabled_trigger_graph_works_without_log_append() {
         !std::path::Path::new(&log_path).exists(),
         "manual run/continue must never append to the per-graph log"
     );
-
-    if let Some(prev) = prev_home {
-        std::env::set_var("HOME", prev);
-    } else {
-        std::env::remove_var("HOME");
-    }
 }

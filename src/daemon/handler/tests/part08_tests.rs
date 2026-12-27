@@ -1,24 +1,6 @@
 //! Part 08 of `tests`: `crew resolve` shows one consumer's effective crew.
 use super::*;
-
-struct HomeEnvGuard(Option<std::ffi::OsString>);
-
-impl HomeEnvGuard {
-    fn set(path: &std::path::Path) -> Self {
-        let old = std::env::var_os("HOME");
-        std::env::set_var("HOME", path);
-        Self(old)
-    }
-}
-
-impl Drop for HomeEnvGuard {
-    fn drop(&mut self) {
-        match &self.0 {
-            Some(value) => std::env::set_var("HOME", value),
-            None => std::env::remove_var("HOME"),
-        }
-    }
-}
+use crate::test_support::HomeEnvGuard;
 
 fn resolve_crew_member() -> crate::domain::crews::CrewMember {
     crate::domain::crews::CrewMember {

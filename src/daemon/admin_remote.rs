@@ -247,11 +247,7 @@ mod tests {
     use super::*;
     use std::sync::Arc;
 
-    /// Serializes the tests that point `$HOME` at a temp dir (pair and
-    /// set_enabled resolve their data dir from home, exactly like the
-    /// daemon's own impls do). Async-aware, so holding it across the
-    /// test's awaits is sound.
-    static HOME_LOCK: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+    use crate::test_support::HomeEnvGuard;
 
     const TEST_TOKEN: &str = "test-admin-token";
 
@@ -260,22 +256,11 @@ mod tests {
     /// temp dirs stay alive with the server.
     struct AdminServer {
         url: String,
-        _home_guard: tokio::sync::MutexGuard<'static, ()>,
+        _home_guard: HomeEnvGuard,
         home: tempfile::TempDir,
         _gate: tempfile::TempDir,
         _scratch: tempfile::TempDir,
         db: Arc<crate::db::Database>,
-        prev_home: Option<std::ffi::OsString>,
-    }
-
-    impl Drop for AdminServer {
-        fn drop(&mut self) {
-            if let Some(prev) = self.prev_home.take() {
-                std::env::set_var("HOME", prev);
-            } else {
-                std::env::remove_var("HOME");
-            }
-        }
     }
 
     fn test_deps(db: &Arc<crate::db::Database>, scratch: &std::path::Path) -> HandlerDeps {
@@ -324,10 +309,8 @@ mod tests {
     }
 
     async fn spawn_admin() -> AdminServer {
-        let home_guard = HOME_LOCK.lock().await;
         let home = tempfile::tempdir().expect("home dir");
-        let prev_home = std::env::var_os("HOME");
-        std::env::set_var("HOME", home.path());
+        let home_guard = HomeEnvGuard::set(home.path());
         let gate = tempfile::tempdir().expect("gate dir");
         std::fs::write(
             gate.path().join(crate::sessions::auth::TOKEN_FILE_NAME),
@@ -358,7 +341,6 @@ mod tests {
             _gate: gate,
             _scratch: scratch,
             db,
-            prev_home,
         }
     }
 
@@ -654,8 +636,8 @@ mod tests {
         );
 
         // A live peer reports `closed: 1` and is cancelled at once. This
-        // test holds `HOME_LOCK` for its whole life, so no other admin test
-        // can close the shared peers in between.
+        // This test holds the `HomeEnvGuard` lock for its whole life, so no other
+        // test that sets `HOME` can close the shared peers in between.
         let live_id = pair_device(&server.db, "live laptop");
         let live = crate::remote::live::shared();
         let token = std::sync::Arc::new(tokio_util::sync::CancellationToken::new());

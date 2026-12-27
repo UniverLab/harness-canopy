@@ -11,36 +11,11 @@ use super::launchpad::handle_launchpad_key;
 use super::new_agent_dialog::handle_dialog_key;
 use crate::db::Database;
 use crate::domain::models::Cli;
+use crate::test_support::HomeEnvGuard;
 use crate::tui::app::dialog::launchpad::LaunchpadDialog;
 use crate::tui::app::dialog::{LaunchMode, NewAgentDialog, NewTaskType};
 use crate::tui::app::types::{App, Focus};
 use crate::tui::app::version_check::VersionNotice;
-
-/// Point `$HOME` at `path` for the test body: the launchpad path persists CLI
-/// usage stats under the real home (`App::record_cli_usage`), and a test must
-/// never touch the developer's `~/.canopy`. Same guard as
-/// `daemon::handler::endpoint_tests`: safe under nextest's one process per
-/// test, which is how the gates run.
-struct HomeVar {
-    prev: Option<std::ffi::OsString>,
-}
-
-impl HomeVar {
-    fn set(path: &std::path::Path) -> Self {
-        let prev = std::env::var_os("HOME");
-        unsafe { std::env::set_var("HOME", path) };
-        HomeVar { prev }
-    }
-}
-
-impl Drop for HomeVar {
-    fn drop(&mut self) {
-        match &self.prev {
-            Some(value) => unsafe { std::env::set_var("HOME", value) },
-            None => unsafe { std::env::remove_var("HOME") },
-        }
-    }
-}
 
 /// A bare `App` over a scratch database and data dir; the temp dir must stay
 /// alive while the app (and its database) is used.
@@ -111,7 +86,7 @@ fn launchpad_launch_failure_sets_the_notice_and_keeps_running() {
     let (mut app, dir) = test_app();
     // The confirm reaches the real spawn path now, which records CLI usage
     // under `$HOME`; keep that out of the developer's `~/.canopy`.
-    let _home = HomeVar::set(dir.path());
+    let _home = HomeEnvGuard::set(dir.path());
     let workdir = dir.path().to_string_lossy().to_string();
     let mut dialog = NewAgentDialog::new(Some(workdir.as_str()));
     // `cat` always spawns, so the launch itself succeeds and only the refresh

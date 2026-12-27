@@ -20,8 +20,8 @@ fn write_test_png(dir: &std::path::Path) -> std::path::PathBuf {
 /// `default_shelf_dir` stay inside temp state, and return the created shelf
 /// dir. The returned guard restores `$HOME` on drop: keep it alive for the
 /// whole test.
-fn home_shelf_dir(dir: &tempfile::TempDir) -> (HomeVar, std::path::PathBuf) {
-    let home = HomeVar::set(dir.path());
+fn home_shelf_dir(dir: &tempfile::TempDir) -> (HomeEnvGuard, std::path::PathBuf) {
+    let home = HomeEnvGuard::set(dir.path());
     let shelf = crate::sessions::shelf::default_shelf_dir();
     std::fs::create_dir_all(&shelf).expect("temp shelf dir");
     (home, shelf)
@@ -87,7 +87,7 @@ fn json_body(result: &CallToolResult) -> serde_json::Value {
 #[tokio::test]
 async fn session_send_file_explicit_session_id_wins_over_identity_header() {
     let (dir, db, handler) = endpoint_test_handler();
-    let _home = HomeVar::set(dir.path());
+    let _home = HomeEnvGuard::set(dir.path());
     let workdir = dir.path().to_string_lossy().into_owned();
     db.insert_interactive_session(
         "caller",
@@ -142,7 +142,7 @@ async fn session_send_file_explicit_session_id_wins_over_identity_header() {
 #[tokio::test]
 async fn session_send_file_files_under_header_session_when_id_omitted() {
     let (dir, db, handler) = endpoint_test_handler();
-    let _home = HomeVar::set(dir.path());
+    let _home = HomeEnvGuard::set(dir.path());
     let workdir = dir.path().to_string_lossy().into_owned();
     db.insert_interactive_session(
         "hdr-session",
@@ -562,7 +562,7 @@ fn error_code<'body>(body: &'body serde_json::Value, path: &str) -> &'body str {
 #[tokio::test]
 async fn session_send_file_refuses_paths_outside_workdir() {
     let (dir, db, handler) = endpoint_test_handler();
-    let _home = HomeVar::set(dir.path());
+    let _home = HomeEnvGuard::set(dir.path());
     let workdir = confined_session(&db, "me", &dir);
     let _guard = AgentIdVar::set("me");
 
@@ -683,7 +683,7 @@ async fn session_send_file_no_session_forbids_workdir_file() {
 #[tokio::test]
 async fn session_send_file_mixed_ok_and_forbidden() {
     let (dir, db, handler) = endpoint_test_handler();
-    let _home = HomeVar::set(dir.path());
+    let _home = HomeEnvGuard::set(dir.path());
     let workdir = confined_session(&db, "me", &dir);
     let _guard = AgentIdVar::set("me");
 
@@ -712,7 +712,7 @@ async fn session_send_file_mixed_ok_and_forbidden() {
 #[tokio::test]
 async fn session_send_file_dir_and_fifo_are_not_a_file() {
     let (dir, db, handler) = endpoint_test_handler();
-    let _home = HomeVar::set(dir.path());
+    let _home = HomeEnvGuard::set(dir.path());
     let workdir = confined_session(&db, "me", &dir);
     let _guard = AgentIdVar::set("me");
 
@@ -746,7 +746,7 @@ async fn session_send_file_dir_and_fifo_are_not_a_file() {
 #[tokio::test]
 async fn session_send_file_missing_inside_not_found_outside_forbidden() {
     let (dir, db, handler) = endpoint_test_handler();
-    let _home = HomeVar::set(dir.path());
+    let _home = HomeEnvGuard::set(dir.path());
     let workdir = confined_session(&db, "me", &dir);
     let _guard = AgentIdVar::set("me");
     let outside_dir = tempfile::tempdir().expect("outside dir");
@@ -805,7 +805,7 @@ async fn session_send_file_missing_inside_not_found_outside_forbidden() {
 #[tokio::test]
 async fn session_send_file_standalone_caller_reaches_target_workdir() {
     let (dir, db, handler) = endpoint_test_handler();
-    let _home = HomeVar::set(dir.path());
+    let _home = HomeEnvGuard::set(dir.path());
     let workdir = confined_session(&db, "target", &dir);
     let _guard = AgentIdVar::set("ghost-session");
 
@@ -833,7 +833,7 @@ async fn session_send_file_standalone_caller_reaches_target_workdir() {
 #[tokio::test]
 async fn session_send_file_standalone_caller_forbidden_outside_target_workdir() {
     let (dir, db, handler) = endpoint_test_handler();
-    let _home = HomeVar::set(dir.path());
+    let _home = HomeEnvGuard::set(dir.path());
     let _workdir = confined_session(&db, "target", &dir);
     let _guard = AgentIdVar::set("ghost-session");
     let outside_dir = tempfile::tempdir().expect("outside dir");
@@ -860,7 +860,7 @@ async fn session_send_file_standalone_caller_forbidden_outside_target_workdir() 
 #[tokio::test]
 async fn session_send_file_standalone_caller_target_workdir_refuses_secrets() {
     let (dir, db, handler) = endpoint_test_handler();
-    let _home = HomeVar::set(dir.path());
+    let _home = HomeEnvGuard::set(dir.path());
     let workdir = confined_session(&db, "target", &dir);
     let _guard = AgentIdVar::set("ghost-session");
 
@@ -921,7 +921,7 @@ async fn session_send_file_unresolvable_explicit_id_adds_no_root() {
 #[tokio::test]
 async fn session_send_file_caller_and_target_workdirs_both_allowed() {
     let (dir, db, handler) = endpoint_test_handler();
-    let _home = HomeVar::set(dir.path());
+    let _home = HomeEnvGuard::set(dir.path());
     for (id, name, sub) in [
         ("caller", "caller-name", "caller-work"),
         ("target", "target-name", "target-work"),

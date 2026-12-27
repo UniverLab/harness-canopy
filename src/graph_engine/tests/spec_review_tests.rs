@@ -11,24 +11,7 @@ use crate::domain::graphs::{
 };
 use crate::domain::queues::Queue;
 use crate::graph_engine::spec_review;
-
-struct HomeGuard(Option<String>);
-impl HomeGuard {
-    fn set(path: &std::path::Path) -> Self {
-        let old = std::env::var("HOME").ok();
-        std::env::set_var("HOME", path);
-        Self(old)
-    }
-}
-impl Drop for HomeGuard {
-    fn drop(&mut self) {
-        if let Some(v) = &self.0 {
-            std::env::set_var("HOME", v);
-        } else {
-            std::env::remove_var("HOME");
-        }
-    }
-}
+use crate::test_support::HomeEnvGuard;
 
 fn test_db() -> (tempfile::TempDir, Arc<Database>) {
     let dir = tempfile::tempdir().unwrap();
@@ -87,7 +70,7 @@ async fn process_all(db: &Arc<Database>) {
 #[tokio::test]
 async fn approve_tierless_verdicts() {
     let home = tempfile::tempdir().unwrap();
-    let _home = HomeGuard::set(home.path());
+    let _home = HomeEnvGuard::set(home.path());
     write_config(home.path(), true, 2);
     let (_dir, db) = test_db();
     db.insert_graph_spec(&make_spec("s1", "a", Some("i")))
@@ -110,7 +93,7 @@ async fn approve_tierless_verdicts() {
 #[tokio::test]
 async fn reject_with_findings() {
     let home = tempfile::tempdir().unwrap();
-    let _home = HomeGuard::set(home.path());
+    let _home = HomeEnvGuard::set(home.path());
     write_config(home.path(), true, 2);
     let (_dir, db) = test_db();
     db.insert_graph_spec(&make_spec("s1", "a", Some("i")))
@@ -130,7 +113,7 @@ async fn reject_with_findings() {
 #[tokio::test]
 async fn invalid_verdict_is_rejected() {
     let home = tempfile::tempdir().unwrap();
-    let _home = HomeGuard::set(home.path());
+    let _home = HomeEnvGuard::set(home.path());
     write_config(home.path(), true, 1);
     let (_dir, db) = test_db();
     db.insert_graph_spec(&make_spec("s1", "a", Some("i")))
@@ -152,7 +135,7 @@ async fn invalid_verdict_is_rejected() {
 #[tokio::test]
 async fn tier_field_is_rejected_by_the_review_contract() {
     let home = tempfile::tempdir().unwrap();
-    let _home = HomeGuard::set(home.path());
+    let _home = HomeEnvGuard::set(home.path());
     write_config(home.path(), true, 1);
     let (_dir, db) = test_db();
     db.insert_graph_spec(&make_spec("s1", "a", Some("i")))
@@ -178,7 +161,7 @@ fn prompt_requests_only_verdict_and_findings() {
 #[tokio::test]
 async fn unparsable_then_retry_then_review_error() {
     let home = tempfile::tempdir().unwrap();
-    let _home = HomeGuard::set(home.path());
+    let _home = HomeEnvGuard::set(home.path());
     write_config(home.path(), true, 2);
     let (_dir, db) = test_db();
     db.insert_graph_spec(&make_spec("s1", "a", Some("i")))
@@ -202,7 +185,7 @@ async fn unparsable_then_retry_then_review_error() {
 #[tokio::test]
 async fn restart_recovery_requeues_in_review() {
     let home = tempfile::tempdir().unwrap();
-    let _home = HomeGuard::set(home.path());
+    let _home = HomeEnvGuard::set(home.path());
     write_config(home.path(), true, 2);
     let (_dir, db) = test_db();
     db.insert_graph_spec(&make_spec("s1", "a", Some("i")))
@@ -218,7 +201,7 @@ async fn restart_recovery_requeues_in_review() {
 #[tokio::test]
 async fn concurrency_never_above_max_parallel() {
     let home = tempfile::tempdir().unwrap();
-    let _home = HomeGuard::set(home.path());
+    let _home = HomeEnvGuard::set(home.path());
     write_config(home.path(), true, 2);
     let (_dir, db) = test_db();
     for (id, name) in [("s1", "a"), ("s2", "b"), ("s3", "c")] {
@@ -282,7 +265,7 @@ async fn concurrency_never_above_max_parallel() {
 #[tokio::test]
 async fn update_spec_resetting_state_marks_unreviewed() {
     let home = tempfile::tempdir().unwrap();
-    let _home = HomeGuard::set(home.path());
+    let _home = HomeEnvGuard::set(home.path());
     write_config(home.path(), true, 2);
     let (_dir, db) = test_db();
     let mut spec = make_spec("s1", "a", Some("i"));
@@ -334,7 +317,7 @@ fn sample_graph(id: &str) -> Graph {
 #[tokio::test]
 async fn attach_spec_null_intent_reviewed_and_refused_until_approved() {
     let home = tempfile::tempdir().unwrap();
-    let _home = HomeGuard::set(home.path());
+    let _home = HomeEnvGuard::set(home.path());
     write_config(home.path(), true, 2);
     let (_dir, db) = test_db();
     db.insert_graph(&sample_graph("g1")).unwrap();
@@ -362,7 +345,7 @@ async fn attach_spec_null_intent_reviewed_and_refused_until_approved() {
 #[tokio::test]
 async fn queue_refusal_and_run_skip() {
     let home = tempfile::tempdir().unwrap();
-    let _home = HomeGuard::set(home.path());
+    let _home = HomeEnvGuard::set(home.path());
     write_config(home.path(), true, 2);
     let (_dir, db) = test_db();
     let mut spec = make_spec("s1", "qspec", Some("i"));
@@ -396,7 +379,7 @@ async fn queue_refusal_and_run_skip() {
 #[tokio::test]
 async fn placeholder_never_queued() {
     let home = tempfile::tempdir().unwrap();
-    let _home = HomeGuard::set(home.path());
+    let _home = HomeEnvGuard::set(home.path());
     write_config(home.path(), true, 2);
     let (_dir, db) = test_db();
     db.insert_graph(&sample_graph("g1")).unwrap();
@@ -433,7 +416,7 @@ async fn process_all_sync(db: &Arc<Database>) {
 #[tokio::test]
 async fn three_parallel_specs_produce_one_message() {
     let home = tempfile::tempdir().unwrap();
-    let _home = HomeGuard::set(home.path());
+    let _home = HomeEnvGuard::set(home.path());
     write_config(home.path(), true, 3);
     let (_dir, db) = test_db();
     insert_session(&db, "sess-a", "/tmp/proj");
@@ -489,7 +472,7 @@ async fn three_parallel_specs_produce_one_message() {
 #[tokio::test]
 async fn mid_drain_spec_joins_same_message() {
     let home = tempfile::tempdir().unwrap();
-    let _home = HomeGuard::set(home.path());
+    let _home = HomeEnvGuard::set(home.path());
     write_config(home.path(), true, 2);
     let (_dir, db) = test_db();
     insert_session(&db, "sess-a", "/tmp/proj");
@@ -549,7 +532,7 @@ async fn mid_drain_spec_joins_same_message() {
 #[tokio::test]
 async fn two_sessions_get_one_message_each() {
     let home = tempfile::tempdir().unwrap();
-    let _home = HomeGuard::set(home.path());
+    let _home = HomeEnvGuard::set(home.path());
     write_config(home.path(), true, 2);
     let (_dir, db) = test_db();
     insert_session(&db, "sess-a", "/tmp/a");
@@ -580,7 +563,7 @@ async fn two_sessions_get_one_message_each() {
 #[tokio::test]
 async fn dead_session_preserves_message() {
     let home = tempfile::tempdir().unwrap();
-    let _home = HomeGuard::set(home.path());
+    let _home = HomeEnvGuard::set(home.path());
     write_config(home.path(), true, 1);
     let (_dir, db) = test_db();
     insert_session(&db, "sess-dead", "/tmp/dead");
@@ -617,7 +600,7 @@ async fn dead_session_preserves_message() {
 #[tokio::test]
 async fn null_session_produces_no_message_but_spec_readable() {
     let home = tempfile::tempdir().unwrap();
-    let _home = HomeGuard::set(home.path());
+    let _home = HomeEnvGuard::set(home.path());
     write_config(home.path(), true, 1);
     let (_dir, db) = test_db();
     db.insert_graph_spec(&make_spec("s1", "anon", Some("i")))
@@ -640,7 +623,7 @@ async fn null_session_produces_no_message_but_spec_readable() {
 #[tokio::test]
 async fn reupdate_after_drain_opens_new_set_without_resending_old() {
     let home = tempfile::tempdir().unwrap();
-    let _home = HomeGuard::set(home.path());
+    let _home = HomeEnvGuard::set(home.path());
     write_config(home.path(), true, 1);
     let (_dir, db) = test_db();
     insert_session(&db, "sess-a", "/tmp/proj");
@@ -809,7 +792,7 @@ async fn disabled_graph_skips_unapproved_refusal() {
     use crate::domain::graphs::GraphSpecReviewMode;
 
     let home = tempfile::tempdir().unwrap();
-    let _home = HomeGuard::set(home.path());
+    let _home = HomeEnvGuard::set(home.path());
     write_config(home.path(), true, 2);
     let (_dir, db) = test_db();
     let mut disabled = sample_graph("gd");
@@ -896,7 +879,7 @@ fn make_queue(db: &Database, id: &str) {
 #[tokio::test]
 async fn crew_reviewer_rotates_across_members_on_failure() {
     let home = tempfile::tempdir().unwrap();
-    let _home = HomeGuard::set(home.path());
+    let _home = HomeEnvGuard::set(home.path());
     write_crew_config(home.path(), "team");
     let (_dir, db) = test_db();
     db.crew_create("team", None, &[crew_member("pa"), crew_member("pb")], &[])
@@ -934,7 +917,7 @@ async fn crew_reviewer_rotates_across_members_on_failure() {
 #[tokio::test]
 async fn crew_override_model_swap_reaches_the_runner() {
     let home = tempfile::tempdir().unwrap();
-    let _home = HomeGuard::set(home.path());
+    let _home = HomeEnvGuard::set(home.path());
     let dir = home.path().join(".canopy");
     std::fs::create_dir_all(&dir).unwrap();
     std::fs::write(
@@ -991,7 +974,7 @@ async fn crew_override_model_swap_reaches_the_runner() {
 #[tokio::test]
 async fn missing_crew_records_a_review_error() {
     let home = tempfile::tempdir().unwrap();
-    let _home = HomeGuard::set(home.path());
+    let _home = HomeEnvGuard::set(home.path());
     write_crew_config(home.path(), "ghost");
     let (_dir, db) = test_db();
     db.insert_graph_spec(&make_spec("s1", "a", Some("i")))
@@ -1029,7 +1012,7 @@ fn review_queue_target_roundtrips_and_clears() {
 #[tokio::test]
 async fn approved_spec_with_queue_target_joins_queue() {
     let home = tempfile::tempdir().unwrap();
-    let _home = HomeGuard::set(home.path());
+    let _home = HomeEnvGuard::set(home.path());
     write_config(home.path(), true, 1);
     let (_dir, db) = test_db();
     make_queue(&db, "q1");
@@ -1051,7 +1034,7 @@ async fn approved_spec_with_queue_target_joins_queue() {
 #[tokio::test]
 async fn rejected_spec_with_queue_target_stays_out() {
     let home = tempfile::tempdir().unwrap();
-    let _home = HomeGuard::set(home.path());
+    let _home = HomeEnvGuard::set(home.path());
     write_config(home.path(), true, 1);
     let (_dir, db) = test_db();
     make_queue(&db, "q1");
@@ -1075,7 +1058,7 @@ async fn rejected_spec_with_queue_target_stays_out() {
 #[tokio::test]
 async fn all_approved_batch_stays_silent() {
     let home = tempfile::tempdir().unwrap();
-    let _home = HomeGuard::set(home.path());
+    let _home = HomeEnvGuard::set(home.path());
     write_config(home.path(), true, 2);
     let (_dir, db) = test_db();
     insert_session(&db, "sess-quiet", "/tmp/quiet");
@@ -1100,7 +1083,7 @@ async fn all_approved_batch_stays_silent() {
 #[tokio::test]
 async fn review_error_batch_sends() {
     let home = tempfile::tempdir().unwrap();
-    let _home = HomeGuard::set(home.path());
+    let _home = HomeEnvGuard::set(home.path());
     write_config(home.path(), true, 1);
     let (_dir, db) = test_db();
     insert_session(&db, "sess-err", "/tmp/err");
@@ -1126,7 +1109,7 @@ async fn review_error_batch_sends() {
 #[tokio::test]
 async fn rejected_verdict_after_operator_override_changes_nothing() {
     let home = tempfile::tempdir().unwrap();
-    let _home = HomeGuard::set(home.path());
+    let _home = HomeEnvGuard::set(home.path());
     write_config(home.path(), true, 2);
     let (_dir, db) = test_db();
     db.insert_graph_spec(&make_spec("s1", "a", Some("i")))
@@ -1205,7 +1188,7 @@ fn prompt_contrasts_specs_against_decisions() {
 #[tokio::test]
 async fn contradicting_spec_is_rejected_citing_node() {
     let home = tempfile::tempdir().unwrap();
-    let _home = HomeGuard::set(home.path());
+    let _home = HomeEnvGuard::set(home.path());
     write_config(home.path(), true, 1);
     let (_dir, db) = test_db();
     let hash = crate::domain::project::workdir_hash("/tmp/proj");
@@ -1258,7 +1241,7 @@ async fn contradicting_spec_is_rejected_citing_node() {
 #[tokio::test]
 async fn compatible_spec_passes_with_decisions_listed() {
     let home = tempfile::tempdir().unwrap();
-    let _home = HomeGuard::set(home.path());
+    let _home = HomeEnvGuard::set(home.path());
     write_config(home.path(), true, 1);
     let (_dir, db) = test_db();
     let hash = crate::domain::project::workdir_hash("/tmp/proj");

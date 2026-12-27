@@ -8,30 +8,11 @@ use crate::domain::graphs::{GraphSpec, GraphSpecStatus, SpecReviewState, SpecTyp
 use crate::domain::project::{workdir_hash, Project};
 use crate::graph_engine::decision_rank::{self, MAX_BODY_CHARS, MAX_SENT};
 use crate::graph_engine::spec_review;
+use crate::test_support::HomeEnvGuard;
 
 const PARENT: &str = "/tmp/ws/parent";
 const CHILD: &str = "/tmp/ws/parent/child";
 const OTHER: &str = "/tmp/ws/other";
-
-/// Points `HOME` at a temp dir, as `spec_review_tests` does: the reviewer
-/// config is read from `$HOME/.canopy`.
-struct HomeGuard(Option<String>);
-impl HomeGuard {
-    fn set(path: &std::path::Path) -> Self {
-        let old = std::env::var("HOME").ok();
-        std::env::set_var("HOME", path);
-        Self(old)
-    }
-}
-impl Drop for HomeGuard {
-    fn drop(&mut self) {
-        if let Some(v) = &self.0 {
-            std::env::set_var("HOME", v);
-        } else {
-            std::env::remove_var("HOME");
-        }
-    }
-}
 
 fn test_db() -> (tempfile::TempDir, Arc<Database>) {
     let dir = tempfile::tempdir().unwrap();
@@ -330,7 +311,7 @@ fn nothing_related_sends_an_empty_selection() {
 #[tokio::test]
 async fn unrelated_decisions_send_none_in_the_prompt() {
     let home = tempfile::tempdir().unwrap();
-    let _home = HomeGuard::set(home.path());
+    let _home = HomeEnvGuard::set(home.path());
     write_config(home.path());
     let (_dir, db) = test_db();
     let child = register(&db, CHILD);
@@ -357,7 +338,7 @@ async fn unrelated_decisions_send_none_in_the_prompt() {
 #[tokio::test]
 async fn finding_citing_an_unsent_decision_is_kept_and_the_rejection_stands() {
     let home = tempfile::tempdir().unwrap();
-    let _home = HomeGuard::set(home.path());
+    let _home = HomeEnvGuard::set(home.path());
     write_config(home.path());
     let (_dir, db) = test_db();
     let child = register(&db, CHILD);
@@ -394,7 +375,7 @@ async fn finding_citing_an_unsent_decision_is_kept_and_the_rejection_stands() {
 #[tokio::test]
 async fn approval_stands_when_a_finding_cites_an_unsent_decision() {
     let home = tempfile::tempdir().unwrap();
-    let _home = HomeGuard::set(home.path());
+    let _home = HomeEnvGuard::set(home.path());
     write_config(home.path());
     let (_dir, db) = test_db();
     let child = register(&db, CHILD);

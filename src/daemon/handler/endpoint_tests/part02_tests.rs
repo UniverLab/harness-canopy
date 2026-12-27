@@ -195,7 +195,7 @@ async fn task_models_rejects_unconfigured_platform() {
         ..Default::default()
     };
     config.save_for_tests(&canopy_dir).unwrap();
-    let _home_guard = HomeVar::set(home.path());
+    let _home_guard = HomeEnvGuard::set(home.path());
 
     let (_dir, _db, handler) = endpoint_test_handler();
     let result = call_resource_action(
@@ -223,7 +223,7 @@ async fn task_models_rejects_unconfigured_platform() {
 async fn task_models_returns_empty_list_with_reason_for_interactive_only_platform() {
     let home = tempdir().unwrap();
     let marker = write_freebuff_config(home.path());
-    let _home_guard = HomeVar::set(home.path());
+    let _home_guard = HomeEnvGuard::set(home.path());
 
     let (_dir, _db, handler) = endpoint_test_handler();
     let result = call_resource_action(
@@ -276,7 +276,7 @@ async fn task_models_enumerates_native_platform_models() {
         ..Default::default()
     };
     config.save_for_tests(&canopy_dir).unwrap();
-    let _home_guard = HomeVar::set(home.path());
+    let _home_guard = HomeEnvGuard::set(home.path());
 
     let (_dir, _db, handler) = endpoint_test_handler();
     let result = call_resource_action(
@@ -334,7 +334,7 @@ async fn task_models_warns_for_platform_without_model_flag() {
         r#"{{"models":[{{"id":"mistral-medium-latest","name":"Mistral Medium","provider":"mistral"}}],"fetched_at":{now_secs}}}"#
     );
     std::fs::write(cache_dir.join("models_catalog.json"), catalog_json).unwrap();
-    let _home_guard = HomeVar::set(home.path());
+    let _home_guard = HomeEnvGuard::set(home.path());
 
     let (_dir, _db, handler) = endpoint_test_handler();
     let result = call_resource_action(
@@ -383,7 +383,7 @@ async fn task_models_warns_for_native_enumeration_without_model_flag() {
         ..Default::default()
     };
     config.save_for_tests(&canopy_dir).unwrap();
-    let _home_guard = HomeVar::set(home.path());
+    let _home_guard = HomeEnvGuard::set(home.path());
 
     let (_dir, _db, handler) = endpoint_test_handler();
     let result = call_resource_action(
@@ -435,7 +435,7 @@ async fn native_result_labels_source_as_cli_and_drops_catalogue_warning() {
         ..Default::default()
     };
     config.save_for_tests(&canopy_dir).unwrap();
-    let _home_guard = HomeVar::set(home.path());
+    let _home_guard = HomeEnvGuard::set(home.path());
 
     let (_dir, _db, handler) = endpoint_test_handler();
     let result = call_resource_action(
@@ -500,7 +500,7 @@ async fn catalogue_result_keeps_cb9_warning_and_labels_source() {
         ..Default::default()
     };
     config.save_for_tests(&canopy_dir).unwrap();
-    let _home_guard = HomeVar::set(home.path());
+    let _home_guard = HomeEnvGuard::set(home.path());
 
     let (_dir, _db, handler) = endpoint_test_handler();
     let result = call_resource_action(
@@ -559,7 +559,7 @@ async fn native_enumeration_failure_falls_back_to_catalogue_and_says_so() {
         ..Default::default()
     };
     config.save_for_tests(&canopy_dir).unwrap();
-    let _home_guard = HomeVar::set(home.path());
+    let _home_guard = HomeEnvGuard::set(home.path());
 
     let (_dir, _db, handler) = endpoint_test_handler();
     let result = call_resource_action(
@@ -610,7 +610,7 @@ async fn native_cache_and_refresh_match_catalogue_semantics() {
         ..Default::default()
     };
     config.save_for_tests(&canopy_dir).unwrap();
-    let _home_guard = HomeVar::set(home.path());
+    let _home_guard = HomeEnvGuard::set(home.path());
 
     let (_dir, _db, handler) = endpoint_test_handler();
 
@@ -687,7 +687,7 @@ async fn catalogue_platform_without_provider_mapping_says_so_not_network_error()
         ..Default::default()
     };
     config.save_for_tests(&canopy_dir).unwrap();
-    let _home_guard = HomeVar::set(home.path());
+    let _home_guard = HomeEnvGuard::set(home.path());
 
     let (_dir, _db, handler) = endpoint_test_handler();
     let result = call_resource_action(
@@ -786,7 +786,7 @@ async fn task_logs_returns_recent_lines() {
 #[tokio::test]
 async fn task_update_renames_and_updates_prompt() {
     let home = tempdir().unwrap();
-    let _home_guard = HomeVar::set(home.path());
+    let _home_guard = HomeEnvGuard::set(home.path());
     let (_dir, db, handler) = endpoint_test_handler();
     db.upsert_agent(&sample_agent(
         "old-id",
@@ -833,7 +833,7 @@ async fn task_update_renames_and_updates_prompt() {
 #[tokio::test]
 async fn task_update_reports_missing_agent() {
     let home = tempdir().unwrap();
-    let _home_guard = HomeVar::set(home.path());
+    let _home_guard = HomeEnvGuard::set(home.path());
     let (_dir, _db, handler) = endpoint_test_handler();
 
     let result = call_resource_action(
@@ -871,7 +871,7 @@ async fn task_update_reports_missing_agent() {
 #[tokio::test]
 async fn task_update_rejects_invalid_new_id() {
     let home = tempdir().unwrap();
-    let _home_guard = HomeVar::set(home.path());
+    let _home_guard = HomeEnvGuard::set(home.path());
     let (_dir, db, handler) = endpoint_test_handler();
     db.upsert_agent(&sample_agent("keep-id", None)).unwrap();
 

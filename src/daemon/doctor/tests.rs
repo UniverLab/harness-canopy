@@ -6,6 +6,7 @@ use crate::domain::canopy_config::CanopyConfig;
 use crate::domain::cli_config::CliConfig;
 use crate::domain::models::{Agent, Cli, Trigger};
 use crate::rag::vector_store::{VectorChunk, VectorStore};
+use crate::test_support::HomeEnvGuard;
 use std::io::{Read, Write};
 use std::os::unix::io::FromRawFd;
 
@@ -132,31 +133,8 @@ impl StdoutCapture {
     }
 }
 
-/// RAII guard: sets real `$HOME` to `path` for the test body, restores
-/// the previous value on drop.
-struct HomeVar {
-    prev: Option<std::ffi::OsString>,
-}
-
-impl HomeVar {
-    fn set(path: &std::path::Path) -> Self {
-        let prev = std::env::var_os("HOME");
-        unsafe { std::env::set_var("HOME", path) };
-        HomeVar { prev }
-    }
-}
-
-impl Drop for HomeVar {
-    fn drop(&mut self) {
-        match &self.prev {
-            Some(v) => unsafe { std::env::set_var("HOME", v) },
-            None => unsafe { std::env::remove_var("HOME") },
-        }
-    }
-}
-
 async fn run_doctor_captured(home: &std::path::Path) -> (Result<()>, String) {
-    let _home = HomeVar::set(home);
+    let _home = HomeEnvGuard::set(home);
     let cap = StdoutCapture::start();
     let result = run_doctor().await;
     let output = cap.stop();

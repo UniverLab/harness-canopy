@@ -12,32 +12,7 @@ mod unix_tests {
 
     use crate::db::Database;
     use crate::state_dir::{ensure_private_dir, open_private_log, tighten_tree};
-
-    static HOME_LOCK: Mutex<()> = Mutex::new(());
-
-    struct HomeGuard {
-        _lock: std::sync::MutexGuard<'static, ()>,
-        prev: Option<std::ffi::OsString>,
-    }
-
-    impl HomeGuard {
-        fn set(path: &Path) -> Self {
-            let lock = HOME_LOCK.lock().unwrap_or_else(|e| e.into_inner());
-            let prev = std::env::var_os("HOME");
-            std::env::set_var("HOME", path);
-            Self { _lock: lock, prev }
-        }
-    }
-
-    impl Drop for HomeGuard {
-        fn drop(&mut self) {
-            if let Some(ref val) = self.prev {
-                std::env::set_var("HOME", val);
-            } else {
-                std::env::remove_var("HOME");
-            }
-        }
-    }
+    use crate::test_support::HomeEnvGuard;
 
     struct InfoCapture(Arc<Mutex<Vec<String>>>);
 
@@ -83,7 +58,7 @@ mod unix_tests {
         assert_eq!(mode_bits(&target), 0o700);
 
         let fake_home = tempfile::tempdir().expect("fake home");
-        let _guard = HomeGuard::set(fake_home.path());
+        let _guard = HomeEnvGuard::set(fake_home.path());
         let data_dir = crate::ensure_data_dir().expect("ensure_data_dir");
         assert_eq!(data_dir, fake_home.path().join(".canopy"));
         assert_eq!(mode_bits(&data_dir), 0o700);

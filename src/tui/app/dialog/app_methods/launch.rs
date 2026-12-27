@@ -653,6 +653,7 @@ fn yolo_launch_args(dialog: &NewAgentDialog) -> Option<String> {
 mod tests {
     use super::*;
     use crate::domain::models::Cli;
+    use crate::test_support::HomeEnvGuard;
     use crate::tui::app::dialog::new_agent::NewAgentDialog;
     use crate::tui::app::session_resume::ResumableSession;
     use crate::tui::app::types::AgentEntry;
@@ -986,32 +987,6 @@ mod tests {
         (app, db, path, data_dir)
     }
 
-    /// Point `$HOME` at `path` for the test body. A launch persists CLI
-    /// usage stats under the real home (`App::record_cli_usage`), and a test
-    /// must never touch the developer's `~/.canopy`. Same guard as
-    /// `daemon::handler::endpoint_tests`: safe under nextest's one process
-    /// per test, which is how the gates run.
-    struct HomeVar {
-        prev: Option<std::ffi::OsString>,
-    }
-
-    impl HomeVar {
-        fn set(path: &std::path::Path) -> Self {
-            let prev = std::env::var_os("HOME");
-            unsafe { std::env::set_var("HOME", path) };
-            HomeVar { prev }
-        }
-    }
-
-    impl Drop for HomeVar {
-        fn drop(&mut self) {
-            match &self.prev {
-                Some(value) => unsafe { std::env::set_var("HOME", value) },
-                None => unsafe { std::env::remove_var("HOME") },
-            }
-        }
-    }
-
     /// A scratch database plus the launchpad already open on a new mission
     /// named `mission` — index 0 (`New mission`) is the confirmable row, and
     /// `cat` is a CLI that always spawns. The returned path is the file a
@@ -1079,7 +1054,7 @@ mod tests {
     #[test]
     fn confirm_records_the_mission_when_the_write_succeeds() {
         let (mut app, db, _path, data_dir) = app_with_open_launchpad("quiet mission");
-        let _home = HomeVar::set(data_dir.path());
+        let _home = HomeEnvGuard::set(data_dir.path());
 
         app.confirm_launchpad_dialog()
             .expect("the session opens when the write succeeds");
@@ -1101,7 +1076,7 @@ mod tests {
     #[test]
     fn confirm_opens_the_session_when_the_bookkeeping_write_is_busy() {
         let (mut app, db, path, data_dir) = app_with_open_launchpad("busy mission");
-        let _home = HomeVar::set(data_dir.path());
+        let _home = HomeEnvGuard::set(data_dir.path());
 
         let (held_rx, holder) =
             spawn_write_holder(path, crate::db::DB_BUSY_TIMEOUT + Duration::from_secs(2));
