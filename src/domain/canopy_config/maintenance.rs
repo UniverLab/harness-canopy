@@ -1,6 +1,7 @@
 //! Settings for Intelligence maintenance, read from the `[maintenance]`
-//! table in `config.toml`. A run starts when a project's active session
-//! summaries or active nodes reach `volume_threshold`.
+//! table in `config.toml`. A run starts when `volume_threshold` nodes of a
+//! project changed since its last run, or when one changed and seven days
+//! passed since that run.
 
 use serde::{Deserialize, Serialize};
 

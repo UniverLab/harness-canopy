@@ -77,6 +77,8 @@ mod maintenance_rollback_tests;
 pub mod maintenance_runner;
 #[cfg(test)]
 mod maintenance_tests;
+#[cfg(test)]
+mod maintenance_trigger_tests;
 mod mutex_gate;
 mod node_attempt;
 mod node_attempt_record;

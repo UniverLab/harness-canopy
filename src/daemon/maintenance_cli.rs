@@ -4,7 +4,7 @@
 //!
 //! Both read and write the local database directly, like `canopy gardener`,
 //! and never require the daemon. A manual `maintain` always runs, regardless
-//! of the volume threshold or `maintenance.enabled`.
+//! of the changed-nodes trigger or `maintenance.enabled`.
 
 use std::sync::Arc;
 

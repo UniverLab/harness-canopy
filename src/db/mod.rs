@@ -136,6 +136,7 @@ impl Database {
         Self::migrate_graph_ideas_table(&conn)?;
         Self::migrate_handoffs_table(&conn)?;
         Self::migrate_gardener_tables(&conn)?;
+        Self::migrate_maintenance_state(&conn)?;
         Self::migrate_project_health_columns(&conn)?;
         Self::migrate_notifications_table(&conn)?;
 
@@ -173,6 +174,7 @@ pub mod harness_refs;
 pub mod health;
 pub mod intelligence;
 pub mod last_prompts;
+pub mod maintenance_state;
 mod migration;
 pub mod mutex_store;
 pub mod notifications;

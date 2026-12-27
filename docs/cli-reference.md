@@ -361,9 +361,9 @@ node that is no longer active is skipped; the rest keep their order.
 `canopy intelligence refresh-light-cache --project <hash>` recomputes that order now.
 It is the only other way to re-rank it.
 
-The pipeline also starts on its own when a project's active session summaries or
-active facts and patterns reach `maintenance.volume_threshold` (default 50). Set
-`maintenance.enabled = false` in `config.toml` to stop automatic runs; the manual
+The pipeline also starts on its own when at least `maintenance.volume_threshold`
+(default 50) nodes of a project changed since its last run, or when one node
+changed and seven days passed since that run. Set `maintenance.enabled = false` in `config.toml` to stop automatic runs; the manual
 command still runs.
 
 ## Missions
@@ -1343,8 +1343,8 @@ it came from. **Apply** says when a change takes effect: `applied` (at once),
 | `gardener.platform` | empty | — | next run | Platform the gardener runs on; must exist in the platform registry |
 | `gardener.model` | empty | — | next run | Model the gardener runs with; empty takes the platform-wide roster entry |
 | `gardener.timeout_seconds` | 300 | 30-1800 s | next run | Seconds a gardener pass may take; bounds one pass, not a probe |
-| `maintenance.enabled` | `true` | bool | next run | Run Intelligence maintenance automatically when a project crosses the volume threshold; `canopy intelligence maintain` always runs |
-| `maintenance.volume_threshold` | 50 | 1–10000 | next run | Active session summaries or active nodes of one project that trigger a maintenance run |
+| `maintenance.enabled` | `true` | bool | next run | Run Intelligence maintenance automatically when a project has enough changed nodes since its last run; `canopy intelligence maintain` always runs |
+| `maintenance.volume_threshold` | 50 | 1–10000 | next run | Nodes of one project changed since its last maintenance run that trigger a run; a project with at least one change runs anyway after seven days |
 | `gardener.crew_override.model` | empty | — | next run | Model every gardener crew member runs with; empty keeps each member's own model |
 | `gardener.crew_override.timeout_minutes` | 0 | 0–480 | next run | Per-member timeout override in minutes for the gardener crew; 0 keeps each member's own timeout |
 | `gardener.crew_override.infra_retry_limit` | 0 | 0–10 | next run | Infra retry budget override for the gardener crew; 0 keeps each member's own budget |

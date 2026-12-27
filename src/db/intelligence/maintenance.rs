@@ -342,28 +342,6 @@ impl Database {
         insert_run_on(&conn, run)
     }
 
-    /// Volume for the trigger: active session-linked nodes and active facts
-    /// and patterns of `project_hash`.
-    pub fn maintenance_volume(&self, project_hash: &str) -> Result<(u64, u64)> {
-        let conn = self
-            .conn
-            .lock_read()
-            .map_err(|e| anyhow!("Lock poisoned: {}", e))?;
-        let sessions: i64 = conn.query_row(
-            "SELECT COUNT(*) FROM intelligence_nodes
-              WHERE project_hash = ?1 AND lifecycle = 'active' AND session_id IS NOT NULL",
-            params![project_hash],
-            |row| row.get(0),
-        )?;
-        let nodes: i64 = conn.query_row(
-            "SELECT COUNT(*) FROM intelligence_nodes
-              WHERE project_hash = ?1 AND lifecycle = 'active' AND kind IN ('fact', 'pattern')",
-            params![project_hash],
-            |row| row.get(0),
-        )?;
-        Ok((sessions.max(0) as u64, nodes.max(0) as u64))
-    }
-
     /// Project hashes that own at least one active node, for the trigger.
     pub fn maintenance_projects(&self) -> Result<Vec<String>> {
         let conn = self

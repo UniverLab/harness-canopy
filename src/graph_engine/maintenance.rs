@@ -77,11 +77,20 @@ pub struct MaintenanceOutcome {
     pub status: String,
 }
 
-/// Volume trigger: a run is due when active session summaries or active
-/// nodes reach the threshold. A threshold of zero counts as one.
-pub fn should_maintain(active_sessions: u64, active_nodes: u64, threshold: u32) -> bool {
+/// A project with at least one changed node runs anyway once this many
+/// seconds (seven days) passed since its last run.
+pub const MAINTENANCE_WEEKLY_FLOOR_SECS: i64 = 604_800;
+
+/// Trigger: a run is due when at least `threshold` nodes of the project
+/// changed since its last run (a threshold of zero counts as one), or when
+/// one node changed and seven days passed since a run. `last_run_at == 0`
+/// means the project never ran: only the volume counts then.
+pub fn should_maintain(changed: u64, threshold: u32, now_secs: i64, last_run_at: i64) -> bool {
     let limit = u64::from(threshold.max(1));
-    active_sessions >= limit || active_nodes >= limit
+    if changed >= limit {
+        return true;
+    }
+    changed >= 1 && last_run_at != 0 && now_secs - last_run_at >= MAINTENANCE_WEEKLY_FLOOR_SECS
 }
 
 /// What every batch of one run shares. The nodes and the telemetry are read
@@ -99,8 +108,26 @@ struct RunCtx<'a> {
 }
 
 /// Run the pipeline for one project, one batch at a time, and record every
-/// batch. Empty for a project with no active node.
+/// batch. Empty for a project with no active node. The project's trigger
+/// state is recorded once the run ends, whatever its outcome; the node
+/// watermark is read before the first model call, so a node written during
+/// the run counts as changed for the next one.
 pub async fn run_maintenance(
+    db: &Database,
+    cfg: &CanopyConfig,
+    runner: &MaintenanceRunner,
+    project_hash: &str,
+    reason: &str,
+) -> Result<Vec<MaintenanceOutcome>> {
+    let seen = db.project_max_touched(project_hash)?;
+    let result = run_project_batches(db, cfg, runner, project_hash, reason).await;
+    let recorded = db.set_maintenance_state(project_hash, Utc::now().timestamp(), seen);
+    let outcomes = result?;
+    recorded?;
+    Ok(outcomes)
+}
+
+async fn run_project_batches(
     db: &Database,
     cfg: &CanopyConfig,
     runner: &MaintenanceRunner,
@@ -458,9 +485,10 @@ fn body_text(body: &str) -> &str {
     }
 }
 
-/// Run every project whose volume crosses the threshold. Projects below it
-/// are skipped without any model call. A project whose run fails is logged
-/// and the next project still runs.
+/// Run every project that is due by [`should_maintain`] on what changed since
+/// its last run. Projects that are not due get no model call. Without a
+/// configured planner and reviewer nothing runs and nothing is recorded. A
+/// project whose run fails is logged and the next project still runs.
 pub async fn run_due_maintenance(
     db: &Database,
     cfg: &CanopyConfig,
@@ -469,19 +497,60 @@ pub async fn run_due_maintenance(
     if !cfg.maintenance.enabled {
         return Ok(Vec::new());
     }
+    if !internal_models_active(cfg) {
+        tracing::debug!("maintenance skipped: planner or reviewer model is not configured");
+        return Ok(Vec::new());
+    }
     let mut outcomes = Vec::new();
     for project in db.maintenance_projects()? {
-        let (sessions, nodes) = db.maintenance_volume(&project)?;
-        if !should_maintain(sessions, nodes, cfg.maintenance.volume_threshold) {
-            continue;
-        }
-        let reason = format!("volume: {sessions} session summaries, {nodes} active nodes");
-        match run_maintenance(db, cfg, runner, &project, &reason).await {
-            Ok(project_outcomes) => outcomes.extend(project_outcomes),
-            Err(e) => tracing::warn!("maintenance project {project}: {e:#}"),
-        }
+        outcomes.extend(run_if_due(db, cfg, runner, &project).await);
     }
     Ok(outcomes)
+}
+
+/// One project's pass of [`run_due_maintenance`]. A failure is logged with
+/// the project hash and yields no outcomes, so the caller moves on.
+async fn run_if_due(
+    db: &Database,
+    cfg: &CanopyConfig,
+    runner: &MaintenanceRunner,
+    project: &str,
+) -> Vec<MaintenanceOutcome> {
+    let reason = match project_due(db, cfg, project) {
+        Ok(Some(reason)) => reason,
+        Ok(None) => return Vec::new(),
+        Err(e) => {
+            tracing::warn!("maintenance project {project}: {e:#}");
+            return Vec::new();
+        }
+    };
+    match run_maintenance(db, cfg, runner, project, &reason).await {
+        Ok(outcomes) => outcomes,
+        Err(e) => {
+            tracing::warn!("maintenance project {project}: {e:#}");
+            Vec::new()
+        }
+    }
+}
+
+/// True when both the planner and the reviewer resolve to an active target.
+fn internal_models_active(cfg: &CanopyConfig) -> bool {
+    cfg.resolve_internal_model(ROLE_INTELLIGENCE_PRUNER).active
+        && cfg.resolve_internal_model(ROLE_ADVERSARIAL_REVIEWER).active
+}
+
+/// The trigger reason when the project is due, `None` when it is not.
+fn project_due(db: &Database, cfg: &CanopyConfig, project: &str) -> Result<Option<String>> {
+    let state = db.get_maintenance_state(project)?;
+    let changed = db.count_project_changed_since(project, state.seen_touched_at)?;
+    let now = Utc::now().timestamp();
+    let due = should_maintain(
+        changed,
+        cfg.maintenance.volume_threshold,
+        now,
+        state.last_run_at,
+    );
+    Ok(due.then(|| format!("changed: {changed} nodes since the last run")))
 }
 
 static MAINTENANCE_STARTED: std::sync::OnceLock<()> = std::sync::OnceLock::new();

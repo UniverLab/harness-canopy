@@ -26,7 +26,7 @@ use crate::domain::maintenance_plan::{parse_plan, MaintenanceOp, MaintenancePlan
 
 pub(super) const PROJECT: &str = "proj-a";
 pub(super) const LIFECYCLE_ACTIVE: &str = "active";
-const OTHER: &str = "proj-b";
+pub(super) const OTHER: &str = "proj-b";
 pub(super) const APPROVED: &str = r#"{"verdict":"approved","findings":[]}"#;
 const REJECTED: &str =
     r#"{"verdict":"rejected","findings":[{"severity":"high","text":"loses data"}]}"#;
@@ -365,13 +365,27 @@ fn capturing_runner(
 }
 
 #[test]
-fn volume_trigger_fires_at_threshold_on_either_counter() {
-    assert!(!should_maintain(4, 4, 5));
-    assert!(should_maintain(5, 0, 5));
-    assert!(should_maintain(0, 5, 5));
-    // A zero threshold counts as one: empty projects never trigger a model call.
-    assert!(!should_maintain(0, 0, 0));
-    assert!(should_maintain(1, 0, 0));
+fn should_maintain_table() {
+    const DAY: i64 = 86_400;
+    let now = 1_000_000_000_i64;
+    // (changed, threshold, now, last_run_at, expected)
+    let cases: [(u64, u32, i64, i64, bool); 8] = [
+        (4, 5, now, 0, false),
+        (5, 5, now, 0, true),
+        (0, 0, now, 0, false),
+        (1, 0, now, 0, true),
+        (1, 50, now, 0, false),
+        (1, 50, now, now - 8 * DAY, true),
+        (1, 50, now, now - 2 * DAY, false),
+        (0, 50, now, now - 8 * DAY, false),
+    ];
+    for (changed, threshold, now_secs, last, want) in cases {
+        assert_eq!(
+            should_maintain(changed, threshold, now_secs, last),
+            want,
+            "changed {changed}, threshold {threshold}, last run {last}"
+        );
+    }
 }
 
 #[test]

@@ -85,9 +85,10 @@ shows its proposed replacement). A named id the project does not have is flagged
 as not found, so the reviewer can reject that operation. Maintenance never touches a
 project's structural `project` node: the planner is not shown those nodes, and a plan
 that names one, or a node of another project, is rejected by the dry-run with no change
-to the graph. A run starts when a project's active session
-summaries or active facts and patterns reach `maintenance.volume_threshold`,
-or on demand. Every run is recorded in a run log, including rejected ones, and
+to the graph. A run starts when at least `maintenance.volume_threshold` nodes of a
+project changed since its last run, or on demand. A project with at least one
+changed node also runs after seven days since its last run. A project that
+never ran starts on the volume alone. Every run is recorded in a run log, including rejected ones, and
 nothing is ever permanently deleted. See
 [Intelligence maintenance](cli-reference.md#intelligence-maintenance) for
 `canopy intelligence maintain` / `maintenance-log` and the `maintenance.*`
