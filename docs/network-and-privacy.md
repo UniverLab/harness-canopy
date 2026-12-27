@@ -96,7 +96,7 @@ The contract:
 
 **The audio goes wherever that command sends it.** If the command calls a paid service, the recording is sent to that service. If it runs a local model, it stays on this host.
 
-A minimal script that uses a local `whisper` command (replace it with your own transcriber):
+A minimal script for Linux and WSL that uses a local `whisper` command (replace it with your own transcriber). `whisper` (openai-whisper) decodes the `.webm` or `.m4a` file Canopy appends through `ffmpeg`, so `ffmpeg` must be installed:
 
 ```sh
 #!/bin/sh
@@ -106,6 +106,42 @@ cat "/tmp/transcripts/$(basename "${1%.*}").txt"
 ```
 
 Set it with `canopy config set remote.transcribe_command '["/home/you/bin/transcribe.sh"]'`, or edit the value in the Settings tab of the TUI. It takes effect on the next request, with no restart.
+
+A script for macOS. It needs `brew install whisper-cpp ffmpeg` and the model file `~/.cache/whisper.cpp/ggml-base.bin`; it converts the audio to a wav file with `ffmpeg` and gives that file to `whisper-cli`. Save it as `~/bin/transcribe.sh` and make it executable with `chmod +x ~/bin/transcribe.sh`:
+
+```sh
+#!/bin/sh
+out="$(mktemp -d)"
+trap 'rm -rf "$out"' EXIT
+ffmpeg -loglevel error -y -i "$1" -ar 16000 -ac 1 "$out/in.wav" || exit 1
+whisper-cli -m "$HOME/.cache/whisper.cpp/ggml-base.bin" -f "$out/in.wav" -nt -otxt -of "$out/t" >/dev/null 2>&1 || exit 1
+cat "$out/t.txt"
+```
+
+The config line below is for zsh or bash:
+
+```sh
+canopy config set remote.transcribe_command '["/Users/you/bin/transcribe.sh"]'
+```
+
+A script for Windows. It needs the `whisper` command and `ffmpeg` on `PATH`, and the script's own path must have no spaces; it converts the audio to a wav file with `ffmpeg` and gives that file to `whisper`. Save it as `C:\Users\you\bin\transcribe.cmd`:
+
+```bat
+@echo off
+set "d=%TEMP%\canopy-%RANDOM%%RANDOM%"
+mkdir "%d%" || exit /b 1
+ffmpeg -loglevel error -y -i "%~1" -ar 16000 -ac 1 "%d%\in.wav" || (rmdir /s /q "%d%" & exit /b 1)
+whisper "%d%\in.wav" --output_format txt --output_dir "%d%" >nul 2>&1 || (rmdir /s /q "%d%" & exit /b 1)
+type "%d%\in.txt"
+rmdir /s /q "%d%"
+```
+
+Canopy passes the audio path in quotes; `%~1` removes them so the script can quote the path again, which means the audio path may contain spaces. The program is `cmd.exe`, so Windows never launches the script directly. The config line is for `config.toml`, section `[remote]`, which works in any shell, because Canopy appends the audio path as the last argument:
+
+```toml
+[remote]
+transcribe_command = ["cmd.exe", "/c", "C:\\Users\\you\\bin\\transcribe.cmd"]
+```
 
 ## Connections with no switch
 

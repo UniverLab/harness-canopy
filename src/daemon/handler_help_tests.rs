@@ -367,3 +367,112 @@ fn the_synthesis_prompt_is_built_from_the_excerpts_only() {
     let prompt = build_prompt("¿Qué es un nodo?", &[]);
     assert!(prompt.contains("SOLO los extractos"));
 }
+
+fn remote_cfg(transcriber: &[&str]) -> CanopyConfig {
+    let mut cfg = cfg_with_help(None);
+    cfg.remote.enabled = true;
+    cfg.remote.transcribe_command = transcriber.iter().map(|s| s.to_string()).collect();
+    cfg
+}
+
+fn seed_device(db: &Database) {
+    db.upsert_remote_device(&crate::db::remote_devices::RemoteDevice {
+        id: "dev1".to_string(),
+        spki: vec![1, 2, 3],
+        label: "phone".to_string(),
+        github_login: "owner".to_string(),
+        paired_at: "2026-01-01T00:00:00Z".to_string(),
+        last_seen: None,
+    })
+    .unwrap();
+}
+
+fn suggestion_of(out: &Value) -> &str {
+    out["suggestion"].as_str().expect("a suggestion field")
+}
+
+#[tokio::test]
+async fn the_experience_lane_ends_its_advice_with_one_dictation_tip() {
+    let (_dir, db) = test_db();
+    seed_device(&db);
+    let (runner, _calls) = fake_runner(Ok("unused"), 0);
+    let question = help("How do I dictate a voice note?", Some("experience"));
+    let out = answer_help(&db, &remote_cfg(&[]), &runner, &question)
+        .await
+        .unwrap();
+    let tip = suggestion_of(&out).to_string();
+    assert!(tip.contains("transcribe_command"), "{tip}");
+    let advice = out["advice"].as_str().unwrap();
+    assert_eq!(advice, format!("{NO_MATCH_LINE}\n{tip}"));
+    assert_eq!(advice.matches("Tip:").count(), 1);
+}
+
+#[tokio::test]
+async fn the_docs_lane_ends_its_answer_with_the_pairing_tip() {
+    let (_dir, db) = test_db();
+    let (runner, _calls) = fake_runner(Ok("Respuesta."), 0);
+    let question = help("¿Qué puedo hacer?", Some("docs"));
+    let out = answer_help(&db, &cfg_with_help(None), &runner, &question)
+        .await
+        .unwrap();
+    let tip = suggestion_of(&out).to_string();
+    assert!(tip.contains("canopy remote pair"), "{tip}");
+    assert_eq!(out["answer"], format!("Respuesta.\n\n{tip}"));
+}
+
+#[tokio::test]
+async fn a_docs_answer_without_text_gets_only_the_field() {
+    let (_dir, db) = test_db();
+    let (runner, _calls) = fake_runner(Err("boom"), 0);
+    let question = help("¿Qué puedo hacer?", Some("docs"));
+    let out = answer_help(&db, &cfg_with_help(None), &runner, &question)
+        .await
+        .unwrap();
+    assert!(out["answer"].is_null());
+    assert!(suggestion_of(&out).contains("canopy remote pair"));
+}
+
+#[tokio::test]
+async fn a_remote_with_a_transcriber_gets_no_suggestion_field() {
+    let (_dir, db) = test_db();
+    seed_device(&db);
+    let (runner, _calls) = fake_runner(Ok("unused"), 0);
+    let question = help("How do I dictate a voice note?", Some("experience"));
+    let out = answer_help(&db, &remote_cfg(&["/bin/stt"]), &runner, &question)
+        .await
+        .unwrap();
+    assert!(out.get("suggestion").is_none());
+    assert_eq!(out["advice"], NO_MATCH_LINE);
+}
+
+#[test]
+fn an_empty_answer_or_advice_gets_only_the_field_or_the_tip_alone() {
+    let mut docs = json!({"answer": "", "lane": "docs"});
+    attach_suggestion(Lane::Docs, &mut docs, "TIP");
+    assert_eq!(docs["answer"], "");
+    assert_eq!(docs["suggestion"], "TIP");
+
+    let mut null_docs = json!({"answer": null});
+    attach_suggestion(Lane::Docs, &mut null_docs, "TIP");
+    assert!(null_docs["answer"].is_null());
+    assert_eq!(null_docs["suggestion"], "TIP");
+
+    let mut advice = json!({"advice": ""});
+    attach_suggestion(Lane::Experience, &mut advice, "TIP");
+    assert_eq!(advice["advice"], "TIP");
+    assert_eq!(advice["suggestion"], "TIP");
+}
+
+#[tokio::test]
+async fn the_docs_lane_ends_its_answer_with_the_dictation_tip_when_in_use() {
+    let (_dir, db) = test_db();
+    seed_device(&db);
+    let (runner, _calls) = fake_runner(Ok("Respuesta."), 0);
+    let question = help("¿Qué puedo hacer?", Some("docs"));
+    let out = answer_help(&db, &remote_cfg(&[]), &runner, &question)
+        .await
+        .unwrap();
+    let tip = suggestion_of(&out).to_string();
+    assert!(tip.contains("transcribe_command"), "{tip}");
+    assert_eq!(out["answer"], format!("Respuesta.\n\n{tip}"));
+}

@@ -119,6 +119,7 @@ pub(crate) mod harness_metrics_cli;
 pub(crate) mod health_routine;
 pub(crate) mod help_docs;
 pub(crate) mod help_model;
+pub(crate) mod help_suggest;
 pub(crate) mod helpers;
 pub(crate) mod install_confirm;
 pub(crate) mod intel_telemetry;

@@ -9,6 +9,7 @@ use crate::daemon::handler_help_experience;
 use crate::daemon::handler_validate::validate_non_empty;
 use crate::daemon::help_docs::{embedded_sections, select_excerpts, Excerpt};
 use crate::daemon::help_model::synthesize;
+use crate::daemon::help_suggest::{device_count_or_zero, remote_suggestion};
 use crate::daemon::helpers::{data_dir, error_result};
 use crate::daemon::params::*;
 use crate::daemon::params_extract::Parameters;
@@ -56,9 +57,37 @@ pub(crate) async fn answer_help(
     params: &HelpParams,
 ) -> Result<Value, String> {
     validate_non_empty(&params.question, "question")?;
-    match pick_lane(&params.question, params.lane.as_deref())? {
-        Lane::Docs => Ok(docs_answer(db, cfg, runner, params).await),
-        Lane::Experience => experience_answer(db, params),
+    let lane = pick_lane(&params.question, params.lane.as_deref())?;
+    let mut out = match lane {
+        Lane::Docs => docs_answer(db, cfg, runner, params).await,
+        Lane::Experience => experience_answer(db, params)?,
+    };
+    let devices = device_count_or_zero(db.list_remote_devices());
+    if let Some(tip) = remote_suggestion(&params.question, cfg, devices) {
+        attach_suggestion(lane, &mut out, tip);
+    }
+    Ok(out)
+}
+
+/// Adds the one tip to an answer: as a `suggestion` field, and at the end of
+/// the text the lane answers with (`answer` for docs, `advice` for experience).
+fn attach_suggestion(lane: Lane, out: &mut Value, tip: &str) {
+    let Some(map) = out.as_object_mut() else {
+        return;
+    };
+    map.insert("suggestion".to_string(), json!(tip));
+    let (key, sep) = match lane {
+        Lane::Docs => ("answer", "\n\n"),
+        Lane::Experience => ("advice", "\n"),
+    };
+    let text = map.get(key).and_then(Value::as_str).unwrap_or("");
+    let joined = match (lane, text.is_empty()) {
+        (Lane::Docs, true) => None,
+        (Lane::Experience, true) => Some(tip.to_string()),
+        (_, false) => Some(format!("{text}{sep}{tip}")),
+    };
+    if let Some(joined) = joined {
+        map.insert(key.to_string(), json!(joined));
     }
 }
 

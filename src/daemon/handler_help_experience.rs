@@ -17,7 +17,7 @@ use crate::domain::help_passage::{best_passage, min_matches};
 use serde_json::{json, Value};
 
 /// The one line the answer gives when no node matches the question.
-pub(crate) const NO_MATCH_LINE: &str = "Nada en Intelligence coincide con la pregunta.";
+pub(crate) const NO_MATCH_LINE: &str = "No Intelligence node matches the question.";
 
 /// Answers one judgment question for the experience lane. An operation
 /// request is refused with the advisor's message.
