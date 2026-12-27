@@ -26,6 +26,8 @@ mod docs_network_tests;
 #[cfg(test)]
 #[path = "inspect_list_tests.rs"]
 mod inspect_list_tests;
+#[cfg(test)]
+mod retired_gardener_tests;
 
 pub use crew_override_registry::CREW_OVERRIDE_REGISTRY;
 pub use registry::REGISTRY;

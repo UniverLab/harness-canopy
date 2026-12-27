@@ -511,6 +511,18 @@ fn default_theme() -> String {
 }
 
 impl CanopyConfig {
+    /// Whether the automatic Intelligence maintenance pass is on. A
+    /// `maintenance.enabled` written in `config.toml` decides alone and
+    /// `gardener.enabled` is ignored. When it is not written, the retired
+    /// `gardener.enabled` decides: `false` keeps the pass off.
+    pub fn maintenance_pass_enabled(&self) -> bool {
+        if self.maintenance.enabled_written {
+            self.maintenance.enabled
+        } else {
+            self.gardener.enabled
+        }
+    }
+
     /// Load config from `~/.canopy/config.toml`. Returns default if not found;
     /// keeps the last valid config (logged) while the file fails to parse.
     pub fn load(canopy_dir: &Path) -> Self {

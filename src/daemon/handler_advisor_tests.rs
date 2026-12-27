@@ -118,15 +118,17 @@ async fn advisor_cites_confirmed_gardener_prune_when_it_applies() {
         "Reintentos de red con tope",
         "Los reintentos de red llevan tope de tres con espera creciente; sin tope saturan el servicio.",
     );
-    let proposal_id = db
-        .insert_gardener_proposal(
-            "duplicate",
-            &["node-reintentos-viejo".to_string()],
-            "nodos duplicados sobre reintentos de red: se podaron los repetidos",
-            1,
-        )
-        .unwrap();
-    assert!(db.confirm_gardener_proposal(proposal_id).unwrap());
+    db.seed_legacy_gardener_proposal(
+        "duplicate",
+        &["node-reintentos-viejo".to_string()],
+        "nodos duplicados sobre reintentos de red: se podaron los repetidos",
+        true,
+    )
+    .unwrap();
+    assert!(
+        db.list_unconfirmed_proposals().unwrap().is_empty(),
+        "the legacy proposal must be confirmed"
+    );
     let result = handler
         .advisor_ask(
             Parameters(AdvisorAskParams {

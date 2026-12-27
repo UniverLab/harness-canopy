@@ -308,22 +308,21 @@ Read-only inspection of registered agents, served from the local database
 
 ## Gardener
 
-Volume, not clock: the daemon counts knowledge nodes created or changed
-since the last pass and fires a background pass on the internal adversarial
-crew when the count crosses `gardener.threshold` (default 20) or when
-`gardener.interval_days` (default 7) pass without one, whichever comes
-first. Background passes only fire while the gardener is switched on and a
-crew or platform is configured (`gardener.crew` or `gardener.platform`); with
-neither set, knowledge is left untouched and only `canopy gardener run` acts.
-Every pass only proposes duplicate, merge and repair candidates into
-`gardener_proposals`; nothing is ever deleted without a recorded
-confirmation. Served from the local database — no daemon required.
+Retired. The gardener's own pass, its duplicate and merge proposals and its
+confirm are gone; [Intelligence maintenance](#intelligence-maintenance) is
+the one pipeline that proposes and applies on confirmation. Served from the
+local database — no daemon required.
 
 | Command | Description |
 |---|---|
-| `canopy gardener run` | Run one gardener pass now, regardless of the counters (refuses while `gardener.enabled` is false) |
-| `canopy gardener run --force` | Run one pass even while `gardener.enabled` is false |
-| `canopy gardener confirm <id>` | Record confirmation of one proposal, authorizing its prune, merge or repair |
+| `canopy gardener run` | Run the maintenance pass now for every project with active nodes, regardless of the trigger and of any setting; prints each run as `intelligence maintain` does |
+| `canopy gardener run --force` | Accepted and ignored: a manual run always fires |
+| `canopy gardener confirm <id>` | Exits with an error: the gardener's proposals never applied anything. List maintenance proposals with `canopy intelligence proposals --project <hash>` and confirm one with `canopy intelligence confirm <run_id>`. Legacy ids are not mapped |
+
+The automatic pass follows `maintenance.enabled`. Once it is written in
+`config.toml` it decides alone and `gardener.enabled` is ignored. While it is
+not written, `gardener.enabled = false` keeps the automatic pass off, so an
+upgrade does not switch it on.
 
 ## Intelligence maintenance
 
@@ -1364,20 +1363,20 @@ it came from. **Apply** says when a change takes effect: `applied` (at once),
 | `internal_model.<cap>.min_pass` | 0 | 0 (inherit), 1–16 | next run | Members that must pass for an ensemble run; refused above the effective crew's member count, and clamped by the consumer if the crew later shrinks |
 | `internal_model.<cap>.timeout_secs` | 0 | 0 (inherit), 1–600 s | next run | Seconds this capability's run may take; 0 inherits the shared default or the built-in timeout |
 | `internal_model.<cap>.enabled` | `true` | bool | next run | Whether this capability runs; a reset returns it to `true` |
-| `gardener.enabled` | `true` | bool | next run | Switch on the intelligence gardener; while on, a pass fires by volume or weekly floor |
-| `gardener.threshold` | 20 | 1–1000 | next run | Nodes created or changed since the last pass that trigger a gardener pass |
-| `gardener.interval_days` | 7 | 1–365 days | next run | Days without a pass after which the gardener fires anyway (the weekly floor) |
-| `gardener.crew` | empty | — | next run | Crew the gardener runs on; resolved per attempt with rotation on failures, takes precedence over `gardener.platform` |
-| `gardener.platform` | empty | — | next run | Platform the gardener runs on; must exist in the platform registry |
-| `gardener.model` | empty | — | next run | Model the gardener runs with; empty takes the platform-wide roster entry |
-| `gardener.timeout_seconds` | 300 | 30-1800 s | next run | Seconds a gardener pass may take; bounds one pass, not a probe |
+| `gardener.enabled` | `true` | bool | next run | Retired: while maintenance.enabled is not written in config.toml, false keeps the automatic maintenance pass off; set maintenance.enabled instead. |
+| `gardener.threshold` | 20 | 1–1000 | next run | Retired: use maintenance.volume_threshold. |
+| `gardener.interval_days` | 7 | 1–365 days | next run | Retired: none; a project with a change runs after seven days. |
+| `gardener.crew` | empty | — | next run | Retired: use internal_model.gardener.crew. |
+| `gardener.platform` | empty | — | next run | Retired: use internal_model.gardener.harness. |
+| `gardener.model` | empty | — | next run | Retired: use internal_model.gardener.model. |
+| `gardener.timeout_seconds` | 300 | 30-1800 s | next run | Retired: use internal_model.gardener.timeout_secs. |
 | `maintenance.enabled` | `true` | bool | next run | Run Intelligence maintenance automatically when a project has enough changed nodes since its last run; `canopy intelligence maintain` always runs |
 | `maintenance.volume_threshold` | 50 | 1–10000 | next run | Nodes of one project changed since its last maintenance run that trigger a run; a project with at least one change runs anyway after seven days |
-| `gardener.crew_override.model` | empty | — | next run | Model every gardener crew member runs with; empty keeps each member's own model |
-| `gardener.crew_override.timeout_minutes` | 0 | 0–480 | next run | Per-member timeout override in minutes for the gardener crew; 0 keeps each member's own timeout |
-| `gardener.crew_override.infra_retry_limit` | 0 | 0–10 | next run | Infra retry budget override for the gardener crew; 0 keeps each member's own budget |
-| `gardener.crew_override.infra_crash_max_seconds` | 0 | 0–600 | next run | Infra crash window override in seconds for the gardener crew; 0 keeps each member's own window |
-| `gardener.crew_override.infra_backoff_seconds` | 0 | 0–600 | next run | Infra backoff override in seconds for the gardener crew; 0 keeps each member's own backoff |
+| `gardener.crew_override.model` | empty | — | next run | Retired: none; edit the crew's own members. |
+| `gardener.crew_override.timeout_minutes` | 0 | 0–480 | next run | Retired: none; edit the crew's own members. |
+| `gardener.crew_override.infra_retry_limit` | 0 | 0–10 | next run | Retired: none; edit the crew's own members. |
+| `gardener.crew_override.infra_crash_max_seconds` | 0 | 0–600 | next run | Retired: none; edit the crew's own members. |
+| `gardener.crew_override.infra_backoff_seconds` | 0 | 0–600 | next run | Retired: none; edit the crew's own members. |
 | `ensemble_concurrency_cap` | 4 | 1–64 | restart the daemon | Ensemble members that run at once across every graph |
 | `graphs.*` | see [Tuning the engine](graphs-operations.md#tuning-the-engine) | see there | see there | Graph engine retry budgets, ensemble member caps, check output, and the graph catalogue URL |
 | `clean.retention_days` | 7 | 1–3650 days | next run | Days kept before `canopy clean` removes sessions and files |
@@ -1516,8 +1515,8 @@ order: the capability's override, then `[internal_model.default]`, then the lega
 keys, then the built-in. A field empty in one layer falls to the next. A capability
 runs only while its own switch is on, its override is not `enabled = false`, and it
 has a harness or a crew. The switch is `[spec_review].enabled` for `spec_review`,
-`[maintenance].enabled` for `gardener` and `gardener_review` (the planner also
-needs `gardener.enabled` on before a pass runs), and none for `help`.
+`[maintenance].enabled` for `gardener_review`; `gardener` (the planner) follows
+the automatic pass switch described under [Gardener](#gardener); none for `help`.
 
 The legacy keys still apply until the shared target sets the field. `spec_review`,
 `gardener_review` and `help` read `[spec_review]` (`platform`, `model`, `crew`,

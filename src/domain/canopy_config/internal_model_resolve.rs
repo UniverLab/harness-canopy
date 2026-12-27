@@ -111,11 +111,13 @@ fn builtin_timeout(cap: &str) -> u64 {
 }
 
 /// Whether the capability's own switch is on. `help` has none; the
-/// maintenance pair follows `[maintenance].enabled`; an unknown name is off.
+/// maintenance planner follows [`CanopyConfig::maintenance_pass_enabled`] and
+/// the reviewer `[maintenance].enabled`; an unknown name is off.
 fn own_switch(cfg: &CanopyConfig, cap: &str) -> bool {
     match cap {
         CAP_SPEC_REVIEW => cfg.spec_review.enabled,
-        CAP_GARDENER | CAP_GARDENER_REVIEW => cfg.maintenance.enabled,
+        CAP_GARDENER => cfg.maintenance_pass_enabled(),
+        CAP_GARDENER_REVIEW => cfg.maintenance.enabled,
         CAP_HELP => true,
         _ => false,
     }

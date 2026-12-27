@@ -491,7 +491,7 @@ pub async fn run_due_maintenance(
     cfg: &CanopyConfig,
     runner: &MaintenanceRunner,
 ) -> Result<Vec<MaintenanceOutcome>> {
-    if !cfg.maintenance.enabled {
+    if !cfg.maintenance_pass_enabled() {
         return Ok(Vec::new());
     }
     if !internal_models_active(cfg) {

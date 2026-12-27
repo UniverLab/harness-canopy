@@ -1,9 +1,20 @@
 //! Lifecycle tests: default hiding, explicit inclusion, restore, the self,
 //! cycle and cross-project guards, and that no lifecycle operation and no
-//! gardener pass deletes a row.
+//! maintenance pass deletes a row.
 use super::*;
-use crate::domain::canopy_config::GardenerConfig;
-use crate::graph_engine::gardener::run_pass;
+use crate::domain::canopy_config::CanopyConfig;
+use crate::graph_engine::maintenance::{run_maintenance, MaintenanceRunner};
+use std::future::Future;
+use std::pin::Pin;
+use std::sync::Arc;
+
+/// A planner that proposes nothing, so the run can only record its state.
+fn empty_plan_runner() -> MaintenanceRunner {
+    Arc::new(|_platform: String, _model: String, _prompt: String| {
+        Box::pin(async { Ok(String::new()) })
+            as Pin<Box<dyn Future<Output = anyhow::Result<String>> + Send>>
+    })
+}
 
 /// Insert a fact in `project` that links to each `(target, relation)` pair.
 /// Targets must already exist.
@@ -285,7 +296,7 @@ fn generic_upsert_cannot_write_superseded_by() {
 }
 
 #[tokio::test]
-async fn no_lifecycle_operation_or_gardener_pass_deletes_a_row() {
+async fn no_lifecycle_operation_or_maintenance_pass_deletes_a_row() {
     let db = test_db();
     put(&db, "a", "p1", &[]);
     put(&db, "b", "p1", &[]);
@@ -300,21 +311,14 @@ async fn no_lifecycle_operation_or_gardener_pass_deletes_a_row() {
     assert_eq!(node_count(&db), nodes_before);
     assert_eq!(edge_count(&db), edges_before + 1);
 
-    let cfg = GardenerConfig {
-        enabled: true,
-        threshold: 1,
-        interval_days: 1,
-        crew: String::new(),
-        platform: String::new(),
-        model: String::new(),
-        timeout_seconds: 300,
-        crew_override: Default::default(),
-    };
-    let now = chrono::Utc::now().timestamp();
-    run_pass(&db, &cfg, None, now).await.unwrap();
+    let cfg = CanopyConfig::default();
+    let runner = empty_plan_runner();
+    run_maintenance(&db, &cfg, &runner, "p1", "test")
+        .await
+        .unwrap();
     assert_eq!(
         node_count(&db),
         nodes_before,
-        "gardener pass removed a node"
+        "maintenance pass removed a node"
     );
 }

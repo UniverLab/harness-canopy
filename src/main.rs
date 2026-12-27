@@ -249,8 +249,9 @@ enum Commands {
         #[command(subcommand)]
         action: ModelsAction,
     },
-    /// Run the intelligence gardener (read-only until confirmed: a pass only
-    /// proposes, served from the local database — no daemon required).
+    /// Retired gardener commands: `run` runs the Intelligence maintenance
+    /// pass for every project; `confirm` points at the maintenance proposals
+    /// (no daemon required).
     Gardener {
         #[command(subcommand)]
         action: GardenerAction,

@@ -592,3 +592,28 @@ refresh_minutes = 30
     assert_eq!(loaded.calendar.feeds[1].name, "Local");
     assert_eq!(loaded.calendar.feeds[1].refresh_minutes, 30);
 }
+
+/// The automatic maintenance pass switch for a `config.toml` holding `text`,
+/// read the way the loader reads it.
+fn maintenance_pass_for(text: &str) -> bool {
+    let dir = TempDir::new().unwrap();
+    std::fs::write(dir.path().join("config.toml"), text).unwrap();
+    crate::domain::config_cache::refresh(dir.path()).maintenance_pass_enabled()
+}
+
+#[test]
+fn maintenance_pass_follows_what_config_toml_writes() {
+    assert!(maintenance_pass_for(""), "nothing written: the pass runs");
+    assert!(
+        !maintenance_pass_for("[gardener]\nenabled = false\n"),
+        "retired gardener.enabled = false keeps the pass off"
+    );
+    assert!(
+        maintenance_pass_for("[gardener]\nenabled = false\n[maintenance]\nenabled = true\n"),
+        "written maintenance.enabled = true decides alone"
+    );
+    assert!(
+        !maintenance_pass_for("[gardener]\nenabled = true\n[maintenance]\nenabled = false\n"),
+        "written maintenance.enabled = false decides alone"
+    );
+}

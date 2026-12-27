@@ -45,7 +45,7 @@ impl Database {
         // wall-clock millis granularity can be coarser than the gap between
         // successive upserts (coarse kernel ticks), so two rapid writes can
         // observe the same `timestamp_millis()` and the later touch would be
-        // invisible to `count_changed_since`. Clamp inside the transaction so
+        // invisible to the maintenance pass's touched watermark. Clamp inside the transaction so
         // the read and the write below are one atomic unit.
         let content_touched_at: i64 = {
             let now_millis = Utc::now().timestamp_millis();

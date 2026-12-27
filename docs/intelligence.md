@@ -24,7 +24,7 @@ Canopy persists what agents learn, scoped to projects.
   optional kind filter across all projects.
 - **Advisor** — `help` (experience lane) is the A2A counsel channel: another agent
   asks for judgment and gets actionable counsel with `[title:id]`
-  citations, including confirmed gardener prunes and merges when they
+  citations, including confirmed legacy gardener proposals when they
   apply. Read-only (never writes specs, runs graphs, or touches repos);
   requests to operate are refused, and topics with no recorded backing
   are declared out of scope. Static help and the advisor coexist: quick
@@ -63,16 +63,25 @@ Canopy persists what agents learn, scoped to projects.
   In `light` scope, facts and patterns come in a pinned order that stays the same
   between maintenance runs (see [Intelligence maintenance](cli-reference.md#intelligence-maintenance)).
 
-## Gardener — knowledge maintenance
+## Gardener — retired
 
-The gardener prunes duplicates, merges overlaps and repairs knowledge on
-the internal adversarial crew. Volume, not clock: a background pass fires
-when nodes created or changed since the last pass cross
-`gardener.threshold` (default 20) or when `gardener.interval_days`
-(default 7) pass without one, whichever comes first. Every pass only
-proposes; nothing is deleted without a recorded confirmation. See
-[Gardener](cli-reference.md#gardener) for `canopy gardener run` /
-`confirm` and the `gardener.*` settings.
+The gardener's own pipeline is retired: its second pass over identical
+titles, its proposals and its `confirm` are gone. Intelligence maintenance
+(below) is the one pipeline that proposes and applies on confirmation.
+
+- `canopy gardener run` runs the maintenance pass now for every project
+  that has active nodes, whatever the trigger and the settings.
+- `canopy gardener confirm <id>` exits with an error. Use
+  `canopy intelligence proposals --project <hash>` to list the maintenance
+  proposals and `canopy intelligence confirm <run_id>` to apply one.
+  Confirmed legacy gardener proposals stay readable by the advisor.
+
+The automatic pass follows `maintenance.enabled`. Once that key is written
+in `config.toml` it decides alone and `gardener.enabled` is ignored. While
+it is not written, `gardener.enabled = false` keeps the automatic pass off,
+so an upgrade does not switch it on. The retired `gardener.*` keys are still
+accepted; `threshold` and `interval_days` no longer do anything. See the
+[Gardener](cli-reference.md#gardener) section and the Settings reference.
 
 ## Maintenance — plan, review, dry-run, apply
 

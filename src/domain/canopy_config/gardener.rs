@@ -30,17 +30,6 @@ pub struct GardenerConfig {
     pub crew_override: CrewOverride,
 }
 
-impl GardenerConfig {
-    /// The `[gardener]`-only reading of "usable": switched on and a crew or
-    /// platform set here. Production gates on the shared `gardener` target
-    /// (`graph_engine::gardener::target_usable`), which also inherits the
-    /// `[spec_review]` values; this stays for the config's own tests.
-    #[cfg(test)]
-    pub fn is_active(&self) -> bool {
-        self.enabled && (!self.crew.trim().is_empty() || !self.platform.trim().is_empty())
-    }
-}
-
 impl Default for GardenerConfig {
     fn default() -> Self {
         Self {

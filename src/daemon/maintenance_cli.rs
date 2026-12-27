@@ -17,7 +17,7 @@ use crate::db::Database;
 use crate::domain::canopy_config::CanopyConfig;
 use crate::domain::db_paths::database_path;
 use crate::domain::maintenance_plan::MaintenancePlan;
-use crate::graph_engine::maintenance::run_maintenance;
+use crate::graph_engine::maintenance::{run_maintenance, MaintenanceOutcome};
 use crate::graph_engine::maintenance_proposals::{proposals_for, ProposalView};
 use crate::graph_engine::maintenance_runner::production_runner;
 
@@ -150,15 +150,24 @@ async fn handle_maintain(project: &str) -> Result<()> {
         "manual: canopy intelligence maintain",
     )
     .await?;
+    print_outcomes(&db, project, &outcomes)
+}
+
+/// Print one line per run of `project`, as `intelligence maintain` does.
+pub(crate) fn print_outcomes(
+    db: &Database,
+    project: &str,
+    outcomes: &[MaintenanceOutcome],
+) -> Result<()> {
     if outcomes.is_empty() {
         println!("no active nodes for project {project}");
     }
-    for outcome in &outcomes {
+    for outcome in outcomes {
         if outcome.status == RUN_PROPOSED {
             println!(
                 "proposed: {}, {} operation(s); confirm with canopy intelligence confirm {}",
                 outcome.run_id,
-                proposed_operation_count(&db, project, &outcome.run_id)?,
+                proposed_operation_count(db, project, &outcome.run_id)?,
                 outcome.run_id
             );
         } else {

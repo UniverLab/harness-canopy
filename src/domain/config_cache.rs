@@ -160,18 +160,35 @@ pub fn refresh(canopy_dir: &Path) -> CanopyConfig {
     #[cfg(test)]
     DISK_REFRESHES.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
     let config_path = canopy_dir.join("config.toml");
-    let parsed = std::fs::read_to_string(&config_path)
-        .ok()
-        .map(|text| toml::from_str::<CanopyConfig>(&text));
+    let text = std::fs::read_to_string(&config_path).ok();
+    let parsed = text.as_deref().map(toml::from_str::<CanopyConfig>);
     let file_config = match parsed {
         None => read_fallback(canopy_dir),
-        Some(Ok(config)) => match settings::validate::validate_internal_model(&config) {
-            Ok(()) => store_valid(canopy_dir, config),
+        Some(Ok(mut config)) => match settings::validate::validate_internal_model(&config) {
+            Ok(()) => {
+                let written = maintenance_enabled_written(text.as_deref().unwrap_or_default());
+                config.maintenance.enabled_written = written;
+                store_valid(canopy_dir, config)
+            }
             Err(reason) => store_fault(canopy_dir, &config_path, &reason),
         },
         Some(Err(error)) => store_fault(canopy_dir, &config_path, &error.to_string()),
     };
     with_overlays(file_config)
+}
+
+/// Whether the `[maintenance]` table of this `config.toml` text holds an
+/// `enabled` key, whatever its value.
+fn maintenance_enabled_written(text: &str) -> bool {
+    toml::from_str::<toml::Table>(text)
+        .ok()
+        .and_then(|table| {
+            table
+                .get("maintenance")
+                .and_then(toml::Value::as_table)
+                .map(|maintenance| maintenance.contains_key("enabled"))
+        })
+        .unwrap_or(false)
 }
 
 /// The `config invalid, ...` line for `remote status`, from the sidecar the

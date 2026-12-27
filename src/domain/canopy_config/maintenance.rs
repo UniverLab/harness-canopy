@@ -13,6 +13,11 @@ pub struct MaintenanceConfig {
     pub enabled: bool,
     #[serde(default = "default_maintenance_volume_threshold")]
     pub volume_threshold: u32,
+    /// Whether `enabled` is present in `config.toml` as loaded, whatever its
+    /// value. Filled by the loader only: never read from or written to the
+    /// file. An absent key leaves the retired `gardener.enabled` in charge.
+    #[serde(skip)]
+    pub enabled_written: bool,
 }
 
 impl Default for MaintenanceConfig {
@@ -20,6 +25,7 @@ impl Default for MaintenanceConfig {
         Self {
             enabled: default_maintenance_enabled(),
             volume_threshold: default_maintenance_volume_threshold(),
+            enabled_written: false,
         }
     }
 }

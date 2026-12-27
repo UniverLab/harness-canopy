@@ -23,6 +23,8 @@ pub(crate) mod db_runtime;
 pub(crate) mod default_crew;
 pub(crate) mod doctor;
 pub(crate) mod gardener_cli;
+#[cfg(test)]
+mod gardener_cli_tests;
 pub(crate) mod graph_cli;
 pub(crate) mod graph_compact;
 pub(crate) mod graph_install;

@@ -1,7 +1,6 @@
-//! CLI handlers for `canopy gardener run`.
-//!
-//! A manual pass always fires on demand, regardless of the volume and
-//! interval counters — the counters only gate the background worker.
+//! CLI handlers for `canopy gardener`. The gardener's own proposals are
+//! retired: `run` runs the Intelligence maintenance pipeline for every
+//! project, and `confirm` only points at the maintenance proposals.
 //! Reads the local database directly (like `canopy missions`) and never
 //! requires the daemon.
 
@@ -10,101 +9,68 @@ use std::sync::Arc;
 use anyhow::Result;
 use clap::Subcommand;
 
+use crate::daemon::maintenance_cli::print_outcomes;
 use crate::db::Database;
 use crate::domain::canopy_config::CanopyConfig;
 use crate::domain::db_paths::database_path;
-use crate::graph_engine::gardener;
+use crate::graph_engine::maintenance::{run_maintenance, MaintenanceOutcome, MaintenanceRunner};
+use crate::graph_engine::maintenance_runner::production_runner;
 
 #[derive(Subcommand, Debug)]
 pub(crate) enum GardenerAction {
-    /// Run one gardener pass now, regardless of the volume and interval counters.
+    /// Run the Intelligence maintenance pass now for every project, regardless
+    /// of the trigger and of any setting.
     Run {
-        /// Run even when `gardener.enabled` is false.
+        /// Accepted and ignored: a manual run always fires.
         #[arg(long)]
         force: bool,
     },
-    /// Record confirmation of one proposal, authorizing its prune, merge or
-    /// repair. Nothing is ever deleted without this recorded confirmation.
+    /// Retired: the gardener's proposals are never applied. Use
+    /// `canopy intelligence confirm` on a maintenance proposal instead.
     Confirm {
-        /// The proposal id from the `run` output.
+        /// The id a former gardener proposal had.
         id: i64,
     },
 }
 
 pub(crate) async fn handle_gardener_action(action: GardenerAction) -> Result<()> {
     match action {
-        GardenerAction::Run { force } => handle_gardener_run(force).await,
-        GardenerAction::Confirm { id } => handle_gardener_confirm(id).await,
+        GardenerAction::Run { force: _ } => handle_gardener_run().await,
+        GardenerAction::Confirm { id } => confirm_retired(id),
     }
 }
 
-async fn handle_gardener_run(force: bool) -> Result<()> {
+async fn handle_gardener_run() -> Result<()> {
     let data_dir = crate::ensure_data_dir()?;
     let cfg = CanopyConfig::load(&data_dir);
-    if !cfg.gardener.enabled && !force {
-        anyhow::bail!(
-            "gardener is disabled (gardener.enabled = false); pass --force to run once anyway"
-        );
-    }
     let db = Arc::new(Database::new_safe(&database_path(&data_dir), &data_dir)?);
-    let now_secs = chrono::Utc::now().timestamp();
-    let runner = gardener::target_usable(&cfg)
-        .then(|| gardener::production_runner(Arc::clone(&db), cfg.clone()));
-    let report = gardener::run_pass(&db, &cfg.gardener, runner, now_secs).await?;
-    println!(
-        "gardener pass: {} changed since last pass, {} proposals recorded",
-        report.changed, report.proposals
-    );
-    if report.crew_reviewed {
-        println!("crew review: {}", report.crew_output.unwrap_or_default());
-    } else {
-        println!("crew review skipped: no gardener crew or platform configured");
-    }
-    print_pending(&db)?;
-    Ok(())
-}
-
-async fn handle_gardener_confirm(id: i64) -> Result<()> {
-    let data_dir = crate::ensure_data_dir()?;
-    let db = Database::new_safe(&database_path(&data_dir), &data_dir)?;
-    let Some(proposal) = db
-        .list_unconfirmed_proposals()?
-        .into_iter()
-        .find(|proposal| proposal.id == id)
-    else {
-        println!("no pending gardener proposal with id {id}");
-        return Ok(());
-    };
-    if db.confirm_gardener_proposal(id)? {
-        println!(
-            "confirmed {} proposal {} ({}): {}",
-            proposal.kind,
-            proposal.id,
-            proposal.node_ids.join(", "),
-            proposal.rationale
-        );
+    let runner = production_runner(cfg.clone());
+    for (project, outcomes) in run_all_projects(&db, &cfg, &runner).await? {
+        print_outcomes(&db, &project, &outcomes)?;
     }
     Ok(())
 }
 
-fn print_pending(db: &Database) -> Result<()> {
-    let recent = db.list_recent_proposals(20)?;
-    let pending = recent.iter().filter(|p| !p.confirmed).count();
-    println!("{pending} pending proposal(s):");
-    for proposal in &recent {
-        println!(
-            "#{} {} [{}] ({}) [{}]: {}",
-            proposal.id,
-            proposal.kind,
-            if proposal.confirmed {
-                "confirmed"
-            } else {
-                "pending"
-            },
-            proposal.node_ids.join(", "),
-            proposal.created_at,
-            proposal.rationale
-        );
+/// One maintenance run per project from `maintenance_projects()`, in that
+/// order. Each entry is the project hash and the outcomes of its run.
+pub(crate) async fn run_all_projects(
+    db: &Database,
+    cfg: &CanopyConfig,
+    runner: &MaintenanceRunner,
+) -> Result<Vec<(String, Vec<MaintenanceOutcome>)>> {
+    let mut runs = Vec::new();
+    for project in db.maintenance_projects()? {
+        let outcomes =
+            run_maintenance(db, cfg, runner, &project, "manual: canopy gardener run").await?;
+        runs.push((project, outcomes));
     }
-    Ok(())
+    Ok(runs)
+}
+
+/// `confirm` applies nothing: the gardener's proposals are retired, and no
+/// legacy id is mapped onto a maintenance run.
+pub(crate) fn confirm_retired(id: i64) -> Result<()> {
+    anyhow::bail!(
+        "gardener proposal {id} is retired: the gardener's own proposals are retired and never applied anything; list the maintenance proposals with `canopy intelligence proposals --project <hash>` and confirm one with `canopy intelligence confirm <run_id>`"
+    )
 }

@@ -223,3 +223,37 @@ async fn run_due_proposes_and_applies_nothing() {
     assert!(logged.contains(&RUN_PROPOSED.to_string()));
     assert!(!logged.contains(&RUN_APPLIED.to_string()));
 }
+
+/// Loads `text` as `config.toml` and configures the planner and reviewer.
+fn loaded(text: &str) -> (tempfile::TempDir, CanopyConfig) {
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::write(dir.path().join("config.toml"), text).unwrap();
+    let mut cfg = crate::domain::config_cache::refresh(dir.path());
+    cfg.internal_model.default.harness = "claude".to_string();
+    cfg.internal_model.default.model = "test-model".to_string();
+    (dir, cfg)
+}
+
+/// Model calls made by one due-pass over a project with one changed node.
+async fn due_pass_calls(text: &str) -> usize {
+    let (_dir, db) = test_db();
+    put(&db, "f1", PROJECT, &[]);
+    let (_cfg_dir, cfg) = loaded(text);
+    let (runner, calls) = counting_runner(EMPTY_PLAN, APPROVED);
+    run_due_maintenance(&db, &cfg, &runner).await.unwrap();
+    calls.load(Ordering::SeqCst)
+}
+
+#[tokio::test]
+async fn retired_gardener_switch_only_counts_while_maintenance_is_unwritten() {
+    let unwritten = "[maintenance]\nvolume_threshold = 1\n";
+    let gardener_off = format!("[gardener]\nenabled = false\n{unwritten}");
+    assert_eq!(due_pass_calls(&gardener_off).await, 0);
+    let maintenance_on =
+        "[gardener]\nenabled = false\n[maintenance]\nenabled = true\nvolume_threshold = 1\n";
+    assert!(due_pass_calls(maintenance_on).await > 0);
+    let maintenance_off =
+        "[gardener]\nenabled = true\n[maintenance]\nenabled = false\nvolume_threshold = 1\n";
+    assert_eq!(due_pass_calls(maintenance_off).await, 0);
+    assert!(due_pass_calls(unwritten).await > 0);
+}
