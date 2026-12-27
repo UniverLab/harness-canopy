@@ -107,11 +107,10 @@ fn build_projects(db: &Database, request: &SnapshotRequest, snapshot: &mut SlowS
         .filter(|lp| lp.status == GraphStatus::Running)
         .map(|lp| lp.workdir.clone())
         .collect();
+    let backlog = db.count_backlog_by_workdir().unwrap_or_default();
     let mut cache = HashMap::new();
     for project in &snapshot.projects {
-        let pending_backlog = db
-            .count_specs(Some(project.path.as_str()), false)
-            .unwrap_or(0);
+        let pending_backlog = backlog.get(project.path.as_str()).copied().unwrap_or(0);
         let knowledge_entries = db.count_project_knowledge(&project.hash).unwrap_or(0);
         let last_activity = db
             .list_graphs(Some(project.path.as_str()), true)

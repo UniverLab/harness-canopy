@@ -419,7 +419,9 @@ impl Database {
 
     /// Count standalone specs matching the [`Self::list_specs`] filters, for
     /// the preview cache: replaces `list_specs(...).len()`, which loads every
-    /// description.
+    /// description. Test-only since the preview cache moved to
+    /// [`Self::count_backlog_by_workdir`]; kept as the per-project reference.
+    #[cfg(test)]
     pub fn count_specs(&self, workdir: Option<&str>, pending_only: bool) -> Result<usize> {
         let conn = self
             .conn
@@ -434,6 +436,31 @@ impl Database {
             |row| row.get(0),
         )?;
         Ok(count.max(0) as usize)
+    }
+
+    /// Backlog size of every project in one query: for each `workdir`, the
+    /// number of standalone specs (`graph_id IS NULL`) of any status. Equals
+    /// `count_specs(Some(path), false)` for each `path`; a workdir with no
+    /// backlog is absent from the map, so callers default to 0.
+    pub fn count_backlog_by_workdir(&self) -> Result<std::collections::HashMap<String, usize>> {
+        let conn = self
+            .conn
+            .lock_read()
+            .map_err(|e| anyhow!("Lock poisoned: {}", e))?;
+        let mut stmt = conn.prepare(
+            "SELECT workdir, COUNT(*) FROM graph_specs
+              WHERE graph_id IS NULL AND workdir IS NOT NULL
+              GROUP BY workdir",
+        )?;
+        let rows = stmt.query_map([], |row| {
+            Ok((row.get::<_, String>(0)?, row.get::<_, i64>(1)?))
+        })?;
+        let mut counts = std::collections::HashMap::new();
+        for row in rows {
+            let (workdir, count) = row?;
+            counts.insert(workdir, count.max(0) as usize);
+        }
+        Ok(counts)
     }
 
     /// Standalone specs, i.e. the backlog: specs not (yet) assigned to any

@@ -182,12 +182,10 @@ impl App {
             .map(|lp| lp.workdir.clone())
             .collect();
 
+        let backlog = self.db.count_backlog_by_workdir().unwrap_or_default();
         let mut cache = HashMap::new();
         for project in &self.projects {
-            let pending_backlog = self
-                .db
-                .count_specs(Some(project.path.as_str()), false)
-                .unwrap_or(0);
+            let pending_backlog = backlog.get(project.path.as_str()).copied().unwrap_or(0);
             let knowledge_entries = self.db.count_project_knowledge(&project.hash).unwrap_or(0);
             let last_activity = self
                 .db

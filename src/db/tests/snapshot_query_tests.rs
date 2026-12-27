@@ -303,3 +303,38 @@ fn list_active_runs_returns_pending_and_in_progress_keyed_by_agent() {
     assert_eq!(active["agent-p"].id, "run-p");
     assert_eq!(active["agent-i"].id, "run-i");
 }
+
+#[test]
+fn backlog_by_workdir_matches_count_specs() {
+    let db = test_db();
+    // /w1: one pending and one completed standalone spec.
+    let pending_w1 = sample_standalone_spec("bw-1", Some("/w1"));
+    let mut done_w1 = sample_standalone_spec("bw-2", Some("/w1"));
+    done_w1.status = GraphSpecStatus::Completed;
+    // /w2: one pending standalone spec.
+    let pending_w2 = sample_standalone_spec("bw-3", Some("/w2"));
+    // A standalone spec with no workdir tag belongs to no project.
+    let untagged = sample_standalone_spec("bw-4", None);
+    for spec in [&pending_w1, &done_w1, &pending_w2, &untagged] {
+        db.insert_graph_spec(spec).unwrap();
+    }
+    // A spec bound to a graph never counts, whatever its workdir says.
+    db.insert_graph(&sample_graph("g-bw")).unwrap();
+    let mut bound = sample_graph_spec("g-bw", "bw-bound", 1);
+    bound.workdir = Some("/w1".to_string());
+    db.insert_graph_spec(&bound).unwrap();
+
+    let backlog = db.count_backlog_by_workdir().unwrap();
+    // /w3 has no specs at all and must still read as 0.
+    for path in ["/w1", "/w2", "/w3"] {
+        assert_eq!(
+            backlog.get(path).copied().unwrap_or(0),
+            db.count_specs(Some(path), false).unwrap(),
+            "backlog mismatch for {path}"
+        );
+    }
+    assert_eq!(backlog.get("/w1").copied(), Some(2));
+    assert_eq!(backlog.get("/w3").copied(), None);
+    // Only tagged projects appear: the untagged spec adds no key.
+    assert_eq!(backlog.len(), 2);
+}
