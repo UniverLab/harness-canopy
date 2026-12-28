@@ -58,6 +58,17 @@ pub(crate) struct StartDeps<'a> {
     pub(crate) diagnose: &'a dyn Fn() -> StartFailureInfo,
 }
 
+/// Which branch [`start_daemon`] took, so the caller can report it honestly.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum StartPath {
+    /// The port already answered; nothing was started.
+    AlreadyListening,
+    /// The installed unit was started through the service manager.
+    Managed,
+    /// No unit or manager owned the start: a detached `canopy serve`.
+    Detached,
+}
+
 /// The one start function all three auto-start paths share (FR1).
 ///
 /// 1. Port already answering → nothing to do (an orphan listener included:
@@ -73,12 +84,12 @@ pub(crate) fn start_daemon(
     port: u16,
     intent: StartIntent,
     deps: &StartDeps<'_>,
-) -> anyhow::Result<()> {
+) -> anyhow::Result<StartPath> {
     let _ = intent; // audited by tests: both intents take the identical path
 
     // (a) Something already listens — managed daemon or orphan alike.
     if (deps.port_open)(port) {
-        return Ok(());
+        return Ok(StartPath::AlreadyListening);
     }
 
     // (b) Unit installed + manager available → start via the manager and
@@ -88,19 +99,20 @@ pub(crate) fn start_daemon(
         let _ = deps.runner.run(&deps.manager_start_prog, &args);
         for _ in 0..deps.polls {
             if (deps.port_open)(port) {
-                return Ok(());
+                return Ok(StartPath::Managed);
             }
             (deps.tick)();
         }
         if (deps.port_open)(port) {
-            return Ok(());
+            return Ok(StartPath::Managed);
         }
         let info = (deps.diagnose)();
         anyhow::bail!("{}", service_reconcile::start_failure_message(port, &info));
     }
 
     // (c) No unit installed, or no usable manager → direct spawn as today.
-    (deps.spawn_direct)()
+    (deps.spawn_direct)()?;
+    Ok(StartPath::Detached)
 }
 
 /// The detached `canopy serve` spawn, moved verbatim (minus readiness
@@ -168,7 +180,7 @@ pub(crate) fn start_daemon_live(
     exe: &std::path::Path,
     port_arg: Option<u16>,
     data_dir: &std::path::Path,
-) -> anyhow::Result<()> {
+) -> anyhow::Result<StartPath> {
     // Manager start command, precomputed per-cfg (FR4): `start_daemon`
     // itself stays cfg-free.
     #[cfg(target_os = "linux")]
@@ -229,6 +241,10 @@ pub(crate) fn start_daemon_live(
     };
     start_daemon(port, intent, &deps)
 }
+
+#[cfg(all(test, target_os = "linux"))]
+#[path = "daemon_start_degraded_tests.rs"]
+mod degraded_manager_tests;
 
 /// CB75 FR2: restart the installed unit as one manager operation and wait
 /// for the port the way `start_daemon` does. Returns `Ok(false)` when there

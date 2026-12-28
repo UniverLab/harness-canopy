@@ -106,6 +106,7 @@ impl UpdateDaemonOps for RealUpdateDaemonOps {
             self.port_arg,
             &self.data_dir,
         )
+        .map(|_| ())
     }
 }
 
