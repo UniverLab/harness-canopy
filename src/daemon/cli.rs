@@ -3,7 +3,7 @@ use anyhow::Result;
 use clap::Subcommand;
 
 use crate::application::ports::{AgentRepository, StateRepository};
-use crate::daemon::daemon_start::{restart_daemon_live, start_daemon_live, StartIntent};
+use crate::daemon::daemon_start::{restart_daemon_live, start_daemon_live, StartIntent, StartPath};
 use crate::daemon::log_source::{self, LogSource};
 use crate::daemon::port_holder::{
     holder_command, holder_message, port_in_use, start_decision, StartDecision,
@@ -173,16 +173,43 @@ async fn handle_start(data_dir: &std::path::Path, port_override: Option<u16>) ->
     // the installed unit (and waits for the port) when one exists; only
     // falls back to a direct detached spawn when no unit/manager is there
     // to own the daemon.
-    start_daemon_live(port, StartIntent::Explicit, &exe, port_override, data_dir)?;
-
-    println!(
-        "Daemon started on port {port} (managed by systemd/launchd when a unit is installed, detached otherwise)"
-    );
+    let path = start_daemon_live(port, StartIntent::Explicit, &exe, port_override, data_dir)?;
+    println!("{}", start_report(port, path));
     println!(
         "Logs: {}",
         log_source::resolve_log_source_live(data_dir).hint()
     );
     Ok(())
+}
+
+/// The one-line result of `canopy daemon start`, naming what actually
+/// happened: the unit was started by the service manager, a detached
+/// `canopy serve` was spawned, or something already listened and nothing
+/// was started.
+fn start_report(port: u16, path: StartPath) -> String {
+    match path {
+        StartPath::AlreadyListening => format!("Daemon already listening on port {port}"),
+        StartPath::Managed => format!(
+            "Daemon started on port {port} (managed by {})",
+            manager_label()
+        ),
+        StartPath::Detached => format!("Daemon started on port {port} (detached)"),
+    }
+}
+
+#[cfg(target_os = "linux")]
+fn manager_label() -> &'static str {
+    "systemd"
+}
+
+#[cfg(target_os = "macos")]
+fn manager_label() -> &'static str {
+    "launchd"
+}
+
+#[cfg(not(any(target_os = "linux", target_os = "macos")))]
+fn manager_label() -> &'static str {
+    "service manager"
 }
 
 fn install_service_if_needed(_exe: &std::path::Path, _port: u16) {

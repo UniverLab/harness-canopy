@@ -207,4 +207,5 @@ fn auto_start_daemon(data_dir: &std::path::Path) -> Result<()> {
         None,
         data_dir,
     )
+    .map(|_| ())
 }

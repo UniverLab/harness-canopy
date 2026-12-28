@@ -161,6 +161,8 @@ pub(crate) mod spec_cli;
 pub(crate) mod subagent;
 pub(crate) mod subagent_cli;
 pub(crate) mod subagent_notify;
+#[cfg(target_os = "linux")]
+pub(crate) mod systemd_probe;
 pub(crate) mod unit_kill_mode;
 pub(crate) mod unit_restart_limits;
 

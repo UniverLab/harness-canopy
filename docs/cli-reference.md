@@ -35,7 +35,13 @@ and by a `stop` that finds nothing to signal (`Daemon is not running
 (removed a stale pid file, pid N)`); `stop` never signals an unbelieved pid.
 `canopy daemon stop` waits up to 30 seconds for the daemon to disappear and returns as soon as it is gone; when the daemon is still shutting down after those 30 seconds, `stop` keeps the pid file and says so instead of reporting a failure. For a daemon that is not managed by systemd or launchd, `canopy daemon restart` waits the same 30 seconds and, if the old daemon is still alive then, starts nothing and prints one line naming its pid.
 An `INCONSISTENT` `daemon status` adds a `Stale pid file` line naming the
-fix. `daemon start` prints `Daemon started on port N` only once something
+fix. `daemon start` prints `Daemon started on port N (managed by systemd)` (or
+`launchd` on macOS) when it started the installed unit through the service
+manager, and `Daemon started on port N (detached)` when no unit or manager
+owned the start and it spawned the daemon itself. It prints
+`Daemon already listening on port N` and starts nothing when something already
+listens on the port. A `degraded` user manager (for example a failed unrelated
+user service) still counts as managed. It prints a `Daemon started` line only once something
 listens on the port: a directly spawned daemon that dies during start fails
 with `daemon exited during start: <line>` plus the lines it wrote since the
 spawn, and one that never listens within 20 s fails with

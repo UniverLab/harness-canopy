@@ -214,11 +214,7 @@ pub(crate) fn ancestor_pids() -> Vec<u32> {
 
 #[cfg(target_os = "linux")]
 pub(crate) fn is_systemd_available() -> bool {
-    std::process::Command::new("systemctl")
-        .args(["--user", "is-system-running"])
-        .output()
-        .map(|o| o.status.success())
-        .unwrap_or(false)
+    super::systemd_probe::is_systemd_available_from(&super::systemd_probe::probe_user_manager)
 }
 
 #[cfg(target_os = "linux")]
@@ -881,13 +877,6 @@ LISTEN  0       128     0.0.0.0:8080        0.0.0.0:*
     fn remove_pid_file_succeeds_when_no_file() {
         let dir = tempfile::tempdir().expect("tempdir");
         remove_pid_file(dir.path()); // Should not panic
-    }
-
-    #[cfg(target_os = "linux")]
-    #[test]
-    fn is_systemd_available_returns_bool() {
-        // Just verify it doesn't panic and returns a bool
-        let _ = is_systemd_available();
     }
 
     #[cfg(target_os = "linux")]
