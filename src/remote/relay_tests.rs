@@ -1507,3 +1507,68 @@ fn stored_invalid_relay_url_blocks_connect_and_records_error() {
         "wss://relay.example.com/ws/host"
     );
 }
+
+/// One dropped socket through `serve_dropped`; returns the redial delay.
+fn drop_delay(db: &Database, served: Duration, attempt: &mut u32) -> Duration {
+    let err = anyhow::anyhow!("dropped");
+    match serve_dropped(db, &err, served, attempt) {
+        After::Retry(delay) => delay,
+        _ => panic!("a dropped socket must retry"),
+    }
+}
+
+#[test]
+fn healthy_drop_resets_attempt_and_redials_from_floor() {
+    let db = test_db();
+    let mut attempt = 4;
+    let delay = drop_delay(&db, Duration::from_secs(11), &mut attempt);
+    assert_eq!(attempt, 0);
+    assert!(
+        (Duration::from_millis(800)..=Duration::from_millis(1200)).contains(&delay),
+        "delay was {delay:?}"
+    );
+}
+
+#[test]
+fn repeated_healthy_drops_never_back_off() {
+    let db = test_db();
+    let mut attempt = 0;
+    for _ in 0..20 {
+        let delay = drop_delay(&db, Duration::from_secs(11), &mut attempt);
+        assert!(delay <= Duration::from_millis(1200), "delay was {delay:?}");
+        attempt += 1;
+    }
+}
+
+#[test]
+fn instant_drops_back_off_to_the_cap() {
+    let db = test_db();
+    let mut attempt = 0;
+    let mut delays = Vec::new();
+    for _ in 0..20 {
+        delays.push(drop_delay(&db, Duration::ZERO, &mut attempt));
+        attempt += 1;
+    }
+    // The seventh drop is the first to see the capped 60 s base, ±20%.
+    assert!(
+        (Duration::from_secs(48)..=Duration::from_secs(72)).contains(&delays[6]),
+        "seventh delay was {:?}",
+        delays[6]
+    );
+    assert!(
+        delays.iter().all(|d| *d <= Duration::from_secs(72)),
+        "delays were {delays:?}"
+    );
+}
+
+#[test]
+fn drop_at_the_threshold_counts_as_healthy() {
+    let db = test_db();
+    let mut attempt = 3;
+    drop_delay(&db, HEALTHY_SERVE, &mut attempt);
+    assert_eq!(attempt, 0);
+
+    let mut attempt = 3;
+    drop_delay(&db, Duration::from_millis(4900), &mut attempt);
+    assert_eq!(attempt, 3);
+}

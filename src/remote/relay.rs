@@ -52,6 +52,8 @@ pub const REMOTE_RECONNECT_KEY: &str = "remote_reconnect";
 pub const MIN_BACKOFF: Duration = Duration::from_secs(1);
 /// Longest reconnect delay.
 pub const MAX_BACKOFF: Duration = Duration::from_secs(60);
+/// Time a socket must have been served for its drop to count as news, not as a failing relay.
+pub const HEALTHY_SERVE: Duration = Duration::from_secs(5);
 
 /// A connected relay socket.
 pub type WsStream = WebSocketStream<MaybeTlsStream<TcpStream>>;
@@ -623,8 +625,8 @@ async fn connect_and_serve(
 }
 
 /// Record a dropped socket for `remote status` instead of leaving it only
-/// in the daemon log. A socket that served a while was healthy: the drop
-/// is news, not a flapping relay, so redial from the floor.
+/// in the daemon log. A socket that served at least 5 s (`HEALTHY_SERVE`) was
+/// healthy: the drop is news, not a flapping relay, so redial from the floor.
 fn serve_dropped(
     db: &Database,
     error: &anyhow::Error,
@@ -633,7 +635,7 @@ fn serve_dropped(
 ) -> After {
     let _ = db.set_state(REMOTE_ERROR_KEY, &format!("{error:#}"));
     tracing::warn!("remote: relay connection ended: {error:#}");
-    if served >= crate::remote::relay_socket::RELAY_IDLE_TIMEOUT {
+    if served >= HEALTHY_SERVE {
         *attempt = 0;
     }
     After::Retry(backoff_delay(*attempt))

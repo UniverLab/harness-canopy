@@ -773,7 +773,8 @@ sends a protocol Ping every 20 seconds and declares the socket dead when
 nothing comes back — no Pong, no frame — for 45 seconds, so a dead relay
 link is noticed within a minute instead of leaving the relay listing the
 host as online. A dropped socket is retried after one second, doubling to
-thirty seconds, with jitter.
+sixty seconds, with jitter; a socket that stayed up for five seconds or
+more counts as healthy, so its drop restarts the delay at one second.
 `canopy remote off` closes the socket and every live connection within a
 second, and `on` reconnects within a second — neither needs a daemon
 restart. If the relay answers HTTP 401, the
