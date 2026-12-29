@@ -10,6 +10,7 @@ use notify::{
 };
 use std::collections::HashMap;
 use std::path::PathBuf;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 use tokio::sync::Mutex;
@@ -21,6 +22,12 @@ use crate::domain::graphs::{Graph, GraphStatus};
 use crate::domain::models::{Trigger, WatchEvent};
 use crate::executor::Executor;
 use crate::graph_engine::GraphEngine;
+
+mod deferred;
+use deferred::{spawn_deferred_fire, DEFERRED_CHECK_INTERVAL};
+
+/// Skip reason of an event that arrives while a run of the graph is in flight.
+const IN_FLIGHT_REASON: &str = "a run is already in flight";
 
 /// Manages all active file system watchers.
 pub struct WatcherEngine {
@@ -47,6 +54,9 @@ enum FireTarget {
         graph_id: String,
         db: Arc<Database>,
         graph_engine: Arc<GraphEngine>,
+        /// Set while a deferred fire of this graph waits for its in-flight
+        /// run to end, so one skipped event is held at a time.
+        deferred_pending: Arc<AtomicBool>,
     },
 }
 
@@ -66,7 +76,15 @@ impl FireTarget {
                 graph_id,
                 db,
                 graph_engine,
-            } => fire_watch_graph(graph_id, &db, graph_engine, &file_path, &evt_str),
+                deferred_pending,
+            } => fire_watch_graph(
+                graph_id,
+                &db,
+                graph_engine,
+                &deferred_pending,
+                &file_path,
+                &evt_str,
+            ),
         }
     }
 }
@@ -106,8 +124,9 @@ fn record_watch_skip(
 /// first that applies gives the reason.
 fn fire_watch_graph(
     graph_id: String,
-    db: &Database,
+    db: &Arc<Database>,
     graph_engine: Arc<GraphEngine>,
+    deferred_pending: &Arc<AtomicBool>,
     file_path: &str,
     evt_str: &str,
 ) -> bool {
@@ -124,7 +143,7 @@ fn fire_watch_graph(
             } else if matches!(lp.status, GraphStatus::Paused) {
                 Some("graph is paused".to_string())
             } else if find_in_flight_run(db, &graph_id).ok().flatten().is_some() {
-                Some("a run is already in flight".to_string())
+                Some(IN_FLIGHT_REASON.to_string())
             } else {
                 None
             };
@@ -148,6 +167,16 @@ fn fire_watch_graph(
                     evt_str,
                     file_path,
                 );
+                if reason == IN_FLIGHT_REASON {
+                    defer_in_flight_event(
+                        db,
+                        graph_engine,
+                        graph_id,
+                        deferred_pending,
+                        file_path,
+                        evt_str,
+                    );
+                }
                 false
             } else {
                 launch_watch_graph(db, graph_engine, graph_id, evt_str, file_path);
@@ -181,6 +210,30 @@ fn fire_watch_graph(
             false
         }
     }
+}
+
+/// Hold an event skipped by an in-flight run for a deferred fire, unless a
+/// deferred fire of this graph already waits (then nothing else is spawned).
+fn defer_in_flight_event(
+    db: &Arc<Database>,
+    graph_engine: Arc<GraphEngine>,
+    graph_id: String,
+    deferred_pending: &Arc<AtomicBool>,
+    file_path: &str,
+    evt_str: &str,
+) {
+    if deferred_pending.swap(true, Ordering::SeqCst) {
+        return;
+    }
+    spawn_deferred_fire(
+        Arc::clone(db),
+        graph_engine,
+        graph_id,
+        file_path.to_string(),
+        evt_str.to_string(),
+        Arc::clone(deferred_pending),
+        DEFERRED_CHECK_INTERVAL,
+    );
 }
 
 /// Log the trigger and launch a fireable watch-triggered graph in the
@@ -302,6 +355,7 @@ impl WatcherEngine {
                 graph_id: lp.id.clone(),
                 db: Arc::clone(&self.db),
                 graph_engine: Arc::clone(&self.graph_engine),
+                deferred_pending: Arc::new(AtomicBool::new(false)),
             },
             events.clone(),
             *debounce_seconds,
@@ -595,3 +649,6 @@ mod tests;
 
 #[cfg(test)]
 mod tests_skips;
+
+#[cfg(test)]
+mod tests_deferred;
