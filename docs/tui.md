@@ -443,10 +443,15 @@ last seen time and `live` while a peer is open; `d` disconnects its live peer at
 (the pairing stays), `r` revokes it behind a `y`/`n`
 confirmation (`Enter` also confirms, `Esc` cancels); both report success
 or the exact error inline. Each trusted row shows a guest login with its
-grant (`all sessions` or the named sessions) and whether it may upload;
+grant (`all sessions` or the named sessions), whether it may upload, and its write permission
+(`view-only`, `write`, or `write: <names>` when only some granted sessions
+accept input);
 `t` trusts a new profile through a form (username, comma-separated sessions,
-an all-sessions toggle flipped with `a`, an upload toggle flipped with `u`;
-`Tab` moves, `Enter` saves, `Esc` cancels), `Enter` on a
+an all-sessions toggle flipped with `a`, an upload toggle flipped with `u`,
+a write toggle flipped with `w` or `Space`, and a comma-separated write
+sessions list for the sessions that accept input; `Tab` moves, `Enter` saves,
+`Esc` cancels; a new profile with neither write field set is view-only),
+`Enter` on a
 trusted row edits its grant, and `r` forgets it behind a `y`/`n`
 confirmation — removing or narrowing a grant kicks the login's live guest
 peers at once. While any device is
