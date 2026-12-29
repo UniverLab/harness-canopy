@@ -176,6 +176,22 @@ const ES_TO_EN: &[(&str, &str)] = &[
     ("demonio", "daemon"),
     ("registro", "log"),
     ("registros", "log"),
+    ("amigo", "guest"),
+    ("amiga", "guest"),
+    ("companero", "guest"),
+    ("companera", "guest"),
+    ("colega", "guest"),
+    ("todos", "every"),
+    ("cada", "every"),
+    ("diario", "daily"),
+    ("diariamente", "daily"),
+    ("tarde", "later"),
+    ("despues", "later"),
+    ("manana", "later"),
+    ("falla", "fail"),
+    ("fallo", "fail"),
+    ("error", "fail"),
+    ("mensaje", "message"),
 ];
 
 /// `true` when the question is in Spanish: it has an inverted question or

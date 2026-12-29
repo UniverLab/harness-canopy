@@ -16,6 +16,10 @@ const EMBEDDED_DOCS: &[(&str, &str)] = &[
         "cli-reference.md",
         include_str!("../../docs/cli-reference.md"),
     ),
+    (
+        "common-tasks.md",
+        include_str!("../../docs/common-tasks.md"),
+    ),
     ("first-graph.md", include_str!("../../docs/first-graph.md")),
     (
         "global-harness-pil.md",
