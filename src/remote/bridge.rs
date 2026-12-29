@@ -764,6 +764,9 @@ mod read;
 #[path = "bridge_upload.rs"]
 mod upload;
 
+#[path = "bridge_grant.rs"]
+mod grant_swap;
+
 #[path = "bridge_transcribe.rs"]
 mod transcribe;
 

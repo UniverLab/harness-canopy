@@ -32,6 +32,9 @@ use super::trust::Grant;
 pub enum Control {
     /// An `ice` candidate from the device.
     Ice(IceCandidate),
+    /// A freshly resolved grant for a live guest: the bridge replaces its
+    /// scope before the next frame is handled.
+    Grant { grant: Grant, upload: bool },
 }
 
 /// What a guest peer was opened with: the identity and grant snapshot the
@@ -140,6 +143,32 @@ impl DevicePeers {
                 meta,
             },
         );
+        true
+    }
+
+    /// Hand one live guest peer its freshly resolved grant: the peer's
+    /// bridge replaces its scope before the next frame, and the stored
+    /// snapshot moves on so the next recheck compares against it. `false`
+    /// when no live guest peer has this key.
+    pub fn push_guest_grant(&self, key: &str, grant: Grant, upload: bool) -> bool {
+        let Ok(mut map) = self.inner.lock() else {
+            return false;
+        };
+        let Some(handle) = map.get_mut(key) else {
+            return false;
+        };
+        let Some(meta) = handle.meta.as_mut() else {
+            return false;
+        };
+        let control = Control::Grant {
+            grant: grant.clone(),
+            upload,
+        };
+        if handle.control.send(control).is_err() {
+            return false;
+        }
+        meta.grant = grant;
+        meta.upload = upload;
         true
     }
 
@@ -452,7 +481,9 @@ async fn serve(session: &mut PeerSession, config: WatchdogConfig) {
     let ended = loop {
         let reason: Option<&'static str> = tokio::select! {
             _ = session.token.cancelled() => Some("revoked or closed by the device"),
-            message = session.control.recv() => on_control(session, message).await.err(),
+            message = session.control.recv() => {
+                on_control(session, message, &mut bridge, &out_tx).await.err()
+            }
             frame = out_rx.recv() => on_out_frame(session, &out_tx, frame, greeted).await.err(),
             event = session.peer.next() => {
                 on_peer_event(session, event, &mut greeted, &mut bridge, &out_tx)
@@ -531,10 +562,19 @@ pub(crate) fn watchdog_check(
 }
 
 /// Handle one relay-routed control message; `Err` carries why the peer ends.
-async fn on_control(session: &PeerSession, message: Option<Control>) -> Result<(), &'static str> {
+async fn on_control(
+    session: &PeerSession,
+    message: Option<Control>,
+    bridge: &mut RemoteBridge,
+    out: &OutTx,
+) -> Result<(), &'static str> {
     match message {
         Some(Control::Ice(candidate)) => {
             let _ = session.peer.add_remote_candidate(&candidate).await;
+            Ok(())
+        }
+        Some(Control::Grant { grant, upload }) => {
+            bridge.replace_grant(grant, upload, out);
             Ok(())
         }
         None => Err("replaced by a newer connection"),

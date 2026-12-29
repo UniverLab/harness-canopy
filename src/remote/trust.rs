@@ -48,28 +48,6 @@ impl Grant {
             Grant::Sessions(names) => names.get(session_name).copied().unwrap_or(false),
         }
     }
-
-    /// Whether this grant covers `other`: a name-based subset check that
-    /// also honours write. `All` covers anything it may write (or that
-    /// nothing in `other` may write), `Sessions(a)` covers `Sessions(b)`
-    /// when every name of `b` is in `a` with at least `b`'s permission, and
-    /// `Sessions` never covers `All`.
-    pub fn covers(&self, other: &Grant) -> bool {
-        match (self, other) {
-            (Grant::All { write }, Grant::All { write: wanted }) => *write || !wanted,
-            (Grant::All { write }, Grant::Sessions(wanted)) => {
-                *write || wanted.values().all(|writes| !writes)
-            }
-            (Grant::Sessions(_), Grant::All { .. }) => false,
-            (Grant::Sessions(names), Grant::Sessions(wanted)) => {
-                wanted.iter().all(|(name, wants_write)| {
-                    names
-                        .get(name)
-                        .is_some_and(|writes| *writes || !wants_write)
-                })
-            }
-        }
-    }
 }
 
 /// Canonical login form: trimmed and lowercased.
@@ -202,6 +180,27 @@ impl GrantScope {
         let mut scope = Self::new(Grant::All { write: true });
         scope.can_upload = true;
         scope
+    }
+
+    /// The grant this peer is scoped to.
+    pub fn grant(&self) -> &Grant {
+        &self.grant
+    }
+
+    /// Replace the grant of a live peer. The owner flag, the visible-session
+    /// bookkeeping and the upload flag stay as they are.
+    pub fn set_grant(&mut self, grant: Grant) {
+        self.grant = grant;
+    }
+
+    /// The ids of the sessions this peer has listed or been announced.
+    pub fn visible_ids(&self) -> Vec<String> {
+        self.visible.iter().cloned().collect()
+    }
+
+    /// Forget a listed session (it left the grant); whether it was listed.
+    pub fn unlist(&mut self, id: &str) -> bool {
+        self.visible.remove(id)
     }
 
     /// Record whether this peer holds the `upload` grant.
@@ -347,3 +346,7 @@ mod owner_gate_tests;
 #[cfg(test)]
 #[path = "write_grant_tests.rs"]
 mod write_grant_tests;
+
+#[cfg(test)]
+#[path = "grant_push_tests.rs"]
+mod grant_push_tests;

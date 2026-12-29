@@ -279,44 +279,39 @@ fn trust_remove_queues_the_normalized_login() {
 }
 
 #[test]
-fn trust_add_queues_only_narrowing_rewrites() {
-    use crate::remote::relay::REMOTE_TRUST_REVOKE_KEY;
+fn trust_add_queues_a_recheck_for_every_rewrite() {
+    use crate::remote::relay::{REMOTE_TRUST_RECHECK_KEY, REMOTE_TRUST_REVOKE_KEY};
 
     let dir = tempfile::tempdir().expect("tempdir");
     let db = test_db(&dir);
     let queued = || {
-        db.get_state(REMOTE_TRUST_REVOKE_KEY)
+        db.get_state(REMOTE_TRUST_RECHECK_KEY)
             .expect("state")
             .unwrap_or_default()
     };
-    let clear = || db.set_state(REMOTE_TRUST_REVOKE_KEY, "").expect("clear");
+    let clear = || db.set_state(REMOTE_TRUST_RECHECK_KEY, "").expect("clear");
 
     trust_add(&db, "fresh", false, &["a".to_string()], false, None).expect("fresh");
-    assert_eq!(queued(), "", "a fresh grant kicks nothing");
+    assert_eq!(queued(), "fresh", "a new grant rechecks its live peers");
+    clear();
 
     trust_add(&db, "full", true, &[], false, None).expect("full");
     trust_add(&db, "full", false, &["a".to_string()], false, None).expect("narrowed");
-    assert_eq!(queued(), "full", "all to scoped kicks the live peer");
+    assert_eq!(queued(), "full", "all to scoped rechecks the live peer");
     clear();
 
     trust_add(&db, "full", true, &[], false, None).expect("widened back");
-    assert_eq!(queued(), "", "scoped to all kicks nothing");
-    trust_add(&db, "other", false, &["a".to_string()], true, None).expect("upload");
-    trust_add(&db, "other", false, &["a".to_string()], false, None).expect("withdrawn");
-    assert_eq!(queued(), "other", "withdrawing upload kicks the live peer");
+    assert_eq!(queued(), "full", "scoped to all rechecks the live peer");
     clear();
 
-    trust_add(&db, "shrink", false, &["a".to_string()], false, None).expect("scoped");
-    trust_add(
-        &db,
-        "shrink",
-        false,
-        &["a".to_string(), "b".to_string()],
-        false,
+    trust_add(&db, "Other", false, &["a".to_string()], true, None).expect("upload");
+    trust_add(&db, "Other", false, &["a".to_string()], false, None).expect("withdrawn");
+    assert_eq!(queued(), "other", "the login is queued normalized");
+    assert_eq!(
+        db.get_state(REMOTE_TRUST_REVOKE_KEY).expect("state"),
         None,
-    )
-    .expect("grown");
-    assert_eq!(queued(), "", "adding a session kicks nothing");
+        "a rewrite never queues a revocation"
+    );
 }
 
 #[test]

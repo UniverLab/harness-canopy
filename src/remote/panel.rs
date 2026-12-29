@@ -5,7 +5,6 @@
 //! status view (sign-in, the relay switch, the relay phase, the live and
 //! paired devices), pairing-code creation, the on/off switch and revokes.
 
-use std::collections::HashSet;
 use std::path::Path;
 
 use anyhow::Result;
@@ -224,9 +223,9 @@ pub fn disconnect(db: &Database, device_id: &str) -> Result<bool> {
     Ok(true)
 }
 
-/// Trust a GitHub profile with every session or a named set. A narrowed
-/// grant kicks the login's live guest peers at once (they reconnect and
-/// re-resolve); a widened or fresh grant kicks nothing. `writes` sets the
+/// Trust a GitHub profile with every session or a named set. The login's
+/// live guest peers are queued for a recheck: the reaper's next pass
+/// shrinks, grows or closes each one to the stored grant. `writes` sets the
 /// write permissions; `None` keeps the stored ones (a new name is
 /// view-only). Returns the stored profile.
 pub fn trust_add(
@@ -246,16 +245,15 @@ pub fn trust_add(
     db.set_grants_with_write(&login, &named)?;
     db.set_write_all(&login, write_all)?;
     db.set_upload(&login, upload)?;
-    if narrowed(&previous, all_sessions, sessions, upload) {
-        super::relay::queue_trust_revocation(db, &login);
-    }
+    super::relay::queue_trust_recheck(db, &login);
     stored_view(db, &login)
 }
 
 /// Change one write permission of a trusted profile without touching the
 /// rest: `target` `None` sets the all-sessions grant's permission, `Some`
 /// sets one granted session's. Errors when the login is untrusted or the
-/// session is not in its grant. Takes effect at the guest's next connection.
+/// session is not in its grant. The login's live guest peers are queued for
+/// the reaper's next pass, which applies it to them at once.
 pub fn trust_set_permission(
     db: &Database,
     login: &str,
@@ -282,6 +280,7 @@ pub fn trust_set_permission(
             db.set_grants_with_write(&login, &next)?;
         }
     }
+    super::relay::queue_trust_recheck(db, &login);
     stored_view(db, &login)
 }
 
@@ -344,35 +343,6 @@ fn permissions(
             (previous.is_some_and(|profile| profile.write_all), named)
         }
     }
-}
-
-/// Whether a rewrite shrinks what `previous` granted: all-to-scoped, or a
-/// scoped set that drops a name (compared trimmed, like the store keeps
-/// them). Fresh and widened grants never narrow.
-fn narrowed(
-    previous: &Option<crate::db::remote_trust::TrustedProfile>,
-    all_sessions: bool,
-    sessions: &[String],
-    upload: bool,
-) -> bool {
-    let Some(previous) = previous else {
-        return false;
-    };
-    if previous.upload && !upload {
-        return true;
-    }
-    if previous.all_sessions {
-        return !all_sessions;
-    }
-    if all_sessions {
-        return false;
-    }
-    let next: HashSet<String> = sessions
-        .iter()
-        .map(|name| name.trim().to_string())
-        .filter(|name| !name.is_empty())
-        .collect();
-    previous.sessions.iter().any(|name| !next.contains(name))
 }
 
 /// Forget a GitHub profile and kick its live guest peers at once. Returns

@@ -46,6 +46,9 @@ pub const REMOTE_REMOVED_KEY: &str = "remote_removed";
 pub const REMOTE_DISCONNECT_KEY: &str = "remote_disconnect";
 /// `daemon_state` key holding guest logins whose trust narrowed or ended.
 pub const REMOTE_TRUST_REVOKE_KEY: &str = "remote_trust_revoke";
+/// `daemon_state` key holding guest logins whose trust changed: the reaper
+/// rechecks their live peers on its next one-second pass.
+pub const REMOTE_TRUST_RECHECK_KEY: &str = "remote_trust_recheck";
 /// `daemon_state` key holding the instant of the last successful reconnect.
 pub const REMOTE_RECONNECT_KEY: &str = "remote_reconnect";
 /// Shortest reconnect delay; attempts double from here.
@@ -412,6 +415,13 @@ pub fn queue_disconnect(db: &Database, device_id: &str) {
 /// Append a guest login for the daemon to kick out of its live peers.
 pub fn queue_trust_revocation(db: &Database, login: &str) {
     queue_device_id(db, REMOTE_TRUST_REVOKE_KEY, &trust::normalize_login(login));
+}
+
+/// Append a guest login whose trust changed, so the reaper rechecks its live
+/// peers on its next pass: a narrowed grant shrinks the peer, a widened one
+/// grows it, a withdrawn upload closes it.
+pub fn queue_trust_recheck(db: &Database, login: &str) {
+    queue_device_id(db, REMOTE_TRUST_RECHECK_KEY, &trust::normalize_login(login));
 }
 
 /// Append a device id to one daemon queue, once.

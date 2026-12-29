@@ -10,7 +10,7 @@ use std::time::Duration;
 use serde_json::json;
 use tokio_util::sync::CancellationToken;
 
-use super::{close_all, drain_queues, run};
+use super::{close_all, drain_queues, drain_trust_rechecks, run};
 use crate::daemon::handler::HandlerDeps;
 use crate::daemon::TaskTriggerHandler;
 use crate::db::Database;
@@ -391,24 +391,6 @@ fn sessions_grant(names: &[&str]) -> Grant {
     )
 }
 
-/// `Grant::covers`: `All` covers anything, `Sessions` covers only its
-/// subsets, and never `All`.
-#[test]
-fn grant_covers_truth_table() {
-    let all = Grant::All { write: true };
-    let pair = sessions_grant(&["a", "b"]);
-    assert!(all.covers(&all));
-    assert!(all.covers(&pair));
-    assert!(all.covers(&sessions_grant(&[])));
-    assert!(pair.covers(&pair));
-    assert!(pair.covers(&sessions_grant(&["a"])));
-    assert!(pair.covers(&sessions_grant(&[])));
-    assert!(!pair.covers(&all));
-    assert!(!pair.covers(&sessions_grant(&["a", "c"])));
-    assert!(!sessions_grant(&[]).covers(&sessions_grant(&["a"])));
-    assert!(sessions_grant(&[]).covers(&sessions_grant(&[])));
-}
-
 /// `trust_remove` drains through the queue and closes the login's guest
 /// peer at once with a revoked farewell, while an owner peer stays open.
 #[test]
@@ -460,47 +442,12 @@ async fn trust_remove_closes_a_registered_guest_within_the_tick() {
     );
 }
 
-/// A narrowing `trust_add` (all to scoped) queues the login, and the next
-/// tick closes the guest; a widened grant queues nothing and stays open.
-#[tokio::test]
-async fn narrowing_trust_add_closes_the_guest_widening_keeps_it() {
-    let (dir, db) = scratch();
-    test_config(&dir, true);
-    test_identity(&dir);
-    crate::remote::panel::trust_add(&db, "narrow", true, &[], false, None).expect("full grant");
-    crate::remote::panel::trust_add(&db, "wide", false, &["a".to_string()], false, None)
-        .expect("scoped grant");
-    let peers = DevicePeers::default();
-    let connections = ConnectionRegistry::default();
-    let narrowed = live_guest(
-        &peers,
-        "guest-301",
-        "narrow",
-        Grant::All { write: true },
-        false,
-    );
-    let widened = live_guest(&peers, "guest-302", "wide", sessions_grant(&["a"]), false);
-    let reaper = tokio::spawn(run(
-        dir.path().to_path_buf(),
-        db.clone(),
-        peers.clone(),
-        connections,
-    ));
-    crate::remote::panel::trust_add(&db, "narrow", false, &["a".to_string()], false, None)
-        .expect("narrowed");
-    crate::remote::panel::trust_add(&db, "wide", true, &[], false, None).expect("widened");
-    wait_cancelled(&narrowed, Duration::from_secs(2), "a narrowed grant").await;
-    tokio::time::sleep(Duration::from_secs(2)).await;
-    reaper.abort();
-    assert!(peers.take_revoked("guest-301"));
-    assert!(!widened.is_cancelled(), "a widened grant closes nothing");
-}
-
 /// Withdrawing `upload` narrows the grant: the queued login closes the
 /// guest on the next tick even though its sessions did not change.
 #[test]
 fn upload_withdrawn_closes_the_guest_peer() {
-    let (_dir, db) = scratch();
+    let (dir, db) = scratch();
+    test_identity(&dir);
     crate::remote::panel::trust_add(&db, "camper", false, &["a".to_string()], true, None)
         .expect("upload granted");
     let peers = DevicePeers::default();
@@ -508,7 +455,10 @@ fn upload_withdrawn_closes_the_guest_peer() {
     let guest = live_guest(&peers, "guest-401", "camper", sessions_grant(&["a"]), true);
     crate::remote::panel::trust_add(&db, "camper", false, &["a".to_string()], false, None)
         .expect("upload withdrawn");
-    assert_eq!(drain_queues(&db, &peers, &connections), 1);
+    assert_eq!(
+        drain_trust_rechecks(dir.path(), &db, &peers, &connections),
+        1
+    );
     assert!(guest.is_cancelled());
     assert!(peers.take_revoked("guest-401"));
 }

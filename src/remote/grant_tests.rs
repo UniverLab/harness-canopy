@@ -765,48 +765,6 @@ fn removing_a_profile_kicks_its_live_guests_with_a_farewell() {
     );
 }
 
-#[test]
-fn narrowing_a_grant_kicks_but_widening_does_not() {
-    let (_dir, db) = test_db();
-    db.upsert_trust(GUEST, true).expect("trust");
-    db.set_grants(GUEST, &[]).expect("grants");
-
-    // All-to-scoped narrows: the login is queued for a kick.
-    panel::trust_add(&db, GUEST, false, &["alpha".to_string()], false, None).expect("narrow");
-    let queue = db
-        .get_state(REMOTE_TRUST_REVOKE_KEY)
-        .expect("queue read")
-        .unwrap_or_default();
-    assert!(queue.contains(GUEST), "a narrowed grant kicks: {queue}");
-
-    // Scoped-to-all widens: nothing is queued.
-    db.set_state(REMOTE_TRUST_REVOKE_KEY, "").expect("clear");
-    panel::trust_add(&db, GUEST, true, &[], false, None).expect("widen");
-    let queue = db
-        .get_state(REMOTE_TRUST_REVOKE_KEY)
-        .expect("queue read")
-        .unwrap_or_default();
-    assert!(queue.is_empty(), "a widened grant kicks nothing: {queue}");
-
-    // Dropping a name narrows; keeping the set does not.
-    panel::trust_add(
-        &db,
-        GUEST,
-        false,
-        &["alpha".to_string(), "beta".to_string()],
-        false,
-        None,
-    )
-    .expect("scoped");
-    db.set_state(REMOTE_TRUST_REVOKE_KEY, "").expect("clear");
-    panel::trust_add(&db, GUEST, false, &["alpha".to_string()], false, None).expect("drop");
-    let queue = db
-        .get_state(REMOTE_TRUST_REVOKE_KEY)
-        .expect("queue read")
-        .unwrap_or_default();
-    assert!(queue.contains(GUEST), "dropping a name kicks: {queue}");
-}
-
 /// A file that sniffs as PNG: the 8-byte magic plus a tail (the sniffer
 /// only reads the head).
 fn png_bytes() -> Vec<u8> {
