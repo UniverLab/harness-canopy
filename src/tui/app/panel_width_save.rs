@@ -40,12 +40,9 @@ impl App {
     /// unsaved flag clears, on `false` the flag stays set and the existing
     /// status banner text is kept.
     pub(crate) fn save_activity_panel_width(&mut self, width: u16) -> bool {
-        let port = self
-            .db
-            .get_state("port")
-            .ok()
-            .flatten()
-            .unwrap_or_else(|| crate::resolve_port(None).to_string());
+        let port = self.db.get_state("port").ok().flatten().unwrap_or_else(|| {
+            crate::tui::app::daemon_fallback::fallback_port(crate::resolve_port(None)).to_string()
+        });
         // The answered-error detail (an RPC refusal names its cause, a dead
         // port says unreachable) rides out through the cell: the closure is
         // `Fn`, so it cannot banner itself, and `with` keeps the generic

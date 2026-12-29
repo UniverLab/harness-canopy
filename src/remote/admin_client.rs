@@ -42,6 +42,13 @@ pub fn admin_remote_post(
     port: &str,
     body: &serde_json::Value,
 ) -> Result<serde_json::Value, String> {
+    #[cfg(test)]
+    crate::test_support::refuse_unowned_daemon_port(
+        body.get("action")
+            .and_then(serde_json::Value::as_str)
+            .unwrap_or("admin_remote"),
+        port,
+    );
     let payload = serde_json::to_string(body)
         .map_err(|error| format!("cannot encode admin request: {error}"))?;
     let (status, response_body) = post_admin(port, &payload, daemon_token().as_deref())?;
@@ -169,7 +176,9 @@ pub(crate) mod test_support {
     /// Answer every admin POST with `status` and `body`.
     pub(crate) fn spawn_fake_admin(status: u16, body: &str) -> FakeAdmin {
         let listener = TcpListener::bind("127.0.0.1:0").expect("bind fake admin");
-        let port = listener.local_addr().expect("port").port().to_string();
+        let bound = listener.local_addr().expect("port").port();
+        crate::test_support::own_port(bound);
+        let port = bound.to_string();
         let requests: Arc<Mutex<Vec<RecordedAdminRequest>>> = Arc::default();
         let canned = body.to_string();
         let recorded = Arc::clone(&requests);

@@ -30,7 +30,7 @@ impl App {
                 .ok()
                 .flatten()
                 .and_then(|v| v.parse::<u16>().ok())
-                .unwrap_or(7755);
+                .unwrap_or(crate::tui::app::daemon_fallback::fallback_port(7755));
         }
         // Liveness comes from the live hub connection — a local TCP probe
         // every second stalls the tick and tells us nothing the stream state

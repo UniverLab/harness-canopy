@@ -287,7 +287,7 @@ impl App {
         let port = self
             .db
             .get_state("port")?
-            .unwrap_or_else(|| "7755".to_string());
+            .unwrap_or_else(|| crate::tui::app::daemon_fallback::fallback_port(7755).to_string());
 
         match mcp_client::call_daemon_tool(&port, "graph_edit", &arguments) {
             Ok(outcome) if outcome.is_error => dialog.error = Some(outcome.text),

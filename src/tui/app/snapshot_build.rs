@@ -44,7 +44,7 @@ fn build_daemon(db: &Database, snapshot: &mut SlowSnapshot) {
         .ok()
         .flatten()
         .and_then(|v| v.parse::<u16>().ok())
-        .unwrap_or(7755);
+        .unwrap_or(crate::tui::app::daemon_fallback::fallback_port(7755));
     snapshot.settings_revision = db
         .get_state(crate::daemon::config_watch::SETTINGS_REVISION_KEY)
         .ok()

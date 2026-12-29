@@ -210,12 +210,10 @@ impl App {
             return;
         }
         self.graph_action_message = None;
-        let port = self
-            .db
-            .get_state("port")
-            .ok()
-            .flatten()
-            .unwrap_or_else(|| "7755".to_string());
+        let port =
+            self.db.get_state("port").ok().flatten().unwrap_or_else(|| {
+                crate::tui::app::daemon_fallback::fallback_port(7755).to_string()
+            });
 
         let (tx, rx) = std::sync::mpsc::channel();
         std::thread::spawn(move || {

@@ -433,10 +433,9 @@ impl App {
             AgentEntry::Interactive(_) | AgentEntry::Terminal(_) => Ok(()),
             _ => {
                 use crate::application::ports::StateRepository;
-                let port = self
-                    .db
-                    .get_state("port")?
-                    .unwrap_or_else(|| "7755".to_string());
+                let port = self.db.get_state("port")?.unwrap_or_else(|| {
+                    crate::tui::app::daemon_fallback::fallback_port(7755).to_string()
+                });
                 super::send_mcp_task_run(&port, agent.id(self))
             }
         }
