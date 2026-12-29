@@ -812,6 +812,7 @@ async fn a_paired_device_gets_the_session_hub_over_a_webrtc_data_channel() {
         json!([
             "shelf",
             "shelf_upload",
+            "snapshot_deflate",
             "graph_control",
             "session_resume",
             "dir_list",
@@ -879,6 +880,7 @@ async fn assert_hello(peer: &mut Loopback, what: &str) {
         json!([
             "shelf",
             "shelf_upload",
+            "snapshot_deflate",
             "graph_control",
             "session_resume",
             "dir_list",

@@ -32,6 +32,7 @@ pub mod resume;
 pub mod shelf;
 pub mod shelf_confine;
 pub mod shelf_upload;
+pub(crate) mod snapshot_deflate;
 pub mod spawn;
 pub mod ws;
 pub(crate) mod ws_toast;

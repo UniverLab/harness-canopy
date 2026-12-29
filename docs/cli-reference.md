@@ -964,6 +964,17 @@ notification is raised the host sends `{"t": "notification", "item": {...},
 every connected owner browser. A `file_received` item carries no path and no
 file content: open the file from the session's shelf.
 
+A remote peer can ask for a compressed snapshot. The `hello` frame lists
+`snapshot_deflate` in `features` for every peer, and a client that reads it
+sends `{"t": "attach", "id": …, "accept": ["deflate"]}`. The host then
+compresses the whole snapshot once with raw deflate (RFC 1951, no zlib or
+gzip header) and sends the compressed bytes in the same `snapshot` and
+`snapshot_more` parts, each carrying `"enc": "deflate"`. The client joins the
+parts, base64-decodes them and inflates the result to get the raw snapshot
+bytes. A snapshot that does not shrink is sent raw, with no `enc` field, and
+an `attach` without `accept` (or one that does not list `deflate`) gets the
+raw parts it always did. The local socket never asks for compression.
+
 Output and snapshot frames are chunked to stay under
 16 KiB; a snapshot's first part carries `cols`/`rows`, the
 rest travels as `snapshot_more`, and the final `snapshot_more` carries

@@ -290,7 +290,7 @@ pub(crate) async fn handle_client_text(
     };
     match frame {
         ClientFrame::List { req } => handle_list(state, out_tx, &req),
-        ClientFrame::Attach { id } => attach_session(state, out_tx, attached, conn_id, id),
+        ClientFrame::Attach { id, .. } => attach_session(state, out_tx, attached, conn_id, id),
         ClientFrame::Detach { id } => detach_session(state, out_tx, attached, conn_id, &id),
         ClientFrame::Input { id, data } => handle_input(state, out_tx, conn_id, &id, &data),
         ClientFrame::Prompt {

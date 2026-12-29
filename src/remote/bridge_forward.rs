@@ -8,7 +8,8 @@ use tokio::sync::broadcast;
 use tokio::task::JoinHandle;
 
 use crate::sessions::outbound::{self, PushOut, SessionCoal};
-use crate::sessions::protocol::{out_frame, snapshot_frame, snapshot_more_frame};
+use crate::sessions::protocol::{out_frame, snapshot_frame_enc, snapshot_more_frame_enc};
+use crate::sessions::snapshot_deflate::deflate_snapshot;
 use crate::sessions::ws::OutTx;
 use crate::sessions::{HubSession, OutputReceiver};
 
@@ -31,18 +32,38 @@ pub fn split_out_frames(id: &str, seq: u64, data: &[u8]) -> Vec<String> {
 /// `last: true`. A snapshot that fits the first frame still ends with an
 /// empty `snapshot_more{last:true}`: the device only knows the snapshot is
 /// whole when it sees `last`, so a lone `snapshot` would never be drawn.
-pub fn split_snapshot_frames(id: &str, cols: u16, rows: u16, seq: u64, data: &[u8]) -> Vec<String> {
-    let mut chunks = data.chunks(CHUNK_BYTES);
+///
+/// With `deflate` the whole snapshot is compressed once and its compressed
+/// bytes are chunked instead; every part then carries `enc: "deflate"`. A
+/// snapshot that does not shrink is sent raw, without `enc`.
+pub fn split_snapshot_frames(
+    id: &str,
+    cols: u16,
+    rows: u16,
+    seq: u64,
+    data: &[u8],
+    deflate: bool,
+) -> Vec<String> {
+    let packed = if deflate {
+        deflate_snapshot(data)
+    } else {
+        None
+    };
+    let (body, enc) = match packed.as_deref() {
+        Some(bytes) => (bytes, Some("deflate")),
+        None => (data, None),
+    };
+    let mut chunks = body.chunks(CHUNK_BYTES);
     let first = chunks.next().unwrap_or(&[]);
-    let mut frames = vec![snapshot_frame(id, cols, rows, seq, first)];
+    let mut frames = vec![snapshot_frame_enc(id, cols, rows, seq, first, enc)];
     let rest: Vec<&[u8]> = chunks.collect();
     if rest.is_empty() {
-        frames.push(snapshot_more_frame(id, &[], true));
+        frames.push(snapshot_more_frame_enc(id, &[], true, enc));
         return frames;
     }
     let total = rest.len();
     for (index, chunk) in rest.into_iter().enumerate() {
-        frames.push(snapshot_more_frame(id, chunk, index + 1 == total));
+        frames.push(snapshot_more_frame_enc(id, chunk, index + 1 == total, enc));
     }
     frames
 }
@@ -53,6 +74,7 @@ pub(crate) fn spawn_forwarder(
     rx: OutputReceiver,
     out: OutTx,
     snapshot_wire: usize,
+    deflate: bool,
 ) -> JoinHandle<()> {
     tokio::spawn(async move {
         let mut rx = rx;
@@ -71,7 +93,7 @@ pub(crate) fn spawn_forwarder(
             let deadline = coal.next_deadline();
             tokio::select! {
                 outcome = rx.recv() => {
-                    if !pump(&session, &mut next, outcome, &out, &mut coal) {
+                    if !pump(&session, &mut next, outcome, &out, &mut coal, deflate) {
                         return;
                     }
                 }
@@ -110,6 +132,7 @@ pub(crate) fn pump(
     outcome: Result<(u64, Vec<u8>), broadcast::error::RecvError>,
     out: &OutTx,
     coal: &mut SessionCoal,
+    deflate: bool,
 ) -> bool {
     match outcome {
         Ok((seq, chunk)) => {
@@ -119,10 +142,12 @@ pub(crate) fn pump(
             *next = seq;
             match coal.push_out(out, seq, &chunk) {
                 PushOut::Buffered | PushOut::Dropped => true,
-                PushOut::NeedSnapshot => send_snapshot(session, next, out, coal),
+                PushOut::NeedSnapshot => send_snapshot(session, next, out, coal, deflate),
             }
         }
-        Err(broadcast::error::RecvError::Lagged(_)) => send_snapshot(session, next, out, coal),
+        Err(broadcast::error::RecvError::Lagged(_)) => {
+            send_snapshot(session, next, out, coal, deflate)
+        }
         Err(broadcast::error::RecvError::Closed) => false,
     }
 }
@@ -133,6 +158,7 @@ fn send_snapshot(
     next: &mut u64,
     out: &OutTx,
     coal: &mut SessionCoal,
+    deflate: bool,
 ) -> bool {
     let Some(snapshot) = session.fresh_snapshot() else {
         return false;
@@ -145,6 +171,7 @@ fn send_snapshot(
         snapshot.rows,
         snapshot.seq,
         &snapshot.data,
+        deflate,
     );
     send_frames(out, frames)
 }

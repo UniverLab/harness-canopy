@@ -50,12 +50,14 @@ pub use protocol_frames::{
     quick_prompt_frame, resize_frame, resized_frame, session_added_frame, session_removed_frame,
     session_renamed_frame, sessions_frame, shelf_added_frame, shelf_delete_frame, shelf_frame,
     shelf_get_frame, shelf_get_from_frame, shelf_list_frame, shelf_missing_frame,
-    shelf_removed_frame, size_released_frame, snapshot_frame, snapshot_more_frame, spawn_frame,
-    spawn_frame_full, spawned_frame, toast_dismiss_frame, toast_frame, toast_snooze_frame,
-    tunnel_closed_frame, tunnel_list_frame, SpawnFrameArgs,
+    shelf_removed_frame, size_released_frame, snapshot_frame, snapshot_frame_enc,
+    snapshot_more_frame_enc, spawn_frame, spawn_frame_full, spawned_frame, toast_dismiss_frame,
+    toast_frame, toast_snooze_frame, tunnel_closed_frame, tunnel_list_frame, SpawnFrameArgs,
 };
 #[cfg(test)]
-pub use protocol_frames::{resumable_list_frame, session_resume_frame, OWNER_FEATURES};
+pub use protocol_frames::{
+    attach_frame_accept, resumable_list_frame, session_resume_frame, OWNER_FEATURES,
+};
 pub use protocol_graph::GraphControlAction;
 pub use protocol_guests::{
     guest_permission_ok_frame, guest_sessions_ok_frame, guests_list_frame, GuestEntry,
@@ -150,6 +152,9 @@ pub enum ClientFrame {
     },
     Attach {
         id: String,
+        /// Encodings the client can read (`"deflate"`); empty for a client
+        /// that sends no `accept`, which gets the raw snapshot.
+        accept: Vec<String>,
     },
     Detach {
         id: String,
@@ -601,6 +606,7 @@ fn parse_session_frame(value: &Value, frame: &str) -> Result<ClientFrame, FrameE
         }),
         "attach" => Ok(ClientFrame::Attach {
             id: id_field(value, frame)?,
+            accept: accept_field(value),
         }),
         "detach" => Ok(ClientFrame::Detach {
             id: id_field(value, frame)?,
@@ -657,6 +663,20 @@ pub(super) fn req_field(value: &Value, frame: &str) -> Result<String, FrameError
 
 pub(super) fn id_field(value: &Value, frame: &str) -> Result<String, FrameError> {
     str_field(value, frame, "id")
+}
+
+/// The optional `accept` list: string items kept, anything else dropped; a
+/// missing or non-array field is an empty list.
+fn accept_field(value: &Value) -> Vec<String> {
+    value["accept"]
+        .as_array()
+        .map(|items| {
+            items
+                .iter()
+                .filter_map(|item| item.as_str().map(str::to_string))
+                .collect()
+        })
+        .unwrap_or_default()
 }
 
 fn str_field(value: &Value, frame: &str, field: &str) -> Result<String, FrameError> {

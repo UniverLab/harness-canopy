@@ -226,7 +226,9 @@ impl RemoteBridge {
         };
         match frame {
             ClientFrame::List { req } => self.handle_list(&req, out),
-            ClientFrame::Attach { id } => self.attach(&id, out),
+            ClientFrame::Attach { id, accept } => {
+                self.attach(&id, accept.iter().any(|e| e == "deflate"), out);
+            }
             ClientFrame::Detach { id } => self.detach(&id, out),
             ClientFrame::Input { id, data } => self.handle_input(&id, &data, out),
             ClientFrame::Prompt { req, id, text } => self.handle_prompt_text(req, &id, text, out),
@@ -665,7 +667,7 @@ impl RemoteBridge {
         send(out, sessions_frame(req, &items));
     }
 
-    fn attach(&mut self, id: &str, out: &OutTx) {
+    fn attach(&mut self, id: &str, deflate: bool, out: &OutTx) {
         if !self.scope.granted(&self.state.hub, None, id, out) {
             return;
         }
@@ -686,16 +688,17 @@ impl RemoteBridge {
             snapshot.rows,
             snapshot.seq,
             &snapshot.data,
+            deflate,
         );
         // The snapshot's wire bytes still owe a pass through the connection's
         // byte budget: the forwarder credits them so output produced while
         // the snapshot travels queues behind it instead of asking for a
         // second snapshot.
-        let snapshot_wire = frames.iter().map(String::len).sum();
+        let wire = frames.iter().map(String::len).sum();
         for frame in frames {
             send(out, frame);
         }
-        let task = forward::spawn_forwarder(session, snapshot.seq, rx, out.clone(), snapshot_wire);
+        let task = forward::spawn_forwarder(session, snapshot.seq, rx, out.clone(), wire, deflate);
         self.attached.insert(id.to_string(), task);
     }
 
@@ -750,6 +753,10 @@ mod tests;
 #[cfg(test)]
 #[path = "bridge_transcribe_tests.rs"]
 mod transcribe_tests;
+
+#[cfg(test)]
+#[path = "bridge_deflate_tests.rs"]
+mod deflate_tests;
 
 #[path = "bridge_read.rs"]
 mod read;

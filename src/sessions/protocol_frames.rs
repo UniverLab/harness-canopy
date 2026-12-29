@@ -51,13 +51,14 @@ pub const OWNER_FEATURES: &[&str] = &[
 ];
 
 /// `hello{proto,host_label,features,harnesses}`, sent on connect. `features`
-/// advertises the optional extensions this host speaks — `shelf` plus
-/// `shelf_upload` for every peer, followed by [`OWNER_FEATURES`] for the host
-/// owner's own devices — so a client can tell an older host from a newer one
-/// without probing. `harnesses` lists the installed harness names (see
-/// [`installed_harnesses`]) so the New dialog knows what to offer.
+/// advertises the optional extensions this host speaks — `shelf`,
+/// `shelf_upload` and `snapshot_deflate` for every peer, followed by
+/// [`OWNER_FEATURES`] for the host owner's own devices — so a client can tell
+/// an older host from a newer one without probing. `harnesses` lists the
+/// installed harness names (see [`installed_harnesses`]) so the New dialog
+/// knows what to offer.
 pub fn hello_frame(host_label: &str, harnesses: &[String], owner: bool) -> String {
-    let mut features: Vec<&str> = vec!["shelf", "shelf_upload"];
+    let mut features: Vec<&str> = vec!["shelf", "shelf_upload", "snapshot_deflate"];
     if owner {
         features.extend_from_slice(OWNER_FEATURES);
     }
@@ -75,10 +76,26 @@ pub fn sessions_frame(req: &str, items: &[SessionItem]) -> String {
 
 /// `snapshot{id,cols,rows,seq,data}`, sent on `attach` (and on lag resync).
 pub fn snapshot_frame(id: &str, cols: u16, rows: u16, seq: u64, data: &[u8]) -> String {
-    serde_json::json!({
+    snapshot_frame_enc(id, cols, rows, seq, data, None)
+}
+
+/// [`snapshot_frame`] with an optional `enc` field naming the encoding of
+/// `data` (`"deflate"`). `None` leaves the frame byte for byte as before.
+pub fn snapshot_frame_enc(
+    id: &str,
+    cols: u16,
+    rows: u16,
+    seq: u64,
+    data: &[u8],
+    enc: Option<&str>,
+) -> String {
+    let mut frame = serde_json::json!({
         "t": "snapshot", "id": id, "cols": cols, "rows": rows, "seq": seq, "data": encode_b64(data),
-    })
-    .to_string()
+    });
+    if let Some(enc) = enc {
+        frame["enc"] = Value::from(enc);
+    }
+    frame.to_string()
 }
 
 /// `out{id,seq,data}`: one output chunk after the snapshot's `seq`.
@@ -88,12 +105,16 @@ pub fn out_frame(id: &str, seq: u64, chunk: &[u8]) -> String {
 
 /// `snapshot_more{id,data,last}`: one continuation part of a snapshot whose
 /// first part travelled in the `snapshot` frame. Remote peers use it because
-/// a data-channel frame is size-bounded.
-pub fn snapshot_more_frame(id: &str, data: &[u8], last: bool) -> String {
-    serde_json::json!({
+/// a data-channel frame is size-bounded. `enc` (`"deflate"`) names the
+/// encoding of `data` as on [`snapshot_frame_enc`]; `None` adds no field.
+pub fn snapshot_more_frame_enc(id: &str, data: &[u8], last: bool, enc: Option<&str>) -> String {
+    let mut frame = serde_json::json!({
         "t": "snapshot_more", "id": id, "data": encode_b64(data), "last": last,
-    })
-    .to_string()
+    });
+    if let Some(enc) = enc {
+        frame["enc"] = Value::from(enc);
+    }
+    frame.to_string()
 }
 
 /// `exited{id,code}`.
@@ -204,6 +225,13 @@ pub fn list_frame(req: &str) -> String {
 /// `attach{id}`: subscribe to one session's snapshot plus `out` frames.
 pub fn attach_frame(id: &str) -> String {
     serde_json::json!({"t": "attach", "id": id}).to_string()
+}
+
+/// `attach{id,accept}`: a client that can read the listed encodings (for
+/// example `["deflate"]`) asks for them.
+#[cfg(test)]
+pub fn attach_frame_accept(id: &str, accept: &[&str]) -> String {
+    serde_json::json!({"t": "attach", "id": id, "accept": accept}).to_string()
 }
 
 /// `detach{id}`: drop one session subscription.

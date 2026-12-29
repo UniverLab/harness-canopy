@@ -69,7 +69,7 @@ fn a_small_output_is_one_frame_and_an_empty_one_still_gets_a_frame() {
 #[test]
 fn a_large_snapshot_keeps_its_geometry_in_the_first_frame_then_marks_the_last() {
     let payload = vec![b'x'; 100 * 1024];
-    let frames = split_snapshot_frames("s1", 120, 40, 9, &payload);
+    let frames = split_snapshot_frames("s1", 120, 40, 9, &payload, false);
     assert!(frames.len() > 1);
     let first = json(&frames[0]);
     assert_eq!(first["t"], "snapshot");
@@ -94,7 +94,7 @@ fn a_large_snapshot_keeps_its_geometry_in_the_first_frame_then_marks_the_last() 
 
 #[test]
 fn a_snapshot_that_fits_is_one_snapshot_frame_closed_by_an_empty_last_part() {
-    let frames = split_snapshot_frames("s1", 80, 24, 3, b"tiny");
+    let frames = split_snapshot_frames("s1", 80, 24, 3, b"tiny", false);
     assert_eq!(frames.len(), 2);
     assert_eq!(json(&frames[0])["t"], "snapshot");
     assert_eq!(data(&json(&frames[0])), b"tiny");
@@ -506,7 +506,8 @@ async fn a_lagged_forwarder_resumes_live_output_after_the_snapshot_seq() {
         &mut next,
         Err(tokio::sync::broadcast::error::RecvError::Lagged(1)),
         &tx,
-        &mut coal
+        &mut coal,
+        false
     ));
     let snapshot_seq = next;
     assert_eq!(snapshot_seq, 1, "the snapshot covers ingested output");
@@ -517,7 +518,8 @@ async fn a_lagged_forwarder_resumes_live_output_after_the_snapshot_seq() {
         &mut next,
         Ok((2, b"after\r\n".to_vec())),
         &tx,
-        &mut coal
+        &mut coal,
+        false
     ));
     tokio::time::sleep(Duration::from_millis(60)).await;
     assert!(flush_coal(&session.id, &tx, &mut coal));
@@ -751,7 +753,8 @@ async fn drain_drop_resyncs_client() {
         &mut next,
         Ok((1, b"one\r\n".to_vec())),
         &tx,
-        &mut coal
+        &mut coal,
+        false
     ));
     assert_eq!(next, 1, "the fallback snapshot resumes at the ingested seq");
 
@@ -763,7 +766,8 @@ async fn drain_drop_resyncs_client() {
         &mut next,
         Ok((2, b"two\r\n".to_vec())),
         &tx,
-        &mut coal
+        &mut coal,
+        false
     ));
     session.ingest_chunk(b"three\r\n");
     assert!(pump(
@@ -771,7 +775,8 @@ async fn drain_drop_resyncs_client() {
         &mut next,
         Ok((3, b"three\r\n".to_vec())),
         &tx,
-        &mut coal
+        &mut coal,
+        false
     ));
     assert_eq!(next, 3, "dropped chunks still advance the forwarder");
 
@@ -796,7 +801,8 @@ async fn drain_drop_resyncs_client() {
         &mut next,
         Ok((4, b"four\r\n".to_vec())),
         &tx,
-        &mut coal
+        &mut coal,
+        false
     ));
     session.ingest_chunk(b"five\r\n");
     assert!(pump(
@@ -804,7 +810,8 @@ async fn drain_drop_resyncs_client() {
         &mut next,
         Ok((5, b"five\r\n".to_vec())),
         &tx,
-        &mut coal
+        &mut coal,
+        false
     ));
     tokio::time::sleep(Duration::from_millis(60)).await;
     assert!(flush_coal(&session.id, &tx, &mut coal));
