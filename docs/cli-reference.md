@@ -570,7 +570,7 @@ WebSocket — the CLI never writes the shelf itself. `file_id` is the
 | `canopy remote devices [--json]` | List paired browsers (`id`, `label`, `paired_at`, `last_seen`) |
 | `canopy remote revoke <device_id> [--yes]` | Delete a paired browser and close its live connection at once, deleting its push subscription too. Asks `Type 'yes' to confirm` unless `--yes` is passed |
 | `canopy remote disconnect <device_id>` | Close a paired browser's live connection at once, keeping the pairing so it may reconnect |
-| `canopy remote invite <login> [--days N]` | Issue a single-use guest invite code for a GitHub login, printed once with its guest link and expiry (default 7 days; stored as a hash only) |
+| `canopy remote invite <login> [--days N]` | Issue a guest invite code for a GitHub login, printed once with its guest link and expiry (default 7 days; stored as a hash only). The first device to redeem it is bound to the invite and can reconnect with it until it expires or is revoked |
 | `canopy remote invites [--json]` | List guest invites (`login`, expiry, `live`/`used`/`expired`) |
 | `canopy remote uninvite <code-or-login>` | Revoke one invite by code, or every live invite by login |
 | `canopy remote forward <port> \| --list \| --close <port>` | Enter a host-local port (`127.0.0.1`) into the phone tunnel forward list (`<port>` must be 1024..=65535 and listen on `127.0.0.1` now, same allow rules as `tunnel_open` (at most four per host) via the daemon); `--list` shows the union of CLI and session forwards, `--close` drops one from both. Owner-only; the daemon holds CLI forwards in memory (never persisted) and idle ones close with `tunnel_closed` after 15 minutes |
@@ -660,8 +660,9 @@ over their own key.
 A guest has no paired device, so it cannot pair: the host hands it an
 invite code instead. The code has two parts joined by a dot: the door,
 `CNR-` plus 16 Crockford base32 characters (80-bit random), and a binding
-secret of 26 Crockford symbols (130-bit random). The code works once and
-lives 7 days unless `--days N` says otherwise (at least 1 day).
+secret of 26 Crockford symbols (130-bit random). The first device to
+redeem the code is bound to the invite, which lives 7 days unless
+`--days N` says otherwise (at least 1 day).
 `canopy remote invite <login>` needs a signed-in host, resolves the login
 to its GitHub uid, stores only the door's SHA256 hash plus the secret, and
 prints the code once with the guest link and its expiry:
@@ -670,7 +671,7 @@ prints the code once with the guest link and its expiry:
 Invite code for octocat: CNR-7K3Q-HM9P-2XAB-CDEF.ABCDABCDABCDABCDABCDABCDAB
 Guest link: https://remote.univerlab.org/g/1001/76805a63a6980c18#invite=CNR-7K3Q-HM9P-2XAB-CDEF.ABCDABCDABCDABCDABCDABCDAB
 Expires: 2026-11-11 15:04:05 UTC
-Send octocat the link: it works once, after octocat signs in with GitHub.
+Send octocat the link: the first device to redeem it keeps access until the invite expires or is revoked.
 ```
 
 The link is `<relay_url>/g/<owner_uid>/<host_id>#invite=<code>`: the
@@ -689,13 +690,16 @@ and invite again. A note follows when remote is off, or when the login
 holds no trust grant: the code alone does not admit the guest, the login
 must also hold one (add it from the TUI Remote tab with `t`),
 or its offer is refused. The host publishes
-only door hashes to the room, and the first accepted guest offer burns every
-live invite for that login and forgets its secret, so a shared code opens
-nothing afterwards —
-nor does it reopen the door for the same guest: once that guest's relay
-socket closes (a reload, a dropped connection), it needs a fresh invite.
-Guests invited before this binding existed have no key on file: their next
-offer is refused, and they need a fresh invite after upgrading.
+only door hashes to the room. The first accepted guest offer binds every
+live invite for that login to the redeeming device and forgets its secret, so
+a shared code cannot bind a second device. The bound invite stays live: the
+same device reconnects after a reload or a dropped connection without a fresh
+invite, until the invite expires or you revoke it, and then the next offer is
+refused.
+Guests from before guest keys existed have no key on file: their next
+offer is refused, and they need a fresh invite after upgrading. An invite
+already redeemed before bound invites existed stays spent, so that guest
+needs a fresh invite as well.
 `canopy remote invites [--json]` lists each invite's login, expiry and
 `live`/`used`/`expired` state (`no invites` when there are none), and
 `canopy remote uninvite <code-or-login>` revokes one code or every live
@@ -720,7 +724,9 @@ of that login with a valid binding proof (see below). Trusting a login
 from before key binding existed leaves it keyless, so its next offer is
 refused until it redeems a fresh invite. A guest that registered a key at
 invite redemption is verified by signature on every offer — ECDSA P-256
-over SHA-256, the same crypto as the device path — and the relay cannot
+over SHA-256, the same crypto as the device path — and only while one of
+that login's invites stays bound and live: expiry or revocation refuses
+the next offer even though the key stays on file. The relay cannot
 impersonate it: a missing, malformed or invalid signature refuses the
 offer as `bad_signature`, and an offer timestamp more than 120 seconds
 off refuses as `stale`. This signature check is skipped only for a
@@ -762,7 +768,7 @@ Worked example: secret `ABCDABCDABCDABCDABCDABCDAB`, host
 MACs to `+oZj1BxazuIcAEQ5iXFlw5dGbAmxpbkGYfzrIrNxTZo=`. The host test
 asserts this byte for byte, so the guest page can reproduce it exactly.
 A `pubkey` without a valid `bind` binds nothing: the offer is refused as
-`bad_signature` and burns no invite. A `pubkey` with a valid `bind` for a
+`bad_signature` and binds no invite. A `pubkey` with a valid `bind` for a
 fresh live invite replaces any stored key for that login, so the new
 browser binds and the previous browser's key stops verifying.
 

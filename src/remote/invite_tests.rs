@@ -66,21 +66,21 @@ fn invite_issue_redeem_roundtrip() {
     let body = trust::guest_allow_body(&[7], &published);
     assert_eq!(body["invites"][0]["code_hash"], json!(rows[0].code_hash));
     assert_eq!(body["invites"][0]["uid"], json!(7));
-    // The first redemption burns the code and forgets the secret:
-    // single-use, gone from the next publish, and a second burn finds
-    // nothing left.
-    assert_eq!(db.consume_invites_for_uid(7, NOW + 60).expect("consume"), 1);
-    assert!(live(&db, NOW + 60).is_empty());
+    // The first accepted redemption binds the code to its device and
+    // forgets the secret: the invite is bound, not spent, so it stays live
+    // and in the next publish, and the secret can bind no second key.
+    assert_eq!(db.bind_invites_for_uid(7, NOW + 60).expect("bind"), 1);
+    assert_eq!(live(&db, NOW + 60).len(), 1, "a bound invite stays live");
     assert_eq!(
-        trust::guest_allow_body(&[7], &live(&db, NOW + 60))["invites"],
-        json!([])
+        trust::guest_allow_body(&[7], &live(&db, NOW + 60))["invites"][0]["code_hash"],
+        json!(rows[0].code_hash)
     );
-    assert_eq!(db.consume_invites_for_uid(7, NOW + 60).expect("consume"), 0);
     let rows = db.list_invites().expect("list");
-    assert!(rows[0].used);
+    assert!(!rows[0].used, "a bound invite is not spent");
+    assert!(rows[0].bound, "the redemption binds the invite");
     assert!(
         rows[0].secret.is_none(),
-        "a burnt invite keeps no secret to bind with"
+        "a bound invite keeps no secret to bind with"
     );
 }
 
@@ -97,6 +97,9 @@ fn guest_offer_uses_injected_identity_not_body() {
     let key = HostKey::from_scalar_bytes(&[0x33; 32]).expect("guest key");
     db.set_guest_pubkey("mallory", &key.spki_b64())
         .expect("key");
+    // A keyed login opens the door only through a bound invite.
+    crate::remote::invite::issue(&db, "mallory", 42, NOW, 7).expect("issue");
+    db.bind_invites_for_uid(42, NOW).expect("bind");
     let guests = GuestConns::default();
     guests.note_device_identity(&guest_notice("mallory", 42, "9"), RELAY_FROM);
     // The body spoofs a more-privileged login plus a device row; the host
@@ -334,13 +337,14 @@ fn uninvite_revokes_by_code_or_login() {
         0,
         "nothing live is left to revoke"
     );
-    // Used and expired rows are not live, so a login revoke leaves them.
-    db.consume_invites_for_uid(42, NOW + 60).expect("consume");
+    // A bound invite is still live, so a login revoke removes it; an
+    // expired row is not live, so a login revoke leaves it.
+    db.bind_invites_for_uid(42, NOW + 60).expect("bind");
     issue(&db, "old", 9, NOW, -30).expect("already-expired issue");
     assert_eq!(
         db.revoke_invites_for_login("mallory", NOW + 60)
             .expect("revoke"),
-        0
+        1
     );
     assert_eq!(
         db.revoke_invites_for_login("old", NOW + 60)
@@ -466,6 +470,9 @@ fn guest_tracking_takes_only_the_relays_notices() {
     let key = HostKey::from_scalar_bytes(&[0x33; 32]).expect("guest key");
     db.set_guest_pubkey("mallory", &key.spki_b64())
         .expect("key");
+    // A keyed login opens the door only through a bound invite.
+    crate::remote::invite::issue(&db, "mallory", 42, NOW, 7).expect("issue");
+    db.bind_invites_for_uid(42, NOW).expect("bind");
     let guests = GuestConns::default();
     let message = crate::remote::signaling::guest_offer_message_text(
         "test-host",

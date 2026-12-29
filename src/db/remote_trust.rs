@@ -29,6 +29,7 @@ pub(super) const REMOTE_TRUST_SCHEMA: &str = "CREATE TABLE IF NOT EXISTS remote_
                 uid INTEGER NOT NULL,
                 expires_at INTEGER NOT NULL,
                 used INTEGER NOT NULL DEFAULT 0,
+                bound INTEGER NOT NULL DEFAULT 0,
                 bind_secret TEXT
             );";
 
@@ -70,10 +71,17 @@ pub struct RemoteInvite {
     pub uid: u64,
     /// Unix seconds when the invite stops opening the door.
     pub expires_at: i64,
-    /// Whether a guest offer already redeemed this invite (single-use).
+    /// Whether the invite is spent. Nothing sets this any more: a redeemed
+    /// invite is bound, not burnt, so it stays live until it expires or is
+    /// revoked.
     pub used: bool,
-    /// The 26-symbol binding secret, or `None` once the invite is burned
-    /// or expired — a burnt or expired invite can never bind a key.
+    /// Whether a guest's redeeming offer bound its key to this invite. A
+    /// bound invite keeps opening the door for that device until it expires
+    /// or is revoked.
+    pub bound: bool,
+    /// The 26-symbol binding secret, or `None` once the invite is bound,
+    /// expired or revoked — a bound or expired invite can never bind a
+    /// second key.
     pub secret: Option<String>,
 }
 
@@ -245,7 +253,7 @@ impl Database {
     pub fn list_invites(&self) -> Result<Vec<RemoteInvite>> {
         let conn = self.conn.lock_read().map_err(|e| anyhow::anyhow!("{e}"))?;
         let mut stmt = conn.prepare(
-            "SELECT code_hash, login, uid, expires_at, used, bind_secret FROM remote_invites
+            "SELECT code_hash, login, uid, expires_at, used, bind_secret, bound FROM remote_invites
              ORDER BY login ASC, code_hash ASC",
         )?;
         let rows = stmt.query_map([], |row| {
@@ -257,6 +265,7 @@ impl Database {
                 uid: u64::try_from(uid).unwrap_or(0),
                 expires_at: row.get(3)?,
                 used: used != 0,
+                bound: row.get::<_, i64>(6)? != 0,
                 secret: row.get(5)?,
             })
         })?;
@@ -269,7 +278,7 @@ impl Database {
     pub fn live_invites_for_login(&self, login: &str, now: i64) -> Result<Vec<RemoteInvite>> {
         let conn = self.conn.lock_read().map_err(|e| anyhow::anyhow!("{e}"))?;
         let mut stmt = conn.prepare(
-            "SELECT code_hash, login, uid, expires_at, used, bind_secret FROM remote_invites
+            "SELECT code_hash, login, uid, expires_at, used, bind_secret, bound FROM remote_invites
              WHERE login = ?1 AND used = 0 AND expires_at > ?2
              ORDER BY code_hash ASC",
         )?;
@@ -282,10 +291,25 @@ impl Database {
                 uid: u64::try_from(uid).unwrap_or(0),
                 expires_at: row.get(3)?,
                 used: used != 0,
+                bound: row.get::<_, i64>(6)? != 0,
                 secret: row.get(5)?,
             })
         })?;
         Ok(rows.collect::<rusqlite::Result<Vec<_>>>()?)
+    }
+
+    /// Whether `login` holds a live bound invite at `now`: a key bound to
+    /// an invite opens the door only while that invite is still live, so
+    /// expiry or revocation closes it even though the key stays registered.
+    pub fn has_bound_invite(&self, login: &str, now: i64) -> Result<bool> {
+        let conn = self.conn.lock_read().map_err(|e| anyhow::anyhow!("{e}"))?;
+        let found: i64 = conn.query_row(
+            "SELECT COUNT(*) FROM remote_invites
+             WHERE login = ?1 AND used = 0 AND bound = 1 AND expires_at > ?2",
+            params![normalize(login), now],
+            |row| row.get(0),
+        )?;
+        Ok(found > 0)
     }
 
     /// Forget the binding secrets of expired invites. The rows stay (the
@@ -323,18 +347,19 @@ impl Database {
         Ok(removed as u64)
     }
 
-    /// Burn every live invite for one uid: the first accepted guest offer
-    /// redeems the code, so sharing it afterwards opens nothing. Burning
-    /// also forgets the secrets, so a burnt invite can never bind a key.
-    /// Returns how many rows were burned.
-    pub fn consume_invites_for_uid(&self, uid: u64, now: i64) -> Result<u64> {
+    /// Bind every live invite for one uid to the redeeming device: the
+    /// accepted guest offer has built its answer, so the invite is bound,
+    /// not spent. Binding forgets the secret, so a bound invite can never
+    /// bind a second key, and it stays live (`used = 0`) until it expires
+    /// or is revoked. Returns how many rows were bound.
+    pub fn bind_invites_for_uid(&self, uid: u64, now: i64) -> Result<u64> {
         let uid = i64::try_from(uid).map_err(|_| anyhow::anyhow!("invite uid out of range"))?;
         let conn = self.conn.lock().map_err(|e| anyhow::anyhow!("{e}"))?;
-        let burned = conn.execute(
-            "UPDATE remote_invites SET used = 1, bind_secret = NULL WHERE uid = ?1 AND used = 0 AND expires_at > ?2",
+        let bound = conn.execute(
+            "UPDATE remote_invites SET bound = 1, bind_secret = NULL WHERE uid = ?1 AND used = 0 AND expires_at > ?2",
             params![uid, now],
         )?;
-        Ok(burned as u64)
+        Ok(bound as u64)
     }
 
     /// Create the trust tables on databases that predate them. Guarded
@@ -388,6 +413,22 @@ impl Database {
         if !has_secret {
             conn.execute("ALTER TABLE remote_invites ADD COLUMN bind_secret TEXT", [])
                 .map_err(|e| anyhow::anyhow!("Migration failed: {e}"))?;
+        }
+        // The bound flag postdates the invite table: existing rows are
+        // unbound (0), so their secrets still bind a key on redeem.
+        let has_bound: bool = conn
+            .query_row(
+                "SELECT COUNT(*) FROM pragma_table_info('remote_invites') WHERE name = 'bound'",
+                [],
+                |row| Ok(row.get::<_, i32>(0)? > 0),
+            )
+            .unwrap_or(false);
+        if !has_bound {
+            conn.execute(
+                "ALTER TABLE remote_invites ADD COLUMN bound INTEGER NOT NULL DEFAULT 0",
+                [],
+            )
+            .map_err(|e| anyhow::anyhow!("Migration failed: {e}"))?;
         }
         Ok(())
     }

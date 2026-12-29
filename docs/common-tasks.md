@@ -53,7 +53,8 @@ Reference: [Crews](cli-reference.md#crews)
 ## Share a session with a friend or teammate
 
 Invite them with their GitHub login: `canopy remote invite <login> [--days N]`.
-The command prints a one-time guest link.
+The command prints a guest link; the first device to redeem it keeps
+access until the invite expires or is revoked.
 
 Reference: [Inviting a guest](cli-reference.md#inviting-a-guest)
 

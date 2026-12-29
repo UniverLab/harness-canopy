@@ -114,8 +114,12 @@ impl RelayRuntime {
     /// key and the replay registry. A keyless login without such a proof
     /// is refused. The peer is keyed `guest-{uid}` and skips the
     /// `last_seen` touch, which belongs to the device registry. A refused
-    /// offer burns nothing; an accepted redeeming offer binds the guest's
-    /// key first and then burns the invite, in this same step.
+    /// offer changes nothing. An accepted redeeming offer registers the
+    /// guest's key, and once its answer is built binds the invite to that
+    /// device: the invite is bound, not spent, so it keeps opening the door
+    /// for the same device after a cut or a reload until it expires or the
+    /// owner revokes it. An offer whose answer fails leaves the invite
+    /// unbound.
     pub(crate) fn start_guest_offer(&self, body: &Value, now: i64, from: &str, signal: &SignalTx) {
         let host_id = self.host.host_id();
         let mut seen = self
@@ -140,10 +144,9 @@ impl RelayRuntime {
             }
         };
         drop(seen);
-        // The accepted offer binds first and redeems second: a refused
-        // offer above never reached this step, so refusals burn nothing.
+        // A refused offer above never reached this step, so refusals
+        // register nothing; the invite binds later, once the answer exists.
         self.register_guest_key(&host_id, &offer, body, now);
-        let _ = self.db.consume_invites_for_uid(offer.uid, now);
         let Some(sessions) = self.sessions.clone() else {
             let _ = signal.send((from.to_string(), signaling::connect_fail(Refusal::Busy)));
             return;
@@ -179,6 +182,8 @@ impl RelayRuntime {
         let signal = signal.clone();
         let from = from.to_string();
         let data_dir = self.data_dir.clone();
+        let db = self.db.clone();
+        let uid = offer.uid;
         tokio::spawn(async move {
             let servers =
                 peer::fetch_ice_servers_or_fallback(&relay_url, &bearer, &stun_fallback).await;
@@ -189,6 +194,9 @@ impl RelayRuntime {
                 let _ = signal.send((from, signaling::connect_fail(Refusal::BadSignature)));
                 return;
             };
+            // The invite binds only once its answer exists: a failed answer
+            // above leaves the invitation unbound and usable.
+            let _ = db.bind_invites_for_uid(uid, now);
             let answer = signaling::guest_answer_body(&host, &guest_key, &sdp);
             let _ = signal.send((from.clone(), answer));
             connection::spawn(PeerSession {

@@ -62,8 +62,9 @@ pub enum RemoteAction {
         /// Device id (first 16 hex chars of SHA-256 over the browser key).
         device_id: String,
     },
-    /// Issue a single-use guest invite code for a GitHub login (printed once,
-    /// stored as a hash only).
+    /// Issue a guest invite code for a GitHub login (printed once, stored as
+    /// a hash only); the first device to redeem it keeps access until the
+    /// invite expires or is revoked.
     Invite {
         /// GitHub login the invite is issued to.
         login: String,
@@ -480,7 +481,9 @@ async fn handle_invite(login: &str, days: i64) -> Result<()> {
     }
     println!("Expires: {}", format_unix(issued.expires_at));
     if link.is_ok() {
-        println!("Send {login} the link: it works once, after {login} signs in with GitHub.");
+        println!(
+            "Send {login} the link: the first device to redeem it keeps access until the invite expires or is revoked."
+        );
     }
     if !config.remote.enabled {
         println!("Note: remote is off; the guest cannot connect until `canopy remote on`.");

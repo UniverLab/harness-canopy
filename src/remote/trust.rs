@@ -123,8 +123,8 @@ pub fn guest_allow_body(uids: &[u64], invites: &[PublishedInvite]) -> Value {
 /// Fingerprint the trust allowlist for change detection: the trusted logins
 /// in store order, joined with `,`; `"error"` when the store is unreadable,
 /// so a failure still publishes (deny-all) exactly once. While any invite
-/// row exists, `|<hash>:<used>,…` (store order) follows, so issuing,
-/// redeeming or revoking an invite republishes the room's allowlist.
+/// row exists, `|<hash>:<bound>,…` (store order) follows, so issuing,
+/// binding or revoking an invite republishes the room's allowlist.
 pub fn allowlist_fingerprint(db: &Database) -> String {
     let trust = match db.list_trust() {
         Ok(profiles) => profiles
@@ -139,7 +139,7 @@ pub fn allowlist_fingerprint(db: &Database) -> String {
         Ok(rows) => format!(
             "{trust}|{}",
             rows.iter()
-                .map(|row| format!("{}:{}", row.code_hash, i64::from(row.used)))
+                .map(|row| format!("{}:{}", row.code_hash, i64::from(row.bound)))
                 .collect::<Vec<_>>()
                 .join(",")
         ),

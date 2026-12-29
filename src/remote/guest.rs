@@ -7,10 +7,12 @@
 //! invite's binding secret (which never reaches the relay) plus a signature
 //! proving possession of the claimed key. A guest that bound a key at
 //! invite redemption signs every offer, and the host verifies that
-//! signature — the relay cannot impersonate a keyed guest, and it cannot
-//! mint a key for a keyless login either. A login trusted before binding
-//! secrets existed has no key and needs a fresh invite: the refusal logs
-//! one WARN naming the login and pointing at `canopy remote invite`.
+//! signature while a bound invite for the login stays live — expiry or
+//! revocation closes the keyed path even though the key stays stored. The
+//! relay cannot impersonate a keyed guest, and it cannot mint a key for a
+//! keyless login either. A login trusted before binding secrets existed
+//! has no key and needs a fresh invite: the refusal logs one WARN naming
+//! the login and pointing at `canopy remote invite`.
 //! The relay announces each guest connection to the hosts as its own notice,
 //! `{"from":"relay","body":{"t":
 //! "device_identity","conn":<id>,"role":"guest","login":…,"uid":…}}`, and
@@ -182,9 +184,9 @@ impl GuestConns {
     /// refusal logs one WARN naming the login and pointing at
     /// `canopy remote invite`, never the secret, the MAC, the signature or
     /// the key. A login with a registered key and no valid binding proof
-    /// must also carry a `sig` and
-    /// `ts` that verify against the key over
-    /// [`signaling::guest_offer_message_text`]; the clock window is the same
+    /// must also carry a `sig` and `ts` that verify against the key over
+    /// [`signaling::guest_offer_message_text`] while a live bound invite
+    /// exists for the login; the clock window is the same
     /// [`signaling::MAX_CLOCK_SKEW_SECS`] as the device path, a repeat of a
     /// seen signature reads `bad_signature`, and a `ts` outside the window
     /// reads `stale`. Neither the signature nor the key is ever logged.
@@ -222,6 +224,7 @@ impl GuestConns {
             .ok()
             .flatten()
             .and_then(|profile| profile.guest_pubkey);
+        let has_key = key.is_some();
         // A fresh invite re-keys: a valid binding proof replaces the stored
         // key, so a guest's new browser binds without removing the trust.
         if super::guest_bind::redeeming_proof_ok(db, ctx.host_id, &login_norm, uid, body, ctx.now) {
@@ -239,12 +242,18 @@ impl GuestConns {
                     return Err(Refusal::BadSignature);
                 }
             }
-        } else if let Some(spki_b64) = key {
+        } else if let Some(spki_b64) = key.filter(|_| bound_live(db, &login_norm, ctx.now)) {
             check_keyed_signature(ctx, &login_norm, uid, sdp, body, &spki_b64)?;
         } else {
-            tracing::warn!(
-                "remote: guest offer refused for {login_norm}: no registered key; run `canopy remote invite` to issue a fresh invite"
-            );
+            if has_key {
+                tracing::warn!(
+                    "remote: guest offer refused for {login_norm}: no live bound invite; run `canopy remote invite` to issue a fresh invite"
+                );
+            } else {
+                tracing::warn!(
+                    "remote: guest offer refused for {login_norm}: no registered key; run `canopy remote invite` to issue a fresh invite"
+                );
+            }
             return Err(Refusal::BadSignature);
         }
         Ok(GuestOffer {
@@ -267,6 +276,14 @@ pub struct GuestVerify<'a> {
     pub now: i64,
     /// Registry of recently accepted guest signatures.
     pub seen: &'a mut SeenOffers,
+}
+
+/// Whether `login` still holds a live bound invite. A registered key opens
+/// the door only through such an invite: expiry or revocation closes it even
+/// though the key stays stored. An unreadable store reads as not bound
+/// (fail closed).
+fn bound_live(db: &Database, login: &str, now: i64) -> bool {
+    db.has_bound_invite(login, now).unwrap_or(false)
 }
 
 /// Verify one keyed guest offer's `sig`/`ts` against the stored key: the
