@@ -400,6 +400,39 @@ async fn an_operation_request_is_refused_on_the_experience_lane() {
     assert!(err.contains(ADVISOR_NO_OPS), "{err}");
 }
 
+#[tokio::test]
+async fn a_should_question_routes_to_the_experience_lane_and_is_answered() {
+    let (_dir, db) = test_db();
+    let (runner, _calls) = fake_runner(Ok("unused"), 0);
+    let out = answer_help(
+        &db,
+        &cfg_without_help(),
+        &runner,
+        &help(
+            "Should a graph's reviewer run on the same model as the implementer?",
+            None,
+        ),
+    )
+    .await
+    .unwrap();
+    assert_eq!(out["lane"], "experience", "{out}");
+}
+
+#[tokio::test]
+async fn an_english_order_on_the_experience_lane_is_refused_in_english() {
+    let (_dir, db) = test_db();
+    let (runner, _calls) = fake_runner(Ok("unused"), 0);
+    let err = answer_help(
+        &db,
+        &cfg_without_help(),
+        &runner,
+        &help("please merge the branch", Some("experience")),
+    )
+    .await
+    .unwrap_err();
+    assert!(err.contains("I only advise"), "{err}");
+}
+
 #[test]
 fn the_synthesis_prompt_is_built_from_the_excerpts_only() {
     let prompt = build_prompt("¿Qué es un nodo?", &[]);

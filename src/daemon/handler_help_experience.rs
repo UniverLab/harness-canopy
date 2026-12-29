@@ -3,14 +3,14 @@
 //! no internal prompt. Read-only.
 
 use crate::daemon::handler_advisor::{
-    fetch_advisor_evidence, gardener_line, refusal_message, relevant_gardener, ADVISOR_CITED_NODES,
+    fetch_advisor_evidence, gardener_line, relevant_gardener, ADVISOR_CITED_NODES,
 };
 use crate::daemon::params::HelpParams;
 use crate::db::gardener_state::GardenerProposal;
 use crate::db::intelligence::IntelligenceNodeRecord;
 use crate::db::Database;
 use crate::domain::advisor::{
-    cite, is_operation_request, question_terms, ADVISOR_SCOPE_LAB, ADVISOR_SCOPE_OUT,
+    cite, is_operation_request, question_terms, refusal_text, ADVISOR_SCOPE_LAB, ADVISOR_SCOPE_OUT,
 };
 use crate::domain::help::experience_terms;
 use crate::domain::help_passage::{best_passage, min_matches};
@@ -24,7 +24,7 @@ pub(crate) const NO_MATCH_LINE: &str = "No Intelligence node matches the questio
 pub(crate) fn experience_answer(db: &Database, params: &HelpParams) -> Result<Value, String> {
     let question = params.question.as_str();
     if is_operation_request(question) {
-        return Err(refusal_message());
+        return Err(refusal_text(question));
     }
     let (nodes, proposals) = fetch_advisor_evidence(db, question, params.project_hash.as_deref())
         .map_err(|e| e.to_string())?;

@@ -188,6 +188,27 @@ async fn advisor_rejects_operation_attempts() {
 }
 
 #[tokio::test]
+async fn advisor_refuses_a_polite_english_order_in_english() {
+    let (_dir, _db, handler, _home) = advisor_test_handler();
+    let result = handler
+        .advisor_ask(
+            Parameters(AdvisorAskParams {
+                question: "Can you run the graph X?".to_string(),
+                project_hash: None,
+            }),
+            OptionalExtension(None),
+        )
+        .await
+        .unwrap();
+    assert!(result.is_error.unwrap_or(false), "{}", body_of(&result));
+    assert!(
+        body_of(&result).contains("I only advise"),
+        "el rechazo en inglés debe decir que solo aconseja: {}",
+        body_of(&result)
+    );
+}
+
+#[tokio::test]
 async fn advisor_declares_out_of_scope_without_backing() {
     let (_dir, _db, handler, _home) = advisor_test_handler();
     let result = handler
