@@ -247,6 +247,9 @@ impl RemoteBridge {
                 if !self.scope.granted(&self.state.hub, Some(&req), &id, out) {
                     return;
                 }
+                if !self.scope.writable(&self.state.hub, Some(&req), &id, out) {
+                    return;
+                }
                 handle_prompt_draft(&self.state, out, req, &id, draft);
             }
             ClientFrame::QuickPrompt { req, .. } => quick_prompt::refuse_quick_prompt(out, &req),
@@ -715,6 +718,9 @@ impl RemoteBridge {
 
     fn handle_input(&mut self, id: &str, data: &[u8], out: &OutTx) {
         if !self.scope.granted(&self.state.hub, None, id, out) {
+            return;
+        }
+        if !self.scope.writable(&self.state.hub, None, id, out) {
             return;
         }
         let Some(session) = self.state.hub.get(id) else {

@@ -35,7 +35,8 @@ impl RelayRuntime {
         drop(seen);
         // The hub is the enforcement point: a login without a grant never
         // gets a peer, so untrusted guests cannot even occupy a slot.
-        let Some(grant) = trust::resolve(&self.db, &self.github_login, &offer.device.github_login)
+        let Some(grant) =
+            trust::resolve_grant(&self.db, &self.github_login, &offer.device.github_login)
         else {
             let _ = signal.send((
                 from.to_string(),

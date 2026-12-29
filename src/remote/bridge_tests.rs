@@ -557,7 +557,7 @@ async fn guest_resize_release_is_refused() {
     let session = spawn_cat(&state.hub, "/tmp");
     let frame = release_frame(&session.id);
 
-    let narrow = Grant::Sessions(std::collections::HashSet::from([session.name()]));
+    let narrow = Grant::Sessions(std::collections::HashMap::from([(session.name(), true)]));
     let (out_tx, mut out_rx) = outbound::channel();
     let mut guest = RemoteBridge::with_grant(Arc::clone(&state), narrow, true);
     guest.handle_text(&frame, &out_tx).await;
@@ -579,7 +579,7 @@ async fn guest_resize_release_is_refused() {
     guest.abort();
 
     let (out_tx, mut out_rx) = outbound::channel();
-    let mut full = RemoteBridge::with_grant(Arc::clone(&state), Grant::All, true);
+    let mut full = RemoteBridge::with_grant(Arc::clone(&state), Grant::All { write: true }, true);
     full.handle_text(&frame, &out_tx).await;
     assert_eq!(
         recv_frame(&mut out_rx, "refusal").await["code"],
@@ -600,7 +600,7 @@ async fn owner_release_and_abort_emit_size_released() {
     let mut events = state.hub.subscribe_events();
 
     let (out_tx, mut out_rx) = outbound::channel();
-    let mut owner = RemoteBridge::with_grant(Arc::clone(&state), Grant::All, true);
+    let mut owner = RemoteBridge::with_grant(Arc::clone(&state), Grant::All { write: true }, true);
     owner.set_owner(true);
     for session in [&first, &second] {
         let sized = serde_json::json!({
@@ -641,7 +641,7 @@ async fn owner_release_keeps_the_size_until_a_local_keystroke() {
     let mut events = state.hub.subscribe_events();
 
     let (out_tx, _out_rx) = outbound::channel();
-    let mut owner = RemoteBridge::with_grant(Arc::clone(&state), Grant::All, true);
+    let mut owner = RemoteBridge::with_grant(Arc::clone(&state), Grant::All { write: true }, true);
     owner.set_owner(true);
     let sized = serde_json::json!({
         "t": "resize", "id": session.id, "cols": 200, "rows": 50,
@@ -917,7 +917,7 @@ async fn resume_from_part_answers_busy_when_transfers_are_full() {
         .insert(&path, None, None, "host")
         .expect("shelf insert");
 
-    let mut bridge = RemoteBridge::with_grant(Arc::clone(&state), Grant::All, true);
+    let mut bridge = RemoteBridge::with_grant(Arc::clone(&state), Grant::All { write: true }, true);
     bridge.set_owner(true);
     let _first = bridge
         .transfers
@@ -957,7 +957,7 @@ async fn terminal_output_flushes_during_a_large_download() {
         .insert(&path, None, None, "host")
         .expect("shelf insert");
 
-    let mut bridge = RemoteBridge::with_grant(Arc::clone(&state), Grant::All, true);
+    let mut bridge = RemoteBridge::with_grant(Arc::clone(&state), Grant::All { write: true }, true);
     bridge.set_owner(true);
     let (out, mut rx) = outbound::channel();
     // The link is already slow when the transfer starts: the shelf task parks
@@ -1041,7 +1041,7 @@ async fn slow_consumer_terminal_jumps_ahead_of_download() {
         .insert(&path, None, None, "host")
         .expect("shelf insert");
 
-    let mut bridge = RemoteBridge::with_grant(Arc::clone(&state), Grant::All, true);
+    let mut bridge = RemoteBridge::with_grant(Arc::clone(&state), Grant::All { write: true }, true);
     bridge.set_owner(true);
     let (out, mut rx) = outbound::channel();
     bridge.handle_shelf_get("g1".to_string(), item.file_id.clone(), None, &out);
@@ -1284,7 +1284,10 @@ async fn guest_outside_its_grant_cannot_send_a_named_quick_prompt() {
     let (state, _dir) = test_state();
     let session = spawn_cat(&state.hub, "/tmp");
     let (_snapshot, mut output) = session.attach().expect("attach");
-    let grant = Grant::Sessions(std::collections::HashSet::from(["elsewhere".to_string()]));
+    let grant = Grant::Sessions(std::collections::HashMap::from([(
+        "elsewhere".to_string(),
+        true,
+    )]));
     let mut guest = RemoteBridge::with_grant(Arc::clone(&state), grant, true);
     let (out, mut rx) = outbound::channel();
 

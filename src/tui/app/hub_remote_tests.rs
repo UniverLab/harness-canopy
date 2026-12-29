@@ -178,6 +178,8 @@ fn revoke_arms_only_on_device_rows_and_cancel_stands_down() {
 
 fn trusted(login: &str) -> TrustedView {
     TrustedView {
+        write_all: false,
+        session_permissions: Vec::new(),
         login: login.to_string(),
         all_sessions: false,
         sessions: vec!["alpha".to_string()],
@@ -251,6 +253,43 @@ fn trust_form_types_toggles_and_submits_through_the_write() {
     assert_eq!(body["all_sessions"], false);
     assert_eq!(body["upload"], false);
     assert_eq!(body["confirm"], true);
+    assert!(
+        body.get("write").is_none() && body.get("write_sessions").is_none(),
+        "no write flag means the stored permissions stay: {body}"
+    );
+
+    // A write flag travels with the trust_add: the toggle and one session.
+    let fake = spawn_fake_admin(200, r#"{"login":"writer"}"#);
+    set_test_port(fake.port.parse().expect("port"));
+    let mut app = test_app();
+    app.hub_remote_key(KeyCode::Char('t'));
+    for c in "writer".chars() {
+        app.hub_remote_key(KeyCode::Char(c));
+    }
+    app.hub_remote_key(KeyCode::Tab);
+    for c in "alpha, beta".chars() {
+        app.hub_remote_key(KeyCode::Char(c));
+    }
+    app.hub_remote_key(KeyCode::Tab); // All.
+    app.hub_remote_key(KeyCode::Tab); // Upload.
+    app.hub_remote_key(KeyCode::Tab); // Write.
+    app.hub_remote_key(KeyCode::Char('w'));
+    assert!(app.hub.remote.trust.write);
+    app.hub_remote_key(KeyCode::Tab); // Write sessions.
+    for c in "beta".chars() {
+        app.hub_remote_key(KeyCode::Char(c));
+    }
+    app.hub_remote_key(KeyCode::Enter);
+    finish_write(&mut app);
+    let body = admin_body(&fake);
+    assert_eq!(body["login"], "writer");
+    assert_eq!(body["write"], true);
+    assert_eq!(body["write_sessions"], serde_json::json!(["beta"]));
+
+    // The builder omits both keys without a WriteSpec.
+    assert!(trust_add_body("guest", false, &[], false, None)
+        .get("write")
+        .is_none());
 
     // An empty login refuses to submit and keeps the form open.
     app.hub_remote_key(KeyCode::Char('t'));

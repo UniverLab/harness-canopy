@@ -22,7 +22,7 @@ use crate::remote::hostkey::HostKey;
 use crate::remote::relay::{queue_revocation, queue_trust_revocation, ConnectionRegistry};
 use crate::remote::signaling::{verify_offer, Refusal};
 use crate::remote::trust::Grant;
-use std::collections::HashSet;
+use std::collections::HashMap;
 
 /// One scratch dir holding both the config/identity files and the database.
 pub(in crate::remote) fn scratch() -> (tempfile::TempDir, Database) {
@@ -374,6 +374,10 @@ fn trust_scoped(db: &Database, login: &str, sessions: &[&str]) {
         false,
         &sessions.iter().map(ToString::to_string).collect::<Vec<_>>(),
         false,
+        Some(&crate::remote::panel::WriteSpec {
+            all: true,
+            sessions: Vec::new(),
+        }),
     )
     .expect("trust row");
 }
@@ -382,8 +386,8 @@ fn sessions_grant(names: &[&str]) -> Grant {
     Grant::Sessions(
         names
             .iter()
-            .map(ToString::to_string)
-            .collect::<HashSet<_>>(),
+            .map(|name| (name.to_string(), true))
+            .collect::<HashMap<_, _>>(),
     )
 }
 
@@ -391,7 +395,7 @@ fn sessions_grant(names: &[&str]) -> Grant {
 /// subsets, and never `All`.
 #[test]
 fn grant_covers_truth_table() {
-    let all = Grant::All;
+    let all = Grant::All { write: true };
     let pair = sessions_grant(&["a", "b"]);
     assert!(all.covers(&all));
     assert!(all.covers(&pair));
@@ -463,12 +467,18 @@ async fn narrowing_trust_add_closes_the_guest_widening_keeps_it() {
     let (dir, db) = scratch();
     test_config(&dir, true);
     test_identity(&dir);
-    crate::remote::panel::trust_add(&db, "narrow", true, &[], false).expect("full grant");
-    crate::remote::panel::trust_add(&db, "wide", false, &["a".to_string()], false)
+    crate::remote::panel::trust_add(&db, "narrow", true, &[], false, None).expect("full grant");
+    crate::remote::panel::trust_add(&db, "wide", false, &["a".to_string()], false, None)
         .expect("scoped grant");
     let peers = DevicePeers::default();
     let connections = ConnectionRegistry::default();
-    let narrowed = live_guest(&peers, "guest-301", "narrow", Grant::All, false);
+    let narrowed = live_guest(
+        &peers,
+        "guest-301",
+        "narrow",
+        Grant::All { write: true },
+        false,
+    );
     let widened = live_guest(&peers, "guest-302", "wide", sessions_grant(&["a"]), false);
     let reaper = tokio::spawn(run(
         dir.path().to_path_buf(),
@@ -476,9 +486,9 @@ async fn narrowing_trust_add_closes_the_guest_widening_keeps_it() {
         peers.clone(),
         connections,
     ));
-    crate::remote::panel::trust_add(&db, "narrow", false, &["a".to_string()], false)
+    crate::remote::panel::trust_add(&db, "narrow", false, &["a".to_string()], false, None)
         .expect("narrowed");
-    crate::remote::panel::trust_add(&db, "wide", true, &[], false).expect("widened");
+    crate::remote::panel::trust_add(&db, "wide", true, &[], false, None).expect("widened");
     wait_cancelled(&narrowed, Duration::from_secs(2), "a narrowed grant").await;
     tokio::time::sleep(Duration::from_secs(2)).await;
     reaper.abort();
@@ -491,12 +501,12 @@ async fn narrowing_trust_add_closes_the_guest_widening_keeps_it() {
 #[test]
 fn upload_withdrawn_closes_the_guest_peer() {
     let (_dir, db) = scratch();
-    crate::remote::panel::trust_add(&db, "camper", false, &["a".to_string()], true)
+    crate::remote::panel::trust_add(&db, "camper", false, &["a".to_string()], true, None)
         .expect("upload granted");
     let peers = DevicePeers::default();
     let connections = ConnectionRegistry::default();
     let guest = live_guest(&peers, "guest-401", "camper", sessions_grant(&["a"]), true);
-    crate::remote::panel::trust_add(&db, "camper", false, &["a".to_string()], false)
+    crate::remote::panel::trust_add(&db, "camper", false, &["a".to_string()], false, None)
         .expect("upload withdrawn");
     assert_eq!(drain_queues(&db, &peers, &connections), 1);
     assert!(guest.is_cancelled());
@@ -575,7 +585,7 @@ async fn mcp_trust_remove_reply_carries_closed_count() {
     let scratch = tempfile::tempdir().expect("scratch");
     let db = Arc::new(Database::new(&scratch.path().join("test.db")).expect("database"));
     let handler = TaskTriggerHandler::with_deps(test_deps(&db, scratch.path()));
-    crate::remote::panel::trust_add(&db, "mcpbob", false, &["a".to_string()], false)
+    crate::remote::panel::trust_add(&db, "mcpbob", false, &["a".to_string()], false, None)
         .expect("trust row");
     let peers = crate::remote::live::shared().peers().clone();
     let token = Arc::new(CancellationToken::new());
@@ -605,7 +615,7 @@ async fn mcp_trust_remove_reply_carries_closed_count() {
     peers.close("guest-mcp-1");
     assert!(peers.take_revoked("guest-mcp-1"));
 
-    crate::remote::panel::trust_add(&db, "mcpbob", false, &["a".to_string()], false)
+    crate::remote::panel::trust_add(&db, "mcpbob", false, &["a".to_string()], false, None)
         .expect("trust row again");
     let reply = handler
         .remote_trust_remove_impl("mcpbob")

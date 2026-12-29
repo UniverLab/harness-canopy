@@ -573,6 +573,7 @@ WebSocket — the CLI never writes the shelf itself. `file_id` is the
 | `canopy remote invite <login> [--days N]` | Issue a guest invite code for a GitHub login, printed once with its guest link and expiry (default 7 days; stored as a hash only). The first device to redeem it is bound to the invite and can reconnect with it until it expires or is revoked |
 | `canopy remote invites [--json]` | List guest invites (`login`, expiry, `live`/`used`/`expired`) |
 | `canopy remote uninvite <code-or-login>` | Revoke one invite by code, or every live invite by login |
+| `canopy remote trust-add <login> [--all] [--session <name>]... [--upload] [--write] [--write-session <name>]... [--yes]` | Trust a guest with every session (`--all`) or the named `--session` ones; `--upload` allows uploads into them. Without a write flag the guest is view-only (an existing guest keeps its stored permissions); `--write` grants write on every granted session and each `--write-session` on one. Asks `Type 'yes' to confirm` unless `--yes` is passed |
 | `canopy remote forward <port> \| --list \| --close <port>` | Enter a host-local port (`127.0.0.1`) into the phone tunnel forward list (`<port>` must be 1024..=65535 and listen on `127.0.0.1` now, same allow rules as `tunnel_open` (at most four per host) via the daemon); `--list` shows the union of CLI and session forwards, `--close` drops one from both. Owner-only; the daemon holds CLI forwards in memory (never persisted) and idle ones close with `tunnel_closed` after 15 minutes |
 | `canopy remote mcp token create --label <name> --scopes read[,orchestrate][,workspace] [--ttl <duration>] [--allow-workspace-risk]` | Create a scoped Remote MCP bearer token (256-bit secret, printed once). `workspace` lets a cloud agent run shell commands, read and edit files in one registered project, unsandboxed under your account; it requires `--allow-workspace-risk`, which prints a risk banner, and is never granted by default. Tokens with only `read` or `orchestrate` get `scope_denied` on the `workspace` tool. `--ttl` takes `30m`, `2h`, `24h` or `30d` (default `30d`; minimum `5m`, maximum `90d`); a token of 24 hours or less prints a short-lived hint. `--ttl-days N` is a hidden alias for `--ttl Nd`. Refuses while signed out (``not signed in: run `canopy remote login` first, then create the token again``) and when 100 tokens are already active. Only the SHA-256 hash, the `token_id`, the scopes and the expiry are stored. `orchestrate` lets the caller make your local agents work: treat it like access to the machine |
 | `canopy remote mcp token list` | List Remote MCP tokens with their `token_id`, `origin` (`cli` or `oauth`), label or client, scopes, `expires_at` and status (`active`, `expired` or `revoked`); never shows a secret |
@@ -1009,6 +1010,16 @@ the pairing) closes a live connection within a second. A revoked device hears `e
 channel closes, so its app can say the device was removed; answers larger
 than the peer's negotiated frame cap are refused with
 `error{code:"frame_too_large"}` instead of being sent halfway.
+
+Each granted session carries its own write permission. A guest with write
+may type into the session, send prompts and quick prompts, and upload files
+into it. A view-only guest still lists, attaches, reads output and downloads,
+but its input, prompts, prompt drafts and uploads into that session are
+refused with `error{code:"forbidden"}` and the message
+`this session is view-only for you`. A new grant is view-only; a grant that
+predates the permission keeps writing, so no existing guest changes. The
+owner's own devices always write. A change to a connected guest's permission
+takes effect at its next connection.
 
 Uploads travel the other way, and only for a trusted guest with the
 `upload` grant: `shelf_put_begin{req,id?,name,size,mime?,sha256}` answers

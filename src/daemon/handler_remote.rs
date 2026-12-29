@@ -138,14 +138,29 @@ impl TaskTriggerHandler {
         }
     }
 
+    pub(crate) fn remote_trust_set_permission_impl(
+        &self,
+        login: &str,
+        session: Option<&str>,
+        write: bool,
+    ) -> Result<CallToolResult, McpError> {
+        match panel::trust_set_permission(&self.db, login, session, write) {
+            Ok(profile) => to_json(&profile),
+            Err(error) => Ok(error_result(&format!(
+                "remote trust_set_permission: {error:#}"
+            ))),
+        }
+    }
+
     pub(crate) fn remote_trust_add_impl(
         &self,
         login: &str,
         all_sessions: bool,
         sessions: &[String],
         upload: bool,
+        writes: Option<&panel::WriteSpec>,
     ) -> Result<CallToolResult, McpError> {
-        match panel::trust_add(&self.db, login, all_sessions, sessions, upload) {
+        match panel::trust_add(&self.db, login, all_sessions, sessions, upload, writes) {
             Ok(profile) => to_json(&profile),
             Err(error) => Ok(error_result(&format!("remote trust_add: {error:#}"))),
         }

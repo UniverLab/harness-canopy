@@ -59,6 +59,15 @@ impl RemoteBridge {
                 );
                 return;
             }
+            if !self.scope.can_write(&self.state.hub, session_id) {
+                send_error(
+                    out,
+                    Some(&req),
+                    ERR_FORBIDDEN,
+                    "this session is view-only for you",
+                );
+                return;
+            }
         }
         let Ok(permit) = self.uploads.clone().try_acquire_owned() else {
             send_error(out, Some(&req), ERR_BUSY, "too many uploads in flight");

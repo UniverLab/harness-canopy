@@ -217,7 +217,7 @@ impl GuestConns {
             .and_then(Value::as_str)
             .ok_or(Refusal::BadSignature)?;
         let login_norm = trust::normalize_login(&tracked.login);
-        let grant = trust::resolve(db, owner_login, login).ok_or(Refusal::Forbidden)?;
+        let grant = trust::resolve_grant(db, owner_login, login).ok_or(Refusal::Forbidden)?;
         let upload = trust::resolve_upload(db, owner_login, login);
         let key = db
             .get_trust(&login_norm)

@@ -154,7 +154,7 @@ fn close_stale_guests(
         .guest_snapshot()
         .into_iter()
         .filter(
-            |(_, meta)| match trust::resolve(db, &identity.login, &meta.login) {
+            |(_, meta)| match trust::resolve_grant(db, &identity.login, &meta.login) {
                 None => true,
                 Some(resolved) => {
                     !resolved.covers(&meta.grant)

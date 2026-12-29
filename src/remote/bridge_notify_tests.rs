@@ -30,7 +30,8 @@ fn fixture() -> Fixture {
 
 fn bridge_for(fx: &Fixture, owner: bool) -> (RemoteBridge, OutTx, ConnRx) {
     let (out, rx) = crate::sessions::outbound::channel();
-    let mut bridge = RemoteBridge::with_grant(Arc::clone(&fx.state), Grant::All, true);
+    let mut bridge =
+        RemoteBridge::with_grant(Arc::clone(&fx.state), Grant::All { write: true }, true);
     bridge.set_owner(owner);
     (bridge, out, rx)
 }

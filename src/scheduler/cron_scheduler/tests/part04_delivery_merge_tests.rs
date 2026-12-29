@@ -74,11 +74,17 @@ fn due_ids(db: &Database) -> Vec<String> {
 }
 
 fn wait_for_output(session: &crate::sessions::HubSession, needle: &str) -> String {
-    let deadline = Instant::now() + Duration::from_secs(10);
+    let deadline = Instant::now() + Duration::from_secs(30);
     loop {
         let contents = session.test_contents().unwrap_or_default();
         if contents.contains(needle) {
             return contents;
+        }
+        // The live view can tear mid-line or scroll past under parallel
+        // load; the scrollback-backed text is the stable oracle.
+        let all = session.test_all_text().unwrap_or_default();
+        if all.contains(needle) {
+            return all;
         }
         assert!(
             Instant::now() < deadline,
@@ -307,7 +313,7 @@ fn twenty_five_parts_arrive_as_twenty_then_five() {
     // `cat`) with `cat`'s clean output, so one snapshot can tear mid-line
     // (see the 2026-11-24 gate failure). Poll the full text until the
     // second chunk's first separator has landed before asserting.
-    let deadline = Instant::now() + Duration::from_secs(10);
+    let deadline = Instant::now() + Duration::from_secs(30);
     let all = loop {
         let all = session.test_all_text().unwrap_or_default();
         if all.contains("--- delivery 21 of 25 ---") && all.contains("--- delivery 25 of 25 ---") {

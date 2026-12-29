@@ -173,23 +173,39 @@ fn disconnect_device(port: &str, device_id: &str) -> Result<String, String> {
     }
 }
 
+fn trust_add_body(
+    login: &str,
+    all_sessions: bool,
+    sessions: &[String],
+    upload: bool,
+    writes: Option<crate::remote::panel::WriteSpec>,
+) -> serde_json::Value {
+    let mut body = serde_json::json!({
+        "action": "trust_add",
+        "login": login,
+        "all_sessions": all_sessions,
+        "sessions": sessions,
+        "upload": upload,
+        "confirm": true,
+    });
+    if let Some(writes) = writes {
+        body["write"] = serde_json::Value::from(writes.all);
+        body["write_sessions"] = serde_json::Value::from(writes.sessions);
+    }
+    body
+}
+
 fn trust_add_profile(
     port: &str,
     login: &str,
     all_sessions: bool,
     sessions: &[String],
     upload: bool,
+    writes: Option<crate::remote::panel::WriteSpec>,
 ) -> Result<String, String> {
     let body = crate::remote::admin_client::admin_remote_post(
         port,
-        &serde_json::json!({
-            "action": "trust_add",
-            "login": login,
-            "all_sessions": all_sessions,
-            "sessions": sessions,
-            "upload": upload,
-            "confirm": true,
-        }),
+        &trust_add_body(login, all_sessions, sessions, upload, writes),
     )?;
     body.get("login")
         .and_then(serde_json::Value::as_str)
@@ -446,6 +462,12 @@ impl App {
             KeyCode::Char(' ') if self.hub.remote.trust.focus == TrustField::Upload => {
                 self.hub.remote.trust.toggle_upload();
             }
+            KeyCode::Char('w') if self.hub.remote.trust.focus == TrustField::Write => {
+                self.hub.remote.trust.toggle_write();
+            }
+            KeyCode::Char(' ') if self.hub.remote.trust.focus == TrustField::Write => {
+                self.hub.remote.trust.toggle_write();
+            }
             KeyCode::Char(c) => self.hub.remote.trust.push_char(c),
             _ => {}
         }
@@ -582,9 +604,23 @@ impl App {
         let all = self.hub.remote.trust.all;
         let sessions = self.hub.remote.trust.sessions_list();
         let upload = self.hub.remote.trust.upload;
+        let write = self.hub.remote.trust.write;
+        let write_sessions = self.hub.remote.trust.write_sessions_list();
+        // No write flag means the stored permissions stay (a new guest is
+        // view-only): a `WriteSpec` goes out only when one is set.
+        let writes = if write || !write_sessions.is_empty() {
+            Some(crate::remote::panel::WriteSpec {
+                all: write,
+                sessions: write_sessions,
+            })
+        } else {
+            None
+        };
         self.hub.remote.trust.close();
         self.spawn_remote_write(move |port| {
-            RemoteWriteResult::TrustAdd(trust_add_profile(&port, &login, all, &sessions, upload))
+            RemoteWriteResult::TrustAdd(trust_add_profile(
+                &port, &login, all, &sessions, upload, writes,
+            ))
         });
     }
 

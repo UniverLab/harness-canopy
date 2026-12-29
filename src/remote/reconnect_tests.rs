@@ -206,7 +206,7 @@ async fn spawn_zombie(harness: &Harness, device_id: &str, from: &str, grace: Dur
             control: control_rx,
             signal: signal_tx,
             from: from.to_string(),
-            grant: Grant::All,
+            grant: Grant::All { write: true },
             can_upload: true,
             owner: false,
             data_dir: std::path::PathBuf::from("/nonexistent-test-canopy-dir"),

@@ -23,9 +23,20 @@ impl RemoteBridge {
         else {
             return;
         };
-        if self.scope.granted(&self.state.hub, Some(req), id, out) {
-            handle_schedule_frame(&self.state, out, frame);
+        if !self.scope.granted(&self.state.hub, Some(req), id, out) {
+            return;
         }
+        // A scheduled prompt is a future write into the session, and a
+        // cancel changes which writes happen: both need write. Listing only
+        // reads.
+        let mutates = matches!(
+            frame,
+            ClientFrame::PromptSchedule { .. } | ClientFrame::ScheduledCancel { .. }
+        );
+        if mutates && !self.scope.writable(&self.state.hub, Some(req), id, out) {
+            return;
+        }
+        handle_schedule_frame(&self.state, out, frame);
     }
 
     pub(super) fn handle_shelf_list(&self, req: String, id: Option<String>, out: &OutTx) {

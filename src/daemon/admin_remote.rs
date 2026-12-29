@@ -22,10 +22,11 @@ use crate::daemon::handler_remote::{
     remote_tunnel_forward_impl, remote_tunnel_list_impl,
 };
 use crate::daemon::params::{
-    RemoteRevokeParams, RemoteSetEnabledParams, RemoteTrustAddParams, RemoteTunnelCloseParams,
-    RemoteTunnelForwardParams,
+    RemoteRevokeParams, RemoteSetEnabledParams, RemoteTrustAddParams,
+    RemoteTrustSetPermissionParams, RemoteTunnelCloseParams, RemoteTunnelForwardParams,
 };
 use crate::daemon::TaskTriggerHandler;
+use crate::remote::panel::WriteSpec;
 
 /// The `POST /admin/remote` method router, ungated: the caller wraps it
 /// with `mcp_auth::authed_mcp_route` (the bearer-token gate, 401 shape
@@ -60,6 +61,9 @@ struct AdminRemoteCall {
     all_sessions: Option<bool>,
     sessions: Vec<String>,
     upload: bool,
+    writes: Option<WriteSpec>,
+    session: Option<String>,
+    write: bool,
     port: Option<u16>,
 }
 
@@ -107,6 +111,7 @@ fn parse_call(body: &[u8]) -> Result<(AdminRemoteCall, bool), String> {
             | "set_enabled"
             | "revoke"
             | "trust_add"
+            | "trust_set_permission"
             | "tunnel_forward"
             | "tunnel_list"
             | "tunnel_close"
@@ -121,6 +126,9 @@ fn parse_call(body: &[u8]) -> Result<(AdminRemoteCall, bool), String> {
         all_sessions: None,
         sessions: Vec::new(),
         upload: false,
+        writes: None,
+        session: None,
+        write: false,
         port: None,
     };
     match action {
@@ -138,6 +146,13 @@ fn parse_call(body: &[u8]) -> Result<(AdminRemoteCall, bool), String> {
             call.all_sessions = Some(params.all_sessions);
             call.sessions = params.sessions.unwrap_or_default();
             call.upload = params.upload.unwrap_or(false);
+            call.writes = write_spec(params.write, params.write_sessions);
+        }
+        "trust_set_permission" => {
+            let params: RemoteTrustSetPermissionParams = typed_param(&value, action)?;
+            call.login = Some(params.login);
+            call.session = params.session;
+            call.write = params.write;
         }
         "tunnel_forward" => {
             let params: RemoteTunnelForwardParams = typed_param(&value, action)?;
@@ -154,6 +169,18 @@ fn parse_call(body: &[u8]) -> Result<(AdminRemoteCall, bool), String> {
         .and_then(Value::as_bool)
         .unwrap_or(false);
     Ok((call, confirm))
+}
+
+/// The write permissions a `trust_add` names: `None` when neither field is
+/// sent (the stored permissions stay), else the spec the panel applies.
+fn write_spec(write: Option<bool>, sessions: Option<Vec<String>>) -> Option<WriteSpec> {
+    if write.is_none() && sessions.is_none() {
+        return None;
+    }
+    Some(WriteSpec {
+        all: write.unwrap_or(false),
+        sessions: sessions.unwrap_or_default(),
+    })
 }
 
 /// Deserialize the action's params through its typed struct (`action` and
@@ -178,6 +205,14 @@ fn dispatch(deps: &HandlerDeps, call: &AdminRemoteCall) -> Result<CallToolResult
             let handler = TaskTriggerHandler::with_deps(deps.clone());
             handler.remote_revoke_impl(call.device_id.as_deref().unwrap_or_default().trim())
         }
+        "trust_set_permission" => {
+            let handler = TaskTriggerHandler::with_deps(deps.clone());
+            handler.remote_trust_set_permission_impl(
+                call.login.as_deref().unwrap_or_default().trim(),
+                call.session.as_deref(),
+                call.write,
+            )
+        }
         "trust_add" => {
             let handler = TaskTriggerHandler::with_deps(deps.clone());
             handler.remote_trust_add_impl(
@@ -185,6 +220,7 @@ fn dispatch(deps: &HandlerDeps, call: &AdminRemoteCall) -> Result<CallToolResult
                 call.all_sessions.unwrap_or(false),
                 &call.sessions,
                 call.upload,
+                call.writes.as_ref(),
             )
         }
         _ => unreachable!("parse_call only admits the admin actions"),

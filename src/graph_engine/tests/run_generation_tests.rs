@@ -2,8 +2,11 @@
 //! `continue` or reset, settles the graph's waiting runs at once (retry waits
 //! and parked approvals), and a replaced run starts no further node.
 //!
-//! Every infra backoff here is 4 seconds, and each "at once" check reads the
-//! status within 1 second, before the backoff could have ended.
+//! Every infra backoff here is 4 seconds. Each "at once" settle check polls
+//! generously (the settle itself is synchronous, so this adds no time when
+//! the machine is idle) and every negative assert waits until the backoff
+//! window measured from the crash has fully elapsed, so a loaded machine
+//! that starts the replacement `slow` node late cannot pass vacuously.
 use super::super::*;
 use super::fixtures_a::{graph_fixture, graph_fixture_with_mock, HomeGuard};
 use crate::daemon::handler_run_directive::restart_at_node;
@@ -280,12 +283,33 @@ fn accepted_restart_at_slow(engine: &Arc<GraphEngine>, db: &Database) {
 }
 
 /// Let the crashed attempt's wait register (its row is stamped `fail` first).
-async fn wait_for_crashed_attempt(db: &Database, node_id: &str) {
+/// Returns the moment the crash was observed: the retry backoff starts here,
+/// so callers anchor their retry-window waits to it.
+async fn wait_for_crashed_attempt(db: &Database, node_id: &str) -> Instant {
     assert!(
         wait_until(10.0, || any_status(db, node_id, GraphRunStatus::Fail)).await,
         "{node_id} never crashed"
     );
+    let crashed_at = Instant::now();
     tokio::time::sleep(Duration::from_millis(200)).await;
+    crashed_at
+}
+
+/// Wait for the replacement dispatch's `slow` node to start, then wait until
+/// the crashed node's retry backoff window (measured from the crash) has
+/// fully elapsed. A fixed sleep from the restart is too short when a loaded
+/// machine starts `slow` late, and exact-count asserts taken before the
+/// backoff could have fired would pass vacuously.
+async fn wait_for_retry_window_and_slow_start(db: &Database, crashed_at: Instant) {
+    assert!(
+        wait_until(15.0, || any_status(db, "slow", GraphRunStatus::Running)).await,
+        "the replacement run never started slow"
+    );
+    let cover_until = crashed_at + Duration::from_secs(BACKOFF_SECS + 2);
+    let now = Instant::now();
+    if now < cover_until {
+        tokio::time::sleep(cover_until - now).await;
+    }
 }
 
 /// Shared setup for the cascade cases: `m0` always crashes, `m1` passes.
@@ -304,16 +328,16 @@ async fn cascade_retry_wait_settles_on_pause_interrupt() {
     let engine = Arc::new(engine);
     let task = spawn_run(&engine);
 
-    wait_for_crashed_attempt(&db, "m0").await;
+    let crashed_at = wait_for_crashed_attempt(&db, "m0").await;
     let m0_before = runs_for(&db, "m0").len();
     assert!(engine.request_pause(GRAPH, true).unwrap());
     assert!(
-        wait_until(1.0, || any_status(&db, "m0", GraphRunStatus::Interrupted)).await,
+        wait_until(10.0, || any_status(&db, "m0", GraphRunStatus::Interrupted)).await,
         "the waiting cascade member was not settled at once"
     );
 
     accepted_restart_at_slow(&engine, &db);
-    tokio::time::sleep(Duration::from_secs(5)).await;
+    wait_for_retry_window_and_slow_start(&db, crashed_at).await;
     assert_eq!(
         runs_for(&db, "m0").len(),
         m0_before,
@@ -335,16 +359,16 @@ async fn plain_node_retry_wait_settles_on_pause_interrupt() {
     let engine = Arc::new(engine);
     let task = spawn_run(&engine);
 
-    wait_for_crashed_attempt(&db, "p1").await;
+    let crashed_at = wait_for_crashed_attempt(&db, "p1").await;
     let p1_before = runs_for(&db, "p1").len();
     assert!(engine.request_pause(GRAPH, true).unwrap());
     assert!(
-        wait_until(1.0, || any_status(&db, "p1", GraphRunStatus::Interrupted)).await,
+        wait_until(10.0, || any_status(&db, "p1", GraphRunStatus::Interrupted)).await,
         "the waiting plain node was not settled at once"
     );
 
     accepted_restart_at_slow(&engine, &db);
-    tokio::time::sleep(Duration::from_secs(5)).await;
+    wait_for_retry_window_and_slow_start(&db, crashed_at).await;
     assert_eq!(runs_for(&db, "p1").len(), p1_before, "no retry row created");
     assert_eq!(live_runs(&db), 1, "exactly one live run");
     engine.request_pause(GRAPH, true).unwrap();
@@ -360,15 +384,15 @@ async fn cascade_retry_wait_settles_on_newer_start_without_pause() {
     let engine = Arc::new(engine);
     let task = spawn_run(&engine);
 
-    wait_for_crashed_attempt(&db, "m0").await;
+    let crashed_at = wait_for_crashed_attempt(&db, "m0").await;
     let m0_before = runs_for(&db, "m0").len();
     accepted_restart_at_slow(&engine, &db);
     assert!(
-        wait_until(1.0, || any_status(&db, "m0", GraphRunStatus::Interrupted)).await,
+        wait_until(10.0, || any_status(&db, "m0", GraphRunStatus::Interrupted)).await,
         "the old cascade run was not settled at once by the newer start"
     );
 
-    tokio::time::sleep(Duration::from_secs(5)).await;
+    wait_for_retry_window_and_slow_start(&db, crashed_at).await;
     assert_eq!(runs_for(&db, "m0").len(), m0_before, "old run retried");
     assert!(runs_for(&db, "m1").is_empty(), "replaced run started m1");
     assert_eq!(

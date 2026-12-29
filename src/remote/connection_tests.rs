@@ -318,7 +318,7 @@ async fn connect_loopback_device(
         signal: signal_tx,
         from: from_owned,
         max_frame,
-        grant: crate::remote::trust::Grant::All,
+        grant: crate::remote::trust::Grant::All { write: true },
         can_upload: true,
         // These loopback peers drive the owner-only frames (spawn, kill,
         // catalog), so they are the owner's own paired device.

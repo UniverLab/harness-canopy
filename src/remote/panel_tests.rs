@@ -256,7 +256,7 @@ fn trust_remove_queues_the_normalized_login() {
 
     let dir = tempfile::tempdir().expect("tempdir");
     let db = test_db(&dir);
-    trust_add(&db, "Bob", false, &["a".to_string()], false).expect("trust");
+    trust_add(&db, "Bob", false, &["a".to_string()], false, None).expect("trust");
 
     assert!(
         !trust_remove(&db, "nobody").expect("unknown"),
@@ -291,28 +291,29 @@ fn trust_add_queues_only_narrowing_rewrites() {
     };
     let clear = || db.set_state(REMOTE_TRUST_REVOKE_KEY, "").expect("clear");
 
-    trust_add(&db, "fresh", false, &["a".to_string()], false).expect("fresh");
+    trust_add(&db, "fresh", false, &["a".to_string()], false, None).expect("fresh");
     assert_eq!(queued(), "", "a fresh grant kicks nothing");
 
-    trust_add(&db, "full", true, &[], false).expect("full");
-    trust_add(&db, "full", false, &["a".to_string()], false).expect("narrowed");
+    trust_add(&db, "full", true, &[], false, None).expect("full");
+    trust_add(&db, "full", false, &["a".to_string()], false, None).expect("narrowed");
     assert_eq!(queued(), "full", "all to scoped kicks the live peer");
     clear();
 
-    trust_add(&db, "full", true, &[], false).expect("widened back");
+    trust_add(&db, "full", true, &[], false, None).expect("widened back");
     assert_eq!(queued(), "", "scoped to all kicks nothing");
-    trust_add(&db, "other", false, &["a".to_string()], true).expect("upload");
-    trust_add(&db, "other", false, &["a".to_string()], false).expect("withdrawn");
+    trust_add(&db, "other", false, &["a".to_string()], true, None).expect("upload");
+    trust_add(&db, "other", false, &["a".to_string()], false, None).expect("withdrawn");
     assert_eq!(queued(), "other", "withdrawing upload kicks the live peer");
     clear();
 
-    trust_add(&db, "shrink", false, &["a".to_string()], false).expect("scoped");
+    trust_add(&db, "shrink", false, &["a".to_string()], false, None).expect("scoped");
     trust_add(
         &db,
         "shrink",
         false,
         &["a".to_string(), "b".to_string()],
         false,
+        None,
     )
     .expect("grown");
     assert_eq!(queued(), "", "adding a session kicks nothing");

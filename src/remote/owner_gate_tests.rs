@@ -8,7 +8,7 @@
 //! so a session outside the grant still answers `not_found`. Each test breaks
 //! when the owner check is skipped.
 
-use std::collections::HashSet;
+use std::collections::HashMap;
 use std::path::Path;
 use std::sync::Arc;
 use std::time::Duration;
@@ -87,7 +87,7 @@ fn fixture() -> Fixture {
 }
 
 fn narrow() -> Grant {
-    Grant::Sessions(HashSet::from(["alpha".to_string()]))
+    Grant::Sessions(HashMap::from([("alpha".to_string(), true)]))
 }
 
 async fn ask(bridge: &mut RemoteBridge, out: &OutTx, rx: &mut ConnRx, frame: &Value) -> Value {
@@ -212,7 +212,7 @@ async fn assert_guest_refusals(grant: Grant) {
 
 #[tokio::test]
 async fn full_grant_guest_is_refused_every_owner_only_frame() {
-    assert_guest_refusals(Grant::All).await;
+    assert_guest_refusals(Grant::All { write: true }).await;
 }
 
 #[tokio::test]
@@ -248,7 +248,8 @@ async fn narrow_grant_kill_outside_the_grant_stays_not_found() {
 async fn owner_bridge_still_spawns_and_kills() {
     let fx = fixture();
     let (out, mut rx) = crate::sessions::outbound::channel();
-    let mut bridge = RemoteBridge::with_grant(Arc::clone(&fx.state), Grant::All, true);
+    let mut bridge =
+        RemoteBridge::with_grant(Arc::clone(&fx.state), Grant::All { write: true }, true);
     bridge.set_owner(true);
 
     let workdir = tempfile::tempdir().expect("workdir");
@@ -288,7 +289,8 @@ async fn owner_bridge_still_spawns_and_kills() {
 /// the subscription row matters.
 fn push_owner_bridge(fx: &Fixture) -> (RemoteBridge, crate::sessions::ws::OutTx, ConnRx) {
     let (out, rx) = crate::sessions::outbound::channel();
-    let mut bridge = RemoteBridge::with_grant(Arc::clone(&fx.state), Grant::All, true);
+    let mut bridge =
+        RemoteBridge::with_grant(Arc::clone(&fx.state), Grant::All { write: true }, true);
     bridge.set_owner(true);
     bridge.set_push_context("device-push-1", fx._dir.path());
     (bridge, out, rx)
@@ -413,7 +415,8 @@ async fn owner_push_prefs_are_per_device() {
     );
 
     let (phone_out, mut phone_rx) = crate::sessions::outbound::channel();
-    let mut phone = RemoteBridge::with_grant(Arc::clone(&fx.state), Grant::All, true);
+    let mut phone =
+        RemoteBridge::with_grant(Arc::clone(&fx.state), Grant::All { write: true }, true);
     phone.set_owner(true);
     phone.set_push_context("device-phone-2", fx._dir.path());
     let phone_read = ask(

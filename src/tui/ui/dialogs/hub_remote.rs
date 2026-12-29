@@ -350,11 +350,38 @@ fn trusted_line(
     if profile.upload {
         push(" · upload".to_string(), dim);
     }
+    push(write_suffix(profile), dim);
     let line = Line::from(spans);
     if selected {
         line.style(Style::default().bg(theme.selected_bg))
     } else {
         line
+    }
+}
+
+/// The write part of a trusted row: `view-only`, `write`, or the writable
+/// names when only some granted sessions write.
+fn write_suffix(profile: &crate::remote::panel::TrustedView) -> String {
+    if profile.all_sessions {
+        return if profile.write_all {
+            " · write".to_string()
+        } else {
+            " · view-only".to_string()
+        };
+    }
+    let mut writable: Vec<&str> = profile
+        .session_permissions
+        .iter()
+        .filter(|(_, write)| *write)
+        .map(|(name, _)| name.as_str())
+        .collect();
+    writable.sort_unstable();
+    if writable.is_empty() {
+        " · view-only".to_string()
+    } else if writable.len() == profile.sessions.len() && !profile.sessions.is_empty() {
+        " · write".to_string()
+    } else {
+        format!(" · write: {}", writable.join(", "))
     }
 }
 
@@ -613,6 +640,12 @@ pub(super) fn draw_trust_overlay(frame: &mut Frame, app: &App, theme: &Theme) {
     };
     let toggle = if form.all { "[x]" } else { "[ ]" };
     let upload_toggle = if form.upload { "[x]" } else { "[ ]" };
+    let write_toggle = if form.write { "[x]" } else { "[ ]" };
+    let write_sessions = if form.write_sessions.is_empty() {
+        "(comma, separated, names)".to_string()
+    } else {
+        form.write_sessions.clone()
+    };
     let rows = [
         (TrustField::Login, "User", login),
         (TrustField::Sessions, "Sessions", sessions),
@@ -626,6 +659,12 @@ pub(super) fn draw_trust_overlay(frame: &mut Frame, app: &App, theme: &Theme) {
             "Upload",
             format!("{upload_toggle} (u toggles)"),
         ),
+        (
+            TrustField::Write,
+            "Write",
+            format!("{write_toggle} (w toggles)"),
+        ),
+        (TrustField::WriteSessions, "Write sessions", write_sessions),
     ];
     let content_width = rows
         .iter()
@@ -635,8 +674,8 @@ pub(super) fn draw_trust_overlay(frame: &mut Frame, app: &App, theme: &Theme) {
         .max("Tab move · Enter save · Esc cancel".len());
     let frame_area = frame.area();
     let width = ((content_width + 4) as u16).min(frame_area.width.saturating_sub(2));
-    let height = 7u16.min(frame_area.height);
-    if width < 10 || height < 7 {
+    let height = 9u16.min(frame_area.height);
+    if width < 10 || height < 9 {
         return;
     }
     let area = centered_box(width, height, frame_area);
@@ -650,6 +689,8 @@ pub(super) fn draw_trust_overlay(frame: &mut Frame, app: &App, theme: &Theme) {
     frame.render_widget(block, area);
 
     let layout = Layout::vertical([
+        Constraint::Length(1),
+        Constraint::Length(1),
         Constraint::Length(1),
         Constraint::Length(1),
         Constraint::Length(1),
@@ -682,7 +723,7 @@ pub(super) fn draw_trust_overlay(frame: &mut Frame, app: &App, theme: &Theme) {
             "Tab move · Enter save · Esc cancel",
             Style::default().fg(theme.dim_text),
         ))),
-        layout[4],
+        layout[6],
     );
 }
 
@@ -1154,12 +1195,16 @@ mod tests {
         let mut app = remote_app();
         app.hub.remote.view.trusted = vec![
             TrustedView {
+                write_all: false,
+                session_permissions: vec![("alpha".to_string(), false), ("beta".to_string(), true)],
                 login: "guest".to_string(),
                 all_sessions: false,
                 sessions: vec!["alpha".to_string(), "beta".to_string()],
                 upload: true,
             },
             TrustedView {
+                write_all: false,
+                session_permissions: Vec::new(),
                 login: "auditor".to_string(),
                 all_sessions: true,
                 sessions: Vec::new(),
@@ -1173,8 +1218,10 @@ mod tests {
         assert!(text.contains("auditor"), "{text}");
         assert!(text.contains("all sessions"), "{text}");
         assert!(text.contains("upload"), "{text}");
+        assert!(text.contains("write: beta"), "{text}");
+        assert!(text.contains("view-only"), "{text}");
 
-        // The form overlay floats over the tab with its four stops.
+        // The form overlay floats over the tab with its six stops.
         app.hub.remote.trust.open_new();
         app.hub.remote.trust.login = "guest".to_string();
         let text = draw(&mut app, 120, 40);
@@ -1183,6 +1230,8 @@ mod tests {
         assert!(text.contains("Sessions:"), "{text}");
         assert!(text.contains("All sessions:"), "{text}");
         assert!(text.contains("Upload:"), "{text}");
+        assert!(text.contains("Write:"), "{text}");
+        assert!(text.contains("Write sessions:"), "{text}");
         assert!(text.contains("Enter save"), "{text}");
 
         // The remove confirmation pins above the message line.

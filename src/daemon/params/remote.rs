@@ -33,6 +33,20 @@ pub struct RemoteNotifyParams {
     pub kind: String,
 }
 
+/// `remote` `trust_set_permission` action parameters: one session's write
+/// permission, or the all-sessions permission when `session` is absent.
+#[derive(Debug, Deserialize, schemars::JsonSchema)]
+pub struct RemoteTrustSetPermissionParams {
+    /// GitHub login of a trusted profile (case-insensitive).
+    pub login: String,
+    /// Granted session name to change; absent changes the all-sessions
+    /// permission.
+    #[serde(default)]
+    pub session: Option<String>,
+    /// Whether the permission writes (`true`) or is view-only (`false`).
+    pub write: bool,
+}
+
 /// `remote` `trust_add` action parameters.
 #[derive(Debug, Deserialize, schemars::JsonSchema)]
 pub struct RemoteTrustAddParams {
@@ -47,6 +61,14 @@ pub struct RemoteTrustAddParams {
     /// Defaults to deny.
     #[serde(default)]
     pub upload: Option<bool>,
+    /// Write into every granted session (`true`) or view-only (`false`).
+    /// Absent with `write_sessions` absent too: the stored permissions stay
+    /// (a new grant is view-only).
+    #[serde(default)]
+    pub write: Option<bool>,
+    /// Granted session names that may be written, beside `write`.
+    #[serde(default)]
+    pub write_sessions: Option<Vec<String>>,
 }
 
 /// `remote` `trust_remove` action parameters.

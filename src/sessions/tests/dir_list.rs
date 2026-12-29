@@ -2,7 +2,7 @@
 //! picker — contents, ordering, symlinks, the 500 cap, `~` and relative
 //! path rules, error codes, and the owner-only gate on the device bridge.
 
-use std::collections::HashSet;
+use std::collections::HashMap;
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -249,7 +249,7 @@ async fn dir_list_is_forbidden_to_a_non_owner_remote_peer() {
     let (out, mut rx) = crate::sessions::outbound::channel();
     let mut bridge = RemoteBridge::with_grant(
         state,
-        Grant::Sessions(HashSet::from(["alpha".to_string()])),
+        Grant::Sessions(HashMap::from([("alpha".to_string(), true)])),
         false,
     );
 
@@ -280,7 +280,7 @@ async fn dir_list_answers_the_owner_on_the_remote_bridge() {
     let dir = tempfile::tempdir().expect("tempdir");
     std::fs::create_dir(dir.path().join("sub")).unwrap();
     let (out, mut rx) = crate::sessions::outbound::channel();
-    let mut bridge = RemoteBridge::with_grant(state, Grant::All, false);
+    let mut bridge = RemoteBridge::with_grant(state, Grant::All { write: true }, false);
     bridge.set_owner(true);
 
     bridge

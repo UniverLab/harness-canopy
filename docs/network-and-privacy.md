@@ -96,6 +96,7 @@ The contract:
 - Any other exit code, or empty text, is an error. The message shows the exit code and the last line the command wrote to standard error.
 - A recording is limited to 2 MiB, and the command may run for 60 seconds. Only one transcription runs per device at a time. A cancel, or a device that disconnects, stops the command and its child processes.
 - Only the owner's devices can transcribe. Guests are refused.
+- A guest types into a session only with that session's write permission. A view-only guest can still see and download from it. New grants are view-only; grants that existed before the permission keep writing.
 - Canopy never writes the audio or the text to its logs.
 
 **The audio goes wherever that command sends it.** If the command calls a paid service, the recording is sent to that service. If it runs a local model, it stays on this host.

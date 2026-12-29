@@ -14,6 +14,9 @@ impl RemoteBridge {
         if !self.scope.granted(&self.state.hub, Some(&req), id, out) {
             return;
         }
+        if !self.scope.writable(&self.state.hub, Some(&req), id, out) {
+            return;
+        }
         let Some(session) = self.state.hub.get(id) else {
             send(
                 out,

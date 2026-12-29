@@ -1145,7 +1145,7 @@ fn trust_add_keeps_key_and_remove_drops_it() {
     let key = guest_key();
     db.set_guest_pubkey("mallory", &key.spki_b64())
         .expect("key");
-    crate::remote::panel::trust_add(&db, "mallory", true, &[], false).expect("trust_add");
+    crate::remote::panel::trust_add(&db, "mallory", true, &[], false, None).expect("trust_add");
     assert_eq!(
         db.get_trust("mallory")
             .expect("get")
