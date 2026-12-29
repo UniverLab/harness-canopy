@@ -14,8 +14,8 @@ use crate::db::gardener_state::GardenerProposal;
 use crate::db::intelligence::IntelligenceNodeRecord;
 use crate::db::Database;
 use crate::domain::advisor::{
-    cite, is_operation_request, proposal_applies, question_terms, render_out_of_scope,
-    ADVISOR_NO_OPS, ADVISOR_SCOPE_LAB, ADVISOR_SCOPE_OUT, ADVISOR_SYSTEM,
+    cite, is_operation_request, proposal_applies, question_terms, refusal_text,
+    render_out_of_scope, ADVISOR_SCOPE_LAB, ADVISOR_SCOPE_OUT, ADVISOR_SYSTEM,
 };
 use axum::http::request::Parts;
 use rmcp::model::{CallToolResult, ContentBlock};
@@ -82,7 +82,7 @@ pub(crate) fn advise(
     project_hash: Option<&str>,
 ) -> Result<serde_json::Value, AdviseError> {
     if is_operation_request(question) {
-        return Err(AdviseError::Refused(refusal_message()));
+        return Err(AdviseError::Refused(refusal_text(question)));
     }
     let (nodes, proposals) = fetch_advisor_evidence(db, question, project_hash)
         .map_err(|e| AdviseError::Internal(e.to_string()))?;
@@ -100,15 +100,6 @@ pub(crate) fn advise(
         }));
     }
     Ok(compose_advice(question, &nodes, &gardener))
-}
-
-/// The refusal for an operation request, shared with the `help` experience
-/// lane so both answer it identically.
-pub(crate) fn refusal_message() -> String {
-    format!(
-        "{ADVISOR_NO_OPS}: el consejero no escribe specs, no corre grafos y no \
-toca repos. Reformula la pregunta como juicio (qué conviene, cómo manejar, qué decisión tomar)."
-    )
 }
 
 /// Inteligencia que respalda la pregunta: nodos que la búsqueda encuentra

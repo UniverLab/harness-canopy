@@ -6,6 +6,8 @@
 //! consejo con citas. La lectura de Intelligence y de las propuestas del
 //! jardinero vive en `daemon::handler_advisor`, que solo llama a lecturas.
 
+use crate::domain::help::is_spanish;
+
 /// System prompt del consejero: sabe mucho (incluido lo que podó el
 /// jardinero), no toca nada.
 pub const ADVISOR_SYSTEM: &str = "Eres el consejero del lab, invocado por otros agentes por un canal \
@@ -23,7 +25,8 @@ pub const ADVISOR_NO_OPS: &str = "solo aconsejo, no opero";
 
 /// Palabras que marcan búsqueda de juicio (no una orden de operar): ante
 /// ellas la pregunta es consejo aunque nombre specs, grafos o repos.
-const ADVICE_MARKERS: &[&str] = &[
+/// Palabra completa, nunca subcadena (`comodo` no es `como`).
+pub const ADVICE_MARKERS: &[&str] = &[
     "cómo",
     "como",
     "how",
@@ -120,6 +123,48 @@ const OP_OBJECTS: &[&str] = &[
     "file",
 ];
 
+/// Palabras de juicio: ante ellas la pregunta es consejo. Las lee también
+/// el enrutado de `help` (carril de experiencia).
+pub const JUDGMENT_WORDS: &[&str] = &[
+    "conviene",
+    "convendria",
+    "recomienda",
+    "recomiendas",
+    "recomendar",
+    "aconseja",
+    "aconsejas",
+    "mejor",
+    "mejores",
+    "ventaja",
+    "ventajas",
+    "contras",
+    "experiencia",
+    "should",
+    "recommend",
+    "advise",
+    "tradeoff",
+    "tradeoffs",
+];
+
+/// Openers de pregunta en inglés: cuentan solo como primera palabra de una oración.
+const ADVISOR_OPENERS: &[&str] = &[
+    "should", "what", "which", "why", "when", "where", "who", "is", "are", "does", "do", "can",
+    "could", "would",
+];
+
+/// Prefijos de orden: seguidos de un verbo de operación son una orden.
+const ORDER_PREFIXES: &[&[&str]] = &[
+    &["can", "you"],
+    &["could", "you"],
+    &["would", "you"],
+    &["puedes"],
+    &["podrías"],
+];
+
+/// Palabras de función españolas: deciden el idioma del rechazo cuando la
+/// pregunta no trae palabras del vocabulario español.
+const SPANISH_FUNCTION_WORDS: &[&str] = &["un", "una", "el", "la", "los", "las", "para", "del"];
+
 pub fn words_lowered(text: &str) -> Vec<String> {
     text.to_lowercase()
         .split(|c: char| !c.is_alphanumeric())
@@ -131,13 +176,82 @@ pub fn words_lowered(text: &str) -> Vec<String> {
 /// `true` cuando la pregunta pide operar (escribir specs, correr grafos,
 /// tocar repos) en vez de pedir consejo.
 pub fn is_operation_request(question: &str) -> bool {
-    let lowered = question.to_lowercase();
-    if ADVICE_MARKERS.iter().any(|m| lowered.contains(m)) {
+    let words = words_lowered(question);
+    if has_order_prefix(&words) {
+        return true;
+    }
+    if has_judgment_marker(&words) || has_opener(question) {
         return false;
     }
+    has_operation_verb(&words)
+        && OP_OBJECTS
+            .iter()
+            .any(|o| question.to_lowercase().contains(o))
+}
+
+/// `true` when `phrase` (one or more words) appears as whole consecutive words.
+fn has_phrase(words: &[String], phrase: &str) -> bool {
+    let parts: Vec<&str> = phrase.split_whitespace().collect();
+    !parts.is_empty()
+        && words
+            .windows(parts.len())
+            .any(|w| w.iter().map(String::as_str).eq(parts.iter().copied()))
+}
+
+/// An order prefix (`can you`, `puedes`, ...) followed by an operation verb.
+fn has_order_prefix(words: &[String]) -> bool {
+    ORDER_PREFIXES.iter().any(|prefix| {
+        words.windows(prefix.len() + 1).any(|w| {
+            w[..prefix.len()]
+                .iter()
+                .map(String::as_str)
+                .eq(prefix.iter().copied())
+                && OP_VERBS.contains(&w[prefix.len()].as_str())
+        })
+    })
+}
+
+fn has_judgment_marker(words: &[String]) -> bool {
+    ADVICE_MARKERS
+        .iter()
+        .chain(JUDGMENT_WORDS)
+        .any(|m| has_phrase(words, m))
+}
+
+/// An English question opener as the first word of any sentence.
+fn has_opener(question: &str) -> bool {
+    question
+        .split(['.', '?', '!', '¿', '¡', '\n'])
+        .any(|sentence| {
+            words_lowered(sentence)
+                .first()
+                .is_some_and(|w| ADVISOR_OPENERS.contains(&w.as_str()))
+        })
+}
+
+fn has_operation_verb(words: &[String]) -> bool {
+    words.iter().any(|w| OP_VERBS.contains(&w.as_str()))
+}
+
+/// The refusal for an operation request: Spanish for a question in Spanish,
+/// English otherwise. `help` and `advisor_ask` share it.
+pub fn refusal_text(question: &str) -> String {
     let words = words_lowered(question);
-    let has_verb = OP_VERBS.iter().any(|v| words.iter().any(|w| w == v));
-    has_verb && OP_OBJECTS.iter().any(|o| lowered.contains(o))
+    let spanish = is_spanish(question)
+        || words
+            .iter()
+            .any(|w| SPANISH_FUNCTION_WORDS.contains(&w.as_str()));
+    if spanish {
+        format!(
+            "{ADVISOR_NO_OPS}: el consejero no escribe specs, no corre grafos y no \
+toca repos. Reformula la pregunta como juicio (qué conviene, cómo manejar, qué decisión tomar)."
+        )
+    } else {
+        "I only advise, I do not operate: the advisor does not write specs, run graphs \
+or touch repos. Rephrase the question as a judgment (what is advisable, how to handle it, \
+which decision to make)."
+            .to_string()
+    }
 }
 
 /// Términos de la pregunta que sirven para buscar respaldo (≥4 letras).
@@ -173,3 +287,7 @@ esta pregunta ({question}). Trae un tema del lab con decisiones, patrones o hist
 y te aconsejo desde ahí."
     )
 }
+
+#[cfg(test)]
+#[path = "advisor_tests.rs"]
+mod advisor_tests;

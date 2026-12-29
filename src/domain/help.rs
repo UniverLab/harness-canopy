@@ -4,7 +4,7 @@
 //! concepts) from the embedded documentation. The experience lane answers
 //! questions of judgment, trade-offs and lab experience through the advisor.
 
-use crate::domain::advisor::{question_terms, words_lowered};
+use crate::domain::advisor::{question_terms, words_lowered, JUDGMENT_WORDS};
 use crate::domain::help_index::{fold, tokenize};
 
 /// Which lane answers a `help` question.
@@ -22,30 +22,6 @@ impl Lane {
         }
     }
 }
-
-/// Words that mark a question of judgment rather than a how-it-works
-/// question. Deliberately not the advisor's `ADVICE_MARKERS`: those include
-/// `como`/`how`, which every docs question carries too.
-const JUDGMENT_WORDS: &[&str] = &[
-    "conviene",
-    "convendria",
-    "recomienda",
-    "recomiendas",
-    "recomendar",
-    "aconseja",
-    "aconsejas",
-    "mejor",
-    "mejores",
-    "ventaja",
-    "ventajas",
-    "contras",
-    "experiencia",
-    "should",
-    "recommend",
-    "advise",
-    "tradeoff",
-    "tradeoffs",
-];
 
 /// Spanish words of the documentation's vocabulary, each with the English
 /// word the docs use. Keys are unaccented surface forms; a question word
