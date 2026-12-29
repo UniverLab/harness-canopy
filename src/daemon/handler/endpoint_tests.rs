@@ -1350,6 +1350,7 @@ fn ensemble_update_params(ensemble_id: &str) -> GraphUpdateEnsembleParams {
     }
 }
 
+mod approval_queue_tests;
 mod approval_tests;
 mod default_branch_preflight_tests;
 mod ensemble_delete_tests;

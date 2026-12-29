@@ -85,6 +85,7 @@ pub(crate) fn clear_identity_env_for_tests() {
         CANOPY_GRAPH_ID_ENV,
         CANOPY_NODE_ID_ENV,
         CANOPY_NODE_RUN_ID_ENV,
+        CANOPY_MCP_PROFILE_ENV,
     ] {
         std::env::remove_var(var);
     }

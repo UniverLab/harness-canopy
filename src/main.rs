@@ -41,6 +41,7 @@ mod watchers;
 use anyhow::Result;
 use clap::{Parser, Subcommand};
 use daemon::agent_cli::{handle_agent_action, AgentAction};
+use daemon::approval_cli::{handle_approval_action, ApprovalAction};
 use daemon::bridge::run_bridge;
 use daemon::calendar_cli::{handle_calendar_action, CalendarAction};
 use daemon::clean_cli::handle_clean_action;
@@ -244,6 +245,11 @@ enum Commands {
         #[command(subcommand)]
         action: QueueAction,
     },
+    /// List, inspect and decide pending approvals across graphs.
+    Approval {
+        #[command(subcommand)]
+        action: ApprovalAction,
+    },
     /// Inspect or refresh the `harness models` catalog cache.
     Models {
         #[command(subcommand)]
@@ -420,6 +426,7 @@ async fn dispatch(cli: Cli) -> Result<()> {
             })?;
             Ok(())
         }
+        Some(Commands::Approval { action }) => handle_approval_action(action, port).await,
         other => dispatch_rest(other, port).await,
     }
 }

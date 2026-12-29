@@ -258,7 +258,7 @@ fn node_action_refusal(parts: Option<&Parts>, action: &str) -> Option<CallToolRe
     )))
 }
 
-fn is_node_request(parts: Option<&Parts>) -> bool {
+pub(crate) fn is_node_request(parts: Option<&Parts>) -> bool {
     let any_header = parts.is_some_and(|parts| {
         [
             CANOPY_GRAPH_ID_HEADER,

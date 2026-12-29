@@ -245,6 +245,18 @@ canopy skill get code-review
 canopy skill install
 ```
 
+## Approval queue
+
+`canopy approval` lists and decides pending human approvals across every graph, through the
+`approval` tool. An id can be the full approval ID or a unique prefix.
+
+- `canopy approval list [--graph <id-or-name>] [--all]` — approvals waiting for a decision, oldest first. `--graph` takes a graph id, an unambiguous id prefix or an exact name. `--all` lists every status.
+- `canopy approval show <approval-id>` — one approval with its full prompt and artifacts.
+- `canopy approval approve <approval-id> [--comment <text>]` — approve it: the run settles Pass and its graph resumes along the pass edge.
+- `canopy approval reject <approval-id> [--comment <text>]` — reject it: the run settles Fail and its graph resumes along the fail edge.
+
+See [graph execution](graphs-execution.md#approval-queue).
+
 ## Graph control
 
 Mirrors the `graph_control` actions `run`/`pause`/`continue`/`reset`/

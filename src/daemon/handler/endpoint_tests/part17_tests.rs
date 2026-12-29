@@ -1,19 +1,20 @@
 //! Part 17 of `endpoint_tests`: the final-wave surface contract — exactly
-//! the 36 visible tools, one smoke per new resource tool through its own
+//! the 37 visible tools, one smoke per new resource tool through its own
 //! dispatch, the refusal shape for an unknown action, and the `get_tools`
 //! map every scope serves.
 use super::*;
 use crate::daemon::graph_install::stub::{StubCatalogue, StubRoute};
 use serde_json::json;
 
-/// The 36 visible tools, alphabetical: the consolidated surface. `session`
+/// The 37 visible tools, alphabetical: the consolidated surface. `session`
 /// and `shelf` replace the session and shelf tools, `graph_control` takes
 /// `enqueue_idea`, and `help` takes the advisor. The old names, `sandbox`
 /// and the hidden `loop_*` aliases stay out of the visible list.
-const VISIBLE_36: &[&str] = &[
+const VISIBLE_37: &[&str] = &[
     "agent",
     "agent_edit",
     "agent_report",
+    "approval",
     "calendar",
     "catalogue",
     "config",
@@ -50,11 +51,11 @@ const VISIBLE_36: &[&str] = &[
 ];
 
 #[tokio::test]
-async fn visible_tool_surface_is_exactly_the_36() {
+async fn visible_tool_surface_is_exactly_the_37() {
     let visible = visible_tool_list();
     let names: Vec<&str> = visible.iter().map(|tool| tool.name.as_ref()).collect();
-    assert_eq!(names.len(), 36, "visible tool count drifted: {names:?}");
-    assert_eq!(names, VISIBLE_36, "visible tool list drifted");
+    assert_eq!(names.len(), 37, "visible tool count drifted: {names:?}");
+    assert_eq!(names, VISIBLE_37, "visible tool list drifted");
     assert!(
         !names.iter().any(|name| name.starts_with("loop_")),
         "hidden loop_* aliases must stay out of the visible list"
@@ -629,10 +630,10 @@ async fn new_tools_refuse_unknown_actions_with_their_full_table() {
     }
 }
 
-/// Every scope serves the same 36-map: one line per visible tool, each
+/// Every scope serves the same 37-map: one line per visible tool, each
 /// naming the tool and its actions.
 #[tokio::test]
-async fn get_tools_serves_the_same_36_map_for_every_scope() {
+async fn get_tools_serves_the_same_37_map_for_every_scope() {
     let (_dir, _db, handler) = endpoint_test_handler();
     let scopes = [
         "session_start",
@@ -657,7 +658,7 @@ async fn get_tools_serves_the_same_36_map_for_every_scope() {
         let body: serde_json::Value =
             serde_json::from_str(&raw_text(&result)).expect("get_tools body is JSON");
         let tools = body["tools"].as_array().expect("tools is an array");
-        assert_eq!(tools.len(), 36, "{scope} must serve 36 tools");
+        assert_eq!(tools.len(), 37, "{scope} must serve 37 tools");
         maps.push(
             tools
                 .iter()
@@ -668,7 +669,7 @@ async fn get_tools_serves_the_same_36_map_for_every_scope() {
     for (scope, map) in scopes.iter().zip(maps.iter()).skip(1) {
         assert_eq!(map, &maps[0], "{scope} map must equal session_start's");
     }
-    for (entry, name) in maps[0].iter().zip(VISIBLE_36.iter()) {
+    for (entry, name) in maps[0].iter().zip(VISIBLE_37.iter()) {
         assert!(
             entry.starts_with(&format!("{name} — ")),
             "map entry must lead with its tool name: {entry}"

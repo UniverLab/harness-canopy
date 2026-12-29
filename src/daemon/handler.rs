@@ -315,6 +315,7 @@ impl TaskTriggerHandler {
         router.merge(TaskTriggerHandler::tool_router_session_screen());
         router.merge(TaskTriggerHandler::tool_router_resource_tools());
         router.merge(TaskTriggerHandler::tool_router_resource_tools_final());
+        router.merge(TaskTriggerHandler::tool_router_approval_queue());
         router.merge(TaskTriggerHandler::tool_router_advisor());
         router.merge(TaskTriggerHandler::tool_router_help());
         router.merge(TaskTriggerHandler::tool_router_intel());

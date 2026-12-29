@@ -204,43 +204,150 @@ impl Database {
         let Some(pending) = query_pending_approval(&tx, graph_id)? else {
             return Ok(ApprovalSettleOutcome::NoPendingRun);
         };
-
-        let decision = if approved { "approved" } else { "rejected" };
-        let settled_output = json!({
-            "kind": "approval",
-            "state": decision,
-            "decision": decision,
-            "prompt": pending.prompt,
-            "artifacts": pending.artifacts,
-            "comment": comment,
-            "requested_at": pending.requested_at.to_rfc3339(),
-            "decided_at": now.to_rfc3339(),
-        });
-        let run_status = if approved {
-            GraphRunStatus::Pass
-        } else {
-            GraphRunStatus::Fail
+        let RunSettle::Settled {
+            pending: settled, ..
+        } = settle_run_in_tx(&tx, &pending.run_id, approved, comment, now)?
+        else {
+            return Ok(ApprovalSettleOutcome::NoPendingRun);
         };
-        tx.execute(
-            "UPDATE graph_runs
-             SET status = ?1, output = ?2, completed_at = ?3, pid = NULL
-             WHERE id = ?4 AND status = 'waiting'",
-            params![
-                run_status.as_str(),
-                serde_json::to_string(&settled_output)?,
-                now.timestamp(),
-                pending.run_id,
-            ],
-        )?;
-        tx.execute(
-            "UPDATE graphs SET status = ?1 WHERE id = ?2 AND status = 'awaiting_approval'",
-            params![GraphStatus::Paused.as_str(), graph_id],
-        )?;
         tx.commit()?;
         drop(conn);
         // The settled run row now carries a Pass/Fail verdict: wake any
         // parked `VerdictWatch` waiter at once instead of on its next poll.
         self.notify_verdict_waiters();
-        Ok(ApprovalSettleOutcome::Settled(pending))
+        Ok(ApprovalSettleOutcome::Settled(settled))
     }
+}
+
+/// One approval run as the settle path reads it: its graph, its row status
+/// and the `state` key of its output JSON.
+pub(super) struct ApprovalRunRow {
+    pub graph_id: String,
+    pub status: String,
+    pub state: Option<String>,
+    pub pending: PendingApproval,
+}
+
+/// The approval run `run_id` of an `approval`-kind node, or `None` when no
+/// such run exists.
+pub(super) fn load_approval_run(
+    conn: &rusqlite::Connection,
+    run_id: &str,
+) -> Result<Option<ApprovalRunRow>> {
+    let row = conn
+        .query_row(
+            "SELECT r.graph_id, r.node_id, r.spec_id, r.output, r.started_at, n.name, r.status
+             FROM graph_runs r
+             JOIN graph_nodes n ON n.id = r.node_id
+             WHERE r.id = ?1 AND n.kind = 'approval'",
+            params![run_id],
+            |row| {
+                Ok((
+                    row.get::<_, String>(0)?,
+                    row.get::<_, String>(1)?,
+                    row.get::<_, String>(2)?,
+                    row.get::<_, Option<String>>(3)?,
+                    row.get::<_, i64>(4)?,
+                    row.get::<_, String>(5)?,
+                    row.get::<_, String>(6)?,
+                ))
+            },
+        )
+        .optional()?;
+    Ok(row.map(
+        |(graph_id, node_id, spec_id, output, started_at, node_name, status)| {
+            let state = output
+                .as_deref()
+                .and_then(|raw| serde_json::from_str::<Value>(raw).ok())
+                .and_then(|v| v.get("state").and_then(Value::as_str).map(str::to_string));
+            let pending = pending_from_row(
+                run_id.to_string(),
+                node_id,
+                spec_id,
+                output,
+                crate::db::graphs::from_timestamp(started_at)
+                    .unwrap_or(DateTime::<Utc>::UNIX_EPOCH),
+                node_name,
+            );
+            ApprovalRunRow {
+                graph_id,
+                status,
+                state,
+                pending,
+            }
+        },
+    ))
+}
+
+/// What [`settle_run_in_tx`] did with one approval run.
+pub(super) enum RunSettle {
+    Settled {
+        graph_id: String,
+        pending: PendingApproval,
+    },
+    AlreadyDecided(String),
+    NotWaiting,
+    Missing,
+}
+
+/// Settle the approval run `run_id` inside the caller's transaction: write
+/// the decision JSON, the Pass/Fail row status and `completed_at`, and move
+/// its graph `awaiting_approval` → `paused`. Writes nothing unless the run
+/// is a `waiting` approval whose state is still undecided.
+pub(super) fn settle_run_in_tx(
+    conn: &rusqlite::Connection,
+    run_id: &str,
+    approved: bool,
+    comment: Option<&str>,
+    now: DateTime<Utc>,
+) -> Result<RunSettle> {
+    let Some(run) = load_approval_run(conn, run_id)? else {
+        return Ok(RunSettle::Missing);
+    };
+    if let Some(state) = run
+        .state
+        .as_deref()
+        .filter(|state| matches!(*state, "approved" | "rejected"))
+    {
+        return Ok(RunSettle::AlreadyDecided(state.to_string()));
+    }
+    if run.status != "waiting" {
+        return Ok(RunSettle::NotWaiting);
+    }
+    let pending = run.pending;
+    let decision = if approved { "approved" } else { "rejected" };
+    let settled_output = json!({
+        "kind": "approval",
+        "state": decision,
+        "decision": decision,
+        "prompt": pending.prompt,
+        "artifacts": pending.artifacts,
+        "comment": comment,
+        "requested_at": pending.requested_at.to_rfc3339(),
+        "decided_at": now.to_rfc3339(),
+    });
+    let run_status = if approved {
+        GraphRunStatus::Pass
+    } else {
+        GraphRunStatus::Fail
+    };
+    conn.execute(
+        "UPDATE graph_runs
+         SET status = ?1, output = ?2, completed_at = ?3, pid = NULL
+         WHERE id = ?4 AND status = 'waiting'",
+        params![
+            run_status.as_str(),
+            serde_json::to_string(&settled_output)?,
+            now.timestamp(),
+            run_id,
+        ],
+    )?;
+    conn.execute(
+        "UPDATE graphs SET status = ?1 WHERE id = ?2 AND status = 'awaiting_approval'",
+        params![GraphStatus::Paused.as_str(), run.graph_id],
+    )?;
+    Ok(RunSettle::Settled {
+        graph_id: run.graph_id,
+        pending,
+    })
 }

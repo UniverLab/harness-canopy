@@ -1,12 +1,12 @@
 ---
 title: MCP Tools
-description: All 36 MCP tools exposed by the canopy daemon, by category.
+description: All 37 MCP tools exposed by the canopy daemon, by category.
 order: 17
 ---
 
 # MCP Tools
 
-The daemon advertises **36 MCP tools** over Streamable HTTP (port 7755) and
+The daemon advertises **37 MCP tools** over Streamable HTTP (port 7755) and
 stdio. Connect any MCP-capable AI CLI with `canopy mcp`. Canopy is also
 listed in the official MCP Registry (`registry.modelcontextprotocol.io`) as
 `io.github.UniverLab/canopy` with `.mcpb` release bundles that launch
@@ -61,7 +61,7 @@ any other tool still work. All other sessions keep the full list.
 
 ## Consolidated surface
 
-The tool surface is consolidated: one tool per area, with the operation in `action`. `get_tools` advertises the consolidated surface only: 36 tools. Deprecated aliases are hidden from `tools/list` and are not counted; each one keeps working for one version and answers with its own result followed by a deprecation notice naming the new tool and action.
+The tool surface is consolidated: one tool per area, with the operation in `action`. `get_tools` advertises the consolidated surface only: 37 tools. Deprecated aliases are hidden from `tools/list` and are not counted; each one keeps working for one version and answers with its own result followed by a deprecation notice naming the new tool and action.
 
 | Tool | Actions |
 | --- | --- |
@@ -151,6 +151,7 @@ session later instead of polling), and `intelligence_upsert` /
 | `graph_control` | Run and manage graph execution. Actions: `run` (optional `workdir` override for the run), `pause` (optional `interrupt`, `reason`: `interrupt=true` cancels the run in flight and the graph stays resumable with `continue`; `reason` is an optional note of at most 500 characters, recorded in the activity log and, with `interrupt`, in the interrupted run's summary), `continue` (required `mode`: retry_current_node / skip_next_spec / run_from_node; if the current node is an ensemble member or join, `retry_current_node` restarts the ensemble; optional `workdir` to replace the run's workdir), `approve` (required `graph_id`, optional `comment` — approve a graph parked in `awaiting_approval`: settles the pending approval run pass and resumes along the `pass`/`always` edge), `reject` (required `graph_id`, optional `comment` — reject a graph parked in `awaiting_approval`: settles the pending run fail and resumes along the `fail`/`always` edge, or fails the spec when no fail edge matches), `reset` (allowed on an `awaiting_approval` graph; `run`/`continue`/`pause` refuse one and name the pending approval node; also ends an idea left `running` by an interrupted or paused run, naming it in the reply, so the next run does not resume the stale brief), `preflight`, `schedule_continue` (optional `mode`: retry_current_node / skip_next_spec), `schedule_autorun`, `schedule_run` (required `graph_id`, `at` RFC 3339; optional `idea`, `queue_id`, `workdir`, `on_miss`: `skip`\|`run` default `skip`), `list_scheduled_runs` (optional `graph_id`, `status`), `cancel_scheduled_run` (`id`), `run_scheduled_run` (`id` — manually launch a `missed` or `pending` scheduled run), `enqueue_idea` (required `graph_id`, `idea`; optional `title`, `auto_start` default true — queues a plain-text idea for a spec-less graph: a busy graph stays queued with `started: false` for its live dispatch to drain, an idle one starts draining in the background with `started: true`), `skip_idea` (required `graph_id`, `idea_id` — marks a pending idea skipped), `remove_idea` (required `graph_id`, `idea_id` — deletes a non-running idea row), `cancel_idea` (required `graph_id`, `idea_id`; optional `reason` — interrupts a running idea's run and marks it skipped with the reason, so the queue moves on to the next pending idea), `edit_idea` (required `graph_id`, `idea_id`; optional `idea`/`title` — edits a pending idea's text and/or title before it starts). Manual `run`/`continue` still work for a disabled trigger graph and never append to the per-graph log. The workdir a run is launched with is persisted with the run and every continuation of it keeps using it; `graph` `get`/`list` show it as `run_workdir` when it differs from the stored workdir. A bound-spec run (no `queue_id`) refuses if a pending bound spec is not review-approved |
 | `graph_complete_node` | Complete an active graph node. `run_id`/`node_id` may be omitted inside a node run — they resolve from the `CANOPY_NODE_RUN_ID`/`CANOPY_NODE_ID` environment the engine sets on every agent process; a supplied id with the right 8-char prefix but a wrong tail is corrected to the environment's run (the reply says `Corrected ...`), while any other unknown id fails naming the env run id |
 | `graph_report_blocker` | Report a blocker for an active graph node (same optional-ids resolution and prefix correction as `graph_complete_node`) |
+| `approval` | The operator's global approval queue. Actions: `list` (optional `graph_id` — an id, an unambiguous id prefix or an exact graph name; `status` `pending` (default), `approved` or `rejected`; `limit` default 50, at most 200; oldest first, each item with a 200-character `summary`), `get` (required `approval_id`; full `prompt` and `artifacts`), `approve` / `reject` (required `approval_id`, optional `comment` — settle one approval by its id and resume its graph, as `graph_control` `approve`/`reject` do). Operator-only: a node-bound request is refused for every action. See [graph execution](graphs-execution.md#approval-queue). |
 | `graph_enqueue_idea` | Deprecated alias of `graph_control` with `action: enqueue_idea`; answers the same as that action and adds a deprecation notice. Hidden from `tools/list`. |
 
 A `graph_control` `pause` with `interrupt=true` is how an operator cancels the run in flight: the running node is stopped, the graph stays resumable with `continue`, and the optional `reason` is recorded (`operator requested interrupt: <reason>`). It also settles at once a run of the graph that is waiting for a retry or parked for an approval: the run is recorded `interrupted`, and a parked approval is closed without a decision (see [graph operations](graphs-operations.md)). A plain `pause` keeps its behaviour and does not close a parked approval.
@@ -191,7 +192,7 @@ See [Graphs](graphs.md).
 
 Kept callable for the whole 3.x line, but excluded from tool listings
 (`tools/list`) so nothing new adopts them — call the 3.x name instead. Not
-counted in the 36 tools above.
+counted in the 37 tools above.
 
 | Deprecated name | Renamed to (3.0.0) |
 |---|---|

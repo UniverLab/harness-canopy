@@ -212,7 +212,7 @@ and `intelligence_upsert` /
 
 ---
 
-## MCP Tools (36)
+## MCP Tools (37)
 
 Graph-node sessions (agent and ensemble nodes launched by the graph engine) receive a fixed node profile of 11 tools via `CANOPY_MCP_PROFILE=node`, so every node stays well under the 128-tool cap of OpenAI-compatible providers. All other sessions — the orchestrator, check nodes, hooks, TUI, subagents, and background agents — keep the full tool list. Deprecated aliases of consolidated tools are hidden from the list; see [MCP tools](docs/mcp-tools.md#consolidated-surface).
 
@@ -222,6 +222,7 @@ Graph-node sessions (agent and ensemble nodes launched by the graph engine) rece
 | `harness` | **Harness** (1) |
 | `intelligence_get_context`, `intelligence_upsert`, `intelligence_search`, `intelligence_admin` | **Intelligence** (4) |
 | `graph`, `graph_edit`, `graph_node`, `graph_edge`, `graph_ensemble`, `graph_control`, `graph_complete_node`, `graph_report_blocker` | **Graph engine** (8) |
+| `approval` | **Approval queue** (1) — list, inspect and decide pending approvals across graphs; operator-only |
 | `crew` | **Crews** (1) |
 | `config` | **Configuration** (1) |
 | `spec`, `spec_edit` | **Spec backlog** (2) |

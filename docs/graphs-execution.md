@@ -38,21 +38,17 @@ will not `reset`, `revert`, or rewrite your history, because the unauthorized co
 *correct* work made by the wrong node, and an unattended daemon rewriting history is a far worse failure
 than the one it is fixing. Both hashes are in the output — undo it yourself if it doesn't belong.
 
-Ensemble members are checked as a group rather than individually: they run concurrently against one
-workdir, so a moved HEAD can't be attributed to a single member, and the quorum fails as a whole. Non-git
-workdirs are unaffected, as is any node that edits files without committing — the normal case.
+Ensemble members are checked as a group: they share one workdir, so a moved HEAD fails the quorum
+as a whole. Non-git workdirs and commit-free nodes are unaffected.
 
-The same `commit_rights: true` node is also what populates `{{spec_committed_head}}`: whenever its own
-execution moves HEAD, that new HEAD is recorded against this spec run, overwritten each time it commits
-again (e.g. a review/retry cycle). A downstream check node uses it to verify *this run's own committer*
-landed a commit, not merely that HEAD differs from wherever the spec started — see [Template
-variables](graphs-templates.md#template-variables). A node that must not change the tree at all is
-enforced read-only: see [Read-only nodes](graphs-nodes.md#read-only-nodes).
+The committer also populates `{{spec_committed_head}}`: each time its own execution moves HEAD, that
+HEAD is recorded against this spec run, so a downstream check verifies *this run's own committer*
+landed a commit — see [Template variables](graphs-templates.md#template-variables). A node that must
+not change the tree at all is enforced read-only: see [Read-only nodes](graphs-nodes.md#read-only-nodes).
 
-**Editing the recommended check command text here does not retroactively touch any graph.** A node's
-`command` is whatever was written when the graph was authored — the engine reads it fresh but never
-rewrites it; a spec keeps the old `{{spec_start_head}}`-only comparison until someone runs `graph_node`
-`update`.
+**Editing the check command text here does not retroactively touch any graph.** A node's `command`
+is whatever was written when authored — read fresh but never rewritten; a spec keeps the old
+`{{spec_start_head}}`-only comparison until `graph_node` `update` runs.
 
 ## Self-report requirement
 
@@ -71,10 +67,9 @@ re-dispatched once with an explicit reporting instruction (the `# [REPORT REQUIR
 retried on the infra-crash budget; a second unreported exit fails the node as usual. An explicit
 self-report always wins, pass or fail; `require_report` only judges the case where none was ever made.
 
-Whether or not the flag is set, every agent run that finishes without calling `graph_complete_node`
-carries `"unreported": true` in its output — unconditional, so a resilience node can always tell "ran but
-chose not to report" apart from "never ran" without `require_report`. Ensemble members are judged
-individually.
+A run that finishes without calling `graph_complete_node` carries `"unreported": true` in its
+output — unconditionally, so a resilience node can tell "ran but chose not to report" from "never
+ran" without `require_report`. Ensemble members are judged individually.
 
 An agent never retypes its run's ids to file a verdict: every agent process starts with
 `CANOPY_GRAPH_ID`, `CANOPY_NODE_ID` and `CANOPY_NODE_RUN_ID` in its environment, and its prompt's
@@ -127,15 +122,12 @@ platform; the platform value lives in `config.toml`'s `[[clis]]` entries (`infra
 everything, the engine default (2/60/30) applies.
 
 A retry-skipped (`infra_retry_limit: 0`) crash is recorded with `infra_retry_skipped: "limit 0"`
-alongside `infra_crash`/`infra_attempt`, readable via `graph` `node_run` (which already surfaces the
-`infra_attempt`/`infra_crash` markers when present).
+alongside the `infra_crash`/`infra_attempt` markers, readable via `graph` `node_run`.
 
 `graph` `get` reports the effective value and its source (`"node"`/`"platform"`/`"default"`) per node
-under `infra_config`, and the ensemble's own JSON carries the raw ensemble-level fields plus each
-member's `*_override` fields so member vs ensemble vs platform can be told apart. `graph` `audit` lists
-every node/member whose effective budget differs from its platform's own under `infra_config_overrides`,
-and lists every agent node, ensemble and agent hook not bound to a crew under `unbound_to_crew` (with
-`unbound_to_crew_total`), built from the same read path as `crew` `assignments` with `unbound: true`.
+under `infra_config`. `graph` `audit` lists nodes/members whose budget differs from their platform's
+under `infra_config_overrides`, and every unbound node, ensemble and hook under `unbound_to_crew`
+(with `unbound_to_crew_total`).
 
 ## Transient database-busy retries
 
@@ -209,14 +201,11 @@ step searches is the same one the node created. The outcome is recorded on the r
 `session_end` — `"ended <id>"`, `"not configured"` (the platform declares no way to end a session), `"not
 found"` (no id on the run and no title match), or `"failed: <reason>"` — readable via `graph` `node_run`.
 
-An agent node that has filed its verdict must not keep running. Once the verdict is recorded, its process
-gets a grace period to exit on its own (`graphs.verdict_grace_seconds`, default 15; 0 disables the
-shutdown). If it is still alive when the grace period ends, canopy terminates its process group and ends
-its harness session as described above. The next node, ensemble member or join starts only after that
-process is gone; in a parallel ensemble each member gets the same grace period and is ended without
-waiting for the others. Termination never changes the verdict: a pass stays a pass. The node's output
-records `ended_after_verdict` — `"exited"` when the process left on its own, `"terminated"` when canopy
-ended it — readable via `graph` `node_run`.
+A node that filed its verdict must not keep running: after a grace period
+(`graphs.verdict_grace_seconds`, default 15; 0 disables it) canopy terminates its process group and
+ends its harness session as above. The next node, member or join starts only after that process is
+gone (parallel members are ended independently). Termination never changes the verdict. The output
+records `ended_after_verdict` (`"exited"`/`"terminated"`), readable via `graph` `node_run`.
 
 A spec interrupted by a no-verdict ensemble block (see [No-verdict
 blocks](graphs-ensembles.md#no-verdict-blocks)) is resumed the same way: `graph_control` `continue` with
@@ -398,3 +387,13 @@ stays open, and the spec ends `Paused`/`Superseded`. `graph_control` `continue` 
 retry_current_node` resumes at the router, reusing its recorded routes (a stochastic router is never
 re-invoked) and the saved outcomes of branches that already settled. Only unfinished or interrupted
 branches run again.
+
+## Approval queue
+
+An `approval` node parks its graph in `awaiting_approval` until someone decides it. The approval
+queue shows every such approval across graphs and decides it by its own id — the waiting
+approval-node run's id (a unique prefix is accepted). `canopy approval list` (`--graph` narrows
+to one graph, `--all` adds decided items), `show <id>` (full prompt plus artifacts), and
+`approve`/`reject <id>` (same settle and resume as `graph_control approve`/`reject`; a second
+decision is refused) cover the flow. A decision on either surface reads as decided on the other.
+Approvals belong to the operator: the `approval` tool refuses every action from a node session.
