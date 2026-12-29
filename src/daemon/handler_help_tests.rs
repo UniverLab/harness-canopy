@@ -193,13 +193,51 @@ async fn a_working_model_synthesizes_the_docs_answer() {
         &db,
         &cfg_with_help(None),
         &runner,
-        &help("¿Cómo configuro X?", None),
+        &help("How do I configure X?", None),
     )
     .await
     .unwrap();
     assert_eq!(calls.load(Ordering::SeqCst), 1);
     assert_eq!(out["model_used"], true);
     assert_eq!(out["answer"], "Configura el modelo con help.");
+}
+
+#[tokio::test]
+async fn a_question_no_passage_covers_says_so_and_returns_no_excerpts() {
+    let (_dir, db) = test_db();
+    let (runner, calls) = fake_runner(Ok("unused"), 0);
+    let out = answer_help(
+        &db,
+        &cfg_without_help(),
+        &runner,
+        &help("Where is the blorf nixie?", Some("docs")),
+    )
+    .await
+    .unwrap();
+    assert_eq!(calls.load(Ordering::SeqCst), 0);
+    assert_eq!(out["model_used"], false);
+    assert_eq!(
+        out["answer"],
+        "La documentación no cubre esta pregunta. / The documentation does not cover this question."
+    );
+    assert!(out["excerpts"].as_array().unwrap().is_empty());
+    assert!(out["sources"].as_array().unwrap().is_empty());
+}
+
+#[tokio::test]
+async fn a_spanish_docs_question_buys_one_translation_call_before_the_answer() {
+    let (_dir, db) = test_db();
+    let (runner, calls) = fake_runner(Ok("schedule graph cron pause"), 0);
+    let out = answer_help(
+        &db,
+        &cfg_with_help(None),
+        &runner,
+        &help("¿Cómo programo un grafo?", None),
+    )
+    .await
+    .unwrap();
+    assert_eq!(calls.load(Ordering::SeqCst), 2);
+    assert_eq!(out["model_used"], true);
 }
 
 #[tokio::test]
@@ -411,7 +449,7 @@ async fn the_experience_lane_ends_its_advice_with_one_dictation_tip() {
 async fn the_docs_lane_ends_its_answer_with_the_pairing_tip() {
     let (_dir, db) = test_db();
     let (runner, _calls) = fake_runner(Ok("Respuesta."), 0);
-    let question = help("¿Qué puedo hacer?", Some("docs"));
+    let question = help("¿Qué puedo hacer con mi teléfono?", Some("docs"));
     let out = answer_help(&db, &cfg_with_help(None), &runner, &question)
         .await
         .unwrap();
@@ -424,7 +462,7 @@ async fn the_docs_lane_ends_its_answer_with_the_pairing_tip() {
 async fn a_docs_answer_without_text_gets_only_the_field() {
     let (_dir, db) = test_db();
     let (runner, _calls) = fake_runner(Err("boom"), 0);
-    let question = help("¿Qué puedo hacer?", Some("docs"));
+    let question = help("¿Qué puedo hacer con mi teléfono?", Some("docs"));
     let out = answer_help(&db, &cfg_with_help(None), &runner, &question)
         .await
         .unwrap();
@@ -468,7 +506,7 @@ async fn the_docs_lane_ends_its_answer_with_the_dictation_tip_when_in_use() {
     let (_dir, db) = test_db();
     seed_device(&db);
     let (runner, _calls) = fake_runner(Ok("Respuesta."), 0);
-    let question = help("¿Qué puedo hacer?", Some("docs"));
+    let question = help("¿Qué puedo hacer con mi teléfono?", Some("docs"));
     let out = answer_help(&db, &remote_cfg(&[]), &runner, &question)
         .await
         .unwrap();

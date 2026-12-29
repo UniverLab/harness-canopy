@@ -1,14 +1,13 @@
 //! Docs lane of the `help` tool: the documentation embedded at compile time,
-//! split into sections and selected deterministically. No model, no process.
+//! cut into passages and ranked deterministically. No model, no process.
 
+use crate::domain::help_index::{split_passages, Index};
 use std::sync::OnceLock;
 
-/// Characters kept per excerpt.
-pub(crate) const EXCERPT_CHARS: usize = 600;
-/// Excerpts returned per question.
-pub(crate) const EXCERPT_LIMIT: usize = 3;
-/// Section used when no term matches: the first section of the index.
-const FALLBACK_SOURCE: &str = "docs/index.md";
+/// Passages returned per question.
+pub(crate) const EXCERPT_LIMIT: usize = 5;
+/// Longest passage, in characters, headings included.
+pub(crate) const DOC_PASSAGE_CHARS: usize = 1500;
 
 /// Every page of `docs/`, embedded at compile time.
 const EMBEDDED_DOCS: &[(&str, &str)] = &[
@@ -78,148 +77,43 @@ const EMBEDDED_DOCS: &[(&str, &str)] = &[
     ("tui.md", include_str!("../../docs/tui.md")),
 ];
 
-/// One `## ` section of a page. `source` is `docs/<file>#<slug>`, or
-/// `docs/<file>` for the text before the first heading.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) struct Section {
-    pub source: String,
-    pub heading: String,
-    pub body: String,
-}
-
-/// A section chosen for the answer, cut to `EXCERPT_CHARS`.
+/// A passage chosen for the answer: its source and its text.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct Excerpt {
     pub source: String,
     pub text: String,
 }
 
-/// All sections of every embedded page, split once and cached.
-pub(crate) fn embedded_sections() -> &'static [Section] {
-    static SECTIONS: OnceLock<Vec<Section>> = OnceLock::new();
-    SECTIONS.get_or_init(|| {
-        EMBEDDED_DOCS
+/// The passages of every embedded page with their search statistics. Built
+/// once per process.
+pub(crate) fn embedded_index() -> &'static Index {
+    static INDEX: OnceLock<Index> = OnceLock::new();
+    INDEX.get_or_init(|| {
+        let passages = EMBEDDED_DOCS
             .iter()
-            .flat_map(|(file, content)| split_sections(file, content))
-            .collect()
+            .flat_map(|(file, content)| split_passages(file, content, DOC_PASSAGE_CHARS))
+            .collect();
+        Index::new(passages)
     })
 }
 
-/// Splits one page on `## ` headings. Lines inside fenced code blocks never
-/// start a section.
-pub(crate) fn split_sections(file: &str, content: &str) -> Vec<Section> {
-    let mut sections: Vec<Section> = Vec::new();
-    let mut current = Section {
-        source: format!("docs/{file}"),
-        heading: String::new(),
-        body: String::new(),
-    };
-    let mut in_fence = false;
-    for line in content.lines() {
-        if line.trim_start().starts_with("```") {
-            in_fence = !in_fence;
-        }
-        if !in_fence {
-            if let Some(heading) = line.strip_prefix("## ") {
-                flush(&mut sections, &mut current);
-                current = Section {
-                    source: format!("docs/{file}#{}", slug(heading)),
-                    heading: heading.trim().to_string(),
-                    body: String::new(),
-                };
-                continue;
-            }
-        }
-        current.body.push_str(line);
-        current.body.push('\n');
-    }
-    flush(&mut sections, &mut current);
-    sections
-}
-
-fn flush(sections: &mut Vec<Section>, current: &mut Section) {
-    if !current.body.trim().is_empty() || !current.heading.is_empty() {
-        sections.push(std::mem::replace(
-            current,
-            Section {
-                source: String::new(),
-                heading: String::new(),
-                body: String::new(),
-            },
-        ));
-    }
-}
-
-/// GitHub-style anchor: lowercase, spaces to hyphens, punctuation dropped.
-fn slug(heading: &str) -> String {
-    heading
-        .trim()
-        .to_lowercase()
-        .chars()
-        .filter_map(|c| {
-            if c.is_alphanumeric() {
-                Some(c)
-            } else if c == ' ' || c == '-' {
-                Some('-')
-            } else {
-                None
-            }
-        })
-        .collect()
-}
-
-/// Term hits in one section. Each term counts once: 2 when it is in the
-/// heading, 1 when it is only in the body, so a section about the asked task
-/// outranks a reference table that merely mentions the same words.
-fn hits(section: &Section, terms: &[String]) -> usize {
-    let heading = section.heading.to_lowercase();
-    let body = section.body.to_lowercase();
-    terms
-        .iter()
-        .map(|t| {
-            let in_heading = if heading.contains(t.as_str()) { 2 } else { 0 };
-            let in_body = usize::from(body.contains(t.as_str()));
-            in_heading + in_body
-        })
-        .sum()
-}
-
-/// The sections that best match the terms, most hits first (ties keep page
-/// order), at most `EXCERPT_LIMIT`. With no hit at all, the first section of
-/// `docs/index.md`. Empty only when the index has no section.
-pub(crate) fn select_excerpts(terms: &[String], sections: &[Section]) -> Vec<Excerpt> {
-    let mut scored: Vec<(usize, &Section)> = sections
-        .iter()
-        .map(|s| (hits(s, terms), s))
-        .filter(|(n, _)| *n > 0)
-        .collect();
-    scored.sort_by_key(|a| std::cmp::Reverse(a.0));
-    if scored.is_empty() {
-        return sections
-            .iter()
-            .find(|s| s.source.starts_with(FALLBACK_SOURCE))
-            .map(|s| vec![excerpt(s)])
-            .unwrap_or_default();
-    }
-    scored
+/// The best passages for the terms, at most `EXCERPT_LIMIT`. Empty when no
+/// term matches any passage.
+pub(crate) fn select_passages(terms: &[String]) -> Vec<Excerpt> {
+    embedded_index()
+        .pick(terms, EXCERPT_LIMIT)
         .into_iter()
-        .take(EXCERPT_LIMIT)
-        .map(|(_, s)| excerpt(s))
+        .map(|passage| Excerpt {
+            source: passage.source.clone(),
+            text: passage.text.clone(),
+        })
         .collect()
-}
-
-fn excerpt(section: &Section) -> Excerpt {
-    let full = if section.heading.is_empty() {
-        section.body.trim().to_string()
-    } else {
-        format!("## {}\n{}", section.heading, section.body.trim())
-    };
-    Excerpt {
-        source: section.source.clone(),
-        text: full.chars().take(EXCERPT_CHARS).collect(),
-    }
 }
 
 #[cfg(test)]
 #[path = "help_docs_tests.rs"]
 mod help_docs_tests;
+
+#[cfg(test)]
+#[path = "help_questions_tests.rs"]
+mod help_questions_tests;

@@ -123,6 +123,51 @@ async fn a_slow_model_times_out_to_none() {
     );
 }
 
+#[tokio::test]
+async fn english_terms_is_empty_for_an_english_question_without_a_call() {
+    let (_dir, db) = test_db();
+    let (runner, calls) = fake_runner(Ok("schedule graph"), 0);
+    let terms = english_terms(&db, &active_cfg(), "How do I pause a graph?", &runner).await;
+    assert!(terms.is_empty());
+    assert_eq!(calls.load(Ordering::SeqCst), 0);
+}
+
+#[tokio::test]
+async fn a_spanish_question_yields_the_models_english_words_in_one_call() {
+    let (_dir, db) = test_db();
+    let (runner, calls) = fake_runner(Ok("schedule graph every day"), 0);
+    let terms = english_terms(&db, &active_cfg(), "¿Cómo programo un grafo?", &runner).await;
+    assert_eq!(calls.load(Ordering::SeqCst), 1);
+    assert_eq!(terms, tokenize("schedule graph every day"));
+}
+
+#[tokio::test]
+async fn an_inactive_help_role_never_translates() {
+    let (_dir, db) = test_db();
+    let cfg: CanopyConfig = toml::from_str("").expect("empty TOML parses");
+    let (runner, calls) = fake_runner(Ok("schedule graph"), 0);
+    let terms = english_terms(&db, &cfg, "¿Cómo programo un grafo?", &runner).await;
+    assert!(terms.is_empty());
+    assert_eq!(calls.load(Ordering::SeqCst), 0);
+}
+
+#[tokio::test]
+async fn a_failed_or_slow_translation_leaves_the_builtin_words() {
+    let (_dir, db) = test_db();
+    let (failing, _) = fake_runner(Err("boom"), 0);
+    assert!(
+        english_terms(&db, &active_cfg(), "¿Cómo programo un grafo?", &failing)
+            .await
+            .is_empty()
+    );
+    let mut cfg = active_cfg();
+    cfg.internal_model.default.timeout_secs = Some(1);
+    let (slow, _) = fake_runner(Ok("schedule graph"), 5_000);
+    assert!(english_terms(&db, &cfg, "¿Cómo programo un grafo?", &slow)
+        .await
+        .is_empty());
+}
+
 #[test]
 fn the_prompt_limits_the_model_to_excerpts_and_keeps_names_and_language() {
     let prompt = build_prompt("¿Qué es un nodo?", &excerpts());

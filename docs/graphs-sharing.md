@@ -8,6 +8,10 @@ order: 13
 
 ## Export and import
 
+To share a graph, export its design with `canopy graph export <graph_id>`
+and share the file; the recipient imports it with `canopy graph import`.
+Sharing a graph is sending one file, so exporting is how you share it.
+
 A graph's design — its name, description, nodes, edges, and ensembles —
 can leave one machine as a single JSON file and be recreated on
 another. Sharing a graph becomes sending a file, not narrating the

@@ -56,9 +56,25 @@ fn docs_terms_drop_stopwords_map_spanish_and_add_topic() {
     assert!(terms.contains(&"configuro".to_string()), "{terms:?}");
     assert!(terms.contains(&"model".to_string()), "{terms:?}");
     assert!(terms.contains(&"modelo".to_string()), "{terms:?}");
-    assert!(terms.contains(&"graphs".to_string()), "{terms:?}");
+    assert!(terms.contains(&"graph".to_string()), "{terms:?}");
     assert!(!terms.contains(&"como".to_string()), "{terms:?}");
-    assert!(!terms.iter().any(|t| t.chars().count() < 4), "{terms:?}");
+    assert!(!terms.contains(&"el".to_string()), "{terms:?}");
+}
+
+#[test]
+fn spanish_vocabulary_adds_its_english_word_with_every_form() {
+    let terms = docs_terms("¿Cómo programo un grafo para que corra a diario?", None);
+    assert!(terms.contains(&fold("schedule")), "{terms:?}");
+    assert!(terms.contains(&fold("run")), "{terms:?}");
+    assert!(terms.contains(&fold("day")), "{terms:?}");
+    assert!(terms.contains(&fold("graph")), "{terms:?}");
+}
+
+#[test]
+fn spanish_is_recognised_by_marks_or_vocabulary() {
+    assert!(is_spanish("¿Cómo funciona?"));
+    assert!(is_spanish("como invito un invitado"));
+    assert!(!is_spanish("How do I invite a guest?"));
 }
 
 #[test]
