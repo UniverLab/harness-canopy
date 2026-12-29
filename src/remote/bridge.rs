@@ -113,6 +113,8 @@ pub struct RemoteBridge {
         std::collections::HashMap<String, crate::sessions::protocol::HttpReqArgs>,
     /// The device's dictation transcription, if one is collecting or running.
     pub(crate) transcription: Option<transcribe::Transcription>,
+    /// The host's live device peers, for `guests` (`None` until served).
+    peers: Option<crate::remote::connection::DevicePeers>,
 }
 
 /// The hub request a remote `spawn` frame describes. The kind is parsed
@@ -167,22 +169,6 @@ impl RemoteBridge {
         bridge
     }
 
-    /// Files already on a shelf this peer may not see hide from the start, so
-    /// their later `shelf_removed` stays hidden too.
-    fn hide_unseen_shelf_files(&mut self) {
-        let sessions = self.state.hub.list();
-        let shelves =
-            std::iter::once(None).chain(sessions.iter().map(|session| Some(session.id.clone())));
-        for shelf in shelves {
-            if !self.scope.hidden_file(&self.state.hub, shelf.as_deref()) {
-                continue;
-            }
-            for item in self.state.shelf.list(shelf.as_deref()) {
-                self.hidden_files.insert(item.file_id);
-            }
-        }
-    }
-
     /// Mark this peer as the host owner's own paired device (the only remote
     /// party allowed to `resize`).
     pub fn set_owner(&mut self, owner: bool) {
@@ -218,6 +204,7 @@ impl RemoteBridge {
             tunnel_tasks: std::collections::HashMap::new(),
             tunnel_pending: std::collections::HashMap::new(),
             transcription: None,
+            peers: None,
         }
     }
 
@@ -297,6 +284,9 @@ impl RemoteBridge {
             frame @ (ClientFrame::Transcribe { .. } | ClientFrame::TranscribeCancel { .. }) => {
                 self.handle_dictation(frame, out);
             }
+            frame @ (ClientFrame::Guests { .. }
+            | ClientFrame::GuestPermission { .. }
+            | ClientFrame::GuestSessions { .. }) => self.handle_guest_frame(frame, out),
             frame @ ClientFrame::ShelfPutBegin { .. } => self.handle_shelf_put_begin(frame, out),
             frame @ ClientFrame::ShelfPutPart { .. } => self.handle_shelf_put_part(frame, out),
             ClientFrame::ShelfPutEnd { file_id } => self.handle_shelf_put_end(&file_id, out),
@@ -431,7 +421,10 @@ impl RemoteBridge {
             | ClientFrame::TunnelOpen { .. }
             | ClientFrame::TunnelClose { .. }
             | ClientFrame::HttpReq(..)
-            | ClientFrame::HttpCancel { .. } => {
+            | ClientFrame::HttpCancel { .. }
+            | ClientFrame::Guests { .. }
+            | ClientFrame::GuestPermission { .. }
+            | ClientFrame::GuestSessions { .. } => {
                 unreachable!("session frames never route to handle_read_frame");
             }
         }
@@ -793,3 +786,6 @@ mod prompt;
 
 #[path = "bridge_quick_prompt.rs"]
 mod quick_prompt;
+
+#[path = "bridge_guests.rs"]
+mod guests;

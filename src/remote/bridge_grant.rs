@@ -101,3 +101,21 @@ pub(crate) fn guest_catalog_frame(sessions: &[(String, bool)]) -> String {
     }
     frame.to_string()
 }
+
+impl RemoteBridge {
+    /// Files already on a shelf this peer may not see hide from the start, so
+    /// their later `shelf_removed` stays hidden too.
+    pub(super) fn hide_unseen_shelf_files(&mut self) {
+        let sessions = self.state.hub.list();
+        let shelves =
+            std::iter::once(None).chain(sessions.iter().map(|session| Some(session.id.clone())));
+        for shelf in shelves {
+            if !self.scope.hidden_file(&self.state.hub, shelf.as_deref()) {
+                continue;
+            }
+            for item in self.state.shelf.list(shelf.as_deref()) {
+                self.hidden_files.insert(item.file_id);
+            }
+        }
+    }
+}

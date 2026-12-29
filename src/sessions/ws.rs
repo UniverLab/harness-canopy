@@ -273,7 +273,7 @@ async fn handle_connection(socket: WebSocket, state: Arc<SessionsState>) {
     send_task.abort();
 }
 
-async fn handle_client_text(
+pub(crate) async fn handle_client_text(
     state: &Arc<SessionsState>,
     out_tx: &OutTx,
     attached: &mut Attached,
@@ -341,6 +341,15 @@ async fn handle_client_text(
         | ClientFrame::ShelfPutAbort { .. }) => ws_shelf_put::handle(state, out_tx, frame),
         ClientFrame::Compose { req, draft } => handle_compose(state, out_tx, req, draft),
         ClientFrame::Catalog { req } => handle_catalog(state, out_tx, req),
+        ClientFrame::Guests { req }
+        | ClientFrame::GuestPermission { req, .. }
+        | ClientFrame::GuestSessions { req, .. } => {
+            let _ = out_tx.send(error_frame(
+                Some(&req),
+                ERR_BAD_REQUEST,
+                "guest management is remote-only",
+            ));
+        }
         frame @ (ClientFrame::Graphs { .. }
         | ClientFrame::GraphWatch { .. }
         | ClientFrame::GraphUnwatch { .. }

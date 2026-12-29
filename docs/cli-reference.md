@@ -1228,6 +1228,29 @@ conversation UUID) and a launch that starts no process answers
 {"t": "session_resume", "req": "r2", "id": "7c1e4b2a-9d3f-4a6e-8b5c-2f0d1e3a4b6c"}
 ```
 
+The owner manages guests from a paired phone too. These three frames are
+owner-only on the remote bridge (a guest or any other non-owner peer answers
+`error{code:"forbidden"}` and nothing changes); the local socket answers
+`error{code:"bad_request"}`:
+
+- `guests{req}` answers `guests_list{req,guests}`, one entry per trusted
+  login in login order: `login`, `connected` (a live guest peer of that login
+  exists), `all_sessions`, `write_all`, `upload`, and `sessions`, a list of
+  `{name,write}` for the named grants.
+- `guest_permission{req,login,session,write}` sets one named session's write
+  permission, or the all-sessions grant's when `session` is empty or absent,
+  and answers `guest_permission_ok{req,login,session,write}`. An unknown login,
+  or a session outside the guest's grant, answers `error{code:"not_found"}`
+  with `no such grant`.
+- `guest_sessions{req,login,all,sessions}` replaces the guest's grant: `all`
+  true grants every session; otherwise the named `sessions` (each `{name,write}`,
+  view-only unless `write` is true) are granted. A name the host no longer has
+  may still be granted. Answers `guest_sessions_ok{req,login}`; an unknown
+  login answers `not_found` and creates nothing.
+
+A connected guest follows a change at once, without reconnecting: the answer
+is sent after the reaper has queued the change, and the next `guests` shows it.
+
 Host metrics ride the same channel, read-only, owner-only (guests get `forbidden`). `host.metrics{req}`
 answers `host.metrics{req,metrics}` with one sample — `cpu_usage`,
 `cpu_temperature_c`, `cpu_temp_source`, `memory_used_mb`,
