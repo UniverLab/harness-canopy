@@ -1066,7 +1066,7 @@ and at most three uploads run per device — a fourth `begin` answers
 `error{code:"busy"}`. Uploads are stored with origin `user`, and a live
 target session receives one automatic `📎 the user attached NAME (N.N MB) →
 SHELF_PATH` line. `hello` carries `proto: 2` and
-`features: ["shelf", "shelf_upload"]` — plus `"graph_control"`,
+`features: ["shelf", "shelf_upload", "snapshot_deflate"]` — plus `"graph_control"`,
 `"session_resume"`, `"dir_list"`, `"push"`, `"push_kinds"` and `"notifications"` for the host owner's own paired device; a client offers
 upload only when `shelf_upload` is listed, so an older host without it
 stays usable.
