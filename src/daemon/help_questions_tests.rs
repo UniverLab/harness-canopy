@@ -67,3 +67,52 @@ fn every_everyday_question_finds_its_answer_in_the_top_five_passages() {
     }
     assert!(missed.is_empty(), "{}", missed.join("\n"));
 }
+
+/// Everyday questions answered by a section of `docs/common-tasks.md`: each
+/// with the heading of that section.
+const COMMON_TASK_QUESTIONS: &[(&str, &str)] = &[
+    (
+        "How do I schedule a graph every day?",
+        "Run a graph every day at a set time",
+    ),
+    (
+        "¿Cómo programo un grafo para que corra todos los días?",
+        "Run a graph every day at a set time",
+    ),
+    (
+        "How do I share a session with a friend?",
+        "Share a session with a friend or teammate",
+    ),
+    (
+        "¿Cómo comparto una sesión con un amigo?",
+        "Share a session with a friend or teammate",
+    ),
+    ("Why did my graph fail?", "See why a graph failed"),
+    ("¿Por qué falló mi grafo?", "See why a graph failed"),
+    (
+        "How do I use Canopy from my phone?",
+        "Open Canopy from your phone",
+    ),
+    (
+        "¿Cómo uso Canopy desde el celular?",
+        "Open Canopy from your phone",
+    ),
+];
+
+#[test]
+fn every_everyday_task_question_finds_its_section_of_common_tasks_in_the_top_two() {
+    assert_eq!(COMMON_TASK_QUESTIONS.len(), 8);
+    let mut missed = Vec::new();
+    for (question, heading) in COMMON_TASK_QUESTIONS {
+        let picked = select_passages(&docs_terms(question, None));
+        let found = picked.iter().take(2).any(|e| {
+            e.source.starts_with("docs/common-tasks.md")
+                && e.text.contains(&format!("## {heading}"))
+        });
+        if !found {
+            let sources: Vec<&str> = picked.iter().map(|e| e.source.as_str()).collect();
+            missed.push(format!("{question} -> {heading} not in {sources:?}"));
+        }
+    }
+    assert!(missed.is_empty(), "{}", missed.join("\n"));
+}
