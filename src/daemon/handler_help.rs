@@ -7,8 +7,8 @@ use crate::daemon::handler::{OptionalExtension, TaskTriggerHandler};
 use crate::daemon::handler_advisor::success_json;
 use crate::daemon::handler_help_experience;
 use crate::daemon::handler_validate::validate_non_empty;
-use crate::daemon::help_docs::{embedded_sections, select_excerpts, Excerpt};
-use crate::daemon::help_model::synthesize;
+use crate::daemon::help_docs::{select_passages, Excerpt};
+use crate::daemon::help_model::{english_terms, synthesize};
 use crate::daemon::help_suggest::{device_count_or_zero, remote_suggestion};
 use crate::daemon::helpers::{data_dir, error_result};
 use crate::daemon::params::*;
@@ -97,8 +97,22 @@ async fn docs_answer(
     runner: &MaintenanceRunner,
     params: &HelpParams,
 ) -> Value {
-    let terms = docs_terms(&params.question, params.topic.as_deref());
-    let excerpts = select_excerpts(&terms, embedded_sections());
+    let mut terms = docs_terms(&params.question, params.topic.as_deref());
+    for term in english_terms(db, cfg, &params.question, runner).await {
+        if !terms.contains(&term) {
+            terms.push(term);
+        }
+    }
+    let excerpts = select_passages(&terms);
+    if excerpts.is_empty() {
+        return json!({
+            "lane": Lane::Docs.as_str(),
+            "answer": NOT_COVERED,
+            "model_used": false,
+            "excerpts": [],
+            "sources": [],
+        });
+    }
     let answer = synthesize(db, cfg, &params.question, &excerpts, runner).await;
     json!({
         "lane": Lane::Docs.as_str(),
@@ -108,6 +122,10 @@ async fn docs_answer(
         "sources": excerpts.iter().map(|e| e.source.clone()).collect::<Vec<String>>(),
     })
 }
+
+/// The docs lane's answer when no passage matches the question.
+const NOT_COVERED: &str =
+    "La documentación no cubre esta pregunta. / The documentation does not cover this question.";
 
 fn excerpt_json(excerpt: &Excerpt) -> Value {
     json!({"source": excerpt.source, "text": excerpt.text})

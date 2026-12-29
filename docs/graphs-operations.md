@@ -76,6 +76,9 @@ is never pruned by count. `canopy clean` removes events older than
 
 ## Pending pauses
 
+To pause a running graph, run `canopy graph pause <id-or-name>`; it is
+graceful, as described below.
+
 Pausing is graceful and visible: a pause requested while a node runs is
 recorded at once as a `pause_requested` event naming the node(s) it waits
 for, and the graph reaches `paused` (with `graph_paused`) at the next node

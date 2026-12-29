@@ -1,84 +1,36 @@
-//! Tests for the docs lane's section split and deterministic selection.
+//! Tests for the docs lane's embedded passages and their selection.
 use super::*;
 
-fn section(source: &str, heading: &str, body: &str) -> Section {
-    Section {
-        source: source.to_string(),
-        heading: heading.to_string(),
-        body: body.to_string(),
-    }
+fn terms(words: &[&str]) -> Vec<String> {
+    words.iter().map(|w| w.to_string()).collect()
 }
 
 #[test]
-fn split_names_each_section_by_its_anchor_and_skips_fenced_headings() {
-    let page =
-        "intro text\n\n## Alpha Beta\nbody a\n## Gamma!\n```\n## not a heading\n```\nbody g\n";
-    let sections = split_sections("x.md", page);
-    assert_eq!(sections.len(), 3, "{sections:?}");
-    assert_eq!(sections[0].source, "docs/x.md");
-    assert!(sections[0].heading.is_empty());
-    assert_eq!(sections[1].source, "docs/x.md#alpha-beta");
-    assert_eq!(sections[1].heading, "Alpha Beta");
-    assert_eq!(sections[2].source, "docs/x.md#gamma");
-    assert!(sections[2].body.contains("## not a heading"));
+fn no_matching_term_selects_nothing() {
+    assert!(select_passages(&terms(&["zzzzqq"])).is_empty());
 }
 
 #[test]
-fn most_term_hits_come_first_and_the_limit_holds() {
-    let sections = vec![
-        section("docs/a.md#one", "One", "graph"),
-        section("docs/a.md#two", "Two", "graph queue model"),
-        section("docs/a.md#three", "Three", "graph"),
-        section("docs/a.md#four", "Four", "graph"),
-        section("docs/a.md#five", "Five", "nothing here"),
-    ];
-    let terms = vec![
-        "graph".to_string(),
-        "queue".to_string(),
-        "model".to_string(),
-    ];
-    let picked = select_excerpts(&terms, &sections);
-    assert_eq!(picked.len(), EXCERPT_LIMIT);
-    assert_eq!(picked[0].source, "docs/a.md#two");
-    assert_eq!(picked[1].source, "docs/a.md#one", "ties keep page order");
-}
-
-#[test]
-fn heading_match_outranks_the_same_number_of_body_matches() {
-    let sections = vec![
-        section("docs/a.md#body", "Other", "alpha"),
-        section("docs/a.md#head", "Alpha topic", "nothing"),
-    ];
-    let picked = select_excerpts(&["alpha".to_string()], &sections);
-    assert_eq!(picked[0].source, "docs/a.md#head", "{picked:?}");
-    assert_eq!(picked[1].source, "docs/a.md#body");
-}
-
-#[test]
-fn no_hit_falls_back_to_the_first_section_of_the_index() {
-    let sections = vec![
-        section("docs/other.md#a", "A", "alpha"),
-        section("docs/index.md", "", "Index intro"),
-        section("docs/index.md#more", "More", "more"),
-    ];
-    let picked = select_excerpts(&["zzzz".to_string()], &sections);
-    assert_eq!(picked.len(), 1);
-    assert_eq!(picked[0].source, "docs/index.md");
-}
-
-#[test]
-fn excerpts_are_cut_to_the_character_budget() {
-    let long = "palabra ".repeat(400);
-    let sections = vec![section("docs/a.md#long", "Long", &long)];
-    let picked = select_excerpts(&["palabra".to_string()], &sections);
-    assert!(picked[0].text.chars().count() <= EXCERPT_CHARS);
-}
-
-#[test]
-fn embedded_docs_always_offer_a_non_empty_fallback_source() {
-    let picked = select_excerpts(&["zzzz".to_string()], embedded_sections());
+fn selection_is_capped_and_every_source_is_unique() {
+    let picked = select_passages(&terms(&["canopy", "graph", "daemon", "graph"]));
     assert!(!picked.is_empty());
-    assert!(picked.iter().all(|e| e.source.starts_with("docs/")));
+    assert!(picked.len() <= EXCERPT_LIMIT);
+    let mut sources: Vec<&str> = picked.iter().map(|e| e.source.as_str()).collect();
+    sources.sort_unstable();
+    sources.dedup();
+    assert_eq!(sources.len(), picked.len());
+}
+
+#[test]
+fn every_passage_is_within_the_budget_and_names_its_page() {
+    for passage in embedded_index().passages.iter() {
+        assert!(
+            passage.text.chars().count() <= DOC_PASSAGE_CHARS,
+            "{}",
+            passage.source
+        );
+        assert!(passage.source.starts_with("docs/"), "{}", passage.source);
+    }
 }
 
 const RETIRED_SYNC_NAMES: &[&str] = &[
@@ -101,12 +53,12 @@ fn retired_sync_names_absent_from_embedded_docs() {
             );
         }
     }
-    for section in embedded_sections() {
+    for passage in &embedded_index().passages {
         for retired in RETIRED_SYNC_NAMES {
             assert!(
-                !section.heading.contains(retired) && !section.body.contains(retired),
+                !passage.text.contains(retired),
                 "{} presents retired `{retired}` as current",
-                section.source
+                passage.source
             );
         }
     }
