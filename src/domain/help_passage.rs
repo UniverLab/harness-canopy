@@ -18,16 +18,6 @@ pub fn match_key(word: &str) -> String {
     word.to_string()
 }
 
-/// Minimum distinct question terms a node must share to be cited: two when
-/// the question has two or more terms, otherwise one.
-pub fn min_matches(terms: &[String]) -> usize {
-    if unique_keys(terms).len() >= 2 {
-        2
-    } else {
-        1
-    }
-}
-
 fn unique_keys(terms: &[String]) -> Vec<String> {
     let set: HashSet<String> = terms.iter().map(|t| match_key(t)).collect();
     set.into_iter().collect()

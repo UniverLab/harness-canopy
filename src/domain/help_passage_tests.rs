@@ -1,5 +1,5 @@
 //! Tests for the experience lane's passages: term keys, sentence splitting,
-//! the best run, and the minimum match count.
+//! and the best run.
 use super::*;
 
 fn terms(list: &[&str]) -> Vec<String> {
@@ -72,13 +72,5 @@ fn a_body_of_600_chars_or_fewer_returns_whole() {
     assert_eq!(body.chars().count(), 599);
     let (extract, n) = best_passage(&body, &terms(&["quota"]));
     assert_eq!(extract, body);
-    assert_eq!(n, 1);
-}
-
-#[test]
-fn two_terms_need_two_matches_and_one_term_needs_one() {
-    assert_eq!(min_matches(&terms(&["engine", "quota"])), 2);
-    assert_eq!(min_matches(&terms(&["quota"])), 1);
-    let (_, n) = best_passage("Only engine here.", &terms(&["engine", "quota"]));
     assert_eq!(n, 1);
 }

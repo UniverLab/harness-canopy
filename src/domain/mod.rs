@@ -26,6 +26,7 @@ pub mod graphs;
 pub mod help;
 pub mod help_index;
 pub mod help_passage;
+pub mod help_relevance;
 pub mod ics;
 pub mod instruction_file;
 pub mod maintenance_plan;
