@@ -48,6 +48,9 @@ pub struct TrustedView {
     /// Each granted session name with its write permission, ascending.
     #[serde(default)]
     pub session_permissions: Vec<(String, bool)>,
+    /// Whether the login has a live guest peer right now.
+    #[serde(default)]
+    pub connected: bool,
 }
 
 /// Which write permissions a `trust_add` sets: `all` gives every granted
@@ -126,10 +129,12 @@ pub fn status_view(data_dir: &Path, db: &Database, live: &RemoteLive) -> Result<
             last_seen: device.last_seen,
         })
         .collect();
+    let guests = live.peers().guest_snapshot();
     let trusted = db
         .list_trust()?
         .into_iter()
         .map(|profile| TrustedView {
+            connected: guests.iter().any(|(_, meta)| meta.login == profile.login),
             login: profile.login,
             all_sessions: profile.all_sessions,
             sessions: profile.sessions,
@@ -296,6 +301,7 @@ fn stored_view(db: &Database, login: &str) -> Result<TrustedView> {
         upload: stored.upload,
         write_all: stored.write_all,
         session_permissions: stored.session_permissions,
+        connected: false,
     })
 }
 

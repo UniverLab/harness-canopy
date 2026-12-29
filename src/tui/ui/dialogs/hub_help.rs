@@ -56,6 +56,11 @@ const SECTIONS: &[(&str, &[(&str, &str)])] = &[
                 "1–7",
                 "switch tab: Settings · Keys · Missions & stats · Shelf · Remote · Calendar · Help",
             ),
+            ("p", "Remote: a trusted guest's per-session permissions"),
+            (
+                "Space",
+                "Remote: flip the highlighted permission view ⇄ write",
+            ),
             ("Esc", "close the Hub"),
             (
                 "Graphs",

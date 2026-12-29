@@ -44,7 +44,30 @@ pub struct RemoteTrustSetPermissionParams {
     #[serde(default)]
     pub session: Option<String>,
     /// Whether the permission writes (`true`) or is view-only (`false`).
+    /// A JSON bool or the string `"true"` / `"false"`.
+    #[serde(deserialize_with = "bool_or_text")]
+    #[schemars(with = "bool")]
     pub write: bool,
+}
+
+/// A flag sent as a JSON bool or as the text `true` / `false`.
+fn bool_or_text<'de, D: serde::Deserializer<'de>>(deserializer: D) -> Result<bool, D::Error> {
+    #[derive(Deserialize)]
+    #[serde(untagged)]
+    enum Flag {
+        Bool(bool),
+        Text(String),
+    }
+    match Flag::deserialize(deserializer)? {
+        Flag::Bool(value) => Ok(value),
+        Flag::Text(text) => match text.trim() {
+            "true" => Ok(true),
+            "false" => Ok(false),
+            other => Err(serde::de::Error::custom(format!(
+                "write must be true or false, got '{other}'"
+            ))),
+        },
+    }
 }
 
 /// `remote` `trust_add` action parameters.

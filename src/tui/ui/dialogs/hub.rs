@@ -8,8 +8,8 @@ use ratatui::widgets::{Block, Clear, Paragraph};
 use ratatui::Frame;
 
 use super::{
-    draw_dialog_left_wave, hub_calendar, hub_help, hub_keys, hub_legend, hub_remote, hub_settings,
-    hub_shelf,
+    draw_dialog_left_wave, hub_calendar, hub_help, hub_keys, hub_legend, hub_remote,
+    hub_remote_permissions, hub_settings, hub_shelf,
 };
 use crate::tui::app::hub::{HubTab, HUB_TABS};
 use crate::tui::app::hub_calendar::CalendarSubView;
@@ -64,6 +64,7 @@ pub fn draw_hub(frame: &mut Frame, app: &mut App, theme: &Theme) {
     if app.hub.tab == HubTab::Remote {
         hub_remote::draw_pair_overlay(frame, app, theme);
         hub_remote::draw_trust_overlay(frame, app, theme);
+        hub_remote_permissions::draw_permission_list(frame, app, theme);
     }
 }
 

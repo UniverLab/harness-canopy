@@ -24,6 +24,7 @@ pub(super) fn hub_modal_active(app: &App) -> bool {
         || (app.hub.tab == HubTab::Remote && app.hub.remote.trust_remove_confirm.is_some())
         || (app.hub.tab == HubTab::Remote && app.hub.remote.pair_open)
         || (app.hub.tab == HubTab::Remote && app.hub.remote.trust.open)
+        || (app.hub.tab == HubTab::Remote && app.hub.remote.permissions.is_some())
         || (app.hub.tab == HubTab::Calendar && app.hub.calendar.add_form.open)
 }
 
@@ -82,6 +83,12 @@ pub(super) fn handle_hub_key(app: &mut App, code: KeyCode, modifiers: KeyModifie
     }
     // The open trust form owns every key too, but it edits with them.
     if app.hub.tab == HubTab::Remote && app.hub.remote.trust.open {
+        app.hub_remote_key(code);
+        return true;
+    }
+    // The open permission list owns every key too, Esc included (it closes
+    // the list before any hub-level Esc).
+    if app.hub.tab == HubTab::Remote && app.hub.remote.permissions.is_some() {
         app.hub_remote_key(code);
         return true;
     }

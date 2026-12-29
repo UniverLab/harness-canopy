@@ -442,10 +442,16 @@ the overlay shows the refusal and its fix instead of a code. Each device row sho
 last seen time and `live` while a peer is open; `d` disconnects its live peer at once
 (the pairing stays), `r` revokes it behind a `y`/`n`
 confirmation (`Enter` also confirms, `Esc` cancels); both report success
-or the exact error inline. Each trusted row shows a guest login with its
-grant (`all sessions` or the named sessions), whether it may upload, and its write permission
-(`view-only`, `write`, or `write: <names>` when only some granted sessions
-accept input);
+or the exact error inline. Each trusted row shows a guest login, whether
+its live guest peer is `connected` or `offline`, its grant (`all sessions (write)`
+or `all sessions (view)`, or each named session as `name:w` for write or
+`name:v` for view, or `no sessions`), and `upload` when it may upload files.
+`p` on a trusted row opens that guest's permission list: one entry per named
+session (or the single all-sessions entry), each shown as `write` or `view`.
+`↑`/`↓` move over the entries and `Space` flips the highlighted one between
+view and write at once; `Esc` closes the list. A refused change shows its
+error inline and the entry keeps its stored mark, and the list refreshes with
+the rest of the tab, so a change made from the phone shows here too.
 `t` trusts a new profile through a form (username, comma-separated sessions,
 an all-sessions toggle flipped with `a`, an upload toggle flipped with `u`,
 a write toggle flipped with `w` or `Space`, and a comma-separated write

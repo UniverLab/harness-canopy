@@ -184,6 +184,7 @@ fn trusted(login: &str) -> TrustedView {
         all_sessions: false,
         sessions: vec!["alpha".to_string()],
         upload: false,
+        connected: false,
     }
 }
 

@@ -186,6 +186,7 @@ mod tests {
             all_sessions: false,
             sessions: vec!["alpha".to_string(), "beta".to_string()],
             upload: true,
+            connected: false,
         });
         assert!(form.open);
         assert_eq!(form.login, "guest");

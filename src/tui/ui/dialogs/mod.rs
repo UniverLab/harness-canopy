@@ -18,6 +18,7 @@ pub mod hub_help;
 pub mod hub_keys;
 pub mod hub_legend;
 pub mod hub_remote;
+pub mod hub_remote_permissions;
 pub mod hub_settings;
 pub mod hub_shelf;
 pub mod knowledge_dialog;

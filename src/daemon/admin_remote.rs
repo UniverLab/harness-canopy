@@ -151,7 +151,10 @@ fn parse_call(body: &[u8]) -> Result<(AdminRemoteCall, bool), String> {
         "trust_set_permission" => {
             let params: RemoteTrustSetPermissionParams = typed_param(&value, action)?;
             call.login = Some(params.login);
-            call.session = params.session;
+            call.session = params
+                .session
+                .map(|name| name.trim().to_string())
+                .filter(|name| !name.is_empty());
             call.write = params.write;
         }
         "tunnel_forward" => {
@@ -750,5 +753,70 @@ mod tests {
         assert_eq!(response.status().as_u16(), 200);
         let body = response.json::<serde_json::Value>().await.expect("json");
         assert_eq!(body.get("login").and_then(Value::as_str), Some("octocat"));
+    }
+
+    #[test]
+    fn trust_set_permission_parses_write_text_and_a_blank_session() {
+        let (call, _) = parse_call(
+            br#"{"action":"trust_set_permission","login":"guest","session":"  ","write":"true"}"#,
+        )
+        .expect("parses");
+        assert_eq!(call.session, None, "a blank session means all sessions");
+        assert!(call.write);
+        let (call, _) = parse_call(
+            br#"{"action":"trust_set_permission","login":"guest","session":" beta ","write":false}"#,
+        )
+        .expect("parses");
+        assert_eq!(call.session.as_deref(), Some("beta"));
+        assert!(!call.write);
+        assert!(parse_call(
+            br#"{"action":"trust_set_permission","login":"guest","write":"maybe"}"#
+        )
+        .is_err());
+    }
+
+    #[tokio::test]
+    async fn trust_set_permission_stores_the_permission_and_the_listing_returns_it() {
+        let server = spawn_admin().await;
+        let added = post(
+            &server,
+            Some(TEST_TOKEN),
+            &serde_json::json!({
+                "action": "trust_add",
+                "login": "guest",
+                "all_sessions": false,
+                "sessions": ["alpha", "beta"],
+                "confirm": true,
+            }),
+        )
+        .await;
+        assert_eq!(added.status().as_u16(), 200);
+        let response = post(
+            &server,
+            Some(TEST_TOKEN),
+            &serde_json::json!({
+                "action": "trust_set_permission",
+                "login": "guest",
+                "session": "beta",
+                "write": "true",
+                "confirm": true,
+            }),
+        )
+        .await;
+        assert_eq!(response.status().as_u16(), 200);
+        let body = response.json::<serde_json::Value>().await.expect("json");
+        assert_eq!(
+            body["session_permissions"],
+            serde_json::json!([["alpha", false], ["beta", true]]),
+            "{body}"
+        );
+        let stored = server
+            .db
+            .get_trust("guest")
+            .expect("read")
+            .expect("trusted");
+        assert!(stored
+            .session_permissions
+            .contains(&("beta".to_string(), true)));
     }
 }

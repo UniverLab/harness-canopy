@@ -14,6 +14,7 @@ use std::time::{Duration, Instant};
 use ratatui::crossterm::event::KeyCode;
 
 use super::hub::HubTab;
+use super::hub_remote_permissions::PermissionList;
 use super::hub_remote_trust::{TrustField, TrustForm};
 use super::types::App;
 use crate::domain::canopy_config::CanopyConfig;
@@ -79,6 +80,8 @@ pub(crate) enum RemoteWriteResult {
     Disconnect(Result<String, String>),
     TrustAdd(Result<String, String>),
     TrustRemove(Result<String, String>),
+    /// The permission change's message, or the daemon's refusal.
+    Permission(Result<String, String>),
 }
 
 /// The Remote tab's state.
@@ -98,6 +101,8 @@ pub(crate) struct RemoteState {
     pub trust: TrustForm,
     /// The login an armed `r` trust-remove would forget.
     pub trust_remove_confirm: Option<String>,
+    /// The per-session permission list `p` opens on a trusted row.
+    pub permissions: Option<PermissionList>,
     pub login: LoginFlow,
     pub rows_rx: Option<mpsc::Receiver<Result<RemoteView, String>>>,
     pub write_rx: Option<mpsc::Receiver<RemoteWriteResult>>,
@@ -390,12 +395,17 @@ impl App {
                 self.remote_request_refresh();
             }
             RemoteWriteResult::TrustRemove(Err(text)) => self.set_remote_message(true, text),
+            RemoteWriteResult::Permission(Ok(text)) => {
+                self.set_remote_message(false, text);
+                self.remote_request_refresh();
+            }
+            RemoteWriteResult::Permission(Err(text)) => self.set_remote_message(true, text),
         }
     }
 
     /// Run one remote write on a background thread. No-op while a previous
     /// write is still in flight.
-    fn spawn_remote_write(
+    pub(crate) fn spawn_remote_write(
         &mut self,
         work: impl FnOnce(String) -> RemoteWriteResult + Send + 'static,
     ) {
@@ -413,6 +423,11 @@ impl App {
 
     /// Route one key to the open Remote tab.
     pub(crate) fn hub_remote_key(&mut self, code: KeyCode) {
+        // The open permission list owns every key, Esc included.
+        if self.hub.remote.permissions.is_some() {
+            self.permission_key(code);
+            return;
+        }
         // The pairing overlay owns every key but Esc (which event/hub.rs
         // routes to `close_pair_overlay` before reaching here).
         if self.hub.remote.pair_open {
@@ -434,6 +449,7 @@ impl App {
                 _ => {}
             },
             KeyCode::Char('t') => self.open_trust_form(),
+            KeyCode::Char('p') => self.open_permission_list(),
             _ => {}
         }
     }
