@@ -293,12 +293,9 @@ impl App {
     }
 
     fn save_config_setting(&mut self, key: &str, value: &serde_json::Value, unreachable_msg: &str) {
-        let port = self
-            .db
-            .get_state("port")
-            .ok()
-            .flatten()
-            .unwrap_or_else(|| crate::resolve_port(None).to_string());
+        let port = self.db.get_state("port").ok().flatten().unwrap_or_else(|| {
+            crate::tui::app::daemon_fallback::fallback_port(crate::resolve_port(None)).to_string()
+        });
         let outcome = crate::tui::mcp_client::call_daemon_tool(
             &port,
             "config",

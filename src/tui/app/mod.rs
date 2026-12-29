@@ -4,6 +4,7 @@ pub(crate) mod crews_calls;
 pub(crate) mod crews_dialog;
 pub(crate) mod crews_face;
 pub(crate) mod crews_logic;
+mod daemon_fallback;
 mod data;
 pub mod dialog;
 mod gamification;

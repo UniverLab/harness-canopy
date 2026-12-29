@@ -352,11 +352,9 @@ impl App {
         if self.snapshot_worker.is_some() {
             return self.daemon_port.to_string();
         }
-        self.db
-            .get_state("port")
-            .ok()
-            .flatten()
-            .unwrap_or_else(|| crate::resolve_port(None).to_string())
+        self.db.get_state("port").ok().flatten().unwrap_or_else(|| {
+            crate::tui::app::daemon_fallback::fallback_port(crate::resolve_port(None)).to_string()
+        })
     }
 
     pub(crate) fn set_settings_message(&mut self, is_error: bool, text: impl Into<String>) {

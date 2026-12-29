@@ -24,7 +24,7 @@ macro_rules! app_new_fields {
             daemon_running: false,
             daemon_pid: None,
             daemon_version: String::new(),
-            daemon_port: 7755,
+            daemon_port: crate::tui::app::daemon_fallback::fallback_port(7755),
             update_available: crate::autoupdate::update_available_tag(),
             selected: 0,
             focus: Focus::Home,

@@ -136,9 +136,79 @@ pub fn isolate_process_home() {
     std::env::set_var("HOME", dir.path());
 }
 
+/// Ports a test bound itself (its own fake daemon or admin listener). Only
+/// these may be reached while the daemon guard is active.
+#[cfg(test)]
+static OWNED_PORTS: std::sync::Mutex<Vec<u16>> = std::sync::Mutex::new(Vec::new());
+
+/// Record that this test bound `port` itself, so the daemon guard lets
+/// requests reach it.
+#[cfg(test)]
+pub fn own_port(port: u16) {
+    OWNED_PORTS
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .push(port);
+}
+
+/// Whether a request to `port` would reach the developer's live daemon: the
+/// default port 7755, or the port named by `CANOPY_PORT`, unless the test
+/// opened that port itself.
+#[cfg(test)]
+pub fn is_refused(port: u16, env: Option<&str>, owned: &[u16]) -> bool {
+    if owned.contains(&port) {
+        return false;
+    }
+    port == 7755 || env.and_then(|value| value.parse::<u16>().ok()) == Some(port)
+}
+
+/// Panic when a test is about to send `op` to a live daemon port.
+#[cfg(test)]
+pub fn refuse_unowned_daemon_port(op: &str, port: &str) {
+    let Ok(number) = port.parse::<u16>() else {
+        return;
+    };
+    let env = std::env::var("CANOPY_PORT").ok();
+    let owned = OWNED_PORTS
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .clone();
+    if is_refused(number, env.as_deref(), &owned) {
+        panic!("test reached live daemon port {port} from {op}");
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use std::path::{Path, PathBuf};
+
+    use super::{is_refused, refuse_unowned_daemon_port};
+
+    #[test]
+    fn guard_refuses_the_default_and_env_ports_unless_owned() {
+        assert!(is_refused(7755, None, &[]));
+        assert!(is_refused(4000, Some("4000"), &[]));
+        assert!(!is_refused(4000, Some("4001"), &[]));
+        assert!(!is_refused(4000, None, &[]));
+        assert!(!is_refused(4000, Some("4000"), &[4000]));
+        assert!(!is_refused(7755, None, &[7755]));
+    }
+
+    #[test]
+    #[should_panic(expected = "trust_add")]
+    fn admin_post_to_the_default_port_panics_naming_the_operation() {
+        refuse_unowned_daemon_port("trust_add", "7755");
+    }
+
+    #[test]
+    #[should_panic(expected = "test reached live daemon port 7755 from trust_add")]
+    fn admin_remote_post_to_the_default_port_is_refused_before_connecting() {
+        let _ = crate::remote::admin_client::admin_remote_post(
+            "7755",
+            &serde_json::json!({ "action": "trust_add" }),
+        );
+    }
+
     use std::process::{Command, Stdio};
 
     #[test]

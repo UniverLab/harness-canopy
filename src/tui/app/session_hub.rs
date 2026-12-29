@@ -106,7 +106,9 @@ impl App {
             .ok()
             .flatten()
             .and_then(|value| value.parse::<u16>().ok())
-            .unwrap_or_else(|| crate::resolve_port(None))
+            .unwrap_or_else(|| {
+                crate::tui::app::daemon_fallback::fallback_port(crate::resolve_port(None))
+            })
     }
 
     /// Core of [`App::connect_session_hub`] against an explicit endpoint
@@ -694,6 +696,7 @@ mod tests {
         // A malformed value falls back to the configured port.
         db.set_state("port", "not-a-port")
             .expect("record a bad port");
+        crate::tui::app::daemon_fallback::set_test_port(crate::resolve_port(None));
         assert_eq!(app.hub_port(), crate::resolve_port(None));
     }
 
