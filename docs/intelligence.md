@@ -26,9 +26,11 @@ Canopy persists what agents learn, scoped to projects.
   asks for judgment and gets actionable counsel with `[title:id]`
   citations, including confirmed legacy gardener proposals when they
   apply. Read-only (never writes specs, runs graphs, or touches repos);
-  requests to operate are refused, and topics with no recorded backing
-  are declared out of scope. Static help and the advisor coexist: quick
-  lookups stay on search, judgment calls go to the advisor.
+  requests to operate are refused, and when Intelligence has nothing on
+  the question the docs lane answers instead, with a `note` saying the
+  passages come from the documentation. Static help and the advisor
+  coexist: quick lookups stay on search, judgment calls go to the
+  advisor.
 - **Graph walk** — `intelligence_admin` `walk` traverses from any node up
   to a configurable depth, returning connected facts, patterns and
   cross-references.

@@ -2,10 +2,11 @@
 //! a model, sources, the experience lane's delegation to the advisor, and the
 //! refusal of operation requests. Tempdirs only; no real `~/.canopy`.
 use super::*;
-use crate::daemon::handler_help_experience::NO_MATCH_LINE;
+use crate::daemon::handler_advisor::gardener_line;
 use crate::daemon::help_model::build_prompt;
+use crate::db::gardener_state::GardenerProposal;
 use crate::db::intelligence::IntelligenceNodeInput;
-use crate::domain::advisor::{ADVISOR_NO_OPS, ADVISOR_SCOPE_OUT, ADVISOR_SYSTEM};
+use crate::domain::advisor::{ADVISOR_NO_OPS, ADVISOR_SYSTEM};
 use std::future::Future;
 use std::pin::Pin;
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -65,11 +66,21 @@ async fn forced_and_automatic_lanes_are_reported_in_the_answer() {
     )
     .await
     .unwrap();
-    assert_eq!(forced["lane"], "experience");
+    assert_eq!(
+        forced["lane"], "docs",
+        "an empty experience answer falls back"
+    );
+    assert_eq!(forced["note"], FALLBACK_NOTE_ES);
     let auto_docs = answer_help(&db, &cfg, &runner, &help("¿Cómo configuro X?", None))
         .await
         .unwrap();
     assert_eq!(auto_docs["lane"], "docs");
+    seed_node(
+        &db,
+        "worktree",
+        "Worktree conviene",
+        "Conviene usar un worktree por grafo.",
+    );
     let auto_judgment = answer_help(
         &db,
         &cfg,
@@ -275,6 +286,11 @@ fn seed_node(db: &Database, id: &str, title: &str, body: &str) {
     .unwrap();
 }
 
+const FALLBACK_NOTE_EN: &str =
+    "Intelligence has nothing on this question; the passages come from the documentation.";
+const FALLBACK_NOTE_ES: &str =
+    "Intelligence no tiene nada sobre esta pregunta; los pasajes vienen de la documentación.";
+
 const EXAMPLE_QUESTION: &str = "Should Canopy's engine infer quota from an agent's behaviour?";
 
 fn long_rule_body() -> String {
@@ -322,7 +338,12 @@ async fn the_experience_lane_extracts_the_passage_that_answers_the_question() {
 async fn a_node_sharing_one_term_of_several_is_left_out() {
     let (_dir, db) = test_db();
     seed_node(&db, "only-engine", "Motor", "The engine has a warm start.");
-    seed_node(&db, "both", "Cuota", "Quota for the engine is capped.");
+    seed_node(
+        &db,
+        "both",
+        "Cuota",
+        "Canopy's engine must never infer quota from an agent's behaviour.",
+    );
     let out = experience(&db, EXAMPLE_QUESTION).await;
     let ids: Vec<&str> = out["citations"]
         .as_array()
@@ -334,14 +355,20 @@ async fn a_node_sharing_one_term_of_several_is_left_out() {
 }
 
 #[tokio::test]
-async fn a_question_with_no_match_gets_empty_lists_and_one_line() {
+async fn a_question_with_no_match_falls_back_to_the_docs_with_a_note() {
     let (_dir, db) = test_db();
     seed_node(&db, "n1", "Otra cosa", "Nothing related lives here.");
-    let out = experience(&db, "Which color is the sky above Mars?").await;
-    assert_eq!(out["scope"], ADVISOR_SCOPE_OUT);
-    assert_eq!(out["advice"], NO_MATCH_LINE);
-    assert!(out["citations"].as_array().unwrap().is_empty());
-    assert!(out["gardener"].as_array().unwrap().is_empty());
+    let (runner, _calls) = fake_runner(Ok("unused"), 0);
+    let out = answer_help(
+        &db,
+        &cfg_without_help(),
+        &runner,
+        &help("Which color is the sky above Mars?", Some("experience")),
+    )
+    .await
+    .unwrap();
+    assert_eq!(out["lane"], "docs", "{out}");
+    assert_eq!(out["note"], FALLBACK_NOTE_EN, "{out}");
 }
 
 #[tokio::test]
@@ -377,7 +404,12 @@ async fn a_tie_returns_the_earlier_run() {
         "Alpha engine quota note. {} Beta engine quota note.",
         "Filler words here. ".repeat(30)
     );
-    seed_node(&db, "tie", "Empate", &body);
+    seed_node(
+        &db,
+        "tie",
+        "Canopy engine: infer quota from an agent's behaviour",
+        &body,
+    );
     let out = experience(&db, EXAMPLE_QUESTION).await;
     assert!(out["advice"]
         .as_str()
@@ -403,6 +435,12 @@ async fn an_operation_request_is_refused_on_the_experience_lane() {
 #[tokio::test]
 async fn a_should_question_routes_to_the_experience_lane_and_is_answered() {
     let (_dir, db) = test_db();
+    seed_node(
+        &db,
+        "reviewer",
+        "Reviewer model",
+        "The reviewer of a graph runs on the same model as the implementer.",
+    );
     let (runner, _calls) = fake_runner(Ok("unused"), 0);
     let out = answer_help(
         &db,
@@ -466,6 +504,12 @@ fn suggestion_of(out: &Value) -> &str {
 async fn the_experience_lane_ends_its_advice_with_one_dictation_tip() {
     let (_dir, db) = test_db();
     seed_device(&db);
+    seed_node(
+        &db,
+        "dictation",
+        "Dictate a voice note",
+        "To dictate a voice note, configure the transcriber of the remote.",
+    );
     let (runner, _calls) = fake_runner(Ok("unused"), 0);
     let question = help("How do I dictate a voice note?", Some("experience"));
     let out = answer_help(&db, &remote_cfg(&[]), &runner, &question)
@@ -474,7 +518,7 @@ async fn the_experience_lane_ends_its_advice_with_one_dictation_tip() {
     let tip = suggestion_of(&out).to_string();
     assert!(tip.contains("transcribe_command"), "{tip}");
     let advice = out["advice"].as_str().unwrap();
-    assert_eq!(advice, format!("{NO_MATCH_LINE}\n{tip}"));
+    assert!(advice.ends_with(&format!("\n{tip}")), "{advice}");
     assert_eq!(advice.matches("Tip:").count(), 1);
 }
 
@@ -513,7 +557,8 @@ async fn a_remote_with_a_transcriber_gets_no_suggestion_field() {
         .await
         .unwrap();
     assert!(out.get("suggestion").is_none());
-    assert_eq!(out["advice"], NO_MATCH_LINE);
+    assert_eq!(out["lane"], "docs");
+    assert_eq!(out["note"], FALLBACK_NOTE_EN);
 }
 
 #[test]
@@ -546,4 +591,93 @@ async fn the_docs_lane_ends_its_answer_with_the_dictation_tip_when_in_use() {
     let tip = suggestion_of(&out).to_string();
     assert!(tip.contains("transcribe_command"), "{tip}");
     assert_eq!(out["answer"], format!("Respuesta.\n\n{tip}"));
+}
+
+#[tokio::test]
+async fn an_empty_intelligence_answers_the_reviewer_question_from_the_docs_in_english() {
+    let (_dir, db) = test_db();
+    let (runner, _calls) = fake_runner(Ok("unused"), 0);
+    let out = answer_help(
+        &db,
+        &cfg_without_help(),
+        &runner,
+        &help(
+            "Should the reviewer use the same model as the implementer?",
+            Some("experience"),
+        ),
+    )
+    .await
+    .unwrap();
+    assert_eq!(out["lane"], "docs", "{out}");
+    assert_eq!(out["note"], FALLBACK_NOTE_EN, "{out}");
+    assert!(out["advice"].is_null(), "{out}");
+}
+
+#[tokio::test]
+async fn an_empty_intelligence_answers_the_reviewer_question_from_the_docs_in_spanish() {
+    let (_dir, db) = test_db();
+    let (runner, _calls) = fake_runner(Ok("unused"), 0);
+    let out = answer_help(
+        &db,
+        &cfg_without_help(),
+        &runner,
+        &help(
+            "¿Debería el revisor usar el mismo modelo que el implementador?",
+            Some("experience"),
+        ),
+    )
+    .await
+    .unwrap();
+    assert_eq!(out["lane"], "docs", "{out}");
+    assert_eq!(out["note"], FALLBACK_NOTE_ES, "{out}");
+}
+
+#[tokio::test]
+async fn a_node_that_covers_the_question_is_cited_before_a_weaker_one() {
+    let (_dir, db) = test_db();
+    seed_node(
+        &db,
+        "weak",
+        "Notes",
+        "The reviewer uses the same model as the implementer.",
+    );
+    seed_node(
+        &db,
+        "strong",
+        "Reviewer model same as implementer",
+        "The reviewer uses the same model as the implementer.",
+    );
+    let out = experience(
+        &db,
+        "Should the reviewer use the same model as the implementer?",
+    )
+    .await;
+    assert_eq!(out["citations"][0]["id"], "strong", "{out}");
+}
+
+fn proposal(kind: &str) -> GardenerProposal {
+    GardenerProposal {
+        id: 7,
+        kind: kind.to_string(),
+        node_ids: Vec::new(),
+        rationale: "same rule twice".to_string(),
+        confirmed: true,
+    }
+}
+
+#[test]
+fn the_gardener_line_is_in_the_language_of_the_question() {
+    let merge = proposal("merge");
+    assert_eq!(
+        gardener_line(&merge, false),
+        "- The gardener merged (confirmed proposal #7): same rule twice"
+    );
+    assert_eq!(
+        gardener_line(&merge, true),
+        "- El jardinero fusionó (propuesta #7 confirmada): same rule twice"
+    );
+    assert_eq!(
+        gardener_line(&proposal("prune"), false),
+        "- The gardener pruned (confirmed proposal #7): same rule twice"
+    );
 }

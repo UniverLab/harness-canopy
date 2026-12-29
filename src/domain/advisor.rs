@@ -233,15 +233,19 @@ fn has_operation_verb(words: &[String]) -> bool {
     words.iter().any(|w| OP_VERBS.contains(&w.as_str()))
 }
 
+/// `true` when the question is in Spanish: by `is_spanish`, or by one of the
+/// Spanish function words.
+pub fn question_is_spanish(question: &str) -> bool {
+    is_spanish(question)
+        || words_lowered(question)
+            .iter()
+            .any(|w| SPANISH_FUNCTION_WORDS.contains(&w.as_str()))
+}
+
 /// The refusal for an operation request: Spanish for a question in Spanish,
 /// English otherwise. `help` and `advisor_ask` share it.
 pub fn refusal_text(question: &str) -> String {
-    let words = words_lowered(question);
-    let spanish = is_spanish(question)
-        || words
-            .iter()
-            .any(|w| SPANISH_FUNCTION_WORDS.contains(&w.as_str()));
-    if spanish {
+    if question_is_spanish(question) {
         format!(
             "{ADVISOR_NO_OPS}: el consejero no escribe specs, no corre grafos y no \
 toca repos. Reformula la pregunta como juicio (qué conviene, cómo manejar, qué decisión tomar)."

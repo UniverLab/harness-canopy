@@ -14,6 +14,7 @@ use crate::daemon::helpers::{data_dir, error_result};
 use crate::daemon::params::*;
 use crate::daemon::params_extract::Parameters;
 use crate::db::Database;
+use crate::domain::advisor::question_is_spanish;
 use crate::domain::canopy_config::CanopyConfig;
 use crate::domain::help::{docs_terms, pick_lane, Lane};
 use crate::domain::prompts::canopy_dir;
@@ -58,9 +59,12 @@ pub(crate) async fn answer_help(
 ) -> Result<Value, String> {
     validate_non_empty(&params.question, "question")?;
     let lane = pick_lane(&params.question, params.lane.as_deref())?;
-    let mut out = match lane {
-        Lane::Docs => docs_answer(db, cfg, runner, params).await,
-        Lane::Experience => experience_answer(db, params)?,
+    let (lane, mut out) = match lane {
+        Lane::Docs => (Lane::Docs, docs_answer(db, cfg, runner, params).await),
+        Lane::Experience => match experience_answer(db, params)? {
+            Some(out) => (Lane::Experience, out),
+            None => (Lane::Docs, docs_fallback(db, cfg, runner, params).await),
+        },
     };
     let devices = device_count_or_zero(db.list_remote_devices());
     if let Some(tip) = remote_suggestion(&params.question, cfg, devices) {
@@ -68,6 +72,32 @@ pub(crate) async fn answer_help(
     }
     Ok(out)
 }
+
+/// The docs answer to an experience question that Intelligence does not
+/// answer, with a note saying where the passages come from.
+async fn docs_fallback(
+    db: &Database,
+    cfg: &CanopyConfig,
+    runner: &MaintenanceRunner,
+    params: &HelpParams,
+) -> Value {
+    let mut out = docs_answer(db, cfg, runner, params).await;
+    if let Some(map) = out.as_object_mut() {
+        let note = if question_is_spanish(&params.question) {
+            FALLBACK_NOTE_ES
+        } else {
+            FALLBACK_NOTE_EN
+        };
+        map.insert("note".to_string(), json!(note));
+    }
+    out
+}
+
+/// The note on a docs answer when Intelligence has nothing on the question.
+const FALLBACK_NOTE_EN: &str =
+    "Intelligence has nothing on this question; the passages come from the documentation.";
+const FALLBACK_NOTE_ES: &str =
+    "Intelligence no tiene nada sobre esta pregunta; los pasajes vienen de la documentación.";
 
 /// Adds the one tip to an answer: as a `suggestion` field, and at the end of
 /// the text the lane answers with (`answer` for docs, `advice` for experience).
@@ -131,13 +161,16 @@ fn excerpt_json(excerpt: &Excerpt) -> Value {
     json!({"source": excerpt.source, "text": excerpt.text})
 }
 
-/// Answers from the experience lane and tags the answer with the lane.
-fn experience_answer(db: &Database, params: &HelpParams) -> Result<Value, String> {
-    let mut out = handler_help_experience::experience_answer(db, params)?;
+/// Answers from the experience lane and tags the answer with the lane; `None`
+/// when no node or proposal answers the question.
+fn experience_answer(db: &Database, params: &HelpParams) -> Result<Option<Value>, String> {
+    let Some(mut out) = handler_help_experience::experience_answer(db, params)? else {
+        return Ok(None);
+    };
     if let Some(map) = out.as_object_mut() {
         map.insert("lane".to_string(), json!(Lane::Experience.as_str()));
     }
-    Ok(out)
+    Ok(Some(out))
 }
 
 #[cfg(test)]

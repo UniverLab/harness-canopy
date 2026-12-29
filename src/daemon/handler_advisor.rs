@@ -17,6 +17,7 @@ use crate::domain::advisor::{
     cite, is_operation_request, proposal_applies, question_terms, refusal_text,
     render_out_of_scope, ADVISOR_SCOPE_LAB, ADVISOR_SCOPE_OUT, ADVISOR_SYSTEM,
 };
+use crate::domain::help_relevance::relevant_nodes;
 use axum::http::request::Parts;
 use rmcp::model::{CallToolResult, ContentBlock};
 use rmcp::tool;
@@ -109,7 +110,7 @@ pub(crate) fn fetch_advisor_evidence(
     question: &str,
     project_hash: Option<&str>,
 ) -> anyhow::Result<(Vec<IntelligenceNodeRecord>, Vec<GardenerProposal>)> {
-    let nodes = match project_hash {
+    let found = match project_hash {
         Some(hash) => {
             db.search_intelligence_nodes_scoped(
                 question,
@@ -124,6 +125,7 @@ pub(crate) fn fetch_advisor_evidence(
                 .results
         }
     };
+    let nodes = relevant_nodes(found, question);
     let proposals = db.list_recent_proposals(ADVISOR_PROPOSAL_LIMIT)?;
     Ok((nodes, proposals))
 }
@@ -154,17 +156,23 @@ fn excerpt(body: &str) -> String {
     }
 }
 
-/// One line of the advice for a confirmed gardener proposal.
-pub(crate) fn gardener_line(proposal: &GardenerProposal) -> String {
-    let action = if proposal.kind == "merge" {
-        "fusionó"
+/// One line of the advice for a confirmed gardener proposal, in Spanish or
+/// English.
+pub(crate) fn gardener_line(proposal: &GardenerProposal, spanish: bool) -> String {
+    let merged = proposal.kind == "merge";
+    if spanish {
+        let action = if merged { "fusionó" } else { "podó" };
+        format!(
+            "- El jardinero {} (propuesta #{} confirmada): {}",
+            action, proposal.id, proposal.rationale
+        )
     } else {
-        "podó"
-    };
-    format!(
-        "- El jardinero {} (propuesta #{} confirmada): {}",
-        action, proposal.id, proposal.rationale
-    )
+        let action = if merged { "merged" } else { "pruned" };
+        format!(
+            "- The gardener {} (confirmed proposal #{}): {}",
+            action, proposal.id, proposal.rationale
+        )
+    }
 }
 
 /// Consejo con citas `[titulo:id]` y sección del jardinero cuando aplica.
@@ -182,7 +190,11 @@ fn compose_advice(
             excerpt(&node.body)
         ));
     }
-    lines.extend(gardener.iter().map(|proposal| gardener_line(proposal)));
+    lines.extend(
+        gardener
+            .iter()
+            .map(|proposal| gardener_line(proposal, true)),
+    );
     let citations: Vec<serde_json::Value> = nodes
         .iter()
         .take(ADVISOR_CITED_NODES)
