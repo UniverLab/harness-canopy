@@ -1018,8 +1018,18 @@ but its input, prompts, prompt drafts and uploads into that session are
 refused with `error{code:"forbidden"}` and the message
 `this session is view-only for you`. A new grant is view-only; a grant that
 predates the permission keeps writing, so no existing guest changes. The
-owner's own devices always write. A change to a connected guest's permission
-takes effect at its next connection.
+owner's own devices always write.
+
+A change to a connected guest's grant or write permission applies within
+about a second, without a reconnect. The guest hears `session_added` for each
+session the grant now includes (with its list entry) and `session_removed` for
+each session it no longer includes; an open attachment to a removed session
+closes, and any later frame about it answers `error{code:"not_found"}`. The
+guest's `catalog` is sent again with the write permission: `write: false` when
+it may write in none of its sessions, and `write_sessions`, a list of the ids
+it may write, when only some are writable. A catalog with neither field means
+every granted session is writable. A grant left with no session, or a login
+whose trust was removed, closes the guest's connection.
 
 Uploads travel the other way, and only for a trusted guest with the
 `upload` grant: `shelf_put_begin{req,id?,name,size,mime?,sha256}` answers

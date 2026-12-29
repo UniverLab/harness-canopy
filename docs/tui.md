@@ -453,8 +453,10 @@ sessions list for the sessions that accept input; `Tab` moves, `Enter` saves,
 `Esc` cancels; a new profile with neither write field set is view-only),
 `Enter` on a
 trusted row edits its grant, and `r` forgets it behind a `y`/`n`
-confirmation — removing or narrowing a grant kicks the login's live guest
-peers at once. While any device is
+confirmation. A changed grant reaches the login's live guest peers within
+about a second, without a reconnect: a narrowed grant removes its sessions
+from the guest, and only a grant left with no session (or a removed trust)
+closes its live guest peers. While any device is
 live the sidebar header shows `⇄ n`.
 
 In **Calendar** (`F1`, then `6`), `←`/`→` (or `h`/`l`, `m`, or clicking the
