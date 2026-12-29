@@ -4,7 +4,7 @@ use super::*;
 
 /// A `Running` graph with one `Running` check run under it — the state a
 /// wait-for-completion pause observes.
-fn insert_running_graph_with_node(db: &Database, id: &str, workdir: &str) {
+pub(super) fn insert_running_graph_with_node(db: &Database, id: &str, workdir: &str) {
     db.insert_graph(&Graph {
         trigger_prompt: None,
         archived: false,
@@ -135,6 +135,7 @@ async fn second_pause_while_pending_answers_already_pending() {
         .graph_pause_impl(GraphPauseParams {
             graph_id: "graph-pp".to_string(),
             interrupt: None,
+            reason: None,
         })
         .await
         .unwrap();

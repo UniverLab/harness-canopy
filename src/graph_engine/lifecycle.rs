@@ -149,9 +149,23 @@ impl GraphEngine {
     /// Returns true if the pause was accepted (graph was running or pausing),
     /// false if the graph is not running or does not exist.
     pub fn request_pause(&self, graph_id: &str, interrupt: bool) -> Result<bool> {
+        self.request_pause_with_reason(graph_id, interrupt, None)
+    }
+
+    /// [`Self::request_pause`] carrying the operator's optional `reason`, which
+    /// is already normalised (see [`normalize_pause_reason`]). With `interrupt`
+    /// the reason is written into each interrupted run's summary and the
+    /// activity entry; without it the reason joins the pause narration.
+    pub fn request_pause_with_reason(
+        &self,
+        graph_id: &str,
+        interrupt: bool,
+        reason: Option<&str>,
+    ) -> Result<bool> {
         let Some(lp) = self.db.get_graph(graph_id)? else {
             return Ok(false);
         };
+        let interrupt_reason = interrupt_text(reason);
 
         match lp.status {
             GraphStatus::Running => {
@@ -159,18 +173,19 @@ impl GraphEngine {
                     // Immediate termination mode: mark paused and interrupt running nodes.
                     // The accepted pause also replaces this graph's runs: waiting
                     // ones settle at once, and stale ones start nothing more.
-                    self.accept_run_request(graph_id, "operator requested interrupt");
+                    self.accept_run_request(graph_id, &interrupt_reason);
                     let result = self.record_paused_if_accepted(
                         self.db
                             .update_graph_status(graph_id, GraphStatus::Paused, None, None),
                         &lp,
+                        reason,
                     );
                     for run in self
                         .db
                         .list_running_graph_runs(graph_id)
                         .unwrap_or_default()
                     {
-                        self.interrupt_run(&run, "operator requested interrupt");
+                        self.interrupt_run(&run, &interrupt_reason);
                     }
                     result
                 } else if self
@@ -185,29 +200,31 @@ impl GraphEngine {
                         self.db
                             .update_graph_status(graph_id, GraphStatus::Paused, None, None),
                         &lp,
+                        reason,
                     )
                 } else {
                     // Wait-for-completion mode: a node is running. Record the
                     // pending pause; the engine transitions the graph to
                     // `Paused` once that node finishes on its own.
-                    self.request_pause_wait_for_completion(&lp)
+                    self.request_pause_wait_for_completion(&lp, reason)
                 }
             }
             GraphStatus::Pausing => {
                 if interrupt {
                     // Already pausing, but interrupt requested: terminate now
-                    self.accept_run_request(graph_id, "operator requested interrupt");
+                    self.accept_run_request(graph_id, &interrupt_reason);
                     for run in self
                         .db
                         .list_running_graph_runs(graph_id)
                         .unwrap_or_default()
                     {
-                        self.interrupt_run(&run, "operator requested interrupt");
+                        self.interrupt_run(&run, &interrupt_reason);
                     }
                     self.record_paused_if_accepted(
                         self.db
                             .update_graph_status(graph_id, GraphStatus::Paused, None, None),
                         &lp,
+                        reason,
                     )
                 } else {
                     Ok(true) // Already pausing, nothing to do
@@ -216,19 +233,20 @@ impl GraphEngine {
             GraphStatus::AwaitingApproval if interrupt => {
                 // A parked approval is closed without a decision, and the
                 // graph's run is replaced: the late decision starts nothing.
-                self.accept_run_request(graph_id, "operator requested interrupt");
+                self.accept_run_request(graph_id, &interrupt_reason);
                 let _ = self.db.interrupt_pending_approval_runs(graph_id);
                 self.record_paused_if_accepted(
                     self.db
                         .update_graph_status(graph_id, GraphStatus::Paused, None, None),
                     &lp,
+                    reason,
                 )
             }
             GraphStatus::Paused if interrupt => {
                 // Nothing runs on a paused graph, but a resume dispatch (an
                 // approval decision) may not have claimed it yet: the
                 // interrupt replaces that run too.
-                self.accept_run_request(graph_id, "operator requested interrupt");
+                self.accept_run_request(graph_id, &interrupt_reason);
                 Ok(true)
             }
             GraphStatus::Paused => Ok(true), // Already paused
@@ -238,8 +256,13 @@ impl GraphEngine {
 
     /// Record `graph_paused` for an accepted immediate pause, passing the
     /// status-write result through — one helper so the three immediate-pause
-    /// branches narrate identically.
-    fn record_paused_if_accepted(&self, result: Result<bool>, lp: &Graph) -> Result<bool> {
+    /// branches narrate identically. `reason` is appended when present.
+    fn record_paused_if_accepted(
+        &self,
+        result: Result<bool>,
+        lp: &Graph,
+        reason: Option<&str>,
+    ) -> Result<bool> {
         if matches!(result, Ok(true)) {
             activity::record(
                 &self.db,
@@ -251,7 +274,7 @@ impl GraphEngine {
                     node_id: None,
                     run_id: None,
                     kind: activity::GraphEventKind::GraphPaused,
-                    message: "Paused.".to_string(),
+                    message: paused_message(reason),
                     payload: None,
                 },
             );
@@ -262,10 +285,10 @@ impl GraphEngine {
     /// The wait-for-completion leg of [`Self::request_pause`]: record the
     /// pending pause and narrate it, once the caller has established a node
     /// is running.
-    fn request_pause_wait_for_completion(&self, lp: &Graph) -> Result<bool> {
+    fn request_pause_wait_for_completion(&self, lp: &Graph, reason: Option<&str>) -> Result<bool> {
         match self.db.request_pause_pending(&lp.id) {
             Ok(true) => {
-                self.record_pause_requested(lp);
+                self.record_pause_requested(lp, reason);
                 Ok(true)
             }
             // A lost compare-and-set raced a concurrent transition — the
@@ -282,7 +305,7 @@ impl GraphEngine {
     /// event naming every node run the pause is waiting for, so the request
     /// is visible from the moment it is made instead of only as `graph_paused`
     /// minutes later.
-    fn record_pause_requested(&self, lp: &Graph) {
+    fn record_pause_requested(&self, lp: &Graph, reason: Option<&str>) {
         let names = self.db.pause_waiting_node_names(&lp.id).unwrap_or_default();
         let quoted = names
             .iter()
@@ -290,9 +313,12 @@ impl GraphEngine {
             .collect::<Vec<_>>()
             .join(", ");
         let message = if quoted.is_empty() {
-            "Pause requested.".to_string()
+            with_reason("Pause requested.".to_string(), reason)
         } else {
-            format!("Pause requested; waiting for {quoted} to finish.")
+            with_reason(
+                format!("Pause requested; waiting for {quoted} to finish."),
+                reason,
+            )
         };
         activity::record(
             &self.db,
@@ -583,4 +609,44 @@ fn panic_location_suffix() -> String {
 /// and the pause is refused.
 pub(crate) fn lost_pause_race_accepted(status: Option<GraphStatus>) -> bool {
     matches!(status, Some(GraphStatus::Pausing | GraphStatus::Paused))
+}
+
+/// Longest operator `reason` a pause accepts, in characters.
+pub(crate) const PAUSE_REASON_MAX_CHARS: usize = 500;
+
+/// Normalise the optional `reason` of a pause: surrounding whitespace is
+/// trimmed, a blank reason counts as absent, and one longer than
+/// [`PAUSE_REASON_MAX_CHARS`] is refused.
+pub(crate) fn normalize_pause_reason(
+    raw: Option<&str>,
+) -> std::result::Result<Option<String>, &'static str> {
+    let Some(trimmed) = raw.map(str::trim).filter(|text| !text.is_empty()) else {
+        return Ok(None);
+    };
+    if trimmed.chars().count() > PAUSE_REASON_MAX_CHARS {
+        return Err("reason must be at most 500 characters.");
+    }
+    Ok(Some(trimmed.to_string()))
+}
+
+/// The text an interrupted run carries: the fixed `operator requested
+/// interrupt`, extended with the operator's reason when one was given.
+pub(crate) fn interrupt_text(reason: Option<&str>) -> String {
+    match reason {
+        Some(reason) => format!("operator requested interrupt: {reason}"),
+        None => "operator requested interrupt".to_string(),
+    }
+}
+
+/// Append ` Reason: <reason>` to a narration message when a reason was given.
+fn with_reason(message: String, reason: Option<&str>) -> String {
+    match reason {
+        Some(reason) => format!("{message} Reason: {reason}"),
+        None => message,
+    }
+}
+
+/// The `graph_paused` message of an accepted immediate pause.
+fn paused_message(reason: Option<&str>) -> String {
+    with_reason("Paused.".to_string(), reason)
 }

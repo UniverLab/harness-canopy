@@ -162,10 +162,18 @@ pub(crate) enum GraphAction {
         #[arg(long)]
         comment: Option<String>,
     },
-    /// Pause a running graph after the current node finishes.
+    /// Pause a running graph after the current node finishes, or with
+    /// `--interrupt` cancel the run in flight (the graph stays resumable).
     Pause {
         /// Full graph id, an unambiguous id prefix, or the exact graph name.
         id_or_name: String,
+        /// Cancel the running node now instead of waiting for it to finish.
+        #[arg(long)]
+        interrupt: bool,
+        /// Optional operator reason, recorded with the pause (at most 500
+        /// characters).
+        #[arg(long)]
+        reason: Option<String>,
     },
     /// Continue a paused graph by retrying the current node or skipping to
     /// the next spec.
@@ -465,8 +473,12 @@ fn handle_graph_lifecycle_action(
             approval::handle_graph_reject(db, port_override, id_or_name, comment.as_deref())?;
             Ok(true)
         }
-        GraphAction::Pause { id_or_name } => {
-            handle_graph_pause(db, port_override, id_or_name)?;
+        GraphAction::Pause {
+            id_or_name,
+            interrupt,
+            reason,
+        } => {
+            handle_graph_pause(db, port_override, id_or_name, *interrupt, reason.as_deref())?;
             Ok(true)
         }
         GraphAction::Continue {
@@ -522,18 +534,24 @@ fn handle_graph_run(
     Ok(())
 }
 
-fn handle_graph_pause(db: &Database, port_override: Option<u16>, id_or_name: &str) -> Result<()> {
+fn handle_graph_pause(
+    db: &Database,
+    port_override: Option<u16>,
+    id_or_name: &str,
+    interrupt: bool,
+    reason: Option<&str>,
+) -> Result<()> {
     let graphs = db.list_graphs(None, true)?;
     let lp = resolve_graph(&graphs, id_or_name)?;
+    let mut args = serde_json::json!({ "action": "pause", "graph_id": lp.id });
+    if interrupt {
+        args["interrupt"] = serde_json::json!(true);
+    }
+    if let Some(reason) = reason {
+        args["reason"] = serde_json::json!(reason);
+    }
 
-    println!(
-        "{}",
-        call_tool(
-            port_override,
-            "graph_control",
-            &serde_json::json!({ "action": "pause", "graph_id": lp.id }),
-        )?
-    );
+    println!("{}", call_tool(port_override, "graph_control", &args)?);
     Ok(())
 }
 
@@ -952,7 +970,37 @@ mod tests {
         assert!(TestCli::try_parse_from(["test", "pause"]).is_err());
         let cli = TestCli::try_parse_from(["test", "pause", "my-graph"]).expect("should parse");
         match cli.action {
-            GraphAction::Pause { id_or_name } => assert_eq!(id_or_name, "my-graph"),
+            GraphAction::Pause {
+                id_or_name,
+                interrupt,
+                reason,
+            } => {
+                assert_eq!(id_or_name, "my-graph");
+                assert!(!interrupt);
+                assert!(reason.is_none());
+            }
+            other => panic!("expected Pause, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn pause_parses_interrupt_and_reason() {
+        let cli = TestCli::try_parse_from([
+            "test",
+            "pause",
+            "my-graph",
+            "--interrupt",
+            "--reason",
+            "shift ended",
+        ])
+        .expect("should parse");
+        match cli.action {
+            GraphAction::Pause {
+                interrupt, reason, ..
+            } => {
+                assert!(interrupt);
+                assert_eq!(reason.as_deref(), Some("shift ended"));
+            }
             other => panic!("expected Pause, got {other:?}"),
         }
     }
@@ -1843,11 +1891,31 @@ mod tests {
         }));
         let port: u16 = fake.port.parse().unwrap();
 
-        handle_graph_pause(&db, Some(port), "graph-1").expect("pause should succeed");
+        handle_graph_pause(&db, Some(port), "graph-1", false, None).expect("pause should succeed");
 
         let calls = fake.recorded_calls();
         assert_eq!(calls[0]["name"], "graph_control");
         assert_eq!(calls[0]["arguments"]["graph_id"], "graph-1");
+        assert!(calls[0]["arguments"].get("interrupt").is_none());
+        assert!(calls[0]["arguments"].get("reason").is_none());
+    }
+
+    #[test]
+    fn handle_graph_pause_sends_interrupt_and_reason() {
+        let (_dir, db) = db_with_graph("graph-1", "my-graph", GraphStatus::Running);
+        let fake = spawn_fake_daemon(serde_json::json!({
+            "content": [{"type": "text", "text": "Graph 'graph-1' paused."}],
+            "isError": false
+        }));
+        let port: u16 = fake.port.parse().unwrap();
+
+        handle_graph_pause(&db, Some(port), "graph-1", true, Some("shift ended"))
+            .expect("pause should succeed");
+
+        let calls = fake.recorded_calls();
+        assert_eq!(calls[0]["arguments"]["action"], "pause");
+        assert_eq!(calls[0]["arguments"]["interrupt"], true);
+        assert_eq!(calls[0]["arguments"]["reason"], "shift ended");
     }
 
     #[test]
@@ -2183,7 +2251,7 @@ mod tests {
 
         for _ in 0..5 {
             let port: u16 = unused_port().parse().unwrap();
-            match handle_graph_pause(&db, Some(port), "graph-1") {
+            match handle_graph_pause(&db, Some(port), "graph-1", false, None) {
                 Err(err) => {
                     let chain: Vec<String> = err.chain().map(ToString::to_string).collect();
                     assert!(chain

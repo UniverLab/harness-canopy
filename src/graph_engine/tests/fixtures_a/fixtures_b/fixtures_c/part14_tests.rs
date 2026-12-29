@@ -1288,6 +1288,35 @@ async fn explicit_interrupt_records_operator_interrupted_not_failure() {
     );
 }
 
+/// Req 8: an interrupting pause with a reason puts the reason into the
+/// graph's activity entry, not only into the interrupted run's summary.
+#[tokio::test]
+async fn interrupt_reason_reaches_the_graph_activity() {
+    let (dir, db, engine, graph_id, _spec_id) = cb31_fixture("sleep 30 && true");
+    let workdir = dir.path().to_string_lossy().to_string();
+    let disp = {
+        let (e, id) = (Arc::clone(&engine), graph_id.clone());
+        tokio::spawn(async move { e.run_graph(id, None, None, None, None).await })
+    };
+
+    cb31_wait_for_running_run(&db, &graph_id).await;
+    assert!(engine
+        .request_pause_with_reason(&graph_id, true, Some("shift ended"))
+        .unwrap());
+    disp.await.unwrap().unwrap();
+
+    let messages: Vec<String> = db
+        .list_activity_log_entries(&workdir, 50)
+        .expect("list activity")
+        .into_iter()
+        .map(|entry| entry.message)
+        .collect();
+    assert!(
+        messages.contains(&"Paused. Reason: shift ended".to_string()),
+        "the graph's activity must carry the reason; messages: {messages:?}"
+    );
+}
+
 /// Req 5 + guideline 4 (waiting pause): a pause-and-continue cycle does not
 /// advance the node's iteration counter. A node that finished before the
 /// pause is not re-run on continue; its recorded verdict is replayed.

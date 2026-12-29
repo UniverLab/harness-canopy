@@ -217,6 +217,11 @@ pub struct GraphPauseParams {
     /// complete naturally before pausing.
     #[serde(default)]
     pub interrupt: Option<bool>,
+    /// Optional operator reason for the pause, at most 500 characters. Blank
+    /// counts as absent. With `interrupt` it is written into each interrupted
+    /// run's summary and the activity entry; it is recorded either way.
+    #[serde(default)]
+    pub reason: Option<String>,
 }
 
 #[derive(Debug, Serialize, Deserialize, schemars::JsonSchema)]

@@ -31,7 +31,7 @@ pub(crate) static GRAPH_CONTROL: ToolSpec = ToolSpec {
         ActionSpec {
             name: "pause",
             required: &["graph_id"],
-            optional: &["interrupt"],
+            optional: &["interrupt", "reason"],
         },
         ActionSpec {
             name: "continue",
@@ -148,7 +148,7 @@ impl TaskTriggerHandler {
         description = "Run, pause, continue, reset, preflight, and schedule graphs. Pass `action` plus the parameters listed for it. \
         Actions (required params; optional params): \
         `run` (required: graph_id; optional: queue_id, workdir, idea, sandbox, start_node_id) — launch a graph run. The run's workdir is the `workdir` override when given, else the graph's stored workdir; it is persisted with the run and every continuation of that run keeps using it. \
-        `pause` (required: graph_id; optional: interrupt) — pause a running graph. \
+        `pause` (required: graph_id; optional: interrupt, reason) — pause a running graph. With `interrupt` it cancels the run in flight; the graph stays resumable with `continue`. `reason` (at most 500 characters) is recorded in the activity log and the interrupted run's summary. \
         `continue` (required: graph_id, mode; optional: node_id, spec_id, workdir) — continue a paused/failed graph (mode: retry_current_node, skip_next_spec, or run_from_node). Without `workdir` the continued run keeps the workdir it was launched with; an explicit `workdir` replaces it. \
         `approve` (required: graph_id; optional: comment) — approve a graph parked in `awaiting_approval`: settles the pending approval run Pass and resumes along the pass/always edge. \
         `reject` (required: graph_id; optional: comment) — reject a graph parked in `awaiting_approval`: settles the pending approval run Fail and resumes along the fail/always edge (or fails the spec when none matches). \

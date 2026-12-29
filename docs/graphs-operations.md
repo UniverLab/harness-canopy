@@ -77,7 +77,12 @@ is never pruned by count. `canopy clean` removes events older than
 ## Pending pauses
 
 To pause a running graph, run `canopy graph pause <id-or-name>`; it is
-graceful, as described below.
+graceful, as described below. To cancel the node in flight instead, run
+`canopy graph pause <id-or-name> --interrupt`: the graph stays resumable with
+`continue`. Either form takes an optional `--reason <text>` (at most 500
+characters), which is recorded: with `--interrupt` it appears in the
+interrupted run's summary as `operator requested interrupt: <reason>`, and in
+the graph's activity log.
 
 Pausing is graceful and visible: a pause requested while a node runs is
 recorded at once as a `pause_requested` event naming the node(s) it waits

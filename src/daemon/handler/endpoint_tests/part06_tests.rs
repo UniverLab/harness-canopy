@@ -1097,6 +1097,7 @@ async fn graph_pause_rejects_non_running_graph() {
         params_id(GraphPauseParams {
             graph_id: lp.id.clone(),
             interrupt: None,
+            reason: None,
         }),
     )
     .await

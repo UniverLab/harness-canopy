@@ -17,6 +17,7 @@ use crate::daemon::params::*;
 use crate::daemon::params_extract::Parameters;
 use crate::db::Database;
 use crate::domain::graphs::{ArchiveGraphOutcome, GraphResetOutcome, GraphStatus};
+use crate::graph_engine::normalize_pause_reason;
 use crate::shared::sync_identity::graph_identity;
 use axum::http::request::Parts;
 use rmcp::model::CallToolResult;
@@ -183,6 +184,10 @@ impl TaskTriggerHandler {
             Err(e) => return Ok(e),
         };
         let interrupt = params.interrupt.unwrap_or(false);
+        let reason = match normalize_pause_reason(params.reason.as_deref()) {
+            Ok(reason) => reason,
+            Err(message) => return Ok(error_result(message)),
+        };
         // FEAT-98: nothing is executing while a graph awaits approval —
         // a plain pause has nothing to act on; the decision verbs are
         // approve/reject. An interrupting pause settles the parked approval
@@ -211,20 +216,21 @@ impl TaskTriggerHandler {
         }
         let paused = self
             .graph_engine
-            .request_pause(&graph_id, interrupt)
+            .request_pause_with_reason(&graph_id, interrupt, reason.as_deref())
             .map_err(internal_error)?;
         if paused {
-            if interrupt {
-                Ok(success_result(&format!(
-                    "Graph '{}' paused (running node interrupted).",
-                    graph_id
-                )))
+            let message = if interrupt {
+                format!("Graph '{}' paused (running node interrupted).", graph_id)
             } else {
-                Ok(success_result(&format!(
+                format!(
                     "Graph '{}' will pause after the current node finishes.",
                     graph_id
-                )))
-            }
+                )
+            };
+            Ok(success_result(&match &reason {
+                Some(reason) => format!("{message} Reason: {reason}"),
+                None => message,
+            }))
         } else {
             Ok(error_result(&format!(
                 "Graph '{}' is not running or does not exist.",
