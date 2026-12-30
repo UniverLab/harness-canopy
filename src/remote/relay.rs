@@ -54,6 +54,10 @@ pub const MIN_BACKOFF: Duration = Duration::from_secs(1);
 pub const MAX_BACKOFF: Duration = Duration::from_secs(60);
 /// Time a socket must have been served for its drop to count as news, not as a failing relay.
 pub const HEALTHY_SERVE: Duration = Duration::from_secs(5);
+/// Longest one dial may take, handshake included. A relay can accept the
+/// socket and never answer the upgrade; without this bound the supervisor
+/// waits on that dial forever and the host stays unreachable.
+pub const DIAL_TIMEOUT: Duration = Duration::from_secs(20);
 
 /// A connected relay socket.
 pub type WsStream = WebSocketStream<MaybeTlsStream<TcpStream>>;
@@ -173,8 +177,24 @@ pub async fn connect_ws(url: &str, headers: &HostHeaders) -> Result<WsStream, Co
 
 /// Connect once, via `proxy` when set, `None` for the direct dial. An
 /// unparseable proxy URL is transient, never a silent direct bypass: the
-/// bypass would leak traffic past the proxy.
+/// bypass would leak traffic past the proxy. A dial past [`DIAL_TIMEOUT`]
+/// is transient too, so the supervisor retries it.
 pub async fn connect_ws_with_proxy(
+    url: &str,
+    headers: &HostHeaders,
+    proxy: Option<&str>,
+) -> Result<WsStream, ConnectError> {
+    tokio::time::timeout(DIAL_TIMEOUT, dial(url, headers, proxy))
+        .await
+        .unwrap_or_else(|_| {
+            Err(ConnectError::Transient(format!(
+                "no answer from the relay in {} s",
+                DIAL_TIMEOUT.as_secs()
+            )))
+        })
+}
+
+async fn dial(
     url: &str,
     headers: &HostHeaders,
     proxy: Option<&str>,
