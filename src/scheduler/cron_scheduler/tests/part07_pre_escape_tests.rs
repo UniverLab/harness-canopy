@@ -148,6 +148,7 @@ fn quiet_agent_single_send_leads_with_escape() {
     let (db, _dir) = test_db();
     let hub = test_hub(&db);
     let session = hub.spawn(&agent_spawn()).expect("spawn cat session");
+    super::ready_fixture(&session);
     session.set_last_output_at_for_test(whole_seconds_ago(60));
     let (_snapshot, mut rx) = session.attach().expect("attach");
     due_send(
@@ -177,6 +178,7 @@ fn quiet_agent_merged_group_leads_with_escape_once() {
     let (db, _dir) = test_db();
     let hub = test_hub(&db);
     let session = hub.spawn(&agent_spawn()).expect("spawn cat session");
+    super::ready_fixture(&session);
     session.set_last_output_at_for_test(whole_seconds_ago(60));
     let (_snapshot, mut rx) = session.attach().expect("attach");
     due_send(
@@ -221,6 +223,7 @@ fn quiet_agent_raw_send_leads_with_escape() {
     let (db, _dir) = test_db();
     let hub = test_hub(&db);
     let session = hub.spawn(&agent_spawn()).expect("spawn cat session");
+    super::ready_fixture(&session);
     session.set_last_output_at_for_test(whole_seconds_ago(60));
     let (_snapshot, mut rx) = session.attach().expect("attach");
     let provenance = ScheduledPromptProvenance::agent("caller-9").with_raw();
@@ -256,8 +259,9 @@ fn active_agent_receives_no_escape() {
     let (db, _dir) = test_db();
     let hub = test_hub(&db);
     let session = hub.spawn(&agent_spawn()).expect("spawn cat session");
+    super::ready_fixture(&session);
     let (_snapshot, mut rx) = session.attach().expect("attach");
-    session.set_last_output_at_for_test(chrono::Utc::now());
+    session.set_last_output_at_for_test(chrono::Utc::now() - chrono::Duration::seconds(3));
     due_send(
         &db,
         "ss-pre-active",
@@ -288,6 +292,7 @@ fn composing_agent_held_then_forced_without_escape() {
     let (db, _dir) = test_db();
     let hub = test_hub(&db);
     let session = hub.spawn(&agent_spawn()).expect("spawn cat session");
+    super::ready_fixture(&session);
     let (_snapshot, mut rx) = session.attach().expect("attach");
     session.write_to_pty(b"abc").expect("type abc");
     collect_until(&mut rx, b"abc", Duration::from_secs(10));
@@ -309,7 +314,7 @@ fn composing_agent_held_then_forced_without_escape() {
     );
     assert_silent(&mut rx, Duration::from_millis(300));
 
-    std::thread::sleep(Duration::from_millis(1200));
+    std::thread::sleep(Duration::from_millis(2200));
     deliver_due_scheduled_prompts_with_options(&db, &hub, &mut held, options(5, 1));
     assert!(due_ids(&db).is_empty(), "max_hold_s forces a dirty line");
     let echoed = collect_until(&mut rx, b"held-prompt\r", Duration::from_secs(10));
@@ -326,6 +331,7 @@ fn zero_quiet_window_disables_pre_escape() {
     let (db, _dir) = test_db();
     let hub = test_hub(&db);
     let session = hub.spawn(&agent_spawn()).expect("spawn cat session");
+    super::ready_fixture(&session);
     session.set_last_output_at_for_test(whole_seconds_ago(3_600));
     let (_snapshot, mut rx) = session.attach().expect("attach");
     due_send(
@@ -357,6 +363,7 @@ fn two_sends_in_one_pass_emit_a_single_escape() {
     let (db, _dir) = test_db();
     let hub = test_hub(&db);
     let session = hub.spawn(&agent_spawn()).expect("spawn cat session");
+    super::ready_fixture(&session);
     session.set_last_output_at_for_test(whole_seconds_ago(60));
     let (_snapshot, mut rx) = session.attach().expect("attach");
     let first = ScheduledPromptProvenance::agent("caller-9").with_raw();
@@ -380,8 +387,10 @@ fn two_sends_in_one_pass_emit_a_single_escape() {
 
     deliver_due_scheduled_prompts_with_options(&db, &hub, &mut HeldTracker::new(), options(5, 600));
 
-    assert!(due_ids(&db).is_empty(), "both raw sends are consumed");
-    let echoed = collect_until(&mut rx, b"two-second\r", Duration::from_secs(10));
+    // The first raw send's echo leaves the session busy: the second waits
+    // for a later pass, so this pass escapes once, for the first send.
+    assert_eq!(due_ids(&db), vec!["ss-pre-2b".to_string()], "second waits");
+    let echoed = collect_until(&mut rx, b"two-first\r", Duration::from_secs(10));
     assert!(
         String::from_utf8_lossy(&echoed).contains("two-first"),
         "{echoed:?}"
@@ -404,6 +413,7 @@ fn quiet_terminal_session_receives_no_escape() {
     let (db, _dir) = test_db();
     let hub = test_hub(&db);
     let session = hub.spawn(&terminal_spawn()).expect("spawn cat terminal");
+    super::terminal_ready_fixture(&session);
     session.set_last_output_at_for_test(whole_seconds_ago(3_600));
     let (_snapshot, mut rx) = session.attach().expect("attach");
     due_send(

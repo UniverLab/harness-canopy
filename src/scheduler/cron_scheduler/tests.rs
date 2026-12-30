@@ -140,3 +140,17 @@ mod part06_scheduled_runs_tests;
 mod part07_pre_escape_tests;
 mod part07_terminal_sends_tests;
 mod part08_settled_resume_tests;
+
+/// A drawn, quiet screen: an ordinary send waits for a ready session, so a
+/// delivery test's session is made ready before the pass runs.
+fn ready_fixture(session: &crate::sessions::HubSession) {
+    session.ingest_chunk(b"\x1b[2J\x1b[H$ \r\n");
+    session.set_last_output_at_for_test(Utc::now() - chrono::Duration::seconds(60));
+}
+
+/// A terminal session is never quiet by the readiness rule, so it is ready
+/// only once the bound since its start has passed: wait it out.
+fn terminal_ready_fixture(session: &crate::sessions::HubSession) {
+    ready_fixture(session);
+    std::thread::sleep(std::time::Duration::from_secs(16));
+}
