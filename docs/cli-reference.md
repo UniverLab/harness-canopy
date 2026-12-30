@@ -999,7 +999,15 @@ resizes a session every connection attached to it receives
 `resized{id,cols,rows}` (only when the size actually changes). The frame
 carries `remote:true` only when a remote owner device holds the size; it
 is absent otherwise. When that device has a label, the frame also carries
-`remote_name` with the label; it is absent otherwise. The host coalesces terminal output into larger `out` frames: the first output
+`remote_name` with the label; it is absent otherwise.
+
+When the PTY's foreground process group changes, every connection attached to
+the session receives `{"t": "foreground", "id": …, "shell": bool}`: `shell`
+is `true` when the shell's own group holds the terminal again and `false` while
+another program does (the TUI then takes the command box away). It is sent only
+on a change, and not when a client attaches, so a client that connects mid-run
+learns the state at the next change. A host that cannot read the foreground
+sends nothing, and clients keep their screen-based rule. The host coalesces terminal output into larger `out` frames: the first output
 after a quiet spell is sent at once (a keystroke echo never waits), and
 what follows within 25 ms of a sent frame is batched and sent once 12 KiB
 has accumulated or the 25 ms have passed. The data channel paces that
