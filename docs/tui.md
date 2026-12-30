@@ -137,8 +137,10 @@ in this dialog.
   by several TUIs at once takes the smallest attached terminal: attaching,
   typing, or resizing in any TUI hands the session back to the local side
   at that smallest size, while a resize from the owner's paired device hands
-  it to the device; when the device lets go or disconnects the session keeps
-  that size until you attach or type on the PC. A panel larger than the
+  it to the device; when the device lets go or disconnects, the session goes
+  back to the smallest attached PC terminal at once. With no PC terminal
+  attached, the session keeps that size until you attach or type on the PC.
+  A panel larger than the
   session draws the session from the top-left corner and leaves the rest
   blank.
 - **Interrupting a session** — a platform whose registry entry sets

@@ -592,9 +592,9 @@ impl SessionHub {
 
     /// Drop one client everywhere it appears (its socket or device went
     /// away): every touched session moves to its recomputed target when
-    /// that differs. A disconnected remote that owned a session leaves it
-    /// at its last size; the local side takes it back only on a local
-    /// attach or input.
+    /// that differs. A disconnected remote that owned a session hands it to
+    /// another remote still holding it, or else to the local window at
+    /// once; with no local window the session keeps its last size.
     pub fn remove_client(&self, key: &str) {
         for (id, target) in self.inner.sizes.remove_client(key) {
             if let Some(session) = self.get(&id) {
@@ -603,10 +603,11 @@ impl SessionHub {
         }
     }
 
-    /// The active remote device lets go of one session (or vanishes): the
-    /// session keeps its last size. The local side takes it back only on a
-    /// local attach or input (`note_local_attach`, `note_local_input`), and
-    /// a local TUI resize in the meantime never resizes it.
+    /// The active remote device lets go of one session (or vanishes): another
+    /// remote still holding it takes it over, else a registered local window
+    /// takes it at once. With no local window the session keeps its last
+    /// size until a local attach or input (`note_local_attach`,
+    /// `note_local_input`); a local TUI resize in the meantime never resizes it.
     pub fn release_remote(&self, session_id: &str, key: &str) {
         let target = self.inner.sizes.release_remote(session_id, key);
         if let Some(session) = self.get(session_id) {
