@@ -69,6 +69,7 @@ pub fn draw(frame: &mut Frame, app: &mut App) {
 /// Render the full UI, optionally timing `draw_sidebar` vs `draw_log_panel`
 /// and returning the slower panel name for the perf logger.
 pub(crate) fn draw_timed(frame: &mut Frame, app: &mut App, measure: bool) -> &'static str {
+    app.link_targets.clear();
     let theme = app.theme;
     // Hint hit-boxes are re-recorded by every draw; clear them first so a
     // dismissed or hidden marker leaves no clickable ghost behind.

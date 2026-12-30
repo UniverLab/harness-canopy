@@ -130,6 +130,7 @@ macro_rules! app_new_fields {
             hint_tip_hide_all: None,
             hint_tip_close: None,
             legend_selected: 0,
+            link_targets: Default::default(),
             show_copied: false,
             copied_at: std::time::Instant::now() - std::time::Duration::from_secs(10),
             ctrl_c: CtrlCState::initial(),

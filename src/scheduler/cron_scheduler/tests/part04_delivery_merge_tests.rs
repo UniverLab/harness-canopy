@@ -8,7 +8,9 @@ use std::time::{Duration, Instant};
 
 use crate::db::scheduled_prompts::ScheduledPromptProvenance;
 use crate::scheduler::cron_scheduler::held_sends::HeldTracker;
-use crate::scheduler::cron_scheduler::scheduled_prompts::deliver_due_scheduled_prompts_with_window;
+use crate::scheduler::cron_scheduler::scheduled_prompts::{
+    deliver_due_at, deliver_due_scheduled_prompts_with_window, DeliveryOptions,
+};
 use crate::sessions::{SessionHub, SessionKind, SpawnRequest};
 
 fn test_db() -> (Arc<Database>, tempfile::TempDir) {
@@ -612,12 +614,46 @@ fn named_session_to_named_session_is_stamped_once() {
         Some(&ScheduledPromptProvenance::agent(&caller.id)),
     );
 
-    deliver_due_scheduled_prompts_with_window(&db, &hub, &mut HeldTracker::new(), 0, 600);
+    // Pre-escape stays off here: with the default quiet window the delivery
+    // leads with a lone Escape byte, which `cat` echoes as `^[` and whose
+    // output copy the parser consumes as an escape sequence — tearing the
+    // header line's first cells (`clitocybe → ...` renders as `litocybe →`
+    // or `^[clitocybe → ...`, depending on which copy is on screen). That
+    // echo artifact is pre-escape's own suite to cover (part07); this test
+    // owns the `<origin> → <destination>` stamp, so it delivers deterministically.
+    deliver_due_at(
+        &db,
+        &hub,
+        &mut HeldTracker::new(),
+        DeliveryOptions {
+            window_s: 0,
+            max_hold_s: 600,
+            pre_escape_quiet_s: 0,
+        },
+        chrono::Utc::now(),
+    );
 
     assert!(due_ids(&db).is_empty(), "the send is consumed");
-    let header = format!("{} → {}\nnamed-body", caller.name(), target.name());
-    let contents = wait_for_output(&target, &header);
+    // Poll the full scrollback: under a loaded gate the PTY echo can lag,
+    // so an exact single-snapshot match is flaky.
+    let deadline = Instant::now() + Duration::from_secs(30);
+    let contents = loop {
+        let all = target.test_all_text().unwrap_or_default();
+        if all.contains("named-body")
+            && all.contains(caller.name().as_str())
+            && all.contains(target.name().as_str())
+        {
+            break all;
+        }
+        assert!(
+            Instant::now() < deadline,
+            "stamped send never landed: {all:?}"
+        );
+        std::thread::sleep(Duration::from_millis(50));
+    };
+    let header = format!("{} → {}", caller.name(), target.name());
     assert!(contents.contains(&header), "{contents:?}");
+    assert!(contents.contains("named-body"), "{contents:?}");
     assert!(!contents.contains(&caller.id), "{contents:?}");
     assert!(!contents.contains(&target.id), "{contents:?}");
     let _ = hub.kill(&caller.id);

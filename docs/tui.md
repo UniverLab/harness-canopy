@@ -447,7 +447,8 @@ out); Relay only reports the phase (`connected`, `connecting`,
 `token rejected: sign in again`, `relay rejected: see remote status`,
 `off`); `Enter` on Pair a device shows the
 fresh code with its link, QR and countdown in an overlay (`Esc` hides it,
-the code stays valid); while signed out, switched off, or not connected,
+the code stays valid); a plain click on the code or the link copies the whole
+text (`Copiado` confirms the copy). While signed out, switched off, or not connected,
 the overlay shows the refusal and its fix instead of a code. Each device row shows its label, id, paired time,
 last seen time and `live` while a peer is open; `d` disconnects its live peer at once
 (the pairing stays), `r` revokes it behind a `y`/`n`
@@ -810,7 +811,8 @@ shows one announcement at a time with its position, for example `1 of 3`.
 Several that arrive together share one list. Use **Left** and **Right** to move
 between them. A long text scrolls with **Up**, **Down**, **PageUp** and
 **PageDown**. When an announcement has a link, **o** opens it in your browser
-and **c** copies it to the clipboard. The panel stays until you close it with
+and **c** copies it to the clipboard; a plain click on the link copies it too
+(`Copiado` confirms the copy). The panel stays until you close it with
 **Enter** or **Esc**; the other keys keep working underneath it. When your
 system language is Spanish, the panel shows the Spanish text and labels; an
 announcement without a Spanish text shows its English one. An announcement that arrives while canopy is closed is shown the next time canopy

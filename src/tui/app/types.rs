@@ -20,10 +20,14 @@ use crate::tui::app::terminal_search::TerminalSearch;
 
 mod graph_editor;
 mod interaction;
+mod records;
 mod sidebar;
 
 pub(crate) use graph_editor::{GraphEditorDialog, GraphEditorMode, RouterField, RouterRouteDraft};
 pub(crate) use interaction::{ctrl_c_exits_clis, CtrlCState, TerminalSelection};
+pub(crate) use records::{
+    ProjectGraphEdge, ProjectRelationDialog, RecentActivityEvent, SessionProtocolState,
+};
 pub use sidebar::{AgentSectionFocus, AutomationKind, PanelFace, ProjectTab, SidebarLayer};
 pub(crate) use sidebar::{
     GraphLiveFocus, GraphSidebarMeta, ProjectPreviewSummary, SidebarStepMemory,
@@ -438,6 +442,8 @@ pub struct App {
     pub(crate) hint_tip_close: Option<ratatui::layout::Rect>,
     /// Cursor of the hub's `Missions & stats` tab.
     pub(crate) legend_selected: usize,
+    /// Click-to-copy targets registered by the dialogs drawn this frame.
+    pub(crate) link_targets: crate::tui::link_copy::LinkTargets,
     pub(crate) show_copied: bool,
     pub(crate) copied_at: std::time::Instant,
     /// CT26: the copy-reflex Ctrl+C guard's state.
@@ -745,58 +751,8 @@ pub struct App {
     pub(crate) uptime_anchor: Option<std::time::Instant>,
 }
 
-/// One recent Canopy event retained for the Activity panel.
-#[derive(Clone)]
-pub(crate) struct RecentActivityEvent {
-    pub at: chrono::DateTime<chrono::Utc>,
-    pub summary: String,
-}
-
-impl App {
-    /// Keep a bounded event history so rendering never needs database I/O.
-    pub(crate) fn record_recent_activity(&mut self, summary: impl Into<String>) {
-        self.recent_activity_events.insert(
-            0,
-            RecentActivityEvent {
-                at: chrono::Utc::now(),
-                summary: summary.into(),
-            },
-        );
-        self.recent_activity_events.truncate(50);
-    }
-}
-
-#[derive(Clone)]
-#[allow(dead_code)]
-pub(crate) struct ProjectGraphEdge {
-    pub from_name: String,
-    pub to_name: String,
-    pub from_hash: String,
-    pub to_hash: String,
-    pub relation: String,
-}
-
-#[derive(Clone)]
-pub(crate) struct ProjectRelationDialog {
-    pub from_hash: String,
-    pub from_name: String,
-    pub available: Vec<crate::db::intelligence::IntelligenceNodeRecord>,
-    pub filtered: Vec<usize>,
-    pub selected_idx: usize,
-    pub relation_idx: usize,
-    pub relation_types: Vec<String>,
-    pub filter_buffer: String,
-    pub error: Option<String>,
-}
-
-/// Tracks session-start protocol block delivery per session for idempotency.
-/// The block is the static "[CANOPY]" contract, not the
-/// per-turn workspace/intents context, which is sent every turn
-/// regardless of this state.
-#[derive(Clone, Default)]
-pub(crate) struct SessionProtocolState {
-    pub protocol_sent: bool,
-}
+// Record types live in `records`; re-exported above so paths such as
+// `crate::tui::app::types::ProjectGraphEdge` keep working.
 
 #[cfg(test)]
 mod router_routes_dialog_tests {

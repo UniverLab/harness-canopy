@@ -17,6 +17,9 @@ pub(crate) mod hints;
 #[cfg(test)]
 mod hints_tests;
 pub mod keymap_reference;
+pub(crate) mod link_copy;
+#[cfg(test)]
+mod link_copy_tests;
 pub(crate) mod logging;
 pub(crate) mod mcp_client;
 #[cfg(unix)]
