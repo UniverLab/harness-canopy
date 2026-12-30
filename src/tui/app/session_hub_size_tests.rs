@@ -43,6 +43,7 @@ fn resized(id: &str, cols: u16, rows: u16, remote: bool) -> HostFrame {
         cols,
         rows,
         remote,
+        remote_name: None,
     }
 }
 
@@ -163,5 +164,40 @@ fn a_narrower_window_then_a_wider_one_restores_the_chosen_width() {
     // 80 columns cap the drag at 80 - 40 = 40.
     assert_eq!(app.activity_panel_layout_width(80, true), 40);
     assert_eq!(app.activity_panel_layout_width(120, true), 50);
+    app.terminal_agents[0].kill();
+}
+
+fn named_resized(id: &str, cols: u16, rows: u16, name: &str) -> HostFrame {
+    HostFrame::Resized {
+        id: id.to_string(),
+        cols,
+        rows,
+        remote: true,
+        remote_name: Some(name.to_string()),
+    }
+}
+
+fn remote_name(app: &App) -> Option<String> {
+    app.terminal_agents[0].remote_name.clone()
+}
+
+#[test]
+fn the_holder_name_shows_while_remote_and_clears_on_take_back() {
+    let (mut app, _dir, id) = app_with_session();
+    app.handle_hub_frame(named_resized(&id, 60, 20, "laptop"));
+    assert_eq!(remote_name(&app).as_deref(), Some("laptop"));
+
+    app.handle_hub_frame(resized(&id, 80, 24, false));
+    assert_eq!(remote_size(&app), None);
+    assert_eq!(remote_name(&app), None, "the notice goes with the size");
+    app.terminal_agents[0].kill();
+}
+
+#[test]
+fn a_release_clears_the_holder_name() {
+    let (mut app, _dir, id) = app_with_session();
+    app.handle_hub_frame(named_resized(&id, 60, 20, "laptop"));
+    app.handle_hub_frame(HostFrame::SizeReleased { id });
+    assert_eq!(remote_name(&app), None);
     app.terminal_agents[0].kill();
 }

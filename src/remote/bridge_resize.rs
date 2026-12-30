@@ -55,6 +55,15 @@ fn apply(hub: &SessionHub, device_key: &str, id: &str, cols: u16, rows: u16) {
 }
 
 impl RemoteBridge {
+    /// The label of the paired device this peer is, shown to the local TUI
+    /// while this device holds a session's size. `None` when unknown or blank.
+    fn device_label(&self) -> Option<String> {
+        let device_id = self.push.as_ref()?.device_id.as_str();
+        let device = self.state.hub.db().get_remote_device(device_id).ok()??;
+        let label = device.label.trim();
+        (!label.is_empty()).then(|| label.to_string())
+    }
+
     /// `resize{id,cols,rows}`: the owner device sizes the PTY; anyone else is
     /// refused. No answer frame on success — `resized` is the confirmation.
     pub(crate) fn handle_resize(&mut self, id: &str, cols: u16, rows: u16, out: &OutTx) {
@@ -69,9 +78,14 @@ impl RemoteBridge {
             ));
             return;
         }
-        if self.state.hub.get(id).is_none() {
+        let Some(session) = self.state.hub.get(id) else {
             let _ = out.send(error_frame(None, ERR_NOT_FOUND, &no_such_session(id)));
             return;
+        };
+        if let Some(label) = self.device_label() {
+            self.state
+                .hub
+                .label_remote_device(&session, &self.resize_key, &label);
         }
         let (cols, rows) = clamp_size(cols, rows);
         let gate = Arc::clone(self.resize_gates.entry(id.to_string()).or_default());

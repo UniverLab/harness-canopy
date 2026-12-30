@@ -229,6 +229,14 @@ pub(super) fn draw_focused_interactive_panel(
     let Some(snap) = agent.screen_snapshot() else {
         return false;
     };
+    if agent.remote_size.is_some() {
+        // A Copilot session draws its own in-band cursor: follow the same
+        // cell the local path would, so the window tracks the real cursor.
+        let mut held = snap;
+        held.cursor_col = adjusted_interactive_cursor_col(agent.cli.as_str(), &held);
+        draw_remote_held(frame, area, &held, agent.remote_name.as_deref(), app, true);
+        return true;
+    }
 
     render_snapshot(
         frame,
@@ -285,6 +293,10 @@ pub(super) fn draw_focused_terminal_panel(
         let Some(snap) = snap else {
             return false;
         };
+        if let Some(name) = held_by_remote(app, idx) {
+            draw_remote_held(frame, area, &snap, name.as_deref(), app, true);
+            return true;
+        }
         render_snapshot(
             frame,
             area,
@@ -299,6 +311,15 @@ pub(super) fn draw_focused_terminal_panel(
 
     draw_terminal_warp_mode(frame, area, app, idx, snap.as_ref(), sensitive);
     true
+}
+
+/// `Some(holder label)` when a remote device holds terminal `idx`'s size.
+fn held_by_remote(app: &App, idx: usize) -> Option<Option<String>> {
+    let agent = app.terminal_agents.get(idx)?;
+    agent
+        .remote_size
+        .is_some()
+        .then(|| agent.remote_name.clone())
 }
 
 pub(super) fn draw_selected_preview(
@@ -348,15 +369,18 @@ pub(super) fn draw_terminal_warp_mode(
         .map_or("", |agent| agent.working_dir.as_str());
     let (pty_area, input_area) = split_warp_areas(area, &warp_input_text(app, idx), cwd);
     if let Some(snap) = snap {
-        render_snapshot(
-            frame,
-            pty_area,
-            snap,
-            app,
-            false,
-            false,
-            pane_selection(app, true, idx),
-        );
+        match held_by_remote(app, idx) {
+            Some(name) => draw_remote_held(frame, pty_area, snap, name.as_deref(), app, false),
+            None => render_snapshot(
+                frame,
+                pty_area,
+                snap,
+                app,
+                false,
+                false,
+                pane_selection(app, true, idx),
+            ),
+        }
     }
     draw_warp_input_box(frame, input_area, app, idx);
     app.warp_input_rect = Some(input_area);

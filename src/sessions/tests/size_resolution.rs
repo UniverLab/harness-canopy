@@ -191,3 +191,28 @@ fn resized_events_flag_only_the_remote_owned_sizes() {
     }
     assert_eq!(flags, vec![true, false]);
 }
+
+/// A labelled remote owner's `Resized` events carry its name; the local
+/// reclaim that follows carries none.
+#[test]
+fn remote_resized_events_carry_the_holder_name() {
+    let (db, _db_dir) = test_db();
+    let workdir = tempfile::tempdir().expect("workdir");
+    let hub = test_hub(&db);
+    let (session, _guard) = KillGuard::spawn(
+        &hub,
+        &terminal_spawn("cat", &workdir.path().to_string_lossy()),
+    );
+    hub.resize_session(&session, "tui", true, 100, 30);
+    hub.label_remote_device(&session, "dev", "laptop");
+    let mut events = hub.subscribe_events();
+
+    hub.resize_session(&session, "dev", false, 200, 50);
+    hub.note_local_input(&session);
+
+    let mut names = Vec::new();
+    while let Ok(HubEvent::Resized { remote_name, .. }) = events.try_recv() {
+        names.push(remote_name);
+    }
+    assert_eq!(names, vec![Some("laptop".to_string()), None]);
+}

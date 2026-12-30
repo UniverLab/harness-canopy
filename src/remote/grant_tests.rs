@@ -464,6 +464,7 @@ async fn resized_reaches_attached_remote_peers_only() {
                 cols: 132,
                 rows: 43,
                 remote: false,
+                remote_name: None,
             },
             &out_tx,
         );
@@ -479,6 +480,7 @@ async fn resized_reaches_attached_remote_peers_only() {
             cols: 132,
             rows: 43,
             remote: false,
+            remote_name: None,
         },
         &out_tx,
     );

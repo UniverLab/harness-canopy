@@ -32,8 +32,10 @@ pub mod details;
 mod graph_live;
 pub mod home;
 pub mod log_fallback;
+mod remote_window;
 pub mod sync;
 pub mod vt100;
+use remote_window::draw_remote_held;
 pub mod warp;
 
 pub(crate) use background_agent::draw_background_agent_panel;
@@ -477,5 +479,7 @@ fn draw_log_panel_inner(frame: &mut Frame, area: Rect, app: &mut App, theme: &Th
     render_focus_indicator(frame, area, inner, app, theme, indicator_label);
 }
 
+#[cfg(test)]
+mod remote_window_tests;
 #[cfg(test)]
 mod tests;

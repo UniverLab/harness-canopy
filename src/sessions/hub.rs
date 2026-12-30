@@ -541,6 +541,12 @@ impl SessionHub {
         Ok(session)
     }
 
+    /// Name the remote owner device `key` for the size table, so the
+    /// `resized` events that device causes carry its label.
+    pub fn label_remote_device(&self, session: &HubSession, key: &str, label: &str) {
+        self.inner.sizes.set_remote_label(&session.id, key, label);
+    }
+
     /// Record one client's size and make its side active — a local TUI's
     /// `resize` (or input, or attach) hands the session to the local side,
     /// an owner device's `resize` hands it to that device — then resize
@@ -626,11 +632,13 @@ impl SessionHub {
             return false;
         }
         let remote = self.inner.sizes.remote_active(&session.id);
+        let remote_name = self.inner.sizes.remote_label(&session.id);
         self.emit(HubEvent::Resized {
             id: session.id.clone(),
             cols,
             rows,
             remote,
+            remote_name,
         });
         true
     }

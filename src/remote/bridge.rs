@@ -546,10 +546,12 @@ impl RemoteBridge {
                 cols,
                 rows,
                 remote,
+                remote_name,
             } => {
                 // Attach is grant-checked, so an attached session is granted.
                 if self.attached.contains_key(&id) {
-                    send(out, resized_frame(&id, cols, rows, remote));
+                    let name = remote_name.as_deref();
+                    send(out, resized_frame(&id, cols, rows, remote, name));
                 }
             }
             // Releases stay host-local: remote peers never size, so they

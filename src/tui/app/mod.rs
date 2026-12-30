@@ -30,6 +30,7 @@ mod refresh;
 mod refresh_cadence;
 mod refresh_graph_whimsg;
 pub(crate) mod session_hub;
+pub(crate) mod session_hub_size;
 pub(crate) mod session_rename;
 mod sessions;
 mod sidebar_nav;

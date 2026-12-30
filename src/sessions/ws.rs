@@ -673,9 +673,16 @@ fn handle_hub_event(out_tx: &OutTx, attached: &mut Attached, event: HubEvent) {
             cols,
             rows,
             remote,
+            remote_name,
         } => {
             if attached.contains_key(&id) {
-                let _ = out_tx.send(resized_frame(&id, cols, rows, remote));
+                let _ = out_tx.send(resized_frame(
+                    &id,
+                    cols,
+                    rows,
+                    remote,
+                    remote_name.as_deref(),
+                ));
             }
         }
         HubEvent::SizeReleased { id } => {

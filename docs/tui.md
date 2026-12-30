@@ -144,6 +144,16 @@ in this dialog.
   A panel larger than the
   session draws the session from the top-left corner and leaves the rest
   blank.
+- **A session sized by a paired device** — while a paired device holds a
+  session's size and that device is wider than the Focus panel, the panel
+  still draws the session's real screen at the device's columns and rows,
+  never re-wrapped to the panel. It shows the part that fits and follows the
+  cursor, so the cursor stays on screen, left, right, up, or down. The last
+  row names the device holding the size (`size held by <device> · type here
+  to take it back`). Mouse selection does not map onto the shown part while
+  the window is cropped. Typing in the panel takes the size back: the panel
+  draws at its own size again and the notice goes away. A device narrower
+  than the panel leaves the spare columns blank.
 - **Interrupting a session** — a platform whose registry entry sets
   `ctrl_c_exits = true` (opencode) exits on a *single* `Ctrl+C`. To protect
   the copy reflex, the first `Ctrl+C` of such a session is held back and the

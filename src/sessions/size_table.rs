@@ -43,6 +43,8 @@ struct PerSession {
     active: Side,
     /// The remote device that owns the size while `active` is remote.
     active_remote: Option<String>,
+    /// Display label per remote owner device (bridge key), when it has one.
+    remote_labels: HashMap<String, String>,
 }
 
 impl PerSession {
@@ -52,6 +54,7 @@ impl PerSession {
             remote: HashMap::new(),
             active: Side::Local,
             active_remote: None,
+            remote_labels: HashMap::new(),
         }
     }
 
@@ -215,6 +218,34 @@ impl SizeTable {
             entry.let_go();
         }
         entry.target()
+    }
+
+    /// Record the display label of a remote owner device for this session.
+    /// Call before the device's `upsert`, so `remote_label` can answer as
+    /// soon as the device holds the size.
+    pub fn set_remote_label(&self, session_id: &str, key: &str, label: &str) {
+        if let Ok(mut inner) = self.inner.lock() {
+            let entry = inner
+                .entry(session_id.to_string())
+                .or_insert_with(PerSession::new);
+            entry
+                .remote_labels
+                .insert(key.to_string(), label.to_string());
+        }
+    }
+
+    /// The label of the remote device holding the session's size, if it has
+    /// one. `None` while the local side holds it or after the holder left.
+    pub fn remote_label(&self, session_id: &str) -> Option<String> {
+        let inner = self.inner.lock().ok()?;
+        let entry = inner.get(session_id)?;
+        if entry.active != Side::Remote {
+            return None;
+        }
+        entry
+            .remote_labels
+            .get(entry.active_remote.as_deref()?)
+            .cloned()
     }
 
     /// Whether a remote owner device holds the session's size, or held it
