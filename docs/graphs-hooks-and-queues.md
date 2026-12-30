@@ -368,7 +368,8 @@ default) is the behaviour above: the graph waits in `awaiting_approval` and noth
 graph stays running and takes its next item. Once no item is pending and at least one is parked,
 the graph reads `awaiting_approval` with the parked items counted, and it is not completed.
 
-A parked item's approval runs appear in the approval queue as `pending`. Deciding it does not start
+A parked item's approval runs appear in the approval queue as `pending`, and the TUI's Approvals hub tab
+(see [TUI](tui.md)) lists and decides them. Deciding it does not start
 anything by itself: a running graph resumes the decided item at its next item boundary, before the
 next queued item, along the approval's `pass`/`always` edge on approve or the `fail`/`always` edge on
 reject (the node outputs and attempt state of the item are kept, and no node before the approval runs
