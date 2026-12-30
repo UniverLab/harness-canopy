@@ -407,16 +407,23 @@ impl Loopback {
     }
 
     /// The next inbound frame, failing the test when the peer ends first.
+    /// `foreground` frames are skipped: the hub sends them on its own clock,
+    /// so one can land between any two frames a test expects.
     async fn recv(&mut self, what: &str) -> Frame {
         if let Some(frame) = self.pending.take() {
             return frame;
         }
-        let next = tokio::time::timeout(FRAME_TIMEOUT, self.events.recv()).await;
-        match next {
-            Ok(Some(DeviceEvent::Frame(frame))) => frame,
-            Ok(Some(DeviceEvent::Closed)) => panic!("the channel closed while waiting for {what}"),
-            Ok(None) => panic!("the device peer ended while waiting for {what}"),
-            Err(_) => panic!("timed out waiting for {what}"),
+        loop {
+            let next = tokio::time::timeout(FRAME_TIMEOUT, self.events.recv()).await;
+            match next {
+                Ok(Some(DeviceEvent::Frame(frame))) if frame.json["t"] == "foreground" => {}
+                Ok(Some(DeviceEvent::Frame(frame))) => return frame,
+                Ok(Some(DeviceEvent::Closed)) => {
+                    panic!("the channel closed while waiting for {what}")
+                }
+                Ok(None) => panic!("the device peer ended while waiting for {what}"),
+                Err(_) => panic!("timed out waiting for {what}"),
+            }
         }
     }
 
@@ -455,6 +462,9 @@ impl Loopback {
                 }
                 Err(_) => return seq,
             };
+            if next.json["t"] == "foreground" {
+                continue;
+            }
             if next.json["t"] != "snapshot_more" {
                 self.pending = Some(next);
                 return seq;

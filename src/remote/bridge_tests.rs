@@ -116,12 +116,18 @@ fn fake_source(metrics: HostMetrics) -> MetricsSource {
     Arc::new(move || metrics.clone())
 }
 
+/// The next frame, skipping `foreground`: the hub sends it on its own clock.
 async fn recv_frame(rx: &mut ConnRx, what: &str) -> Value {
-    let frame = tokio::time::timeout(Duration::from_secs(5), rx.recv())
-        .await
-        .unwrap_or_else(|_| panic!("timed out waiting for {what}"))
-        .expect("channel open");
-    json(&frame)
+    loop {
+        let frame = tokio::time::timeout(Duration::from_secs(5), rx.recv())
+            .await
+            .unwrap_or_else(|_| panic!("timed out waiting for {what}"))
+            .expect("channel open");
+        let frame = json(&frame);
+        if frame["t"] != "foreground" {
+            return frame;
+        }
+    }
 }
 
 #[test]

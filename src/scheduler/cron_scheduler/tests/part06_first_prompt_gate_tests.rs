@@ -320,13 +320,18 @@ fn window_zero_keeps_first_prompt_and_ordinary_send_separate_in_fire_at_order() 
     );
     wait_for_output(&session, "window zero first");
     let later = now + chrono::Duration::seconds(1);
-    session.set_last_output_at_for_test(quiet_at(later, 3));
-    deliver_due_at(&db, &hub, &mut held, options(0), later);
-
-    assert!(
-        due_ids_at(&db, later).is_empty(),
-        "both sends are consumed once the session is ready"
-    );
+    // The child may still be echoing the first prompt, which marks the session
+    // active again: age its last output until the pass finds it quiet.
+    let deadline = std::time::Instant::now() + Duration::from_secs(10);
+    while !due_ids_at(&db, later).is_empty() {
+        assert!(
+            std::time::Instant::now() < deadline,
+            "both sends are consumed once the session is ready"
+        );
+        session.set_last_output_at_for_test(quiet_at(later, 3));
+        deliver_due_at(&db, &hub, &mut held, options(0), later);
+        std::thread::sleep(Duration::from_millis(20));
+    }
     let contents = wait_for_output(&session, "window zero ordinary");
     assert!(
         contents.find("window zero first") < contents.find("window zero ordinary"),

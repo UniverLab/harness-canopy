@@ -130,7 +130,9 @@ async fn recv_json(stream: &mut WsStream, what: &str) -> serde_json::Value {
         .unwrap_or_else(|| panic!("timed out waiting for {what}"))
 }
 
-/// Receive the next JSON text frame within `within`, skipping `foreground` frames, or `None` on timeout.
+/// Receive the next JSON text frame within `within`, or `None` on timeout.
+/// `foreground` frames are skipped: the hub samples the terminal on its own
+/// clock, so one can land between any two frames a test expects.
 async fn try_recv_json(stream: &mut WsStream, within: Duration) -> Option<serde_json::Value> {
     tokio::time::timeout(within, async {
         loop {
