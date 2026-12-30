@@ -656,6 +656,11 @@ fn replaced_generation_is_refused_by_every_guard() {
             .is_none(),
         "a stale run must not register a retry wait"
     );
+    assert!(runs.is_stale(&graph_id, old), "a replaced run is stale");
+    assert!(
+        !runs.is_stale(&graph_id, runs.current(&graph_id)),
+        "the current run is not stale"
+    );
     let mut inserted = false;
     let stale = runs
         .insert_if_current(&graph_id, old, || {
@@ -670,6 +675,43 @@ fn replaced_generation_is_refused_by_every_guard() {
         .insert_if_current(&graph_id, runs.current(&graph_id), || Ok(7))
         .unwrap();
     assert_eq!(fresh, Some(7), "the current generation still inserts");
+}
+
+/// A replaced dispatch that winds down while its replacement claims the graph
+/// must not pause it: the claim and its holder record are one step.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn replaced_claim_released_during_a_new_claim_leaves_the_graph_running() {
+    let (_dir, db, engine, _notifications, graph_id, _spec_id) = graph_fixture_with_mock().unwrap();
+    let engine = Arc::new(engine);
+    for round in 0..300 {
+        db.update_graph_status(&graph_id, GraphStatus::Paused, None, None)
+            .unwrap();
+        let old = engine
+            .claim_for_dispatch(&graph_id, now(), None)
+            .await
+            .unwrap()
+            .expect("the first dispatch claims the graph");
+        engine.accept_run_request(&graph_id, "test");
+        db.update_graph_status(&graph_id, GraphStatus::Paused, None, None)
+            .unwrap();
+        let barrier = Arc::new(std::sync::Barrier::new(2));
+        let (other, gate, id) = (Arc::clone(&engine), Arc::clone(&barrier), graph_id.clone());
+        let task = tokio::spawn(async move {
+            gate.wait();
+            let new = other.claim_for_dispatch(&id, now(), None).await.unwrap();
+            assert!(new.is_some(), "round {round}: the replacement was refused");
+            // Leave the graph as claimed: the check below reads its status.
+            std::mem::forget(new);
+        });
+        barrier.wait();
+        drop(old);
+        task.await.unwrap();
+        assert_eq!(
+            db.get_graph(&graph_id).unwrap().unwrap().status,
+            GraphStatus::Running,
+            "round {round}: the replaced dispatch paused its replacement"
+        );
+    }
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

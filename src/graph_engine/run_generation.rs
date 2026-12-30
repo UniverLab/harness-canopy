@@ -51,6 +51,11 @@ impl RunGenerations {
         self.lock().generation.get(graph_id).copied().unwrap_or(0)
     }
 
+    /// Whether a run started under `generation` has been replaced.
+    pub(crate) fn is_stale(&self, graph_id: &str, generation: u64) -> bool {
+        self.current(graph_id) > generation
+    }
+
     /// Record an accepted start, `continue`, reset or interrupting pause:
     /// bump the graph's generation and settle its waiting runs at once.
     pub(crate) fn accept(&self, db: &Database, graph_id: &str, reason: &str) -> u64 {
@@ -143,33 +148,47 @@ pub(crate) struct DispatchClaim<'a> {
 
 impl Drop for DispatchClaim<'_> {
     fn drop(&mut self) {
-        if self.runs.holder_is_stale(&self.graph_id) {
-            let running = matches!(
-                self.db.get_graph(&self.graph_id),
-                Ok(Some(g)) if g.status == GraphStatus::Running
-            );
-            if running {
-                let _ =
-                    self.db
-                        .update_graph_status(&self.graph_id, GraphStatus::Paused, None, None);
-            }
-        }
-        self.runs.release(&self.graph_id, self.generation);
+        self.runs.release(self.db, &self.graph_id, self.generation);
     }
 }
 
 impl RunGenerations {
-    /// Record that the dispatch at `generation` now holds `graph_id`'s claim.
-    fn hold(&self, graph_id: &str, generation: u64) {
-        self.lock().holders.insert(graph_id.to_string(), generation);
+    /// Claim the graph's row and record `generation` as its holder in one
+    /// step. The table's lock covers both, so a replaced dispatch releasing its
+    /// own claim never sees the new `running` status under the old holder.
+    fn claim(
+        &self,
+        db: &Database,
+        graph_id: &str,
+        claimed_at: chrono::DateTime<chrono::Utc>,
+        generation: u64,
+    ) -> Result<bool> {
+        let mut state = self.lock();
+        let claimed = db.claim_graph_for_run(graph_id, claimed_at)?;
+        if claimed {
+            state.holders.insert(graph_id.to_string(), generation);
+        }
+        Ok(claimed)
     }
 
-    /// Drop the holder record, unless a newer dispatch has already replaced it.
-    fn release(&self, graph_id: &str, generation: u64) {
+    /// Release the claim the dispatch at `generation` holds. Nothing happens
+    /// when a newer dispatch already holds the graph. A replaced dispatch also
+    /// moves the graph off `running`, so its replacement can claim it.
+    fn release(&self, db: &Database, graph_id: &str, generation: u64) {
         let mut state = self.lock();
-        if state.holders.get(graph_id) == Some(&generation) {
-            state.holders.remove(graph_id);
+        if state.holders.get(graph_id) != Some(&generation) {
+            return;
         }
+        if state.generation.get(graph_id).copied().unwrap_or(0) > generation {
+            let running = matches!(
+                db.get_graph(graph_id),
+                Ok(Some(g)) if g.status == GraphStatus::Running
+            );
+            if running {
+                let _ = db.update_graph_status(graph_id, GraphStatus::Paused, None, None);
+            }
+        }
+        state.holders.remove(graph_id);
     }
 
     /// Whether the claim holder of `graph_id` was started under an older
@@ -202,8 +221,10 @@ impl GraphEngine {
             if generation < current {
                 return Ok(None);
             }
-            if self.db.claim_graph_for_run(graph_id, claimed_at)? {
-                self.runs.hold(graph_id, generation);
+            if self
+                .runs
+                .claim(&self.db, graph_id, claimed_at, generation)?
+            {
                 return Ok(Some(DispatchClaim {
                     runs: &self.runs,
                     db: &self.db,
@@ -221,7 +242,7 @@ impl GraphEngine {
     /// Whether the dispatch this step belongs to has been replaced: its
     /// generation is behind the graph's current one.
     pub(crate) fn is_run_stale(&self, ctx: &SpecStepCtx<'_>) -> bool {
-        self.runs.current(&ctx.lp.id) < ctx.run_activity.generation
+        self.runs.is_stale(&ctx.lp.id, ctx.run_activity.generation)
     }
 
     /// Accept an operator start, `continue`, reset or interrupting pause:
