@@ -299,9 +299,15 @@ in this dialog.
   so two returns never share a row (a source with a forward exit keeps its
   label beside the cell where the return leaves it while that row is free); a
   label with no free room is left out, and the `↺` line stays as the only sign
-  of that return. A return that cannot get a lane at the current width keeps
-  only its `↺` line inside the target box, with no connector; this
-  happens only when the terminal is too narrow for any lane. Standalone joins
+  of that return. Long forward jumps into one destination share a single
+  gutter lane, drawn dim, so they never crowd out the lanes of the focused,
+  hovered or running node. Every return edge of the focused, hovered,
+  running or failed/errored current node is drawn as its own lane: active
+  returns reserve their lanes before forward edges route, and a return whose
+  siblings block the far gutter leaves through the gap beside its own box,
+  so a crowded rank never pushes an active return back to the `↺` line.
+  Returns unconnected to those nodes keep only their `↺` lines inside the
+  target boxes. Standalone joins
   render as `[join]` (ensemble-owned quorum nodes keep `[quorum]`). Wide ranks
   wrap to additional rows. The spec strip, the `Graph`
   heading, and a compact color legend (agent, check, router, join, approval,

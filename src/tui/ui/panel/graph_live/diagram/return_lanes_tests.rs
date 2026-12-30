@@ -28,7 +28,7 @@ fn render_grid(state: &GraphLiveState, focused: &str, width: u16) -> Vec<Vec<cha
 }
 
 /// Every side arrowhead as `(x, y)`.
-fn arrowheads(grid: &[Vec<char>]) -> Vec<(usize, usize)> {
+pub(super) fn arrowheads(grid: &[Vec<char>]) -> Vec<(usize, usize)> {
     let mut found = Vec::new();
     for (y, row) in grid.iter().enumerate() {
         for (x, &ch) in row.iter().enumerate() {
@@ -47,7 +47,7 @@ fn is_horizontal_run(ch: char) -> bool {
 /// FR1 and FR3 for every arrowhead on the grid: it touches a box wall on
 /// a body row (`│`, never a border), and at least two cells of the run
 /// lead into it on that same row.
-fn assert_arrowheads_enter_cleanly(grid: &[Vec<char>]) {
+pub(super) fn assert_arrowheads_enter_cleanly(grid: &[Vec<char>]) {
     for (x, y) in arrowheads(grid) {
         let (wall_x, run) = if grid[y][x] == '▶' {
             (x + 1, [x.checked_sub(1), x.checked_sub(2)])
@@ -230,10 +230,12 @@ fn tiered_graph_entries_are_clean_for_every_focus_and_width() {
     }
 }
 
-/// When no gutter lane fits, every return keeps its `↺` text and no two
-/// arrowheads can share a row.
+/// FR1: every active return gets its own lane, even when six sources share
+/// one rank and one target. The middle sources cannot reach the far gutter
+/// past their siblings, so they leave through the gap beside their own box
+/// and never fall back to the `↺` text.
 #[test]
-fn returns_fall_back_to_the_text_marker_when_no_lane_fits() {
+fn all_active_returns_into_one_target_route_their_own_lanes() {
     let mut state = blank_state();
     let mut nodes = vec![node("t", 0)];
     let mut edges = Vec::new();
@@ -258,17 +260,21 @@ fn returns_fall_back_to_the_text_marker_when_no_lane_fits() {
     state.effective_edges = edges;
     let grid = render_grid(&state, "t", 200);
     let rows: Vec<String> = grid.iter().map(|r| r.iter().collect()).collect();
-    for i in 0..6 {
-        let marker = format!("↺ s{i}");
-        assert!(
-            rows.iter().any(|r| r.contains(&marker)),
-            "`{marker}` must remain when no lane fits: {rows:#?}"
-        );
-    }
     assert!(
-        arrowheads(&grid).is_empty(),
-        "no return may side-enter without a lane: {rows:#?}"
+        !rows.iter().any(|r| r.contains('↺')),
+        "no active return may fall back to `↺`: {rows:#?}"
     );
+    let arrows = arrowheads(&grid);
+    assert_eq!(arrows.len(), 6, "one side arrow per return: {rows:#?}");
+    let mut entry_rows: Vec<usize> = arrows.iter().map(|&(_, y)| y).collect();
+    entry_rows.sort_unstable();
+    entry_rows.dedup();
+    assert_eq!(
+        entry_rows.len(),
+        6,
+        "each return enters on its own body row: {rows:#?}"
+    );
+    assert_arrowheads_enter_cleanly(&grid);
 }
 
 /// FR3 and FR4: two returns that leave the same source to different
@@ -413,8 +419,11 @@ fn cell(grid: &[Vec<char>], x: usize, y: usize) -> char {
 }
 
 /// Every box on the grid as `(x0, y0, x1, y1)`, found from its top-left
-/// corner to the matching top-right and bottom-left corners.
-fn boxes(grid: &[Vec<char>]) -> Vec<(usize, usize, usize, usize)> {
+/// corner to the matching top-right and bottom-left corners. Distant
+/// connector corners can align into corner pairs with no walls between
+/// them (forward fan-outs bracketing a rank); those are not boxes, so both
+/// sides must read as walls on every row they span.
+pub(super) fn boxes(grid: &[Vec<char>]) -> Vec<(usize, usize, usize, usize)> {
     let mut found = Vec::new();
     for (y, row) in grid.iter().enumerate() {
         for (x, &ch) in row.iter().enumerate() {
@@ -424,7 +433,13 @@ fn boxes(grid: &[Vec<char>]) -> Vec<(usize, usize, usize, usize)> {
             let x1 = (x + 1..row.len()).find(|&c| row[c] == '┐');
             let y1 = (y + 1..grid.len()).find(|&r| cell(grid, x, r) == '└');
             if let (Some(x1), Some(y1)) = (x1, y1) {
-                found.push((x, y, x1, y1));
+                let walled = (y..=y1).all(|r| {
+                    matches!(cell(grid, x, r), '│' | '┌' | '└')
+                        && matches!(cell(grid, x1, r), '│' | '┐' | '┘')
+                });
+                if walled {
+                    found.push((x, y, x1, y1));
+                }
             }
         }
     }
@@ -432,7 +447,10 @@ fn boxes(grid: &[Vec<char>]) -> Vec<(usize, usize, usize, usize)> {
 }
 
 /// The box whose interior rows contain `needle` (its title text).
-fn box_with_text(grid: &[Vec<char>], needle: &str) -> Option<(usize, usize, usize, usize)> {
+pub(super) fn box_with_text(
+    grid: &[Vec<char>],
+    needle: &str,
+) -> Option<(usize, usize, usize, usize)> {
     boxes(grid).into_iter().find(|&(x0, y0, x1, y1)| {
         (y0 + 1..y1).any(|y| {
             let row: String = grid[y][x0 + 1..x1].iter().collect();

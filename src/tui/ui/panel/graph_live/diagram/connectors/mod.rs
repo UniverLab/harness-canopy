@@ -12,7 +12,12 @@
 
 use std::collections::{HashMap, HashSet};
 
+use super::connector_pass::ConnectorPass;
 use super::{PlacedBox, CONNECTOR_ROWS};
+
+mod return_lanes;
+
+use self::return_lanes::route_return_lane;
 
 pub(super) const DIR_UP: u8 = 1 << 0;
 pub(super) const DIR_DOWN: u8 = 1 << 1;
@@ -90,30 +95,31 @@ fn arrival_span_free(
 }
 
 /// Assigns gutter lane numbers from one counter shared by the forward
-/// pair-keyed long-edge lanes and the return target-keyed lanes, so the
-/// number of vertical lanes in the gutter never exceeds the number of
-/// distinct edge targets.
+/// target-keyed long-edge lanes and the return pair-keyed lanes.
 #[derive(Default)]
 struct LaneAllocator {
     count: usize,
-    long: HashMap<(String, String), usize>,
+    /// Forward long-edge lane keyed by the target alone: every long jump
+    /// into one destination merges into a single gutter lane (FR3).
+    long: HashMap<String, usize>,
     /// Return gutter lane keyed by the (source, target) pair, so each
     /// return owns its own vertical run.
     returns: HashMap<(String, String), usize>,
     /// Number of returns already routed into each target; the next one
     /// arrives on the body row after them.
     arrivals: HashMap<String, usize>,
+    /// Active returns that found no clear entry or departure and fell back.
+    unrouted_active: usize,
 }
 
 impl LaneAllocator {
-    fn forward(&mut self, from: &str, to: &str) -> usize {
-        let pair = (from.to_string(), to.to_string());
-        match self.long.get(&pair) {
+    fn forward(&mut self, to: &str) -> usize {
+        match self.long.get(to) {
             Some(&lane) => lane,
             None => {
                 let lane = self.count;
                 self.count += 1;
-                self.long.insert(pair, lane);
+                self.long.insert(to.to_string(), lane);
                 lane
             }
         }
@@ -164,10 +170,9 @@ struct ConnectorCtx<'a> {
     box_width: usize,
 }
 
-/// One collapsed edge endpoint: source, target and the edge label.
+/// One collapsed edge endpoint: its target and the edge label.
 #[derive(Clone, Copy)]
 struct EdgeRef<'a> {
-    from: &'a str,
     target: &'a str,
     label: &'a Option<String>,
 }
@@ -181,6 +186,36 @@ struct SourceGeom {
     dotted_stub: bool,
 }
 
+/// True when `a -> target` is a return edge whose lane is drawn now.
+fn is_active_return(ctx: &ConnectorCtx<'_>, a: &PlacedBox, target: &str) -> bool {
+    ctx.by_key
+        .get(target)
+        .is_some_and(|&b| is_return_edge(a, b, ctx.total_height, ctx.box_width, ctx.width))
+        && is_return_active(ctx.active_return_keys, a.key.as_str(), target)
+}
+
+/// Gives every active return its gutter lane before any forward edge
+/// takes one, so the lanes that run short are the forward ones (FR2).
+fn reserve_active_return_lanes(ctx: &ConnectorCtx<'_>, lanes: &mut LaneAllocator, a: &PlacedBox) {
+    let Some(&rank_bottom) = ctx.rank_bottoms.get(&a.y) else {
+        return;
+    };
+    // Forward returns are routed only when the gap row below exists.
+    let forward_routed = rank_bottom + 1 < ctx.total_height;
+    let forward = ctx
+        .non_back_edges
+        .get(a.key.as_str())
+        .filter(|_| forward_routed);
+    let targets = forward
+        .into_iter()
+        .chain(ctx.back_edges.get(a.key.as_str()));
+    for (target, _) in targets.flatten() {
+        if is_active_return(ctx, a, target) {
+            lanes.ret_lane(a.key.as_str(), target);
+        }
+    }
+}
+
 pub(super) fn draw_connectors(
     placed: &[PlacedBox],
     non_back_edges: &NonBackEdges,
@@ -189,7 +224,7 @@ pub(super) fn draw_connectors(
     total_height: usize,
     box_width: usize,
     active_return_keys: Option<&HashSet<String>>,
-) -> (Vec<Vec<u8>>, Vec<EdgePath>, usize) {
+) -> ConnectorPass {
     let mut grid = vec![vec![0u8; width]; total_height];
     let mut edge_paths: Vec<EdgePath> = Vec::new();
     let by_key: HashMap<&str, &PlacedBox> = placed.iter().map(|b| (b.key.as_str(), b)).collect();
@@ -242,10 +277,18 @@ pub(super) fn draw_connectors(
     };
     let mut lanes = LaneAllocator::default();
     for a in placed {
+        reserve_active_return_lanes(&ctx, &mut lanes, a);
+    }
+    for a in placed {
         route_source(&ctx, &mut lanes, &mut grid, &mut edge_paths, a);
     }
 
-    (grid, edge_paths, lanes.count)
+    ConnectorPass {
+        grid,
+        edge_paths,
+        lane_count: lanes.count,
+        unrouted_active: lanes.unrouted_active,
+    }
 }
 
 fn route_source(
@@ -283,11 +326,7 @@ fn route_source(
     if geom.gap2_y < ctx.total_height {
         if let Some(targets) = forward {
             for (target, label) in targets {
-                let edge = EdgeRef {
-                    from: a.key.as_str(),
-                    target,
-                    label,
-                };
+                let edge = EdgeRef { target, label };
                 let is_return = ctx.by_key.get(target.as_str()).is_some_and(|&b| {
                     is_return_edge(a, b, ctx.total_height, ctx.box_width, ctx.width)
                 });
@@ -307,11 +346,7 @@ fn route_source(
                 grid,
                 edge_paths,
                 a,
-                EdgeRef {
-                    from: a.key.as_str(),
-                    target,
-                    label,
-                },
+                EdgeRef { target, label },
                 &geom,
             );
         }
@@ -351,6 +386,8 @@ fn route_back_edge(
             path,
             true,
         ));
+    } else {
+        lanes.unrouted_active += 1;
     }
 }
 
@@ -371,13 +408,18 @@ fn route_edge(
     if is_return && !is_return_active(ctx.active_return_keys, a.key.as_str(), edge.target) {
         return;
     }
-    if is_return && route_return_lane(ctx, lanes, grid, &mut path, a, b, geom) {
-        edge_paths.push((
-            (a.key.clone(), edge.target.to_string(), edge.label.clone()),
-            path,
-            true,
-        ));
-        return;
+    if is_return {
+        if route_return_lane(ctx, lanes, grid, &mut path, a, b, geom) {
+            edge_paths.push((
+                (a.key.clone(), edge.target.to_string(), edge.label.clone()),
+                path,
+                true,
+            ));
+            return;
+        }
+        // An active return with no lane falls back to forward routing and is
+        // counted, so the layout can reserve more gutter columns.
+        lanes.unrouted_active += 1;
     }
     route_forward(ctx, lanes, grid, &mut path, b, edge, geom);
     edge_paths.push((
@@ -385,212 +427,6 @@ fn route_edge(
         path,
         false,
     ));
-}
-
-/// The bottom-rank side stub leaves through the source's left wall on
-/// its first body row: clear when no other box covering that row sits
-/// left of `a` and no side arrow already occupies the span.
-fn side_stub_clear(
-    ctx: &ConnectorCtx<'_>,
-    grid: &[Vec<u8>],
-    a: &PlacedBox,
-    row: usize,
-    lo: usize,
-    hi: usize,
-) -> bool {
-    let boxes_clear = ctx
-        .placed
-        .iter()
-        .all(|p| p.key == a.key || row < p.y || row >= p.y + p.lines.len() || p.x >= a.x);
-    let arrows_clear = (lo..=hi).all(|x| grid[row].get(x).copied().unwrap_or(0) & DIR_ARROW == 0);
-    boxes_clear && arrows_clear
-}
-
-/// Where one return's entry run comes from: the arrowhead column beside
-/// the target's wall, the gutter column the run leaves from, and whether
-/// that gutter lies right of the boxes.
-#[derive(Clone, Copy)]
-struct Entry {
-    side_col: usize,
-    gutter_x: usize,
-    from_right: bool,
-}
-
-/// The entry for one return on `arrival_y`: the left wall when its run is
-/// clear, otherwise the right wall (FR5). `None` when neither side is.
-fn pick_entry(
-    ctx: &ConnectorCtx<'_>,
-    grid: &[Vec<u8>],
-    b: &PlacedBox,
-    arrival_y: usize,
-    lane: usize,
-) -> Option<Entry> {
-    let bw = ctx.box_width;
-    if b.x >= 1 {
-        if let Some(gutter_x) = ctx.min_box_x.checked_sub(4 + lane * 4) {
-            let side_col = b.x - 1;
-            if arrival_span_free(ctx.placed, grid, arrival_y, gutter_x, side_col, bw) {
-                return Some(Entry {
-                    side_col,
-                    gutter_x,
-                    from_right: false,
-                });
-            }
-        }
-    }
-    let side_col = b.x + bw;
-    let right_edge = ctx.placed.iter().map(|p| p.x + bw).max().unwrap_or(0);
-    let gutter_x = right_edge + 3 + lane * 4;
-    let fits = side_col < ctx.width && gutter_x < ctx.width;
-    (fits && arrival_span_free(ctx.placed, grid, arrival_y, side_col, gutter_x, bw)).then_some(
-        Entry {
-            side_col,
-            gutter_x,
-            from_right: true,
-        },
-    )
-}
-
-/// True when a return's departure stub, its gap-row run and its gutter run
-/// touch no cell another edge already drew. A second return from the same
-/// source would otherwise share its departure column or lay a collinear
-/// run over the first, merging two edges (FR3); it falls back instead.
-fn departure_clear(
-    grid: &[Vec<u8>],
-    geom: &SourceGeom,
-    (dep_x, run_y): (usize, usize),
-    gutter_x: usize,
-    arrival_y: usize,
-) -> bool {
-    let stub_free = (geom.a_below_y..run_y).all(|y| grid[y][dep_x] & (DIR_UP | DIR_DOWN) == 0);
-    let (lo, hi) = if dep_x < gutter_x {
-        (dep_x, gutter_x)
-    } else {
-        (gutter_x, dep_x)
-    };
-    let run_free = (lo..=hi).all(|x| grid[run_y][x] & (DIR_LEFT | DIR_RIGHT) == 0);
-    let gutter_free = (arrival_y..run_y).all(|y| grid[y][gutter_x] & (DIR_UP | DIR_DOWN) == 0);
-    stub_free && run_free && gutter_free
-}
-
-/// Where a return leaves its source, as `(column, run row)`. The first
-/// return takes the inner corner column on the gap row under the box; a
-/// later return from the same source takes another interior column (never
-/// the forward centre column, FR4) and runs along the next gap row, so its
-/// run never lies over the first one's. `None` when no departure is clear.
-fn departure_for(
-    grid: &[Vec<u8>],
-    geom: &SourceGeom,
-    a: &PlacedBox,
-    box_width: usize,
-    entry: Entry,
-    arrival_y: usize,
-) -> Option<(usize, usize)> {
-    let default = if entry.from_right {
-        a.x + box_width - 2
-    } else {
-        a.x + 1
-    };
-    if departure_clear(
-        grid,
-        geom,
-        (default, geom.gap1_y),
-        entry.gutter_x,
-        arrival_y,
-    ) {
-        return Some((default, geom.gap1_y));
-    }
-    (a.x + 1..a.x + box_width - 1)
-        .filter(|&x| x != geom.ax && x != default)
-        .find(|&x| departure_clear(grid, geom, (x, geom.gap2_y), entry.gutter_x, arrival_y))
-        .map(|x| (x, geom.gap2_y))
-}
-
-/// Draws a return's departure: a dotted stub from below the source box down
-/// to `run_y`, then one run along `run_y` to the gutter and up the gutter
-/// to the arrival row.
-fn draw_departure(
-    grid: &mut [Vec<u8>],
-    path: &mut Vec<(usize, usize)>,
-    geom: &SourceGeom,
-    (dep_x, run_y): (usize, usize),
-    gutter_x: usize,
-    arrival_y: usize,
-) {
-    let dotted_stub = if geom.dotted_stub { DIR_DOTTED } else { 0 };
-    for (y, row) in grid.iter_mut().enumerate().take(run_y).skip(geom.a_below_y) {
-        row[dep_x] |= DIR_UP | DIR_DOWN | dotted_stub;
-        path.push((dep_x, y));
-    }
-    grid[run_y][dep_x] |= DIR_UP | DIR_DOTTED;
-    add_horizontal_segment(grid, path, run_y, dep_x, gutter_x, DIR_DOTTED);
-    add_vertical_segment(grid, path, gutter_x, run_y, arrival_y, DIR_DOTTED);
-}
-
-/// Dotted return route: it leaves the source through its own gutter lane
-/// and enters the target on its own body row with one straight run that
-/// ends at the arrowhead touching the target's wall. Returns `false` when
-/// the target has no body row left for this return or no entry run is
-/// clear; the caller then falls back (forward routing, or the `↺` line
-/// for back edges).
-fn route_return_lane(
-    ctx: &ConnectorCtx<'_>,
-    lanes: &mut LaneAllocator,
-    grid: &mut [Vec<u8>],
-    path: &mut Vec<(usize, usize)>,
-    a: &PlacedBox,
-    b: &PlacedBox,
-    geom: &SourceGeom,
-) -> bool {
-    // Body rows of the target are `b.y + 1 ..= b.y + lines.len() - 2`.
-    let k = lanes.arrival_index(b.key.as_str());
-    if k + 2 >= b.lines.len() {
-        return false;
-    }
-    let arrival_y = b.y + 1 + k;
-    let lane = lanes.ret_lane(a.key.as_str(), b.key.as_str());
-    let Some(entry) = pick_entry(ctx, grid, b, arrival_y, lane) else {
-        return false;
-    };
-    if geom.gap2_y < ctx.total_height {
-        // Normal departure: a short dotted stub below the source box, then
-        // along a gap row into the gutter (see `departure_for`).
-        let Some(departure) = departure_for(grid, geom, a, ctx.box_width, entry, arrival_y) else {
-            return false;
-        };
-        draw_departure(grid, path, geom, departure, entry.gutter_x, arrival_y);
-    } else {
-        // Last rank: no connector row below the box, so the stub leaves
-        // through the left wall on the first body row. Only the leftmost
-        // box covering that row has a clear run to the gutter.
-        let stub_row = a.y + 1;
-        let src_side = a.x.wrapping_sub(1);
-        if entry.from_right
-            || a.x == 0
-            || !side_stub_clear(ctx, grid, a, stub_row, entry.gutter_x, src_side)
-        {
-            return false;
-        }
-        add_horizontal_segment(grid, path, stub_row, entry.gutter_x, src_side, DIR_DOTTED);
-        // The stub's end cell touches the wall, so the lane reaches the box
-        // with no gap (the label then sits beside the lane, see compose.rs).
-        grid[stub_row][src_side] |= DIR_LEFT | DIR_RIGHT;
-        add_vertical_segment(grid, path, entry.gutter_x, stub_row, arrival_y, DIR_DOTTED);
-    }
-    // The entry: one straight run on the arrival row, stopping one cell
-    // short of the arrowhead, which points into the target's wall.
-    let (run_lo, run_hi, arrow_dir) = if entry.from_right {
-        (entry.side_col, entry.gutter_x, DIR_LEFT)
-    } else {
-        (entry.gutter_x, entry.side_col, DIR_RIGHT)
-    };
-    add_horizontal_segment(grid, path, arrival_y, run_lo, run_hi, DIR_DOTTED);
-    // The arrowhead cell carries only its own direction, so it reads as
-    // `▶` on a left wall and `◀` on a right one.
-    grid[arrival_y][entry.side_col] = DIR_ARROW | arrow_dir | DIR_UP | DIR_DOWN | DIR_DOTTED;
-    path.push((entry.side_col, arrival_y));
-    lanes.commit_arrival(b.key.as_str());
-    true
 }
 
 fn route_forward(
@@ -615,10 +451,10 @@ fn route_forward(
         path.push((geom.ax, y));
     }
     if is_long {
-        // Long edge skipping at least one rank: its own left-gutter
-        // lane keyed by the (source, target) pair, departing on gap1
-        // so it never shares the next rank's `▼` row.
-        let lane = lanes.forward(edge.from, edge.target);
+        // Long edge skipping at least one rank: a left-gutter lane keyed by
+        // its target, so long jumps into one destination share it. It departs
+        // on gap1 so it never shares the next rank's `▼` row.
+        let lane = lanes.forward(edge.target);
         let gutter_x = ctx.min_box_x.saturating_sub(4 + lane * 4);
         let arrival_x = if ctx.adjacent_incoming.contains(edge.target) {
             bx.saturating_sub(2).max(b.x + 1)
