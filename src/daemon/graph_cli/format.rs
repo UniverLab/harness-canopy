@@ -207,6 +207,7 @@ pub(super) fn spec_status_icon(status: GraphSpecStatus) -> &'static str {
         GraphSpecStatus::Skipped => "\x1b[90m⊘\x1b[0m",
         GraphSpecStatus::Pending => "\x1b[90m●\x1b[0m",
         GraphSpecStatus::Interrupted => "\x1b[33m⚑\x1b[0m",
+        GraphSpecStatus::Parked => "\x1b[36m‖\x1b[0m",
     }
 }
 

@@ -27,6 +27,7 @@ fn spec_chip(
         GraphSpecStatus::Failed => ("✗", theme.status_fail),
         GraphSpecStatus::Skipped => ("⊘", theme.status_disabled),
         GraphSpecStatus::Interrupted => ("⚑", theme.status_interrupted),
+        GraphSpecStatus::Parked => ("‖", theme.status_interrupted),
     }
 }
 
@@ -233,5 +234,6 @@ fn spec_status_label(status: GraphSpecStatus) -> &'static str {
         GraphSpecStatus::Failed => "failed",
         GraphSpecStatus::Skipped => "skipped",
         GraphSpecStatus::Interrupted => "interrupted",
+        GraphSpecStatus::Parked => "parked",
     }
 }

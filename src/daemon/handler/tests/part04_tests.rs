@@ -1251,6 +1251,7 @@ fn insert_paused_graph(db: &Database, id: &str, workdir: &str) {
         archived: false,
         paused_by_reconciliation: false,
         allow_dirty_start: false,
+        approval_mode: crate::domain::graphs::ApprovalMode::Gate,
         require_spec_type: false,
         spec_review_mode: Default::default(),
         infra_node_id: None,

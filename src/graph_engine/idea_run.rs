@@ -118,7 +118,8 @@ impl GraphEngine {
             )));
         };
         if self.db.list_graph_specs(&lp.id)?.is_empty() {
-            let mut placeholder = super::dirty_commit::no_spec_placeholder(&lp.id);
+            let position = self.next_placeholder_position(&lp.id)?;
+            let mut placeholder = super::dirty_commit::no_spec_placeholder(&lp.id, position);
             placeholder.description = Some(idea);
             self.db.insert_graph_spec(&placeholder)?;
         }

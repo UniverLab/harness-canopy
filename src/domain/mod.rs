@@ -7,6 +7,7 @@ pub mod activity;
 pub mod advisor;
 pub mod animations_mode;
 pub(crate) mod announcement_inbox;
+pub mod approval_mode;
 pub(crate) mod background_process;
 pub mod calendar;
 pub mod canopy_config;

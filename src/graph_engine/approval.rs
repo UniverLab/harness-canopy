@@ -42,6 +42,7 @@ impl GraphEngine {
             .ok_or_else(|| anyhow!("Graph node '{node_id}' not found."))?;
         let rendered =
             Self::render_approval_templates(ctx, &node, previous_output, &state.node_outputs)?;
+        let parks = self.approval_parks(ctx);
         let now = chrono::Utc::now();
         let run_id = uuid::Uuid::new_v4().to_string();
         let output = serde_json::json!({
@@ -78,13 +79,37 @@ impl GraphEngine {
             return Ok(SpecStepFlow::Done(SpecExecutionOutcome::Superseded));
         }
 
-        // Park the graph: the spec stays `Running` — only the status
-        // moves, so a daemon restart leaves the wait intact
-        // (`reconcile_orphaned_graphs` only reclaims
-        // `running`/`pausing`).
-        self.db
-            .update_graph_status(&ctx.lp.id, GraphStatus::AwaitingApproval, None, None)?;
+        if parks {
+            self.park_approval_item(ctx, &node, &run_id)?;
+        } else {
+            // Park the graph: the spec stays `Running` — only the status
+            // moves, so a daemon restart leaves the wait intact
+            // (`reconcile_orphaned_graphs` only reclaims
+            // `running`/`pausing`).
+            self.db
+                .update_graph_status(&ctx.lp.id, GraphStatus::AwaitingApproval, None, None)?;
+        }
 
+        self.announce_approval(ctx, &node, &run_id, &rendered).await;
+
+        let outcome = if parks {
+            SpecExecutionOutcome::Parked
+        } else {
+            SpecExecutionOutcome::AwaitingApproval
+        };
+        Ok(SpecStepFlow::Done(outcome))
+    }
+
+    /// Operator-facing side of a requested approval: the `approval_requested`
+    /// event, the announcement and push notification, and the
+    /// `on_approval_requested` hooks. Shared by the classic gate and a parked item.
+    async fn announce_approval(
+        &self,
+        ctx: &SpecStepCtx<'_>,
+        node: &GraphNode,
+        run_id: &str,
+        rendered: &ApprovalRender,
+    ) {
         let prompt_summary = approval_prompt_summary(&rendered.prompt);
         activity::record(
             &self.db,
@@ -94,7 +119,7 @@ impl GraphEngine {
                 workdir: ctx.workdir,
                 spec_id: Some(&ctx.spec.id),
                 node_id: Some(&node.id),
-                run_id: Some(&run_id),
+                run_id: Some(run_id),
                 kind: activity::GraphEventKind::ApprovalRequested,
                 message: format!(
                     "Approval required at node '{}': {}",
@@ -142,8 +167,6 @@ impl GraphEngine {
         };
         self.fire_hooks(ctx.lp, GraphHookEvent::OnApprovalRequested, &hook_ctx)
             .await;
-
-        Ok(SpecStepFlow::Done(SpecExecutionOutcome::AwaitingApproval))
     }
 
     /// Render an approval node's `prompt_template` (default

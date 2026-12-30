@@ -32,6 +32,9 @@ pub enum GraphIdeaStatus {
     Completed,
     Failed,
     Skipped,
+    /// Parked at an approval node in `queue` mode: the placeholder spec and
+    /// its `waiting` approval run are kept. Not terminal.
+    Parked,
 }
 
 impl GraphIdeaStatus {
@@ -42,6 +45,7 @@ impl GraphIdeaStatus {
             Self::Completed => "completed",
             Self::Failed => "failed",
             Self::Skipped => "skipped",
+            Self::Parked => "parked",
         }
     }
 
@@ -51,6 +55,7 @@ impl GraphIdeaStatus {
             "completed" => Self::Completed,
             "failed" => Self::Failed,
             "skipped" => Self::Skipped,
+            "parked" => Self::Parked,
             _ => Self::Pending,
         }
     }

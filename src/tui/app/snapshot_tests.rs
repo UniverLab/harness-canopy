@@ -110,6 +110,7 @@ fn make_graph(id: &str) -> Graph {
         paused_by_reconciliation: false,
         infra_node_id: None,
         allow_dirty_start: false,
+        approval_mode: crate::domain::graphs::ApprovalMode::Gate,
         require_spec_type: false,
         spec_review_mode: Default::default(),
         enabled: true,

@@ -18,6 +18,7 @@ fn queue_graph(id: &str, name: &str, workdir: &str) -> Graph {
         archived: false,
         paused_by_reconciliation: false,
         allow_dirty_start: false,
+        approval_mode: crate::domain::graphs::ApprovalMode::Gate,
         infra_node_id: None,
         id: id.to_string(),
         name: name.to_string(),

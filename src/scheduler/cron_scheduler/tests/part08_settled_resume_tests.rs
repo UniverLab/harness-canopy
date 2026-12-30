@@ -19,6 +19,7 @@ async fn cron_auto_continue_settles_a_stranded_queue_member_before_resuming() {
         archived: false,
         paused_by_reconciliation: false,
         allow_dirty_start: false,
+        approval_mode: crate::domain::graphs::ApprovalMode::Gate,
         infra_node_id: None,
         id: graph_id.clone(),
         name: "Cron settled queue".to_string(),

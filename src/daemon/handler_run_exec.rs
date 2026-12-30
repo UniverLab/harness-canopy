@@ -220,7 +220,7 @@ pub(crate) fn find_in_flight_run(
     graph_id: &str,
 ) -> Result<Option<GraphNodeRun>, String> {
     Ok(db
-        .list_running_graph_runs(graph_id)
+        .list_in_flight_graph_runs(graph_id)
         .map_err(|e| e.to_string())?
         .into_iter()
         .next())

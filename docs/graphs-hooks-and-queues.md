@@ -368,3 +368,23 @@ TUI graph form's cron field, and the TUI details panel. The label reports
 the offset in effect when it is computed, so across a daylight-saving
 change it changes with the clock.
 
+## Approval mode
+
+A graph's `approval_mode` setting picks what an `approval` node does to the graph. `gate` (the
+default) is the behaviour above: the graph waits in `awaiting_approval` and nothing behind it moves.
+`queue` parks only the item that reached the node: a bound spec, or the placeholder of an idea. The
+graph stays running and takes its next item. Once no item is pending and at least one is parked,
+the graph reads `awaiting_approval` with the parked items counted, and it is not completed.
+
+A parked item's approval runs appear in the approval queue as `pending`. Deciding a parked item
+is not resumed by this setting yet.
+
+`queue` falls back to the classic gate, with a graph note `approval gate: classic because the
+working tree has uncommitted changes to tracked files`, when the item's working tree has uncommitted
+changes to tracked files. Untracked files never trigger the fallback, and a directory that is not a
+git work tree never triggers it. Parking is skipped only for that reason, because the next item's
+changes would otherwise mix with the parked item's.
+
+A `graph_control reset` of a graph with parked items finalizes their waiting approval runs as
+interrupted, returns a parked bound spec to `pending`, and ends a parked idea as `skipped` with the
+reason `ended by graph reset`.

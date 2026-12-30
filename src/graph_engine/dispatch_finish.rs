@@ -143,6 +143,10 @@ impl GraphEngine {
             // nothing in this dispatch reports completion.
             return Ok(());
         }
+        if self.hold_for_parked_items(ctx.graph_id)? {
+            // Parked items wait for the operator: the graph is not complete.
+            return Ok(());
+        }
         self.db.update_graph_status(
             ctx.graph_id,
             GraphStatus::Completed,

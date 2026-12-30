@@ -4,7 +4,7 @@
 //! placeholder never collides on the (graph_id, position) unique index.
 use super::*;
 use crate::domain::graphs::GraphResetOutcome;
-use crate::graph_engine::tests::graph_fixture;
+use crate::graph_engine::tests::{graph_fixture, TEST_DB_FILENAME};
 
 /// A spec-less graph with one top-level check node. Every drained idea
 /// appends its exact text (`$CANOPY_SPEC_FILE`) to `markers`, so execution
@@ -16,6 +16,7 @@ fn specless_graph(db: &Database, workdir: &str, tag: &str, command: &str) -> Str
         archived: false,
         paused_by_reconciliation: false,
         allow_dirty_start: false,
+        approval_mode: crate::domain::graphs::ApprovalMode::Gate,
         infra_node_id: None,
         require_spec_type: false,
         spec_review_mode: Default::default(),
@@ -106,7 +107,7 @@ async fn reset_then_queue_run_starts_next_idea_despite_failed_placeholder() {
         Some("boom"),
     )
     .unwrap();
-    let mut placeholder = no_spec_placeholder(&graph_id);
+    let mut placeholder = no_spec_placeholder(&graph_id, 0);
     placeholder.description = Some(doomed.idea.clone());
     placeholder.status = GraphSpecStatus::Failed;
     db.insert_graph_spec(&placeholder).unwrap();
@@ -152,19 +153,31 @@ async fn reset_then_queue_run_starts_next_idea_despite_failed_placeholder() {
     assert_eq!(marker_lines(&markers), vec!["survivor"]);
 }
 
-/// A real (named) spec already holding position 0 makes the placeholder
-/// insert fail on the unique index. Because the insert now precedes the
-/// `running` mark, the error propagates with the idea still `pending`.
+/// A rival writer takes the slot the placeholder computes (max position + 1)
+/// between that read and the insert. A trigger installed on a second
+/// connection makes the rival row land first, so the placeholder insert fails
+/// on the unique index. Because the insert precedes the `running` mark, the
+/// error propagates with the idea still `pending`.
 #[tokio::test]
 async fn queue_run_surfaces_unique_conflict_and_keeps_idea_pending() {
     let (dir, db, engine, ..) = graph_fixture().unwrap();
     let workdir = dir.path().to_string_lossy().to_string();
     let graph_id = specless_graph(&db, &workdir, "unique-clash", "true");
     let idea = db.insert_graph_idea(&graph_id, "queued", None).unwrap();
-    let mut real = no_spec_placeholder(&graph_id);
+    let mut real = no_spec_placeholder(&graph_id, 0);
     real.name = "Real spec".to_string();
     real.position = 0;
     db.insert_graph_spec(&real).unwrap();
+    let rival = rusqlite::Connection::open(dir.path().join(TEST_DB_FILENAME)).unwrap();
+    rival
+        .execute_batch(
+            "CREATE TRIGGER rival_takes_slot BEFORE INSERT ON graph_specs
+             WHEN NEW.name = '' BEGIN
+                 INSERT INTO graph_specs (id, graph_id, name, position, parallelizable, status)
+                 VALUES ('rival', NEW.graph_id, 'Rival', NEW.position, 0, 'pending');
+             END;",
+        )
+        .unwrap();
 
     let claimed_at = chrono::Utc::now();
     assert!(db.claim_graph_for_run(&graph_id, claimed_at).unwrap());

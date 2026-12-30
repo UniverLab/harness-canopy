@@ -306,6 +306,7 @@ fn sample_graph(id: &str) -> Graph {
         paused_by_reconciliation: false,
         infra_node_id: None,
         allow_dirty_start: false,
+        approval_mode: crate::domain::graphs::ApprovalMode::Gate,
         require_spec_type: false,
         spec_review_mode: Default::default(),
         enabled: true,
@@ -383,7 +384,7 @@ async fn placeholder_never_queued() {
     write_config(home.path(), true, 2);
     let (_dir, db) = test_db();
     db.insert_graph(&sample_graph("g1")).unwrap();
-    let placeholder = crate::graph_engine::no_spec_placeholder("g1");
+    let placeholder = crate::graph_engine::no_spec_placeholder("g1", 0);
     assert_eq!(placeholder.review_state, SpecReviewState::Approved);
     assert!(crate::graph_engine::is_no_spec_placeholder(&placeholder));
     db.insert_graph_spec(&placeholder).unwrap();

@@ -4,7 +4,9 @@ use rusqlite::{params, Connection, OptionalExtension};
 use super::{Database, SCHEMA_VERSION};
 
 mod approval_kinds_schema;
+mod approval_mode_schema;
 mod ensemble_kind_schema;
+mod ideas_parked_schema;
 mod ideas_schema;
 mod late;
 mod lifecycle_schema;

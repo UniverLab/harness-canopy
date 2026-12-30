@@ -38,6 +38,7 @@ fn sidebar_brain_reaches_the_right_edge_of_its_area() {
         archived: false,
         paused_by_reconciliation: false,
         allow_dirty_start: false,
+        approval_mode: crate::domain::graphs::ApprovalMode::Gate,
         infra_node_id: None,
         id: "wf-probe".to_string(),
         name: "Probe Graph".to_string(),

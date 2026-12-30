@@ -16,6 +16,7 @@ fn tick_graph(db: &Database, workdir: &str, prompt: &str) -> String {
         archived: false,
         paused_by_reconciliation: false,
         allow_dirty_start: false,
+        approval_mode: crate::domain::graphs::ApprovalMode::Gate,
         infra_node_id: None,
         id: graph_id.clone(),
         name: "tick-graph".to_string(),

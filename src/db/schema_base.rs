@@ -237,7 +237,8 @@ pub(super) const BASE_SCHEMA_BATCHES: &[&str] = &[
                 enabled INTEGER NOT NULL DEFAULT 1,
                 enable_at INTEGER,
                 expires_at INTEGER,
-                spec_review_mode TEXT NOT NULL DEFAULT 'inherit'
+                spec_review_mode TEXT NOT NULL DEFAULT 'inherit',
+                approval_mode TEXT NOT NULL DEFAULT 'gate'
             );
 
             CREATE INDEX IF NOT EXISTS idx_graphs_workdir_created

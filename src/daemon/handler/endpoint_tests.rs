@@ -171,6 +171,7 @@ async fn build_simple_graph(
             trigger_prompt: None,
             infra_node_id: None,
             allow_dirty_start: false,
+            approval_mode: None,
             require_spec_type: false,
             spec_review_mode: Default::default(),
             enabled: true,
@@ -383,6 +384,7 @@ fn insert_test_graph(db: &Database, workdir: &std::path::Path) -> Graph {
         archived: false,
         paused_by_reconciliation: false,
         allow_dirty_start: false,
+        approval_mode: crate::domain::graphs::ApprovalMode::Gate,
         require_spec_type: false,
         spec_review_mode: Default::default(),
         infra_node_id: None,
@@ -1122,6 +1124,7 @@ async fn build_crew_ensemble(
             trigger_prompt: None,
             infra_node_id: None,
             allow_dirty_start: false,
+            approval_mode: None,
             require_spec_type: false,
             spec_review_mode: Default::default(),
             enabled: true,
@@ -1221,6 +1224,7 @@ async fn build_literal_ensemble(
             trigger_prompt: None,
             infra_node_id: None,
             allow_dirty_start: false,
+            approval_mode: None,
             require_spec_type: false,
             spec_review_mode: Default::default(),
             enabled: true,
@@ -1350,6 +1354,7 @@ fn ensemble_update_params(ensemble_id: &str) -> GraphUpdateEnsembleParams {
     }
 }
 
+mod approval_mode_tests;
 mod approval_queue_tests;
 mod approval_tests;
 mod default_branch_preflight_tests;

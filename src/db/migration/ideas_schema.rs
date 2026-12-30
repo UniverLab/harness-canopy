@@ -15,7 +15,7 @@ impl Database {
                 title TEXT,
                 idea TEXT NOT NULL,
                 status TEXT NOT NULL DEFAULT 'pending'
-                    CHECK (status IN ('pending','running','completed','failed','skipped')),
+                    CHECK (status IN ('pending','running','completed','failed','skipped','parked')),
                 position INTEGER NOT NULL,
                 created_at INTEGER NOT NULL,
                 started_at INTEGER,

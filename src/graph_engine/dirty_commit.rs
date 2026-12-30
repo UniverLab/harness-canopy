@@ -344,7 +344,7 @@ pub(crate) fn ensemble_owning_node(node_id: &str, ensembles: &[EnsembleDetails])
 /// `graph_edit` rejects an empty name for every real, user-authored spec,
 /// so `""` can never collide with one. Never created for a no-idea launch —
 /// those are refused before reaching the dispatch body.
-pub(crate) fn no_spec_placeholder(graph_id: &str) -> GraphSpec {
+pub(crate) fn no_spec_placeholder(graph_id: &str, position: i64) -> GraphSpec {
     use crate::domain::graphs::SpecReviewState;
     GraphSpec {
         intent: None,
@@ -352,7 +352,7 @@ pub(crate) fn no_spec_placeholder(graph_id: &str) -> GraphSpec {
         graph_id: Some(graph_id.to_string()),
         name: String::new(),
         description: None,
-        position: 0,
+        position,
         parallelizable: false,
         status: GraphSpecStatus::Pending,
         started_at: None,

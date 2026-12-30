@@ -23,6 +23,9 @@ pub fn handle_graph_form_key(app: &mut App, code: KeyCode, modifiers: KeyModifie
                 if dialog.field == FIELD_TRIGGER_KIND {
                     dialog.error = None;
                     dialog.cycle_trigger(code == KeyCode::Right);
+                } else if dialog.field == dialog.approval_field() {
+                    dialog.error = None;
+                    dialog.toggle_approval_mode();
                 }
             }
         }
@@ -31,6 +34,9 @@ pub fn handle_graph_form_key(app: &mut App, code: KeyCode, modifiers: KeyModifie
                 if dialog.field == FIELD_TRIGGER_KIND {
                     dialog.error = None;
                     dialog.cycle_trigger(true);
+                } else if dialog.field == dialog.approval_field() {
+                    dialog.error = None;
+                    dialog.toggle_approval_mode();
                 } else if let Some(text) = dialog.focused_text_mut() {
                     text.push(' ');
                     dialog.error = None;
@@ -172,5 +178,39 @@ mod tests {
 
         let dialog = app.graph_form_dialog.as_ref().expect("dialog stays open");
         assert!(dialog.error.as_deref().unwrap_or_default().contains("name"));
+    }
+
+    #[test]
+    fn arrows_and_space_toggle_the_approval_mode_on_its_field_only() {
+        use crate::domain::graphs::ApprovalMode;
+
+        let (mut app, _dir) = test_app();
+        app.open_new_graph_dialog();
+        let approval_field = app.graph_form_dialog.as_ref().unwrap().approval_field();
+
+        // On the name field, Left/Right/Space must not touch the approval mode.
+        press(&mut app, KeyCode::Right);
+        press(&mut app, KeyCode::Char(' '));
+        assert_eq!(
+            app.graph_form_dialog.as_ref().unwrap().approval_mode,
+            ApprovalMode::Gate
+        );
+
+        app.graph_form_dialog.as_mut().unwrap().field = approval_field;
+        press(&mut app, KeyCode::Right);
+        assert_eq!(
+            app.graph_form_dialog.as_ref().unwrap().approval_mode,
+            ApprovalMode::Queue
+        );
+        press(&mut app, KeyCode::Char(' '));
+        assert_eq!(
+            app.graph_form_dialog.as_ref().unwrap().approval_mode,
+            ApprovalMode::Gate
+        );
+        press(&mut app, KeyCode::Left);
+        assert_eq!(
+            app.graph_form_dialog.as_ref().unwrap().approval_mode,
+            ApprovalMode::Queue
+        );
     }
 }

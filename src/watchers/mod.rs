@@ -651,4 +651,7 @@ mod tests;
 mod tests_skips;
 
 #[cfg(test)]
+mod tests_parked;
+
+#[cfg(test)]
 mod tests_deferred;

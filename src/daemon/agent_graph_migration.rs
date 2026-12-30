@@ -167,6 +167,7 @@ fn backing_graph(agent: &Agent) -> Graph {
         paused_by_reconciliation: false,
         infra_node_id: None,
         allow_dirty_start: false,
+        approval_mode: crate::domain::graphs::ApprovalMode::Gate,
         require_spec_type: false,
         spec_review_mode: Default::default(),
         enabled: agent.enabled,
@@ -701,7 +702,7 @@ mod tests {
         let db = test_db();
         db.upsert_agent(&headless_cron("busy-1", "run it")).unwrap();
         migrate_all_agents_to_graphs(&db).unwrap();
-        let spec = crate::graph_engine::no_spec_placeholder("busy-1");
+        let spec = crate::graph_engine::no_spec_placeholder("busy-1", 0);
         db.insert_graph_spec(&spec).unwrap();
 
         // Idle graph: no Missed.
@@ -823,6 +824,7 @@ mod tests {
             paused_by_reconciliation: false,
             infra_node_id: None,
             allow_dirty_start: false,
+            approval_mode: crate::domain::graphs::ApprovalMode::Gate,
             require_spec_type: false,
             spec_review_mode: Default::default(),
             enabled: true,

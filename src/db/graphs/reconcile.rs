@@ -1,3 +1,4 @@
+use super::parked::graph_status_after_reconcile;
 use super::*;
 
 impl Database {
@@ -82,7 +83,7 @@ impl Database {
 
         let orphaned: Vec<Graph> = {
             let mut stmt = tx.prepare(
-                "SELECT id, name, description, workdir, status, trigger_type, trigger_config, created_at, started_at, completed_at, autorun_at, active_run_queue_id, on_completed, auto_continue_at, auto_continue_action, archived, paused_by_reconciliation, infra_node_id, hooks, allow_dirty_start, require_spec_type, trigger_prompt, enabled, enable_at, expires_at, spec_review_mode
+                "SELECT id, name, description, workdir, status, trigger_type, trigger_config, created_at, started_at, completed_at, autorun_at, active_run_queue_id, on_completed, auto_continue_at, auto_continue_action, archived, paused_by_reconciliation, infra_node_id, hooks, allow_dirty_start, require_spec_type, trigger_prompt, enabled, enable_at, expires_at, spec_review_mode, approval_mode
                  FROM graphs WHERE status IN (?1, ?2)",
             )?;
             // CB31: a graph caught mid-`Pausing` (wait-for-completion pause
@@ -103,7 +104,9 @@ impl Database {
             let dangling_runs: Vec<GraphNodeRun> = {
                 let mut stmt = tx.prepare(
                     "SELECT id, graph_id, spec_id, node_id, status, input, output, started_at, completed_at, iteration, pid, boot_id, session_id, executed_platform, executed_model
-                      FROM graph_runs WHERE graph_id = ?1 AND status IN ('running', 'waiting')",
+                      FROM graph_runs WHERE graph_id = ?1 AND status IN ('running', 'waiting')
+                      AND NOT (status = 'waiting' AND spec_id IN (
+                          SELECT id FROM graph_specs WHERE graph_id = ?1 AND status = 'parked'))",
                 )?;
                 let rows = stmt.query_map(params![lp.id], map_graph_run_row)?;
                 rows.collect::<rusqlite::Result<Vec<_>>>()?
@@ -131,9 +134,17 @@ impl Database {
             // operator's `graph_control`/`graph_report_blocker` (both go through
             // `update_graph_status`, which always clears this flag) — see
             // [`crate::domain::graphs::Graph::paused_by_reconciliation`].
+            // Parked items wait for the operator, not for a restart: a graph
+            // with nothing left to run but parked items reads as awaiting
+            // approval. Pending items keep the pause for the recovery below.
+            let status = graph_status_after_reconcile(&tx, &lp.id)?;
             tx.execute(
-                "UPDATE graphs SET status = ?1, paused_by_reconciliation = 1 WHERE id = ?2",
-                params![GraphStatus::Paused.as_str(), lp.id],
+                "UPDATE graphs SET status = ?1, paused_by_reconciliation = ?2 WHERE id = ?3",
+                params![
+                    status.as_str(),
+                    i64::from(status == GraphStatus::Paused),
+                    lp.id
+                ],
             )?;
         }
 

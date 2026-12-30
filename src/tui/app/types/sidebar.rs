@@ -176,6 +176,9 @@ pub(crate) struct GraphSidebarMeta {
     /// Total spec count in the active queue or bound specs — the card
     /// counter's denominator.
     pub specs_total: usize,
+    /// Parked items (ideas and bound specs held at an approval node in
+    /// `queue` mode) — the card's `parked N` count, shown when above zero.
+    pub parked_items: usize,
     /// `spec_code` of the current spec (first Running, else Pending/Interrupted).
     pub current_spec_code: String,
     /// Intent of the current spec (or its name when intent is empty/absent).
@@ -197,6 +200,7 @@ impl Default for GraphSidebarMeta {
             node_states: Vec::new(),
             specs_done: 0,
             specs_total: 0,
+            parked_items: 0,
             current_spec_code: String::new(),
             current_spec_intent: String::new(),
         }

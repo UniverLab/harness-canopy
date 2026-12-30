@@ -422,7 +422,7 @@ async fn resume_of_a_spec_driven_graph_purges_a_stale_blank_placeholder() {
     // Terminal blank bookkeeping debris left on a graph that is now
     // spec-driven: hidden from listings, and (like before this feature)
     // purged by the next resume rather than carried along.
-    let mut stale = crate::graph_engine::no_spec_placeholder(&graph_id);
+    let mut stale = crate::graph_engine::no_spec_placeholder(&graph_id, 0);
     stale.status = GraphSpecStatus::Completed;
     db.insert_graph_spec(&stale).unwrap();
     db.update_graph_status(&graph_id, GraphStatus::Failed, None, None)

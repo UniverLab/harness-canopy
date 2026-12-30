@@ -123,6 +123,10 @@ pub enum GraphSpecStatus {
     /// the entry node instead. The two verbs stay distinct on purpose — see
     /// CB50.
     Interrupted,
+    /// An approval node in `queue` mode parked this spec: its `waiting`
+    /// approval run is kept, the graph moves on to its next item. Neither
+    /// pending nor terminal; a graph with a parked spec is not completed.
+    Parked,
 }
 
 impl GraphSpecStatus {
@@ -134,6 +138,7 @@ impl GraphSpecStatus {
             Self::Failed => "failed",
             Self::Skipped => "skipped",
             Self::Interrupted => "interrupted",
+            Self::Parked => "parked",
         }
     }
 
@@ -162,6 +167,7 @@ impl GraphSpecStatus {
             "failed" => Self::Failed,
             "skipped" => Self::Skipped,
             "interrupted" => Self::Interrupted,
+            "parked" => Self::Parked,
             _ => Self::Pending,
         }
     }

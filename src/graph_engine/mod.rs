@@ -26,6 +26,7 @@ mod agent_exec;
 mod agent_legacy;
 mod agent_spawn;
 mod approval;
+mod approval_park;
 mod check;
 mod check_command;
 mod check_quote;
@@ -397,6 +398,9 @@ pub(crate) enum SpecExecutionOutcome {
     /// `SpecOutcomeAction::Pause` so no `Completed`/`Failed`/`Paused`
     /// transition runs.
     AwaitingApproval,
+    /// An `approval` node parked the item in `approval_mode = queue`: the
+    /// item is `parked`, the graph stays running and takes its next item.
+    Parked,
 }
 
 #[derive(Clone)]

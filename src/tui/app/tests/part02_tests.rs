@@ -1192,6 +1192,7 @@ fn save_graph_editor_dialog_rejects_unknown_config_key_in_node_config_mode() {
         archived: false,
         paused_by_reconciliation: false,
         allow_dirty_start: false,
+        approval_mode: crate::domain::graphs::ApprovalMode::Gate,
         infra_node_id: None,
         id: "clp1".to_string(),
         name: "check graph".to_string(),

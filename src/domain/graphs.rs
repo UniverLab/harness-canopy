@@ -17,6 +17,7 @@ pub mod ideas;
 mod statuses;
 mod topology;
 
+pub use crate::domain::approval_mode::ApprovalMode;
 pub use crate::domain::spec_review::{GraphSpecReviewMode, SpecReviewFinding, SpecReviewState};
 pub use crew::{
     group_graph_crew_rows, summarize_graph_crew_rows, CrewRowKind, GraphCrewGroup, GraphCrewRow,
@@ -153,6 +154,11 @@ pub struct Graph {
     /// `graph_edit`.
     #[serde(default)]
     pub allow_dirty_start: bool,
+    /// How an `approval` node treats the item that reaches it: `gate` parks
+    /// the whole graph (the default for every graph), `queue` parks only the
+    /// item and lets the graph take its next one.
+    #[serde(default)]
+    pub approval_mode: ApprovalMode,
     /// SPECCODE: opt-in enforcement. When true, `graph_edit` (and a
     /// queue add / run that would feed one) refuses a spec whose type is
     /// still `None`, named by id, so a graph can demand the conventional

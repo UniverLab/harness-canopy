@@ -227,6 +227,7 @@ fn hook_delivery_names_an_existing_graph_from_the_db() {
         archived: false,
         paused_by_reconciliation: false,
         allow_dirty_start: false,
+        approval_mode: crate::domain::graphs::ApprovalMode::Gate,
         infra_node_id: None,
         id: "g-canopy-next".into(),
         name: "canopy-next".into(),

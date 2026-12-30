@@ -198,6 +198,7 @@ fn build_graphs(db: &Database, request: &SnapshotRequest, snapshot: &mut SlowSna
                 node_states: fields.node_states,
                 specs_done: fields.specs_done,
                 specs_total: fields.specs_total,
+                parked_items: fields.parked_items,
                 current_spec_code: fields.code,
                 current_spec_intent: fields.intent,
             },

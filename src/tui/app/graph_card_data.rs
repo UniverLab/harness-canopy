@@ -49,6 +49,8 @@ pub(crate) struct GraphCardFields {
     pub specs_done: usize,
     /// Total specs in the active queue or bound specs.
     pub specs_total: usize,
+    /// Parked ideas and bound specs (`approval_mode = queue`).
+    pub parked_items: usize,
     /// One state per node of the shown spec's expected path, in path order.
     pub node_states: Vec<NodeState>,
     /// `spec_code` of the current spec (first Running, else
@@ -103,6 +105,7 @@ pub(crate) fn graph_card_fields(db: &Database, graph: &Graph) -> GraphCardFields
         node_total: bar.total,
         specs_done,
         specs_total,
+        parked_items: db.count_parked_items(&graph.id).unwrap_or(0),
         node_states: bar.states,
         code,
         intent,
@@ -161,6 +164,7 @@ mod tests {
             archived: false,
             paused_by_reconciliation: false,
             allow_dirty_start: false,
+            approval_mode: crate::domain::graphs::ApprovalMode::Gate,
             infra_node_id: None,
             enabled: true,
             enable_at: None,

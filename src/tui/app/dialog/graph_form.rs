@@ -12,7 +12,7 @@ use anyhow::Result;
 use crate::application::ports::StateRepository;
 use crate::daemon::handler::{build_graph_trigger, validate_absolute_dir, validate_non_empty};
 use crate::daemon::params::GraphTriggerParams;
-use crate::domain::graphs::Graph;
+use crate::domain::graphs::{ApprovalMode, Graph};
 use crate::domain::models::Trigger;
 use crate::tui::app::types::{App, Focus};
 use crate::tui::mcp_client;
@@ -51,6 +51,11 @@ pub const FIELD_TRIGGER_KIND: usize = 3;
 /// Cron expression or watch path, depending on the trigger choice.
 pub const FIELD_TRIGGER_VALUE: usize = 4;
 
+/// Index of the approval-mode toggle: right after the trigger fields, so it
+/// is 4 for a manual graph (no trigger value) and 5 for cron and watch.
+pub const FIELD_APPROVAL_MODE_MANUAL: usize = 4;
+pub const FIELD_APPROVAL_MODE_TRIGGERED: usize = 5;
+
 /// State for the graph create/edit dialog.
 pub struct GraphFormDialog {
     /// When `Some(id)`, the dialog is in edit mode for an existing graph.
@@ -68,6 +73,9 @@ pub struct GraphFormDialog {
     /// carried through so editing a watch graph does not reset them.
     pub watch_debounce: Option<u64>,
     pub watch_recursive: Option<bool>,
+    /// Approval-node behaviour: `gate` parks the whole graph, `queue` parks
+    /// only the item that reaches an approval node.
+    pub approval_mode: ApprovalMode,
     pub field: usize,
     /// Validation or daemon error shown inside the dialog.
     pub error: Option<String>,
@@ -92,6 +100,7 @@ impl GraphFormDialog {
             watch_events: vec!["create".to_string(), "modify".to_string()],
             watch_debounce: None,
             watch_recursive: None,
+            approval_mode: ApprovalMode::Gate,
             field: FIELD_NAME,
             error: None,
             prev_focus: None,
@@ -102,6 +111,7 @@ impl GraphFormDialog {
     pub fn for_graph(lp: &Graph) -> Self {
         let mut dialog = Self::new(Some(&lp.workdir));
         dialog.edit_id = Some(lp.id.clone());
+        dialog.approval_mode = lp.approval_mode;
         dialog.name = lp.name.clone();
         dialog.description = lp.description.clone().unwrap_or_default();
         match &lp.trigger {
@@ -133,12 +143,25 @@ impl GraphFormDialog {
         self.edit_id.is_some()
     }
 
+    /// Index of the approval-mode field for the current trigger choice.
+    pub fn approval_field(&self) -> usize {
+        match self.trigger_choice {
+            GraphTriggerChoice::Manual => FIELD_APPROVAL_MODE_MANUAL,
+            GraphTriggerChoice::Cron | GraphTriggerChoice::Watch => FIELD_APPROVAL_MODE_TRIGGERED,
+        }
+    }
+
     /// Number of navigable fields for the current trigger choice.
     pub fn field_count(&self) -> usize {
-        match self.trigger_choice {
-            GraphTriggerChoice::Manual => 4,
-            GraphTriggerChoice::Cron | GraphTriggerChoice::Watch => 5,
-        }
+        self.approval_field() + 1
+    }
+
+    /// Flip the approval mode between `gate` and `queue`.
+    pub fn toggle_approval_mode(&mut self) {
+        self.approval_mode = match self.approval_mode {
+            ApprovalMode::Gate => ApprovalMode::Queue,
+            ApprovalMode::Queue => ApprovalMode::Gate,
+        };
     }
 
     pub fn next_field(&mut self) {
@@ -149,12 +172,16 @@ impl GraphFormDialog {
         self.field = self.field.checked_sub(1).unwrap_or(self.field_count() - 1);
     }
 
-    /// Cycle the trigger choice, keeping the focused field in range (a
-    /// manual graph has no trigger-value field).
+    /// Cycle the trigger choice, keeping the focused field in range. A
+    /// manual graph has no trigger-value field, so focus on it falls back to
+    /// the trigger kind; other focus past the new last field clamps to the
+    /// approval toggle.
     pub fn cycle_trigger(&mut self, forward: bool) {
         self.trigger_choice = self.trigger_choice.cycled(forward);
-        if self.field >= self.field_count() {
+        if self.trigger_choice == GraphTriggerChoice::Manual && self.field == FIELD_TRIGGER_VALUE {
             self.field = FIELD_TRIGGER_KIND;
+        } else if self.field > self.approval_field() {
+            self.field = self.approval_field();
         }
     }
 
@@ -214,6 +241,7 @@ impl GraphFormDialog {
             "description": self.description.trim(),
             "workdir": self.workdir.trim(),
             "trigger": self.trigger_params(),
+            "approval_mode": self.approval_mode.as_str(),
         })
     }
 
@@ -226,6 +254,7 @@ impl GraphFormDialog {
             "description": self.description.trim(),
             "workdir": self.workdir.trim(),
             "trigger": self.trigger_params(),
+            "approval_mode": self.approval_mode.as_str(),
         })
     }
 }
@@ -333,6 +362,7 @@ mod tests {
             archived: false,
             paused_by_reconciliation: false,
             allow_dirty_start: false,
+            approval_mode: crate::domain::graphs::ApprovalMode::Gate,
             infra_node_id: None,
             id: id.to_string(),
             name: "Nightly review".to_string(),
@@ -450,12 +480,14 @@ mod tests {
         dialog.name = " Renamed ".to_string();
         dialog.trigger_choice = GraphTriggerChoice::Cron;
         dialog.cron_expr = "15 7 * * *".to_string();
+        dialog.approval_mode = ApprovalMode::Queue;
 
         let create = dialog.create_arguments();
         assert_eq!(create["name"], "Renamed");
         assert_eq!(create["workdir"], "/tmp");
         assert_eq!(create["trigger"]["kind"], "cron");
         assert_eq!(create["trigger"]["schedule"], "15 7 * * *");
+        assert_eq!(create["approval_mode"], "queue");
         assert!(create.get("graph_id").is_none());
 
         let update = dialog.update_arguments();

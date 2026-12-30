@@ -81,6 +81,7 @@ impl Database {
         Self::migrate_graph_trigger_columns(&conn)?;
         Self::migrate_graph_trigger_prompt_column(&conn)?;
         Self::migrate_graph_spec_review_mode_column(&conn)?;
+        Self::migrate_graph_approval_mode_column(&conn)?;
         Self::migrate_graph_schedule_columns(&conn)?;
         Self::migrate_spec_start_columns(&conn)?;
         Self::migrate_graph_specs_nullable_graph_id(&conn)?;
@@ -135,6 +136,7 @@ impl Database {
         Self::migrate_calendar_tables(&conn)?;
         Self::migrate_calendar_feeds(&conn)?;
         Self::migrate_graph_ideas_table(&conn)?;
+        Self::migrate_graph_ideas_parked_status(&conn)?;
         Self::migrate_handoffs_table(&conn)?;
         Self::migrate_gardener_tables(&conn)?;
         Self::migrate_maintenance_state(&conn)?;

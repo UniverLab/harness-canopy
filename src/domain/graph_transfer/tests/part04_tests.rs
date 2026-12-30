@@ -42,6 +42,7 @@ fn doc_with_preset(preset: &str, version: i64) -> GraphExportDocument {
         enable_at: None,
         expires_at: None,
         spec_review_mode: Default::default(),
+        approval_mode: Default::default(),
     }
 }
 

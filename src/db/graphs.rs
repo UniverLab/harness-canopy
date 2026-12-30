@@ -24,6 +24,7 @@ pub use hooks::HookRetarget;
 mod ideas;
 pub mod metrics;
 pub mod notes;
+mod parked;
 mod queue;
 mod reconcile;
 mod run_sql;
@@ -196,6 +197,9 @@ fn map_graph_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<Graph> {
             .transpose()?,
         spec_review_mode: crate::domain::spec_review::GraphSpecReviewMode::from_str(
             row.get::<_, String>(25)?.as_str(),
+        ),
+        approval_mode: crate::domain::approval_mode::ApprovalMode::from_str(
+            row.get::<_, String>(26)?.as_str(),
         ),
     })
 }
@@ -500,6 +504,7 @@ mod tests {
             archived: false,
             paused_by_reconciliation: false,
             allow_dirty_start: false,
+            approval_mode: crate::domain::graphs::ApprovalMode::Gate,
             infra_node_id: None,
             id: id.to_string(),
             name: format!("Graph {id}"),
@@ -1117,6 +1122,7 @@ mod tests {
             archived: false,
             paused_by_reconciliation: false,
             allow_dirty_start: false,
+            approval_mode: crate::domain::graphs::ApprovalMode::Gate,
             infra_node_id: None,
             id: graph_id.to_string(),
             name: format!("Graph {graph_id}"),

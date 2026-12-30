@@ -104,7 +104,8 @@ impl GraphEngine {
                 break;
             };
             self.purge_terminal_placeholder_specs(graph_id)?;
-            let mut placeholder = no_spec_placeholder(graph_id);
+            let position = self.next_placeholder_position(graph_id)?;
+            let mut placeholder = no_spec_placeholder(graph_id, position);
             placeholder.description = Some(next.idea.clone());
             // The placeholder goes in before the idea is marked `running`:
             // a failed insert (e.g. the (graph_id, position) unique index
@@ -290,6 +291,8 @@ impl GraphEngine {
                     SpecOutcomeAction::Pause => DispatchFlow::Stop,
                 })
             }
+            // A parked idea keeps its `parked` row; the drain takes the next one.
+            SpecExecutionOutcome::Parked => Ok(DispatchFlow::Continue),
             SpecExecutionOutcome::Paused
             | SpecExecutionOutcome::Superseded
             | SpecExecutionOutcome::AwaitingApproval

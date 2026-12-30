@@ -16,6 +16,7 @@ fn specless_graph(db: &Database, workdir: &str, tag: &str, command: &str) -> Str
         archived: false,
         paused_by_reconciliation: false,
         allow_dirty_start: false,
+        approval_mode: crate::domain::graphs::ApprovalMode::Gate,
         infra_node_id: None,
         require_spec_type: false,
         spec_review_mode: Default::default(),
@@ -267,7 +268,7 @@ async fn running_row_with_completed_placeholder_is_reconciled_without_rerun() {
     )
     .unwrap();
     let completed_at = chrono::Utc::now();
-    let mut placeholder = no_spec_placeholder(&graph_id);
+    let mut placeholder = no_spec_placeholder(&graph_id, 0);
     placeholder.description = Some(idea.idea.clone());
     placeholder.status = GraphSpecStatus::Completed;
     placeholder.completed_at = Some(completed_at);

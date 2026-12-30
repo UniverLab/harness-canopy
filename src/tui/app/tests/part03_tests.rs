@@ -253,6 +253,7 @@ fn graph_live_enter_seeds_from_most_recent_run_on_finished_graph() {
         archived: false,
         paused_by_reconciliation: false,
         allow_dirty_start: false,
+        approval_mode: crate::domain::graphs::ApprovalMode::Gate,
         infra_node_id: None,
         id: "lp1".to_string(),
         name: "Nightly review".to_string(),

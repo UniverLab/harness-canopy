@@ -79,6 +79,7 @@ fn parallel_doc() -> GraphExportDocument {
         enable_at: None,
         expires_at: None,
         spec_review_mode: Default::default(),
+        approval_mode: Default::default(),
     }
 }
 

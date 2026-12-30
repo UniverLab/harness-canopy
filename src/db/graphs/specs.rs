@@ -198,6 +198,9 @@ impl Database {
         if lp.status == GraphStatus::AwaitingApproval {
             self.interrupt_pending_approval_runs(graph_id)?;
         }
+        // Parked items wait on `waiting` approval runs the guard below would
+        // read as live work; finalize them first, as an operator reset does.
+        self.end_parked_items_for_reset(graph_id)?;
 
         // Ground truth for "is this graph actually busy right now" is the
         // `graph_runs` table, not `lp.status` — a sibling node's

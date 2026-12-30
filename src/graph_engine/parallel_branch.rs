@@ -697,6 +697,14 @@ fn done_outcome(
                 ),
             )
         }
+        SpecExecutionOutcome::Parked => fail_outcome(
+            task,
+            ran_agent,
+            format!(
+                "Parallel branch '{}': approval nodes cannot run inside a parallel branch.",
+                task.route
+            ),
+        ),
         SpecExecutionOutcome::AwaitingApproval => fail_outcome(
             task,
             ran_agent,

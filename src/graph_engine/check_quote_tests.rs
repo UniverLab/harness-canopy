@@ -295,6 +295,7 @@ fn import_refuses_with_node_name() {
         enable_at: None,
         expires_at: None,
         spec_review_mode: Default::default(),
+        approval_mode: Default::default(),
     };
     let err = crate::daemon::handler_transfer::check_import_node_configs(&document).unwrap_err();
     assert_eq!(
@@ -356,6 +357,7 @@ fn preflight_reports_spec_node_with_suffix() {
             archived: false,
             paused_by_reconciliation: false,
             allow_dirty_start: false,
+            approval_mode: crate::domain::graphs::ApprovalMode::Gate,
             infra_node_id: None,
             id: "g".to_string(),
             name: "Graph".to_string(),

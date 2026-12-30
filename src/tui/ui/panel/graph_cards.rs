@@ -291,6 +291,7 @@ fn draw_one_card(
         &meta.node_states,
         meta.specs_done,
         meta.specs_total,
+        meta.parked_items,
         w,
         theme,
     );
@@ -320,10 +321,14 @@ fn progress_bar_line(
     states: &[NodeState],
     specs_done: usize,
     specs_total: usize,
+    parked_items: usize,
     width: usize,
     theme: &Theme,
 ) -> Line<'static> {
-    let counter = format!("{specs_done}/{specs_total} ");
+    let mut counter = format!("{specs_done}/{specs_total} ");
+    if parked_items > 0 {
+        counter.push_str(&format!("parked {parked_items} "));
+    }
     let bar_w = width.saturating_sub(counter.chars().count());
     let mut spans = vec![Span::styled(
         truncate_str(&counter, width),
@@ -397,6 +402,7 @@ mod tests {
             archived: false,
             paused_by_reconciliation: false,
             allow_dirty_start: false,
+            approval_mode: crate::domain::graphs::ApprovalMode::Gate,
             infra_node_id: None,
             enabled: true,
             enable_at: None,
@@ -499,7 +505,7 @@ mod tests {
     fn progress_bar_renders_queue_counter_and_segments() {
         let theme = Theme::classic();
         let line_text = |states: &[NodeState], specs_done, specs_total| -> String {
-            progress_bar_line(states, specs_done, specs_total, 20, &theme)
+            progress_bar_line(states, specs_done, specs_total, 0, 20, &theme)
                 .spans
                 .into_iter()
                 .map(|s| s.content.into_owned())
@@ -529,10 +535,24 @@ mod tests {
     }
 
     #[test]
+    fn progress_bar_names_parked_items_only_when_there_are_some() {
+        let theme = Theme::default();
+        let text = |parked| -> String {
+            progress_bar_line(&[], 1, 3, parked, 40, &theme)
+                .spans
+                .into_iter()
+                .map(|span| span.content.into_owned())
+                .collect()
+        };
+        assert_eq!(text(0), "1/3 ");
+        assert_eq!(text(2), "1/3 parked 2 ");
+    }
+
+    #[test]
     fn progress_bar_colors_each_segment_by_its_state() {
         let theme = Theme::classic();
         let states = [NodeState::Passed, NodeState::Current, NodeState::Pending];
-        let line = progress_bar_line(&states, 1, 2, 20, &theme);
+        let line = progress_bar_line(&states, 1, 2, 0, 20, &theme);
         assert_eq!(line.spans.len(), 4, "counter plus one span per segment");
         assert_eq!(line.spans[0].style.fg, Some(theme.dim_text), "counter");
         assert_eq!(line.spans[1].style.fg, Some(theme.progress_passed));
@@ -544,8 +564,14 @@ mod tests {
             assert_ne!(span.style.fg, Some(Color::Red), "no red override");
         }
 
-        let waiting =
-            progress_bar_line(&[NodeState::Passed, NodeState::Approval], 1, 2, 20, &theme);
+        let waiting = progress_bar_line(
+            &[NodeState::Passed, NodeState::Approval],
+            1,
+            2,
+            0,
+            20,
+            &theme,
+        );
         assert_eq!(waiting.spans[2].style.fg, Some(theme.warning), "approval");
     }
 

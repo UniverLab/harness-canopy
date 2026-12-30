@@ -85,6 +85,7 @@ fn import_plan_rejects_negative_quorum_grace() {
         enable_at: None,
         expires_at: None,
         spec_review_mode: Default::default(),
+        approval_mode: Default::default(),
     };
     let err = build_import_plan(&doc, "new-graph").unwrap_err();
     assert!(
@@ -158,6 +159,7 @@ fn import_plan_round_trips_quorum_grace_minutes() {
         enable_at: None,
         expires_at: None,
         spec_review_mode: Default::default(),
+        approval_mode: Default::default(),
     };
     let plan = build_import_plan(&doc, "new-graph").unwrap();
     assert_eq!(plan.ensembles[0].ensemble.quorum_grace_minutes, Some(0));
@@ -229,6 +231,7 @@ fn import_plan_bakes_member_timeout_override_into_node_config() {
         enable_at: None,
         expires_at: None,
         spec_review_mode: Default::default(),
+        approval_mode: Default::default(),
     };
     let plan = build_import_plan(&doc, "new-graph").unwrap();
     let ensemble_plan = &plan.ensembles[0];
@@ -292,6 +295,7 @@ fn import_plan_rejects_unreachable_node() {
         enable_at: None,
         expires_at: None,
         spec_review_mode: Default::default(),
+        approval_mode: Default::default(),
     };
     let err = build_import_plan(&doc, "new-graph").unwrap_err();
     assert!(err.contains('C'), "err should name C: {err}");
@@ -342,6 +346,7 @@ fn import_plan_rejects_multiple_entry_points() {
         enable_at: None,
         expires_at: None,
         spec_review_mode: Default::default(),
+        approval_mode: Default::default(),
     };
     let err = build_import_plan(&doc, "new-graph").unwrap_err();
     assert!(err.to_lowercase().contains("entry"), "err: {err}");
@@ -385,6 +390,7 @@ fn import_plan_accepts_agent_missing_fail_edge_as_terminal() {
         enable_at: None,
         expires_at: None,
         spec_review_mode: Default::default(),
+        approval_mode: Default::default(),
     };
     let plan =
         build_import_plan(&doc, "new-graph").expect("missing fail is a terminal, not an error");
@@ -422,6 +428,7 @@ fn build_import_plan_rejects_unknown_node_reference() {
         enable_at: None,
         expires_at: None,
         spec_review_mode: Default::default(),
+        approval_mode: Default::default(),
     };
     let err = build_import_plan(&doc, "new-graph").unwrap_err();
     assert!(
@@ -490,6 +497,7 @@ fn build_import_plan_accepts_valid_node_reference() {
         enable_at: None,
         expires_at: None,
         spec_review_mode: Default::default(),
+        approval_mode: Default::default(),
     };
     let result = build_import_plan(&doc, "new-graph");
     assert!(
@@ -822,6 +830,7 @@ fn import_rejects_unknown_ensemble_kind() {
         enable_at: None,
         expires_at: None,
         spec_review_mode: Default::default(),
+        approval_mode: Default::default(),
     };
     let err = build_import_plan(&doc, "new-graph").unwrap_err();
     assert!(err.contains("kind"), "err must name the field: {err}");

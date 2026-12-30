@@ -27,6 +27,7 @@ use std::collections::{BTreeMap, HashMap};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
+use crate::domain::approval_mode::ApprovalMode;
 use crate::domain::graphs::{
     member_bounds, Ensemble, EnsembleDetails, EnsembleKind, EnsembleMember, Graph,
     GraphCompletionHook, GraphEdge, GraphEdgeCondition, GraphHookEvent, GraphNode, GraphNodeKind,
@@ -64,6 +65,10 @@ fn default_export_enabled() -> bool {
 
 fn is_inherit_spec_review_mode(mode: &GraphSpecReviewMode) -> bool {
     *mode == GraphSpecReviewMode::Inherit
+}
+
+fn is_gate_approval_mode(mode: &ApprovalMode) -> bool {
+    *mode == ApprovalMode::Gate
 }
 
 // Ensemble member count bounds live in `member_bounds` (the single shared
@@ -114,6 +119,10 @@ pub struct GraphExportDocument {
     /// so older exports stay clean; missing on import means `inherit`.
     #[serde(default, skip_serializing_if = "is_inherit_spec_review_mode")]
     pub spec_review_mode: GraphSpecReviewMode,
+    /// Approval-node behaviour. Omitted when `gate` (the default) so older
+    /// exports stay clean; missing on import means `gate`. No version bump.
+    #[serde(default, skip_serializing_if = "is_gate_approval_mode")]
+    pub approval_mode: ApprovalMode,
 }
 
 /// One bundled custom prompt preset: the name an agent node's

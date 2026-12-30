@@ -505,6 +505,7 @@ fn graph_with_status(status: crate::domain::graphs::GraphStatus) -> crate::domai
         archived: false,
         paused_by_reconciliation: false,
         allow_dirty_start: false,
+        approval_mode: crate::domain::graphs::ApprovalMode::Gate,
         infra_node_id: None,
         id: "lp1".to_string(),
         name: "Nightly review".to_string(),

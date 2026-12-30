@@ -63,6 +63,8 @@ impl GraphEngine {
             // exit: no `Completed`/`Failed`/`Paused` transition, no
             // exit, no running task held.
             SpecExecutionOutcome::AwaitingApproval => Ok(SpecOutcomeAction::Pause),
+            // Queue mode: the item is parked and the graph takes its next one.
+            SpecExecutionOutcome::Parked => Ok(SpecOutcomeAction::Continue),
             SpecExecutionOutcome::Blocked(blocker) => {
                 self.block_graph(
                     ctx.graph_id,
@@ -633,7 +635,8 @@ impl GraphEngine {
             .await?;
             return Err(EmptySpecSetError(message).into());
         }
-        let mut placeholder = no_spec_placeholder(graph_id);
+        let position = self.next_placeholder_position(graph_id)?;
+        let mut placeholder = no_spec_placeholder(graph_id, position);
         placeholder.description = Some(idea_text.clone());
         self.db.insert_graph_spec(&placeholder)?;
         Ok(())
@@ -671,6 +674,11 @@ impl GraphEngine {
                 return Ok(Some(spec.clone()));
             }
             if settled.contains(&spec.id) {
+                continue;
+            }
+            // A parked spec waits for the operator: the graph takes its next
+            // item instead, and nothing re-runs it until it is decided.
+            if spec.status == GraphSpecStatus::Parked {
                 continue;
             }
             if matches!(

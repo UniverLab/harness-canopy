@@ -397,3 +397,4 @@ to one graph, `--all` adds decided items), `show <id>` (full prompt plus artifac
 `approve`/`reject <id>` (same settle and resume as `graph_control approve`/`reject`; a second
 decision is refused) cover the flow. A decision on either surface reads as decided on the other.
 Approvals belong to the operator: the `approval` tool refuses every action from a node session.
+The `approval_mode` setting (`gate` or `queue`) is in [Approval mode](graphs-hooks-and-queues.md#approval-mode).
