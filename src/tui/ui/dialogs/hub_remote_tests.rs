@@ -271,6 +271,20 @@ fn pair_overlay_shows_code_link_qr_and_countdown_at_both_sizes() {
             "{width}x{height}: countdown: {text}"
         );
         assert!(text.contains("Esc hide"), "{width}x{height}: {text}");
+        let targets: Vec<&str> = app
+            .link_targets
+            .items
+            .iter()
+            .map(|(_, shown)| shown.as_str())
+            .collect();
+        assert_eq!(
+            targets,
+            [
+                "7K3QH-M9P2X",
+                "https://remote.univerlab.org/pair#7K3QH-M9P2X"
+            ],
+            "{width}x{height}"
+        );
         // The whole QR fits: every symbol line renders unclipped.
         let qr_rendered = qr
             .lines()

@@ -18,6 +18,7 @@ use crate::domain::announcement_inbox::{self as inbox, Announcement};
 use crate::shared::open::open_url;
 use crate::tui::app::types::App;
 use crate::tui::clipboard;
+use crate::tui::link_copy;
 use crate::tui::ui::theme::Theme;
 
 const PANEL_WIDTH: u16 = 64;
@@ -31,8 +32,6 @@ const PAGE_LINES: i16 = 10;
 pub(crate) struct AnnouncementView {
     pub index: usize,
     pub scroll: u16,
-    /// Set after `c` copied the link; cleared when the view moves.
-    pub copied: bool,
 }
 
 /// What `o` and `c` do with the shown announcement's link.
@@ -67,22 +66,26 @@ fn navigate_key(app: &mut App, code: KeyCode) -> bool {
         return link_key(app, key);
     }
     let len = app.announcements.len();
-    let view = &mut app.announcement_view;
     match code {
-        KeyCode::Left => move_index(view, -1, len),
-        KeyCode::Right => move_index(view, 1, len),
-        KeyCode::Up => scroll_by(view, -1),
-        KeyCode::Down => scroll_by(view, 1),
-        KeyCode::PageUp => scroll_by(view, -PAGE_LINES),
-        KeyCode::PageDown => scroll_by(view, PAGE_LINES),
+        KeyCode::Left | KeyCode::Right => {
+            let delta = if code == KeyCode::Left { -1 } else { 1 };
+            if move_index(&mut app.announcement_view, delta, len) {
+                app.link_targets.clear_copied();
+            }
+        }
+        KeyCode::Up => scroll_by(&mut app.announcement_view, -1),
+        KeyCode::Down => scroll_by(&mut app.announcement_view, 1),
+        KeyCode::PageUp => scroll_by(&mut app.announcement_view, -PAGE_LINES),
+        KeyCode::PageDown => scroll_by(&mut app.announcement_view, PAGE_LINES),
         _ => return false,
     }
     true
 }
 
 /// Move to the next (`delta` 1) or previous (-1) announcement, clamped to the
-/// list. A real move resets the scroll and the copied note.
-fn move_index(view: &mut AnnouncementView, delta: isize, len: usize) {
+/// list. A real move resets the scroll; the caller clears the copied mark so
+/// it never leaks onto the next announcement's link. Reports whether it moved.
+fn move_index(view: &mut AnnouncementView, delta: isize, len: usize) -> bool {
     let last = len.saturating_sub(1);
     let next = view.index.saturating_add_signed(delta).min(last);
     if next != view.index {
@@ -90,7 +93,9 @@ fn move_index(view: &mut AnnouncementView, delta: isize, len: usize) {
             index: next,
             ..AnnouncementView::default()
         };
+        return true;
     }
+    false
 }
 
 /// Scroll the body by `delta` lines, never above the top. The bottom limit is
@@ -123,13 +128,18 @@ fn link_key(app: &mut App, key: char) -> bool {
     {
         match link_action(key) {
             Some(LinkAction::Open) => open_link(link),
-            Some(LinkAction::Copy) => {
-                copy_link(&mut app.announcement_view, link, clipboard::set_text);
-            }
+            Some(LinkAction::Copy) => copy_and_mark(&mut app.link_targets, link),
             None => {}
         }
     }
     true
+}
+
+/// Copy the link and mark its target on screen when the copy worked.
+fn copy_and_mark(targets: &mut link_copy::LinkTargets, link: &str) {
+    if copy_link(link, clipboard::set_text) {
+        targets.mark_copied(link);
+    }
 }
 
 fn open_link(link: &str) {
@@ -138,9 +148,9 @@ fn open_link(link: &str) {
     }
 }
 
-/// Record whether the copy worked, so the panel can say "copied".
-fn copy_link(view: &mut AnnouncementView, link: &str, copy: impl FnOnce(&str) -> bool) {
-    view.copied = copy(link);
+/// Copy the link; whether it worked decides the copied mark.
+fn copy_link(link: &str, copy: impl FnOnce(&str) -> bool) -> bool {
+    copy(link)
 }
 
 /// Remove the listed announcements from the stored pending list and empty the
@@ -158,7 +168,7 @@ fn close_panel(items: &mut Vec<Announcement>, store: &dyn StateRepository) -> bo
 }
 
 /// Draw the centered panel over the screen when announcements are waiting.
-pub(crate) fn draw(frame: &mut Frame, app: &App, theme: &Theme) {
+pub(crate) fn draw(frame: &mut Frame, app: &mut App, theme: &Theme) {
     if app.announcements.is_empty() {
         return;
     }
@@ -176,6 +186,11 @@ pub(crate) fn draw(frame: &mut Frame, app: &App, theme: &Theme) {
         .min(max_scroll(rows, area.height));
     frame.render_widget(Clear, area);
     frame.render_widget(paragraph.scroll((scroll, 0)), area);
+    let shown = &app.announcements[shown_index(&app.announcement_view, app.announcements.len())];
+    if let Some((rect, link)) = link_rect(shown, area, scroll, spanish) {
+        app.link_targets.register(rect, &link);
+        app.link_targets.draw_mark(frame, rect, spanish);
+    }
 }
 
 /// The most a body of `rows` rows (borders included) can scroll inside a
@@ -229,26 +244,14 @@ fn panel_paragraph(app: &App, theme: &Theme, spanish: bool) -> Paragraph<'static
         .borders(Borders::ALL)
         .border_style(Style::default().fg(theme.header_color))
         .style(Style::default().bg(theme.dialog_bg).fg(theme.text_primary));
-    Paragraph::new(announcement_lines(
-        item,
-        &view,
-        spanish,
-        theme,
-        labels.copied,
-    ))
-    .block(block)
-    .wrap(Wrap { trim: true })
+    Paragraph::new(announcement_lines(item, spanish, theme))
+        .block(block)
+        .wrap(Wrap { trim: true })
 }
 
-/// The title, a blank line, the body, and when present the link and the
-/// copied note. The title is highlighted.
-fn announcement_lines(
-    item: &Announcement,
-    view: &AnnouncementView,
-    spanish: bool,
-    theme: &Theme,
-    copied_label: &str,
-) -> Vec<Line<'static>> {
+/// The title, a blank line, the body, and when present the link. The title is
+/// highlighted.
+fn announcement_lines(item: &Announcement, spanish: bool, theme: &Theme) -> Vec<Line<'static>> {
     let (title, body) = text_for(item, spanish);
     let title_style = Style::default()
         .fg(theme.header_color)
@@ -263,14 +266,45 @@ fn announcement_lines(
         let link_style = Style::default().add_modifier(Modifier::UNDERLINED);
         lines.push(Line::from(Span::styled(link.clone(), link_style)));
     }
-    if view.copied {
-        let note_style = Style::default().add_modifier(Modifier::ITALIC);
-        lines.push(Line::from(Span::styled(
-            copied_label.to_string(),
-            note_style,
-        )));
-    }
     lines
+}
+
+/// Where the shown link lands in the panel `area` after `scroll` rows, clipped
+/// to the inner rows. `None` without a link or when scrolled out of view.
+fn link_rect(
+    item: &Announcement,
+    area: Rect,
+    scroll: u16,
+    spanish: bool,
+) -> Option<(Rect, String)> {
+    let link = item.link.clone()?;
+    let width = area.width.saturating_sub(2);
+    let (title, body) = text_for(item, spanish);
+    let above = vec![
+        Line::from(title.to_string()),
+        Line::from(""),
+        Line::from(body.to_string()),
+        Line::from(""),
+    ];
+    let above_rows = Paragraph::new(above)
+        .wrap(Wrap { trim: true })
+        .line_count(width);
+    let link_rows = Paragraph::new(Line::from(link.clone()))
+        .wrap(Wrap { trim: true })
+        .line_count(width);
+    let first = i32::from(area.y) + 1 + i32::try_from(above_rows).ok()? - i32::from(scroll);
+    let top = first.max(i32::from(area.y) + 1);
+    let bottom = (first + i32::try_from(link_rows).ok()?).min(i32::from(area.bottom()) - 1);
+    if bottom <= top {
+        return None;
+    }
+    let rect = Rect::new(
+        area.x.saturating_add(1),
+        u16::try_from(top).ok()?,
+        width,
+        u16::try_from(bottom - top).ok()?,
+    );
+    Some((rect, link))
 }
 
 /// The title and body to show: the Spanish fields when the system language is
@@ -287,7 +321,7 @@ fn text_for(item: &Announcement, spanish: bool) -> (&str, &str) {
 }
 
 /// Whether the system language is Spanish, read from the locale variables.
-fn system_language_is_spanish() -> bool {
+pub(crate) fn system_language_is_spanish() -> bool {
     let lc_all = std::env::var("LC_ALL").ok();
     let lc_messages = std::env::var("LC_MESSAGES").ok();
     let lang = std::env::var("LANG").ok();
@@ -300,8 +334,6 @@ struct Labels {
     of: &'static str,
     /// The key hints along the bottom border.
     footer: &'static str,
-    /// Shown after a successful copy.
-    copied: &'static str,
 }
 
 fn labels(spanish: bool) -> Labels {
@@ -309,13 +341,11 @@ fn labels(spanish: bool) -> Labels {
         Labels {
             of: "de",
             footer: " ←→ · ↑↓ · o abrir enlace · c copiar · Enter cierra ",
-            copied: "copiado",
         }
     } else {
         Labels {
             of: "of",
             footer: " ←→ · ↑↓ · o open link · c copy · Enter closes ",
-            copied: "copied",
         }
     }
 }
@@ -336,12 +366,8 @@ mod tests {
         Announcement::sanitized(id, &format!("Title {id}"), "body")
     }
 
-    fn view(index: usize, scroll: u16, copied: bool) -> AnnouncementView {
-        AnnouncementView {
-            index,
-            scroll,
-            copied,
-        }
+    fn view(index: usize, scroll: u16) -> AnnouncementView {
+        AnnouncementView { index, scroll }
     }
 
     #[test]
@@ -383,12 +409,12 @@ mod tests {
 
     #[test]
     fn left_and_right_move_between_announcements_and_clamp() {
-        let mut v = view(0, 5, true);
+        let mut v = view(0, 5);
         move_index(&mut v, -1, 3);
-        assert_eq!(v, view(0, 5, true), "already first: nothing moves");
+        assert_eq!(v, view(0, 5), "already first: nothing moves");
 
         move_index(&mut v, 1, 3);
-        assert_eq!(v, view(1, 0, false), "a move resets scroll and copied");
+        assert_eq!(v, view(1, 0), "a move resets the scroll");
         move_index(&mut v, 1, 3);
         move_index(&mut v, 1, 3);
         assert_eq!(v.index, 2, "clamped at the last announcement");
@@ -408,8 +434,8 @@ mod tests {
 
     #[test]
     fn a_stale_index_reads_as_the_last_announcement() {
-        assert_eq!(shown_index(&view(7, 0, false), 3), 2);
-        assert_eq!(shown_index(&view(0, 0, false), 0), 0);
+        assert_eq!(shown_index(&view(7, 0), 3), 2);
+        assert_eq!(shown_index(&view(0, 0), 0), 0);
     }
 
     #[test]
@@ -420,17 +446,56 @@ mod tests {
     }
 
     #[test]
-    fn a_successful_copy_sets_the_copied_note() {
-        let mut v = AnnouncementView::default();
-        copy_link(&mut v, "https://univerlab.org/a", |_| true);
-        assert!(v.copied);
+    fn a_successful_copy_marks_the_link_copied() {
+        assert!(copy_link("https://univerlab.org/a", |_| true));
     }
 
     #[test]
-    fn a_failed_copy_leaves_no_copied_note() {
-        let mut v = AnnouncementView::default();
-        copy_link(&mut v, "https://univerlab.org/a", |_| false);
-        assert!(!v.copied);
+    fn the_shown_link_is_a_click_target_on_its_own_row() {
+        let mut linked = item("a");
+        linked.link = Some("https://univerlab.org/a".to_string());
+        let area = Rect::new(0, 0, 40, 10);
+        let (rect, text) = link_rect(&linked, area, 0, false).expect("link row visible");
+        assert_eq!(text, "https://univerlab.org/a");
+        assert_eq!((rect.x, rect.width), (1, 38));
+        assert_eq!(rect.y, 5, "below the title, a blank, the body and a blank");
+        assert!(link_rect(&item("b"), area, 0, false).is_none(), "no link");
+        assert!(
+            link_rect(&linked, area, 20, false).is_none(),
+            "scrolled away"
+        );
+    }
+
+    #[test]
+    fn a_failed_copy_leaves_no_copied_mark() {
+        assert!(!copy_link("https://univerlab.org/a", |_| false));
+    }
+
+    #[test]
+    fn moving_to_another_announcement_clears_the_copied_mark() {
+        let (_dir, db) = test_db();
+        let data_dir = tempdir().unwrap();
+        let mut app = App::new(
+            std::sync::Arc::new(db),
+            data_dir.path(),
+            &crate::domain::canopy_config::CanopyConfig::default(),
+        )
+        .unwrap();
+        let mut first = item("a");
+        first.link = Some("https://univerlab.org/a".to_string());
+        let mut second = item("b");
+        second.link = Some("https://univerlab.org/b".to_string());
+        app.announcements = vec![first, second];
+        let area = Rect::new(0, 0, 40, 10);
+        app.link_targets.register(area, "https://univerlab.org/a");
+        app.link_targets.mark_copied("https://univerlab.org/a");
+        assert!(app.link_targets.mark_shown(area, std::time::Instant::now()));
+        assert!(navigate_key(&mut app, KeyCode::Right));
+        assert_eq!(app.announcement_view.index, 1);
+        assert!(
+            !app.link_targets.mark_shown(area, std::time::Instant::now()),
+            "the next announcement shows no mark for a copy it never made"
+        );
     }
 
     #[test]
@@ -453,8 +518,8 @@ mod tests {
     fn position_and_hints_follow_the_language() {
         assert_eq!(labels(true).of, "de");
         assert_eq!(labels(false).of, "of");
-        assert_eq!(labels(true).copied, "copiado");
-        assert_eq!(labels(false).copied, "copied");
+        assert_eq!(link_copy::copied_label(true), "Copiado");
+        assert_eq!(link_copy::copied_label(false), "Copied");
     }
 
     #[test]

@@ -238,6 +238,7 @@ pub(crate) mod knowledge_dialog;
 pub(crate) mod knowledge_viewer;
 mod launchpad;
 pub(crate) mod mouse;
+mod mouse_panel;
 mod new_agent_dialog;
 mod new_agent_mouse;
 mod paste;

@@ -427,7 +427,7 @@ fn draw_revoke_confirm(frame: &mut Frame, app: &App, theme: &Theme, area: Rect, 
 /// The pairing overlay: code, link, QR, countdown and the Esc hint,
 /// centered on the frame over the hub. A refusal shows its fix text
 /// instead of a code.
-pub(super) fn draw_pair_overlay(frame: &mut Frame, app: &App, theme: &Theme) {
+pub(super) fn draw_pair_overlay(frame: &mut Frame, app: &mut App, theme: &Theme) {
     let remote = &app.hub.remote;
     if !remote.pair_open {
         return;
@@ -494,6 +494,11 @@ pub(super) fn draw_pair_overlay(frame: &mut Frame, app: &App, theme: &Theme) {
         .alignment(Alignment::Center),
         rows[1],
     );
+    let spanish = crate::tui::announcement_panel::system_language_is_spanish();
+    app.link_targets.register(rows[0], &pair.code);
+    app.link_targets.register(rows[1], &pair.link);
+    app.link_targets.draw_mark(frame, rows[0], spanish);
+    app.link_targets.draw_mark(frame, rows[1], spanish);
     let qr: Vec<Line> = qr_lines
         .iter()
         .map(|line| {
