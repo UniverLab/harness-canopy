@@ -166,7 +166,8 @@ A graph reaching an `approval` node parks in `awaiting_approval` (the default `g
 via `graph_control` `approve`/`reject` (optional `comment`, resumed along the matching `pass`/`fail` edge
 — a rejection with no fail edge fails the spec). While parked, `run`/`continue`/`pause` are refused
 naming the pending approval node — only `approve`, `reject`, or `reset` apply — and a daemon restart
-leaves the parked graph untouched, so the decision can arrive after the restart. Iteration limits prevent
+leaves an undecided parked graph untouched, so the decision can arrive after the restart (a graph
+holding an already-decided parked item is reconciled to `paused` instead). Iteration limits prevent
 infinite retry graphs. `graph_control` `reset` returns a completed/failed graph to pending so
 `graph_control` `run` can restart it; an idea left `running` by an interrupted or paused run is ended
 as skipped and named in the reply, so the next run never resumes the stale brief. `graph_control`

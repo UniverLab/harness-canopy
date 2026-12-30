@@ -376,8 +376,15 @@ default) is the behaviour above: the graph waits in `awaiting_approval` and noth
 graph stays running and takes its next item. Once no item is pending and at least one is parked,
 the graph reads `awaiting_approval` with the parked items counted, and it is not completed.
 
-A parked item's approval runs appear in the approval queue as `pending`. Deciding a parked item
-is not resumed by this setting yet.
+A parked item's approval runs appear in the approval queue as `pending`. Deciding it does not start
+anything by itself: a running graph resumes the decided item at its next item boundary, before the
+next queued item, along the approval's `pass`/`always` edge on approve or the `fail`/`always` edge on
+reject (the node outputs and attempt state of the item are kept, and no node before the approval runs
+again). A graph in another status takes the decided item at its next dispatch (`graph_control`
+`continue` or `run`). Only one item runs at a time per graph, and several decided items resume in
+decision order. A resume writes a graph note `approval resumed: <node> (<spec or idea>) after
+<approved|rejected>`. A decided item found at a daemon restart pauses its `awaiting_approval` graph,
+and it resumes at the next dispatch in the same way.
 
 The setting is read and written with `graph_edit` `create`/`update` (`approval_mode`; any other
 value is refused with `approval_mode must be 'gate' or 'queue'.`), the TUI graph form's approval
