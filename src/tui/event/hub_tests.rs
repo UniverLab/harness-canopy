@@ -73,6 +73,8 @@ fn tab_and_digits_switch_tabs() {
     handle_hub_key(&mut app, KeyCode::Tab, KeyModifiers::NONE);
     assert_eq!(app.hub.tab, HubTab::Calendar, "Tab reaches Calendar");
     handle_hub_key(&mut app, KeyCode::Tab, KeyModifiers::NONE);
+    assert_eq!(app.hub.tab, HubTab::Approvals, "Tab reaches Approvals");
+    handle_hub_key(&mut app, KeyCode::Tab, KeyModifiers::NONE);
     assert_eq!(app.hub.tab, HubTab::Help, "Tab reaches the Help tab");
     handle_hub_key(&mut app, KeyCode::Tab, KeyModifiers::NONE);
     assert_eq!(app.hub.tab, HubTab::Settings, "Tab wraps forward");
@@ -85,7 +87,9 @@ fn tab_and_digits_switch_tabs() {
     handle_hub_key(&mut app, KeyCode::Char('6'), KeyModifiers::NONE);
     assert_eq!(app.hub.tab, HubTab::Calendar, "digit 6 opens Calendar");
     handle_hub_key(&mut app, KeyCode::Char('7'), KeyModifiers::NONE);
-    assert_eq!(app.hub.tab, HubTab::Help, "digit 7 opens Help");
+    assert_eq!(app.hub.tab, HubTab::Approvals, "digit 7 opens Approvals");
+    handle_hub_key(&mut app, KeyCode::Char('8'), KeyModifiers::NONE);
+    assert_eq!(app.hub.tab, HubTab::Help, "digit 8 opens Help");
     handle_hub_key(&mut app, KeyCode::Char('2'), KeyModifiers::NONE);
     assert_eq!(app.hub.tab, HubTab::Keys);
 
@@ -417,6 +421,8 @@ fn the_pair_overlay_swallows_every_key_but_esc() {
     handle_hub_key(&mut app, KeyCode::Tab, KeyModifiers::NONE);
     assert_eq!(app.hub.tab, HubTab::Calendar, "keys work again after");
     handle_hub_key(&mut app, KeyCode::Tab, KeyModifiers::NONE);
+    assert_eq!(app.hub.tab, HubTab::Approvals, "Tab advances to Approvals");
+    handle_hub_key(&mut app, KeyCode::Tab, KeyModifiers::NONE);
     assert_eq!(app.hub.tab, HubTab::Help, "Tab advances to Help");
     handle_hub_key(&mut app, KeyCode::Tab, KeyModifiers::NONE);
     assert_eq!(app.hub.tab, HubTab::Settings, "Tab wraps past Help");
@@ -565,7 +571,11 @@ fn calendar_arrows_switch_sub_views_not_tabs() {
     );
 
     handle_hub_key(&mut app, KeyCode::Right, KeyModifiers::SHIFT);
-    assert_eq!(app.hub.tab, HubTab::Help, "Shift+→ must change the Hub tab");
+    assert_eq!(
+        app.hub.tab,
+        HubTab::Approvals,
+        "Shift+→ must change the Hub tab"
+    );
     app.set_hub_tab(HubTab::Calendar);
     handle_hub_key(&mut app, KeyCode::Left, KeyModifiers::SHIFT);
     assert_eq!(
@@ -593,11 +603,13 @@ fn narrow_help_reachable_via_digit_and_tab() {
     assert_eq!(app.hub.tab, HubTab::Settings);
 
     handle_hub_key(&mut app, KeyCode::Char('7'), KeyModifiers::NONE);
-    assert_eq!(app.hub.tab, HubTab::Help, "digit 7 opens Help");
+    assert_eq!(app.hub.tab, HubTab::Approvals, "digit 7 opens Approvals");
+    handle_hub_key(&mut app, KeyCode::Char('8'), KeyModifiers::NONE);
+    assert_eq!(app.hub.tab, HubTab::Help, "digit 8 opens Help");
     let text = draw_hub_text(&mut app, 60, 24);
     assert!(text.contains("Help"), "narrow title names the tab: {text}");
     assert!(
-        text.contains("(1-7)"),
+        text.contains("(1-8)"),
         "narrow title teaches the digits: {text}"
     );
     assert!(

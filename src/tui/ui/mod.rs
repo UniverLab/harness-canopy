@@ -200,20 +200,22 @@ fn draw_modal_dialogs(frame: &mut Frame, app: &mut App, theme: &Theme) {
         dialogs::draw_graph_autorun_dialog(frame, app, theme);
     }
 
-    if app.graph_approval_dialog.is_some() {
-        dialogs::draw_graph_approval_dialog(frame, app, theme);
-    }
-
     if app.workspace_approval_dialog.is_some() {
         dialogs::draw_workspace_approval_dialog(frame, app, theme);
     }
 
-    if app.graph_action_message.is_some() {
-        dialogs::draw_graph_action_message(frame, app, theme);
-    }
-
     if app.hub_open {
         dialogs::draw_hub(frame, app, theme);
+    }
+
+    // A decision dialog opened from the Approvals tab sits over the hub, and
+    // the status banner over both, so an error from either stays readable.
+    if app.graph_approval_dialog.is_some() {
+        dialogs::draw_graph_approval_dialog(frame, app, theme);
+    }
+
+    if app.graph_action_message.is_some() {
+        dialogs::draw_graph_action_message(frame, app, theme);
     }
 
     if app.context_transfer_modal.is_some() {

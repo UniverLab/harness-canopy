@@ -90,6 +90,9 @@ impl App {
         self.tick_atmosphere();
         self.resize_interactive_agents();
         let graph_action_changed = self.poll_graph_action();
+        // The Approvals tab's `get` lands here too, so its dialog opens on
+        // the next frame rather than the next slow tick.
+        let approval_get_changed = self.poll_approval_get();
         let tail_before = tail_snapshot(self);
         self.poll_node_tail_dialog();
         let tail_changed = tail_before != tail_snapshot(self);
@@ -142,6 +145,7 @@ impl App {
             || at_picker_changed
             || ctrl_c_cleared
             || clipboard_changed
+            || approval_get_changed
             || snapshot_applied
             || self.graph_anim_redraw_due()
     }
@@ -264,6 +268,10 @@ impl App {
         self.poll_remote_write();
         self.poll_remote_login();
         self.refresh_remote_status();
+        // The pending-approvals list (every graph, hub open or not) feeds the
+        // tab count and the "approval waiting" toasts.
+        self.poll_approvals();
+        self.refresh_approvals();
         // Same CT14 defensives as the fast path: slow data can shrink too.
         self.normalize_automation_kind();
         self.normalize_agent_section_focus();
@@ -307,6 +315,10 @@ impl App {
         self.poll_remote_write();
         self.poll_remote_login();
         self.refresh_remote_status();
+        // The pending-approvals list (every graph, hub open or not) feeds the
+        // tab count and the "approval waiting" toasts.
+        self.poll_approvals();
+        self.refresh_approvals();
         // Same CT14 defensives as the fast path: slow data can shrink too.
         self.normalize_automation_kind();
         self.normalize_agent_section_focus();

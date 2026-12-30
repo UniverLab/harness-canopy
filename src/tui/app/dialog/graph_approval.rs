@@ -12,6 +12,7 @@ use crate::db::graphs::PendingApproval;
 use crate::tui::app::dialog::graph_control::{
     available_graph_actions, GraphActionMessage, GraphControlAction,
 };
+use crate::tui::app::hub_approvals::ApprovalItem;
 use crate::tui::app::types::App;
 
 /// Decision selected in [`GraphApprovalDialog`].
@@ -21,9 +22,20 @@ pub(crate) enum GraphApprovalDecision {
     Reject,
 }
 
+/// The prompt and artifacts of one approval, as `approval get` returns them.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub(crate) struct ApprovalDetail {
+    pub prompt: String,
+    pub artifacts: Vec<String>,
+}
+
 /// Modal state for reviewing and deciding a graph's pending approval gate.
 #[derive(Debug, Clone)]
 pub(crate) struct GraphApprovalDialog {
+    /// Set when the dialog decides a global-queue approval through the
+    /// `approval` tool (the Approvals hub tab); `None` for a graph's own gate,
+    /// decided through `graph_control`.
+    pub approval_id: Option<String>,
     pub graph_id: String,
     pub graph_name: String,
     pub node_name: String,
@@ -51,12 +63,37 @@ impl GraphApprovalDialog {
         decision: GraphApprovalDecision,
     ) -> Self {
         Self {
+            approval_id: None,
             graph_id,
             graph_name,
             node_name: pending.node_name,
             prompt: pending.prompt,
             artifacts: pending.artifacts,
             requested_at: pending.requested_at,
+            decision,
+            comment: String::new(),
+            scroll_offset: 0,
+            view_max_scroll: Cell::new(0),
+            view_page: Cell::new(1),
+        }
+    }
+
+    /// Construct a review dialog for one global-queue approval from the
+    /// Approvals tab. Its `approval_id` routes the decision to the `approval`
+    /// tool.
+    pub(crate) fn from_approval(
+        item: &ApprovalItem,
+        detail: ApprovalDetail,
+        decision: GraphApprovalDecision,
+    ) -> Self {
+        Self {
+            approval_id: Some(item.approval_id.clone()),
+            graph_id: String::new(),
+            graph_name: item.graph_name.clone(),
+            node_name: item.node_name.clone(),
+            prompt: detail.prompt,
+            artifacts: detail.artifacts,
+            requested_at: item.requested_at,
             decision,
             comment: String::new(),
             scroll_offset: 0,
@@ -88,14 +125,25 @@ impl GraphApprovalDialog {
         }
     }
 
-    /// Build the `graph_control` MCP arguments for the chosen decision and
-    /// optional non-empty comment.
+    /// Build the MCP arguments for the chosen decision and optional non-empty
+    /// comment: the `approval` payload when `approval_id` is set, else the
+    /// `graph_control` payload.
     pub(crate) fn approval_arguments(&self) -> serde_json::Value {
         let action = match self.decision {
             GraphApprovalDecision::Approve => "approve",
             GraphApprovalDecision::Reject => "reject",
         };
         let trimmed = self.comment.trim();
+        if let Some(approval_id) = &self.approval_id {
+            let mut args = serde_json::json!({
+                "action": action,
+                "approval_id": approval_id,
+            });
+            if !trimmed.is_empty() {
+                args["comment"] = serde_json::json!(trimmed);
+            }
+            return args;
+        }
         if trimmed.is_empty() {
             serde_json::json!({
                 "action": action,
@@ -212,8 +260,9 @@ impl App {
         self.graph_approval_dialog = None;
     }
 
-    /// Submit the Approval Review decision via `graph_control` on a background
-    /// thread and close the dialog.
+    /// Submit the Approval Review decision on a background thread and close the
+    /// dialog: via the `approval` tool for an Approvals-tab item, else via
+    /// `graph_control` for a graph's own gate.
     pub fn submit_graph_approval_dialog(&mut self) {
         if self.graph_action_pending {
             self.set_approval_error(
@@ -225,8 +274,13 @@ impl App {
         let Some(dialog) = self.graph_approval_dialog.take() else {
             return;
         };
+        let tool = if dialog.approval_id.is_some() {
+            "approval"
+        } else {
+            "graph_control"
+        };
         let args = dialog.approval_arguments();
-        self.dispatch_graph_action("graph_control", args);
+        self.dispatch_graph_action(tool, args);
     }
 
     /// Route one key event into the open Approval Review dialog.

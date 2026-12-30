@@ -431,6 +431,27 @@ pub struct App {
     pub(crate) hint_marker: Option<ratatui::layout::Rect>,
     /// Global non-blocking calendar reminder toast queue.
     pub(crate) toast: crate::tui::toast::ToastQueue,
+    /// Every pending approval of every graph (Hub Approvals tab, toasts).
+    pub(crate) approvals: Vec<crate::tui::app::hub_approvals::ApprovalItem>,
+    /// Why the last approvals list failed; `None` after a successful load.
+    pub(crate) approvals_error: Option<String>,
+    /// Approval ids already seen by this process (announced or present at start).
+    pub(crate) approvals_seen: HashSet<String>,
+    /// Whether the first approvals load has run (it marks every id seen).
+    pub(crate) approvals_seen_init: bool,
+    /// The in-flight approvals list fetch, if any.
+    pub(crate) approvals_rx: Option<
+        std::sync::mpsc::Receiver<
+            Result<Vec<crate::tui::app::hub_approvals::ApprovalItem>, String>,
+        >,
+    >,
+    /// A decision landed while a list fetch was in flight: list again when it ends.
+    pub(crate) approvals_stale: bool,
+    /// The in-flight `approval get` for the Approvals tab's dialog, if any.
+    pub(crate) approval_get_rx:
+        Option<std::sync::mpsc::Receiver<crate::tui::app::hub_approvals::ApprovalGet>>,
+    /// Counter for unique approval toast ids.
+    pub(crate) toast_seq: u64,
     /// Announcements waiting for the person; the panel lists them until closed.
     pub(crate) announcements: Vec<crate::domain::announcement_inbox::Announcement>,
     /// Which announcement the panel shows, its scroll and the copied note.

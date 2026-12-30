@@ -259,6 +259,7 @@ mod graph_form;
 pub(crate) mod graph_live_hover;
 mod handler_errors;
 mod hub;
+mod hub_approvals;
 mod hub_calendar;
 mod version_notice;
 

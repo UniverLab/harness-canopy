@@ -39,6 +39,14 @@ pub(crate) struct DaemonUnreachable {
     source: std::io::Error,
 }
 
+#[cfg(test)]
+impl DaemonUnreachable {
+    /// Build the error for tests that need an unreachable daemon.
+    pub(crate) fn new(addr: String, source: std::io::Error) -> Self {
+        Self { addr, source }
+    }
+}
+
 impl std::fmt::Display for DaemonUnreachable {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         write!(f, "daemon not reachable at {}: {}", self.addr, self.source)

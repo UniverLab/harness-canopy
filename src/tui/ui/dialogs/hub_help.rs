@@ -53,8 +53,8 @@ const SECTIONS: &[(&str, &[(&str, &str)])] = &[
         &[
             ("F1", "open / close the Hub (tip shows alongside)"),
             (
-                "1–7",
-                "switch tab: Settings · Keys · Missions & stats · Shelf · Remote · Calendar · Help",
+                "1–8",
+                "switch tab: Settings · Keys · Missions & stats · Shelf · Remote · Calendar · Approvals · Help",
             ),
             ("p", "Remote: a trusted guest's per-session permissions"),
             (
@@ -236,11 +236,12 @@ mod tests {
         for section in ["Sessions & navigation", "Prompting", "Hub & tools"] {
             assert!(text.contains(section), "section {section}: {text}");
         }
-        for key in ["Ctrl+N", "F2", "F5", "Ctrl+B", "F1", "F10", "1–7", "Esc"] {
+        for key in ["Ctrl+N", "F2", "F5", "Ctrl+B", "F1", "F10", "1–8", "Esc"] {
             assert!(text.contains(key), "key {key}: {text}");
         }
         assert!(text.contains("rename"), "session rename: {text}");
         assert!(text.contains("Calendar"), "Calendar tab: {text}");
+        assert!(text.contains("Approvals"), "Approvals tab: {text}");
         assert!(text.contains("Knowledge"), "Knowledge layer: {text}");
         assert!(text.contains("Graphs"), "Graphs row: {text}");
         assert!(

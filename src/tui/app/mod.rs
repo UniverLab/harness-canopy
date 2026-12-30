@@ -12,6 +12,7 @@ pub(crate) mod graph_card_data;
 pub(crate) mod graph_live_nav;
 pub(crate) mod graph_live_state;
 pub(crate) mod hub;
+pub(crate) mod hub_approvals;
 pub(crate) mod hub_calendar;
 pub(crate) mod hub_remote;
 pub(crate) mod hub_remote_permissions;
@@ -480,6 +481,9 @@ mod graph_card_data_tests;
 mod panel_width_tests;
 #[cfg(test)]
 mod session_hub_size_tests;
+
+#[cfg(test)]
+mod hub_approvals_tests;
 #[cfg(test)]
 mod sidebar_nav_automation_tests;
 #[cfg(test)]

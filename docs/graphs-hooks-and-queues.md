@@ -96,20 +96,16 @@ The first intended use is a documentation-maintenance agent: on
 completion, review the specs this run closed, the resulting code, and
 `docs/`/`README`, then update the docs to match what actually shipped.
 
-An interactive hook targets a session by its id (`target_session_id`),
-by its name (`target_session_name`), or by both when they resolve to the
-same session — a `target_session_id` holding no live UUID falls back to a
-name lookup, and an id and a name resolving to different sessions refuse the
-fire. Picking a finished session in the New Session dialog's Resume
-session mode relaunches that same session — it keeps its id and its name even when
-canopy never recorded the harness's own conversation id — so a hook
-addressed to either keeps reaching it afterwards. Only when another live
-session already holds the name does the resumed session take a fresh name
-(keeping its id). A conversation picked out of the harness's own list that
-canopy has never seen comes back as a new session with a fresh id and a
-fresh generated name, and a hook configured with the old id then points at a
-session that no longer exists: firing fails loudly naming the id rather than
-redirecting the message anywhere else.
+An interactive hook targets a session by its id (`target_session_id`), by its name
+(`target_session_name`), or by both when they resolve to the same session — an id
+holding no live UUID falls back to a name lookup, and an id and a name resolving to
+different sessions refuse the fire. Resuming a finished session relaunches that same
+session — it keeps its id and its name even when canopy never recorded the harness's
+own conversation id — so a hook addressed to either keeps reaching it afterwards,
+except when another live session already holds the name (the resumed session then
+takes a fresh name, keeping its id). A harness-list conversation canopy has never
+seen comes back as a new session with a fresh id and name, so a hook holding the old
+id fails loudly naming the id rather than redirecting anywhere else.
 `target_session_name` exists for exactly this case: a name-targeted hook is
 resolved against the live session set fresh on every fire — never cached —
 the same set `session` (action `list`) reads. Exactly one live session with that name resolves and
@@ -120,23 +116,19 @@ was meant. Session
 names are not required to be unique, so a hook aimed at a name that two
 people are using at once will fail until only one of them is live.
 
-Both targeting modes support the same event placeholders as the other hook
-modes, rendered before enqueueing. The message carries its provenance —
-graph id, event, and (for a name-targeted hook) the name it was aimed at —
-as structure alongside the prompt, so the recipient, and the delivery
-history, can tell both that it came from a hook and which session actually
-received it, without that origin being buried in the prompt text.
+Both targeting modes render the same event placeholders as the other hook modes
+before enqueueing. The message carries its provenance — graph id, event, and (for a
+name-targeted hook) the aimed-at name — as structure alongside the prompt, so the
+recipient and the delivery history show its hook origin and actual recipient.
 
-A message is delivered by the daemon within seconds of being enqueued, whether
-or not a TUI is attached — or, when another send for the same session falls
-due inside the delivery window, as part of one merged message (see
-[Settings reference](cli-reference.md#settings-reference)). A message aimed at
-a session the owner is typing in holds until the line is submitted or
-cleared, and a held group stays whole while it collects later sends;
+The daemon delivers a message within seconds of enqueueing, with or without an
+attached TUI — or merged with another send for the same session due inside the
+delivery window (see [Settings reference](cli-reference.md#settings-reference)).
+A message aimed at a session the owner is typing in holds until the line is
+submitted or cleared, staying whole while it collects later sends;
 `scheduler.max_hold_s` caps that hold from the session's last keystroke
-(`0` disables the cap). A message whose target session is gone by
-then is not lost either — the prompt is preserved for recall and a
-notification reports that the session was not found.
+(`0` disables the cap). A message whose target session is gone by then is preserved
+for recall and reported as not found.
 
 An interactive hook can run a slash command instead: set `raw: true` and
 the rendered prompt is delivered exactly as typed — no paste envelope and

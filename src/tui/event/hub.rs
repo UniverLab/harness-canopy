@@ -26,6 +26,7 @@ pub(super) fn hub_modal_active(app: &App) -> bool {
         || (app.hub.tab == HubTab::Remote && app.hub.remote.trust.open)
         || (app.hub.tab == HubTab::Remote && app.hub.remote.permissions.is_some())
         || (app.hub.tab == HubTab::Calendar && app.hub.calendar.add_form.open)
+        || app.graph_approval_dialog.is_some()
 }
 
 /// Route one key to the open hub. Returns `false` when the hub is closed, so
@@ -47,6 +48,11 @@ pub(super) fn handle_hub_key(app: &mut App, code: KeyCode, modifiers: KeyModifie
     // Remember the tab: a switch drops a `hub_help` tip below, whose
     // HubHeader anchor just left the screen.
     let tab_before = app.hub.tab;
+    // A decision dialog opened from the Approvals tab owns every key.
+    if app.graph_approval_dialog.is_some() {
+        app.handle_graph_approval_dialog_key(code, modifiers);
+        return true;
+    }
     // The dir picker and the open editor take every key first.
     if app.hub.settings.dir_picker.is_some() {
         hub_dir_picker_key(app, code);
@@ -115,6 +121,9 @@ pub(super) fn handle_hub_key(app: &mut App, code: KeyCode, modifiers: KeyModifie
         _ if app.hub.tab == HubTab::Remote => app.hub_remote_key(code),
         _ if app.hub.tab == HubTab::Calendar => {
             super::hub_calendar::handle_hub_calendar_key(app, code);
+        }
+        _ if app.hub.tab == HubTab::Approvals => {
+            super::hub_approvals::handle_hub_approvals_key(app, code);
         }
         _ if app.hub.tab == HubTab::Help => crate::tui::hints::handle_help_key(app, code),
         _ => hub_missions_key(app, code),
@@ -364,6 +373,7 @@ pub(super) fn handle_hub_scroll(app: &mut App, dir: i32) {
         }
         HubTab::Shelf => app.move_shelf_selection(dir < 0),
         HubTab::Calendar => app.move_calendar_selection(dir < 0),
+        HubTab::Approvals => app.move_approvals_selection(dir < 0),
         HubTab::Help => app.move_help_scroll(dir < 0),
         _ => {}
     }

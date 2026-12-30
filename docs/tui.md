@@ -392,12 +392,13 @@ handles, **Missions & stats** lists all the missions above — unlocked
 ones in full colour, locked ones dimmed — **Shelf** lists the files
 agents have sent (see below), **Remote** is everything `canopy remote`
 does (see below), **Calendar** merges personal events, read-only `.ics`
-feeds, schedules, missed runs, and milestones (see below), and **Help**
+feeds, schedules, missed runs, and milestones (see below), **Approvals**
+lists every pending approval of every graph (see below), and **Help**
 is the full shortcut reference — sessions and navigation, prompting, and
 hub and tools — scrolling with `↑`/`↓` (or `j`/`k`) when it overflows,
 explains graphs in one
 line, and resets the first-run hints (`r` or click). `Shift+←`/`Shift+→`
-switch tabs, as everywhere else in Canopy; `Tab`/`Shift+Tab` and `1`–`7`
+switch tabs, as everywhere else in Canopy; `Tab`/`Shift+Tab` and `1`–`8`
 also switch, so every tab (Help included) stays reachable on narrow
 terminals where the tab bar hides and the title names the tab instead.
 The `internal_model.*` rows configure the shared internal model of the four
@@ -478,6 +479,22 @@ about a second, without a reconnect: a narrowed grant removes its sessions
 from the guest, and only a grant left with no session (or a removed trust)
 closes its live guest peers. While any device is
 live the sidebar header shows `⇄ n`.
+
+In **Approvals** (`F1`, then `7`) the tab lists every approval waiting for a
+decision, across all graphs, one row each: the graph, the item (its idea
+title, or the spec name), the node that asked, and how long it has waited
+(`now`, `5m`, `3h`, `2d`). The tab title and the tab bar count them, as
+`Approvals (3)`. `↑`/`↓` select a row (no wrap). `Enter` or `a` opens the
+decision dialog for the selected row with **Approve** focused; `R` opens it
+with **Reject** focused; a click selects a row, and a second click on the
+selected row opens it. The dialog is the same one a graph's own gate uses:
+`Tab` switches the decision, typing adds a comment, `Enter` confirms, `Esc`
+cancels. Every decision re-reads the list at once. The list refreshes while
+Canopy runs, hub open or not: each new approval raises one toast,
+`Approval waiting: <graph> · <item>`, and the first load announces the
+approvals already waiting as one toast, `<n> approvals waiting`. An approval
+that leaves the list and comes back is not announced again. Approval toasts
+have no Snooze button.
 
 In **Calendar** (`F1`, then `6`), `←`/`→` (or `h`/`l`, `m`, or clicking the
 **Timeline** / **Milestones** pills) switches between the unified 14-day

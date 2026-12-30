@@ -260,6 +260,9 @@ impl App {
         if !is_error {
             let _ = self.refresh_graphs();
         }
+        // Any decision attempt (an approval or a graph gate) re-lists the
+        // pending approvals at once, so the decided row leaves the tab.
+        self.refresh_approvals();
         true
     }
 
