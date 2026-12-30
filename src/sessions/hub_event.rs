@@ -21,6 +21,13 @@ pub enum HubEvent {
         code: i32,
         to_all: bool,
     },
+    /// The session's PTY foreground process group changed: `shell` is true
+    /// when the shell's own group holds it again. Forwarded to attached
+    /// connections.
+    SessionForeground {
+        id: String,
+        shell: bool,
+    },
     /// The session's display name changed.
     SessionRenamed {
         id: String,

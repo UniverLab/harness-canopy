@@ -28,8 +28,8 @@ use super::catalog::{handle_catalog, handle_compose, handle_prompt_draft, handle
 use super::dir_list::handle_dir_list;
 use super::graphs::handle_graph_frame;
 use super::protocol::{
-    error_frame, exited_frame, hello_frame, http_err_frame, installed_harnesses, ok_frame,
-    out_frame, parse_client_frame, reject_push_frame, resized_frame, session_added_frame,
+    error_frame, exited_frame, foreground_frame, hello_frame, http_err_frame, installed_harnesses,
+    ok_frame, out_frame, parse_client_frame, reject_push_frame, resized_frame, session_added_frame,
     session_removed_frame, session_renamed_frame, sessions_frame, shelf_added_frame,
     shelf_removed_frame, size_released_frame, snapshot_frame, spawned_frame, toast_frame,
     ClientFrame, SessionItem, ERR_BAD_REQUEST, ERR_DELIVERY_FAILED, ERR_FORBIDDEN, ERR_INTERNAL,
@@ -666,6 +666,11 @@ fn handle_hub_event(out_tx: &OutTx, attached: &mut Attached, event: HubEvent) {
         HubEvent::Exited { id, code, to_all } => {
             if to_all || attached.contains_key(&id) {
                 let _ = out_tx.send(exited_frame(&id, code));
+            }
+        }
+        HubEvent::SessionForeground { id, shell } => {
+            if attached.contains_key(&id) {
+                let _ = out_tx.send(foreground_frame(&id, shell));
             }
         }
         HubEvent::Resized {

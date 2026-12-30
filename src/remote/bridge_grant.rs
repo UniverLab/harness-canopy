@@ -13,8 +13,8 @@ use serde_json::{json, Value};
 
 use super::{send, RemoteBridge};
 use crate::remote::trust::Grant;
-use crate::sessions::protocol::{session_added_frame, session_removed_frame};
-use crate::sessions::ws::OutTx;
+use crate::sessions::protocol::{session_added_frame, session_removed_frame, shelf_missing_frame};
+use crate::sessions::ws::{handle_shelf_delete, OutTx};
 
 impl RemoteBridge {
     /// Replace this guest's grant and tell it what changed: session
@@ -116,6 +116,19 @@ impl RemoteBridge {
             for item in self.state.shelf.list(shelf.as_deref()) {
                 self.hidden_files.insert(item.file_id);
             }
+        }
+    }
+
+    /// Delete a shelf file unless the grant hides it, which answers as if it
+    /// were missing.
+    pub(super) fn handle_shelf_delete_frame(&self, req: String, file_id: String, out: &OutTx) {
+        if self
+            .scope
+            .hidden_shelf_file(&self.state.hub, &self.state.shelf, &file_id)
+        {
+            let _ = out.send(shelf_missing_frame(&req, &file_id));
+        } else {
+            handle_shelf_delete(&self.state, out, req, file_id);
         }
     }
 }

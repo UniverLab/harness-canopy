@@ -218,6 +218,7 @@ impl App {
             HostFrame::SessionRemoved { id } => self.remove_hub_session(&id),
             HostFrame::SessionRenamed { id, name } => self.rename_hub_session(&id, &name),
             HostFrame::Exited { id, code } => self.note_hub_session_exited(&id, code),
+            HostFrame::Foreground { id, shell } => self.note_hub_session_foreground(&id, shell),
             HostFrame::Resized {
                 id,
                 cols,
@@ -542,6 +543,18 @@ impl App {
     /// loads the row's failure detail (the hub wrote the harness's head and
     /// tail there before emitting this frame) so the sidebar card shows
     /// *why* without opening logs.
+    /// A `foreground` frame: the session's PTY foreground group changed.
+    fn note_hub_session_foreground(&mut self, id: &str, shell: bool) {
+        for agent in self
+            .interactive_agents
+            .iter_mut()
+            .chain(self.terminal_agents.iter_mut())
+            .filter(|agent| agent.id == id)
+        {
+            agent.note_foreground(shell);
+        }
+    }
+
     fn note_hub_session_exited(&mut self, id: &str, code: i32) {
         let detail = if code == 0 {
             None

@@ -254,6 +254,17 @@ in this dialog.
   shell is back at an idle prompt, every keystroke (and paste) goes
   straight to the running program, so wizards, `y/n` questions, and
   long commands just work. The box returns empty at the next prompt.
+- **A program in the foreground takes the keys** — the hub reports which
+  process group holds the terminal. While a program other than the shell
+  is in the foreground (an assistant that paints its own `❯` or `> `
+  prompt, an editor, a wizard), the box is off and every key, including
+  the arrows, goes to that program, whether the program was started from
+  the box or typed directly. The box returns when the shell is in the
+  foreground again. Where the terminal's foreground cannot be read, the
+  screen decides instead: the box waits for the echo of the command just
+  sent, then returns at an idle shell prompt.
+- **The shell's own prompt always shows the box** — in a session where no
+  program was run, or once the shell has the foreground back.
 - **`Ctrl+W` toggles native mode** as a manual override in both
   directions; the next submit or prompt return re-asserts the automatic
   rule.

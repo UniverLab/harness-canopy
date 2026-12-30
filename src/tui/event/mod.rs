@@ -250,6 +250,8 @@ mod scroll;
 mod search_picker;
 pub(crate) mod sidebar_scroll;
 mod terminal_warp;
+#[cfg(test)]
+mod terminal_warp_foreground_tests;
 
 use knowledge_dialog::handle_knowledge_dialog_key;
 use knowledge_viewer::handle_knowledge_viewer_key;

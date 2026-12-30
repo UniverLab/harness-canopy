@@ -23,6 +23,11 @@ impl super::HubSession {
             w.write_all(data)?;
             w.flush()?;
         }
+        // A line that starts a program changes the foreground group; the
+        // shell takes it back when the program exits.
+        if data.iter().any(|b| matches!(b, b'\r' | b'\n')) {
+            self.publish_foreground();
+        }
         Ok(())
     }
 
@@ -176,6 +181,7 @@ impl super::HubSession {
             last_output_at: last_output_at.to_rfc3339(),
             status: status.as_str().to_string(),
             exit_code: status.exit_code(),
+            foreground_shell: self.foreground_shell.lock().ok().and_then(|f| *f),
         }
     }
 }

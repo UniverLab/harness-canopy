@@ -138,16 +138,6 @@ impl InteractiveAgent {
             .is_some_and(|text| line_looks_sensitive_prompt(&text))
     }
 
-    /// True when an interactive child (wizard, editor, running command)
-    /// owns the terminal, so input must go straight to the session instead
-    /// of the warp buffer. The session protocol v1 exposes no foreground
-    /// process group, so this is the submit-set `warp_command_running`
-    /// latch: set on warp submit, cleared once the shell is back at an
-    /// idle prompt (see `refresh_warp_command_state`).
-    pub fn foreground_app_active(&self) -> bool {
-        self.warp_command_running
-    }
-
     /// True when the shell owns the cursor line and is idle at a fresh
     /// prompt: no alternate screen, and the cursor line carries a
     /// shell-prompt marker with an empty command after it.
@@ -167,7 +157,7 @@ impl InteractiveAgent {
     /// for agent (non-terminal) sessions and while no command is latched
     /// as running.
     pub fn refresh_warp_command_state(&mut self) {
-        if !self.is_terminal || !self.warp_command_running {
+        if !self.is_terminal || !self.warp_command_running || self.echo_pending() {
             return;
         }
         if self.status != AgentStatus::Running || self.shell_at_idle_prompt() {

@@ -8,12 +8,23 @@ use tokio::sync::broadcast;
 use tokio::task::JoinHandle;
 
 use crate::sessions::outbound::{self, PushOut, SessionCoal};
-use crate::sessions::protocol::{out_frame, snapshot_frame_enc, snapshot_more_frame_enc};
+use crate::sessions::protocol::{
+    foreground_frame, out_frame, snapshot_frame_enc, snapshot_more_frame_enc,
+};
 use crate::sessions::snapshot_deflate::deflate_snapshot;
 use crate::sessions::ws::OutTx;
 use crate::sessions::{HubSession, OutputReceiver};
 
 use super::CHUNK_BYTES;
+
+impl super::RemoteBridge {
+    /// Forward a foreground change to a session this device is attached to.
+    pub(crate) fn forward_foreground(&self, out: &OutTx, id: &str, shell: bool) {
+        if self.attached.contains_key(id) {
+            super::send(out, foreground_frame(id, shell));
+        }
+    }
+}
 
 /// Split one raw output payload into wire frames of at most
 /// `MAX_FRAME_BYTES`, each keeping the source `seq`. An empty payload is
