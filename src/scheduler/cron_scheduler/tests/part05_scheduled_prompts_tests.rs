@@ -73,6 +73,7 @@ fn due_send_is_delivered_to_a_live_session_without_a_tui() {
     // `cat` stands in for a chat CLI: whatever is written to its PTY comes
     // back on the screen.
     let session = hub.spawn(&agent_spawn("cat")).expect("spawn cat session");
+    super::ready_fixture(&session);
 
     db.insert_scheduled_prompt(
         "ss-live",
@@ -399,6 +400,7 @@ async fn delivery_loop_wakes_on_notify_and_delivers_within_3s() {
     let (db, _dir) = test_db();
     let hub = test_hub(&db);
     let session = hub.spawn(&agent_spawn("cat")).expect("spawn cat session");
+    super::ready_fixture(&session);
 
     let notify = Arc::new(tokio::sync::Notify::new());
     let (cancel, task) = delivery_loop(&db, &hub, Arc::clone(&notify));
@@ -428,6 +430,7 @@ async fn delivery_loop_picks_up_unnotified_send_within_4s() {
     let (db, _dir) = test_db();
     let hub = test_hub(&db);
     let session = hub.spawn(&agent_spawn("cat")).expect("spawn cat session");
+    super::ready_fixture(&session);
 
     let (cancel, task) = delivery_loop(&db, &hub, Arc::new(tokio::sync::Notify::new()));
     // Let the loop finish its first (empty) pass and settle into its
@@ -457,6 +460,7 @@ async fn delivery_loop_delivers_overdue_send_on_first_iteration() {
     let (db, _dir) = test_db();
     let hub = test_hub(&db);
     let session = hub.spawn(&agent_spawn("cat")).expect("spawn cat session");
+    super::ready_fixture(&session);
 
     db.insert_scheduled_prompt(
         "ss-overdue",
@@ -589,6 +593,7 @@ fn typing_holds_a_due_send_and_keeps_the_row() {
     let (db, _dir) = test_db();
     let hub = test_hub(&db);
     let session = hub.spawn(&agent_spawn("cat")).expect("spawn cat session");
+    super::ready_fixture(&session);
     session.write_to_pty(b"abc").expect("type abc");
     due_send(&db, "ss-held", "held-prompt-abc", &session.id, overdue());
 
@@ -614,6 +619,7 @@ fn submitted_line_releases_the_held_send() {
     let (db, _dir) = test_db();
     let hub = test_hub(&db);
     let session = hub.spawn(&agent_spawn("cat")).expect("spawn cat session");
+    super::ready_fixture(&session);
     session.write_to_pty(b"abc").expect("type abc");
     due_send(&db, "ss-held", "held-prompt-enter", &session.id, overdue());
     deliver_due_scheduled_prompts(&db, &hub, &mut HeldTracker::new());
@@ -646,6 +652,10 @@ fn escape_sequences_alone_do_not_hold_a_send() {
     session
         .write_to_pty(b"\x1b[<0;10;20M")
         .expect("mouse report");
+    // Let `cat` echo the sequences before the session is made ready, so the
+    // echo cannot make it busy again.
+    std::thread::sleep(Duration::from_millis(300));
+    super::ready_fixture(&session);
     due_send(&db, "ss-seq", "seq-prompt", &session.id, overdue());
 
     deliver_due_scheduled_prompts(&db, &hub, &mut HeldTracker::new());
@@ -662,6 +672,7 @@ fn ctrl_u_clears_the_line_and_releases_the_send() {
     let (db, _dir) = test_db();
     let hub = test_hub(&db);
     let session = hub.spawn(&agent_spawn("cat")).expect("spawn cat session");
+    super::ready_fixture(&session);
     session.write_to_pty(b"abc").expect("type abc");
     due_send(&db, "ss-held", "held-prompt-ctrl-u", &session.id, overdue());
     let mut held = HeldTracker::new();
@@ -693,6 +704,7 @@ fn two_held_sends_deliver_in_fire_at_order() {
     let (db, _dir) = test_db();
     let hub = test_hub(&db);
     let session = hub.spawn(&agent_spawn("cat")).expect("spawn cat session");
+    super::ready_fixture(&session);
     session.write_to_pty(b"abc").expect("type abc");
     // Inserted later-first so the answer must come from `fire_at` order.
     due_send(&db, "ss-second", "order-second-BBB", &session.id, overdue());
@@ -740,6 +752,7 @@ fn backspace_to_empty_then_idle_delivers() {
     let (db, _dir) = test_db();
     let hub = test_hub(&db);
     let session = hub.spawn(&agent_spawn("cat")).expect("spawn cat session");
+    super::ready_fixture(&session);
     session.write_to_pty(b"abc").expect("type abc");
     session
         .write_to_pty(&[0x7f, 0x7f, 0x7f])
@@ -777,6 +790,7 @@ fn esc_cr_keeps_dirty_and_holds() {
     let (db, _dir) = test_db();
     let hub = test_hub(&db);
     let session = hub.spawn(&agent_spawn("cat")).expect("spawn cat session");
+    super::ready_fixture(&session);
     session.write_to_pty(b"abc").expect("type abc");
     session.write_to_pty(b"\x1b\r").expect("newline key");
     due_send(
@@ -815,6 +829,7 @@ fn esc_esc_then_idle_delivers() {
     let (db, _dir) = test_db();
     let hub = test_hub(&db);
     let session = hub.spawn(&agent_spawn("cat")).expect("spawn cat session");
+    super::ready_fixture(&session);
     session.write_to_pty(b"abc").expect("type abc");
     session.write_to_pty(b"\x1b\x1b").expect("esc esc clears");
     due_send(&db, "ss-esc-esc", "esc-esc-prompt", &session.id, overdue());
@@ -841,6 +856,7 @@ fn max_hold_s_bypasses_dirty_line() {
     let (db, _dir) = test_db();
     let hub = test_hub(&db);
     let session = hub.spawn(&agent_spawn("cat")).expect("spawn cat session");
+    super::ready_fixture(&session);
     session.write_to_pty(b"abc").expect("type abc");
     due_send(
         &db,
@@ -881,6 +897,7 @@ fn fresh_session_without_input_delivers_immediately() {
     let (db, _dir) = test_db();
     let hub = test_hub(&db);
     let session = hub.spawn(&agent_spawn("cat")).expect("spawn cat session");
+    super::ready_fixture(&session);
     assert!(!session.user_is_composing());
     due_send(&db, "ss-fresh", "fresh-prompt", &session.id, overdue());
 

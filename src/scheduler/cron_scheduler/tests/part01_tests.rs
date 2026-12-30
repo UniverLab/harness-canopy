@@ -1471,6 +1471,9 @@ async fn delivery_loop_delivers_due_send_while_fire_due_tasks_is_blocked() {
             preserve_args: false,
         })
         .expect("spawn cat session");
+    // A drawn, quiet screen: an ordinary send waits for a ready session.
+    session.ingest_chunk(b"$ ");
+    session.set_last_output_at_for_test(Utc::now() - chrono::Duration::seconds(60));
 
     let notify = Arc::new(tokio::sync::Notify::new());
     let cancel = tokio_util::sync::CancellationToken::new();

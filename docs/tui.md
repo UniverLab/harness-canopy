@@ -793,8 +793,10 @@ prompt) raises one `Scheduled send held` notification too, after fifteen
 seconds, reading `Delivery held: startup question on screen in <name>`.
 The typing hold ends when the line clears, or after `scheduler.max_hold_s`
 seconds without a keystroke (`0` disables the cap), so an idle session
-never holds a send indefinitely. A startup question hold has no time limit:
-it ends when the question is answered, and Canopy never answers it itself.
+never holds a send indefinitely. A startup question hold ends when the
+question is answered — Canopy never answers it itself — or after ten
+minutes, when the send is kept in the failed-sends list for recall instead
+of being delivered.
 
 ### Announcements
 

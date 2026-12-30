@@ -67,6 +67,16 @@ impl HubSession {
         now.signed_duration_since(self.started_at) >= bound
     }
 
+    /// Whether `limit` has passed since the session started, whatever its
+    /// screen shows: a session that never draws still counts. Clock skew
+    /// reads as not yet passed.
+    pub(crate) fn unready_past(&self, now: DateTime<Utc>, limit: Duration) -> bool {
+        let Ok(limit) = chrono::Duration::from_std(limit) else {
+            return false;
+        };
+        now.signed_duration_since(self.started_at) >= limit
+    }
+
     /// Whether the first prompt may go out now: the harness has drawn its
     /// screen, no startup question is on the screen, and either its output
     /// has been quiet for [`FIRST_PROMPT_QUIET`] or [`FIRST_PROMPT_BOUND`]

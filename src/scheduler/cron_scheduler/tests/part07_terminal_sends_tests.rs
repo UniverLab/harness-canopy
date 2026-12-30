@@ -92,6 +92,7 @@ fn terminal_sends_deliver_raw_and_never_merge() {
     let (db, _dir) = test_db();
     let hub = test_hub(&db);
     let session = hub.spawn(&terminal_spawn()).expect("spawn cat terminal");
+    super::terminal_ready_fixture(&session);
 
     due_send(
         &db,
@@ -129,6 +130,7 @@ fn terminal_send_stays_queued_while_composing_then_delivers() {
     let (db, _dir) = test_db();
     let hub = test_hub(&db);
     let session = hub.spawn(&terminal_spawn()).expect("spawn cat terminal");
+    super::terminal_ready_fixture(&session);
     session.write_to_pty(b"abc").expect("type abc");
     due_send(
         &db,

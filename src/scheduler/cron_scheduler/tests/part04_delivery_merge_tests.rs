@@ -125,6 +125,7 @@ fn two_sends_ten_seconds_apart_arrive_as_one_ordered_message() {
     let (db, _dir) = test_db();
     let hub = test_hub(&db);
     let session = hub.spawn(&agent_spawn("cat")).expect("spawn cat session");
+    super::ready_fixture(&session);
     db.insert_graph(&named_graph("g-merge", "merge-graph"))
         .expect("insert graph");
 
@@ -173,6 +174,7 @@ fn lone_send_waits_for_its_window_close() {
     let (db, _dir) = test_db();
     let hub = test_hub(&db);
     let session = hub.spawn(&agent_spawn("cat")).expect("spawn cat session");
+    super::ready_fixture(&session);
     let fire_at = chrono::DateTime::from_timestamp(chrono::Utc::now().timestamp() + 2, 0)
         .expect("whole-second timestamp");
     due_send(&db, "ss-lone", "lone-prompt", &session.id, fire_at, None);
@@ -199,6 +201,7 @@ fn zero_window_disables_merging() {
     let (db, _dir) = test_db();
     let hub = test_hub(&db);
     let session = hub.spawn(&agent_spawn("cat")).expect("spawn cat session");
+    super::ready_fixture(&session);
     due_send(
         &db,
         "ss-a",
@@ -216,7 +219,23 @@ fn zero_window_disables_merging() {
         None,
     );
 
-    deliver_due_scheduled_prompts_with_window(&db, &hub, &mut HeldTracker::new(), 0, 600);
+    let mut held = HeldTracker::new();
+    deliver_due_scheduled_prompts_with_window(&db, &hub, &mut held, 0, 600);
+
+    // The first send's echo leaves the session busy: the second is its own
+    // send and waits for readiness like any other.
+    assert_eq!(due_ids(&db), vec!["ss-b".to_string()], "second send held");
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while !session
+        .test_all_text()
+        .unwrap_or_default()
+        .contains("zero-first")
+    {
+        assert!(Instant::now() < deadline, "the first send never landed");
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    session.set_last_output_at_for_test(chrono::Utc::now() - chrono::Duration::seconds(60));
+    deliver_due_scheduled_prompts_with_window(&db, &hub, &mut held, 0, 600);
 
     assert!(due_ids(&db).is_empty(), "both sends are consumed");
     let contents = wait_for_output(&session, "zero-second");
@@ -235,6 +254,7 @@ fn held_group_collects_and_delivers_unsplit() {
     let (db, _dir) = test_db();
     let hub = test_hub(&db);
     let session = hub.spawn(&agent_spawn("cat")).expect("spawn cat session");
+    super::ready_fixture(&session);
     session.write_to_pty(b"abc").expect("type abc");
     due_send(
         &db,
@@ -288,6 +308,7 @@ fn twenty_five_parts_arrive_as_twenty_then_five() {
     let (db, _dir) = test_db();
     let hub = test_hub(&db);
     let session = hub.spawn(&agent_spawn("cat")).expect("spawn cat session");
+    super::ready_fixture(&session);
     for i in 0..25 {
         due_send(
             &db,
@@ -299,18 +320,31 @@ fn twenty_five_parts_arrive_as_twenty_then_five() {
         );
     }
 
-    deliver_due_scheduled_prompts_with_window(&db, &hub, &mut HeldTracker::new(), 60, 600);
+    let mut held = HeldTracker::new();
+    deliver_due_scheduled_prompts_with_window(&db, &hub, &mut held, 60, 600);
 
+    // The first chunk's echo leaves the session busy: the second waits for
+    // the next pass like any other send.
+    assert_eq!(due_ids(&db).len(), 5, "the first 20 are consumed");
+    settle(&session, "merge-part-19");
+    assert!(
+        !session
+            .test_all_text()
+            .unwrap_or_default()
+            .contains("merge-part-20"),
+        "the second chunk is not written while the session is busy"
+    );
+
+    deliver_due_scheduled_prompts_with_window(&db, &hub, &mut held, 60, 600);
     assert!(due_ids(&db).is_empty(), "both chunks are consumed");
-    wait_for_output(&session, "--- delivery 25 of 25 ---");
     // The live view mixes the PTY's input echo (bare `\n` staircases into
     // `cat`) with `cat`'s clean output, so one snapshot can tear mid-line
     // (see the 2026-11-24 gate failure). Poll the full text until the
-    // second chunk's first separator has landed before asserting.
+    // second chunk's last part has landed before asserting.
     let deadline = Instant::now() + Duration::from_secs(10);
     let all = loop {
         let all = session.test_all_text().unwrap_or_default();
-        if all.contains("--- delivery 21 of 25 ---") && all.contains("--- delivery 25 of 25 ---") {
+        if all.contains("merge-part-24") {
             break all;
         }
         assert!(
@@ -319,12 +353,27 @@ fn twenty_five_parts_arrive_as_twenty_then_five() {
         );
         std::thread::sleep(Duration::from_millis(50));
     };
-    assert!(all.contains("--- delivery 1 of 25 ---"), "first chunk");
-    assert!(all.contains("--- delivery 20 of 25 ---"), "first chunk end");
     let first = all.find("merge-part-00").expect("first echoed");
     let last = all.find("merge-part-24").expect("last echoed");
     assert!(first < last, "chunks preserve order");
     let _ = hub.kill(&session.id);
+}
+
+/// Wait until `marker` is echoed and the output has stopped growing, then
+/// mark the session quiet again, as if the CLI had finished its turn.
+fn settle(session: &crate::sessions::HubSession, marker: &str) {
+    let deadline = Instant::now() + Duration::from_secs(10);
+    let mut last_len = 0;
+    loop {
+        let all = session.test_all_text().unwrap_or_default();
+        if all.contains(marker) && all.len() == last_len {
+            break;
+        }
+        assert!(Instant::now() < deadline, "{marker} never landed");
+        last_len = all.len();
+        std::thread::sleep(Duration::from_millis(300));
+    }
+    session.set_last_output_at_for_test(chrono::Utc::now() - chrono::Duration::seconds(60));
 }
 
 /// A single 100 KiB part goes alone in its own message, intact.
@@ -333,6 +382,7 @@ fn oversize_part_goes_alone_and_intact() {
     let (db, _dir) = test_db();
     let hub = test_hub(&db);
     let session = hub.spawn(&agent_spawn("cat")).expect("spawn cat session");
+    super::ready_fixture(&session);
     let big = format!("BIGSTART{}BIGEND", "z".repeat(100 * 1024));
     due_send(
         &db,
@@ -351,21 +401,32 @@ fn oversize_part_goes_alone_and_intact() {
         None,
     );
 
-    deliver_due_scheduled_prompts_with_window(&db, &hub, &mut HeldTracker::new(), 60, 600);
+    let mut held = HeldTracker::new();
+    deliver_due_scheduled_prompts_with_window(&db, &hub, &mut held, 60, 600);
 
+    // The oversize part goes alone: the small one is never merged into it,
+    // and its echo leaves the session busy, so the small one waits.
+    assert_eq!(due_ids(&db), vec!["ss-small".to_string()], "goes alone");
+    // The oversize part scrolled far past the live view: assert over all
+    // text that it went out intact.
+    settle(&session, "BIGEND");
+    assert!(
+        session
+            .test_all_text()
+            .unwrap_or_default()
+            .contains("BIGSTART"),
+        "the oversize write landed"
+    );
+
+    deliver_due_scheduled_prompts_with_window(&db, &hub, &mut held, 60, 600);
     assert!(due_ids(&db).is_empty(), "both messages are consumed");
     let contents = wait_for_output(&session, "tiny-part");
-    assert!(contents.contains("--- delivery 2 of 2 ---"), "{contents:?}");
-    // The oversize part scrolled far past the live view: assert over all
-    // text that it went out alone in its own message, intact and in order.
     let all = session.test_all_text().unwrap_or_default();
-    assert!(all.contains("BIGSTART"), "the oversize write landed");
     assert!(all.contains("BIGEND"), "the oversize part is never split");
     assert!(
         all.find("BIGSTART") < all.find("BIGEND"),
-        "the oversize part is intact"
+        "the oversize part is intact: {contents:?}"
     );
-    assert!(all.contains("--- delivery 1 of 2 ---"), "goes alone");
     let _ = hub.kill(&session.id);
 }
 
@@ -375,6 +436,7 @@ fn spec_review_and_deliver_origins_render() {
     let (db, _dir) = test_db();
     let hub = test_hub(&db);
     let session = hub.spawn(&agent_spawn("cat")).expect("spawn cat session");
+    super::ready_fixture(&session);
     db.insert_graph(&named_graph("g-9", "review-graph"))
         .expect("insert graph");
     let mut review = ScheduledPromptProvenance::spec_review();
@@ -421,6 +483,7 @@ fn builder_origin_is_you_and_destination_is_named() {
     let (db, _dir) = test_db();
     let hub = test_hub(&db);
     let session = hub.spawn(&agent_spawn("cat")).expect("spawn cat session");
+    super::ready_fixture(&session);
     due_send(
         &db,
         "ss-t1",
@@ -457,9 +520,11 @@ fn sessions_are_never_mixed() {
     let (db, _dir) = test_db();
     let hub = test_hub(&db);
     let first = hub.spawn(&agent_spawn("cat")).expect("spawn first session");
+    super::ready_fixture(&first);
     let second = hub
         .spawn(&agent_spawn("cat"))
         .expect("spawn second session");
+    super::ready_fixture(&second);
     due_send(
         &db,
         "ss-a1",
@@ -535,7 +600,9 @@ fn named_session_to_named_session_is_stamped_once() {
     let (db, _dir) = test_db();
     let hub = test_hub(&db);
     let caller = hub.spawn(&agent_spawn("cat")).expect("spawn caller");
+    super::ready_fixture(&caller);
     let target = hub.spawn(&agent_spawn("cat")).expect("spawn target");
+    super::ready_fixture(&target);
     due_send(
         &db,
         "ss-named",

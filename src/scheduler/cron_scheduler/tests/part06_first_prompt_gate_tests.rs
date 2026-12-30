@@ -283,10 +283,11 @@ fn ordinary_send_waits_for_its_window_behind_the_first_prompt() {
     let _ = hub.kill(&session.id);
 }
 
-/// A window of 0 changes nothing: a ready first prompt and an ordinary send
-/// both go out in the same pass, in `fire_at` order.
+/// A window of 0 keeps sends separate: a ready first prompt goes out first
+/// and the ordinary send after it waits for the session to be ready again,
+/// then goes out in `fire_at` order.
 #[test]
-fn window_zero_delivers_first_prompt_and_ordinary_send_in_fire_at_order() {
+fn window_zero_keeps_first_prompt_and_ordinary_send_separate_in_fire_at_order() {
     let (db, dir) = test_db();
     let (hub, session) = spawn_named_harness(&db, &dir, "claude");
     let now = Utc::now();
@@ -307,16 +308,133 @@ fn window_zero_delivers_first_prompt_and_ordinary_send_in_fire_at_order() {
         now - chrono::Duration::seconds(30),
     );
 
-    deliver_due_at(&db, &hub, &mut HeldTracker::new(), options(0), now);
+    let mut held = HeldTracker::new();
+    deliver_due_at(&db, &hub, &mut held, options(0), now);
+
+    // The first prompt's write leaves the session busy: the ordinary send is
+    // not merged into it and waits for readiness.
+    assert_eq!(
+        due_ids_at(&db, now),
+        vec!["ord-zero".to_string()],
+        "the ordinary send waits for the session to be ready again"
+    );
+    wait_for_output(&session, "window zero first");
+    let later = now + chrono::Duration::seconds(1);
+    session.set_last_output_at_for_test(quiet_at(later, 3));
+    deliver_due_at(&db, &hub, &mut held, options(0), later);
 
     assert!(
-        due_ids_at(&db, now).is_empty(),
-        "a window of 0 delivers both sends in the same pass"
+        due_ids_at(&db, later).is_empty(),
+        "both sends are consumed once the session is ready"
     );
     let contents = wait_for_output(&session, "window zero ordinary");
     assert!(
         contents.find("window zero first") < contents.find("window zero ordinary"),
         "sends go out in fire_at order: {contents:?}"
+    );
+    let _ = hub.kill(&session.id);
+}
+
+/// An ordinary send to a resumed session whose startup question is still up
+/// is held: nothing is written and the row stays queued, not recorded.
+#[test]
+fn resumed_session_not_ready_holds_ordinary_send() {
+    let (db, dir) = test_db();
+    let (hub, session) = spawn_named_harness(&db, &dir, "claude");
+    let now = Utc::now();
+    session.ingest_chunk(STARTUP_QUESTION);
+    session.set_last_output_at_for_test(quiet_at(now, 60));
+    due_send(&db, "ordinary-held", "ordinary held text", &session.id, now);
+
+    deliver_due_at(&db, &hub, &mut HeldTracker::new(), options(WINDOW_S), now);
+
+    assert_eq!(
+        due_ids_at(&db, now),
+        vec!["ordinary-held".to_string()],
+        "an unready session keeps the ordinary send queued"
+    );
+    assert!(
+        !session
+            .test_contents()
+            .unwrap_or_default()
+            .contains("ordinary held text"),
+        "nothing is written while the startup question is on screen"
+    );
+    let _ = hub.kill(&session.id);
+}
+
+/// The same resumed session, once its startup question is gone and its
+/// screen is drawn and quiet, takes the ordinary send with Enter and
+/// consumes the row.
+#[test]
+fn resumed_session_once_ready_writes_ordinary_send_and_consumes_it() {
+    let (db, dir) = test_db();
+    let (hub, session) = spawn_named_harness(&db, &dir, "claude");
+    let now = Utc::now();
+    session.ingest_chunk(STARTUP_QUESTION);
+    session.set_last_output_at_for_test(quiet_at(now, 60));
+    // Fired a minute ago, so its merge window has closed by the second pass.
+    due_send(
+        &db,
+        "ordinary-ready",
+        "ordinary ready text",
+        &session.id,
+        now - chrono::Duration::seconds(60),
+    );
+    let mut held = HeldTracker::new();
+    deliver_due_at(&db, &hub, &mut held, options(WINDOW_S), now);
+    assert_eq!(due_ids_at(&db, now).len(), 1, "held while not ready");
+
+    let later = now + chrono::Duration::seconds(1);
+    session.ingest_chunk(CLEARED_SCREEN);
+    session.set_last_output_at_for_test(quiet_at(later, 3));
+    deliver_due_at(&db, &hub, &mut held, options(WINDOW_S), later);
+
+    assert!(
+        due_ids_at(&db, later).is_empty(),
+        "once ready, the ordinary send is written and its row consumed"
+    );
+    // The echo stub only shows the text once Enter has been written to it.
+    wait_for_output(&session, "ordinary ready text");
+    let _ = hub.kill(&session.id);
+}
+
+/// A session that never becomes ready fails its ordinary send past the fail
+/// limit: nothing is written and the prompt is listed among the failed sends.
+#[test]
+fn never_ready_session_fails_ordinary_send_past_the_limit() {
+    let (db, dir) = test_db();
+    let (hub, session) = spawn_named_harness(&db, &dir, "claude");
+    session.ingest_chunk(STARTUP_QUESTION);
+    session.set_last_output_at_for_test(session.started_at);
+    due_send(
+        &db,
+        "never-ready",
+        "never ready text",
+        &session.id,
+        session.started_at,
+    );
+    let later = session.started_at + chrono::Duration::seconds(601);
+
+    deliver_due_at(&db, &hub, &mut HeldTracker::new(), options(WINDOW_S), later);
+
+    assert!(
+        due_ids_at(&db, later).is_empty(),
+        "the failed row is consumed"
+    );
+    assert!(
+        !session
+            .test_contents()
+            .unwrap_or_default()
+            .contains("never ready text"),
+        "a never-ready session is never written to"
+    );
+    let failed = db
+        .list_failed_scheduled_prompts_for_workdir("/tmp")
+        .expect("list failed");
+    assert!(
+        failed.iter().any(|send| send.prompt == "never ready text"),
+        "the send is listed among the failed sends: {failed:?}"
     );
     let _ = hub.kill(&session.id);
 }

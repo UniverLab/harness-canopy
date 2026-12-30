@@ -21,7 +21,7 @@ use crate::db::scheduled_prompts::{is_target_alive, ScheduledPrompt, ScheduledPr
 use crate::db::Database;
 use crate::domain::notification::{send_notification, NotificationLevel};
 use crate::sessions::compose_guard::Delivery;
-use crate::sessions::hub::{HARNESS_NOT_READY_REASON, STARTUP_QUESTION_REASON};
+use crate::sessions::hub::STARTUP_QUESTION_REASON;
 use crate::sessions::{SessionHub, SessionKind, SessionStatus};
 
 mod first_prompts;
@@ -30,6 +30,7 @@ mod pre_escape;
 
 pub(crate) use notify::{hook_graph_name, notify_hook_delivery, trigger_agent_name};
 mod raw_sends;
+mod readiness;
 mod terminal;
 
 #[cfg(test)]
@@ -345,6 +346,10 @@ fn write_merged_chunks(
             .collect();
         let text = delivery_merge::render_message(&selected);
         let decision = hold_decision_for_chunk(ready, ctx.hub, session, ctx.now, ctx.max_hold_s);
+        if decision == HoldDecision::Fail {
+            fail_remaining_chunks(ctx, ready, position, held);
+            return;
+        }
         // Only the first chunk of the pass may pre-escape: once its prompt
         // is submitted, the session is no longer on an overlay.
         let pre_escape = position == 0
@@ -361,7 +366,8 @@ fn write_merged_chunks(
             HoldDecision::Deliver(HoldReleaseReason::LineCleared) => session
                 .prompt_if_idle_with_pre_escape(&text, pre_escape)
                 .map(|d| (d, None)),
-            HoldDecision::Hold => Ok((Delivery::Held, None)),
+            // `Fail` returned above, before any write.
+            HoldDecision::Hold | HoldDecision::Fail => Ok((Delivery::Held, None)),
         }));
         match attempt {
             Ok(Ok((Delivery::Delivered, forced_reason))) => {
@@ -418,7 +424,27 @@ impl HoldReleaseReason {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum HoldDecision {
     Hold,
+    /// The session has been unready past the fail limit: nothing is written.
+    Fail,
     Deliver(HoldReleaseReason),
+}
+
+/// Fail the chunks from `position` on, consuming their rows: their session
+/// never became ready, so none of them is written.
+fn fail_remaining_chunks(
+    ctx: &GroupCtx<'_>,
+    ready: &PackedGroup<'_>,
+    position: usize,
+    held: &mut HeldTracker,
+) {
+    for rest in &ready.packed[position..] {
+        for index in rest {
+            let send = ready.parts[*index].send;
+            readiness::fail_unready_send(ctx.db, send, ctx.now);
+            held.record_delivered(&send.id);
+            delete_send_row(ctx.db, send);
+        }
+    }
 }
 
 fn max_hold_exceeded(
@@ -466,16 +492,18 @@ fn hold_decision_for_chunk(
     max_hold_s: u64,
 ) -> HoldDecision {
     let session_id = &ready.parts[0].send.target_session_id;
-    // A group carrying a waiting spawn prompt holds until its harness is
-    // ready — drawn screen, quiet output, no startup question — and never
-    // takes the forced path below, which could land on a trust question.
-    if ready
-        .parts
-        .iter()
-        .any(|part| ScheduledPromptProvenance::is_first_prompt(part.send))
-        && !session.is_first_prompt_ready(now)
-    {
-        return HoldDecision::Hold;
+    // Every chunk waits for its session's CLI to be ready — drawn screen,
+    // quiet output, no startup question — and never takes the forced path
+    // below, which could land on a trust question. Once a chunk is written
+    // the CLI echoes it and goes busy, so the rest of a merged group waits
+    // for a later pass. An unready session that stays so past the fail limit
+    // fails its sends instead.
+    if !session.is_first_prompt_ready(now) {
+        return if readiness::unready_overdue(session, now) {
+            HoldDecision::Fail
+        } else {
+            HoldDecision::Hold
+        };
     }
     // As above: the cap only forces delivery while composing, so an idle
     // session's delivery is logged as `line_cleared`.
@@ -554,20 +582,13 @@ fn live_session_ids(hub: &SessionHub) -> Vec<String> {
         .collect()
 }
 
-/// Why a send is held: a waiting spawn prompt names its startup question when
+/// Why a send is held: an unready session names its startup question when
 /// one is on screen, otherwise the harness it still waits on; anything else
 /// is the user typing.
 fn hold_reason(ctx: &GroupCtx<'_>, send: &ScheduledPrompt) -> &'static str {
-    if !ScheduledPromptProvenance::is_first_prompt(send) {
-        return "user is typing";
-    }
     match ctx.hub.get(&send.target_session_id) {
         Some(session) if !session.is_first_prompt_ready(ctx.now) => {
-            if session.has_startup_question() {
-                STARTUP_QUESTION_REASON
-            } else {
-                HARNESS_NOT_READY_REASON
-            }
+            readiness::not_ready_reason(&session)
         }
         _ => "user is typing",
     }
@@ -593,18 +614,19 @@ fn deliver_live_scheduled_prompt(ctx: &GroupCtx<'_>, send: &ScheduledPrompt) -> 
     let Some(session) = hub.get(&send.target_session_id) else {
         return Delivery::Delivered;
     };
-    // A waiting spawn prompt stays queued until its harness is ready:
-    // drawn screen, quiet output, no startup question. Ordinary sends keep
-    // today's path even on a blank screen.
-    if ScheduledPromptProvenance::is_first_prompt(send) && !session.is_first_prompt_ready(ctx.now) {
+    // Nothing is written to a session whose CLI is not ready — drawn screen,
+    // quiet output, no startup question — for any send. The send stays
+    // queued, or fails once the session has stayed unready past the limit.
+    if !session.is_first_prompt_ready(ctx.now) {
+        if readiness::unready_overdue(&session, ctx.now) {
+            return readiness::fail_unready_send(db, send, ctx.now);
+        }
         return Delivery::Held;
     }
     // The cap only forces delivery while the session is actually composing:
     // an idle session takes the idle path below so its delivery is logged
-    // as `line_cleared`, never `max_hold_passed`. A waiting spawn prompt
-    // never takes the forced path — it could land on a startup question —
-    // and waits for the idle path instead.
-    if session.user_is_composing() && !ScheduledPromptProvenance::is_first_prompt(send) {
+    // as `line_cleared`, never `max_hold_passed`.
+    if session.user_is_composing() {
         if let Some(reason) = max_hold_exceeded(hub, &send.target_session_id, max_hold_s) {
             let result = if raw_target {
                 session.prompt_raw(&text)
@@ -695,6 +717,20 @@ fn preserve_dead_scheduled_prompt(
         send.id,
         send.target_session_id
     );
+    insert_failed_send(db, send, now);
+    send_notification(
+        "Scheduled send: session not found",
+        &format!(
+            "Target session '{}' is no longer active. The prompt is preserved for recall.",
+            send.target_session_id
+        ),
+        NotificationLevel::Warning,
+    );
+}
+
+/// Record a failed send in the failed-sends list and as a recallable last
+/// prompt, logging rather than failing when either write fails.
+fn insert_failed_send(db: &Database, send: &ScheduledPrompt, now: chrono::DateTime<chrono::Utc>) {
     if let Err(e) = db.insert_failed_scheduled_prompt(
         &send.id,
         &send.prompt,
@@ -709,14 +745,6 @@ fn preserve_dead_scheduled_prompt(
         );
     }
     record_failed_send_recall(db, send, now);
-    send_notification(
-        "Scheduled send: session not found",
-        &format!(
-            "Target session '{}' is no longer active. The prompt is preserved for recall.",
-            send.target_session_id
-        ),
-        NotificationLevel::Warning,
-    );
 }
 
 fn record_failed_send_recall(
