@@ -125,6 +125,7 @@ macro_rules! app_new_fields {
             hint_marker: None,
             toast: crate::tui::toast::ToastQueue::default(),
             announcements: Vec::new(),
+            announcement_view: Default::default(),
             hint_tip_got_it: None,
             hint_tip_hide_all: None,
             hint_tip_close: None,

@@ -796,11 +796,16 @@ it ends when the question is answered, and Canopy never answers it itself.
 ### Announcements
 
 New announcements from the public feed appear in an **Announcements** panel
-centered over the TUI, with each title and text. Several that
-arrive together share one list. The panel stays until you close it with
-**Enter** or **Esc**; other keys keep working underneath it. An announcement
-that arrives while canopy is closed is shown the next time canopy opens. The
-first read of the feed in a new installation shows nothing old.
+centered over the TUI. The header names UniverLab and the date, and the panel
+shows one announcement at a time with its position, for example `1 of 3`.
+Several that arrive together share one list. Use **Left** and **Right** to move
+between them. A long text scrolls with **Up**, **Down**, **PageUp** and
+**PageDown**. When an announcement has a link, **o** opens it in your browser
+and **c** copies it to the clipboard. The panel stays until you close it with
+**Enter** or **Esc**; the other keys keep working underneath it. When your
+system language is Spanish, the panel shows the Spanish text and labels. An
+announcement that arrives while canopy is closed is shown the next time canopy
+opens. The first read of the feed in a new installation shows nothing old.
 
 Announcements are on by default. Turn them off, or back on, in the **F1** hub's
 **Settings** tab (`announcements_enabled`); the change applies within a minute

@@ -8,7 +8,9 @@ use tokio_util::sync::CancellationToken;
 use crate::application::notification_service::NotificationService;
 use crate::application::ports::StateRepository;
 use crate::db::Database;
-use crate::domain::announcement_inbox::{self as inbox, Announcement};
+use crate::domain::announcement_inbox::{
+    self as inbox, sanitize, sanitize_opt, valid_link, Announcement,
+};
 use crate::domain::canopy_config::CanopyConfig;
 
 const FEED_URL: &str = "https://announcements.univerlab.org/?limit=10";
@@ -40,6 +42,30 @@ struct FeedEntry {
     title: Option<String>,
     #[serde(default)]
     body: Option<String>,
+    #[serde(default)]
+    date: Option<String>,
+    #[serde(default)]
+    link: Option<String>,
+    #[serde(default)]
+    title_es: Option<String>,
+    #[serde(default)]
+    body_es: Option<String>,
+}
+
+/// The stored announcement for one feed entry: text sanitized, the date cut
+/// to its `YYYY-MM-DD` part, and the link kept only when it is `https://`.
+fn to_announcement(id: &str, title: &str, entry: &FeedEntry) -> Announcement {
+    let date: String = sanitize(entry.date.as_deref().unwrap_or_default())
+        .chars()
+        .take(10)
+        .collect();
+    Announcement {
+        date,
+        link: sanitize_opt(entry.link.as_deref()).filter(|link| valid_link(link)),
+        title_es: sanitize_opt(entry.title_es.as_deref()),
+        body_es: sanitize_opt(entry.body_es.as_deref()),
+        ..Announcement::sanitized(id, title, entry.body.as_deref().unwrap_or_default())
+    }
 }
 
 /// What the read loop remembers between ticks.
@@ -173,8 +199,7 @@ impl AnnouncementsClient {
                 continue;
             }
             seen.push(id.to_string());
-            let body = entry.body.as_deref().unwrap_or_default();
-            fresh.push(Announcement::sanitized(id, title, body));
+            fresh.push(to_announcement(id, title, entry));
         }
         if fresh.is_empty() {
             return;
@@ -817,5 +842,49 @@ mod tests {
             Some(first),
             "a second tick within the hour must not read again"
         );
+    }
+
+    #[tokio::test]
+    async fn link_spanish_text_and_date_land_in_pending() {
+        let stub = StubCatalogue::start(routes(vec![(
+            "/",
+            StubRoute::ok(
+                r#"{"entries":[{"id":"k","date":"2026-09-01T12:00:00Z","title":"Hola",
+                    "body":"cuerpo","title_es":"Hola es","body_es":"cuerpo es",
+                    "link":"https://univerlab.org/k"}]}"#,
+            ),
+        )]));
+        let db = Arc::new(test_db());
+        let (client, _) = client(Arc::clone(&db), &feed_url(&stub));
+        client.save_seen_ids(&[]);
+
+        client.poll_once(&mut false).await;
+
+        let pending = inbox::load(db.as_ref());
+        assert_eq!(pending.len(), 1);
+        assert_eq!(pending[0].date, "2026-09-01");
+        assert_eq!(pending[0].link.as_deref(), Some("https://univerlab.org/k"));
+        assert_eq!(pending[0].title_es.as_deref(), Some("Hola es"));
+        assert_eq!(pending[0].body_es.as_deref(), Some("cuerpo es"));
+    }
+
+    #[tokio::test]
+    async fn plain_http_link_is_dropped_from_pending() {
+        let stub = StubCatalogue::start(routes(vec![(
+            "/",
+            StubRoute::ok(
+                r#"{"entries":[{"id":"h","date":"2026-09-02","title":"T","body":"b",
+                    "link":"http://univerlab.org/h"}]}"#,
+            ),
+        )]));
+        let db = Arc::new(test_db());
+        let (client, _) = client(Arc::clone(&db), &feed_url(&stub));
+        client.save_seen_ids(&[]);
+
+        client.poll_once(&mut false).await;
+
+        let pending = inbox::load(db.as_ref());
+        assert_eq!(pending.len(), 1);
+        assert_eq!(pending[0].link, None);
     }
 }
