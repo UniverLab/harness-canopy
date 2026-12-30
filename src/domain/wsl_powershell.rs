@@ -77,10 +77,11 @@ pub(crate) fn pick_powershell(mounts: &str, exists: impl Fn(&Path) -> bool) -> O
 }
 
 /// The decoded mount point of a Windows drive row such as
-/// `D:\ /mnt/d drvfs rw,... 0 0`; `None` for every other mount.
+/// `D:\ /mnt/d drvfs rw,... 0 0`; `None` for every other mount. The kernel
+/// escapes the backslash, so the source reads `D:\134` in the real table.
 fn parse_drive_mount(line: &str) -> Option<PathBuf> {
     let mut fields = line.split_whitespace();
-    let source = fields.next()?;
+    let source = unescape_mount_field(fields.next()?);
     let mountpoint = fields.next()?;
     let fstype = fields.next()?;
     let is_drive = source.len() == 3
@@ -135,6 +136,17 @@ mod tests {
         let mounts = "C:\\ /mnt/c 9p rw 0 0\nD:\\ /mnt/d drvfs rw,noatime 0 0\n";
         let found = pick_powershell(mounts, |path| path == Path::new(D_DRIVE));
         assert_eq!(found, Some(PathBuf::from(D_DRIVE)));
+    }
+
+    /// The row WSL2 really prints: the kernel escapes the drive's backslash
+    /// and an unrelated 9p mount comes first.
+    #[test]
+    fn finds_powershell_in_the_row_the_kernel_prints() {
+        let mounts = "drivers /usr/lib/wsl/drivers 9p ro,nosuid 0 0\n\
+                      C:\\134 /mnt/c 9p rw,noatime,aname=drvfs;path=C:\\;uid=1000 0 0\n";
+        let expected = "/mnt/c/Windows/System32/WindowsPowerShell/v1.0/powershell.exe";
+        let found = pick_powershell(mounts, |path| path == Path::new(expected));
+        assert_eq!(found, Some(PathBuf::from(expected)));
     }
 
     #[test]
