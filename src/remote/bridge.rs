@@ -543,6 +543,7 @@ impl RemoteBridge {
                     send(out, exited_frame(&id, code));
                 }
             }
+            HubEvent::SessionForeground { id, shell } => self.forward_foreground(out, &id, shell),
             HubEvent::Resized {
                 id,
                 cols,

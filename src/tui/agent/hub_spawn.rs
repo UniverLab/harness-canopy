@@ -142,6 +142,7 @@ fn failed_verdict(
         last_output_at: row.started_at,
         status: "exited".to_string(),
         exit_code: Some(code),
+        foreground_shell: None,
     })
 }
 

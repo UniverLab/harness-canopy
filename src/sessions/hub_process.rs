@@ -62,7 +62,10 @@ pub(super) fn spawn_reader_thread(
         loop {
             match reader.read(&mut tmp) {
                 Ok(0) | Err(_) => break,
-                Ok(n) => session.ingest_chunk(&tmp[..n]),
+                Ok(n) => {
+                    session.ingest_chunk(&tmp[..n]);
+                    session.publish_foreground();
+                }
             }
         }
         let code = loop {

@@ -62,11 +62,7 @@ fn owner_bridge(fixture: &Fixture) -> RemoteBridge {
 }
 
 fn guest_bridge(fixture: &Fixture) -> RemoteBridge {
-    RemoteBridge::with_grant(
-        Arc::clone(&fixture.state),
-        Grant::All,
-        false,
-    )
+    RemoteBridge::with_grant(Arc::clone(&fixture.state), Grant::All, false)
 }
 
 const LIST_HOST_SHELF: &str = r#"{"t":"shelf_list","req":"r1","id":null}"#;

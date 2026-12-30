@@ -101,6 +101,12 @@ pub fn exited_frame(id: &str, code: i32) -> String {
     serde_json::json!({"t": "exited", "id": id, "code": code}).to_string()
 }
 
+/// `foreground{id,shell}`: the PTY's foreground process group changed.
+/// `shell` is true when the shell's own group holds it again.
+pub fn foreground_frame(id: &str, shell: bool) -> String {
+    serde_json::json!({"t": "foreground", "id": id, "shell": shell}).to_string()
+}
+
 /// `resized{id,cols,rows,remote?}`: the session's PTY size changed (some
 /// client resized it). Sent to every connection attached to the session,
 /// only when the size actually changes. `remote: true` is added only when a

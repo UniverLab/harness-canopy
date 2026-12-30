@@ -144,7 +144,9 @@ pub fn handle_terminal_warp_key(
 }
 
 fn should_skip_warp_sync(agent: &InteractiveAgent) -> bool {
-    agent.in_alternate_screen() || agent.is_sensitive_input_active() || agent.warp_command_running
+    agent.in_alternate_screen()
+        || agent.is_sensitive_input_active()
+        || agent.foreground_app_active()
 }
 
 fn should_sync_direct_input(
@@ -294,7 +296,7 @@ fn submit_direct_passthrough(app: &mut App, idx: usize) {
     reset_warp_input(&mut app.terminal_agents[idx]);
     // Latch AFTER the reset (which must not clear it): the box stays
     // withdrawn and keys go straight to the PTY until the shell is idle.
-    app.terminal_agents[idx].warp_command_running = true;
+    app.terminal_agents[idx].latch_warp_command();
 }
 
 pub(super) fn submit_warp_input(app: &mut App, idx: usize) {
@@ -304,7 +306,7 @@ pub(super) fn submit_warp_input(app: &mut App, idx: usize) {
     reset_warp_input(&mut app.terminal_agents[idx]);
     // Latch AFTER the reset (which must not clear it): the box stays
     // withdrawn and keys go straight to the PTY until the shell is idle.
-    app.terminal_agents[idx].warp_command_running = true;
+    app.terminal_agents[idx].latch_warp_command();
 }
 
 fn write_line_to_pty(agent: &InteractiveAgent, captured: &str) {
@@ -1171,7 +1173,7 @@ mod warp_command_latch_tests {
             .expect("mid-command key");
         assert_eq!(buffer_text(&app), "");
 
-        feed(&app.terminal_agents[0], b"\r\nuser@host:~$ ");
+        app.terminal_agents[0].feed_output_for_test(b"\r\nuser@host:~$ ");
         app.terminal_agents[0].poll();
 
         assert!(!app.terminal_agents[0].warp_command_running);

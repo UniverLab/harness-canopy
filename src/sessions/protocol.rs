@@ -40,9 +40,9 @@ pub use super::protocol_resume::{resumable_frame, ResumableItem};
 #[cfg(test)]
 pub(crate) use protocol_frames::harnesses_in;
 pub use protocol_frames::{
-    attach_frame, detach_frame, error_frame, exited_frame, file_frame, hello_frame,
-    http_body_frame, http_err_frame, http_res_frame, input_frame, installed_harnesses, kill_frame,
-    list_frame, ok_frame, out_frame, prompt_frame, push_key_frame, push_prefs_frame,
+    attach_frame, detach_frame, error_frame, exited_frame, file_frame, foreground_frame,
+    hello_frame, http_body_frame, http_err_frame, http_res_frame, input_frame, installed_harnesses,
+    kill_frame, list_frame, ok_frame, out_frame, prompt_frame, push_key_frame, push_prefs_frame,
     quick_prompt_frame, resize_frame, resized_frame, session_added_frame, session_removed_frame,
     session_renamed_frame, sessions_frame, shelf_added_frame, shelf_added_value_frame,
     shelf_delete_frame, shelf_frame, shelf_frame_values, shelf_get_frame, shelf_get_from_frame,
@@ -133,6 +133,12 @@ pub struct SessionItem {
     pub last_output_at: String,
     pub status: String,
     pub exit_code: Option<i32>,
+    /// Whether the shell's own process group holds the PTY: `Some(true)`
+    /// at the shell's prompt, `Some(false)` while another program is in the
+    /// foreground, absent when the hub cannot read it (the TUI then falls
+    /// back to the screen).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub foreground_shell: Option<bool>,
 }
 
 /// A parsed client frame.

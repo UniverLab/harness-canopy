@@ -39,6 +39,12 @@ pub enum HostFrame {
         id: String,
         code: i32,
     },
+    /// `foreground{id,shell}`: the PTY's foreground group changed. `shell`
+    /// is true when the shell's own group holds it again.
+    Foreground {
+        id: String,
+        shell: bool,
+    },
     /// `resized{id,cols,rows,remote?}`: the session's size changed. Only
     /// `remote: true` marks a size a remote owner device holds (see
     /// `session_hub`); the TUI never infers ownership from the sizes.
@@ -221,6 +227,10 @@ enum HostFrameWire {
         id: String,
         code: i32,
     },
+    Foreground {
+        id: String,
+        shell: bool,
+    },
     Resized {
         id: String,
         cols: u16,
@@ -348,6 +358,7 @@ pub fn parse_host_frame(text: &str) -> Result<HostFrame, String> {
         },
         HostFrameWire::Out { id, seq, data } => HostFrame::Out { id, seq, data },
         HostFrameWire::Exited { id, code } => HostFrame::Exited { id, code },
+        HostFrameWire::Foreground { id, shell } => HostFrame::Foreground { id, shell },
         HostFrameWire::Resized {
             id,
             cols,

@@ -128,6 +128,10 @@ async fn echo_round_trip(ws: &mut Ws, id: &str, last_seq: &mut u64, marker: &str
             "timed out waiting for the echo of {marker}"
         );
         let frame = recv_json(ws, "out").await;
+        // The hub also reports foreground-group changes as they happen.
+        if frame["t"] == "foreground" {
+            continue;
+        }
         assert_eq!(frame["t"], "out", "only out frames expected here: {frame}");
         assert_eq!(frame["id"], id);
         let seq = frame["seq"].as_u64().expect("out seq");

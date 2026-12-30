@@ -523,6 +523,9 @@ async fn echo_roundtrip(loopback: &mut Loopback, snapshot_seq: u64) {
         .any(|window| window == ECHO_NEEDLE)
     {
         let frame = loopback.recv("the echoed input").await;
+        if frame.json["t"] == "foreground" {
+            continue;
+        }
         last_seq = assert_echo_out(&frame, &id, last_seq);
         seen.extend(decode(&frame.json));
     }
@@ -530,6 +533,9 @@ async fn echo_roundtrip(loopback: &mut Loopback, snapshot_seq: u64) {
         let next = tokio::time::timeout(ECHO_DRAIN_TIMEOUT, loopback.events.recv()).await;
         match next {
             Ok(Some(DeviceEvent::Frame(frame))) => {
+                if frame.json["t"] == "foreground" {
+                    continue;
+                }
                 last_seq = assert_echo_out(&frame, &id, last_seq);
             }
             Ok(Some(DeviceEvent::Closed)) => {
@@ -670,6 +676,9 @@ async fn assert_hundred_kib_intact(loopback: &mut Loopback) {
     let mut payload_seq: Option<u64> = None;
     while frames < expected_frames {
         let frame = loopback.recv("a payload chunk").await;
+        if frame.json["t"] == "foreground" {
+            continue;
+        }
         assert_eq!(
             frame.json["t"], "out",
             "only out frames expected here: {}",

@@ -141,8 +141,15 @@ pub struct HubSession {
     compose: Mutex<ComposeState>,
     writer: Mutex<Box<dyn Write + Send>>,
     child: Mutex<Box<dyn portable_pty::Child + Send>>,
-    master: Mutex<Box<dyn portable_pty::MasterPty + Send>>,
+    pub(crate) master: Mutex<Box<dyn portable_pty::MasterPty + Send>>,
     bcast: broadcast::Sender<(u64, Vec<u8>)>,
+    /// Last sampled foreground: `Some(true)` when the shell's own process
+    /// group holds the PTY, `Some(false)` when another group does, `None`
+    /// before the first successful sample. See `sessions::foreground`.
+    pub(crate) foreground_shell: Mutex<Option<bool>>,
+    /// Hub event bus, so a foreground change can be broadcast from the
+    /// session's own PTY I/O.
+    pub(crate) events: broadcast::Sender<HubEvent>,
 }
 
 /// A point-in-time screen capture plus the output sequence number it covers.
@@ -509,6 +516,8 @@ impl SessionHub {
             child: Mutex::new(child),
             master: Mutex::new(master),
             bcast,
+            foreground_shell: Mutex::new(None),
+            events: self.inner.events.clone(),
         });
 
         if let Ok(mut map) = self.inner.sessions.lock() {
@@ -532,6 +541,7 @@ impl SessionHub {
             );
         }
         spawn_reader_thread(self.clone(), Arc::clone(&session), reader);
+        super::foreground::spawn_foreground_watch(&session);
         self.emit(HubEvent::SessionAdded(Box::new(session.item())));
 
         if let Some(prompt) = req.prompt.as_deref() {

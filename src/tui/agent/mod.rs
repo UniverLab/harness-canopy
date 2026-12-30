@@ -9,7 +9,7 @@
 use anyhow::Result;
 use chrono::{DateTime, Utc};
 use std::collections::VecDeque;
-use std::sync::atomic::{AtomicBool, AtomicI32, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicI32, AtomicU64, AtomicU8, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -25,6 +25,7 @@ use crate::sessions::{format_accent_rgb, preserve_rows_on_shrink, VT_SCROLLBACK_
 use hub_spawn::{spawn_on_hub, spawn_on_hub_terminal, HubSpawnArgs};
 
 pub mod command_rows;
+pub mod foreground_state;
 pub mod input;
 pub mod naming;
 pub mod pty;
@@ -183,6 +184,12 @@ pub struct InteractiveAgent {
     /// terminal submit paths, cleared by `refresh_warp_command_state` and
     /// by the manual ctrl+w toggle. Only used for terminal sessions.
     pub warp_command_running: bool,
+    /// Output sequence at the last warp submit, while the echo of that
+    /// command has not arrived yet. The latch cannot release before it: an
+    /// unknown-foreground host still shows the old prompt until then.
+    pub(crate) warp_echo_pending: Option<u64>,
+    /// Foreground group reported by the hub (see `foreground_state`).
+    pub(crate) foreground: Arc<AtomicU8>,
     /// Flags from the most recent Kitty keyboard protocol "push" the child
     /// sent (`CSI > flags u`), if any — `None` until one is observed.
     /// Populated by a raw scan of PTY output in the reader thread (vt100
@@ -404,6 +411,10 @@ impl InteractiveAgent {
             history_index: None,
             warp_passthrough: false,
             warp_command_running: false,
+            warp_echo_pending: None,
+            foreground: Arc::new(AtomicU8::new(foreground_state::foreground_code(
+                item.foreground_shell,
+            ))),
             kitty_keyboard_flags: Arc::new(Mutex::new(None)),
             #[cfg(test)]
             test_sink: None,
@@ -650,6 +661,7 @@ impl InteractiveAgent {
         if code != EXIT_UNKNOWN {
             self.status = AgentStatus::Exited(code);
         }
+        self.settle_warp_echo();
         // Per-tick return of the warp box once the shell is idle again.
         // No-op for agent (non-terminal) sessions.
         self.refresh_warp_command_state();
