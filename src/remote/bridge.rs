@@ -51,9 +51,9 @@ use crate::sessions::graphs::{
 };
 use crate::sessions::protocol::{
     error_frame, exited_frame, parse_client_frame, resized_frame, session_added_frame,
-    session_removed_frame, session_renamed_frame, sessions_frame, shelf_added_frame,
-    shelf_missing_frame, shelf_removed_frame, toast_frame, ClientFrame, SessionItem, SpawnExt,
-    ERR_BAD_REQUEST, ERR_DELIVERY_FAILED, ERR_FORBIDDEN, ERR_INTERNAL, ERR_NOT_FOUND,
+    session_removed_frame, session_renamed_frame, sessions_frame, shelf_missing_frame,
+    shelf_removed_frame, toast_frame, ClientFrame, SessionItem, SpawnExt, ERR_BAD_REQUEST,
+    ERR_DELIVERY_FAILED, ERR_FORBIDDEN, ERR_INTERNAL, ERR_NOT_FOUND,
 };
 use crate::sessions::protocol_resume::{handle_resumable_list, handle_session_resume};
 use crate::sessions::ws::no_such_session;
@@ -565,7 +565,7 @@ impl RemoteBridge {
                 {
                     self.hidden_files.insert(item.file_id.clone());
                 } else {
-                    send(out, shelf_added_frame(&item));
+                    self.send_shelf_added(&item, out);
                 }
             }
             HubEvent::ShelfRemoved { file_id } => {

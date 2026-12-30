@@ -6,9 +6,11 @@ use std::time::Duration;
 use crate::sessions::catalog::handle_schedule_frame;
 use crate::sessions::outbound::{BACKLOG_HOLD, SHELF_BUDGET};
 use crate::sessions::protocol::{
-    error_frame, file_frame, shelf_frame, shelf_missing_frame, ClientFrame, ERR_BUSY,
-    ERR_FORBIDDEN, ERR_INTERNAL, ERR_NOT_FOUND,
+    error_frame, file_frame, shelf_added_frame, shelf_added_value_frame, shelf_frame,
+    shelf_frame_values, shelf_missing_frame, ClientFrame, ShelfItem, ERR_BUSY, ERR_FORBIDDEN,
+    ERR_INTERNAL, ERR_NOT_FOUND,
 };
+use crate::sessions::shelf_path::{list_values, with_path};
 use crate::sessions::ws::OutTx;
 
 use super::{send, RemoteBridge, CHUNK_BYTES};
@@ -42,11 +44,16 @@ impl RemoteBridge {
         let shelf = self.state.shelf.clone();
         let out = out.clone();
         let echo = id.clone();
+        let owner = self.scope.is_owner();
         // No per-item filter here: `shelf.list(id)` lists exactly one shelf,
-        // and that shelf was allowed or emptied above.
+        // and that shelf was allowed or emptied above. Only the owner's
+        // items carry a host `path`.
         tokio::spawn(async move {
-            match tokio::task::spawn_blocking(move || shelf.list(id.as_deref())).await {
-                Ok(items) => send(&out, shelf_frame(&req, echo.as_deref(), &items)),
+            let listed =
+                tokio::task::spawn_blocking(move || list_values(&shelf, id.as_deref(), owner))
+                    .await;
+            match listed {
+                Ok(items) => send(&out, shelf_frame_values(&req, echo.as_deref(), &items)),
                 Err(_) => send(
                     &out,
                     error_frame(Some(&req), ERR_INTERNAL, "shelf list failed"),
@@ -172,3 +179,20 @@ async fn wait_for_shelf_send(out: &OutTx) {
         }
     }
 }
+
+impl RemoteBridge {
+    /// `shelf_added` for one arriving item. The owner's devices get the host
+    /// `path` on it; a guest's frame never carries one.
+    pub(super) fn send_shelf_added(&self, item: &ShelfItem, out: &OutTx) {
+        if self.scope.is_owner() {
+            let value = with_path(&self.state.shelf, item);
+            send(out, shelf_added_value_frame(&value));
+        } else {
+            send(out, shelf_added_frame(item));
+        }
+    }
+}
+
+#[cfg(test)]
+#[path = "bridge_shelf_path_tests.rs"]
+mod shelf_path_tests;

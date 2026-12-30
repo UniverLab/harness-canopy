@@ -21,6 +21,12 @@ use tokio_tungstenite::tungstenite::client::IntoClientRequest as _;
 use tokio_tungstenite::tungstenite::http::HeaderValue;
 use tokio_tungstenite::{MaybeTlsStream, WebSocketStream};
 
+pub(super) use super::relay_queue::queue_device_id;
+pub use super::relay_queue::{
+    queue_disconnect, queue_revocation, queue_trust_revocation, record_reconnect,
+    record_token_rejected, REMOTE_DISCONNECT_KEY, REMOTE_ERROR_KEY, REMOTE_RECONNECT_KEY,
+    REMOTE_REMOVED_KEY, REMOTE_REVOKE_KEY, REMOTE_TRUST_REVOKE_KEY,
+};
 use crate::application::ports::StateRepository as _;
 use crate::db::Database;
 use crate::domain::canopy_config::CanopyConfig;
@@ -36,18 +42,6 @@ use crate::remote::signaling;
 use crate::remote::trust;
 use crate::sessions::ws::SessionsState;
 
-/// `daemon_state` key carrying the last terminal relay error.
-pub const REMOTE_ERROR_KEY: &str = "remote_error";
-/// `daemon_state` key holding device ids revoked by another process.
-pub const REMOTE_REVOKE_KEY: &str = "remote_revoke";
-/// `daemon_state` key holding removed device ids the relay has not heard of yet.
-pub const REMOTE_REMOVED_KEY: &str = "remote_removed";
-/// `daemon_state` key holding device ids disconnected by another process.
-pub const REMOTE_DISCONNECT_KEY: &str = "remote_disconnect";
-/// `daemon_state` key holding guest logins whose trust narrowed or ended.
-pub const REMOTE_TRUST_REVOKE_KEY: &str = "remote_trust_revoke";
-/// `daemon_state` key holding the instant of the last successful reconnect.
-pub const REMOTE_RECONNECT_KEY: &str = "remote_reconnect";
 /// Shortest reconnect delay; attempts double from here.
 pub const MIN_BACKOFF: Duration = Duration::from_secs(1);
 /// Longest reconnect delay.
@@ -403,50 +397,6 @@ impl RelayRuntime {
 
 fn pair_fail(reason: &str) -> Value {
     json!({"t": "pair_fail", "reason": reason})
-}
-
-/// Record the 401 message; the same token keeps retrying slowly.
-pub fn record_token_rejected(db: &Database) {
-    let message = "github token rejected: run canopy remote login";
-    let _ = db.set_state(REMOTE_ERROR_KEY, message);
-    tracing::error!("{message}");
-}
-
-/// Record a successful reconnect and clear the last relay error, so `remote
-/// status` shows the reconnect instant without a stale error.
-pub fn record_reconnect(db: &Database) {
-    let _ = db.set_state(REMOTE_RECONNECT_KEY, &chrono::Utc::now().to_rfc3339());
-    let _ = db.set_state(REMOTE_ERROR_KEY, "");
-}
-
-/// Append a revoked device id for the daemon to pick up.
-pub fn queue_revocation(db: &Database, device_id: &str) {
-    queue_device_id(db, REMOTE_REVOKE_KEY, device_id);
-}
-
-/// Append a disconnected device id for the daemon to pick up.
-pub fn queue_disconnect(db: &Database, device_id: &str) {
-    queue_device_id(db, REMOTE_DISCONNECT_KEY, device_id);
-}
-
-/// Append a guest login for the daemon to kick out of its live peers.
-pub fn queue_trust_revocation(db: &Database, login: &str) {
-    queue_device_id(db, REMOTE_TRUST_REVOKE_KEY, &trust::normalize_login(login));
-}
-
-/// Append a device id to one daemon queue, once.
-pub(super) fn queue_device_id(db: &Database, key: &str, device_id: &str) {
-    let existing = db.get_state(key).ok().flatten();
-    let mut ids: Vec<&str> = existing
-        .as_deref()
-        .unwrap_or_default()
-        .split(',')
-        .filter(|id| !id.is_empty())
-        .collect();
-    if !ids.contains(&device_id) {
-        ids.push(device_id);
-    }
-    let _ = db.set_state(key, &ids.join(","));
 }
 
 /// Spawn the relay supervisor and the peer reaper for the life of the

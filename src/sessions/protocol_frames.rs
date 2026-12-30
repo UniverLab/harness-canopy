@@ -165,6 +165,18 @@ pub fn shelf_added_frame(item: &ShelfItem) -> String {
     serde_json::json!({"t": "shelf_added", "item": item}).to_string()
 }
 
+/// `shelf{req,id?,items}` built from already-serialised items, so an owner's
+/// items can carry the host `path` ([`super::shelf_path`]).
+pub fn shelf_frame_values(req: &str, id: Option<&str>, items: &[Value]) -> String {
+    serde_json::json!({"t": "shelf", "req": req, "id": id, "items": items}).to_string()
+}
+
+/// `shelf_added{item}` from an already-serialised item (see
+/// [`shelf_frame_values`]).
+pub fn shelf_added_value_frame(item: &Value) -> String {
+    serde_json::json!({"t": "shelf_added", "item": item}).to_string()
+}
+
 /// `shelf_removed{file_id}`, broadcast to every connection when a shelf
 /// loses a file (delete, prune, retention or orphan sweep).
 pub fn shelf_removed_frame(file_id: &str) -> String {

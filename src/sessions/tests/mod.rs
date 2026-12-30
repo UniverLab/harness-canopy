@@ -22,6 +22,7 @@ mod resume_protocol;
 mod roundtrip;
 mod scheduled;
 mod shelf;
+mod shelf_path;
 mod shelf_upload;
 mod shutdown;
 mod size_resolution;

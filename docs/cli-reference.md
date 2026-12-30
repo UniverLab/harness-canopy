@@ -985,7 +985,12 @@ half-second rule with a 4 ms batching window and no backlog gate, and control fr
 `list`, `ok`, errors, `shelf`, `metrics`) are never dropped for a slow
 client. The shelf rides the same channel: `shelf_list` and `shelf_get`
 answer `shelf` and `file` frames, and `shelf_added` / `shelf_removed` push
-arrivals and removals. Files from
+arrivals and removals. Each item in a `shelf` or `shelf_added` frame sent to
+the host owner's paired devices also carries an optional `path`: the absolute
+host path of a readable copy or link of the file under
+`~/.canopy/shelf/paths/<file_id>/`, ending in the file's real name (extension
+included), so an agent CLI can open it. It is owner only: guest frames never
+carry `path`, and a client that does not know the field can ignore it. Files from
 terminal sessions stay hidden from lists and pushes and answer
 `error{code:"forbidden"}` on fetch. Host-shelf files (tied to no session)
 are visible to the owner and to guests with an all-sessions grant only. A

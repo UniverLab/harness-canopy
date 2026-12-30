@@ -63,6 +63,7 @@ pub mod reaper;
 mod reconnect_tests;
 pub mod relay;
 mod relay_offer;
+pub mod relay_queue;
 pub mod relay_socket;
 pub mod removal_notice;
 pub mod signaling;
