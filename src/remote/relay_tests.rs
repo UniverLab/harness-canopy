@@ -532,6 +532,27 @@ async fn connect_ws_classifies_401_separately_from_transient_failures() {
     assert!(matches!(refused, ConnectError::Transient(_)));
 }
 
+/// The relay may accept the socket and never answer the upgrade: the dial
+/// ends as transient, so the supervisor redials instead of waiting forever.
+#[tokio::test(start_paused = true)]
+async fn a_dial_the_relay_never_answers_ends_as_transient() {
+    let silent = tokio::net::TcpListener::bind("127.0.0.1:0")
+        .await
+        .expect("bind");
+    let addr = silent.local_addr().expect("addr");
+    let _open = tokio::spawn(async move {
+        let _socket = silent.accept().await;
+        std::future::pending::<()>().await;
+    });
+    let ended = tokio::time::timeout(
+        crate::remote::relay::DIAL_TIMEOUT * 2,
+        connect_ws(&websocket_url(&format!("http://{addr}")), &headers()),
+    )
+    .await
+    .expect("the dial must end on its own");
+    assert!(matches!(ended, Err(ConnectError::Transient(_))));
+}
+
 /// One offer body signed by `key` over the vector SDP, fresh at `ts`.
 fn signed_offer(key: &HostKey, host_id: &str, ts: i64) -> Value {
     let sdp = "v=0\r\no=- 1 2 IN IP4 127.0.0.1\r\n";
