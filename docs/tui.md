@@ -308,7 +308,8 @@ in this dialog.
   ensemble, and the dotted return style; shown when the graph has nodes and the
   panel is at least 20 columns wide) stay pinned at the top while the diagram
   scrolls beneath them. Panels narrower than 20 columns and graphs
-  with more than 40 cards fall back to the vertical list. The active node gets
+  with more than 40 cards fall back to the vertical list, and so does a graph
+  whose boxes and lanes cannot both fit the panel width. The active node gets
   a pulsing running badge and border, with a `•` dot and short `··` trail
   travelling along incoming or outgoing connectors. Passed and failed current
   nodes show green `✓ done` and red `✗ failed` badges; pending node titles are
