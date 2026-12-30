@@ -20,6 +20,7 @@ use crate::tui::app::graph_live_state::GraphLiveState;
 use crate::tui::ui::theme::Theme;
 
 mod compose;
+mod connector_pass;
 mod connectors;
 mod return_labels;
 use compose::compose_canvas;
@@ -494,7 +495,7 @@ fn layout_with_lanes(
     active_return_ref: Option<&HashSet<String>>,
 ) -> Option<(RankLayout, Vec<Vec<u8>>, Vec<EdgePath>)> {
     let mut reserve = 0;
-    for _ in 0..LANE_FIT_ATTEMPTS {
+    for attempt in 0..LANE_FIT_ATTEMPTS {
         let layout = layout_ranks(
             ranks,
             nodes,
@@ -513,7 +514,7 @@ fn layout_with_lanes(
         if !fits_right {
             return None;
         }
-        let (grid, edge_paths, lane_count) = draw_connectors(
+        let pass = draw_connectors(
             &layout.placed,
             &analysis.non_back_edges,
             &analysis.back_edges,
@@ -522,10 +523,14 @@ fn layout_with_lanes(
             layout.box_width,
             active_return_ref,
         );
-        if !lane_hits_box(&grid, &layout.placed, layout.box_width) {
-            return Some((layout, grid, edge_paths));
+        let hits_box = lane_hits_box(&pass.grid, &layout.placed, layout.box_width);
+        // An active return left without a lane is retried with more
+        // columns; the last pass is kept rather than dropping the diagram.
+        let last_attempt = attempt + 1 == LANE_FIT_ATTEMPTS;
+        if !hits_box && (pass.unrouted_active == 0 || last_attempt) {
+            return Some((layout, pass.grid, pass.edge_paths));
         }
-        reserve = (reserve + LANE_COLUMNS).max(LANE_COLUMNS * lane_count);
+        reserve = (reserve + LANE_COLUMNS).max(LANE_COLUMNS * pass.lane_count);
     }
     None
 }
@@ -750,6 +755,10 @@ mod return_edges_tests;
 #[cfg(test)]
 #[path = "diagram/return_lanes_tests.rs"]
 mod return_lanes_tests;
+
+#[cfg(test)]
+#[path = "diagram/return_nav_tests.rs"]
+mod return_nav_tests;
 
 #[cfg(test)]
 #[path = "diagram/lane_width_tests.rs"]
