@@ -816,8 +816,8 @@ between them. A long text scrolls with **Up**, **Down**, **PageUp** and
 **PageDown**. When an announcement has a link, **o** opens it in your browser
 and **c** copies it to the clipboard. The panel stays until you close it with
 **Enter** or **Esc**; the other keys keep working underneath it. When your
-system language is Spanish, the panel shows the Spanish text and labels. An
-announcement that arrives while canopy is closed is shown the next time canopy
+system language is Spanish, the panel shows the Spanish text and labels; an
+announcement without a Spanish text shows its English one. An announcement that arrives while canopy is closed is shown the next time canopy
 opens. The first read of the feed in a new installation shows nothing old.
 
 Announcements are on by default. Turn them off, or back on, in the **F1** hub's
