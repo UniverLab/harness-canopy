@@ -31,6 +31,7 @@ pub mod rename;
 pub mod resume;
 pub mod shelf;
 pub mod shelf_confine;
+pub(crate) mod shelf_path;
 pub mod shelf_upload;
 pub(crate) mod snapshot_deflate;
 pub mod spawn;

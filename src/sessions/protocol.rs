@@ -48,11 +48,12 @@ pub use protocol_frames::{
     http_body_frame, http_err_frame, http_res_frame, input_frame, installed_harnesses, kill_frame,
     list_frame, ok_frame, out_frame, prompt_frame, push_key_frame, push_prefs_frame,
     quick_prompt_frame, resize_frame, resized_frame, session_added_frame, session_removed_frame,
-    session_renamed_frame, sessions_frame, shelf_added_frame, shelf_delete_frame, shelf_frame,
-    shelf_get_frame, shelf_get_from_frame, shelf_list_frame, shelf_missing_frame,
-    shelf_removed_frame, size_released_frame, snapshot_frame, snapshot_frame_enc,
-    snapshot_more_frame_enc, spawn_frame, spawn_frame_full, spawned_frame, toast_dismiss_frame,
-    toast_frame, toast_snooze_frame, tunnel_closed_frame, tunnel_list_frame, SpawnFrameArgs,
+    session_renamed_frame, sessions_frame, shelf_added_frame, shelf_added_value_frame,
+    shelf_delete_frame, shelf_frame, shelf_frame_values, shelf_get_frame, shelf_get_from_frame,
+    shelf_list_frame, shelf_missing_frame, shelf_removed_frame, size_released_frame,
+    snapshot_frame, snapshot_frame_enc, snapshot_more_frame_enc, spawn_frame, spawn_frame_full,
+    spawned_frame, toast_dismiss_frame, toast_frame, toast_snooze_frame, tunnel_closed_frame,
+    tunnel_list_frame, SpawnFrameArgs,
 };
 #[cfg(test)]
 pub use protocol_frames::{

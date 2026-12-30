@@ -27,6 +27,7 @@ use crate::remote::file_notify::FileBatcher;
 
 use super::hub::HubEvent;
 use super::protocol::ShelfItem;
+use super::shelf_path::{remove_link, sweep_links};
 use super::shelf_upload::{UploadState, TEMP_SUFFIX};
 
 /// Largest file the shelf accepts (20 MiB), checked on the resolved path.
@@ -313,6 +314,11 @@ impl ShelfStore {
         is_file_id(file_id).then(|| self.dir.join(file_id))
     }
 
+    /// The shelf directory, for the owner's host-path links (`shelf_path`).
+    pub(crate) fn shelf_dir(&self) -> &Path {
+        &self.dir
+    }
+
     /// One shelf's items, newest first (`None` = host shelf).
     pub fn list(&self, session_id: Option<&str>) -> Vec<ShelfItem> {
         self.db
@@ -379,6 +385,7 @@ impl ShelfStore {
         let removed_file = self
             .path_for(file_id)
             .is_some_and(|path| std::fs::remove_file(path).is_ok());
+        remove_link(&self.dir, file_id);
         if removed_row {
             self.emit(HubEvent::ShelfRemoved {
                 file_id: file_id.to_string(),
@@ -596,6 +603,7 @@ impl ShelfStore {
             .filter(|row| {
                 let has_file = self.path_for(&row.file_id).is_some_and(|p| p.is_file());
                 if !has_file {
+                    remove_link(&self.dir, &row.file_id);
                     removed.push(row.file_id.clone());
                     if let Err(e) = self.db.delete_shelf_file(&row.file_id) {
                         tracing::warn!("shelf orphan row {} not removed: {e}", row.file_id);
@@ -615,6 +623,7 @@ impl ShelfStore {
             total = total.saturating_sub(row.size.max(0) as u64);
         }
 
+        sweep_links(&self.dir, &surviving);
         self.sweep_stray_files(&surviving);
         removed
     }
@@ -628,6 +637,7 @@ impl ShelfStore {
         if let Some(path) = self.path_for(&row.file_id) {
             let _ = std::fs::remove_file(path);
         }
+        remove_link(&self.dir, &row.file_id);
         removed.push(row.file_id.clone());
     }
 
@@ -693,7 +703,7 @@ impl ShelfStore {
 mod upload_ops;
 
 /// Create the shelf directory with mode 0700 (files get 0600 on create).
-fn create_shelf_dir(dir: &Path) -> anyhow::Result<()> {
+pub(crate) fn create_shelf_dir(dir: &Path) -> anyhow::Result<()> {
     std::fs::create_dir_all(dir)?;
     restrict_shelf_dir(dir)?;
     Ok(())
