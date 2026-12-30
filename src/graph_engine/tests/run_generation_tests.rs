@@ -700,8 +700,6 @@ async fn replaced_claim_released_during_a_new_claim_leaves_the_graph_running() {
             gate.wait();
             let new = other.claim_for_dispatch(&id, now(), None).await.unwrap();
             assert!(new.is_some(), "round {round}: the replacement was refused");
-            // Leave the graph as claimed: the check below reads its status.
-            std::mem::forget(new);
         });
         barrier.wait();
         drop(old);
