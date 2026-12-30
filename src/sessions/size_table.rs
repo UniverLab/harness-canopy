@@ -10,12 +10,14 @@
 //! no local entry exists the session keeps its last size.
 //!
 //! When the remote device that owned the size leaves (it releases the
-//! session, or it disconnects), the session enters `RemoteGone`: it keeps
-//! its last size and the local entries do not take it back. Only an action
-//! of the person at the PC (attach, or input: keys and mouse) makes the
-//! local side active again. A local resize while `RemoteGone` is recorded
-//! but never resizes the session. A remote device that sizes the session
-//! again takes it for the remote side.
+//! session, or it disconnects), another remote device still holding the
+//! session takes it over. Otherwise a registered local window takes the
+//! size at once. With no local window either, the session enters
+//! `RemoteGone`: it keeps its last size, and only an action of the person
+//! at the PC (attach, or input: keys and mouse) makes the local side active
+//! again. A local resize while `RemoteGone` is recorded but never resizes
+//! the session. A remote device that sizes the session again takes it for
+//! the remote side.
 
 use std::collections::HashMap;
 use std::sync::Mutex;
@@ -71,11 +73,22 @@ impl PerSession {
         min_size(self.local.values().copied())
     }
 
-    /// The active remote device left: the session keeps its size and no
-    /// side owns it until a local action or a remote resize.
+    /// The active remote device left. Another remote device still holding
+    /// the session takes it over; otherwise a registered local window takes
+    /// it at once; with neither, the session enters `RemoteGone` and keeps
+    /// its size until a local action or a remote resize.
     fn let_go(&mut self) {
-        self.active = Side::RemoteGone;
+        if let Some(next) = self.remote.keys().min().cloned() {
+            self.active = Side::Remote;
+            self.active_remote = Some(next);
+            return;
+        }
         self.active_remote = None;
+        self.active = if self.local.is_empty() {
+            Side::RemoteGone
+        } else {
+            Side::Local
+        };
     }
 }
 
@@ -148,7 +161,9 @@ impl SizeTable {
     }
 
     /// Drop one client's entry for one session. When the dropped client
-    /// was the active remote device, the session enters `RemoteGone`.
+    /// was the active remote device, another remote still holding the
+    /// session takes it over, else a registered local window takes it at
+    /// once; with neither the session enters `RemoteGone`.
     pub fn remove_from_session(&self, session_id: &str, key: &str) -> Option<(u16, u16)> {
         let mut inner = self.inner.lock().ok()?;
         let entry = inner.get_mut(session_id)?;
@@ -165,8 +180,9 @@ impl SizeTable {
 
     /// Drop one client everywhere it appears (a socket or device going
     /// away), returning the recomputed target per session it touched. A
-    /// session whose active remote device left enters `RemoteGone` and
-    /// keeps its size.
+    /// session whose active remote device left hands over to another
+    /// remote still holding it, else to a registered local window at
+    /// once; with neither it enters `RemoteGone` and keeps its size.
     pub fn remove_client(&self, key: &str) -> Vec<(String, Option<(u16, u16)>)> {
         let Ok(mut inner) = self.inner.lock() else {
             return Vec::new();
@@ -187,8 +203,10 @@ impl SizeTable {
         out
     }
 
-    /// The active remote device lets go of one session: the session enters
-    /// `RemoteGone` and keeps its last size until a local action.
+    /// The active remote device lets go of one session: another remote
+    /// still holding it takes it over, else a registered local window
+    /// takes it at once; with neither the session enters `RemoteGone`
+    /// and keeps its last size until a local action.
     pub fn release_remote(&self, session_id: &str, key: &str) -> Option<(u16, u16)> {
         let mut inner = self.inner.lock().ok()?;
         let entry = inner.get_mut(session_id)?;
@@ -236,8 +254,8 @@ mod tests {
         assert!(t.remote_active("s"));
         t.release_remote("s", "dev");
         assert!(
-            t.remote_active("s"),
-            "a released session keeps its remote size"
+            !t.remote_active("s"),
+            "a registered local window takes the size at once"
         );
         t.mark_local_active("s");
         assert!(!t.remote_active("s"), "a local action hands the size back");
@@ -270,44 +288,51 @@ mod tests {
         assert_eq!(sizes.upsert("s", "dev", false, 200, 50), Some((200, 50)));
     }
 
-    /// Releasing the active device keeps the session's size (no target)
-    /// until a local action hands it to the local minimum; releasing an
-    /// unknown device changes nothing.
+    /// Releasing the active device hands the size to the local minimum at
+    /// once; releasing an unknown device changes nothing.
     #[test]
     fn release_remote_returns_to_the_local_minimum() {
         let sizes = table();
         sizes.upsert("s", "a", true, 100, 30);
         sizes.upsert("s", "dev", false, 200, 50);
-        assert_eq!(sizes.release_remote("s", "dev"), None);
-        assert_eq!(sizes.release_remote("s", "dev"), None);
-        assert_eq!(sizes.mark_local_active("s"), Some((100, 30)));
+        assert_eq!(sizes.release_remote("s", "dev"), Some((100, 30)));
+        assert_eq!(sizes.release_remote("s", "dev"), Some((100, 30)));
     }
 
-    /// Disconnecting the active device mid-session keeps the session's size;
-    /// the remaining locals take it back only on a local action.
+    /// Disconnecting the active device hands the size to the remaining
+    /// local window at once.
     #[test]
     fn removing_the_active_remote_falls_back_to_local() {
         let sizes = table();
         sizes.upsert("s", "a", true, 100, 30);
         sizes.upsert("s", "dev", false, 200, 50);
         let touched = sizes.remove_client("dev");
-        assert_eq!(touched, vec![("s".to_string(), None)]);
-        assert_eq!(sizes.mark_local_active("s"), Some((100, 30)));
+        assert_eq!(touched, vec![("s".to_string(), Some((100, 30)))]);
     }
 
-    /// Remote device 60x40 over local 31x50 leaves: the session keeps its
-    /// size. A local resize is recorded without resizing it, and the local
-    /// action then restores the local minimum.
+    /// With no local window, the remote device leaving keeps the session at
+    /// its size. A local resize is recorded without resizing it, and a local
+    /// action then restores the local window's size.
     #[test]
     fn remote_gone_keeps_the_size_until_a_local_action() {
         let sizes = table();
-        sizes.upsert("s", "local", true, 31, 50);
         sizes.upsert("s", "dev", false, 60, 40);
         assert_eq!(sizes.release_remote("s", "dev"), None);
         assert_eq!(sizes.upsert("s", "local", true, 31, 50), None);
         assert!(sizes.remote_active("s"), "RemoteGone still reads as remote");
         assert_eq!(sizes.mark_local_active("s"), Some((31, 50)));
         assert!(!sizes.remote_active("s"));
+    }
+
+    /// Another remote device still holding the session takes it over at its
+    /// own size when the active device lets go.
+    #[test]
+    fn another_remote_holding_keeps_the_size() {
+        let sizes = table();
+        sizes.upsert("s", "dev2", false, 150, 40);
+        sizes.upsert("s", "dev", false, 200, 50);
+        assert_eq!(sizes.release_remote("s", "dev"), Some((150, 40)));
+        assert!(sizes.remote_active("s"));
     }
 
     /// A remote device sizing the session again after it left takes the
@@ -330,12 +355,12 @@ mod tests {
         let sizes = table();
         sizes.upsert("s", "local", true, 31, 50);
         sizes.upsert("s", "dev", false, 60, 40);
-        assert_eq!(sizes.release_remote("s", "dev"), None);
-        assert_eq!(sizes.release_remote("s", "dev2"), None);
+        assert_eq!(sizes.release_remote("s", "dev"), Some((31, 50)));
+        assert_eq!(sizes.release_remote("s", "dev2"), Some((31, 50)));
         assert!(sizes.remove_client("dev2").is_empty());
         assert!(
-            sizes.remote_active("s"),
-            "dev2 did not touch the RemoteGone side"
+            !sizes.remote_active("s"),
+            "dev2 did not touch the local side"
         );
     }
 

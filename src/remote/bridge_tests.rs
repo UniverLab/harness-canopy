@@ -629,10 +629,10 @@ async fn owner_release_and_abort_emit_size_released() {
     let _ = state.hub.kill(&second.id);
 }
 
-/// An owner release keeps the session's size; only a local keystroke hands
-/// it back to the local minimum. The release is still announced.
+/// An owner release hands the size back to the registered local window at
+/// once. The release is still announced.
 #[tokio::test]
-async fn owner_release_keeps_the_size_until_a_local_keystroke() {
+async fn owner_release_hands_the_size_to_the_local_window() {
     let (state, _dir) = test_state();
     let workdir = tempfile::tempdir().expect("workdir");
     let session = spawn_cat(&state.hub, &workdir.path().to_string_lossy());
@@ -659,18 +659,11 @@ async fn owner_release_keeps_the_size_until_a_local_keystroke() {
         .await;
     assert_eq!(
         (session.item().cols, session.item().rows),
-        (200, 50),
-        "the release keeps the size until a local action"
+        (100, 30),
+        "the release hands the size to the local window at once"
     );
     recv_released(&mut events, &session.id).await;
     owner.abort();
-
-    state.hub.note_local_input(&session);
-    assert_eq!(
-        (session.item().cols, session.item().rows),
-        (100, 30),
-        "a local keystroke hands the size back"
-    );
 
     let _ = state.hub.kill(&session.id);
 }
