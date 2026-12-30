@@ -697,7 +697,7 @@ most recent activity, followed by one card per uncollected, unexpired
 subagent run (newest first). Each graph card shows the graph name with its
 status icon (`▶` running, `‖` pausing, `?` awaiting approval with an
 `awaiting approval` badge), the last two segments of its workdir, a
-spec-queue counter (`done/total` specs) with a progress bar, and the
+spec-queue counter (`done/total` specs, followed by `parked N` when N items wait at an approval node in `queue` mode) with a progress bar, and the
 current spec's code and intent (`CODE intent`, the intent alone when the
 spec has no code). The counter is the queue; the bar is the running
 spec's progress through the graph's expected path — the nodes a spec is

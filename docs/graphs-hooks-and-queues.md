@@ -379,6 +379,14 @@ the graph reads `awaiting_approval` with the parked items counted, and it is not
 A parked item's approval runs appear in the approval queue as `pending`. Deciding a parked item
 is not resumed by this setting yet.
 
+The setting is read and written with `graph_edit` `create`/`update` (`approval_mode`; any other
+value is refused with `approval_mode must be 'gate' or 'queue'.`), the TUI graph form's approval
+toggle, and the graph export and import document (an absent field means `gate`). `graph` `get`
+and `list` report `approval_mode` and `parked_items`; `canopy graph info` prints an
+`approval:` line, and the TUI graph card shows `parked N` beside its spec counter. A cron or
+watch event on a graph whose only unfinished items are parked starts the graph, which takes its
+next item; a classic `awaiting_approval` graph is still not started by a trigger.
+
 `queue` falls back to the classic gate, with a graph note `approval gate: classic because the
 working tree has uncommitted changes to tracked files`, when the item's working tree has uncommitted
 changes to tracked files. Untracked files never trigger the fallback, and a directory that is not a

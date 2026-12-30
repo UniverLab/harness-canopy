@@ -162,8 +162,7 @@ Automatic re-runs (cron auto-continue, autorun) never reset the count.
 
 Create → run → (pause / continue) → complete. `graph_control` `continue` supports **retry** and **skip**
 strategies for stuck nodes, and `graph_report_blocker` escalates to a human when intervention is needed.
-A graph reaching an `approval` node parks in `awaiting_approval` with a `waiting` run instead of
-dispatching work: the operator is notified, `on_approval_requested` hooks fire, and the decision arrives
+A graph reaching an `approval` node parks in `awaiting_approval` (the default `gate` mode; `queue` parks only the item, see [Approval mode](graphs-hooks-and-queues.md#approval-mode)) with a `waiting` run instead of dispatching work: the operator is notified, `on_approval_requested` hooks fire, and the decision arrives
 via `graph_control` `approve`/`reject` (optional `comment`, resumed along the matching `pass`/`fail` edge
 — a rejection with no fail edge fails the spec). While parked, `run`/`continue`/`pause` are refused
 naming the pending approval node — only `approve`, `reject`, or `reset` apply — and a daemon restart
