@@ -25,6 +25,7 @@ mod ideas;
 pub mod metrics;
 pub mod notes;
 mod parked;
+pub use parked::{ParkedFinish, ResumableItem};
 mod queue;
 mod reconcile;
 mod run_sql;

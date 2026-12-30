@@ -2,7 +2,8 @@
 //! that reaches an `approval` node is parked and the graph takes its next
 //! item. The classic gate still holds the graph when the working tree has
 //! uncommitted changes to tracked files, because the next item would mix
-//! them with its own. Resuming a parked item is a later step.
+//! them with its own. A decided parked item resumes at the next item
+//! boundary (`graph_engine::parked_resume`).
 use super::*;
 use crate::domain::approval_mode::ApprovalMode;
 
@@ -101,28 +102,23 @@ impl GraphEngine {
         Ok(())
     }
 
-    /// A dispatch with no pending or running item but at least one parked
-    /// item holds the graph at `awaiting_approval` instead of completing it.
-    /// Returns `true` when it did.
-    pub(crate) fn hold_for_parked_items(&self, graph_id: &str) -> Result<bool> {
-        if self.db.count_parked_items(graph_id)? == 0
-            || self.db.has_pending_graph_ideas(graph_id)?
-            || self.db.running_graph_idea(graph_id)?.is_some()
-        {
-            return Ok(false);
-        }
-        let live_bound = self.db.list_graph_specs(graph_id)?.iter().any(|spec| {
-            !spec.is_no_spec_placeholder()
-                && matches!(
-                    spec.status,
-                    GraphSpecStatus::Pending | GraphSpecStatus::Running
-                )
-        });
-        if live_bound {
-            return Ok(false);
-        }
+    /// A decided parked item that settled after the dispatch's last look
+    /// needs a new dispatch: the graph is set to `paused` (its claim is
+    /// released by this dispatch) and a resume dispatch takes the item.
+    pub(crate) fn relaunch_for_resumable(&self, graph_id: &str) -> Result<()> {
         self.db
-            .update_graph_status(graph_id, GraphStatus::AwaitingApproval, None, None)?;
-        Ok(true)
+            .update_graph_status(graph_id, GraphStatus::Paused, None, None)?;
+        let engine = self.clone();
+        let graph_id = graph_id.to_string();
+        tokio::spawn(async move {
+            let mode = DispatchMode::resume();
+            if let Err(error) = engine
+                .run_graph_dispatch(graph_id.clone(), None, None, mode, None)
+                .await
+            {
+                tracing::error!("Failed to resume decided parked item of '{graph_id}': {error:#}");
+            }
+        });
+        Ok(())
     }
 }

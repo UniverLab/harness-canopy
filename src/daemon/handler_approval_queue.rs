@@ -267,8 +267,15 @@ impl TaskTriggerHandler {
             .db
             .settle_approval_run(&run_id, approved, comment.as_deref(), chrono::Utc::now())
             .map_err(internal_error)?;
-        let (graph_id, pending) = match outcome {
-            ApprovalRunOutcome::Settled { graph_id, pending } => (graph_id, pending),
+        // A parked item resumes its graph only when the graph was waiting at
+        // the gate; otherwise the running loop or the next dispatch takes it.
+        let (graph_id, pending, resume) = match outcome {
+            ApprovalRunOutcome::Settled { graph_id, pending } => (graph_id, pending, true),
+            ApprovalRunOutcome::SettledParked {
+                graph_id,
+                pending,
+                was_awaiting,
+            } => (graph_id, pending, was_awaiting),
             ApprovalRunOutcome::AlreadyDecided(state) => {
                 return Ok(error_result(&format!(
                     "approval '{raw_id}' is already {state}."
@@ -321,9 +328,19 @@ impl TaskTriggerHandler {
                 })),
             },
         );
-        Arc::clone(&self.graph_engine).resume_background_pinned(graph_id.clone(), generation);
+        if resume {
+            Arc::clone(&self.graph_engine).resume_background_pinned(graph_id.clone(), generation);
+            return Ok(success_result(&format!(
+                "Approval '{}' at node '{}' {}{}; graph '{graph_id}' resumed along the {} edge.",
+                pending.run_id,
+                pending.node_name,
+                decision,
+                comment_suffix,
+                if approved { "pass" } else { "fail" }
+            )));
+        }
         Ok(success_result(&format!(
-            "Approval '{}' at node '{}' {}{}; graph '{graph_id}' resumed along the {} edge.",
+            "Approval '{}' at node '{}' {}{}; the parked item resumes along the {} edge at its graph's next item boundary.",
             pending.run_id,
             pending.node_name,
             decision,

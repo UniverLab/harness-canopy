@@ -1,4 +1,4 @@
-use super::parked::graph_status_after_reconcile;
+use super::parked::{graph_status_after_reconcile, pause_awaiting_graphs_with_decided_items};
 use super::*;
 
 impl Database {
@@ -148,6 +148,7 @@ impl Database {
             )?;
         }
 
+        pause_awaiting_graphs_with_decided_items(&tx)?;
         tx.commit()?;
         // The orphan writes above file terminal verdicts through raw SQL,
         // bypassing `update_graph_run_result`: wake any waiter parked on

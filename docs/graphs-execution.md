@@ -389,11 +389,9 @@ branches run again.
 
 ## Approval queue
 
-An `approval` node parks its graph in `awaiting_approval` until someone decides it. The approval
-queue shows every such approval across graphs and decides it by its own id — the waiting
-approval-node run's id (a unique prefix is accepted). `canopy approval list` (`--graph` narrows
-to one graph, `--all` adds decided items), `show <id>` (full prompt plus artifacts), and
-`approve`/`reject <id>` (same settle and resume as `graph_control approve`/`reject`; a second
-decision is refused) cover the flow. A decision on either surface reads as decided on the other.
-Approvals belong to the operator: the `approval` tool refuses every action from a node session.
-The `approval_mode` setting (`gate` or `queue`) is in [Approval mode](graphs-hooks-and-queues.md#approval-mode).
+An `approval` node parks its graph in `awaiting_approval` until decided. The queue lists every such approval across graphs; decide by the waiting run's id (a unique prefix works): `canopy approval list` (`--graph`, `--all`), `show <id>`, `approve`/`reject <id>` (same settle as `graph_control`; a second decision is refused, and a decision on either surface reads as decided on the other).
+Approvals belong to the operator: the `approval` tool refuses every action from a node session. The `approval_mode` setting is in [Approval mode](graphs-hooks-and-queues.md#approval-mode).
+
+A decided parked item resumes along its approval edge (`pass`/`always` on approve, `fail`/`always`
+on reject) at the next item boundary, before the next queued item. Node state is kept, so no earlier
+node reruns; one item at a time, in decision order. A graph not running takes it at its next dispatch.

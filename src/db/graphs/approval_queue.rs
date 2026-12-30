@@ -41,6 +41,15 @@ pub enum ApprovalRunOutcome {
         graph_id: String,
         pending: super::PendingApproval,
     },
+    /// A parked item (its spec is `parked`) was decided in any graph status.
+    /// `was_awaiting` says the graph was `awaiting_approval` and is now
+    /// `paused`: the caller resumes it. Otherwise the decided item waits for
+    /// the graph's next dispatch or the running loop's next boundary.
+    SettledParked {
+        graph_id: String,
+        pending: super::PendingApproval,
+        was_awaiting: bool,
+    },
     AlreadyDecided(String),
     NotWaiting,
     /// The owning graph is not `awaiting_approval`; nothing was written.
@@ -113,6 +122,19 @@ fn item_from_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<ApprovalItem> {
     })
 }
 
+/// Whether the spec of an approval item is `parked` (its item waits for a
+/// decision while the graph moves on).
+fn spec_is_parked(conn: &rusqlite::Connection, spec_id: &str) -> Result<bool> {
+    let status: Option<String> = conn
+        .query_row(
+            "SELECT status FROM graph_specs WHERE id = ?1",
+            params![spec_id],
+            |row| row.get(0),
+        )
+        .optional()?;
+    Ok(status.as_deref() == Some("parked"))
+}
+
 /// Decide one approval inside the caller's transaction. The run's own state
 /// is checked before the graph's, so a repeat decision reports
 /// `AlreadyDecided` even though its graph has already moved on.
@@ -147,11 +169,20 @@ fn settle_approval_run_in_tx(
         return Ok(ApprovalRunOutcome::Missing);
     };
     let status = GraphStatus::from_str(&status);
-    if status != GraphStatus::AwaitingApproval {
+    let parked = spec_is_parked(conn, &run.pending.spec_id)?;
+    if !parked && status != GraphStatus::AwaitingApproval {
         return Ok(ApprovalRunOutcome::NotAwaitingApproval { graph_name, status });
     }
+    let was_awaiting = status == GraphStatus::AwaitingApproval;
     Ok(
         match settle_run_in_tx(conn, run_id, approved, comment, now)? {
+            RunSettle::Settled { graph_id, pending } if parked => {
+                ApprovalRunOutcome::SettledParked {
+                    graph_id,
+                    pending,
+                    was_awaiting,
+                }
+            }
             RunSettle::Settled { graph_id, pending } => {
                 ApprovalRunOutcome::Settled { graph_id, pending }
             }
@@ -237,7 +268,10 @@ impl Database {
             .map_err(|e| anyhow!("Lock poisoned: {}", e))?;
         let tx = conn.unchecked_transaction()?;
         let outcome = settle_approval_run_in_tx(&tx, run_id, approved, comment, now)?;
-        if !matches!(outcome, ApprovalRunOutcome::Settled { .. }) {
+        if !matches!(
+            outcome,
+            ApprovalRunOutcome::Settled { .. } | ApprovalRunOutcome::SettledParked { .. }
+        ) {
             return Ok(outcome);
         }
         tx.commit()?;

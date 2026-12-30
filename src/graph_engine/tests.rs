@@ -9,6 +9,7 @@ mod idea_queue_tests;
 mod mutex_gate_tests;
 mod parallel_block_tests;
 mod parallel_block_unit_tests;
+mod parked_resume_tests;
 mod pause_reason_tests;
 mod run_generation_tests;
 mod settled_queue_resume_tests;

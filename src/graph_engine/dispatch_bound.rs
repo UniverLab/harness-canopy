@@ -81,6 +81,19 @@ impl GraphEngine {
                     agent_ran,
                 });
             }
+            // A decided parked bound spec resumes before the next pending one.
+            if let Some(resumed) = self.resume_next_parked(ctx, completed_specs).await? {
+                idle |= resumed.idle;
+                agent_ran |= resumed.agent_ran;
+                if resumed.flow == DispatchFlow::Stop {
+                    return Ok(BoundLoopResult {
+                        flow: DispatchFlow::Stop,
+                        idle,
+                        agent_ran,
+                    });
+                }
+                continue;
+            }
             let specs = self.db.list_graph_specs(ctx.graph_id)?;
             let Some(spec) =
                 self.pick_next_bound_spec(ctx, &specs, &mut reached_directed, &mut settled)?

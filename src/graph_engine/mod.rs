@@ -64,6 +64,7 @@ mod infra;
 pub mod internal_target;
 mod launch_check;
 mod lifecycle;
+mod parked_resume;
 pub(crate) use lifecycle::normalize_pause_reason;
 #[cfg(test)]
 mod lifecycle_tests;

@@ -33,7 +33,8 @@ pub(crate) fn is_idea_queue_dispatch(
     if engine.db.running_graph_idea(graph_id)?.is_some() {
         return Ok(true);
     }
-    Ok(false)
+    // A decided parked idea alone still needs the drain to resume it.
+    Ok(engine.db.next_resumable_parked_item(graph_id)?.is_some())
 }
 
 impl GraphEngine {
@@ -99,6 +100,19 @@ impl GraphEngine {
                     idle,
                     agent_ran,
                 });
+            }
+            // A decided parked idea resumes before the next pending one.
+            if let Some(resumed) = self.resume_next_parked(ctx, completed_specs).await? {
+                idle |= resumed.idle;
+                agent_ran |= resumed.agent_ran;
+                if resumed.flow == DispatchFlow::Stop {
+                    return Ok(BoundLoopResult {
+                        flow: DispatchFlow::Stop,
+                        idle,
+                        agent_ran,
+                    });
+                }
+                continue;
             }
             let Some(next) = self.db.next_pending_graph_idea(graph_id)? else {
                 break;
@@ -248,7 +262,7 @@ impl GraphEngine {
     /// bookkeeping, hooks, fail/block) and adding the row bookkeeping:
     /// `Completed`/`Idle` complete the row, `Failed` fails it, and any
     /// waiting hold leaves it `Running` so resume continues the same item.
-    async fn settle_queued_idea(
+    pub(crate) async fn settle_queued_idea(
         &self,
         outcome: SpecExecutionOutcome,
         spec: &GraphSpec,

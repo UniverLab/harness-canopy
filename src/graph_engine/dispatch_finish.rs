@@ -2,6 +2,7 @@
 //! successful-completion path.
 
 use super::*;
+use crate::db::graphs::ParkedFinish;
 
 impl GraphEngine {
     pub(crate) fn warn_incomplete_queue_members(
@@ -143,9 +144,16 @@ impl GraphEngine {
             // nothing in this dispatch reports completion.
             return Ok(());
         }
-        if self.hold_for_parked_items(ctx.graph_id)? {
+        match self.db.finish_dispatch_with_parked(ctx.graph_id)? {
+            ParkedFinish::Completion => {}
             // Parked items wait for the operator: the graph is not complete.
-            return Ok(());
+            ParkedFinish::AwaitingApproval => return Ok(()),
+            // A decided item settled in the window after the loop's last
+            // look: the graph is paused and a new dispatch takes it.
+            ParkedFinish::Resumable => {
+                self.relaunch_for_resumable(ctx.graph_id)?;
+                return Ok(());
+            }
         }
         self.db.update_graph_status(
             ctx.graph_id,
