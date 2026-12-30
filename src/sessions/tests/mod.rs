@@ -131,12 +131,18 @@ async fn recv_json(stream: &mut WsStream, what: &str) -> serde_json::Value {
 }
 
 /// Receive the next JSON text frame within `within`, or `None` on timeout.
+/// `foreground` frames are skipped: the hub samples the terminal on its own
+/// clock, so one can land between any two frames a test expects.
 async fn try_recv_json(stream: &mut WsStream, within: Duration) -> Option<serde_json::Value> {
     tokio::time::timeout(within, async {
         loop {
             match stream.next().await {
                 Some(Ok(tokio_tungstenite::tungstenite::Message::Text(text))) => {
-                    return serde_json::from_str(&text).expect("valid JSON frame");
+                    let frame: serde_json::Value =
+                        serde_json::from_str(&text).expect("valid JSON frame");
+                    if frame["t"] != "foreground" {
+                        return frame;
+                    }
                 }
                 Some(Ok(_)) => continue,
                 Some(Err(e)) => panic!("ws error: {e}"),

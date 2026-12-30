@@ -33,8 +33,10 @@ fn two_local_clients_share_the_smallest_size() {
     );
 
     let mut resized = Vec::new();
-    while let Ok(HubEvent::Resized { cols, rows, .. }) = events.try_recv() {
-        resized.push((cols, rows));
+    while let Ok(event) = events.try_recv() {
+        if let HubEvent::Resized { cols, rows, .. } = event {
+            resized.push((cols, rows));
+        }
     }
     assert_eq!(resized, vec![(100, 30), (80, 30)]);
 }
@@ -86,11 +88,13 @@ fn a_remote_that_leaves_resizes_to_the_local_window() {
     assert_eq!((session.item().cols, session.item().rows), (31, 50));
 
     let mut resized = Vec::new();
-    while let Ok(HubEvent::Resized {
-        cols, rows, remote, ..
-    }) = events.try_recv()
-    {
-        resized.push((cols, rows, remote));
+    while let Ok(event) = events.try_recv() {
+        if let HubEvent::Resized {
+            cols, rows, remote, ..
+        } = event
+        {
+            resized.push((cols, rows, remote));
+        }
     }
     assert_eq!(resized, vec![(31, 50, false)]);
 }
@@ -186,8 +190,10 @@ fn resized_events_flag_only_the_remote_owned_sizes() {
     hub.note_local_input(&session);
 
     let mut flags = Vec::new();
-    while let Ok(HubEvent::Resized { remote, .. }) = events.try_recv() {
-        flags.push(remote);
+    while let Ok(event) = events.try_recv() {
+        if let HubEvent::Resized { remote, .. } = event {
+            flags.push(remote);
+        }
     }
     assert_eq!(flags, vec![true, false]);
 }
