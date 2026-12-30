@@ -34,6 +34,12 @@ const COL_GAP: usize = 2;
 const CONNECTOR_ROWS: usize = 3;
 const MAX_DIAGRAM_BOXES: usize = 40;
 const MIN_DIAGRAM_WIDTH: u16 = 20;
+/// Columns one gutter lane occupies left of the leftmost box: lane `L`
+/// sits at `min_box_x - 4 - 4 * L` (see `pick_entry`, `route_forward`).
+const LANE_COLUMNS: usize = 4;
+/// Layout passes before giving up; each pass reserves the lane columns the
+/// previous pass routed.
+const LANE_FIT_ATTEMPTS: usize = 4;
 
 pub(super) struct DiagramAnim<'a> {
     pub running_node_id: Option<&'a str>,
@@ -80,6 +86,9 @@ struct RankOptions<'a> {
     hovered_key: Option<&'a str>,
     follow: bool,
     area_width: usize,
+    /// Columns left of the boxes reserved for gutter connector lanes; boxes
+    /// are laid out in the `area_width - left_reserve` columns to its right.
+    left_reserve: usize,
     theme: &'a Theme,
 }
 
@@ -134,22 +143,6 @@ pub(super) fn diagram_lines(
         .or(anim.running_node_id)
         .and_then(|id| collapse_key(id, &index, &collapsed_nodes));
 
-    let mut layout = layout_ranks(
-        &ranks,
-        &collapsed_nodes,
-        RankOptions {
-            back_edges_by_target: &analysis.back_edges_by_target,
-            current_key: current_key.as_deref(),
-            highlighted_node_id,
-            hovered_key: anim.hovered_key,
-            follow,
-            area_width: area_width as usize,
-            theme,
-        },
-    )?;
-
-    apply_current_badge(state, &index, &collapsed_nodes, &mut layout, theme);
-
     let running_key = anim
         .running_node_id
         .and_then(|id| collapse_key(id, &index, &collapsed_nodes));
@@ -164,20 +157,30 @@ pub(super) fn diagram_lines(
     // the selected/running set (which keeps its own accent).
     let active_return_keys = with_hovered(&selected_return_keys, anim.hovered_key);
     let active_return_ref = (!active_return_keys.is_empty()).then_some(&active_return_keys);
+
+    let (mut layout, grid, edge_paths) = layout_with_lanes(
+        &ranks,
+        &collapsed_nodes,
+        RankOptions {
+            back_edges_by_target: &analysis.back_edges_by_target,
+            current_key: current_key.as_deref(),
+            highlighted_node_id,
+            hovered_key: anim.hovered_key,
+            follow,
+            area_width: area_width as usize,
+            left_reserve: 0,
+            theme,
+        },
+        &analysis,
+        active_return_ref,
+    )?;
+    apply_current_badge(state, &index, &collapsed_nodes, &mut layout, theme);
+
     let mut placed = layout.placed;
     let box_rects = placed
         .iter()
         .map(|b| (b.key.clone(), b.x, b.y, layout.box_width, b.lines.len()))
         .collect();
-    let (grid, edge_paths) = draw_connectors(
-        &placed,
-        &analysis.non_back_edges,
-        &analysis.back_edges,
-        area_width as usize,
-        layout.total_height,
-        layout.box_width,
-        active_return_ref,
-    );
     clear_routed_return_markers(
         &mut placed,
         &analysis.back_edges_by_target,
@@ -478,6 +481,70 @@ fn compute_ranks(
     Some(ranks)
 }
 
+/// Lays the boxes out and routes their connectors in one consistent pass.
+/// Gutter lanes need columns left of the leftmost box, so the first pass
+/// reserves none; when its routed lanes would not fit, the layout is redone
+/// with the columns those lanes need. Returns `None` when no pass fits the
+/// width, which falls back to the vertical list instead of a broken diagram.
+fn layout_with_lanes(
+    ranks: &[Vec<String>],
+    nodes: &HashMap<String, Collapsed<'_>>,
+    options: RankOptions<'_>,
+    analysis: &DfsAnalysis,
+    active_return_ref: Option<&HashSet<String>>,
+) -> Option<(RankLayout, Vec<Vec<u8>>, Vec<EdgePath>)> {
+    let mut reserve = 0;
+    for _ in 0..LANE_FIT_ATTEMPTS {
+        let layout = layout_ranks(
+            ranks,
+            nodes,
+            RankOptions {
+                left_reserve: reserve,
+                ..options
+            },
+        )?;
+        // Boxes wider than the space left (the minimum box is 16 columns)
+        // cannot be drawn at all; the connector pass would index past the
+        // grid, so such a layout is rejected before it runs.
+        let fits_right = layout
+            .placed
+            .iter()
+            .all(|b| b.x + layout.box_width <= options.area_width);
+        if !fits_right {
+            return None;
+        }
+        let (grid, edge_paths, lane_count) = draw_connectors(
+            &layout.placed,
+            &analysis.non_back_edges,
+            &analysis.back_edges,
+            options.area_width,
+            layout.total_height,
+            layout.box_width,
+            active_return_ref,
+        );
+        if !lane_hits_box(&grid, &layout.placed, layout.box_width) {
+            return Some((layout, grid, edge_paths));
+        }
+        reserve = (reserve + LANE_COLUMNS).max(LANE_COLUMNS * lane_count);
+    }
+    None
+}
+
+/// Whether a routed connector cell lands inside a box's columns, the
+/// defect the reserve pass exists to remove. A pass with no such cell is
+/// kept as it is, so layouts that already fit do not change.
+fn lane_hits_box(grid: &[Vec<u8>], placed: &[PlacedBox], box_width: usize) -> bool {
+    placed.iter().any(|b| {
+        (b.y..b.y + b.lines.len()).any(|row| {
+            (b.x..b.x + box_width).any(|col| {
+                grid.get(row)
+                    .and_then(|r| r.get(col))
+                    .is_some_and(|&c| c != 0)
+            })
+        })
+    })
+}
+
 fn layout_ranks(
     ranks: &[Vec<String>],
     nodes: &HashMap<String, Collapsed<'_>>,
@@ -490,15 +557,17 @@ fn layout_ranks(
         hovered_key,
         follow,
         area_width,
+        left_reserve,
         theme,
     } = options;
-    let max_cols = ((area_width + COL_GAP) / (16 + COL_GAP)).max(1);
+    let avail = area_width.saturating_sub(left_reserve);
+    let max_cols = ((avail + COL_GAP) / (16 + COL_GAP)).max(1);
     let widest_row = ranks
         .iter()
         .map(|rank| rank.len().min(max_cols))
         .max()
         .unwrap_or(1);
-    let box_width = ((area_width.saturating_sub(COL_GAP * widest_row.saturating_sub(1)))
+    let box_width = ((avail.saturating_sub(COL_GAP * widest_row.saturating_sub(1)))
         / widest_row.max(1))
     .clamp(16, 44);
     let mut placed = Vec::new();
@@ -514,11 +583,11 @@ fn layout_ranks(
     for (rank_idx, rank_keys) in ranks.iter().enumerate() {
         for sub_row in rank_keys.chunks(max_cols) {
             let count = sub_row.len();
-            let extras = row_gap_extras(sub_row, back_edges_by_target, box_width, area_width);
+            let extras = row_gap_extras(sub_row, back_edges_by_target, box_width, avail);
             let group_width = count * box_width
                 + count.saturating_sub(1) * COL_GAP
                 + extras.iter().sum::<usize>();
-            let left_offset = (area_width - group_width) / 2;
+            let left_offset = left_reserve + avail.saturating_sub(group_width) / 2;
             let mut x = left_offset;
             let mut rank_height = 0usize;
 
@@ -681,6 +750,10 @@ mod return_edges_tests;
 #[cfg(test)]
 #[path = "diagram/return_lanes_tests.rs"]
 mod return_lanes_tests;
+
+#[cfg(test)]
+#[path = "diagram/lane_width_tests.rs"]
+mod lane_width_tests;
 
 #[cfg(test)]
 #[path = "diagram_anim_tests.rs"]

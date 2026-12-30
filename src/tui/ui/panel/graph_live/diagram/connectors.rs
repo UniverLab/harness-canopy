@@ -189,7 +189,7 @@ pub(super) fn draw_connectors(
     total_height: usize,
     box_width: usize,
     active_return_keys: Option<&HashSet<String>>,
-) -> (Vec<Vec<u8>>, Vec<EdgePath>) {
+) -> (Vec<Vec<u8>>, Vec<EdgePath>, usize) {
     let mut grid = vec![vec![0u8; width]; total_height];
     let mut edge_paths: Vec<EdgePath> = Vec::new();
     let by_key: HashMap<&str, &PlacedBox> = placed.iter().map(|b| (b.key.as_str(), b)).collect();
@@ -245,7 +245,7 @@ pub(super) fn draw_connectors(
         route_source(&ctx, &mut lanes, &mut grid, &mut edge_paths, a);
     }
 
-    (grid, edge_paths)
+    (grid, edge_paths, lanes.count)
 }
 
 fn route_source(
