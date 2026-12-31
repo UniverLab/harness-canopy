@@ -143,6 +143,7 @@ fn failed_verdict(
         status: "exited".to_string(),
         exit_code: Some(code),
         foreground_shell: None,
+        error_detail: None,
     })
 }
 

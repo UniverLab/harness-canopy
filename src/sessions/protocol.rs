@@ -100,9 +100,8 @@ pub(crate) fn reject_push_frame(out_tx: &super::ws::OutTx, req: &str, name: &str
     ));
 }
 
-/// One shelf file, as carried by `shelf` / `shelf_added` (FR3).
-/// `session_id: null` is the host shelf; the wire key for the sender label
-/// is `from`.
+/// One shelf file in `shelf` / `shelf_added` (FR3); `session_id: null` is host shelf.
+/// Wire key for the sender label is `from`.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub struct ShelfItem {
     pub file_id: String,
@@ -143,12 +142,13 @@ pub struct SessionItem {
     pub last_output_at: String,
     pub status: String,
     pub exit_code: Option<i32>,
-    /// Whether the shell's own process group holds the PTY: `Some(true)`
-    /// at the shell's prompt, `Some(false)` while another program is in the
-    /// foreground, absent when the hub cannot read it (the TUI then falls
-    /// back to the screen).
+    /// Whether the shell's process group holds the PTY (`Some(true)` at prompt,
+    /// `Some(false)` in another program; absent when unreadable).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub foreground_shell: Option<bool>,
+    /// First failure-detail line (TUI card text); owner-only, absent when healthy.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub error_detail: Option<String>,
 }
 
 /// A parsed client frame.

@@ -33,7 +33,9 @@ impl RemoteBridge {
         for session in self.state.hub.list() {
             let name = session.name();
             if !previous.allows(&name) && self.scope.note_listed(&session.id, &name) {
-                send(out, session_added_frame(&session.item()));
+                let mut item = session.item();
+                item.error_detail = None;
+                send(out, session_added_frame(&item));
             }
         }
     }
@@ -103,6 +105,19 @@ pub(crate) fn guest_catalog_frame(sessions: &[(String, bool)]) -> String {
 }
 
 impl RemoteBridge {
+    /// Session metadata row scoped for this peer: guests never receive
+    /// `error_detail`.
+    pub(super) fn session_item(
+        &self,
+        session: &crate::sessions::HubSession,
+    ) -> crate::sessions::protocol::SessionItem {
+        let mut item = session.item();
+        if !self.scope.is_owner() {
+            item.error_detail = None;
+        }
+        item
+    }
+
     /// Files already on a shelf this peer may not see hide from the start, so
     /// their later `shelf_removed` stays hidden too.
     pub(super) fn hide_unseen_shelf_files(&mut self) {

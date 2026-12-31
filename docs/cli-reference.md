@@ -922,7 +922,13 @@ and spawn — a terminal
 `spawn` may omit `cli` (or send `null`) to open the host user's default
 shell. A browser paired as a trusted guest login
 sees only its granted sessions — every other session answers `not_found`,
-as if it did not exist — while the owner keeps the full view. A session
+as if it did not exist — while the owner keeps the full view. Each item in a
+`sessions` or `session_added` frame sent to the host owner's paired devices
+also carries an optional `error_detail`: the first non-empty line of a failed
+session's failure detail, matching the TUI session card. It is absent when the
+session has not failed, and it is owner only: guest frames never carry
+`error_detail`, for any grant. A client that does not know the field can ignore
+it. A session
 whose process ends leaves the list for owner and guest alike, as if
 closed; attaching it afterwards answers `not_found`. A `spawn` names a directory (`workdir`)
 rather than a project. `workdir` may be absolute or start with `~/` (`~` and

@@ -243,6 +243,17 @@ pub(crate) fn format_exit_detail(full: &str) -> String {
     head_chars(&head, EXIT_DETAIL_MAX_BYTES)
 }
 
+/// The first non-empty trimmed line of a failure detail, or `None` when none
+/// exists. Shared by the TUI session card and `SessionItem::error_detail` so
+/// the two cannot drift.
+pub(crate) fn failure_first_line(detail: &str) -> Option<String> {
+    detail
+        .lines()
+        .map(str::trim)
+        .find(|line| !line.is_empty())
+        .map(str::to_string)
+}
+
 /// The first `max_bytes` of `text`, cut on a char boundary. Capping keeps
 /// the head — the error lines — and drops the tail, never the reverse.
 fn head_chars(text: &str, max_bytes: usize) -> String {

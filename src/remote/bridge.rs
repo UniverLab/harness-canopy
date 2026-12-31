@@ -491,8 +491,11 @@ impl RemoteBridge {
     /// filtered out.
     pub fn handle_event(&mut self, event: HubEvent, out: &OutTx) {
         match event {
-            HubEvent::SessionAdded(item) => {
+            HubEvent::SessionAdded(mut item) => {
                 if self.scope.note_listed(&item.id, &item.name) {
+                    if !self.scope.is_owner() {
+                        item.error_detail = None;
+                    }
                     send(out, session_added_frame(&item));
                 }
             }
@@ -648,7 +651,7 @@ impl RemoteBridge {
             .list()
             .iter()
             .filter(|session| self.scope.allows(&session.name()))
-            .map(|session| session.item())
+            .map(|session| self.session_item(session))
             .collect();
         items.sort_by(|a, b| a.id.cmp(&b.id));
         for item in &items {
@@ -747,6 +750,10 @@ mod transcribe_tests;
 #[cfg(test)]
 #[path = "bridge_deflate_tests.rs"]
 mod deflate_tests;
+
+#[cfg(test)]
+#[path = "bridge_error_detail_tests.rs"]
+mod error_detail_tests;
 
 #[path = "bridge_read.rs"]
 mod read;

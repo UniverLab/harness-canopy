@@ -159,6 +159,26 @@ impl super::HubSession {
             .unwrap_or(SessionStatus::Running)
     }
 
+    #[cfg(test)]
+    pub(crate) fn set_status_for_test(&self, status: SessionStatus) {
+        if let Ok(mut guard) = self.status.lock() {
+            *guard = status;
+        }
+    }
+
+    /// First non-empty line of the failure detail for a nonzero exit, from the
+    /// same in-memory screen source `finish_db_row` uses; `None` otherwise.
+    fn failure_line(&self, status: SessionStatus) -> Option<String> {
+        let SessionStatus::Exited(code) = status else {
+            return None;
+        };
+        if code == 0 {
+            return None;
+        }
+        let detail = self.exit_detail_text(code);
+        crate::sessions::hub_command::failure_first_line(&detail)
+    }
+
     /// The session's metadata row for `list` / `session_added` frames.
     pub fn item(&self) -> SessionItem {
         let (cols, rows, last_output_at) = self
@@ -167,6 +187,7 @@ impl super::HubSession {
             .map(|out| (out.cols, out.rows, out.last_output_at))
             .unwrap_or((DEFAULT_COLS, DEFAULT_ROWS, self.started_at));
         let status = self.status();
+        let error_detail = self.failure_line(status);
         SessionItem {
             id: self.id.clone(),
             name: self.name(),
@@ -182,6 +203,7 @@ impl super::HubSession {
             status: status.as_str().to_string(),
             exit_code: status.exit_code(),
             foreground_shell: self.foreground_shell.lock().ok().and_then(|f| *f),
+            error_detail,
         }
     }
 }
