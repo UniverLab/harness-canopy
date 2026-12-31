@@ -872,6 +872,17 @@ a browser behind NAT, TURN or a mobile network connects like one on the
 LAN. A body with no candidate — the key missing, `null`, or another
 shape — is logged and ignored, and the connection stays up.
 
+For TURN, the host caches a credential with a positive stated lifetime in
+memory and renews it in the background at two thirds of that lifetime
+(retrying failed renewals from 1 second up to 1 minute, and stopping on
+logout, remote off, or a relay URL or identity change). An offer waits at
+most 3 seconds for a fresh credential and shares one `/turn` request with
+any concurrent offer; on timeout or failure, it answers with the last
+cached credential (even if expired) plus `remote.stun_fallback`, or
+`remote.stun_fallback` alone (or direct candidates when empty). A fetch
+that finishes after the answer is stored for the next offers and added to
+the live connection unless the link is already down.
+
 Once the data channel is open, the browser speaks the same protocol v2 as
 `/sessions/ws`, with owner-only frames: `spawn`, `kill`, `graphs`,
 `graph_watch`, `graph_control`, `catalog`, `compose`, `resumable_list`,
@@ -1495,7 +1506,7 @@ it came from. **Apply** says when a change takes effect: `applied` (at once),
 | `remote.relay_url` | `https://remote.univerlab.org` | — | next run | Relay URL for owner-only remote control; `https://`/`wss://`, or plain `http://`/`ws://` only for localhost, 127.x, or ::1 |
 | `remote.github_client_id` | `Ov23liVCfE58kUb3ssDy` | — | next run | Public Client ID of UniverLab's "Canopy Remote" OAuth App (identity only; empty disables `remote login`) |
 | `remote.host_label` | empty | — | next run | Label shown for this host; empty means the hostname |
-| `remote.stun_fallback` | empty | `stun:`/`stuns:` URL | applied | STUN fallback server used when the relay returns no ICE servers; empty means no fallback |
+| `remote.stun_fallback` | empty | `stun:`/`stuns:` URL | applied | STUN fallback server used when the relay returns no ICE servers, fails, or does not answer within 3 seconds for an offer; empty means no fallback |
 | `remote.mcp_autoconnect` | `false` | bool | next run | Keep the daemon dialing `/ws/host` for Remote MCP without a QR session, reconnecting with backoff (1 s to 60 s); needs a stored sign-in. Set with `canopy remote mcp autoconnect on\|off` |
 | `remote.mcp_oauth` | `[]` | string list | applied | Scopes an OAuth grant from the Remote relay may use on this computer (`read`, `orchestrate`). Empty, the default, refuses every OAuth call; so does a list with no `read` or `orchestrate` in it, and any other entry is ignored. Set with `canopy remote mcp oauth read,orchestrate` or `off` |
 | `daemon.cpu_quota_percent` | half the host's logical CPUs | 0–25600 | applied | CPU cap for every agent and gate the daemon spawns, in percent of one core (600 = 6 cores); `0` disables the cap ([CPU quota cap](graphs-isolation.md#cpu-quota-cap)) |
