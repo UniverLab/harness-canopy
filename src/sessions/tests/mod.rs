@@ -130,13 +130,17 @@ async fn recv_json(stream: &mut WsStream, what: &str) -> serde_json::Value {
         .unwrap_or_else(|| panic!("timed out waiting for {what}"))
 }
 
-/// Receive the next JSON text frame within `within`, or `None` on timeout.
+/// Receive the next JSON text frame within `within`, skipping `foreground` frames, or `None` on timeout.
 async fn try_recv_json(stream: &mut WsStream, within: Duration) -> Option<serde_json::Value> {
     tokio::time::timeout(within, async {
         loop {
             match stream.next().await {
                 Some(Ok(tokio_tungstenite::tungstenite::Message::Text(text))) => {
-                    return serde_json::from_str(&text).expect("valid JSON frame");
+                    let frame: serde_json::Value =
+                        serde_json::from_str(&text).expect("valid JSON frame");
+                    if frame["t"] != "foreground" {
+                        return frame;
+                    }
                 }
                 Some(Ok(_)) => continue,
                 Some(Err(e)) => panic!("ws error: {e}"),

@@ -52,6 +52,11 @@ pub mod pairing;
 pub mod panel;
 pub mod peer;
 pub mod peer_ice;
+mod peer_ice_offer;
+#[cfg(test)]
+mod peer_ice_offer_tests;
+mod peer_ice_renew;
+mod peer_live;
 pub mod proxy;
 pub mod push_keys;
 pub mod push_notify;

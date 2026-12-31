@@ -77,8 +77,8 @@ impl RelayRuntime {
         let from = from.to_string();
         let data_dir = self.data_dir.clone();
         tokio::spawn(async move {
-            let servers =
-                peer::fetch_ice_servers_or_fallback(&relay_url, &bearer, &stun_fallback).await;
+            let (servers, late) =
+                peer::servers_for_offer_with_late(&relay_url, &bearer, &stun_fallback).await;
             let answered = peer::Peer::answer_offer(servers, &offer.sdp).await;
             let Ok((sdp, peer)) = answered else {
                 peers.remove(&device_id, &token);
@@ -86,6 +86,12 @@ impl RelayRuntime {
                 let _ = signal.send((from, signaling::connect_fail(Refusal::BadSignature)));
                 return;
             };
+            // The fetch the offer stopped waiting for keeps running: its
+            // credential still joins the live connection while it negotiates.
+            if let Some(late) = late {
+                let live = peer.live_handle();
+                tokio::spawn(peer::inject_when_ready(live, late));
+            }
             let answer = signaling::answer_body(&host, &device_id, &offer.sig_b64, &sdp);
             let _ = signal.send((from.clone(), answer));
             let _ = devices.touch(&device_id);
@@ -186,8 +192,8 @@ impl RelayRuntime {
         let db = self.db.clone();
         let uid = offer.uid;
         tokio::spawn(async move {
-            let servers =
-                peer::fetch_ice_servers_or_fallback(&relay_url, &bearer, &stun_fallback).await;
+            let (servers, late) =
+                peer::servers_for_offer_with_late(&relay_url, &bearer, &stun_fallback).await;
             let answered = peer::Peer::answer_offer(servers, &offer.sdp).await;
             let Ok((sdp, peer)) = answered else {
                 peers.remove(&guest_key, &token);
@@ -195,6 +201,11 @@ impl RelayRuntime {
                 let _ = signal.send((from, signaling::connect_fail(Refusal::BadSignature)));
                 return;
             };
+            // Same late-credential injection as the device path above.
+            if let Some(late) = late {
+                let live = peer.live_handle();
+                tokio::spawn(peer::inject_when_ready(live, late));
+            }
             // The invite binds only once its answer exists: a failed answer
             // above leaves the invitation unbound and usable.
             let _ = db.bind_invites_for_uid(uid, now);

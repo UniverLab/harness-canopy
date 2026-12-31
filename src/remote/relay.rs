@@ -497,12 +497,16 @@ pub(crate) fn next_action(decision: &Decision<'_>) -> Next {
     // `remote.mcp_autoconnect` keeps the relay dialing for Remote MCP without
     // a QR session, so it counts as enabled. Sign-in is still required above.
     if !config.remote.enabled && !config.remote.mcp_autoconnect {
+        // Remote off: the TURN credential and its renewal go with it.
+        super::peer_ice::invalidate_turn_cache();
         return Next::Wait(Wait::Disabled);
     }
     if let Err(msg) = crate::domain::remote_config::validate_relay_url(&config.remote.relay_url) {
         let _ = db.set_state(REMOTE_ERROR_KEY, &msg);
         return Next::Wait(Wait::InvalidRelayUrl);
     }
+    // A relay URL or identity change stops the old credential's renewal.
+    super::peer_ice::bind_identity(&config.remote.relay_url, &identity.token);
     let label = host_label(&config);
     if rejected_label == Some(label.as_str()) {
         return Next::Wait(Wait::LabelRejected);

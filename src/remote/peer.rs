@@ -4,8 +4,8 @@
 //! direct `SCTP` data channel, authenticated end to end by the DTLS fingerprint
 //! inside the signed SDP. This module owns that half of the protocol:
 //!
-//! - [`fetch_ice_servers_or_fallback`] asks the relay for a short-lived TURN
-//!   credential, falling back to STUN when the relay has none to give.
+//! - [`servers_for_offer`] asks the relay for a short-lived TURN credential
+//!   within a bounded wait, falling back to STUN when the relay has none in time.
 //! - [`Peer::answer_offer`] is the host side: a device's offer goes in, the
 //!   answer SDP comes out, and the accepted channel arrives through
 //!   [`Peer::next`] as [`PeerEvent::Channel`].
@@ -35,8 +35,15 @@ use webrtc::peer_connection::{
 /// Single-attempt fetch, for the fake relay in `connection_tests` only.
 #[cfg(test)]
 pub use super::peer_ice::fetch_ice_servers;
-/// Fetches TURN credentials with a STUN fallback; see [`super::peer_ice`].
-pub use super::peer_ice::fetch_ice_servers_or_fallback;
+/// TURN servers for one offer, the wait bounded; see [`super::peer_ice_offer`].
+/// Test-only: production answers through [`servers_for_offer_with_late`].
+#[cfg(test)]
+pub use super::peer_ice_offer::servers_for_offer;
+/// The offer path that also hands back its late fetch, and the task that
+/// injects that fetch into the live connection; see [`super::peer_ice_offer`].
+pub(crate) use super::peer_ice_offer::{inject_when_ready, servers_for_offer_with_late};
+/// The live half of a [`Peer`], kept for the late fetch; see [`super::peer_live`].
+pub(crate) use super::peer_live::LivePeerHandle;
 use super::signaling::IceCandidate;
 
 /// The one data channel label this transport accepts.
@@ -70,7 +77,7 @@ pub struct IceServer {
 
 impl IceServer {
     /// Converts to the `webrtc` form, which spells absent credentials as empty.
-    fn into_webrtc(self) -> RTCIceServer {
+    pub(crate) fn into_webrtc(self) -> RTCIceServer {
         RTCIceServer {
             urls: self.urls,
             username: self.username.unwrap_or_default(),
@@ -295,14 +302,14 @@ fn spawn_pump(
 /// One end of a paired session.
 pub struct Peer {
     /// The connection that owns the sockets and the DTLS transport.
-    pc: Arc<dyn PeerConnection>,
+    pub(crate) pc: Arc<dyn PeerConnection>,
     /// Events the callbacks and the channel pump push into. Behind a mutex
     /// so `next` can borrow `&self` and run beside `send_text`.
     events: tokio::sync::Mutex<mpsc::Receiver<PeerEvent>>,
     /// The accepted (host) or locally created (device) channel, once there is one.
     channel: Arc<Mutex<Option<Arc<dyn DataChannel>>>>,
     /// Latest liveness the stack reported, written by the handler.
-    link: Arc<std::sync::Mutex<LinkState>>,
+    pub(crate) link: Arc<std::sync::Mutex<LinkState>>,
 }
 
 impl Peer {

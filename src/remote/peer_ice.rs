@@ -3,13 +3,15 @@
 //! [`fetch_ice_servers`] asks the relay for a short-lived TURN credential;
 //! the transport in [`super::peer`] turns the answer into connection config.
 
-use std::sync::Mutex;
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Mutex, MutexGuard};
 use std::time::{Duration, Instant};
 
 use anyhow::{anyhow, Context as _, Result};
 use serde::Deserialize;
 
 use super::peer::IceServer;
+use super::{peer_ice_offer, peer_ice_renew};
 
 /// How long to wait for the relay's TURN credential response.
 const RELAY_TIMEOUT: Duration = Duration::from_secs(10);
@@ -38,11 +40,13 @@ pub fn fallback_ice_servers(stun_fallback: &str) -> Vec<IceServer> {
     }]
 }
 
-/// The relay's TURN credentials, kept in memory and reused while at least
-/// half of their lifetime remains. Keyed on the relay URL and the signed-in
-/// identity's token, so a URL or identity change misses; a logout clears it
-/// outright (see [`invalidate_turn_cache`]). Failed or empty fetches are
-/// never stored. Never logged, never written to disk.
+/// The relay's TURN credentials, kept in memory for offers to reuse. Keyed on
+/// the relay URL and the signed-in identity's token, so a URL or identity
+/// change misses. Expiry does not clear it: an expired set is still the last
+/// resort for an offer whose fetch cannot finish in time. Only a logout, a
+/// remote switched off or another identity clears it (see
+/// [`invalidate_turn_cache`] and [`bind_identity`]). Failed or empty fetches
+/// are never stored. Never logged, never written to disk.
 struct CachedTurn {
     /// The `relay_url` the credentials were fetched from.
     relay_url: String,
@@ -56,92 +60,171 @@ struct CachedTurn {
     ttl: Duration,
 }
 
+impl CachedTurn {
+    fn matches(&self, relay_url: &str, token: &str) -> bool {
+        self.relay_url == relay_url && self.token == token
+    }
+}
+
 /// The one cached credential set, if any. Process-wide and memory-only.
 static TURN_CACHE: Mutex<Option<CachedTurn>> = Mutex::new(None);
 
-/// The cached servers when they belong to this relay and identity and at
-/// least half of their lifetime remains.
-fn cached_turn_servers(relay_url: &str, token: &str) -> Option<Vec<IceServer>> {
-    let cache = TURN_CACHE
-        .lock()
-        .unwrap_or_else(|poisoned| poisoned.into_inner());
-    let entry = cache.as_ref()?;
-    if entry.relay_url != relay_url || entry.token != token {
-        return None;
-    }
-    if entry.fetched_at.elapsed() <= entry.ttl / 2 {
-        Some(entry.servers.clone())
-    } else {
-        None
-    }
+/// Bumped by every invalidation. A fetch started under an older value stores
+/// nothing, and a renewal started under one exits before it asks again.
+static TURN_GENERATION: AtomicU64 = AtomicU64::new(0);
+
+/// A credential set as the relay handed it out, before it is cached.
+#[derive(Debug, Clone)]
+pub(crate) struct Credential {
+    /// The servers the relay handed out.
+    pub(super) servers: Vec<IceServer>,
+    /// The lifetime the relay stated, if any.
+    pub(super) ttl: Option<Duration>,
 }
 
-/// Forget the cached credentials, if any. Called on logout; a relay URL or
-/// identity change already misses the cache and replaces it on success.
-pub(crate) fn invalidate_turn_cache() {
-    *TURN_CACHE
+fn lock_cache() -> MutexGuard<'static, Option<CachedTurn>> {
+    TURN_CACHE
         .lock()
-        .unwrap_or_else(|poisoned| poisoned.into_inner()) = None;
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
 }
 
-/// Tries [`fetch_ice_servers`] up to [`FETCH_ATTEMPTS`] times with a fixed
-/// backoff, then falls back to [`fallback_ice_servers`] instead of leaving
-/// the host with no ICE servers. A 200 that yields no usable servers counts
-/// as a failed attempt: returning it would leave the host with no ICE
-/// servers, which is exactly what the fallback prevents. A later call that
-/// succeeds returns the provider servers and refreshes the in-memory reuse
-/// cache; a failed request is never cached. With an empty
-/// setting the fallback list is empty and the peer proceeds with whatever
-/// the relay supplied (none).
-pub async fn fetch_ice_servers_or_fallback(
+/// The current invalidation generation; see [`TURN_GENERATION`].
+pub(super) fn turn_generation() -> u64 {
+    TURN_GENERATION.load(Ordering::SeqCst)
+}
+
+/// The cached servers when they belong to this relay and identity and their
+/// lifetime has not run out.
+pub(super) fn fresh_turn_servers(relay_url: &str, token: &str) -> Option<Vec<IceServer>> {
+    let cache = lock_cache();
+    let entry = cache
+        .as_ref()
+        .filter(|entry| entry.matches(relay_url, token))?;
+    (entry.fetched_at.elapsed() < entry.ttl).then(|| entry.servers.clone())
+}
+
+/// The last cached servers for this relay and identity, even past their
+/// lifetime. Used only when no fresh set can be fetched in time.
+pub(super) fn last_turn_servers(relay_url: &str, token: &str) -> Option<Vec<IceServer>> {
+    let cache = lock_cache();
+    cache
+        .as_ref()
+        .filter(|entry| entry.matches(relay_url, token))
+        .map(|entry| entry.servers.clone())
+}
+
+/// Caches a fetched credential for the next offers and schedules its
+/// renewal. Nothing is stored when the lifetime is absent or zero, or when the
+/// cache was invalidated after `generation` was read.
+pub(super) fn store_credential(
     relay_url: &str,
     token: &str,
-    stun_fallback: &str,
-) -> Vec<IceServer> {
-    if let Some(servers) = cached_turn_servers(relay_url, token) {
-        return servers;
+    generation: u64,
+    credential: &Credential,
+) {
+    let Some(ttl) = credential.ttl.filter(|ttl| !ttl.is_zero()) else {
+        return;
+    };
+    {
+        let mut cache = lock_cache();
+        if turn_generation() != generation {
+            return;
+        }
+        *cache = Some(CachedTurn {
+            relay_url: relay_url.to_string(),
+            token: token.to_string(),
+            servers: credential.servers.clone(),
+            fetched_at: Instant::now(),
+            ttl,
+        });
     }
-    // A URL or identity change, or an expired entry, discards whatever was
-    // cached before asking again; a failed fetch below then leaves nothing.
-    invalidate_turn_cache();
+    peer_ice_renew::schedule(relay_url, token, ttl, generation);
+}
+
+/// Forget the cached credentials, stop their renewal and drop any fetch in
+/// flight. Called on logout and when the remote is switched off. A fetch that
+/// is still running stores nothing: its generation is stale.
+pub(crate) fn invalidate_turn_cache() {
+    {
+        let mut cache = lock_cache();
+        *cache = None;
+        TURN_GENERATION.fetch_add(1, Ordering::SeqCst);
+    }
+    peer_ice_offer::forget_in_flight();
+    peer_ice_renew::cancel();
+}
+
+/// Drops the cache when it belongs to another relay or identity, which also
+/// stops the renewal for the old one. Called before every offer and at each
+/// relay connection attempt.
+pub(crate) fn bind_identity(relay_url: &str, token: &str) {
+    let other = lock_cache()
+        .as_ref()
+        .is_some_and(|entry| !entry.matches(relay_url, token));
+    if other {
+        invalidate_turn_cache();
+    }
+}
+
+/// Test helper: caches a credential set with an explicit fetch time, so
+/// expiry can be exercised without waiting.
+#[cfg(test)]
+pub(crate) fn seed_turn_cache(
+    relay_url: &str,
+    token: &str,
+    servers: Vec<IceServer>,
+    fetched_at: Instant,
+    ttl: Duration,
+) {
+    *lock_cache() = Some(CachedTurn {
+        relay_url: relay_url.to_string(),
+        token: token.to_string(),
+        servers,
+        fetched_at,
+        ttl,
+    });
+}
+
+/// Tries the relay up to [`FETCH_ATTEMPTS`] times with a growing backoff. A
+/// 200 that yields no usable servers counts as a failed attempt. Caches
+/// nothing; [`store_credential`] keeps a successful answer.
+pub(super) async fn fetch_with_attempts(relay_url: &str, token: &str) -> Option<Credential> {
     let mut last_error = String::new();
     for attempt in 1..=FETCH_ATTEMPTS {
         match fetch_ice_servers_with_ttl(relay_url, token).await {
             Ok((servers, _)) if servers.is_empty() => {
                 last_error = "the relay returned no ICE servers".to_string();
             }
-            Ok((servers, ttl)) => {
-                if let Some(ttl) = ttl {
-                    if !ttl.is_zero() {
-                        *TURN_CACHE
-                            .lock()
-                            .unwrap_or_else(|poisoned| poisoned.into_inner()) = Some(CachedTurn {
-                            relay_url: relay_url.to_string(),
-                            token: token.to_string(),
-                            servers: servers.clone(),
-                            fetched_at: Instant::now(),
-                            ttl,
-                        });
-                    }
-                }
-                return servers;
-            }
+            Ok((servers, ttl)) => return Some(Credential { servers, ttl }),
             Err(error) => last_error = format!("{error:#}"),
         }
         if attempt < FETCH_ATTEMPTS {
             tokio::time::sleep(RETRY_BACKOFF_STEP * attempt).await;
         }
     }
-    if stun_fallback.is_empty() {
-        tracing::warn!(
-            "remote: no ICE servers from the relay after {FETCH_ATTEMPTS} attempts ({last_error}); no STUN fallback configured"
-        );
-    } else {
-        tracing::warn!(
-            "remote: no ICE servers from the relay after {FETCH_ATTEMPTS} attempts ({last_error}); falling back to the configured STUN server"
-        );
+    tracing::warn!(
+        "remote: no ICE servers from the relay after {FETCH_ATTEMPTS} attempts ({last_error})"
+    );
+    None
+}
+
+/// The offer path without its wait: a fresh cached set, else one shared
+/// fetch, else the configured STUN server alone. Test-only; offers use
+/// [`super::peer::servers_for_offer`], which bounds the wait.
+#[cfg(test)]
+pub async fn fetch_ice_servers_or_fallback(
+    relay_url: &str,
+    token: &str,
+    stun_fallback: &str,
+) -> Vec<IceServer> {
+    bind_identity(relay_url, token);
+    if let Some(servers) = fresh_turn_servers(relay_url, token) {
+        return servers;
     }
-    fallback_ice_servers(stun_fallback)
+    match peer_ice_offer::shared_fetch(relay_url, token).await {
+        Some(credential) => credential.servers,
+        None => fallback_ice_servers(stun_fallback),
+    }
 }
 
 /// Asks the relay for ICE servers: `GET <relay_url>/turn` with the host token.
@@ -249,7 +332,7 @@ impl Urls {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use std::sync::atomic::{AtomicU32, Ordering};
     use std::sync::Arc;
 
@@ -341,7 +424,7 @@ mod tests {
     /// Serializes every test that touches the process-wide `TURN_CACHE`:
     /// parallel tests would otherwise invalidate or populate each other's
     /// entries through the shared static.
-    static CACHE_GUARD: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+    pub(crate) static CACHE_GUARD: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
 
     #[tokio::test]
     async fn fail_twice_then_ok_recovers_without_fallback() {
@@ -642,7 +725,9 @@ mod tests {
             1,
             "well within the lifetime the second peer asks nothing"
         );
-        tokio::time::sleep(Duration::from_millis(1200)).await;
+        // The renewal fires at two thirds of the 2s lifetime (1.33s), so the
+        // wait is past that point and the next peer finds the renewed set.
+        tokio::time::sleep(Duration::from_millis(1500)).await;
         let third = fetch_ice_servers_or_fallback(&relay_url, token, CUSTOM_STUN).await;
         assert_eq!(third.len(), 1, "the provider hands out one server");
         assert_eq!(
