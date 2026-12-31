@@ -15,6 +15,10 @@ use crate::sessions::ws::OutTx;
 
 use super::{send, RemoteBridge, CHUNK_BYTES};
 
+/// Longest a shelf download may wait for outbound budget or transport drain
+/// without clearing before it aborts and releases its transfer permit.
+pub const SHELF_SEND_STALL_TIMEOUT: Duration = Duration::from_secs(30);
+
 impl RemoteBridge {
     /// `prompt_schedule`, `scheduled_list`, `scheduled_cancel`: a scoped guest
     /// reaches only the sessions in its grant, listing included.
@@ -149,7 +153,13 @@ impl RemoteBridge {
                 // Terminal output never waits, so it always jumps ahead of
                 // the parts still to come: park here instead of queueing the
                 // whole file first (see `wait_for_shelf_send`).
-                wait_for_shelf_send(&out).await;
+                if !wait_for_shelf_send(&out).await {
+                    send(
+                        &out,
+                        error_frame(Some(&req), ERR_INTERNAL, "shelf download stalled"),
+                    );
+                    return;
+                }
                 if out
                     .send(file_frame(&req, &file_id, part as u32, chunk, last))
                     .is_err()
@@ -167,28 +177,36 @@ impl RemoteBridge {
 /// transport itself still holds more than an echo may wait behind: feeding a
 /// slow link would hold the terminal for the whole transfer. A drain wakes
 /// the park; the short sleep re-checks after a missed wake, so a quiet link
-/// never strands the transfer. Returns on a closed connection, leaving the
-/// caller's send to report it.
-async fn wait_for_shelf_send(out: &OutTx) {
+/// never strands the transfer. Returns `true` when ready to send (or when the
+/// connection is closed, leaving the caller's send to report it), and `false`
+/// if the wait stayed stalled past [`SHELF_SEND_STALL_TIMEOUT`].
+async fn wait_for_shelf_send(out: &OutTx) -> bool {
+    let deadline = tokio::time::Instant::now() + SHELF_SEND_STALL_TIMEOUT;
     while out.pending() >= SHELF_BUDGET || out.transport_backlog() > BACKLOG_HOLD {
         if out.is_closed() {
-            return;
+            return true;
         }
-        out.wait_for_budget(SHELF_BUDGET).await;
-        // Register before re-checking the transport gauge so no falling-gauge
-        // wake is missed between the check and the select.
-        let drained = out.drain_notified();
-        tokio::pin!(drained);
-        drained.as_mut().enable();
-        if out.pending() < SHELF_BUDGET && out.transport_backlog() > BACKLOG_HOLD {
-            // Under the queue budget but transport-bound: the budget wait
-            // above returned at once, so wait out the drain here.
-            tokio::select! {
-                () = &mut drained => {}
-                () = tokio::time::sleep(Duration::from_millis(50)) => {}
+        let step = async {
+            out.wait_for_budget(SHELF_BUDGET).await;
+            // Register before re-checking the transport gauge so no falling-gauge
+            // wake is missed between the check and the select.
+            let drained = out.drain_notified();
+            tokio::pin!(drained);
+            drained.as_mut().enable();
+            if out.pending() < SHELF_BUDGET && out.transport_backlog() > BACKLOG_HOLD {
+                // Under the queue budget but transport-bound: the budget wait
+                // above returned at once, so wait out the drain here.
+                tokio::select! {
+                    () = &mut drained => {}
+                    () = tokio::time::sleep(Duration::from_millis(50)) => {}
+                }
             }
+        };
+        if tokio::time::timeout_at(deadline, step).await.is_err() {
+            return false;
         }
     }
+    true
 }
 
 impl RemoteBridge {
@@ -207,3 +225,7 @@ impl RemoteBridge {
 #[cfg(test)]
 #[path = "bridge_shelf_path_tests.rs"]
 mod shelf_path_tests;
+
+#[cfg(test)]
+#[path = "bridge_read_tests.rs"]
+mod read_tests;

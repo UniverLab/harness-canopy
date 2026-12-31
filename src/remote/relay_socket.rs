@@ -33,6 +33,46 @@ pub const RELAY_IDLE_TIMEOUT: Duration = Duration::from_secs(45);
 /// declared dead, and a dead one is noticed inside a minute.
 pub const RELAY_PING_INTERVAL: Duration = Duration::from_secs(20);
 
+/// Longest one outbound frame send (Ping, Pong, or JSON envelope) may wait
+/// before the socket is declared dead and handed back to the supervisor to
+/// retry.
+pub const RELAY_SEND_TIMEOUT: Duration = Duration::from_secs(15);
+
+/// Marker error for a send that exceeded [`RELAY_SEND_TIMEOUT`], distinct from
+/// a cleanly closed socket.
+#[derive(Debug)]
+struct SendTimeout;
+
+impl std::fmt::Display for SendTimeout {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(
+            f,
+            "relay socket send timed out after {} s",
+            RELAY_SEND_TIMEOUT.as_secs()
+        )
+    }
+}
+
+impl std::error::Error for SendTimeout {}
+
+/// Write one WebSocket frame within [`RELAY_SEND_TIMEOUT`].
+async fn send_frame(socket: &mut WsStream, message: Message) -> Result<()> {
+    send_frame_with_timeout(socket, message, RELAY_SEND_TIMEOUT).await
+}
+
+/// Write one WebSocket frame within `limit`, returning [`SendTimeout`] if the
+/// peer stops draining its socket.
+async fn send_frame_with_timeout(
+    socket: &mut WsStream,
+    message: Message,
+    limit: Duration,
+) -> Result<()> {
+    tokio::time::timeout(limit, socket.send(message))
+        .await
+        .map_err(|_| anyhow::Error::new(SendTimeout))?
+        .context("relay socket send failed")
+}
+
 /// Serve one connected socket until it closes, fails, or neither
 /// `remote.enabled` nor `remote.mcp_autoconnect` is on (`canopy remote off`
 /// takes effect on the next tick).
@@ -126,8 +166,7 @@ pub async fn serve_socket_with_idle_timeout(
                 // `remote off` and the idle check react quickly.
                 if last_ping.elapsed() >= ping_interval {
                     last_ping = Instant::now();
-                    socket
-                        .send(Message::Ping(Vec::new().into()))
+                    send_frame(&mut socket, Message::Ping(Vec::new().into()))
                         .await
                         .context("relay ping failed")?;
                 }
@@ -169,7 +208,7 @@ async fn handle_message(
     match message {
         Message::Text(text) => answer_text(socket, text.as_str(), runtime, signal).await,
         Message::Ping(payload) => {
-            socket.send(Message::Pong(payload.clone())).await?;
+            send_frame(socket, Message::Pong(payload.clone())).await?;
             Ok(true)
         }
         Message::Close(_) => Ok(false),
@@ -311,13 +350,15 @@ async fn send_token_frames(
     Ok(true)
 }
 
-/// Write one `{to, body}` envelope; `false` when the socket is gone.
+/// Write one `{to, body}` envelope; `false` when the socket is gone, `Err`
+/// when the send times out so the supervisor records the drop and retries.
 async fn send_body(socket: &mut WsStream, to: &str, body: &Value) -> Result<bool> {
     let outbound = json!({"to": to, "body": body});
-    Ok(socket
-        .send(Message::Text(outbound.to_string().into()))
-        .await
-        .is_ok())
+    match send_frame(socket, Message::Text(outbound.to_string().into())).await {
+        Ok(()) => Ok(true),
+        Err(error) if error.is::<SendTimeout>() => Err(error),
+        Err(_) => Ok(false),
+    }
 }
 
 #[cfg(test)]
@@ -341,5 +382,48 @@ mod tests {
         // runs to its full 45 s, then the floored backoff adds at most 1.2 s.
         let worst = RELAY_IDLE_TIMEOUT + backoff_delay(0);
         assert!(worst <= Duration::from_secs(60), "{worst:?}");
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn send_frame_times_out_when_the_peer_stops_reading() {
+        use tokio_tungstenite::tungstenite::client::IntoClientRequest as _;
+
+        assert_eq!(RELAY_SEND_TIMEOUT, Duration::from_secs(15));
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+            .await
+            .expect("bind");
+        let addr = listener.local_addr().expect("addr");
+        // Accept the WebSocket upgrade, then hold the stream open without
+        // ever reading from it so the client's send buffer fills up.
+        let server = tokio::spawn(async move {
+            let (tcp, _) = listener.accept().await.expect("accept");
+            let _ws = tokio_tungstenite::accept_async(tcp).await.expect("upgrade");
+            std::future::pending::<()>().await;
+        });
+
+        let request = format!("ws://{addr}/ws/host")
+            .into_client_request()
+            .expect("request");
+        let (mut socket, _) = tokio_tungstenite::connect_async(request)
+            .await
+            .expect("connect");
+        let payload = "x".repeat(256 * 1024);
+        let started = tokio::time::Instant::now();
+        let mut timed_out = None;
+        for _ in 0..256 {
+            let err = send_frame(&mut socket, Message::Text(payload.clone().into())).await;
+            if let Err(error) = err {
+                timed_out = Some(error);
+                break;
+            }
+        }
+        let error = timed_out.expect("stalled peer must trip RELAY_SEND_TIMEOUT");
+        assert!(error.is::<SendTimeout>(), "unexpected error: {error:#}");
+        assert!(
+            started.elapsed() >= RELAY_SEND_TIMEOUT,
+            "timeout fired too early: {:?}",
+            started.elapsed()
+        );
+        server.abort();
     }
 }

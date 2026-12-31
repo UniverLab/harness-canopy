@@ -86,4 +86,7 @@ pub mod tunnel_http;
 #[cfg(test)]
 #[path = "tunnel_tests.rs"]
 mod tunnel_tests;
+#[cfg(test)]
+#[path = "tunnel_timeout_tests.rs"]
+mod tunnel_timeout_tests;
 pub mod workspace;

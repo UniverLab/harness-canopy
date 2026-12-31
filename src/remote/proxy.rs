@@ -8,11 +8,25 @@
 //! returned.
 
 use std::net::IpAddr;
+use std::time::Duration;
 
 use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
 use tokio::net::TcpStream;
 
 use super::relay::{ConnectError, WsStream};
+
+/// Longest the TCP connect to a configured HTTP proxy may take.
+pub const PROXY_CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
+
+/// Longest writing the HTTP `CONNECT` request to a proxy may take.
+pub const PROXY_WRITE_TIMEOUT: Duration = Duration::from_secs(5);
+
+/// Longest reading the proxy's `CONNECT` response head may take.
+pub const PROXY_READ_TIMEOUT: Duration = Duration::from_secs(10);
+
+/// Longest the TLS and WebSocket upgrade handshake through a `CONNECT` tunnel
+/// may take once the tunnel is open.
+pub const PROXY_UPGRADE_TIMEOUT: Duration = Duration::from_secs(15);
 
 /// Proxy URL for `dest` from `env`: `ws://` reads `HTTP_PROXY` first,
 /// `wss://` (and anything else) reads `HTTPS_PROXY` first, uppercase
@@ -252,9 +266,19 @@ pub async fn tunnel_stream(proxy: &str, host: &str, port: u16) -> Result<TcpStre
     let Some(target) = parse_proxy_url(proxy) else {
         return Err(format!("unparseable proxy URL {}", redact(proxy)));
     };
-    let mut stream = TcpStream::connect((dial_host(&target.host), target.port))
-        .await
-        .map_err(|error| format!("proxy {} unreachable: {error}", target.host))?;
+    let mut stream = tokio::time::timeout(
+        PROXY_CONNECT_TIMEOUT,
+        TcpStream::connect((dial_host(&target.host), target.port)),
+    )
+    .await
+    .map_err(|_| {
+        format!(
+            "proxy {} connect timed out after {} s",
+            target.host,
+            PROXY_CONNECT_TIMEOUT.as_secs()
+        )
+    })?
+    .map_err(|error| format!("proxy {} unreachable: {error}", target.host))?;
     let mut request = format!("CONNECT {host}:{port} HTTP/1.1\r\nHost: {host}:{port}\r\n");
     if let Some(userinfo) = &target.userinfo {
         let encoded = base64::Engine::encode(
@@ -264,11 +288,28 @@ pub async fn tunnel_stream(proxy: &str, host: &str, port: u16) -> Result<TcpStre
         request.push_str(&format!("Proxy-Authorization: Basic {encoded}\r\n"));
     }
     request.push_str("\r\n");
-    stream
-        .write_all(request.as_bytes())
+    tokio::time::timeout(PROXY_WRITE_TIMEOUT, stream.write_all(request.as_bytes()))
         .await
+        .map_err(|_| {
+            format!(
+                "proxy {} write timed out after {} s",
+                target.host,
+                PROXY_WRITE_TIMEOUT.as_secs()
+            )
+        })?
         .map_err(|error| format!("proxy {} write failed: {error}", target.host))?;
-    let status = read_connect_status(&mut stream, &target.host).await?;
+    let status = tokio::time::timeout(
+        PROXY_READ_TIMEOUT,
+        read_connect_status(&mut stream, &target.host),
+    )
+    .await
+    .map_err(|_| {
+        format!(
+            "proxy {} CONNECT reply timed out after {} s",
+            target.host,
+            PROXY_READ_TIMEOUT.as_secs()
+        )
+    })??;
     if !status.contains(" 200 ") && !status.ends_with(" 200") {
         return Err(format!(
             "proxy {} refused CONNECT to {host}:{port}: {status}",
@@ -288,7 +329,18 @@ pub async fn connect_via_proxy(
     let stream = tunnel_stream(proxy, &host, port)
         .await
         .map_err(ConnectError::Transient)?;
-    match tokio_tungstenite::client_async_tls(request, stream).await {
+    let upgraded = tokio::time::timeout(
+        PROXY_UPGRADE_TIMEOUT,
+        tokio_tungstenite::client_async_tls(request, stream),
+    )
+    .await
+    .map_err(|_| {
+        ConnectError::Transient(format!(
+            "relay upgrade through proxy timed out after {} s",
+            PROXY_UPGRADE_TIMEOUT.as_secs()
+        ))
+    })?;
+    match upgraded {
         Ok((stream, _response)) => Ok(stream),
         Err(error) => Err(classify_handshake_error(error)),
     }
@@ -353,6 +405,10 @@ async fn read_connect_status(stream: &mut TcpStream, proxy_host: &str) -> Result
         .unwrap_or_default()
         .to_string())
 }
+
+#[cfg(test)]
+#[path = "proxy_timeout_tests.rs"]
+mod timeout_tests;
 
 #[cfg(test)]
 mod tests {

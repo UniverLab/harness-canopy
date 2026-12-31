@@ -826,7 +826,15 @@ exact host, a domain suffix with or without a leading dot, an IP literal or
 CIDR range, or `*` for everything. It authenticates with the proxy URL's
 userinfo when present; without any of them the dial is direct. A proxy URL
 it cannot parse is a retryable relay error in `remote status`, never a
-silent direct dial.
+silent direct dial. Every wait on a silent relay, proxy, or handshake is
+bounded and abandoned instead of hanging: the overall dial gives up after
+20 seconds; through a proxy, TCP connect gives up after 10 seconds, the
+`CONNECT` write after 5 seconds, reading the `CONNECT` status after 10
+seconds, and the TLS/WebSocket upgrade after 15 seconds; sending an
+outbound relay frame gives up after 15 seconds. Each timeout is treated
+as a transient failure and retried with the same exponential backoff (1
+second doubling to 60 seconds with jitter). A healthy idle session socket
+stays open as long as pings are answered.
 
 Remote control is owner-only: the relay admits only hosts signed in with
 the same GitHub account. `login` prints the device URL and the code to
@@ -834,7 +842,8 @@ enter (`Open https://github.com/login/device and enter <user_code>`, plus
 the full verification URL when GitHub returns one), then polls GitHub at
 the interval it asks for — `slow_down` adds five seconds, an expired or
 denied code stops with a one-line message — and ends with `Signed in to
-GitHub as <login>.` It stores `{token, login, id}` in
+GitHub as <login>.` Each HTTP request to GitHub (device code, token poll,
+and user lookup) times out after 15 seconds if the server stays silent. It stores `{token, login, id}` in
 `~/.canopy/remote/github.json` (mode 0600, directory 0700); the token never
 appears in logs, errors, or status output. `logout` deletes that file and
 succeeds when it is already gone, printing `live connections close within
@@ -854,7 +863,12 @@ off), `bad_signature` or `forbidden` (paired, but its login holds no
 grant), then answers with a signature of its own. Both
 signatures cover the SDP, so the DTLS fingerprints are pinned end to end
 and neither the relay nor a TURN server can read or impersonate the
-session. Nothing but those signaling bodies reaches the relay.
+session. Nothing but those signaling bodies reaches the relay. If a peer
+stays silent during WebRTC negotiation or a channel/ICE operation, that
+wait fails after 10 seconds rather than stalling the host. Local tunnel
+connects fail after 5 seconds and stalled tunnel writes or reads after
+30 seconds; a stalled shelf download fails after 30 seconds with an
+internal error and releases its transfer slot.
 
 After the answer, each side trickles ICE candidates through the relay in
 the object form, and the host sends the minimal object because its local
