@@ -190,10 +190,13 @@ in this dialog.
   and reopening the TUI reattaches to them live, with screen and scrollback
   intact; a session that ended while the TUI was closed is not reopened.
   Only closing a session explicitly ends it. Restarting the daemon itself
-  (`canopy daemon restart`) does end its sessions — they are its children —
-  but the new daemon respawns every session the database still lists as
-  active as soon as it starts, under the same id and name, resuming the
-  harness conversation where the platform supports it. That includes a
+  (`canopy daemon restart`) does end its sessions — they are its children;
+  on Unix, the stopping daemon sends `SIGHUP` to each running session's
+  process group (agent or terminal) and waits up to 3 seconds before
+  killing any survivor, keeping their rows resumable — and the new daemon
+  respawns every session the database still lists as active as soon as it
+  starts, under the same id and name, resuming the harness conversation
+  where the platform supports it. That includes a
   systemd stop or machine restart: every session comes back after the
   restart in its own harness conversation, and `canopy setup` upgrades an
   old unit file so the stop does not end them in the first place. A terminal comes back
