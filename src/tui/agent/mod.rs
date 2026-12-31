@@ -31,6 +31,7 @@ pub mod naming;
 pub mod pty;
 pub mod sanitize;
 pub mod screen;
+pub mod selection_clean;
 
 mod hub_spawn;
 

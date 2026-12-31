@@ -545,7 +545,8 @@ pub struct ScreenSnapshot {
 impl ScreenSnapshot {
     /// Extract the text covered by a linear selection from `start` to `end`
     /// (inclusive, `(row, col)` cells in reading order). Rows between the
-    /// endpoints are taken whole; trailing whitespace is trimmed per line.
+    /// endpoints are taken whole; the rows are cleaned into plain text
+    /// without quote bars, side frames, or width-cut breaks.
     pub fn selection_text(&self, start: (u16, u16), end: (u16, u16)) -> String {
         let (start, end) = if end < start {
             (end, start)
@@ -563,20 +564,22 @@ impl ScreenSnapshot {
             } else {
                 cells.len()
             };
-            let mut line = String::new();
+            let mut text = String::new();
             for cell in cells.iter().take(to).skip(from) {
                 match cell {
                     // The leading half of a wide char already contributed the
                     // full grapheme; its continuation cell adds nothing.
                     Some(c) if c.wide_continuation => {}
-                    Some(c) if c.ch.is_empty() => line.push(' '),
-                    Some(c) => line.push_str(&c.ch),
-                    None => line.push(' '),
+                    Some(c) if c.ch.is_empty() => text.push(' '),
+                    Some(c) => text.push_str(&c.ch),
+                    None => text.push(' '),
                 }
             }
-            lines.push(line.trim_end().to_string());
+            let filled = to == cells.len()
+                && matches!(cells.last(), Some(Some(c)) if c.wide_continuation || !c.ch.trim().is_empty());
+            lines.push(super::selection_clean::RawLine { text, filled });
         }
-        lines.join("\n")
+        super::selection_clean::clean(lines)
     }
 }
 
