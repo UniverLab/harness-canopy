@@ -29,7 +29,7 @@ use webrtc::data_channel::{DataChannel, DataChannelEvent, RTCDataChannelInit};
 use webrtc::peer_connection::{
     PeerConnection, PeerConnectionBuilder, PeerConnectionEventHandler, RTCConfigurationBuilder,
     RTCIceCandidateInit, RTCIceGatheringState, RTCIceServer, RTCPeerConnectionIceEvent,
-    RTCPeerConnectionState, RTCSessionDescription,
+    RTCPeerConnectionState, RTCSessionDescription, SettingEngineBuilder,
 };
 
 /// Single-attempt fetch, for the fake relay in `connection_tests` only.
@@ -570,6 +570,11 @@ impl Wiring {
                 PeerConnectionBuilder::new()
                     .with_configuration(configuration)
                     .with_handler(handler)
+                    .with_setting_engine(
+                        SettingEngineBuilder::new()
+                            .with_ice_connection_attempts(None, Some(super::peer_ice::ICE_PROBES))
+                            .build(),
+                    )
                     .with_udp_addrs(vec!["0.0.0.0:0", "127.0.0.1:0"])
                     .build(),
             )

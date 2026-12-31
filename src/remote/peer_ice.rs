@@ -13,6 +13,11 @@ use serde::Deserialize;
 use super::peer::IceServer;
 use super::{peer_ice_offer, peer_ice_renew};
 
+/// Probes per candidate pair, 200 ms apart: 30 s. The library's 7 give up in
+/// 1.4 s, before a phone on Wi-Fi has the answer; behind a NAT the host's own
+/// probes are what let that phone in.
+pub const ICE_PROBES: u16 = 150;
+
 /// How long to wait for the relay's TURN credential response.
 const RELAY_TIMEOUT: Duration = Duration::from_secs(10);
 

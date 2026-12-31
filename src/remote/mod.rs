@@ -57,6 +57,9 @@ mod peer_ice_offer;
 mod peer_ice_offer_tests;
 mod peer_ice_renew;
 mod peer_live;
+#[cfg(test)]
+#[path = "peer_late_device_tests.rs"]
+mod peer_late_device_tests;
 pub mod proxy;
 pub mod push_keys;
 pub mod push_notify;
