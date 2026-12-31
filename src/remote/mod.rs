@@ -52,6 +52,9 @@ pub mod pairing;
 pub mod panel;
 pub mod peer;
 pub mod peer_ice;
+#[cfg(test)]
+#[path = "peer_late_device_tests.rs"]
+mod peer_late_device_tests;
 pub mod proxy;
 pub mod push_keys;
 pub mod push_notify;
