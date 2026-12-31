@@ -55,11 +55,32 @@ pub fn normalize_login(login: &str) -> String {
     login.trim().to_lowercase()
 }
 
-/// Resolve a party's grant: the owner is always [`Grant::All`] (writing)
-/// with no trust row needed, a trusted login resolves to its stored grant
-/// with each permission, anything else (unknown, blank, or unreadable store)
-/// resolves to nothing — fail closed.
+/// The longest a writable grant's expiry may lie ahead of the moment it is
+/// set: seven days. The owner pairs a time limit with every write grant, so
+/// a forgotten grant stops opening the door on its own.
+pub const MAX_WRITE_EXPIRY_SECS: i64 = 7 * 86400;
+
+/// Whether a grant expiry has passed: `Some` at or before `now` is spent.
+/// `None` (no limit) never expires.
+pub fn is_expired(expires_at: Option<i64>, now: i64) -> bool {
+    expires_at.is_some_and(|at| at <= now)
+}
+
+/// Resolve a party's grant at the current time. Test shorthand: production
+/// paths carry their own clock through [`resolve_grant_at`].
+#[cfg(test)]
 pub fn resolve_grant(db: &Database, owner_login: &str, guest_login: &str) -> Option<Grant> {
+    resolve_grant_at(db, owner_login, guest_login, chrono::Utc::now().timestamp())
+}
+
+/// [`resolve_grant`] at an explicit `now`, so the offer path and the reaper
+/// share one expiry check against their own clock.
+pub fn resolve_grant_at(
+    db: &Database,
+    owner_login: &str,
+    guest_login: &str,
+    now: i64,
+) -> Option<Grant> {
     let guest = normalize_login(guest_login);
     if guest.is_empty() {
         return None;
@@ -68,6 +89,9 @@ pub fn resolve_grant(db: &Database, owner_login: &str, guest_login: &str) -> Opt
         return Some(Grant::All { write: true });
     }
     let profile = db.get_trust(&guest).ok()??;
+    if is_expired(profile.expires_at, now) {
+        return None;
+    }
     if profile.all_sessions {
         return Some(Grant::All {
             write: profile.write_all,
@@ -85,10 +109,17 @@ pub fn is_owner_login(owner_login: &str, login: &str) -> bool {
     !login.is_empty() && login == normalize_login(owner_login)
 }
 
-/// Resolve a party's upload permission: the owner may always upload, a
-/// trusted login gets exactly its stored `upload` flag (default deny), and
-/// anything else (unknown, blank, unreadable store) is refused.
+/// Resolve a party's upload permission at the current time. Test
+/// shorthand: production paths carry their own clock through
+/// [`resolve_upload_at`].
+#[cfg(test)]
 pub fn resolve_upload(db: &Database, owner_login: &str, guest_login: &str) -> bool {
+    resolve_upload_at(db, owner_login, guest_login, chrono::Utc::now().timestamp())
+}
+
+/// [`resolve_upload`] at an explicit `now`: an expired grant uploads
+/// nothing, the same fail-closed rule as the grant itself.
+pub fn resolve_upload_at(db: &Database, owner_login: &str, guest_login: &str, now: i64) -> bool {
     let guest = normalize_login(guest_login);
     if guest.is_empty() {
         return false;
@@ -99,7 +130,7 @@ pub fn resolve_upload(db: &Database, owner_login: &str, guest_login: &str) -> bo
     db.get_trust(&guest)
         .ok()
         .flatten()
-        .is_some_and(|profile| profile.upload)
+        .is_some_and(|profile| !is_expired(profile.expires_at, now) && profile.upload)
 }
 
 /// Build the room's `guest_allow` body for these uids and live invites:

@@ -68,6 +68,12 @@ fn seed_trust(db: &Database) {
         Some(&bob_writes),
     )
     .expect("bob");
+    // Both grants carry a time limit six days out, so the seeded state
+    // already obeys the write rule the bridge enforces.
+    let limit = chrono::Utc::now().timestamp() + 6 * 86400;
+    db.set_expires_at("alice", Some(limit))
+        .expect("alice expiry");
+    db.set_expires_at("bob", Some(limit)).expect("bob expiry");
 }
 
 fn owner_bridge(fixture: &Fixture, peers: &DevicePeers) -> RemoteBridge {

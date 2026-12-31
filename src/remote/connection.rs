@@ -466,6 +466,7 @@ async fn serve(session: &mut PeerSession, config: WatchdogConfig) {
     );
     bridge.set_owner(session.owner);
     bridge.set_peers(session.peers.clone());
+    bridge.set_connections(session.connections.clone());
     bridge.set_push_context(&session.device_id, &session.data_dir);
     let mut events = session.state.hub.subscribe_events();
     // Like the local socket, the first frame the device sees is `hello`; any

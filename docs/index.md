@@ -58,6 +58,7 @@ no external services, no cloud account.
 - [Network and Privacy](network-and-privacy.md) — every outbound connection, and how to turn each off.
 - [MCP Tools](mcp-tools.md) — all 37 tools by category.
 - [CLI Reference](cli-reference.md) — every `canopy` command.
+- [Remote guests](remote.md) — share sessions, set time limits, stop sharing.
 
 ## Part of UniverLab
 

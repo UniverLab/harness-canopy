@@ -343,7 +343,9 @@ pub(crate) async fn handle_client_text(
         ClientFrame::Catalog { req } => handle_catalog(state, out_tx, req),
         ClientFrame::Guests { req }
         | ClientFrame::GuestPermission { req, .. }
-        | ClientFrame::GuestSessions { req, .. } => {
+        | ClientFrame::GuestSessions { req, .. }
+        | ClientFrame::GuestExpiry { req, .. }
+        | ClientFrame::GuestRemove { req, .. } => {
             let _ = out_tx.send(error_frame(
                 Some(&req),
                 ERR_BAD_REQUEST,

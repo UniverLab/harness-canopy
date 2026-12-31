@@ -361,6 +361,39 @@ pub fn trust_remove(db: &Database, login: &str) -> Result<bool> {
     Ok(removed)
 }
 
+/// Set one trusted login's grant expiry (Unix seconds), or clear it with
+/// `None`. Errors when the login is untrusted. The login's live guest
+/// peers are queued for the reaper's next pass, which closes them when the
+/// new expiry already passed. The caller validates the write rule; this
+/// only stores.
+pub fn trust_set_expiry(
+    db: &Database,
+    login: &str,
+    expires_at: Option<i64>,
+) -> Result<TrustedView> {
+    let login = trust::normalize_login(login);
+    anyhow::ensure!(db.get_trust(&login)?.is_some(), "{login} is not trusted");
+    db.set_expires_at(&login, expires_at)?;
+    super::relay::queue_trust_recheck(db, &login);
+    stored_view(db, &login)
+}
+
+/// Forget a login's grant and revoke its live invites at once, so the guest
+/// cannot reconnect on an invite after the owner stops sharing. Returns
+/// whether anything was removed: a trust row or at least one live invite.
+/// The caller closes the live peers; this only queues the revocation.
+pub fn trust_remove_grant_or_invite(db: &Database, login: &str, now: i64) -> Result<bool> {
+    let login = trust::normalize_login(login);
+    anyhow::ensure!(!login.is_empty(), "login must not be empty");
+    let removed_trust = db.remove_trust(&login)?;
+    let revoked = db.revoke_invites_for_login(&login, now)?;
+    let removed = removed_trust || revoked > 0;
+    if removed {
+        super::relay::queue_trust_revocation(db, &login);
+    }
+    Ok(removed)
+}
+
 #[cfg(test)]
 #[path = "panel_tests.rs"]
 mod tests;

@@ -35,17 +35,24 @@ impl RelayRuntime {
         drop(seen);
         // The hub is the enforcement point: a login without a grant never
         // gets a peer, so untrusted guests cannot even occupy a slot.
-        let Some(grant) =
-            trust::resolve_grant(&self.db, &self.github_login, &offer.device.github_login)
-        else {
+        let Some(grant) = trust::resolve_grant_at(
+            &self.db,
+            &self.github_login,
+            &offer.device.github_login,
+            now,
+        ) else {
             let _ = signal.send((
                 from.to_string(),
                 signaling::connect_fail(Refusal::Forbidden),
             ));
             return;
         };
-        let can_upload =
-            trust::resolve_upload(&self.db, &self.github_login, &offer.device.github_login);
+        let can_upload = trust::resolve_upload_at(
+            &self.db,
+            &self.github_login,
+            &offer.device.github_login,
+            now,
+        );
         let owner = trust::is_owner_login(&self.github_login, &offer.device.github_login);
         let Some(sessions) = self.sessions.clone() else {
             let _ = signal.send((from.to_string(), signaling::connect_fail(Refusal::Busy)));

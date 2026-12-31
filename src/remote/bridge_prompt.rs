@@ -4,6 +4,8 @@
 use std::sync::Arc;
 
 use super::{send, RemoteBridge};
+use crate::domain::prompt_draft::PromptDraft;
+use crate::sessions::catalog::{handle_compose, handle_prompt_draft};
 use crate::sessions::protocol::{
     error_frame, ok_frame, spawned_frame, ERR_BAD_REQUEST, ERR_DELIVERY_FAILED, ERR_FORBIDDEN,
     ERR_INTERNAL, ERR_NOT_FOUND, ERR_SPAWN_FAILED,
@@ -36,6 +38,32 @@ impl RemoteBridge {
             return;
         }
         deliver_prompt(session, req, text, out.clone());
+    }
+
+    /// Answer one `prompt_draft` frame: the grant check runs first, so a
+    /// session outside the grant still answers `not_found`, then the write
+    /// check refuses a view-only grant with `forbidden`.
+    pub(super) fn handle_prompt_draft_frame(
+        &self,
+        out: &OutTx,
+        req: String,
+        id: &str,
+        draft: PromptDraft,
+    ) {
+        if !self.scope.granted(&self.state.hub, Some(&req), id, out) {
+            return;
+        }
+        if !self.scope.writable(&self.state.hub, Some(&req), id, out) {
+            return;
+        }
+        handle_prompt_draft(&self.state, out, req, id, draft);
+    }
+
+    /// Answer one `compose` frame for an owner peer.
+    pub(super) fn handle_compose_frame(&self, out: &OutTx, req: String, draft: PromptDraft) {
+        if self.owner_allowed(out, &req, "compose") {
+            handle_compose(&self.state, out, req, draft);
+        }
     }
 }
 

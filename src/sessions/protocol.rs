@@ -34,6 +34,8 @@ mod protocol_put;
 mod protocol_release;
 #[path = "protocol_schedule.rs"]
 mod protocol_schedule;
+#[path = "protocol_spawn.rs"]
+mod protocol_spawn;
 #[path = "protocol_transcribe.rs"]
 mod protocol_transcribe;
 #[path = "protocol_tunnel.rs"]
@@ -61,8 +63,8 @@ pub use protocol_frames::{
 };
 pub use protocol_graph::GraphControlAction;
 pub use protocol_guests::{
-    guest_permission_ok_frame, guest_sessions_ok_frame, guests_list_frame, GuestEntry,
-    GuestGrantEntry,
+    guest_expiry_ok_frame, guest_permission_ok_frame, guest_remove_ok_frame,
+    guest_sessions_ok_frame, guests_list_frame, GuestEntry, GuestGrantEntry,
 };
 pub use protocol_notify::{notification_frame, notifications_frame, notifications_state_frame};
 #[cfg(test)]
@@ -70,6 +72,7 @@ pub use protocol_put::{
     shelf_put_abort_frame, shelf_put_begin_frame, shelf_put_end_frame, shelf_put_part_frame,
 };
 pub use protocol_put::{shelf_put_ack_frame, shelf_put_ready_frame};
+pub use protocol_spawn::SpawnExt;
 pub use protocol_transcribe::transcribed_frame;
 #[cfg(test)]
 pub use protocol_transcribe::{transcribe_cancel_frame, transcribe_frame};
@@ -80,6 +83,7 @@ pub const PROTO_VERSION: u32 = 2;
 
 /// Error codes for `error` frames.
 pub const ERR_BAD_REQUEST: &str = "bad_request";
+pub const ERR_INVALID_EXPIRY: &str = "invalid_expiry";
 pub const ERR_NOT_FOUND: &str = "not_found";
 pub const ERR_FORBIDDEN: &str = "forbidden";
 pub const ERR_SPAWN_FAILED: &str = "spawn_failed";
@@ -334,20 +338,39 @@ pub enum ClientFrame {
     Guests {
         req: String,
     },
-    /// `guest_permission{req,login,session,write}`: set one named session's
-    /// write permission, or the all-sessions grant's when `session` is empty.
+    /// `guest_permission{req,login,session,write,expires_at?}`: set one named
+    /// session's write permission, or the all-sessions grant's when
+    /// `session` is empty. `expires_at` absent keeps the stored time limit,
+    /// empty or null clears it, and an RFC 3339 timestamp sets it.
     GuestPermission {
         req: String,
         login: String,
         session: String,
         write: bool,
+        expires_at: Option<Option<String>>,
     },
-    /// `guest_sessions{req,login,all,sessions}`: replace a guest's grant.
+    /// `guest_sessions{req,login,all,sessions,expires_at?}`: replace a
+    /// guest's grant. `expires_at` behaves as in `guest_permission`.
     GuestSessions {
         req: String,
         login: String,
         all: bool,
         sessions: Vec<GuestGrantEntry>,
+        expires_at: Option<Option<String>>,
+    },
+    /// `guest_expiry{req,login,expires_at?}`: set a guest's time limit
+    /// without touching its grant. Absent keeps it; empty or null clears
+    /// it; an RFC 3339 timestamp sets it.
+    GuestExpiry {
+        req: String,
+        login: String,
+        expires_at: Option<Option<String>>,
+    },
+    /// `guest_remove{req,login}`: forget a guest's grant (or its pending
+    /// invitation) and close its live connections at once.
+    GuestRemove {
+        req: String,
+        login: String,
     },
     /// `graph_control{req,id,action}`: pause or continue one graph
     /// (`action` is `"pause"` or `"continue"`). Owner-only on the remote
@@ -480,29 +503,6 @@ pub enum ClientFrame {
     },
 }
 
-/// Explicit agent launch fields from the New dialog (boxed so the `Spawn`
-/// variant stays small). `None` falls back to the registry hub-side.
-#[derive(Debug, Default)]
-pub struct SpawnExt {
-    pub interactive_args: Option<String>,
-    pub fallback_args: Option<String>,
-    pub model_flag: Option<String>,
-    pub id: Option<String>,
-    pub accent: Option<String>,
-    /// The harness's own conversation identifier for this launch, when the
-    /// launcher knows it (a resume of a recorded conversation). The hub
-    /// records it on the session row so the next resume of the same
-    /// conversation resolves back to this session.
-    pub harness_conversation_id: Option<String>,
-    /// Skip the harness's approval prompts: the hub appends the registry's
-    /// `yolo_flag` to the interactive args. Only for `kind:"agent"`, and only
-    /// for a harness that defines one.
-    pub yolo: bool,
-    /// A resume relaunching an existing row: reactivate it without rewriting
-    /// its recorded launch args. Absent or `null` reads as `false`.
-    pub preserve_args: bool,
-}
-
 /// A rejected client frame: the request id to echo (when the frame carried
 /// a usable one) and the `bad_request` message naming frame and field.
 #[derive(Debug)]
@@ -527,7 +527,9 @@ pub fn parse_client_frame(text: &str) -> Result<ClientFrame, FrameError> {
         None => return Err(bad_request(None, "missing field 't'".to_string())),
     };
     match frame.as_str() {
-        "list" | "attach" | "detach" | "input" => parse_session_frame(&value, &frame),
+        "list" | "attach" | "detach" | "input" => {
+            protocol_spawn::parse_session_frame(&value, &frame)
+        }
         "prompt" => protocol_prompt::parse_prompt_frame(&value, &frame),
         "quick_prompt" | "quick_prompts" => {
             protocol_prompt::parse_quick_prompt_frame(&value, &frame)
@@ -542,7 +544,7 @@ pub fn parse_client_frame(text: &str) -> Result<ClientFrame, FrameError> {
             Ok(ClientFrame::Resize { id, cols, rows })
         }
         "resize_release" => protocol_release::parse(&value, &frame),
-        "spawn" => parse_spawn_frame(&value, &frame),
+        "spawn" => protocol_spawn::parse_spawn_frame(&value, &frame),
         "kill" => {
             let req = req_field(&value, &frame)?;
             let id = id_field(&value, &frame)?;
@@ -586,7 +588,9 @@ pub fn parse_client_frame(text: &str) -> Result<ClientFrame, FrameError> {
             Ok(ClientFrame::GraphUnwatch { id })
         }
         "graph_control" => protocol_graph::parse(&value, &frame),
-        "guests" | "guest_permission" | "guest_sessions" => protocol_guests::parse(&value, &frame),
+        "guests" | "guest_permission" | "guest_sessions" | "guest_expiry" | "guest_remove" => {
+            protocol_guests::parse(&value, &frame)
+        }
         "resumable_list" | "session_resume" => super::protocol_resume::parse(&value, &frame),
         "dir_list" => super::protocol_dir::parse(&value, &frame),
         "host.metrics" | "host.metrics.watch" | "host.metrics.unwatch" => {
@@ -603,65 +607,6 @@ pub fn parse_client_frame(text: &str) -> Result<ClientFrame, FrameError> {
         }
         _ => Err(bad_request(None, format!("unknown frame '{frame}'"))),
     }
-}
-
-/// Parse the session-level client frames: `list`, `attach`, `detach`, `input`.
-fn parse_session_frame(value: &Value, frame: &str) -> Result<ClientFrame, FrameError> {
-    match frame {
-        "list" => Ok(ClientFrame::List {
-            req: req_field(value, frame)?,
-        }),
-        "attach" => Ok(ClientFrame::Attach {
-            id: id_field(value, frame)?,
-            accept: accept_field(value),
-        }),
-        "detach" => Ok(ClientFrame::Detach {
-            id: id_field(value, frame)?,
-        }),
-        _ => {
-            let id = id_field(value, frame)?;
-            let data = data_field(value, frame)?;
-            Ok(ClientFrame::Input { id, data })
-        }
-    }
-}
-
-/// Parse a `spawn` frame with its agent launch extras.
-fn parse_spawn_frame(value: &Value, frame: &str) -> Result<ClientFrame, FrameError> {
-    let req = req_field(value, frame)?;
-    let kind = str_field(value, frame, "kind")?;
-    let cli = opt_str_field(value, frame, "cli")?.unwrap_or_default();
-    let model = opt_str_field(value, frame, "model")?;
-    let workdir = str_field(value, frame, "workdir")?;
-    let name = opt_str_field(value, frame, "name")?;
-    let prompt = opt_str_field(value, frame, "prompt")?;
-    let interactive_args = opt_str_field(value, frame, "interactive_args")?;
-    let fallback_args = opt_str_field(value, frame, "fallback_args")?;
-    let model_flag = opt_str_field(value, frame, "model_flag")?;
-    let id = opt_str_field(value, frame, "id")?;
-    let accent = opt_str_field(value, frame, "accent")?;
-    let harness_conversation_id = opt_str_field(value, frame, "harness_conversation_id")?;
-    let yolo = opt_bool_field(value, frame, "yolo")?;
-    let preserve_args = opt_bool_field(value, frame, "preserve_args")?;
-    Ok(ClientFrame::Spawn {
-        req,
-        kind,
-        cli,
-        model,
-        workdir,
-        name,
-        prompt,
-        ext: Box::new(SpawnExt {
-            interactive_args,
-            fallback_args,
-            model_flag,
-            id,
-            accent,
-            harness_conversation_id,
-            yolo,
-            preserve_args,
-        }),
-    })
 }
 
 pub(super) fn req_field(value: &Value, frame: &str) -> Result<String, FrameError> {

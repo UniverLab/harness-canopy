@@ -16,7 +16,8 @@ pub(super) const REMOTE_TRUST_SCHEMA: &str = "CREATE TABLE IF NOT EXISTS remote_
                 login TEXT PRIMARY KEY,
                 all_sessions INTEGER NOT NULL DEFAULT 0,
                 upload INTEGER NOT NULL DEFAULT 0,
-                guest_pubkey TEXT
+                guest_pubkey TEXT,
+                expires_at INTEGER
             );
             CREATE TABLE IF NOT EXISTS remote_trust_grants (
                 login TEXT NOT NULL REFERENCES remote_trust_users(login) ON DELETE CASCADE,
@@ -55,6 +56,11 @@ pub struct TrustedProfile {
     /// offer from this login is refused unless it redeems a live invite
     /// with a valid binding proof.
     pub guest_pubkey: Option<String>,
+    /// Unix seconds when this grant stops opening the guest door, or `None`
+    /// for no limit. A grant with write permission in any session always
+    /// carries one (no more than seven days out); a view-only grant may
+    /// not. The wire format is RFC 3339 (see `GuestEntry`).
+    pub expires_at: Option<i64>,
 }
 
 /// Canonical login form: trimmed and lowercased (GitHub logins are
@@ -104,6 +110,16 @@ fn grant_rows(conn: &rusqlite::Connection, login: &str) -> Result<Vec<(String, b
     Ok(rows)
 }
 
+/// One `remote_trust_users` row as the readers carry it: the stored flags,
+/// the guest key and the grant expiry.
+struct TrustRow {
+    all: i64,
+    upload: i64,
+    write: i64,
+    guest_pubkey: Option<String>,
+    expires_at: Option<i64>,
+}
+
 /// Build a profile from its user-row flags `(all_sessions, upload, write)`
 /// and its grant rows. The named sessions are listed without their write
 /// flag in `sessions`, which keeps the names ascending as stored.
@@ -112,6 +128,7 @@ fn profile_from(
     (all, upload, write): (i64, i64, i64),
     session_permissions: Vec<(String, bool)>,
     guest_pubkey: Option<String>,
+    expires_at: Option<i64>,
 ) -> TrustedProfile {
     TrustedProfile {
         login,
@@ -124,6 +141,7 @@ fn profile_from(
         write_all: write != 0,
         session_permissions,
         guest_pubkey,
+        expires_at,
     }
 }
 
@@ -156,54 +174,79 @@ impl Database {
     pub fn get_trust(&self, login: &str) -> Result<Option<TrustedProfile>> {
         let conn = self.conn.lock_read().map_err(|e| anyhow::anyhow!("{e}"))?;
         let login = normalize(login);
-        let flags: Option<(i64, i64, i64, Option<String>)> = conn
+        let flags: Option<TrustRow> = conn
             .query_row(
-                "SELECT all_sessions, upload, write, guest_pubkey FROM remote_trust_users WHERE login = ?1",
+                "SELECT all_sessions, upload, write, guest_pubkey, expires_at FROM remote_trust_users WHERE login = ?1",
                 [&login],
-                |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?)),
+                |row| {
+                    Ok(TrustRow {
+                        all: row.get(0)?,
+                        upload: row.get(1)?,
+                        write: row.get(2)?,
+                        guest_pubkey: row.get(3)?,
+                        expires_at: row.get(4)?,
+                    })
+                },
             )
             .optional()?;
-        let Some((all, upload, write, guest_pubkey)) = flags else {
+        let Some(flags) = flags else {
             return Ok(None);
         };
         let session_permissions = grant_rows(&conn, &login)?;
         Ok(Some(profile_from(
             login,
-            (all, upload, write),
+            (flags.all, flags.upload, flags.write),
             session_permissions,
-            guest_pubkey,
+            flags.guest_pubkey,
+            flags.expires_at,
         )))
     }
 
     /// Every trusted profile, ascending by login.
     pub fn list_trust(&self) -> Result<Vec<TrustedProfile>> {
-        let logins: Vec<(String, i64, i64, i64, Option<String>)> = {
+        let logins: Vec<(String, TrustRow)> = {
             let conn = self.conn.lock_read().map_err(|e| anyhow::anyhow!("{e}"))?;
             let mut stmt = conn.prepare(
-                "SELECT login, all_sessions, upload, write, guest_pubkey FROM remote_trust_users ORDER BY login ASC",
+                "SELECT login, all_sessions, upload, write, guest_pubkey, expires_at FROM remote_trust_users ORDER BY login ASC",
             )?;
             let rows = stmt.query_map([], |row| {
                 Ok((
                     row.get(0)?,
-                    row.get(1)?,
-                    row.get(2)?,
-                    row.get(3)?,
-                    row.get(4)?,
+                    TrustRow {
+                        all: row.get(1)?,
+                        upload: row.get(2)?,
+                        write: row.get(3)?,
+                        guest_pubkey: row.get(4)?,
+                        expires_at: row.get(5)?,
+                    },
                 ))
             })?;
             rows.collect::<rusqlite::Result<Vec<_>>>()?
         };
         let mut profiles = Vec::with_capacity(logins.len());
-        for (login, all, upload, write, guest_pubkey) in logins {
+        for (login, flags) in logins {
             let session_permissions = self.grant_permissions(&login)?;
             profiles.push(profile_from(
                 login,
-                (all, upload, write),
+                (flags.all, flags.upload, flags.write),
                 session_permissions,
-                guest_pubkey,
+                flags.guest_pubkey,
+                flags.expires_at,
             ));
         }
         Ok(profiles)
+    }
+
+    /// Set one login's grant expiry (Unix seconds), or clear it with `None`.
+    /// A missing row updates nothing. The caller validates the write rule
+    /// (a writable grant keeps a near expiry); this only stores.
+    pub fn set_expires_at(&self, login: &str, expires_at: Option<i64>) -> Result<()> {
+        let conn = self.conn.lock().map_err(|e| anyhow::anyhow!("{e}"))?;
+        conn.execute(
+            "UPDATE remote_trust_users SET expires_at = ?1 WHERE login = ?2",
+            params![expires_at, normalize(login)],
+        )?;
+        Ok(())
     }
 
     /// Record a guest's public key (base64 SPKI DER) for one login. Called
@@ -485,6 +528,22 @@ impl Database {
         // until its owner narrows it.
         for table in ["remote_trust_users", "remote_trust_grants"] {
             add_write_column(conn, table)?;
+        }
+        // The grant expiry postdates the trust table: existing rows carry
+        // NULL (no limit), so no guest changes until its owner sets one.
+        let has_expiry: bool = conn
+            .query_row(
+                "SELECT COUNT(*) FROM pragma_table_info('remote_trust_users') WHERE name = 'expires_at'",
+                [],
+                |row| Ok(row.get::<_, i32>(0)? > 0),
+            )
+            .unwrap_or(false);
+        if !has_expiry {
+            conn.execute(
+                "ALTER TABLE remote_trust_users ADD COLUMN expires_at INTEGER",
+                [],
+            )
+            .map_err(|e| anyhow::anyhow!("Migration failed: {e}"))?;
         }
         Ok(())
     }

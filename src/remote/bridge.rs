@@ -44,7 +44,7 @@ use crate::remote::metrics::{
     MetricsWatch,
 };
 use crate::remote::trust::{Grant, GrantScope};
-use crate::sessions::catalog::{handle_catalog_for, handle_compose, handle_prompt_draft};
+use crate::sessions::catalog::handle_catalog_for;
 use crate::sessions::dir_list::handle_dir_list;
 use crate::sessions::graphs::{
     handle_graph_control, handle_graph_unwatch, handle_graph_watch, handle_graphs,
@@ -115,6 +115,9 @@ pub struct RemoteBridge {
     pub(crate) transcription: Option<transcribe::Transcription>,
     /// The host's live device peers, for `guests` (`None` until served).
     peers: Option<crate::remote::connection::DevicePeers>,
+    /// The host's live connection registry, so `guest_remove` closes the
+    /// peer's connection as well as its bridge (`None` until served).
+    pub(super) connections: Option<crate::remote::relay::ConnectionRegistry>,
 }
 
 /// The hub request a remote `spawn` frame describes. The kind is parsed
@@ -200,6 +203,7 @@ impl RemoteBridge {
             resize_tasks: Vec::new(),
             resize_key: uuid::Uuid::new_v4().to_string(),
             push: None,
+            connections: None,
             tunnel: crate::remote::tunnel::TunnelTable::new(),
             tunnel_tasks: std::collections::HashMap::new(),
             tunnel_pending: std::collections::HashMap::new(),
@@ -233,13 +237,7 @@ impl RemoteBridge {
             ClientFrame::Input { id, data } => self.handle_input(&id, &data, out),
             ClientFrame::Prompt { req, id, text } => self.handle_prompt_text(req, &id, text, out),
             ClientFrame::PromptDraft { req, id, draft } => {
-                if !self.scope.granted(&self.state.hub, Some(&req), &id, out) {
-                    return;
-                }
-                if !self.scope.writable(&self.state.hub, Some(&req), &id, out) {
-                    return;
-                }
-                handle_prompt_draft(&self.state, out, req, &id, draft);
+                self.handle_prompt_draft_frame(out, req, &id, draft);
             }
             ClientFrame::QuickPrompt { req, .. } => quick_prompt::refuse_quick_prompt(out, &req),
             ClientFrame::QuickPrompts { req } => send(out, quick_prompts_frame(&req)),
@@ -288,7 +286,9 @@ impl RemoteBridge {
             }
             frame @ (ClientFrame::Guests { .. }
             | ClientFrame::GuestPermission { .. }
-            | ClientFrame::GuestSessions { .. }) => self.handle_guest_frame(frame, out),
+            | ClientFrame::GuestSessions { .. }
+            | ClientFrame::GuestExpiry { .. }
+            | ClientFrame::GuestRemove { .. }) => self.handle_guest_frame(frame, out),
             frame @ ClientFrame::ShelfPutBegin { .. } => self.handle_shelf_put_begin(frame, out),
             frame @ ClientFrame::ShelfPutPart { .. } => self.handle_shelf_put_part(frame, out),
             ClientFrame::ShelfPutEnd { file_id } => self.handle_shelf_put_end(&file_id, out),
@@ -342,11 +342,7 @@ impl RemoteBridge {
             ClientFrame::ShelfDelete { req, file_id } => {
                 self.handle_shelf_delete_frame(req, file_id, out);
             }
-            ClientFrame::Compose { req, draft } => {
-                if self.owner_allowed(out, &req, "compose") {
-                    handle_compose(&self.state, out, req, draft);
-                }
-            }
+            ClientFrame::Compose { req, draft } => self.handle_compose_frame(out, req, draft),
             ClientFrame::Catalog { req } => {
                 if self.owner_allowed(out, &req, "catalog") {
                     handle_catalog_for(&self.state, out, req, self.scope.is_owner());
@@ -426,7 +422,9 @@ impl RemoteBridge {
             | ClientFrame::HttpCancel { .. }
             | ClientFrame::Guests { .. }
             | ClientFrame::GuestPermission { .. }
-            | ClientFrame::GuestSessions { .. } => {
+            | ClientFrame::GuestSessions { .. }
+            | ClientFrame::GuestExpiry { .. }
+            | ClientFrame::GuestRemove { .. } => {
                 unreachable!("session frames never route to handle_read_frame");
             }
         }

@@ -1298,25 +1298,42 @@ conversation UUID) and a launch that starts no process answers
 {"t": "session_resume", "req": "r2", "id": "7c1e4b2a-9d3f-4a6e-8b5c-2f0d1e3a4b6c"}
 ```
 
-The owner manages guests from a paired phone too. These three frames are
+The owner manages guests from a paired phone too. These five frames are
 owner-only on the remote bridge (a guest or any other non-owner peer answers
 `error{code:"forbidden"}` and nothing changes); the local socket answers
 `error{code:"bad_request"}`:
 
 - `guests{req}` answers `guests_list{req,guests}`, one entry per trusted
-  login in login order: `login`, `connected` (a live guest peer of that login
-  exists), `all_sessions`, `write_all`, `upload`, and `sessions`, a list of
-  `{name,write}` for the named grants.
-- `guest_permission{req,login,session,write}` sets one named session's write
-  permission, or the all-sessions grant's when `session` is empty or absent,
-  and answers `guest_permission_ok{req,login,session,write}`. An unknown login,
-  or a session outside the guest's grant, answers `error{code:"not_found"}`
-  with `no such grant`.
-- `guest_sessions{req,login,all,sessions}` replaces the guest's grant: `all`
-  true grants every session; otherwise the named `sessions` (each `{name,write}`,
-  view-only unless `write` is true) are granted. A name the host no longer has
-  may still be granted. Answers `guest_sessions_ok{req,login}`; an unknown
-  login answers `not_found` and creates nothing.
+  login in login order — plus every invited login that accepted no invitation
+  yet. Each entry carries `login`, `connected` (a live guest peer of that login
+  exists), `all_sessions`, `write_all`, `upload`, `sessions` (a list of
+  `{name,write}` for the named grants), `entered` (false for an invited login
+  that accepted nothing yet), and `expires_at` (the grant's RFC 3339 time
+  limit, absent when the grant has none).
+- `guest_permission{req,login,session,write,expires_at?}` sets one named
+  session's write permission, or the all-sessions grant's when `session` is
+  empty or absent, and answers `guest_permission_ok{req,login,session,write}`.
+  An unknown login, or a session outside the guest's grant, answers
+  `error{code:"not_found"}` with `no such grant`.
+- `guest_sessions{req,login,all,sessions,expires_at?}` replaces the guest's
+  grant: `all` true grants every session; otherwise the named `sessions` (each
+  `{name,write}`, view-only unless `write` is true) are granted. A name the
+  host no longer has may still be granted. Answers `guest_sessions_ok{req,login}`;
+  an unknown login answers `not_found` and creates nothing.
+- `guest_expiry{req,login,expires_at?}` sets only the guest's time limit and
+  answers `guest_expiry_ok{req,login}`. An unknown login answers `not_found`.
+- `guest_remove{req,login}` forgets the grant (or the pending invitation),
+  closes every live connection of that login, and answers
+  `guest_remove_ok{req,login}`. An unknown login answers `not_found`.
+
+`expires_at` is empty or null (clear), or an RFC 3339
+timestamp (set); on `guest_permission` and `guest_sessions` an absent
+`expires_at` keeps the stored limit, while on `guest_expiry` an absent
+`expires_at` clears it (no limit). A grant with write permission in any session always carries
+an expiry within seven days: any set or change that would leave a writable
+grant with none — or one further out — answers `error{code:"invalid_expiry"}`
+and changes nothing, so giving write to a view-only grant needs a valid
+`expires_at` in the same frame. A view-only grant may carry no expiry.
 
 A connected guest follows a change at once, without reconnecting: the answer
 is sent after the reaper has queued the change, and the next `guests` shows it.

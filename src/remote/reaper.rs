@@ -72,9 +72,9 @@ pub fn close_all(peers: &DevicePeers, connections: &ConnectionRegistry) -> usize
 /// The reaper loop: one pass a second until the daemon exits. Queued
 /// revocations close at once, and guest logins whose trust changed are
 /// rechecked on the same pass; `remote off` and a missing identity close
-/// everything; every fifth pass rechecks every live guest and closes owner
-/// peers whose device row is gone (a direct database change leaves no queue
-/// entry).
+/// everything; every pass rechecks every live guest (an expiry lands within
+/// one second, like a revocation); every fifth pass closes owner peers whose
+/// device row is gone (a direct database change leaves no queue entry).
 pub async fn run(
     data_dir: PathBuf,
     db: Database,
@@ -94,9 +94,12 @@ pub async fn run(
             tracing::info!("remote: closed {rechecked} live peer(s): trust changed");
         }
         close_when_host_dark(&data_dir, &peers, &connections);
+        // Every pass rechecks every live guest: an expiry lands within one
+        // second, exactly like a revocation. Only the device-row sweep
+        // keeps its every-fifth-pass cadence.
+        recheck_all_guests_with_log(&data_dir, &db, &peers, &connections);
         if tick.is_multiple_of(5) {
             close_removed_with_log(&db, &peers, &connections);
-            recheck_all_guests_with_log(&data_dir, &db, &peers, &connections);
         }
     }
 }
@@ -154,12 +157,14 @@ pub(crate) enum Recheck {
 
 /// Compare one guest peer's stored snapshot with the trust store. A grant
 /// that narrowed, widened or changed write permission is an update, not a
-/// close: the peer keeps its channel and takes the new grant.
+/// close: the peer keeps its channel and takes the new grant. An expired
+/// grant closes, like a removed one.
 pub(crate) fn recheck(db: &Database, owner_login: &str, meta: &GuestMeta) -> Recheck {
-    let Some(resolved) = trust::resolve_grant(db, owner_login, &meta.login) else {
+    let now = chrono::Utc::now().timestamp();
+    let Some(resolved) = trust::resolve_grant_at(db, owner_login, &meta.login, now) else {
         return Recheck::Close;
     };
-    let upload = trust::resolve_upload(db, owner_login, &meta.login);
+    let upload = trust::resolve_upload_at(db, owner_login, &meta.login, now);
     let nothing_left = matches!(&resolved, Grant::Sessions(names) if names.is_empty());
     if nothing_left || (meta.upload && !upload) {
         return Recheck::Close;
@@ -203,7 +208,7 @@ fn recheck_guests(
 
 /// Recheck every live guest peer against the trust store. Skips the pass
 /// while signed out (the dark-host pass already closes everything then).
-fn close_stale_guests(
+pub(crate) fn close_stale_guests(
     data_dir: &Path,
     db: &Database,
     peers: &DevicePeers,
@@ -216,8 +221,8 @@ fn close_stale_guests(
 }
 
 /// Recheck the live guest peers of every login queued by a trust change
-/// (`trust_add`, `trust_set_permission`), so the change reaches a live peer
-/// within one pass. Returns how many closed.
+/// (`trust_add`, `trust_set_permission`, `trust_set_expiry`), so the change
+/// reaches a live peer within one pass. Returns how many closed.
 pub(crate) fn drain_trust_rechecks(
     data_dir: &Path,
     db: &Database,
