@@ -84,11 +84,18 @@ where
     Ok(())
 }
 
+/// Bound on waiting for session CLIs to exit after sending them `SIGHUP`
+/// at daemon stop. Survivors past this grace are killed.
+pub(crate) const SESSION_SHUTDOWN_GRACE: std::time::Duration = std::time::Duration::from_secs(3);
+
 /// The stop sequence at the signal edge: mark the hub as shutting down,
-/// then cancel the serve loop. Setting the flag first is what keeps the PTY
-/// children that die during the drain from finishing their rows, so the next
-/// start resumes them. `signal` is a parameter so a test can drive the order
-/// with a stub instead of a real SIGTERM.
+/// run one final live-conversation sync while session CLIs are still alive,
+/// send `SIGHUP` to every session child and wait up to
+/// [`SESSION_SHUTDOWN_GRACE`] (killing survivors), then cancel the serve
+/// loop. Setting the flag first is what keeps the PTY children that die
+/// during the drain from finishing their rows, so the next start resumes
+/// them. `signal` is a parameter so a test can drive the order with a stub
+/// instead of a real SIGTERM.
 pub(crate) async fn await_shutdown<F>(
     signal: F,
     hub: &crate::sessions::SessionHub,
@@ -99,6 +106,12 @@ pub(crate) async fn await_shutdown<F>(
     signal.await;
     hub.set_shutting_down();
     tracing::info!("Shutdown signal received");
+    let hub_for_stop = hub.clone();
+    let _ = tokio::task::spawn_blocking(move || {
+        crate::sessions::live_conversation_sync::sync_live_conversation_ids(hub_for_stop.db());
+        crate::sessions::hub::shutdown_sessions_with_grace(&hub_for_stop, SESSION_SHUTDOWN_GRACE);
+    })
+    .await;
     ct.cancel();
 }
 
@@ -247,11 +260,12 @@ mod tests {
 
     #[test]
     fn shutdown_timeout_constants_agree_with_the_user_guide() {
+        assert_eq!(SESSION_SHUTDOWN_GRACE, std::time::Duration::from_secs(3));
         assert_eq!(KILL_GRACE, std::time::Duration::from_secs(10));
         assert_eq!(SHUTDOWN_CONNECTION_GRACE, std::time::Duration::from_secs(5));
         assert_eq!(DAEMON_STOP_WAIT, std::time::Duration::from_secs(30));
         assert!(
-            DAEMON_STOP_WAIT > KILL_GRACE + SHUTDOWN_CONNECTION_GRACE,
+            DAEMON_STOP_WAIT > SESSION_SHUTDOWN_GRACE + KILL_GRACE + SHUTDOWN_CONNECTION_GRACE,
             "`stop` must outlast the longest bounded shutdown"
         );
     }

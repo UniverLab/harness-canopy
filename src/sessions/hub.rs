@@ -311,6 +311,7 @@ use snapshot::snapshot_locked;
 mod child;
 #[cfg(unix)]
 use child::send_sighup_to_group;
+pub(crate) use child::shutdown_sessions_with_grace;
 #[cfg(test)]
 use child::tail_chars;
 use child::{exit_detail_text, spawn_reader_thread, wait_for_exit_code};
@@ -730,7 +731,9 @@ impl SessionHub {
             // Already finished naturally (e.g. the reader thread won the
             // race): still treat this as an explicit close and drop any
             // failure tail so the row reads as closed, not failed.
-            let _ = self.inner.db.clear_session_exit_detail(id);
+            if !self.is_shutting_down() {
+                let _ = self.inner.db.clear_session_exit_detail(id);
+            }
             return None;
         };
         if let Ok(mut child) = session.child.lock() {
@@ -749,13 +752,19 @@ impl SessionHub {
         // detail — wins whenever it raced a natural exit. The wait above
         // stays outside the lock; the reader thread needs the lock to make
         // progress while this waits for the child.
+        // During a daemon stop the child is killed because the daemon is going
+        // away, not because the user closed the session: leave the row as it
+        // was so the next start resumes it (agent `active`, terminal `idle`).
+        let shutting_down = self.is_shutting_down();
         if let Ok(mut status) = session.status.lock() {
             if *status == SessionStatus::Running {
                 *status = SessionStatus::Exited(code);
             }
             let final_code = status.exit_code().unwrap_or(code);
-            session.finish_db_row_killed(&self.inner.db, final_code);
-        } else {
+            if !shutting_down {
+                session.finish_db_row_killed(&self.inner.db, final_code);
+            }
+        } else if !shutting_down {
             session.finish_db_row_killed(&self.inner.db, code);
         }
         self.emit(HubEvent::Exited {
