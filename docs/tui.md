@@ -115,8 +115,11 @@ in this dialog.
 - **Inserting a newline** — `Shift+Enter`, `Ctrl+Enter`, and `Alt+Enter` insert a newline in agent sessions without submitting; terminals without modified-Enter reporting can use `Alt+Enter`.
 - **Copying text** — drag inside a focused session pane to select and copy;
   the key-hint row shows `drag to copy`, so no keyboard modifier is needed.
-  A `Ctrl+C` within 3 s of that copy is taken as the copy reflex and
-  swallowed, and the pane shows `already copied`. Under WSL a copy is written
+  The copy is plain text: a quote bar or side frame shared by every selected
+  line is stripped, trailing spaces are removed, and lines wrapped only by
+  the pane width are joined back together. A `Ctrl+C` within 3 s of that
+  copy is taken as the copy reflex and swallowed, and the pane shows
+  `already copied`. Under WSL a copy is written
   to both the Linux and the Windows clipboard, so it pastes in Windows apps
   even when the terminal session has no display server.
 - **Sizing the side panel** — the activity panel is always shown when there
