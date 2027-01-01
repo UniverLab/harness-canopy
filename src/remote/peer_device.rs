@@ -90,6 +90,9 @@ pub struct DeviceSide {
     pc: Arc<dyn PeerConnection>,
     channel: Arc<dyn DataChannel>,
     events: tokio::sync::Mutex<tokio::sync::mpsc::Receiver<DeviceEvent>>,
+    /// Fires when ICE gathering completes; kept so a restart can wait for
+    /// its own gather after draining a stale signal.
+    gathered: tokio::sync::Mutex<tokio::sync::mpsc::Receiver<()>>,
 }
 
 impl DeviceSide {
@@ -111,11 +114,12 @@ impl DeviceSide {
     /// Same as [`offer`](Self::offer).
     pub async fn offer_channel(label: &str, ordered: bool) -> Result<(String, Self)> {
         let (events_tx, events) = tokio::sync::mpsc::channel(64);
-        let (gathered, mut gathered_rx) = tokio::sync::mpsc::channel(1);
+        let (gathered_tx, gathered_rx) = tokio::sync::mpsc::channel(1);
+        let gathered = tokio::sync::Mutex::new(gathered_rx);
         let pump_events = events_tx.clone();
         let handler = Arc::new(Handler {
             events: events_tx,
-            gathered,
+            gathered: gathered_tx,
         });
         let pc: Arc<dyn PeerConnection> = Arc::new(
             PeerConnectionBuilder::new()
@@ -159,25 +163,46 @@ impl DeviceSide {
         pc.set_local_description(offer)
             .await
             .context("set the device local offer")?;
-        let _ = tokio::time::timeout(GATHERING_TIMEOUT, gathered_rx.recv()).await;
-        let sdp = tokio::time::timeout(GATHERING_TIMEOUT, async {
-            loop {
-                if let Some(description) = pc.local_description().await {
-                    return description.sdp;
-                }
-                tokio::time::sleep(POLL_INTERVAL).await;
-            }
-        })
-        .await
-        .map_err(|_| anyhow::anyhow!("no local offer after ICE gathering"))?;
+        let sdp = local_sdp_after_gather(&pc, &gathered).await?;
         Ok((
             sdp,
             Self {
                 pc,
                 channel,
                 events: tokio::sync::Mutex::new(events),
+                gathered,
             },
         ))
+    }
+
+    /// Offer new ICE credentials on this same connection: the host answers
+    /// with a restart and the session channel stays as it is.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error when the restart or the offer cannot be applied.
+    pub async fn restart_offer(&self) -> Result<String> {
+        self.pc
+            .restart_ice()
+            .await
+            .context("restart ICE for the new offer")?;
+        let offer = self
+            .pc
+            .create_offer(None)
+            .await
+            .context("create the restart offer")?;
+        // A gather-complete from the previous negotiation may still sit in
+        // the channel: drain it so the wait below ends on this offer's own
+        // gather, with fresh credentials in the SDP.
+        {
+            let mut gathered = self.gathered.lock().await;
+            while gathered.try_recv().is_ok() {}
+        }
+        self.pc
+            .set_local_description(offer)
+            .await
+            .context("set the local restart offer")?;
+        local_sdp_after_gather(&self.pc, &self.gathered).await
     }
 
     /// Apply the host's answer, completing the handshake.
@@ -226,4 +251,27 @@ impl DeviceSide {
             .await
             .context("send on the session channel")
     }
+}
+
+/// Waits for this offer's ICE gather and returns the local SDP carrying its
+/// credentials, bounded by [`GATHERING_TIMEOUT`] twice: once for the gather
+/// itself, once for the description to appear.
+async fn local_sdp_after_gather(
+    pc: &Arc<dyn PeerConnection>,
+    gathered: &tokio::sync::Mutex<tokio::sync::mpsc::Receiver<()>>,
+) -> Result<String> {
+    let _ = tokio::time::timeout(GATHERING_TIMEOUT, async {
+        gathered.lock().await.recv().await
+    })
+    .await;
+    tokio::time::timeout(GATHERING_TIMEOUT, async {
+        loop {
+            if let Some(description) = pc.local_description().await {
+                return description.sdp;
+            }
+            tokio::time::sleep(POLL_INTERVAL).await;
+        }
+    })
+    .await
+    .map_err(|_| anyhow::anyhow!("no local offer after ICE gathering"))
 }

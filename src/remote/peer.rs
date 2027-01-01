@@ -57,7 +57,7 @@ const GATHERING_TIMEOUT: Duration = Duration::from_secs(10);
 /// and server-reflexive candidates land well inside it; TURN allocations can
 /// take the full [`GATHERING_TIMEOUT`] (or never finish), so whatever arrives
 /// later is trickled as `ice` frames instead of holding the answer back.
-const ANSWER_GATHER_GRACE: Duration = Duration::from_millis(500);
+pub(super) const ANSWER_GATHER_GRACE: Duration = Duration::from_millis(500);
 
 /// How often to re-check for a local description while ICE gathers.
 const POLL_INTERVAL: Duration = Duration::from_millis(20);
@@ -74,7 +74,7 @@ pub const CHANNEL_OP_TIMEOUT: Duration = Duration::from_secs(10);
 
 /// Run one `webrtc` future within `limit`, turning expiry into an error that
 /// names `step`.
-async fn bounded<T, F>(limit: Duration, step: &str, fut: F) -> Result<T>
+pub(super) async fn bounded<T, F>(limit: Duration, step: &str, fut: F) -> Result<T>
 where
     F: Future<Output = T>,
 {
@@ -366,6 +366,12 @@ pub struct Peer {
     pub(crate) link: Arc<std::sync::Mutex<LinkState>>,
     /// Per-attempt counters shared with the handler and the session.
     pub(crate) stats: Arc<std::sync::Mutex<AttemptStats>>,
+    /// Fires when ICE gathering completes; shared with the live handle so a
+    /// restart can drain a stale signal and wait for its own gather.
+    pub(super) gathered: Arc<Mutex<mpsc::Receiver<()>>>,
+    /// Serializes restarts on this connection: an answer in flight pins the
+    /// remote description until its local description lands.
+    pub(super) restart_lock: Arc<Mutex<()>>,
 }
 
 impl Peer {
@@ -721,6 +727,8 @@ impl Wiring {
             channel: self.channel,
             link: self.link,
             stats: self.stats,
+            gathered: Arc::new(Mutex::new(self.gathered)),
+            restart_lock: Arc::new(Mutex::new(())),
         }
     }
 }
@@ -744,7 +752,7 @@ async fn answer_with_gathered_sdp(mut wiring: Wiring, wait: Duration) -> Result<
 
 /// Waits until the local description is available, bounded by
 /// [`GATHERING_TIMEOUT`].
-async fn local_sdp(pc: &Arc<dyn PeerConnection>) -> Result<String> {
+pub(super) async fn local_sdp(pc: &Arc<dyn PeerConnection>) -> Result<String> {
     let wait = async {
         loop {
             if let Some(description) = pc.local_description().await {

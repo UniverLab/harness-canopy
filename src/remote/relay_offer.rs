@@ -11,6 +11,7 @@ use std::time::Instant;
 use serde_json::Value;
 
 use super::connection::{self, PeerSession};
+use super::connection_restart::{RestartReply, RestartRoute};
 use super::guest::{GuestOffer, GuestVerify};
 use super::peer;
 use super::peer_attempt::EarlyIce;
@@ -62,6 +63,11 @@ impl RelayRuntime {
             return;
         };
         let device_id = offer.device.id.clone();
+        // An ICE restart answers on the connection that already exists — no
+        // new TURN grant, same channel — instead of building a new peer.
+        if self.handle_device_restart(&offer, from, signal) {
+            return;
+        }
         let token = self.connections.register(&device_id);
         let (control_tx, control_rx) = tokio::sync::mpsc::unbounded_channel();
         if !self
@@ -73,6 +79,7 @@ impl RelayRuntime {
             return;
         }
         let early_ice = self.peers.take_early_ice(from);
+        self.peers.set_remote_creds(&device_id, &token, &offer.sdp);
         let host = Arc::clone(&self.host);
         let devices = self.devices.clone();
         let peers = self.peers.clone();
@@ -161,14 +168,22 @@ impl RelayRuntime {
             }
         };
         drop(seen);
-        // A refused offer above never reached this step, so refusals
-        // register nothing; the invite binds later, once the answer exists.
+        let guest_key = format!("guest-{}", offer.uid);
+        // An ICE restart answers on the connection that already exists — no
+        // new TURN grant, same channel — instead of building a new peer. A
+        // refused offer above or here registers nothing; the invite binds
+        // later, once the answer exists. This check precedes the key
+        // registration and the sessions check on purpose: a verified offer
+        // that is not a restart still registers its key even when no
+        // sessions are attached to answer it.
+        if self.handle_guest_restart(&guest_key, &offer.sdp, from, signal) {
+            return;
+        }
         self.register_guest_key(&host_id, &offer, body, now);
         let Some(sessions) = self.sessions.clone() else {
             let _ = signal.send((from.to_string(), signaling::connect_fail(Refusal::Busy)));
             return;
         };
-        let guest_key = format!("guest-{}", offer.uid);
         let token = self.connections.register(&guest_key);
         let (control_tx, control_rx) = tokio::sync::mpsc::unbounded_channel();
         if !self.peers.register_guest(
@@ -187,6 +202,7 @@ impl RelayRuntime {
             return;
         }
         let early_ice = self.peers.take_early_ice(from);
+        self.peers.set_remote_creds(&guest_key, &token, &offer.sdp);
         let host = Arc::clone(&self.host);
         let peers = self.peers.clone();
         let connections = self.connections.clone();
@@ -263,6 +279,65 @@ impl RelayRuntime {
         }
         if self.db.set_guest_pubkey(&offer.login, pubkey).is_ok() {
             tracing::info!("remote: guest key registered for {}", offer.login);
+        }
+    }
+
+    /// Answer a device ICE restart on its live connection, or refuse past
+    /// the budget. `true` means the offer was a restart and is fully
+    /// handled; `false` walks the normal answer path.
+    fn handle_device_restart(
+        &self,
+        offer: &signaling::Offer,
+        from: &str,
+        signal: &SignalTx,
+    ) -> bool {
+        let reply = RestartReply::Device {
+            device_id: offer.device.id.clone(),
+            sig_b64: offer.sig_b64.clone(),
+        };
+        self.answer_restart(&offer.device.id, from, &offer.sdp, reply, signal)
+    }
+
+    /// Answer a guest ICE restart on its live connection, or refuse past
+    /// the budget. `true` means the offer was a restart and is fully
+    /// handled; `false` walks the normal answer path.
+    fn handle_guest_restart(
+        &self,
+        guest_key: &str,
+        sdp: &str,
+        from: &str,
+        signal: &SignalTx,
+    ) -> bool {
+        let reply = RestartReply::Guest {
+            guest_key: guest_key.to_string(),
+        };
+        self.answer_restart(guest_key, from, sdp, reply, signal)
+    }
+
+    /// Answer an ICE restart when `sdp` restarts the live peer `key` names,
+    /// or refuse past the budget. `true` means the offer was a restart and
+    /// is fully handled; `false` walks the normal answer path.
+    fn answer_restart(
+        &self,
+        key: &str,
+        from: &str,
+        sdp: &str,
+        reply: RestartReply,
+        signal: &SignalTx,
+    ) -> bool {
+        match self
+            .peers
+            .try_ice_restart(key, from, sdp, &self.host, reply, signal)
+        {
+            RestartRoute::Accepted => true,
+            RestartRoute::LimitReached => {
+                let _ = signal.send((
+                    from.to_string(),
+                    signaling::connect_fail(Refusal::RestartLimit),
+                ));
+                true
+            }
+            RestartRoute::NotRestart => false,
         }
     }
 }

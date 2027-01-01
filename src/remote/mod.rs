@@ -16,12 +16,16 @@ pub mod bridge;
 pub mod cli;
 pub mod connection;
 mod connection_registry;
+mod connection_restart;
 pub mod devices;
 pub mod file_notify;
 pub mod guest;
 mod guest_allow;
 pub mod guest_bind;
 pub mod hostkey;
+#[cfg(test)]
+#[path = "ice_restart_tests.rs"]
+mod ice_restart_tests;
 pub mod invite;
 pub mod label;
 pub mod live;

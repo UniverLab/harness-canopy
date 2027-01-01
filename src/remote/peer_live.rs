@@ -1,22 +1,40 @@
-//! The live half of a [`Peer`](super::peer::Peer), kept for a late credential.
+//! The live half of a [`Peer`](super::peer::Peer), kept for a late credential
+//! or an ICE restart.
 //!
 //! Split from [`super::peer`] for the file-size gate: the late TURN fetch
 //! outlives the offer's wait, and this handle lets it add the relay to the
-//! connection the session is already serving.
+//! connection the session is already serving. An ICE restart answers through
+//! the same handle, so it carries the gather signal, the restart lock and
+//! the attempt counters too.
 
 use std::sync::Arc;
+use std::time::Instant;
 
-use webrtc::peer_connection::{PeerConnection, RTCConfigurationBuilder, RTCIceServer};
+use anyhow::{Context as _, Result};
+use tokio::sync::{mpsc, Mutex};
+use webrtc::peer_connection::{
+    PeerConnection, RTCConfigurationBuilder, RTCIceServer, RTCSessionDescription,
+};
 
-use super::peer::{IceServer, LinkState, Peer};
+use super::peer::{
+    bounded, local_sdp, IceServer, LinkState, Peer, ANSWER_GATHER_GRACE, NEGOTIATION_TIMEOUT,
+};
+use super::peer_attempt::AttemptStats;
 
-/// The live half of a [`Peer`] kept for a late TURN credential: the same
-/// connection the session serves, so adding the relay here reaches the
-/// connection the device is still negotiating or already on.
+/// The live half of a [`Peer`] kept for a late credential or a restart: the
+/// same connection the session serves, so adding the relay — or answering a
+/// restart offer — reaches the connection the device is still negotiating or
+/// already on.
 #[derive(Clone)]
 pub struct LivePeerHandle {
     pc: Arc<dyn PeerConnection>,
     link: Arc<std::sync::Mutex<LinkState>>,
+    /// Fires when ICE gathering completes; shared with the [`Peer`].
+    gathered: Arc<Mutex<mpsc::Receiver<()>>>,
+    /// Serializes restarts on this connection; shared with the [`Peer`].
+    restart_lock: Arc<Mutex<()>>,
+    /// Per-attempt counters shared with the [`Peer`] and its session.
+    stats: Arc<std::sync::Mutex<AttemptStats>>,
 }
 
 impl Peer {
@@ -27,6 +45,9 @@ impl Peer {
         LivePeerHandle {
             pc: Arc::clone(&self.pc),
             link: Arc::clone(&self.link),
+            gathered: Arc::clone(&self.gathered),
+            restart_lock: Arc::clone(&self.restart_lock),
+            stats: Arc::clone(&self.stats),
         }
     }
 
@@ -39,6 +60,78 @@ impl Peer {
 }
 
 impl LivePeerHandle {
+    /// Answers an ICE restart offer on this same connection: the remote
+    /// description is replaced, fresh local credentials are gathered, and
+    /// the DTLS/SCTP transport — with the data channel on it — stays as it
+    /// is. The answer follows the same bounded waits as any answer, never
+    /// longer than [`NEGOTIATION_TIMEOUT`] per step plus one gather grace.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error when the transport is already down, or when any
+    /// negotiation step fails or times out. The peer is left untouched.
+    pub async fn answer_restart(&self, offer_sdp: &str) -> Result<String> {
+        if self
+            .link
+            .lock()
+            .is_ok_and(|guard| *guard == LinkState::Down)
+        {
+            anyhow::bail!("the connection is down");
+        }
+        let _restart = self.restart_lock.lock().await;
+        let offer = RTCSessionDescription::offer(offer_sdp.to_string())
+            .context("parse the restart offer SDP")?;
+        bounded(
+            NEGOTIATION_TIMEOUT,
+            "set the remote restart offer",
+            self.pc.set_remote_description(offer),
+        )
+        .await?
+        .context("set the remote restart offer")?;
+        let answer = bounded(
+            NEGOTIATION_TIMEOUT,
+            "create the restart answer",
+            self.pc.create_answer(None),
+        )
+        .await?
+        .context("create the restart answer")?;
+        // A gather-complete from the previous negotiation may still sit in
+        // the channel: drain it first, so the wait below ends on this
+        // restart's own gather and not on a stale signal.
+        {
+            let mut gathered = self.gathered.lock().await;
+            while gathered.try_recv().is_ok() {}
+        }
+        bounded(
+            NEGOTIATION_TIMEOUT,
+            "set the local restart answer",
+            self.pc.set_local_description(answer),
+        )
+        .await?
+        .context("set the local restart answer")?;
+        // Bounded on purpose, like the first answer: whatever gathered so
+        // far still travels in the SDP, and the rest trickles as usual.
+        let _ = tokio::time::timeout(ANSWER_GATHER_GRACE, async {
+            self.gathered.lock().await.recv().await
+        })
+        .await;
+        local_sdp(&self.pc).await
+    }
+
+    /// Record whether the restart answer reached the relay signal channel,
+    /// mirroring [`Peer::note_answer_delivery`].
+    pub(crate) fn note_answer_delivery(&self, sdp: &str, sent: bool, at: Instant) {
+        if let Ok(mut guard) = self.stats.lock() {
+            if sent {
+                guard.record_answer_sent_candidates(sdp);
+                guard.answer_at = Some(at);
+                guard.answer_sealed = true;
+            } else {
+                guard.record_answer_dropped_candidates(sdp);
+            }
+        }
+    }
+
     /// Adds the late TURN servers to the live connection, if it can still
     /// use them. A connection that already failed or closed keeps nothing:
     /// the stored credential serves the next offer. Otherwise the servers

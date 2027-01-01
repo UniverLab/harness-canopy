@@ -29,7 +29,9 @@ use super::signaling::{self, IceCandidate, MAX_DEVICE_PEERS};
 use super::trust::Grant;
 
 /// What the relay routes into one live peer after the answer.
-#[derive(Debug)]
+///
+/// `Debug` is manual (in `connection_restart`): the restart's host key never
+/// prints.
 pub enum Control {
     /// An `ice` candidate from the device, with when the relay routed it.
     /// The arrival time predates any queueing: a candidate routed before
@@ -39,6 +41,9 @@ pub enum Control {
     /// A freshly resolved grant for a live guest: the bridge replaces its
     /// scope before the next frame is handled.
     Grant { grant: Grant, upload: bool },
+    /// An ICE restart offer for this live peer: re-answer on the same
+    /// connection, keeping the channel, the bridge and the streams.
+    Restart(super::connection_restart::RestartRequest),
 }
 
 /// What a guest peer was opened with: the identity and grant snapshot the
@@ -53,20 +58,24 @@ pub struct GuestMeta {
     pub upload: bool,
 }
 
-struct PeerHandle {
+pub(super) struct PeerHandle {
     /// Relay connection id this peer answers `ice`/`bye` from.
-    from: String,
-    token: Arc<CancellationToken>,
-    control: mpsc::UnboundedSender<Control>,
+    pub(super) from: String,
+    pub(super) token: Arc<CancellationToken>,
+    pub(super) control: mpsc::UnboundedSender<Control>,
     /// `Some` for guest peers, `None` for owner devices (never touched by
     /// the guest recheck).
     meta: Option<GuestMeta>,
+    /// ICE credentials the connection was built with, for restart checks.
+    pub(super) remote_creds: Option<(String, String)>,
+    /// ICE restarts answered on this connection so far.
+    pub(super) restarts: u8,
 }
 
 /// Live device peers, keyed by `device_id`.
 #[derive(Clone, Default)]
 pub struct DevicePeers {
-    inner: Arc<Mutex<HashMap<String, PeerHandle>>>,
+    pub(super) inner: Arc<Mutex<HashMap<String, PeerHandle>>>,
     /// Devices whose peer must hear `error{code:"revoked"}` before its
     /// channel closes. Marked by [`Self::close_revoked`], taken by the serve
     /// loop, forgotten by [`Self::remove`] — always under the `inner` lock
@@ -151,6 +160,8 @@ impl DevicePeers {
                 token,
                 control,
                 meta,
+                remote_creds: None,
+                restarts: 0,
             },
         );
         true
@@ -654,6 +665,14 @@ async fn on_control(
         }
         Some(Control::Grant { grant, upload }) => {
             bridge.replace_grant(grant, upload, out);
+            Ok(())
+        }
+        Some(Control::Restart(request)) => {
+            super::connection_restart::spawn_restart_answer(
+                session.peer.live_handle(),
+                session.from.clone(),
+                request,
+            );
             Ok(())
         }
         None => Err("replaced by a newer connection"),
