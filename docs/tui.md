@@ -569,12 +569,18 @@ to cancel.
   with the `upload` grant sends files into its granted sessions through the
   `shelf_put_*` protocol frames; the session gets one `📎 the user
   attached …` line and the file lands with origin `user`.
-- **Reading** — an agent lists a shelf with `shelf` (action `list`) and reads
+- **Reading** — an agent lists a shelf with `shelf` (action `list`, which
+  includes `seen`, `comment_count`, and `decision` on each item) and reads
   one file with `shelf` (action `read`) (text as UTF-8, binary as base64 capped
   at 1 MiB).
 - **Deleting** — an agent removes one file of its own session's shelf with
   `shelf` (action `delete`, `file_id`); the file is deleted for good, and an
   unknown file id, or one that belongs to another session, is refused.
+- **Reviewing** — `shelf` actions `seen` (`file_id`), `comment` (`file_id`,
+  non-empty `body`, optional non-negative `media_sec`), and `decide`
+  (`file_id`, optional `decision`: `approved`, `changes`, or omitted to
+  clear) write the same review state stored by the daemon; deleting a
+  file removes its review rows too.
 - **Listing** — the hub's **Shelf** tab (`F1`, then `4`) lists the files
   agents have sent — the host shelf plus one per session, merged newest
   first — with arrival time, sender, name, size, caption, an unseen marker
@@ -584,7 +590,8 @@ to cancel.
   decision and its comments oldest first with dates (`%Y-%m-%d %H:%M`) and
   optional media timestamps (`m:ss` or `h:mm:ss`).
 - **Keys & mouse** — every action below is also clickable on the filter bar,
-  row list, action strip, confirmations, and comment box:
+  row list (clicking an unselected row selects it; clicking the selected row
+  opens it), action strip, confirmations, and comment box:
 
 | Key | Action |
 |-----|--------|
@@ -611,8 +618,11 @@ to cancel.
   key answers it: `y`/`Enter` confirms, `n`/`Esc` cancels, and nothing else
   moves — not even a tab switch. While the comment box is open, it owns every
   key: `Enter` adds a newline (or leaves the time field), `Tab` toggles the
-  optional time field on audio/video files, `Ctrl+S` sends, and `Esc` cancels
-  without closing the hub.
+  optional time field on audio/video files (ASCII digits only: `ss`, `m:ss`
+  with two-digit seconds `< 60`, or `h:mm:ss` with two-digit minutes and
+  seconds `< 60`; anything else shows `Use ss, m:ss, or h:mm:ss`), `Ctrl+S`
+  sends, and `Esc` cancels without closing the hub. Scroll wheel input is
+  ignored while a prompt or the comment box is open.
 - **Arrivals** — a file sent while the TUI runs joins the list live and
   shows a `📎 <name> — <from>` toast for five seconds, wherever you are in
   the TUI.
