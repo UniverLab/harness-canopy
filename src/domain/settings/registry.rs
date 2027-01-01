@@ -753,6 +753,15 @@ pub static REGISTRY: &[SettingDef] = &[
         apply: Apply::NextRun,
         wizard: false,
     },
+    SettingDef {
+        key: "shelf.feedback_notice",
+        kind: Kind::Bool,
+        default: DefaultValue::Literal("true"),
+        group: Group::General,
+        description: "Whether comments and decisions on a session's shelf files reach the sending session as one batched message. On by default; the review is kept and readable with `shelf` `feedback` all the same.",
+        apply: Apply::Hot,
+        wizard: false,
+    },
 ];
 
 #[cfg(test)]
@@ -764,7 +773,7 @@ mod tests {
     fn registry_has_one_entry_per_setting_and_they_are_unique() {
         assert_eq!(
             REGISTRY.len() + super::super::registry_remote::REMOTE_REGISTRY.len(),
-            87
+            88
         );
         for def in REGISTRY {
             assert_eq!(find(def.key).map(|d| d.key), Some(def.key));

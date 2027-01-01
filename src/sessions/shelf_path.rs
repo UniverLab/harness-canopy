@@ -90,7 +90,8 @@ pub(crate) fn with_path(shelf: &ShelfStore, item: &ShelfItem) -> Value {
 }
 
 /// One shelf's items for a `shelf` frame: with `path` for the owner, plain
-/// for everyone else.
+/// and review-stripped for everyone else (a guest listing carries none of
+/// the owner's review state).
 pub(crate) fn list_values(shelf: &ShelfStore, session_id: Option<&str>, owner: bool) -> Vec<Value> {
     shelf
         .list(session_id)
@@ -99,7 +100,7 @@ pub(crate) fn list_values(shelf: &ShelfStore, session_id: Option<&str>, owner: b
             if owner {
                 with_path(shelf, item)
             } else {
-                plain_value(item)
+                plain_value(&item.clone().stripped_for_guest())
             }
         })
         .collect()

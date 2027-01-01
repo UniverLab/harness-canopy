@@ -91,7 +91,11 @@ Reference: [Web Push notifications](network-and-privacy.md#web-push-notification
 An agent sends a file to the shelf with the `shelf` tool and `action: send`.
 Open the hub's Shelf tab with `F1`, then `4`, or run `canopy shelf list`.
 A paired phone gets a `file_received` notification and can fetch shelf
-files over the remote channel.
+files over the remote channel. Comment on the file or set its decision
+(`approved` or `changes requested`) in the Shelf tab, on the phone, or by
+opening it with `canopy shelf open`; the comments and the decision reach
+the sending session as one message 2 minutes later, and the session can
+re-read them any time with the `shelf` tool and `action: feedback`.
 
 Reference: [Session shelf](mcp-tools.md#session-shelf-1), [Session shelf in the TUI](tui.md#session-shelf)
 

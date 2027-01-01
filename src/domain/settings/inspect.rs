@@ -371,6 +371,7 @@ pub fn config_value(config: &CanopyConfig, key: &str) -> Value {
         "update.check_enabled" => Value::from(config.update.check_enabled),
         "update.check_interval_hours" => Value::from(config.update.check_interval_hours as i64),
         "notifications.enabled" => Value::from(config.notifications.enabled),
+        "shelf.feedback_notice" => Value::from(config.shelf.feedback_notice),
         "tui.datetime_format"
         | "tui.time_format"
         | "tui.panel_dwell_seconds"

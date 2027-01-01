@@ -1,5 +1,6 @@
 //! Parse helpers for the host-metrics, toast and shelf-get client frames.
-//! `parse_client_frame` in `protocol.rs` routes to them.
+//! `parse_client_frame` in `protocol.rs` routes to them. Shelf review frames
+//! parse in `protocol_frames::parse`.
 
 use serde_json::Value;
 
@@ -58,43 +59,4 @@ pub(super) fn parse_shelf_get_frame(value: &Value, frame: &str) -> Result<Client
         file_id,
         from_part,
     })
-}
-
-/// Parse one shelf review frame (`shelf_seen`, `shelf_comment`,
-/// `shelf_comments`, `shelf_decide`).
-pub(super) fn parse_shelf_review_frame(
-    value: &Value,
-    frame: &str,
-) -> Result<ClientFrame, FrameError> {
-    let req = req_field(value, frame)?;
-    let file_id = str_field(value, frame, "file_id")?;
-    match frame {
-        "shelf_seen" => Ok(ClientFrame::ShelfSeen { req, file_id }),
-        "shelf_comments" => Ok(ClientFrame::ShelfComments { req, file_id }),
-        "shelf_comment" => {
-            let body = str_field(value, frame, "body")?;
-            let media_sec = opt_u64_field(value, frame, "media_sec")?
-                .map(|s| {
-                    i64::try_from(s).map_err(|_| {
-                        bad_request(None, format!("{frame}: field 'media_sec' out of range"))
-                    })
-                })
-                .transpose()?;
-            Ok(ClientFrame::ShelfComment {
-                req,
-                file_id,
-                body,
-                media_sec,
-            })
-        }
-        "shelf_decide" => {
-            let decision = super::opt_str_field(value, frame, "decision")?;
-            Ok(ClientFrame::ShelfDecide {
-                req,
-                file_id,
-                decision,
-            })
-        }
-        _ => Err(bad_request(Some(req), format!("unknown frame '{frame}'"))),
-    }
 }

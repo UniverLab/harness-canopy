@@ -570,17 +570,31 @@ to cancel.
   `shelf_put_*` protocol frames; the session gets one `📎 the user
   attached …` line and the file lands with origin `user`.
 - **Reading** — an agent lists a shelf with `shelf` (action `list`, which
-  includes `seen`, `comment_count`, and `decision` on each item) and reads
-  one file with `shelf` (action `read`) (text as UTF-8, binary as base64 capped
-  at 1 MiB).
+  includes `seen`, `seen_at`, `comment_count`, and `decision` on each item)
+  and reads one file with `shelf` (action `read`) (text as UTF-8, binary as
+  base64 capped at 1 MiB). With `shelf` (action `feedback`, all optional:
+  `file_id`, `session_id`, `new_only`) it reads the owner's review of the
+  files it sent — seen times, comments and decisions with their times and
+  origins — when the owner asks; `new_only` returns only what it has not
+  read yet. A decision covers that exact file, identified by its `sha256`,
+  and nothing else: a file replaced by a new version starts with no
+  decision.
 - **Deleting** — an agent removes one file of its own session's shelf with
   `shelf` (action `delete`, `file_id`); the file is deleted for good, and an
   unknown file id, or one that belongs to another session, is refused.
-- **Reviewing** — `shelf` actions `seen` (`file_id`), `comment` (`file_id`,
-  non-empty `body`, optional non-negative `media_sec`), and `decide`
-  (`file_id`, optional `decision`: `approved`, `changes`, or omitted to
-  clear) write the same review state stored by the daemon; deleting a
-  file removes its review rows too.
+- **Reviewing** — the owner reviews in the hub's **Shelf** tab (`c` to
+  comment, `a` to approve, `r` to request changes), in a paired owner
+  device's viewer (mark seen, comment, delete a comment, set or clear the
+  decision), or by opening the file with `canopy shelf open` in a terminal
+  outside a Canopy session (marks it seen). An agent's `read` and a guest's
+  download never count as seen.
+  Comments hold up to 2,000 characters with an optional time mark in
+  seconds on video and audio files; the decision is `approved` or
+  `changes_requested`. Comments and decisions on a session's files reach
+  that session as one message 2 minutes after the latest one (each new one
+  restarts the wait), unless `shelf.feedback_notice` is off — the review is
+  kept and readable with `shelf` `feedback` all the same. Deleting a file
+  removes its review rows too.
 - **Listing** — the hub's **Shelf** tab (`F1`, then `4`) lists the files
   agents have sent — the host shelf plus one per session, merged newest
   first — with arrival time, sender, name, size, caption, an unseen marker
@@ -600,7 +614,7 @@ to cancel.
 | `f` | Cycle filter: `All` → `Unseen` → `Changes` → `All` |
 | `c` | Open the multi-line comment box (`Enter` newline, `Ctrl+S` send, `Esc` cancel; `Tab` toggles optional `ss`/`m:ss`/`h:mm:ss` time field on audio/video files) |
 | `a` | Approve the selected file behind a `y`/`n` confirmation naming the file; pressing `a` when already approved clears the decision |
-| `r` | Open the comment box to request changes (saving `changes` with the comment on `Ctrl+S`); pressing `r` when already `changes` clears the decision |
+| `r` | Open the comment box to request changes (saving `changes_requested` with the comment on `Ctrl+S`); pressing `r` when already `changes_requested` clears the decision |
 | `m` | Toggle a mark (`✓`) on the selected row |
 | `A` | Mark every visible file of the selected file's session (including host files) — moved from `a` |
 | `d` | Delete marked files (or the selected file when none are marked) behind a `y`/`n` confirmation naming the file or count |
@@ -608,10 +622,10 @@ to cancel.
 
 - **Filtering & decisions** — `All` shows every file, `Unseen` shows files
   not yet marked seen, and `Changes` shows files whose decision is
-  `changes`. Opening a file (`Enter`/`Space`) marks it seen; navigating to a
+  `changes_requested`. Opening a file (`Enter`/`Space`) marks it seen; navigating to a
   file outside the `Unseen` filter marks it seen as its detail shows.
-  Decisions (`approved`, `changes`) are toggled off by pressing the key of
-  the current decision (`a` or `r`). A viewer that fails or is missing raises
+  Decisions (`approved`, `changes_requested`) are toggled off by pressing
+  the key of the current decision (`a` or `r`). A viewer that fails or is missing raises
   a toast naming the file and the error — which carries the path — instead of
   crashing the TUI.
 - **Confirming** — while a `y`/`n` prompt (delete or approve) is open, every

@@ -52,6 +52,13 @@ pub enum HubEvent {
     ShelfRemoved {
         file_id: String,
     },
+    /// The owner's review of a shelf file changed (seen, comment, comment
+    /// deletion or decision). Owner surfaces only: the hub re-renders the
+    /// row, and owner devices refresh it. Guests never receive it, and a
+    /// guest listing strips the review fields.
+    ShelfReview {
+        item: Box<ShelfItem>,
+    },
     /// Calendar reminder toast, broadcast to every connected TUI.
     Toast(ToastNotification),
     /// A notification was stored (graph outcome or file received); `unread`

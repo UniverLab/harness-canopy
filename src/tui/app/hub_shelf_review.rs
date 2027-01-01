@@ -37,7 +37,7 @@ impl ShelfFilter {
         match self {
             ShelfFilter::All => true,
             ShelfFilter::Unseen => !item.seen,
-            ShelfFilter::Changes => item.decision.as_deref() == Some("changes"),
+            ShelfFilter::Changes => item.decision.as_deref() == Some("changes_requested"),
         }
     }
 }
@@ -52,7 +52,7 @@ pub(crate) struct ShelfCommentBox {
     pub focus_time: bool,
     /// Short validation or submit error message shown inside the box.
     pub err: Option<String>,
-    /// When `true` (`r`), sending also records decision `"changes"`.
+    /// When `true` (`r`), sending also records decision `"changes_requested"`.
     pub decide_on_send: bool,
 }
 
@@ -161,7 +161,7 @@ pub(crate) fn comment_date(created_at: &str) -> String {
 pub(crate) fn decision_badge(decision: Option<&str>) -> Option<(&'static str, &'static str)> {
     match decision {
         Some("approved") => Some(("✓", "approved")),
-        Some("changes") => Some(("✎", "changes")),
+        Some("changes_requested") => Some(("✎", "changes")),
         _ => None,
     }
 }

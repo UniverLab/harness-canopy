@@ -11,6 +11,7 @@ use crate::daemon::handler_alias::with_deprecation;
 use crate::daemon::helpers::error_result;
 use crate::daemon::params::*;
 use crate::daemon::params_extract::Parameters;
+use crate::db::Database;
 use crate::sessions::shelf::{MAX_CAPTION_CHARS, MAX_PATHS_PER_CALL};
 use axum::http::request::Parts;
 use rmcp::model::{CallToolResult, ContentBlock};
@@ -201,9 +202,9 @@ impl TaskTriggerHandler {
         let items: Vec<serde_json::Value> = rows
             .into_iter()
             .map(|row| {
-                let (seen, comment_count, decision) = db
+                let (seen_at, comment_count, decision) = db
                     .shelf_review_meta(&row.file_id)
-                    .unwrap_or((false, 0, None));
+                    .unwrap_or((None, 0, None));
                 serde_json::json!({
                     "file_id": row.file_id,
                     "name": row.name,
@@ -211,7 +212,8 @@ impl TaskTriggerHandler {
                     "mime": row.mime,
                     "origin": row.origin,
                     "created_at": row.created_at,
-                    "seen": seen,
+                    "seen": seen_at.is_some(),
+                    "seen_at": seen_at,
                     "comment_count": comment_count,
                     "decision": decision,
                 })
@@ -267,90 +269,61 @@ impl TaskTriggerHandler {
         )]))
     }
 
-    /// Mark one shelf file as seen by the owner.
-    pub(crate) async fn session_shelf_seen_impl(
+    /// Read the owner's review of sent files, when the owner asks: with a
+    /// file id, with a session, or with neither for every file the calling
+    /// session sent. Only the owner's surfaces write the review, so every
+    /// comment and decision in the answer says `by: owner`, with its time
+    /// and origin (the hub or the paired device's label). `new_only`
+    /// returns only what the calling session has not read yet; what the
+    /// sending session reads this way is taken out of its pending message,
+    /// and a message left empty is not sent.
+    pub(crate) async fn session_shelf_feedback_impl(
         &self,
-        params: SessionShelfSeenParams,
+        params: SessionShelfFeedbackParams,
+        parts: Option<Parts>,
     ) -> Result<CallToolResult, McpError> {
-        let file_id = params.file_id.trim().to_string();
-        let shelf = Arc::clone(&self.shelf);
-        let id_for_op = file_id.clone();
-        let found = tokio::task::spawn_blocking(move || shelf.mark_seen(&id_for_op))
-            .await
-            .map_err(|e| McpError::internal_error(e.to_string(), None))?
-            .map_err(|e| McpError::internal_error(e.to_string(), None))?;
-        if !found {
-            return Ok(error_result(&format!("no shelf file '{file_id}'")));
-        }
-        let out = serde_json::json!({ "file_id": file_id, "seen": true });
-        Ok(CallToolResult::success(vec![ContentBlock::text(
-            serde_json::to_string_pretty(&out).unwrap_or_else(|_| out.to_string()),
-        )]))
-    }
-
-    /// Append one owner review comment to a shelf file.
-    pub(crate) async fn session_shelf_comment_impl(
-        &self,
-        params: SessionShelfCommentParams,
-    ) -> Result<CallToolResult, McpError> {
-        let file_id = params.file_id.trim().to_string();
-        let body = params.body.trim().to_string();
-        if body.is_empty() {
-            return Ok(error_result("comment body cannot be empty"));
-        }
-        if let Some(sec) = params.media_sec {
-            if sec < 0 {
-                return Ok(error_result("media_sec must be non-negative"));
-            }
-        }
-        let shelf = Arc::clone(&self.shelf);
-        let id_for_op = file_id.clone();
-        let media_sec = params.media_sec;
-        let saved =
-            tokio::task::spawn_blocking(move || shelf.add_comment(&id_for_op, &body, media_sec))
-                .await
-                .map_err(|e| McpError::internal_error(e.to_string(), None))?
-                .map_err(|e| McpError::internal_error(e.to_string(), None))?;
-        let Some(comment) = saved else {
-            return Ok(error_result(&format!("no shelf file '{file_id}'")));
-        };
-        Ok(CallToolResult::success(vec![ContentBlock::text(
-            serde_json::to_string_pretty(&comment).unwrap_or_else(|_| "{}".to_string()),
-        )]))
-    }
-
-    /// Set (`"approved"` / `"changes"`) or clear (`None`) a shelf file's decision.
-    pub(crate) async fn session_shelf_decide_impl(
-        &self,
-        params: SessionShelfDecideParams,
-    ) -> Result<CallToolResult, McpError> {
-        let file_id = params.file_id.trim().to_string();
-        let decision = params
-            .decision
+        let caller = self.caller_session_id(parts.as_ref());
+        let file_id = params
+            .file_id
             .as_deref()
             .map(str::trim)
-            .filter(|d| !d.is_empty())
+            .filter(|id| !id.is_empty())
             .map(str::to_owned);
-        if let Some(d) = decision.as_deref() {
-            if d != "approved" && d != "changes" {
-                return Ok(error_result(
-                    "decision must be 'approved', 'changes', or omitted to clear",
+        let session_id = params
+            .session_id
+            .as_deref()
+            .map(str::trim)
+            .filter(|id| !id.is_empty())
+            .map(str::to_owned);
+        let new_only = params.new_only.unwrap_or(false);
+        let shelf = Arc::clone(&self.shelf);
+        let db = Arc::clone(&self.db);
+        let reader = caller.clone().unwrap_or_else(|| "host".to_string());
+        let out = tokio::task::spawn_blocking(move || {
+            let rows = if let Some(file_id) = file_id.as_deref() {
+                match shelf.get(file_id) {
+                    Some(row) => vec![row],
+                    None => anyhow::bail!("no shelf file '{file_id}'"),
+                }
+            } else {
+                let target = session_id.as_deref().or(caller.as_deref());
+                shelf.list_rows(target)
+            };
+            let mut files = Vec::new();
+            for row in &rows {
+                files.push(feedback_file_json(
+                    &db,
+                    &reader,
+                    caller.as_deref(),
+                    row,
+                    new_only,
                 ));
             }
-        }
-        let shelf = Arc::clone(&self.shelf);
-        let id_for_op = file_id.clone();
-        let dec_for_op = decision.clone();
-        let found = tokio::task::spawn_blocking(move || {
-            shelf.set_clear_decision(&id_for_op, dec_for_op.as_deref())
+            Ok::<_, anyhow::Error>(serde_json::json!({ "files": files }))
         })
         .await
         .map_err(|e| McpError::internal_error(e.to_string(), None))?
         .map_err(|e| McpError::internal_error(e.to_string(), None))?;
-        if !found {
-            return Ok(error_result(&format!("no shelf file '{file_id}'")));
-        }
-        let out = serde_json::json!({ "file_id": file_id, "decision": decision });
         Ok(CallToolResult::success(vec![ContentBlock::text(
             serde_json::to_string_pretty(&out).unwrap_or_else(|_| out.to_string()),
         )]))
@@ -432,6 +405,91 @@ impl TaskTriggerHandler {
             serde_json::to_string_pretty(&out).unwrap_or_else(|_| out.to_string()),
         )]))
     }
+}
+
+/// One file's share of a `shelf` `feedback` answer: the seen time, the
+/// decision and the comments with their times, origins and `by: owner`.
+/// Reading advances the reader's cursor, and what the sending session
+/// reads is taken out of its own pending message.
+pub(crate) fn feedback_file_json(
+    db: &Database,
+    reader: &str,
+    caller: Option<&str>,
+    row: &crate::db::shelf::ShelfRow,
+    new_only: bool,
+) -> serde_json::Value {
+    let (last_comment_id, last_decision_at) = db
+        .shelf_feedback_cursor(reader, &row.file_id)
+        .unwrap_or((0, None));
+    let comments = db.list_shelf_comments(&row.file_id).unwrap_or_default();
+    let visible: Vec<_> = comments
+        .iter()
+        .filter(|c| !new_only || c.id > last_comment_id)
+        .map(feedback_comment_json)
+        .collect();
+    let decision_meta = db.shelf_decision_meta(&row.file_id).unwrap_or(None);
+    let unread_decision = decision_meta.as_ref().is_some_and(|meta| {
+        !new_only || last_decision_at.as_deref() != Some(meta.decided_at.as_str())
+    });
+    let decision = decision_meta
+        .as_ref()
+        .filter(|_| unread_decision)
+        .map(|meta| {
+            serde_json::json!({
+                "decision": meta.decision,
+                "decided_at": meta.decided_at,
+                "by": "owner",
+                "origin": meta.origin,
+            })
+        });
+    let max_comment_id = comments
+        .iter()
+        .map(|c| c.id)
+        .max()
+        .unwrap_or(last_comment_id);
+    let decided_at = decision_meta.as_ref().map(|m| m.decided_at.clone());
+    let read_until = decided_at.as_deref().or(last_decision_at.as_deref());
+    let _ = db.set_shelf_feedback_cursor(
+        reader,
+        &row.file_id,
+        max_comment_id.max(last_comment_id),
+        read_until,
+    );
+    if row.session_id.as_deref() == caller {
+        if let Some(session) = row.session_id.as_deref() {
+            crate::sessions::shelf_feedback::trim_read_events(
+                db,
+                session,
+                &row.file_id,
+                max_comment_id.max(last_comment_id),
+                read_until,
+                decision_meta
+                    .as_ref()
+                    .map(|m| (m.decision.as_str(), m.decided_at.as_str())),
+            );
+        }
+    }
+    serde_json::json!({
+        "file_id": row.file_id,
+        "name": row.name,
+        "sha256": row.sha256,
+        "seen_at": db.shelf_seen_at(&row.file_id).unwrap_or(None),
+        "decision": decision,
+        "comments": visible,
+    })
+}
+
+/// One comment as `feedback` carries it: `by: owner`, with its time and
+/// origin (the hub or the paired device's label).
+pub(crate) fn feedback_comment_json(comment: &crate::db::shelf::ShelfComment) -> serde_json::Value {
+    serde_json::json!({
+        "id": comment.id,
+        "body": comment.body,
+        "media_sec": comment.media_sec,
+        "created_at": comment.created_at,
+        "by": "owner",
+        "origin": comment.origin,
+    })
 }
 
 /// Whole-call input checks for `shelf` send: the path count, absolute paths

@@ -9,6 +9,7 @@ use crate::sessions::protocol::{
     ERR_INTERNAL, ERR_NOT_FOUND,
 };
 use crate::sessions::shelf::READ_CHUNK_BYTES;
+use crate::sessions::shelf_feedback::{self, ReviewEvent};
 
 /// `shelf_list`: one shelf's items (host shelf when `id` is absent), newest
 /// first. The query runs off the executor like every other blocking hub call.
@@ -145,6 +146,11 @@ pub(crate) fn handle_shelf_frame(
             body,
             media_sec,
         } => handle_shelf_comment(state, out_tx, req, file_id, &body, media_sec),
+        ClientFrame::ShelfCommentDelete {
+            req,
+            file_id,
+            comment_id,
+        } => handle_shelf_comment_delete(state, out_tx, req, file_id, comment_id),
         ClientFrame::ShelfComments { req, file_id } => {
             handle_shelf_comments(state, out_tx, req, file_id);
         }
@@ -157,7 +163,32 @@ pub(crate) fn handle_shelf_frame(
     }
 }
 
-/// `shelf_seen`: mark one shelf file seen by the owner.
+/// The origin recorded on reviews written in the hub.
+const HUB_ORIGIN: &str = "hub";
+
+/// The refreshed review broadcast plus the pending-message record for one
+/// owner review change. Runs after a successful mutation, off the async
+/// runtime like every other blocking hub call. Seen marks broadcast but
+/// never start a message.
+fn after_review_change(state: &Arc<SessionsState>, file_id: &str, event: Option<ReviewEvent>) {
+    let state = Arc::clone(state);
+    let file_id = file_id.to_string();
+    tokio::task::spawn_blocking(move || {
+        state.shelf.emit_review(&file_id);
+        if let Some(event) = event {
+            let session_id = state.shelf.get(&file_id).and_then(|row| row.session_id);
+            shelf_feedback::record_review_change(
+                state.hub.db(),
+                &state.canopy_dir,
+                session_id.as_deref(),
+                event,
+            );
+        }
+    });
+}
+
+/// `shelf_seen`: mark one shelf file seen by the owner. Seen marks
+/// broadcast the refreshed row but never start a review message.
 pub(crate) fn handle_shelf_seen(
     state: &Arc<SessionsState>,
     out_tx: &OutTx,
@@ -167,11 +198,14 @@ pub(crate) fn handle_shelf_seen(
     let shelf = state.shelf.clone();
     let out_tx = out_tx.clone();
     let id_for_error = file_id.clone();
+    let state_for_review = Arc::clone(state);
+    let id_for_review = file_id.clone();
     tokio::spawn(async move {
         let res = tokio::task::spawn_blocking(move || shelf.mark_seen(&file_id)).await;
         match res {
             Ok(Ok(true)) => {
                 let _ = out_tx.send(ok_frame(&req));
+                after_review_change(&state_for_review, &id_for_review, None);
             }
             Ok(Ok(false)) => {
                 let _ = out_tx.send(error_frame(
@@ -188,7 +222,8 @@ pub(crate) fn handle_shelf_seen(
 }
 
 /// `shelf_comment`: append an owner comment and answer with the file's
-/// full comment list oldest first.
+/// full comment list oldest first. The comment restarts the file's
+/// session's 2-minute review batch.
 pub(crate) fn handle_shelf_comment(
     state: &Arc<SessionsState>,
     out_tx: &OutTx,
@@ -209,17 +244,30 @@ pub(crate) fn handle_shelf_comment(
     let shelf = state.shelf.clone();
     let out_tx = out_tx.clone();
     let id_for_reply = file_id.clone();
+    let state_for_review = Arc::clone(state);
+    let id_for_review = file_id.clone();
     tokio::spawn(async move {
         let res = tokio::task::spawn_blocking(move || {
-            let Some(_) = shelf.add_comment(&file_id, &trimmed, media_sec)? else {
+            let saved = shelf.add_comment(&file_id, &trimmed, media_sec, HUB_ORIGIN)?;
+            let Some(saved) = saved else {
                 return Ok::<_, anyhow::Error>(None);
             };
-            Ok(Some(shelf.list_comments(&file_id)?))
+            let saved_id = saved.id;
+            let comments = shelf.list_comments(&file_id)?;
+            Ok(Some((saved_id, comments)))
         })
         .await;
         match res {
-            Ok(Ok(Some(comments))) => {
+            Ok(Ok(Some((saved_id, comments)))) => {
                 let _ = out_tx.send(shelf_comments_answer_frame(&req, &id_for_reply, &comments));
+                after_review_change(
+                    &state_for_review,
+                    &id_for_review,
+                    Some(ReviewEvent::Comment {
+                        file_id: id_for_review.clone(),
+                        comment_id: saved_id,
+                    }),
+                );
             }
             Ok(Ok(None)) => {
                 let _ = out_tx.send(error_frame(
@@ -228,11 +276,81 @@ pub(crate) fn handle_shelf_comment(
                     &format!("no shelf file '{id_for_reply}'"),
                 ));
             }
-            _ => {
+            Ok(Err(stored)) => {
+                let _ = out_tx.send(error_frame(
+                    Some(&req),
+                    ERR_BAD_REQUEST,
+                    &format!("shelf_comment: {stored:#}"),
+                ));
+            }
+            Err(_) => {
                 let _ = out_tx.send(error_frame(
                     Some(&req),
                     ERR_INTERNAL,
                     "shelf comment failed",
+                ));
+            }
+        }
+    });
+}
+
+/// `shelf_comment_delete`: delete one of the owner's review comments and
+/// answer with the file's remaining comments. A deleted comment is not in
+/// the pending message when it leaves.
+pub(crate) fn handle_shelf_comment_delete(
+    state: &Arc<SessionsState>,
+    out_tx: &OutTx,
+    req: String,
+    file_id: String,
+    comment_id: i64,
+) {
+    let shelf = state.shelf.clone();
+    let out_tx = out_tx.clone();
+    let id_for_reply = file_id.clone();
+    let state_for_review = Arc::clone(state);
+    let id_for_review = file_id.clone();
+    tokio::spawn(async move {
+        let res = tokio::task::spawn_blocking(move || {
+            let Some(_) = shelf.get(&file_id) else {
+                return Ok::<_, anyhow::Error>(None);
+            };
+            if !shelf.delete_comment(&file_id, comment_id)? {
+                return Ok(None);
+            }
+            Ok(Some(shelf.list_comments(&file_id)?))
+        })
+        .await;
+        match res {
+            Ok(Ok(Some(comments))) => {
+                let _ = out_tx.send(shelf_comments_answer_frame(&req, &id_for_reply, &comments));
+                after_review_change(
+                    &state_for_review,
+                    &id_for_review,
+                    Some(ReviewEvent::CommentDelete {
+                        file_id: id_for_review.clone(),
+                        comment_id,
+                    }),
+                );
+            }
+            Ok(Ok(None)) => {
+                let _ = out_tx.send(error_frame(
+                    Some(&req),
+                    ERR_NOT_FOUND,
+                    &format!("no shelf file '{id_for_reply}' or comment {comment_id}"),
+                ));
+            }
+            Ok(Err(failed)) => {
+                let _ = out_tx.send(error_frame(
+                    Some(&req),
+                    ERR_INTERNAL,
+                    &format!("shelf comment delete failed: {failed:#}"),
+                ));
+            }
+            Err(_) => {
+                let _ = out_tx.send(error_frame(
+                    Some(&req),
+                    ERR_INTERNAL,
+                    "shelf comment delete failed",
                 ));
             }
         }
@@ -266,8 +384,10 @@ pub(crate) fn handle_shelf_comments(
     });
 }
 
-/// `shelf_decide`: set (`"approved"`/`"changes"`) or clear (`None`) a file's
-/// review decision.
+/// `shelf_decide`: set (`"approved"`/`"changes_requested"`) or clear
+/// (`None`) a file's decision. A new decision restarts the file's
+/// session's 2-minute review batch; a cleared decision is not in the
+/// pending message when it leaves.
 pub(crate) fn handle_shelf_decide(
     state: &Arc<SessionsState>,
     out_tx: &OutTx,
@@ -276,11 +396,11 @@ pub(crate) fn handle_shelf_decide(
     decision: Option<String>,
 ) {
     if let Some(d) = decision.as_deref() {
-        if d != "approved" && d != "changes" {
+        if d != "approved" && d != "changes_requested" {
             let _ = out_tx.send(error_frame(
                 Some(&req),
                 ERR_BAD_REQUEST,
-                "shelf_decide: decision must be 'approved', 'changes', or null",
+                "shelf_decide: decision must be 'approved', 'changes_requested', or null",
             ));
             return;
         }
@@ -288,14 +408,25 @@ pub(crate) fn handle_shelf_decide(
     let shelf = state.shelf.clone();
     let out_tx = out_tx.clone();
     let id_for_error = file_id.clone();
+    let state_for_review = Arc::clone(state);
+    let id_for_review = file_id.clone();
+    let decision_for_event = decision.clone();
     tokio::spawn(async move {
         let res = tokio::task::spawn_blocking(move || {
-            shelf.set_clear_decision(&file_id, decision.as_deref())
+            shelf.set_clear_decision(&file_id, decision.as_deref(), HUB_ORIGIN)
         })
         .await;
         match res {
             Ok(Ok(true)) => {
                 let _ = out_tx.send(ok_frame(&req));
+                after_review_change(
+                    &state_for_review,
+                    &id_for_review,
+                    Some(ReviewEvent::Decision {
+                        file_id: id_for_review.clone(),
+                        decision: decision_for_event,
+                    }),
+                );
             }
             Ok(Ok(false)) => {
                 let _ = out_tx.send(error_frame(

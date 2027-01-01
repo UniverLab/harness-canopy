@@ -16,6 +16,7 @@ mod notifications_schema;
 mod pause_kinds_schema;
 mod project_health_schema;
 mod query_events_schema;
+mod shelf_files;
 mod spec_review_mode_schema;
 mod trigger_prompt_schema;
 
@@ -601,29 +602,6 @@ impl Database {
                 [],
             )
             .map_err(|e| anyhow::anyhow!("interactive exit detail migration failed: {e}"))?;
-        }
-        Ok(())
-    }
-
-    /// The session shelf table on databases created before it existed:
-    /// the same batch as the base schema, a no-op once applied.
-    pub(super) fn migrate_shelf_files(conn: &Connection) -> Result<()> {
-        conn.execute_batch(super::shelf::SHELF_FILES_SCHEMA)
-            .map_err(|e| anyhow::anyhow!("shelf_files schema migration failed: {e}"))?;
-        // Bidirectional transfer: every pre-existing file was agent-sent.
-        let has_origin: bool = conn
-            .query_row(
-                "SELECT COUNT(*) FROM pragma_table_info('shelf_files') WHERE name = 'origin'",
-                [],
-                |row| Ok(row.get::<_, i32>(0)? > 0),
-            )
-            .unwrap_or(false);
-        if !has_origin {
-            conn.execute(
-                "ALTER TABLE shelf_files ADD COLUMN origin TEXT NOT NULL DEFAULT 'agent'",
-                [],
-            )
-            .map_err(|e| anyhow::anyhow!("shelf origin migration failed: {e}"))?;
         }
         Ok(())
     }

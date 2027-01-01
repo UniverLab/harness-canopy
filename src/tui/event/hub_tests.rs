@@ -127,6 +127,7 @@ fn shelf_tab_moves_and_deletes_behind_a_confirmation() {
         from_label: "host".to_string(),
         created_at: "2026-01-01T10:00:00Z".to_string(),
         seen: true,
+        seen_at: None,
         comment_count: 0,
         decision: None,
     };
@@ -191,6 +192,7 @@ fn shelf_tab_marks_and_deletes_multiple_items_with_m_a_d_y() {
         from_label: session_id.unwrap_or("host").to_string(),
         created_at: "2026-01-01T10:00:00Z".to_string(),
         seen: true,
+        seen_at: None,
         comment_count: 0,
         decision: None,
     };
@@ -247,6 +249,7 @@ fn shelf_test_item(
         from_label: "host".to_string(),
         created_at: created_at.to_string(),
         seen,
+        seen_at: None,
         comment_count: 0,
         decision: None,
     }
@@ -303,7 +306,10 @@ fn shelf_tab_review_keys_filter_comment_approve_changes_and_copy() {
     }
     handle_hub_key(&mut app, KeyCode::Char('s'), KeyModifiers::CONTROL);
     assert!(app.hub.shelf.comment_box.is_none());
-    assert_eq!(app.hub.shelf.items[0].decision.as_deref(), Some("changes"));
+    assert_eq!(
+        app.hub.shelf.items[0].decision.as_deref(),
+        Some("changes_requested")
+    );
     assert_eq!(app.hub.shelf.items[0].comment_count, 1);
     assert_eq!(app.selected_shelf_comments()[0].body, "Fix cut\nline2");
     assert_eq!(app.selected_shelf_comments()[0].media_sec, Some(62));
@@ -499,7 +505,10 @@ fn shelf_tab_mouse_reaches_remaining_actions_and_comment_box() {
     }
     click(&mut app, ShelfMouseAction::CommentSend);
     assert!(app.hub.shelf.comment_box.is_none());
-    assert_eq!(app.hub.shelf.items[0].decision.as_deref(), Some("changes"));
+    assert_eq!(
+        app.hub.shelf.items[0].decision.as_deref(),
+        Some("changes_requested")
+    );
     assert_eq!(app.selected_shelf_comments()[0].media_sec, Some(9));
 
     let _ = draw_hub_text(&mut app, 120, 26);

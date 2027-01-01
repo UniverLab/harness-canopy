@@ -60,7 +60,8 @@ impl HubClient {
         }
     }
 
-    /// `shelf_decide`: set (`Some("approved"|"changes")`) or clear (`None`).
+    /// `shelf_decide`: set (`Some("approved"|"changes_requested")`) or
+    /// clear (`None`).
     pub fn shelf_decide(&self, file_id: &str, decision: Option<&str>) -> anyhow::Result<()> {
         let req = new_req();
         match self.request(&req, shelf_decide_frame(&req, file_id, decision))? {

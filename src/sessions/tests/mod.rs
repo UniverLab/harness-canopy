@@ -183,6 +183,7 @@ impl SessionsState {
             hub,
             shelf,
             scheduled_prompt_notify,
+            canopy_dir: std::env::temp_dir(),
             token,
             live_graph_watches: std::sync::atomic::AtomicUsize::new(0),
         })

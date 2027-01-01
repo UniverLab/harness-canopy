@@ -52,19 +52,20 @@ use crate::sessions::graphs::{
 use crate::sessions::protocol::{
     error_frame, exited_frame, parse_client_frame, resized_frame, session_added_frame,
     session_removed_frame, session_renamed_frame, sessions_frame, shelf_removed_frame, toast_frame,
-    ClientFrame, SessionItem, SpawnExt, ERR_BAD_REQUEST, ERR_DELIVERY_FAILED, ERR_FORBIDDEN,
-    ERR_INTERNAL, ERR_NOT_FOUND,
+    ClientFrame, SessionItem, ERR_BAD_REQUEST, ERR_DELIVERY_FAILED, ERR_FORBIDDEN, ERR_INTERNAL,
+    ERR_NOT_FOUND,
 };
 use crate::sessions::protocol_resume::{handle_resumable_list, handle_session_resume};
 use crate::sessions::ws::no_such_session;
 use crate::sessions::ws::{quick_prompts_frame, OutTx, SessionsState};
-use crate::sessions::{HubEvent, SessionKind, SessionStatus, SpawnRequest};
+use crate::sessions::{HubEvent, SessionKind, SessionStatus};
 
-/// Hard limit for one outbound JSON frame on a data channel.
-pub const MAX_FRAME_BYTES: usize = 16 * 1024;
-/// Raw bytes per chunk: 12 KiB minus headroom, so that base64 plus the
-/// envelope stays under [`MAX_FRAME_BYTES`] (12 KiB raw encodes to 16 KiB).
-pub const CHUNK_BYTES: usize = MAX_FRAME_BYTES * 3 / 4 - 256;
+#[path = "bridge_common.rs"]
+mod common;
+pub use common::CHUNK_BYTES;
+#[cfg(test)]
+pub use common::MAX_FRAME_BYTES;
+use common::{owner_denied, send, spawn_request};
 
 /// Attached output forwarders of one device peer, by session id.
 type Attached = HashMap<String, JoinHandle<()>>;
@@ -118,36 +119,6 @@ pub struct RemoteBridge {
     /// The host's live connection registry, so `guest_remove` closes the
     /// peer's connection as well as its bridge (`None` until served).
     pub(super) connections: Option<crate::remote::relay::ConnectionRegistry>,
-}
-
-/// The hub request a remote `spawn` frame describes. The kind is parsed
-/// from the frame and fixed on the request by
-/// [`RemoteBridge::handle_spawn`], which refuses anything but `agent` and
-/// `terminal`.
-fn spawn_request(
-    cli: String,
-    model: Option<String>,
-    workdir: String,
-    name: Option<String>,
-    prompt: Option<String>,
-    ext: SpawnExt,
-) -> SpawnRequest {
-    SpawnRequest {
-        kind: SessionKind::Agent,
-        cli,
-        model,
-        workdir,
-        name,
-        prompt,
-        interactive_args: ext.interactive_args,
-        fallback_args: ext.fallback_args,
-        model_flag: ext.model_flag,
-        id: ext.id,
-        harness_conversation_id: ext.harness_conversation_id,
-        accent: ext.accent,
-        yolo: ext.yolo,
-        preserve_args: ext.preserve_args,
-    }
 }
 
 impl RemoteBridge {
@@ -217,16 +188,8 @@ impl RemoteBridge {
     /// `graph_watch` and `graph_control` are awaited here (they validate and
     /// work off the executor) before the next frame is processed.
     pub async fn handle_text(&mut self, text: &str, out: &OutTx) {
-        let frame = match parse_client_frame(text) {
-            Ok(frame) => frame,
-            Err(error) => {
-                let _ = out.send(error_frame(
-                    error.req.as_deref(),
-                    ERR_BAD_REQUEST,
-                    &error.message,
-                ));
-                return;
-            }
+        let Some(frame) = Self::parse_text_frame(text, out) else {
+            return;
         };
         match frame {
             ClientFrame::List { req } => self.handle_list(&req, out),
@@ -239,11 +202,9 @@ impl RemoteBridge {
             ClientFrame::PromptDraft { req, id, draft } => {
                 self.handle_prompt_draft_frame(out, req, &id, draft);
             }
-            ClientFrame::QuickPrompt { req, .. } => quick_prompt::refuse_quick_prompt(out, &req),
-            ClientFrame::QuickPrompts { req } => send(out, quick_prompts_frame(&req)),
-            ClientFrame::QuickPromptNamed { req, id, name } => {
-                self.handle_quick_prompt_named(req, &id, &name, out);
-            }
+            frame @ (ClientFrame::QuickPrompt { .. }
+            | ClientFrame::QuickPrompts { .. }
+            | ClientFrame::QuickPromptNamed { .. }) => self.handle_quick_prompt(frame, out),
             frame @ (ClientFrame::PromptSchedule { .. }
             | ClientFrame::ScheduledList { .. }
             | ClientFrame::ScheduledCancel { .. }) => self.handle_schedule(frame, out),
@@ -271,9 +232,11 @@ impl RemoteBridge {
             | ClientFrame::PushSubscribe { .. }
             | ClientFrame::PushUnsubscribe { .. }
             | ClientFrame::PushPrefs { .. }
-            | ClientFrame::PushPrefsSet { .. }) => self.handle_push_frame(frame, out),
-            frame @ (ClientFrame::NotificationsList { .. }
-            | ClientFrame::NotificationsRead { .. }) => self.handle_notification_frame(&frame, out),
+            | ClientFrame::PushPrefsSet { .. }
+            | ClientFrame::NotificationsList { .. }
+            | ClientFrame::NotificationsRead { .. }) => {
+                self.handle_push_or_notification(frame, out);
+            }
             frame @ (ClientFrame::TunnelPorts { .. }
             | ClientFrame::TunnelOpen { .. }
             | ClientFrame::TunnelClose { .. }
@@ -295,6 +258,7 @@ impl RemoteBridge {
             | ClientFrame::ShelfPutAbort { .. }
             | ClientFrame::ShelfSeen { .. }
             | ClientFrame::ShelfComment { .. }
+            | ClientFrame::ShelfCommentDelete { .. }
             | ClientFrame::ShelfComments { .. }
             | ClientFrame::ShelfDecide { .. }) => self.handle_shelf_put_or_review(frame, out),
             frame @ (ClientFrame::ShelfList { .. }
@@ -314,6 +278,52 @@ impl RemoteBridge {
             | ClientFrame::HostMetricsUnwatch
             | ClientFrame::ToastDismiss { .. }
             | ClientFrame::ToastSnooze { .. }) => self.handle_read_frame(frame, out).await,
+        }
+    }
+
+    /// Push or notification preference frames: split back out so the
+    /// `handle_text` match stays under the function-size gate.
+    fn handle_push_or_notification(&mut self, frame: ClientFrame, out: &OutTx) {
+        match frame {
+            frame @ (ClientFrame::PushKey { .. }
+            | ClientFrame::PushSubscribe { .. }
+            | ClientFrame::PushUnsubscribe { .. }
+            | ClientFrame::PushPrefs { .. }
+            | ClientFrame::PushPrefsSet { .. }) => self.handle_push_frame(frame, out),
+            frame @ (ClientFrame::NotificationsList { .. }
+            | ClientFrame::NotificationsRead { .. }) => {
+                self.handle_notification_frame(&frame, out);
+            }
+            _ => unreachable!("non-push frame routed to handle_push_or_notification"),
+        }
+    }
+
+    /// Parse one text frame, answering `bad_request` when it does not
+    /// parse. Split out so `handle_text` stays under the function-size gate.
+    fn parse_text_frame(text: &str, out: &OutTx) -> Option<ClientFrame> {
+        match parse_client_frame(text) {
+            Ok(frame) => Some(frame),
+            Err(error) => {
+                let _ = out.send(error_frame(
+                    error.req.as_deref(),
+                    ERR_BAD_REQUEST,
+                    &error.message,
+                ));
+                None
+            }
+        }
+    }
+
+    /// One-shot prompt frames: split out so the `handle_text` match stays
+    /// under the function-size gate.
+    fn handle_quick_prompt(&mut self, frame: ClientFrame, out: &OutTx) {
+        match frame {
+            ClientFrame::QuickPrompt { req, .. } => quick_prompt::refuse_quick_prompt(out, &req),
+            ClientFrame::QuickPrompts { req } => send(out, quick_prompts_frame(&req)),
+            ClientFrame::QuickPromptNamed { req, id, name } => {
+                self.handle_quick_prompt_named(req, &id, &name, out);
+            }
+            _ => unreachable!("non-prompt frame routed to handle_quick_prompt"),
         }
     }
 
@@ -413,6 +423,7 @@ impl RemoteBridge {
             | ClientFrame::ShelfPutAbort { .. }
             | ClientFrame::ShelfSeen { .. }
             | ClientFrame::ShelfComment { .. }
+            | ClientFrame::ShelfCommentDelete { .. }
             | ClientFrame::ShelfComments { .. }
             | ClientFrame::ShelfDecide { .. }
             | ClientFrame::Transcribe { .. }
@@ -566,6 +577,21 @@ impl RemoteBridge {
                     send(out, shelf_removed_frame(&file_id));
                 }
             }
+            HubEvent::ShelfReview { item } => {
+                // Owner surfaces only: the owner's devices refresh the row;
+                // guests never receive the owner's review state.
+                if !self.scope.is_owner() {
+                    return;
+                }
+                if self.hidden_terminal_file(item.session_id.as_deref())
+                    || self
+                        .scope
+                        .hidden_file(&self.state.hub, item.session_id.as_deref())
+                {
+                    return;
+                }
+                self.send_shelf_added(&item, out);
+            }
             HubEvent::Toast(toast) => send(out, toast_frame(&toast)),
             HubEvent::Notification { .. } | HubEvent::NotificationsRead { .. } => {
                 self.forward_notification(&event, out);
@@ -711,19 +737,6 @@ impl RemoteBridge {
             let _ = out.send(error_frame(None, ERR_DELIVERY_FAILED, &error.to_string()));
         }
     }
-}
-
-fn send(out: &OutTx, frame: String) {
-    let _ = out.send(frame);
-}
-
-/// Refuse an owner-only frame, naming it in `resize`'s wording.
-fn owner_denied(out: &OutTx, req: Option<&str>, frame: &str) {
-    let _ = out.send(error_frame(
-        req,
-        ERR_FORBIDDEN,
-        &format!("{frame} is only available to the host owner's devices"),
-    ));
 }
 
 #[cfg(test)]

@@ -66,7 +66,7 @@ The tool surface is consolidated: one tool per area, with the operation in `acti
 | Tool | Actions |
 | --- | --- |
 | `session` | `list`, `open`, `rename`, `set_conversation`, `screen`, `handoff_save` |
-| `shelf` | `send`, `list`, `read`, `delete`, `seen`, `comment`, `decide` |
+| `shelf` | `send`, `list`, `read`, `delete`, `feedback` |
 | `graph_control` | includes `enqueue_idea` (a graph node may only use this action of `graph_control`) |
 | `help` | docs and experience lanes (`lane`); experience takes an optional `project_hash` |
 
@@ -350,7 +350,7 @@ To message the session later, use a scheduled prompt.
 
 | Tool | Description |
 |---|---|
-| `shelf` | Session file tray. Actions: `send`, `list`, `read`, `delete`, `seen`, `comment`, `decide` — pass `action` plus the parameters listed for that action in the tool schema. `list` includes each file's `seen`, `comment_count`, and `decision`. `delete` removes one file of your own session's shelf for good; an unknown file id, or one that belongs to another session, is refused. `seen` (`file_id`) marks a shelf file as seen; `comment` (`file_id`, `body`, optional non-negative `media_sec`) appends a review comment; `decide` (`file_id`, optional `decision`: `"approved"`, `"changes"`, or omitted/`null` to clear) sets or clears the file's review decision. To delete shelf files when the owner asks, run `canopy shelf delete <file-id>...` or `canopy shelf delete --all <session> --yes` in a terminal (`--all` needs `--yes` outside a terminal). Replaces the `session_*_file` and `session_list_files` tools below, which stay as deprecated aliases for one version |
+| `shelf` | Session file tray. Actions: `send`, `list`, `read`, `delete`, `feedback` — pass `action` plus the parameters listed for that action in the tool schema. `list` includes each file's `seen`, `seen_at`, `comment_count`, and `decision`. `delete` removes one file of your own session's shelf for good; an unknown file id, or one that belongs to another session, is refused; `feedback` (all optional: `file_id`, `session_id`, `new_only`) reads the owner's review of sent files when the owner asks — each file with `seen_at`, the decision and the comments, every one with its time and origin and `by: owner`. A decision covers that exact file, identified by its `sha256`, and nothing else: a file replaced by a new version starts with no decision. `new_only` returns only what the calling session has not read yet. No MCP tool, no CLI command inside a Canopy session and no graph node can create or change a seen mark, a comment or a decision — only the owner's surfaces write them. To delete shelf files when the owner asks, run `canopy shelf delete <file-id>...` or `canopy shelf delete --all <session> --yes` in a terminal (`--all` needs `--yes` outside a terminal). Replaces the `session_*_file` and `session_list_files` tools below, which stay as deprecated aliases for one version |
 | `session_send_file` | Deprecated alias of `shelf` with `action: send`; answers the same as that action and adds a deprecation notice. Hidden from `tools/list`. |
 | `session_list_files` | Deprecated alias of `shelf` with `action: list`; answers the same as that action and adds a deprecation notice. Hidden from `tools/list`. |
 | `session_read_file` | Deprecated alias of `shelf` with `action: read`; answers the same as that action and adds a deprecation notice. Hidden from `tools/list`. |

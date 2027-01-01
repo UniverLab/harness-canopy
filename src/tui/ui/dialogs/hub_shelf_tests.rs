@@ -28,6 +28,7 @@ fn item(name: &str, from: &str, created_at: &str, caption: Option<&str>) -> Shel
         from_label: from.to_string(),
         created_at: created_at.to_string(),
         seen: true,
+        seen_at: None,
         comment_count: 0,
         decision: None,
     }
@@ -205,7 +206,7 @@ fn shelf_tab_shows_unseen_comment_count_and_decision_badges() {
     unseen.file_id = "0000000000000001".to_string();
     unseen.seen = false;
     unseen.comment_count = 2;
-    unseen.decision = Some("changes".to_string());
+    unseen.decision = Some("changes_requested".to_string());
 
     let mut approved = item("ok.png", "bob", "2026-01-01T11:00:00Z", None);
     approved.file_id = "0000000000000002".to_string();
@@ -250,7 +251,7 @@ fn shelf_detail_lists_comments_oldest_first_with_dates_and_time_marks() {
     let mut app = test_app();
     let mut video = item("demo.mp4", "ada", "2026-01-01T12:00:00Z", None);
     video.mime = "video/mp4".to_string();
-    video.decision = Some("changes".to_string());
+    video.decision = Some("changes_requested".to_string());
     video.comment_count = 2;
     let fid = video.file_id.clone();
     app.hub.shelf.items = vec![video];
@@ -263,6 +264,7 @@ fn shelf_detail_lists_comments_oldest_first_with_dates_and_time_marks() {
                 body: "First note".to_string(),
                 media_sec: Some(65),
                 created_at: "2026-01-02T09:15:00Z".to_string(),
+                origin: "hub".to_string(),
             },
             ShelfComment {
                 id: 2,
@@ -270,6 +272,7 @@ fn shelf_detail_lists_comments_oldest_first_with_dates_and_time_marks() {
                 body: "Second note".to_string(),
                 media_sec: None,
                 created_at: "2026-01-03T14:30:00Z".to_string(),
+                origin: "hub".to_string(),
             },
         ],
     );

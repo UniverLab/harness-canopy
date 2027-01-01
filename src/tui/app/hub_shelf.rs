@@ -119,6 +119,32 @@ impl App {
         self.hub.shelf.toast = Some(toast);
     }
 
+    /// A `shelf_review` broadcast (arriving as `shelf_added` for a known
+    /// file): replace the row in place — no arrival toast — and drop the
+    /// cached comments of the selected file so they are re-fetched.
+    pub(crate) fn note_shelf_review(&mut self, item: ShelfItem) {
+        let mut known = false;
+        for existing in self.hub.shelf.items.iter_mut() {
+            if existing.file_id == item.file_id {
+                *existing = item.clone();
+                known = true;
+                break;
+            }
+        }
+        if !known {
+            self.note_shelf_added(item);
+            return;
+        }
+        let selected = self
+            .selected_shelf_item()
+            .map(|selected| selected.file_id.clone());
+        if selected.as_deref() == Some(item.file_id.as_str()) {
+            self.hub.shelf.comments_by_file.remove(&item.file_id);
+            self.ensure_selected_shelf_comments();
+        }
+        self.clamp_shelf_selection();
+    }
+
     /// A `shelf_removed` broadcast (also used by the confirmed local delete).
     pub(crate) fn note_shelf_removed(&mut self, file_id: &str) {
         let was_selected = self
@@ -237,6 +263,7 @@ impl App {
                 return;
             }
             item.seen = true;
+            item.seen_at = Some(chrono::Utc::now().to_rfc3339());
             item.file_id.clone()
         };
         if let Some(client) = self.session_hub.client.as_ref() {
@@ -286,7 +313,7 @@ impl App {
     }
 
     /// Validate and submit the open comment box (`Ctrl+S`).
-    /// When `decide_on_send` is set (`r`), also saves decision `"changes"`.
+    /// When `decide_on_send` is set (`r`), also saves decision `"changes_requested"`.
     pub(crate) fn submit_shelf_comment(&mut self) {
         let Some(raw_idx) = self.selected_shelf_raw_index() else {
             self.hub.shelf.comment_box = None;
@@ -321,7 +348,7 @@ impl App {
             Ok(()) => {
                 self.hub.shelf.comment_box = None;
                 if decide_on_send {
-                    self.set_clear_shelf_decision_by_id(&file_id, Some("changes"));
+                    self.set_clear_shelf_decision_by_id(&file_id, Some("changes_requested"));
                 }
             }
             Err(msg) => {
@@ -362,6 +389,7 @@ impl App {
                     body,
                     media_sec,
                     created_at: Utc::now().to_rfc3339(),
+                    origin: "hub".to_string(),
                 });
                 entry.clone()
             }
@@ -405,14 +433,14 @@ impl App {
         self.set_clear_shelf_decision_by_id(&file_id, Some("approved"));
     }
 
-    /// `r`: if already `"changes"`, clear the decision; otherwise open comment
-    /// box configured to save decision `"changes"` on send.
+    /// `r`: if already `"changes_requested"`, clear the decision; otherwise open comment
+    /// box configured to save decision `"changes_requested"` on send.
     pub(crate) fn press_shelf_changes(&mut self) {
         let Some(item) = self.selected_shelf_item() else {
             return;
         };
         let file_id = item.file_id.clone();
-        if item.decision.as_deref() == Some("changes") {
+        if item.decision.as_deref() == Some("changes_requested") {
             self.set_clear_shelf_decision_by_id(&file_id, None);
         } else {
             self.open_shelf_comment_box(true);

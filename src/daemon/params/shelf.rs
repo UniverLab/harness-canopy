@@ -45,29 +45,22 @@ pub struct SessionDeleteFileParams {
     pub file_id: String,
 }
 
-/// `shelf` `seen`: mark one shelf file as seen by the owner.
+/// `shelf` `feedback`: read the owner's review of sent files, when the
+/// owner asks. No MCP tool, no CLI command inside a Canopy session and no
+/// graph node can create or change a seen mark, a comment or a decision:
+/// only the owner's surfaces (the hub, `canopy shelf open` in a terminal
+/// outside a Canopy session, and the paired owner's viewer) write them.
 #[derive(Debug, Deserialize, schemars::JsonSchema)]
-pub struct SessionShelfSeenParams {
-    /// The `file_id` of the shelf file to mark seen.
-    pub file_id: String,
-}
-
-/// `shelf` `comment`: add an owner review comment to a shelf file.
-#[derive(Debug, Deserialize, schemars::JsonSchema)]
-pub struct SessionShelfCommentParams {
-    /// The `file_id` of the shelf file to comment on.
-    pub file_id: String,
-    /// Comment body (non-empty).
-    pub body: String,
-    /// Optional timestamp in seconds for audio or video files.
-    pub media_sec: Option<i64>,
-}
-
-/// `shelf` `decide`: set or clear a shelf file's review decision.
-#[derive(Debug, Deserialize, schemars::JsonSchema)]
-pub struct SessionShelfDecideParams {
-    /// The `file_id` of the shelf file to decide on.
-    pub file_id: String,
-    /// `"approved"`, `"changes"`, or omitted/`null` to clear the decision.
-    pub decision: Option<String>,
+pub struct SessionShelfFeedbackParams {
+    /// The `file_id` of one shelf file to read the review of. Omit it to
+    /// read every file of `session_id`, or of the calling session.
+    pub file_id: Option<String>,
+    /// Id of the session whose sent files to read. Omit it (with no
+    /// `file_id`) for every file the calling session sent; a caller with no
+    /// session reads the host shelf.
+    pub session_id: Option<String>,
+    /// Only what the calling session has not read yet. What the sending
+    /// session reads this way is taken out of its pending message, and a
+    /// message left empty is not sent.
+    pub new_only: Option<bool>,
 }

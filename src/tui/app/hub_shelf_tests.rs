@@ -26,6 +26,7 @@ fn item(file_id: &str, name: &str, from: &str, created_at: &str) -> ShelfItem {
         from_label: from.to_string(),
         created_at: created_at.to_string(),
         seen: false,
+        seen_at: None,
         comment_count: 0,
         decision: None,
     }
@@ -179,6 +180,7 @@ fn session_item(
         from_label: session_id.unwrap_or("host").to_string(),
         created_at: created_at.to_string(),
         seen: false,
+        seen_at: None,
         comment_count: 0,
         decision: None,
     }
@@ -305,7 +307,7 @@ fn filter_cycle_and_matching_subsets() {
     unseen.seen = false;
     let mut changes = item("0000000000000002", "c.png", "host", "2026-01-01T11:00:00Z");
     changes.seen = true;
-    changes.decision = Some("changes".to_string());
+    changes.decision = Some("changes_requested".to_string());
     let mut approved = item("0000000000000003", "a.png", "host", "2026-01-01T10:00:00Z");
     approved.seen = true;
     approved.decision = Some("approved".to_string());
@@ -392,7 +394,10 @@ fn request_changes_saves_comment_and_decision_and_validates_timestamp() {
     app.hub.shelf.comment_box.as_mut().unwrap().media_time = "1:05".to_string();
     app.submit_shelf_comment();
     assert!(app.hub.shelf.comment_box.is_none());
-    assert_eq!(app.hub.shelf.items[0].decision.as_deref(), Some("changes"));
+    assert_eq!(
+        app.hub.shelf.items[0].decision.as_deref(),
+        Some("changes_requested")
+    );
     assert_eq!(app.hub.shelf.items[0].comment_count, 1);
     let comments = app.selected_shelf_comments();
     assert_eq!(comments.len(), 1);
@@ -482,6 +487,7 @@ fn replace_shelf_items_prunes_removed_and_changed_comment_caches() {
         body: "note".to_string(),
         media_sec: None,
         created_at: "2026-01-01T12:00:00Z".to_string(),
+        origin: "hub".to_string(),
     };
     app.hub.shelf.comments_by_file.insert(
         "0000000000000001".to_string(),

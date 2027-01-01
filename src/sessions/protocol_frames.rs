@@ -3,6 +3,9 @@
 //! carries. Split from `protocol.rs` for the file-size gate and re-exported
 //! there, so every existing `protocol::…` import keeps working.
 
+#[path = "protocol_frames/parse.rs"]
+pub mod parse;
+
 use std::path::Path;
 
 use serde_json::Value;
@@ -397,6 +400,20 @@ pub fn shelf_comment_frame(req: &str, file_id: &str, body: &str, media_sec: Opti
     .to_string()
 }
 
+/// `shelf_comment_delete{req,file_id,comment_id}`: delete one of the
+/// owner's review comments. Test-only: the hub socket parses it, but only
+/// paired owner devices send it (see `bridge_shelf_review`).
+#[cfg(test)]
+pub fn shelf_comment_delete_frame(req: &str, file_id: &str, comment_id: i64) -> String {
+    serde_json::json!({
+        "t": "shelf_comment_delete",
+        "req": req,
+        "file_id": file_id,
+        "comment_id": comment_id,
+    })
+    .to_string()
+}
+
 /// `shelf_comments{req,file_id}`: list a shelf file's comments oldest first.
 pub fn shelf_comments_frame(req: &str, file_id: &str) -> String {
     serde_json::json!({"t": "shelf_comments", "req": req, "file_id": file_id}).to_string()
@@ -417,7 +434,8 @@ pub fn shelf_comments_answer_frame(
     .to_string()
 }
 
-/// `shelf_decide{req,file_id,decision?}`: set or clear a file's decision.
+/// `shelf_decide{req,file_id,decision?}`: set (`"approved"`/
+/// `"changes_requested"`) or clear (`None`) a file's decision.
 pub fn shelf_decide_frame(req: &str, file_id: &str, decision: Option<&str>) -> String {
     serde_json::json!({
         "t": "shelf_decide",

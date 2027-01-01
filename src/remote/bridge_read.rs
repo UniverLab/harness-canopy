@@ -211,13 +211,14 @@ async fn wait_for_shelf_send(out: &OutTx) -> bool {
 
 impl RemoteBridge {
     /// `shelf_added` for one arriving item. The owner's devices get the host
-    /// `path` on it; a guest's frame never carries one.
+    /// `path` on it; a guest's frame never carries one, nor any of the
+    /// owner's review state.
     pub(super) fn send_shelf_added(&self, item: &ShelfItem, out: &OutTx) {
         if self.scope.is_owner() {
             let value = with_path(&self.state.shelf, item);
             send(out, shelf_added_value_frame(&value));
         } else {
-            send(out, shelf_added_frame(item));
+            send(out, shelf_added_frame(&item.clone().stripped_for_guest()));
         }
     }
 }

@@ -134,11 +134,42 @@ fn handle_open(port_override: Option<u16>, file_id: &str) -> Result<()> {
     let _bytes = client
         .shelf_get(file_id)
         .map_err(|err| open_request_error(err, file_id))?;
+    // The owner opened the file: mark it seen — unless this `open` runs
+    // inside a Canopy session (an agent's `read` and a guest's download
+    // never count). The CLI is the owner's terminal surface, so the only
+    // sessions it can run inside are the agent's own.
+    if !runs_inside_canopy_session() {
+        if let Err(err) = client.shelf_seen(file_id) {
+            tracing::debug!("canopy: shelf open seen mark failed: {err:#}");
+        }
+    }
     let path = shelf_file_path(file_id)
         .ok_or_else(|| anyhow::anyhow!("invalid shelf file id '{file_id}'"))?;
     crate::shared::open::open_path(&path)
         .with_context(|| format!("could not open shelf file {}", path.display()))?;
     Ok(())
+}
+
+/// Whether this CLI process runs inside a Canopy agent session (or graph
+/// node): any of the session identity variables the harness exports is set.
+fn runs_inside_canopy_session() -> bool {
+    session_identity_present(|key| std::env::var_os(key).map(|value| !value.is_empty()))
+}
+
+/// Pure predicate behind [`runs_inside_canopy_session`]: true when any
+/// session identity key resolves to a non-empty value. Split out so tests
+/// cover each origin and the empty-value refusal without touching the
+/// process environment (which is process-global and flaky under parallel
+/// tests). `lookup` returns `Some(non_empty)` per key.
+fn session_identity_present(lookup: impl Fn(&str) -> Option<bool>) -> bool {
+    [
+        "CANOPY_AGENT_ID",
+        "CANOPY_NODE_RUN_ID",
+        "CANOPY_GRAPH_ID",
+        "CANOPY_NODE_ID",
+    ]
+    .iter()
+    .any(|key| lookup(key).unwrap_or(false))
 }
 
 /// `not_found` from the hub is "no such shelf file"; every other failure
@@ -353,6 +384,7 @@ mod tests {
             from_label: "alice".to_string(),
             created_at: created_at.to_string(),
             seen: false,
+            seen_at: None,
             comment_count: 0,
             decision: None,
         }
@@ -590,5 +622,47 @@ mod tests {
         )
         .expect("should return cancelled");
         assert_eq!(lines, vec!["Cancelled."]);
+    }
+
+    #[test]
+    fn session_identity_outside_session_marks_seen() {
+        let none = |_: &str| None;
+        assert!(!session_identity_present(none));
+        let empty = |_: &str| Some(false);
+        assert!(!session_identity_present(empty));
+    }
+
+    #[test]
+    fn session_identity_each_origin_refuses_seen_mark() {
+        for key in [
+            "CANOPY_AGENT_ID",
+            "CANOPY_NODE_RUN_ID",
+            "CANOPY_GRAPH_ID",
+            "CANOPY_NODE_ID",
+        ] {
+            let present = |k: &str| {
+                if k == key {
+                    Some(true)
+                } else {
+                    None
+                }
+            };
+            assert!(
+                session_identity_present(present),
+                "{key} must count as inside a Canopy session"
+            );
+            // An empty value for the same key is the same as unset: outside.
+            let blank = |k: &str| {
+                if k == key {
+                    Some(false)
+                } else {
+                    None
+                }
+            };
+            assert!(
+                !session_identity_present(blank),
+                "empty {key} must not count as inside a session"
+            );
+        }
     }
 }

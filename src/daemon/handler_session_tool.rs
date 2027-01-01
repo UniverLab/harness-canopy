@@ -102,19 +102,9 @@ pub(crate) static SHELF: ToolSpec = ToolSpec {
             optional: &[],
         },
         ActionSpec {
-            name: "seen",
-            required: &["file_id"],
-            optional: &[],
-        },
-        ActionSpec {
-            name: "comment",
-            required: &["file_id", "body"],
-            optional: &["media_sec"],
-        },
-        ActionSpec {
-            name: "decide",
-            required: &["file_id"],
-            optional: &["decision"],
+            name: "feedback",
+            required: &[],
+            optional: &["file_id", "session_id", "new_only"],
         },
     ],
 };
@@ -127,9 +117,7 @@ resource_action_object!(
         ("list", SessionListFilesParams),
         ("read", SessionReadFileParams),
         ("delete", SessionDeleteFileParams),
-        ("seen", SessionShelfSeenParams),
-        ("comment", SessionShelfCommentParams),
-        ("decide", SessionShelfDecideParams),
+        ("feedback", SessionShelfFeedbackParams),
     ]
 );
 
@@ -186,12 +174,10 @@ impl TaskTriggerHandler {
         description = "Work with the session shelf, the file tray surfaced live to the TUI. Pass `action` plus the parameters listed for it. \
         Actions (required params; optional params): \
         `send` (required: paths; optional: caption, session_id) — copy 1 to 10 absolute file paths onto the shelf; each file is at most 20 MiB; the result lists `items` and per-path `errors`. \
-        `list` (required: none; optional: session_id) — list one shelf, newest first, with each item's origin. \
+        `list` (required: none; optional: session_id) — list one shelf, newest first, with each item's origin, seen time, comment count and decision. \
         `read` (required: file_id; optional: none) — read one shelf file: UTF-8 text, or base64 capped at 1 MiB with `truncated` set when larger. \
         `delete` (required: file_id; optional: none) — delete one file of your own session's shelf for good; a file id that is unknown or belongs to another session is refused. \
-        `seen` (required: file_id; optional: none) — mark one shelf file as seen. \
-        `comment` (required: file_id, body; optional: media_sec) — append a review comment to a shelf file. \
-        `decide` (required: file_id; optional: decision) — set (`approved` or `changes`) or clear (omit `decision`) a shelf file's review decision. \
+        `feedback` (required: none; optional: file_id, session_id, new_only) — read the owner's review of sent files when the owner asks: with a file id, with a session, or with neither for every file the calling session sent. Each file carries `seen_at`, the decision and the comments, every one with its time and origin and `by: owner`. A decision covers that exact file, identified by its `sha256`, and nothing else: a file replaced by a new version starts with no decision. `new_only` returns only what the calling session has not read yet. \
         To delete shelf files, run `canopy shelf delete <file-id>...` or `canopy shelf delete --all <session> --yes` in a terminal when the owner asks; deletion removes files for good, and `--all` needs `--yes` outside a terminal."
     )]
     pub(crate) async fn shelf(
@@ -220,16 +206,8 @@ impl TaskTriggerHandler {
                 self.session_delete_file_impl(action_params(&params, spec)?, parts)
                     .await
             }
-            "seen" => {
-                self.session_shelf_seen_impl(action_params(&params, spec)?)
-                    .await
-            }
-            "comment" => {
-                self.session_shelf_comment_impl(action_params(&params, spec)?)
-                    .await
-            }
-            "decide" => {
-                self.session_shelf_decide_impl(action_params(&params, spec)?)
+            "feedback" => {
+                self.session_shelf_feedback_impl(action_params(&params, spec)?, parts)
                     .await
             }
             _ => unreachable!("validated action"),

@@ -564,7 +564,7 @@ override (unknown `model_ref`, malformed member) is refused at
 | Command | Description |
 |---|---|
 | `canopy shelf list [--json]` | List every shelf file (the host shelf plus every session's), newest first, through the daemon; `--json` prints the items with their file ids |
-| `canopy shelf open <file_id>` | Open one shelf file with the system viewer, via the daemon |
+| `canopy shelf open <file_id>` | Open one shelf file with the system viewer, via the daemon; marks the file seen, unless run inside a Canopy session |
 | `canopy shelf delete <file_id>...` | Permanently delete one or more shelf files through the daemon, printing one line per id; never prompts, and a missing or invalid id does not stop the others |
 | `canopy shelf delete --all <session> [--yes]` | Permanently delete every shelf file of `<session>` (`host` for the host shelf) after confirmation; `--yes` skips the prompt and is required when there is no interactive terminal |
 
@@ -1628,6 +1628,7 @@ it came from. **Apply** says when a change takes effect: `applied` (at once),
 | `clean.reclaim_min_deleted_rows` | 50 | 0–100000 | applied | Deleted rows that trigger VACUUM during `canopy clean` and the daemon health routine's prune pass |
 | `activity.retention_per_workdir` | 500 | 50–100000 | applied | Activity-log entries kept per workdir |
 | `project.scan_roots` | `[]` | list of paths | next run | Extra roots whose direct children are searched (non-recursively) for a same-basename `.git` directory when a registered project goes missing |
+| `shelf.feedback_notice` | `true` | bool | applied | Whether comments and decisions on a session's shelf files reach the sending session as one batched message; when off, the review is kept and readable with `shelf` `feedback` all the same |
 | `remote.enabled` | `false` | bool | applied | Whether this host accepts owner-only remote control via the relay |
 | `remote.relay_url` | `https://remote.univerlab.org` | — | next run | Relay URL for owner-only remote control; `https://`/`wss://`, or plain `http://`/`ws://` only for localhost, 127.x, or ::1 |
 | `remote.github_client_id` | `Ov23liVCfE58kUb3ssDy` | — | next run | Public Client ID of UniverLab's "Canopy Remote" OAuth App (identity only; empty disables `remote login`) |

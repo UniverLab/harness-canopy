@@ -693,7 +693,7 @@ impl ShelfStore {
 mod upload_ops;
 
 #[path = "shelf_review.rs"]
-mod review;
+pub(crate) mod review;
 
 /// Create the shelf directory with mode 0700 (files get 0600 on create).
 pub(crate) fn create_shelf_dir(dir: &Path) -> anyhow::Result<()> {

@@ -56,8 +56,9 @@ fn apply(hub: &SessionHub, device_key: &str, id: &str, cols: u16, rows: u16) {
 
 impl RemoteBridge {
     /// The label of the paired device this peer is, shown to the local TUI
-    /// while this device holds a session's size. `None` when unknown or blank.
-    fn device_label(&self) -> Option<String> {
+    /// while this device holds a session's size, and recorded as the origin
+    /// of the shelf reviews it writes. `None` when unknown or blank.
+    pub(super) fn device_label(&self) -> Option<String> {
         let device_id = self.push.as_ref()?.device_id.as_str();
         let device = self.state.hub.db().get_remote_device(device_id).ok()??;
         let label = device.label.trim();

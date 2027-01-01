@@ -227,7 +227,21 @@ impl App {
                 remote_name,
             } => self.note_remote_resized(&id, cols, rows, remote, remote_name),
             HostFrame::SizeReleased { id } => self.note_remote_size_released(&id),
-            HostFrame::ShelfAdded { item } => self.note_shelf_added(*item),
+            HostFrame::ShelfAdded { item } => {
+                // The hub reuses `shelf_added` for review refreshes of a
+                // known file: replace it in place, without an arrival toast.
+                let known = self
+                    .hub
+                    .shelf
+                    .items
+                    .iter()
+                    .any(|existing| existing.file_id == item.file_id);
+                if known {
+                    self.note_shelf_review(*item);
+                } else {
+                    self.note_shelf_added(*item);
+                }
+            }
             HostFrame::ShelfRemoved { file_id } => self.note_shelf_removed(&file_id),
             HostFrame::Toast(toast) => {
                 self.record_recent_activity(format!("calendar reminder: {}", toast.title));

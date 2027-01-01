@@ -242,6 +242,33 @@ pub struct CanopyConfig {
     /// `[project]` settings for the project registry health check.
     #[serde(default)]
     pub project: ProjectConfig,
+
+    /// `[shelf]` settings for the session shelf's owner review.
+    #[serde(default)]
+    pub shelf: ShelfConfig,
+}
+
+/// Settings for the session shelf, read from the `[shelf]` table in
+/// `config.toml`.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ShelfConfig {
+    /// Whether comments and decisions on a session's shelf files reach the
+    /// sending session as one batched message. On by default; the review
+    /// itself is kept and readable with `shelf` `feedback` all the same.
+    #[serde(default = "default_shelf_feedback_notice")]
+    pub feedback_notice: bool,
+}
+
+impl Default for ShelfConfig {
+    fn default() -> Self {
+        Self {
+            feedback_notice: default_shelf_feedback_notice(),
+        }
+    }
+}
+
+fn default_shelf_feedback_notice() -> bool {
+    true
 }
 
 /// Settings for the project registry, read from the `[project]` table in
@@ -621,6 +648,7 @@ impl Default for CanopyConfig {
             daemon: DaemonConfig::default(),
             calendar: CalendarConfig::default(),
             project: ProjectConfig::default(),
+            shelf: ShelfConfig::default(),
         }
     }
 }
