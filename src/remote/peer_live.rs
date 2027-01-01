@@ -111,14 +111,21 @@ impl LivePeerHandle {
         .context("set the local restart answer")?;
         // Bounded on purpose, like the first answer: whatever gathered so
         // far still travels in the SDP, and the rest trickles as usual.
-        let has_turn = self
+        // Read back the resolved live configuration, counting only UDP
+        // `turn:` URLs the driver actually allocates from.
+        let configured: Vec<IceServer> = self
             .pc
             .get_configuration()
             .await
             .ice_servers()
             .iter()
-            .flat_map(|server| &server.urls)
-            .any(|url| url.starts_with("turn:") || url.starts_with("turns:"));
+            .map(|server| IceServer {
+                urls: server.urls.clone(),
+                username: None,
+                credential: None,
+            })
+            .collect();
+        let has_turn = super::peer_sdp::servers_have_turn(&configured);
         let deadline = tokio::time::Instant::now() + ANSWER_GATHER_GRACE;
         super::peer_sdp::wait_for_answer_ready(&self.stats, &self.gathered, has_turn, deadline)
             .await;
@@ -158,13 +165,24 @@ impl LivePeerHandle {
         {
             return;
         }
+        // Resolve hostnames before merging: literals compare equal to the
+        // already-resolved configuration, so injecting the same server twice
+        // never duplicates it and the driver never resolves again.
+        let turn = super::peer_dns::resolve_ice_servers(turn).await;
+        if turn.is_empty() {
+            return;
+        }
         let current = self.pc.get_configuration().await;
         let mut merged: Vec<RTCIceServer> = current.ice_servers().to_vec();
+        let before = merged.len();
         for server in turn {
             let server = server.into_webrtc();
             if !merged.iter().any(|known| known.urls == server.urls) {
                 merged.push(server);
             }
+        }
+        if merged.len() == before {
+            return;
         }
         let configuration = RTCConfigurationBuilder::new()
             .with_ice_servers(merged)

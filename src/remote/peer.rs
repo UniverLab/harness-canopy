@@ -192,8 +192,25 @@ impl Peer {
         offer_sdp: &str,
         allow_loopback: bool,
     ) -> Result<(String, Peer)> {
-        let has_turn = super::peer_sdp::servers_have_turn(&servers);
+        // Anchored before the build so the 2-second cap covers DNS
+        // resolution inside `Wiring::build` plus the gather wait, not each.
+        let deadline = tokio::time::Instant::now() + ANSWER_GATHER_GRACE;
         let wiring = Wiring::build(servers, allow_loopback).await?;
+        // Read back the resolved live configuration: pre-resolution URLs
+        // overcount (`turns:`, `transport=tcp`) what the driver ignores.
+        let configured: Vec<IceServer> = wiring
+            .pc
+            .get_configuration()
+            .await
+            .ice_servers()
+            .iter()
+            .map(|server| IceServer {
+                urls: server.urls.clone(),
+                username: None,
+                credential: None,
+            })
+            .collect();
+        let has_turn = super::peer_sdp::servers_have_turn(&configured);
         let offer =
             RTCSessionDescription::offer(offer_sdp.to_string()).context("parse the offer SDP")?;
         bounded(
@@ -220,7 +237,7 @@ impl Peer {
         )
         .await?
         .context("set the local answer")?;
-        answer_with_ready_sdp(wiring, has_turn).await
+        answer_with_ready_sdp(wiring, has_turn, deadline).await
     }
 
     /// Device side: opens the `label` data channel and returns the offer SDP.
@@ -551,8 +568,11 @@ impl Wiring {
 
 /// Waits until the answer is ready — usable candidates gathered, gathering
 /// done, or the cap reached — and returns the local SDP plus the peer.
-async fn answer_with_ready_sdp(wiring: Wiring, has_turn: bool) -> Result<(String, Peer)> {
-    let deadline = tokio::time::Instant::now() + ANSWER_GATHER_GRACE;
+async fn answer_with_ready_sdp(
+    wiring: Wiring,
+    has_turn: bool,
+    deadline: tokio::time::Instant,
+) -> Result<(String, Peer)> {
     super::peer_sdp::wait_for_answer_ready(&wiring.stats, &wiring.gathered, has_turn, deadline)
         .await;
     let sdp = strip_excluded_sdp_candidates(&local_sdp(&wiring.pc).await?);

@@ -16,7 +16,9 @@ use super::peer_ice::tests::CACHE_GUARD;
 use super::peer_ice::{invalidate_turn_cache, seed_turn_cache};
 use super::peer_ice_offer::servers_for_offer_with_late;
 
-const PROVIDER_URL: &str = "turn:provider.example:3478";
+/// An IP literal, so the late inject survives the pre-merge DNS resolution
+/// instead of depending on real DNS in tests.
+const PROVIDER_URL: &str = "turn:127.0.0.1:3478";
 const CUSTOM_STUN: &str = "stun:custom.example:3478";
 /// Long enough that the fake relay never answers within a test.
 const NEVER: Duration = Duration::from_secs(3600);
@@ -256,6 +258,34 @@ async fn late_credential_reaches_the_live_connection() {
             .iter()
             .any(|urls| urls == &vec![PROVIDER_URL.to_string()]),
         "the late relay joins the live connection's servers"
+    );
+    peer.close().await;
+    invalidate_turn_cache();
+}
+
+#[tokio::test]
+async fn injecting_the_same_turn_server_twice_keeps_one_entry() {
+    let _guard = CACHE_GUARD.lock().await;
+    invalidate_turn_cache();
+    let (offer_sdp, _device) = DeviceSide::offer().await.expect("device offer");
+    let (_answer, peer) = Peer::answer_offer_for_loopback_tests(vec![], &offer_sdp)
+        .await
+        .expect("host answer");
+    let turn_server = |url: &str| IceServer {
+        urls: vec![url.to_string()],
+        username: Some("u".to_string()),
+        credential: Some("p".to_string()),
+    };
+    peer.live_handle()
+        .inject_turn_servers(vec![turn_server("turn:localhost:3478")])
+        .await;
+    peer.live_handle()
+        .inject_turn_servers(vec![turn_server("turn:127.0.0.1:3478")])
+        .await;
+    assert_eq!(
+        peer.configured_urls().await,
+        vec![vec!["turn:127.0.0.1:3478".to_string()]],
+        "resolving before dedup stores the literal once and deduplicates hostname vs literal"
     );
     peer.close().await;
     invalidate_turn_cache();

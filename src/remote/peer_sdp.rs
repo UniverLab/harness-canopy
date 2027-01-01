@@ -17,12 +17,34 @@ use crate::remote::peer_attempt::AttemptStats;
 /// How often the answer waiter re-checks gathered candidates.
 const READINESS_POLL: Duration = Duration::from_millis(50);
 
-/// Whether any configured server needs a TURN allocation.
+/// Whether any configured server needs a TURN allocation: a `turn:` URL over
+/// UDP — no `transport=` parameter, or `transport=udp` — since the driver
+/// ignores `turns:` and `transport=tcp` URLs. Comparisons are case-insensitive.
 pub fn servers_have_turn(servers: &[IceServer]) -> bool {
     servers
         .iter()
         .flat_map(|server| &server.urls)
-        .any(|url| url.starts_with("turn:") || url.starts_with("turns:"))
+        .any(|url| url_needs_turn_relay(url))
+}
+
+/// Whether one ICE server URL allocates a TURN relay the answer must wait
+/// for: scheme `turn:` with either no `transport=` parameter or
+/// `transport=udp`. `turns:`, `stun:`, and `transport=tcp` never count.
+fn url_needs_turn_relay(url: &str) -> bool {
+    let (scheme, rest) = url.split_once(':').unwrap_or((url, ""));
+    if !scheme.eq_ignore_ascii_case("turn") {
+        return false;
+    }
+    let Some(query) = rest.split_once('?').map(|(_, query)| query) else {
+        return true;
+    };
+    for param in query.split(['&', ';']) {
+        let (name, value) = param.split_once('=').unwrap_or((param, ""));
+        if name.eq_ignore_ascii_case("transport") && !value.eq_ignore_ascii_case("udp") {
+            return false;
+        }
+    }
+    true
 }
 
 /// Wait until the answer can go out: at least one usable server-reflexive
@@ -205,6 +227,65 @@ mod tests {
                 .format_line()
                 .contains("trickled=host(0),srflx(0),relay(1)"));
         }
+    }
+
+    fn udp_turn(url: &str) -> IceServer {
+        IceServer {
+            urls: vec![url.to_string()],
+            username: None,
+            credential: None,
+        }
+    }
+
+    /// Only UDP `turn:` URLs need a relay: omitted `transport` or
+    /// `transport=udp` counts, while `turns:`, `transport=tcp`, `stun:`,
+    /// and an empty list do not.
+    #[test]
+    fn servers_have_turn_counts_only_udp_turn() {
+        for url in [
+            "turn:relay.example:3478",
+            "turn:relay.example:3478?transport=udp",
+            "TURN:relay.example:3478?TRANSPORT=UDP",
+            "turn:relay.example:3478?foo=1&transport=udp",
+        ] {
+            assert!(
+                servers_have_turn(&[udp_turn(url)]),
+                "{url} allocates a relay"
+            );
+        }
+        for url in [
+            "turns:relay.example:5349",
+            "turn:relay.example:3478?transport=tcp",
+            "TURN:relay.example:3478?TRANSPORT=TCP",
+            "stun:stun.example:3478",
+        ] {
+            assert!(
+                !servers_have_turn(&[udp_turn(url)]),
+                "{url} allocates no relay"
+            );
+        }
+        assert!(!servers_have_turn(&[]), "no servers allocate no relay");
+        assert!(
+            !servers_have_turn(&[udp_turn("stun:stun.example:3478")]),
+            "stun alone allocates no relay"
+        );
+    }
+
+    /// A deadline anchored before DNS bounds the combined DNS + gather wait
+    /// to the grace: 1.5 s of resolution leaves only 0.5 s of gathering.
+    #[tokio::test(start_paused = true)]
+    async fn dns_and_gather_share_one_grace_budget() {
+        let stats = stats_with(0, 0);
+        let gathered = empty_gathered();
+        let started = Instant::now();
+        let deadline = Instant::now() + Duration::from_secs(2);
+        tokio::time::sleep(Duration::from_millis(1500)).await;
+        wait_for_answer_ready(&stats, &gathered, false, deadline).await;
+        assert_eq!(
+            started.elapsed(),
+            Duration::from_secs(2),
+            "a pre-DNS deadline caps DNS + gather together"
+        );
     }
 
     /// Gathering done unblocks a TURN answer with no usable candidates.

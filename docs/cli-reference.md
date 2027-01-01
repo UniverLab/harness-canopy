@@ -902,19 +902,24 @@ trickling. LAN host, server-reflexive, relay, and non-literal candidates
 Before answering an offer or an ICE restart, the host waits up to 2 seconds
 for ICE candidates instead of a fixed delay: it answers as soon as at least
 one usable (non-excluded) `srflx` candidate is gathered — plus at least one
-usable `relay` candidate when a `turn:` or `turns:` server is configured —
-or when ICE gathering completes, or when the 2-second cap expires, whichever
-comes first. Candidates arriving after the answer SDP is read continue to
-trickle as `ice` frames carrying `sdpMid` and `sdpMLineIndex`.
+usable `relay` candidate when a UDP `turn:` server is configured (omitted
+`transport=` or `transport=udp`, excluding `turns:` and `transport=tcp`) —
+or when ICE gathering completes, or when the 2-second cap (including ICE DNS
+resolution time on the initial answer) expires, whichever comes first.
+Candidates arriving after the answer SDP is read continue to trickle as
+`ice` frames carrying `sdpMid` and `sdpMLineIndex`.
 
 When building the peer connection for an offer, non-TLS `stun:` and `turn:`
 hostnames are resolved concurrently up front with a 1-second timeout per
 lookup and rewritten to IP literals (preserving scheme, port, and query
-parameters, and preferring IPv4 for `turn:`). Already-literal IPs and
-`stuns:`/`turns:` URLs pass through untouched. A hostname that fails to
-resolve within 1 second is dropped (along with any server left with no
-URLs) so it cannot stall negotiation on reachable servers. Late TURN servers
-merged into an already-live connection are not pre-resolved.
+parameters; `stun:` emits one IPv4 and one bracketed IPv6 literal when
+available, and `turn:` prefers IPv4 while passing IPv6-only hostnames
+through untouched). Already-literal IPs and `stuns:`/`turns:` URLs pass
+through untouched. A hostname that fails to resolve within 1 second is
+dropped (along with any server left with no URLs) so it cannot stall
+negotiation on reachable servers. Late TURN servers merged into an
+already-live connection are resolved the same way before deduplicating and
+merging.
 
 For TURN, the host caches a credential with a positive stated lifetime in
 memory and renews it in the background at two thirds of that lifetime
