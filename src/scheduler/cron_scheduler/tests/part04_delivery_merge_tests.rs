@@ -335,36 +335,40 @@ fn twenty_five_parts_arrive_as_twenty_then_five() {
     // The first chunk's echo leaves the session busy: the second waits for
     // the next pass like any other send.
     assert_eq!(due_ids(&db).len(), 5, "the first 20 are consumed");
-    settle(&session, "merge-part-19");
-    assert!(
-        !session
-            .test_all_text()
-            .unwrap_or_default()
-            .contains("merge-part-20"),
-        "the second chunk is not written while the session is busy"
+    assert_eq!(
+        session.test_written_prompts().len(),
+        1,
+        "only the first block is written before the session is quiet again"
     );
-
-    deliver_due_scheduled_prompts_with_window(&db, &hub, &mut held, 60, 600);
-    assert!(due_ids(&db).is_empty(), "both chunks are consumed");
-    // The live view mixes the PTY's input echo (bare `\n` staircases into
-    // `cat`) with `cat`'s clean output, so one snapshot can tear mid-line
-    // (see the 2026-11-24 gate failure). Poll the full text until the
-    // second chunk's last part has landed before asserting.
-    let deadline = Instant::now() + Duration::from_secs(30);
-    let all = loop {
-        let all = session.test_all_text().unwrap_or_default();
-        if all.contains("merge-part-24") {
-            break all;
+    for _ in 0..4 {
+        std::thread::sleep(Duration::from_millis(150));
+        session.set_last_output_at_for_test(chrono::Utc::now() - chrono::Duration::seconds(60));
+        deliver_due_scheduled_prompts_with_window(&db, &hub, &mut held, 60, 600);
+        if due_ids(&db).is_empty() {
+            break;
         }
+    }
+    assert!(due_ids(&db).is_empty(), "both chunks are consumed");
+    let written = session.test_written_prompts();
+    assert_eq!(written.len(), 2, "two written blocks: {written:?}");
+    for (block, range) in [(&written[0], 0..20), (&written[1], 20..25)] {
+        for i in 0..25 {
+            let marker = format!("merge-part-{i:02}");
+            assert_eq!(
+                block.matches(&marker).count(),
+                usize::from(range.contains(&i)),
+                "{marker} count in {range:?}: {block:?}"
+            );
+        }
+        let positions: Vec<usize> = range
+            .clone()
+            .map(|i| block.find(&format!("merge-part-{i:02}")).unwrap())
+            .collect();
         assert!(
-            Instant::now() < deadline,
-            "second chunk never landed: {all:?}"
+            positions.windows(2).all(|w| w[0] < w[1]),
+            "parts out of order in {range:?}: {block:?}"
         );
-        std::thread::sleep(Duration::from_millis(50));
-    };
-    let first = all.find("merge-part-00").expect("first echoed");
-    let last = all.find("merge-part-24").expect("last echoed");
-    assert!(first < last, "chunks preserve order");
+    }
     let _ = hub.kill(&session.id);
 }
 

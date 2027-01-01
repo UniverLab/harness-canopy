@@ -49,6 +49,8 @@ impl super::HubSession {
             .lock()
             .map_err(|_| anyhow::anyhow!("pty writer lock poisoned"))?;
         write_submitted_prompt(&mut *writer, text, bracketed, spec)?;
+        #[cfg(test)]
+        self.record_written_prompt(text);
         Ok(())
     }
 
@@ -82,6 +84,8 @@ impl super::HubSession {
             return Ok(Delivery::Held);
         }
         write_submitted_prompt(&mut *writer, text, bracketed, spec)?;
+        #[cfg(test)]
+        self.record_written_prompt(text);
         Ok(Delivery::Delivered)
     }
 
@@ -157,6 +161,22 @@ impl super::HubSession {
             .ok()
             .map(|s| *s)
             .unwrap_or(SessionStatus::Running)
+    }
+
+    #[cfg(test)]
+    pub(super) fn record_written_prompt(&self, text: &str) {
+        if let Ok(mut guard) = self.written_prompts.lock() {
+            guard.push(text.to_string());
+        }
+    }
+
+    #[cfg(test)]
+    pub(crate) fn test_written_prompts(&self) -> Vec<String> {
+        self.written_prompts
+            .lock()
+            .ok()
+            .map(|guard| guard.clone())
+            .unwrap_or_default()
     }
 
     #[cfg(test)]

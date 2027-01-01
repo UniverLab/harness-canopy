@@ -85,6 +85,8 @@ impl HubSession {
             write_pre_escape(&mut *writer, PRE_ESCAPE_SETTLE)?;
         }
         write_submitted_prompt(&mut *writer, text, bracketed, spec)?;
+        #[cfg(test)]
+        self.record_written_prompt(text);
         Ok(Delivery::Delivered)
     }
 
@@ -111,6 +113,8 @@ impl HubSession {
             write_pre_escape(&mut *writer, PRE_ESCAPE_SETTLE)?;
         }
         write_raw_prompt(&mut *writer, text, spec)?;
+        #[cfg(test)]
+        self.record_written_prompt(text);
         Ok(Delivery::Delivered)
     }
 

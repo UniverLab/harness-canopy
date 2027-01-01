@@ -124,23 +124,37 @@ fn raw_send_is_written_alone_between_normal_sends_in_fire_at_order() {
     // over a few passes in fire_at order.
     let mut held = HeldTracker::new();
     for _ in 0..4 {
+        deliver_due_scheduled_prompts_with_window(&db, &hub, &mut held, 60, 600);
         if due_ids(&db).is_empty() {
             break;
         }
-        deliver_due_scheduled_prompts_with_window(&db, &hub, &mut held, 60, 600);
-        std::thread::sleep(Duration::from_millis(300));
+        std::thread::sleep(Duration::from_millis(150));
         session.set_last_output_at_for_test(chrono::Utc::now() - chrono::Duration::seconds(60));
     }
 
     assert!(due_ids(&db).is_empty(), "all three sends are consumed");
-    wait_for_output(&session, "normal-second-BBB");
-    let all = session.test_all_text().unwrap_or_default();
-    let first_idx = all.find("normal-first-AAA").expect("first normal echoed");
-    let compact_idx = all.find("/compact").expect("raw /compact echoed");
-    // The raw send is written alone before the merged normal group, as before.
+    let written = session.test_written_prompts();
+    assert_eq!(
+        written.len(),
+        2,
+        "raw send alone plus one merged block: {written:?}"
+    );
+    assert_eq!(written[0], "/compact", "raw send is written alone first");
     assert!(
-        compact_idx < first_idx,
-        "raw send delivered separately before merged group: {all:?}"
+        !written[1].contains("/compact"),
+        "raw send must not appear in merged block: {:?}",
+        written[1]
+    );
+    let first_idx = written[1]
+        .find("normal-first-AAA")
+        .expect("first normal in merged block");
+    let second_idx = written[1]
+        .find("normal-second-BBB")
+        .expect("second normal in merged block");
+    assert!(
+        first_idx < second_idx,
+        "normal sends stay in fire_at order: {:?}",
+        written[1]
     );
     let _ = hub.kill(&session.id);
 }

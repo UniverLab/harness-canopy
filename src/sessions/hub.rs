@@ -140,6 +140,8 @@ pub struct HubSession {
     first_prompt: Mutex<FirstPrompt>,
     compose: Mutex<ComposeState>,
     writer: Mutex<Box<dyn Write + Send>>,
+    #[cfg(test)]
+    written_prompts: Mutex<Vec<String>>,
     child: Mutex<Box<dyn portable_pty::Child + Send>>,
     pub(crate) master: Mutex<Box<dyn portable_pty::MasterPty + Send>>,
     bcast: broadcast::Sender<(u64, Vec<u8>)>,
@@ -514,6 +516,8 @@ impl SessionHub {
             first_prompt: Mutex::new(FirstPrompt::Delivered),
             compose: Mutex::new(ComposeState::new()),
             writer: Mutex::new(writer),
+            #[cfg(test)]
+            written_prompts: Mutex::new(Vec::new()),
             child: Mutex::new(child),
             master: Mutex::new(master),
             bcast,

@@ -30,6 +30,8 @@ impl HubSession {
             .lock()
             .map_err(|_| anyhow::anyhow!("pty writer lock poisoned"))?;
         write_raw_prompt(&mut *writer, text, spec)?;
+        #[cfg(test)]
+        self.record_written_prompt(text);
         Ok(())
     }
 
@@ -46,6 +48,8 @@ impl HubSession {
             return Ok(Delivery::Held);
         }
         write_raw_prompt(&mut *writer, text, spec)?;
+        #[cfg(test)]
+        self.record_written_prompt(text);
         Ok(Delivery::Delivered)
     }
 }
