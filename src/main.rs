@@ -328,7 +328,7 @@ enum Commands {
         #[command(subcommand)]
         action: SandboxAction,
     },
-    /// List or open session-shelf files through the daemon.
+    /// List, open, or delete session-shelf files through the daemon.
     Shelf {
         #[command(subcommand)]
         action: ShelfAction,

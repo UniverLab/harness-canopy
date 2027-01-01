@@ -21,6 +21,8 @@ pub(crate) struct ShelfState {
     /// Every shelf's files merged and deduped, newest first.
     pub items: Vec<ShelfItem>,
     pub sel: usize,
+    /// File ids marked for bulk deletion with `m` / `a`.
+    pub marked: HashSet<String>,
     /// Whether `d` is waiting for its `y`/`n`.
     pub delete_confirm: bool,
     pub toast: Option<ShelfToast>,
@@ -99,16 +101,12 @@ impl App {
     /// A `shelf_removed` broadcast (also used by the confirmed local delete).
     pub(crate) fn note_shelf_removed(&mut self, file_id: &str) {
         self.hub.shelf.items.retain(|item| item.file_id != file_id);
+        self.hub.shelf.marked.remove(file_id);
         self.clamp_shelf_selection();
     }
 
-    /// The `y`/Enter of the delete confirmation: drop the item locally and
-    /// ask the host to remove the file (the host's `shelf_removed` broadcast
-    /// repeats the drop for every other client). The local drop is
-    /// optimistic — a failed host delete only logs, the row is already gone
-    /// from this view.
-    pub(crate) fn delete_shelf_selection(&mut self) {
-        self.hub.shelf.delete_confirm = false;
+    /// `m`: toggle the mark on the selected file.
+    pub(crate) fn toggle_shelf_mark(&mut self) {
         let Some(file_id) = self
             .hub
             .shelf
@@ -118,10 +116,70 @@ impl App {
         else {
             return;
         };
-        self.note_shelf_removed(&file_id);
+        if !self.hub.shelf.marked.remove(&file_id) {
+            self.hub.shelf.marked.insert(file_id);
+        }
+    }
+
+    /// `a`: mark every listed file belonging to the selected file's session
+    /// (including host files when `session_id` is `None`).
+    pub(crate) fn mark_shelf_session(&mut self) {
+        let Some(session_id) = self
+            .hub
+            .shelf
+            .items
+            .get(self.hub.shelf.sel)
+            .map(|item| item.session_id.clone())
+        else {
+            return;
+        };
+        let ids: Vec<String> = self
+            .hub
+            .shelf
+            .items
+            .iter()
+            .filter(|item| item.session_id == session_id)
+            .map(|item| item.file_id.clone())
+            .collect();
+        self.hub.shelf.marked.extend(ids);
+    }
+
+    /// The `y`/Enter of the delete confirmation: drop the marked items (or
+    /// the selected item when none are marked) locally and ask the host to
+    /// remove each file (the host's `shelf_removed` broadcast repeats the
+    /// drop for every other client). The local drop is optimistic — a failed
+    /// host delete only logs, the rows are already gone from this view.
+    pub(crate) fn delete_shelf_selection(&mut self) {
+        self.hub.shelf.delete_confirm = false;
+        let ids: Vec<String> = if self.hub.shelf.marked.is_empty() {
+            self.hub
+                .shelf
+                .items
+                .get(self.hub.shelf.sel)
+                .map(|item| item.file_id.clone())
+                .into_iter()
+                .collect()
+        } else {
+            self.hub
+                .shelf
+                .items
+                .iter()
+                .filter(|item| self.hub.shelf.marked.contains(&item.file_id))
+                .map(|item| item.file_id.clone())
+                .collect()
+        };
+        self.hub.shelf.marked.clear();
+        if ids.is_empty() {
+            return;
+        }
+        for file_id in &ids {
+            self.note_shelf_removed(file_id);
+        }
         if let Some(client) = self.session_hub.client.as_ref() {
-            if let Err(e) = client.shelf_delete(&file_id) {
-                tracing::warn!("shelf delete of {file_id} failed: {e}");
+            for file_id in &ids {
+                if let Err(e) = client.shelf_delete(file_id) {
+                    tracing::warn!("shelf delete of {file_id} failed: {e}");
+                }
             }
         }
     }
@@ -201,6 +259,7 @@ impl App {
         items.sort_by(|a, b| b.created_at.cmp(&a.created_at));
         let mut seen = HashSet::new();
         items.retain(|item| seen.insert(item.file_id.clone()));
+        self.hub.shelf.marked.retain(|id| seen.contains(id));
         self.hub.shelf.items = items;
         self.clamp_shelf_selection();
     }
@@ -386,5 +445,137 @@ mod tests {
         app.hub.shelf.toast.as_mut().unwrap().at -= TOAST_TTL + Duration::from_secs(1);
         app.dismiss_shelf_toast();
         assert!(app.hub.shelf.toast.is_none(), "an expired toast must go");
+    }
+
+    fn session_item(
+        file_id: &str,
+        session_id: Option<&str>,
+        name: &str,
+        created_at: &str,
+    ) -> ShelfItem {
+        ShelfItem {
+            file_id: file_id.to_string(),
+            session_id: session_id.map(str::to_string),
+            name: name.to_string(),
+            mime: "image/png".to_string(),
+            size: 1024,
+            caption: None,
+            from_label: session_id.unwrap_or("host").to_string(),
+            created_at: created_at.to_string(),
+        }
+    }
+
+    #[test]
+    fn mark_shelf_session_marks_matching_session_including_host() {
+        let mut app = test_app();
+        app.note_shelf_added(session_item(
+            "0000000000000001",
+            None,
+            "host1.png",
+            "2026-01-01T10:00:00Z",
+        ));
+        app.note_shelf_added(session_item(
+            "0000000000000002",
+            Some("sess-a"),
+            "a1.png",
+            "2026-01-01T11:00:00Z",
+        ));
+        app.note_shelf_added(session_item(
+            "0000000000000003",
+            None,
+            "host2.png",
+            "2026-01-01T12:00:00Z",
+        ));
+        app.note_shelf_added(session_item(
+            "0000000000000004",
+            Some("sess-a"),
+            "a2.png",
+            "2026-01-01T13:00:00Z",
+        ));
+
+        // sel = 0 is a2.png (sess-a)
+        app.mark_shelf_session();
+        assert_eq!(app.hub.shelf.marked.len(), 2);
+        assert!(app.hub.shelf.marked.contains("0000000000000002"));
+        assert!(app.hub.shelf.marked.contains("0000000000000004"));
+
+        // sel = 1 is host2.png (None); adds both host files
+        app.hub.shelf.marked.clear();
+        app.hub.shelf.sel = 1;
+        app.mark_shelf_session();
+        assert_eq!(app.hub.shelf.marked.len(), 2);
+        assert!(app.hub.shelf.marked.contains("0000000000000001"));
+        assert!(app.hub.shelf.marked.contains("0000000000000003"));
+    }
+
+    #[test]
+    fn multi_delete_removes_all_marked_items_and_clears_marks() {
+        let mut app = test_app();
+        app.note_shelf_added(session_item(
+            "0000000000000001",
+            Some("sess-a"),
+            "a1.png",
+            "2026-01-01T10:00:00Z",
+        ));
+        app.note_shelf_added(session_item(
+            "0000000000000002",
+            Some("sess-b"),
+            "b1.png",
+            "2026-01-01T11:00:00Z",
+        ));
+        app.note_shelf_added(session_item(
+            "0000000000000003",
+            Some("sess-a"),
+            "a2.png",
+            "2026-01-01T12:00:00Z",
+        ));
+        // Toggle a2.png (sel=0) on, then off, then on, plus a1.png (sel=2)
+        app.toggle_shelf_mark();
+        assert!(app.hub.shelf.marked.contains("0000000000000003"));
+        app.toggle_shelf_mark();
+        assert!(!app.hub.shelf.marked.contains("0000000000000003"));
+        app.toggle_shelf_mark();
+        app.hub.shelf.sel = 2;
+        app.toggle_shelf_mark();
+        app.hub.shelf.delete_confirm = true;
+
+        app.delete_shelf_selection();
+
+        assert!(!app.hub.shelf.delete_confirm);
+        assert!(app.hub.shelf.marked.is_empty());
+        let remaining: Vec<&str> = app
+            .hub
+            .shelf
+            .items
+            .iter()
+            .map(|i| i.file_id.as_str())
+            .collect();
+        assert_eq!(remaining, vec!["0000000000000002"]);
+    }
+
+    #[test]
+    fn shelf_removed_and_replace_clear_stale_marks() {
+        let mut app = test_app();
+        app.note_shelf_added(item(
+            "0000000000000001",
+            "a.png",
+            "host",
+            "2026-01-01T10:00:00Z",
+        ));
+        app.note_shelf_added(item(
+            "0000000000000002",
+            "b.png",
+            "host",
+            "2026-01-01T11:00:00Z",
+        ));
+        app.hub.shelf.marked.insert("0000000000000001".to_string());
+        app.hub.shelf.marked.insert("0000000000000002".to_string());
+
+        app.note_shelf_removed("0000000000000002");
+        assert!(!app.hub.shelf.marked.contains("0000000000000002"));
+        assert!(app.hub.shelf.marked.contains("0000000000000001"));
+
+        app.replace_shelf_items(vec![]);
+        assert!(app.hub.shelf.marked.is_empty());
     }
 }

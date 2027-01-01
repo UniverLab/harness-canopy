@@ -163,7 +163,8 @@ impl TaskTriggerHandler {
         Actions (required params; optional params): \
         `send` (required: paths; optional: caption, session_id) — copy 1 to 10 absolute file paths onto the shelf; each file is at most 20 MiB; the result lists `items` and per-path `errors`. \
         `list` (required: none; optional: session_id) — list one shelf, newest first, with each item's origin. \
-        `read` (required: file_id; optional: none) — read one shelf file: UTF-8 text, or base64 capped at 1 MiB with `truncated` set when larger."
+        `read` (required: file_id; optional: none) — read one shelf file: UTF-8 text, or base64 capped at 1 MiB with `truncated` set when larger. \
+        To delete shelf files, run `canopy shelf delete <file-id>...` or `canopy shelf delete --all <session> --yes` in a terminal when the owner asks; deletion removes files for good, and `--all` needs `--yes` outside a terminal."
     )]
     pub(crate) async fn shelf(
         &self,

@@ -296,7 +296,8 @@ fn hub_keys_key(app: &mut App, code: KeyCode) {
     }
 }
 
-/// The Shelf tab: ↑↓/jk move, Enter/Space open, `d` deletes behind a `y`/`n`
+/// The Shelf tab: ↑↓/jk move, Enter/Space open, `m` toggles a mark, `a` marks
+/// every file of the selected file's session, `d` deletes behind a `y`/`n`
 /// confirmation, `c` copies the path. While the confirmation is armed it
 /// owns every key — `handle_hub_key` routes them here before the tab/digit/
 /// `Esc` arms, so only `y`/Enter confirm and `n`/`Esc` cancel.
@@ -313,6 +314,8 @@ fn hub_shelf_key(app: &mut App, code: KeyCode) {
         KeyCode::Down | KeyCode::Char('j') => app.move_shelf_selection(true),
         KeyCode::Up | KeyCode::Char('k') => app.move_shelf_selection(false),
         KeyCode::Enter | KeyCode::Char(' ') => app.open_shelf_selection(),
+        KeyCode::Char('m') => app.toggle_shelf_mark(),
+        KeyCode::Char('a') => app.mark_shelf_session(),
         KeyCode::Char('d') => {
             if !app.hub.shelf.items.is_empty() {
                 app.hub.shelf.delete_confirm = true;

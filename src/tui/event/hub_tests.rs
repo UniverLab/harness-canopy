@@ -174,6 +174,57 @@ fn shelf_tab_moves_and_deletes_behind_a_confirmation() {
 }
 
 #[test]
+fn shelf_tab_marks_and_deletes_multiple_items_with_m_a_d_y() {
+    use crate::sessions::protocol::ShelfItem;
+
+    let mut app = test_app();
+    let item = |file_id: &str, session_id: Option<&str>, name: &str| ShelfItem {
+        file_id: file_id.to_string(),
+        session_id: session_id.map(str::to_string),
+        name: name.to_string(),
+        mime: "image/png".to_string(),
+        size: 1024,
+        caption: None,
+        from_label: session_id.unwrap_or("host").to_string(),
+        created_at: "2026-01-01T10:00:00Z".to_string(),
+    };
+    app.open_hub();
+    app.set_hub_tab(HubTab::Shelf);
+    app.hub.shelf.items = vec![
+        item("0000000000000001", Some("sess-a"), "a1.png"),
+        item("0000000000000002", Some("sess-b"), "b1.png"),
+        item("0000000000000003", Some("sess-a"), "a2.png"),
+    ];
+
+    // `m` toggles the mark on the selected row.
+    handle_hub_key(&mut app, KeyCode::Char('m'), KeyModifiers::NONE);
+    assert!(app.hub.shelf.marked.contains("0000000000000001"));
+    handle_hub_key(&mut app, KeyCode::Char('m'), KeyModifiers::NONE);
+    assert!(!app.hub.shelf.marked.contains("0000000000000001"));
+
+    // `a` marks every file of the selected file's session (sess-a).
+    handle_hub_key(&mut app, KeyCode::Char('a'), KeyModifiers::NONE);
+    assert_eq!(app.hub.shelf.marked.len(), 2);
+    assert!(app.hub.shelf.marked.contains("0000000000000001"));
+    assert!(app.hub.shelf.marked.contains("0000000000000003"));
+
+    // `d` then `y` deletes both marked files and leaves sess-b's file.
+    handle_hub_key(&mut app, KeyCode::Char('d'), KeyModifiers::NONE);
+    assert!(app.hub.shelf.delete_confirm);
+    handle_hub_key(&mut app, KeyCode::Char('y'), KeyModifiers::NONE);
+    assert!(!app.hub.shelf.delete_confirm);
+    assert!(app.hub.shelf.marked.is_empty());
+    let names: Vec<&str> = app
+        .hub
+        .shelf
+        .items
+        .iter()
+        .map(|i| i.name.as_str())
+        .collect();
+    assert_eq!(names, vec!["b1.png"]);
+}
+
+#[test]
 fn missions_tab_keeps_the_selection_keys() {
     use crate::domain::gamification::MISSIONS;
     use crate::tui::gamification::{MissionEvent, MissionSnapshot};

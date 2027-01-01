@@ -578,9 +578,13 @@ to cancel.
 - **Opening** — `Enter` (or `Space`) opens the selected file with the
   system viewer — `open` on macOS, `xdg-open` on Linux, `wslview` (or
   `explorer.exe` with the path translated by `wslpath`) under WSL. `c`
-  copies its absolute path, and `d` deletes it after a `y`/`n`
-  confirmation. A viewer that fails or is missing raises a toast naming the
-  file and the error — which carries the path — instead of crashing the TUI.
+  copies its absolute path, `m` toggles a mark (`✓`) on the selected row,
+  `a` marks every listed file of the selected file's session (including
+  host files when a host file is selected), and `d` deletes the marked
+  files — or the selected file when none are marked — after a `y`/`n`
+  confirmation naming the file or count. A viewer that fails or is missing
+  raises a toast naming the file and the error — which carries the path —
+  instead of crashing the TUI.
 - **Confirming** — while the `y`/`n` prompt is armed every key answers it:
   `y` or `Enter` deletes, `n` or `Esc` cancels, and nothing else moves — not
   even a tab switch.

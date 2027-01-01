@@ -300,7 +300,13 @@ mod tests {
         assert!(text.contains(binary_version()));
         let body = text.splitn(3, "---").nth(2).unwrap_or_default();
         assert!(body.lines().count() < 15, "body must stay a few lines");
-        for token in ["canopy skill list", "canopy skill get"] {
+        for token in [
+            "canopy skill list",
+            "canopy skill get",
+            "canopy shelf delete",
+            "--all",
+            "--yes",
+        ] {
             assert!(body.contains(token), "body must contain {token}");
         }
         for token in [

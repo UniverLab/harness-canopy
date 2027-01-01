@@ -38,9 +38,11 @@ pub(super) fn draw_shelf_tab(frame: &mut Frame, app: &App, theme: &Theme, area: 
     let end = (start + height).min(app.hub.shelf.items.len());
     let lines: Vec<Line> = (start..end)
         .map(|index| {
+            let item = &app.hub.shelf.items[index];
             shelf_row(
-                &app.hub.shelf.items[index],
+                item,
                 index == app.hub.shelf.sel,
+                app.hub.shelf.marked.contains(&item.file_id),
                 list_area.width as usize,
                 theme,
             )
@@ -54,8 +56,14 @@ pub(super) fn draw_shelf_tab(frame: &mut Frame, app: &App, theme: &Theme, area: 
 }
 
 /// One `HH:MM  from  name  size  caption` row; the selected one carries the
-/// `▸` marker on `selected_bg`.
-fn shelf_row(item: &ShelfItem, selected: bool, width: usize, theme: &Theme) -> Line<'static> {
+/// `▸` marker on `selected_bg`, and a marked row carries `✓`.
+fn shelf_row(
+    item: &ShelfItem,
+    selected: bool,
+    marked: bool,
+    width: usize,
+    theme: &Theme,
+) -> Line<'static> {
     let marker_style = if selected {
         Style::default()
             .fg(theme.header_color)
@@ -78,6 +86,15 @@ fn shelf_row(item: &ShelfItem, selected: bool, width: usize, theme: &Theme) -> L
     let mut rest = width;
     let mut spans = vec![Span::styled(if selected { "▸" } else { " " }, marker_style)];
     rest = rest.saturating_sub(1);
+    if rest > 0 {
+        let check_style = if marked {
+            Style::default().fg(theme.header_color)
+        } else {
+            Style::default()
+        };
+        spans.push(Span::styled(if marked { "✓" } else { " " }, check_style));
+        rest = rest.saturating_sub(1);
+    }
     let push = |spans: &mut Vec<Span<'static>>, rest: &mut usize, text: String, style: Style| {
         if *rest == 0 {
             return;
@@ -111,10 +128,22 @@ fn shelf_row(item: &ShelfItem, selected: bool, width: usize, theme: &Theme) -> L
 
 /// The confirmation line pinned to the tab's last row.
 fn draw_delete_confirm(frame: &mut Frame, app: &App, theme: &Theme, area: Rect) {
-    let Some(item) = app.hub.shelf.items.get(app.hub.shelf.sel) else {
-        return;
+    let marked_count = app
+        .hub
+        .shelf
+        .items
+        .iter()
+        .filter(|item| app.hub.shelf.marked.contains(&item.file_id))
+        .count();
+    let text = if marked_count == 0 {
+        let Some(item) = app.hub.shelf.items.get(app.hub.shelf.sel) else {
+            return;
+        };
+        format!("Delete {}?  y = confirm  n = cancel", item.name)
+    } else {
+        let noun = if marked_count == 1 { "file" } else { "files" };
+        format!("Delete {marked_count} {noun}?  y = confirm  n = cancel")
     };
-    let text = format!("Delete {}?  y = confirm  n = cancel", item.name);
     frame.render_widget(
         Paragraph::new(Line::from(Span::styled(
             crate::tui::ui::truncate_str(&text, area.width as usize),
@@ -282,5 +311,46 @@ mod tests {
     fn shelf_time_falls_back_to_the_raw_string() {
         assert_eq!(shelf_time("2026-01-01T11:05:00Z"), "11:05");
         assert_eq!(shelf_time("not-a-date"), "not-a-date");
+    }
+
+    #[test]
+    fn shelf_tab_shows_check_mark_and_multi_delete_confirmation() {
+        let mut app = test_app();
+        let mut first = item("a.png", "host", "2026-01-01T11:00:00Z", None);
+        first.file_id = "0000000000000001".to_string();
+        let mut second = item("b.png", "host", "2026-01-01T10:00:00Z", None);
+        second.file_id = "0000000000000002".to_string();
+        app.hub.shelf.items = vec![first, second];
+        app.hub.shelf.marked.insert("0000000000000001".to_string());
+        app.hub.shelf.marked.insert("0000000000000002".to_string());
+        app.hub.shelf.delete_confirm = true;
+
+        let text = draw(&app, 100, 12);
+        let a_line = text
+            .lines()
+            .find(|line| line.contains("a.png"))
+            .expect("a.png renders");
+        let b_line = text
+            .lines()
+            .find(|line| line.contains("b.png"))
+            .expect("b.png renders");
+        assert!(a_line.contains('✓'), "marked row shows ✓: {text}");
+        assert!(b_line.contains('✓'), "marked row shows ✓: {text}");
+        assert!(
+            text.contains("Delete 2 files?  y = confirm  n = cancel"),
+            "plural confirmation line: {text}"
+        );
+
+        app.hub.shelf.marked.remove("0000000000000002");
+        let text = draw(&app, 100, 12);
+        let b_line = text
+            .lines()
+            .find(|line| line.contains("b.png"))
+            .expect("b.png renders");
+        assert!(!b_line.contains('✓'), "unmarked row hides ✓: {text}");
+        assert!(
+            text.contains("Delete 1 file?  y = confirm  n = cancel"),
+            "singular confirmation line: {text}"
+        );
     }
 }

@@ -11,3 +11,5 @@ description: "Use on any mention of Canopy, its skills, graphs, specs, or Intell
 1. Run `canopy skill list` to see the available skills.
 2. Run `canopy skill get <name>` for each skill that applies to the task.
 3. Follow what those commands print.
+
+To delete shelf files when the owner asks, run `canopy shelf delete <file-id>...` or `canopy shelf delete --all <session> --yes` (removes files for good; `--all` needs `--yes` outside a terminal).
