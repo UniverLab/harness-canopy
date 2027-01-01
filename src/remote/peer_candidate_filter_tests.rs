@@ -89,6 +89,33 @@ fn excluded_local_candidate_is_dropped_before_the_signal_channel() {
     );
 }
 
+/// Excluded candidates never count toward answer readiness: only usable
+/// server-reflexive and relay gathers unblock the answer.
+#[test]
+fn excluded_candidates_never_count_toward_answer_readiness() {
+    let (tx, _rx) = mpsc::channel::<PeerEvent>(EVENT_QUEUE);
+    let stats = Mutex::new(AttemptStats::default());
+    dispatch_local_candidate(&tx, &stats, host_candidate("127.0.0.1"));
+    dispatch_local_candidate(&tx, &stats, host_candidate("169.254.10.20"));
+    {
+        let guard = stats.lock().expect("stats lock");
+        assert_eq!(guard.gathered_srflx, 0);
+        assert_eq!(guard.gathered_relay, 0);
+    }
+    dispatch_local_candidate(
+        &tx,
+        &stats,
+        "candidate:2 1 udp 1686052607 203.0.113.99 41234 typ srflx raddr 192.168.44.77 rport 54321"
+            .to_string(),
+    );
+    dispatch_local_candidate(&tx, &stats, SAMPLE_RELAY_V6.to_string());
+    {
+        let guard = stats.lock().expect("stats lock");
+        assert_eq!(guard.gathered_srflx, 1);
+        assert_eq!(guard.gathered_relay, 1);
+    }
+}
+
 #[test]
 fn usable_sdp_count_skips_excluded_candidates() {
     let sdp = [

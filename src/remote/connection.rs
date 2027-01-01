@@ -481,9 +481,7 @@ fn fitting_frame(frame: String, max_frame: usize) -> String {
     )
 }
 
-/// Timing for the serve watchdog: how often liveness is re-checked and how
-/// long a sick link may linger. Production runs minutes; the reconnect
-/// tests pass seconds.
+/// Serve-watchdog timing: production runs minutes; reconnect tests pass seconds.
 #[derive(Debug, Clone, Copy)]
 pub struct WatchdogConfig {
     /// How often the serve loop re-checks transport liveness.
@@ -650,7 +648,7 @@ pub(crate) fn watchdog_check(
 
 /// Handle one relay-routed control message; `Err` carries why the peer ends.
 async fn on_control(
-    session: &PeerSession,
+    session: &mut PeerSession,
     message: Option<Control>,
     bridge: &mut RemoteBridge,
     out: &OutTx,
@@ -668,6 +666,11 @@ async fn on_control(
             Ok(())
         }
         Some(Control::Restart(request)) => {
+            let (mid, mline) = signaling::offer_data_section(&request.sdp);
+            if let Ok(mut guard) = session.stats.lock() {
+                guard.ice_mid = mid;
+                guard.ice_mline = mline;
+            }
             super::connection_restart::spawn_restart_answer(
                 session.peer.live_handle(),
                 session.from.clone(),
@@ -718,10 +721,8 @@ fn on_hub_event(
     }
 }
 
-/// Forward one hub event to the bridge. Held until the greeting is
-/// queued: nothing may overtake `hello`, and nothing is attached yet to
-/// miss a removal. Pre-greeting shelf events still feed the hidden set, so
-/// a terminal file that lands during the handshake hides its later removal.
+/// Forward one hub event once `hello` is queued; pre-greeting shelf events
+/// still feed the hidden set, so a terminal file hides its later removal.
 fn forward_hub_event(bridge: &mut RemoteBridge, out_tx: &OutTx, greeted: bool, event: HubEvent) {
     if greeted {
         bridge.handle_event(event, out_tx);
@@ -764,16 +765,16 @@ async fn on_peer_event(
             }
         }
         Some(PeerEvent::LocalCandidate(candidate)) => {
-            let sent = session
-                .signal
-                .send((
-                    session.from.clone(),
-                    signaling::ice_body(&IceCandidate::bare(candidate)),
-                ))
-                .is_ok();
+            let (typ, _) = super::peer_attempt::classify(&candidate);
+            let (mid, mline) = session.stats.lock().map_or(("0".to_string(), 0), |guard| {
+                (guard.ice_mid.clone(), guard.ice_mline)
+            });
+            let body = signaling::ice_body(&IceCandidate::with_section(candidate, mid, mline));
+            let sent = session.signal.send((session.from.clone(), body)).is_ok();
             if let Ok(mut guard) = session.stats.lock() {
                 if sent {
                     guard.local_sent += 1;
+                    guard.record_trickled(typ);
                 } else {
                     guard.local_dropped += 1;
                 }
@@ -792,3 +793,6 @@ async fn on_peer_event(
 #[cfg(test)]
 #[path = "connection_tests.rs"]
 mod tests;
+#[cfg(test)]
+#[path = "connection_trickle_tests.rs"]
+mod trickle_tests;

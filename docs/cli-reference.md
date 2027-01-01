@@ -873,8 +873,8 @@ connects fail after 5 seconds and stalled tunnel writes or reads after
 internal error and releases its transfer slot.
 
 After the answer, each side trickles ICE candidates through the relay in
-the object form, and the host sends the minimal object because its local
-candidates carry no mids:
+the object form, and the host tags every trickled candidate with the offer's
+data-section `sdpMid` and `sdpMLineIndex`:
 
 ```json
 {"t": "ice", "candidate": {"candidate": "candidate:1 1 UDP 1694498815 203.0.113.7 5000 typ host", "sdpMid": "0", "sdpMLineIndex": 0}}
@@ -911,7 +911,7 @@ info-level summary line to its existing log (`canopy daemon logs`) — no new
 log file or setting is added:
 
 ```text
-remote: attempt failed offer_to_answer_ms=<ms|none> answer_to_close_ms=<ms|none> local=host(v4=<n>,v6=<n>),srflx(v4=<n>,v6=<n>),relay(v4=<n>,v6=<n>),other=<n> remote=host(v4=<n>,v6=<n>),srflx(v4=<n>,v6=<n>),relay(v4=<n>,v6=<n>),other=<n> local_sent=<n> local_dropped=<n> remote_failed=<n> pairs_tried=<n> pair_selected=<local/remote|none> remote_early_kept=<n> remote_early_lost=<n> remote_after_close=<n> local_in_grace=<n> local_after_grace=<n> last_local_ms=<ms|none> reason="<ended>"
+remote: attempt failed offer_to_answer_ms=<ms|none> answer_to_close_ms=<ms|none> local=host(v4=<n>,v6=<n>),srflx(v4=<n>,v6=<n>),relay(v4=<n>,v6=<n>),other=<n> remote=host(v4=<n>,v6=<n>),srflx(v4=<n>,v6=<n>),relay(v4=<n>,v6=<n>),other=<n> local_sent=<n> local_dropped=<n> remote_failed=<n> pairs_tried=<n> pair_selected=<local/remote|none> remote_early_kept=<n> remote_early_lost=<n> remote_after_close=<n> local_in_grace=<n> local_after_grace=<n> in_answer=host(<n>),srflx(<n>),relay(<n>) trickled=host(<n>),srflx(<n>),relay(<n>) last_local_ms=<ms|none> reason="<ended>"
 ```
 
 The line never contains IP addresses, ports, ICE ufrags or passwords, TURN
@@ -952,6 +952,10 @@ existing `remote: device <device_id> disconnected: <reason>` line instead.
 - `local_in_grace` / `local_after_grace`: local candidates created before the
   answer SDP was read (carried in the answer) and after it was read or sent
   (sent as separate trickle messages).
+- `in_answer` / `trickled`: usable local candidates in the sent answer SDP
+  versus sent afterwards as trickled `ice` frames, each broken down by type
+  (`host`, `srflx`, `relay`); excluded unreachable addresses and
+  unrecognized types count in neither.
 - `last_local_ms`: signed milliseconds after the answer was sent at which the
   last local candidate was created (`none` if there was no local candidate or
   no sent answer).

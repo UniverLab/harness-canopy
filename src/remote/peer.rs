@@ -54,11 +54,11 @@ pub const CHANNEL_LABEL: &str = "canopy-session-v1";
 /// How long to wait for ICE gathering before answering with what we have.
 const GATHERING_TIMEOUT: Duration = Duration::from_secs(10);
 
-/// How long the host waits for candidates before answering an offer. Host
-/// and server-reflexive candidates land well inside it; TURN allocations can
-/// take the full [`GATHERING_TIMEOUT`] (or never finish), so whatever arrives
-/// later is trickled as `ice` frames instead of holding the answer back.
-pub(super) const ANSWER_GATHER_GRACE: Duration = Duration::from_millis(500);
+/// How long the host waits for candidates before answering an offer. The
+/// answer goes out as soon as usable server-reflexive — and relay, when TURN
+/// is configured — candidates are gathered; whatever arrives later is
+/// trickled as `ice` frames instead of holding the answer back past this cap.
+pub(super) const ANSWER_GATHER_GRACE: Duration = Duration::from_secs(2);
 
 /// How often to re-check for a local description while ICE gathers.
 const POLL_INTERVAL: Duration = Duration::from_millis(20);
@@ -192,6 +192,7 @@ impl Peer {
         offer_sdp: &str,
         allow_loopback: bool,
     ) -> Result<(String, Peer)> {
+        let has_turn = super::peer_sdp::servers_have_turn(&servers);
         let wiring = Wiring::build(servers, allow_loopback).await?;
         let offer =
             RTCSessionDescription::offer(offer_sdp.to_string()).context("parse the offer SDP")?;
@@ -219,7 +220,7 @@ impl Peer {
         )
         .await?
         .context("set the local answer")?;
-        answer_with_gathered_sdp(wiring, ANSWER_GATHER_GRACE).await
+        answer_with_ready_sdp(wiring, has_turn).await
     }
 
     /// Device side: opens the `label` data channel and returns the offer SDP.
@@ -468,7 +469,7 @@ struct Wiring {
     /// Channel slot shared with the handler.
     channel: Arc<Mutex<Option<Arc<dyn DataChannel>>>>,
     /// Fires when ICE gathering completes.
-    gathered: mpsc::Receiver<()>,
+    gathered: Mutex<mpsc::Receiver<()>>,
     /// Liveness cell shared with the handler.
     link: Arc<std::sync::Mutex<LinkState>>,
     /// Per-attempt diagnostic counters shared with the handler.
@@ -483,6 +484,9 @@ impl Wiring {
     /// including the loopback tests — reach the peer, and production peers
     /// omit it so no unreachable candidate is ever gathered.
     async fn build(servers: Vec<IceServer>, allow_loopback: bool) -> Result<Self> {
+        // Resolve hostnames before the driver starts, so a slow name never
+        // stalls negotiation on the reachable servers.
+        let servers = super::peer_dns::resolve_ice_servers(servers).await;
         let (events_tx, events) = mpsc::channel(EVENT_QUEUE);
         let (gathered, gathered_rx) = mpsc::channel(1);
         let channel = Arc::new(Mutex::new(None));
@@ -525,7 +529,7 @@ impl Wiring {
             events,
             events_tx,
             channel,
-            gathered: gathered_rx,
+            gathered: Mutex::new(gathered_rx),
             link,
             stats,
         })
@@ -539,19 +543,35 @@ impl Wiring {
             channel: self.channel,
             link: self.link,
             stats: self.stats,
-            gathered: Arc::new(Mutex::new(self.gathered)),
+            gathered: Arc::new(Mutex::new(self.gathered.into_inner())),
             restart_lock: Arc::new(Mutex::new(())),
         }
     }
 }
 
+/// Waits until the answer is ready — usable candidates gathered, gathering
+/// done, or the cap reached — and returns the local SDP plus the peer.
+async fn answer_with_ready_sdp(wiring: Wiring, has_turn: bool) -> Result<(String, Peer)> {
+    let deadline = tokio::time::Instant::now() + ANSWER_GATHER_GRACE;
+    super::peer_sdp::wait_for_answer_ready(&wiring.stats, &wiring.gathered, has_turn, deadline)
+        .await;
+    let sdp = strip_excluded_sdp_candidates(&local_sdp(&wiring.pc).await?);
+    // Seal the grace window now that the SDP is read, but do not credit
+    // `local_sent` yet: the candidates only count once the signaling send
+    // in `relay_offer` succeeds (see `note_answer_delivery`).
+    if let Ok(mut guard) = wiring.stats.lock() {
+        guard.answer_sealed = true;
+    }
+    Ok((sdp, wiring.into_peer()))
+}
+
 /// Waits for ICE gathering (at most `wait`) and returns the local SDP plus
 /// the peer.
-async fn answer_with_gathered_sdp(mut wiring: Wiring, wait: Duration) -> Result<(String, Peer)> {
+async fn answer_with_gathered_sdp(wiring: Wiring, wait: Duration) -> Result<(String, Peer)> {
     // Bounded on purpose: a peer that never finishes gathering (a TURN server
     // that stays silent, say) must not hang the pairing, and the candidates
     // gathered so far still travel in the SDP.
-    let _ = tokio::time::timeout(wait, wiring.gathered.recv()).await;
+    let _ = tokio::time::timeout(wait, wiring.gathered.lock().await.recv()).await;
     let sdp = strip_excluded_sdp_candidates(&local_sdp(&wiring.pc).await?);
     // Seal the grace window now that the SDP is read, but do not credit
     // `local_sent` yet: the candidates only count once the signaling send

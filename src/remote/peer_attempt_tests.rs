@@ -144,6 +144,8 @@ fn assert_has_all_fields(line: &str) {
         "remote_after_close=",
         "local_in_grace=",
         "local_after_grace=",
+        "in_answer=host(",
+        "trickled=host(",
         "last_local_ms=",
         "reason=\"",
     ] {
@@ -557,6 +559,45 @@ async fn failed_answer_send_counts_candidates_as_dropped_not_sent() {
     );
     assert_redacted(&line);
     host_peer.close().await;
+}
+
+/// The failed-attempt line breaks sent candidates into answer versus
+/// trickled by type, with exact counts and no addresses or credentials.
+#[test]
+fn format_line_reports_answer_and_trickled_counts_by_type() {
+    let sdp = [
+        "v=0",
+        "m=application 9 UDP/DTLS/SCTP webrtc-datachannel",
+        "a=mid:0",
+        "a=candidate:1 1 udp 2122260223 192.0.2.10 5000 typ host generation 0",
+        "a=candidate:2 1 udp 2122260223 192.0.2.11 5001 typ host generation 0",
+        "a=candidate:3 1 udp 1686052607 203.0.113.5 5002 typ srflx raddr 192.0.2.10 rport 5000",
+        "a=candidate:4 1 udp 41885439 198.51.100.9 5003 typ relay raddr 203.0.113.5 rport 5002",
+        "a=candidate:5 1 udp 2122260223 127.0.0.1 5004 typ host generation 0",
+        "a=candidate:6 1 udp 2122260223 192.0.2.12 5005 typ prflx raddr 192.0.2.10 rport 5000",
+    ]
+    .join("\r\n");
+    let mut stats = AttemptStats::default();
+    stats.record_answer_sent_candidates(&sdp);
+    assert_eq!(
+        stats.local_sent, 4,
+        "excluded and prflx never count as sent"
+    );
+    stats.record_trickled(CandidateType::Host);
+    stats.record_trickled(CandidateType::Srflx);
+    stats.record_trickled(CandidateType::Srflx);
+    stats.record_trickled(CandidateType::Other);
+    let line = stats.format_line();
+    assert!(
+        line.contains("in_answer=host(2),srflx(1),relay(1)"),
+        "exact answer breakdown: {line}"
+    );
+    assert!(
+        line.contains("trickled=host(1),srflx(2),relay(0)"),
+        "exact trickled breakdown: {line}"
+    );
+    assert_has_all_fields(&line);
+    assert_redacted(&line);
 }
 
 #[tokio::test]

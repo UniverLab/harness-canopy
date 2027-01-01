@@ -20,23 +20,75 @@ use super::signaling::{self, Refusal};
 use super::trust;
 
 impl RelayRuntime {
-    /// Verify an offer, refuse it, or build the answer off the socket loop.
-    pub(crate) fn start_offer(&self, body: &Value, now: i64, from: &str, signal: &SignalTx) {
-        let offer_at = Instant::now();
-        let host_id = self.host.host_id();
-        let mut seen = self
-            .seen_offers
+    /// The replay registry, locked for one offer check: a poisoned mutex
+    /// still yields its guard instead of refusing the offer.
+    fn lock_seen_offers(&self) -> std::sync::MutexGuard<'_, signaling::SeenOffers> {
+        self.seen_offers
             .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner());
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+    }
+
+    /// Verify a device offer against the replay registry; refuses and returns
+    /// `None` when the offer is stale, replayed, or badly signed.
+    fn check_device_offer(
+        &self,
+        body: &Value,
+        now: i64,
+        from: &str,
+        signal: &SignalTx,
+    ) -> Option<signaling::Offer> {
+        let host_id = self.host.host_id();
+        let mut seen = self.lock_seen_offers();
         let offer =
             match signaling::verify_offer_seen(&self.devices, &host_id, body, now, &mut seen) {
                 Ok(offer) => offer,
                 Err(refusal) => {
                     let _ = signal.send((from.to_string(), signaling::connect_fail(refusal)));
-                    return;
+                    return None;
                 }
             };
         drop(seen);
+        Some(offer)
+    }
+
+    /// Verify a guest offer against the relay-attested identity; refuses and
+    /// returns `None` when the offer is stale, replayed, or unauthorized.
+    fn check_guest_offer(
+        &self,
+        body: &Value,
+        now: i64,
+        from: &str,
+        signal: &SignalTx,
+        host_id: &str,
+    ) -> Option<GuestOffer> {
+        let mut seen = self.lock_seen_offers();
+        let offer = match self.guests.verify_guest_offer(
+            &self.db,
+            &self.github_login,
+            body,
+            from,
+            GuestVerify {
+                host_id,
+                now,
+                seen: &mut seen,
+            },
+        ) {
+            Ok(offer) => offer,
+            Err(refusal) => {
+                let _ = signal.send((from.to_string(), signaling::connect_fail(refusal)));
+                return None;
+            }
+        };
+        drop(seen);
+        Some(offer)
+    }
+
+    /// Verify an offer, refuse it, or build the answer off the socket loop.
+    pub(crate) fn start_offer(&self, body: &Value, now: i64, from: &str, signal: &SignalTx) {
+        let offer_at = Instant::now();
+        let Some(offer) = self.check_device_offer(body, now, from, signal) else {
+            return;
+        };
         // The hub is the enforcement point: a login without a grant never
         // gets a peer, so untrusted guests cannot even occupy a slot.
         let Some(grant) = trust::resolve_grant_at(
@@ -110,6 +162,11 @@ impl RelayRuntime {
             peer.note_answer_delivery(&sdp, sent, Instant::now());
             let _ = devices.touch(&device_id);
             let stats = peer.attempt_stats();
+            let (ice_mid, ice_mline) = signaling::offer_data_section(&offer.sdp);
+            if let Ok(mut guard) = stats.lock() {
+                guard.ice_mid = ice_mid;
+                guard.ice_mline = ice_mline;
+            }
             connection::spawn(PeerSession {
                 peer,
                 device_id,
@@ -146,28 +203,9 @@ impl RelayRuntime {
     pub(crate) fn start_guest_offer(&self, body: &Value, now: i64, from: &str, signal: &SignalTx) {
         let offer_at = Instant::now();
         let host_id = self.host.host_id();
-        let mut seen = self
-            .seen_offers
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner());
-        let offer = match self.guests.verify_guest_offer(
-            &self.db,
-            &self.github_login,
-            body,
-            from,
-            GuestVerify {
-                host_id: &host_id,
-                now,
-                seen: &mut seen,
-            },
-        ) {
-            Ok(offer) => offer,
-            Err(refusal) => {
-                let _ = signal.send((from.to_string(), signaling::connect_fail(refusal)));
-                return;
-            }
+        let Some(offer) = self.check_guest_offer(body, now, from, signal, &host_id) else {
+            return;
         };
-        drop(seen);
         let guest_key = format!("guest-{}", offer.uid);
         // An ICE restart answers on the connection that already exists — no
         // new TURN grant, same channel — instead of building a new peer. A
@@ -236,6 +274,11 @@ impl RelayRuntime {
             let sent = signal.send((from.clone(), answer)).is_ok();
             peer.note_answer_delivery(&sdp, sent, Instant::now());
             let stats = peer.attempt_stats();
+            let (ice_mid, ice_mline) = signaling::offer_data_section(&offer.sdp);
+            if let Ok(mut guard) = stats.lock() {
+                guard.ice_mid = ice_mid;
+                guard.ice_mline = ice_mline;
+            }
             connection::spawn(PeerSession {
                 peer,
                 device_id: guest_key,

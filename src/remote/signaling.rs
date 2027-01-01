@@ -345,6 +345,55 @@ impl IceCandidate {
             sdp_mline_index: None,
         }
     }
+
+    /// A locally gathered candidate tagged with the data section it belongs
+    /// to, so the remote side can add it without guessing the section.
+    pub fn with_section(candidate: String, sdp_mid: String, sdp_mline_index: u16) -> Self {
+        Self {
+            candidate,
+            sdp_mid: Some(sdp_mid),
+            sdp_mline_index: Some(sdp_mline_index),
+        }
+    }
+}
+
+/// The data (`m=application`) section of an offer SDP: its `a=mid:` value and
+/// its zero-based `m=` index, for tagging trickled candidates.
+pub fn offer_data_section(sdp: &str) -> (String, u16) {
+    let mut section_index: u16 = 0;
+    let mut in_application = false;
+    let mut found_application = false;
+    let mut application_index: u16 = 0;
+    let mut mid: Option<String> = None;
+    for line in sdp.lines() {
+        let line = line.trim();
+        if let Some(rest) = line.strip_prefix("m=") {
+            if found_application && in_application {
+                break;
+            }
+            if rest.starts_with("application") {
+                found_application = true;
+                in_application = true;
+                application_index = section_index;
+            } else {
+                in_application = false;
+            }
+            section_index = section_index.saturating_add(1);
+            continue;
+        }
+        if in_application && mid.is_none() {
+            if let Some(value) = line.strip_prefix("a=mid:") {
+                mid = Some(value.trim().to_string());
+            }
+        }
+    }
+    if !found_application {
+        return ("0".to_string(), 0);
+    }
+    match mid {
+        Some(mid) if !mid.is_empty() => (mid, application_index),
+        _ => (application_index.to_string(), application_index),
+    }
 }
 
 /// `ice{candidate}`: one trickled local candidate, in the object form. The

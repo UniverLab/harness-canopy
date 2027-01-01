@@ -62,6 +62,7 @@ mod peer_attempt_tests;
 #[cfg(test)]
 #[path = "peer_candidate_filter_tests.rs"]
 mod peer_candidate_filter_tests;
+mod peer_dns;
 mod peer_handler;
 pub mod peer_ice;
 mod peer_ice_offer;
@@ -72,6 +73,7 @@ mod peer_ice_renew;
 #[path = "peer_late_device_tests.rs"]
 mod peer_late_device_tests;
 mod peer_live;
+mod peer_sdp;
 pub mod proxy;
 pub mod push_keys;
 pub mod push_notify;

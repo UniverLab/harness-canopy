@@ -111,10 +111,17 @@ impl LivePeerHandle {
         .context("set the local restart answer")?;
         // Bounded on purpose, like the first answer: whatever gathered so
         // far still travels in the SDP, and the rest trickles as usual.
-        let _ = tokio::time::timeout(ANSWER_GATHER_GRACE, async {
-            self.gathered.lock().await.recv().await
-        })
-        .await;
+        let has_turn = self
+            .pc
+            .get_configuration()
+            .await
+            .ice_servers()
+            .iter()
+            .flat_map(|server| &server.urls)
+            .any(|url| url.starts_with("turn:") || url.starts_with("turns:"));
+        let deadline = tokio::time::Instant::now() + ANSWER_GATHER_GRACE;
+        super::peer_sdp::wait_for_answer_ready(&self.stats, &self.gathered, has_turn, deadline)
+            .await;
         local_sdp(&self.pc)
             .await
             .map(|sdp| strip_excluded_sdp_candidates(&sdp))

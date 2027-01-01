@@ -63,6 +63,9 @@ pub(crate) fn dispatch_local_candidate(
         }
         return;
     }
+    if let Ok(mut guard) = stats.lock() {
+        guard.record_gathered_sendable(typ);
+    }
     if events
         .try_send(PeerEvent::LocalCandidate(candidate))
         .is_err()

@@ -166,10 +166,30 @@ pub struct AttemptStats {
     pub local_in_grace: u64,
     /// Local candidates created after the answer grace window.
     pub local_after_grace: u64,
+    /// Non-excluded server-reflexive candidates gathered so far.
+    pub gathered_srflx: u64,
+    /// Non-excluded relay candidates gathered so far.
+    pub gathered_relay: u64,
+    /// Usable host candidates carried in the sent answer SDP.
+    pub answer_host: u64,
+    /// Usable server-reflexive candidates carried in the sent answer SDP.
+    pub answer_srflx: u64,
+    /// Usable relay candidates carried in the sent answer SDP.
+    pub answer_relay: u64,
+    /// Usable host candidates sent afterwards as trickled `ice` frames.
+    pub trickled_host: u64,
+    /// Usable server-reflexive candidates sent as trickled `ice` frames.
+    pub trickled_srflx: u64,
+    /// Usable relay candidates sent afterwards as trickled `ice` frames.
+    pub trickled_relay: u64,
     /// Instant the last local candidate was created.
     pub last_local_at: Option<Instant>,
     /// Milliseconds after the answer at which the last local candidate was created.
     pub last_local_ms_after_answer: Option<i64>,
+    /// The offer's data-section `a=mid:`, tagging trickled candidates.
+    pub ice_mid: String,
+    /// The offer's data-section `m=` index, tagging trickled candidates.
+    pub ice_mline: u16,
 }
 
 impl Default for AttemptStats {
@@ -194,13 +214,33 @@ impl Default for AttemptStats {
             remote_after_close: 0,
             local_in_grace: 0,
             local_after_grace: 0,
+            gathered_srflx: 0,
+            gathered_relay: 0,
+            answer_host: 0,
+            answer_srflx: 0,
+            answer_relay: 0,
+            trickled_host: 0,
+            trickled_srflx: 0,
+            trickled_relay: 0,
             last_local_at: None,
             last_local_ms_after_answer: None,
+            ice_mid: "0".to_string(),
+            ice_mline: 0,
         }
     }
 }
 
 impl AttemptStats {
+    /// Record one gathered candidate that passed the exclusion filter: only
+    /// usable server-reflexive and relay candidates unblock the answer.
+    pub fn record_gathered_sendable(&mut self, typ: CandidateType) {
+        match typ {
+            CandidateType::Srflx => self.gathered_srflx += 1,
+            CandidateType::Relay => self.gathered_relay += 1,
+            _ => {}
+        }
+    }
+
     /// Record one local candidate created by the ICE agent at `now`.
     pub fn record_local_created(
         &mut self,
@@ -265,7 +305,11 @@ impl AttemptStats {
     /// be missing from `local_sent`. Call only after the signaling send
     /// succeeds, so `local_sent` counts candidates the device can receive.
     pub fn record_answer_sent_candidates(&mut self, sdp: &str) {
-        self.local_sent += count_sendable_sdp_candidates(sdp);
+        let (host, srflx, relay) = count_sendable_sdp_candidates_by_type(sdp);
+        self.local_sent += host + srflx + relay;
+        self.answer_host += host;
+        self.answer_srflx += srflx;
+        self.answer_relay += relay;
     }
 
     /// Count the answer SDP candidates as dropped when the signaling send
@@ -273,6 +317,17 @@ impl AttemptStats {
     /// `local_sent`.
     pub fn record_answer_dropped_candidates(&mut self, sdp: &str) {
         self.local_dropped += count_sendable_sdp_candidates(sdp);
+    }
+
+    /// Credit one usable trickled candidate after its `ice` frame is sent.
+    /// Excluded candidates never reach this path, so every call counts.
+    pub fn record_trickled(&mut self, typ: CandidateType) {
+        match typ {
+            CandidateType::Host => self.trickled_host += 1,
+            CandidateType::Srflx => self.trickled_srflx += 1,
+            CandidateType::Relay => self.trickled_relay += 1,
+            CandidateType::Other => {}
+        }
     }
 
     /// Record the selected ICE pair types and candidate pair count.
@@ -303,7 +358,7 @@ impl AttemptStats {
             })
             .map_or_else(|| "none".to_string(), |ms| ms.to_string());
         format!(
-            "remote: attempt failed offer_to_answer_ms={offer_to_answer} answer_to_close_ms={answer_to_close} local={} remote={} local_sent={} local_dropped={} remote_failed={} pairs_tried={} pair_selected={} remote_early_kept={} remote_early_lost={} remote_after_close={} local_in_grace={} local_after_grace={} last_local_ms={} reason=\"{}\"",
+            "remote: attempt failed offer_to_answer_ms={offer_to_answer} answer_to_close_ms={answer_to_close} local={} remote={} local_sent={} local_dropped={} remote_failed={} pairs_tried={} pair_selected={} remote_early_kept={} remote_early_lost={} remote_after_close={} local_in_grace={} local_after_grace={} in_answer=host({}),srflx({}),relay({}) trickled=host({}),srflx({}),relay({}) last_local_ms={} reason=\"{}\"",
             self.local.format_compact(),
             self.remote.format_compact(),
             self.local_sent,
@@ -316,6 +371,12 @@ impl AttemptStats {
             self.remote_after_close,
             self.local_in_grace,
             self.local_after_grace,
+            self.answer_host,
+            self.answer_srflx,
+            self.answer_relay,
+            self.trickled_host,
+            self.trickled_srflx,
+            self.trickled_relay,
             last_local_ms,
             self.close_reason,
         )
@@ -407,6 +468,33 @@ pub fn strip_excluded_sdp_candidates(sdp: &str) -> String {
         out.push_str("\r\n");
     }
     out
+}
+
+/// Count the usable ICE candidate lines an SDP carries, broken down by
+/// type as `(host, srflx, relay)`.
+///
+/// Excluded addresses (see [`candidate_excluded`]) are skipped, and
+/// unrecognized types (`prflx`, malformed) count nowhere: only what the
+/// device receives is counted. Only the counts leave this function: no
+/// addresses, ports, or credentials are retained.
+pub fn count_sendable_sdp_candidates_by_type(sdp: &str) -> (u64, u64, u64) {
+    let mut host = 0u64;
+    let mut srflx = 0u64;
+    let mut relay = 0u64;
+    for line in sdp.lines() {
+        let body = line.trim_start();
+        let body = body.strip_prefix("a=").unwrap_or(body);
+        if !body.starts_with("candidate:") || candidate_excluded(body) {
+            continue;
+        }
+        match classify(body).0 {
+            CandidateType::Host => host += 1,
+            CandidateType::Srflx => srflx += 1,
+            CandidateType::Relay => relay += 1,
+            CandidateType::Other => {}
+        }
+    }
+    (host, srflx, relay)
 }
 
 /// Count the usable ICE candidate lines an SDP carries (`a=candidate:`).

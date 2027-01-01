@@ -9,7 +9,7 @@ use super::*;
 #[test]
 fn peer_timeout_constants_match_contract() {
     assert_eq!(GATHERING_TIMEOUT, Duration::from_secs(10));
-    assert_eq!(ANSWER_GATHER_GRACE, Duration::from_millis(500));
+    assert_eq!(ANSWER_GATHER_GRACE, Duration::from_secs(2));
     assert_eq!(NEGOTIATION_TIMEOUT, Duration::from_secs(10));
     assert_eq!(CHANNEL_OP_TIMEOUT, Duration::from_secs(10));
 }
