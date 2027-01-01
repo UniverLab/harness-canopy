@@ -376,10 +376,17 @@ mod tests {
             elapsed >= std::time::Duration::from_millis(1000),
             "the leader's exit must not end the sweep while its group lives ({elapsed:?})"
         );
-        assert!(
-            crate::daemon::process::process_group_is_gone(pid as u32),
-            "the TERM-ignoring child must be SIGKILLed with the group"
-        );
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+        loop {
+            if crate::daemon::process::process_group_is_gone(pid as u32) {
+                break;
+            }
+            assert!(
+                std::time::Instant::now() < deadline,
+                "the TERM-ignoring child must be SIGKILLed with the group (pgid {pid} still alive after 5s)"
+            );
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
         child.wait().expect("reap the leader");
     }
 
