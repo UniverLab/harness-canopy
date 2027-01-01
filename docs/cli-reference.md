@@ -873,14 +873,18 @@ connects fail after 5 seconds and stalled tunnel writes or reads after
 internal error and releases its transfer slot.
 
 After the answer, each side trickles ICE candidates through the relay in
-the object form, and the host tags every trickled candidate with the offer's
-data-section `sdpMid` and `sdpMLineIndex`:
+the object form, and the host tags every trickled candidate — to an owner
+device or a guest, on both initial offers and ICE restarts — with the
+offer's `m=application` data-section `sdpMid` and `sdpMLineIndex` (falling
+back to the decimal string of `sdpMLineIndex` when `a=mid:` is absent, or
+`"0"` and `0` when no `m=application` section is present):
 
 ```json
 {"t": "ice", "candidate": {"candidate": "candidate:1 1 UDP 1694498815 203.0.113.7 5000 typ host", "sdpMid": "0", "sdpMLineIndex": 0}}
 ```
 
-`sdpMid` and `sdpMLineIndex` are present only when the sender knows them.
+For incoming candidates, `sdpMid` and `sdpMLineIndex` are present only when
+the sender knows them.
 The host still accepts the legacy bare string
 `{"t": "ice", "candidate": "<candidate-attribute>"}` from older browsers,
 and reads the mids into the peer connection when an object names them, so
@@ -894,6 +898,23 @@ local candidates on `127.0.0.0/8`, `::1`, link-local (`169.254.0.0/16`,
 forms: they are stripped from answer and ICE-restart SDPs and dropped before
 trickling. LAN host, server-reflexive, relay, and non-literal candidates
 (such as mDNS) are still sent.
+
+Before answering an offer or an ICE restart, the host waits up to 2 seconds
+for ICE candidates instead of a fixed delay: it answers as soon as at least
+one usable (non-excluded) `srflx` candidate is gathered — plus at least one
+usable `relay` candidate when a `turn:` or `turns:` server is configured —
+or when ICE gathering completes, or when the 2-second cap expires, whichever
+comes first. Candidates arriving after the answer SDP is read continue to
+trickle as `ice` frames carrying `sdpMid` and `sdpMLineIndex`.
+
+When building the peer connection for an offer, non-TLS `stun:` and `turn:`
+hostnames are resolved concurrently up front with a 1-second timeout per
+lookup and rewritten to IP literals (preserving scheme, port, and query
+parameters, and preferring IPv4 for `turn:`). Already-literal IPs and
+`stuns:`/`turns:` URLs pass through untouched. A hostname that fails to
+resolve within 1 second is dropped (along with any server left with no
+URLs) so it cannot stall negotiation on reachable servers. Late TURN servers
+merged into an already-live connection are not pre-resolved.
 
 For TURN, the host caches a credential with a positive stated lifetime in
 memory and renews it in the background at two thirds of that lifetime
