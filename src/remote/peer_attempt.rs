@@ -265,14 +265,14 @@ impl AttemptStats {
     /// be missing from `local_sent`. Call only after the signaling send
     /// succeeds, so `local_sent` counts candidates the device can receive.
     pub fn record_answer_sent_candidates(&mut self, sdp: &str) {
-        self.local_sent += count_sdp_candidates(sdp);
+        self.local_sent += count_sendable_sdp_candidates(sdp);
     }
 
     /// Count the answer SDP candidates as dropped when the signaling send
     /// fails: they never reached the device, so they must not inflate
     /// `local_sent`.
     pub fn record_answer_dropped_candidates(&mut self, sdp: &str) {
-        self.local_dropped += count_sdp_candidates(sdp);
+        self.local_dropped += count_sendable_sdp_candidates(sdp);
     }
 
     /// Record the selected ICE pair types and candidate pair count.
@@ -331,13 +331,10 @@ pub fn classify(s: &str) -> (CandidateType, AddressFamily) {
     let body = trimmed.strip_prefix("a=").unwrap_or(trimmed);
     let tokens: Vec<&str> = body.split_whitespace().collect();
     // RFC 5245: foundation component transport priority address port "typ" type ...
-    let family = tokens
-        .get(4)
-        .and_then(|addr| addr.parse::<IpAddr>().ok())
-        .map_or(AddressFamily::Unknown, |ip| match ip {
-            IpAddr::V4(_) => AddressFamily::V4,
-            IpAddr::V6(_) => AddressFamily::V6,
-        });
+    let family = candidate_addr(s).map_or(AddressFamily::Unknown, |ip| match ip {
+        IpAddr::V4(_) => AddressFamily::V4,
+        IpAddr::V6(_) => AddressFamily::V6,
+    });
     let typ = tokens
         .windows(2)
         .find(|pair| pair[0].eq_ignore_ascii_case("typ"))
@@ -352,17 +349,78 @@ pub fn classify(s: &str) -> (CandidateType, AddressFamily) {
     (typ, family)
 }
 
-/// Count the ICE candidate lines an SDP carries (`a=candidate:`).
+/// The WSL2 internal virtual-switch address the wildcard socket exposes as
+/// a host candidate: no phone can ever reach it, so it is never sent.
+pub const WSL_INTERNAL: IpAddr = IpAddr::V4(std::net::Ipv4Addr::new(10, 255, 255, 254));
+
+/// Parse only the address literal (token[4]) of an SDP ICE candidate string.
 ///
+/// Returns `None` for mDNS names and anything unparseable; the raw string
+/// and every other token are immediately discarded.
+fn candidate_addr(s: &str) -> Option<IpAddr> {
+    let trimmed = s.trim();
+    let body = trimmed.strip_prefix("a=").unwrap_or(trimmed);
+    // RFC 5245: foundation component transport priority address port ...
+    body.split_whitespace().nth(4)?.parse().ok()
+}
+
+/// Whether a locally gathered candidate must never reach the device.
+///
+/// Loopback (the loopback test socket's whole range), link-local, and the
+/// WSL2 internal address are unusable from a phone: they are dropped before
+/// the signal channel and excluded from the usable-candidate counts.
+/// Anything without a literal address (mDNS, malformed) is kept: it cannot
+/// be shown to be unusable.
+pub fn candidate_excluded(s: &str) -> bool {
+    let Some(ip) = candidate_addr(s) else {
+        return false;
+    };
+    let ip = match ip {
+        IpAddr::V6(v6) => v6.to_ipv4_mapped().map_or(IpAddr::V6(v6), IpAddr::V4),
+        IpAddr::V4(v4) => IpAddr::V4(v4),
+    };
+    if ip.is_loopback() || ip == WSL_INTERNAL {
+        return true;
+    }
+    match ip {
+        IpAddr::V4(v4) => v4.is_link_local(),
+        IpAddr::V6(v6) => v6.is_unicast_link_local(),
+    }
+}
+
+/// Strip excluded ICE candidate lines (`a=candidate:`) from an SDP so they
+/// are never sent to the device.
+///
+/// Excluded addresses (see [`candidate_excluded`]) cannot be reached from a
+/// phone, so the lines carrying them are dropped before the answer SDP
+/// leaves the host. Everything else — including mDNS and malformed lines,
+/// which cannot be shown to be unusable — passes through byte for byte.
+pub fn strip_excluded_sdp_candidates(sdp: &str) -> String {
+    let mut out = String::with_capacity(sdp.len());
+    for line in sdp.lines() {
+        let body = line.trim_start();
+        let body = body.strip_prefix("a=").unwrap_or(body);
+        if body.starts_with("candidate:") && candidate_excluded(body) {
+            continue;
+        }
+        out.push_str(line);
+        out.push_str("\r\n");
+    }
+    out
+}
+
+/// Count the usable ICE candidate lines an SDP carries (`a=candidate:`).
+///
+/// Excluded addresses (see [`candidate_excluded`]) are skipped: stripped
+/// answer SDPs carry none, so the count matches what the device receives.
 /// Only the count leaves this function: no addresses, ports, or
 /// credentials are retained.
-pub fn count_sdp_candidates(sdp: &str) -> u64 {
+pub fn count_sendable_sdp_candidates(sdp: &str) -> u64 {
     sdp.lines()
         .filter(|line| {
             let body = line.trim_start();
-            body.strip_prefix("a=")
-                .unwrap_or(body)
-                .starts_with("candidate:")
+            let body = body.strip_prefix("a=").unwrap_or(body);
+            body.starts_with("candidate:") && !candidate_excluded(body)
         })
         .count() as u64
 }

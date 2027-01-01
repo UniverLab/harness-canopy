@@ -19,7 +19,7 @@ use webrtc::peer_connection::{
 use super::peer::{
     bounded, local_sdp, IceServer, LinkState, Peer, ANSWER_GATHER_GRACE, NEGOTIATION_TIMEOUT,
 };
-use super::peer_attempt::AttemptStats;
+use super::peer_attempt::{strip_excluded_sdp_candidates, AttemptStats};
 
 /// The live half of a [`Peer`] kept for a late credential or a restart: the
 /// same connection the session serves, so adding the relay — or answering a
@@ -115,7 +115,9 @@ impl LivePeerHandle {
             self.gathered.lock().await.recv().await
         })
         .await;
-        local_sdp(&self.pc).await
+        local_sdp(&self.pc)
+            .await
+            .map(|sdp| strip_excluded_sdp_candidates(&sdp))
     }
 
     /// Record whether the restart answer reached the relay signal channel,

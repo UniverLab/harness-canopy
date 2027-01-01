@@ -434,9 +434,10 @@ async fn trickle_round_trip_reaches_the_peer_connection() {
         crate::remote::peer::Peer::offer(Vec::new(), crate::remote::peer::CHANNEL_LABEL)
             .await
             .expect("the device offer");
-    let (_answer_sdp, host) = crate::remote::peer::Peer::answer_offer(Vec::new(), &offer_sdp)
-        .await
-        .expect("the host answer");
+    let (_answer_sdp, host) =
+        crate::remote::peer::Peer::answer_offer_for_loopback_tests(Vec::new(), &offer_sdp)
+            .await
+            .expect("the host answer");
     let body = json!({
         "t": "ice",
         "candidate": {

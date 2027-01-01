@@ -919,11 +919,12 @@ existing `remote: device <device_id> disconnected: <reason>` line instead.
   failed).
 - `local` / `remote`: local candidates created and remote candidates received,
   by type and family.
-- `local_sent` / `local_dropped`: local candidates delivered to the device
+- `local_sent` / `local_dropped`: usable local candidates delivered to the device
   (both answer-SDP candidates when the answer sends successfully and trickled
-  candidates) and local candidates dropped (unsignallable candidates, a full
-  or closed event queue, a failed trickle send, or candidates in an answer
-  whose send failed).
+  candidates) and local candidates dropped (excluded unreachable addresses —
+  `127.0.0.0/8`, `::1`, link-local, and WSL2's internal `10.255.255.254` — unsignallable
+  candidates, a full or closed event queue, a failed trickle send, or usable
+  candidates in an answer whose send failed).
 - `remote_failed`: remote candidates refused, rejected, or timed out by the
   stack.
 - `pairs_tried` / `pair_selected`: candidate pairs with connectivity-check

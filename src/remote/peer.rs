@@ -19,20 +19,21 @@
 //! never stall the `webrtc` driver.
 
 use std::future::Future;
-use std::pin::Pin;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use anyhow::{anyhow, Context as _, Result};
 use tokio::sync::{mpsc, Mutex};
-use webrtc::data_channel::{DataChannel, DataChannelEvent, RTCDataChannelInit};
+use webrtc::data_channel::{DataChannel, RTCDataChannelInit};
 use webrtc::peer_connection::{
-    PeerConnection, PeerConnectionBuilder, PeerConnectionEventHandler, RTCConfigurationBuilder,
-    RTCIceCandidateInit, RTCIceGatheringState, RTCIceServer, RTCPeerConnectionIceEvent,
-    RTCPeerConnectionState, RTCSessionDescription, SettingEngineBuilder,
+    PeerConnection, PeerConnectionBuilder, RTCConfigurationBuilder, RTCIceCandidateInit,
+    RTCIceServer, RTCSessionDescription, SettingEngineBuilder,
 };
 
-use super::peer_attempt::{classify, snapshot_ice, AttemptStats, EarlyIce};
+use super::peer_attempt::{snapshot_ice, strip_excluded_sdp_candidates, AttemptStats, EarlyIce};
+pub(crate) use super::peer_handler::{attach_channel, Handler};
+#[cfg(test)]
+pub(crate) use super::peer_handler::{dispatch_local_candidate, CallbackFuture};
 /// Single-attempt fetch, for the fake relay in `connection_tests` only.
 #[cfg(test)]
 pub use super::peer_ice::fetch_ice_servers;
@@ -132,227 +133,6 @@ pub enum PeerEvent {
     Closed,
 }
 
-/// Boxed future returned by the callbacks of [`PeerConnectionEventHandler`].
-///
-/// `webrtc` declares those callbacks through `async-trait`, and this crate does
-/// not depend on it, so the implementations below spell the desugared
-/// signature out instead of using the attribute macro.
-type CallbackFuture<'a> = Pin<Box<dyn Future<Output = ()> + Send + 'a>>;
-
-/// The `webrtc` event handler, forwarding every event into the [`Peer`] queue.
-struct Handler {
-    /// Queue shared with [`Peer::next`].
-    events: mpsc::Sender<PeerEvent>,
-    /// Slot holding the accepted data channel, shared with [`Peer`].
-    channel: Arc<Mutex<Option<Arc<dyn DataChannel>>>>,
-    /// Fires once, when ICE gathering completes.
-    gathered: mpsc::Sender<()>,
-    /// Latest liveness, shared with [`Peer::link_state`].
-    link: Arc<std::sync::Mutex<LinkState>>,
-    /// Per-attempt counters, shared with [`Peer`] and its session.
-    stats: Arc<std::sync::Mutex<AttemptStats>>,
-}
-
-/// Records one local candidate and pushes it to the bounded event queue.
-///
-/// Drops on a full or closed queue are counted in `stats.local_dropped`
-/// without ever stalling the `webrtc` callback.
-pub(crate) fn dispatch_local_candidate(
-    events: &mpsc::Sender<PeerEvent>,
-    stats: &std::sync::Mutex<AttemptStats>,
-    candidate: String,
-) {
-    let (typ, family) = classify(&candidate);
-    let now = Instant::now();
-    if let Ok(mut guard) = stats.lock() {
-        guard.record_local_created(typ, family, now);
-    }
-    if events
-        .try_send(PeerEvent::LocalCandidate(candidate))
-        .is_err()
-    {
-        if let Ok(mut guard) = stats.lock() {
-            guard.local_dropped += 1;
-        }
-    }
-}
-
-impl PeerConnectionEventHandler for Handler {
-    fn on_ice_candidate<'a, 'b>(&'a self, event: RTCPeerConnectionIceEvent) -> CallbackFuture<'b>
-    where
-        'a: 'b,
-        Self: 'b,
-    {
-        Box::pin(async move {
-            // `webrtc` reports a parsed candidate here; the SDP attribute string
-            // the other side has to add verbatim comes from its `to_json()`.
-            let candidate = match event.candidate.to_json() {
-                Ok(init) => init.candidate,
-                Err(error) => {
-                    if let Ok(mut guard) = self.stats.lock() {
-                        guard.local_dropped += 1;
-                    }
-                    tracing::debug!("dropping an unsignallable ICE candidate: {error}");
-                    return;
-                }
-            };
-            // The end-of-candidates signal arrives as an empty string; there is
-            // nothing for the other side to add in that case.
-            if candidate.is_empty() {
-                return;
-            }
-            dispatch_local_candidate(&self.events, &self.stats, candidate);
-        })
-    }
-
-    fn on_ice_gathering_state_change<'a, 'b>(
-        &'a self,
-        state: RTCIceGatheringState,
-    ) -> CallbackFuture<'b>
-    where
-        'a: 'b,
-        Self: 'b,
-    {
-        Box::pin(async move {
-            if state == RTCIceGatheringState::Complete {
-                let _ = self.gathered.try_send(());
-            }
-        })
-    }
-
-    fn on_connection_state_change<'a, 'b>(
-        &'a self,
-        state: RTCPeerConnectionState,
-    ) -> CallbackFuture<'b>
-    where
-        'a: 'b,
-        Self: 'b,
-    {
-        Box::pin(async move {
-            let link = match state {
-                RTCPeerConnectionState::Failed | RTCPeerConnectionState::Closed => LinkState::Down,
-                RTCPeerConnectionState::Disconnected => LinkState::Disconnected,
-                _ => LinkState::Up,
-            };
-            let _ = self.link.lock().map(|mut guard| *guard = link);
-            // `Disconnected` is often transient and recovers on its own; only
-            // the terminal states end the session.
-            if matches!(
-                state,
-                RTCPeerConnectionState::Failed | RTCPeerConnectionState::Closed
-            ) {
-                if let Ok(mut guard) = self.stats.lock() {
-                    guard.closed = true;
-                }
-                let _ = self.events.try_send(PeerEvent::Closed);
-            }
-        })
-    }
-
-    fn on_data_channel<'a, 'b>(&'a self, data_channel: Arc<dyn DataChannel>) -> CallbackFuture<'b>
-    where
-        'a: 'b,
-        Self: 'b,
-    {
-        Box::pin(async move {
-            let label = data_channel.label().await.unwrap_or_default();
-            let ordered = data_channel.ordered().await.unwrap_or(false);
-            // Reliable means neither a retransmit cap nor a lifetime cap.
-            // webrtc 0.21.1 derives `ordered` from the wire channel type but
-            // hardcodes both caps to `None` for inbound channels, so this half
-            // of the check is vacuous until the transport reports them; the
-            // label and ordering are what actually exclude a wrong channel.
-            let reliable = matches!(data_channel.max_retransmits().await, Ok(None))
-                && matches!(data_channel.max_packet_life_time().await, Ok(None));
-            if label != CHANNEL_LABEL || !ordered || !reliable {
-                // A device may open whatever it likes; anything but one
-                // ordered, reliable session channel is closed unanswered.
-                let _ = data_channel.close().await;
-                return;
-            }
-            attach_channel(&self.channel, &self.events, data_channel).await;
-        })
-    }
-}
-
-/// Publishes the first accepted channel and starts forwarding its inbound
-/// messages. A later channel never replaces the one already in use.
-async fn attach_channel(
-    slot: &Arc<Mutex<Option<Arc<dyn DataChannel>>>>,
-    events: &mpsc::Sender<PeerEvent>,
-    data_channel: Arc<dyn DataChannel>,
-) {
-    let accepted = {
-        let mut guard = slot.lock().await;
-        if guard.is_some() {
-            false
-        } else {
-            *guard = Some(data_channel.clone());
-            true
-        }
-    };
-    if !accepted {
-        let _ = data_channel.close().await;
-        return;
-    }
-    // Before this the host has nowhere to send: reporting the open channel
-    // lets the connection greet the device without dropping that frame. One
-    // task sends the report and then starts the pump, so `Open` always
-    // precedes any `Channel` from the same channel (mpsc is FIFO per sender
-    // ordering: the send completes before the pump can send), and the
-    // driver never waits on a reader even when the queue is momentarily
-    // full of trickled candidates.
-    let events = events.clone();
-    let slot = slot.clone();
-    tokio::spawn(async move {
-        if events.send(PeerEvent::Open).await.is_err() {
-            return;
-        }
-        spawn_pump(data_channel, slot, events);
-    });
-}
-
-/// Drains a data channel into `events` until it closes.
-fn spawn_pump(
-    data_channel: Arc<dyn DataChannel>,
-    slot: Arc<Mutex<Option<Arc<dyn DataChannel>>>>,
-    events: mpsc::Sender<PeerEvent>,
-) {
-    tokio::spawn(async move {
-        while let Some(event) = data_channel.poll().await {
-            match event {
-                DataChannelEvent::OnMessage(message) => {
-                    if events
-                        .send(PeerEvent::Channel(message.data.to_vec()))
-                        .await
-                        .is_err()
-                    {
-                        // Nobody is reading any more; the peer is being dropped.
-                        return;
-                    }
-                }
-                DataChannelEvent::OnClose => break,
-                _ => {}
-            }
-        }
-        // Only the channel that is still in the slot reports the closure: a
-        // replaced channel must not end the session that replaced it.
-        let was_current = {
-            let mut guard = slot.lock().await;
-            let current = guard
-                .as_ref()
-                .is_some_and(|current| Arc::ptr_eq(current, &data_channel));
-            if current {
-                *guard = None;
-            }
-            current
-        };
-        if was_current {
-            let _ = events.send(PeerEvent::Closed).await;
-        }
-    });
-}
-
 /// One end of a paired session.
 pub struct Peer {
     /// The connection that owns the sockets and the DTLS transport.
@@ -386,7 +166,33 @@ impl Peer {
     /// Returns an error when the offer SDP does not parse, when the connection
     /// cannot be built, or when negotiation fails.
     pub async fn answer_offer(servers: Vec<IceServer>, offer_sdp: &str) -> Result<(String, Peer)> {
-        let wiring = Wiring::build(servers).await?;
+        Self::answer_offer_inner(servers, offer_sdp, false).await
+    }
+
+    /// Test-only host side: answers like [`answer_offer`](Self::answer_offer)
+    /// but also binds the loopback socket, so a device on this host — the
+    /// loopback tests — can reach the peer. Production devices connect over
+    /// the real LAN addresses the wildcard socket gathers.
+    ///
+    /// # Errors
+    ///
+    /// Same as [`answer_offer`](Self::answer_offer).
+    #[cfg(test)]
+    pub async fn answer_offer_for_loopback_tests(
+        servers: Vec<IceServer>,
+        offer_sdp: &str,
+    ) -> Result<(String, Peer)> {
+        Self::answer_offer_inner(servers, offer_sdp, true).await
+    }
+
+    /// Shared host-side handshake; `allow_loopback` binds the loopback
+    /// socket next to the wildcard one for devices on this host.
+    async fn answer_offer_inner(
+        servers: Vec<IceServer>,
+        offer_sdp: &str,
+        allow_loopback: bool,
+    ) -> Result<(String, Peer)> {
+        let wiring = Wiring::build(servers, allow_loopback).await?;
         let offer =
             RTCSessionDescription::offer(offer_sdp.to_string()).context("parse the offer SDP")?;
         bounded(
@@ -426,7 +232,7 @@ impl Peer {
     /// cannot be created and applied.
     #[allow(dead_code)]
     pub async fn offer(servers: Vec<IceServer>, label: &str) -> Result<(String, Peer)> {
-        let wiring = Wiring::build(servers).await?;
+        let wiring = Wiring::build(servers, true).await?;
         let options = RTCDataChannelInit {
             ordered: true,
             ..Default::default()
@@ -671,7 +477,12 @@ struct Wiring {
 
 impl Wiring {
     /// Builds the connection and its handler.
-    async fn build(servers: Vec<IceServer>) -> Result<Self> {
+    ///
+    /// The wildcard binds every interface *except* loopback and link-local;
+    /// the explicit loopback socket is what lets a device on this host —
+    /// including the loopback tests — reach the peer, and production peers
+    /// omit it so no unreachable candidate is ever gathered.
+    async fn build(servers: Vec<IceServer>, allow_loopback: bool) -> Result<Self> {
         let (events_tx, events) = mpsc::channel(EVENT_QUEUE);
         let (gathered, gathered_rx) = mpsc::channel(1);
         let channel = Arc::new(Mutex::new(None));
@@ -687,9 +498,6 @@ impl Wiring {
         let configuration = RTCConfigurationBuilder::new()
             .with_ice_servers(servers.into_iter().map(IceServer::into_webrtc).collect())
             .build();
-        // The wildcard binds every interface *except* loopback and link-local;
-        // the explicit loopback socket is what lets a device on this host —
-        // including the loopback tests — reach the peer.
         let pc: Arc<dyn PeerConnection> = Arc::new(
             bounded(
                 NEGOTIATION_TIMEOUT,
@@ -702,7 +510,11 @@ impl Wiring {
                             .with_ice_connection_attempts(None, Some(super::peer_ice::ICE_PROBES))
                             .build(),
                     )
-                    .with_udp_addrs(vec!["0.0.0.0:0", "127.0.0.1:0"])
+                    .with_udp_addrs(if allow_loopback {
+                        vec!["0.0.0.0:0", "127.0.0.1:0"]
+                    } else {
+                        vec!["0.0.0.0:0"]
+                    })
                     .build(),
             )
             .await?
@@ -740,7 +552,7 @@ async fn answer_with_gathered_sdp(mut wiring: Wiring, wait: Duration) -> Result<
     // that stays silent, say) must not hang the pairing, and the candidates
     // gathered so far still travel in the SDP.
     let _ = tokio::time::timeout(wait, wiring.gathered.recv()).await;
-    let sdp = local_sdp(&wiring.pc).await?;
+    let sdp = strip_excluded_sdp_candidates(&local_sdp(&wiring.pc).await?);
     // Seal the grace window now that the SDP is read, but do not credit
     // `local_sent` yet: the candidates only count once the signaling send
     // in `relay_offer` succeeds (see `note_answer_delivery`).

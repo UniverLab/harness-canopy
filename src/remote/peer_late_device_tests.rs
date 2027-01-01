@@ -14,7 +14,7 @@ use super::signaling::IceCandidate;
 #[tokio::test]
 async fn the_host_still_probes_a_device_that_has_been_silent_for_five_seconds() {
     let (offer, _device) = DeviceSide::offer().await.expect("device offer");
-    let (_answer, host) = Peer::answer_offer(Vec::new(), &offer)
+    let (_answer, host) = Peer::answer_offer_for_loopback_tests(Vec::new(), &offer)
         .await
         .expect("host answer");
     let silent = UdpSocket::bind("127.0.0.1:0").await.expect("bind");

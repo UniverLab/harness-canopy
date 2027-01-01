@@ -185,9 +185,12 @@ async fn device_offer() -> (String, DeviceSide) {
 /// nothing for a serve loop without a watchdog to end on.
 async fn spawn_zombie(harness: &Harness, device_id: &str, from: &str, grace: Duration) {
     let (offer_sdp, device) = device_offer().await;
-    let (_answer_sdp, host_peer) = Box::pin(peer::Peer::answer_offer(Vec::new(), &offer_sdp))
-        .await
-        .expect("the host answer");
+    let (_answer_sdp, host_peer) = Box::pin(peer::Peer::answer_offer_for_loopback_tests(
+        Vec::new(),
+        &offer_sdp,
+    ))
+    .await
+    .expect("the host answer");
     drop(device);
     let token = harness.connections.register(device_id);
     let (control_tx, control_rx) = mpsc::unbounded_channel();

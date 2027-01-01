@@ -59,6 +59,10 @@ pub mod peer_attempt;
 #[cfg(test)]
 #[path = "peer_attempt_tests.rs"]
 mod peer_attempt_tests;
+#[cfg(test)]
+#[path = "peer_candidate_filter_tests.rs"]
+mod peer_candidate_filter_tests;
+mod peer_handler;
 pub mod peer_ice;
 mod peer_ice_offer;
 #[cfg(test)]

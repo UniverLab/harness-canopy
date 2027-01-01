@@ -219,7 +219,7 @@ async fn timed_out_offer_hands_back_a_late_fetch_for_the_live_connection() {
     );
     assert!(only_stun(&servers), "the late answer is not waited for");
     let late = late.expect("a timed-out offer keeps its fetch for the live connection");
-    let (_answer, peer) = Peer::answer_offer(servers, &offer_sdp)
+    let (_answer, peer) = Peer::answer_offer_for_loopback_tests(servers, &offer_sdp)
         .await
         .expect("host answer");
     super::peer::inject_when_ready(peer.live_handle(), late).await;
@@ -244,7 +244,7 @@ async fn late_credential_reaches_the_live_connection() {
     let _guard = CACHE_GUARD.lock().await;
     invalidate_turn_cache();
     let (offer_sdp, _device) = DeviceSide::offer().await.expect("device offer");
-    let (_answer, peer) = Peer::answer_offer(vec![], &offer_sdp)
+    let (_answer, peer) = Peer::answer_offer_for_loopback_tests(vec![], &offer_sdp)
         .await
         .expect("host answer");
     peer.live_handle()

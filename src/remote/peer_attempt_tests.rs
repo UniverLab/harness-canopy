@@ -12,7 +12,7 @@ use tracing_subscriber::Layer;
 use super::connection::{serve, Control, DevicePeers, PeerSession, WatchdogConfig};
 use super::peer::{self, dispatch_local_candidate, PeerEvent, EVENT_QUEUE};
 use super::peer_attempt::{
-    classify, count_sdp_candidates, AddressFamily, AttemptStats, CandidateType,
+    classify, count_sendable_sdp_candidates, AddressFamily, AttemptStats, CandidateType,
 };
 use super::relay::ConnectionRegistry;
 use super::signaling::IceCandidate;
@@ -228,9 +228,10 @@ async fn stub_never_opens_logs_one_line_with_every_field_and_no_secrets() {
     let (offer_sdp, device) = peer::device_side::DeviceSide::offer()
         .await
         .expect("device offer");
-    let (_answer_sdp, host_peer) = peer::Peer::answer_offer(Vec::new(), &offer_sdp)
-        .await
-        .expect("host answer");
+    let (_answer_sdp, host_peer) =
+        peer::Peer::answer_offer_for_loopback_tests(Vec::new(), &offer_sdp)
+            .await
+            .expect("host answer");
     drop(device);
 
     let now = Instant::now();
@@ -306,9 +307,10 @@ async fn opened_peer_writes_no_attempt_failed_line() {
     let (offer_sdp, device) = peer::device_side::DeviceSide::offer()
         .await
         .expect("device offer");
-    let (answer_sdp, host_peer) = peer::Peer::answer_offer(Vec::new(), &offer_sdp)
-        .await
-        .expect("host answer");
+    let (answer_sdp, host_peer) =
+        peer::Peer::answer_offer_for_loopback_tests(Vec::new(), &offer_sdp)
+            .await
+            .expect("host answer");
     let device = Arc::new(device);
     device.accept(&answer_sdp).await.expect("accept answer");
 
@@ -451,11 +453,12 @@ async fn answer_sdp_candidates_count_as_sent() {
     let (offer_sdp, _device) = peer::device_side::DeviceSide::offer()
         .await
         .expect("device offer");
-    let (answer_sdp, host_peer) = peer::Peer::answer_offer(Vec::new(), &offer_sdp)
-        .await
-        .expect("host answer");
-    let embedded = count_sdp_candidates(&answer_sdp);
-    assert!(embedded >= 1, "loopback answer carries candidates");
+    let (answer_sdp, host_peer) =
+        peer::Peer::answer_offer_for_loopback_tests(Vec::new(), &offer_sdp)
+            .await
+            .expect("host answer");
+    let embedded = count_sendable_sdp_candidates(&answer_sdp);
+    assert!(embedded >= 1, "loopback answer carries usable candidates");
     // The gather callbacks record each candidate asynchronously, so they
     // can lag the SDP read: wait until at least one is classified.
     let deadline = Instant::now() + Duration::from_secs(5);
@@ -511,21 +514,31 @@ async fn failed_answer_send_counts_candidates_as_dropped_not_sent() {
     let (offer_sdp, _device) = peer::device_side::DeviceSide::offer()
         .await
         .expect("device offer");
-    let (answer_sdp, host_peer) = peer::Peer::answer_offer(Vec::new(), &offer_sdp)
-        .await
-        .expect("host answer");
-    let embedded = count_sdp_candidates(&answer_sdp);
-    assert!(embedded >= 1, "loopback answer carries candidates");
+    let (answer_sdp, host_peer) =
+        peer::Peer::answer_offer_for_loopback_tests(Vec::new(), &offer_sdp)
+            .await
+            .expect("host answer");
+    let embedded = count_sendable_sdp_candidates(&answer_sdp);
+    assert!(embedded >= 1, "loopback answer carries usable candidates");
     // A dropped signal send (closed receiver) must not inflate `local_sent`.
+    // Baseline first: the loopback socket's filtered trickle candidates
+    // already count as dropped before the SDP send is recorded.
+    let baseline_dropped = {
+        let guard = host_peer.stats.lock().expect("stats lock");
+        guard.local_dropped
+    };
     host_peer.note_answer_delivery(&answer_sdp, false, Instant::now());
     let (local_sent, local_dropped, answer_at) = {
         let guard = host_peer.stats.lock().expect("stats lock");
         (guard.local_sent, guard.local_dropped, guard.answer_at)
     };
     assert_eq!(local_sent, 0, "failed send must not credit local_sent");
-    assert_eq!(
-        local_dropped, embedded,
-        "failed send drops every SDP candidate"
+    // Trickle callbacks can still filter excluded candidates asynchronously on
+    // the loopback socket, so assert the failed send added at least the usable
+    // SDP candidates without racing late drops.
+    assert!(
+        local_dropped >= baseline_dropped + embedded,
+        "failed send drops at least the usable SDP candidates (baseline={baseline_dropped}, embedded={embedded}, got={local_dropped})"
     );
     assert!(answer_at.is_none(), "failed send stamps no answer time");
     let line = host_peer.finish_attempt("the channel never opened").await;
@@ -533,9 +546,14 @@ async fn failed_answer_send_counts_candidates_as_dropped_not_sent() {
         line.contains("local_sent=0"),
         "no candidate was sent: {line}"
     );
+    let logged_dropped: u64 = line
+        .split_whitespace()
+        .find_map(|tok| tok.strip_prefix("local_dropped="))
+        .and_then(|val| val.parse().ok())
+        .expect("local_dropped field in summary line");
     assert!(
-        line.contains(&format!("local_dropped={embedded}")),
-        "failed answer counts as dropped: {line}"
+        logged_dropped >= baseline_dropped + embedded,
+        "failed answer counts as dropped (baseline={baseline_dropped}, embedded={embedded}): {line}"
     );
     assert_redacted(&line);
     host_peer.close().await;
@@ -556,9 +574,10 @@ async fn routed_candidate_before_remote_desc_counts_early() {
     assert!(peers.route_ice("d:early", IceCandidate::bare(SAMPLE_HOST_V4.to_string())));
     // The serve loop has not drained the queue: the description lands after
     // the arrival the route stamped.
-    let (_answer_sdp, host_peer) = peer::Peer::answer_offer(Vec::new(), &offer_sdp)
-        .await
-        .expect("host answer");
+    let (_answer_sdp, host_peer) =
+        peer::Peer::answer_offer_for_loopback_tests(Vec::new(), &offer_sdp)
+            .await
+            .expect("host answer");
     let desc_at = host_peer
         .stats
         .lock()
@@ -604,9 +623,10 @@ async fn failed_attempt_pairs_come_from_ice_stats() {
     let (offer_sdp, device) = peer::device_side::DeviceSide::offer()
         .await
         .expect("device offer");
-    let (_answer_sdp, host_peer) = peer::Peer::answer_offer(Vec::new(), &offer_sdp)
-        .await
-        .expect("host answer");
+    let (_answer_sdp, host_peer) =
+        peer::Peer::answer_offer_for_loopback_tests(Vec::new(), &offer_sdp)
+            .await
+            .expect("host answer");
     drop(device);
     let line = host_peer.finish_attempt("the channel never opened").await;
     assert_has_all_fields(&line);

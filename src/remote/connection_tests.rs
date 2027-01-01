@@ -252,7 +252,7 @@ async fn connect_loopback_device(
     let (offer_sdp, device) = peer::device_side::DeviceSide::offer()
         .await
         .expect("the device offer");
-    let (answer_sdp, host_peer) = peer::Peer::answer_offer(servers, &offer_sdp)
+    let (answer_sdp, host_peer) = peer::Peer::answer_offer_for_loopback_tests(servers, &offer_sdp)
         .await
         .expect("the host answer");
     let device = Arc::new(device);
@@ -1480,7 +1480,7 @@ async fn a_frame_before_the_channel_opens_is_not_fatal() {
     let (offer, device) = peer::device_side::DeviceSide::offer()
         .await
         .expect("the device offer");
-    let (_answer, host) = peer::Peer::answer_offer(Vec::new(), &offer)
+    let (_answer, host) = peer::Peer::answer_offer_for_loopback_tests(Vec::new(), &offer)
         .await
         .expect("the host answer");
     // The device has not accepted the answer, so the host has no channel yet.
@@ -1500,7 +1500,7 @@ async fn assert_channel_refused(label: &str, ordered: bool) {
     let (offer, device) = peer::device_side::DeviceSide::offer_channel(label, ordered)
         .await
         .expect("the device offer");
-    let (answer, host) = peer::Peer::answer_offer(Vec::new(), &offer)
+    let (answer, host) = peer::Peer::answer_offer_for_loopback_tests(Vec::new(), &offer)
         .await
         .expect("the host answer");
     device.accept(&answer).await.expect("the device accepts");
