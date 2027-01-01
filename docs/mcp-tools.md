@@ -350,7 +350,7 @@ To message the session later, use a scheduled prompt.
 
 | Tool | Description |
 |---|---|
-| `shelf` | Session file tray. Actions: `send`, `list`, `read` — pass `action` plus the parameters listed for that action in the tool schema. To delete shelf files when the owner asks, run `canopy shelf delete <file-id>...` or `canopy shelf delete --all <session> --yes` in a terminal (`--all` needs `--yes` outside a terminal). Replaces the `session_*_file` and `session_list_files` tools below, which stay as deprecated aliases for one version |
+| `shelf` | Session file tray. Actions: `send`, `list`, `read`, `delete` — pass `action` plus the parameters listed for that action in the tool schema. `delete` removes one file of your own session's shelf for good; an unknown file id, or one that belongs to another session, is refused. To delete shelf files when the owner asks, run `canopy shelf delete <file-id>...` or `canopy shelf delete --all <session> --yes` in a terminal (`--all` needs `--yes` outside a terminal). Replaces the `session_*_file` and `session_list_files` tools below, which stay as deprecated aliases for one version |
 | `session_send_file` | Deprecated alias of `shelf` with `action: send`; answers the same as that action and adds a deprecation notice. Hidden from `tools/list`. |
 | `session_list_files` | Deprecated alias of `shelf` with `action: list`; answers the same as that action and adds a deprecation notice. Hidden from `tools/list`. |
 | `session_read_file` | Deprecated alias of `shelf` with `action: read`; answers the same as that action and adds a deprecation notice. Hidden from `tools/list`. |

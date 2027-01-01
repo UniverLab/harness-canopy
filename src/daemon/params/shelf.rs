@@ -37,3 +37,10 @@ pub struct SessionReadFileParams {
     /// The `file_id` of the shelf file to read.
     pub file_id: String,
 }
+
+/// `shelf` `delete`: remove one file of the caller's own session by id.
+#[derive(Debug, Deserialize, schemars::JsonSchema)]
+pub struct SessionDeleteFileParams {
+    /// The `file_id` of the shelf file to delete for good.
+    pub file_id: String,
+}

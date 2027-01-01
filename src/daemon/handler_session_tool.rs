@@ -2,7 +2,7 @@
 //!
 //! `session` dispatches the interactive-session actions (`list`, `open`,
 //! `rename`, `set_conversation`, `screen`) and `handoff_save`; `shelf`
-//! dispatches the session file tray (`send`, `list`, `read`). Each action
+//! dispatches the session file tray (`send`, `list`, `read`, `delete`). Each action
 //! calls the same `_impl` body its deprecated alias calls, so behaviour is
 //! identical. The old names live on as hidden aliases (see `handler_alias`).
 
@@ -96,6 +96,11 @@ pub(crate) static SHELF: ToolSpec = ToolSpec {
             required: &["file_id"],
             optional: &[],
         },
+        ActionSpec {
+            name: "delete",
+            required: &["file_id"],
+            optional: &[],
+        },
     ],
 };
 
@@ -106,6 +111,7 @@ resource_action_object!(
         ("send", SessionSendFileParams),
         ("list", SessionListFilesParams),
         ("read", SessionReadFileParams),
+        ("delete", SessionDeleteFileParams),
     ]
 );
 
@@ -164,6 +170,7 @@ impl TaskTriggerHandler {
         `send` (required: paths; optional: caption, session_id) — copy 1 to 10 absolute file paths onto the shelf; each file is at most 20 MiB; the result lists `items` and per-path `errors`. \
         `list` (required: none; optional: session_id) — list one shelf, newest first, with each item's origin. \
         `read` (required: file_id; optional: none) — read one shelf file: UTF-8 text, or base64 capped at 1 MiB with `truncated` set when larger. \
+        `delete` (required: file_id; optional: none) — delete one file of your own session's shelf for good; a file id that is unknown or belongs to another session is refused. \
         To delete shelf files, run `canopy shelf delete <file-id>...` or `canopy shelf delete --all <session> --yes` in a terminal when the owner asks; deletion removes files for good, and `--all` needs `--yes` outside a terminal."
     )]
     pub(crate) async fn shelf(
@@ -186,6 +193,10 @@ impl TaskTriggerHandler {
             }
             "read" => {
                 self.session_read_file_impl(action_params(&params, spec)?)
+                    .await
+            }
+            "delete" => {
+                self.session_delete_file_impl(action_params(&params, spec)?, parts)
                     .await
             }
             _ => unreachable!("validated action"),

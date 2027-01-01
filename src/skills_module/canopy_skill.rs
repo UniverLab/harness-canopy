@@ -304,6 +304,8 @@ mod tests {
             "canopy skill list",
             "canopy skill get",
             "canopy shelf delete",
+            "delete",
+            "for good",
             "--all",
             "--yes",
         ] {

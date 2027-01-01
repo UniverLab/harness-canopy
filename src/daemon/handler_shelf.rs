@@ -216,6 +216,50 @@ impl TaskTriggerHandler {
         )]))
     }
 
+    /// The caller's session id: the sync identity mapped to its session
+    /// row, or `None` for a caller with no session (the host shelf). The
+    /// same resolution `session_list_files_impl` uses.
+    fn caller_session_id(&self, parts: Option<&Parts>) -> Option<String> {
+        self.resolve_sync_agent_id(parts)
+            .ok()
+            .and_then(|id| self.db.get_hookable_session(&id).ok().flatten())
+            .map(|session| session.id)
+    }
+
+    /// Delete one file of the caller's own session: the same
+    /// `ShelfStore::delete` path the TUI and Remote delete use (row, bytes
+    /// and link dropped, `ShelfRemoved` broadcast). A file of another
+    /// session — or of the host shelf when the caller has a session — is
+    /// refused and left intact.
+    pub(crate) async fn session_delete_file_impl(
+        &self,
+        params: SessionDeleteFileParams,
+        parts: Option<Parts>,
+    ) -> Result<CallToolResult, McpError> {
+        let file_id = params.file_id.trim().to_string();
+        let Some(row) = self.shelf.get(&file_id) else {
+            return Ok(error_result(&format!("no shelf file '{file_id}'")));
+        };
+        let caller = self.caller_session_id(parts.as_ref());
+        if row.session_id.as_deref() != caller.as_deref() {
+            return Ok(error_result(&format!(
+                "shelf file '{file_id}' belongs to another session"
+            )));
+        }
+        let shelf = Arc::clone(&self.shelf);
+        let id_for_delete = file_id.clone();
+        let deleted = tokio::task::spawn_blocking(move || shelf.delete(&id_for_delete))
+            .await
+            .map_err(|e| McpError::internal_error(e.to_string(), None))?;
+        if !deleted {
+            return Ok(error_result(&format!("no shelf file '{file_id}'")));
+        }
+        let out = serde_json::json!({ "deleted": true, "file_id": file_id });
+        Ok(CallToolResult::success(vec![ContentBlock::text(
+            serde_json::to_string_pretty(&out).unwrap_or_else(|_| out.to_string()),
+        )]))
+    }
+
     /// Read one shelf file: text when the bytes are valid UTF-8, base64
     /// otherwise. Binary reads are capped at 1 MiB (`truncated:true` past
     /// it).

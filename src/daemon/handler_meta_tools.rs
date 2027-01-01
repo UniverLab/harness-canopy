@@ -90,7 +90,7 @@ fn tool_map_entries() -> Vec<&'static str> {
         "remote — status, disconnect, trust_remove; remote control of this hub from the browser",
         "scheduled_prompts — create, list, cancel; schedule a prompt for future delivery, list and cancel pending scheduled sends",
         "session — list, open, rename, set_conversation, screen, handoff_save; list, open and rename interactive sessions, read a live screen, and save handoffs",
-        "shelf — send, list, read; copy files onto a session's shelf and read them back",
+        "shelf — send, list, read, delete; copy files onto a session's shelf, read them back and delete your own files for good",
         "spec — list, get, section, notes; read specs, sections, and notes",
         "spec_edit — create, update, delete, set_status, note_write; author and transition specs",
         "subagent — spawn, collect; launch ephemeral subagents and collect their results",
