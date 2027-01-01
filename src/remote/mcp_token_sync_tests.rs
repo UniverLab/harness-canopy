@@ -138,7 +138,7 @@ fn a_new_socket_publishes_the_full_set_and_no_stale_revoke() {
 fn the_sync_frame_carries_real_scopes_and_a_numeric_expiry() {
     let dir = tempfile::tempdir().unwrap();
     let db = open_db(&dir);
-    let stamp = DateTime::from_timestamp(1_798_761_600, 0).unwrap();
+    let stamp = DateTime::from_timestamp(2_000_000_000, 0).unwrap();
     db.insert_remote_mcp_token(&row("a1", Some(stamp))).unwrap();
     let frames = TokenSync::default().frames(&db, Utc::now(), true);
     let expected = serde_json::json!({
@@ -147,7 +147,7 @@ fn the_sync_frame_carries_real_scopes_and_a_numeric_expiry() {
             "token_id": "a1",
             "hash": hash_token("cnpy_42_a1"),
             "scopes": ["read", "orchestrate"],
-            "expires_at": 1_798_761_600,
+            "expires_at": 2_000_000_000,
         }],
     });
     assert_eq!(frames, vec![expected]);
