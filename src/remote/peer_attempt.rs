@@ -1,0 +1,482 @@
+//! Per-attempt WebRTC connection diagnostics for failed handshakes.
+//!
+//! Collects counters only — never raw candidate strings, IP addresses, ports,
+//! ICE ufrags/passwords, or TURN credentials. If a peer closes before its data
+//! channel opens, [`AttemptStats::format_line`] emits one info-level summary
+//! line explaining what was gathered, received, dropped, ordered, and tried.
+
+use std::collections::HashMap;
+use std::net::IpAddr;
+use std::sync::Arc;
+use std::time::{Duration, Instant};
+
+use webrtc::peer_connection::{PeerConnection, RTCStatsReport, RTCStatsReportEntry, StatsSelector};
+
+/// Parsed ICE candidate type.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CandidateType {
+    /// Local interface candidate (`typ host`).
+    Host,
+    /// Server-reflexive candidate from STUN (`typ srflx`).
+    Srflx,
+    /// Relayed candidate from TURN (`typ relay`).
+    Relay,
+    /// Any other or unrecognized type (for example `prflx` or malformed).
+    Other,
+}
+
+/// Parsed IP address family for an ICE candidate.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum AddressFamily {
+    /// IPv4 address literal.
+    V4,
+    /// IPv6 address literal.
+    V6,
+    /// Missing, mDNS, or unparseable address token.
+    Unknown,
+}
+
+/// Counts of candidates broken down by type and address family.
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+pub struct CandidateCounts {
+    /// Host IPv4 candidates.
+    pub host_v4: u64,
+    /// Host IPv6 candidates.
+    pub host_v6: u64,
+    /// Host candidates without a literal IP family.
+    pub host_other: u64,
+    /// Server-reflexive IPv4 candidates.
+    pub srflx_v4: u64,
+    /// Server-reflexive IPv6 candidates.
+    pub srflx_v6: u64,
+    /// Server-reflexive candidates without a literal IP family.
+    pub srflx_other: u64,
+    /// Relay IPv4 candidates.
+    pub relay_v4: u64,
+    /// Relay IPv6 candidates.
+    pub relay_v6: u64,
+    /// Relay candidates without a literal IP family.
+    pub relay_other: u64,
+    /// Other/unknown-type candidates.
+    pub other: u64,
+}
+
+impl CandidateCounts {
+    /// Increment the bucket for one classified candidate.
+    pub fn record(&mut self, typ: CandidateType, family: AddressFamily) {
+        match (typ, family) {
+            (CandidateType::Host, AddressFamily::V4) => self.host_v4 += 1,
+            (CandidateType::Host, AddressFamily::V6) => self.host_v6 += 1,
+            (CandidateType::Host, AddressFamily::Unknown) => self.host_other += 1,
+            (CandidateType::Srflx, AddressFamily::V4) => self.srflx_v4 += 1,
+            (CandidateType::Srflx, AddressFamily::V6) => self.srflx_v6 += 1,
+            (CandidateType::Srflx, AddressFamily::Unknown) => self.srflx_other += 1,
+            (CandidateType::Relay, AddressFamily::V4) => self.relay_v4 += 1,
+            (CandidateType::Relay, AddressFamily::V6) => self.relay_v6 += 1,
+            (CandidateType::Relay, AddressFamily::Unknown) => self.relay_other += 1,
+            (CandidateType::Other, _) => self.other += 1,
+        }
+    }
+
+    /// Add every bucket from `other` into `self`.
+    pub fn merge(&mut self, other: &Self) {
+        self.host_v4 += other.host_v4;
+        self.host_v6 += other.host_v6;
+        self.host_other += other.host_other;
+        self.srflx_v4 += other.srflx_v4;
+        self.srflx_v6 += other.srflx_v6;
+        self.srflx_other += other.srflx_other;
+        self.relay_v4 += other.relay_v4;
+        self.relay_v6 += other.relay_v6;
+        self.relay_other += other.relay_other;
+        self.other += other.other;
+    }
+
+    fn format_compact(&self) -> String {
+        format!(
+            "host(v4={},v6={}),srflx(v4={},v6={}),relay(v4={},v6={}),other={}",
+            self.host_v4,
+            self.host_v6,
+            self.srflx_v4,
+            self.srflx_v6,
+            self.relay_v4,
+            self.relay_v6,
+            self.host_other + self.srflx_other + self.relay_other + self.other,
+        )
+    }
+}
+
+/// Remote ICE candidates that arrived at the relay before a peer registered.
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+pub struct EarlyIce {
+    /// Classified candidate counts.
+    pub counts: CandidateCounts,
+    /// Number of early candidates lost because no live peer existed to receive them.
+    pub lost: u64,
+}
+
+impl EarlyIce {
+    /// Record one unrouted remote candidate (not buffered, so counted as lost).
+    pub fn record_lost(&mut self, typ: CandidateType, family: AddressFamily) {
+        self.counts.record(typ, family);
+        self.lost += 1;
+    }
+}
+
+/// Diagnostic counters for one WebRTC connection attempt.
+///
+/// Never holds raw candidate strings, addresses, ports, or credentials.
+#[derive(Debug, Clone)]
+pub struct AttemptStats {
+    /// Local candidates created by the stack.
+    pub local: CandidateCounts,
+    /// Remote candidates received by the host.
+    pub remote: CandidateCounts,
+    /// Local candidates forwarded to the relay signal channel.
+    pub local_sent: u64,
+    /// Local candidates dropped before reaching the device.
+    pub local_dropped: u64,
+    /// Remote candidates refused or rejected by the stack.
+    pub remote_failed: u64,
+    /// Candidate pairs tried, from the peer connection's ICE statistics.
+    pub pairs_tried: u64,
+    /// Selected candidate pair types (for example `host/host`), or `none`.
+    pub pair_selected: String,
+    /// When the offer arrived and verified.
+    pub offer_at: Option<Instant>,
+    /// When the answer was sent to the relay.
+    pub answer_at: Option<Instant>,
+    /// Whether the answer SDP has been read (sealing the grace window).
+    pub answer_sealed: bool,
+    /// When the attempt closed.
+    pub close_at: Option<Instant>,
+    /// Static reason the attempt ended.
+    pub close_reason: &'static str,
+    /// When `set_remote_description` completed: arrivals before it are early.
+    pub remote_desc_at: Option<Instant>,
+    /// Whether the peer has closed (or reported a terminal link failure).
+    pub closed: bool,
+    /// Remote candidates arriving before remote description that were kept.
+    pub remote_early_kept: u64,
+    /// Remote candidates arriving before remote description that were lost.
+    pub remote_early_lost: u64,
+    /// Remote candidates arriving after the attempt closed.
+    pub remote_after_close: u64,
+    /// Local candidates created inside the answer grace window.
+    pub local_in_grace: u64,
+    /// Local candidates created after the answer grace window.
+    pub local_after_grace: u64,
+    /// Instant the last local candidate was created.
+    pub last_local_at: Option<Instant>,
+    /// Milliseconds after the answer at which the last local candidate was created.
+    pub last_local_ms_after_answer: Option<i64>,
+}
+
+impl Default for AttemptStats {
+    fn default() -> Self {
+        Self {
+            local: CandidateCounts::default(),
+            remote: CandidateCounts::default(),
+            local_sent: 0,
+            local_dropped: 0,
+            remote_failed: 0,
+            pairs_tried: 0,
+            pair_selected: "none".to_string(),
+            offer_at: None,
+            answer_at: None,
+            answer_sealed: false,
+            close_at: None,
+            close_reason: "unknown",
+            remote_desc_at: None,
+            closed: false,
+            remote_early_kept: 0,
+            remote_early_lost: 0,
+            remote_after_close: 0,
+            local_in_grace: 0,
+            local_after_grace: 0,
+            last_local_at: None,
+            last_local_ms_after_answer: None,
+        }
+    }
+}
+
+impl AttemptStats {
+    /// Record one local candidate created by the ICE agent at `now`.
+    pub fn record_local_created(
+        &mut self,
+        typ: CandidateType,
+        family: AddressFamily,
+        now: Instant,
+    ) {
+        self.local.record(typ, family);
+        self.last_local_at = Some(now);
+        if self.answer_sealed || self.answer_at.is_some() {
+            self.local_after_grace += 1;
+            if let Some(answer_at) = self.answer_at {
+                self.last_local_ms_after_answer = Some(signed_ms(answer_at, now));
+            }
+        } else {
+            self.local_in_grace += 1;
+        }
+    }
+
+    /// Record one remote candidate that arrived before the peer existed.
+    pub fn merge_early_ice(&mut self, early: EarlyIce) {
+        self.remote.merge(&early.counts);
+        self.remote_early_lost += early.lost;
+    }
+
+    /// Record one remote candidate with its relay arrival time.
+    ///
+    /// A candidate the relay routed before the host set the remote
+    /// description counts as early even when the serve loop only adds it
+    /// later, after the flag is already set. Returns the classified
+    /// `(type, family)` without retaining the input.
+    pub fn record_remote_attempt_at(
+        &mut self,
+        candidate: &str,
+        succeeded: bool,
+        arrived_at: Instant,
+    ) -> (CandidateType, AddressFamily) {
+        let (typ, family) = classify(candidate);
+        self.remote.record(typ, family);
+        if !succeeded {
+            self.remote_failed += 1;
+        }
+        if self.closed || self.close_at.is_some_and(|close_at| arrived_at >= close_at) {
+            self.remote_after_close += 1;
+        } else if self
+            .remote_desc_at
+            .is_none_or(|desc_at| arrived_at < desc_at)
+        {
+            if succeeded {
+                self.remote_early_kept += 1;
+            } else {
+                self.remote_early_lost += 1;
+            }
+        }
+        (typ, family)
+    }
+
+    /// Credit the local candidates the answer SDP carries to the device.
+    ///
+    /// They travel in the answer, not as separate trickle frames, so the
+    /// `LocalCandidate` event path never sees them: without this they would
+    /// be missing from `local_sent`. Call only after the signaling send
+    /// succeeds, so `local_sent` counts candidates the device can receive.
+    pub fn record_answer_sent_candidates(&mut self, sdp: &str) {
+        self.local_sent += count_sdp_candidates(sdp);
+    }
+
+    /// Count the answer SDP candidates as dropped when the signaling send
+    /// fails: they never reached the device, so they must not inflate
+    /// `local_sent`.
+    pub fn record_answer_dropped_candidates(&mut self, sdp: &str) {
+        self.local_dropped += count_sdp_candidates(sdp);
+    }
+
+    /// Record the selected ICE pair types and candidate pair count.
+    pub fn set_ice_summary(&mut self, pairs_tried: u64, selected: Option<(&str, &str)>) {
+        self.pairs_tried = pairs_tried;
+        self.pair_selected = match selected {
+            Some((local, remote)) => format!(
+                "{}/{}",
+                sanitize_pair_token(local),
+                sanitize_pair_token(remote)
+            ),
+            None => "none".to_string(),
+        };
+    }
+
+    /// Render the single info-level summary line for a failed attempt.
+    ///
+    /// Guarantees no IP addresses, ports, ICE ufrags/passwords, or TURN
+    /// usernames/credentials appear in the returned string.
+    pub fn format_line(&self) -> String {
+        let offer_to_answer = format_elapsed(self.offer_at, self.answer_at);
+        let answer_to_close = format_elapsed(self.answer_at, self.close_at);
+        let last_local_ms = self
+            .last_local_ms_after_answer
+            .or_else(|| match (self.last_local_at, self.answer_at) {
+                (Some(last), Some(ans)) => Some(signed_ms(ans, last)),
+                _ => None,
+            })
+            .map_or_else(|| "none".to_string(), |ms| ms.to_string());
+        format!(
+            "remote: attempt failed offer_to_answer_ms={offer_to_answer} answer_to_close_ms={answer_to_close} local={} remote={} local_sent={} local_dropped={} remote_failed={} pairs_tried={} pair_selected={} remote_early_kept={} remote_early_lost={} remote_after_close={} local_in_grace={} local_after_grace={} last_local_ms={} reason=\"{}\"",
+            self.local.format_compact(),
+            self.remote.format_compact(),
+            self.local_sent,
+            self.local_dropped,
+            self.remote_failed,
+            self.pairs_tried,
+            self.pair_selected,
+            self.remote_early_kept,
+            self.remote_early_lost,
+            self.remote_after_close,
+            self.local_in_grace,
+            self.local_after_grace,
+            last_local_ms,
+            self.close_reason,
+        )
+    }
+}
+
+/// Parse only the candidate type (`host`, `srflx`, `relay`, `other`) and
+/// address family (`v4`, `v6`, `unknown`) from an SDP ICE candidate string.
+///
+/// The raw string, IP address, port, and extensions are immediately discarded.
+pub fn classify(s: &str) -> (CandidateType, AddressFamily) {
+    let trimmed = s.trim();
+    let body = trimmed.strip_prefix("a=").unwrap_or(trimmed);
+    let tokens: Vec<&str> = body.split_whitespace().collect();
+    // RFC 5245: foundation component transport priority address port "typ" type ...
+    let family = tokens
+        .get(4)
+        .and_then(|addr| addr.parse::<IpAddr>().ok())
+        .map_or(AddressFamily::Unknown, |ip| match ip {
+            IpAddr::V4(_) => AddressFamily::V4,
+            IpAddr::V6(_) => AddressFamily::V6,
+        });
+    let typ = tokens
+        .windows(2)
+        .find(|pair| pair[0].eq_ignore_ascii_case("typ"))
+        .map_or(CandidateType::Other, |pair| {
+            match pair[1].to_ascii_lowercase().as_str() {
+                "host" => CandidateType::Host,
+                "srflx" => CandidateType::Srflx,
+                "relay" => CandidateType::Relay,
+                _ => CandidateType::Other,
+            }
+        });
+    (typ, family)
+}
+
+/// Count the ICE candidate lines an SDP carries (`a=candidate:`).
+///
+/// Only the count leaves this function: no addresses, ports, or
+/// credentials are retained.
+pub fn count_sdp_candidates(sdp: &str) -> u64 {
+    sdp.lines()
+        .filter(|line| {
+            let body = line.trim_start();
+            body.strip_prefix("a=")
+                .unwrap_or(body)
+                .starts_with("candidate:")
+        })
+        .count() as u64
+}
+
+pub(crate) fn sanitize_pair_token(raw: &str) -> &'static str {
+    match raw.to_ascii_lowercase().as_str() {
+        "host" => "host",
+        "srflx" => "srflx",
+        "prflx" => "prflx",
+        "relay" => "relay",
+        _ => "other",
+    }
+}
+
+fn signed_ms(from: Instant, to: Instant) -> i64 {
+    if to >= from {
+        i64::try_from(to.duration_since(from).as_millis()).unwrap_or(i64::MAX)
+    } else {
+        -i64::try_from(from.duration_since(to).as_millis()).unwrap_or(i64::MAX)
+    }
+}
+
+fn format_elapsed(start: Option<Instant>, end: Option<Instant>) -> String {
+    match (start, end) {
+        (Some(start), Some(end)) => end.saturating_duration_since(start).as_millis().to_string(),
+        _ => "none".to_string(),
+    }
+}
+
+/// Time bound on reading ICE transport statistics when closing a failed attempt.
+const ICE_STATS_TIMEOUT: Duration = Duration::from_secs(2);
+
+/// Read candidate pair count and selected pair types from ICE statistics.
+///
+/// `pairs_tried` counts the `get_stats` candidate-pair entries that show
+/// connectivity-check activity (requests, responses, or nomination): a
+/// `local x remote` product would also count pairs ICE never probed.
+/// The selected pair types come from the ICE transport directly, falling
+/// back to the nominated stats entry when the transport has none yet.
+pub(crate) async fn snapshot_ice(pc: &Arc<dyn PeerConnection>) -> (u64, Option<(String, String)>) {
+    let query = async {
+        let report = pc.get_stats(Instant::now(), StatsSelector::None).await;
+        let (mut pairs_tried, mut selected) = summarize_ice_report(&report);
+        if selected.is_none() {
+            selected = transport_selected_pair(pc).await;
+            if selected.is_some() && pairs_tried == 0 {
+                pairs_tried = 1;
+            }
+        }
+        Some((pairs_tried, selected))
+    };
+    tokio::time::timeout(ICE_STATS_TIMEOUT, query)
+        .await
+        .ok()
+        .flatten()
+        .unwrap_or((0, None))
+}
+
+/// Count the tried candidate pairs in a `get_stats` report and read the
+/// nominated pair's types through the candidate entries.
+///
+/// Only the type strings leave this function: addresses, ports, ufrags,
+/// passwords, and TURN credentials in the candidate entries are never read.
+fn summarize_ice_report(report: &RTCStatsReport) -> (u64, Option<(String, String)>) {
+    let mut types = HashMap::new();
+    for entry in report.iter() {
+        match entry {
+            RTCStatsReportEntry::LocalCandidate(candidate)
+            | RTCStatsReportEntry::RemoteCandidate(candidate) => {
+                // Pair entries reference the bare candidate id; the candidate
+                // entries are keyed with a local/remote prefix, so strip it.
+                let bare = entry
+                    .id()
+                    .strip_prefix("RTCLocalIceCandidate_")
+                    .or_else(|| entry.id().strip_prefix("RTCRemoteIceCandidate_"))
+                    .unwrap_or(entry.id());
+                types.insert(
+                    bare.to_string(),
+                    sanitize_pair_token(&format!("{:?}", candidate.candidate_type)).to_string(),
+                );
+            }
+            _ => {}
+        }
+    }
+    let mut pairs_tried = 0u64;
+    let mut selected = None;
+    for entry in report.iter() {
+        let RTCStatsReportEntry::IceCandidatePair(pair) = entry else {
+            continue;
+        };
+        if pair.nominated || pair.requests_sent > 0 || pair.responses_received > 0 {
+            pairs_tried += 1;
+        }
+        if pair.nominated && selected.is_none() {
+            let local = types
+                .remove(&pair.local_candidate_id)
+                .unwrap_or_else(|| "other".to_string());
+            let remote = types
+                .remove(&pair.remote_candidate_id)
+                .unwrap_or_else(|| "other".to_string());
+            selected = Some((local, remote));
+        }
+    }
+    (pairs_tried, selected)
+}
+
+/// Selected pair types straight from the ICE transport, if it has one.
+async fn transport_selected_pair(pc: &Arc<dyn PeerConnection>) -> Option<(String, String)> {
+    let sctp = pc.sctp().await?;
+    sctp.transport()
+        .ice_transport()
+        .get_selected_candidate_pair()
+        .await
+        .ok()
+        .flatten()
+        .map(|pair| (pair.local().typ.to_string(), pair.remote().typ.to_string()))
+}

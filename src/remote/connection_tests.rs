@@ -280,7 +280,7 @@ async fn connect_loopback_device(
                     peer::device_side::DeviceEvent::Candidate(candidate) => {
                         let _ = peers.route(
                             &from,
-                            Control::Ice(signaling::IceCandidate::bare(candidate)),
+                            Control::Ice(signaling::IceCandidate::bare(candidate), Instant::now()),
                         );
                     }
                     peer::device_side::DeviceEvent::Frame(bytes) => {
@@ -307,6 +307,7 @@ async fn connect_loopback_device(
         })
     };
 
+    let stats = host_peer.attempt_stats();
     spawn(PeerSession {
         peer: host_peer,
         device_id: id.clone(),
@@ -324,6 +325,7 @@ async fn connect_loopback_device(
         // catalog), so they are the owner's own paired device.
         owner: true,
         data_dir: std::path::PathBuf::from("/nonexistent-test-canopy-dir"),
+        stats,
     });
 
     (device, events_rx, vec![demux, trickle], id)
@@ -1412,11 +1414,17 @@ fn the_fifth_concurrent_peer_is_refused_busy() {
     // `ice` bodies carry no device id: they route by their relay connection.
     assert!(peers.route(
         "d:0",
-        Control::Ice(signaling::IceCandidate::bare("candidate".to_string()))
+        Control::Ice(
+            signaling::IceCandidate::bare("candidate".to_string()),
+            Instant::now()
+        )
     ));
     assert!(!peers.route(
         "d:5",
-        Control::Ice(signaling::IceCandidate::bare("candidate".to_string()))
+        Control::Ice(
+            signaling::IceCandidate::bare("candidate".to_string()),
+            Instant::now()
+        )
     ));
     // A revoke frees the slot for the next device.
     peers.close("device-0");
@@ -1454,7 +1462,10 @@ fn a_reconnected_device_keeps_its_new_slot_when_the_old_peer_cleans_up() {
     assert!(
         peers.route(
             "d:new",
-            Control::Ice(signaling::IceCandidate::bare("candidate".to_string()))
+            Control::Ice(
+                signaling::IceCandidate::bare("candidate".to_string()),
+                Instant::now()
+            )
         ),
         "the reconnected peer still answers on its own connection"
     );

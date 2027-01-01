@@ -51,15 +51,19 @@ pub mod metrics;
 pub mod pairing;
 pub mod panel;
 pub mod peer;
+pub mod peer_attempt;
+#[cfg(test)]
+#[path = "peer_attempt_tests.rs"]
+mod peer_attempt_tests;
 pub mod peer_ice;
 mod peer_ice_offer;
 #[cfg(test)]
 mod peer_ice_offer_tests;
 mod peer_ice_renew;
-mod peer_live;
 #[cfg(test)]
 #[path = "peer_late_device_tests.rs"]
 mod peer_late_device_tests;
+mod peer_live;
 pub mod proxy;
 pub mod push_keys;
 pub mod push_notify;

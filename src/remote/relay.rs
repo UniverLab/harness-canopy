@@ -32,7 +32,7 @@ use crate::application::ports::StateRepository as _;
 use crate::db::Database;
 use crate::domain::canopy_config::CanopyConfig;
 use crate::remote::auth;
-use crate::remote::connection::{Control, DevicePeers};
+use crate::remote::connection::DevicePeers;
 use crate::remote::devices::RemoteDevices;
 use crate::remote::guest::GuestConns;
 use crate::remote::hostkey::HostKey;
@@ -292,7 +292,7 @@ impl RelayRuntime {
                     Some(candidate) => {
                         // The contract's `ice{candidate}` carries no device id;
                         // the relay envelope's `from` is the connection.
-                        self.peers.route(from, Control::Ice(candidate));
+                        self.peers.route_ice(from, candidate);
                     }
                     None => {
                         tracing::warn!("remote: ignoring an ice body without a candidate");

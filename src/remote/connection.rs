@@ -23,6 +23,7 @@ use crate::sessions::HubEvent;
 
 use super::bridge::RemoteBridge;
 use super::peer::{LinkState, Peer, PeerEvent};
+use super::peer_attempt::{classify, AttemptStats, EarlyIce};
 use super::relay::{ConnectionRegistry, SignalTx};
 use super::signaling::{self, IceCandidate, MAX_DEVICE_PEERS};
 use super::trust::Grant;
@@ -30,8 +31,11 @@ use super::trust::Grant;
 /// What the relay routes into one live peer after the answer.
 #[derive(Debug)]
 pub enum Control {
-    /// An `ice` candidate from the device.
-    Ice(IceCandidate),
+    /// An `ice` candidate from the device, with when the relay routed it.
+    /// The arrival time predates any queueing: a candidate routed before
+    /// the remote description still counts as early when the serve loop
+    /// only adds it later.
+    Ice(IceCandidate, Instant),
     /// A freshly resolved grant for a live guest: the bridge replaces its
     /// scope before the next frame is handled.
     Grant { grant: Grant, upload: bool },
@@ -68,7 +72,13 @@ pub struct DevicePeers {
     /// loop, forgotten by [`Self::remove`] — always under the `inner` lock
     /// first, so a mark never leaks into a later generation.
     revoked: Arc<Mutex<HashSet<String>>>,
+    /// Counts of `ice` candidates that arrived for a `from` connection id
+    /// before any peer registered for it. Always locked after `inner`.
+    early_ice: Arc<Mutex<HashMap<String, EarlyIce>>>,
 }
+
+/// Cap on distinct `from` keys retained in `early_ice` before any peer exists.
+const MAX_EARLY_ICE_KEYS: usize = 64;
 
 impl DevicePeers {
     /// How many peers are live. Status-surface API alongside [`Self::live_ids`].
@@ -217,7 +227,8 @@ impl DevicePeers {
     }
 
     /// Route one control body to the peer that answers on relay connection
-    /// `from`.
+    /// `from`. Test-only: production ICE uses [`Self::route_ice`].
+    #[cfg(test)]
     pub fn route(&self, from: &str, control: Control) -> bool {
         let Ok(map) = self.inner.lock() else {
             return false;
@@ -225,6 +236,49 @@ impl DevicePeers {
         map.values()
             .find(|handle| handle.from == from)
             .is_some_and(|handle| handle.control.send(control).is_ok())
+    }
+
+    /// Route one remote `ice` candidate to the peer on `from`, or record its
+    /// classified type/family as early-lost when no live peer exists yet.
+    ///
+    /// Does not buffer unrouted candidates: counting only, no behavior change.
+    pub fn route_ice(&self, from: &str, candidate: IceCandidate) -> bool {
+        let Ok(map) = self.inner.lock() else {
+            return false;
+        };
+        let arrived_at = Instant::now();
+        if let Some(handle) = map.values().find(|handle| handle.from == from) {
+            return handle
+                .control
+                .send(Control::Ice(candidate, arrived_at))
+                .is_ok();
+        }
+        if !candidate.candidate.trim().is_empty() {
+            self.record_early_ice(from, &candidate.candidate);
+        }
+        false
+    }
+
+    fn record_early_ice(&self, from: &str, raw: &str) {
+        let (typ, family) = classify(raw);
+        let Ok(mut early) = self.early_ice.lock() else {
+            return;
+        };
+        if early.len() < MAX_EARLY_ICE_KEYS || early.contains_key(from) {
+            early
+                .entry(from.to_string())
+                .or_default()
+                .record_lost(typ, family);
+        }
+    }
+
+    /// Take and clear any early-ICE counts recorded for `from`.
+    pub fn take_early_ice(&self, from: &str) -> EarlyIce {
+        self.early_ice
+            .lock()
+            .ok()
+            .and_then(|mut early| early.remove(from))
+            .unwrap_or_default()
     }
 
     /// Close the peer on relay connection `from` now (`bye`).
@@ -329,6 +383,8 @@ pub struct PeerSession {
     /// [`peer_frame_cap`]): [`MAX_CHANNEL_FRAME`] for a desktop, less for a
     /// peer that advertised less.
     pub max_frame: usize,
+    /// Per-attempt diagnostic counters shared with [`Peer`] and its handler.
+    pub stats: Arc<Mutex<AttemptStats>>,
 }
 
 /// Receive cap when the offer carries no usable `a=max-message-size`
@@ -457,7 +513,7 @@ pub fn spawn_with_watchdog(session: PeerSession, config: WatchdogConfig) {
     spawn_with_config(session, config);
 }
 
-async fn serve(session: &mut PeerSession, config: WatchdogConfig) {
+pub(crate) async fn serve(session: &mut PeerSession, config: WatchdogConfig) {
     let (out_tx, mut out_rx) = outbound::channel();
     let mut bridge = RemoteBridge::with_grant(
         session.state.clone(),
@@ -505,13 +561,7 @@ async fn serve(session: &mut PeerSession, config: WatchdogConfig) {
                 )
             }
             _ = backlog_refresh.tick() => {
-                if greeted {
-                    out_tx.set_transport_backlog(session.peer.buffered_amount().await);
-                    // Idle tunnel forwards close on their 15-minute clock
-                    // even when no tunnel frame arrives: this tick runs
-                    // every 50 ms on a live peer, quiet or not.
-                    bridge.reap_idle_tunnel(&out_tx);
-                }
+                on_backlog_tick(session, &mut bridge, &out_tx, greeted).await;
                 None
             }
         };
@@ -519,7 +569,7 @@ async fn serve(session: &mut PeerSession, config: WatchdogConfig) {
             break ended;
         }
     };
-    tracing::info!("remote: device {} disconnected: {ended}", session.device_id);
+    log_peer_end(session, greeted, ended).await;
     send_revoked_farewell(session).await;
     bridge.abort();
     session.peer.close().await;
@@ -527,6 +577,30 @@ async fn serve(session: &mut PeerSession, config: WatchdogConfig) {
     session
         .connections
         .release(&session.device_id, &session.token);
+}
+
+async fn on_backlog_tick(
+    session: &PeerSession,
+    bridge: &mut RemoteBridge,
+    out_tx: &OutTx,
+    greeted: bool,
+) {
+    if !greeted {
+        return;
+    }
+    out_tx.set_transport_backlog(session.peer.buffered_amount().await);
+    // Idle tunnel forwards close on their 15-minute clock even when no tunnel
+    // frame arrives: this tick runs every 50 ms on a live peer, quiet or not.
+    bridge.reap_idle_tunnel(out_tx);
+}
+
+async fn log_peer_end(session: &PeerSession, greeted: bool, ended: &'static str) {
+    if greeted {
+        tracing::info!("remote: device {} disconnected: {ended}", session.device_id);
+        return;
+    }
+    let line = session.peer.finish_attempt(ended).await;
+    tracing::info!("{line}");
 }
 
 /// One watchdog pass over the transport: `Some` reason ends the peer so its
@@ -571,8 +645,11 @@ async fn on_control(
     out: &OutTx,
 ) -> Result<(), &'static str> {
     match message {
-        Some(Control::Ice(candidate)) => {
-            let _ = session.peer.add_remote_candidate(&candidate).await;
+        Some(Control::Ice(candidate, arrived_at)) => {
+            let _ = session
+                .peer
+                .add_remote_candidate(&candidate, arrived_at)
+                .await;
             Ok(())
         }
         Some(Control::Grant { grant, upload }) => {
@@ -668,10 +745,20 @@ async fn on_peer_event(
             }
         }
         Some(PeerEvent::LocalCandidate(candidate)) => {
-            let _ = session.signal.send((
-                session.from.clone(),
-                signaling::ice_body(&IceCandidate::bare(candidate)),
-            ));
+            let sent = session
+                .signal
+                .send((
+                    session.from.clone(),
+                    signaling::ice_body(&IceCandidate::bare(candidate)),
+                ))
+                .is_ok();
+            if let Ok(mut guard) = session.stats.lock() {
+                if sent {
+                    guard.local_sent += 1;
+                } else {
+                    guard.local_dropped += 1;
+                }
+            }
         }
         Some(PeerEvent::Channel(bytes)) => {
             if let Ok(text) = String::from_utf8(bytes) {

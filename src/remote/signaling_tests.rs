@@ -446,7 +446,7 @@ async fn trickle_round_trip_reaches_the_peer_connection() {
         },
     });
     let parsed = ice_candidate(&body).expect("V1 parses");
-    host.add_remote_candidate(&parsed)
+    host.add_remote_candidate(&parsed, std::time::Instant::now())
         .await
         .expect("the browser-shaped candidate reaches the peer");
 }
