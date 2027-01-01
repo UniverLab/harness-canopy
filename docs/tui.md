@@ -589,12 +589,22 @@ to cancel.
   outside a Canopy session (marks it seen). An agent's `read` and a guest's
   download never count as seen.
   Comments hold up to 2,000 characters with an optional time mark in
-  seconds on video and audio files; the decision is `approved` or
+  seconds on video and audio files (a time mark on any other file, and a
+  negative mark, are refused); the decision is `approved` or
   `changes_requested`. Comments and decisions on a session's files reach
   that session as one message 2 minutes after the latest one (each new one
-  restarts the wait), unless `shelf.feedback_notice` is off — the review is
-  kept and readable with `shelf` `feedback` all the same. Deleting a file
-  removes its review rows too.
+  restarts the wait), grouped by file with the file name and id, the
+  decision, and each comment quoted on one line with its mark as `m:ss`;
+  past 4,000 characters the message lists per-file comment counts and
+  points at `shelf` `feedback` instead. A comment deleted or a decision
+  cleared before the message leaves is not in it, and marking a file seen
+  sends no message. The pending message survives a daemon restart; when
+  the session is not live it waits and arrives as one message when the
+  session returns, while a file on the host shelf sends no message.
+  Unless `shelf.feedback_notice` is off — the review is kept and readable
+  with `shelf` `feedback` all the same. What the sending session reads
+  with `feedback` is taken out of its pending message, and a message left
+  empty is not sent. Deleting a file removes its review rows too.
 - **Listing** — the hub's **Shelf** tab (`F1`, then `4`) lists the files
   agents have sent — the host shelf plus one per session, merged newest
   first — with arrival time, sender, name, size, caption, an unseen marker
