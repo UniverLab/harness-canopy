@@ -897,6 +897,54 @@ cached credential (even if expired) plus `remote.stun_fallback`, or
 that finishes after the answer is stored for the next offers and added to
 the live connection unless the link is already down.
 
+If an attempt closes before its data channel opens, the daemon writes one
+info-level summary line to its existing log (`canopy daemon logs`) — no new
+log file or setting is added:
+
+```text
+remote: attempt failed offer_to_answer_ms=<ms|none> answer_to_close_ms=<ms|none> local=host(v4=<n>,v6=<n>),srflx(v4=<n>,v6=<n>),relay(v4=<n>,v6=<n>),other=<n> remote=host(v4=<n>,v6=<n>),srflx(v4=<n>,v6=<n>),relay(v4=<n>,v6=<n>),other=<n> local_sent=<n> local_dropped=<n> remote_failed=<n> pairs_tried=<n> pair_selected=<local/remote|none> remote_early_kept=<n> remote_early_lost=<n> remote_after_close=<n> local_in_grace=<n> local_after_grace=<n> last_local_ms=<ms|none> reason="<ended>"
+```
+
+The line never contains IP addresses, ports, ICE ufrags or passwords, TURN
+credentials, or device ids: candidates appear only as type and address-family
+counts (`other` sums unrecognized types and candidates without a literal IPv4
+or IPv6 address), and `pair_selected` contains only sanitized type tokens
+(`host`, `srflx`, `prflx`, `relay`, `other`) as `<local>/<remote>` or `none`.
+Attempts whose data channel opened emit none of this line and keep the
+existing `remote: device <device_id> disconnected: <reason>` line instead.
+
+- `offer_to_answer_ms` / `answer_to_close_ms`: milliseconds from offer
+  verification to sending the answer, and from sending the answer to close
+  (`none` when either timestamp is missing, such as when sending the answer
+  failed).
+- `local` / `remote`: local candidates created and remote candidates received,
+  by type and family.
+- `local_sent` / `local_dropped`: local candidates delivered to the device
+  (both answer-SDP candidates when the answer sends successfully and trickled
+  candidates) and local candidates dropped (unsignallable candidates, a full
+  or closed event queue, a failed trickle send, or candidates in an answer
+  whose send failed).
+- `remote_failed`: remote candidates refused, rejected, or timed out by the
+  stack.
+- `pairs_tried` / `pair_selected`: candidate pairs with connectivity-check
+  activity (nominated, request sent, or response received) and the nominated
+  pair types from the peer connection's `get_stats` report, falling back to
+  the ICE transport's selected pair if the report has none (bounded to
+  2 seconds; reports `0` and `none` on timeout).
+- `remote_early_kept` / `remote_early_lost`: remote candidates that arrived
+  at the relay before `set_remote_description` completed, split between
+  those later added and those lost (either rejected or arriving before any
+  live peer existed; unrouted pre-peer keys are tracked up to 64 distinct
+  connections and never buffered).
+- `remote_after_close`: remote candidates arriving after the attempt closed
+  or entered a terminal link state.
+- `local_in_grace` / `local_after_grace`: local candidates created before the
+  answer SDP was read (carried in the answer) and after it was read or sent
+  (sent as separate trickle messages).
+- `last_local_ms`: signed milliseconds after the answer was sent at which the
+  last local candidate was created (`none` if there was no local candidate or
+  no sent answer).
+
 Once the data channel is open, the browser speaks the same protocol v2 as
 `/sessions/ws`, with owner-only frames: `spawn`, `kill`, `graphs`,
 `graph_watch`, `graph_control`, `catalog`, `compose`, `resumable_list`,
