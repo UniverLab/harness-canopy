@@ -195,6 +195,7 @@ async fn spawn_zombie(harness: &Harness, device_id: &str, from: &str, grace: Dur
         .peers
         .register(device_id, from, token.clone(), control_tx));
     let (signal_tx, _signal_rx) = mpsc::unbounded_channel();
+    let stats = host_peer.attempt_stats();
     spawn_with_watchdog(
         PeerSession {
             peer: host_peer,
@@ -211,6 +212,7 @@ async fn spawn_zombie(harness: &Harness, device_id: &str, from: &str, grace: Dur
             owner: false,
             data_dir: std::path::PathBuf::from("/nonexistent-test-canopy-dir"),
             max_frame: MAX_CHANNEL_FRAME,
+            stats,
         },
         WatchdogConfig {
             tick: Duration::from_millis(100),

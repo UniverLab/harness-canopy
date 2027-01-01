@@ -695,7 +695,7 @@ async fn ice_and_bye_are_routed_by_the_relay_connection() {
     });
     assert_eq!(runtime.route(&ice, now, "d:7", &signal), None);
     match inbox.try_recv() {
-        Ok(crate::remote::connection::Control::Ice(candidate)) => {
+        Ok(crate::remote::connection::Control::Ice(candidate, _)) => {
             assert!(
                 candidate.candidate.contains("candidate:1"),
                 "candidate: {}",
@@ -744,7 +744,7 @@ async fn ice_object_form_routes_with_its_mids() {
     });
     assert_eq!(runtime.route(&ice, now, "d:7", &signal), None);
     match inbox.try_recv() {
-        Ok(crate::remote::connection::Control::Ice(candidate)) => {
+        Ok(crate::remote::connection::Control::Ice(candidate, _)) => {
             assert_eq!(
                 candidate.candidate,
                 "candidate:1 1 UDP 1694498815 203.0.113.7 5000 typ host"

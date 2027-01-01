@@ -19,11 +19,14 @@ async fn the_host_still_probes_a_device_that_has_been_silent_for_five_seconds() 
         .expect("host answer");
     let silent = UdpSocket::bind("127.0.0.1:0").await.expect("bind");
     let port = silent.local_addr().expect("local address").port();
-    host.add_remote_candidate(&IceCandidate {
-        candidate: format!("candidate:7 1 udp 2130706431 127.0.0.1 {port} typ host"),
-        sdp_mid: Some("0".to_string()),
-        sdp_mline_index: Some(0),
-    })
+    host.add_remote_candidate(
+        &IceCandidate {
+            candidate: format!("candidate:7 1 udp 2130706431 127.0.0.1 {port} typ host"),
+            sdp_mid: Some("0".to_string()),
+            sdp_mline_index: Some(0),
+        },
+        std::time::Instant::now(),
+    )
     .await
     .expect("add the silent candidate");
 

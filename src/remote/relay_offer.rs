@@ -6,12 +6,14 @@
 //! this module changes no behavior, only the address.
 
 use std::sync::Arc;
+use std::time::Instant;
 
 use serde_json::Value;
 
 use super::connection::{self, PeerSession};
 use super::guest::{GuestOffer, GuestVerify};
 use super::peer;
+use super::peer_attempt::EarlyIce;
 use super::relay::{RelayRuntime, SignalTx};
 use super::signaling::{self, Refusal};
 use super::trust;
@@ -19,6 +21,7 @@ use super::trust;
 impl RelayRuntime {
     /// Verify an offer, refuse it, or build the answer off the socket loop.
     pub(crate) fn start_offer(&self, body: &Value, now: i64, from: &str, signal: &SignalTx) {
+        let offer_at = Instant::now();
         let host_id = self.host.host_id();
         let mut seen = self
             .seen_offers
@@ -61,6 +64,7 @@ impl RelayRuntime {
             let _ = signal.send((from.to_string(), signaling::connect_fail(Refusal::Busy)));
             return;
         }
+        let early_ice = self.peers.take_early_ice(from);
         let host = Arc::clone(&self.host);
         let devices = self.devices.clone();
         let peers = self.peers.clone();
@@ -85,9 +89,12 @@ impl RelayRuntime {
                 let _ = signal.send((from, signaling::connect_fail(Refusal::BadSignature)));
                 return;
             };
+            prepare_answered_peer(&peer, offer_at, early_ice);
             let answer = signaling::answer_body(&host, &device_id, &offer.sig_b64, &sdp);
-            let _ = signal.send((from.clone(), answer));
+            let sent = signal.send((from.clone(), answer)).is_ok();
+            peer.note_answer_delivery(&sdp, sent, Instant::now());
             let _ = devices.touch(&device_id);
+            let stats = peer.attempt_stats();
             connection::spawn(PeerSession {
                 peer,
                 device_id,
@@ -103,6 +110,7 @@ impl RelayRuntime {
                 owner,
                 data_dir,
                 max_frame: connection::peer_frame_cap(&offer.sdp),
+                stats,
             });
         });
     }
@@ -117,6 +125,7 @@ impl RelayRuntime {
     /// offer burns nothing; an accepted redeeming offer binds the guest's
     /// key first and then burns the invite, in this same step.
     pub(crate) fn start_guest_offer(&self, body: &Value, now: i64, from: &str, signal: &SignalTx) {
+        let offer_at = Instant::now();
         let host_id = self.host.host_id();
         let mut seen = self
             .seen_offers
@@ -166,6 +175,7 @@ impl RelayRuntime {
             let _ = signal.send((from.to_string(), signaling::connect_fail(Refusal::Busy)));
             return;
         }
+        let early_ice = self.peers.take_early_ice(from);
         let host = Arc::clone(&self.host);
         let peers = self.peers.clone();
         let connections = self.connections.clone();
@@ -189,8 +199,11 @@ impl RelayRuntime {
                 let _ = signal.send((from, signaling::connect_fail(Refusal::BadSignature)));
                 return;
             };
+            prepare_answered_peer(&peer, offer_at, early_ice);
             let answer = signaling::guest_answer_body(&host, &guest_key, &sdp);
-            let _ = signal.send((from.clone(), answer));
+            let sent = signal.send((from.clone(), answer)).is_ok();
+            peer.note_answer_delivery(&sdp, sent, Instant::now());
+            let stats = peer.attempt_stats();
             connection::spawn(PeerSession {
                 peer,
                 device_id: guest_key,
@@ -207,6 +220,7 @@ impl RelayRuntime {
                 owner: false,
                 data_dir,
                 max_frame: connection::peer_frame_cap(&offer.sdp),
+                stats,
             });
         });
     }
@@ -235,4 +249,10 @@ impl RelayRuntime {
             tracing::info!("remote: guest key registered for {}", offer.login);
         }
     }
+}
+
+/// Stamp attempt metadata on a newly answered peer.
+fn prepare_answered_peer(peer: &peer::Peer, offer_at: Instant, early_ice: EarlyIce) {
+    peer.set_offer_at(offer_at);
+    peer.merge_early_ice(early_ice);
 }

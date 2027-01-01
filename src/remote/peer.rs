@@ -21,7 +21,7 @@
 use std::future::Future;
 use std::pin::Pin;
 use std::sync::Arc;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use anyhow::{anyhow, Context as _, Result};
 use tokio::sync::{mpsc, Mutex};
@@ -32,6 +32,7 @@ use webrtc::peer_connection::{
     RTCPeerConnectionState, RTCSessionDescription, SettingEngineBuilder,
 };
 
+use super::peer_attempt::{classify, snapshot_ice, AttemptStats, EarlyIce};
 /// Single-attempt fetch, for the fake relay in `connection_tests` only.
 #[cfg(test)]
 pub use super::peer_ice::fetch_ice_servers;
@@ -55,7 +56,7 @@ const ANSWER_GATHER_GRACE: Duration = Duration::from_millis(500);
 const POLL_INTERVAL: Duration = Duration::from_millis(20);
 
 /// Depth of the queue between the `webrtc` callbacks and [`Peer::next`].
-const EVENT_QUEUE: usize = 64;
+pub(crate) const EVENT_QUEUE: usize = 64;
 
 /// One STUN/TURN server as the relay hands it out.
 #[derive(Debug, Clone)]
@@ -120,6 +121,32 @@ struct Handler {
     gathered: mpsc::Sender<()>,
     /// Latest liveness, shared with [`Peer::link_state`].
     link: Arc<std::sync::Mutex<LinkState>>,
+    /// Per-attempt counters, shared with [`Peer`] and its session.
+    stats: Arc<std::sync::Mutex<AttemptStats>>,
+}
+
+/// Records one local candidate and pushes it to the bounded event queue.
+///
+/// Drops on a full or closed queue are counted in `stats.local_dropped`
+/// without ever stalling the `webrtc` callback.
+pub(crate) fn dispatch_local_candidate(
+    events: &mpsc::Sender<PeerEvent>,
+    stats: &std::sync::Mutex<AttemptStats>,
+    candidate: String,
+) {
+    let (typ, family) = classify(&candidate);
+    let now = Instant::now();
+    if let Ok(mut guard) = stats.lock() {
+        guard.record_local_created(typ, family, now);
+    }
+    if events
+        .try_send(PeerEvent::LocalCandidate(candidate))
+        .is_err()
+    {
+        if let Ok(mut guard) = stats.lock() {
+            guard.local_dropped += 1;
+        }
+    }
 }
 
 impl PeerConnectionEventHandler for Handler {
@@ -134,6 +161,9 @@ impl PeerConnectionEventHandler for Handler {
             let candidate = match event.candidate.to_json() {
                 Ok(init) => init.candidate,
                 Err(error) => {
+                    if let Ok(mut guard) = self.stats.lock() {
+                        guard.local_dropped += 1;
+                    }
                     tracing::debug!("dropping an unsignallable ICE candidate: {error}");
                     return;
                 }
@@ -143,7 +173,7 @@ impl PeerConnectionEventHandler for Handler {
             if candidate.is_empty() {
                 return;
             }
-            let _ = self.events.try_send(PeerEvent::LocalCandidate(candidate));
+            dispatch_local_candidate(&self.events, &self.stats, candidate);
         })
     }
 
@@ -183,6 +213,9 @@ impl PeerConnectionEventHandler for Handler {
                 state,
                 RTCPeerConnectionState::Failed | RTCPeerConnectionState::Closed
             ) {
+                if let Ok(mut guard) = self.stats.lock() {
+                    guard.closed = true;
+                }
                 let _ = self.events.try_send(PeerEvent::Closed);
             }
         })
@@ -302,7 +335,9 @@ pub struct Peer {
     /// The accepted (host) or locally created (device) channel, once there is one.
     channel: Arc<Mutex<Option<Arc<dyn DataChannel>>>>,
     /// Latest liveness the stack reported, written by the handler.
-    link: Arc<std::sync::Mutex<LinkState>>,
+    pub(crate) link: Arc<std::sync::Mutex<LinkState>>,
+    /// Per-attempt counters shared with the handler and the session.
+    pub(crate) stats: Arc<std::sync::Mutex<AttemptStats>>,
 }
 
 impl Peer {
@@ -325,6 +360,9 @@ impl Peer {
             .set_remote_description(offer)
             .await
             .context("set the remote offer")?;
+        if let Ok(mut guard) = wiring.stats.lock() {
+            guard.remote_desc_at = Some(Instant::now());
+        }
         let answer = wiring
             .pc
             .create_answer(None)
@@ -405,14 +443,86 @@ impl Peer {
         self.link.lock().map_or(LinkState::Up, |guard| *guard)
     }
 
+    /// Shared diagnostic counters for this attempt.
+    pub(crate) fn attempt_stats(&self) -> Arc<std::sync::Mutex<AttemptStats>> {
+        Arc::clone(&self.stats)
+    }
+
+    /// Stamp when the offer arrived and verified.
+    pub(crate) fn set_offer_at(&self, at: Instant) {
+        if let Ok(mut guard) = self.stats.lock() {
+            guard.offer_at = Some(at);
+        }
+    }
+
+    /// Stamp when the answer was sent to the relay.
+    #[cfg_attr(not(test), allow(dead_code))]
+    pub(crate) fn mark_answer_sent(&self, at: Instant) {
+        if let Ok(mut guard) = self.stats.lock() {
+            guard.answer_at = Some(at);
+            guard.answer_sealed = true;
+        }
+    }
+
+    /// Record whether the answer SDP reached the relay signal channel.
+    ///
+    /// A successful send credits the SDP-embedded candidates to
+    /// `local_sent` and stamps `answer_at`; a failed send counts them as
+    /// dropped so `local_sent` only counts candidates sent to the device.
+    pub(crate) fn note_answer_delivery(&self, sdp: &str, sent: bool, at: Instant) {
+        if let Ok(mut guard) = self.stats.lock() {
+            if sent {
+                guard.record_answer_sent_candidates(sdp);
+                guard.answer_at = Some(at);
+                guard.answer_sealed = true;
+            } else {
+                guard.record_answer_dropped_candidates(sdp);
+            }
+        }
+    }
+
+    /// Fold any remote candidates that arrived before this peer registered.
+    pub(crate) fn merge_early_ice(&self, early: EarlyIce) {
+        if let Ok(mut guard) = self.stats.lock() {
+            guard.merge_early_ice(early);
+        }
+    }
+
+    /// Snapshot ICE statistics and format the single failed-attempt log line.
+    ///
+    /// Called only when the peer closes before its data channel opens, and
+    /// before [`Self::close`] tears down the ICE transport.
+    pub(crate) async fn finish_attempt(&self, reason: &'static str) -> String {
+        let (pairs_tried, selected) = snapshot_ice(&self.pc).await;
+        let close_at = Instant::now();
+        let Ok(mut guard) = self.stats.lock() else {
+            return format!("remote: attempt failed reason=\"{reason}\"");
+        };
+        guard.closed = true;
+        guard.close_at = Some(close_at);
+        guard.close_reason = reason;
+        guard.set_ice_summary(
+            pairs_tried,
+            selected.as_ref().map(|(l, r)| (l.as_str(), r.as_str())),
+        );
+        guard.format_line()
+    }
+
     /// Adds a candidate received from the other side.
     ///
     /// An empty candidate is the end-of-candidates marker and is ignored.
+    /// `arrived_at` is when the relay routed the candidate: a candidate that
+    /// arrived before the remote description still counts as early even
+    /// though the serve loop only adds it now.
     ///
     /// # Errors
     ///
     /// Returns an error when the connection rejects the candidate.
-    pub async fn add_remote_candidate(&self, candidate: &IceCandidate) -> Result<()> {
+    pub async fn add_remote_candidate(
+        &self,
+        candidate: &IceCandidate,
+        arrived_at: Instant,
+    ) -> Result<()> {
         if candidate.candidate.trim().is_empty() {
             return Ok(());
         }
@@ -422,10 +532,15 @@ impl Peer {
             sdp_mline_index: candidate.sdp_mline_index,
             ..Default::default()
         };
-        self.pc
+        let result = self
+            .pc
             .add_ice_candidate(init)
             .await
-            .context("add a remote ICE candidate")
+            .context("add a remote ICE candidate");
+        if let Ok(mut guard) = self.stats.lock() {
+            guard.record_remote_attempt_at(&candidate.candidate, result.is_ok(), arrived_at);
+        }
+        result
     }
 
     /// Sends one text frame on the accepted channel.
@@ -460,6 +575,9 @@ impl Peer {
 
     /// Closes the channel and the connection; safe to call more than once.
     pub async fn close(&self) {
+        if let Ok(mut guard) = self.stats.lock() {
+            guard.closed = true;
+        }
         let data_channel = self.channel.lock().await.clone();
         if let Some(data_channel) = data_channel {
             let _ = data_channel.close().await;
@@ -483,6 +601,8 @@ struct Wiring {
     gathered: mpsc::Receiver<()>,
     /// Liveness cell shared with the handler.
     link: Arc<std::sync::Mutex<LinkState>>,
+    /// Per-attempt diagnostic counters shared with the handler.
+    stats: Arc<std::sync::Mutex<AttemptStats>>,
 }
 
 impl Wiring {
@@ -492,11 +612,13 @@ impl Wiring {
         let (gathered, gathered_rx) = mpsc::channel(1);
         let channel = Arc::new(Mutex::new(None));
         let link = Arc::new(std::sync::Mutex::new(LinkState::Up));
+        let stats = Arc::new(std::sync::Mutex::new(AttemptStats::default()));
         let handler = Arc::new(Handler {
             events: events_tx.clone(),
             channel: channel.clone(),
             gathered,
             link: Arc::clone(&link),
+            stats: Arc::clone(&stats),
         });
         let configuration = RTCConfigurationBuilder::new()
             .with_ice_servers(servers.into_iter().map(IceServer::into_webrtc).collect())
@@ -525,6 +647,7 @@ impl Wiring {
             channel,
             gathered: gathered_rx,
             link,
+            stats,
         })
     }
 
@@ -535,6 +658,7 @@ impl Wiring {
             events: tokio::sync::Mutex::new(self.events),
             channel: self.channel,
             link: self.link,
+            stats: self.stats,
         }
     }
 }
@@ -547,6 +671,12 @@ async fn answer_with_gathered_sdp(mut wiring: Wiring, wait: Duration) -> Result<
     // gathered so far still travel in the SDP.
     let _ = tokio::time::timeout(wait, wiring.gathered.recv()).await;
     let sdp = local_sdp(&wiring.pc).await?;
+    // Seal the grace window now that the SDP is read, but do not credit
+    // `local_sent` yet: the candidates only count once the signaling send
+    // in `relay_offer` succeeds (see `note_answer_delivery`).
+    if let Ok(mut guard) = wiring.stats.lock() {
+        guard.answer_sealed = true;
+    }
     Ok((sdp, wiring.into_peer()))
 }
 
