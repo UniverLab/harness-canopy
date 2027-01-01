@@ -380,6 +380,54 @@ pub fn shelf_delete_frame(req: &str, file_id: &str) -> String {
     serde_json::json!({"t": "shelf_delete", "req": req, "file_id": file_id}).to_string()
 }
 
+/// `shelf_seen{req,file_id}`: mark one shelf file seen.
+pub fn shelf_seen_frame(req: &str, file_id: &str) -> String {
+    serde_json::json!({"t": "shelf_seen", "req": req, "file_id": file_id}).to_string()
+}
+
+/// `shelf_comment{req,file_id,body,media_sec?}`: add an owner review comment.
+pub fn shelf_comment_frame(req: &str, file_id: &str, body: &str, media_sec: Option<i64>) -> String {
+    serde_json::json!({
+        "t": "shelf_comment",
+        "req": req,
+        "file_id": file_id,
+        "body": body,
+        "media_sec": media_sec,
+    })
+    .to_string()
+}
+
+/// `shelf_comments{req,file_id}`: list a shelf file's comments oldest first.
+pub fn shelf_comments_frame(req: &str, file_id: &str) -> String {
+    serde_json::json!({"t": "shelf_comments", "req": req, "file_id": file_id}).to_string()
+}
+
+/// `shelf_comments{req,file_id,comments}`: answer with a file's comments.
+pub fn shelf_comments_answer_frame(
+    req: &str,
+    file_id: &str,
+    comments: &[crate::db::shelf::ShelfComment],
+) -> String {
+    serde_json::json!({
+        "t": "shelf_comments",
+        "req": req,
+        "file_id": file_id,
+        "comments": comments,
+    })
+    .to_string()
+}
+
+/// `shelf_decide{req,file_id,decision?}`: set or clear a file's decision.
+pub fn shelf_decide_frame(req: &str, file_id: &str, decision: Option<&str>) -> String {
+    serde_json::json!({
+        "t": "shelf_decide",
+        "req": req,
+        "file_id": file_id,
+        "decision": decision,
+    })
+    .to_string()
+}
+
 /// `resumable_list{req}`: ask for the resumable recorded conversations.
 #[cfg(test)]
 pub fn resumable_list_frame(req: &str) -> String {

@@ -577,20 +577,42 @@ to cancel.
   unknown file id, or one that belongs to another session, is refused.
 - **Listing** — the hub's **Shelf** tab (`F1`, then `4`) lists the files
   agents have sent — the host shelf plus one per session, merged newest
-  first — with arrival time, sender, name, size and caption per row.
-- **Opening** — `Enter` (or `Space`) opens the selected file with the
-  system viewer — `open` on macOS, `xdg-open` on Linux, `wslview` (or
-  `explorer.exe` with the path translated by `wslpath`) under WSL. `c`
-  copies its absolute path, `m` toggles a mark (`✓`) on the selected row,
-  `a` marks every listed file of the selected file's session (including
-  host files when a host file is selected), and `d` deletes the marked
-  files — or the selected file when none are marked — after a `y`/`n`
-  confirmation naming the file or count. A viewer that fails or is missing
-  raises a toast naming the file and the error — which carries the path —
-  instead of crashing the TUI.
-- **Confirming** — while the `y`/`n` prompt is armed every key answers it:
-  `y` or `Enter` deletes, `n` or `Esc` cancels, and nothing else moves — not
-  even a tab switch.
+  first — with arrival time, sender, name, size, caption, an unseen marker
+  (`●`), comment count when non-zero, and decision sign+word (`✓ approved`
+  or `✎ changes`). The tab title shows `Shelf (N)` while `N` files have not
+  been seen yet. The detail pane below the list shows the selected file's
+  decision and its comments oldest first with dates (`%Y-%m-%d %H:%M`) and
+  optional media timestamps (`m:ss` or `h:mm:ss`).
+- **Keys & mouse** — every action below is also clickable on the filter bar,
+  row list, action strip, confirmations, and comment box:
+
+| Key | Action |
+|-----|--------|
+| `↑`/`↓`, `j`/`k` | Move selection (marks seen outside the `Unseen` filter) |
+| `Enter`, `Space` | Open the selected file with the system viewer (`open` on macOS, `xdg-open` on Linux, `wslview`/`explorer.exe` via `wslpath` under WSL) and mark it seen |
+| `f` | Cycle filter: `All` → `Unseen` → `Changes` → `All` |
+| `c` | Open the multi-line comment box (`Enter` newline, `Ctrl+S` send, `Esc` cancel; `Tab` toggles optional `ss`/`m:ss`/`h:mm:ss` time field on audio/video files) |
+| `a` | Approve the selected file behind a `y`/`n` confirmation naming the file; pressing `a` when already approved clears the decision |
+| `r` | Open the comment box to request changes (saving `changes` with the comment on `Ctrl+S`); pressing `r` when already `changes` clears the decision |
+| `m` | Toggle a mark (`✓`) on the selected row |
+| `A` | Mark every visible file of the selected file's session (including host files) — moved from `a` |
+| `d` | Delete marked files (or the selected file when none are marked) behind a `y`/`n` confirmation naming the file or count |
+| `Y` | Copy the selected file's absolute path — moved from `c` |
+
+- **Filtering & decisions** — `All` shows every file, `Unseen` shows files
+  not yet marked seen, and `Changes` shows files whose decision is
+  `changes`. Opening a file (`Enter`/`Space`) marks it seen; navigating to a
+  file outside the `Unseen` filter marks it seen as its detail shows.
+  Decisions (`approved`, `changes`) are toggled off by pressing the key of
+  the current decision (`a` or `r`). A viewer that fails or is missing raises
+  a toast naming the file and the error — which carries the path — instead of
+  crashing the TUI.
+- **Confirming** — while a `y`/`n` prompt (delete or approve) is open, every
+  key answers it: `y`/`Enter` confirms, `n`/`Esc` cancels, and nothing else
+  moves — not even a tab switch. While the comment box is open, it owns every
+  key: `Enter` adds a newline (or leaves the time field), `Tab` toggles the
+  optional time field on audio/video files, `Ctrl+S` sends, and `Esc` cancels
+  without closing the hub.
 - **Arrivals** — a file sent while the TUI runs joins the list live and
   shows a `📎 <name> — <from>` toast for five seconds, wherever you are in
   the TUI.

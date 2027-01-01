@@ -44,3 +44,30 @@ pub struct SessionDeleteFileParams {
     /// The `file_id` of the shelf file to delete for good.
     pub file_id: String,
 }
+
+/// `shelf` `seen`: mark one shelf file as seen by the owner.
+#[derive(Debug, Deserialize, schemars::JsonSchema)]
+pub struct SessionShelfSeenParams {
+    /// The `file_id` of the shelf file to mark seen.
+    pub file_id: String,
+}
+
+/// `shelf` `comment`: add an owner review comment to a shelf file.
+#[derive(Debug, Deserialize, schemars::JsonSchema)]
+pub struct SessionShelfCommentParams {
+    /// The `file_id` of the shelf file to comment on.
+    pub file_id: String,
+    /// Comment body (non-empty).
+    pub body: String,
+    /// Optional timestamp in seconds for audio or video files.
+    pub media_sec: Option<i64>,
+}
+
+/// `shelf` `decide`: set or clear a shelf file's review decision.
+#[derive(Debug, Deserialize, schemars::JsonSchema)]
+pub struct SessionShelfDecideParams {
+    /// The `file_id` of the shelf file to decide on.
+    pub file_id: String,
+    /// `"approved"`, `"changes"`, or omitted/`null` to clear the decision.
+    pub decision: Option<String>,
+}

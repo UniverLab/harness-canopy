@@ -15,6 +15,7 @@ use crate::tui::app::hub::{HubTab, HUB_TABS};
 use crate::tui::app::hub_approvals::approvals_tab_label;
 use crate::tui::app::hub_calendar::CalendarSubView;
 use crate::tui::app::hub_settings::SettingsFocus;
+use crate::tui::app::hub_shelf_review::shelf_tab_label;
 use crate::tui::app::types::App;
 use crate::tui::ui::effective_animation_tick;
 use crate::tui::ui::theme::Theme;
@@ -85,6 +86,7 @@ fn draw_tab_bar(frame: &mut Frame, app: &mut App, theme: &Theme, area: Rect) {
         };
         let label = match tab {
             HubTab::Approvals => approvals_tab_label(app.approvals.len()),
+            HubTab::Shelf => shelf_tab_label(app.unseen_shelf_count()),
             _ => tab.label().to_string(),
         };
         spans.push(Span::styled(format!(" {label} "), style));
@@ -132,7 +134,9 @@ fn footer_hint(app: &App) -> &'static str {
         },
         HubTab::Keys => "↑↓ scroll · Shift+←→ tab · Esc close",
         HubTab::Missions => "↑↓ mission · Shift+←→ tab · Esc close",
-        HubTab::Shelf => "Enter open   m mark   a mark session   d delete   c copy path",
+        HubTab::Shelf => {
+            "Enter open  f filter  c comment  a approve  r changes  m mark  A session  d del  Y copy"
+        }
         HubTab::Remote => "↑↓ move · Enter select · d disconnect · r revoke · t trust · Esc close",
         HubTab::Calendar => match app.hub.calendar.sub_view {
             CalendarSubView::Timeline => {

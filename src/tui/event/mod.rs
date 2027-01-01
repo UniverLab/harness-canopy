@@ -263,6 +263,7 @@ mod handler_errors;
 mod hub;
 mod hub_approvals;
 mod hub_calendar;
+mod hub_shelf;
 mod version_notice;
 
 use handler_errors::{report_handler_error, route_error, ErrorRoute, ErrorSource};

@@ -194,12 +194,16 @@ impl TaskTriggerHandler {
                     .map(|session| session.id)
             });
         let shelf = Arc::clone(&self.shelf);
+        let db = Arc::clone(&self.db);
         let rows = tokio::task::spawn_blocking(move || shelf.list_rows(session_id.as_deref()))
             .await
             .map_err(|e| McpError::internal_error(e.to_string(), None))?;
         let items: Vec<serde_json::Value> = rows
             .into_iter()
             .map(|row| {
+                let (seen, comment_count, decision) = db
+                    .shelf_review_meta(&row.file_id)
+                    .unwrap_or((false, 0, None));
                 serde_json::json!({
                     "file_id": row.file_id,
                     "name": row.name,
@@ -207,6 +211,9 @@ impl TaskTriggerHandler {
                     "mime": row.mime,
                     "origin": row.origin,
                     "created_at": row.created_at,
+                    "seen": seen,
+                    "comment_count": comment_count,
+                    "decision": decision,
                 })
             })
             .collect();
@@ -255,6 +262,95 @@ impl TaskTriggerHandler {
             return Ok(error_result(&format!("no shelf file '{file_id}'")));
         }
         let out = serde_json::json!({ "deleted": true, "file_id": file_id });
+        Ok(CallToolResult::success(vec![ContentBlock::text(
+            serde_json::to_string_pretty(&out).unwrap_or_else(|_| out.to_string()),
+        )]))
+    }
+
+    /// Mark one shelf file as seen by the owner.
+    pub(crate) async fn session_shelf_seen_impl(
+        &self,
+        params: SessionShelfSeenParams,
+    ) -> Result<CallToolResult, McpError> {
+        let file_id = params.file_id.trim().to_string();
+        let shelf = Arc::clone(&self.shelf);
+        let id_for_op = file_id.clone();
+        let found = tokio::task::spawn_blocking(move || shelf.mark_seen(&id_for_op))
+            .await
+            .map_err(|e| McpError::internal_error(e.to_string(), None))?
+            .map_err(|e| McpError::internal_error(e.to_string(), None))?;
+        if !found {
+            return Ok(error_result(&format!("no shelf file '{file_id}'")));
+        }
+        let out = serde_json::json!({ "file_id": file_id, "seen": true });
+        Ok(CallToolResult::success(vec![ContentBlock::text(
+            serde_json::to_string_pretty(&out).unwrap_or_else(|_| out.to_string()),
+        )]))
+    }
+
+    /// Append one owner review comment to a shelf file.
+    pub(crate) async fn session_shelf_comment_impl(
+        &self,
+        params: SessionShelfCommentParams,
+    ) -> Result<CallToolResult, McpError> {
+        let file_id = params.file_id.trim().to_string();
+        let body = params.body.trim().to_string();
+        if body.is_empty() {
+            return Ok(error_result("comment body cannot be empty"));
+        }
+        if let Some(sec) = params.media_sec {
+            if sec < 0 {
+                return Ok(error_result("media_sec must be non-negative"));
+            }
+        }
+        let shelf = Arc::clone(&self.shelf);
+        let id_for_op = file_id.clone();
+        let media_sec = params.media_sec;
+        let saved =
+            tokio::task::spawn_blocking(move || shelf.add_comment(&id_for_op, &body, media_sec))
+                .await
+                .map_err(|e| McpError::internal_error(e.to_string(), None))?
+                .map_err(|e| McpError::internal_error(e.to_string(), None))?;
+        let Some(comment) = saved else {
+            return Ok(error_result(&format!("no shelf file '{file_id}'")));
+        };
+        Ok(CallToolResult::success(vec![ContentBlock::text(
+            serde_json::to_string_pretty(&comment).unwrap_or_else(|_| "{}".to_string()),
+        )]))
+    }
+
+    /// Set (`"approved"` / `"changes"`) or clear (`None`) a shelf file's decision.
+    pub(crate) async fn session_shelf_decide_impl(
+        &self,
+        params: SessionShelfDecideParams,
+    ) -> Result<CallToolResult, McpError> {
+        let file_id = params.file_id.trim().to_string();
+        let decision = params
+            .decision
+            .as_deref()
+            .map(str::trim)
+            .filter(|d| !d.is_empty())
+            .map(str::to_owned);
+        if let Some(d) = decision.as_deref() {
+            if d != "approved" && d != "changes" {
+                return Ok(error_result(
+                    "decision must be 'approved', 'changes', or omitted to clear",
+                ));
+            }
+        }
+        let shelf = Arc::clone(&self.shelf);
+        let id_for_op = file_id.clone();
+        let dec_for_op = decision.clone();
+        let found = tokio::task::spawn_blocking(move || {
+            shelf.set_clear_decision(&id_for_op, dec_for_op.as_deref())
+        })
+        .await
+        .map_err(|e| McpError::internal_error(e.to_string(), None))?
+        .map_err(|e| McpError::internal_error(e.to_string(), None))?;
+        if !found {
+            return Ok(error_result(&format!("no shelf file '{file_id}'")));
+        }
+        let out = serde_json::json!({ "file_id": file_id, "decision": decision });
         Ok(CallToolResult::success(vec![ContentBlock::text(
             serde_json::to_string_pretty(&out).unwrap_or_else(|_| out.to_string()),
         )]))

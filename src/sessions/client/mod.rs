@@ -27,6 +27,8 @@ use super::protocol::{
 
 pub mod active;
 
+mod shelf_review;
+
 pub use active::{set_active, with_active};
 
 #[cfg(test)]

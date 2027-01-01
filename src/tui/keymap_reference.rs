@@ -586,16 +586,52 @@ pub static KEY_REFS: &[KeyRef] = &[
         code: "Char(' ')",
     },
     KeyRef {
-        key: "d",
+        key: "f",
         context: "Hub shelf",
-        action: "delete the selected file (y/n confirm)",
-        code: "Char('d')",
+        action: "cycle filter (all, unseen, changes)",
+        code: "Char('f')",
     },
     KeyRef {
         key: "c",
         context: "Hub shelf",
-        action: "copy its path",
+        action: "comment on the selected file (Ctrl+S send, Esc cancel)",
         code: "Char('c')",
+    },
+    KeyRef {
+        key: "a",
+        context: "Hub shelf",
+        action: "approve the selected file (y/n confirm) or clear approval",
+        code: "Char('a')",
+    },
+    KeyRef {
+        key: "r",
+        context: "Hub shelf",
+        action: "request changes with a comment, or clear changes",
+        code: "Char('r')",
+    },
+    KeyRef {
+        key: "m",
+        context: "Hub shelf",
+        action: "toggle mark on the selected file",
+        code: "Char('m')",
+    },
+    KeyRef {
+        key: "A",
+        context: "Hub shelf",
+        action: "mark every visible file in the selected session",
+        code: "Char('A')",
+    },
+    KeyRef {
+        key: "d",
+        context: "Hub shelf",
+        action: "delete the selected or marked files (y/n confirm)",
+        code: "Char('d')",
+    },
+    KeyRef {
+        key: "Y",
+        context: "Hub shelf",
+        action: "copy its path",
+        code: "Char('Y')",
     },
     KeyRef {
         key: "j",
@@ -612,14 +648,20 @@ pub static KEY_REFS: &[KeyRef] = &[
     KeyRef {
         key: "y",
         context: "Hub shelf",
-        action: "confirm the delete",
+        action: "confirm approve or delete",
         code: "Char('y')",
     },
     KeyRef {
         key: "n",
         context: "Hub shelf",
-        action: "cancel the delete",
+        action: "cancel approve or delete",
         code: "Char('n')",
+    },
+    KeyRef {
+        key: "Ctrl+S",
+        context: "Hub shelf",
+        action: "send comment",
+        code: "Char('s')",
     },
     // ── Hub remote ───────────────────────────────────────────────
     KeyRef {

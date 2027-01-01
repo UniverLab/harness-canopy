@@ -324,17 +324,13 @@ pub(crate) async fn handle_client_text(
         ClientFrame::ResizeRelease { .. } => {}
         frame @ ClientFrame::Spawn { .. } => ws_spawn::handle_spawn_frame(state, out_tx, frame),
         ClientFrame::Kill { req, id } => handle_kill(state, out_tx, req, id),
-        ClientFrame::ShelfList { req, id } => ws_shelf::handle_shelf_list(state, out_tx, req, id),
-        ClientFrame::ShelfGet {
-            req,
-            file_id,
-            from_part,
-        } => {
-            ws_shelf::handle_shelf_get(state, out_tx, req, file_id, from_part);
-        }
-        ClientFrame::ShelfDelete { req, file_id } => {
-            ws_shelf::handle_shelf_delete(state, out_tx, req, file_id);
-        }
+        frame @ (ClientFrame::ShelfList { .. }
+        | ClientFrame::ShelfGet { .. }
+        | ClientFrame::ShelfDelete { .. }
+        | ClientFrame::ShelfSeen { .. }
+        | ClientFrame::ShelfComment { .. }
+        | ClientFrame::ShelfComments { .. }
+        | ClientFrame::ShelfDecide { .. }) => ws_shelf::handle_shelf_frame(state, out_tx, frame),
         frame @ (ClientFrame::ShelfPutBegin { .. }
         | ClientFrame::ShelfPutPart { .. }
         | ClientFrame::ShelfPutEnd { .. }

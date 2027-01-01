@@ -217,7 +217,9 @@ const EXPECTED_TOOL_NAMES: &[&str] = &[
 /// its description began documenting `canopy shelf delete` (description
 /// changed; schema unchanged). The `shelf` row was re-pinned when it
 /// gained the `delete` action removing the caller's own file for good
-/// (description + schema changed).
+/// (description + schema changed). The `shelf` row was re-pinned when it
+/// gained the `seen`/`comment`/`decide` review actions (description +
+/// schema changed).
 const EXPECTED_TOOL_ROWS: &[&str] = &[
     "advisor_ask|39066a269cf03a4c497665a7a0226851d0220415343b5f910cc221b664a1b264|b7c2e6fffd54cffddff5ce99d1fb15040788640aeb2b0501cd50be6d51bc7adb",
     "agent|d8f9c6d2e27d78721e0e68301793b430eb079a49d68e003c0a36062ade4326c2|381ef2db3d433b5fab56193a363b0299256d4428ec4456736a9455f74b75c4b1",
@@ -265,7 +267,7 @@ const EXPECTED_TOOL_ROWS: &[&str] = &[
     "session_screen|c39884ebc73529cb29665ead0d815c580c2438311cd8f2775ff61ec5ac36eb63|b42584abfd81e4ee430596b5f0f48f1475834d8d148ccbfc05d863afc883bf5c",
     "session_send_file|cbe4bf9c626871c7840bc8efc467b5f2ee8725ac66f770f000a88f84d0104f78|5847ce929eef50fec10757bee0bad1656e9679b6b03188a869966f6a0f8c5c05",
     "session_set_conversation|7a436c567d0e4eec64c105a4e2c5dc6ec34355462ab7ffd365a76de48a46413d|bd9d0eb3be328be9efa321c9cfa564fb42f638a191c1827493afa86917b428db",
-    "shelf|dcfdea1c7d6ab686245f1db28f52c85afa285326cc2473641f85ab15d43e6b6a|12f6ed57dd5ce1985dcfcd13de76e565126cf0f2066bf24bed1f5d7f64e73bf0",
+    "shelf|14890fba588d6c06347eab81ba1574bf6e9c5b06ec419cfc137850fa65273b17|e7065a54d1066966f54e4cbb79d7db1102cdc4251e10570099ec155f0e1a4cb0",
     "spec|3a76fcb9ac04bc4e33bf9e92b34c5a16ab77d4f9fd73e8411eba177341ab04ea|b2988ed3918d1033f0eedda1ed1bdb0a587e0e6d72f47e1873603e1eb0b437b4",
     "spec_edit|fec05e6cd96c215d197e18b06bd08a69b24ce803ecada765ba7c3ef93426a075|21969bbfc706682968de95f96685c8f7a7b98d4279ee12f193a0ddea9021098f",
     "subagent|5e0c38144198037deab293244b2839d8b17dad4cd1afc1f9ea76952712e95657|be550368f0130b0a430b9456bb6f2c1eb6a2a0ab6c58a6aac4a8ab1f2bafb146",

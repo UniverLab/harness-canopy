@@ -101,6 +101,21 @@ pub(crate) static SHELF: ToolSpec = ToolSpec {
             required: &["file_id"],
             optional: &[],
         },
+        ActionSpec {
+            name: "seen",
+            required: &["file_id"],
+            optional: &[],
+        },
+        ActionSpec {
+            name: "comment",
+            required: &["file_id", "body"],
+            optional: &["media_sec"],
+        },
+        ActionSpec {
+            name: "decide",
+            required: &["file_id"],
+            optional: &["decision"],
+        },
     ],
 };
 
@@ -112,6 +127,9 @@ resource_action_object!(
         ("list", SessionListFilesParams),
         ("read", SessionReadFileParams),
         ("delete", SessionDeleteFileParams),
+        ("seen", SessionShelfSeenParams),
+        ("comment", SessionShelfCommentParams),
+        ("decide", SessionShelfDecideParams),
     ]
 );
 
@@ -171,6 +189,9 @@ impl TaskTriggerHandler {
         `list` (required: none; optional: session_id) — list one shelf, newest first, with each item's origin. \
         `read` (required: file_id; optional: none) — read one shelf file: UTF-8 text, or base64 capped at 1 MiB with `truncated` set when larger. \
         `delete` (required: file_id; optional: none) — delete one file of your own session's shelf for good; a file id that is unknown or belongs to another session is refused. \
+        `seen` (required: file_id; optional: none) — mark one shelf file as seen. \
+        `comment` (required: file_id, body; optional: media_sec) — append a review comment to a shelf file. \
+        `decide` (required: file_id; optional: decision) — set (`approved` or `changes`) or clear (omit `decision`) a shelf file's review decision. \
         To delete shelf files, run `canopy shelf delete <file-id>...` or `canopy shelf delete --all <session> --yes` in a terminal when the owner asks; deletion removes files for good, and `--all` needs `--yes` outside a terminal."
     )]
     pub(crate) async fn shelf(
@@ -197,6 +218,18 @@ impl TaskTriggerHandler {
             }
             "delete" => {
                 self.session_delete_file_impl(action_params(&params, spec)?, parts)
+                    .await
+            }
+            "seen" => {
+                self.session_shelf_seen_impl(action_params(&params, spec)?)
+                    .await
+            }
+            "comment" => {
+                self.session_shelf_comment_impl(action_params(&params, spec)?)
+                    .await
+            }
+            "decide" => {
+                self.session_shelf_decide_impl(action_params(&params, spec)?)
                     .await
             }
             _ => unreachable!("validated action"),

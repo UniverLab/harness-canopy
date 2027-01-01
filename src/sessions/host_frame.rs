@@ -9,7 +9,7 @@ use super::catalog::{
     CatalogCli, CatalogData, CatalogPreset, CatalogProject, CatalogSkill, ScheduledPromptItem,
 };
 use super::graphs::{GraphState, GraphSummary};
-use super::protocol::{SessionItem, ShelfItem, ToastNotification};
+use super::protocol::{SessionItem, ShelfComment, ShelfItem, ToastNotification};
 use crate::sessions::graph_drawing::GraphDrawing;
 
 /// One frame sent by the hub, parsed by [`parse_host_frame`].
@@ -89,6 +89,12 @@ pub enum HostFrame {
         req: String,
         id: Option<String>,
         items: Vec<ShelfItem>,
+    },
+    /// `shelf_comments{req,file_id,comments}`: a file's review comments, oldest first.
+    ShelfComments {
+        req: String,
+        file_id: String,
+        comments: Vec<ShelfComment>,
     },
     /// `shelf_added{item}`: broadcast when any shelf gains a file.
     ShelfAdded {
@@ -186,6 +192,7 @@ impl HostFrame {
             HostFrame::Sessions { req, .. }
             | HostFrame::Spawned { req, .. }
             | HostFrame::Shelf { req, .. }
+            | HostFrame::ShelfComments { req, .. }
             | HostFrame::File { req, .. }
             | HostFrame::Composed { req, .. }
             | HostFrame::Scheduled { req, .. }
@@ -274,6 +281,11 @@ enum HostFrameWire {
         #[serde(default)]
         id: Option<String>,
         items: Vec<ShelfItem>,
+    },
+    ShelfComments {
+        req: String,
+        file_id: String,
+        comments: Vec<ShelfComment>,
     },
     ShelfAdded {
         item: ShelfItem,
@@ -387,6 +399,21 @@ pub fn parse_host_frame(text: &str) -> Result<HostFrame, String> {
         HostFrameWire::Ok { req } => HostFrame::Ok { req },
         HostFrameWire::Error { req, code, message } => HostFrame::Error { req, code, message },
         HostFrameWire::Shelf { req, id, items } => HostFrame::Shelf { req, id, items },
+        HostFrameWire::ShelfComments {
+            req,
+            file_id,
+            comments,
+        } => HostFrame::ShelfComments {
+            req,
+            file_id,
+            comments,
+        },
+        other => convert_host_frame_tail(other),
+    })
+}
+
+fn convert_host_frame_tail(wire: HostFrameWire) -> HostFrame {
+    match wire {
         HostFrameWire::ShelfAdded { item } => HostFrame::ShelfAdded {
             item: Box::new(item),
         },
@@ -440,6 +467,6 @@ pub fn parse_host_frame(text: &str) -> Result<HostFrame, String> {
                 stt,
             },
         },
-        HostFrameWire::Unknown => HostFrame::Unknown,
-    })
+        _ => HostFrame::Unknown,
+    }
 }

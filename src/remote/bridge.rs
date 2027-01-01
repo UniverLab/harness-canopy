@@ -289,10 +289,14 @@ impl RemoteBridge {
             | ClientFrame::GuestSessions { .. }
             | ClientFrame::GuestExpiry { .. }
             | ClientFrame::GuestRemove { .. }) => self.handle_guest_frame(frame, out),
-            frame @ ClientFrame::ShelfPutBegin { .. } => self.handle_shelf_put_begin(frame, out),
-            frame @ ClientFrame::ShelfPutPart { .. } => self.handle_shelf_put_part(frame, out),
-            ClientFrame::ShelfPutEnd { file_id } => self.handle_shelf_put_end(&file_id, out),
-            ClientFrame::ShelfPutAbort { file_id } => self.handle_shelf_put_abort(&file_id),
+            frame @ (ClientFrame::ShelfPutBegin { .. }
+            | ClientFrame::ShelfPutPart { .. }
+            | ClientFrame::ShelfPutEnd { .. }
+            | ClientFrame::ShelfPutAbort { .. }
+            | ClientFrame::ShelfSeen { .. }
+            | ClientFrame::ShelfComment { .. }
+            | ClientFrame::ShelfComments { .. }
+            | ClientFrame::ShelfDecide { .. }) => self.handle_shelf_put_or_review(frame, out),
             frame @ (ClientFrame::ShelfList { .. }
             | ClientFrame::ShelfGet { .. }
             | ClientFrame::ShelfDelete { .. }
@@ -333,15 +337,9 @@ impl RemoteBridge {
     /// new frame fails to compile until both sides name it.
     async fn handle_read_frame(&mut self, frame: ClientFrame, out: &OutTx) {
         match frame {
-            ClientFrame::ShelfList { req, id } => self.handle_shelf_list(req, id, out),
-            ClientFrame::ShelfGet {
-                req,
-                file_id,
-                from_part,
-            } => self.handle_shelf_get(req, file_id, from_part, out),
-            ClientFrame::ShelfDelete { req, file_id } => {
-                self.handle_shelf_delete_frame(req, file_id, out);
-            }
+            ClientFrame::ShelfList { .. }
+            | ClientFrame::ShelfGet { .. }
+            | ClientFrame::ShelfDelete { .. } => self.handle_shelf_read_frame(frame, out),
             ClientFrame::Compose { req, draft } => self.handle_compose_frame(out, req, draft),
             ClientFrame::Catalog { req } => {
                 if self.owner_allowed(out, &req, "catalog") {
@@ -413,6 +411,10 @@ impl RemoteBridge {
             | ClientFrame::ShelfPutPart { .. }
             | ClientFrame::ShelfPutEnd { .. }
             | ClientFrame::ShelfPutAbort { .. }
+            | ClientFrame::ShelfSeen { .. }
+            | ClientFrame::ShelfComment { .. }
+            | ClientFrame::ShelfComments { .. }
+            | ClientFrame::ShelfDecide { .. }
             | ClientFrame::Transcribe { .. }
             | ClientFrame::TranscribeCancel { .. }
             | ClientFrame::TunnelPorts { .. }
@@ -629,19 +631,6 @@ impl RemoteBridge {
         }
     }
 
-    pub(super) fn terminal(&self, id: &str) -> bool {
-        self.state
-            .hub
-            .get(id)
-            .is_some_and(|session| session.kind == SessionKind::Terminal)
-    }
-
-    /// A file that stays hidden from this peer: it belongs to a live
-    /// terminal session.
-    pub(super) fn hidden_terminal_file(&self, session_id: Option<&str>) -> bool {
-        session_id.is_some_and(|id| self.terminal(id))
-    }
-
     fn handle_list(&mut self, req: &str, out: &OutTx) {
         let mut items: Vec<SessionItem> = self
             .state
@@ -791,3 +780,6 @@ mod quick_prompt;
 
 #[path = "bridge_guests.rs"]
 mod guests;
+
+#[path = "bridge_shelf_review.rs"]
+mod shelf_review;

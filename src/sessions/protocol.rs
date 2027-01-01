@@ -43,6 +43,7 @@ mod protocol_tunnel;
 pub use super::protocol_dir::{dir_list_frame, DirEntry};
 #[cfg(test)]
 pub use super::protocol_resume::{resumable_frame, ResumableItem};
+pub use crate::db::shelf::ShelfComment;
 #[cfg(test)]
 pub(crate) use protocol_frames::harnesses_in;
 pub use protocol_frames::{
@@ -51,11 +52,12 @@ pub use protocol_frames::{
     kill_frame, list_frame, ok_frame, out_frame, prompt_frame, push_key_frame, push_prefs_frame,
     quick_prompt_frame, resize_frame, resized_frame, session_added_frame, session_removed_frame,
     session_renamed_frame, sessions_frame, shelf_added_frame, shelf_added_value_frame,
+    shelf_comment_frame, shelf_comments_answer_frame, shelf_comments_frame, shelf_decide_frame,
     shelf_delete_frame, shelf_frame, shelf_frame_values, shelf_get_frame, shelf_get_from_frame,
-    shelf_list_frame, shelf_missing_frame, shelf_removed_frame, size_released_frame,
-    snapshot_frame, snapshot_frame_enc, snapshot_more_frame_enc, spawn_frame, spawn_frame_full,
-    spawned_frame, toast_dismiss_frame, toast_frame, toast_snooze_frame, tunnel_closed_frame,
-    tunnel_list_frame, SpawnFrameArgs,
+    shelf_list_frame, shelf_missing_frame, shelf_removed_frame, shelf_seen_frame,
+    size_released_frame, snapshot_frame, snapshot_frame_enc, snapshot_more_frame_enc, spawn_frame,
+    spawn_frame_full, spawned_frame, toast_dismiss_frame, toast_frame, toast_snooze_frame,
+    tunnel_closed_frame, tunnel_list_frame, SpawnFrameArgs,
 };
 #[cfg(test)]
 pub use protocol_frames::{
@@ -117,6 +119,12 @@ pub struct ShelfItem {
     #[serde(rename = "from")]
     pub from_label: String,
     pub created_at: String,
+    #[serde(default)]
+    pub seen: bool,
+    #[serde(default)]
+    pub comment_count: u32,
+    #[serde(default)]
+    pub decision: Option<String>,
 }
 
 /// Global calendar reminder toast pushed by the daemon scheduler.
@@ -269,6 +277,30 @@ pub enum ClientFrame {
     ShelfDelete {
         req: String,
         file_id: String,
+    },
+    /// `shelf_seen{req,file_id}`: mark one shelf file as seen by the owner.
+    ShelfSeen {
+        req: String,
+        file_id: String,
+    },
+    /// `shelf_comment{req,file_id,body,media_sec?}`: add an owner review comment.
+    ShelfComment {
+        req: String,
+        file_id: String,
+        body: String,
+        media_sec: Option<i64>,
+    },
+    /// `shelf_comments{req,file_id}`: list a shelf file's comments oldest first.
+    ShelfComments {
+        req: String,
+        file_id: String,
+    },
+    /// `shelf_decide{req,file_id,decision?}`: set (`"approved"`/`"changes"`)
+    /// or clear (`None`) a shelf file's review decision.
+    ShelfDecide {
+        req: String,
+        file_id: String,
+        decision: Option<String>,
     },
     /// `shelf_put_begin{req,id?,name,size,mime?,sha256}`: reserve an upload
     /// slot; the host answers `shelf_put_ready{req,file_id}` or an error.
@@ -560,6 +592,9 @@ pub fn parse_client_frame(text: &str) -> Result<ClientFrame, FrameError> {
             let req = req_field(&value, &frame)?;
             let file_id = str_field(&value, &frame, "file_id")?;
             Ok(ClientFrame::ShelfDelete { req, file_id })
+        }
+        "shelf_seen" | "shelf_comment" | "shelf_comments" | "shelf_decide" => {
+            protocol_parse::parse_shelf_review_frame(&value, &frame)
         }
         "shelf_put_begin" | "shelf_put_part" | "shelf_put_end" | "shelf_put_abort" => {
             protocol_put::parse(&value, &frame)

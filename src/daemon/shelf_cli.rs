@@ -352,6 +352,9 @@ mod tests {
             caption: Some("the flow".to_string()),
             from_label: "alice".to_string(),
             created_at: created_at.to_string(),
+            seen: false,
+            comment_count: 0,
+            decision: None,
         }
     }
 

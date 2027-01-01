@@ -66,6 +66,12 @@ pub(super) fn handle_mouse(app: &mut App, mouse: MouseEvent) -> Result<()> {
     {
         return Ok(());
     }
+    if app.hub_open
+        && app.hub.tab == crate::tui::app::hub::HubTab::Shelf
+        && super::hub_shelf::handle_hub_shelf_mouse(app, &mouse)
+    {
+        return Ok(());
+    }
 
     // The panel's border drag owns its column: it runs ahead of the panel
     // focus click and selection below, so a border press sizes the panel

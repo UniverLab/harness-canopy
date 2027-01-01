@@ -319,16 +319,6 @@ impl ShelfStore {
         &self.dir
     }
 
-    /// One shelf's items, newest first (`None` = host shelf).
-    pub fn list(&self, session_id: Option<&str>) -> Vec<ShelfItem> {
-        self.db
-            .list_shelf_files(session_id)
-            .unwrap_or_default()
-            .iter()
-            .map(ShelfItem::from)
-            .collect()
-    }
-
     /// One file's row, searched across every shelf.
     pub fn get(&self, file_id: &str) -> Option<ShelfRow> {
         self.db.get_shelf_file(file_id).ok().flatten()
@@ -702,6 +692,9 @@ impl ShelfStore {
 #[path = "shelf_upload_ops.rs"]
 mod upload_ops;
 
+#[path = "shelf_review.rs"]
+mod review;
+
 /// Create the shelf directory with mode 0700 (files get 0600 on create).
 pub(crate) fn create_shelf_dir(dir: &Path) -> anyhow::Result<()> {
     std::fs::create_dir_all(dir)?;
@@ -781,19 +774,4 @@ fn parse_created(created_at: &str) -> Option<DateTime<Utc>> {
     DateTime::parse_from_rfc3339(created_at)
         .ok()
         .map(|dt| dt.with_timezone(&Utc))
-}
-
-impl From<&ShelfRow> for ShelfItem {
-    fn from(row: &ShelfRow) -> Self {
-        Self {
-            file_id: row.file_id.clone(),
-            session_id: row.session_id.clone(),
-            name: row.name.clone(),
-            mime: row.mime.clone(),
-            size: row.size,
-            caption: row.caption.clone(),
-            from_label: row.from_label.clone(),
-            created_at: row.created_at.clone(),
-        }
-    }
 }

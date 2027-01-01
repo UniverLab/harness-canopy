@@ -19,6 +19,7 @@ pub(crate) mod hub_remote_permissions;
 pub(crate) mod hub_remote_trust;
 pub(crate) mod hub_settings;
 pub(crate) mod hub_shelf;
+pub(crate) mod hub_shelf_review;
 mod init;
 pub(crate) mod panel_face;
 pub(crate) mod panel_width_save;
