@@ -572,6 +572,9 @@ to cancel.
 - **Reading** — an agent lists a shelf with `shelf` (action `list`) and reads
   one file with `shelf` (action `read`) (text as UTF-8, binary as base64 capped
   at 1 MiB).
+- **Deleting** — an agent removes one file of its own session's shelf with
+  `shelf` (action `delete`, `file_id`); the file is deleted for good, and an
+  unknown file id, or one that belongs to another session, is refused.
 - **Listing** — the hub's **Shelf** tab (`F1`, then `4`) lists the files
   agents have sent — the host shelf plus one per session, merged newest
   first — with arrival time, sender, name, size and caption per row.

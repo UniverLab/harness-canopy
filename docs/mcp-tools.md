@@ -66,7 +66,7 @@ The tool surface is consolidated: one tool per area, with the operation in `acti
 | Tool | Actions |
 | --- | --- |
 | `session` | `list`, `open`, `rename`, `set_conversation`, `screen`, `handoff_save` |
-| `shelf` | `send`, `list`, `read` |
+| `shelf` | `send`, `list`, `read`, `delete` |
 | `graph_control` | includes `enqueue_idea` (a graph node may only use this action of `graph_control`) |
 | `help` | docs and experience lanes (`lane`); experience takes an optional `project_hash` |
 
