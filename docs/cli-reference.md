@@ -886,6 +886,13 @@ a browser behind NAT, TURN or a mobile network connects like one on the
 LAN. A body with no candidate — the key missing, `null`, or another
 shape — is logged and ignored, and the connection stays up.
 
+The host binds only the wildcard UDP socket (`0.0.0.0:0`) and never sends
+local candidates on `127.0.0.0/8`, `::1`, link-local (`169.254.0.0/16`,
+`fe80::/10`), WSL2's internal `10.255.255.254`, or their IPv4-mapped IPv6
+forms: they are stripped from answer and ICE-restart SDPs and dropped before
+trickling. LAN host, server-reflexive, relay, and non-literal candidates
+(such as mDNS) are still sent.
+
 For TURN, the host caches a credential with a positive stated lifetime in
 memory and renews it in the background at two thirds of that lifetime
 (retrying failed renewals from 1 second up to 1 minute, and stopping on
@@ -922,7 +929,8 @@ existing `remote: device <device_id> disconnected: <reason>` line instead.
 - `local_sent` / `local_dropped`: usable local candidates delivered to the device
   (both answer-SDP candidates when the answer sends successfully and trickled
   candidates) and local candidates dropped (excluded unreachable addresses —
-  `127.0.0.0/8`, `::1`, link-local, and WSL2's internal `10.255.255.254` — unsignallable
+  `127.0.0.0/8`, `::1`, link-local `169.254.0.0/16` and `fe80::/10`, WSL2's
+  internal `10.255.255.254`, and their IPv4-mapped IPv6 forms — unsignallable
   candidates, a full or closed event queue, a failed trickle send, or usable
   candidates in an answer whose send failed).
 - `remote_failed`: remote candidates refused, rejected, or timed out by the
