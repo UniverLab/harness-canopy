@@ -937,7 +937,7 @@ info-level summary line to its existing log (`canopy daemon logs`) — no new
 log file or setting is added:
 
 ```text
-remote: attempt failed offer_to_answer_ms=<ms|none> answer_to_close_ms=<ms|none> local=host(v4=<n>,v6=<n>),srflx(v4=<n>,v6=<n>),relay(v4=<n>,v6=<n>),other=<n> remote=host(v4=<n>,v6=<n>),srflx(v4=<n>,v6=<n>),relay(v4=<n>,v6=<n>),other=<n> local_sent=<n> local_dropped=<n> remote_failed=<n> pairs_tried=<n> pair_selected=<local/remote|none> remote_early_kept=<n> remote_early_lost=<n> remote_after_close=<n> local_in_grace=<n> local_after_grace=<n> in_answer=host(<n>),srflx(<n>),relay(<n>) trickled=host(<n>),srflx(<n>),relay(<n>) last_local_ms=<ms|none> reason="<ended>"
+remote: attempt failed offer_to_answer_ms=<ms|none> answer_to_close_ms=<ms|none> local=host(v4=<n>,v6=<n>),srflx(v4=<n>,v6=<n>),relay(v4=<n>,v6=<n>),other=<n> remote=host(v4=<n>,v6=<n>),srflx(v4=<n>,v6=<n>),relay(v4=<n>,v6=<n>),other=<n> local_sent=<n> local_dropped=<n> remote_failed=<n> pairs_tried=<n> pair_changes=<n> pair_selected=<local/remote|none> remote_early_kept=<n> remote_early_lost=<n> remote_after_close=<n> local_in_grace=<n> local_after_grace=<n> in_answer=host(<n>),srflx(<n>),relay(<n>) trickled=host(<n>),srflx(<n>),relay(<n>) last_local_ms=<ms|none> reason="<ended>"
 ```
 
 The line never contains IP addresses, ports, ICE ufrags or passwords, TURN
@@ -946,7 +946,8 @@ counts (`other` sums unrecognized types and candidates without a literal IPv4
 or IPv6 address), and `pair_selected` contains only sanitized type tokens
 (`host`, `srflx`, `prflx`, `relay`, `other`) as `<local>/<remote>` or `none`.
 Attempts whose data channel opened emit none of this line and keep the
-existing `remote: device <device_id> disconnected: <reason>` line instead.
+existing `remote: device <device_id> disconnected: <reason>` line instead,
+with `pair_changes=<n> pair_selected=<local/remote|none>` appended.
 
 - `offer_to_answer_ms` / `answer_to_close_ms`: milliseconds from offer
   verification to sending the answer, and from sending the answer to close
@@ -964,10 +965,18 @@ existing `remote: device <device_id> disconnected: <reason>` line instead.
 - `remote_failed`: remote candidates refused, rejected, or timed out by the
   stack.
 - `pairs_tried` / `pair_selected`: candidate pairs with connectivity-check
-  activity (nominated, request sent, or response received) and the nominated
-  pair types from the peer connection's `get_stats` report, falling back to
-  the ICE transport's selected pair if the report has none (bounded to
-  2 seconds; reports `0` and `none` on timeout).
+  activity (nominated, request sent, or response received) and the selected
+  pair types from the ICE transport (the pair actually in use), falling back
+  to the nominated stats entry from the peer connection's `get_stats`
+  report when the transport has none yet (bounded to 2 seconds; reports
+  `0` and `none` on timeout).
+- `pair_changes`: how many times the selected pair changed while the attempt
+  ran, sampled five times a second from the ICE transport with one last
+  sample at disconnect (the first selection from `none` sets the pair
+  without counting; a repeat changes nothing). Pairs compare by candidate
+  identity, so a move between two pairs of the same types still counts.
+  Reported on the failed-attempt line and appended to the
+  `remote: device <device_id> disconnected: <reason>` line.
 - `remote_early_kept` / `remote_early_lost`: remote candidates that arrived
   at the relay before `set_remote_description` completed, split between
   those later added and those lost (either rejected or arriving before any

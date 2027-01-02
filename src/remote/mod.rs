@@ -15,6 +15,7 @@ pub mod auth;
 pub mod bridge;
 pub mod cli;
 pub mod connection;
+mod connection_frame;
 mod connection_registry;
 mod connection_restart;
 pub mod devices;

@@ -30,7 +30,9 @@ use webrtc::peer_connection::{
     RTCIceServer, RTCSessionDescription, SettingEngineBuilder,
 };
 
-use super::peer_attempt::{snapshot_ice, strip_excluded_sdp_candidates, AttemptStats, EarlyIce};
+use super::peer_attempt::{
+    snapshot_ice, strip_excluded_sdp_candidates, transport_selected_pair, AttemptStats, EarlyIce,
+};
 pub(crate) use super::peer_handler::{attach_channel, Handler};
 #[cfg(test)]
 pub(crate) use super::peer_handler::{dispatch_local_candidate, CallbackFuture};
@@ -321,6 +323,18 @@ impl Peer {
         Arc::clone(&self.stats)
     }
 
+    /// Poll the ICE transport's selected pair and record any change.
+    ///
+    /// The serve loop calls this several times a second so the disconnect
+    /// and failed-attempt lines can report how often the selected pair
+    /// moved; `log_peer_end` takes one last sample at disconnect.
+    pub(crate) async fn sample_selected_pair(&self) {
+        let selected = transport_selected_pair(&self.pc).await;
+        if let Ok(mut guard) = self.stats.lock() {
+            guard.record_selected(selected.as_ref());
+        }
+    }
+
     /// Stamp when the offer arrived and verified.
     pub(crate) fn set_offer_at(&self, at: Instant) {
         if let Ok(mut guard) = self.stats.lock() {
@@ -366,7 +380,7 @@ impl Peer {
     /// Called only when the peer closes before its data channel opens, and
     /// before [`Self::close`] tears down the ICE transport.
     pub(crate) async fn finish_attempt(&self, reason: &'static str) -> String {
-        let (pairs_tried, selected) = snapshot_ice(&self.pc).await;
+        let snapshot = snapshot_ice(&self.pc).await;
         let close_at = Instant::now();
         let Ok(mut guard) = self.stats.lock() else {
             return format!("remote: attempt failed reason=\"{reason}\"");
@@ -374,10 +388,8 @@ impl Peer {
         guard.closed = true;
         guard.close_at = Some(close_at);
         guard.close_reason = reason;
-        guard.set_ice_summary(
-            pairs_tried,
-            selected.as_ref().map(|(l, r)| (l.as_str(), r.as_str())),
-        );
+        guard.record_selected(snapshot.transport_selected.as_ref());
+        guard.set_ice_summary(snapshot.pairs_tried, snapshot.selected_types());
         guard.format_line()
     }
 

@@ -3160,6 +3160,7 @@ dependencies = [
  "reqwest 0.13.3",
  "rmcp",
  "rtc-crypto",
+ "rtc-ice",
  "rtc-stun",
  "rtc-turn",
  "rusqlite",
@@ -6792,8 +6793,6 @@ dependencies = [
 [[package]]
 name = "rtc-ice"
 version = "0.21.1"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "099984f1be120b2e5692f232f8cbb82e53f6b4261c5c2eeda5be6223ba1adaa9"
 dependencies = [
  "bytes",
  "crc",

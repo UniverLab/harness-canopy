@@ -13,6 +13,7 @@ use super::connection::{serve, Control, DevicePeers, PeerSession, WatchdogConfig
 use super::peer::{self, dispatch_local_candidate, PeerEvent, EVENT_QUEUE};
 use super::peer_attempt::{
     classify, count_sendable_sdp_candidates, AddressFamily, AttemptStats, CandidateType,
+    SelectedPair,
 };
 use super::relay::ConnectionRegistry;
 use super::signaling::IceCandidate;
@@ -138,6 +139,7 @@ fn assert_has_all_fields(line: &str) {
         "local_dropped=",
         "remote_failed=",
         "pairs_tried=",
+        "pair_changes=",
         "pair_selected=",
         "remote_early_kept=",
         "remote_early_lost=",
@@ -697,4 +699,61 @@ fn format_line_includes_selected_pair_type_and_sanitizes_values() {
     assert!(line.contains("pairs_tried=2"));
     assert!(line.contains("pair_selected=other/other"));
     assert_redacted(&line);
+}
+
+/// Identity, not type labels, drives the change counter: two distinct pairs
+/// with the same types count, a repeated pair does not, and `None` is
+/// ignored. Only ids and sanitized labels are retained, never addresses.
+#[test]
+fn record_selected_counts_exact_pairs_not_type_labels() {
+    fn pair(local_id: &str, remote_id: &str) -> SelectedPair {
+        SelectedPair {
+            id: (local_id.to_string(), remote_id.to_string()),
+            types: ("host".to_string(), "host".to_string()),
+        }
+    }
+    let mut stats = AttemptStats::default();
+    stats.record_selected(None);
+    assert_eq!(stats.pair_changes, 0);
+    assert_eq!(stats.pair_selected, "none");
+
+    stats.record_selected(Some(&pair("local-a", "remote-a")));
+    assert_eq!(stats.pair_changes, 0);
+    assert_eq!(stats.pair_selected, "host/host");
+
+    stats.record_selected(Some(&pair("local-a", "remote-a")));
+    assert_eq!(
+        stats.pair_changes, 0,
+        "a repeat of the selected pair changes nothing"
+    );
+
+    stats.record_selected(Some(&pair("local-a", "remote-b")));
+    assert_eq!(
+        stats.pair_changes, 1,
+        "a different pair with identical types still counts"
+    );
+    assert_eq!(stats.pair_selected, "host/host");
+
+    stats.record_selected(None);
+    assert_eq!(stats.pair_changes, 1, "a missing sample moves nothing");
+    assert_eq!(
+        stats.last_selected,
+        Some(("local-a".to_string(), "remote-b".to_string()))
+    );
+
+    // Final snapshot records a transport switch that happened after the last
+    // periodic poll and preserves fallback behavior when transport is empty.
+    let final_snap = super::peer_attempt::IceSnapshot {
+        pairs_tried: 3,
+        transport_selected: Some(SelectedPair {
+            id: ("local-b".to_string(), "remote-b".to_string()),
+            types: ("host".to_string(), "srflx".to_string()),
+        }),
+        fallback_selected: None,
+    };
+    stats.record_selected(final_snap.transport_selected.as_ref());
+    stats.set_ice_summary(final_snap.pairs_tried, final_snap.selected_types());
+    assert_eq!(stats.pair_changes, 2);
+    assert_eq!(stats.pair_selected, "host/srflx");
+    assert_eq!(stats.pairs_tried, 3);
 }

@@ -123,6 +123,20 @@ impl EarlyIce {
     }
 }
 
+/// One observation of the ICE transport's selected pair.
+///
+/// `id` is the local/remote candidate-id pair: it identifies the exact pair
+/// so a move between two pairs of the same types still counts. It never
+/// holds addresses, ports, or credentials. `types` carries only the
+/// sanitized type labels shown in the log lines.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct SelectedPair {
+    /// Local/remote candidate ids identifying this exact pair.
+    pub id: (String, String),
+    /// Sanitized local/remote type labels for display.
+    pub types: (String, String),
+}
+
 /// Diagnostic counters for one WebRTC connection attempt.
 ///
 /// Never holds raw candidate strings, addresses, ports, or credentials.
@@ -142,6 +156,14 @@ pub struct AttemptStats {
     pub pairs_tried: u64,
     /// Selected candidate pair types (for example `host/host`), or `none`.
     pub pair_selected: String,
+    /// How many times the selected pair changed while the attempt ran: the
+    /// first selection from `none` sets the pair without counting, a repeat
+    /// changes nothing, and a different pair identity increments this, even
+    /// when the two pairs share the same type labels.
+    pub pair_changes: u64,
+    /// Candidate ids of the last sampled selected pair, baseline for
+    /// change detection. Only ids are kept, never addresses.
+    pub last_selected: Option<(String, String)>,
     /// When the offer arrived and verified.
     pub offer_at: Option<Instant>,
     /// When the answer was sent to the relay.
@@ -202,6 +224,8 @@ impl Default for AttemptStats {
             remote_failed: 0,
             pairs_tried: 0,
             pair_selected: "none".to_string(),
+            pair_changes: 0,
+            last_selected: None,
             offer_at: None,
             answer_at: None,
             answer_sealed: false,
@@ -331,6 +355,9 @@ impl AttemptStats {
     }
 
     /// Record the selected ICE pair types and candidate pair count.
+    ///
+    /// The failed-attempt line keeps the change counter as sampled and takes
+    /// this final snapshot as the reported pair.
     pub fn set_ice_summary(&mut self, pairs_tried: u64, selected: Option<(&str, &str)>) {
         self.pairs_tried = pairs_tried;
         self.pair_selected = match selected {
@@ -341,6 +368,28 @@ impl AttemptStats {
             ),
             None => "none".to_string(),
         };
+    }
+
+    /// Record one sampled selected pair, counting exact-pair changes.
+    ///
+    /// Only `Some` samples move the baseline: the first selection from `none`
+    /// sets the reported pair without counting, a repeat (same candidate
+    /// ids) changes nothing, and a different pair increments `pair_changes`
+    /// and updates the reported pair — even when the two pairs share the
+    /// same type labels. Only candidate ids and sanitized type tokens are
+    /// kept, never addresses.
+    pub fn record_selected(&mut self, selected: Option<&SelectedPair>) {
+        let Some(pair) = selected else {
+            return;
+        };
+        if self.last_selected.as_ref() == Some(&pair.id) {
+            return;
+        }
+        if self.last_selected.is_some() {
+            self.pair_changes += 1;
+        }
+        self.last_selected = Some(pair.id.clone());
+        self.pair_selected = format!("{}/{}", pair.types.0, pair.types.1);
     }
 
     /// Render the single info-level summary line for a failed attempt.
@@ -358,13 +407,14 @@ impl AttemptStats {
             })
             .map_or_else(|| "none".to_string(), |ms| ms.to_string());
         format!(
-            "remote: attempt failed offer_to_answer_ms={offer_to_answer} answer_to_close_ms={answer_to_close} local={} remote={} local_sent={} local_dropped={} remote_failed={} pairs_tried={} pair_selected={} remote_early_kept={} remote_early_lost={} remote_after_close={} local_in_grace={} local_after_grace={} in_answer=host({}),srflx({}),relay({}) trickled=host({}),srflx({}),relay({}) last_local_ms={} reason=\"{}\"",
+            "remote: attempt failed offer_to_answer_ms={offer_to_answer} answer_to_close_ms={answer_to_close} local={} remote={} local_sent={} local_dropped={} remote_failed={} pairs_tried={} pair_changes={} pair_selected={} remote_early_kept={} remote_early_lost={} remote_after_close={} local_in_grace={} local_after_grace={} in_answer=host({}),srflx({}),relay({}) trickled=host({}),srflx({}),relay({}) last_local_ms={} reason=\"{}\"",
             self.local.format_compact(),
             self.remote.format_compact(),
             self.local_sent,
             self.local_dropped,
             self.remote_failed,
             self.pairs_tried,
+            self.pair_changes,
             self.pair_selected,
             self.remote_early_kept,
             self.remote_early_lost,
@@ -541,30 +591,67 @@ fn format_elapsed(start: Option<Instant>, end: Option<Instant>) -> String {
 /// Time bound on reading ICE transport statistics when closing a failed attempt.
 const ICE_STATS_TIMEOUT: Duration = Duration::from_secs(2);
 
+/// Final ICE statistics snapshot captured when closing a failed attempt.
+#[derive(Debug, Default)]
+pub(crate) struct IceSnapshot {
+    /// Candidate pairs with connectivity-check activity.
+    pub pairs_tried: u64,
+    /// Currently selected pair from the ICE transport (carries ids so a final
+    /// switch between the last poll and disconnect still increments
+    /// `pair_changes`).
+    pub transport_selected: Option<SelectedPair>,
+    /// Nominated pair types from `get_stats`, used only when the transport
+    /// has no selected pair yet.
+    pub fallback_selected: Option<(String, String)>,
+}
+
+impl IceSnapshot {
+    /// Selected pair types to display: the transport pair when present, else
+    /// the `get_stats` fallback.
+    pub(crate) fn selected_types(&self) -> Option<(&str, &str)> {
+        if let Some(pair) = &self.transport_selected {
+            Some((pair.types.0.as_str(), pair.types.1.as_str()))
+        } else {
+            self.fallback_selected
+                .as_ref()
+                .map(|(l, r)| (l.as_str(), r.as_str()))
+        }
+    }
+}
+
 /// Read candidate pair count and selected pair types from ICE statistics.
 ///
 /// `pairs_tried` counts the `get_stats` candidate-pair entries that show
 /// connectivity-check activity (requests, responses, or nomination): a
 /// `local x remote` product would also count pairs ICE never probed.
-/// The selected pair types come from the ICE transport directly, falling
-/// back to the nominated stats entry when the transport has none yet.
-pub(crate) async fn snapshot_ice(pc: &Arc<dyn PeerConnection>) -> (u64, Option<(String, String)>) {
+/// The selected pair comes from the ICE transport when it has one —
+/// it reports the pair actually in use, while the stats report keeps every
+/// past nomination flagged — falling back to the nominated stats entry
+/// only when the transport has none yet.
+pub(crate) async fn snapshot_ice(pc: &Arc<dyn PeerConnection>) -> IceSnapshot {
     let query = async {
         let report = pc.get_stats(Instant::now(), StatsSelector::None).await;
-        let (mut pairs_tried, mut selected) = summarize_ice_report(&report);
-        if selected.is_none() {
-            selected = transport_selected_pair(pc).await;
-            if selected.is_some() && pairs_tried == 0 {
+        let (mut pairs_tried, stats_selected) = summarize_ice_report(&report);
+        if let Some(pair) = transport_selected_pair(pc).await {
+            if pairs_tried == 0 {
                 pairs_tried = 1;
             }
+            IceSnapshot {
+                pairs_tried,
+                transport_selected: Some(pair),
+                fallback_selected: None,
+            }
+        } else {
+            IceSnapshot {
+                pairs_tried,
+                transport_selected: None,
+                fallback_selected: stats_selected,
+            }
         }
-        Some((pairs_tried, selected))
     };
     tokio::time::timeout(ICE_STATS_TIMEOUT, query)
         .await
-        .ok()
-        .flatten()
-        .unwrap_or((0, None))
+        .unwrap_or_default()
 }
 
 /// Count the tried candidate pairs in a `get_stats` report and read the
@@ -615,8 +702,13 @@ fn summarize_ice_report(report: &RTCStatsReport) -> (u64, Option<(String, String
     (pairs_tried, selected)
 }
 
-/// Selected pair types straight from the ICE transport, if it has one.
-async fn transport_selected_pair(pc: &Arc<dyn PeerConnection>) -> Option<(String, String)> {
+/// Selected pair straight from the ICE transport, if it has one.
+///
+/// The identity is the candidate-id pair, so two distinct pairs with the
+/// same types compare unequal; the display types are sanitized labels.
+/// Only ids and type labels leave this function: addresses, ports, ufrags,
+/// passwords, and TURN credentials in the candidate entries are never read.
+pub(crate) async fn transport_selected_pair(pc: &Arc<dyn PeerConnection>) -> Option<SelectedPair> {
     let sctp = pc.sctp().await?;
     sctp.transport()
         .ice_transport()
@@ -624,5 +716,11 @@ async fn transport_selected_pair(pc: &Arc<dyn PeerConnection>) -> Option<(String
         .await
         .ok()
         .flatten()
-        .map(|pair| (pair.local().typ.to_string(), pair.remote().typ.to_string()))
+        .map(|pair| SelectedPair {
+            id: (pair.local().id.clone(), pair.remote().id.clone()),
+            types: (
+                sanitize_pair_token(&pair.local().typ.to_string()).to_string(),
+                sanitize_pair_token(&pair.remote().typ.to_string()).to_string(),
+            ),
+        })
 }

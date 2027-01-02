@@ -22,6 +22,10 @@ use crate::sessions::ws::{OutTx, SessionsState};
 use crate::sessions::HubEvent;
 
 use super::bridge::RemoteBridge;
+use super::connection_frame::fitting_frame;
+pub(crate) use super::connection_frame::peer_frame_cap;
+#[cfg(test)]
+pub(crate) use super::connection_frame::MAX_CHANNEL_FRAME;
 use super::peer::{LinkState, Peer, PeerEvent};
 use super::peer_attempt::{classify, AttemptStats, EarlyIce};
 use super::relay::{ConnectionRegistry, SignalTx};
@@ -398,10 +402,6 @@ pub struct PeerSession {
     pub stats: Arc<Mutex<AttemptStats>>,
 }
 
-/// Receive cap when the offer carries no usable `a=max-message-size`
-/// (RFC 8841 §6: absent means 64 KiB).
-const DEFAULT_REMOTE_MAX_FRAME: usize = 64 * 1024;
-
 /// How long a revoked peer's farewell frame gets to leave before the
 /// connection closes.
 const REVOKED_FAREWELL_WAIT: Duration = Duration::from_millis(250);
@@ -414,72 +414,12 @@ const REVOKED_FAREWELL_WAIT: Duration = Duration::from_millis(250);
 /// a draining link releases promptly even between sends.
 const BACKLOG_REFRESH: Duration = Duration::from_millis(50);
 
-/// The largest frame a peer accepts, from its offer SDP: the minimum of
-/// every `a=max-message-size` it advertises (a zero advertises no limit and
-/// is skipped), or the 64 KiB RFC default when it advertises nothing usable.
-/// Never above [`MAX_CHANNEL_FRAME`]: the const stays the ceiling.
-///
-/// Why the SDP and not the SCTP association's negotiated max: the
-/// association reconciles the remote advertisement with this stack's own
-/// 64 KiB ceiling, so its minimum would cap a desktop peer that accepts the
-/// full const. Our sends are bounded by what the remote receives — its own
-/// advertisement — and Chrome advertises the full 256 KiB.
-pub(crate) fn peer_frame_cap(offer_sdp: &str) -> usize {
-    let mut cap = DEFAULT_REMOTE_MAX_FRAME;
-    let mut seen = false;
-    for line in offer_sdp.lines() {
-        let Some(value) = line.trim().strip_prefix("a=max-message-size:") else {
-            continue;
-        };
-        let Ok(advertised) = value.trim().parse::<usize>() else {
-            continue;
-        };
-        if advertised == 0 {
-            continue;
-        }
-        cap = if seen {
-            cap.min(advertised)
-        } else {
-            advertised
-        };
-        seen = true;
-    }
-    MAX_CHANNEL_FRAME.min(cap)
-}
-
-/// Largest frame the data channel carries for a peer that negotiated at
-/// least this much. Chrome advertises `a=max-message-size:262144` and
-/// closes the channel on a bigger message, so one oversized answer used to
-/// end the whole peer; a peer that negotiated less gets its own smaller cap
-/// instead (see [`PeerSession::max_frame`).
-pub(crate) const MAX_CHANNEL_FRAME: usize = 256 * 1024;
-
-/// The frame to send for `frame`: itself when it fits `max_frame`,
-/// otherwise an `error` answering the same `req` so the device stops
-/// waiting for it.
-fn fitting_frame(frame: String, max_frame: usize) -> String {
-    if frame.len() <= max_frame {
-        return frame;
-    }
-    let parsed: Option<serde_json::Value> = serde_json::from_str(&frame).ok();
-    let field = |key: &str| {
-        parsed
-            .as_ref()
-            .and_then(|value| value.get(key))
-            .and_then(serde_json::Value::as_str)
-            .map(str::to_string)
-    };
-    let kind = field("t").unwrap_or_else(|| "?".to_string());
-    tracing::warn!(
-        "remote: dropping a {} byte `{kind}` frame over the {max_frame} byte channel limit",
-        frame.len()
-    );
-    error_frame(
-        field("req").as_deref(),
-        "frame_too_large",
-        &format!("the host's `{kind}` answer is too large for the data channel"),
-    )
-}
+/// How often the serve loop samples the ICE transport's selected pair.
+/// Each sample is a local transport read, so five a second is cheap: a
+/// renomination sticks until superseded, and sampling faster than phones
+/// switch paths keeps every stable selection observed. `log_peer_end` takes
+/// one last sample at disconnect, so the count covers the whole session.
+const PAIR_SAMPLE: Duration = Duration::from_millis(200);
 
 /// Serve-watchdog timing: production runs minutes; reconnect tests pass seconds.
 #[derive(Debug, Clone, Copy)]
@@ -543,6 +483,8 @@ pub(crate) async fn serve(session: &mut PeerSession, config: WatchdogConfig) {
     let mut watchdog = tokio::time::interval(config.tick);
     let mut backlog_refresh = tokio::time::interval(BACKLOG_REFRESH);
     backlog_refresh.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+    let mut pair_sample = tokio::time::interval(PAIR_SAMPLE);
+    pair_sample.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
     // Every arm resolves to why the peer ends, if it does; one break point
     // below keeps the loop readable as arms are added.
     let ended = loop {
@@ -571,6 +513,10 @@ pub(crate) async fn serve(session: &mut PeerSession, config: WatchdogConfig) {
             }
             _ = backlog_refresh.tick() => {
                 on_backlog_tick(session, &mut bridge, &out_tx, greeted).await;
+                None
+            }
+            _ = pair_sample.tick() => {
+                session.peer.sample_selected_pair().await;
                 None
             }
         };
@@ -605,7 +551,15 @@ async fn on_backlog_tick(
 
 async fn log_peer_end(session: &PeerSession, greeted: bool, ended: &'static str) {
     if greeted {
-        tracing::info!("remote: device {} disconnected: {ended}", session.device_id);
+        session.peer.sample_selected_pair().await;
+        let (pair_changes, pair_selected) = session.stats.lock().map_or_else(
+            |_| (0, "none".to_string()),
+            |guard| (guard.pair_changes, guard.pair_selected.clone()),
+        );
+        tracing::info!(
+            "remote: device {} disconnected: {ended} pair_changes={pair_changes} pair_selected={pair_selected}",
+            session.device_id
+        );
         return;
     }
     let line = session.peer.finish_attempt(ended).await;
@@ -790,6 +744,9 @@ async fn on_peer_event(
     Ok(())
 }
 
+#[cfg(test)]
+#[path = "connection_renomination_tests.rs"]
+mod renomination_tests;
 #[cfg(test)]
 #[path = "connection_tests.rs"]
 mod tests;
