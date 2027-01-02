@@ -1157,8 +1157,16 @@ arrivals and removals. Each item in a `shelf` or `shelf_added` frame sent to
 the host owner's paired devices also carries an optional `path`: the absolute
 host path of a readable copy or link of the file under
 `~/.canopy/shelf/paths/<file_id>/`, ending in the file's real name (extension
-included), so an agent CLI can open it. It is owner only: guest frames never
-carry `path`, and a client that does not know the field can ignore it. Files from
+included), so an agent CLI can open it. Links are reused when they already
+point at the stored file and replaced atomically through a temporary name in
+the same folder so concurrent listings cannot truncate the stored bytes. It is
+owner only: guest frames never
+carry `path`, and a client that does not know the field can ignore it. An item
+whose bytes on disk no longer match its recorded size carries an optional
+`damaged: true` (omitted when intact) on both owner and guest frames, carries
+no `path`, answers `error{code:"damaged"}` on `shelf_get` with the expected
+and found byte counts instead of empty or mismatched content, and can still be
+deleted. Files from
 terminal sessions stay hidden from lists and pushes and answer
 `error{code:"forbidden"}` on fetch. Host-shelf files (tied to no session)
 are visible to the owner and to guests with an all-sessions grant only. A

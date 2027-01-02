@@ -572,7 +572,10 @@ to cancel.
 - **Reading** — an agent lists a shelf with `shelf` (action `list`, which
   includes `seen`, `seen_at`, `comment_count`, and `decision` on each item)
   and reads one file with `shelf` (action `read`) (text as UTF-8, binary as
-  base64 capped at 1 MiB). With `shelf` (action `feedback`, all optional:
+  base64 capped at 1 MiB). A file whose bytes on disk no longer match its
+  recorded size lists with `damaged: true` (and carries no `path` on owner
+  protocol frames), fails `read` and download with a `damaged` error instead
+  of returning empty or wrong bytes, and can still be deleted. With `shelf` (action `feedback`, all optional:
   `file_id`, `session_id`, `new_only`) it reads the owner's review of the
   files it sent — seen times, comments and decisions with their times and
   origins — when the owner asks; `new_only` returns only what it has not
