@@ -291,6 +291,12 @@ pub fn resize_frame(id: &str, cols: u16, rows: u16) -> String {
     serde_json::json!({"t": "resize", "id": id, "cols": cols, "rows": rows}).to_string()
 }
 
+/// `resize_release{id}`: stop sizing one session's PTY so other clients
+/// keep the size they give it.
+pub fn resize_release_frame(id: &str) -> String {
+    serde_json::json!({"t": "resize_release", "id": id}).to_string()
+}
+
 /// `spawn{req,kind,cli?,model?,workdir,name?,prompt?,interactive_args?,fallback_args?,model_flag?,id??,accent?,harness_conversation_id?,yolo?,preserve_args?}`:
 /// spawn a hub session. `cli` may be absent or `null` for `kind:"terminal"`
 /// (the default shell opens); agents still require it. The agent launch fields mirror what the TUI passes to

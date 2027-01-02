@@ -17,6 +17,7 @@ impl App {
         remote: bool,
         remote_name: Option<String>,
     ) {
+        let is_own = self.is_own_session(id);
         let Some(agent) = self
             .interactive_agents
             .iter_mut()
@@ -28,10 +29,14 @@ impl App {
         if remote {
             agent.remote_size = Some((cols, rows));
             agent.remote_name = remote_name;
-            agent.resize_vt_only(cols, rows);
+            if !is_own {
+                agent.resize_vt_only(cols, rows);
+            }
         } else if agent.remote_size.take().is_some() {
             agent.remote_name = None;
-            self.resize_interactive_agents();
+            if !is_own {
+                self.resize_interactive_agents();
+            }
         }
     }
 
@@ -39,6 +44,7 @@ impl App {
     /// the TUI owns the size again and re-asserts its own pane size, which
     /// broadcasts `resized` to any remaining device. Unknown id is ignored.
     pub(crate) fn note_remote_size_released(&mut self, id: &str) {
+        let is_own = self.is_own_session(id);
         let mut known = false;
         for agent in self
             .interactive_agents
@@ -52,7 +58,7 @@ impl App {
                 break;
             }
         }
-        if known {
+        if known && !is_own {
             self.resize_interactive_agents();
         }
     }

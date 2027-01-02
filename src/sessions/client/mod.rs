@@ -21,8 +21,8 @@ use tokio::sync::mpsc::{unbounded_channel, UnboundedReceiver, UnboundedSender};
 
 use super::protocol::{
     attach_frame, detach_frame, input_frame, kill_frame, parse_host_frame, prompt_frame,
-    quick_prompt_frame, resize_frame, shelf_delete_frame, shelf_get_frame, shelf_get_from_frame,
-    shelf_list_frame, HostFrame, ShelfItem, PROTO_VERSION,
+    quick_prompt_frame, resize_frame, resize_release_frame, shelf_delete_frame, shelf_get_frame,
+    shelf_get_from_frame, shelf_list_frame, HostFrame, ShelfItem, PROTO_VERSION,
 };
 
 pub mod active;
@@ -530,6 +530,12 @@ impl SessionSend {
     /// Resize the session's PTY and parser.
     pub fn resize(&self, cols: u16, rows: u16) {
         let _ = self.tx.send(resize_frame(&self.id, cols, rows));
+    }
+
+    /// Release this client's size claim for the session so remaining clients
+    /// keep their size.
+    pub fn release_size(&self) {
+        let _ = self.tx.send(resize_release_frame(&self.id));
     }
 
     /// One submitted prompt through the hub's paste path.

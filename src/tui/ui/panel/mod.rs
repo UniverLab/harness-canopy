@@ -14,6 +14,7 @@ use crate::tui::agent::ScreenSnapshot;
 use crate::tui::app::types::{AgentEntry, App, Focus, ProjectTab, SidebarLayer};
 
 mod log_panel;
+pub(crate) use log_panel::panel_background_focus;
 use log_panel::*;
 mod project_tabs;
 use project_tabs::*;

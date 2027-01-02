@@ -694,6 +694,12 @@ fn try_forward_mouse_to_pty(app: &mut App, mouse: &MouseEvent) -> bool {
     let Some((pty_col, pty_row)) = mouse_pty_position(app, mouse) else {
         return false;
     };
+    if app
+        .selected_live_session_id()
+        .is_some_and(|id| app.is_own_session(id))
+    {
+        return false;
+    }
 
     with_selected_terminal_like_mut(app, |agent| {
         agent

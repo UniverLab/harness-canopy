@@ -37,6 +37,9 @@ pub(super) fn handle_target_input(
     code: KeyCode,
     modifiers: KeyModifiers,
 ) -> Result<bool> {
+    if target_is_own_session(app, target) {
+        return Ok(false);
+    }
     match target {
         FocusedAgent::Interactive(idx) => {
             handle_interactive_input(app, idx, code, modifiers);
@@ -44,6 +47,10 @@ pub(super) fn handle_target_input(
         }
         FocusedAgent::Terminal(idx) => handle_terminal_input(app, idx, code, modifiers),
     }
+}
+
+fn target_is_own_session(app: &App, target: FocusedAgent) -> bool {
+    focused_agent(app, target).is_some_and(|agent| app.is_own_session(&agent.id))
 }
 
 fn handle_interactive_input(app: &mut App, idx: usize, code: KeyCode, modifiers: KeyModifiers) {
@@ -207,6 +214,9 @@ pub(super) fn forward_key_to_focused_agent(
     code: KeyCode,
     modifiers: KeyModifiers,
 ) {
+    if target_is_own_session(app, target) {
+        return;
+    }
     // CT26: swallow a copy-reflex Ctrl+C before it becomes a byte on the PTY
     // (see `event::ctrl_c`). Every other key, and every terminal pane, falls
     // through to today's forwarding unchanged.

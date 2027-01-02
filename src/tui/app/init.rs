@@ -18,6 +18,12 @@ macro_rules! app_new_fields {
             terminal_agents: Vec::new(),
             orphaned_sessions: Vec::new(),
             session_hub: crate::tui::app::session_hub::SessionHubState::default(),
+            own_session_id: crate::tui::app::types::parse_own_session_id(
+                std::env::var(crate::shared::sync_identity::CANOPY_AGENT_ID_ENV)
+                    .ok()
+                    .as_deref(),
+            ),
+            sized_session_id: None,
             hub_notice: None,
             version_notice: None,
             pending_closes: Vec::new(),

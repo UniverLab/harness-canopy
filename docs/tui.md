@@ -157,6 +157,15 @@ in this dialog.
   the window is cropped. Typing in the panel takes the size back: the panel
   draws at its own size again and the notice goes away. A device narrower
   than the panel leaves the spare columns blank.
+- **Running the TUI inside its own session** — starting `canopy` from
+  a live session (for example a terminal session on the phone in your hand)
+  marks that row `(this window)` in the Live list and shows `This is the
+  terminal Canopy runs in` instead of its screen. The inner TUI never
+  attaches to that session, resizes it, or forwards keys to it, so the
+  session keeps the size your device asserts and a narrow panel cannot
+  shrink the terminal it runs in. Every other session is sized only while
+  it is shown in the content panel; showing something else, or quitting,
+  hands its size back to its other windows and devices at once.
 - **Interrupting a session** — a platform whose registry entry sets
   `ctrl_c_exits = true` (opencode) exits on a *single* `Ctrl+C`. To protect
   the copy reflex, the first `Ctrl+C` of such a session is held back and the

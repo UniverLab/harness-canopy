@@ -55,7 +55,7 @@ const MAX_DIALOG_FOCUS_HOPS: usize = 8;
 /// itself. Dialogs can stack (Ctrl+N is global and opens the new-agent
 /// dialog over the prompt builder), so the chain of stored `prev_focus`s is
 /// followed until a panel-bearing focus is reached.
-pub(super) fn panel_background_focus(app: &App) -> Focus {
+pub(crate) fn panel_background_focus(app: &App) -> Focus {
     let mut focus = app.focus;
     for _ in 0..MAX_DIALOG_FOCUS_HOPS {
         let Some(prev) = overlay_prev_focus(app, focus) else {
@@ -126,6 +126,16 @@ pub(super) fn draw_preview_panel(
     draw_selected_preview(frame, area, app, selected, theme)
 }
 
+pub(super) const OWN_SESSION_NOTICE: &str = "This is the terminal Canopy runs in";
+
+fn draw_own_session_notice(frame: &mut Frame, area: Rect) -> bool {
+    if area.width == 0 || area.height == 0 {
+        return true;
+    }
+    frame.render_widget(Paragraph::new(OWN_SESSION_NOTICE), area);
+    true
+}
+
 pub(super) fn draw_agent_panel(
     frame: &mut Frame,
     area: Rect,
@@ -141,10 +151,11 @@ pub(super) fn draw_agent_panel(
         return false;
     };
 
+    let is_own = app.is_own_entry(selected);
     let is_session = matches!(
         selected,
         AgentEntry::Interactive(_) | AgentEntry::Terminal(_)
-    );
+    ) && !is_own;
     let shown = match selected {
         AgentEntry::Interactive(idx) => draw_focused_interactive_panel(frame, area, app, *idx),
         AgentEntry::Terminal(idx) => draw_focused_terminal_panel(frame, area, app, *idx),
@@ -196,6 +207,9 @@ pub(super) fn draw_interactive_preview(
     let Some(agent) = app.interactive_agents.get(idx) else {
         return false;
     };
+    if app.is_own_session(&agent.id) {
+        return draw_own_session_notice(frame, area);
+    }
     let Some(snap) = agent.screen_snapshot() else {
         return false;
     };
@@ -208,6 +222,9 @@ pub(super) fn draw_terminal_preview(frame: &mut Frame, area: Rect, app: &App, id
     let Some(agent) = app.terminal_agents.get(idx) else {
         return false;
     };
+    if app.is_own_session(&agent.id) {
+        return draw_own_session_notice(frame, area);
+    }
     let Some(snap) = agent.screen_snapshot() else {
         return false;
     };
@@ -226,6 +243,9 @@ pub(super) fn draw_focused_interactive_panel(
     let Some(agent) = app.interactive_agents.get(idx) else {
         return false;
     };
+    if app.is_own_session(&agent.id) {
+        return draw_own_session_notice(frame, area);
+    }
     let Some(snap) = agent.screen_snapshot() else {
         return false;
     };
@@ -260,6 +280,9 @@ pub(super) fn draw_focused_terminal_panel(
     let Some(agent) = app.terminal_agents.get(idx) else {
         return false;
     };
+    if app.is_own_session(&agent.id) {
+        return draw_own_session_notice(frame, area);
+    }
 
     // CT16: the alternate screen must always be full-pane. `last_panel_inner`
     // is left at the full `inner` size on this path (only

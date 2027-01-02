@@ -331,9 +331,9 @@ pub(crate) async fn handle_client_text(
         ClientFrame::Resize { id, cols, rows } => {
             handle_resize(state, out_tx, conn_id, &id, cols, rows);
         }
-        // The local socket never sizes: releases arrive as hub events, and
-        // the TUI re-asserts its own size on seeing one.
-        ClientFrame::ResizeRelease { .. } => {}
+        ClientFrame::ResizeRelease { id } => {
+            handle_resize_release(state, out_tx, conn_id, &id);
+        }
         frame @ ClientFrame::Spawn { .. } => ws_spawn::handle_spawn_frame(state, out_tx, frame),
         ClientFrame::Kill { req, id } => handle_kill(state, out_tx, req, id),
         frame @ (ClientFrame::ShelfList { .. }
@@ -509,6 +509,14 @@ fn handle_resize(
     state
         .hub
         .resize_session(&session, conn_id, true, cols, rows);
+}
+
+fn handle_resize_release(state: &Arc<SessionsState>, out_tx: &OutTx, conn_id: &str, id: &str) {
+    let Some(session) = state.hub.get(id) else {
+        let _ = out_tx.send(error_frame(None, ERR_NOT_FOUND, &no_such_session(id)));
+        return;
+    };
+    state.hub.remove_client_from_session(&session, conn_id);
 }
 
 fn handle_spawn(state: &Arc<SessionsState>, out_tx: &OutTx, req: String, mut spawn: SpawnRequest) {

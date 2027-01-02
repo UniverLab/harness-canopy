@@ -20,11 +20,13 @@ use crate::tui::app::terminal_search::TerminalSearch;
 
 mod graph_editor;
 mod interaction;
+mod own_session;
 mod records;
 mod sidebar;
 
 pub(crate) use graph_editor::{GraphEditorDialog, GraphEditorMode, RouterField, RouterRouteDraft};
 pub(crate) use interaction::{ctrl_c_exits_clis, CtrlCState, TerminalSelection};
+pub(crate) use own_session::parse_own_session_id;
 pub(crate) use records::{
     ProjectGraphEdge, ProjectRelationDialog, RecentActivityEvent, SessionProtocolState,
 };
@@ -121,6 +123,12 @@ pub struct App {
     pub(crate) orphaned_sessions: Vec<crate::db::session::InteractiveSession>,
     /// The daemon session hub connection plus reconnect state.
     pub(crate) session_hub: super::session_hub::SessionHubState,
+    /// `CANOPY_AGENT_ID` from this process's environment, trimmed and
+    /// non-empty, when Canopy was launched inside a session.
+    pub(crate) own_session_id: Option<String>,
+    /// While running inside a live Canopy session, the single other session
+    /// this TUI most recently sized (so switching away or closing releases it).
+    pub(crate) sized_session_id: Option<String>,
     /// Notice about the hub connection (e.g. protocol mismatch), if any.
     pub(crate) hub_notice: Option<String>,
     /// Blocking notice when the daemon's version disagrees with this TUI's.
@@ -772,7 +780,9 @@ pub struct App {
     pub(crate) uptime_anchor: Option<std::time::Instant>,
 }
 
-// Record types live in `records`; re-exported above so paths such as
+// Own-session helpers live in `own_session`; `parse_own_session_id` is
+// re-exported above so `crate::tui::app::types::parse_own_session_id` keeps
+// working. Record types live in `records`; re-exported above so paths such as
 // `crate::tui::app::types::ProjectGraphEdge` keep working.
 
 #[cfg(test)]

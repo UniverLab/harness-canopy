@@ -33,6 +33,7 @@ pub mod sanitize;
 pub mod screen;
 pub mod selection_clean;
 
+mod attach;
 mod hub_spawn;
 
 #[cfg(test)]
@@ -295,19 +296,7 @@ impl InteractiveAgent {
         cols: u16,
         rows: u16,
     ) -> Result<Self> {
-        let endpoint = with_active(|active| (active.url.clone(), active.token.clone()));
-        if item.status == "exited" {
-            return Self::attach_failed_item(item, cli, accent_color);
-        }
-        let endpoint =
-            endpoint.ok_or_else(|| anyhow::anyhow!("not connected to the session hub"))?;
-        let (stream, rx) = SessionStream::open(&endpoint.0, &endpoint.1, &item.id)
-            .map_err(|e| anyhow::anyhow!("cannot attach to session '{}': {e}", item.id))?;
-        let mut agent = Self::from_item(item, cli, accent_color, stream);
-        agent.wait_for_snapshot(&rx)?;
-        agent.spawn_stream_reader(rx);
-        agent.resize(cols, rows);
-        Ok(agent)
+        Self::attach_item_with_resize(item, cli, accent_color, cols, rows, true)
     }
 
     /// Attach a session that already exited before the post-spawn `list`:
@@ -333,9 +322,9 @@ impl InteractiveAgent {
         Ok(agent)
     }
 
-    /// Reopen the stream after a hub reconnect: a fresh snapshot rebuilds the
-    /// parser, a new reader continues from its `seq`, and writes flow again.
-    pub(crate) fn reattach(&mut self) -> Result<()> {
+    /// Reopen the stream after a hub reconnect, optionally skipping the
+    /// size re-assertion when this session is hidden inside an inner TUI.
+    pub(crate) fn reattach_with_resize(&mut self, send_resize: bool) -> Result<()> {
         let endpoint = with_active(|active| (active.url.clone(), active.token.clone()))
             .ok_or_else(|| anyhow::anyhow!("not connected to the session hub"))?;
         let opened = SessionStream::open(&endpoint.0, &endpoint.1, &self.id);
@@ -357,9 +346,11 @@ impl InteractiveAgent {
         self.connected.store(true, Ordering::Relaxed);
         self.proto_error = None;
         self.spawn_stream_reader(rx);
-        // Reassert our size: the hub kept its own while we were gone.
-        let (cols, rows) = (self.last_pty_cols, self.last_pty_rows);
-        self.resize(cols, rows);
+        if send_resize {
+            // Reassert our size: the hub kept its own while we were gone.
+            let (cols, rows) = (self.last_pty_cols, self.last_pty_rows);
+            self.resize(cols, rows);
+        }
         Ok(())
     }
 
@@ -707,6 +698,12 @@ impl InteractiveAgent {
     /// Mark the stream dropped (hub restart); cleared by `reattach`.
     pub(crate) fn note_disconnected(&self) {
         self.connected.store(false, Ordering::Relaxed);
+    }
+
+    /// Mark the hub control entry live again without opening a stream (used
+    /// for the non-attached own-session placeholder after reconnect).
+    pub(crate) fn note_connected(&self) {
+        self.connected.store(true, Ordering::Relaxed);
     }
 
     /// Resize the hub session and the virtual terminal (e.g. on window resize).

@@ -562,3 +562,123 @@ fn frames_for_unknown_sessions_are_ignored() {
     assert_eq!((agent.last_pty_cols, agent.last_pty_rows), (80, 24));
     kill_test_hub_session(&id);
 }
+
+#[test]
+fn parse_own_session_id_trims_and_ignores_blank() {
+    use crate::tui::app::types::parse_own_session_id;
+    assert_eq!(parse_own_session_id(None), None);
+    assert_eq!(parse_own_session_id(Some("")), None);
+    assert_eq!(parse_own_session_id(Some("   \t\n ")), None);
+    assert_eq!(
+        parse_own_session_id(Some("  sess-42  ")),
+        Some("sess-42".to_string())
+    );
+}
+
+#[test]
+fn own_session_is_not_attached_or_sized_and_stays_in_live_list() {
+    let hub = &crate::sessions::client::test_client().hub;
+    let own = InteractiveAgent::spawn_terminal(
+        "cat",
+        "/tmp",
+        65,
+        24,
+        Some("own-win"),
+        &[],
+        ratatui::style::Color::White,
+    )
+    .expect("spawn own session");
+    let own_id = own.id.clone();
+    let session = hub.get(&own_id).expect("hub holds own session");
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(3);
+    while (session.item().cols, session.item().rows) != (65, 24) {
+        assert!(
+            std::time::Instant::now() < deadline,
+            "own session never reached 65x24"
+        );
+        std::thread::sleep(std::time::Duration::from_millis(15));
+    }
+    let own_item = session.item();
+    drop(own);
+
+    let (mut app, _dir) = retention_app();
+    app.own_session_id = Some(own_id.clone());
+    app.last_panel_inner = (32, 24);
+    let mut events = hub.subscribe_events();
+
+    app.attach_new_hub_sessions(std::slice::from_ref(&own_item));
+    // Re-arriving as `session_added` or during reconnect must not attach either.
+    app.handle_hub_frame(HostFrame::SessionAdded {
+        item: Box::new(own_item),
+    });
+    app.terminal_agents[0].note_disconnected();
+    assert!(app.is_own_session(&own_id));
+    assert!(app.inside_own_session());
+    assert_eq!(app.terminal_agents.len(), 1);
+    assert_eq!(app.terminal_agents[0].id, own_id);
+    assert_eq!((session.item().cols, session.item().rows), (65, 24));
+    assert!(
+        !app.terminal_agents[0].warp_mode,
+        "own-session placeholder disables warp mode"
+    );
+
+    // Calling resize repeatedly must never resize the own session on the hub.
+    for w in [32u16, 12, 2, 90] {
+        app.last_panel_inner = (w, 24);
+        app.resize_interactive_agents();
+    }
+
+    let mut resized_for_own = false;
+    while let Ok(event) = events.try_recv() {
+        if matches!(event, crate::sessions::HubEvent::Resized { ref id, .. } if id == &own_id) {
+            resized_for_own = true;
+        }
+    }
+    assert!(
+        !resized_for_own,
+        "own session must never receive a resize from the inner TUI"
+    );
+    assert_eq!((session.item().cols, session.item().rows), (65, 24));
+    kill_test_hub_session(&own_id);
+}
+
+#[test]
+fn unknown_own_session_id_is_ignored() {
+    let hub = &crate::sessions::client::test_client().hub;
+    let other = InteractiveAgent::spawn_terminal(
+        "cat",
+        "/tmp",
+        100,
+        30,
+        Some("other-win"),
+        &[],
+        ratatui::style::Color::White,
+    )
+    .expect("spawn other session");
+    let other_id = other.id.clone();
+    let other_item = hub.get(&other_id).expect("hub holds other").item();
+    drop(other);
+
+    let (mut app, _dir) = retention_app();
+    app.own_session_id = Some("no-live-session-with-this-id".to_string());
+    app.attach_new_hub_sessions(&[other_item]);
+
+    assert!(!app.is_own_session("no-live-session-with-this-id"));
+    assert!(!app.inside_own_session());
+    assert!(!app.is_own_session(&other_id));
+    assert_eq!(app.terminal_agents.len(), 1);
+    assert_eq!(app.terminal_agents[0].id, other_id);
+    // Outside any live own session, bulk resizing still covers unselected sessions.
+    app.focus = crate::tui::app::types::Focus::Home;
+    app.last_panel_inner = (70, 22);
+    app.terminal_agents[0].warp_mode = false;
+    app.resize_interactive_agents();
+    assert_eq!(
+        (
+            app.terminal_agents[0].last_pty_cols,
+            app.terminal_agents[0].last_pty_rows
+        ),
+        (70, 22)
+    );
+    kill_test_hub_session(&other_id);
+}

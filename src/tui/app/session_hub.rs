@@ -334,12 +334,21 @@ impl App {
             return;
         };
         self.drop_gone_hub_sessions(&items);
+        let own_id = self.own_live_session_id().map(str::to_owned);
+        let inside_own =
+            own_id.is_some() || items.iter().any(|item| self.is_own_running_item(item));
+        let shown_id = self.shown_live_session_id().map(str::to_owned);
         for agent in self
             .interactive_agents
             .iter_mut()
             .chain(self.terminal_agents.iter_mut())
         {
-            if let Err(e) = agent.reattach() {
+            if own_id.as_deref() == Some(agent.id.as_str()) {
+                agent.note_connected();
+                continue;
+            }
+            let send_resize = !inside_own || shown_id.as_deref() == Some(agent.id.as_str());
+            if let Err(e) = agent.reattach_with_resize(send_resize) {
                 tracing::warn!("Cannot reattach to session '{}': {e}", agent.name);
                 if let Some(notice) = agent.proto_error.clone() {
                     self.hub_notice = Some(notice);
@@ -417,16 +426,23 @@ impl App {
     /// order the sidebar shows them: newest first — the `started_at DESC`
     /// order `get_active_sessions` resumed them in before this change, so a
     /// restart does not reorder the section (FR6).
-    fn attach_new_hub_sessions(&mut self, items: &[SessionItem]) {
+    pub(super) fn attach_new_hub_sessions(&mut self, items: &[SessionItem]) {
+        let inside_own =
+            self.inside_own_session() || items.iter().any(|item| self.is_own_running_item(item));
         let mut items: Vec<&SessionItem> = items.iter().collect();
         items.sort_by(|a, b| b.started_at.cmp(&a.started_at));
         for item in items {
-            self.attach_hub_item(item);
+            self.attach_hub_item_with_resize(item, !inside_own);
         }
     }
 
     /// Attach one hub session into its sidebar list, unless attached.
     fn attach_hub_item(&mut self, item: &SessionItem) {
+        let send_resize = !self.inside_own_session();
+        self.attach_hub_item_with_resize(item, send_resize);
+    }
+
+    fn attach_hub_item_with_resize(&mut self, item: &SessionItem, send_resize: bool) {
         if self.hub_session_attached(&item.id) {
             return;
         }
@@ -448,27 +464,37 @@ impl App {
             let config = crate::domain::canopy_config::CanopyConfig::load(&self.data_dir);
             Self::resume_session_accent(config.get_cli(cli.as_str()))
         };
+        if self.is_own_running_item(item) {
+            let agent = InteractiveAgent::own_session_placeholder(item, cli, accent);
+            self.push_hub_agent(agent, is_terminal);
+            let shown = self.shown_live_session_id().map(str::to_owned);
+            self.release_hidden_sizes(shown.as_deref());
+            self.sized_session_id = None;
+            return;
+        }
         let (cols, rows) = Self::session_panel_size();
-        match InteractiveAgent::attach_item(item, cli, accent, cols, rows) {
-            Ok(agent) => {
-                if is_terminal {
-                    // The snapshot already carries the scrollback; only the
-                    // command history needs its cache entry.
-                    let hist =
-                        crate::tui::terminal_history::load_history(&self.data_dir, &agent.name);
-                    self.terminal_histories.insert(agent.name.clone(), hist);
-                    self.terminal_agents.push(agent);
-                } else {
-                    self.interactive_agents.push(agent);
-                }
-                self.reindex_sessions();
-                self.slow_force = true;
-            }
+        match InteractiveAgent::attach_item_with_resize(item, cli, accent, cols, rows, send_resize)
+        {
+            Ok(agent) => self.push_hub_agent(agent, is_terminal),
             Err(e) => tracing::warn!("Cannot attach to hub session '{}': {e}", item.name),
         }
     }
 
-    fn hub_session_attached(&self, id: &str) -> bool {
+    fn push_hub_agent(&mut self, agent: InteractiveAgent, is_terminal: bool) {
+        if is_terminal {
+            // The snapshot already carries the scrollback; only the command
+            // history needs its cache entry.
+            let hist = crate::tui::terminal_history::load_history(&self.data_dir, &agent.name);
+            self.terminal_histories.insert(agent.name.clone(), hist);
+            self.terminal_agents.push(agent);
+        } else {
+            self.interactive_agents.push(agent);
+        }
+        self.reindex_sessions();
+        self.slow_force = true;
+    }
+
+    pub(super) fn hub_session_attached(&self, id: &str) -> bool {
         self.interactive_agents.iter().any(|a| a.id == id)
             || self.terminal_agents.iter().any(|a| a.id == id)
     }

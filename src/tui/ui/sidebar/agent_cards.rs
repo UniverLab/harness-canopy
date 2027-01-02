@@ -149,7 +149,11 @@ pub(super) fn draw_sidebar_card(
     } else {
         theme.sidebar_bg
     };
-    let name = agent.id(app);
+    let name = if app.is_own_entry(agent) {
+        format!("{} (this window)", agent.id(app))
+    } else {
+        agent.id(app).to_string()
+    };
 
     let name_spans = vec![Span::styled(
         name,
