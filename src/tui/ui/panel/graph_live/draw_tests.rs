@@ -241,15 +241,15 @@ fn finished_pending_selected_rows_and_truncation_preserve_duration() {
         draw.lines[0]
             .spans
             .iter()
-            .any(|s| s.style.bg == Some(theme.ok_bg)),
-        "passed node must use ok_bg"
+            .any(|s| s.style.bg == Some(theme.graph_bg_agent)),
+        "passed agent node must use graph_bg_agent"
     );
     assert!(
         draw.lines[2]
             .spans
             .iter()
-            .any(|s| s.style.fg == Some(theme.status_disabled)),
-        "pending node must use status_disabled"
+            .any(|s| s.style.fg == Some(theme.graph_faint)),
+        "pending node must use graph_faint"
     );
 }
 
@@ -469,7 +469,7 @@ fn return_arc_is_red_dims_right_exit_and_clips_when_offscreen() {
     let (buf, res) = render_buf(&state, 140, 14, false, Some("s11"), 100);
     let text = buf_text(&buf);
     assert!(
-        text.contains("↑ Implementer"),
+        text.contains("↑ Implemen…"),
         "expected clipped return target:\n{text}"
     );
     assert!(text.contains('▲'), "expected hidden-above count:\n{text}");
@@ -480,13 +480,13 @@ fn return_arc_is_red_dims_right_exit_and_clips_when_offscreen() {
         let row: String = (0..buf.area.width).map(|x| buf[(x, y)].symbol()).collect();
         if let Some(col) = row.find('┆') {
             let x = row[..col].chars().count() as u16;
-            if buf[(x, y)].fg == theme.status_fail {
+            if buf[(x, y)].fg == theme.graph_red {
                 saw_red_arc = true;
             }
         }
         if let Some(col) = row.find("fail → Implementer") {
             let x = row[..col].chars().count() as u16;
-            if buf[(x, y)].fg == theme.dim_text {
+            if buf[(x, y)].fg == theme.graph_faint {
                 saw_dim_exit = true;
             }
         }
@@ -540,13 +540,13 @@ fn header_shows_nonzero_counts_only_badge_and_fits_legend() {
         "zero counts must be omitted:\n{wtext}"
     );
     assert!(wtext.contains("following"), "{wtext}");
-    assert!(wtext.contains("▌ agent"), "{wtext}");
+    assert!(wtext.contains("▌agent"), "{wtext}");
 
     let (narrow, _) = render_buf(&state, 40, 20, false, None, 0);
     let ntext = buf_text(&narrow);
     assert!(ntext.contains("inspecting"), "{ntext}");
     assert!(
-        !ntext.contains("▌ agent"),
+        !ntext.contains("▌agent"),
         "legend must hide when it does not fit:\n{ntext}"
     );
 }
@@ -778,6 +778,31 @@ fn hover_highlights_node_and_triggers_return_arc() {
     ];
     state.current_node_id = Some("a".into());
     state.current_node_status = Some(GraphRunStatus::Running);
+    let now = Utc::now();
+    state.node_runs = vec![
+        crate::tui::app::graph_live_state::NodeRunRecord {
+            node_id: "c".to_string(),
+            status: GraphRunStatus::Fail,
+            iteration: 1,
+            started_at: now - Duration::seconds(20),
+            completed_at: Some(now - Duration::seconds(15)),
+            duration_secs: 5,
+            executed_model: None,
+            chosen_route: None,
+            error_line: None,
+        },
+        crate::tui::app::graph_live_state::NodeRunRecord {
+            node_id: "b".to_string(),
+            status: GraphRunStatus::Pass,
+            iteration: 2,
+            started_at: now - Duration::seconds(14),
+            completed_at: Some(now - Duration::seconds(10)),
+            duration_secs: 4,
+            executed_model: None,
+            chosen_route: None,
+            error_line: None,
+        },
+    ];
     state.node_summaries.insert(
         "a".into(),
         NodeRunSummary {
@@ -900,6 +925,20 @@ fn graph_colors_come_from_custom_theme_tokens() {
         ok_bg: Color::Rgb(25, 26, 27),
         error_bg: Color::Rgb(28, 29, 30),
         warn_bg: Color::Rgb(31, 32, 33),
+        graph_faint: Color::Rgb(40, 41, 42),
+        graph_line: Color::Rgb(43, 44, 45),
+        graph_pending_edge: Color::Rgb(46, 47, 48),
+        graph_red: Color::Rgb(49, 50, 51),
+        graph_edge_check: Color::Rgb(52, 53, 54),
+        graph_edge_agent: Color::Rgb(55, 56, 57),
+        graph_edge_router: Color::Rgb(58, 59, 60),
+        graph_edge_approval: Color::Rgb(61, 62, 63),
+        graph_bg_check: Color::Rgb(64, 65, 66),
+        graph_bg_agent: Color::Rgb(67, 68, 69),
+        graph_bg_router: Color::Rgb(70, 71, 72),
+        graph_bg_approval: Color::Rgb(73, 74, 75),
+        graph_bg_pending: Color::Rgb(76, 77, 78),
+        graph_bg_active: Color::Rgb(79, 80, 81),
         ..Theme::classic()
     };
     let mut state = blank_state();
@@ -923,10 +962,16 @@ fn graph_colors_come_from_custom_theme_tokens() {
         .insert("ag".into(), test_summary(GraphRunStatus::Pass, 5, 0));
     state
         .node_summaries
-        .insert("ck".into(), test_summary(GraphRunStatus::Fail, 4, 1));
+        .insert("rt".into(), test_summary(GraphRunStatus::Pass, 2, 1));
     state
         .node_summaries
-        .insert("rn".into(), test_summary(GraphRunStatus::Running, 0, 2));
+        .insert("ap".into(), test_summary(GraphRunStatus::Pass, 3, 2));
+    state
+        .node_summaries
+        .insert("ck".into(), test_summary(GraphRunStatus::Fail, 4, 3));
+    state
+        .node_summaries
+        .insert("rn".into(), test_summary(GraphRunStatus::Running, 0, 4));
     state.current_node_id = Some("rn".into());
     state.current_node_status = Some(GraphRunStatus::Running);
     let now = Utc::now();
@@ -991,17 +1036,25 @@ fn graph_colors_come_from_custom_theme_tokens() {
     let has_bg = |c| (0..buf.area.height).any(|y| (0..buf.area.width).any(|x| buf[(x, y)].bg == c));
     for (name, c) in [
         ("status_ok", theme.status_ok),
-        ("status_fail", theme.status_fail),
+        ("graph_red", theme.graph_red),
         ("status_interrupted", theme.status_interrupted),
-        ("status_disabled", theme.status_disabled),
-        ("kind_router", theme.kind_router),
-        ("success", theme.success),
-        ("warning", theme.warning),
+        ("graph_faint", theme.graph_faint),
+        ("graph_edge_router", theme.graph_edge_router),
+        ("graph_edge_agent", theme.graph_edge_agent),
+        ("graph_edge_check", theme.graph_edge_check),
+        ("graph_edge_approval", theme.graph_edge_approval),
+        ("graph_line", theme.graph_line),
         ("dim_text", theme.dim_text),
     ] {
         assert!(has_fg(c), "rendered buffer must use theme.{name}");
     }
-    for (name, c) in [("ok_bg", theme.ok_bg), ("error_bg", theme.error_bg)] {
+    for (name, c) in [
+        ("graph_bg_agent", theme.graph_bg_agent),
+        ("graph_bg_check", theme.graph_bg_check),
+        ("graph_bg_router", theme.graph_bg_router),
+        ("graph_bg_approval", theme.graph_bg_approval),
+        ("graph_bg_active", theme.graph_bg_active),
+    ] {
         assert!(has_bg(c), "rendered buffer must use theme.{name}");
     }
     let mut waiting_state = state.clone();
@@ -1171,10 +1224,10 @@ fn non_running_content_avoids_amber_and_interrupted_is_tinted() {
         .iter()
         .find(|s| s.content.contains("×3"))
         .expect("×3 span");
-    assert_ne!(
+    assert_eq!(
         rounds_span.style.fg,
         Some(theme.status_interrupted),
-        "finished node ×N must not use amber"
+        "finished node ×3 must use amber"
     );
     let b_row = res.node_rows["b"].0;
     let mark_span = res.lines[b_row]
@@ -1184,18 +1237,18 @@ fn non_running_content_avoids_amber_and_interrupted_is_tinted() {
         .expect("‖ span");
     assert_eq!(
         mark_span.style.fg,
-        Some(theme.status_fail),
-        "interrupted mark must be red, not amber"
+        Some(theme.status_interrupted),
+        "interrupted mark must be amber"
     );
     assert_eq!(
         mark_span.style.bg,
-        Some(theme.error_bg),
-        "interrupted node must have finished error_bg tint"
+        Some(theme.graph_bg_agent),
+        "ran agent node must have graph_bg_agent tint"
     );
     let err_span = super::chrome::run_status_span(Some(GraphRunStatus::Error), &theme);
     assert_eq!(
         err_span.style.fg,
-        Some(theme.status_fail),
+        Some(theme.graph_red),
         "chrome error status span must be red, not amber"
     );
 }

@@ -4,6 +4,8 @@ use ratatui::style::{Color, Modifier, Style};
 use ratatui::text::{Line, Span};
 use unicode_width::UnicodeWidthStr;
 
+use super::draw::truncate_str_width;
+use super::draw_style::legend_line;
 use crate::domain::graphs::{GraphSpecStatus, GraphStatus};
 use crate::tui::app::graph_live_state::{GraphLiveState, SpecQueueEntry};
 use crate::tui::ui::theme::Theme;
@@ -11,24 +13,21 @@ use crate::tui::ui::truncate_str;
 
 /// Chip glyph for a queue entry: reflects the entry's own status directly
 /// (a pending spec never carries `▶`, and every failed spec carries `✗` in
-/// red). Callers bold the chip being shown (`selected`, or `current_spec_id`
-/// when nothing is manually selected).
+/// red). Callers draw the shown chip as bold amber without brackets.
 fn spec_chip(entry: &SpecQueueEntry, theme: &Theme) -> (&'static str, Color) {
     match entry.status {
-        GraphSpecStatus::Pending => ("○", theme.dim_text),
-        GraphSpecStatus::Running => ("▶", theme.status_running),
+        GraphSpecStatus::Pending => ("○", theme.graph_pending_edge),
+        GraphSpecStatus::Running => ("▶", theme.status_interrupted),
         GraphSpecStatus::Completed => ("✓", theme.status_ok),
-        GraphSpecStatus::Failed => ("✗", theme.status_fail),
-        GraphSpecStatus::Skipped => ("⊘", theme.status_disabled),
+        GraphSpecStatus::Failed => ("✗", theme.graph_red),
+        GraphSpecStatus::Skipped => ("⊘", theme.graph_faint),
         GraphSpecStatus::Interrupted => ("⚑", theme.status_interrupted),
         GraphSpecStatus::Parked => ("‖", theme.status_interrupted),
     }
 }
 
-/// A marker chip's fixed on-screen footprint: a 3-column core (bracketed
-/// when selected, plain otherwise) plus a 1-column gap, so the strip's
-/// column arithmetic never has to special-case which chip is selected.
-pub(super) const SPEC_CHIP_WIDTH: u16 = 4;
+/// A marker chip's fixed on-screen footprint: one mark plus one space.
+pub(super) const SPEC_CHIP_WIDTH: u16 = 2;
 
 /// Columns reserved for the "(a-b of N)" suffix when the strip has to
 /// truncate — wide enough for three-digit spec counts on either side.
@@ -140,19 +139,15 @@ pub(super) fn spec_strip_layout(
         let (icon, color) = spec_chip(entry, theme);
         let selected = Some(entry.spec_id.as_str()) == selected_spec_id;
         let is_shown = Some(entry.spec_id.as_str()) == shown_id;
-        let core = if is_shown {
-            format!("[{icon}]")
-        } else {
-            format!(" {icon} ")
-        };
         let style = if selected || is_shown {
-            Style::default().fg(color).add_modifier(Modifier::BOLD)
+            Style::default()
+                .fg(theme.status_interrupted)
+                .add_modifier(Modifier::BOLD)
         } else {
             Style::default().fg(color)
         };
-        let core_width = core.chars().count() as u16;
-        click_map.push((entry.spec_id.clone(), row_offset, col, col + core_width));
-        current_spans.push(Span::styled(core, style));
+        click_map.push((entry.spec_id.clone(), row_offset, col, col + 1));
+        current_spans.push(Span::styled(icon.to_string(), style));
         current_spans.push(Span::raw(" "));
         col += SPEC_CHIP_WIDTH;
     }
@@ -168,7 +163,12 @@ pub(super) fn spec_strip_layout(
 
     let chip_line_count = chip_lines_vec.len();
     let mut lines = chip_lines_vec;
-    lines.extend(spec_detail_lines(state, selected_spec_id, theme));
+    lines.extend(spec_detail_lines(
+        state,
+        selected_spec_id,
+        area_width,
+        theme,
+    ));
 
     SpecStripLayout {
         lines,
@@ -178,13 +178,12 @@ pub(super) fn spec_strip_layout(
     }
 }
 
-/// Name, status, and (for a failed/skipped spec) the recorded reason for
-/// whichever spec the marker strip is showing: the manual selection if
-/// there is one, else the running/next-pending spec — the same fallback
-/// the strip's detail line always showed before selection existed.
+/// Code (bold) and title (cut with `…`) for the shown spec, with the 4-kind
+/// legend right-aligned on the same row at area widths >= 100.
 fn spec_detail_lines(
     state: &GraphLiveState,
     selected_spec_id: Option<&str>,
+    area_width: u16,
     theme: &Theme,
 ) -> Vec<Line<'static>> {
     let entry = selected_spec_id
@@ -195,57 +194,64 @@ fn spec_detail_lines(
                 .iter()
                 .find(|e| Some(e.spec_id.as_str()) == state.current_spec_id.as_deref())
         });
+    let width = area_width as usize;
+    let legend =
+        (area_width >= 100 && !state.effective_nodes.is_empty()).then(|| legend_line(theme));
     let Some(entry) = entry else {
-        return Vec::new();
+        return legend
+            .map(|leg| {
+                let gap = width.saturating_sub(leg.width());
+                let mut spans = Vec::new();
+                if gap > 0 {
+                    spans.push(Span::raw(" ".repeat(gap)));
+                }
+                spans.extend(leg.spans);
+                Line::from(spans)
+            })
+            .into_iter()
+            .collect();
+    };
+    let legend_w = legend.as_ref().map_or(0, Line::width);
+    let left_budget = if legend_w > 0 {
+        width.saturating_sub(legend_w + 1)
+    } else {
+        width
     };
 
-    let (_, color) = spec_chip(entry, theme);
-    let mut lines = Vec::new();
-
-    // SPECCODE: Show code badge before name, then dimmed type/scope
-    let mut name_line_parts = Vec::new();
+    let mut spans = Vec::new();
+    let mut used = 0usize;
     if let Some(ref code) = entry.spec_code {
-        name_line_parts.push(Span::styled(
-            format!("[{code}] "),
-            Style::default().fg(theme.status_ok),
+        let code_text = truncate_str_width(code, left_budget);
+        used += UnicodeWidthStr::width(code_text.as_str());
+        spans.push(Span::styled(
+            code_text,
+            Style::default()
+                .fg(theme.text_primary)
+                .add_modifier(Modifier::BOLD),
         ));
-    }
-    name_line_parts.push(Span::styled(
-        entry.spec_name.clone(),
-        Style::default()
-            .fg(theme.text_primary)
-            .add_modifier(Modifier::BOLD),
-    ));
-
-    // SPECCODE: dimmed type/scope after name
-    if let Some(ref spec_type) = entry.spec_type {
-        let type_str = spec_type.as_str();
-        if let Some(ref scope) = entry.spec_scope {
-            name_line_parts.push(Span::raw(" "));
-            name_line_parts.push(Span::styled(
-                format!("({type_str}:{scope}) "),
-                Style::default().fg(theme.dim_text),
-            ));
-        } else {
-            name_line_parts.push(Span::raw(" "));
-            name_line_parts.push(Span::styled(
-                format!("({type_str}) "),
-                Style::default().fg(theme.dim_text),
-            ));
+        if used < left_budget {
+            spans.push(Span::raw(" "));
+            used += 1;
         }
     }
+    let title_budget = left_budget.saturating_sub(used);
+    if title_budget > 0 {
+        let title = truncate_str_width(&entry.spec_name, title_budget);
+        used += UnicodeWidthStr::width(title.as_str());
+        spans.push(Span::styled(title, Style::default().fg(theme.dim_text)));
+    }
+    if let Some(leg) = legend {
+        let gap = width.saturating_sub(used + legend_w);
+        if gap > 0 {
+            spans.push(Span::raw(" ".repeat(gap)));
+        }
+        spans.extend(leg.spans);
+    }
 
-    name_line_parts.push(Span::raw(" "));
-    name_line_parts.push(Span::styled(
-        format!("[{}]", spec_status_label(entry.status)),
-        Style::default().fg(color),
-    ));
-
-    lines.push(Line::from(name_line_parts));
-
+    let mut lines = vec![Line::from(spans)];
     if let Some(reason) = entry.failure_reason.as_deref() {
         lines.push(Line::from(Span::styled(
-            format!("  {reason}"),
+            truncate_str_width(&format!("  {reason}"), width),
             Style::default().fg(theme.dim_text),
         )));
     }
@@ -318,7 +324,9 @@ fn narrow_spec_strip_layout(
         let abs = start + idx;
         let (icon, color) = spec_chip(entry, theme);
         let style = if abs == active {
-            Style::default().fg(color).add_modifier(Modifier::BOLD)
+            Style::default()
+                .fg(theme.status_interrupted)
+                .add_modifier(Modifier::BOLD)
         } else {
             Style::default().fg(color)
         };
@@ -339,7 +347,7 @@ fn narrow_spec_strip_layout(
 
     let mut lines = vec![Line::from(spans)];
     let detail_id = Some(state.spec_queue[active].spec_id.as_str());
-    if let Some(mut detail) = spec_detail_lines(state, detail_id, theme)
+    if let Some(mut detail) = spec_detail_lines(state, detail_id, area_width, theme)
         .into_iter()
         .next()
     {
@@ -380,16 +388,4 @@ fn truncate_line_to_width(line: &mut Line<'static>, max: u16) {
         }
     }
     line.spans = kept;
-}
-
-fn spec_status_label(status: GraphSpecStatus) -> &'static str {
-    match status {
-        GraphSpecStatus::Pending => "pending",
-        GraphSpecStatus::Running => "running",
-        GraphSpecStatus::Completed => "completed",
-        GraphSpecStatus::Failed => "failed",
-        GraphSpecStatus::Skipped => "skipped",
-        GraphSpecStatus::Interrupted => "interrupted",
-        GraphSpecStatus::Parked => "parked",
-    }
 }

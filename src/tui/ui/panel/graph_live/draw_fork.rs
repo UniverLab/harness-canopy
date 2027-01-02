@@ -53,17 +53,21 @@ fn draw_fork_columns(
     let bw = ((fork_avail.saturating_sub((n - 1) * gap)) / n).min(36);
     let total_w = n * bw + (n - 1) * gap;
     let centers: Vec<usize> = (0..n).map(|i| i * (bw + gap) + bw / 2).collect();
-    let dim = Style::default().fg(ctx.opts.theme.dim_text);
+    let pending_edge = Style::default().fg(ctx.opts.theme.graph_pending_edge);
 
     out.lines.push(fork_bar_line(
         ctx.geom.left_pad,
         total_w,
         &centers,
         true,
-        dim,
+        pending_edge,
     ));
-    out.lines
-        .push(fork_arrow_line(ctx.geom.left_pad, total_w, &centers, dim));
+    out.lines.push(fork_arrow_line(
+        ctx.geom.left_pad,
+        total_w,
+        &centers,
+        pending_edge,
+    ));
 
     let max_depth = branches.iter().map(Vec::len).max().unwrap_or(0);
     for depth in 0..max_depth {
@@ -73,14 +77,14 @@ fn draw_fork_columns(
             .filter_map(|b| b.get(depth))
             .any(|k| is_active_card(ctx, k));
         if has_active {
-            push_fork_active_connectors(ctx, branches, depth, (bw, gap), dim, out);
+            push_fork_active_connectors(ctx, branches, depth, (bw, gap), pending_edge, out);
             draw_fork_active_row(
                 ctx,
                 branches,
                 depth,
                 (bw, gap, total_w),
                 &row_exits,
-                dim,
+                pending_edge,
                 out,
             );
         } else {
@@ -95,7 +99,7 @@ fn draw_fork_columns(
                 }
                 let x = ctx.geom.left_pad + i * (bw + gap);
                 let cell_key = branch.get(depth).map(String::as_str);
-                if push_fork_cell(ctx, cell_key, (x, y, bw), dim, &mut spans, out) {
+                if push_fork_cell(ctx, cell_key, (x, y, bw), pending_edge, &mut spans, out) {
                     out.node_line_indices.push(y);
                 }
             }
@@ -110,7 +114,7 @@ fn draw_fork_columns(
         total_w,
         &centers,
         false,
-        dim,
+        pending_edge,
     ));
 }
 
@@ -135,22 +139,25 @@ fn push_fork_active_connectors(
     branches: &[Vec<String>],
     depth: usize,
     (bw, gap): (usize, usize),
-    dim: Style,
+    line_style: Style,
     out: &mut GraphDrawResult,
 ) {
-    let amber = Style::default().fg(ctx.opts.theme.status_interrupted);
-    let (top_glyph, bot_glyph) = match ctx.opts.anim_tick {
+    let dot_style = Style::default()
+        .fg(ctx.opts.theme.status_interrupted)
+        .add_modifier(Modifier::BOLD);
+    let dot_top = match ctx.opts.anim_tick {
         Some(t) => {
             out.anim_drawn = true;
-            if (t / 3).is_multiple_of(2) {
-                ("●", "▼")
-            } else {
-                ("│", "●")
-            }
+            (t / 3).is_multiple_of(2)
         }
-        None => ("│", "▼"),
+        None => false,
     };
-    for glyph in [top_glyph, bot_glyph] {
+    let active_rows = if dot_top {
+        [("●", dot_style), ("│", line_style)]
+    } else {
+        [("│", line_style), ("●", dot_style)]
+    };
+    for (glyph, a_style) in active_rows {
         let mut spans = Vec::new();
         if ctx.geom.left_pad > 0 {
             spans.push(Span::raw(" ".repeat(ctx.geom.left_pad)));
@@ -163,7 +170,11 @@ fn push_fork_active_connectors(
             let active = branch
                 .get(depth)
                 .is_some_and(|k| is_active_card(ctx, k.as_str()));
-            let (g, style) = if active { (glyph, amber) } else { ("│", dim) };
+            let (g, style) = if active {
+                (glyph, a_style)
+            } else {
+                ("│", line_style)
+            };
             spans.push(Span::raw(" ".repeat(c)));
             spans.push(Span::styled(g, style));
             spans.push(Span::raw(" ".repeat(bw.saturating_sub(c + 1))));
@@ -418,14 +429,14 @@ fn push_indented_node(
 }
 
 pub(super) fn draw_off_path(ctx: &RenderCtx<'_>, out: &mut GraphDrawResult) {
-    let dim = Style::default().fg(ctx.opts.theme.dim_text);
+    let faint = Style::default().fg(ctx.opts.theme.graph_faint);
     let pad = " ".repeat(ctx.geom.left_pad);
 
     if !ctx.path.not_taken.is_empty() {
         out.lines.push(Line::from(""));
         out.lines.push(Line::from(vec![
             Span::raw(pad.clone()),
-            Span::styled("Not taken", dim),
+            Span::styled("Not taken", faint),
         ]));
         for group in &ctx.path.not_taken {
             let group_key = not_taken_group_key(group);
@@ -443,9 +454,9 @@ pub(super) fn draw_off_path(ctx: &RenderCtx<'_>, out: &mut GraphDrawResult) {
                 ctx.geom.col_w,
             );
             let header_style = if selected {
-                dim.add_modifier(Modifier::REVERSED)
+                faint.add_modifier(Modifier::REVERSED)
             } else {
-                dim
+                faint
             };
             let y = out.lines.len();
             out.lines.push(Line::from(vec![
@@ -466,7 +477,10 @@ pub(super) fn draw_off_path(ctx: &RenderCtx<'_>, out: &mut GraphDrawResult) {
         out.lines.push(Line::from(""));
         out.lines.push(Line::from(vec![
             Span::raw(pad),
-            Span::styled(format!("Unreachable ({})", ctx.path.unreachable.len()), dim),
+            Span::styled(
+                format!("Unreachable ({})", ctx.path.unreachable.len()),
+                faint,
+            ),
         ]));
         for key in &ctx.path.unreachable {
             push_listed_node(ctx, key, 2, out);
@@ -489,7 +503,7 @@ fn push_listed_node(ctx: &RenderCtx<'_>, key: &str, indent: usize, out: &mut Gra
         ctx.geom.col_w.saturating_sub(indent + 2),
     );
     let marker = if sel { "▸" } else { "·" };
-    let mut style = Style::default().fg(ctx.opts.theme.status_disabled);
+    let mut style = Style::default().fg(ctx.opts.theme.graph_faint);
     if sel {
         style = style.add_modifier(Modifier::REVERSED);
     }

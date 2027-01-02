@@ -219,7 +219,7 @@ fn failed_state_shows_header_red_card_error_and_output_key() {
     };
     let (text, _) =
         render_to_text_and_buf(&state, 120, 46, true, Some("n2"), &info, &Theme::classic());
-    assert!(text.contains("failed"), "{text}");
+    assert!(text.contains("✗ demo-graph"), "{text}");
     assert!(text.contains("✗ Implementer"), "{text}");
     assert!(text.contains("round 2"), "{text}");
     assert!(text.contains("compiler exploded"), "{text}");
@@ -331,7 +331,7 @@ fn never_run_graph_marks_all_pending_and_logs_no_runs_yet() {
         "selected first node must carry REVERSED modifier"
     );
     assert!(text.contains("no runs yet"), "{text}");
-    assert!(text.contains("kind: agent"), "{text}");
+    assert!(text.contains("kind") && text.contains("agent"), "{text}");
 
     let (narrow_txt, narrow_buf) = render_to_text_and_buf(
         &state,
@@ -360,6 +360,7 @@ fn never_run_graph_marks_all_pending_and_logs_no_runs_yet() {
 fn detail_card_shows_every_round_without_capping_at_six() {
     let now = Utc::now();
     let mut state = base_state(GraphStatus::Running);
+    state.current_node_status = Some(GraphRunStatus::Pass);
     for i in 1..=8 {
         state.node_runs.push(NodeRunRecord {
             node_id: "n2".to_string(),
@@ -383,7 +384,7 @@ fn detail_card_shows_every_round_without_capping_at_six() {
         &Theme::classic(),
     );
     for i in 1..=8 {
-        let marker = format!("r{i} pass");
+        let marker = format!(" {i}  pass");
         assert!(text.contains(&marker), "missing {marker} in:\n{text}");
     }
 }
@@ -414,9 +415,11 @@ fn log_row_counts_follow_height_thresholds() {
         });
     }
     let lines = event_log_lines(&state, 5, 80, "%H:%M", &Theme::classic());
-    assert_eq!(lines.len(), 5);
-    let first: String = lines[0].spans.iter().map(|s| s.content.as_ref()).collect();
-    let last: String = lines[4].spans.iter().map(|s| s.content.as_ref()).collect();
+    assert_eq!(lines.len(), 6);
+    let rule: String = lines[0].spans.iter().map(|s| s.content.as_ref()).collect();
+    assert!(rule.starts_with("── log ─"), "{rule}");
+    let first: String = lines[1].spans.iter().map(|s| s.content.as_ref()).collect();
+    let last: String = lines[5].spans.iter().map(|s| s.content.as_ref()).collect();
     assert!(first.contains("step-2"), "{first}");
     assert!(last.contains("step-6"), "{last}");
 }
@@ -460,10 +463,10 @@ fn right_card_shows_ensemble_waiting_exits_and_not_taken_below() {
 
     let (text, _) =
         render_to_text_and_buf(&state, 160, 46, false, Some("n2"), &info, &Theme::classic());
-    assert!(text.contains("ensemble: Panel"), "{text}");
+    assert!(text.contains("╭─ Panel "), "{text}");
     assert!(text.contains("claude/sonnet"), "{text}");
-    assert!(text.contains("waiting: cpu"), "{text}");
-    assert!(text.contains("if alt → FallbackNode"), "{text}");
+    assert!(text.contains("waiting   cpu"), "{text}");
+    assert!(text.contains("if alt    FallbackNode"), "{text}");
     assert!(text.contains("Not taken"), "{text}");
 }
 
@@ -588,15 +591,15 @@ fn size_matrix_renders_all_states_and_layout_thresholds() {
                 );
                 let has_rail = text
                     .lines()
-                    .any(|l| l.starts_with("│ ") || l.starts_with("● "));
-                if width < 80 {
+                    .any(|l| l.starts_with("│ ") || l.starts_with("┃ ") || l.starts_with("● "));
+                if width < 64 {
                     assert!(
                         has_rail,
                         "expected rail at {width}x{height} ({status:?}):\n{text}"
                     );
-                } else if width >= 120 {
+                } else if width >= 100 {
                     assert!(
-                        text.contains("kind:"),
+                        text.contains("╭─ "),
                         "expected right card at {width}x{height} ({status:?}):\n{text}"
                     );
                     assert!(
@@ -605,7 +608,7 @@ fn size_matrix_renders_all_states_and_layout_thresholds() {
                     );
                 } else {
                     assert!(
-                        !text.contains("kind:"),
+                        !text.contains("╭─ "),
                         "no right card at {width}x{height} ({status:?}):\n{text}"
                     );
                     assert!(

@@ -3,7 +3,7 @@
 
 use std::collections::HashMap;
 
-use ratatui::style::Style;
+use ratatui::style::{Modifier, Style};
 use ratatui::text::{Line, Span};
 use unicode_width::{UnicodeWidthChar, UnicodeWidthStr};
 
@@ -51,8 +51,8 @@ pub(super) fn fit_two_halves(left: &str, right: &str, inner_w: usize) -> (String
     (left_t, right.to_string(), pad)
 }
 
-/// Pick at most one return arc to draw: selected (when inspecting), then
-/// hovered, then active (while following).
+/// Pick at most one **taken** return arc to draw: selected (when inspecting),
+/// then hovered, then active (while following). Untaken returns are not drawn.
 pub(super) fn pick_active_return<'a>(
     path: &'a GraphPath,
     nodes: &HashMap<String, Collapsed<'_>>,
@@ -64,11 +64,16 @@ pub(super) fn pick_active_return<'a>(
     if path.returns.is_empty() {
         return None;
     }
+    let is_taken = |r: &&ReturnEdge| {
+        path.taken_edges
+            .contains(&(r.from.clone(), r.to.clone(), r.condition.clone()))
+    };
     let find_for = |key: &str| {
         path.returns
             .iter()
+            .filter(is_taken)
             .find(|r| r.from == key)
-            .or_else(|| path.returns.iter().find(|r| r.to == key))
+            .or_else(|| path.returns.iter().filter(is_taken).find(|r| r.to == key))
     };
     if !follow {
         if let Some(sel) = selected_id {
@@ -100,6 +105,8 @@ pub(super) fn pick_active_return<'a>(
 struct ArcBounds {
     from_y: usize,
     to_y: usize,
+    from_is_card: bool,
+    to_is_card: bool,
     top_row: usize,
     bot_row: usize,
     draw_top: usize,
@@ -116,19 +123,14 @@ fn anchor_row(bounds: (usize, usize)) -> usize {
     }
 }
 
-fn arc_color(ret: &ReturnEdge, draw: &GraphDrawResult, theme: &Theme) -> ratatui::style::Color {
-    let taken =
-        draw.taken_edges
-            .contains(&(ret.from.clone(), ret.to.clone(), ret.condition.clone()));
-    if taken
-        && matches!(
-            ret.condition,
-            GraphEdgeCondition::Fail | GraphEdgeCondition::Error
-        )
-    {
-        theme.status_fail
+fn arc_color(ret: &ReturnEdge, _draw: &GraphDrawResult, theme: &Theme) -> ratatui::style::Color {
+    if matches!(
+        ret.condition,
+        GraphEdgeCondition::Fail | GraphEdgeCondition::Error
+    ) {
+        theme.graph_red
     } else {
-        theme.dim_text
+        theme.graph_edge_agent
     }
 }
 
@@ -158,7 +160,20 @@ pub(super) fn overlay_return_arc(
     let style = Style::default().fg(arc_color(ret, draw, theme));
 
     if ret.from == ret.to {
-        draw_self_loop(lines, draw, ret, from_y, vis_start, vis_end, style);
+        let from_end = if from_bounds.1 > from_bounds.0 + 1 && draw.left_pad >= 2 {
+            draw.left_pad - 2
+        } else {
+            draw.left_pad
+        };
+        draw_self_loop(
+            lines,
+            draw,
+            ret,
+            (from_y, from_end),
+            vis_start,
+            vis_end,
+            style,
+        );
         return;
     }
     let top_row = to_y.min(from_y);
@@ -169,6 +184,8 @@ pub(super) fn overlay_return_arc(
     let bounds = ArcBounds {
         from_y,
         to_y,
+        from_is_card: from_bounds.1 > from_bounds.0 + 1,
+        to_is_card: to_bounds.1 > to_bounds.0 + 1,
         top_row,
         bot_row,
         draw_top: top_row.max(vis_start),
@@ -182,17 +199,17 @@ pub(super) fn overlay_return_arc(
 
 fn draw_self_loop(
     lines: &mut [Line<'static>],
-    draw: &GraphDrawResult,
+    _draw: &GraphDrawResult,
     ret: &ReturnEdge,
-    from_y: usize,
+    (from_y, effective_pad): (usize, usize),
     vis_start: usize,
     vis_end: usize,
     style: Style,
 ) {
     if from_y >= vis_start && from_y < vis_end && from_y < lines.len() {
         let label = condition_label(&ret.condition).unwrap_or_else(|| "loop".to_string());
-        let txt = truncate_str_width(&format!("{label} ↺"), draw.left_pad);
-        patch_prefix(&mut lines[from_y], 0, &txt, draw.left_pad, style);
+        let txt = truncate_str_width(&format!("{label} ↺"), effective_pad);
+        patch_prefix(&mut lines[from_y], 0, &txt, effective_pad, style);
     }
 }
 
@@ -203,9 +220,26 @@ fn draw_arc_span(
     b: &ArcBounds,
     style: Style,
 ) {
-    let arc_x = draw.left_pad.saturating_sub(3);
+    let arc_x = if draw.left_pad >= 11 {
+        draw.left_pad - 6
+    } else if draw.left_pad >= 6 {
+        draw.left_pad - 4
+    } else {
+        draw.left_pad.saturating_sub(3)
+    };
     let label_row = (b.draw_top + b.draw_bot) / 2;
     let cond = condition_label(&ret.condition).unwrap_or_default();
+    let to_end = if b.to_is_card && draw.left_pad >= 2 {
+        draw.left_pad - 2
+    } else {
+        draw.left_pad
+    };
+    let from_end = if b.from_is_card && draw.left_pad >= 2 {
+        draw.left_pad - 2
+    } else {
+        draw.left_pad
+    };
+    let bold_style = style.add_modifier(Modifier::BOLD);
     for (y, line) in lines
         .iter_mut()
         .enumerate()
@@ -218,35 +252,61 @@ fn draw_arc_span(
             continue;
         }
         if y == b.to_y && b.to_y >= b.vis_start && b.to_y < b.vis_end {
-            let arrow = if draw.left_pad >= 4 {
-                "┌┄▶"
+            let span_w = to_end.saturating_sub(arc_x);
+            let arrow = if span_w >= 3 {
+                format!("╭{}▶", "╌".repeat(span_w - 2))
+            } else if span_w == 2 {
+                "╭▶".to_string()
             } else {
-                "┌▶"
+                "▶".to_string()
             };
-            let start = draw.left_pad.saturating_sub(UnicodeWidthStr::width(arrow));
-            patch_prefix(line, start, arrow, draw.left_pad, style);
+            patch_prefix(line, arc_x, &arrow, to_end, style);
         } else if y == b.from_y && b.from_y >= b.vis_start && b.from_y < b.vis_end {
-            let stub = if draw.left_pad >= 4 {
-                "└┄┄"
+            let span_w = from_end.saturating_sub(arc_x);
+            let stub = if span_w >= 2 {
+                format!("╰{}", "╌".repeat(span_w - 1))
             } else {
-                "└┄"
+                "╰".to_string()
             };
-            let start = draw.left_pad.saturating_sub(UnicodeWidthStr::width(stub));
-            patch_prefix(line, start, stub, draw.left_pad, style);
-        } else if y == label_row && !cond.is_empty() && draw.left_pad >= 6 {
+            patch_prefix(line, arc_x, &stub, from_end, style);
+        } else if y == label_row && !cond.is_empty() && arc_x >= 2 {
             let avail_lbl = arc_x.saturating_sub(1);
             let lbl = truncate_str_width(&cond, avail_lbl);
             let lw = UnicodeWidthStr::width(lbl.as_str());
-            let mut prefix = format!("{}{lbl} ┆", " ".repeat(avail_lbl.saturating_sub(lw)));
-            let pw = UnicodeWidthStr::width(prefix.as_str());
-            if pw < draw.left_pad {
-                prefix.push_str(&" ".repeat(draw.left_pad - pw));
-            }
-            patch_prefix(line, 0, &prefix, draw.left_pad, style);
+            let lbl_start = avail_lbl.saturating_sub(lw);
+            patch_prefix(line, arc_x, "┆", draw.left_pad, style);
+            patch_prefix_at(line, lbl_start, &lbl, bold_style);
         } else {
             patch_prefix(line, arc_x, "┆", draw.left_pad, style);
         }
     }
+}
+
+/// Replace `[start, start + width(text))` in a line whose leading space
+/// prefix has already been patched by [`patch_prefix`].
+fn patch_prefix_at(line: &mut Line<'static>, start: usize, text: &str, style: Style) {
+    let text_w = UnicodeWidthStr::width(text);
+    if text_w == 0 {
+        return;
+    }
+    let Some(first) = line.spans.first() else {
+        return;
+    };
+    let first_w = UnicodeWidthStr::width(first.content.as_ref());
+    if first_w < start + text_w {
+        return;
+    }
+    let mut new_spans = Vec::with_capacity(line.spans.len() + 3);
+    if start > 0 {
+        new_spans.push(Span::raw(" ".repeat(start)));
+    }
+    new_spans.push(Span::styled(text.to_string(), style));
+    let tail = first_w.saturating_sub(start + text_w);
+    if tail > 0 {
+        new_spans.push(Span::raw(" ".repeat(tail)));
+    }
+    new_spans.extend(line.spans.drain(1..));
+    line.spans = new_spans;
 }
 
 fn draw_arc_clips(

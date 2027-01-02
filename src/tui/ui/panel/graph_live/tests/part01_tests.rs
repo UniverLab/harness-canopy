@@ -46,7 +46,7 @@ fn running_graph_renders_header_queue_graph_and_footer_with_current_node_highlig
     assert!(text.contains("running"), "{text}");
     assert!(text.contains("1/3 done"), "{text}");
     assert!(text.contains("following"), "{text}");
-    assert!(text.contains("harness-canopy"), "{text}");
+    assert!(!text.contains("Workdir:"), "{text}");
     // Queue.
     assert!(text.contains("U1b live view"), "{text}");
     // Graph — all five team nodes present (Resilience off-path under Not taken).
@@ -172,16 +172,14 @@ fn spec_strip_shows_distinct_markers_and_selected_detail_with_failure_reason() {
     assert!(text.contains('✓'), "{text}");
     assert!(text.contains('✗'), "{text}");
     assert!(text.contains('⊘'), "{text}");
-    // The selected marker (s3, failed) is bracketed, distinct from an
-    // unselected chip and from the graph's `●` follow marker.
+    // The selected marker (s3, failed) is rendered without brackets as bold amber.
     assert!(
-        text.contains("[✗]"),
-        "expected bracketed selection marker in:\n{text}"
+        !text.contains("[✗]"),
+        "expected unbracketed selection marker in:\n{text}"
     );
-    // Selecting a spec shows its name, status, and the recorded failure
-    // reason — not just the running spec's name shown pre-selection.
+    // Selecting a spec shows its title without the old `[failed]` status badge.
     assert!(text.contains("T1 theme"), "{text}");
-    assert!(text.contains("[failed]"), "{text}");
+    assert!(!text.contains("[failed]"), "{text}");
     assert!(
         text.contains("cargo test failed: 3 tests failing"),
         "{text}"
@@ -244,7 +242,7 @@ fn spec_strip_wraps_21_specs_across_rows_and_click_map_tracks_row() {
     state.total_count = 21;
 
     let theme = Theme::classic();
-    // Direct layout check with narrow but tall area: 40 wide -> 10 per line, tall enough for all.
+    // Direct layout check with narrow but tall area: 40 wide -> 20 per line at width 2.
     let layout = spec_strip_layout(&state, None, 0, 40, 40, &theme, false);
     assert_eq!(
         layout.click_map.len(),
@@ -252,26 +250,23 @@ fn spec_strip_wraps_21_specs_across_rows_and_click_map_tracks_row() {
         "all 21 chips must be present when height allows"
     );
     assert_eq!(
-        layout.chip_line_count, 3,
-        "21 chips at 10/line needs 3 lines"
+        layout.chip_line_count, 2,
+        "21 chips at 20/line needs 2 lines"
     );
-    // First 10 on row 0, next 10 on row 1, last on row 2.
-    for (i, entry) in layout.click_map.iter().enumerate().take(10) {
+    // First 20 on row 0, last on row 1.
+    for (i, entry) in layout.click_map.iter().enumerate().take(20) {
         assert_eq!(entry.1, 0, "spec s{i} should be on row 0");
     }
-    for (i, entry) in layout.click_map.iter().enumerate().take(20).skip(10) {
-        assert_eq!(entry.1, 1, "spec s{i} should be on row 1");
-    }
-    assert_eq!(layout.click_map[20].1, 2);
+    assert_eq!(layout.click_map[20].1, 1);
 
-    // Clicking spec at index 15 (row 1) returns correct spec id.
-    let (row, col) = (layout.click_map[15].1, layout.click_map[15].2);
+    // Clicking spec at index 20 (row 1) returns correct spec id.
+    let (row, col) = (layout.click_map[20].1, layout.click_map[20].2);
     let hit = layout
         .click_map
         .iter()
         .find(|(_, r, c0, c1)| *r == row && *c0 <= col && col < *c1)
         .map(|(id, _, _, _)| id.as_str());
-    assert_eq!(hit, Some("s15"));
+    assert_eq!(hit, Some("s20"));
 
     // At width < 80 `render_graph_live_view` uses the 1-chip compact strip;
     // verify the wrapped text directly from `layout.lines`.
@@ -309,8 +304,8 @@ fn spec_strip_falls_back_to_scroll_when_height_is_tight() {
     state.total_count = 21;
 
     let theme = Theme::classic();
-    // Height 10 -> max_chip_lines = 2, so only 2 lines fit -> truncated.
-    let layout = spec_strip_layout(&state, None, 0, 40, 10, &theme, false);
+    // Width 20 (10/line) and height 10 (max_chip_lines = 2) -> truncated.
+    let layout = spec_strip_layout(&state, None, 0, 20, 10, &theme, false);
     assert!(
         layout.capacity < 21,
         "capacity {} should be < 21 when height is tight",
@@ -548,7 +543,7 @@ fn completed_graph_renders_statically_with_completed_icon() {
         );
     });
 
-    assert!(text.contains("completed"), "{text}");
+    assert!(text.contains("✓ canopy-ux-notifications"), "{text}");
     assert!(text.contains("3/3 done"), "{text}");
 }
 
@@ -685,8 +680,8 @@ fn router_diagram_renders_all_targets_and_shows_the_chosen_route() {
     for target in ["Billing specialist", "Sales specialist", "Human escalation"] {
         assert!(text.contains(target), "missing {target:?} in:\n{text}");
     }
-    // The route the run took remains visible in the detail footer.
-    assert!(text.contains("route → technical"), "{text}");
+    // The route the run took remains visible in the detail card.
+    assert!(text.contains("route     technical"), "{text}");
 }
 
 #[test]

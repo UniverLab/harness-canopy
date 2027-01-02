@@ -192,10 +192,13 @@ fn strip_and_legend_stay_pinned_when_body_scrolls() {
 
     let (rows0, res0) = draw_at(0);
     let (rows_scrolled, res_scrolled) = draw_at(500);
-    assert_eq!(&rows0[..6], &rows_scrolled[..6]);
-    assert!(rows_scrolled[4].contains("pinned-spec"));
-    assert!(rows_scrolled[5].contains("Graph"));
-    assert!(rows_scrolled[5].contains("▌ agent"));
+    assert_eq!(&rows0[..3], &rows_scrolled[..3]);
+    assert!(rows_scrolled[2].contains("pinned-spec"));
+    assert!(
+        !rows_scrolled[2].contains("▌agent"),
+        "legend must be omitted under 100 columns:\n{}",
+        rows_scrolled[2]
+    );
     assert!(res_scrolled.clamped_scroll > 0);
     assert_eq!(res0.total_lines, res_scrolled.total_lines);
 }

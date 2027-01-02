@@ -264,21 +264,26 @@ fn open_graph_draw_shows_name_state_progress_and_a_two_row_strip() {
         app.graph_spec_strip_selected = Some("s3".to_string());
         let terminal = render(width, 24, &mut app);
         let text = buffer_text(&terminal);
+        let buf = terminal.backend().buffer();
+        let row_str = |y: u16| -> String { (0..width).map(|x| buf[(x, y)].symbol()).collect() };
+        let header_row = (0..buf.area.height)
+            .find(|&y| row_str(y).contains("nightly"))
+            .expect("header row with graph name");
         assert!(
-            text.contains("nightly"),
-            "{width}: graph name missing:\n{text}"
+            row_str(header_row).contains('▶'),
+            "{width}: graph state mark missing from header:\n{text}"
         );
         assert!(
-            text.contains("running"),
-            "{width}: graph state missing:\n{text}"
+            !row_str(header_row).contains("running"),
+            "{width}: [running] label must leave the header:\n{text}"
         );
         assert!(
             text.contains("0/5 done"),
             "{width}: progress missing:\n{text}"
         );
         assert!(
-            text.contains("Graph"),
-            "{width}: diagram heading missing:\n{text}"
+            text.contains("spec number 3"),
+            "{width}: selected spec title row missing:\n{text}"
         );
         if width < 80 {
             assert!(
@@ -301,14 +306,9 @@ fn open_graph_draw_shows_name_state_progress_and_a_two_row_strip() {
                     .any(|(id, _, _, _)| id == "s1"),
                 "{width}: current spec stays visible even when s3 is selected"
             );
-            let buf = terminal.backend().buffer();
-            let row_str = |y: u16| -> String { (0..width).map(|x| buf[(x, y)].symbol()).collect() };
-            let header_row = (0..buf.area.height)
-                .find(|&y| row_str(y).contains("nightly"))
-                .expect("narrow header row with graph name");
-            let heading_row = (0..buf.area.height)
-                .find(|&y| row_str(y).contains("Graph"))
-                .expect("diagram heading row");
+            let detail_row = (0..buf.area.height)
+                .find(|&y| row_str(y).contains("spec number 3"))
+                .expect("selected spec title row");
             let chip_row = app.graph_spec_strip_click_map[0].1;
             assert_eq!(
                 chip_row,
@@ -316,8 +316,8 @@ fn open_graph_draw_shows_name_state_progress_and_a_two_row_strip() {
                 "{width}: spec strip must start right below the header"
             );
             assert!(
-                heading_row > chip_row && heading_row - chip_row <= 2,
-                "{width}: narrow spec strip must occupy at most 2 rows (header={header_row}, chip={chip_row}, heading={heading_row}):\n{text}"
+                detail_row > chip_row && detail_row - chip_row <= 2,
+                "{width}: narrow spec strip must occupy at most 2 rows (header={header_row}, chip={chip_row}, detail={detail_row}):\n{text}"
             );
         } else {
             assert!(

@@ -23,6 +23,7 @@ mod draw;
 mod draw_arc;
 mod draw_cards;
 mod draw_fork;
+mod draw_style;
 mod log;
 mod path;
 mod path_collapse;
@@ -271,3 +272,6 @@ mod state_layout_color_tests;
 
 #[cfg(test)]
 mod requirements_tests;
+
+#[cfg(test)]
+mod snapshot_color_tests;

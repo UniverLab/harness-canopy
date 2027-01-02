@@ -202,16 +202,18 @@ fn hue_degrees((r, g, b): (u8, u8, u8)) -> f64 {
 }
 
 #[test]
-fn r1_width_cutoffs_agree_across_79_80_99_100_119_120() {
+fn r1_width_cutoffs_agree_across_63_64_99_100_119_120() {
     let state = base_state(GraphStatus::Running);
     let theme = Theme::classic();
     let empty = HashSet::new();
     for (w, expect_card, expect_rail) in [
-        (79u16, false, true),
-        (80, false, false),
+        (63u16, false, true),
+        (64, false, false),
         (99, false, false),
-        (100, false, false),
-        (119, false, false),
+        (100, true, false),
+        (105, true, false),
+        (117, true, false),
+        (119, true, false),
         (120, true, false),
     ] {
         let (card_w, path_w, use_rail) = body_layout(w, true);
@@ -223,13 +225,13 @@ fn r1_width_cutoffs_agree_across_79_80_99_100_119_120() {
         );
         assert_eq!(use_rail, expect_rail, "use_rail mismatch at w={w}");
         if !expect_rail {
-            assert!(path_w >= 80, "path_w < 80 at w={w}: {path_w}");
+            assert!(path_w >= 64, "path_w < 64 at w={w}: {path_w}");
         }
         let (text, _, _) = render_with(&state, (w, 30), &theme, true, Some("n2"), &empty, None);
         let has_rail = text
             .lines()
-            .any(|l| l.starts_with("│ ") || l.starts_with("● "));
-        assert_eq!(text.contains("kind:"), expect_card, "w={w}:\n{text}");
+            .any(|l| l.starts_with("│ ") || l.starts_with("┃ ") || l.starts_with("● "));
+        assert_eq!(text.contains("╭─ "), expect_card, "w={w}:\n{text}");
         assert_eq!(has_rail, expect_rail, "w={w}:\n{text}");
     }
 }
@@ -293,13 +295,12 @@ fn r2_grounds_and_warn_hue() {
     let empty = HashSet::new();
     let (_, active_buf, _) =
         render_with(&active, (120, 30), &theme, true, Some("n2"), &empty, None);
-    let active_has_ok_bg = active_buf
-        .content
-        .iter()
-        .any(|c| c.bg == theme.ok_bg && c.fg == theme.status_interrupted && c.symbol() == "●");
+    let active_has_bg = active_buf.content.iter().any(|c| {
+        c.bg == theme.graph_bg_active && c.fg == theme.status_interrupted && c.symbol() == "●"
+    });
     assert!(
-        active_has_ok_bg,
-        "active card mark must be amber on ok_bg ground"
+        active_has_bg,
+        "active card mark must be amber on graph_bg_active ground"
     );
     assert!(
         active_buf.content.iter().all(|c| c.bg != theme.error_bg),
@@ -323,7 +324,7 @@ fn r2_ansi16_and_nocolor_marks() {
     assert_eq!(ansi.warn_bg, Color::Reset);
     for (st, mark, want_fg) in [
         (&active, '●', ansi.status_interrupted),
-        (&failed, '✗', ansi.status_fail),
+        (&failed, '✗', ansi.graph_red),
         (&waiting, '?', ansi.warning),
     ] {
         let (t, buf, _) = render_with(st, (120, 30), &ansi, true, Some("n2"), &empty, None);
@@ -356,7 +357,9 @@ fn r3_red_only_for_taken_fail_or_error_edges() {
     let untaken = base_state(GraphStatus::Running);
     let (_, buf, _) = render_with(&untaken, (100, 30), &theme, true, Some("n3"), &empty, None);
     assert!(
-        !buf.content.iter().any(|c| c.fg == theme.status_fail),
+        !buf.content
+            .iter()
+            .any(|c| c.fg == theme.graph_red || c.fg == theme.status_fail),
         "untaken Fail exit must not be painted red"
     );
 
@@ -389,7 +392,7 @@ fn r3_red_only_for_taken_fail_or_error_edges() {
         None,
     );
     assert!(
-        buf_fail.content.iter().any(|c| c.fg == theme.status_fail),
+        buf_fail.content.iter().any(|c| c.fg == theme.graph_red),
         "taken Fail edge must be red"
     );
 
@@ -429,15 +432,18 @@ fn r3_red_only_for_taken_fail_or_error_edges() {
         buf_ret
             .content
             .iter()
-            .any(|c| c.symbol() == "┆" && c.fg == theme.dim_text),
-        "taken non-fail return arc must be dim"
+            .any(|c| c.symbol() == "┆" && c.fg == theme.graph_edge_agent),
+        "taken non-fail return arc must be turquoise"
     );
 
     let (rail_text, rail_buf, _) =
         render_with(&untaken, (60, 30), &theme, true, Some("n3"), &empty, None);
     assert!(
-        rail_buf.content.iter().all(|c| c.fg != theme.status_fail),
-        "untaken Fail return in the rail must be dim:\n{rail_text}"
+        rail_buf
+            .content
+            .iter()
+            .all(|c| c.fg != theme.graph_red && c.fg != theme.status_fail),
+        "untaken Fail return in the rail must not be red:\n{rail_text}"
     );
 }
 
@@ -474,7 +480,7 @@ fn r4_recovery_node_with_fail_entry_and_comma_list() {
     let line_dim = recovery_line(&path, &state, 80, &theme).unwrap();
     let text: String = line_dim.spans.iter().map(|s| s.content.as_ref()).collect();
     assert_eq!(text, "on error → RecoverA, RecoverB");
-    assert_eq!(line_dim.spans[0].style.fg, Some(theme.dim_text));
+    assert_eq!(line_dim.spans[0].style.fg, Some(theme.graph_faint));
 
     let now = Utc::now();
     state.node_runs = vec![
@@ -490,7 +496,7 @@ fn r4_recovery_node_with_fail_entry_and_comma_list() {
     ];
     let path_taken = build_graph_path(&state);
     let line_red = recovery_line(&path_taken, &state, 80, &theme).unwrap();
-    assert_eq!(line_red.spans[0].style.fg, Some(theme.status_fail));
+    assert_eq!(line_red.spans[0].style.fg, Some(theme.graph_red));
 
     // Compact rail inline detail must not repeat Error exits to recovery nodes,
     // while keeping non-Error exits to the same recovery node. Put n1's
@@ -623,11 +629,10 @@ fn r5_failed_graph_picks_latest_failed_spec_and_ties_go_later() {
     );
     assert_eq!(chip_text.matches('✗').count(), 2, "{chip_text}");
     assert!(
-        strip.lines[0]
-            .spans
-            .iter()
-            .any(|s| s.content.contains("[✗]") && s.style.add_modifier.contains(Modifier::BOLD)),
-        "shown failed spec must be bold: {:?}",
+        strip.lines[0].spans.iter().any(|s| s.content.contains('✗')
+            && s.style.add_modifier.contains(Modifier::BOLD)
+            && s.style.fg == Some(Theme::classic().status_interrupted)),
+        "shown failed spec must be bold amber without brackets: {:?}",
         strip.lines[0]
     );
 }
@@ -697,7 +702,7 @@ fn r6_r7_compact_rail_at_26_rows_is_a_bordered_two_row_card() {
         let lines26: Vec<&str> = t26.lines().collect();
         let top_idx = lines26
             .iter()
-            .position(|l| l.contains('┌'))
+            .position(|l| l.contains('╭'))
             .unwrap_or_else(|| panic!("expected bordered card at {width}x26:\n{t26}"));
         assert!(
             lines26[top_idx].contains('●'),
@@ -747,7 +752,7 @@ fn r6_r7_compact_rail_below_24_rows_is_a_borderless_single_row() {
         let (t20, buf20, _) =
             render_with(&state, (width, 20), &theme, true, Some("n2"), &empty, None);
         assert!(
-            !t20.contains("┌"),
+            !t20.contains("╭"),
             "no bordered card below 24 rows at {width}x20:\n{t20}"
         );
         let single = t20
@@ -920,7 +925,7 @@ fn r9_ensemble_names_and_quorum_log_dedupe() {
     assert!(
         txt_diff
             .iter()
-            .any(|l| l.contains("Reviewer  decision  fail")),
+            .any(|l| l.contains("Reviewer") && l.contains("fail") && l.contains("decision")),
         "expected quorum decision row: {txt_diff:?}"
     );
     assert!(txt_diff
@@ -961,7 +966,7 @@ fn r9_exits_and_card_name_ensemble_once_per_condition() {
         None,
     );
     assert_eq!(
-        card_text.matches("if fail → Reviewer").count(),
+        card_text.matches("if fail   Reviewer").count(),
         1,
         "detail card exits must name ensemble once per condition: {card_text}"
     );
@@ -1025,7 +1030,8 @@ fn r9_quorum_dedupes_against_member_that_finished_last() {
         .map(|l| l.spans.iter().map(|s| s.content.as_ref()).collect())
         .collect();
     assert!(
-        diff.iter().any(|l| l.contains("Reviewer  decision  fail")),
+        diff.iter()
+            .any(|l| l.contains("Reviewer") && l.contains("fail") && l.contains("decision")),
         "quorum event must show when it differs from the last finisher: {diff:?}"
     );
 }

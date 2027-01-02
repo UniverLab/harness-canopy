@@ -16,11 +16,14 @@ use unicode_width::UnicodeWidthStr;
 use super::detail::inline_detail_lines;
 use super::draw::{entry_name, format_duration, truncate_str_width, BoxRect, GraphDrawResult};
 use super::draw_arc::fit_two_halves;
+use super::draw_style::{
+    exit_cond_color, exit_target_color, kind_edge_color, node_bar_bg, status_mark, suffix_color,
+};
 use super::path::{
     build_graph_path, build_runtime_map, collapse_nodes, condition_label, ensemble_index,
     is_collapsed_highlighted, not_taken_group_key, Collapsed, GraphPath, KeyRuntime, PathStep,
 };
-use crate::domain::graphs::{GraphEdgeCondition, GraphNodeKind, GraphRunStatus, GraphStatus};
+use crate::domain::graphs::{GraphNodeKind, GraphRunStatus, GraphStatus};
 use crate::tui::app::graph_live_state::{GraphLiveState, NodeRunInfo};
 use crate::tui::ui::theme::Theme;
 
@@ -161,7 +164,7 @@ fn push_rail_node(ctx: &RailCtx<'_>, key: &str, indent: usize, out: &mut GraphDr
         out.lines.extend(card_lines);
         out.node_line_indices.push(start_y + 1);
     } else {
-        let (rail_glyph, rail_fg) = rail_glyph_and_color(ctx, key, &mut out.anim_drawn);
+        let (rail_glyph, rail_fg) = rail_glyph_and_color(ctx, key, rt, &mut out.anim_drawn);
         let line = build_rail_row_line(
             ctx,
             key,
@@ -203,17 +206,18 @@ fn rail_active_card_rails(
 ) -> ((&'static str, Color), (&'static str, Color)) {
     let theme = ctx.opts.theme;
     let amber = theme.status_interrupted;
+    let pending = theme.graph_pending_edge;
     match (ctx.dot_row_key.as_deref() == Some(key), ctx.opts.anim_tick) {
-        (false, _) => (("│", theme.dim_text), ("│", theme.dim_text)),
+        (false, _) => (("│", pending), ("│", pending)),
         (true, Some(t)) => {
             *anim_drawn = true;
             if (t / 3).is_multiple_of(2) {
-                (("●", amber), ("│", theme.dim_text))
+                (("●", amber), ("│", pending))
             } else {
-                (("│", theme.dim_text), ("●", amber))
+                (("│", pending), ("●", amber))
             }
         }
-        (true, None) => (("│", theme.dim_text), ("●", amber)),
+        (true, None) => (("●", amber), ("▶", amber)),
     }
 }
 
@@ -255,19 +259,24 @@ fn build_rail_active_card(
 ) -> Vec<Line<'static>> {
     let theme = ctx.opts.theme;
     let amber = theme.status_interrupted;
-    let bg = theme.ok_bg;
+    let status = rt.and_then(|r| r.status);
+    let is_waiting = status == Some(GraphRunStatus::Waiting);
+    let (border_fg, bg) = if is_waiting {
+        (amber, theme.warn_bg)
+    } else {
+        (theme.graph_edge_agent, theme.graph_bg_active)
+    };
     let inner = width.saturating_sub(2 + indent).saturating_sub(2);
     let content_w = inner.saturating_sub(2);
     let indent_s = " ".repeat(indent);
     let (top_rail, mid_rail) = rail_active_card_rails(ctx, key, anim_drawn);
 
-    let mut border = Style::default().fg(amber).bg(bg);
+    let mut border = Style::default().fg(border_fg).bg(bg);
     if selected {
         border = border.add_modifier(Modifier::BOLD | Modifier::REVERSED);
     }
-    let status = rt.and_then(|r| r.status);
     let is_approval = matches!(entry, Collapsed::Node(n) if n.kind == GraphNodeKind::Approval);
-    let (mark_glyph, _) = rail_status_mark(status, is_approval, ctx.state.graph_status, theme);
+    let (mark_glyph, _) = status_mark(status, is_approval, ctx.state.graph_status, theme);
     let shown_mark = if selected { "▸" } else { mark_glyph };
     let right1 = rail_active_right_label(rt, ctx.opts.now);
     let (l1, r1, pad1) = fit_two_halves(
@@ -284,7 +293,7 @@ fn build_rail_active_card(
         .and_then(|r| r.executed_model.as_deref())
         .filter(|m| !m.trim().is_empty())
         .unwrap_or("");
-    let (ret_hint, ret_color) = rail_return_hint(ctx, key);
+    let (ret_hint, ret_cond_fg, ret_tail_fg) = rail_return_hint(ctx, key, status.is_some());
     let model_lbl = if model.is_empty() {
         String::new()
     } else {
@@ -299,14 +308,13 @@ fn build_rail_active_card(
         .add_modifier(Modifier::BOLD);
     let state_style = Style::default().fg(amber).bg(bg);
     let meta_style = Style::default().fg(theme.dim_text).bg(bg);
-    let ret_style = Style::default().fg(ret_color).bg(bg);
-    let plain_rail = Style::default().fg(theme.dim_text);
+    let plain_rail = Style::default().fg(theme.graph_pending_edge);
 
     vec![
         Line::from(vec![
             Span::styled(format!("{} ", top_rail.0), Style::default().fg(top_rail.1)),
             Span::raw(indent_s.clone()),
-            Span::styled(format!("┌{}┐", "─".repeat(inner)), border),
+            Span::styled(format!("╭{}╮", "─".repeat(inner)), border),
         ]),
         Line::from(vec![
             Span::styled(format!("{} ", mid_rail.0), Style::default().fg(mid_rail.1)),
@@ -327,39 +335,63 @@ fn build_rail_active_card(
             Span::styled(" ", bg_space),
             Span::styled(l2, meta_style),
             Span::styled(" ".repeat(pad2), bg_space),
-            Span::styled(r2, ret_style),
+            Span::styled(
+                split_ret_cond(&r2).0,
+                Style::default().fg(ret_cond_fg).bg(bg),
+            ),
+            Span::styled(
+                split_ret_cond(&r2).1,
+                Style::default().fg(ret_tail_fg).bg(bg),
+            ),
             Span::styled(" ", bg_space),
             Span::styled("│", border),
         ]),
         Line::from(vec![
             Span::styled("│ ", plain_rail),
             Span::raw(indent_s),
-            Span::styled(format!("└{}┘", "─".repeat(inner)), border),
+            Span::styled(format!("╰{}╯", "─".repeat(inner)), border),
         ]),
     ]
+}
+
+fn split_ret_cond(text: &str) -> (String, String) {
+    if let Some((head, tail)) = text.split_once(" ↩ ") {
+        (head.to_string(), format!(" ↩ {tail}"))
+    } else if let Some((head, tail)) = text.split_once(" → ") {
+        (head.to_string(), format!(" → {tail}"))
+    } else {
+        (text.to_string(), String::new())
+    }
 }
 
 fn rail_glyph_and_color(
     ctx: &RailCtx<'_>,
     key: &str,
+    rt: Option<&KeyRuntime>,
     anim_drawn: &mut bool,
 ) -> (&'static str, Color) {
-    if ctx.dot_row_key.as_deref() != Some(key) {
-        return ("│", ctx.opts.theme.dim_text);
+    let theme = ctx.opts.theme;
+    if ctx.dot_row_key.as_deref() == Some(key) {
+        let Some(t) = ctx.opts.anim_tick else {
+            return ("●", theme.status_interrupted);
+        };
+        *anim_drawn = true;
+        let glyph = if (t / 3).is_multiple_of(2) {
+            "●"
+        } else {
+            "│"
+        };
+        return (glyph, theme.status_interrupted);
     }
-    let Some(t) = ctx.opts.anim_tick else {
-        return ("●", ctx.opts.theme.status_interrupted);
-    };
-    *anim_drawn = true;
-    let glyph = if (t / 3).is_multiple_of(2) {
-        "●"
+    if rt.is_some_and(|r| r.status.is_some()) {
+        ("┃", theme.graph_edge_agent)
     } else {
-        "│"
-    };
-    (glyph, ctx.opts.theme.status_interrupted)
+        ("│", theme.graph_pending_edge)
+    }
 }
 
-fn rail_return_hint(ctx: &RailCtx<'_>, key: &str) -> (String, Color) {
+fn rail_return_hint(ctx: &RailCtx<'_>, key: &str, ran: bool) -> (String, Color, Color) {
+    let theme = ctx.opts.theme;
     ctx.path
         .returns
         .iter()
@@ -375,18 +407,11 @@ fn rail_return_hint(ctx: &RailCtx<'_>, key: &str) -> (String, Color) {
                 ctx.path
                     .taken_edges
                     .contains(&(r.from.clone(), r.to.clone(), r.condition.clone()));
-            let color = if taken
-                && matches!(
-                    r.condition,
-                    GraphEdgeCondition::Fail | GraphEdgeCondition::Error
-                ) {
-                ctx.opts.theme.status_fail
-            } else {
-                ctx.opts.theme.dim_text
-            };
-            (format!("{cond} ↩ {target}"), color)
+            let cond_fg = exit_cond_color(&r.condition, taken, ran, theme);
+            let tail_fg = exit_target_color(taken, ran, theme);
+            (format!("{cond} ↩ {target}"), cond_fg, tail_fg)
         })
-        .unwrap_or_else(|| (String::new(), ctx.opts.theme.dim_text))
+        .unwrap_or_else(|| (String::new(), theme.graph_faint, theme.graph_faint))
 }
 
 fn rail_row_suffix(rt: Option<&KeyRuntime>, now: DateTime<Utc>) -> (String, String, usize) {
@@ -417,15 +442,16 @@ fn rail_row_suffix(rt: Option<&KeyRuntime>, now: DateTime<Utc>) -> (String, Stri
     (rounds_text, dur, combined_len)
 }
 
-fn rail_row_bg(status: Option<GraphRunStatus>, is_approval: bool, theme: &Theme) -> Option<Color> {
+fn rail_row_bg(
+    entry: &Collapsed<'_>,
+    status: Option<GraphRunStatus>,
+    is_approval: bool,
+    theme: &Theme,
+) -> Color {
     match status {
-        Some(GraphRunStatus::Pass) => Some(theme.ok_bg),
-        Some(GraphRunStatus::Fail | GraphRunStatus::Error | GraphRunStatus::Interrupted) => {
-            Some(theme.error_bg)
-        }
-        Some(GraphRunStatus::Waiting) if is_approval => Some(theme.warn_bg),
-        Some(GraphRunStatus::Running | GraphRunStatus::Waiting) => Some(theme.ok_bg),
-        None => None,
+        Some(GraphRunStatus::Waiting) if is_approval => theme.warn_bg,
+        Some(GraphRunStatus::Running | GraphRunStatus::Waiting) => theme.graph_bg_active,
+        _ => node_bar_bg(entry, status, theme),
     }
 }
 
@@ -438,20 +464,25 @@ fn build_rail_row_line(
     selected: bool,
     (rail_glyph, rail_fg): (&'static str, Color),
 ) -> Line<'static> {
+    let theme = ctx.opts.theme;
     let status = rt.and_then(|r| r.status);
+    let ran = status.is_some();
     let is_approval =
         matches!(entry, Collapsed::Node(n) if n.kind == GraphNodeKind::Approval)
             || ctx.state.pending_approval.as_ref().is_some_and(|p| {
                 is_collapsed_highlighted(ctx.nodes, Some(p.node_id.as_str()), key)
             });
-    let (mark_glyph, mark_fg) =
-        rail_status_mark(status, is_approval, ctx.state.graph_status, ctx.opts.theme);
-    let bar_fg = rail_kind_color(entry, ctx.opts.theme);
+    let (mark_glyph, mark_fg) = status_mark(status, is_approval, ctx.state.graph_status, theme);
+    let bar_fg = if ran {
+        kind_edge_color(entry, theme)
+    } else {
+        theme.graph_pending_edge
+    };
     let shown_mark = if selected { "▸" } else { mark_glyph };
     let shown_mark_fg = if selected { bar_fg } else { mark_fg };
 
     let (rounds_text, dur, suffix_w) = rail_row_suffix(rt, ctx.opts.now);
-    let (ret_hint, ret_color) = rail_return_hint(ctx, key);
+    let (ret_hint, ret_cond_fg, ret_tail_fg) = rail_return_hint(ctx, key, ran);
     let prefix_w = 2 + indent + 4;
     let avail_after_prefix = width.saturating_sub(prefix_w + suffix_w);
     let ret_display = if !ret_hint.is_empty() && avail_after_prefix >= 12 {
@@ -465,27 +496,30 @@ fn build_rail_row_line(
     let gap =
         width.saturating_sub(prefix_w + UnicodeWidthStr::width(name.as_str()) + ret_w + suffix_w);
 
-    let base_fg = if status.is_none() {
-        ctx.opts.theme.status_disabled
+    let base_fg = if ran {
+        theme.text_primary
     } else {
-        ctx.opts.theme.text_primary
+        theme.graph_faint
     };
-    let bg = rail_row_bg(status, is_approval, ctx.opts.theme);
+    let bg = rail_row_bg(entry, status, is_approval, theme);
     let opt_rev = |fg: Color| {
-        let mut s = Style::default().fg(fg);
-        if let Some(bg_col) = bg {
-            s = s.bg(bg_col);
-        }
+        let mut s = Style::default().fg(fg).bg(bg);
         if selected {
             s = s.add_modifier(Modifier::REVERSED);
         }
         s
     };
     let base_style = opt_rev(base_fg);
-    let dur_fg = if matches!(status, Some(GraphRunStatus::Running)) {
-        ctx.opts.theme.status_interrupted
+    let name_style = if ran {
+        base_style.add_modifier(Modifier::BOLD)
     } else {
-        ctx.opts.theme.dim_text
+        base_style
+    };
+    let sfx_fg = suffix_color(rt.map_or(0, |r| r.rounds), theme);
+    let dur_fg = if matches!(status, Some(GraphRunStatus::Running)) {
+        theme.status_interrupted
+    } else {
+        sfx_fg
     };
 
     let mut spans = vec![Span::styled(
@@ -499,9 +533,13 @@ fn build_rail_row_line(
     spans.push(Span::styled(" ", base_style));
     spans.push(Span::styled(shown_mark, opt_rev(shown_mark_fg)));
     spans.push(Span::styled(" ", base_style));
-    spans.push(Span::styled(name, base_style));
+    spans.push(Span::styled(name, name_style));
     if !ret_display.is_empty() {
-        spans.push(Span::styled(ret_display, opt_rev(ret_color)));
+        let (rc, rt_tail) = split_ret_cond(&ret_display);
+        spans.push(Span::styled(rc, opt_rev(ret_cond_fg)));
+        if !rt_tail.is_empty() {
+            spans.push(Span::styled(rt_tail, opt_rev(ret_tail_fg)));
+        }
     }
     if gap > 0 {
         spans.push(Span::styled(" ".repeat(gap), base_style));
@@ -509,7 +547,7 @@ fn build_rail_row_line(
     if suffix_w > 0 {
         spans.push(Span::styled(" ", base_style));
         if !rounds_text.is_empty() {
-            spans.push(Span::styled(rounds_text, opt_rev(ctx.opts.theme.dim_text)));
+            spans.push(Span::styled(rounds_text, opt_rev(sfx_fg)));
             if !dur.is_empty() {
                 spans.push(Span::styled(" ", base_style));
             }
@@ -549,9 +587,9 @@ fn push_rail_state_cues(
             .unwrap_or("failed");
         let msg = truncate_str_width(&format!("✗ r{round} {err} · t output"), max_w);
         out.lines.push(Line::from(vec![
-            Span::styled("│ ", Style::default().fg(ctx.opts.theme.dim_text)),
+            Span::styled("│ ", Style::default().fg(ctx.opts.theme.graph_pending_edge)),
             Span::raw(" ".repeat(indent + 2)),
-            Span::styled(msg, Style::default().fg(ctx.opts.theme.status_fail)),
+            Span::styled(msg, Style::default().fg(ctx.opts.theme.graph_red)),
         ]));
     } else if ctx.state.graph_status == GraphStatus::AwaitingApproval
         && (is_approval
@@ -571,7 +609,7 @@ fn push_rail_state_cues(
             .unwrap_or_default();
         let msg = truncate_str_width(&format!("? waiting {wait} · a approve · R reject"), max_w);
         out.lines.push(Line::from(vec![
-            Span::styled("│ ", Style::default().fg(ctx.opts.theme.dim_text)),
+            Span::styled("│ ", Style::default().fg(ctx.opts.theme.graph_pending_edge)),
             Span::raw(" ".repeat(indent + 2)),
             Span::styled(msg, Style::default().fg(ctx.opts.theme.warning)),
         ]));
@@ -596,7 +634,7 @@ fn push_rail_inline_details(
         ctx.opts.theme,
     ) {
         let mut row_spans = vec![
-            Span::styled("│ ", Style::default().fg(ctx.opts.theme.dim_text)),
+            Span::styled("│ ", Style::default().fg(ctx.opts.theme.graph_pending_edge)),
             Span::raw(" ".repeat(indent + 2)),
         ];
         row_spans.extend(detail_line.spans);
@@ -605,10 +643,11 @@ fn push_rail_inline_details(
 }
 
 fn push_rail_off_path(ctx: &RailCtx<'_>, out: &mut GraphDrawResult) {
-    let dim = Style::default().fg(ctx.opts.theme.dim_text);
+    let faint = Style::default().fg(ctx.opts.theme.graph_faint);
     let width = ctx.opts.area_width.saturating_sub(1) as usize;
     if !ctx.path.not_taken.is_empty() {
-        out.lines.push(Line::from(Span::styled("Not taken", dim)));
+        out.lines.push(Line::from(""));
+        out.lines.push(Line::from(Span::styled("Not taken", faint)));
         for group in &ctx.path.not_taken {
             let group_key = not_taken_group_key(group);
             let expanded = ctx.opts.expanded_not_taken.contains(&group_key);
@@ -621,9 +660,9 @@ fn push_rail_off_path(ctx: &RailCtx<'_>, out: &mut GraphDrawResult) {
                 .unwrap_or(group.exit_target.as_str());
             let arrow = if expanded { "▾" } else { "▸" };
             let style = if selected {
-                dim.add_modifier(Modifier::REVERSED)
+                faint.add_modifier(Modifier::REVERSED)
             } else {
-                dim
+                faint
             };
             let y = out.lines.len();
             out.lines.push(Line::from(Span::styled(
@@ -643,7 +682,7 @@ fn push_rail_off_path(ctx: &RailCtx<'_>, out: &mut GraphDrawResult) {
                         .unwrap_or(key.as_str());
                     out.lines.push(Line::from(Span::styled(
                         truncate_str_width(&format!("    · {name}"), width),
-                        Style::default().fg(ctx.opts.theme.status_disabled),
+                        faint,
                     )));
                 }
             }
@@ -652,7 +691,7 @@ fn push_rail_off_path(ctx: &RailCtx<'_>, out: &mut GraphDrawResult) {
     if !ctx.path.unreachable.is_empty() {
         out.lines.push(Line::from(Span::styled(
             format!("Unreachable ({})", ctx.path.unreachable.len()),
-            dim,
+            faint,
         )));
         for key in &ctx.path.unreachable {
             let name = ctx
@@ -662,43 +701,8 @@ fn push_rail_off_path(ctx: &RailCtx<'_>, out: &mut GraphDrawResult) {
                 .unwrap_or(key.as_str());
             out.lines.push(Line::from(Span::styled(
                 truncate_str_width(&format!("  · {name}"), width),
-                Style::default().fg(ctx.opts.theme.status_disabled),
+                faint,
             )));
         }
-    }
-}
-
-fn rail_status_mark(
-    status: Option<GraphRunStatus>,
-    is_approval: bool,
-    graph_status: GraphStatus,
-    theme: &Theme,
-) -> (&'static str, Color) {
-    match status {
-        Some(GraphRunStatus::Running)
-            if matches!(graph_status, GraphStatus::Paused | GraphStatus::Pausing) =>
-        {
-            ("‖", theme.warning)
-        }
-        Some(GraphRunStatus::Running) => ("●", theme.status_interrupted),
-        Some(GraphRunStatus::Waiting) if is_approval => ("?", theme.warning),
-        Some(GraphRunStatus::Waiting) => ("◷", theme.status_interrupted),
-        Some(GraphRunStatus::Pass) => ("✓", theme.status_ok),
-        Some(GraphRunStatus::Fail) => ("✗", theme.status_fail),
-        Some(GraphRunStatus::Error) => ("!", theme.status_fail),
-        Some(GraphRunStatus::Interrupted) => ("‖", theme.status_fail),
-        None => ("○", theme.status_disabled),
-    }
-}
-
-fn rail_kind_color(entry: &Collapsed<'_>, theme: &Theme) -> Color {
-    match entry {
-        Collapsed::Ensemble(_) => theme.success,
-        Collapsed::Node(node) => match node.kind {
-            GraphNodeKind::Agent | GraphNodeKind::Join => theme.success,
-            GraphNodeKind::Check | GraphNodeKind::Gate => theme.status_ok,
-            GraphNodeKind::Router | GraphNodeKind::Deliver => theme.kind_router,
-            GraphNodeKind::Approval => theme.warning,
-        },
     }
 }

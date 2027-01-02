@@ -18,6 +18,9 @@ pub(super) use super::draw_arc::{overlay_return_arc, truncate_str_width};
 pub(super) use super::draw_cards::build_active_card;
 use super::draw_cards::{build_approval_card, build_failed_card};
 use super::draw_fork::{draw_fork, draw_off_path};
+use super::draw_style::{
+    exit_cond_color, exit_target_color, kind_edge_color, node_bar_bg, status_mark, suffix_color,
+};
 use super::path::{
     build_graph_path, build_runtime_map, collapse_nodes, condition_label, ensemble_index,
     is_collapsed_highlighted, Collapsed, ExitEdge, GraphPath, KeyRuntime, PathStep, ReturnEdge,
@@ -65,22 +68,6 @@ pub(super) struct DrawOptions<'a> {
     pub(super) selected_not_taken: Option<&'a str>,
 }
 
-/// Node-kind legend shown in the pinned header when it fits.
-pub(super) fn legend_line(theme: &Theme) -> Line<'static> {
-    Line::from(vec![
-        Span::styled("▌", Style::default().fg(theme.success)),
-        Span::styled(" agent ", Style::default().fg(theme.dim_text)),
-        Span::styled("▌", Style::default().fg(theme.status_ok)),
-        Span::styled(" check ", Style::default().fg(theme.dim_text)),
-        Span::styled("▌", Style::default().fg(theme.kind_router)),
-        Span::styled(" router ", Style::default().fg(theme.dim_text)),
-        Span::styled("▌", Style::default().fg(theme.warning)),
-        Span::styled(" approval ", Style::default().fg(theme.dim_text)),
-        Span::styled("▌", Style::default().fg(theme.success)),
-        Span::styled(" ensemble", Style::default().fg(theme.dim_text)),
-    ])
-}
-
 /// Compact duration label (`42s`, `3m`, `12m05s`, `1h43m`).
 pub(super) fn format_duration(secs: i64) -> String {
     let s = secs.max(0);
@@ -98,73 +85,10 @@ pub(super) fn format_duration(secs: i64) -> String {
     }
 }
 
-fn kind_bar_color(entry: &Collapsed<'_>, theme: &Theme) -> Color {
-    match entry {
-        Collapsed::Ensemble(_) => theme.success,
-        Collapsed::Node(node) => match node.kind {
-            GraphNodeKind::Agent | GraphNodeKind::Join => theme.success,
-            GraphNodeKind::Check | GraphNodeKind::Gate => theme.status_ok,
-            GraphNodeKind::Router | GraphNodeKind::Deliver => theme.kind_router,
-            GraphNodeKind::Approval => theme.warning,
-        },
-    }
-}
-
 pub(super) fn entry_name(entry: &Collapsed<'_>) -> String {
     match entry {
         Collapsed::Node(node) => node.name.clone(),
         Collapsed::Ensemble(ens) => ens.name.clone(),
-    }
-}
-
-pub(super) fn status_mark(
-    status: Option<GraphRunStatus>,
-    is_approval: bool,
-    graph_status: GraphStatus,
-    theme: &Theme,
-) -> (&'static str, Color) {
-    match status {
-        Some(GraphRunStatus::Running)
-            if matches!(graph_status, GraphStatus::Paused | GraphStatus::Pausing) =>
-        {
-            ("‖", theme.warning)
-        }
-        Some(GraphRunStatus::Running) => ("●", theme.status_interrupted),
-        Some(GraphRunStatus::Waiting) if is_approval => ("?", theme.status_interrupted),
-        Some(GraphRunStatus::Waiting) => ("◷", theme.status_interrupted),
-        Some(GraphRunStatus::Pass) => ("✓", theme.status_ok),
-        Some(GraphRunStatus::Fail) => ("✗", theme.status_fail),
-        Some(GraphRunStatus::Error) => ("!", theme.status_fail),
-        Some(GraphRunStatus::Interrupted) => ("‖", theme.status_fail),
-        None => ("○", theme.status_disabled),
-    }
-}
-
-fn finished_bg(status: Option<GraphRunStatus>, theme: &Theme) -> Option<Color> {
-    match status {
-        Some(GraphRunStatus::Pass) => Some(theme.ok_bg),
-        Some(GraphRunStatus::Fail | GraphRunStatus::Error | GraphRunStatus::Interrupted) => {
-            Some(theme.error_bg)
-        }
-        _ => None,
-    }
-}
-
-fn exit_color(
-    exit: &ExitEdge,
-    taken_edges: &std::collections::HashSet<(String, String, GraphEdgeCondition)>,
-    theme: &Theme,
-) -> Color {
-    let taken = taken_edges.contains(&(exit.from.clone(), exit.to.clone(), exit.condition.clone()));
-    if taken
-        && matches!(
-            exit.condition,
-            GraphEdgeCondition::Fail | GraphEdgeCondition::Error
-        )
-    {
-        theme.status_fail
-    } else {
-        theme.dim_text
     }
 }
 
@@ -176,10 +100,10 @@ pub(super) struct LayoutGeom {
 }
 
 fn compute_geom(area_w: usize, has_arc: bool, has_exits: bool) -> LayoutGeom {
-    let left_pad = if area_w >= 96 {
-        14
-    } else if area_w >= 80 {
-        10
+    let left_pad = if area_w >= 70 {
+        12
+    } else if area_w >= 60 {
+        11
     } else if has_arc && area_w >= 40 {
         6
     } else if has_arc && area_w >= 20 {
@@ -190,15 +114,15 @@ fn compute_geom(area_w: usize, has_arc: bool, has_exits: bool) -> LayoutGeom {
     let avail = area_w.saturating_sub(left_pad);
     let (col_w, exit_w) = if has_exits && avail >= 56 {
         let right = (avail * 35 / 100).clamp(18, 36);
-        let cw = avail.saturating_sub(right + 2).clamp(20, 48);
-        (cw, avail.saturating_sub(cw + 2))
+        let cw = avail.saturating_sub(right + 3).clamp(20, 48);
+        (cw, avail.saturating_sub(cw + 3))
     } else if has_exits && avail >= 42 {
         let right = 14usize;
-        (avail.saturating_sub(right + 2), right)
+        (avail.saturating_sub(right + 3), right)
     } else if has_exits && avail >= 24 {
         let right = (avail / 3).clamp(10, 12);
-        let cw = avail.saturating_sub(right + 2).max(12);
-        (cw, avail.saturating_sub(cw + 2))
+        let cw = avail.saturating_sub(right + 3).max(12);
+        (cw, avail.saturating_sub(cw + 3))
     } else {
         (avail.clamp(1, 56), 0)
     };
@@ -414,7 +338,7 @@ pub(super) fn is_highlighted(ctx: &RenderCtx<'_>, key: &str) -> bool {
 }
 
 fn draw_main_steps(ctx: &RenderCtx<'_>, out: &mut GraphDrawResult) {
-    let mut prev_was_node = false;
+    let mut prev_key: Option<&str> = None;
     for step in &ctx.path.steps {
         match step {
             PathStep::Node(key) => {
@@ -423,25 +347,35 @@ fn draw_main_steps(ctx: &RenderCtx<'_>, out: &mut GraphDrawResult) {
                     let stem_x = ctx.geom.left_pad
                         + (ctx.geom.col_w / 2).min(ctx.geom.col_w.saturating_sub(1));
                     push_active_connector_at(ctx, stem_x, out);
-                } else if prev_was_node {
-                    push_plain_connector(ctx, out);
+                } else if let Some(prev) = prev_key {
+                    push_plain_connector(ctx, prev, key, out);
                 }
                 push_node_step(ctx, key, active_card, out);
-                prev_was_node = true;
+                prev_key = Some(key.as_str());
             }
             PathStep::Fork { branches, .. } => {
                 draw_fork(ctx, branches, out);
-                prev_was_node = false;
+                prev_key = None;
             }
         }
     }
 }
 
-fn push_plain_connector(ctx: &RenderCtx<'_>, out: &mut GraphDrawResult) {
+fn node_ran(ctx: &RenderCtx<'_>, key: &str) -> bool {
+    ctx.runtime.get(key).is_some_and(|r| r.status.is_some())
+}
+
+fn push_plain_connector(ctx: &RenderCtx<'_>, prev: &str, next: &str, out: &mut GraphDrawResult) {
     let stem_x = ctx.geom.left_pad + (ctx.geom.col_w / 2).min(ctx.geom.col_w.saturating_sub(1));
+    let theme = ctx.opts.theme;
+    let (glyph, color) = if node_ran(ctx, prev) && node_ran(ctx, next) {
+        ("┃", theme.graph_edge_agent)
+    } else {
+        ("│", theme.graph_pending_edge)
+    };
     out.lines.push(Line::from(vec![
         Span::raw(" ".repeat(stem_x)),
-        Span::styled("│", Style::default().fg(ctx.opts.theme.dim_text)),
+        Span::styled(glyph, Style::default().fg(color)),
     ]));
 }
 
@@ -451,26 +385,28 @@ pub(super) fn push_active_connector_at(
     out: &mut GraphDrawResult,
 ) {
     let pad = " ".repeat(stem_x);
-    let amber = Style::default().fg(ctx.opts.theme.status_interrupted);
-    let (top_glyph, bot_glyph) = match ctx.opts.anim_tick {
+    let line_style = Style::default().fg(ctx.opts.theme.graph_pending_edge);
+    let dot_style = Style::default()
+        .fg(ctx.opts.theme.status_interrupted)
+        .add_modifier(Modifier::BOLD);
+    let dot_top = match ctx.opts.anim_tick {
         Some(t) => {
             out.anim_drawn = true;
-            if (t / 3).is_multiple_of(2) {
-                ("●", "▼")
-            } else {
-                ("│", "●")
-            }
+            (t / 3).is_multiple_of(2)
         }
-        None => ("│", "▼"),
+        None => false,
+    };
+    let (top, bot) = if dot_top {
+        (("●", dot_style), ("│", line_style))
+    } else {
+        (("│", line_style), ("●", dot_style))
     };
     out.lines.push(Line::from(vec![
         Span::raw(pad.clone()),
-        Span::styled(top_glyph, amber),
+        Span::styled(top.0, top.1),
     ]));
-    out.lines.push(Line::from(vec![
-        Span::raw(pad),
-        Span::styled(bot_glyph, amber),
-    ]));
+    out.lines
+        .push(Line::from(vec![Span::raw(pad), Span::styled(bot.0, bot.1)]));
 }
 
 fn push_node_step(ctx: &RenderCtx<'_>, key: &str, active_card: bool, out: &mut GraphDrawResult) {
@@ -487,19 +423,20 @@ fn push_node_step(ctx: &RenderCtx<'_>, key: &str, active_card: bool, out: &mut G
     let sel = is_selected(ctx, key);
     let hovered = ctx.opts.hovered_key == Some(key);
     let exits = ctx.path.exits.get(key).map(Vec::as_slice).unwrap_or(&[]);
+    let (card_pad, card_w) = if ctx.geom.left_pad >= 2 {
+        (ctx.geom.left_pad - 2, ctx.geom.col_w + 4)
+    } else {
+        (ctx.geom.left_pad, ctx.geom.col_w)
+    };
+    let mut box_x = ctx.geom.left_pad;
+    let mut box_w = ctx.geom.col_w;
 
     if active_card {
-        for (i, mut line) in build_active_card(
-            ctx,
-            entry,
-            rt,
-            ctx.geom.left_pad,
-            ctx.geom.col_w,
-            sel,
-            hovered,
-        )
-        .into_iter()
-        .enumerate()
+        box_x = card_pad;
+        box_w = card_w;
+        for (i, mut line) in build_active_card(ctx, entry, rt, card_pad, card_w, sel, hovered)
+            .into_iter()
+            .enumerate()
         {
             if i == 1 {
                 append_right_exit(&mut line, exits, ctx, ctx.geom.col_w);
@@ -508,17 +445,12 @@ fn push_node_step(ctx: &RenderCtx<'_>, key: &str, active_card: bool, out: &mut G
         }
         out.node_line_indices.push(start_y + 1);
     } else if ctx.failed_key == Some(key) {
-        for (i, mut line) in build_failed_card(
-            ctx,
-            key,
-            entry,
-            rt,
-            (ctx.geom.left_pad, ctx.geom.col_w),
-            sel,
-            hovered,
-        )
-        .into_iter()
-        .enumerate()
+        box_x = card_pad;
+        box_w = card_w;
+        for (i, mut line) in
+            build_failed_card(ctx, key, entry, rt, (card_pad, card_w), sel, hovered)
+                .into_iter()
+                .enumerate()
         {
             if i == 1 {
                 append_right_exit(&mut line, exits, ctx, ctx.geom.col_w);
@@ -527,17 +459,11 @@ fn push_node_step(ctx: &RenderCtx<'_>, key: &str, active_card: bool, out: &mut G
         }
         out.node_line_indices.push(start_y + 1);
     } else if ctx.approval_key == Some(key) {
-        for (i, mut line) in build_approval_card(
-            ctx,
-            entry,
-            rt,
-            ctx.geom.left_pad,
-            ctx.geom.col_w,
-            sel,
-            hovered,
-        )
-        .into_iter()
-        .enumerate()
+        box_x = card_pad;
+        box_w = card_w;
+        for (i, mut line) in build_approval_card(ctx, entry, rt, card_pad, card_w, sel, hovered)
+            .into_iter()
+            .enumerate()
         {
             if i == 1 {
                 append_right_exit(&mut line, exits, ctx, ctx.geom.col_w);
@@ -566,13 +492,8 @@ fn push_node_step(ctx: &RenderCtx<'_>, key: &str, active_card: bool, out: &mut G
     }
     out.node_rows
         .insert(key.to_string(), (start_y, start_y + h));
-    out.box_rects.push((
-        key.to_string(),
-        ctx.geom.left_pad,
-        start_y,
-        ctx.geom.col_w,
-        h,
-    ));
+    out.box_rects
+        .push((key.to_string(), box_x, start_y, box_w, h));
 }
 
 fn node_row_style(base: Color, bg: Option<Color>, selected: bool, hovered: bool) -> Style {
@@ -629,16 +550,27 @@ pub(super) fn build_one_line_node(
 ) -> Line<'static> {
     let theme = ctx.opts.theme;
     let status = rt.and_then(|r| r.status);
+    let ran = status.is_some();
     let is_approval = matches!(entry, Collapsed::Node(n) if n.kind == GraphNodeKind::Approval);
-    let bar_fg = kind_bar_color(entry, theme);
-    let (mark_glyph, mark_fg) = status_mark(status, is_approval, ctx.state.graph_status, theme);
-    let bg = finished_bg(status, theme);
-    let base_fg = if status.is_none() {
-        theme.status_disabled
+    let bar_fg = if ran {
+        kind_edge_color(entry, theme)
     } else {
+        theme.graph_pending_edge
+    };
+    let (mark_glyph, mark_fg) = status_mark(status, is_approval, ctx.state.graph_status, theme);
+    let bg = Some(node_bar_bg(entry, status, theme));
+    let base_fg = if ran {
         theme.text_primary
+    } else {
+        theme.graph_faint
     };
     let base_style = node_row_style(base_fg, bg, selected, hovered);
+    let name_style = if ran {
+        base_style.add_modifier(Modifier::BOLD)
+    } else {
+        base_style
+    };
+    let sfx_fg = suffix_color(rt.map_or(0, |r| r.rounds), theme);
 
     let mut spans = Vec::new();
     if left_pad > 0 {
@@ -675,7 +607,7 @@ pub(super) fn build_one_line_node(
         spans.push(Span::styled(" ", base_style));
     }
     if !name.is_empty() {
-        spans.push(Span::styled(name, base_style));
+        spans.push(Span::styled(name, name_style));
     }
     if gap > 0 {
         spans.push(Span::styled(" ".repeat(gap), base_style));
@@ -683,7 +615,7 @@ pub(super) fn build_one_line_node(
     if !suffix_rounds.is_empty() {
         spans.push(Span::styled(
             suffix_rounds,
-            node_row_style(theme.dim_text, bg, selected, false),
+            node_row_style(sfx_fg, bg, selected, false),
         ));
     }
     if s_rnd_w > 0 && s_dur_w > 0 {
@@ -692,7 +624,7 @@ pub(super) fn build_one_line_node(
     if !suffix_dur.is_empty() {
         spans.push(Span::styled(
             suffix_dur,
-            node_row_style(theme.dim_text, bg, selected, false),
+            node_row_style(sfx_fg, bg, selected, false),
         ));
     }
     if trail_pad > 0 {
@@ -701,11 +633,15 @@ pub(super) fn build_one_line_node(
     Line::from(spans)
 }
 
-fn format_exit_parts(exits: &[ExitEdge], ctx: &RenderCtx<'_>) -> Vec<(String, Color)> {
+fn format_exit_parts(
+    exits: &[ExitEdge],
+    ctx: &RenderCtx<'_>,
+) -> Vec<(String, Color, String, Color)> {
+    let theme = ctx.opts.theme;
     exits
         .iter()
         .map(|exit| {
-            let dimmed = ctx.active_return.is_some_and(|r| {
+            let arc_dup = ctx.active_return.is_some_and(|r| {
                 r.from == exit.from && r.to == exit.to && r.condition == exit.condition
             });
             let cond = condition_label(&exit.condition).unwrap_or_else(|| "pass".to_string());
@@ -714,12 +650,21 @@ fn format_exit_parts(exits: &[ExitEdge], ctx: &RenderCtx<'_>) -> Vec<(String, Co
                 .get(exit.to.as_str())
                 .map(String::as_str)
                 .unwrap_or(exit.to.as_str());
-            let color = if dimmed {
-                ctx.opts.theme.dim_text
+            let taken = ctx.path.taken_edges.contains(&(
+                exit.from.clone(),
+                exit.to.clone(),
+                exit.condition.clone(),
+            ));
+            let ran = node_ran(ctx, &exit.from);
+            let (cond_fg, tail_fg) = if arc_dup {
+                (theme.graph_faint, theme.graph_faint)
             } else {
-                exit_color(exit, &ctx.path.taken_edges, ctx.opts.theme)
+                (
+                    exit_cond_color(&exit.condition, taken, ran, theme),
+                    exit_target_color(taken, ran, theme),
+                )
             };
-            (format!("{cond} → {target}"), color)
+            (cond, cond_fg, format!(" → {target}"), tail_fg)
         })
         .collect()
 }
@@ -730,7 +675,7 @@ pub(super) fn append_right_exit(
     ctx: &RenderCtx<'_>,
     col_w: usize,
 ) {
-    let target_col = ctx.geom.left_pad + col_w + 2;
+    let target_col = ctx.geom.left_pad + col_w + 3;
     let avail_w = ctx.geom.area_w.saturating_sub(target_col);
     if avail_w == 0 || ctx.geom.exit_w == 0 || exits.is_empty() {
         return;
@@ -745,35 +690,37 @@ pub(super) fn append_right_exit(
     let sep_w = UnicodeWidthStr::width(sep);
     let total_w: usize = parts
         .iter()
-        .map(|(t, _)| UnicodeWidthStr::width(t.as_str()))
+        .map(|(c, _, t, _)| UnicodeWidthStr::width(c.as_str()) + UnicodeWidthStr::width(t.as_str()))
         .sum::<usize>()
         + sep_w * parts.len().saturating_sub(1);
-    let dim_style = Style::default().fg(ctx.opts.theme.dim_text);
+    let faint_style = Style::default().fg(ctx.opts.theme.graph_faint);
     let max_w = avail_w.min(ctx.geom.exit_w);
 
     if total_w <= max_w {
-        for (i, (text, color)) in parts.into_iter().enumerate() {
+        for (i, (cond, cond_fg, tail, tail_fg)) in parts.into_iter().enumerate() {
             if i > 0 {
-                line.spans.push(Span::styled(sep, dim_style));
+                line.spans.push(Span::styled(sep, faint_style));
             }
             line.spans
-                .push(Span::styled(text, Style::default().fg(color)));
+                .push(Span::styled(cond, Style::default().fg(cond_fg)));
+            line.spans
+                .push(Span::styled(tail, Style::default().fg(tail_fg)));
         }
         return;
     }
 
     let mut rem = max_w;
-    for (i, (text, color)) in parts.iter().enumerate() {
+    for (i, (cond, cond_fg, tail, tail_fg)) in parts.iter().enumerate() {
         let left = parts.len() - i;
         if i > 0 {
             if rem <= sep_w {
                 if rem > 0 {
                     line.spans
-                        .push(Span::styled(truncate_str_width("…", rem), dim_style));
+                        .push(Span::styled(truncate_str_width("…", rem), faint_style));
                 }
                 break;
             }
-            line.spans.push(Span::styled(sep, dim_style));
+            line.spans.push(Span::styled(sep, faint_style));
             rem -= sep_w;
         }
         let reserved_seps = sep_w * (left - 1);
@@ -781,10 +728,19 @@ pub(super) fn append_right_exit(
             rem
         } else {
             (rem.saturating_sub(reserved_seps) / left).max(1)
-        };
-        let shown = truncate_str_width(text, budget.min(rem));
-        rem = rem.saturating_sub(UnicodeWidthStr::width(shown.as_str()));
+        }
+        .min(rem);
+        let cond_shown = truncate_str_width(cond, budget);
+        let cond_w = UnicodeWidthStr::width(cond_shown.as_str());
         line.spans
-            .push(Span::styled(shown, Style::default().fg(*color)));
+            .push(Span::styled(cond_shown, Style::default().fg(*cond_fg)));
+        rem = rem.saturating_sub(cond_w);
+        let tail_budget = budget.saturating_sub(cond_w).min(rem);
+        if tail_budget > 0 {
+            let tail_shown = truncate_str_width(tail, tail_budget);
+            rem = rem.saturating_sub(UnicodeWidthStr::width(tail_shown.as_str()));
+            line.spans
+                .push(Span::styled(tail_shown, Style::default().fg(*tail_fg)));
+        }
     }
 }

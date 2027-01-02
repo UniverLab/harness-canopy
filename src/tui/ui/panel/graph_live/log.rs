@@ -6,8 +6,8 @@ use ratatui::style::Style;
 use ratatui::text::{Line, Span};
 use unicode_width::UnicodeWidthStr;
 
-use super::chrome::run_status_span;
 use super::draw::{format_duration, truncate_str_width};
+use super::draw_style::run_result_color;
 use super::path::GraphPath;
 use crate::domain::graphs::{GraphEdgeCondition, GraphRunStatus};
 use crate::tui::app::graph_live_state::{EnsembleLiveInfo, GraphLiveState, NodeRunRecord};
@@ -72,17 +72,30 @@ pub(super) fn recovery_line(
         matches!(cond, GraphEdgeCondition::Error) && path.recovery_nodes.iter().any(|rec| rec == to)
     });
     let color = if any_error_taken {
-        theme.status_fail
+        theme.graph_red
     } else {
-        theme.dim_text
+        theme.graph_faint
     };
     let label = truncate_str_width(&format!("on error → {}", names.join(", ")), width);
     Some(Line::from(Span::styled(label, Style::default().fg(color))))
 }
 
-/// Bottom event log showing the latest `rows` runs of the current spec,
-/// oldest first. Quorum join events are hidden when their status matches the
-/// last member run of the same ensemble and iteration.
+fn log_rule_line(width: usize, theme: &Theme) -> Line<'static> {
+    let line_style = Style::default().fg(theme.graph_line);
+    let faint = Style::default().fg(theme.graph_faint);
+    if width < 7 {
+        return Line::from(Span::styled("─".repeat(width), line_style));
+    }
+    Line::from(vec![
+        Span::styled("──", line_style),
+        Span::styled(" log ", faint),
+        Span::styled("─".repeat(width - 7), line_style),
+    ])
+}
+
+/// Bottom event log showing the `── log ───` rule plus the latest `rows` runs
+/// of the current spec, oldest first. Quorum join events are hidden when their
+/// status matches the last member run of the same ensemble and iteration.
 pub(super) fn event_log_lines(
     state: &GraphLiveState,
     rows: usize,
@@ -93,11 +106,15 @@ pub(super) fn event_log_lines(
     if rows == 0 || width == 0 {
         return Vec::new();
     }
+    let rule = log_rule_line(width, theme);
     if state.node_runs.is_empty() {
-        return vec![Line::from(Span::styled(
-            truncate_str_width("no runs yet", width),
-            Style::default().fg(theme.dim_text),
-        ))];
+        return vec![
+            rule,
+            Line::from(Span::styled(
+                truncate_str_width("no runs yet", width),
+                Style::default().fg(theme.graph_faint),
+            )),
+        ];
     }
     let mut visible: Vec<Line<'static>> = Vec::new();
     for (idx, rec) in state.node_runs.iter().enumerate() {
@@ -115,13 +132,19 @@ pub(super) fn event_log_lines(
         }
     }
     if visible.is_empty() {
-        return vec![Line::from(Span::styled(
-            truncate_str_width("no runs yet", width),
-            Style::default().fg(theme.dim_text),
-        ))];
+        return vec![
+            rule,
+            Line::from(Span::styled(
+                truncate_str_width("no runs yet", width),
+                Style::default().fg(theme.graph_faint),
+            )),
+        ];
     }
     let start = visible.len().saturating_sub(rows);
-    visible.into_iter().skip(start).collect()
+    let mut out = Vec::with_capacity(1 + visible.len().saturating_sub(start));
+    out.push(rule);
+    out.extend(visible.into_iter().skip(start));
+    out
 }
 
 fn quorum_matches_last_member(
@@ -142,6 +165,43 @@ fn quorum_matches_last_member(
     last_member.is_some_and(|member| member.status == join_rec.status)
 }
 
+fn aligned_log_row(
+    time_s: &str,
+    node_name: &str,
+    status: GraphRunStatus,
+    detail: &str,
+    width: usize,
+    theme: &Theme,
+) -> Line<'static> {
+    let result_word = log_status_word(status);
+    let result_style = Style::default().fg(run_result_color(status, theme));
+    let time_col = format!(" {time_s:<6} ");
+    let short_node = truncate_str_width(node_name, 12);
+    let node_pad = 12usize.saturating_sub(UnicodeWidthStr::width(short_node.as_str()));
+    let node_col = format!("{short_node}{} ", " ".repeat(node_pad));
+    let res_pad = 8usize.saturating_sub(UnicodeWidthStr::width(result_word));
+    let res_tail = format!("{} ", " ".repeat(res_pad));
+
+    let mut spans = vec![
+        Span::styled(time_col, Style::default().fg(theme.graph_faint)),
+        Span::styled(node_col, Style::default().fg(theme.text_primary)),
+        Span::styled(result_word, result_style),
+    ];
+    let used_before_detail: usize = spans
+        .iter()
+        .map(|s| UnicodeWidthStr::width(s.content.as_ref()))
+        .sum::<usize>()
+        + UnicodeWidthStr::width(res_tail.as_str());
+    if !detail.is_empty() && used_before_detail < width {
+        spans.push(Span::raw(res_tail));
+        spans.push(Span::styled(
+            truncate_str_width(detail, width - used_before_detail),
+            Style::default().fg(theme.dim_text),
+        ));
+    }
+    Line::from(spans)
+}
+
 fn format_quorum_log_row(
     ens: &EnsembleLiveInfo,
     rec: &NodeRunRecord,
@@ -154,22 +214,7 @@ fn format_quorum_log_row(
         .with_timezone(&Local)
         .format(time_format)
         .to_string();
-    let status_span = run_status_span(Some(rec.status), theme);
-    let status_text = short_status_word(rec.status);
-    let prefix = format!("{time_s} ");
-    let mid = "  decision  ";
-    let fixed_w = UnicodeWidthStr::width(prefix.as_str())
-        + UnicodeWidthStr::width(mid)
-        + UnicodeWidthStr::width(status_text);
-    let name_budget = width.saturating_sub(fixed_w).max(4);
-    let short_name = truncate_str_width(&ens.name, name_budget);
-
-    Line::from(vec![
-        Span::styled(prefix, Style::default().fg(theme.dim_text)),
-        Span::styled(short_name, Style::default().fg(theme.text_primary)),
-        Span::styled(mid, Style::default().fg(theme.dim_text)),
-        Span::styled(status_text.to_string(), status_span.style),
-    ])
+    aligned_log_row(&time_s, &ens.name, rec.status, "decision", width, theme)
 }
 
 fn format_log_row(
@@ -199,8 +244,6 @@ fn format_log_row(
             .map(|n| n.name.as_str())
             .unwrap_or(rec.node_id.as_str()),
     };
-    let status_span = run_status_span(Some(rec.status), theme);
-    let status_text = short_status_word(rec.status);
     let detail = match ens_member {
         Some((_, member)) => {
             let model = rec
@@ -216,43 +259,18 @@ fn format_log_row(
         }
         None => log_record_detail(rec),
     };
+    aligned_log_row(&time_s, node_name, rec.status, &detail, width, theme)
+}
 
-    let prefix = format!("{time_s} ");
-    let suffix = if detail.is_empty() {
-        String::new()
-    } else {
-        format!(" {detail}")
-    };
-    let fixed_w = UnicodeWidthStr::width(prefix.as_str())
-        + UnicodeWidthStr::width(status_text)
-        + 1
-        + UnicodeWidthStr::width(suffix.as_str());
-    let name_budget = width.saturating_sub(fixed_w).max(4);
-    let short_name = truncate_str_width(node_name, name_budget);
-
-    let mut spans = vec![
-        Span::styled(prefix, Style::default().fg(theme.dim_text)),
-        Span::styled(short_name, Style::default().fg(theme.text_primary)),
-        Span::raw(" "),
-        Span::styled(status_text.to_string(), status_span.style),
-    ];
-    if !detail.is_empty() {
-        let rem = width.saturating_sub(
-            spans
-                .iter()
-                .map(|s| UnicodeWidthStr::width(s.content.as_ref()))
-                .sum::<usize>()
-                + 1,
-        );
-        if rem > 0 {
-            spans.push(Span::raw(" "));
-            spans.push(Span::styled(
-                truncate_str_width(&detail, rem),
-                Style::default().fg(theme.dim_text),
-            ));
-        }
+fn log_status_word(status: GraphRunStatus) -> &'static str {
+    match status {
+        GraphRunStatus::Running => "started",
+        GraphRunStatus::Waiting => "waiting",
+        GraphRunStatus::Pass => "pass",
+        GraphRunStatus::Fail => "fail",
+        GraphRunStatus::Error => "error",
+        GraphRunStatus::Interrupted => "interrupted",
     }
-    Line::from(spans)
 }
 
 pub(super) fn short_status_word(status: GraphRunStatus) -> &'static str {

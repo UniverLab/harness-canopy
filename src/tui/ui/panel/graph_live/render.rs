@@ -8,11 +8,11 @@ use ratatui::text::{Line, Span};
 use ratatui::widgets::{Paragraph, Wrap};
 use ratatui::Frame;
 
-use super::chrome::{footer_lines, header_lines, spec_counts_label, status_icon_and_label};
-use super::detail::{focused_node_id, right_card_lines, right_card_width, CardArgs};
-use super::draw::{
-    draw_graph_body, legend_line, overlay_return_arc, truncate_str_width, BoxRect, DrawOptions,
+use super::chrome::{
+    footer_lines, header_lines, should_show_header_label, spec_counts_label, status_icon_and_label,
 };
+use super::detail::{focused_node_id, right_card_lines, right_card_width, CardArgs};
+use super::draw::{draw_graph_body, overlay_return_arc, truncate_str_width, BoxRect, DrawOptions};
 use super::log::{event_log_lines, log_row_count, recovery_line};
 use super::path::{build_graph_path, collapse_nodes, ensemble_index};
 use super::rail::{draw_rail_body, RailOptions};
@@ -48,10 +48,12 @@ fn narrow_header_line(
         " inspecting "
     };
     let counts = spec_counts_label(state);
-    let left_full = if area_width < 50 {
-        format!("{icon} {} {label} {counts}", state.graph_name)
-    } else {
-        format!("{icon} {}  {label}  {counts}", state.graph_name)
+    let show_label = should_show_header_label(state, blocked);
+    let left_full = match (show_label, area_width < 50) {
+        (true, true) => format!("{icon} {} {label} {counts}", state.graph_name),
+        (true, false) => format!("{icon} {}  {label}  {counts}", state.graph_name),
+        (false, true) => format!("{icon} {} {counts}", state.graph_name),
+        (false, false) => format!("{icon} {}  {counts}", state.graph_name),
     };
     let width = area_width as usize;
     let badge_w = badge.chars().count();
@@ -106,16 +108,14 @@ fn render_top_block(frame: &mut Frame, area: Rect, ctx: &LiveViewContext) -> Top
             ctx.time_format,
         )]
     } else {
-        let mut header = header_lines(
+        header_lines(
             state,
             ctx.blocked,
             ctx.follow,
             area.width,
             ctx.theme,
             ctx.time_format,
-        );
-        header.push(Line::from(""));
-        header
+        )
     };
 
     let chip_row = area.y + top_lines.len() as u16;
@@ -136,7 +136,6 @@ fn render_top_block(frame: &mut Frame, area: Rect, ctx: &LiveViewContext) -> Top
         ..
     } = strip;
     top_lines.extend(lines);
-    top_lines.push(graph_heading_line(state, area.width, ctx.theme));
 
     let top_para = Paragraph::new(top_lines)
         .wrap(Wrap { trim: false })
@@ -178,13 +177,13 @@ fn effective_highlighted<'a>(
 
 /// Decide right detail card width, remaining path width, and whether to use
 /// the compact rail from one place so card/path/rail never disagree.
-/// - `>= 120`: drawing with right detail card (`path_w >= 80`)
-/// - `80..=119`: drawing with footer (`card_w = None`, `path_w >= 80`)
-/// - `< 80`: compact rail (`card_w = None`, `use_rail = true`)
+/// - `>= 100`: drawing (`>= 64`) with right detail card (`34..=44`)
+/// - `64..=99`: drawing with footer (`card_w = None`)
+/// - `< 64`: compact rail (`card_w = None`, `use_rail = true`)
 pub(super) fn body_layout(area_width: u16, has_nodes: bool) -> (Option<u16>, u16, bool) {
     let card_w = right_card_width(area_width).filter(|_| has_nodes);
     let path_w = card_w.map_or(area_width, |cw| area_width.saturating_sub(cw + 2));
-    let use_rail = has_nodes && path_w < 80;
+    let use_rail = has_nodes && path_w < 64;
     (card_w, path_w, use_rail)
 }
 
@@ -468,9 +467,6 @@ fn render_right_card(
     let index = ensemble_index(ctx.state);
     let (nodes, _) = collapse_nodes(ctx.state, &index);
     let focused = focused_node_id(ctx.state, highlighted, ctx.follow);
-    let skip_active_header = ctx.follow
-        && ctx.state.graph_status == GraphStatus::Running
-        && focused.as_deref() == ctx.running_node_id;
     let (card_lines, not_taken_rects) = right_card_lines(&CardArgs {
         state: ctx.state,
         path,
@@ -480,7 +476,6 @@ fn render_right_card(
         card_w: card_area.width as usize,
         time_format: ctx.time_format,
         theme: ctx.theme,
-        skip_active_header,
         expanded_not_taken: ctx.expanded_not_taken,
         selected_not_taken: ctx.selected_not_taken,
     });
@@ -615,20 +610,6 @@ pub(super) fn screen_box_rect(
         (right - left) as u16,
         (bottom - top) as u16,
     ))
-}
-
-/// Build the pinned `Graph` heading line, appending the node-kind legend
-/// when the graph has nodes and the whole legend fits on the row.
-fn graph_heading_line(state: &GraphLiveState, area_width: u16, theme: &Theme) -> Line<'static> {
-    let legend = legend_line(theme);
-    let heading = "Graph  ";
-    if !state.effective_nodes.is_empty() && heading.len() + legend.width() <= area_width as usize {
-        let mut spans = vec![Span::styled(heading, Style::default().fg(theme.dim_text))];
-        spans.extend(legend.spans);
-        Line::from(spans)
-    } else {
-        Line::from(Span::styled("Graph", Style::default().fg(theme.dim_text)))
-    }
 }
 
 /// CT8: who owns the scroll.

@@ -210,8 +210,8 @@ fn width_105_with_rail_and_right_card_renders_not_taken_once() {
         "Not taken must not be duplicated at w=105:\n{text}"
     );
     assert!(
-        !text.contains("kind:"),
-        "w=105 must not show the right card:\n{text}"
+        text.contains("╭─ "),
+        "w=105 must show the rounded right detail card:\n{text}"
     );
     assert!(
         text.contains("▸ alt → FallbackNode (1)"),
@@ -236,7 +236,7 @@ fn width_105_with_rail_and_right_card_renders_not_taken_once() {
         "Not taken must not be duplicated under right card at w=120:\n{wide_text}"
     );
     assert!(
-        wide_text.contains("kind:"),
+        wide_text.contains("╭─ "),
         "w=120 must show the right card:\n{wide_text}"
     );
 }

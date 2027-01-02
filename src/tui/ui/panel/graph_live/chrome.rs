@@ -9,11 +9,11 @@ use ratatui::text::{Line, Span};
 use crate::db::mutex_store::MutexWaitDetail;
 use crate::domain::graphs::{GraphRunStatus, GraphSpecStatus, GraphStatus};
 use crate::tui::app::graph_live_state::{pausing_label, GraphLiveState, NodeRunInfo};
-use crate::tui::ui::panel::compact_cwd;
 use crate::tui::ui::theme::Theme;
 use unicode_width::UnicodeWidthStr;
 
 use super::draw::truncate_str_width;
+use super::draw_style::run_result_color;
 
 pub(super) fn spec_counts_label(state: &GraphLiveState) -> String {
     let total = if state.spec_queue.is_empty() {
@@ -104,6 +104,17 @@ pub(super) fn status_icon_and_label(
     }
 }
 
+/// Only show a text status label on the header row for states that need
+/// operator attention (`autorun`, `blocked`, `paused`, `pausing`, approval).
+pub(super) fn should_show_header_label(state: &GraphLiveState, blocked: bool) -> bool {
+    state.autorun_at.is_some()
+        || blocked
+        || matches!(
+            state.graph_status,
+            GraphStatus::Paused | GraphStatus::Pausing | GraphStatus::AwaitingApproval
+        )
+}
+
 pub(super) fn header_lines(
     state: &GraphLiveState,
     blocked: bool,
@@ -127,11 +138,14 @@ pub(super) fn header_lines(
                 .fg(theme.header_color)
                 .add_modifier(Modifier::BOLD),
         ),
-        Span::raw("  "),
-        Span::styled(label, Style::default().fg(color)),
-        Span::raw("  "),
-        Span::styled(counts, Style::default().fg(theme.dim_text)),
     ];
+    if should_show_header_label(state, blocked) {
+        left_spans.push(Span::raw("  "));
+        left_spans.push(Span::styled(label, Style::default().fg(color)));
+    }
+    left_spans.push(Span::raw("  "));
+    left_spans.push(Span::styled(counts, Style::default().fg(theme.dim_text)));
+
     let left_w: usize = left_spans
         .iter()
         .map(|s| UnicodeWidthStr::width(s.content.as_ref()))
@@ -158,12 +172,7 @@ pub(super) fn header_lines(
         Line::from(trim_spans_to_width(left_spans, width))
     };
 
-    let workdir_text = format!("Workdir: {}", compact_cwd(&state.workdir));
-    let workdir_line = Line::from(Span::styled(
-        truncate_str_width(&workdir_text, width),
-        Style::default().fg(theme.dim_text),
-    ));
-    vec![title_line, workdir_line]
+    vec![title_line]
 }
 
 fn trim_spans_to_width(spans: Vec<Span<'static>>, max_w: usize) -> Vec<Span<'static>> {
@@ -201,21 +210,18 @@ pub(super) fn format_elapsed(started_at: DateTime<Utc>, now: DateTime<Utc>) -> S
 
 pub(super) fn run_status_span(status: Option<GraphRunStatus>, theme: &Theme) -> Span<'static> {
     match status {
-        Some(GraphRunStatus::Running) => {
-            Span::styled("running", Style::default().fg(theme.status_running))
+        Some(st) => {
+            let word = match st {
+                GraphRunStatus::Running => "running",
+                GraphRunStatus::Waiting => "waiting",
+                GraphRunStatus::Pass => "pass",
+                GraphRunStatus::Fail => "fail",
+                GraphRunStatus::Error => "error (no verdict)",
+                GraphRunStatus::Interrupted => "interrupted",
+            };
+            Span::styled(word, Style::default().fg(run_result_color(st, theme)))
         }
-        Some(GraphRunStatus::Waiting) => {
-            Span::styled("waiting", Style::default().fg(theme.status_running))
-        }
-        Some(GraphRunStatus::Pass) => Span::styled("pass", Style::default().fg(theme.status_ok)),
-        Some(GraphRunStatus::Fail) => Span::styled("fail", Style::default().fg(theme.status_fail)),
-        Some(GraphRunStatus::Error) => {
-            Span::styled("error (no verdict)", Style::default().fg(theme.status_fail))
-        }
-        Some(GraphRunStatus::Interrupted) => {
-            Span::styled("interrupted", Style::default().fg(theme.status_fail))
-        }
-        None => Span::styled("(no runs yet)", Style::default().fg(theme.dim_text)),
+        None => Span::styled("(no runs yet)", Style::default().fg(theme.graph_faint)),
     }
 }
 
