@@ -114,7 +114,7 @@ only waiting: a retry wait (a cascade member's or a plain node's) ends and the
 run is recorded `interrupted`, and a parked approval is closed without a
 decision. The run starts no further node. A node that is executing when the
 interrupt arrives is interrupted as before (its process tree is terminated before the run is
-recorded interrupted — see [Lifecycle](graphs-execution.md#lifecycle)). An accepted newer start, `continue`
+recorded interrupted — see [Process-tree cleanup](#process-tree-cleanup)). An accepted newer start, `continue`
 or reset does the same to waiting runs. A request is still refused while a node
 of the graph is executing, and a refused request changes nothing.
 
@@ -128,6 +128,22 @@ branches, so a commit node can never commit and push to the wrong branch.
 Switch the working copy back to the recorded branch, then continue, and
 the block clears. A detached head is recorded as-is and compares the same
 way; a working copy that is not a git repository never blocks.
+
+## Process-tree cleanup
+
+When a node ends for any reason — normal completion, failure, timeout,
+operator interrupt (`pause --interrupt`), parallel-block cancellation, or
+termination — canopy terminates every surviving process descended from that
+node's process before recording the run as finished or starting the next node:
+`SIGTERM` first, then `SIGKILL` after a 3-second grace for anything still
+alive (during daemon shutdown, active node process trees share the 10-second
+shutdown grace). On Linux, each node command runs under a per-node subreaper
+and descendants are discovered by process ancestry, so processes detached with
+`setsid`, `setpgid`, or a double fork are included; on other Unix platforms,
+canopy falls back to signaling the node's process group. Only the ending node's
+own descendants are touched — never another node, another graph, the daemon,
+or a user session. A node that exits normally with no descendants alive pays no
+extra wait.
 
 ## Cron triggers and trigger prompts
 
