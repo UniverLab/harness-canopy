@@ -130,11 +130,11 @@ in this dialog.
   While the sidebar is shown, `Shift+←`/`Shift+→` keeps switching its tabs;
   from 40 columns all three tab labels fit whole. Mouse hit areas follow
   whichever pane is on screen, and session terminals are sized to the full
-  content pane. An open graph shows a single-row header (name, state, and
-  progress), a spec strip capped at two rows that keeps the current spec in
-  view, and the vertical main-path graph view starting on the running or
-  focused node, cutting text with `…` to fit the width without horizontal
-  scrolling.
+  content pane. An open graph shows a single-row header (name, state, progress,
+  and the `following`/`inspecting` badge when it fits), a spec strip capped at
+  two rows that keeps the current spec in view, and the vertical main-path
+  graph view starting on the running or focused node, cutting text with `…` to
+  fit the width without horizontal scrolling.
   The footer shows only whole hints in priority order (leading with
   `Enter open` on the sidebar or `F10 back`/`Esc back` on the content),
   dropping the version before dropping hints and keeping any hub or update
@@ -315,9 +315,12 @@ in this dialog.
 - **Focus pill placement** — the `Focus`/`Preview` pill (the `following`/
   `inspecting` badge in graph view) sits right-aligned on the panel's first row,
   after the session name (or the graph name in graph view), so it never
-  covers the text there. When the panel is too narrow for both, the pill is
-  dropped and the name stays. The `classic` (bordered) theme is unchanged:
-  the label keeps its place in the border title.
+  covers the text there. For sessions, when the panel is too narrow for both,
+  the pill is dropped and the name stays. In graph view's header row, the left
+  text is truncated with `…` so the `following`/`inspecting` badge stays
+  (dropping the badge only at extreme widths). The `classic` (bordered) theme
+  is unchanged: its border title keeps `Focus`/`Preview` (and
+  `Auto-follow`/`Manual` in graph view).
 - **System dashboard** — CPU, memory, disk, GPU (NVIDIA/Linux/macOS) and
   temperatures with amber/red alert thresholds. Under WSL, metrics come
   from the Windows host via PowerShell. With no reading the CPU row
@@ -334,47 +337,51 @@ in this dialog.
   until the next node change. Manual node inspection shows per-node run info (status,
   elapsed time, iteration; a node parked on a named mutex shows `waiting`
   with a `waiting for:` line naming each resource and who holds it).
-  `f` returns to `following` from `inspecting`; moving the selection or
-  scrolling switches to `inspecting`. The graph is drawn as one main path
-  read from top to bottom. Each ensemble counts as one node. The path starts
-  at the entry node and follows forward edges: first the route the current
-  run took, then the branch holding the active or latest run, then `Pass`,
-  `Always`, and the `Route` whose way to the end is longest (ties break by
-  position, then id). `Fail`/`Error` edges are followed only when a node has
-  no other forward edge. Two or more `Pass`/`Always` edges that leave one
-  node and meet again draw as side-by-side columns between a split and a
-  merge (or indented tracks one under the other when columns do not fit),
-  and the path resumes at the merge. Nodes outside the path are listed below
-  as `Not taken` (grouped under the exit that leads to them with a count) or
-  `Unreachable`. Each node takes one row: a bar colored by kind, a state
-  mark, the name (cut with `…` before the duration when space is short), the
-  round count as `×N` when more than one, and the duration. Finished nodes
-  have a tinted background and pending nodes are gray; amber is reserved for
-  running and waiting nodes, red for fail/error/interrupted, and blue for
-  pass. The selected node shows `▸` and a reversed row. The active node
-  renders as a two-line amber card (name with state and elapsed time; model
-  with round and ensemble member) with two connector rows and a travelling
-  `●` dot leading into it (both on the main path and inside fork branches).
-  Exits other than the main one appear as text to the right of the node
-  (truncated with `…` under 80 columns). At most one dotted return arc is
-  drawn on the left side — for the selected or hovered node, or the active
-  node while following — colored red for fail/error, dimming its matching
-  right-side text, and clipped at the viewport edge with `↑`/`↓` and the
-  target name when its other end is off screen. The pinned header shows the
+  `f` (or `Esc`) returns to `following` from `inspecting`; moving the selection
+  or scrolling (with keys or the mouse wheel) switches to `inspecting`. The
+  graph is drawn as one main path read from top to bottom. Each ensemble counts
+  as one node. The path starts at the entry node and follows forward edges:
+  first the route the current run took, then the branch holding the active or
+  latest run, then `Pass`, `Always`, and the `Route` whose way to the end is
+  longest (ties break by position, then id). `Fail`/`Error` edges are followed
+  only when a node has no other forward edge. Two or more `Pass`/`Always` edges
+  that leave one node and meet again draw as side-by-side columns between a
+  split and a merge (or indented tracks one under the other when columns do
+  not fit), and the path resumes at the merge. Nodes outside the path are
+  listed below as `Not taken` (grouped under the exit that leads to them with
+  a count) or `Unreachable (N)`. Each node takes one row: a bar colored by
+  kind, a state mark, the name (cut with `…` before the duration when space is
+  short), the round count as `×N` when more than one, and the duration.
+  Finished nodes have a tinted background and pending nodes are gray; amber is
+  reserved for running and waiting nodes, red for fail/error/interrupted, and
+  blue for pass. While inspecting, the selected node shows `▸` and a reversed
+  row. The active node renders as a two-line amber card (name with state and
+  elapsed time; model with round and ensemble member) with two connector rows
+  and a travelling `●` dot leading into it (both on the main path and inside
+  fork branches). Exits other than the main one appear as text to the right of
+  the node (truncated with `…` when space is short, and omitted when the pane
+  is very narrow). At most one dotted return arc is drawn on the left side — for
+  the selected node while inspecting, else the hovered node, else the active
+  node while following — carrying its condition label when space allows,
+  colored red for fail/error (and the router color for route edges), dimming
+  its matching right-side text, and clipped at the viewport edge with `↑`/`↓`
+  and the off-screen node's name when its other end is off screen. A self-loop
+  renders beside the node as `<condition> ↺`. The pinned header shows the
   state, graph name, non-zero progress counts (such as `31/42 done · 2
-  skipped`), the spec strip, the `Graph` heading with the node-kind legend
-  when it fits, and the `following`/`inspecting` badge. Hidden nodes above
-  and below the viewport are counted at the edges (`▲N`/`▼N`). Mouse hover,
-  click and `Enter` work on every node, including those in columns and
-  off-path lists. When animations are off or paused, the active highlight
-  stays static with no travelling dot.
+  skipped`), the `following`/`inspecting` badge, the workdir (in wide mode),
+  the spec strip, and the `Graph` heading with the node-kind legend when it
+  fits. Hidden nodes above and below the viewport are counted at the edges
+  (`▲N`/`▼N`). Mouse hover, click (selecting the first member for an ensemble)
+  and `Enter` work on every node, including those in columns and off-path
+  lists. When animations are off or paused, the active highlight stays static
+  with no travelling dot.
 - **Output pane** — `t` opens a read-only viewer beside the live graph that
   streams the highlighted node's stdout/stderr as the engine writes it (agent
-  nodes and check nodes alike). In auto-follow the pane retargets node by
-  node as the graph advances; in manual mode it shows whichever node you
-  select. `Enter` in manual mode toggles the pane on the selected node (in
-  auto-follow `Enter` still enters manual mode). The layout tiles at 140
-  columns or wider (graph left, pane right) and stacks below that.
+  nodes and check nodes alike). In `following` mode the pane retargets node by
+  node as the graph advances; in `inspecting` mode it shows whichever node you
+  select. `Enter` in `inspecting` mode toggles the pane on the selected node
+  (in `following` mode `Enter` enters `inspecting` mode). The layout tiles at
+  140 columns or wider (graph left, pane right) and stacks below that.
   `PageUp`/`PageDown` scroll by half a screen, `End` returns to the live
   edge, and `,`/`.` step through an ensemble's members. Opening, closing or
   switching the pane never writes to a run.
