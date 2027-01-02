@@ -358,6 +358,20 @@ impl App {
             .saturating_sub(self.last_panel_inner.1)
     }
 
+    /// Step the live view's horizontal scroll by `dir` columns (positive =
+    /// right). Clamps to the last-rendered diagram width. No-op when no
+    /// graph is selected.
+    pub fn graph_live_view_scroll_x_step(&mut self, dir: i32) {
+        let new = if dir > 0 {
+            self.graph_live_view_scroll_x
+                .saturating_add(dir.unsigned_abs() as u16)
+        } else {
+            self.graph_live_view_scroll_x
+                .saturating_sub(dir.unsigned_abs() as u16)
+        };
+        self.graph_live_view_scroll_x = new.min(self.graph_live_view_max_scroll_x);
+    }
+
     /// Step-and-clamp the right panel's Graph face scroll. Mirrors
     /// `graph_live_view_scroll_step`'s pattern but uses this face's own
     /// bookkeeping (`graph_face_total_lines`, `last_graph_face_rect`) —

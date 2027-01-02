@@ -193,7 +193,7 @@ fn handle_prompt_dialog_mouse(app: &mut App, mouse: &MouseEvent) {
 /// row), scroll to page the active tab's list, and right-click as a
 /// shortcut for F2 (cycle tab). Returns `true` if the event was consumed
 /// and no further mouse handling should run.
-pub(super) fn handle_sidebar_mouse(app: &mut App, mouse: &MouseEvent) -> bool {
+pub(crate) fn handle_sidebar_mouse(app: &mut App, mouse: &MouseEvent) -> bool {
     let in_sidebar = app.sidebar_visible && mouse.column < sidebar_width(app);
 
     if !in_sidebar {
@@ -244,7 +244,18 @@ fn handle_sidebar_left_click(app: &mut App, row: u16, col: u16) {
         app.automation_kind = crate::tui::app::AutomationKind::Graph;
         app.select_graph(&graph_id);
         app.focus = Focus::Preview;
-        let _ = reselect;
+        // Narrow mode: clicking the already-selected graph opens it in the
+        // full-width content pane, starting on the running or focused node.
+        if reselect
+            && matches!(
+                crate::tui::ui::layout::layout_mode(app.term_width),
+                crate::tui::ui::layout::LayoutMode::Narrow
+            )
+        {
+            app.narrow_content_open = true;
+            app.graph_live_follow_anchor = None;
+            app.graph_live_view_scroll_x = 0;
+        }
         return;
     }
     if let Some(idx) = project_row_at(app, row) {
@@ -729,11 +740,22 @@ pub(super) fn mouse_pty_position(app: &App, mouse: &MouseEvent) -> Option<(u16, 
     ))
 }
 
+/// Sidebar hit-test width: the narrow single-pane layout shows the sidebar
+/// full-width or not at all, so the mouse asks the layout mode first.
 fn sidebar_width(app: &App) -> u16 {
-    if app.sidebar_visible {
-        crate::tui::ui::SIDEBAR_WIDTH
-    } else {
-        0
+    use crate::tui::ui::layout::{LayoutMode, NarrowPane};
+    match crate::tui::ui::layout::layout_mode(app.term_width) {
+        LayoutMode::Narrow => match crate::tui::ui::layout::narrow_pane(app) {
+            NarrowPane::Sidebar => app.term_width,
+            NarrowPane::Content => 0,
+        },
+        LayoutMode::Wide => {
+            if app.sidebar_visible {
+                crate::tui::ui::SIDEBAR_WIDTH
+            } else {
+                0
+            }
+        }
     }
 }
 

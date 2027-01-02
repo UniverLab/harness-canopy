@@ -5,6 +5,7 @@ pub(crate) mod dialogs;
 mod footer;
 mod header;
 pub(super) mod hint_overlay;
+pub(crate) mod layout;
 pub(crate) use header::{header_frame_id, HeaderFrameId};
 pub(crate) mod panel;
 mod sidebar;
@@ -13,6 +14,7 @@ pub(crate) mod theme;
 
 use theme::Theme;
 
+use layout::{LayoutMode, NarrowPane};
 use ratatui::layout::{Constraint, Layout, Rect};
 use ratatui::style::{Color, Style};
 use ratatui::Frame;
@@ -83,6 +85,8 @@ pub(crate) fn draw_timed(frame: &mut Frame, app: &mut App, measure: bool) -> &'s
     app.hub.calendar.list_rect = None;
     app.toast.clear_rects();
     let full = frame.area();
+    app.term_width = full.width;
+    app.term_height = full.height;
     frame.render_widget(
         ratatui::widgets::Paragraph::new("").style(Style::default().bg(theme.panel_bg)),
         full,
@@ -95,10 +99,13 @@ pub(crate) fn draw_timed(frame: &mut Frame, app: &mut App, measure: bool) -> &'s
     ])
     .areas(frame.area());
 
+    let mode = layout::layout_mode(app.term_width);
     let (body_area, sidebar_dur) = draw_body(frame, app, &theme, header_area, body, measure);
-    let panel_area = draw_panel_and_sync(frame, app, &theme, body_area);
+    let panel_area = draw_panel_and_sync(frame, app, &theme, body_area, mode);
     let panel_start = measure.then(std::time::Instant::now);
-    panel::draw_log_panel(frame, panel_area, app, &theme);
+    if panel_area.width > 0 && panel_area.height > 0 {
+        panel::draw_log_panel(frame, panel_area, app, &theme);
+    }
     let panel_dur = panel_start.map_or(std::time::Duration::ZERO, |t| t.elapsed());
     footer::draw_footer(frame, footer_area, app, &theme);
     draw_ctrl_c_notice(frame, body, app, &theme);
@@ -114,7 +121,8 @@ pub(crate) fn draw_timed(frame: &mut Frame, app: &mut App, measure: bool) -> &'s
 }
 
 /// Draw the header and sidebar, returning the area left for the content face
-/// and the sidebar draw duration when `measure` is true.
+/// and the sidebar draw duration when `measure` is true. While narrow the
+/// body shows a single full-width pane: the sidebar list or the content.
 fn draw_body(
     frame: &mut Frame,
     app: &mut App,
@@ -123,6 +131,23 @@ fn draw_body(
     body: Rect,
     measure: bool,
 ) -> (Rect, std::time::Duration) {
+    let mode = layout::layout_mode(app.term_width);
+    if matches!(mode, LayoutMode::Narrow) {
+        let pane = layout::narrow_pane(app);
+        header::draw_header(frame, header_area, app, theme);
+        match pane {
+            NarrowPane::Sidebar => {
+                let sidebar_start = measure.then(std::time::Instant::now);
+                sidebar::draw_sidebar(frame, body, app, theme);
+                let sidebar_dur = sidebar_start.map_or(std::time::Duration::ZERO, |t| t.elapsed());
+                return (Rect::default(), sidebar_dur);
+            }
+            NarrowPane::Content => {
+                clear_sidebar_hit_state(app);
+                return (body, std::time::Duration::ZERO);
+            }
+        }
+    }
     if !app.sidebar_visible {
         header::draw_header(frame, header_area, app, theme);
         return (body, std::time::Duration::ZERO);
@@ -143,11 +168,40 @@ fn draw_body(
     (content, sidebar_dur)
 }
 
+/// The sidebar leaves no hit-test ghosts behind on a frame that skips it.
+fn clear_sidebar_hit_state(app: &mut App) {
+    app.sidebar_click_map.clear();
+    app.automation_graph_click_map.clear();
+    app.automation_graphs_rect = None;
+    app.project_click_map.clear();
+    app.sidebar_tab_click_map.clear();
+    app.sidebar_visible_capacity = 0;
+    app.sidebar_brain_rect = None;
+}
+
 /// CT1 multi-face right panel: the visible face decides, and the face
 /// decides whether there is anything to show. The layout width rule is
-/// unchanged — only which content fills the panel moved. Returns the
-/// panel area.
-fn draw_panel_and_sync(frame: &mut Frame, app: &mut App, theme: &Theme, body_area: Rect) -> Rect {
+/// unchanged — only which content fills the panel moved. While narrow the
+/// activity panel is not shown at all. Returns the panel area.
+fn draw_panel_and_sync(
+    frame: &mut Frame,
+    app: &mut App,
+    theme: &Theme,
+    body_area: Rect,
+    mode: LayoutMode,
+) -> Rect {
+    if matches!(mode, LayoutMode::Narrow) {
+        app.last_body_width = body_area.width;
+        app.last_sync_area = None;
+        if body_area.width == 0 || body_area.height == 0 {
+            // Sidebar pane: no content face is drawn this frame.
+            app.last_panel_inner = (0, 0);
+            app.graph_spec_strip_click_map.clear();
+            app.graph_box_rects.clear();
+            app.graph_hover_key = None;
+        }
+        return body_area;
+    }
     let panel_visible = app.panel_face_visible();
     app.last_body_width = body_area.width;
     let activity_width = app.activity_panel_layout_width(body_area.width, panel_visible);
@@ -437,7 +491,7 @@ fn draw_top_overlays(frame: &mut Frame, app: &mut App, theme: &Theme) {
         app.atmosphere_ctx.mouse_delta_col = 0;
         app.atmosphere_ctx.mouse_delta_row = 0;
         let buf = frame.buffer_mut();
-        super::atmosphere::render_atmosphere(&app.atmosphere, buf, area);
+        super::atmosphere::render_atmosphere(&app.atmosphere, buf, area, theme.panel_bg);
     }
 }
 
@@ -500,6 +554,9 @@ pub(crate) fn last_two_segments(path: &str) -> String {
     }
     format!("{}/{}", parts[parts.len() - 2], parts[parts.len() - 1])
 }
+
+#[cfg(test)]
+mod narrow_layout_tests;
 
 #[cfg(test)]
 mod tests {

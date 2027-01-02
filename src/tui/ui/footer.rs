@@ -5,7 +5,9 @@ use ratatui::style::{Color, Modifier, Style};
 use ratatui::text::{Line, Span};
 use ratatui::widgets::Paragraph;
 use ratatui::Frame;
+use unicode_width::UnicodeWidthStr;
 
+use super::layout::{LayoutMode, NarrowPane};
 use super::theme::Theme;
 use crate::tui::app::types::{AgentEntry, App, AutomationKind, Focus, ProjectTab, SidebarLayer};
 use crate::tui::event::focused_child_claimed_keyboard;
@@ -21,23 +23,153 @@ pub(super) fn draw_footer(frame: &mut Frame, area: Rect, app: &App, theme: &Them
     {
         return draw_footer_playground(frame, area, app, theme);
     }
-    let hints = footer_hints(app);
-    let spans = footer_hint_spans(&hints, theme);
-    frame.render_widget(Paragraph::new(Line::from(spans)), area);
+    let mut hints = footer_hints(app);
+    prepend_narrow_lead(app, area.width, &mut hints);
+    draw_fitted_footer(
+        frame,
+        area,
+        &hints,
+        footer_version(app),
+        footer_notice(app),
+        theme,
+    );
+}
 
-    let version = if app.daemon_version.is_empty() {
+/// The version and the notice/hub text for the footer's right side.
+fn footer_version(app: &App) -> String {
+    if app.daemon_version.is_empty() {
         String::new()
     } else {
         format!(" v{} ", app.daemon_version)
-    };
+    }
+}
+
+fn footer_notice(app: &App) -> String {
     // A hub notice (e.g. protocol mismatch) preempts the update notice.
-    let notice = app.hub_notice.as_deref().map(|notice| format!(" {notice}"));
-    let notice = notice.unwrap_or_else(|| {
-        app.update_available
-            .as_deref()
-            .map(|tag| format!(" canopy {tag} available — run canopy update"))
-            .unwrap_or_default()
-    });
+    app.hub_notice
+        .as_deref()
+        .map(|notice| format!(" {notice}"))
+        .unwrap_or_else(|| {
+            app.update_available
+                .as_deref()
+                .map(|tag| format!(" canopy {tag} available — run canopy update"))
+                .unwrap_or_default()
+        })
+}
+
+/// Narrow panes lead with the key that moves between the two panes: Enter to
+/// open from the sidebar list, F10/Esc to go back from the content. Drops
+/// duplicate lead keys and inactive sidebar-tab hints on an open graph so
+/// narrow hints never contradict each other.
+fn prepend_narrow_lead(app: &App, width: u16, hints: &mut Vec<(&'static str, &'static str)>) {
+    if !matches!(super::layout::layout_mode(width), LayoutMode::Narrow) {
+        return;
+    }
+    let pane = super::layout::narrow_pane(app);
+    let open_graph = pane == NarrowPane::Content
+        && app.focus == Focus::Preview
+        && app.sidebar_layer == SidebarLayer::Automation
+        && app.automation_kind == AutomationKind::Graph
+        && app.narrow_content_open;
+    let lead = match pane {
+        NarrowPane::Sidebar => ("Enter", "open"),
+        NarrowPane::Content => {
+            let pty = matches!(app.focus, Focus::Agent)
+                && matches!(
+                    app.selected_agent(),
+                    Some(AgentEntry::Interactive(_)) | Some(AgentEntry::Terminal(_))
+                );
+            let playground_search = app.playground_active && !app.playground_detail_mode;
+            if pty || playground_search {
+                ("F10", "back")
+            } else {
+                ("Esc", "back")
+            }
+        }
+    };
+    hints.retain(|(key, _)| *key != lead.0);
+    if open_graph {
+        hints.retain(|(key, _)| *key != "Shift+←→");
+        if app.graph_live_follow {
+            for (key, desc) in hints.iter_mut() {
+                if *key == "↑↓" && *desc == "nav" {
+                    *key = "↑↓←→";
+                    *desc = "scroll";
+                }
+            }
+        }
+    }
+    hints.insert(0, lead);
+}
+
+/// Keep the longest prefix of whole hints that fits, in priority order — a
+/// hint is shown whole or not at all. The version is dropped before the
+/// hints: the right block only shows what still fits beside the fitted hints,
+/// preferring the notice over the version.
+fn fit_footer_hints<'a>(
+    hints: &'a [(&'static str, &'static str)],
+    max_width: u16,
+) -> &'a [(&'static str, &'static str)] {
+    let max = max_width as usize;
+    let mut used = 2usize; // leading padding
+    let mut count = 0;
+    for (i, (key, desc)) in hints.iter().enumerate() {
+        let width = UnicodeWidthStr::width(*key)
+            + 1
+            + UnicodeWidthStr::width(*desc)
+            + if i > 0 { 2 } else { 0 };
+        if used + width > max {
+            break;
+        }
+        used += width;
+        count += 1;
+    }
+    &hints[..count]
+}
+
+fn footer_hints_width(hints: &[(&'static str, &'static str)]) -> usize {
+    let mut used = 2usize; // leading padding
+    for (i, (key, desc)) in hints.iter().enumerate() {
+        used += UnicodeWidthStr::width(*key)
+            + 1
+            + UnicodeWidthStr::width(*desc)
+            + if i > 0 { 2 } else { 0 };
+    }
+    used
+}
+
+fn draw_fitted_footer(
+    frame: &mut Frame,
+    area: Rect,
+    hints: &[(&'static str, &'static str)],
+    version: String,
+    notice: String,
+    theme: &Theme,
+) {
+    // The notice (a hub error or the update line) wins over the hint tail:
+    // trim low-priority hints until it fits. The version only shows with
+    // whatever room is left after both.
+    let width = area.width as usize;
+    let notice_width = UnicodeWidthStr::width(notice.as_str());
+    let mut fitted = fit_footer_hints(hints, area.width);
+    while !notice.is_empty()
+        && footer_hints_width(fitted) + notice_width > width
+        && !fitted.is_empty()
+    {
+        fitted = &fitted[..fitted.len() - 1];
+    }
+    let spans = footer_hint_spans(fitted, theme);
+    frame.render_widget(Paragraph::new(Line::from(spans)), area);
+
+    let hints_width = footer_hints_width(fitted);
+    let version_width = UnicodeWidthStr::width(version.as_str());
+    let (version, notice) = if hints_width + version_width + notice_width <= width {
+        (version, notice)
+    } else if !notice.is_empty() && hints_width + notice_width <= width {
+        (String::new(), notice)
+    } else {
+        (String::new(), String::new())
+    };
     draw_footer_right(frame, area, &version, &notice, theme);
 }
 
@@ -321,7 +453,10 @@ fn draw_footer_right(
     theme: &Theme,
 ) {
     let right_text = format!("{version}{update_notice}");
-    let right_w = right_text.len() as u16;
+    let right_w = UnicodeWidthStr::width(right_text.as_str());
+    let Ok(right_w) = u16::try_from(right_w) else {
+        return;
+    };
 
     if right_w == 0 || area.width <= right_w {
         return;
@@ -350,7 +485,7 @@ fn draw_footer_right(
 }
 
 fn draw_footer_playground(frame: &mut Frame, area: Rect, app: &App, theme: &Theme) {
-    let hints = [
+    let mut hints = vec![
         ("type", "search"),
         ("↑↓", "results"),
         ("Enter", "search/open"),
@@ -359,64 +494,15 @@ fn draw_footer_playground(frame: &mut Frame, area: Rect, app: &App, theme: &Them
         ("F10", "preview"),
         ("Esc", "close"),
     ];
-
-    let mut spans = Vec::new();
-    spans.push(Span::raw("  "));
-    for (i, (key, desc)) in hints.iter().enumerate() {
-        if i > 0 {
-            spans.push(Span::raw("  "));
-        }
-        spans.push(Span::styled(
-            *key,
-            Style::default()
-                .fg(Color::White)
-                .add_modifier(Modifier::BOLD),
-        ));
-        spans.push(Span::raw(" "));
-        spans.push(Span::styled(*desc, Style::default().fg(theme.dim_text)));
-    }
-
-    let version = if app.daemon_version.is_empty() {
-        String::new()
-    } else {
-        format!(" v{} ", app.daemon_version)
-    };
-    // A hub notice (a failed launch, a dropped hub) preempts the update
-    // notice here too: an error must stay visible on every face.
-    let notice = app.hub_notice.as_deref().map(|notice| format!(" {notice}"));
-    let update_notice = notice.unwrap_or_else(|| {
-        app.update_available
-            .as_deref()
-            .map(|tag| format!(" canopy {tag} available — run canopy update"))
-            .unwrap_or_default()
-    });
-
-    let hints_line = Line::from(spans);
-    frame.render_widget(Paragraph::new(hints_line), area);
-
-    let right_text = format!("{version}{update_notice}");
-    if !right_text.is_empty() && area.width > right_text.len() as u16 {
-        let right_w = right_text.len() as u16;
-        let right_area = Rect::new(area.x + area.width - right_w, area.y, right_w, 1);
-        let mut right_spans = Vec::new();
-        if !version.is_empty() {
-            right_spans.push(Span::styled(
-                version,
-                Style::default()
-                    .fg(theme.dim_text)
-                    .add_modifier(Modifier::BOLD),
-            ));
-        }
-        if !update_notice.is_empty() {
-            right_spans.push(Span::styled(
-                update_notice,
-                Style::default()
-                    .fg(theme.header_color)
-                    .add_modifier(Modifier::BOLD),
-            ));
-        }
-        frame.render_widget(Paragraph::new(Line::from(right_spans)), right_area);
-    }
+    prepend_narrow_lead(app, area.width, &mut hints);
+    draw_fitted_footer(
+        frame,
+        area,
+        &hints,
+        footer_version(app),
+        footer_notice(app),
+        theme,
+    );
 }
 
 #[cfg(test)]

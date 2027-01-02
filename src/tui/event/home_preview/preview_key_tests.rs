@@ -429,4 +429,5 @@ fn app_with_two_claimed_interactive_sessions() -> App {
     app
 }
 
+mod narrow_tests;
 mod part01_tests;

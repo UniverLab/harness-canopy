@@ -122,6 +122,13 @@ in this dialog.
   `already copied`. Under WSL a copy is written
   to both the Linux and the Windows clipboard, so it pastes in Windows apps
   even when the terminal session has no display server.
+- **Narrow terminals (under 80 columns)** — the TUI shows one full-width
+  pane: the sidebar list while browsing, the content once an item is
+  opened. `Enter`/`l` opens the selected graph or session and `Esc`/`F10`
+  goes back, as the footer hints name; `Shift+←`/`Shift+→` still switches
+  the sidebar tabs while the list is shown. An open graph shows its header
+  and a two-row spec strip, and its diagram scrolls with the arrow keys.
+  The activity panel is hidden in this mode.
 - **Sizing the side panel** — the activity panel is always shown when there
   is room (64 columns or more) and hides automatically on narrower terminals.
   Drag the panel's left border to resize it (between 24 and

@@ -361,6 +361,12 @@ pub struct App {
     /// Total number of content lines rendered on the last frame — used to
     /// clamp `graph_live_view_scroll`. Populated by `render_graph_live_view`.
     pub(crate) graph_live_view_total_lines: u16,
+    /// Horizontal scroll offset (columns) for the live graph view in narrow
+    /// mode, where the diagram lays out at least 80 columns wide.
+    pub(crate) graph_live_view_scroll_x: u16,
+    /// Widest diagram line minus the visible body width on the last frame —
+    /// the clamp for `graph_live_view_scroll_x`.
+    pub(crate) graph_live_view_max_scroll_x: u16,
     /// Last frame that drew an animated graph connector: (animation_tick,
     /// (tick/3, tick/8)). `None` when the view was not drawn or animation was off.
     pub(crate) graph_anim_seen: Option<(u32, (u32, u32))>,
@@ -429,6 +435,10 @@ pub struct App {
     /// `knowledge_filter`, which filters entries *inside* a project.
     pub(crate) project_filter: String,
     pub(crate) sidebar_visible: bool,
+    /// Narrow mode (`< 80` columns): `true` once the person opened an item
+    /// (graph live view) so the content pane replaces the sidebar list.
+    /// Sessions flip the pane via `Focus::Agent` instead and never set this.
+    pub(crate) narrow_content_open: bool,
     pub(crate) term_width: u16,
     pub(crate) term_height: u16,
     /// CT31: whether the F1 Canopy hub overlay is open.

@@ -120,3 +120,24 @@ fn enter_enters_knowledge_project_tabs_and_esc_leaves() {
     assert_eq!(app.sidebar_layer, SidebarLayer::Live);
     assert!(matches!(app.focus, Focus::Preview));
 }
+
+#[test]
+fn narrow_sidebar_pane_steps_tabs_but_content_pane_does_not() {
+    // Browsing the list: Shift+Right still steps the sidebar tabs.
+    let mut app = app_with_focused_session();
+    app.term_width = 40;
+    app.focus = Focus::Preview;
+    press(&mut app, KeyCode::Right, KeyModifiers::SHIFT);
+    assert_eq!(app.sidebar_layer, SidebarLayer::Automation);
+
+    // Inside the opened content: Shift+arrows stay with the session.
+    let mut app = app_with_focused_session();
+    app.term_width = 40;
+    assert!(matches!(app.focus, Focus::Agent));
+    press(&mut app, KeyCode::Right, KeyModifiers::SHIFT);
+    assert_eq!(
+        app.sidebar_layer,
+        SidebarLayer::Live,
+        "Shift+Right in the narrow content pane must not step sidebar tabs"
+    );
+}

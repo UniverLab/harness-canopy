@@ -83,6 +83,10 @@ pub(crate) fn draw_graph_live_view(frame: &mut Frame, area: Rect, app: &mut App,
     let hovered_key = preview_focused
         .then(|| app.graph_hover_key.clone())
         .flatten();
+    let narrow = matches!(
+        crate::tui::ui::layout::layout_mode(app.term_width),
+        crate::tui::ui::layout::LayoutMode::Narrow
+    );
     let mut ctx = LiveViewContext {
         state,
         follow: app.graph_live_follow,
@@ -96,6 +100,8 @@ pub(crate) fn draw_graph_live_view(frame: &mut Frame, area: Rect, app: &mut App,
         selected_spec_id: selected_spec_id.as_deref(),
         spec_scroll,
         scroll: app.graph_live_view_scroll,
+        scroll_x: app.graph_live_view_scroll_x,
+        narrow,
         running_node_id,
         anim_tick,
         hovered_key: hovered_key.as_deref(),
@@ -118,6 +124,8 @@ pub(crate) fn draw_graph_live_view(frame: &mut Frame, area: Rect, app: &mut App,
     app.graph_spec_strip_capacity = result.capacity;
     app.graph_live_view_total_lines = result.total_lines;
     app.graph_live_view_scroll = result.clamped_scroll;
+    app.graph_live_view_scroll_x = result.scroll_x;
+    app.graph_live_view_max_scroll_x = result.max_scroll_x;
     app.graph_live_follow_anchor = result.follow_anchor;
     app.graph_anim_seen = result.anim_drawn.then_some((
         app.animation_tick,
@@ -183,6 +191,11 @@ struct LiveViewContext<'a> {
     /// First visible index into `state.spec_queue` for the marker strip.
     spec_scroll: usize,
     scroll: u16,
+    /// Horizontal scroll (columns) for the narrow pane's wide diagram.
+    scroll_x: u16,
+    /// Whether the narrow single-pane layout drew this frame — the strip is
+    /// capped and the diagram scrolls horizontally instead of wrapping.
+    narrow: bool,
     running_node_id: Option<&'a str>,
     anim_tick: Option<u32>,
     /// Collapse key of the box under the mouse, drawn with the hover
@@ -198,6 +211,10 @@ struct LiveViewRenderResult {
     capacity: usize,
     total_lines: u16,
     clamped_scroll: u16,
+    /// Horizontal scroll applied this frame (0 unless narrow).
+    scroll_x: u16,
+    /// Widest diagram line minus the visible body width — the `scroll_x` clamp.
+    max_scroll_x: u16,
     /// CT8: the anchor to persist for next frame. In auto-follow this is the
     /// current node id (adopted whether or not we re-centred this frame); in
     /// manual it is carried through unchanged.

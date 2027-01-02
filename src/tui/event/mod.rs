@@ -275,11 +275,12 @@ use scroll::{selected_terminal_like, with_terminal_like_agent, with_terminal_lik
 #[cfg(test)]
 use crate::tui::agent::InteractiveAgent;
 #[cfg(test)]
+pub(crate) use mouse::handle_sidebar_mouse;
+#[cfg(test)]
 use mouse::{
     clamped_pty_position, handle_graph_live_panel_mouse, handle_panel_border_drag,
-    handle_preview_focus_click, handle_project_panel_mouse, handle_sidebar_mouse,
-    handle_sync_panel_scroll, mouse_pty_position, rect_contains_point, scroll_direction,
-    sidebar_agent_at, sidebar_tab_at,
+    handle_preview_focus_click, handle_project_panel_mouse, handle_sync_panel_scroll,
+    mouse_pty_position, rect_contains_point, scroll_direction, sidebar_agent_at, sidebar_tab_at,
 };
 #[cfg(test)]
 use ratatui::crossterm::event::{MouseButton, MouseEvent, MouseEventKind};
@@ -406,9 +407,18 @@ fn handle_global_key(app: &mut App, code: KeyCode, modifiers: KeyModifiers) -> b
 }
 
 /// Whether Shift+←/→ should step the sidebar tab strip in the app's current
-/// state: always from Home, Preview, and Focus::Agent.
+/// state: always from Home, Preview, and Focus::Agent — but while narrow
+/// only while the sidebar list itself is on screen.
 fn sidebar_tab_step_applies(app: &App) -> bool {
-    matches!(app.focus, Focus::Home | Focus::Preview | Focus::Agent)
+    if !matches!(app.focus, Focus::Home | Focus::Preview | Focus::Agent) {
+        return false;
+    }
+    match crate::tui::ui::layout::layout_mode(app.term_width) {
+        crate::tui::ui::layout::LayoutMode::Wide => true,
+        crate::tui::ui::layout::LayoutMode::Narrow => {
+            crate::tui::ui::layout::narrow_pane(app) == crate::tui::ui::layout::NarrowPane::Sidebar
+        }
+    }
 }
 
 /// Shared by the F2 key and a sidebar right-click.

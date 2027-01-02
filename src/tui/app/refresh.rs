@@ -554,14 +554,14 @@ impl App {
 
         self.term_width = tw;
         self.term_height = th;
-        let should_hide =
-            self.focus == Focus::Agent && self.selected_live_agent().is_some() && tw < 80;
-        let should_show = tw >= 80 && !self.sidebar_visible;
-        if should_hide {
-            self.sidebar_visible = false;
-        } else if should_show {
-            self.sidebar_visible = true;
-        }
+        // Narrow mode shows one pane at a time; the sidebar is visible while
+        // the person browses the list. Focus, selection, open panes and
+        // scroll offsets are left untouched so crossing the limit keeps them.
+        self.sidebar_visible = matches!(
+            crate::tui::ui::layout::layout_mode(tw),
+            crate::tui::ui::layout::LayoutMode::Wide
+        ) || crate::tui::ui::layout::narrow_pane(self)
+            == crate::tui::ui::layout::NarrowPane::Sidebar;
     }
 
     pub(crate) fn clamp_graph_selection(&mut self) {

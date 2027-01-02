@@ -30,6 +30,8 @@ fn running_graph_renders_header_queue_graph_and_footer_with_current_node_highlig
                 selected_spec_id: None,
                 spec_scroll: 0,
                 scroll: 0,
+                scroll_x: 0,
+                narrow: false,
 
                 running_node_id: None,
                 anim_tick: None,
@@ -99,6 +101,8 @@ fn manual_selection_switches_footer_to_the_picked_node() {
                 selected_spec_id: None,
                 spec_scroll: 0,
                 scroll: 0,
+                scroll_x: 0,
+                narrow: false,
 
                 running_node_id: None,
                 anim_tick: None,
@@ -148,6 +152,8 @@ fn spec_strip_shows_distinct_markers_and_selected_detail_with_failure_reason() {
                 selected_spec_id: Some("s3"),
                 spec_scroll: 0,
                 scroll: 0,
+                scroll_x: 0,
+                narrow: false,
 
                 running_node_id: None,
                 anim_tick: None,
@@ -211,6 +217,8 @@ fn spec_strip_wraps_across_multiple_lines_when_many_specs_fit() {
                 selected_spec_id: None,
                 spec_scroll: 0,
                 scroll: 0,
+                scroll_x: 0,
+                narrow: false,
 
                 running_node_id: None,
                 anim_tick: None,
@@ -248,7 +256,7 @@ fn spec_strip_wraps_21_specs_across_rows_and_click_map_tracks_row() {
 
     let theme = Theme::classic();
     // Direct layout check with narrow but tall area: 40 wide -> 10 per line, tall enough for all.
-    let layout = spec_strip_layout(&state, None, 0, 40, 40, &theme);
+    let layout = spec_strip_layout(&state, None, 0, 40, 40, &theme, false);
     assert_eq!(
         layout.click_map.len(),
         21,
@@ -296,6 +304,8 @@ fn spec_strip_wraps_21_specs_across_rows_and_click_map_tracks_row() {
                 selected_spec_id: None,
                 spec_scroll: 0,
                 scroll: 0,
+                scroll_x: 0,
+                narrow: false,
 
                 running_node_id: None,
                 anim_tick: None,
@@ -331,7 +341,7 @@ fn spec_strip_falls_back_to_scroll_when_height_is_tight() {
 
     let theme = Theme::classic();
     // Height 10 -> max_chip_lines = 2, so only 2 lines fit -> truncated.
-    let layout = spec_strip_layout(&state, None, 0, 40, 10, &theme);
+    let layout = spec_strip_layout(&state, None, 0, 40, 10, &theme, false);
     assert!(
         layout.capacity < 21,
         "capacity {} should be < 21 when height is tight",
@@ -358,6 +368,8 @@ fn spec_strip_falls_back_to_scroll_when_height_is_tight() {
                 selected_spec_id: None,
                 spec_scroll: 0,
                 scroll: 0,
+                scroll_x: 0,
+                narrow: false,
 
                 running_node_id: None,
                 anim_tick: None,
@@ -380,7 +392,7 @@ fn spec_strip_single_line_when_few_specs() {
     let state = running_state();
     // running_state has 3 specs.
     let theme = Theme::classic();
-    let layout = spec_strip_layout(&state, None, 0, 80, 40, &theme);
+    let layout = spec_strip_layout(&state, None, 0, 80, 40, &theme, false);
     assert_eq!(layout.chip_line_count, 1);
     assert!(
         !layout.lines.iter().any(|l| l.to_string().contains("of ")),
@@ -408,6 +420,8 @@ fn spec_strip_single_line_when_few_specs() {
                 selected_spec_id: None,
                 spec_scroll: 0,
                 scroll: 0,
+                scroll_x: 0,
+                narrow: false,
 
                 running_node_id: None,
                 anim_tick: None,
@@ -444,6 +458,8 @@ fn spec_strip_click_map_matches_rendered_chip_positions() {
                     selected_spec_id: None,
                     spec_scroll: 0,
                     scroll: 0,
+                    scroll_x: 0,
+                    narrow: false,
 
                     running_node_id: None,
                     anim_tick: None,
@@ -514,6 +530,8 @@ fn narrow_width_render_does_not_panic() {
         selected_spec_id: None,
         spec_scroll: 0,
         scroll: 0,
+        scroll_x: 0,
+        narrow: false,
 
         running_node_id: None,
         anim_tick: None,
@@ -560,6 +578,8 @@ fn completed_graph_renders_statically_with_completed_icon() {
                 selected_spec_id: None,
                 spec_scroll: 0,
                 scroll: 0,
+                scroll_x: 0,
+                narrow: false,
 
                 running_node_id: None,
                 anim_tick: None,
@@ -960,6 +980,8 @@ fn router_diagram_renders_all_targets_and_shows_the_chosen_route() {
                 selected_spec_id: None,
                 spec_scroll: 0,
                 scroll: 0,
+                scroll_x: 0,
+                narrow: false,
 
                 running_node_id: None,
                 anim_tick: None,
@@ -1008,6 +1030,8 @@ fn graph_taller_than_panel_is_clipped_with_indicators() {
                 selected_spec_id: None,
                 spec_scroll: 0,
                 scroll: 0,
+                scroll_x: 0,
+                narrow: false,
 
                 running_node_id: None,
                 anim_tick: None,
@@ -1042,6 +1066,8 @@ fn graph_taller_than_panel_is_clipped_with_indicators() {
                 selected_spec_id: None,
                 spec_scroll: 0,
                 scroll: 10,
+                scroll_x: 0,
+                narrow: false,
 
                 running_node_id: None,
                 anim_tick: None,
@@ -1080,6 +1106,8 @@ fn graph_that_fits_has_no_indicators() {
                 selected_spec_id: None,
                 spec_scroll: 0,
                 scroll: 0,
+                scroll_x: 0,
+                narrow: false,
 
                 running_node_id: None,
                 anim_tick: None,
@@ -1125,6 +1153,8 @@ fn scroll_clamped_to_valid_range() {
                     selected_spec_id: None,
                     spec_scroll: 0,
                     scroll: 1000,
+                    scroll_x: 0,
+                    narrow: false,
 
                     running_node_id: None,
                     anim_tick: None,
@@ -1172,6 +1202,8 @@ fn auto_follow_keeps_highlighted_node_visible() {
                 selected_spec_id: None,
                 spec_scroll: 0,
                 scroll: 0,
+                scroll_x: 0,
+                narrow: false,
 
                 running_node_id: None,
                 anim_tick: None,
@@ -1446,6 +1478,8 @@ fn graph_canvas_sits_on_info_bg() {
                     selected_spec_id: None,
                     spec_scroll: 0,
                     scroll: 0,
+                    scroll_x: 0,
+                    narrow: false,
 
                     running_node_id: None,
                     anim_tick: None,

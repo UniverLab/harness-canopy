@@ -2,10 +2,12 @@
 
 use ratatui::style::{Color, Modifier, Style};
 use ratatui::text::{Line, Span};
+use unicode_width::UnicodeWidthStr;
 
 use crate::domain::graphs::GraphSpecStatus;
 use crate::tui::app::graph_live_state::{GraphLiveState, SpecQueueEntry};
 use crate::tui::ui::theme::Theme;
+use crate::tui::ui::truncate_str;
 
 /// Chip glyph for a queue entry: the current spec always shows `▶`
 /// regardless of its underlying status (running or the next pending one —
@@ -56,7 +58,9 @@ pub(super) struct SpecStripLayout {
 /// to fill available height; compressed to a scrollable window with a
 /// "(a-b of N)" indicator only when even multi-line wrapping cannot fit all
 /// specs — followed by the selected spec's detail, falling back to the
-/// running/next-pending spec when nothing is manually selected.
+/// running/next-pending spec when nothing is manually selected. While
+/// `narrow` the strip is a single chip (the active spec stays visible) plus
+/// one truncated detail row.
 pub(super) fn spec_strip_layout(
     state: &GraphLiveState,
     selected_spec_id: Option<&str>,
@@ -64,6 +68,7 @@ pub(super) fn spec_strip_layout(
     area_width: u16,
     area_height: u16,
     theme: &Theme,
+    narrow: bool,
 ) -> SpecStripLayout {
     if state.spec_queue.is_empty() {
         return SpecStripLayout {
@@ -78,6 +83,9 @@ pub(super) fn spec_strip_layout(
     }
 
     let total = state.spec_queue.len();
+    if narrow {
+        return narrow_spec_strip_layout(state, selected_spec_id, area_width, theme);
+    }
     let chips_per_line = (area_width / SPEC_CHIP_WIDTH).max(1) as usize;
     let lines_needed = total.div_ceil(chips_per_line);
     const RESERVED_NON_CHIP_LINES: u16 = 8;
@@ -224,6 +232,80 @@ fn spec_detail_lines(
         )));
     }
     lines
+}
+
+/// Narrow single-pane strip: one chip for the active spec (the running
+/// spec, else the manual selection, else the first) plus a single detail
+/// row truncated to the available width.
+fn narrow_spec_strip_layout(
+    state: &GraphLiveState,
+    selected_spec_id: Option<&str>,
+    area_width: u16,
+    theme: &Theme,
+) -> SpecStripLayout {
+    let total = state.spec_queue.len();
+    let active = state
+        .current_spec_id
+        .as_deref()
+        .and_then(|id| state.spec_queue.iter().position(|e| e.spec_id == id))
+        .or_else(|| {
+            selected_spec_id.and_then(|id| state.spec_queue.iter().position(|e| e.spec_id == id))
+        })
+        .unwrap_or(0)
+        .min(total.saturating_sub(1));
+    let entry = &state.spec_queue[active];
+    let (icon, color) = spec_chip(entry, state.current_spec_id.as_deref(), theme);
+    let line = Line::from(vec![
+        Span::styled(
+            format!("[{icon}]"),
+            Style::default().fg(color).add_modifier(Modifier::BOLD),
+        ),
+        Span::raw(" "),
+    ]);
+    let click_map = vec![(entry.spec_id.clone(), 0, 0, 3)];
+    let mut lines = vec![line];
+    let detail_id = Some(entry.spec_id.as_str());
+    if let Some(mut detail) = spec_detail_lines(state, detail_id, theme)
+        .into_iter()
+        .next()
+    {
+        truncate_line_to_width(&mut detail, area_width);
+        lines.push(detail);
+    }
+    SpecStripLayout {
+        lines,
+        click_map,
+        capacity: 1,
+        chip_line_count: 1,
+    }
+}
+
+/// Cut a line to `max` display columns, keeping leading spans whole and
+/// trimming the span where the budget runs out.
+fn truncate_line_to_width(line: &mut Line<'static>, max: u16) {
+    let max = max as usize;
+    if line.width() <= max {
+        return;
+    }
+    let mut used = 0usize;
+    let mut kept: Vec<Span<'static>> = Vec::new();
+    for span in std::mem::take(&mut line.spans) {
+        let width = span.content.width();
+        if used + width <= max {
+            used += width;
+            kept.push(span);
+        } else {
+            let rest = max.saturating_sub(used);
+            if rest > 1 {
+                kept.push(Span::styled(
+                    truncate_str(span.content.as_ref(), rest),
+                    span.style,
+                ));
+            }
+            break;
+        }
+    }
+    line.spans = kept;
 }
 
 fn spec_status_label(status: GraphSpecStatus) -> &'static str {

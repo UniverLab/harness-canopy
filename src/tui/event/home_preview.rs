@@ -99,6 +99,15 @@ pub fn handle_preview_key(app: &mut App, code: KeyCode, modifiers: KeyModifiers)
     if preview_esc_graph_key(app, code, on_graph) {
         return Ok(());
     }
+    if preview_narrow_close_graph(app, code, on_graph) {
+        return Ok(());
+    }
+    if preview_narrow_open_graph(app, code, on_graph) {
+        return Ok(());
+    }
+    if preview_narrow_graph_scroll_key(app, code, on_graph) {
+        return Ok(());
+    }
     if preview_enter_key(app, code, on_graph) {
         return Ok(());
     }
@@ -359,6 +368,62 @@ fn preview_esc_home_key(app: &mut App, code: KeyCode) -> bool {
         return true;
     }
     false
+}
+
+/// Whether the narrow single-pane layout is active.
+fn narrow_layout(app: &App) -> bool {
+    matches!(
+        crate::tui::ui::layout::layout_mode(app.term_width),
+        crate::tui::ui::layout::LayoutMode::Narrow
+    )
+}
+
+/// Narrow mode: Enter/`l` on a graph opens it in the full-width content
+/// pane, starting the diagram on the running or focused node.
+fn preview_narrow_open_graph(app: &mut App, code: KeyCode, on_graph: bool) -> bool {
+    if !on_graph || app.narrow_content_open || !narrow_layout(app) {
+        return false;
+    }
+    if !matches!(code, KeyCode::Enter | KeyCode::Char('l')) {
+        return false;
+    }
+    app.narrow_content_open = true;
+    app.graph_live_follow_anchor = None;
+    app.graph_live_view_scroll_x = 0;
+    true
+}
+
+/// Narrow mode: Esc on an open graph goes back to the sidebar list. It runs
+/// after the unwind keys above, so a pane close or follow reset wins first.
+fn preview_narrow_close_graph(app: &mut App, code: KeyCode, on_graph: bool) -> bool {
+    if !on_graph || !app.narrow_content_open || !narrow_layout(app) {
+        return false;
+    }
+    if code != KeyCode::Esc {
+        return false;
+    }
+    app.narrow_content_open = false;
+    true
+}
+
+/// Narrow mode with an open graph in auto-follow: plain arrows and `j`/`k`
+/// scroll the wide diagram (vertical ±3, horizontal ±4) instead of the
+/// sidebar list.
+fn preview_narrow_graph_scroll_key(app: &mut App, code: KeyCode, on_graph: bool) -> bool {
+    if !on_graph || !app.narrow_content_open || !narrow_layout(app) {
+        return false;
+    }
+    if !app.graph_live_follow {
+        return false;
+    }
+    match code {
+        KeyCode::Up | KeyCode::Char('k') => app.graph_live_view_scroll_step(-3),
+        KeyCode::Down | KeyCode::Char('j') => app.graph_live_view_scroll_step(3),
+        KeyCode::Left => app.graph_live_view_scroll_x_step(-4),
+        KeyCode::Right => app.graph_live_view_scroll_x_step(4),
+        _ => return false,
+    }
+    true
 }
 
 fn preview_enter_key(app: &mut App, code: KeyCode, on_graph: bool) -> bool {
@@ -651,7 +716,15 @@ fn preview_function_key(
                 let _ = app.delete_selected();
             }
         }
-        KeyCode::F(10) => app.focus = Focus::Home,
+        KeyCode::F(10) => {
+            // Narrow mode: F10 on an open graph goes back to the sidebar
+            // list instead of the home face.
+            if on_graph && app.narrow_content_open && narrow_layout(app) {
+                app.narrow_content_open = false;
+            } else {
+                app.focus = Focus::Home;
+            }
+        }
         KeyCode::F(1) => {
             crate::tui::hints::handle_f1(app);
         }
@@ -660,113 +733,12 @@ fn preview_function_key(
     true
 }
 
-pub(super) fn handle_playground_key(app: &mut App, code: KeyCode, modifiers: KeyModifiers) -> bool {
-    if !app.playground_active {
-        return false;
-    }
-
-    if app.playground_detail_mode {
-        match code {
-            KeyCode::Esc | KeyCode::F(10) => {
-                app.playground_detail_mode = false;
-                app.playground_scroll = 0;
-            }
-            KeyCode::Up if modifiers.contains(KeyModifiers::SHIFT) => {
-                app.deactivate_playground();
-                if app.focus == Focus::Agent {
-                    app.prev_interactive();
-                } else {
-                    app.select_prev();
-                }
-            }
-            KeyCode::Down if modifiers.contains(KeyModifiers::SHIFT) => {
-                app.deactivate_playground();
-                if app.focus == Focus::Agent {
-                    app.next_interactive();
-                } else {
-                    app.select_next();
-                }
-            }
-            KeyCode::Up => {
-                app.playground_scroll = app.playground_scroll.saturating_sub(3);
-            }
-            KeyCode::Down => {
-                app.playground_scroll = app.playground_scroll.saturating_add(3);
-            }
-            KeyCode::Char('t') if modifiers.contains(KeyModifiers::CONTROL) => {
-                app.open_rag_transfer_modal();
-            }
-            _ => {}
-        }
-        return true;
-    }
-
-    match code {
-        KeyCode::F(10) => {
-            app.deactivate_playground();
-            app.focus = Focus::Preview;
-        }
-        KeyCode::Up if modifiers.contains(KeyModifiers::SHIFT) => {
-            app.deactivate_playground();
-            if app.focus == Focus::Agent {
-                app.prev_interactive();
-            } else {
-                app.select_prev();
-            }
-        }
-        KeyCode::Down if modifiers.contains(KeyModifiers::SHIFT) => {
-            app.deactivate_playground();
-            if app.focus == Focus::Agent {
-                app.next_interactive();
-            } else {
-                app.select_next();
-            }
-        }
-        KeyCode::Up | KeyCode::Down if !app.playground_results.is_empty() => {
-            app.playground_selected = crate::tui::selection::move_index(
-                app.playground_selected,
-                app.playground_results.len(),
-                matches!(code, KeyCode::Down),
-            );
-        }
-        KeyCode::Enter | KeyCode::Char('l') => {
-            if app.playground_last_executed_query != app.playground_query.trim() {
-                app.playground_search_pending = true;
-                app.playground_last_search =
-                    std::time::Instant::now() - std::time::Duration::from_secs(1);
-            } else if !app.playground_results.is_empty() {
-                app.playground_detail_mode = true;
-                app.playground_scroll = 0;
-            }
-        }
-        KeyCode::Backspace => {
-            app.playground_query.pop();
-            if app.playground_query.is_empty() {
-                app.playground_results.clear();
-                app.playground_selected = 0;
-                app.playground_last_executed_query.clear();
-            }
-            // Deleting does not trigger auto-search.
-            app.playground_search_pending = false;
-            app.playground_last_search = std::time::Instant::now();
-        }
-        KeyCode::Char('t') if modifiers.contains(KeyModifiers::CONTROL) => {
-            app.open_rag_transfer_modal();
-        }
-        KeyCode::Char(c) if !modifiers.contains(KeyModifiers::CONTROL) => {
-            app.playground_query.push(c);
-            app.playground_last_search = std::time::Instant::now();
-            app.playground_search_pending = true;
-        }
-        _ => {}
-    }
-
-    true
-}
-
 // ── Focus: PTY interaction or log scroll ────────────────────────────
 
+mod playground_key;
 mod project_relation_key;
+
+pub(super) use playground_key::handle_playground_key;
 
 #[cfg(test)]
 mod playground_key_tests;

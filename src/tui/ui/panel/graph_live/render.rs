@@ -10,7 +10,7 @@ use ratatui::text::{Line, Span};
 use ratatui::widgets::{Paragraph, Wrap};
 use ratatui::Frame;
 
-use super::chrome::{footer_lines, header_lines};
+use super::chrome::{footer_lines, header_lines, status_icon_and_label};
 use super::diagram::{diagram_lines, legend_line, DiagramAnim};
 use super::lines::graph_lines;
 use super::lines::BoxRect;
@@ -23,14 +23,58 @@ use crate::tui::ui::sidebar::draw_scroll_indicators;
 #[cfg(test)]
 use crate::tui::ui::theme::Theme;
 
-pub(super) fn render_graph_live_view(
-    frame: &mut Frame,
-    area: Rect,
-    ctx: &LiveViewContext,
-) -> LiveViewRenderResult {
+/// Compact single-row header for the narrow pane: name, state and progress.
+fn narrow_header_line(
+    state: &GraphLiveState,
+    blocked: bool,
+    theme: &crate::tui::ui::theme::Theme,
+    time_format: &str,
+) -> Line<'static> {
+    let (icon, label, color) = status_icon_and_label(state, blocked, theme, time_format);
+    Line::from(vec![
+        Span::styled(icon, Style::default().fg(color)),
+        Span::raw(" "),
+        Span::styled(
+            state.graph_name.clone(),
+            Style::default()
+                .fg(theme.header_color)
+                .add_modifier(ratatui::style::Modifier::BOLD),
+        ),
+        Span::raw("  "),
+        Span::styled(label, Style::default().fg(color)),
+        Span::raw("   "),
+        Span::styled(
+            format!("{}/{} specs", state.done_count, state.total_count),
+            Style::default().fg(theme.dim_text),
+        ),
+    ])
+}
+
+/// The pinned top block: header row, marker strip and graph heading, plus
+/// the areas the body layout derives from.
+struct TopBlock {
+    body_h: u16,
+    body_area: Rect,
+    chip_row: u16,
+    strip_click_map: Vec<(String, u16, u16, u16)>,
+    strip_capacity: usize,
+}
+
+/// Draw the pinned header/strip/heading block and split off the body area.
+fn render_top_block(frame: &mut Frame, area: Rect, ctx: &LiveViewContext) -> TopBlock {
     let state = ctx.state;
-    let mut top_lines = header_lines(state, ctx.blocked, ctx.theme, ctx.time_format);
-    top_lines.push(Line::from(""));
+    let mut top_lines = if ctx.narrow {
+        vec![narrow_header_line(
+            state,
+            ctx.blocked,
+            ctx.theme,
+            ctx.time_format,
+        )]
+    } else {
+        let mut header = header_lines(state, ctx.blocked, ctx.theme, ctx.time_format);
+        header.push(Line::from(""));
+        header
+    };
 
     let chip_row = area.y + top_lines.len() as u16;
     let strip = spec_strip_layout(
@@ -40,8 +84,15 @@ pub(super) fn render_graph_live_view(
         area.width,
         area.height,
         ctx.theme,
+        ctx.narrow,
     );
-    top_lines.extend(strip.lines);
+    let super::spec_strip::SpecStripLayout {
+        lines,
+        click_map,
+        capacity,
+        ..
+    } = strip;
+    top_lines.extend(lines);
     top_lines.push(graph_heading_line(state, area.width, ctx.theme));
 
     let top_para = Paragraph::new(top_lines)
@@ -51,11 +102,70 @@ pub(super) fn render_graph_live_view(
     let body_h = area.height.saturating_sub(top_h);
     let top_area = Rect::new(area.x, area.y, area.width, top_h);
     let body_area = Rect::new(area.x, area.y + top_h, area.width, body_h);
+    if top_h > 0 {
+        frame.render_widget(top_para, top_area);
+    }
+    TopBlock {
+        body_h,
+        body_area,
+        chip_row,
+        strip_click_map: click_map,
+        strip_capacity: capacity,
+    }
+}
 
+/// Horizontal window over the wide diagram: only the narrow pane scrolls.
+fn resolve_horizontal_scroll(
+    ctx: &LiveViewContext,
+    body_lines: &[Line<'static>],
+    box_rects: &[BoxRect],
+    graph_offset: Option<u16>,
+    body_w: u16,
+) -> (u16, u16) {
+    let max_scroll_x = if ctx.narrow && body_w > 0 {
+        body_lines
+            .iter()
+            .map(|line| line.width() as u16)
+            .max()
+            .unwrap_or(0)
+            .saturating_sub(body_w)
+    } else {
+        0
+    };
+    let clamped_x_from_input = ctx.scroll_x.min(max_scroll_x);
+    let scroll_x = live_view_scroll_x(
+        ctx,
+        box_rects,
+        graph_offset,
+        clamped_x_from_input,
+        body_w,
+        max_scroll_x,
+    )
+    .min(max_scroll_x);
+    (scroll_x, max_scroll_x)
+}
+
+pub(super) fn render_graph_live_view(
+    frame: &mut Frame,
+    area: Rect,
+    ctx: &LiveViewContext,
+) -> LiveViewRenderResult {
+    let state = ctx.state;
+    let top = render_top_block(frame, area, ctx);
+    let body_h = top.body_h;
+    let body_area = top.body_area;
+
+    // Narrow panes lay the diagram out at least 80 columns wide and scroll
+    // it horizontally instead of reflowing the boxes.
+    let diagram_w = if ctx.narrow {
+        area.width.max(80)
+    } else {
+        area.width
+    };
     let mut body_lines = Vec::new();
     let graph_start_line = body_lines.len() as u16;
     let (graph_offset, graph_span, anim_drawn, box_rects) =
-        push_graph_lines(&mut body_lines, state, ctx, area.width);
+        push_graph_lines(&mut body_lines, state, ctx, diagram_w);
     body_lines.push(Line::from(""));
     body_lines.extend(footer_lines(
         state,
@@ -81,17 +191,17 @@ pub(super) fn render_graph_live_view(
     );
     let clamped_scroll = scroll.min(max_scroll);
 
-    if top_h > 0 {
-        frame.render_widget(top_para, top_area);
-    }
+    let (scroll_x, max_scroll_x) =
+        resolve_horizontal_scroll(ctx, &body_lines, &box_rects, graph_offset, body_area.width);
+
     if body_h > 0 {
-        frame.render_widget(
-            Paragraph::new(body_lines)
-                .wrap(Wrap { trim: false })
-                .scroll((clamped_scroll, 0))
-                .style(Style::default().bg(ctx.theme.info_bg)),
-            body_area,
-        );
+        let mut body_para = Paragraph::new(body_lines)
+            .scroll((clamped_scroll, scroll_x))
+            .style(Style::default().bg(ctx.theme.info_bg));
+        if !ctx.narrow {
+            body_para = body_para.wrap(Wrap { trim: false });
+        }
+        frame.render_widget(body_para, body_area);
     }
 
     let has_up = clamped_scroll > 0;
@@ -100,28 +210,31 @@ pub(super) fn render_graph_live_view(
         draw_scroll_indicators(frame, body_area, has_up, has_down, ctx.theme);
     }
 
+    let top_h = body_area.y.saturating_sub(area.y);
     LiveViewRenderResult {
-        click_map: strip
-            .click_map
+        click_map: top
+            .strip_click_map
             .into_iter()
             .map(|(spec_id, row_offset, col_start, col_end)| {
                 (
                     spec_id,
-                    chip_row + row_offset,
+                    top.chip_row + row_offset,
                     area.x + col_start,
                     area.x + col_end,
                 )
             })
             .collect(),
-        capacity: strip.capacity,
+        capacity: top.strip_capacity,
         total_lines: top_h + body_line_count,
         clamped_scroll,
         follow_anchor: next_follow_anchor,
         anim_drawn,
+        scroll_x,
+        max_scroll_x,
         box_rects: box_rects
             .iter()
             .filter_map(|rect| {
-                screen_box_rect(rect, body_area, graph_start_line, clamped_scroll)
+                screen_box_rect(rect, body_area, graph_start_line, clamped_scroll, scroll_x)
                     .map(|screen| (rect.0.clone(), screen))
             })
             .collect(),
@@ -129,23 +242,90 @@ pub(super) fn render_graph_live_view(
 }
 
 /// Where one diagram box lands on screen: its line `y` sits `graph_start_line`
-/// rows into the body, which is scrolled up by `scroll` and clipped to the
-/// body rows. `None` when the box is scrolled out of view.
+/// rows into the body, which is scrolled up by `scroll` and right by
+/// `scroll_x`, then clipped to the body rows and columns. `None` when the
+/// box is scrolled out of view.
 pub(super) fn screen_box_rect(
     (_, x, y, width, height): &BoxRect,
     body: Rect,
     graph_start_line: u16,
     scroll: u16,
+    scroll_x: u16,
 ) -> Option<Rect> {
     let top = i32::from(body.y) + i32::from(graph_start_line) + *y as i32 - i32::from(scroll);
     let bottom = (top + *height as i32).min(i32::from(body.bottom()));
     let top = top.max(i32::from(body.y));
-    if bottom <= top || *x >= usize::from(body.width) {
+    let left = i32::from(body.x) + *x as i32 - i32::from(scroll_x);
+    let right = (left + *width as i32).min(i32::from(body.right()));
+    let left = left.max(i32::from(body.x));
+    if bottom <= top || right <= left {
         return None;
     }
-    let left = body.x + *x as u16;
-    let width = (*width as u16).min(body.width - *x as u16);
-    Some(Rect::new(left, top as u16, width, (bottom - top) as u16))
+    Some(Rect::new(
+        left as u16,
+        top as u16,
+        (right - left) as u16,
+        (bottom - top) as u16,
+    ))
+}
+
+/// Find the active box's `(x, width)` in diagram coordinates. Matches the
+/// exact collapsed box key (handling ensembles and parallel ranks where two
+/// boxes share the same rows), falling back to row overlap against the
+/// diagram-relative `graph_offset`.
+fn active_box_rect(
+    state: &GraphLiveState,
+    highlighted_node_id: Option<&str>,
+    box_rects: &[BoxRect],
+    graph_offset: Option<u16>,
+) -> Option<(u16, u16)> {
+    let key = highlighted_node_id.map(|id| {
+        state
+            .ensembles
+            .iter()
+            .find(|e| e.join_node_id == id || e.members.iter().any(|m| m.node_id == id))
+            .map_or(id, |e| e.ensemble_id.as_str())
+    });
+    let matched = key
+        .and_then(|k| box_rects.iter().find(|r| r.0 == k))
+        .or_else(|| {
+            let line = graph_offset?;
+            box_rects.iter().find(|rect| {
+                let top = u16::try_from(rect.2).unwrap_or(u16::MAX);
+                let height = u16::try_from(rect.4).unwrap_or(u16::MAX);
+                top <= line && line < top.saturating_add(height)
+            })
+        })?;
+    Some((
+        u16::try_from(matched.1).unwrap_or(u16::MAX),
+        u16::try_from(matched.3).unwrap_or(u16::MAX),
+    ))
+}
+
+/// Horizontal twin of [`live_view_scroll`]: the active box's columns are
+/// centred on a node transition while auto-following and kept visible in
+/// manual mode. Only the narrow pane scrolls horizontally.
+fn live_view_scroll_x(
+    ctx: &LiveViewContext,
+    box_rects: &[BoxRect],
+    graph_offset: Option<u16>,
+    clamped_x: u16,
+    body_w: u16,
+    max_scroll_x: u16,
+) -> u16 {
+    let active = active_box_rect(ctx.state, ctx.highlighted_node_id, box_rects, graph_offset);
+    if ctx.follow {
+        let node_changed = ctx.highlighted_node_id != ctx.follow_anchor;
+        match (node_changed, active) {
+            (true, Some((x, w))) => centre_on(x, w, body_w, max_scroll_x),
+            _ => clamped_x,
+        }
+    } else {
+        match active {
+            Some((x, w)) => ensure_visible(x, w, clamped_x, body_w),
+            None => clamped_x,
+        }
+    }
 }
 
 /// Build the pinned `Graph` heading line, appending the node-kind legend
@@ -348,7 +528,8 @@ mod tests {
             selected_spec_id: None,
             spec_scroll: 0,
             scroll,
-
+            scroll_x: 0,
+            narrow: false,
             running_node_id: None,
             anim_tick: None,
         }
