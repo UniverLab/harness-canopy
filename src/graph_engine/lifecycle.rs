@@ -344,9 +344,12 @@ impl GraphEngine {
             reason,
             "node run interrupted by operator"
         );
-        // Kill the process
-        if let Some(pid) = run.pid {
-            crate::daemon::process::terminate_process_group_async(pid, KILL_GRACE);
+        // Kill the process tree before marking interrupted in the DB.
+        if let Some(pid) = run.pid.filter(|&pid| pid > 0) {
+            crate::daemon::process_tree::terminate_process_tree_blocking(
+                pid as u32,
+                crate::daemon::process_tree::NODE_KILL_GRACE,
+            );
         }
         // Mark as interrupted (not fail)
         let _ = self.db.interrupt_graph_run(&run.id, reason);

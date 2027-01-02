@@ -75,22 +75,25 @@ fn linux_group_has_live_member(pgid: u32) -> Option<bool> {
         })
         .filter_map(|entry| std::fs::read_to_string(entry.path().join("stat")).ok())
         .any(|stat| {
-            stat_state_and_pgrp(&stat).is_some_and(|(state, pgrp)| pgrp == pgid && state != 'Z')
+            stat_state_ppid_pgrp_start(&stat)
+                .is_some_and(|(state, _ppid, pgrp, _start)| pgrp == pgid && state != 'Z')
         });
     Some(alive)
 }
 
-/// The state letter and process-group id out of a `/proc/<pid>/stat` line
-/// (`stat` fields 3 and 5). The comm field may contain spaces and parens, so
-/// fields are read from after the *last* `)`.
+/// The state letter, parent pid, process-group id, and start time (in clock
+/// ticks since boot) out of a `/proc/<pid>/stat` line (`stat` fields 3, 4, 5,
+/// and 22). The comm field may contain spaces and parens, so fields are read
+/// from after the *last* `)`.
 #[cfg(target_os = "linux")]
-fn stat_state_and_pgrp(stat: &str) -> Option<(char, u32)> {
+pub(crate) fn stat_state_ppid_pgrp_start(stat: &str) -> Option<(char, u32, u32, u64)> {
     let close = stat.rfind(')')?;
     let mut fields = stat[close + 1..].split_whitespace();
     let state = fields.next()?.chars().next()?;
-    let _ppid = fields.next()?;
+    let ppid = fields.next()?.parse().ok()?;
     let pgrp = fields.next()?.parse().ok()?;
-    Some((state, pgrp))
+    let starttime = fields.nth(16)?.parse().ok()?;
+    Some((state, ppid, pgrp, starttime))
 }
 
 /// The single-letter process state out of a `/proc/<pid>/stat` line

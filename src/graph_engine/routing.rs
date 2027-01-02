@@ -416,8 +416,11 @@ pub(crate) fn terminate_run_row(db: &Database, run: &GraphNodeRun, reason: &str,
         reason,
         "node run terminated"
     );
-    if let Some(pid) = run.pid {
-        crate::daemon::process::terminate_process_group_async(pid, KILL_GRACE);
+    if let Some(pid) = run.pid.filter(|&pid| pid > 0) {
+        crate::daemon::process_tree::terminate_process_tree_blocking(
+            pid as u32,
+            crate::daemon::process_tree::NODE_KILL_GRACE,
+        );
     }
     let _ = db.update_graph_run_result(
         &run.id,

@@ -8,6 +8,7 @@ use tokio::process::Command;
 use tokio::sync::{Notify, Semaphore};
 
 use crate::application::notification_service::{GraphFinishOutcome, NotificationService};
+#[cfg(test)]
 use crate::daemon::process::KILL_GRACE;
 use crate::db::scheduled_prompts::ScheduledPromptProvenance;
 use crate::db::Database;

@@ -201,8 +201,7 @@ pub(crate) async fn spawn_and_wait_cli_process(
     command.stdout(std::process::Stdio::piped());
     command.stderr(std::process::Stdio::piped());
 
-    let mut child = command
-        .spawn()
+    let mut child = crate::daemon::process_tree::spawn_with_subreaper(&mut command)
         .map_err(|error| SpawnError::from_io(&error))?;
     // Captured before the wait path takes ownership of `child`.
     let pid = child.id();
@@ -216,8 +215,8 @@ pub(crate) async fn spawn_and_wait_cli_process(
     let stdout_buf = Arc::new(std::sync::Mutex::new(String::new()));
     let stderr_buf = Arc::new(std::sync::Mutex::new(String::new()));
     let readers = tee.as_ref().map(|tee| {
-        let out = child.stdout.take().expect("stdout piped");
-        let err = child.stderr.take().expect("stderr piped");
+        let out = child.child.stdout.take().expect("stdout piped");
+        let err = child.child.stderr.take().expect("stderr piped");
         (
             crate::graph_engine::shell_utils::spawn_output_reader(
                 out,
@@ -241,7 +240,6 @@ pub(crate) async fn spawn_and_wait_cli_process(
         Some((stdout_reader, stderr_reader)) => {
             let wait = spawn_and_wait_tee(
                 child,
-                pid,
                 stdout_reader,
                 stderr_reader,
                 &stdout_buf,
@@ -255,7 +253,7 @@ pub(crate) async fn spawn_and_wait_cli_process(
             guard_wait(
                 watch,
                 pid,
-                super::verdict_shutdown::wait_untracked(child, pid, timeout_minutes),
+                super::verdict_shutdown::wait_untracked(child, timeout_minutes),
             )
             .await
         }

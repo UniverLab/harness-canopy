@@ -2,6 +2,7 @@
 
 use super::*;
 use crate::daemon::cpu_quota;
+use crate::daemon::process_tree::{spawn_with_subreaper, SubreaperChild, NODE_KILL_GRACE};
 use crate::db::connection::with_busy_retry;
 use crate::db::Database;
 use crate::domain::graphs::GraphRunStatus;
@@ -40,20 +41,21 @@ pub(crate) async fn execute_shell_command(
     timeout_seconds: u64,
     env_vars: &[(String, String)],
 ) -> Result<ShellCommandResult> {
-    let spawned = spawn_shell_command(db, run_id, command, workdir, env_vars)?;
+    let mut spawned = spawn_shell_command(db, run_id, command, workdir, env_vars)?;
     let timeout_result = run_with_timeout(
-        spawned.child,
+        &mut spawned.child,
         spawned.stdout_handle,
         spawned.stderr_handle,
         timeout_seconds,
     )
-    .await?;
+    .await;
 
-    match timeout_result {
+    spawned.child.cleanup_and_reap(NODE_KILL_GRACE).await;
+
+    match timeout_result? {
         TimeoutOutcome::TimedOut => handle_timeout(
             db,
             run_id,
-            spawned.pid,
             &spawned.stdout_buf,
             &spawned.stderr_buf,
             command,
@@ -75,8 +77,7 @@ pub(crate) fn lock_string(buf: &Arc<std::sync::Mutex<String>>) -> String {
 }
 
 pub(crate) struct SpawnedShellCommand {
-    pub(crate) child: tokio::process::Child,
-    pub(crate) pid: Option<u32>,
+    pub(crate) child: SubreaperChild,
     pub(crate) stdout_buf: Arc<std::sync::Mutex<String>>,
     pub(crate) stderr_buf: Arc<std::sync::Mutex<String>>,
     pub(crate) stdout_handle: tokio::task::JoinHandle<()>,
@@ -97,8 +98,7 @@ pub(crate) fn spawn_shell_command(
     }
     // FR4: size the child's worker counts to the daemon's CPU budget.
     cpu_quota::export_quota_env(&mut process, cpu_quota::loaded_quota_percent());
-    let mut child = process
-        .spawn()
+    let mut child = spawn_with_subreaper(&mut process)
         .with_context(|| format!("Failed to spawn command: {command}"))?;
     let pid = child.id();
     if let Some(pid) = pid {
@@ -107,8 +107,16 @@ pub(crate) fn spawn_shell_command(
         let _ = db.set_graph_run_pid(run_id, pid as i64, crate::system::boot_id().as_deref());
     }
 
-    let stdout_pipe = child.stdout.take().expect("shell_command pipes stdout");
-    let stderr_pipe = child.stderr.take().expect("shell_command pipes stderr");
+    let stdout_pipe = child
+        .child
+        .stdout
+        .take()
+        .expect("shell_command pipes stdout");
+    let stderr_pipe = child
+        .child
+        .stderr
+        .take()
+        .expect("shell_command pipes stderr");
     let stdout_buf = Arc::new(std::sync::Mutex::new(String::new()));
     let stderr_buf = Arc::new(std::sync::Mutex::new(String::new()));
     let stdout_handle = spawn_output_reader(
@@ -128,7 +136,6 @@ pub(crate) fn spawn_shell_command(
 
     Ok(SpawnedShellCommand {
         child,
-        pid,
         stdout_buf,
         stderr_buf,
         stdout_handle,
@@ -142,49 +149,52 @@ pub(crate) enum TimeoutOutcome {
 }
 
 pub(crate) async fn run_with_timeout(
-    mut child: tokio::process::Child,
+    child: &mut SubreaperChild,
     stdout_handle: tokio::task::JoinHandle<()>,
     stderr_handle: tokio::task::JoinHandle<()>,
     timeout_seconds: u64,
 ) -> Result<TimeoutOutcome> {
-    let execution = async {
-        let status = child.wait().await?;
-        let drained = tokio::time::timeout(std::time::Duration::from_secs(2), async {
-            let _ = stdout_handle.await;
-            let _ = stderr_handle.await;
-        })
-        .await
-        .is_ok();
-        Ok::<_, std::io::Error>((status, drained))
-    };
-    let timeout_result =
-        tokio::time::timeout(std::time::Duration::from_secs(timeout_seconds), execution).await;
+    let wait_result = tokio::time::timeout(
+        std::time::Duration::from_secs(timeout_seconds),
+        child.wait(),
+    )
+    .await;
 
-    match timeout_result {
+    // Reap surviving descendants before draining stdout/stderr so a detached
+    // process holding a pipe open cannot stall completion.
+    child.cleanup_and_reap(NODE_KILL_GRACE).await;
+
+    match wait_result {
         Ok(result) => {
-            let (status, drained) = result?;
+            let status = result?;
+            let drained = tokio::time::timeout(std::time::Duration::from_secs(2), async {
+                let _ = stdout_handle.await;
+                let _ = stderr_handle.await;
+            })
+            .await
+            .is_ok();
             if drained {
                 Ok(TimeoutOutcome::Completed(status))
             } else {
                 Ok(TimeoutOutcome::TimedOut)
             }
         }
-        Err(_elapsed) => Ok(TimeoutOutcome::TimedOut),
+        Err(_elapsed) => {
+            stdout_handle.abort();
+            stderr_handle.abort();
+            Ok(TimeoutOutcome::TimedOut)
+        }
     }
 }
 
 pub(crate) fn handle_timeout(
     db: &Database,
     run_id: &str,
-    pid: Option<u32>,
     stdout_buf: &Arc<std::sync::Mutex<String>>,
     stderr_buf: &Arc<std::sync::Mutex<String>>,
     command: &str,
     timeout_seconds: u64,
 ) -> Result<ShellCommandResult> {
-    if let Some(pid) = pid {
-        crate::daemon::process::terminate_process_group_async(pid as i64, KILL_GRACE);
-    }
     let partial_stdout = lock_string(stdout_buf);
     let partial_stderr = lock_string(stderr_buf);
     let (stdout_snap, _) = truncate_check_output(partial_stdout.trim().to_string());

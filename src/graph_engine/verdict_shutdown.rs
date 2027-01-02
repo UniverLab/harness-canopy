@@ -9,7 +9,7 @@ use std::time::Duration;
 
 use serde_json::Value;
 
-use crate::daemon::process::{terminate_process_group_async, KILL_GRACE};
+use crate::daemon::process_tree::{terminate_process_tree, SubreaperChild, NODE_KILL_GRACE};
 use crate::db::connection::with_busy_retry;
 use crate::db::Database;
 use crate::domain::canopy_config::CanopyConfig;
@@ -152,7 +152,7 @@ pub(crate) async fn guard_wait<T>(
                 () = tokio::time::sleep(watch.grace) => {
                     let _ = watch.ended.set(VerdictEnd::Terminated);
                     if let Some(pid) = pid {
-                        terminate_process_group_async(i64::from(pid), KILL_GRACE);
+                        terminate_process_tree(pid, NODE_KILL_GRACE).await;
                     }
                     wait.await
                 }
@@ -243,39 +243,66 @@ pub(crate) fn merge_process_record(
     output
 }
 
+async fn read_pipe_to_vec(pipe: Option<impl tokio::io::AsyncRead + Unpin>) -> Vec<u8> {
+    let mut buf = Vec::new();
+    if let Some(mut pipe) = pipe {
+        let _ = tokio::io::AsyncReadExt::read_to_end(&mut pipe, &mut buf).await;
+    }
+    buf
+}
+
 /// Wait for a child whose output is not streamed, bounded by the agent timeout
-/// (the process group is terminated when the timeout elapses). Moved here to
-/// keep `agent_spawn.rs` under the 800-line production cap.
+/// (its process tree is terminated and reaped on every outcome before
+/// returning). Moved here to keep `agent_spawn.rs` under the 800-line
+/// production cap.
 pub(crate) async fn wait_untracked(
-    child: tokio::process::Child,
-    pid: Option<u32>,
+    mut child: SubreaperChild,
     timeout_minutes: u64,
 ) -> Result<crate::graph_engine::CliProcessOutcome, crate::graph_engine::agent_spawn::SpawnError> {
-    use crate::daemon::process::{terminate_process_group_async, KILL_GRACE};
+    let stdout_pipe = child.child.stdout.take();
+    let stderr_pipe = child.child.stderr.take();
+    let stdout_task = tokio::spawn(read_pipe_to_vec(stdout_pipe));
+    let stderr_task = tokio::spawn(read_pipe_to_vec(stderr_pipe));
+
     let timeout_result = tokio::time::timeout(
         std::time::Duration::from_secs(timeout_minutes * 60),
-        child.wait_with_output(),
+        child.wait(),
     )
     .await;
 
+    child.cleanup_and_reap(NODE_KILL_GRACE).await;
+
     match timeout_result {
-        Ok(Ok(output)) => {
-            let exit_code = output.status.code().unwrap_or(-1);
-            let stdout = String::from_utf8_lossy(&output.stdout).trim().to_string();
-            let stderr = String::from_utf8_lossy(&output.stderr).trim().to_string();
+        Ok(Ok(status)) => {
+            let stdout_bytes = tokio::time::timeout(Duration::from_secs(2), stdout_task)
+                .await
+                .ok()
+                .and_then(Result::ok)
+                .unwrap_or_default();
+            let stderr_bytes = tokio::time::timeout(Duration::from_secs(2), stderr_task)
+                .await
+                .ok()
+                .and_then(Result::ok)
+                .unwrap_or_default();
+            let exit_code = status.code().unwrap_or(-1);
+            let stdout = String::from_utf8_lossy(&stdout_bytes).trim().to_string();
+            let stderr = String::from_utf8_lossy(&stderr_bytes).trim().to_string();
             Ok(crate::graph_engine::CliProcessOutcome::Finished {
                 exit_code,
                 stdout,
                 stderr,
             })
         }
-        Ok(Err(error)) => Err(crate::graph_engine::agent_spawn::SpawnError::transient(
-            error.to_string(),
-        )),
+        Ok(Err(error)) => {
+            stdout_task.abort();
+            stderr_task.abort();
+            Err(crate::graph_engine::agent_spawn::SpawnError::transient(
+                error.to_string(),
+            ))
+        }
         Err(_elapsed) => {
-            if let Some(pid) = pid {
-                terminate_process_group_async(pid as i64, KILL_GRACE);
-            }
+            stdout_task.abort();
+            stderr_task.abort();
             Ok(crate::graph_engine::CliProcessOutcome::TimedOut)
         }
     }

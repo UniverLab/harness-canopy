@@ -202,7 +202,8 @@ step searches is the same one the node created. The outcome is recorded on the r
 found"` (no id on the run and no title match), or `"failed: <reason>"` — readable via `graph` `node_run`.
 
 A node that filed its verdict must not keep running: after a grace period
-(`graphs.verdict_grace_seconds`, default 15; 0 disables it) canopy terminates its process group and
+(`graphs.verdict_grace_seconds`, default 15; 0 disables it) canopy terminates its process tree
+(including detached descendants, escalating from `SIGTERM` to `SIGKILL` after a 3-second grace) and
 ends its harness session as above. The next node, member or join starts only after that process is
 gone (parallel members are ended independently). Termination never changes the verdict. The output
 records `ended_after_verdict` (`"exited"`/`"terminated"`), readable via `graph` `node_run`.

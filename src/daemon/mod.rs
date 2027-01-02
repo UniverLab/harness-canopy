@@ -145,6 +145,7 @@ pub(crate) mod pid_truth;
 pub(crate) mod port_holder;
 pub(crate) mod probe;
 pub(crate) mod process;
+pub(crate) mod process_tree;
 pub(crate) mod process_wait;
 pub(crate) mod project_cli;
 pub(crate) mod prompts_cli;

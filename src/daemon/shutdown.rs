@@ -223,11 +223,18 @@ pub(crate) async fn reap_process_groups_with_grace(pids: &[i64], grace: std::tim
     #[cfg(unix)]
     {
         use crate::daemon::process::{process_group_is_gone, send_signal_to_group};
+        let roots: Vec<u32> = pids
+            .iter()
+            .copied()
+            .filter(|&pid| pid > 0)
+            .map(|pid| pid as u32)
+            .collect();
+        let deadline = tokio::time::Instant::now() + grace;
         for pid in pids {
             let _ = send_signal_to_group(*pid as i32, libc::SIGTERM);
         }
+        crate::daemon::process_tree::terminate_process_trees(&roots, grace).await;
         const POLL: std::time::Duration = std::time::Duration::from_millis(100);
-        let deadline = tokio::time::Instant::now() + grace;
         loop {
             let alive: Vec<i64> = pids
                 .iter()
