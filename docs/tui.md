@@ -161,8 +161,8 @@ in this dialog.
   a live session (for example a terminal session on the phone in your hand)
   marks that row `(this window)` in the Live list and shows `This is the
   terminal Canopy runs in` instead of its screen. The inner TUI never
-  attaches to that session, resizes it, or forwards keys to it, so the
-  session keeps the size your device asserts and a narrow panel cannot
+  attaches to that session, resizes it, or forwards keys or mouse input
+  to it, so the session keeps the size your device asserts and a narrow panel cannot
   shrink the terminal it runs in. Every other session is sized only while
   it is shown in the content panel; showing something else, or quitting,
   hands its size back to its other windows and devices at once.
