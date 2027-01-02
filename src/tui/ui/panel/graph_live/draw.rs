@@ -13,14 +13,16 @@ use ratatui::style::{Color, Modifier, Style};
 use ratatui::text::{Line, Span};
 use unicode_width::UnicodeWidthStr;
 
-use super::draw_arc::{fit_two_halves, pick_active_return};
+use super::draw_arc::pick_active_return;
 pub(super) use super::draw_arc::{overlay_return_arc, truncate_str_width};
+pub(super) use super::draw_cards::build_active_card;
+use super::draw_cards::{build_approval_card, build_failed_card};
 use super::draw_fork::{draw_fork, draw_off_path};
 use super::path::{
     build_graph_path, build_runtime_map, collapse_nodes, condition_label, ensemble_index,
     is_collapsed_highlighted, Collapsed, ExitEdge, GraphPath, KeyRuntime, PathStep, ReturnEdge,
 };
-use crate::domain::graphs::{GraphEdgeCondition, GraphNodeKind, GraphRunStatus};
+use crate::domain::graphs::{GraphEdgeCondition, GraphNodeKind, GraphRunStatus, GraphStatus};
 use crate::tui::app::graph_live_state::GraphLiveState;
 use crate::tui::ui::theme::Theme;
 
@@ -53,6 +55,9 @@ pub(super) struct DrawOptions<'a> {
     pub(super) now: DateTime<Utc>,
     pub(super) area_width: u16,
     pub(super) theme: &'a Theme,
+    /// When false, `Not taken` / `Unreachable` are omitted here (rendered
+    /// under the right detail card instead).
+    pub(super) show_off_path: bool,
 }
 
 /// Node-kind legend shown in the pinned header when it fits.
@@ -107,12 +112,18 @@ pub(super) fn entry_name(entry: &Collapsed<'_>) -> String {
     }
 }
 
-fn status_mark(
+pub(super) fn status_mark(
     status: Option<GraphRunStatus>,
     is_approval: bool,
+    graph_status: GraphStatus,
     theme: &Theme,
 ) -> (&'static str, Color) {
     match status {
+        Some(GraphRunStatus::Running)
+            if matches!(graph_status, GraphStatus::Paused | GraphStatus::Pausing) =>
+        {
+            ("‖", theme.warning)
+        }
         Some(GraphRunStatus::Running) => ("●", theme.status_interrupted),
         Some(GraphRunStatus::Waiting) if is_approval => ("?", theme.status_interrupted),
         Some(GraphRunStatus::Waiting) => ("◷", theme.status_interrupted),
@@ -185,12 +196,15 @@ fn compute_geom(area_w: usize, has_arc: bool, has_exits: bool) -> LayoutGeom {
 }
 
 pub(super) struct RenderCtx<'a> {
+    pub(super) state: &'a GraphLiveState,
     pub(super) nodes: &'a HashMap<String, Collapsed<'a>>,
     pub(super) runtime: &'a HashMap<String, KeyRuntime>,
     pub(super) path: &'a GraphPath,
     pub(super) node_names: &'a HashMap<String, String>,
     pub(super) geom: LayoutGeom,
     active_key: Option<&'a str>,
+    failed_key: Option<&'a str>,
+    approval_key: Option<&'a str>,
     active_return: Option<&'a ReturnEdge>,
     pub(super) opts: &'a DrawOptions<'a>,
 }
@@ -223,7 +237,21 @@ pub(super) fn draw_graph_body(state: &GraphLiveState, opts: &DrawOptions<'_>) ->
         .map(|(k, entry)| (k.clone(), entry_name(entry)))
         .collect();
 
-    let active_key = find_active_key(&nodes, &runtime, opts.running_node_id);
+    let active_key = if state.graph_status == GraphStatus::Running {
+        find_active_key(&nodes, &runtime, opts.running_node_id)
+    } else {
+        None
+    };
+    let failed_key = if state.graph_status == GraphStatus::Failed {
+        find_failed_key(state, &nodes, &runtime)
+    } else {
+        None
+    };
+    let approval_key = if state.graph_status == GraphStatus::AwaitingApproval {
+        find_approval_key(state, &nodes)
+    } else {
+        None
+    };
     let active_return = pick_active_return(
         &path,
         &nodes,
@@ -237,12 +265,15 @@ pub(super) fn draw_graph_body(state: &GraphLiveState, opts: &DrawOptions<'_>) ->
 
     let left_pad = geom.left_pad;
     let ctx = RenderCtx {
+        state,
         nodes: &nodes,
         runtime: &runtime,
         path: &path,
         node_names: &node_names,
         geom,
         active_key: active_key.as_deref(),
+        failed_key: failed_key.as_deref(),
+        approval_key: approval_key.as_deref(),
         active_return: active_return.as_ref(),
         opts,
     };
@@ -261,11 +292,73 @@ pub(super) fn draw_graph_body(state: &GraphLiveState, opts: &DrawOptions<'_>) ->
     };
 
     draw_main_steps(&ctx, &mut out);
-    draw_off_path(&ctx, &mut out);
+    if opts.show_off_path {
+        draw_off_path(&ctx, &mut out);
+    }
     let _ = ctx;
     out.active_return = active_return;
     out.node_names = node_names;
     out
+}
+
+fn find_failed_key(
+    state: &GraphLiveState,
+    nodes: &HashMap<String, Collapsed<'_>>,
+    runtime: &HashMap<String, KeyRuntime>,
+) -> Option<String> {
+    if let Some(id) = state.current_node_id.as_deref() {
+        if let Some(key) = nodes
+            .keys()
+            .find(|k| is_collapsed_highlighted(nodes, Some(id), k))
+        {
+            if runtime.get(key).is_some_and(|r| {
+                matches!(
+                    r.status,
+                    Some(
+                        GraphRunStatus::Fail | GraphRunStatus::Error | GraphRunStatus::Interrupted
+                    )
+                )
+            }) {
+                return Some(key.clone());
+            }
+        }
+    }
+    runtime
+        .iter()
+        .filter(|(_, rt)| {
+            matches!(
+                rt.status,
+                Some(GraphRunStatus::Fail | GraphRunStatus::Error | GraphRunStatus::Interrupted)
+            )
+        })
+        .max_by_key(|(k, rt)| (rt.last_seq.unwrap_or(0), k.as_str()))
+        .map(|(k, _)| k.clone())
+}
+
+fn find_approval_key(
+    state: &GraphLiveState,
+    nodes: &HashMap<String, Collapsed<'_>>,
+) -> Option<String> {
+    if let Some(pending) = state.pending_approval.as_ref() {
+        if let Some(key) = nodes
+            .keys()
+            .find(|k| is_collapsed_highlighted(nodes, Some(pending.node_id.as_str()), k))
+        {
+            return Some(key.clone());
+        }
+    }
+    if let Some(id) = state.current_node_id.as_deref() {
+        if let Some(key) = nodes
+            .keys()
+            .find(|k| is_collapsed_highlighted(nodes, Some(id), k))
+        {
+            return Some(key.clone());
+        }
+    }
+    nodes
+        .iter()
+        .find(|(_, entry)| matches!(entry, Collapsed::Node(n) if n.kind == GraphNodeKind::Approval))
+        .map(|(k, _)| k.clone())
 }
 
 fn find_active_key(
@@ -293,7 +386,8 @@ pub(super) fn is_active_card(ctx: &RenderCtx<'_>, key: &str) -> bool {
 }
 
 pub(super) fn is_selected(ctx: &RenderCtx<'_>, key: &str) -> bool {
-    !ctx.opts.follow && is_collapsed_highlighted(ctx.nodes, ctx.opts.highlighted_node_id, key)
+    (!ctx.opts.follow || super::render::is_never_run(ctx.state))
+        && is_collapsed_highlighted(ctx.nodes, ctx.opts.highlighted_node_id, key)
 }
 
 pub(super) fn is_highlighted(ctx: &RenderCtx<'_>, key: &str) -> bool {
@@ -377,6 +471,44 @@ fn push_node_step(ctx: &RenderCtx<'_>, key: &str, active_card: bool, out: &mut G
 
     if active_card {
         for (i, mut line) in build_active_card(
+            ctx,
+            entry,
+            rt,
+            ctx.geom.left_pad,
+            ctx.geom.col_w,
+            sel,
+            hovered,
+        )
+        .into_iter()
+        .enumerate()
+        {
+            if i == 1 {
+                append_right_exit(&mut line, exits, ctx, ctx.geom.col_w);
+            }
+            out.lines.push(line);
+        }
+        out.node_line_indices.push(start_y + 1);
+    } else if ctx.failed_key == Some(key) {
+        for (i, mut line) in build_failed_card(
+            ctx,
+            key,
+            entry,
+            rt,
+            (ctx.geom.left_pad, ctx.geom.col_w),
+            sel,
+            hovered,
+        )
+        .into_iter()
+        .enumerate()
+        {
+            if i == 1 {
+                append_right_exit(&mut line, exits, ctx, ctx.geom.col_w);
+            }
+            out.lines.push(line);
+        }
+        out.node_line_indices.push(start_y + 1);
+    } else if ctx.approval_key == Some(key) {
+        for (i, mut line) in build_approval_card(
             ctx,
             entry,
             rt,
@@ -480,7 +612,7 @@ pub(super) fn build_one_line_node(
     let status = rt.and_then(|r| r.status);
     let is_approval = matches!(entry, Collapsed::Node(n) if n.kind == GraphNodeKind::Approval);
     let bar_fg = kind_bar_color(entry, theme);
-    let (mark_glyph, mark_fg) = status_mark(status, is_approval, theme);
+    let (mark_glyph, mark_fg) = status_mark(status, is_approval, ctx.state.graph_status, theme);
     let bg = finished_bg(status, theme);
     let base_fg = if status.is_none() {
         theme.status_disabled
@@ -548,128 +680,6 @@ pub(super) fn build_one_line_node(
         spans.push(Span::styled(" ", base_style));
     }
     Line::from(spans)
-}
-
-fn card_row_line(
-    left_pad_s: &str,
-    border: Style,
-    bg_space: Style,
-    left: (String, Style),
-    pad: usize,
-    right: (String, Style),
-) -> Line<'static> {
-    Line::from(vec![
-        Span::raw(left_pad_s.to_string()),
-        Span::styled("│", border),
-        Span::styled(" ", bg_space),
-        Span::styled(left.0, left.1),
-        Span::styled(" ".repeat(pad), bg_space),
-        Span::styled(right.0, right.1),
-        Span::styled(" ", bg_space),
-        Span::styled("│", border),
-    ])
-}
-
-pub(super) fn build_active_card(
-    ctx: &RenderCtx<'_>,
-    entry: &Collapsed<'_>,
-    rt: Option<&KeyRuntime>,
-    left_pad: usize,
-    width: usize,
-    selected: bool,
-    hovered: bool,
-) -> Vec<Line<'static>> {
-    let theme = ctx.opts.theme;
-    let amber = theme.status_interrupted;
-    let bg = theme.warn_bg;
-    let left_pad_s = " ".repeat(left_pad);
-    let inner = width.saturating_sub(2);
-    let content_w = inner.saturating_sub(2);
-    let border = if selected {
-        Style::default()
-            .fg(amber)
-            .bg(bg)
-            .add_modifier(Modifier::BOLD | Modifier::REVERSED)
-    } else if hovered {
-        Style::default()
-            .fg(theme.text_primary)
-            .bg(bg)
-            .add_modifier(Modifier::BOLD)
-    } else {
-        Style::default().fg(amber).bg(bg)
-    };
-
-    let status = rt.and_then(|r| r.status);
-    let is_approval = matches!(entry, Collapsed::Node(n) if n.kind == GraphNodeKind::Approval);
-    let (mark, _) = status_mark(status, is_approval, theme);
-    let state_word = if status == Some(GraphRunStatus::Waiting) {
-        "waiting"
-    } else {
-        "running"
-    };
-    let elapsed = rt
-        .and_then(|r| r.started_at)
-        .map(|s| format_duration((ctx.opts.now - s).num_seconds().max(0)))
-        .unwrap_or_default();
-    let right1 = if elapsed.is_empty() {
-        state_word.to_string()
-    } else {
-        format!("{state_word} {elapsed}")
-    };
-    let shown_mark = if selected { "▸" } else { mark };
-    let (l1, r1, pad1) = fit_two_halves(
-        &format!("{shown_mark} {}", entry_name(entry)),
-        &right1,
-        content_w,
-    );
-
-    let model = rt
-        .and_then(|r| r.executed_model.as_deref())
-        .unwrap_or_else(|| match entry {
-            Collapsed::Node(n) => n.kind.display_str(),
-            Collapsed::Ensemble(e) => e.kind.as_str(),
-        });
-    let round_num = rt.map_or(1, |r| r.rounds.max(1));
-    let right2 = match rt.and_then(|r| r.active_member) {
-        Some((k, n)) => format!("round {round_num} · {k}/{n}"),
-        None => format!("round {round_num}"),
-    };
-    let (l2, r2, pad2) = fit_two_halves(&format!("  {model}"), &right2, content_w);
-
-    let name_style = Style::default()
-        .fg(theme.text_primary)
-        .bg(bg)
-        .add_modifier(Modifier::BOLD);
-    let state_style = Style::default().fg(amber).bg(bg);
-    let meta_style = Style::default().fg(theme.dim_text).bg(bg);
-    let bg_space = Style::default().bg(bg);
-
-    vec![
-        Line::from(vec![
-            Span::raw(left_pad_s.clone()),
-            Span::styled(format!("┌{}┐", "─".repeat(inner)), border),
-        ]),
-        card_row_line(
-            &left_pad_s,
-            border,
-            bg_space,
-            (l1, name_style),
-            pad1,
-            (r1, state_style),
-        ),
-        card_row_line(
-            &left_pad_s,
-            border,
-            bg_space,
-            (l2, meta_style),
-            pad2,
-            (r2, meta_style),
-        ),
-        Line::from(vec![
-            Span::raw(left_pad_s),
-            Span::styled(format!("└{}┘", "─".repeat(inner)), border),
-        ]),
-    ]
 }
 
 fn format_exit_parts(exits: &[ExitEdge], ctx: &RenderCtx<'_>) -> Vec<(String, Color)> {

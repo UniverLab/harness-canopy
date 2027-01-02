@@ -47,6 +47,7 @@ fn blank_state() -> GraphLiveState {
         current_node_started_at: None,
         current_node_iteration: None,
         node_summaries: HashMap::new(),
+        node_runs: Vec::new(),
     }
 }
 
@@ -107,6 +108,7 @@ fn render_buf(
                     spec_scroll: 0,
                     scroll,
                     narrow: width < 80,
+                    term_height: height,
                     running_node_id: state.current_node_id.as_deref(),
                     anim_tick: None,
                     hovered_key: None,
@@ -214,6 +216,7 @@ fn finished_pending_selected_rows_and_truncation_preserve_duration() {
             now: Utc::now(),
             area_width: 28,
             theme: &theme,
+            show_off_path: true,
         },
     );
     let row_a = draw.lines[0].to_string();
@@ -312,6 +315,7 @@ fn active_card_has_two_lines_no_overlap_and_travelling_amber_dot() {
             now: Utc::now(),
             area_width: 100,
             theme: &theme,
+            show_off_path: true,
         },
     );
     let d1 = draw_graph_body(
@@ -325,6 +329,7 @@ fn active_card_has_two_lines_no_overlap_and_travelling_amber_dot() {
             now: Utc::now(),
             area_width: 100,
             theme: &theme,
+            show_off_path: true,
         },
     );
     assert!(d0.anim_drawn);
@@ -368,6 +373,7 @@ fn fork_renders_columns_when_wide_and_indented_when_narrow() {
             now: Utc::now(),
             area_width: 100,
             theme: &theme,
+            show_off_path: true,
         },
     );
     let lint_rect = wide.box_rects.iter().find(|r| r.0 == "lint").unwrap();
@@ -389,6 +395,7 @@ fn fork_renders_columns_when_wide_and_indented_when_narrow() {
             now: Utc::now(),
             area_width: 36,
             theme: &theme,
+            show_off_path: true,
         },
     );
     let n_lint = narrow.box_rects.iter().find(|r| r.0 == "lint").unwrap();
@@ -422,7 +429,7 @@ fn return_arc_is_red_dims_right_exit_and_clips_when_offscreen() {
 
     // Inspecting s11 while scrolled to the bottom clips `impl` above the edge.
     let theme = Theme::classic();
-    let (buf, res) = render_buf(&state, 100, 14, false, Some("s11"), 100);
+    let (buf, res) = render_buf(&state, 140, 14, false, Some("s11"), 100);
     let text = buf_text(&buf);
     assert!(
         text.contains("↑ Implementer"),
@@ -565,6 +572,7 @@ fn multiple_non_main_exits_and_fork_exits_render_on_the_right() {
             now: Utc::now(),
             area_width: 100,
             theme: &theme,
+            show_off_path: true,
         },
     );
     let row = draw.lines[0].to_string();
@@ -600,6 +608,7 @@ fn multiple_non_main_exits_and_fork_exits_render_on_the_right() {
             now: Utc::now(),
             area_width: 100,
             theme: &theme,
+            show_off_path: true,
         },
     );
     let wide_text = wide
@@ -624,6 +633,7 @@ fn multiple_non_main_exits_and_fork_exits_render_on_the_right() {
             now: Utc::now(),
             area_width: 60,
             theme: &theme,
+            show_off_path: true,
         },
     );
     let narrow_text = narrow
@@ -668,6 +678,7 @@ fn selected_active_card_shows_triangle_marker_and_reversed_border() {
             now: Utc::now(),
             area_width: 80,
             theme: &theme,
+            show_off_path: true,
         },
     );
     let sel_text = selected.lines[3].to_string();
@@ -694,6 +705,7 @@ fn selected_active_card_shows_triangle_marker_and_reversed_border() {
             now: Utc::now(),
             area_width: 80,
             theme: &theme,
+            show_off_path: true,
         },
     );
     let fol_text = following.lines[3].to_string();
@@ -744,6 +756,7 @@ fn hover_highlights_node_and_triggers_return_arc() {
             now: Utc::now(),
             area_width: 96,
             theme: &theme,
+            show_off_path: true,
         },
     );
     assert_eq!(
@@ -772,6 +785,7 @@ fn hover_highlights_node_and_triggers_return_arc() {
             now: Utc::now(),
             area_width: 96,
             theme: &theme,
+            show_off_path: true,
         },
     );
     let c_row_sel = sel_hovered.node_rows["c"].0;
@@ -794,6 +808,7 @@ fn hover_highlights_node_and_triggers_return_arc() {
             now: Utc::now(),
             area_width: 96,
             theme: &theme,
+            show_off_path: true,
         },
     );
     let a_row = card_hover.node_rows["a"].0;
@@ -883,6 +898,7 @@ fn graph_colors_come_from_custom_theme_tokens() {
                     spec_scroll: 0,
                     scroll: 0,
                     narrow: false,
+                    term_height: 24,
                     running_node_id: Some("rn"),
                     anim_tick: None,
                     hovered_key: None,
@@ -957,6 +973,7 @@ fn active_node_in_fork_renders_card_and_travelling_dot() {
                 now: Utc::now(),
                 area_width: width,
                 theme: &theme,
+                show_off_path: true,
             },
         );
         let text: String = res
@@ -1025,6 +1042,7 @@ fn non_running_content_avoids_amber_and_interrupted_is_tinted() {
             now: Utc::now(),
             area_width: 80,
             theme: &theme,
+            show_off_path: true,
         },
     );
     let a_row = res.node_rows["a"].0;
@@ -1089,6 +1107,7 @@ fn fork_column_row_counts_every_hidden_node() {
             now: Utc::now(),
             area_width: 96,
             theme: &theme,
+            show_off_path: true,
         },
     );
     let b1_y = res.node_rows["b1"].0;

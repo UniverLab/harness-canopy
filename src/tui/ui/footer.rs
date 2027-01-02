@@ -100,6 +100,10 @@ fn prepend_narrow_lead(app: &App, width: u16, hints: &mut Vec<(&'static str, &'s
         }
     }
     hints.insert(0, lead);
+    if open_graph && !app.graph_live_follow {
+        hints.retain(|(key, _)| *key != "f");
+        hints.insert(1, ("f", "follow"));
+    }
 }
 
 /// Keep the longest prefix of whole hints that fits, in priority order — a

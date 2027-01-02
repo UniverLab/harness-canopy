@@ -67,6 +67,7 @@ pub(super) fn app_on_graph_live_view() -> App {
         current_node_started_at: None,
         current_node_iteration: None,
         node_summaries: HashMap::new(),
+        node_runs: Vec::new(),
     });
 
     app.last_panel_x = 0;

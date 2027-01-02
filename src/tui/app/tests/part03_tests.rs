@@ -187,6 +187,7 @@ fn navigate_child_through_ensemble_member_target() {
         current_node_started_at: None,
         current_node_iteration: None,
         node_summaries: std::collections::HashMap::new(),
+        node_runs: Vec::new(),
     };
     app.graph_live_state = Some(state);
     app.graph_live_follow = false;
@@ -684,6 +685,7 @@ fn dfs_order_collapses_ensemble_members_to_first_member() {
         current_node_started_at: None,
         current_node_iteration: None,
         node_summaries: std::collections::HashMap::new(),
+        node_runs: Vec::new(),
     };
     app.graph_live_state = Some(state);
 
@@ -784,6 +786,7 @@ fn collapse_nodes_skips_join_node_ids() {
         current_node_started_at: None,
         current_node_iteration: None,
         node_summaries: std::collections::HashMap::new(),
+        node_runs: Vec::new(),
     };
 
     let collapsed = App::collapse_nodes(&state);

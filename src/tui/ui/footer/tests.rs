@@ -666,6 +666,29 @@ fn footer_on_graph_view_shows_enter_manual_in_auto_and_esc_auto_in_manual() {
 }
 
 #[test]
+fn footer_on_narrow_open_graph_keeps_f_follow_when_inspecting() {
+    let mut app = app_on_graph(crate::domain::graphs::GraphStatus::Running);
+    app.focus = Focus::Preview;
+    app.sidebar_layer = SidebarLayer::Automation;
+    app.automation_kind = AutomationKind::Graph;
+    app.narrow_content_open = true;
+    let theme = Theme::classic();
+
+    app.graph_live_follow = true;
+    let following_text = render_footer_to_text(40, 1, |frame, area| {
+        draw_footer(frame, area, &app, &theme);
+    });
+    assert!(!following_text.contains("f follow"), "{following_text}");
+
+    app.graph_live_follow = false;
+    app.graph_live_selected_node = Some("n1".to_string());
+    let inspecting_text = render_footer_to_text(40, 1, |frame, area| {
+        draw_footer(frame, area, &app, &theme);
+    });
+    assert!(inspecting_text.contains("f follow"), "{inspecting_text}");
+}
+
+#[test]
 fn footer_in_agent_focus_advertises_drag_to_copy() {
     // CT26 (FR3): the plain-drag copy is discoverable from the session
     // pane's key-hint row, so the user never has to reach for Shift.

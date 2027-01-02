@@ -39,6 +39,7 @@ fn blank_state() -> GraphLiveState {
         current_node_started_at: None,
         current_node_iteration: None,
         node_summaries: HashMap::new(),
+        node_runs: Vec::new(),
     }
 }
 

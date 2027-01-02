@@ -87,7 +87,7 @@ pub(super) fn status_icon_and_label(
         return (
             "◷",
             format!("autorun {}", local.format(time_format)),
-            Color::Cyan,
+            theme.status_running,
         );
     }
     if blocked {
@@ -95,12 +95,12 @@ pub(super) fn status_icon_and_label(
     }
     match state.graph_status {
         GraphStatus::Running => ("▶", "running".to_string(), theme.status_running),
-        GraphStatus::Pausing => ("‖", pausing_label(&state.pause_waiting_for), Color::Yellow),
-        GraphStatus::Paused => ("‖", "paused".to_string(), Color::Yellow),
+        GraphStatus::Pausing => ("‖", pausing_label(&state.pause_waiting_for), theme.warning),
+        GraphStatus::Paused => ("‖", "paused · c retry · C skip".to_string(), theme.warning),
         GraphStatus::Completed => ("✓", "completed".to_string(), theme.status_ok),
         GraphStatus::Failed => ("✗", "failed".to_string(), theme.status_fail),
         GraphStatus::Draft => ("·", "draft".to_string(), theme.dim_text),
-        GraphStatus::AwaitingApproval => ("?", "awaiting approval".to_string(), theme.warning),
+        GraphStatus::AwaitingApproval => ("?", "waiting for you".to_string(), theme.warning),
     }
 }
 

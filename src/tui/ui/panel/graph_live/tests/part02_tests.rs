@@ -39,6 +39,7 @@ fn ct8_auto_follow_user_scroll_survives_when_current_node_unchanged() {
                     spec_scroll: 0,
                     scroll: 0,
                     narrow: false,
+                    term_height: area.height,
 
                     running_node_id: None,
                     anim_tick: None,
@@ -76,6 +77,7 @@ fn ct8_auto_follow_user_scroll_survives_when_current_node_unchanged() {
                     spec_scroll: 0,
                     scroll: 10,
                     narrow: false,
+                    term_height: area.height,
 
                     running_node_id: None,
                     anim_tick: None,
@@ -122,6 +124,7 @@ fn ct8_auto_follow_recentres_when_current_node_changes() {
                 spec_scroll: 0,
                 scroll: 0,
                 narrow: false,
+                term_height: area.height,
 
                 running_node_id: None,
                 anim_tick: None,
@@ -255,6 +258,7 @@ fn ct27_auto_follow_centres_a_tall_ensemble_box_in_the_panel() {
                 spec_scroll: 0,
                 scroll: 0,
                 narrow: false,
+                term_height: area.height,
 
                 running_node_id: None,
                 anim_tick: None,
@@ -324,6 +328,7 @@ fn ct8_auto_follow_ignores_status_or_elapsed_change_for_same_node() {
                     spec_scroll: 0,
                     scroll: 0,
                     narrow: false,
+                    term_height: area.height,
 
                     running_node_id: None,
                     anim_tick: None,
@@ -361,6 +366,7 @@ fn ct8_auto_follow_ignores_status_or_elapsed_change_for_same_node() {
                     spec_scroll: 0,
                     scroll: 12,
                     narrow: false,
+                    term_height: area.height,
 
                     running_node_id: None,
                     anim_tick: None,
@@ -405,6 +411,7 @@ fn ct8_manual_navigation_keeps_selection_below_viewport_on_screen() {
                 spec_scroll: 0,
                 scroll: 0,
                 narrow: false,
+                term_height: area.height,
 
                 running_node_id: None,
                 anim_tick: None,
@@ -447,6 +454,7 @@ fn ct8_manual_navigation_keeps_selection_above_viewport_on_screen() {
                 spec_scroll: 0,
                 scroll: 250,
                 narrow: false,
+                term_height: area.height,
 
                 running_node_id: None,
                 anim_tick: None,
@@ -484,6 +492,7 @@ fn strip_absent_after_ct11() {
                 spec_scroll: 0,
                 scroll: 0,
                 narrow: false,
+                term_height: area.height,
 
                 running_node_id: None,
                 anim_tick: None,
@@ -514,6 +523,7 @@ fn strip_absent_after_ct11() {
                 spec_scroll: 0,
                 scroll: 0,
                 narrow: false,
+                term_height: area.height,
 
                 running_node_id: None,
                 anim_tick: None,
@@ -553,6 +563,7 @@ fn header_shows_single_width_glyphs_for_paused_pausing_and_blocked() {
                     spec_scroll: 0,
                     scroll: 0,
                     narrow: false,
+                    term_height: area.height,
 
                     running_node_id: None,
                     anim_tick: None,
@@ -626,6 +637,7 @@ fn pausing_header_names_the_nodes_it_waits_for() {
                 spec_scroll: 0,
                 scroll: 0,
                 narrow: false,
+                term_height: area.height,
 
                 running_node_id: None,
                 anim_tick: None,
@@ -670,6 +682,7 @@ fn header_shows_single_width_glyph_for_autorun() {
                 spec_scroll: 0,
                 scroll: 0,
                 narrow: false,
+                term_height: area.height,
 
                 running_node_id: None,
                 anim_tick: None,
@@ -725,13 +738,14 @@ fn awaiting_approval_renders_warning_icon_prompt_and_artifacts() {
                 spec_scroll: 0,
                 scroll: 0,
                 narrow: false,
+                term_height: area.height,
                 running_node_id: None,
                 anim_tick: None,
             },
         );
     });
     assert!(text.contains("? "), "{text}");
-    assert!(text.contains("awaiting approval"), "{text}");
+    assert!(text.contains("waiting for you"), "{text}");
     assert!(text.contains("Release Gate"), "{text}");
     assert!(text.contains("Approve deployment to prod?"), "{text}");
     assert!(text.contains("target/report.md"), "{text}");

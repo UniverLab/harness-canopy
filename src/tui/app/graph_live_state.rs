@@ -74,6 +74,41 @@ pub(crate) struct GraphLiveState {
     /// Per-node aggregated run summaries for the current spec, keyed by
     /// `node_id`.
     pub node_summaries: HashMap<String, NodeRunSummary>,
+    /// Chronological run records for the current spec (oldest first), built in
+    /// the same single pass over `spec_runs` as `node_summaries`.
+    pub node_runs: Vec<NodeRunRecord>,
+}
+
+/// One node run record extracted from `list_graph_runs_for_spec` for the
+/// detail card's round history and the bottom event log.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct NodeRunRecord {
+    pub node_id: String,
+    pub status: GraphRunStatus,
+    pub iteration: i64,
+    pub started_at: DateTime<Utc>,
+    pub completed_at: Option<DateTime<Utc>>,
+    pub duration_secs: i64,
+    pub executed_model: Option<String>,
+    pub chosen_route: Option<String>,
+    pub error_line: Option<String>,
+}
+
+/// Extract the first non-empty line from `error`, `reason`, or `message` in a
+/// node run's JSON output.
+pub(crate) fn extract_error_first_line(output: &Option<serde_json::Value>) -> Option<String> {
+    let val = output.as_ref()?;
+    let raw = match val {
+        serde_json::Value::Object(map) => ["error", "reason", "message"]
+            .into_iter()
+            .find_map(|k| map.get(k).and_then(serde_json::Value::as_str)),
+        serde_json::Value::String(s) => Some(s.as_str()),
+        _ => None,
+    }?;
+    raw.lines()
+        .map(str::trim)
+        .find(|line| !line.is_empty())
+        .map(String::from)
 }
 
 /// Aggregated run history for one node within the current spec, computed in
@@ -198,7 +233,7 @@ pub(crate) fn assemble_graph_live_state(
         .as_deref()
         .map(|spec_id| db.list_graph_runs_for_spec(spec_id).unwrap_or_default())
         .unwrap_or_default();
-    let node_summaries = build_node_summaries(&spec_runs);
+    let (node_summaries, node_runs) = build_node_summaries_and_runs(&spec_runs);
 
     // ── Current node + output tail ──────────────────────────────
     let (current_node_id, current_node_info) =
@@ -242,6 +277,7 @@ pub(crate) fn assemble_graph_live_state(
         current_node_started_at: current_node_info.started_at,
         current_node_iteration: current_node_info.iteration,
         node_summaries,
+        node_runs,
     })
 }
 
@@ -465,22 +501,50 @@ fn spec_labels_with_status(
 /// Aggregate all runs for the current spec into per-node summaries: sum
 /// completed run durations, count rounds, and keep the latest run's status,
 /// start time, model, and sequence index.
+#[cfg(test)]
 pub(crate) fn build_node_summaries(
     runs: &[crate::domain::graphs::GraphNodeRun],
 ) -> HashMap<String, NodeRunSummary> {
+    build_node_summaries_and_runs(runs).0
+}
+
+/// Single pass over `runs` producing both per-node summaries and the
+/// chronological [`NodeRunRecord`] list (oldest first).
+pub(crate) fn build_node_summaries_and_runs(
+    runs: &[crate::domain::graphs::GraphNodeRun],
+) -> (HashMap<String, NodeRunSummary>, Vec<NodeRunRecord>) {
     let mut out: HashMap<String, NodeRunSummary> = HashMap::new();
+    let mut records = Vec::with_capacity(runs.len());
     for (seq, run) in runs.iter().enumerate() {
+        let duration_secs = run.completed_at.map_or(0, |completed_at| {
+            (completed_at - run.started_at).num_seconds().max(0)
+        });
         let entry = out.entry(run.node_id.clone()).or_default();
         entry.rounds += 1;
-        if let Some(completed_at) = run.completed_at {
-            entry.duration_secs += (completed_at - run.started_at).num_seconds().max(0);
-        }
+        entry.duration_secs += duration_secs;
         entry.status = Some(run.status);
         entry.started_at = Some(run.started_at);
         entry.executed_model = run.executed_model.clone();
         entry.last_seq = seq;
+
+        records.push(NodeRunRecord {
+            node_id: run.node_id.clone(),
+            status: run.status,
+            iteration: run.iteration,
+            started_at: run.started_at,
+            completed_at: run.completed_at,
+            duration_secs,
+            executed_model: run.executed_model.clone(),
+            chosen_route: extract_chosen_route(&run.output),
+            error_line: matches!(
+                run.status,
+                GraphRunStatus::Fail | GraphRunStatus::Error | GraphRunStatus::Interrupted
+            )
+            .then(|| extract_error_first_line(&run.output))
+            .flatten(),
+        });
     }
-    out
+    (out, records)
 }
 
 /// Determine the current node: find the latest running run, or the most

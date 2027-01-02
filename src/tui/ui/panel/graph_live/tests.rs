@@ -136,6 +136,7 @@ fn running_state() -> GraphLiveState {
         current_node_started_at: Some(Utc::now() - chrono::Duration::seconds(75)),
         current_node_iteration: Some(2),
         node_summaries: HashMap::new(),
+        node_runs: Vec::new(),
     }
 }
 
@@ -217,6 +218,7 @@ fn idle_graph_has_no_animation_tick_or_draw() {
             now: Utc::now(),
             area_width: 100,
             theme: &theme,
+            show_off_path: true,
         },
     );
     assert!(!rendered.anim_drawn);

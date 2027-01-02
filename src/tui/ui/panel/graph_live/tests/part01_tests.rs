@@ -31,6 +31,7 @@ fn running_graph_renders_header_queue_graph_and_footer_with_current_node_highlig
                 spec_scroll: 0,
                 scroll: 0,
                 narrow: false,
+                term_height: area.height,
 
                 running_node_id: None,
                 anim_tick: None,
@@ -101,6 +102,7 @@ fn manual_selection_switches_footer_to_the_picked_node() {
                 spec_scroll: 0,
                 scroll: 0,
                 narrow: false,
+                term_height: area.height,
 
                 running_node_id: None,
                 anim_tick: None,
@@ -152,6 +154,7 @@ fn spec_strip_shows_distinct_markers_and_selected_detail_with_failure_reason() {
                 spec_scroll: 0,
                 scroll: 0,
                 narrow: false,
+                term_height: area.height,
 
                 running_node_id: None,
                 anim_tick: None,
@@ -196,32 +199,15 @@ fn spec_strip_wraps_across_multiple_lines_when_many_specs_fit() {
     state.current_spec_id = None;
     state.total_count = 20;
 
-    let node_info = NodeRunInfo::default();
-    let text = render_to_text(40, 40, |frame, area| {
-        render_graph_live_view(
-            frame,
-            area,
-            &LiveViewContext {
-                hovered_key: None,
-                state: &state,
-                follow: true,
-                follow_anchor: None,
-                highlighted_node_id: None,
-                node_info: &node_info,
-                blocked: false,
-                now: Utc::now(),
-                theme: &Theme::classic(),
-                time_format: "%H:%M",
-                selected_spec_id: None,
-                spec_scroll: 0,
-                scroll: 0,
-                narrow: false,
-
-                running_node_id: None,
-                anim_tick: None,
-            },
-        );
-    });
+    // At width < 80 `render_graph_live_view` uses the 1-chip compact strip;
+    // test multi-line wrapping directly via `spec_strip_layout`.
+    let layout = spec_strip_layout(&state, None, 0, 40, 40, &Theme::classic(), false);
+    let text = layout
+        .lines
+        .iter()
+        .map(ToString::to_string)
+        .collect::<Vec<_>>()
+        .join("\n");
 
     assert!(
         !text.contains("of 20"),
@@ -281,33 +267,14 @@ fn spec_strip_wraps_21_specs_across_rows_and_click_map_tracks_row() {
         .map(|(id, _, _, _)| id.as_str());
     assert_eq!(hit, Some("s15"));
 
-    // Also visible in rendered text with no range indicator.
-    let node_info = NodeRunInfo::default();
-    let text = render_to_text(40, 40, |frame, area| {
-        render_graph_live_view(
-            frame,
-            area,
-            &LiveViewContext {
-                hovered_key: None,
-                state: &state,
-                follow: true,
-                follow_anchor: None,
-                highlighted_node_id: None,
-                node_info: &node_info,
-                blocked: false,
-                now: Utc::now(),
-                theme: &Theme::classic(),
-                time_format: "%H:%M",
-                selected_spec_id: None,
-                spec_scroll: 0,
-                scroll: 0,
-                narrow: false,
-
-                running_node_id: None,
-                anim_tick: None,
-            },
-        );
-    });
+    // At width < 80 `render_graph_live_view` uses the 1-chip compact strip;
+    // verify the wrapped text directly from `layout.lines`.
+    let text = layout
+        .lines
+        .iter()
+        .map(ToString::to_string)
+        .collect::<Vec<_>>()
+        .join("\n");
     assert!(
         !text.contains("of 21"),
         "all chips visible so no range suffix:\n{text}"
@@ -345,32 +312,14 @@ fn spec_strip_falls_back_to_scroll_when_height_is_tight() {
     );
     assert_eq!(layout.chip_line_count, 2);
 
-    let node_info = NodeRunInfo::default();
-    let text = render_to_text(40, 10, |frame, area| {
-        render_graph_live_view(
-            frame,
-            area,
-            &LiveViewContext {
-                hovered_key: None,
-                state: &state,
-                follow: true,
-                follow_anchor: None,
-                highlighted_node_id: None,
-                node_info: &node_info,
-                blocked: false,
-                now: Utc::now(),
-                theme: &Theme::classic(),
-                time_format: "%H:%M",
-                selected_spec_id: None,
-                spec_scroll: 0,
-                scroll: 0,
-                narrow: false,
-
-                running_node_id: None,
-                anim_tick: None,
-            },
-        );
-    });
+    // At width < 80 `render_graph_live_view` switches to the 1-chip compact
+    // strip; assert the multi-line range suffix directly on `spec_strip_layout`.
+    let text = layout
+        .lines
+        .iter()
+        .map(ToString::to_string)
+        .collect::<Vec<_>>()
+        .join("\n");
     // The suffix "(1-17 of 21)" may wrap across two buffer rows when the
     // area is narrow; normalize whitespace so the assertion is not fragile
     // to buffer padding while still requiring the indicator to be present.
@@ -416,6 +365,7 @@ fn spec_strip_single_line_when_few_specs() {
                 spec_scroll: 0,
                 scroll: 0,
                 narrow: false,
+                term_height: area.height,
 
                 running_node_id: None,
                 anim_tick: None,
@@ -453,6 +403,7 @@ fn spec_strip_click_map_matches_rendered_chip_positions() {
                     spec_scroll: 0,
                     scroll: 0,
                     narrow: false,
+                    term_height: area.height,
 
                     running_node_id: None,
                     anim_tick: None,
@@ -524,6 +475,7 @@ fn narrow_width_render_does_not_panic() {
         spec_scroll: 0,
         scroll: 0,
         narrow: false,
+        term_height: 5,
 
         running_node_id: None,
         anim_tick: None,
@@ -574,6 +526,7 @@ fn completed_graph_renders_statically_with_completed_icon() {
                 spec_scroll: 0,
                 scroll: 0,
                 narrow: false,
+                term_height: area.height,
 
                 running_node_id: None,
                 anim_tick: None,
@@ -702,6 +655,7 @@ fn router_diagram_renders_all_targets_and_shows_the_chosen_route() {
                 spec_scroll: 0,
                 scroll: 0,
                 narrow: false,
+                term_height: area.height,
 
                 running_node_id: None,
                 anim_tick: None,
@@ -748,6 +702,7 @@ fn graph_taller_than_panel_is_clipped_with_indicators() {
                 spec_scroll: 0,
                 scroll: 0,
                 narrow: false,
+                term_height: area.height,
 
                 running_node_id: None,
                 anim_tick: None,
@@ -783,6 +738,7 @@ fn graph_taller_than_panel_is_clipped_with_indicators() {
                 spec_scroll: 0,
                 scroll: 10,
                 narrow: false,
+                term_height: area.height,
 
                 running_node_id: None,
                 anim_tick: None,
@@ -822,6 +778,7 @@ fn graph_that_fits_has_no_indicators() {
                 spec_scroll: 0,
                 scroll: 0,
                 narrow: false,
+                term_height: area.height,
 
                 running_node_id: None,
                 anim_tick: None,
@@ -868,6 +825,7 @@ fn scroll_clamped_to_valid_range() {
                     spec_scroll: 0,
                     scroll: 1000,
                     narrow: false,
+                    term_height: area.height,
 
                     running_node_id: None,
                     anim_tick: None,
@@ -916,6 +874,7 @@ fn auto_follow_keeps_highlighted_node_visible() {
                 spec_scroll: 0,
                 scroll: 0,
                 narrow: false,
+                term_height: area.height,
 
                 running_node_id: None,
                 anim_tick: None,
@@ -961,6 +920,7 @@ fn graph_canvas_sits_on_info_bg() {
                     spec_scroll: 0,
                     scroll: 0,
                     narrow: false,
+                    term_height: area.height,
 
                     running_node_id: None,
                     anim_tick: None,

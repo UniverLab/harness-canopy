@@ -62,6 +62,8 @@ pub(super) struct GraphPath {
     pub(super) exits: HashMap<String, Vec<ExitEdge>>,
     pub(super) not_taken: Vec<NotTakenGroup>,
     pub(super) unreachable: Vec<String>,
+    /// Nodes reached by >=2 distinct sources solely through `Error` edges.
+    pub(super) recovery_nodes: Vec<String>,
 }
 
 fn main_path_edge_rank(condition: &GraphEdgeCondition) -> u8 {
@@ -110,11 +112,14 @@ pub(super) fn build_graph_path(state: &GraphLiveState) -> GraphPath {
             exits: HashMap::new(),
             not_taken: Vec::new(),
             unreachable: Vec::new(),
+            recovery_nodes: Vec::new(),
         };
     }
 
     let edges = collapse_edges(state, &index, &collapsed);
     let runtime = build_runtime_map(state, &collapsed);
+    let recovery_nodes = detect_recovery_nodes(&collapsed, &edges, &positions);
+    let recovery_set: HashSet<String> = recovery_nodes.iter().cloned().collect();
     let entry = find_entry_key(&collapsed, &edges, &positions);
 
     let ctx = WalkCtx {
@@ -122,6 +127,7 @@ pub(super) fn build_graph_path(state: &GraphLiveState) -> GraphPath {
         positions: &positions,
         runtime: &runtime,
         taken_routes: &state.router_taken_routes,
+        recovery_set: &recovery_set,
     };
 
     let mut visited: HashSet<String> = HashSet::new();
@@ -138,8 +144,15 @@ pub(super) fn build_graph_path(state: &GraphLiveState) -> GraphPath {
         &mut primary_edges,
     );
 
-    let (returns, exits) = classify_edges(&edges, &path_index, &primary_edges, &positions);
-    let (not_taken, unreachable) = collect_off_path(&collapsed, &edges, &path_index, &positions);
+    let (returns, exits) = classify_edges(
+        &edges,
+        &path_index,
+        &primary_edges,
+        &positions,
+        &recovery_set,
+    );
+    let (not_taken, unreachable) =
+        collect_off_path(&collapsed, &edges, &path_index, &positions, &recovery_set);
 
     GraphPath {
         steps,
@@ -148,6 +161,7 @@ pub(super) fn build_graph_path(state: &GraphLiveState) -> GraphPath {
         exits,
         not_taken,
         unreachable,
+        recovery_nodes,
     }
 }
 
@@ -156,6 +170,7 @@ struct WalkCtx<'a> {
     positions: &'a HashMap<String, i64>,
     runtime: &'a HashMap<String, KeyRuntime>,
     taken_routes: &'a HashMap<String, String>,
+    recovery_set: &'a HashSet<String>,
 }
 
 fn record_node(
@@ -354,6 +369,9 @@ fn pick_next_target(
     let outgoing = ctx.edges.get(from)?;
     let unvisited: Vec<&(String, GraphEdgeCondition)> = outgoing
         .iter()
+        .filter(|(to, cond)| {
+            !(matches!(cond, GraphEdgeCondition::Error) && ctx.recovery_set.contains(to.as_str()))
+        })
         .filter(|(to, _)| !blocked.contains(to.as_str()) || stop_before == Some(to.as_str()))
         .collect();
     if unvisited.is_empty() {
@@ -477,11 +495,49 @@ fn dag_dfs(
     best
 }
 
+fn detect_recovery_nodes(
+    collapsed: &HashMap<String, Collapsed<'_>>,
+    edges: &HashMap<String, Vec<(String, GraphEdgeCondition)>>,
+    positions: &HashMap<String, i64>,
+) -> Vec<String> {
+    let mut incoming: HashMap<&str, (HashSet<&str>, bool)> = HashMap::new();
+    for (from, outgoing) in edges {
+        for (to, cond) in outgoing {
+            if from == to {
+                continue;
+            }
+            let entry = incoming
+                .entry(to.as_str())
+                .or_insert_with(|| (HashSet::new(), true));
+            entry.0.insert(from.as_str());
+            if !matches!(cond, GraphEdgeCondition::Error) {
+                entry.1 = false;
+            }
+        }
+    }
+    let mut recovery: Vec<String> = collapsed
+        .keys()
+        .filter(|k| {
+            incoming
+                .get(k.as_str())
+                .is_some_and(|(sources, all_error)| *all_error && sources.len() >= 2)
+        })
+        .cloned()
+        .collect();
+    recovery.sort_by(|a, b| {
+        let pa = positions.get(a.as_str()).copied().unwrap_or(i64::MAX);
+        let pb = positions.get(b.as_str()).copied().unwrap_or(i64::MAX);
+        pa.cmp(&pb).then_with(|| a.cmp(b))
+    });
+    recovery
+}
+
 fn classify_edges(
     edges: &HashMap<String, Vec<(String, GraphEdgeCondition)>>,
     path_index: &HashMap<String, usize>,
     primary_edges: &HashSet<(String, String)>,
     positions: &HashMap<String, i64>,
+    recovery_set: &HashSet<String>,
 ) -> (Vec<ReturnEdge>, HashMap<String, Vec<ExitEdge>>) {
     let mut returns = Vec::new();
     let mut exits: HashMap<String, Vec<ExitEdge>> = HashMap::new();
@@ -492,6 +548,9 @@ fn classify_edges(
         };
         for (to, cond) in outgoing {
             if primary_edges.contains(&(from.clone(), to.clone())) {
+                continue;
+            }
+            if matches!(cond, GraphEdgeCondition::Error) && recovery_set.contains(to.as_str()) {
                 continue;
             }
             let is_return = path_index
@@ -540,8 +599,10 @@ fn collect_off_path(
     edges: &HashMap<String, Vec<(String, GraphEdgeCondition)>>,
     path_index: &HashMap<String, usize>,
     positions: &HashMap<String, i64>,
+    recovery_set: &HashSet<String>,
 ) -> (Vec<NotTakenGroup>, Vec<String>) {
     let mut accounted: HashSet<String> = path_index.keys().cloned().collect();
+    accounted.extend(recovery_set.iter().cloned());
     let mut ordered_path: Vec<(&String, usize)> = path_index.iter().map(|(k, &i)| (k, i)).collect();
     ordered_path.sort_by_key(|&(_, i)| i);
 

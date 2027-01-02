@@ -2,8 +2,6 @@
 //! counts and follow/inspect badge, spec marker strip, main-path graph body,
 //! clipped return arc, edge node counters, and detail footer.
 
-#[cfg(test)]
-use chrono::Utc;
 use ratatui::layout::Rect;
 use ratatui::style::Style;
 use ratatui::text::{Line, Span};
@@ -11,13 +9,20 @@ use ratatui::widgets::{Paragraph, Wrap};
 use ratatui::Frame;
 
 use super::chrome::{footer_lines, header_lines, spec_counts_label, status_icon_and_label};
+use super::detail::{
+    event_log_lines, focused_node_id, log_row_count, recovery_line, right_card_lines,
+    right_card_width, CardArgs,
+};
 use super::draw::{
     draw_graph_body, legend_line, overlay_return_arc, truncate_str_width, BoxRect, DrawOptions,
 };
+use super::path::{build_graph_path, collapse_nodes, ensemble_index};
+use super::rail::{draw_rail_body, RailOptions};
 pub(super) use super::spec_strip::spec_strip_layout;
 #[cfg(test)]
 pub(super) use super::spec_strip::SPEC_CHIP_WIDTH;
 use super::{LiveViewContext, LiveViewRenderResult};
+use crate::domain::graphs::GraphStatus;
 use crate::tui::app::graph_live_state::GraphLiveState;
 use crate::tui::ui::sidebar::draw_scroll_indicators;
 use crate::tui::ui::theme::Theme;
@@ -116,6 +121,7 @@ fn render_top_block(frame: &mut Frame, area: Rect, ctx: &LiveViewContext) -> Top
     };
 
     let chip_row = area.y + top_lines.len() as u16;
+    let compact_strip = ctx.narrow || area.width < 80;
     let strip = spec_strip_layout(
         state,
         ctx.selected_spec_id,
@@ -123,7 +129,7 @@ fn render_top_block(frame: &mut Frame, area: Rect, ctx: &LiveViewContext) -> Top
         area.width,
         area.height,
         ctx.theme,
-        ctx.narrow,
+        compact_strip,
     );
     let super::spec_strip::SpecStripLayout {
         lines,
@@ -153,10 +159,32 @@ fn render_top_block(frame: &mut Frame, area: Rect, ctx: &LiveViewContext) -> Top
     }
 }
 
+pub(super) fn is_never_run(state: &GraphLiveState) -> bool {
+    state.graph_status == GraphStatus::Draft
+        && state.node_runs.is_empty()
+        && state.current_node_id.is_none()
+}
+
+fn effective_highlighted<'a>(
+    state: &'a GraphLiveState,
+    highlighted_node_id: Option<&'a str>,
+) -> Option<&'a str> {
+    if highlighted_node_id.is_some() {
+        return highlighted_node_id;
+    }
+    if is_never_run(state) {
+        return state.effective_nodes.first().map(|n| n.id.as_str());
+    }
+    None
+}
+
 fn build_body_lines(
     state: &GraphLiveState,
     ctx: &LiveViewContext,
     area_width: u16,
+    show_off_path: bool,
+    include_footer: bool,
+    highlighted: Option<&str>,
 ) -> (Vec<Line<'static>>, Option<super::draw::GraphDrawResult>) {
     let mut body_lines = Vec::new();
     let draw = if state.effective_nodes.is_empty() {
@@ -165,9 +193,26 @@ fn build_body_lines(
             Style::default().fg(ctx.theme.dim_text),
         )));
         None
+    } else if area_width < 80 {
+        let rail_opts = RailOptions {
+            highlighted_node_id: highlighted,
+            follow: ctx.follow,
+            running_node_id: ctx.running_node_id,
+            anim_tick: ctx.anim_tick,
+            node_info: ctx.node_info,
+            now: ctx.now,
+            area_width,
+            time_format: ctx.time_format,
+            theme: ctx.theme,
+            show_inline_details: show_off_path,
+            show_off_path,
+        };
+        let result = draw_rail_body(state, &rail_opts);
+        body_lines.extend(result.lines.iter().cloned());
+        Some(result)
     } else {
         let opts = DrawOptions {
-            highlighted_node_id: ctx.highlighted_node_id,
+            highlighted_node_id: highlighted,
             follow: ctx.follow,
             running_node_id: ctx.running_node_id,
             hovered_key: ctx.hovered_key,
@@ -175,20 +220,23 @@ fn build_body_lines(
             now: ctx.now,
             area_width,
             theme: ctx.theme,
+            show_off_path,
         };
         let result = draw_graph_body(state, &opts);
         body_lines.extend(result.lines.iter().cloned());
         Some(result)
     };
-    body_lines.push(Line::from(""));
-    body_lines.extend(footer_lines(
-        state,
-        ctx.highlighted_node_id,
-        ctx.node_info,
-        ctx.follow,
-        ctx.now,
-        ctx.theme,
-    ));
+    if include_footer {
+        body_lines.push(Line::from(""));
+        body_lines.extend(footer_lines(
+            state,
+            highlighted,
+            ctx.node_info,
+            ctx.follow,
+            ctx.now,
+            ctx.theme,
+        ));
+    }
     (body_lines, draw)
 }
 
@@ -198,8 +246,31 @@ pub(super) fn render_graph_live_view(
     ctx: &LiveViewContext,
 ) -> LiveViewRenderResult {
     let top = render_top_block(frame, area, ctx);
-    let (body_h, body_area) = (top.body_h, top.body_area);
-    let (mut body_lines, draw) = build_body_lines(ctx.state, ctx, area.width);
+    let highlighted = effective_highlighted(ctx.state, ctx.highlighted_node_id);
+    let card_w = right_card_width(area.width).filter(|_| !ctx.state.effective_nodes.is_empty());
+    let path_area_w = card_w.map_or(area.width, |cw| area.width.saturating_sub(cw + 2));
+
+    let path = build_graph_path(ctx.state);
+    let log_rows = log_row_count(ctx.term_height);
+    let (bottom_lines, bottom_h) = prepare_bottom_strip(&path, ctx, area.width, log_rows);
+    let body_h = top.body_h.saturating_sub(bottom_h);
+    let body_area = Rect::new(top.body_area.x, top.body_area.y, path_area_w, body_h);
+    let bottom_area = Rect::new(
+        top.body_area.x,
+        top.body_area.y + body_h,
+        area.width,
+        bottom_h.min(top.body_h),
+    );
+
+    let include_footer = card_w.is_none() && (area.width >= 80 || log_rows == 0);
+    let (mut body_lines, draw) = build_body_lines(
+        ctx.state,
+        ctx,
+        path_area_w,
+        card_w.is_none(),
+        include_footer,
+        highlighted,
+    );
     let (graph_offset, graph_span, anim_drawn, box_rects) =
         draw.as_ref().map_or((None, None, false, Vec::new()), |d| {
             (
@@ -222,31 +293,29 @@ pub(super) fn render_graph_live_view(
         graph_span,
     );
     let clamped_scroll = scroll.min(max_scroll);
-    let vis_start = clamped_scroll as usize;
-    let vis_end = clamped_scroll.saturating_add(body_h) as usize;
-
     let (above_nodes, below_nodes) = draw.as_ref().map_or((0, 0), |d| {
+        let vis_start = clamped_scroll as usize;
+        let vis_end = clamped_scroll.saturating_add(body_h) as usize;
         overlay_return_arc(&mut body_lines, d, vis_start, vis_end, ctx.theme);
-        let above = d
-            .node_line_indices
-            .iter()
-            .filter(|&&y| y < vis_start)
-            .count();
-        let below = d
-            .node_line_indices
-            .iter()
-            .filter(|&&y| y >= vis_end)
-            .count();
-        (above, below)
+        (
+            d.node_line_indices
+                .iter()
+                .filter(|&&y| y < vis_start)
+                .count(),
+            d.node_line_indices
+                .iter()
+                .filter(|&&y| y >= vis_end)
+                .count(),
+        )
     });
 
     if body_h > 0 {
+        let has_up = clamped_scroll > 0;
+        let has_down = body_line_count > body_h && clamped_scroll < max_scroll;
         let body_para = Paragraph::new(body_lines)
             .scroll((clamped_scroll, 0))
             .style(Style::default().bg(ctx.theme.info_bg));
         frame.render_widget(body_para, body_area);
-        let has_up = clamped_scroll > 0;
-        let has_down = body_line_count > body_h && clamped_scroll < max_scroll;
         if has_up || has_down {
             draw_edge_counts(
                 frame,
@@ -258,8 +327,37 @@ pub(super) fn render_graph_live_view(
                 ctx.theme,
             );
         }
+        if let Some(cw) = card_w {
+            let card_area = Rect::new(
+                top.body_area.x + path_area_w + 2,
+                top.body_area.y,
+                cw,
+                body_h,
+            );
+            render_right_card(frame, card_area, ctx, &path, highlighted);
+        }
     }
+    render_bottom_strip(frame, bottom_area, bottom_lines, ctx.theme);
+    build_render_result(
+        top,
+        area,
+        body_area,
+        body_line_count,
+        clamped_scroll,
+        next_follow_anchor,
+        (anim_drawn, &box_rects),
+    )
+}
 
+fn build_render_result(
+    top: TopBlock,
+    area: Rect,
+    body_area: Rect,
+    body_line_count: u16,
+    clamped_scroll: u16,
+    follow_anchor: Option<String>,
+    (anim_drawn, raw_boxes): (bool, &[BoxRect]),
+) -> LiveViewRenderResult {
     let click_map = top
         .strip_click_map
         .into_iter()
@@ -272,7 +370,7 @@ pub(super) fn render_graph_live_view(
             )
         })
         .collect();
-    let box_rects = box_rects
+    let box_rects = raw_boxes
         .iter()
         .filter_map(|rect| {
             screen_box_rect(rect, body_area, 0, clamped_scroll, 0)
@@ -284,12 +382,78 @@ pub(super) fn render_graph_live_view(
         capacity: top.strip_capacity,
         total_lines: body_area.y.saturating_sub(area.y) + body_line_count,
         clamped_scroll,
-        follow_anchor: next_follow_anchor,
+        follow_anchor,
         anim_drawn,
         scroll_x: 0,
         max_scroll_x: 0,
         box_rects,
     }
+}
+
+fn render_right_card(
+    frame: &mut Frame,
+    card_area: Rect,
+    ctx: &LiveViewContext,
+    path: &super::path::GraphPath,
+    highlighted: Option<&str>,
+) {
+    let index = ensemble_index(ctx.state);
+    let (nodes, _) = collapse_nodes(ctx.state, &index);
+    let focused = focused_node_id(ctx.state, highlighted, ctx.follow);
+    let skip_active_header = ctx.follow
+        && ctx.state.graph_status == GraphStatus::Running
+        && focused.as_deref() == ctx.running_node_id;
+    let card_lines = right_card_lines(&CardArgs {
+        state: ctx.state,
+        path,
+        nodes: &nodes,
+        focused_id: focused.as_deref(),
+        node_info: ctx.node_info,
+        card_w: card_area.width as usize,
+        time_format: ctx.time_format,
+        theme: ctx.theme,
+        skip_active_header,
+    });
+    frame.render_widget(
+        Paragraph::new(card_lines).style(Style::default().bg(ctx.theme.info_bg)),
+        card_area,
+    );
+}
+
+fn prepare_bottom_strip(
+    path: &super::path::GraphPath,
+    ctx: &LiveViewContext,
+    width: u16,
+    log_rows: usize,
+) -> (Vec<Line<'static>>, u16) {
+    let mut lines = Vec::new();
+    if let Some(rec) = recovery_line(path, ctx.state, width as usize, ctx.theme) {
+        lines.push(rec);
+    }
+    lines.extend(event_log_lines(
+        ctx.state,
+        log_rows,
+        width as usize,
+        ctx.time_format,
+        ctx.theme,
+    ));
+    let h = lines.len() as u16;
+    (lines, h)
+}
+
+fn render_bottom_strip(
+    frame: &mut Frame,
+    bottom_area: Rect,
+    bottom_lines: Vec<Line<'static>>,
+    theme: &Theme,
+) {
+    if bottom_area.height == 0 || bottom_lines.is_empty() {
+        return;
+    }
+    frame.render_widget(
+        Paragraph::new(bottom_lines).style(Style::default().bg(theme.info_bg)),
+        bottom_area,
+    );
 }
 
 /// Draw `▲N` / `▼N` hidden-node counters at the top/bottom right edges of
@@ -378,7 +542,7 @@ fn graph_heading_line(state: &GraphLiveState, area_width: u16, theme: &Theme) ->
 /// Auto-follow: re-centre on the highlighted node ONLY on the frame where its
 /// identity changed since `ctx.follow_anchor`.
 /// Manual navigation (`inspecting`): keep the selected node visible.
-fn live_view_scroll(
+pub(super) fn live_view_scroll(
     ctx: &LiveViewContext,
     graph_offset: Option<u16>,
     graph_start_line: u16,
@@ -416,7 +580,7 @@ fn live_view_scroll(
 
 /// Place a highlighted block of `span` lines starting at `start` in the
 /// middle of a panel of `height` lines, clamped to `max_scroll`.
-fn centre_on(start: u16, span: u16, height: u16, max_scroll: u16) -> u16 {
+pub(super) fn centre_on(start: u16, span: u16, height: u16, max_scroll: u16) -> u16 {
     if height == 0 {
         return start.min(max_scroll);
     }
@@ -440,252 +604,5 @@ fn ensure_visible(start: u16, span: u16, scroll: u16, height: u16) -> u16 {
         end.saturating_sub(height)
     } else {
         scroll
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use crate::db::mutex_store::MutexWaitDetail;
-    use crate::domain::graphs::{
-        GraphEdge, GraphEdgeCondition, GraphNode, GraphNodeKind, GraphStatus,
-    };
-    use crate::tui::app::graph_live_state::NodeRunInfo;
-    use ratatui::backend::TestBackend;
-    use ratatui::Terminal;
-    use serde_json::json;
-
-    fn blank_state() -> GraphLiveState {
-        GraphLiveState {
-            graph_id: String::new(),
-            graph_name: String::new(),
-            graph_status: GraphStatus::Running,
-            workdir: String::new(),
-            trigger_type: "manual".to_string(),
-            schedule_expr: None,
-            watch_path: None,
-            autorun_at: None,
-            pause_waiting_for: Vec::new(),
-            pending_approval: None,
-            spec_queue: Vec::new(),
-            done_count: 0,
-            total_count: 0,
-            current_spec_id: None,
-            effective_nodes: Vec::new(),
-            effective_edges: Vec::new(),
-            ensembles: Vec::new(),
-            router_taken_routes: std::collections::HashMap::new(),
-            current_node_id: None,
-            current_node_status: None,
-            current_node_started_at: None,
-            current_node_iteration: None,
-            node_summaries: std::collections::HashMap::new(),
-        }
-    }
-
-    fn scroll_ctx<'a>(
-        state: &'a GraphLiveState,
-        node_info: &'a NodeRunInfo,
-        theme: &'a Theme,
-        follow: bool,
-        highlighted_node_id: Option<&'a str>,
-        follow_anchor: Option<&'a str>,
-        scroll: u16,
-    ) -> LiveViewContext<'a> {
-        LiveViewContext {
-            hovered_key: None,
-            state,
-            follow,
-            follow_anchor,
-            highlighted_node_id,
-            node_info,
-            blocked: false,
-            now: Utc::now(),
-            theme,
-            time_format: "%H:%M",
-            selected_spec_id: None,
-            spec_scroll: 0,
-            scroll,
-            narrow: false,
-            running_node_id: None,
-            anim_tick: None,
-        }
-    }
-
-    fn agent_node(id: &str, position: i64) -> GraphNode {
-        GraphNode {
-            id: id.to_string(),
-            spec_id: Some("spec-1".to_string()),
-            graph_id: None,
-            name: id.to_string(),
-            kind: GraphNodeKind::Agent,
-            config: json!({}),
-            position,
-            created_at: Utc::now(),
-        }
-    }
-
-    fn buffer_row_text(buf: &ratatui::buffer::Buffer, y: u16, width: u16) -> String {
-        (0..width)
-            .map(|x| buf[(x, y)].symbol())
-            .collect::<String>()
-            .trim_end()
-            .to_string()
-    }
-
-    #[test]
-    fn auto_follow_centres_block_in_panel() {
-        let state = blank_state();
-        let info = NodeRunInfo::default();
-        let theme = Theme::classic();
-        let ctx = scroll_ctx(&state, &info, &theme, true, Some("new"), Some("old"), 0);
-        let (scroll, anchor) = live_view_scroll(&ctx, Some(10), 0, 0, 20, u16::MAX, Some(10));
-        assert_eq!(scroll, 5);
-        assert_eq!(anchor.as_deref(), Some("new"));
-    }
-
-    #[test]
-    fn centre_on_taller_than_panel_anchors_top_border() {
-        assert_eq!(centre_on(5, 30, 20, u16::MAX), 4);
-        assert_eq!(centre_on(0, 30, 20, u16::MAX), 0);
-    }
-
-    #[test]
-    fn auto_follow_near_end_clamps_to_max_scroll() {
-        let state = blank_state();
-        let info = NodeRunInfo::default();
-        let theme = Theme::classic();
-        let ctx = scroll_ctx(&state, &info, &theme, true, Some("last"), Some("prev"), 0);
-        let (scroll, _) = live_view_scroll(&ctx, Some(35), 0, 0, 20, 20, Some(5));
-        assert_eq!(scroll, 20);
-    }
-
-    #[test]
-    fn auto_follow_keeps_user_scroll_when_node_unchanged() {
-        let state = blank_state();
-        let info = NodeRunInfo::default();
-        let theme = Theme::classic();
-        let ctx = scroll_ctx(&state, &info, &theme, true, Some("m1"), Some("m1"), 12);
-        let (scroll, anchor) = live_view_scroll(&ctx, Some(5), 3, 12, 20, u16::MAX, Some(4));
-        assert_eq!(scroll, 12);
-        assert_eq!(anchor.as_deref(), Some("m1"));
-    }
-
-    #[test]
-    fn manual_selection_brings_whole_block_into_view() {
-        let state = blank_state();
-        let info = NodeRunInfo::default();
-        let theme = Theme::classic();
-        let ctx = scroll_ctx(&state, &info, &theme, false, Some("big"), None, 0);
-        let (scroll, _) = live_view_scroll(&ctx, Some(30), 3, 0, 20, u16::MAX, Some(10));
-        assert_eq!(scroll, 23);
-    }
-
-    #[test]
-    fn strip_and_legend_stay_pinned_when_body_scrolls() {
-        use crate::domain::graphs::GraphSpecStatus;
-        use crate::tui::app::graph_live_state::SpecQueueEntry;
-
-        let mut state = blank_state();
-        state.graph_name = "demo".to_string();
-        state.spec_queue = vec![SpecQueueEntry {
-            spec_id: "s1".to_string(),
-            spec_name: "pinned-spec".to_string(),
-            spec_code: None,
-            spec_type: None,
-            spec_scope: None,
-            status: GraphSpecStatus::Running,
-            failure_reason: None,
-        }];
-        state.current_spec_id = Some("s1".to_string());
-        state.effective_nodes = (0..20).map(|i| agent_node(&format!("n{i}"), i)).collect();
-        state.effective_edges = (0..19)
-            .map(|i| GraphEdge {
-                id: format!("e{i}"),
-                spec_id: Some("spec-1".to_string()),
-                graph_id: None,
-                from_node: format!("n{i}"),
-                to_node: format!("n{}", i + 1),
-                condition: GraphEdgeCondition::Pass,
-            })
-            .collect();
-
-        let info = NodeRunInfo::default();
-        let theme = Theme::classic();
-        let draw_at = |scroll: u16| -> (Vec<String>, LiveViewRenderResult) {
-            let mut terminal = Terminal::new(TestBackend::new(80, 14)).unwrap();
-            let mut res = None;
-            terminal
-                .draw(|frame| {
-                    let area = frame.area();
-                    res = Some(render_graph_live_view(
-                        frame,
-                        area,
-                        &scroll_ctx(&state, &info, &theme, false, None, None, scroll),
-                    ));
-                })
-                .unwrap();
-            let buf = terminal.backend().buffer().clone();
-            let rows = (0..14).map(|y| buffer_row_text(&buf, y, 80)).collect();
-            (rows, res.unwrap())
-        };
-
-        let (rows0, res0) = draw_at(0);
-        let (rows_scrolled, res_scrolled) = draw_at(500);
-        assert_eq!(&rows0[..6], &rows_scrolled[..6]);
-        assert!(rows_scrolled[4].contains("pinned-spec"));
-        assert!(rows_scrolled[5].contains("Graph"));
-        assert!(rows_scrolled[5].contains("▌ agent"));
-        assert!(res_scrolled.clamped_scroll > 0);
-        assert_eq!(res0.total_lines, res_scrolled.total_lines);
-    }
-
-    #[test]
-    fn max_scroll_matches_total_minus_full_height_and_shows_footer_end() {
-        let mut state = blank_state();
-        state.graph_name = "demo".to_string();
-        state.effective_nodes = (0..15).map(|i| agent_node(&format!("n{i}"), i)).collect();
-        state.effective_edges = (0..14)
-            .map(|i| GraphEdge {
-                id: format!("e{i}"),
-                spec_id: Some("spec-1".to_string()),
-                graph_id: None,
-                from_node: format!("n{i}"),
-                to_node: format!("n{}", i + 1),
-                condition: GraphEdgeCondition::Pass,
-            })
-            .collect();
-
-        let info = NodeRunInfo {
-            waiting_for: vec![MutexWaitDetail {
-                resource: "cpu".to_string(),
-                holder_graph: None,
-                holder_node: None,
-                since: None,
-            }],
-            ..NodeRunInfo::default()
-        };
-        let theme = Theme::classic();
-        let full_height = 14u16;
-        let mut terminal = Terminal::new(TestBackend::new(60, full_height)).unwrap();
-        let mut res = None;
-        terminal
-            .draw(|frame| {
-                let area = frame.area();
-                res = Some(render_graph_live_view(
-                    frame,
-                    area,
-                    &scroll_ctx(&state, &info, &theme, false, None, None, u16::MAX),
-                ));
-            })
-            .unwrap();
-        let res = res.unwrap();
-        assert_eq!(res.clamped_scroll, res.total_lines - full_height);
-        let buf = terminal.backend().buffer();
-        let last_row = buffer_row_text(buf, full_height - 1, 60);
-        assert!(
-            last_row.contains("(no node selected)"),
-            "expected footer last line at max scroll, got: {last_row:?}"
-        );
     }
 }

@@ -5,6 +5,59 @@
 use super::brand::{self, rgb};
 use ratatui::style::Color;
 
+/// Terminal color capability tier used by the live graph view.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ColorMode {
+    TrueColor,
+    Ansi16,
+    NoColor,
+}
+
+impl ColorMode {
+    /// Detect color mode from standard environment variables: `NO_COLOR`,
+    /// `COLORTERM`, and `TERM`.
+    pub fn detect() -> Self {
+        Self::from_env(
+            std::env::var_os("NO_COLOR").is_some(),
+            std::env::var("COLORTERM").ok().as_deref(),
+            std::env::var("TERM").ok().as_deref(),
+        )
+    }
+
+    pub fn from_env(no_color: bool, colorterm: Option<&str>, term: Option<&str>) -> Self {
+        if no_color || term == Some("dumb") {
+            return Self::NoColor;
+        }
+        if matches!(colorterm, Some("truecolor") | Some("24bit")) {
+            return Self::TrueColor;
+        }
+        if term.is_some_and(|t| t.contains("256color") || t.contains("truecolor")) {
+            return Self::TrueColor;
+        }
+        Self::Ansi16
+    }
+}
+
+fn channel_linear(channel: u8) -> f64 {
+    let v = channel as f64 / 255.0;
+    if v <= 0.04045 {
+        v / 12.92
+    } else {
+        ((v + 0.055) / 1.055).powf(2.4)
+    }
+}
+
+fn color_is_light(color: Color) -> bool {
+    match color {
+        Color::Rgb(r, g, b) => {
+            0.2126 * channel_linear(r) + 0.7152 * channel_linear(g) + 0.0722 * channel_linear(b)
+                >= 0.5
+        }
+        Color::White | Color::Gray => true,
+        _ => false,
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Theme {
     pub border_color: Color,
@@ -148,6 +201,115 @@ impl Theme {
                 tracing::warn!(theme = other, "unknown theme in config, using classic");
                 Self::classic()
             }
+        }
+    }
+
+    /// True when the theme's primary surface background is light.
+    pub fn is_light(&self) -> bool {
+        color_is_light(self.panel_bg)
+    }
+
+    /// Return a copy of this theme adapted to `mode`.
+    /// - `TrueColor`: unchanged.
+    /// - `Ansi16`: drops tinted/surface backgrounds to `Color::Reset` and maps
+    ///   foreground roles to basic 16-color ANSI values.
+    /// - `NoColor`: sets every color field to `Color::Reset` so widgets rely on
+    ///   marks and modifiers (`▸` + `REVERSED`).
+    pub fn apply_color_mode(self, mode: ColorMode) -> Self {
+        match mode {
+            ColorMode::TrueColor => self,
+            ColorMode::Ansi16 => {
+                let (fg, dim, muted, header, running, ok, warn, router) = if self.is_light() {
+                    (
+                        Color::Black,
+                        Color::DarkGray,
+                        Color::DarkGray,
+                        Color::Blue,
+                        Color::Blue,
+                        Color::Blue,
+                        Color::Magenta,
+                        Color::Magenta,
+                    )
+                } else {
+                    (
+                        Color::White,
+                        Color::Gray,
+                        Color::DarkGray,
+                        Color::Cyan,
+                        Color::Cyan,
+                        Color::Blue,
+                        Color::Yellow,
+                        Color::Magenta,
+                    )
+                };
+                let success = if self.is_light() {
+                    Color::Blue
+                } else {
+                    Color::Green
+                };
+                Self {
+                    border_color: Color::DarkGray,
+                    panel_bg: Color::Reset,
+                    sidebar_bg: Color::Reset,
+                    selected_bg: Color::Reset,
+                    header_color: header,
+                    dim_text: dim,
+                    show_borders: self.show_borders,
+                    dialog_bg: Color::Reset,
+                    text_primary: fg,
+                    accent_fg: Color::Reset,
+                    muted_text: muted,
+                    warning: warn,
+                    error: Color::Red,
+                    success,
+                    field_bg: Color::Reset,
+                    field_bg_focused: Color::Reset,
+                    status_running: running,
+                    status_ok: ok,
+                    status_fail: Color::Red,
+                    status_disabled: Color::DarkGray,
+                    status_interrupted: warn,
+                    kind_router: router,
+                    info_bg: Color::Reset,
+                    ok_bg: Color::Reset,
+                    warn_bg: Color::Reset,
+                    error_bg: Color::Reset,
+                    stage_bg: Color::Reset,
+                    progress_passed: success,
+                    progress_pending: Color::DarkGray,
+                }
+            }
+            ColorMode::NoColor => Self {
+                border_color: Color::Reset,
+                panel_bg: Color::Reset,
+                sidebar_bg: Color::Reset,
+                selected_bg: Color::Reset,
+                header_color: Color::Reset,
+                dim_text: Color::Reset,
+                show_borders: self.show_borders,
+                dialog_bg: Color::Reset,
+                text_primary: Color::Reset,
+                accent_fg: Color::Reset,
+                muted_text: Color::Reset,
+                warning: Color::Reset,
+                error: Color::Reset,
+                success: Color::Reset,
+                field_bg: Color::Reset,
+                field_bg_focused: Color::Reset,
+                status_running: Color::Reset,
+                status_ok: Color::Reset,
+                status_fail: Color::Reset,
+                status_disabled: Color::Reset,
+                status_interrupted: Color::Reset,
+                kind_router: Color::Reset,
+                info_bg: Color::Reset,
+                ok_bg: Color::Reset,
+                warn_bg: Color::Reset,
+                error_bg: Color::Reset,
+                stage_bg: Color::Reset,
+                progress_passed: Color::Reset,
+                progress_pending: Color::Reset,
+            },
         }
     }
 }

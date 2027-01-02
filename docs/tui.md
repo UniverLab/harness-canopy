@@ -355,26 +355,57 @@ in this dialog.
   Finished nodes have a tinted background and pending nodes are gray; amber is
   reserved for running and waiting nodes, red for fail/error/interrupted, and
   blue for pass. While inspecting, the selected node shows `▸` and a reversed
-  row. The active node renders as a two-line amber card (name with state and
-  elapsed time; model with round and ensemble member) with two connector rows
-  and a travelling `●` dot leading into it (both on the main path and inside
-  fork branches). Exits other than the main one appear as text to the right of
-  the node (truncated with `…` when space is short, and omitted when the pane
-  is very narrow). At most one dotted return arc is drawn on the left side — for
+  row. On a graph that has never run, every node is pending (`○`) with the first
+  node selected. The active node renders as a two-line amber card (name with
+  state and elapsed time; model with round and ensemble member) with two
+  connector rows and a travelling `●` dot leading into it (both on the main path
+  and inside fork branches). A failed run shows `failed` in the header and
+  renders the stopping node as a red card with `✗`, its round, the first line of
+  its error, and the `t output` hint. Waiting for approval shows `waiting for
+  you` in the header and renders the gate as an amber card with `?`, the waiting
+  time, and `a approve · R reject` (with the prompt and artifacts in the detail
+  card and no travelling dot). Paused and pausing runs show `paused · c retry ·
+  C skip` or `pausing` (naming the nodes waited for) with no travelling dot.
+  Exits other than the main one appear as text to the right of the node
+  (truncated with `…` when space is short, and omitted when the pane is very
+  narrow). A node reached by two or more distinct sources only through `Error`
+  edges is treated as a recovery node: it is omitted from per-node exits and
+  `Not taken`, and a single `on error → <names>` line above the event log shows
+  where errors go. At most one dotted return arc is drawn on the left side — for
   the selected node while inspecting, else the hovered node, else the active
   node while following — carrying its condition label when space allows,
   colored red for fail/error (and the router color for route edges), dimming
   its matching right-side text, and clipped at the viewport edge with `↑`/`↓`
-  and the off-screen node's name when its other end is off screen. A self-loop
-  renders beside the node as `<condition> ↺`. The pinned header shows the
-  state, graph name, non-zero progress counts (such as `31/42 done · 2
-  skipped`), the `following`/`inspecting` badge, the workdir (in wide mode),
-  the spec strip, and the `Graph` heading with the node-kind legend when it
-  fits. Hidden nodes above and below the viewport are counted at the edges
-  (`▲N`/`▼N`). Mouse hover, click (selecting the first member for an ensemble)
-  and `Enter` work on every node, including those in columns and off-path
-  lists. When animations are off or paused, the active highlight stays static
-  with no travelling dot.
+  and the off-screen node's name when its other end is off screen. A self-edge
+  renders beside the node as `<condition> ↺`. When the terminal is at least 100
+  columns wide, a detail card sits on the right showing the focused node (the
+  selected one while inspecting, the active one while following, or the first
+  node on a never-run graph): its kind, each round with result, duration and
+  local time, ensemble members with state, what the node waits for, any pending
+  approval prompt/artifacts, and its exits by condition; it skips repeating the
+  active card's header, and `Not taken`/`Unreachable` sit under it. At the
+  bottom, an event log lists the latest node runs of the current spec oldest
+  first (local time, node, result, and short detail): 5 rows at 40 terminal rows
+  or more, 3 rows from 24 to 39 rows, and none below 24; a graph with no runs
+  shows `no runs yet`. Under 80 columns — and whenever the path area is narrower
+  than 80 because the output pane is open — nodes stack on consecutive rows with
+  a left rail carrying the travelling dot (while running only), inline return
+  text (such as `fail ↩ Implementer`), duration keeping its place on the right
+  with the name truncated first, indented tracks for parallel branches, and 2–3
+  inline detail lines under the selected node when inspecting without room for
+  the right card. The compact spec strip keeps the active or selected spec in
+  view, and the narrow footer keeps `f follow` when inspecting (alongside wide
+  `Esc auto`). State and kind never depend on colour alone: with 16 colours
+  tinted backgrounds are dropped while marks stay (and light themes switch to
+  high-contrast tokens), and with `NO_COLOR` colors reset while selection uses
+  `▸` plus reverse video. The pinned header shows the state, graph name,
+  non-zero progress counts (such as `31/42 done · 2 skipped`), the
+  `following`/`inspecting` badge, the workdir (in wide mode), the spec strip,
+  and the `Graph` heading with the node-kind legend when it fits. Hidden nodes
+  above and below the viewport are counted at the edges (`▲N`/`▼N`). Mouse
+  hover, click (selecting the first member for an ensemble) and `Enter` work on
+  every node, including those in columns and off-path lists. When animations are
+  off or paused, the active highlight stays static with no travelling dot.
 - **Output pane** — `t` opens a read-only viewer beside the live graph that
   streams the highlighted node's stdout/stderr as the engine writes it (agent
   nodes and check nodes alike). In `following` mode the pane retargets node by

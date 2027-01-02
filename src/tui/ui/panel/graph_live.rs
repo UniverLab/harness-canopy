@@ -18,11 +18,14 @@ use crate::tui::app::types::{App, Focus};
 use crate::tui::event::graph_live_hover::graph_box_key_at;
 
 mod chrome;
+mod detail;
 mod draw;
 mod draw_arc;
+mod draw_cards;
 mod draw_fork;
 mod path;
 mod path_collapse;
+mod rail;
 mod render;
 mod spec_strip;
 
@@ -86,6 +89,13 @@ pub(crate) fn draw_graph_live_view(frame: &mut Frame, area: Rect, app: &mut App,
         crate::tui::ui::layout::layout_mode(app.term_width),
         crate::tui::ui::layout::LayoutMode::Narrow
     );
+    let effective_theme = theme.apply_color_mode(crate::tui::ui::theme::ColorMode::detect());
+    let term_height = if app.term_height > 0 && !(app.node_tail_dialog_active() && area.width < 140)
+    {
+        app.term_height
+    } else {
+        graph_area.height
+    };
     let mut ctx = LiveViewContext {
         state,
         follow: app.graph_live_follow,
@@ -94,12 +104,13 @@ pub(crate) fn draw_graph_live_view(frame: &mut Frame, area: Rect, app: &mut App,
         node_info: &node_info,
         blocked,
         now: Utc::now(),
-        theme,
+        theme: &effective_theme,
         time_format: &app.tui_settings.time_format,
         selected_spec_id: selected_spec_id.as_deref(),
         spec_scroll,
         scroll: app.graph_live_view_scroll,
         narrow,
+        term_height,
         running_node_id,
         anim_tick,
         hovered_key: hovered_key.as_deref(),
@@ -192,6 +203,9 @@ struct LiveViewContext<'a> {
     /// Whether the narrow single-pane layout drew this frame — the strip is
     /// capped and the diagram scrolls horizontally instead of wrapping.
     narrow: bool,
+    /// Full terminal row count (used for the bottom event log height rules:
+    /// 5 rows at >=40, 3 at 24..40, 0 below 24).
+    term_height: u16,
     running_node_id: Option<&'a str>,
     anim_tick: Option<u32>,
     /// Collapse key of the box under the mouse, drawn with the hover
@@ -234,3 +248,12 @@ mod path_tests;
 
 #[cfg(test)]
 mod draw_tests;
+
+#[cfg(test)]
+mod render_tests;
+
+#[cfg(test)]
+mod state_layout_tests;
+
+#[cfg(test)]
+mod state_layout_color_tests;

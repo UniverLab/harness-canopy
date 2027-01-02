@@ -108,6 +108,7 @@ fn chain_state(specs: usize, nodes: usize, current: Option<&str>) -> GraphLiveSt
         current_node_started_at: None,
         current_node_iteration: None,
         node_summaries: std::collections::HashMap::new(),
+        node_runs: Vec::new(),
     }
 }
 
@@ -324,18 +325,18 @@ fn open_graph_draw_shows_name_state_progress_and_a_two_row_strip() {
 
 #[test]
 fn open_graph_draw_starts_on_the_running_node() {
-    let (mut app, _data_dir) = open_graph_app(chain_state(2, 10, Some("n8")));
+    let (mut app, _data_dir) = open_graph_app(chain_state(2, 25, Some("n23")));
     app.graph_live_follow_anchor = None;
     app.graph_live_view_scroll = 0;
     let terminal = render(60, 24, &mut app);
     let text = buffer_text(&terminal);
-    assert_eq!(app.graph_live_follow_anchor.as_deref(), Some("n8"));
+    assert_eq!(app.graph_live_follow_anchor.as_deref(), Some("n23"));
     assert!(
         app.graph_live_view_scroll > 0,
         "a far running node must recentre the scroll"
     );
     assert!(
-        text.contains("node 8"),
+        text.contains("node 23"),
         "the running node must be visible in the initial viewport:\n{text}"
     );
 }
@@ -428,7 +429,7 @@ fn open_graph_draw_keeps_a_manual_selection_visible() {
 
 #[test]
 fn resizing_across_the_limit_keeps_selection_focus_and_scroll() {
-    let (mut app, _data_dir) = open_graph_app(chain_state(2, 12, Some("n8")));
+    let (mut app, _data_dir) = open_graph_app(chain_state(2, 28, Some("n8")));
     app.selected_graph_id = Some("g1".to_string());
     app.graph_live_view_scroll = 5;
     render(160, 30, &mut app);
