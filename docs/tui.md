@@ -124,13 +124,27 @@ in this dialog.
   even when the terminal session has no display server.
 - **Narrow terminals (under 80 columns)** — the TUI shows one full-width
   pane: the sidebar list while browsing, the content once an item is
-  opened. `Enter`/`l` opens the selected graph or session and `Esc`/`F10`
-  goes back, as the footer hints name; `Shift+←`/`Shift+→` still switches
-  the sidebar tabs while the list is shown. An open graph shows its header
-  and a two-row spec strip, and its diagram scrolls with the arrow keys.
-  The activity panel is hidden in this mode.
-- **Sizing the side panel** — the activity panel is always shown when there
-  is room (64 columns or more) and hides automatically on narrower terminals.
+  opened. `Enter`/`l` opens the selected graph (clicking an already-selected
+  graph row does the same), and `Esc`/`F10` returns to the sidebar list;
+  for a live session or playground search, `F10` returns to the list.
+  While the sidebar is shown, `Shift+←`/`Shift+→` keeps switching its tabs;
+  from 40 columns all three tab labels fit whole. Mouse hit areas follow
+  whichever pane is on screen, and session terminals are sized to the full
+  content pane. An open graph shows a single-row header (name, state, and
+  progress), a spec strip capped at two rows that keeps the current spec in
+  view, and a diagram starting on the running or focused node that scrolls
+  in both directions with `↑↓` (`j`/`k`) and `←→` while in auto-follow.
+  The footer shows only whole hints in priority order (leading with
+  `Enter open` on the sidebar or `F10 back`/`Esc back` on the content),
+  dropping the version before dropping hints and keeping any hub or update
+  notice ahead of low-priority hints. Crossing 80 columns by resizing keeps
+  the selection, focus, open pane, and scroll offsets. The activity panel
+  is hidden in this mode. Below 40 columns the TUI stays running without
+  panicking; labels may shorten there.
+- **Sizing the side panel** — the activity panel is hidden in narrow mode
+  (under 80 columns). At 80 columns or more it is shown whenever the area
+  left beside the sidebar has room (64 columns or more) and hides
+  automatically otherwise.
   Drag the panel's left border to resize it (between 24 and
   `min(terminal width - 40, 120)` columns); the border takes the accent
   colour while dragged, the session resizes once on release, and the width
@@ -1043,7 +1057,7 @@ value's apply mode.
 | `tui.time_format` | `%H:%M` | chrono format for time-only labels (validated the same way). |
 | `tui.panel_dwell_seconds` | 10 | Seconds a panel event holds the right panel (0 disables the dwell). |
 | `tui.brians_brain` | true | false keeps the home banner static. |
-| `tui.atmosphere` | true | false disables fireflies and dandelions. |
+| `tui.atmosphere` | true | false disables fireflies and dandelions. At every terminal width, particles paint only on empty background cells — never over text, borders, or cells with their own background. |
 | `tui.scroll_step` | 3 | Terminal scroll step, in lines. |
 | `tui.page_step` | 15 | Terminal page step, in lines. |
 | `tui.animations` | `reduced` | Animation budget: `full` (20 fps), `reduced` (8 fps, pauses on focus loss or 45 s idle), `off` (static frame). |
