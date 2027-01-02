@@ -41,6 +41,7 @@ fn seed_test_platform(home: &Path, cli: &str, user_instruction_file: &str) {
         unsupported_keys: vec![],
         fields_mapping: std::collections::HashMap::new(),
         required_fields: std::collections::HashMap::new(),
+        required_field_defaults: Default::default(),
         server_extras: std::collections::HashMap::new(),
         skills_dir: None,
         instruction_file: None,

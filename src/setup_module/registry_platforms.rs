@@ -199,6 +199,7 @@ fn platforms_differ(old: &Platform, new: &Platform) -> bool {
         || old.unsupported_keys != new.unsupported_keys
         || old.fields_mapping != new.fields_mapping
         || old.required_fields != new.required_fields
+        || old.required_field_defaults != new.required_field_defaults
         || old.server_extras != new.server_extras
         || old.skills_dir != new.skills_dir
         || old.instruction_file != new.instruction_file

@@ -1,20 +1,44 @@
-use anyhow::Result;
+use anyhow::{Context, Result};
 use std::path::Path;
+
+use crate::setup_module::jsonc_edit::{has_jsonc_comments, remove_jsonc_key, upsert_jsonc_key};
 
 pub(crate) fn upsert_json_key(
     path: &Path,
     keys: &[&str],
     value: &serde_json::Value,
 ) -> Result<bool> {
-    let mut root: serde_json::Value = if path.exists() {
+    if path.exists() {
         let content = std::fs::read_to_string(path)?;
-        let clean = strip_jsonc_comments(&content);
-        serde_json::from_str(&clean).unwrap_or(serde_json::json!({}))
-    } else {
-        serde_json::json!({})
-    };
+        if has_jsonc_comments(&content) {
+            let updated = upsert_jsonc_key(&content, keys, value).with_context(|| {
+                format!(
+                    "cannot edit {} in place; leaving file untouched",
+                    path.display()
+                )
+            })?;
+            std::fs::write(path, updated)?;
+            return Ok(true);
+        }
+        let mut root: serde_json::Value = serde_json::from_str(&content)
+            .with_context(|| format!("cannot parse {}; leaving file untouched", path.display()))?;
+        set_nested_json_value(&mut root, keys, value);
+        std::fs::write(path, serde_json::to_string_pretty(&root)? + "\n")?;
+        return Ok(true);
+    }
 
-    let mut current = &mut root;
+    let mut root = serde_json::json!({});
+    set_nested_json_value(&mut root, keys, value);
+
+    if let Some(parent) = path.parent() {
+        std::fs::create_dir_all(parent)?;
+    }
+    std::fs::write(path, serde_json::to_string_pretty(&root)? + "\n")?;
+    Ok(true)
+}
+
+fn set_nested_json_value(root: &mut serde_json::Value, keys: &[&str], value: &serde_json::Value) {
+    let mut current = root;
     for &key in &keys[..keys.len() - 1] {
         if !current.get(key).is_some_and(|v| v.is_object()) {
             current[key] = serde_json::json!({});
@@ -24,12 +48,6 @@ pub(crate) fn upsert_json_key(
 
     let leaf = keys[keys.len() - 1];
     current[leaf] = value.clone();
-
-    if let Some(parent) = path.parent() {
-        std::fs::create_dir_all(parent)?;
-    }
-    std::fs::write(path, serde_json::to_string_pretty(&root)? + "\n")?;
-    Ok(true)
 }
 
 /// Remove a `[section.entry_key]` TOML block from string content.
@@ -114,8 +132,23 @@ pub(crate) fn remove_json_key(path: &Path, parent_key: &str, key: &str) -> Resul
         return Ok(false);
     }
     let content = std::fs::read_to_string(path)?;
-    let clean = strip_jsonc_comments(&content);
-    let mut root: serde_json::Value = serde_json::from_str(&clean).unwrap_or(serde_json::json!({}));
+    if has_jsonc_comments(&content) {
+        let updated = remove_jsonc_key(&content, parent_key, key).with_context(|| {
+            format!(
+                "cannot edit {} in place; leaving file untouched",
+                path.display()
+            )
+        })?;
+        return match updated {
+            Some(text) => {
+                std::fs::write(path, text)?;
+                Ok(true)
+            }
+            None => Ok(false),
+        };
+    }
+    let mut root: serde_json::Value = serde_json::from_str(&content)
+        .with_context(|| format!("cannot parse {}; leaving file untouched", path.display()))?;
 
     let Some(parent) = root.get_mut(parent_key).and_then(|v| v.as_object_mut()) else {
         return Ok(false);
@@ -735,8 +768,9 @@ mod tests {
         let path = dir.path().join("config.jsonc");
         std::fs::write(&path, r#"{"a": 1} // existing"#).unwrap();
         upsert_json_key(&path, &["b"], &serde_json::json!(2)).unwrap();
+        let content = std::fs::read_to_string(&path).unwrap();
         let root: serde_json::Value =
-            serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
+            serde_json::from_str(&strip_jsonc_comments(&content)).unwrap();
         assert_eq!(root["a"], serde_json::json!(1));
         assert_eq!(root["b"], serde_json::json!(2));
     }

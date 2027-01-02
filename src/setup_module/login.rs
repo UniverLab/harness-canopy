@@ -580,6 +580,7 @@ mod tests {
             unsupported_keys: vec![],
             fields_mapping: HashMap::new(),
             required_fields: HashMap::new(),
+            required_field_defaults: Default::default(),
             server_extras: HashMap::new(),
             skills_dir: None,
             instruction_file: None,

@@ -230,30 +230,47 @@ pub fn remove_server_from_platforms(
 
 // ── Add operation helpers ────────────────────────────────────────────────────
 
+/// Outcome of adding one MCP server across detected platforms.
+#[derive(Debug, Clone, Default)]
+pub struct AddOutcome {
+    pub ok: usize,
+    pub skipped: Vec<(String, crate::setup_module::adapt_checked::SkipReason)>,
+    pub fail: usize,
+}
+
 pub fn add_server_to_platforms(
     home: &Path,
     detected: &[&Platform],
     name: &str,
     config: &serde_json::Value,
-) -> (usize, usize) {
-    let mut ok = 0usize;
-    let mut fail = 0usize;
+) -> AddOutcome {
+    let mut outcome = AddOutcome::default();
+    let neutral = crate::setup_module::neutral_server::strip_bookkeeping_keys(config);
 
     for platform in detected {
         let config_path = resolve_platform_config_path(home, platform);
-        let adapted = setup::adapt_config(config, platform, name);
+        let adapted = match crate::setup_module::adapt_checked::adapt_config_checked(
+            &neutral, platform, name,
+        ) {
+            crate::setup_module::adapt_checked::AdaptOutcome::Ok(adapted) => adapted,
+            crate::setup_module::adapt_checked::AdaptOutcome::Skip(reason) => {
+                println!("    \x1b[33m–\x1b[0m {}: skipped ({reason})", platform.name);
+                outcome.skipped.push((platform.name.clone(), reason));
+                continue;
+            }
+        };
 
         match apply_server_to_platform(platform, &config_path, name, &adapted) {
             Ok(_) => {
                 println!("    \x1b[32m✓\x1b[0m {}", platform.name);
-                ok += 1;
+                outcome.ok += 1;
             }
             Err(error) => {
                 println!("    \x1b[31m✗\x1b[0m {}: {error}", platform.name);
-                fail += 1;
+                outcome.fail += 1;
             }
         }
     }
 
-    (ok, fail)
+    outcome
 }

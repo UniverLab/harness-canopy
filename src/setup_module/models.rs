@@ -46,6 +46,12 @@ pub struct Platform {
     /// known type names — see `platform_adapter::resolve_required_field_value`.
     #[serde(default)]
     pub required_fields: std::collections::HashMap<String, Vec<String>>,
+    /// Optional per-transport default values for required fields.
+    /// e.g. `required_field_defaults.type = { stdio = "local", remote = "remote" }`.
+    /// When present for a field and transport kind, wins over semantic matching
+    /// against `required_fields`.
+    #[serde(default)]
+    pub required_field_defaults: std::collections::HashMap<String, RequiredFieldDefaults>,
     /// Per-server extra fields merged into the adapted config.
     /// e.g. `server_extras.canopy = { tools = ["*"] }`.
     #[serde(default)]
@@ -119,6 +125,16 @@ pub struct InstallCommand {
     #[serde(default)]
     pub requires: Vec<String>,
     pub source_url: String,
+}
+
+/// Optional per-transport defaults for a platform's required field.
+/// e.g. `required_field_defaults.type = { stdio = "local", remote = "remote" }`.
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
+pub struct RequiredFieldDefaults {
+    #[serde(default)]
+    pub stdio: Option<String>,
+    #[serde(default)]
+    pub remote: Option<String>,
 }
 
 fn default_command_format() -> String {
@@ -312,6 +328,7 @@ mod tests {
             unsupported_keys: vec![],
             fields_mapping: std::collections::HashMap::new(),
             required_fields: std::collections::HashMap::new(),
+            required_field_defaults: Default::default(),
             server_extras: std::collections::HashMap::new(),
             skills_dir: None,
             instruction_file: Some(".instructions/test.md".to_string()),
@@ -361,6 +378,7 @@ mod tests {
             unsupported_keys: vec![],
             fields_mapping: std::collections::HashMap::new(),
             required_fields: std::collections::HashMap::new(),
+            required_field_defaults: Default::default(),
             server_extras: std::collections::HashMap::new(),
             skills_dir: None,
             instruction_file: None,
@@ -400,6 +418,7 @@ mod tests {
             unsupported_keys: vec![],
             fields_mapping: std::collections::HashMap::new(),
             required_fields: std::collections::HashMap::new(),
+            required_field_defaults: Default::default(),
             server_extras: std::collections::HashMap::new(),
             skills_dir: None,
             instruction_file: None,
@@ -439,6 +458,7 @@ mod tests {
             unsupported_keys: vec![],
             fields_mapping: std::collections::HashMap::new(),
             required_fields: std::collections::HashMap::new(),
+            required_field_defaults: Default::default(),
             server_extras: std::collections::HashMap::new(),
             skills_dir: None,
             instruction_file: None,
@@ -480,6 +500,7 @@ mod tests {
             unsupported_keys: vec![],
             fields_mapping: std::collections::HashMap::new(),
             required_fields: std::collections::HashMap::new(),
+            required_field_defaults: Default::default(),
             server_extras: std::collections::HashMap::new(),
             skills_dir: None,
             instruction_file: None,
@@ -516,6 +537,7 @@ mod tests {
             unsupported_keys: vec![],
             fields_mapping: std::collections::HashMap::new(),
             required_fields: std::collections::HashMap::new(),
+            required_field_defaults: Default::default(),
             server_extras: std::collections::HashMap::new(),
             skills_dir: None,
             instruction_file: None,
@@ -552,6 +574,7 @@ mod tests {
             unsupported_keys: vec![],
             fields_mapping: std::collections::HashMap::new(),
             required_fields: std::collections::HashMap::new(),
+            required_field_defaults: Default::default(),
             server_extras: std::collections::HashMap::new(),
             skills_dir: None,
             instruction_file: None,
@@ -679,6 +702,7 @@ mod tests {
             unsupported_keys: vec![],
             fields_mapping: std::collections::HashMap::new(),
             required_fields: std::collections::HashMap::new(),
+            required_field_defaults: Default::default(),
             server_extras: std::collections::HashMap::new(),
             skills_dir: None,
             instruction_file: None,

@@ -274,6 +274,7 @@ fn dispatch_injects_global_protocol_and_leaves_repo_untouched() {
         unsupported_keys: vec![],
         fields_mapping: std::collections::HashMap::new(),
         required_fields: std::collections::HashMap::new(),
+        required_field_defaults: Default::default(),
         server_extras: std::collections::HashMap::new(),
         skills_dir: None,
         instruction_file: None,

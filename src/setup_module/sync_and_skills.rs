@@ -1,8 +1,8 @@
 use crate::setup_module::mcp_migrate::{migrate_canopy_entries, MigrationOutcome};
 use crate::setup_module::models::{resolve_config_path, CanonicalServers, Platform};
 use crate::setup_module::platform_adapter::{
-    extract_all_mcp_configs, print_mcp_matrix, run_install_our_servers,
-    run_install_our_servers_with_fs_root,
+    extract_all_mcp_configs, print_mcp_matrix, run_install_our_servers_report,
+    run_install_our_servers_with_fs_root_report,
 };
 use anyhow::Result;
 use std::path::Path;
@@ -21,8 +21,8 @@ pub(crate) fn run_sync_step(
     println!("  ─────────────────────────────────────────────");
     println!();
 
-    run_install_our_servers(home, selected, canonical)?;
-    finish_sync_step(home, selected)
+    let skipped = run_install_our_servers_report(home, selected, canonical)?;
+    finish_sync_step(home, selected, skipped.len())
 }
 
 /// Run the MCP setup step with a pre-selected filesystem root (used after the TUI wizard).
@@ -35,11 +35,15 @@ pub(crate) fn run_sync_step_with_fs_root(
     if selected.is_empty() {
         return Ok(None);
     }
-    run_install_our_servers_with_fs_root(home, selected, canonical, fs_dir)?;
-    finish_sync_step(home, selected)
+    let skipped = run_install_our_servers_with_fs_root_report(home, selected, canonical, fs_dir)?;
+    finish_sync_step(home, selected, skipped.len())
 }
 
-fn finish_sync_step(home: &Path, selected: &[&Platform]) -> Result<Option<String>> {
+fn finish_sync_step(
+    home: &Path,
+    selected: &[&Platform],
+    skipped_count: usize,
+) -> Result<Option<String>> {
     report_migration_results(home, selected);
 
     let all_configs = extract_all_mcp_configs(home, selected);
@@ -47,7 +51,13 @@ fn finish_sync_step(home: &Path, selected: &[&Platform]) -> Result<Option<String
         print_mcp_matrix(&all_configs);
     }
 
-    Ok(Some("\x1b[32m✓\x1b[0m MCP servers updated".to_string()))
+    if skipped_count == 0 {
+        Ok(Some("\x1b[32m✓\x1b[0m MCP servers updated".to_string()))
+    } else {
+        Ok(Some(format!(
+            "\x1b[33m⚠\x1b[0m MCP servers updated ({skipped_count} skipped)"
+        )))
+    }
 }
 
 fn report_migration_results(home: &Path, selected: &[&Platform]) {
@@ -63,6 +73,10 @@ fn report_migration_results(home: &Path, selected: &[&Platform]) {
                 "  {}: needs attention: cannot parse {}",
                 platform.name,
                 path.display()
+            ),
+            MigrationOutcome::Skipped => println!(
+                "  {}: skipped migrating canopy (see message above)",
+                platform.name
             ),
             MigrationOutcome::Current | MigrationOutcome::NoEntry => {}
         }

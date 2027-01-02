@@ -12,8 +12,9 @@
 use std::path::{Path, PathBuf};
 
 use crate::config::McpConfigRegistry;
+use crate::setup_module::adapt_checked::{adapt_config_checked, AdaptOutcome};
 use crate::setup_module::models::{resolve_config_path, Platform};
-use crate::setup_module::platform_adapter::{adapt_config, apply_upsert_to_platform};
+use crate::setup_module::platform_adapter::apply_upsert_to_platform;
 
 /// Outcome of migrating one platform's config file.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -26,6 +27,8 @@ pub enum MigrationOutcome {
     NoEntry,
     /// The file exists but cannot be parsed: left byte-identical.
     Unparsable,
+    /// The platform cannot carry the adapted bridge entry without loss: left untouched.
+    Skipped,
 }
 
 /// Rewrite legacy `canopy` entries to the stdio bridge for every platform.
@@ -59,9 +62,22 @@ fn migrate_one_platform(home: &Path, platform: &Platform) -> MigrationOutcome {
     if is_current_bridge(&entry) {
         return MigrationOutcome::Current;
     }
+    let adapted = match adapt_config_checked(&entry, platform, "canopy") {
+        AdaptOutcome::Ok(adapted) => adapted,
+        AdaptOutcome::Skip(reason) => {
+            eprintln!("  {}: skipped migrating canopy ({reason})", platform.name);
+            return MigrationOutcome::Skipped;
+        }
+    };
     backup_latest(&path);
-    let adapted = adapt_config(&entry, platform, "canopy");
-    let _ = apply_upsert_to_platform(platform, &path, "canopy", &adapted);
+    if let Err(error) = apply_upsert_to_platform(platform, &path, "canopy", &adapted) {
+        eprintln!(
+            "  {}: needs attention: cannot write {}: {error}",
+            platform.name,
+            path.display()
+        );
+        return MigrationOutcome::Unparsable;
+    }
     MigrationOutcome::Legacy
 }
 
@@ -160,6 +176,7 @@ mod tests {
             unsupported_keys: Vec::new(),
             fields_mapping: std::collections::HashMap::new(),
             required_fields: std::collections::HashMap::new(),
+            required_field_defaults: Default::default(),
             server_extras: std::collections::HashMap::new(),
             skills_dir: None,
             instruction_file: None,

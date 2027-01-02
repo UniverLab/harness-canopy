@@ -4,11 +4,12 @@ use std::fmt::Write as _;
 use std::io::{self, Write};
 use std::path::Path;
 
+use crate::setup_module::neutral_server::is_complete_for_platform;
 use crate::setup_module::Platform;
 use crate::shared::banner;
 
 use super::remove::collect_all_server_names;
-use super::PlatformConfigs;
+use super::{PlatformConfigs, UnifiedServers};
 
 pub(super) fn clear_screen() -> Result<()> {
     print!("\x1b[2J\x1b[H");
@@ -54,16 +55,67 @@ pub fn print_mcp_table(detected: &[&Platform], all_configs: &PlatformConfigs) {
 /// eight-platform case needs 159 columns, so it rendered as cards under a
 /// narrow terminal and as a matrix under a wide one, and the assertion that
 /// no line exceeds 120 columns failed only on wide terminals.
-pub fn render_mcp_table(
+pub fn print_mcp_table_checked(
     detected: &[&Platform],
     all_configs: &PlatformConfigs,
+    unified: &UnifiedServers<'_>,
+) {
+    let term_width = ratatui::crossterm::terminal::size()
+        .map(|(w, _)| w as usize)
+        .unwrap_or(DEFAULT_TERM_WIDTH);
+    print!(
+        "{}",
+        render_mcp_table_checked(detected, all_configs, unified, term_width)
+    );
+}
+
+/// Render the MCP table showing `✓` only for harnesses that hold the complete
+/// adapted server entry (no missing headers/env, empty entries, or wrong type).
+pub fn render_mcp_table_checked(
+    detected: &[&Platform],
+    all_configs: &PlatformConfigs,
+    unified: &UnifiedServers<'_>,
     term_width: usize,
 ) -> String {
-    let all_servers = collect_all_server_names(all_configs);
+    let mut all_servers = collect_all_server_names(all_configs);
+    all_servers.extend(unified.keys().cloned());
     if all_servers.is_empty() {
         return "  \x1b[90mNo MCP servers configured.\x1b[0m\n\n".to_string();
     }
 
+    let complete_only = filter_complete_entries(detected, all_configs, unified);
+    render_table_for_servers(&all_servers, detected, &complete_only, term_width)
+}
+
+fn filter_complete_entries(
+    detected: &[&Platform],
+    all_configs: &PlatformConfigs,
+    unified: &UnifiedServers<'_>,
+) -> PlatformConfigs {
+    let mut filtered = PlatformConfigs::new();
+    for platform in detected {
+        let mut kept = std::collections::BTreeMap::new();
+        if let Some(servers) = all_configs.get(&platform.name) {
+            for (server_name, raw) in servers {
+                let is_complete = unified.get(server_name).is_some_and(|(neutral, _)| {
+                    is_complete_for_platform(neutral, raw, platform, server_name)
+                });
+                if is_complete {
+                    kept.insert(server_name.clone(), raw.clone());
+                }
+            }
+        }
+        filtered.insert(platform.name.clone(), kept);
+    }
+    filtered
+}
+
+fn render_table_for_servers(
+    all_servers: &BTreeSet<String>,
+    detected: &[&Platform],
+    all_configs: &PlatformConfigs,
+    term_width: usize,
+) -> String {
     let name_col = all_servers
         .iter()
         .map(|server| server.len())
@@ -80,10 +132,23 @@ pub fn render_mcp_table(
     let matrix_width = 2 + name_col + detected.len() * (plat_col + 2);
 
     if matrix_width > term_width.max(DEFAULT_TERM_WIDTH) {
-        render_mcp_cards(&all_servers, detected, all_configs, name_col)
+        render_mcp_cards(all_servers, detected, all_configs, name_col)
     } else {
-        render_mcp_matrix(&all_servers, detected, all_configs, name_col, plat_col)
+        render_mcp_matrix(all_servers, detected, all_configs, name_col, plat_col)
     }
+}
+
+pub fn render_mcp_table(
+    detected: &[&Platform],
+    all_configs: &PlatformConfigs,
+    term_width: usize,
+) -> String {
+    let all_servers = collect_all_server_names(all_configs);
+    if all_servers.is_empty() {
+        return "  \x1b[90mNo MCP servers configured.\x1b[0m\n\n".to_string();
+    }
+
+    render_table_for_servers(&all_servers, detected, all_configs, term_width)
 }
 
 pub fn render_mcp_matrix(
