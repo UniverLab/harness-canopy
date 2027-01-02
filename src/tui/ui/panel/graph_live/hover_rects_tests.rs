@@ -1,7 +1,7 @@
 //! On-screen placement of the diagram boxes used by the hover hit-test: a
 //! box follows the scroll, and is clipped to the body rows it sits in.
 
-use super::lines::BoxRect;
+use super::draw::BoxRect;
 use super::render::screen_box_rect;
 use ratatui::layout::Rect;
 

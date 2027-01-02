@@ -371,13 +371,30 @@ pub(super) fn handle_graph_live_panel_mouse(app: &mut App, mouse: &MouseEvent) -
 
     match mouse.kind {
         MouseEventKind::Down(MouseButton::Left) => {
-            match graph_spec_strip_at(app, mouse.row, mouse.column) {
-                Some(spec_id) => {
-                    app.graph_spec_strip_select(spec_id);
-                    true
-                }
-                None => false,
+            if let Some(spec_id) = graph_spec_strip_at(app, mouse.row, mouse.column) {
+                app.graph_spec_strip_select(spec_id);
+                return true;
             }
+            let Some(key) = super::graph_live_hover::graph_box_key_at(
+                &app.graph_box_rects,
+                Some((mouse.column, mouse.row)),
+            ) else {
+                return false;
+            };
+            let node_id = app
+                .graph_live_state
+                .as_ref()
+                .and_then(|s| {
+                    s.ensembles
+                        .iter()
+                        .find(|e| e.ensemble_id == key)
+                        .and_then(|e| e.members.first().map(|m| m.node_id.clone()))
+                })
+                .unwrap_or(key);
+            app.graph_live_selected_node = Some(node_id);
+            app.graph_live_follow = false;
+            app.graph_live_focus = crate::tui::app::types::GraphLiveFocus::Graph;
+            true
         }
         MouseEventKind::ScrollUp
             if graph_spec_strip_row_range(app)
@@ -395,10 +412,12 @@ pub(super) fn handle_graph_live_panel_mouse(app: &mut App, mouse: &MouseEvent) -
         }
         MouseEventKind::ScrollUp => {
             app.graph_live_view_scroll_step(-3);
+            app.graph_live_follow = false;
             true
         }
         MouseEventKind::ScrollDown => {
             app.graph_live_view_scroll_step(3);
+            app.graph_live_follow = false;
             true
         }
         _ => false,

@@ -18,8 +18,11 @@ use crate::tui::app::types::{App, Focus};
 use crate::tui::event::graph_live_hover::graph_box_key_at;
 
 mod chrome;
-mod diagram;
-mod lines;
+mod draw;
+mod draw_arc;
+mod draw_fork;
+mod path;
+mod path_collapse;
 mod render;
 mod spec_strip;
 
@@ -29,10 +32,6 @@ use render::render_graph_live_view;
 use crate::domain::graphs::GraphEdgeCondition;
 #[cfg(test)]
 use crate::tui::app::graph_live_state::{EnsembleLiveInfo, SpecQueueEntry};
-#[cfg(test)]
-use lines::{ensemble_box_lines, graph_lines, node_box_lines};
-#[cfg(test)]
-use ratatui::style::Color;
 #[cfg(test)]
 use render::{spec_strip_layout, SPEC_CHIP_WIDTH};
 #[cfg(test)]
@@ -100,7 +99,6 @@ pub(crate) fn draw_graph_live_view(frame: &mut Frame, area: Rect, app: &mut App,
         selected_spec_id: selected_spec_id.as_deref(),
         spec_scroll,
         scroll: app.graph_live_view_scroll,
-        scroll_x: app.graph_live_view_scroll_x,
         narrow,
         running_node_id,
         anim_tick,
@@ -191,8 +189,6 @@ struct LiveViewContext<'a> {
     /// First visible index into `state.spec_queue` for the marker strip.
     spec_scroll: usize,
     scroll: u16,
-    /// Horizontal scroll (columns) for the narrow pane's wide diagram.
-    scroll_x: u16,
     /// Whether the narrow single-pane layout drew this frame — the strip is
     /// capped and the diagram scrolls horizontally instead of wrapping.
     narrow: bool,
@@ -232,3 +228,9 @@ mod tail_pane_split_tests;
 
 #[cfg(test)]
 mod hover_rects_tests;
+
+#[cfg(test)]
+mod path_tests;
+
+#[cfg(test)]
+mod draw_tests;

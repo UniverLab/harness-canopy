@@ -71,6 +71,21 @@ pub(crate) struct GraphLiveState {
     pub current_node_started_at: Option<DateTime<Utc>>,
     /// Iteration counter for the current node's latest run.
     pub current_node_iteration: Option<i64>,
+    /// Per-node aggregated run summaries for the current spec, keyed by
+    /// `node_id`.
+    pub node_summaries: HashMap<String, NodeRunSummary>,
+}
+
+/// Aggregated run history for one node within the current spec, computed in
+/// one pass over `list_graph_runs_for_spec`.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub(crate) struct NodeRunSummary {
+    pub status: Option<GraphRunStatus>,
+    pub rounds: usize,
+    pub duration_secs: i64,
+    pub started_at: Option<DateTime<Utc>>,
+    pub executed_model: Option<String>,
+    pub last_seq: usize,
 }
 
 #[derive(Debug, Clone)]
@@ -179,9 +194,15 @@ pub(crate) fn assemble_graph_live_state(
     );
     let router_taken_routes =
         resolve_router_taken_routes(db, &effective_nodes, current_spec_id.as_deref());
+    let spec_runs = current_spec_id
+        .as_deref()
+        .map(|spec_id| db.list_graph_runs_for_spec(spec_id).unwrap_or_default())
+        .unwrap_or_default();
+    let node_summaries = build_node_summaries(&spec_runs);
 
     // ── Current node + output tail ──────────────────────────────
-    let (current_node_id, current_node_info) = resolve_current_node(db, current_spec_id.as_deref());
+    let (current_node_id, current_node_info) =
+        resolve_current_node_from_runs(db, current_spec_id.as_deref(), &spec_runs);
 
     // ── Pending pause ───────────────────────────────────────────
     let pause_waiting_for = if lp.status == GraphStatus::Pausing {
@@ -220,6 +241,7 @@ pub(crate) fn assemble_graph_live_state(
         current_node_status: current_node_info.status,
         current_node_started_at: current_node_info.started_at,
         current_node_iteration: current_node_info.iteration,
+        node_summaries,
     })
 }
 
@@ -440,13 +462,35 @@ fn spec_labels_with_status(
         .collect()
 }
 
+/// Aggregate all runs for the current spec into per-node summaries: sum
+/// completed run durations, count rounds, and keep the latest run's status,
+/// start time, model, and sequence index.
+pub(crate) fn build_node_summaries(
+    runs: &[crate::domain::graphs::GraphNodeRun],
+) -> HashMap<String, NodeRunSummary> {
+    let mut out: HashMap<String, NodeRunSummary> = HashMap::new();
+    for (seq, run) in runs.iter().enumerate() {
+        let entry = out.entry(run.node_id.clone()).or_default();
+        entry.rounds += 1;
+        if let Some(completed_at) = run.completed_at {
+            entry.duration_secs += (completed_at - run.started_at).num_seconds().max(0);
+        }
+        entry.status = Some(run.status);
+        entry.started_at = Some(run.started_at);
+        entry.executed_model = run.executed_model.clone();
+        entry.last_seq = seq;
+    }
+    out
+}
+
 /// Determine the current node: find the latest running run, or the most
 /// recent completed run for the current spec. Returns the node id alongside
 /// its full [`NodeRunInfo`] (status, timing, output tail) from that same
 /// run, so a completed node's output tail isn't lost.
-fn resolve_current_node(
+fn resolve_current_node_from_runs(
     db: &Database,
     current_spec_id: Option<&str>,
+    runs: &[crate::domain::graphs::GraphNodeRun],
 ) -> (Option<String>, NodeRunInfo) {
     let Some(spec_id) = current_spec_id else {
         return (None, NodeRunInfo::default());
@@ -459,7 +503,6 @@ fn resolve_current_node(
     }
 
     // Fall back to most recent run for this spec.
-    let runs = db.list_graph_runs_for_spec(spec_id).unwrap_or_default();
     if let Some(run) = runs.last() {
         return (Some(run.node_id.clone()), NodeRunInfo::from_run(db, run));
     }

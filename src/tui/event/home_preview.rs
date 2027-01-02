@@ -417,10 +417,22 @@ fn preview_narrow_graph_scroll_key(app: &mut App, code: KeyCode, on_graph: bool)
         return false;
     }
     match code {
-        KeyCode::Up | KeyCode::Char('k') => app.graph_live_view_scroll_step(-3),
-        KeyCode::Down | KeyCode::Char('j') => app.graph_live_view_scroll_step(3),
-        KeyCode::Left => app.graph_live_view_scroll_x_step(-4),
-        KeyCode::Right => app.graph_live_view_scroll_x_step(4),
+        KeyCode::Up | KeyCode::Char('k') => {
+            app.graph_live_view_scroll_step(-3);
+            app.graph_live_follow = false;
+        }
+        KeyCode::Down | KeyCode::Char('j') => {
+            app.graph_live_view_scroll_step(3);
+            app.graph_live_follow = false;
+        }
+        KeyCode::Left => {
+            app.graph_live_view_scroll_x_step(-4);
+            app.graph_live_follow = false;
+        }
+        KeyCode::Right => {
+            app.graph_live_view_scroll_x_step(4);
+            app.graph_live_follow = false;
+        }
         _ => return false,
     }
     true
@@ -611,6 +623,7 @@ fn preview_graph_control_key(app: &mut App, code: KeyCode, on_graph: bool) -> bo
         return false;
     }
     match code {
+        KeyCode::Char('f') => app.graph_live_reset_follow(),
         KeyCode::Char('r') => app.run_selected_graph(),
         KeyCode::Char('p') => app.pause_selected_graph(),
         KeyCode::Char('c') => app.continue_selected_graph_retry(),

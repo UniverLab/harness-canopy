@@ -175,6 +175,7 @@ fn app_with_spec_queue(ids: &[&str]) -> App {
         current_node_status: None,
         current_node_started_at: None,
         current_node_iteration: None,
+        node_summaries: std::collections::HashMap::new(),
     });
     app
 }
@@ -475,6 +476,7 @@ fn graph_state(
         current_node_status: None,
         current_node_started_at: None,
         current_node_iteration: None,
+        node_summaries: std::collections::HashMap::new(),
     }
 }
 

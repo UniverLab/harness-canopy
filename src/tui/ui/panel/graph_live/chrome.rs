@@ -7,10 +7,74 @@ use ratatui::style::{Color, Modifier, Style};
 use ratatui::text::{Line, Span};
 
 use crate::db::mutex_store::MutexWaitDetail;
-use crate::domain::graphs::{GraphRunStatus, GraphStatus};
+use crate::domain::graphs::{GraphRunStatus, GraphSpecStatus, GraphStatus};
 use crate::tui::app::graph_live_state::{pausing_label, GraphLiveState, NodeRunInfo};
 use crate::tui::ui::panel::compact_cwd;
 use crate::tui::ui::theme::Theme;
+use unicode_width::UnicodeWidthStr;
+
+use super::draw::truncate_str_width;
+
+pub(super) fn spec_counts_label(state: &GraphLiveState) -> String {
+    let total = if state.spec_queue.is_empty() {
+        state.total_count
+    } else {
+        state.spec_queue.len()
+    };
+    let mut done = 0usize;
+    let mut skipped = 0usize;
+    let mut failed = 0usize;
+    let mut interrupted = 0usize;
+    let mut parked = 0usize;
+    if state.spec_queue.is_empty() {
+        done = state.done_count;
+    } else {
+        for entry in &state.spec_queue {
+            match entry.status {
+                GraphSpecStatus::Completed => done += 1,
+                GraphSpecStatus::Skipped => skipped += 1,
+                GraphSpecStatus::Failed => failed += 1,
+                GraphSpecStatus::Interrupted => interrupted += 1,
+                GraphSpecStatus::Parked => parked += 1,
+                GraphSpecStatus::Pending | GraphSpecStatus::Running => {}
+            }
+        }
+    }
+    let mut parts = vec![format!("{done}/{total} done")];
+    if skipped > 0 {
+        parts.push(format!("{skipped} skipped"));
+    }
+    if failed > 0 {
+        parts.push(format!("{failed} failed"));
+    }
+    if interrupted > 0 {
+        parts.push(format!("{interrupted} interrupted"));
+    }
+    if parked > 0 {
+        parts.push(format!("{parked} parked"));
+    }
+    parts.join(" · ")
+}
+
+fn follow_badge_span(follow: bool, theme: &Theme) -> Span<'static> {
+    if follow {
+        Span::styled(
+            " following ",
+            Style::default()
+                .fg(theme.accent_fg)
+                .bg(theme.header_color)
+                .add_modifier(Modifier::BOLD),
+        )
+    } else {
+        Span::styled(
+            " inspecting ",
+            Style::default()
+                .fg(theme.accent_fg)
+                .bg(theme.text_primary)
+                .add_modifier(Modifier::BOLD),
+        )
+    }
+}
 
 pub(super) fn status_icon_and_label(
     state: &GraphLiveState,
@@ -43,33 +107,85 @@ pub(super) fn status_icon_and_label(
 pub(super) fn header_lines(
     state: &GraphLiveState,
     blocked: bool,
+    follow: bool,
+    area_width: u16,
     theme: &Theme,
     time_format: &str,
 ) -> Vec<Line<'static>> {
     let (icon, label, color) = status_icon_and_label(state, blocked, theme, time_format);
-    vec![
-        Line::from(vec![
-            Span::styled(icon, Style::default().fg(color)),
-            Span::raw(" "),
-            Span::styled(
-                state.graph_name.clone(),
-                Style::default()
-                    .fg(theme.header_color)
-                    .add_modifier(Modifier::BOLD),
-            ),
-            Span::raw("  "),
-            Span::styled(label, Style::default().fg(color)),
-            Span::raw("   "),
-            Span::styled(
-                format!("{}/{} specs", state.done_count, state.total_count),
-                Style::default().fg(theme.dim_text),
-            ),
-        ]),
-        Line::from(Span::styled(
-            format!("Workdir: {}", compact_cwd(&state.workdir)),
-            Style::default().fg(theme.dim_text),
-        )),
-    ]
+    let counts = spec_counts_label(state);
+    let badge = follow_badge_span(follow, theme);
+    let badge_w = UnicodeWidthStr::width(badge.content.as_ref());
+    let width = area_width as usize;
+
+    let mut left_spans = vec![
+        Span::styled(icon, Style::default().fg(color)),
+        Span::raw(" "),
+        Span::styled(
+            state.graph_name.clone(),
+            Style::default()
+                .fg(theme.header_color)
+                .add_modifier(Modifier::BOLD),
+        ),
+        Span::raw("  "),
+        Span::styled(label, Style::default().fg(color)),
+        Span::raw("  "),
+        Span::styled(counts, Style::default().fg(theme.dim_text)),
+    ];
+    let left_w: usize = left_spans
+        .iter()
+        .map(|s| UnicodeWidthStr::width(s.content.as_ref()))
+        .sum();
+    let title_line = if left_w + 1 + badge_w <= width {
+        let gap = width - left_w - badge_w;
+        left_spans.push(Span::raw(" ".repeat(gap)));
+        left_spans.push(badge);
+        Line::from(left_spans)
+    } else if width > badge_w + 4 {
+        let max_left = width - badge_w - 1;
+        let truncated = trim_spans_to_width(left_spans, max_left);
+        let used: usize = truncated
+            .iter()
+            .map(|s| UnicodeWidthStr::width(s.content.as_ref()))
+            .sum();
+        let mut out = truncated;
+        if width > used + badge_w {
+            out.push(Span::raw(" ".repeat(width - used - badge_w)));
+        }
+        out.push(badge);
+        Line::from(out)
+    } else {
+        Line::from(trim_spans_to_width(left_spans, width))
+    };
+
+    let workdir_text = format!("Workdir: {}", compact_cwd(&state.workdir));
+    let workdir_line = Line::from(Span::styled(
+        truncate_str_width(&workdir_text, width),
+        Style::default().fg(theme.dim_text),
+    ));
+    vec![title_line, workdir_line]
+}
+
+fn trim_spans_to_width(spans: Vec<Span<'static>>, max_w: usize) -> Vec<Span<'static>> {
+    let mut out = Vec::new();
+    let mut used = 0usize;
+    for span in spans {
+        let w = UnicodeWidthStr::width(span.content.as_ref());
+        if used + w <= max_w {
+            used += w;
+            out.push(span);
+        } else {
+            let rem = max_w.saturating_sub(used);
+            if rem > 0 {
+                out.push(Span::styled(
+                    truncate_str_width(span.content.as_ref(), rem),
+                    span.style,
+                ));
+            }
+            break;
+        }
+    }
+    out
 }
 
 pub(super) fn format_elapsed(started_at: DateTime<Utc>, now: DateTime<Utc>) -> String {
@@ -93,10 +209,9 @@ pub(super) fn run_status_span(status: Option<GraphRunStatus>, theme: &Theme) -> 
         }
         Some(GraphRunStatus::Pass) => Span::styled("pass", Style::default().fg(theme.status_ok)),
         Some(GraphRunStatus::Fail) => Span::styled("fail", Style::default().fg(theme.status_fail)),
-        Some(GraphRunStatus::Error) => Span::styled(
-            "error (no verdict)",
-            Style::default().fg(theme.status_interrupted),
-        ),
+        Some(GraphRunStatus::Error) => {
+            Span::styled("error (no verdict)", Style::default().fg(theme.status_fail))
+        }
         Some(GraphRunStatus::Interrupted) => {
             Span::styled("interrupted", Style::default().fg(theme.status_fail))
         }

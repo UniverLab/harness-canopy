@@ -775,6 +775,7 @@ fn entering_a_graph_lets_plain_arrows_navigate_it() {
         current_node_status: None,
         current_node_started_at: None,
         current_node_iteration: None,
+        node_summaries: std::collections::HashMap::new(),
     });
 
     assert!(app.graph_live_follow);
@@ -883,6 +884,7 @@ fn enter_on_completed_graph_seeds_manual_and_stays_manual() {
         current_node_status: None,
         current_node_started_at: None,
         current_node_iteration: None,
+        node_summaries: std::collections::HashMap::new(),
     });
     app.graph_live_follow = true;
     app.graph_live_selected_node = None;
@@ -970,6 +972,7 @@ fn enter_on_a_paused_graph_seeds_the_entry_node() {
         current_node_status: None,
         current_node_started_at: None,
         current_node_iteration: None,
+        node_summaries: std::collections::HashMap::new(),
     });
     app.graph_live_follow = true;
     app.graph_live_selected_node = None;

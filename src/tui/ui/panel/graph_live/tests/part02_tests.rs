@@ -1,147 +1,6 @@
 //! Part 02 of `tests` (split from `src/tui/ui/panel/graph_live.rs`, pure move).
 use super::*;
 
-#[test]
-fn graph_colors_come_from_theme() {
-    // Drive the real render path (`graph_lines`), not a helper, so this
-    // actually guards the requirement that the drawing routes colors
-    // through `Theme`.
-    let theme = Theme {
-        status_ok: Color::Rgb(1, 2, 3),
-        kind_router: Color::Rgb(4, 5, 6),
-        ..Theme::classic()
-    };
-    let mut state = running_state();
-    state.effective_nodes = vec![
-        GraphNode {
-            id: "r".to_string(),
-            spec_id: Some("spec-1".to_string()),
-            graph_id: None,
-            name: "Router".to_string(),
-            kind: GraphNodeKind::Router,
-            config: json!({}),
-            position: 0,
-            created_at: Utc::now(),
-        },
-        GraphNode {
-            id: "t".to_string(),
-            spec_id: Some("spec-1".to_string()),
-            graph_id: None,
-            name: "Target".to_string(),
-            kind: GraphNodeKind::Agent,
-            config: json!({}),
-            position: 1,
-            created_at: Utc::now(),
-        },
-    ];
-    state.effective_edges = vec![GraphEdge {
-        id: "e0".to_string(),
-        spec_id: Some("spec-1".to_string()),
-        graph_id: None,
-        from_node: "r".to_string(),
-        to_node: "t".to_string(),
-        condition: GraphEdgeCondition::Route("myroute".to_string()),
-    }];
-    state.ensembles = Vec::new();
-    state.router_taken_routes = [("r".to_string(), "myroute".to_string())]
-        .into_iter()
-        .collect();
-
-    let taken = graph_lines(&state, None, true, 80, &theme);
-    let route_line = taken
-        .lines
-        .iter()
-        .find(|l| l.to_string().contains("myroute → Target"))
-        .expect("route edge line missing");
-    assert_eq!(
-        route_line.spans[0].style.fg,
-        Some(Color::Rgb(1, 2, 3)),
-        "taken route edge should use theme.status_ok"
-    );
-    assert!(
-        taken.lines.iter().any(|line| line
-            .spans
-            .iter()
-            .any(|s| s.style.fg == Some(Color::Rgb(4, 5, 6)))),
-        "router box should use theme.kind_router"
-    );
-
-    // With no route recorded as taken, the branch falls back to dim_text.
-    state.router_taken_routes = HashMap::new();
-    let untaken = graph_lines(&state, None, true, 80, &theme);
-    let route_line = untaken
-        .lines
-        .iter()
-        .find(|l| l.to_string().contains("myroute → Target"))
-        .expect("route edge line missing");
-    assert_eq!(
-        route_line.spans[0].style.fg,
-        Some(theme.dim_text),
-        "non-taken route edge should use theme.dim_text"
-    );
-}
-
-#[test]
-fn back_reference_uses_theme_dim_text() {
-    let mut state = running_state();
-    state.effective_nodes = vec![
-        GraphNode {
-            id: "a".to_string(),
-            spec_id: Some("spec-1".to_string()),
-            graph_id: None,
-            name: "A".to_string(),
-            kind: GraphNodeKind::Agent,
-            config: json!({}),
-            position: 0,
-            created_at: Utc::now(),
-        },
-        GraphNode {
-            id: "b".to_string(),
-            spec_id: Some("spec-1".to_string()),
-            graph_id: None,
-            name: "B".to_string(),
-            kind: GraphNodeKind::Agent,
-            config: json!({}),
-            position: 1,
-            created_at: Utc::now(),
-        },
-    ];
-    state.effective_edges = vec![
-        GraphEdge {
-            id: "e0".to_string(),
-            spec_id: Some("spec-1".to_string()),
-            graph_id: None,
-            from_node: "a".to_string(),
-            to_node: "b".to_string(),
-            condition: GraphEdgeCondition::Pass,
-        },
-        GraphEdge {
-            id: "e1".to_string(),
-            spec_id: Some("spec-1".to_string()),
-            graph_id: None,
-            from_node: "b".to_string(),
-            to_node: "a".to_string(),
-            condition: GraphEdgeCondition::Pass,
-        },
-    ];
-    state.ensembles = Vec::new();
-    let theme = Theme::classic();
-    // Verify graph_lines returns lines where the back-reference edge uses dim_text
-    let result = graph_lines(&state, Some("a"), true, 80, &theme);
-    let back_line = result
-        .lines
-        .iter()
-        .find(|l| l.to_string().contains("↩"))
-        .expect("back ref line missing");
-    let fg = back_line.spans[0].style.fg;
-    assert_eq!(
-        fg,
-        Some(theme.dim_text),
-        "back-reference should use theme.dim_text, got {:?}",
-        fg
-    );
-}
-
 // ---- CT8: scroll ownership + mode indicator ---------------------------
 
 #[test]
@@ -179,7 +38,6 @@ fn ct8_auto_follow_user_scroll_survives_when_current_node_unchanged() {
                     selected_spec_id: None,
                     spec_scroll: 0,
                     scroll: 0,
-                    scroll_x: 0,
                     narrow: false,
 
                     running_node_id: None,
@@ -217,7 +75,6 @@ fn ct8_auto_follow_user_scroll_survives_when_current_node_unchanged() {
                     selected_spec_id: None,
                     spec_scroll: 0,
                     scroll: 10,
-                    scroll_x: 0,
                     narrow: false,
 
                     running_node_id: None,
@@ -264,7 +121,6 @@ fn ct8_auto_follow_recentres_when_current_node_changes() {
                 selected_spec_id: None,
                 spec_scroll: 0,
                 scroll: 0,
-                scroll_x: 0,
                 narrow: false,
 
                 running_node_id: None,
@@ -398,7 +254,6 @@ fn ct27_auto_follow_centres_a_tall_ensemble_box_in_the_panel() {
                 selected_spec_id: None,
                 spec_scroll: 0,
                 scroll: 0,
-                scroll_x: 0,
                 narrow: false,
 
                 running_node_id: None,
@@ -407,23 +262,13 @@ fn ct27_auto_follow_centres_a_tall_ensemble_box_in_the_panel() {
         );
     });
 
-    // The collapsed box shows a compact summary — header plus the
-    // `kind · count` line — instead of one row per member.
+    // The collapsed ensemble renders as one node row (no member rows).
     assert!(
         text.contains("Implementer"),
-        "ensemble box title missing in:\n{text}"
+        "ensemble row title missing in:\n{text}"
     );
-    assert!(
-        text.contains("[ensemble]"),
-        "ensemble box tag missing in:\n{text}"
-    );
-    assert!(
-        text.contains("parallel · 8"),
-        "ensemble summary missing in:\n{text}"
-    );
-    // ...and NO member row is on screen: idle members stay hidden.
     for label in [
-        "openrouter/deepsee",
+        "openrouter/deepseek",
         "openrouter/qwen",
         "openrouter/llama",
         "openrouter/mistral",
@@ -434,20 +279,9 @@ fn ct27_auto_follow_centres_a_tall_ensemble_box_in_the_panel() {
     ] {
         assert!(
             !text.contains(label),
-            "idle member {label} must stay hidden in the collapsed box:\n{text}"
+            "idle member {label} must stay hidden in the collapsed row:\n{text}"
         );
     }
-    // The box is complete on screen: its closing border renders directly
-    // under the summary row.
-    let rows: Vec<&str> = text.lines().collect();
-    let summary_row = rows
-        .iter()
-        .position(|row| row.contains("parallel · 8"))
-        .expect("summary row must be on screen");
-    assert!(
-        rows[summary_row + 1].contains('└'),
-        "ensemble box bottom border must sit under the summary row:\n{text}"
-    );
 }
 // Breaks if: auto-follow returns to the span-3 `ensure_visible` (only the
 // header and the summary row would be on the last visible lines), or if
@@ -489,7 +323,6 @@ fn ct8_auto_follow_ignores_status_or_elapsed_change_for_same_node() {
                     selected_spec_id: None,
                     spec_scroll: 0,
                     scroll: 0,
-                    scroll_x: 0,
                     narrow: false,
 
                     running_node_id: None,
@@ -527,7 +360,6 @@ fn ct8_auto_follow_ignores_status_or_elapsed_change_for_same_node() {
                     selected_spec_id: None,
                     spec_scroll: 0,
                     scroll: 12,
-                    scroll_x: 0,
                     narrow: false,
 
                     running_node_id: None,
@@ -572,7 +404,6 @@ fn ct8_manual_navigation_keeps_selection_below_viewport_on_screen() {
                 selected_spec_id: None,
                 spec_scroll: 0,
                 scroll: 0,
-                scroll_x: 0,
                 narrow: false,
 
                 running_node_id: None,
@@ -615,7 +446,6 @@ fn ct8_manual_navigation_keeps_selection_above_viewport_on_screen() {
                 selected_spec_id: None,
                 spec_scroll: 0,
                 scroll: 250,
-                scroll_x: 0,
                 narrow: false,
 
                 running_node_id: None,
@@ -653,7 +483,6 @@ fn strip_absent_after_ct11() {
                 selected_spec_id: None,
                 spec_scroll: 0,
                 scroll: 0,
-                scroll_x: 0,
                 narrow: false,
 
                 running_node_id: None,
@@ -684,7 +513,6 @@ fn strip_absent_after_ct11() {
                 selected_spec_id: None,
                 spec_scroll: 0,
                 scroll: 0,
-                scroll_x: 0,
                 narrow: false,
 
                 running_node_id: None,
@@ -724,7 +552,6 @@ fn header_shows_single_width_glyphs_for_paused_pausing_and_blocked() {
                     selected_spec_id: None,
                     spec_scroll: 0,
                     scroll: 0,
-                    scroll_x: 0,
                     narrow: false,
 
                     running_node_id: None,
@@ -798,7 +625,6 @@ fn pausing_header_names_the_nodes_it_waits_for() {
                 selected_spec_id: None,
                 spec_scroll: 0,
                 scroll: 0,
-                scroll_x: 0,
                 narrow: false,
 
                 running_node_id: None,
@@ -843,7 +669,6 @@ fn header_shows_single_width_glyph_for_autorun() {
                 selected_spec_id: None,
                 spec_scroll: 0,
                 scroll: 0,
-                scroll_x: 0,
                 narrow: false,
 
                 running_node_id: None,
@@ -899,7 +724,6 @@ fn awaiting_approval_renders_warning_icon_prompt_and_artifacts() {
                 selected_spec_id: None,
                 spec_scroll: 0,
                 scroll: 0,
-                scroll_x: 0,
                 narrow: false,
                 running_node_id: None,
                 anim_tick: None,

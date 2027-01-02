@@ -66,6 +66,7 @@ pub(super) fn app_on_graph_live_view() -> App {
         current_node_status: None,
         current_node_started_at: None,
         current_node_iteration: None,
+        node_summaries: HashMap::new(),
     });
 
     app.last_panel_x = 0;
@@ -141,4 +142,78 @@ fn mouse_ignored_when_not_on_the_graph_live_view() {
 
     assert!(!consumed);
     assert!(app.graph_spec_strip_selected.is_none());
+}
+
+#[test]
+fn clicking_a_node_box_selects_it_and_exits_follow() {
+    let mut app = app_on_graph_live_view();
+    app.graph_live_follow = true;
+    app.graph_box_rects = vec![(
+        "n_col".to_string(),
+        ratatui::layout::Rect::new(10, 12, 16, 1),
+    )];
+    let mouse = MouseEvent {
+        kind: MouseEventKind::Down(MouseButton::Left),
+        column: 15,
+        row: 12,
+        modifiers: KeyModifiers::NONE,
+    };
+    assert!(handle_graph_live_panel_mouse(&mut app, &mouse));
+    assert_eq!(app.graph_live_selected_node.as_deref(), Some("n_col"));
+    assert!(!app.graph_live_follow);
+}
+
+#[test]
+fn wheel_scroll_switches_to_inspecting() {
+    let mut app = app_on_graph_live_view();
+    app.graph_live_follow = true;
+    app.graph_live_view_total_lines = 80;
+    let mouse = MouseEvent {
+        kind: MouseEventKind::ScrollDown,
+        column: 10,
+        row: 15,
+        modifiers: KeyModifiers::NONE,
+    };
+    assert!(handle_graph_live_panel_mouse(&mut app, &mouse));
+    assert!(!app.graph_live_follow);
+    assert_eq!(app.graph_live_view_scroll, 3);
+}
+
+#[test]
+fn clicking_an_ensemble_box_selects_its_first_member() {
+    let mut app = app_on_graph_live_view();
+    app.graph_live_follow = true;
+    app.graph_live_state.as_mut().unwrap().ensembles.push(
+        crate::tui::app::graph_live_state::EnsembleLiveInfo {
+            ensemble_id: "ens1".to_string(),
+            name: "Auditor".to_string(),
+            join_node_id: "j1".to_string(),
+            kind: crate::domain::graphs::EnsembleKind::Parallel,
+            crew_name: None,
+            members: vec![
+                crate::tui::app::graph_live_state::EnsembleMemberLiveInfo {
+                    node_id: "m1".to_string(),
+                    label: "model-1".to_string(),
+                    status: None,
+                },
+                crate::tui::app::graph_live_state::EnsembleMemberLiveInfo {
+                    node_id: "m2".to_string(),
+                    label: "model-2".to_string(),
+                    status: None,
+                },
+            ],
+            straggler_timeout_minutes: None,
+            quorum_grace_minutes: None,
+        },
+    );
+    app.graph_box_rects = vec![("ens1".to_string(), ratatui::layout::Rect::new(4, 10, 20, 1))];
+    let mouse = MouseEvent {
+        kind: MouseEventKind::Down(MouseButton::Left),
+        column: 8,
+        row: 10,
+        modifiers: KeyModifiers::NONE,
+    };
+    assert!(handle_graph_live_panel_mouse(&mut app, &mouse));
+    assert_eq!(app.graph_live_selected_node.as_deref(), Some("m1"));
+    assert!(!app.graph_live_follow);
 }

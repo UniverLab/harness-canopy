@@ -132,8 +132,9 @@ in this dialog.
   whichever pane is on screen, and session terminals are sized to the full
   content pane. An open graph shows a single-row header (name, state, and
   progress), a spec strip capped at two rows that keeps the current spec in
-  view, and a diagram starting on the running or focused node that scrolls
-  in both directions with `↑↓` (`j`/`k`) and `←→` while in auto-follow.
+  view, and the vertical main-path graph view starting on the running or
+  focused node, cutting text with `…` to fit the width without horizontal
+  scrolling.
   The footer shows only whole hints in priority order (leading with
   `Enter open` on the sidebar or `F10 back`/`Esc back` on the content),
   dropping the version before dropping hints and keeping any hub or update
@@ -311,8 +312,8 @@ in this dialog.
   idle, red for failed, gray for exited. A running session whose daemon
   connection dropped shows dim gray until it reconnects. The sidebar shows
   a colored gutter bar per agent.
-- **Focus pill placement** — the `Focus`/`Preview` pill (the `Auto-follow`/
-  `Manual` label in graph view) sits right-aligned on the panel's first row,
+- **Focus pill placement** — the `Focus`/`Preview` pill (the `following`/
+  `inspecting` badge in graph view) sits right-aligned on the panel's first row,
   after the session name (or the graph name in graph view), so it never
   covers the text there. When the panel is too narrow for both, the pill is
   dropped and the name stays. The `classic` (bordered) theme is unchanged:
@@ -333,54 +334,40 @@ in this dialog.
   until the next node change. Manual node inspection shows per-node run info (status,
   elapsed time, iteration; a node parked on a named mutex shows `waiting`
   with a `waiting for:` line naming each resource and who holds it).
-  `Esc` toggles between auto-follow and manual mode. Nodes are drawn as
-  role-colored cards (16–44 columns wide to fit available panel width) in
-  top-to-bottom horizontal ranks, joined by orthogonal connectors with
-  separate gutter rails, dedicated arrival arrowheads, and color-coded
-  condition labels (`fail`, `error`, `always`, and route names) on non-`pass`
-  edges. A return edge is one whose target sits on the same or an earlier
-  rank; a `fail`/`error` edge to a later node stays forward. Return edges
-  render as dotted rails (`┄ return (focused)` in the legend), each on its
-  own gutter lane, entering the target box through a side arrow (`▶` or
-  `◀`) on its own body row instead of the top `▼`, choosing whichever side
-  keeps clearance from neighbouring boxes. Only return edges connected to
-  the focused node, the animated running node, or a failed/errored current
-  node while the graph is running are drawn, highlighted in the running
-  accent color; the rest stay hidden at rest so forward `▼` rails stay
-  uncluttered, while their `↺` summaries remain inside the target node
-  boxes. Resting the mouse over a node or ensemble box draws that box's
-  return edges too, marks the box so it reads apart from the selected one,
-  and changes neither the selection nor the scroll. Forward edges arriving
-  at one target merge their labels into a single grouped label — the
-  distinct conditions in the order `error`, `fail`, route names
-  alphabetically, `always`, each ` ×N` when repeated, joined by ` · ` —
-  drawn on the arrival row and shortened with `…` when it does not fit; each
-  visible return keeps its own label on its own lane, on a row of that lane,
-  so two returns never share a row (a source with a forward exit keeps its
-  label beside the cell where the return leaves it while that row is free); a
-  label with no free room is left out, and the `↺` line stays as the only sign
-  of that return. Long forward jumps into one destination share a single
-  gutter lane, drawn dim, so they never crowd out the lanes of the focused,
-  hovered or running node. Every return edge of the focused, hovered,
-  running or failed/errored current node is drawn as its own lane: active
-  returns reserve their lanes before forward edges route, and a return whose
-  siblings block the far gutter leaves through the gap beside its own box,
-  so a crowded rank never pushes an active return back to the `↺` line.
-  Returns unconnected to those nodes keep only their `↺` lines inside the
-  target boxes. Standalone joins
-  render as `[join]` (ensemble-owned quorum nodes keep `[quorum]`). Wide ranks
-  wrap to additional rows. The spec strip, the `Graph`
-  heading, and a compact color legend (agent, check, router, join, approval,
-  ensemble, and the dotted return style; shown when the graph has nodes and the
-  panel is at least 20 columns wide) stay pinned at the top while the diagram
-  scrolls beneath them. Panels narrower than 20 columns and graphs
-  with more than 40 cards fall back to the vertical list, and so does a graph
-  whose boxes and lanes cannot both fit the panel width. The active node gets
-  a pulsing running badge and border, with a `•` dot and short `··` trail
-  travelling along incoming or outgoing connectors. Passed and failed current
-  nodes show green `✓ done` and red `✗ failed` badges; pending node titles are
-  dimmed. When animations are off or paused, the running highlight stays static
-  with no travelling dot.
+  `f` returns to `following` from `inspecting`; moving the selection or
+  scrolling switches to `inspecting`. The graph is drawn as one main path
+  read from top to bottom. Each ensemble counts as one node. The path starts
+  at the entry node and follows forward edges: first the route the current
+  run took, then the branch holding the active or latest run, then `Pass`,
+  `Always`, and the `Route` whose way to the end is longest (ties break by
+  position, then id). `Fail`/`Error` edges are followed only when a node has
+  no other forward edge. Two or more `Pass`/`Always` edges that leave one
+  node and meet again draw as side-by-side columns between a split and a
+  merge (or indented tracks one under the other when columns do not fit),
+  and the path resumes at the merge. Nodes outside the path are listed below
+  as `Not taken` (grouped under the exit that leads to them with a count) or
+  `Unreachable`. Each node takes one row: a bar colored by kind, a state
+  mark, the name (cut with `…` before the duration when space is short), the
+  round count as `×N` when more than one, and the duration. Finished nodes
+  have a tinted background and pending nodes are gray; amber is reserved for
+  running and waiting nodes, red for fail/error/interrupted, and blue for
+  pass. The selected node shows `▸` and a reversed row. The active node
+  renders as a two-line amber card (name with state and elapsed time; model
+  with round and ensemble member) with two connector rows and a travelling
+  `●` dot leading into it (both on the main path and inside fork branches).
+  Exits other than the main one appear as text to the right of the node
+  (truncated with `…` under 80 columns). At most one dotted return arc is
+  drawn on the left side — for the selected or hovered node, or the active
+  node while following — colored red for fail/error, dimming its matching
+  right-side text, and clipped at the viewport edge with `↑`/`↓` and the
+  target name when its other end is off screen. The pinned header shows the
+  state, graph name, non-zero progress counts (such as `31/42 done · 2
+  skipped`), the spec strip, the `Graph` heading with the node-kind legend
+  when it fits, and the `following`/`inspecting` badge. Hidden nodes above
+  and below the viewport are counted at the edges (`▲N`/`▼N`). Mouse hover,
+  click and `Enter` work on every node, including those in columns and
+  off-path lists. When animations are off or paused, the active highlight
+  stays static with no travelling dot.
 - **Output pane** — `t` opens a read-only viewer beside the live graph that
   streams the highlighted node's stdout/stderr as the engine writes it (agent
   nodes and check nodes alike). In auto-follow the pane retargets node by

@@ -137,6 +137,12 @@ pub static KEY_REFS: &[KeyRef] = &[
         code: "Char('e')",
     },
     KeyRef {
+        key: "f",
+        context: "Home and sidebar",
+        action: "follow the active node in the graph view",
+        code: "Char('f')",
+    },
+    KeyRef {
         key: "h",
         context: "Home and sidebar",
         action: "move left",

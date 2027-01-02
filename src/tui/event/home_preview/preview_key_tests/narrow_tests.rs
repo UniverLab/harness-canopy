@@ -72,29 +72,38 @@ fn narrow_follow_arrows_scroll_the_diagram() {
     app.graph_live_view_scroll = 10;
     handle_preview_key(&mut app, KeyCode::Up, KeyModifiers::NONE).unwrap();
     assert_eq!(app.graph_live_view_scroll, 7);
+    assert!(!app.graph_live_follow);
 
+    app.graph_live_follow = true;
     app.graph_live_view_scroll = 10;
     handle_preview_key(&mut app, KeyCode::Down, KeyModifiers::NONE).unwrap();
     assert_eq!(app.graph_live_view_scroll, 13);
+    assert!(!app.graph_live_follow);
 
+    app.graph_live_follow = true;
     app.graph_live_view_scroll_x = 10;
     handle_preview_key(&mut app, KeyCode::Left, KeyModifiers::NONE).unwrap();
     assert_eq!(app.graph_live_view_scroll_x, 6);
+    assert!(!app.graph_live_follow);
 
+    app.graph_live_follow = true;
     app.graph_live_view_scroll_x = 10;
     handle_preview_key(&mut app, KeyCode::Right, KeyModifiers::NONE).unwrap();
     assert_eq!(app.graph_live_view_scroll_x, 14);
+    assert!(!app.graph_live_follow);
 
     app.agents = vec![
         AgentEntry::Agent(cron_agent("a1")),
         AgentEntry::Agent(cron_agent("a2")),
     ];
     app.selected = 0;
+    app.graph_live_follow = true;
     app.graph_live_view_scroll = 10;
     handle_preview_key(&mut app, KeyCode::Char('j'), KeyModifiers::NONE).unwrap();
     assert_eq!(app.graph_live_view_scroll, 13);
     assert_eq!(app.selected, 0, "j must scroll diagram, not sidebar");
 
+    app.graph_live_follow = true;
     app.graph_live_view_scroll = 10;
     handle_preview_key(&mut app, KeyCode::Char('k'), KeyModifiers::NONE).unwrap();
     assert_eq!(app.graph_live_view_scroll, 7);
@@ -114,4 +123,22 @@ fn wide_down_still_navigates_the_sidebar() {
     app.selected = 0;
     handle_preview_key(&mut app, KeyCode::Down, KeyModifiers::NONE).unwrap();
     assert_eq!(app.selected, 1);
+}
+
+#[test]
+fn f_key_returns_to_following_and_scroll_switches_to_inspecting() {
+    let mut app = narrow_graph_app();
+    app.narrow_content_open = true;
+    app.graph_live_follow = true;
+    app.graph_live_view_total_lines = 100;
+    app.last_panel_inner = (60, 20);
+    app.graph_live_view_scroll = 10;
+
+    handle_preview_key(&mut app, KeyCode::Down, KeyModifiers::NONE).unwrap();
+    assert!(!app.graph_live_follow, "scroll must switch to inspecting");
+
+    handle_preview_key(&mut app, KeyCode::Char('f'), KeyModifiers::NONE).unwrap();
+    assert!(app.graph_live_follow, "f must restore following");
+    assert_eq!(app.graph_live_selected_node, None);
+    assert_eq!(app.graph_live_follow_anchor, None);
 }

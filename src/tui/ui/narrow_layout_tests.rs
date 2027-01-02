@@ -107,6 +107,7 @@ fn chain_state(specs: usize, nodes: usize, current: Option<&str>) -> GraphLiveSt
         current_node_status: current.map(|_| GraphRunStatus::Running),
         current_node_started_at: None,
         current_node_iteration: None,
+        node_summaries: std::collections::HashMap::new(),
     }
 }
 
@@ -271,7 +272,7 @@ fn open_graph_draw_shows_name_state_progress_and_a_two_row_strip() {
             "{width}: graph state missing:\n{text}"
         );
         assert!(
-            text.contains("0/5 specs"),
+            text.contains("0/5 done"),
             "{width}: progress missing:\n{text}"
         );
         assert!(
@@ -340,7 +341,7 @@ fn open_graph_draw_starts_on_the_running_node() {
 }
 
 #[test]
-fn open_graph_draw_centres_horizontally_on_the_right_branch_node() {
+fn open_graph_draw_truncates_narrow_branch_node_without_horizontal_scroll() {
     let mut state = chain_state(1, 0, Some("right"));
     state.effective_nodes = vec![
         GraphNode {
@@ -399,14 +400,15 @@ fn open_graph_draw_centres_horizontally_on_the_right_branch_node() {
 
     let terminal = render(40, 24, &mut app);
     let text = buffer_text(&terminal);
-    assert!(
-        app.graph_live_view_scroll_x > 0,
-        "right-branch running node must scroll right, got scroll_x=0 (max={}):\n{text}",
-        app.graph_live_view_max_scroll_x
-    );
+    assert_eq!(app.graph_live_view_scroll_x, 0);
+    assert_eq!(app.graph_live_view_max_scroll_x, 0);
     assert!(
         text.contains("RIGHT_BRANCH"),
-        "right-branch running node must be visible:\n{text}"
+        "running node must be visible:\n{text}"
+    );
+    assert!(
+        text.contains("fail"),
+        "right exit label must still be drawn (truncated) at 40 columns:\n{text}"
     );
 }
 
@@ -813,9 +815,7 @@ fn footer_narrow_pty_content_leads_with_f10_back() {
 }
 
 #[test]
-fn open_graph_narrow_scrolls_horizontally_and_vertically() {
-    // A wide node name + deep chain ensures both horizontal and vertical
-    // overflow inside a 40×14 narrow pane.
+fn open_graph_narrow_truncates_wide_names_and_scrolls_vertically() {
     let mut state = chain_state(2, 12, Some("n0"));
     state.effective_nodes[0].name =
         "very long horizontal node label that exceeds forty columns".to_string();
@@ -827,52 +827,16 @@ fn open_graph_narrow_scrolls_horizontally_and_vertically() {
 
     let origin = render(40, 14, &mut app);
     let origin_text = buffer_text(&origin);
-    assert!(
-        app.graph_live_view_max_scroll_x > 0,
-        "wide narrow diagram must expose horizontal scroll range, got max_scroll_x=0:\n{origin_text}"
-    );
+    assert_eq!(app.graph_live_view_max_scroll_x, 0);
     assert!(
         origin_text.contains("very long"),
-        "scroll_x=0 must show the left edge of the box:\n{origin_text}"
+        "truncated long name must still show its prefix:\n{origin_text}"
     );
-
-    let col_of = |text: &str, needle: &str| -> usize {
-        text.lines()
-            .find_map(|line| line.find(needle).map(|b| line[..b].chars().count()))
-            .unwrap_or_else(|| panic!("{needle:?} not found in:\n{text}"))
-    };
-    let origin_col = col_of(&origin_text, "very long");
-
-    let shift_x = 12.min(app.graph_live_view_max_scroll_x);
-    assert!(shift_x > 0, "expected a non-zero horizontal shift");
-    app.graph_live_view_scroll_x = shift_x;
-    let scrolled_x = render(40, 14, &mut app);
-    let scrolled_x_text = buffer_text(&scrolled_x);
-    assert_eq!(app.graph_live_view_scroll_x, shift_x);
-    if origin_col > shift_x as usize {
-        let shifted_col = col_of(&scrolled_x_text, "very long");
-        assert_eq!(
-            origin_col - shifted_col,
-            shift_x as usize,
-            "scrolling right by {shift_x} must shift diagram text left by {shift_x} columns:\norigin:\n{origin_text}\nscrolled:\n{scrolled_x_text}"
-        );
-    } else {
-        assert!(
-            !scrolled_x_text.contains("very long"),
-            "scrolling right by {shift_x} must shift the left edge out of view:\n{scrolled_x_text}"
-        );
-    }
-
-    // Full right scroll reveals the right edge of the wide box (the `[agent]` tag).
-    app.graph_live_view_scroll_x = app.graph_live_view_max_scroll_x;
-    let scrolled_max_x = render(40, 14, &mut app);
-    let scrolled_max_x_text = buffer_text(&scrolled_max_x);
     assert!(
-        scrolled_max_x_text.contains("[agent]"),
-        "max horizontal scroll must reveal the right end of the box:\n{scrolled_max_x_text}"
+        origin_text.contains('…'),
+        "long name under 80 cols must truncate with ellipsis:\n{origin_text}"
     );
 
-    app.graph_live_view_scroll_x = 0;
     app.graph_live_view_scroll = 6;
     let scrolled_y = render(40, 14, &mut app);
     let scrolled_y_text = buffer_text(&scrolled_y);
@@ -882,7 +846,7 @@ fn open_graph_narrow_scrolls_horizontally_and_vertically() {
     );
     assert_ne!(
         scrolled_y_text, origin_text,
-        "scrolling down must change the rendered diagram rows"
+        "scrolling down must change the rendered rows"
     );
 }
 

@@ -1298,6 +1298,7 @@ fn graph_live_state() -> crate::tui::app::graph_live_state::GraphLiveState {
         current_node_status: None,
         current_node_started_at: None,
         current_node_iteration: None,
+        node_summaries: std::collections::HashMap::new(),
     }
 }
 

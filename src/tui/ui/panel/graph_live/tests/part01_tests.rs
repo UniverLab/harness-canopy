@@ -30,7 +30,6 @@ fn running_graph_renders_header_queue_graph_and_footer_with_current_node_highlig
                 selected_spec_id: None,
                 spec_scroll: 0,
                 scroll: 0,
-                scroll_x: 0,
                 narrow: false,
 
                 running_node_id: None,
@@ -42,11 +41,12 @@ fn running_graph_renders_header_queue_graph_and_footer_with_current_node_highlig
     // Header.
     assert!(text.contains("canopy-ux-notifications"), "{text}");
     assert!(text.contains("running"), "{text}");
-    assert!(text.contains("1/3 specs"), "{text}");
+    assert!(text.contains("1/3 done"), "{text}");
+    assert!(text.contains("following"), "{text}");
     assert!(text.contains("harness-canopy"), "{text}");
     // Queue.
     assert!(text.contains("U1b live view"), "{text}");
-    // Graph — all five team nodes present.
+    // Graph — all five team nodes present (Resilience off-path under Not taken).
     for name in [
         "Implement",
         "Cargo gates",
@@ -57,16 +57,15 @@ fn running_graph_renders_header_queue_graph_and_footer_with_current_node_highlig
         assert!(text.contains(name), "missing node {name} in:\n{text}");
     }
     assert!(
-        text.contains('│'),
-        "expected diagram connectors in:\n{text}"
+        text.contains("Not taken"),
+        "expected Resilience listed under Not taken in:\n{text}"
     );
     assert!(
-        text.contains('↺'),
-        "expected retry back-edge marker in:\n{text}"
+        text.contains('│'),
+        "expected main-path connectors in:\n{text}"
     );
-    // The auto-followed current node (Implement/n0) uses the solid
-    // follow marker.
-    assert!(text.contains("●"), "expected follow marker in:\n{text}");
+    // The auto-followed active node (Implement/n0) uses the running dot.
+    assert!(text.contains("●"), "expected running dot in:\n{text}");
     // Footer.
     assert!(text.contains("iter 2"), "{text}");
     assert!(text.contains("elapsed"), "{text}");
@@ -101,7 +100,6 @@ fn manual_selection_switches_footer_to_the_picked_node() {
                 selected_spec_id: None,
                 spec_scroll: 0,
                 scroll: 0,
-                scroll_x: 0,
                 narrow: false,
 
                 running_node_id: None,
@@ -110,9 +108,10 @@ fn manual_selection_switches_footer_to_the_picked_node() {
         );
     });
 
+    assert!(text.contains("inspecting"), "{text}");
     assert!(text.contains("manual"), "{text}");
-    // Manual pick uses the `›` marker, not the follow `●`.
-    assert!(text.contains('›'), "expected manual marker in:\n{text}");
+    // Manual pick uses the `▸` marker.
+    assert!(text.contains('▸'), "expected manual marker in:\n{text}");
 }
 
 #[test]
@@ -152,7 +151,6 @@ fn spec_strip_shows_distinct_markers_and_selected_detail_with_failure_reason() {
                 selected_spec_id: Some("s3"),
                 spec_scroll: 0,
                 scroll: 0,
-                scroll_x: 0,
                 narrow: false,
 
                 running_node_id: None,
@@ -217,7 +215,6 @@ fn spec_strip_wraps_across_multiple_lines_when_many_specs_fit() {
                 selected_spec_id: None,
                 spec_scroll: 0,
                 scroll: 0,
-                scroll_x: 0,
                 narrow: false,
 
                 running_node_id: None,
@@ -304,7 +301,6 @@ fn spec_strip_wraps_21_specs_across_rows_and_click_map_tracks_row() {
                 selected_spec_id: None,
                 spec_scroll: 0,
                 scroll: 0,
-                scroll_x: 0,
                 narrow: false,
 
                 running_node_id: None,
@@ -368,7 +364,6 @@ fn spec_strip_falls_back_to_scroll_when_height_is_tight() {
                 selected_spec_id: None,
                 spec_scroll: 0,
                 scroll: 0,
-                scroll_x: 0,
                 narrow: false,
 
                 running_node_id: None,
@@ -420,7 +415,6 @@ fn spec_strip_single_line_when_few_specs() {
                 selected_spec_id: None,
                 spec_scroll: 0,
                 scroll: 0,
-                scroll_x: 0,
                 narrow: false,
 
                 running_node_id: None,
@@ -458,7 +452,6 @@ fn spec_strip_click_map_matches_rendered_chip_positions() {
                     selected_spec_id: None,
                     spec_scroll: 0,
                     scroll: 0,
-                    scroll_x: 0,
                     narrow: false,
 
                     running_node_id: None,
@@ -530,7 +523,6 @@ fn narrow_width_render_does_not_panic() {
         selected_spec_id: None,
         spec_scroll: 0,
         scroll: 0,
-        scroll_x: 0,
         narrow: false,
 
         running_node_id: None,
@@ -549,6 +541,9 @@ fn completed_graph_renders_statically_with_completed_icon() {
     let mut state = running_state();
     state.graph_status = DomainGraphStatus::Completed;
     state.current_node_status = Some(GraphRunStatus::Pass);
+    for entry in &mut state.spec_queue {
+        entry.status = GraphSpecStatus::Completed;
+    }
     state.done_count = 3;
     state.current_spec_id = None;
 
@@ -578,7 +573,6 @@ fn completed_graph_renders_statically_with_completed_icon() {
                 selected_spec_id: None,
                 spec_scroll: 0,
                 scroll: 0,
-                scroll_x: 0,
                 narrow: false,
 
                 running_node_id: None,
@@ -588,280 +582,7 @@ fn completed_graph_renders_statically_with_completed_icon() {
     });
 
     assert!(text.contains("completed"), "{text}");
-    assert!(text.contains("3/3 specs"), "{text}");
-}
-
-#[test]
-fn ensemble_renders_as_one_collapsed_box_with_per_member_status() {
-    let mut state = running_state();
-    // kickoff -> {m1, m2, m3} -> join -> arbiter, replacing the plain
-    // team graph so the ensemble is the only thing on screen.
-    state.effective_nodes = vec![
-        GraphNode {
-            id: "kickoff".to_string(),
-            spec_id: Some("spec-1".to_string()),
-            graph_id: None,
-            name: "Kickoff".to_string(),
-            kind: GraphNodeKind::Agent,
-            config: json!({}),
-            position: 0,
-            created_at: Utc::now(),
-        },
-        GraphNode {
-            id: "m1".to_string(),
-            spec_id: Some("spec-1".to_string()),
-            graph_id: None,
-            name: "Proposers [1]".to_string(),
-            kind: GraphNodeKind::Agent,
-            config: json!({}),
-            position: 1,
-            created_at: Utc::now(),
-        },
-        GraphNode {
-            id: "m2".to_string(),
-            spec_id: Some("spec-1".to_string()),
-            graph_id: None,
-            name: "Proposers [2]".to_string(),
-            kind: GraphNodeKind::Agent,
-            config: json!({}),
-            position: 2,
-            created_at: Utc::now(),
-        },
-        GraphNode {
-            id: "m3".to_string(),
-            spec_id: Some("spec-1".to_string()),
-            graph_id: None,
-            name: "Proposers [3]".to_string(),
-            kind: GraphNodeKind::Agent,
-            config: json!({}),
-            position: 3,
-            created_at: Utc::now(),
-        },
-        GraphNode {
-            id: "join1".to_string(),
-            spec_id: Some("spec-1".to_string()),
-            graph_id: None,
-            name: "Proposers (quorum)".to_string(),
-            kind: GraphNodeKind::Join,
-            config: json!({}),
-            position: 4,
-            created_at: Utc::now(),
-        },
-        GraphNode {
-            id: "arbiter".to_string(),
-            spec_id: Some("spec-1".to_string()),
-            graph_id: None,
-            name: "Arbiter".to_string(),
-            kind: GraphNodeKind::Agent,
-            config: json!({}),
-            position: 5,
-            created_at: Utc::now(),
-        },
-    ];
-    state.effective_edges = vec![
-        ("kickoff", "m1", GraphEdgeCondition::Always),
-        ("kickoff", "m2", GraphEdgeCondition::Always),
-        ("kickoff", "m3", GraphEdgeCondition::Always),
-        ("m1", "join1", GraphEdgeCondition::Always),
-        ("m2", "join1", GraphEdgeCondition::Always),
-        ("m3", "join1", GraphEdgeCondition::Always),
-        ("join1", "arbiter", GraphEdgeCondition::Pass),
-    ]
-    .into_iter()
-    .enumerate()
-    .map(|(i, (from, to, condition))| GraphEdge {
-        id: format!("ee{i}"),
-        spec_id: Some("spec-1".to_string()),
-        graph_id: None,
-        from_node: from.to_string(),
-        to_node: to.to_string(),
-        condition,
-    })
-    .collect();
-    state.ensembles = vec![ensemble_live_fixture()];
-    state.current_node_id = Some("kickoff".to_string());
-
-    let text = graph_lines(
-        &state,
-        state.current_node_id.as_deref(),
-        true,
-        80,
-        &Theme::classic(),
-    )
-    .lines
-    .into_iter()
-    .map(|l| l.to_string())
-    .collect::<Vec<_>>()
-    .join("\n");
-
-    // Collapsed to one summary box, not three separate member boxes or a
-    // fourth box for the join.
-    assert!(text.contains("Proposers"), "{text}");
-    assert!(text.contains("[ensemble]"), "{text}");
-    assert!(text.contains("parallel · 3"), "{text}");
-    assert!(!text.contains("Proposers [1]"), "{text}");
-    assert!(!text.contains("Proposers [2]"), "{text}");
-    assert!(!text.contains("Proposers (quorum)"), "{text}");
-    // Only the active member earns a row: running shows, pass/pending stay
-    // hidden.
-    assert!(!text.contains("[pass]"), "{text}");
-    assert!(text.contains("[running]"), "{text}");
-    assert!(!text.contains("[pending]"), "{text}");
-    // The fan-out from kickoff collapses to one edge, and the join's own
-    // routing to the arbiter still renders.
-    assert!(text.contains("Kickoff"), "{text}");
-    assert!(text.contains("Arbiter"), "{text}");
-}
-
-#[test]
-fn ensemble_box_rows_share_one_width_with_a_trailing_blank_column() {
-    let long = "openrouter/very-long-model-name-that-will-not-fit-in-the-box";
-    let ensemble = ensemble_fixture_with_labels(&[long, long, long, long]);
-    let inner = 20;
-    let lines = ensemble_box_lines(&ensemble, false, false, inner, &Theme::classic(), 0, false);
-
-    // top border, header, summary, bottom border — idle members earn no rows
-    assert_eq!(lines.len(), 4);
-    let expected_width = lines[0].width();
-    for (i, line) in lines.iter().enumerate() {
-        assert_eq!(
-            line.width(),
-            expected_width,
-            "line {i} width mismatch: {line}"
-        );
-    }
-    // Every content row (not the pure border rows) has a space just before
-    // the closing │.
-    for (i, line) in lines.iter().enumerate().skip(1).take(2) {
-        let text = line.to_string();
-        let before_border = text.chars().rev().nth(1);
-        assert_eq!(
-            before_border,
-            Some(' '),
-            "line {i} touches border: {text:?}"
-        );
-    }
-}
-
-#[test]
-fn ensemble_box_rows_equal_width_with_wide_characters() {
-    let wide = "漢字漢字漢字漢字漢字漢字漢字漢字漢字漢字";
-    let ensemble = ensemble_fixture_with_labels(&[wide, wide, wide, wide]);
-    let inner = 20;
-    let lines = ensemble_box_lines(&ensemble, false, false, inner, &Theme::classic(), 0, false);
-    let expected_width = lines[0].width();
-    for (i, line) in lines.iter().enumerate() {
-        assert_eq!(
-            line.width(),
-            expected_width,
-            "line {i} width mismatch: {line}"
-        );
-    }
-}
-
-#[test]
-fn pending_cascade_ensemble_with_crew_renders_four_line_summary() {
-    let ensemble = EnsembleLiveInfo {
-        ensemble_id: "ens1".to_string(),
-        name: "Everyday".to_string(),
-        join_node_id: "join1".to_string(),
-        kind: crate::domain::graphs::EnsembleKind::Cascade,
-        crew_name: Some("social-everyday".to_string()),
-        straggler_timeout_minutes: None,
-        quorum_grace_minutes: None,
-        members: (0..11)
-            .map(
-                |i| crate::tui::app::graph_live_state::EnsembleMemberLiveInfo {
-                    node_id: format!("m{i}"),
-                    label: format!("model-{i}"),
-                    status: None,
-                },
-            )
-            .collect(),
-    };
-    let inner = 46;
-    let lines = ensemble_box_lines(&ensemble, false, false, inner, &Theme::classic(), 0, false);
-
-    // top border, header, summary, bottom border — no rows for pending members
-    assert_eq!(lines.len(), 4);
-    let text: Vec<String> = lines.iter().map(|l| l.to_string()).collect();
-    assert!(text[1].contains("Everyday"), "{}", text[1]);
-    assert!(text[1].contains("[ensemble]"), "{}", text[1]);
-    assert!(
-        text[2].contains("cascade · 11 · crew social-everyday"),
-        "{}",
-        text[2]
-    );
-    for (i, line) in text.iter().enumerate() {
-        assert!(
-            !line.contains("model-"),
-            "line {i} lists a pending member: {line:?}"
-        );
-    }
-}
-
-#[test]
-fn ensemble_with_one_running_member_shows_only_that_member() {
-    let mut ensemble = ensemble_fixture_with_labels(&["idle-a", "idle-b", "busy", "idle-c"]);
-    for member in &mut ensemble.members {
-        member.status = None;
-    }
-    ensemble.members[2].status = Some(GraphRunStatus::Running);
-    let inner = 30;
-    let lines = ensemble_box_lines(&ensemble, false, false, inner, &Theme::classic(), 0, false);
-
-    // top border, header, summary, the running member, bottom border
-    assert_eq!(lines.len(), 5);
-    let text: Vec<String> = lines.iter().map(|l| l.to_string()).collect();
-    assert!(text[3].contains("busy"), "{}", text[3]);
-    assert!(text[3].contains("[running]"), "{}", text[3]);
-    for idle in ["idle-a", "idle-b", "idle-c"] {
-        assert!(
-            !text.join("\n").contains(idle),
-            "idle member {idle} must stay hidden"
-        );
-    }
-}
-
-#[test]
-fn node_box_rows_share_one_width_with_a_trailing_blank_column() {
-    let node = node_fixture(
-        "A very long node name that will not fit in the box at all",
-        GraphNodeKind::Router,
-    );
-    let inner = 20;
-    let lines = node_box_lines(&node, false, false, inner, &Theme::classic(), 0, false);
-    assert_eq!(lines.len(), 3);
-    let expected_width = lines[0].width();
-    for (i, line) in lines.iter().enumerate() {
-        assert_eq!(
-            line.width(),
-            expected_width,
-            "line {i} width mismatch: {line}"
-        );
-    }
-    let text = lines[1].to_string();
-    let before_border = text.chars().rev().nth(1);
-    assert_eq!(
-        before_border,
-        Some(' '),
-        "name row touches border: {text:?}"
-    );
-}
-
-#[test]
-fn node_box_rows_equal_width_with_wide_characters() {
-    let node = node_fixture("漢字漢字漢字漢字漢字漢字漢字漢字", GraphNodeKind::Agent);
-    let inner = 20;
-    let lines = node_box_lines(&node, false, false, inner, &Theme::classic(), 0, false);
-    let expected_width = lines[0].width();
-    for (i, line) in lines.iter().enumerate() {
-        assert_eq!(
-            line.width(),
-            expected_width,
-            "line {i} width mismatch: {line}"
-        );
-    }
+    assert!(text.contains("3/3 done"), "{text}");
 }
 
 #[test]
@@ -980,7 +701,6 @@ fn router_diagram_renders_all_targets_and_shows_the_chosen_route() {
                 selected_spec_id: None,
                 spec_scroll: 0,
                 scroll: 0,
-                scroll_x: 0,
                 narrow: false,
 
                 running_node_id: None,
@@ -989,13 +709,10 @@ fn router_diagram_renders_all_targets_and_shows_the_chosen_route() {
         );
     });
 
-    // Router carries its own kind tag alongside the agent boxes it
-    // routes to.
-    assert!(text.contains("[router]"), "{text}");
-    assert!(text.contains("[agent]"), "{text}");
-    // All four cards are present on the same rendered row, with titles
-    // shortened to fit their adaptive card widths.
-    for target in ["Billing sp…", "Technical …", "Sales spec…", "Human esca…"] {
+    assert!(text.contains("Classify request"), "{text}");
+    assert!(text.contains("Technical specialist"), "{text}");
+    assert!(text.contains("Not taken"), "{text}");
+    for target in ["Billing specialist", "Sales specialist", "Human escalation"] {
         assert!(text.contains(target), "missing {target:?} in:\n{text}");
     }
     // The route the run took remains visible in the detail footer.
@@ -1030,7 +747,6 @@ fn graph_taller_than_panel_is_clipped_with_indicators() {
                 selected_spec_id: None,
                 spec_scroll: 0,
                 scroll: 0,
-                scroll_x: 0,
                 narrow: false,
 
                 running_node_id: None,
@@ -1066,7 +782,6 @@ fn graph_taller_than_panel_is_clipped_with_indicators() {
                 selected_spec_id: None,
                 spec_scroll: 0,
                 scroll: 10,
-                scroll_x: 0,
                 narrow: false,
 
                 running_node_id: None,
@@ -1106,7 +821,6 @@ fn graph_that_fits_has_no_indicators() {
                 selected_spec_id: None,
                 spec_scroll: 0,
                 scroll: 0,
-                scroll_x: 0,
                 narrow: false,
 
                 running_node_id: None,
@@ -1153,7 +867,6 @@ fn scroll_clamped_to_valid_range() {
                     selected_spec_id: None,
                     spec_scroll: 0,
                     scroll: 1000,
-                    scroll_x: 0,
                     narrow: false,
 
                     running_node_id: None,
@@ -1202,7 +915,6 @@ fn auto_follow_keeps_highlighted_node_visible() {
                 selected_spec_id: None,
                 spec_scroll: 0,
                 scroll: 0,
-                scroll_x: 0,
                 narrow: false,
 
                 running_node_id: None,
@@ -1215,236 +927,6 @@ fn auto_follow_keeps_highlighted_node_visible() {
         "auto-follow must keep highlighted node visible, missing Node 14 in:\n{text}"
     );
 }
-#[test]
-fn dfs_layout_renders_children_immediately_after_edges() {
-    // A pass-> B pass-> C : DFS order should be A,B,C with B box immediately after A's edges
-    let mut state = running_state();
-    state.effective_nodes = vec![
-        GraphNode {
-            id: "a".to_string(),
-            spec_id: Some("spec-1".to_string()),
-            graph_id: None,
-            name: "A".to_string(),
-            kind: GraphNodeKind::Agent,
-            config: json!({}),
-            position: 0,
-            created_at: Utc::now(),
-        },
-        GraphNode {
-            id: "b".to_string(),
-            spec_id: Some("spec-1".to_string()),
-            graph_id: None,
-            name: "B".to_string(),
-            kind: GraphNodeKind::Agent,
-            config: json!({}),
-            position: 1,
-            created_at: Utc::now(),
-        },
-        GraphNode {
-            id: "c".to_string(),
-            spec_id: Some("spec-1".to_string()),
-            graph_id: None,
-            name: "C".to_string(),
-            kind: GraphNodeKind::Agent,
-            config: json!({}),
-            position: 2,
-            created_at: Utc::now(),
-        },
-    ];
-    state.effective_edges = vec![
-        GraphEdge {
-            id: "e0".to_string(),
-            spec_id: Some("spec-1".to_string()),
-            graph_id: None,
-            from_node: "a".to_string(),
-            to_node: "b".to_string(),
-            condition: GraphEdgeCondition::Pass,
-        },
-        GraphEdge {
-            id: "e1".to_string(),
-            spec_id: Some("spec-1".to_string()),
-            graph_id: None,
-            from_node: "b".to_string(),
-            to_node: "c".to_string(),
-            condition: GraphEdgeCondition::Pass,
-        },
-    ];
-    state.ensembles = Vec::new();
-    state.current_node_id = Some("a".to_string());
-    let text = graph_lines(
-        &state,
-        state.current_node_id.as_deref(),
-        true,
-        80,
-        &Theme::classic(),
-    )
-    .lines
-    .into_iter()
-    .map(|l| l.to_string())
-    .collect::<Vec<_>>()
-    .join("\n");
-    // Ensure B appears after A and C after B
-    // For robustness, just check order of node names in rendered text
-    let ai = text.find("A").unwrap();
-    let bi = text.find("B").unwrap();
-    let ci = text.find("C").unwrap();
-    assert!(
-        ai < bi,
-        "A should appear before B in DFS layout, got ai={ai} bi={bi} text:\n{text}"
-    );
-    assert!(
-        bi < ci,
-        "B should appear before C in DFS layout, got bi={bi} ci={ci} text:\n{text}"
-    );
-    // Also ensure B's box appears directly after A's edge lines (no other box between)
-    let pass_a = text.find("pass → B").unwrap();
-    assert!(
-        pass_a < bi,
-        "B box should appear after its incoming edge, pass_a={pass_a} bi={bi}"
-    );
-}
-
-#[test]
-fn dfs_layout_shows_back_reference_for_cycles() {
-    let mut state = running_state();
-    state.effective_nodes = vec![
-        GraphNode {
-            id: "a".to_string(),
-            spec_id: Some("spec-1".to_string()),
-            graph_id: None,
-            name: "A".to_string(),
-            kind: GraphNodeKind::Agent,
-            config: json!({}),
-            position: 0,
-            created_at: Utc::now(),
-        },
-        GraphNode {
-            id: "b".to_string(),
-            spec_id: Some("spec-1".to_string()),
-            graph_id: None,
-            name: "B".to_string(),
-            kind: GraphNodeKind::Agent,
-            config: json!({}),
-            position: 1,
-            created_at: Utc::now(),
-        },
-    ];
-    state.effective_edges = vec![
-        GraphEdge {
-            id: "e0".to_string(),
-            spec_id: Some("spec-1".to_string()),
-            graph_id: None,
-            from_node: "a".to_string(),
-            to_node: "b".to_string(),
-            condition: GraphEdgeCondition::Pass,
-        },
-        GraphEdge {
-            id: "e1".to_string(),
-            spec_id: Some("spec-1".to_string()),
-            graph_id: None,
-            from_node: "b".to_string(),
-            to_node: "a".to_string(),
-            condition: GraphEdgeCondition::Pass,
-        },
-    ];
-    state.ensembles = Vec::new();
-    state.current_node_id = Some("a".to_string());
-    let text = graph_lines(
-        &state,
-        state.current_node_id.as_deref(),
-        true,
-        80,
-        &Theme::classic(),
-    )
-    .lines
-    .into_iter()
-    .map(|l| l.to_string())
-    .collect::<Vec<_>>()
-    .join("\n");
-    assert!(
-        text.contains("↩"),
-        "cycle back-edge should render with ↩ marker, got:\n{text}"
-    );
-    // A's box should appear only once (the back-reference is a line, not a box)
-    let box_count = text.matches("┌").count();
-    assert_eq!(box_count, 2, "expected 2 boxes (A and B), back-reference should not add a third, got {box_count} in:\n{text}");
-}
-
-#[test]
-fn dfs_layout_pass_before_fail() {
-    let mut state = running_state();
-    state.effective_nodes = vec![
-        GraphNode {
-            id: "a".to_string(),
-            spec_id: Some("spec-1".to_string()),
-            graph_id: None,
-            name: "A".to_string(),
-            kind: GraphNodeKind::Agent,
-            config: json!({}),
-            position: 0,
-            created_at: Utc::now(),
-        },
-        GraphNode {
-            id: "b".to_string(),
-            spec_id: Some("spec-1".to_string()),
-            graph_id: None,
-            name: "B".to_string(),
-            kind: GraphNodeKind::Agent,
-            config: json!({}),
-            position: 1,
-            created_at: Utc::now(),
-        },
-        GraphNode {
-            id: "c".to_string(),
-            spec_id: Some("spec-1".to_string()),
-            graph_id: None,
-            name: "C".to_string(),
-            kind: GraphNodeKind::Agent,
-            config: json!({}),
-            position: 2,
-            created_at: Utc::now(),
-        },
-    ];
-    state.effective_edges = vec![
-        GraphEdge {
-            id: "e0".to_string(),
-            spec_id: Some("spec-1".to_string()),
-            graph_id: None,
-            from_node: "a".to_string(),
-            to_node: "c".to_string(),
-            condition: GraphEdgeCondition::Fail,
-        },
-        GraphEdge {
-            id: "e1".to_string(),
-            spec_id: Some("spec-1".to_string()),
-            graph_id: None,
-            from_node: "a".to_string(),
-            to_node: "b".to_string(),
-            condition: GraphEdgeCondition::Pass,
-        },
-    ];
-    state.ensembles = Vec::new();
-    state.current_node_id = Some("a".to_string());
-    let text = graph_lines(
-        &state,
-        state.current_node_id.as_deref(),
-        true,
-        80,
-        &Theme::classic(),
-    )
-    .lines
-    .into_iter()
-    .map(|l| l.to_string())
-    .collect::<Vec<_>>()
-    .join("\n");
-    let pass_idx = text.find("pass → B").expect("pass edge missing");
-    let fail_idx = text.find("fail → C").expect("fail edge missing");
-    assert!(
-        pass_idx < fail_idx,
-        "pass should appear before fail, pass={pass_idx} fail={fail_idx} text:\n{text}"
-    );
-}
-
 #[test]
 fn graph_canvas_sits_on_info_bg() {
     let state = running_state();
@@ -1478,7 +960,6 @@ fn graph_canvas_sits_on_info_bg() {
                     selected_spec_id: None,
                     spec_scroll: 0,
                     scroll: 0,
-                    scroll_x: 0,
                     narrow: false,
 
                     running_node_id: None,
