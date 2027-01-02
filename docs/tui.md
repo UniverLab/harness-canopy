@@ -156,9 +156,10 @@ in this dialog.
   While a paired device sizes the session narrower, the panel fills the freed
   strip on its own and cannot be dragged; when the device lets go
   (`resize_release`), the panel returns to the width you chose and the session
-  follows the pane again at once; when it disconnects, both wait out the
-  5-second grace described below and then follow the pane again unless the
-  device reconnects. A chosen width holds while graphs, sessions, and
+  follows the pane again at once; on a session-hub disconnect, both wait out
+  the 5-second grace described below and then follow the pane again unless the
+  device returns (a dropped WebRTC browser peer currently still releases at
+  once). A chosen width holds while graphs, sessions, and
   panel faces change, and comes back once a too-narrow terminal grows again.
   A session shared
   by several TUIs at once takes the smallest attached terminal: attaching,
@@ -166,10 +167,13 @@ in this dialog.
   at that smallest size, while a resize from the owner's paired device hands
   it to the device; when the device lets go (`resize_release`), another
   paired device still holding the session takes it, or else the session
-  goes back to the smallest attached PC terminal at once. When the device
-  disconnects and no other paired device holds the session, the session
-  keeps its remote size for 5 seconds before going back to the smallest
-  attached PC terminal, so a brief reconnect does not jump the size. With
+  goes back to the smallest attached PC terminal at once. When a remote
+  device disconnects on the session hub and no other paired device holds the
+  session, the session keeps its remote size for 5 seconds before going back
+  to the smallest attached PC terminal (any local resize during that window
+  is recorded and applied once the grace ends), so a brief reconnect at the
+  same size does not jump the size. A dropped WebRTC browser peer currently
+  still releases immediately instead of waiting out the grace. With
   no PC terminal attached, the session keeps that size until you attach or
   type on the PC.
   A panel larger than the

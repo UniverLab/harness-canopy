@@ -1012,10 +1012,13 @@ resize per session every 100 ms, the latest winning; a resize from the
 owner's device hands the session to that device until `resize_release`
 or disconnect. On `resize_release`, another owner device still holding the
 session takes it, or else the session goes back to the smallest attached
-TUI at once. On disconnect, if another owner device still holds the
-session it takes over at once; otherwise the session keeps its remote size
-for 5 seconds before returning to the smallest attached TUI, so a brief
-reconnect keeps the size without resizing. With no local TUI attached, the
+TUI at once. On session-hub disconnect, if another owner device still
+holds the session it takes over at once; otherwise the session keeps its
+remote size for 5 seconds before returning to the smallest attached TUI
+(a local resize during that window is recorded without taking over until
+the grace elapses), so a brief reconnect at the same size emits no resize.
+A dropped WebRTC peer currently still releases its sessions immediately
+instead of waiting out the grace. With no local TUI attached, the
 session keeps that size until a local TUI attaches or types. The browser otherwise
 renders the host's size scaled, following `resized`. Terminal sessions
 are first-class for the owner, as on the local socket: they list, attach,
