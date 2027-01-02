@@ -188,18 +188,43 @@ fn lone_send_waits_for_its_window_close() {
         .expect("whole-second timestamp");
     due_send(&db, "ss-lone", "lone-prompt", &session.id, fire_at, None);
 
-    deliver_due_scheduled_prompts_with_window(&db, &hub, &mut HeldTracker::new(), 4, 600);
-    std::thread::sleep(Duration::from_millis(2500));
-    deliver_due_scheduled_prompts_with_window(&db, &hub, &mut HeldTracker::new(), 4, 600);
+    // Each pass is judged at an explicit instant — before the send is due,
+    // inside its window, and after the window closes — so no wall-clock
+    // sleep has to land on either side of the 4-second window edge.
+    let due_at = |at: chrono::DateTime<chrono::Utc>| {
+        db.list_due_scheduled_prompts(at)
+            .expect("list due")
+            .iter()
+            .map(|send| send.id.clone())
+            .collect::<Vec<_>>()
+    };
+    let opts = DeliveryOptions {
+        window_s: 4,
+        max_hold_s: 600,
+        pre_escape_quiet_s: crate::domain::settings::default_int("scheduler.pre_escape_quiet_s")
+            as u64,
+    };
+    let before_due = fire_at - chrono::Duration::seconds(1);
+    deliver_due_at(&db, &hub, &mut HeldTracker::new(), opts, before_due);
+    assert!(
+        due_at(before_due).is_empty(),
+        "nothing is due before fire_at"
+    );
+
+    let window_open = fire_at + chrono::Duration::seconds(1);
+    deliver_due_at(&db, &hub, &mut HeldTracker::new(), opts, window_open);
     assert_eq!(
-        due_ids(&db),
+        due_at(window_open),
         vec!["ss-lone".to_string()],
         "the window is still open: nothing delivered yet"
     );
 
-    std::thread::sleep(Duration::from_millis(4500));
-    deliver_due_scheduled_prompts_with_window(&db, &hub, &mut HeldTracker::new(), 4, 600);
-    assert!(due_ids(&db).is_empty(), "the closed window delivers");
+    let window_closed = fire_at + chrono::Duration::seconds(5);
+    deliver_due_at(&db, &hub, &mut HeldTracker::new(), opts, window_closed);
+    assert!(
+        due_at(window_closed).is_empty(),
+        "the closed window delivers"
+    );
     wait_for_output(&session, "lone-prompt");
     let _ = hub.kill(&session.id);
 }
@@ -299,6 +324,9 @@ fn held_group_collects_and_delivers_unsplit() {
 
     session.write_to_pty(b"\x15").expect("ctrl-u clears");
     std::thread::sleep(Duration::from_millis(2200));
+    // The child's echoes re-stamp the PTY clock; pin it back so the release
+    // comes from the cleared line, not from outracing them.
+    session.set_last_output_at_for_test(chrono::Utc::now() - chrono::Duration::seconds(60));
     deliver_due_scheduled_prompts_with_window(&db, &hub, &mut held, 60, 600);
 
     assert!(due_ids(&db).is_empty(), "the released group is consumed");

@@ -130,6 +130,7 @@ fn shelf_tab_moves_and_deletes_behind_a_confirmation() {
         seen_at: None,
         comment_count: 0,
         decision: None,
+        damaged: None,
     };
     app.open_hub();
     app.set_hub_tab(HubTab::Shelf);
@@ -195,6 +196,7 @@ fn shelf_tab_marks_and_deletes_multiple_items_with_m_a_d_y() {
         seen_at: None,
         comment_count: 0,
         decision: None,
+        damaged: None,
     };
     app.open_hub();
     app.set_hub_tab(HubTab::Shelf);
@@ -252,6 +254,7 @@ fn shelf_test_item(
         seen_at: None,
         comment_count: 0,
         decision: None,
+        damaged: None,
     }
 }
 

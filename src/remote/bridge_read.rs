@@ -7,9 +7,10 @@ use crate::sessions::catalog::handle_schedule_frame;
 use crate::sessions::outbound::{BACKLOG_HOLD, SHELF_BUDGET};
 use crate::sessions::protocol::{
     error_frame, file_frame, shelf_added_frame, shelf_added_value_frame, shelf_frame,
-    shelf_frame_values, shelf_missing_frame, ClientFrame, ShelfItem, ERR_BUSY, ERR_FORBIDDEN,
-    ERR_INTERNAL, ERR_NOT_FOUND,
+    shelf_frame_values, shelf_missing_frame, ClientFrame, ShelfItem, ERR_BUSY, ERR_DAMAGED,
+    ERR_FORBIDDEN, ERR_INTERNAL, ERR_NOT_FOUND,
 };
+use crate::sessions::shelf::review::ShelfReadError;
 use crate::sessions::shelf_path::{list_values, with_path};
 use crate::sessions::ws::OutTx;
 
@@ -117,20 +118,13 @@ impl RemoteBridge {
             let _permit = permit;
             let read = tokio::task::spawn_blocking({
                 let file_id = file_id.clone();
-                move || shelf.read_file(&file_id)
+                move || shelf.read_file_checked(&file_id)
             })
             .await;
             let bytes = match read {
-                Ok(Some(bytes)) => bytes,
-                Ok(None) => {
-                    send(
-                        &out,
-                        error_frame(
-                            Some(&req),
-                            ERR_NOT_FOUND,
-                            &format!("no shelf file '{file_id}'"),
-                        ),
-                    );
+                Ok(Ok(bytes)) => bytes,
+                Ok(Err(error)) => {
+                    send_shelf_read_error(&out, &req, &file_id, error);
                     return;
                 }
                 Err(_) => {
@@ -170,6 +164,39 @@ impl RemoteBridge {
         });
         self.shelf_tasks.retain(|task| !task.is_finished());
         self.shelf_tasks.push(task);
+    }
+}
+
+/// Send the error frame one checked shelf read failed with: a missing file
+/// reads `not_found`, a size gap reads `damaged`, a failed read is internal.
+fn send_shelf_read_error(out: &OutTx, req: &str, file_id: &str, error: ShelfReadError) {
+    match error {
+        ShelfReadError::Missing => send(
+            out,
+            error_frame(
+                Some(req),
+                ERR_NOT_FOUND,
+                &format!("no shelf file '{file_id}'"),
+            ),
+        ),
+        ShelfReadError::Damaged { expected, actual } => send(
+            out,
+            error_frame(
+                Some(req),
+                ERR_DAMAGED,
+                &format!(
+                    "shelf file '{file_id}' is damaged: expected {expected} bytes, found {actual}"
+                ),
+            ),
+        ),
+        ShelfReadError::Io(message) => send(
+            out,
+            error_frame(
+                Some(req),
+                ERR_INTERNAL,
+                &format!("shelf read failed: {message}"),
+            ),
+        ),
     }
 }
 

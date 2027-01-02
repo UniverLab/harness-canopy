@@ -967,3 +967,52 @@ async fn session_send_file_caller_and_target_workdirs_both_allowed() {
     }
     assert!(db.list_shelf_files(Some("caller")).unwrap().is_empty());
 }
+
+/// A file whose bytes no longer match the recorded size lists as damaged,
+/// reads back a damaged error, and still deletes.
+#[tokio::test]
+async fn size_mismatch_lists_damaged_and_still_deletes() {
+    let (dir, db, handler) = endpoint_test_handler();
+    let (_home, shelf_dir) = home_shelf_dir(&dir);
+    let _guard = AgentIdVar::clear();
+    let png = write_png_at(&shelf_dir.join("shot.png"));
+
+    let result = send_files(
+        &handler,
+        vec![png.to_string_lossy().into_owned()],
+        None,
+        None,
+        None,
+    )
+    .await;
+    assert!(!is_err(&result), "{}", text(&result));
+
+    let rows = db.list_shelf_files(None).unwrap();
+    assert_eq!(rows.len(), 1);
+    let file_id = rows[0].file_id.clone();
+
+    let stored = handler.shelf.dir().join(&file_id);
+    let mut bytes = std::fs::read(&stored).expect("read stored");
+    bytes.extend_from_slice(b"extra");
+    std::fs::write(&stored, &bytes).expect("damage the stored file");
+
+    let listed = list_shelf(&handler, None).await;
+    assert!(!is_err(&listed), "{}", text(&listed));
+    let body = json_body(&listed);
+    assert_eq!(body["items"].as_array().unwrap().len(), 1);
+    assert_eq!(body["items"][0]["damaged"], serde_json::Value::Bool(true));
+
+    let read = read_shelf(&handler, file_id.clone()).await;
+    assert!(is_err(&read), "a damaged read is an error: {}", text(&read));
+    assert!(
+        text(&read).contains("damaged"),
+        "the read error names the damage: {}",
+        text(&read)
+    );
+
+    assert!(
+        handler.shelf.delete(&file_id),
+        "a damaged file still deletes"
+    );
+    assert!(db.list_shelf_files(None).unwrap().is_empty());
+}

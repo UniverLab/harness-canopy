@@ -17,9 +17,65 @@ use crate::sessions::protocol::ShelfItem;
 /// enforces the same cap with a CHECK).
 pub const MAX_COMMENT_CHARS: usize = 2000;
 
+/// Whether an on-disk length equals the shelf record's size.
+fn size_len_matches(actual: u64, expected: i64) -> bool {
+    u64::try_from(expected).ok() == Some(actual)
+}
+
+/// Why a shelf read failed: the row or its bytes are gone, the bytes no
+/// longer match the recorded size, or the read itself failed.
+pub enum ShelfReadError {
+    Missing,
+    Damaged { expected: i64, actual: u64 },
+    Io(String),
+}
+
 impl ShelfStore {
+    /// Whether the file on disk disagrees with the row's recorded size.
+    /// A missing file is not damage: it lists without a `path` as before.
+    pub fn size_damaged(&self, file_id: &str, expected: i64) -> bool {
+        let Some(path) = self.path_for(file_id) else {
+            return false;
+        };
+        match std::fs::symlink_metadata(&path) {
+            Ok(meta) => meta.is_file() && !size_len_matches(meta.len(), expected),
+            Err(_) => false,
+        }
+    }
+
+    /// A file's bytes, only ever from inside the shelf dir. `Err` when the
+    /// row is unknown, its bytes are gone, its size disagrees with the
+    /// record, or the read fails.
+    pub fn read_file_checked(&self, file_id: &str) -> Result<Vec<u8>, ShelfReadError> {
+        let Some(row) = self.get(file_id) else {
+            return Err(ShelfReadError::Missing);
+        };
+        let Some(path) = self.path_for(file_id) else {
+            return Err(ShelfReadError::Missing);
+        };
+        let meta = std::fs::symlink_metadata(&path).map_err(|_| ShelfReadError::Missing)?;
+        if !meta.is_file() {
+            return Err(ShelfReadError::Missing);
+        }
+        if !size_len_matches(meta.len(), row.size) {
+            return Err(ShelfReadError::Damaged {
+                expected: row.size,
+                actual: meta.len(),
+            });
+        }
+        let bytes = std::fs::read(&path).map_err(|e| ShelfReadError::Io(e.to_string()))?;
+        if !size_len_matches(bytes.len() as u64, row.size) {
+            return Err(ShelfReadError::Damaged {
+                expected: row.size,
+                actual: bytes.len() as u64,
+            });
+        }
+        Ok(bytes)
+    }
+
     /// One shelf's items, newest first (`None` = host shelf), enriched with
-    /// review state (`seen`/`seen_at`, `comment_count`, `decision`).
+    /// review state (`seen`/`seen_at`, `comment_count`, `decision`). An item
+    /// whose bytes disagree with the recorded size carries `damaged: true`.
     pub fn list(&self, session_id: Option<&str>) -> Vec<ShelfItem> {
         self.db
             .list_shelf_files(session_id)
@@ -34,6 +90,9 @@ impl ShelfStore {
                     item.seen_at = seen_at;
                     item.comment_count = comment_count;
                     item.decision = decision;
+                }
+                if self.size_damaged(&row.file_id, row.size) {
+                    item.damaged = Some(true);
                 }
                 item
             })
@@ -115,6 +174,9 @@ impl ShelfStore {
             item.comment_count = comment_count;
             item.decision = decision;
         }
+        if self.size_damaged(&row.file_id, row.size) {
+            item.damaged = Some(true);
+        }
         self.emit(HubEvent::ShelfReview {
             item: Box::new(item),
         });
@@ -170,6 +232,7 @@ impl From<&ShelfRow> for ShelfItem {
             seen_at: None,
             comment_count: 0,
             decision: None,
+            damaged: None,
         }
     }
 }

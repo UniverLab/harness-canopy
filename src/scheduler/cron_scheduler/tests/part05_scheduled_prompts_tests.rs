@@ -628,6 +628,9 @@ fn submitted_line_releases_the_held_send() {
 
     session.write_to_pty(b"\r").expect("submit the line");
     std::thread::sleep(Duration::from_millis(2200));
+    // The child's echoes re-stamp the PTY clock; pin it back so the release
+    // comes from the submitted line, not from outracing them.
+    session.set_last_output_at_for_test(chrono::Utc::now() - chrono::Duration::seconds(60));
     deliver_due_scheduled_prompts(&db, &hub, &mut HeldTracker::new());
 
     assert!(due_ids(&db).is_empty(), "the released send is consumed");
@@ -691,6 +694,9 @@ fn ctrl_u_clears_the_line_and_releases_the_send() {
     deliver_due_scheduled_prompts(&db, &hub, &mut held);
     assert_eq!(due_ids(&db), vec!["ss-held".to_string()]);
     std::thread::sleep(Duration::from_millis(2200));
+    // The child's echoes re-stamp the PTY clock; pin it back so the release
+    // comes from the cleared line, not from outracing them.
+    session.set_last_output_at_for_test(chrono::Utc::now() - chrono::Duration::seconds(60));
     deliver_due_scheduled_prompts(&db, &hub, &mut held);
 
     assert!(due_ids(&db).is_empty(), "the cleared send is consumed");
@@ -726,6 +732,9 @@ fn two_held_sends_deliver_in_fire_at_order() {
 
     session.write_to_pty(b"\x15").expect("ctrl-u clears");
     std::thread::sleep(Duration::from_millis(2200));
+    // The child's echoes re-stamp the PTY clock; pin it back so the release
+    // comes from the cleared line, not from outracing them.
+    session.set_last_output_at_for_test(chrono::Utc::now() - chrono::Duration::seconds(60));
     deliver_due_scheduled_prompts(&db, &hub, &mut held);
 
     assert!(due_ids(&db).is_empty(), "both sends are consumed");
@@ -774,6 +783,9 @@ fn backspace_to_empty_then_idle_delivers() {
     );
 
     std::thread::sleep(Duration::from_millis(2200));
+    // The child's echoes re-stamp the PTY clock; pin it back so the release
+    // comes from the emptied line, not from outracing them.
+    session.set_last_output_at_for_test(chrono::Utc::now() - chrono::Duration::seconds(60));
     deliver_due_scheduled_prompts(&db, &hub, &mut HeldTracker::new());
     assert!(
         due_ids(&db).is_empty(),
@@ -843,6 +855,9 @@ fn esc_esc_then_idle_delivers() {
     );
 
     std::thread::sleep(Duration::from_millis(2200));
+    // The child's echoes re-stamp the PTY clock; pin it back so the release
+    // comes from the cleared line, not from outracing them.
+    session.set_last_output_at_for_test(chrono::Utc::now() - chrono::Duration::seconds(60));
     deliver_due_scheduled_prompts(&db, &hub, &mut HeldTracker::new());
     assert!(due_ids(&db).is_empty(), "a cleared line delivers once idle");
     wait_for_output(&session, "esc-esc-prompt");
@@ -885,6 +900,9 @@ fn max_hold_s_bypasses_dirty_line() {
 
     // Past the cap with no keystroke, the dirty line is delivered anyway.
     std::thread::sleep(Duration::from_millis(2200));
+    // The child's echoes re-stamp the PTY clock; pin it back so the forced
+    // delivery is judged ready, not held on a fresh echo stamp.
+    session.set_last_output_at_for_test(chrono::Utc::now() - chrono::Duration::seconds(60));
     deliver_due_scheduled_prompts_with_window(&db, &hub, &mut held, 60, 2);
     assert!(due_ids(&db).is_empty(), "max_hold_s delivers a dirty line");
     wait_for_output(&session, "max-hold-prompt");

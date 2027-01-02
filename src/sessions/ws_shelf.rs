@@ -6,8 +6,9 @@ use std::sync::Arc;
 use super::{OutTx, SessionsState};
 use crate::sessions::protocol::{
     error_frame, file_frame, ok_frame, shelf_comments_answer_frame, shelf_frame, ERR_BAD_REQUEST,
-    ERR_INTERNAL, ERR_NOT_FOUND,
+    ERR_DAMAGED, ERR_INTERNAL, ERR_NOT_FOUND,
 };
+use crate::sessions::shelf::review::ShelfReadError;
 use crate::sessions::shelf::READ_CHUNK_BYTES;
 use crate::sessions::shelf_feedback::{self, ReviewEvent};
 
@@ -51,11 +52,11 @@ pub(crate) fn handle_shelf_get(
     tokio::spawn(async move {
         let read = tokio::task::spawn_blocking({
             let file_id = file_id.clone();
-            move || shelf.read_file(&file_id)
+            move || shelf.read_file_checked(&file_id)
         })
         .await;
         match read {
-            Ok(Some(bytes)) => {
+            Ok(Ok(bytes)) => {
                 if bytes.is_empty() {
                     let _ = out_tx.send(file_frame(&req, &file_id, 0, &[], true));
                     return;
@@ -68,11 +69,27 @@ pub(crate) fn handle_shelf_get(
                     let _ = out_tx.send(file_frame(&req, &file_id, part as u32, chunk, last));
                 }
             }
-            Ok(None) => {
+            Ok(Err(ShelfReadError::Missing)) => {
                 let _ = out_tx.send(error_frame(
                     Some(&req),
                     ERR_NOT_FOUND,
                     &format!("no shelf file '{file_id}'"),
+                ));
+            }
+            Ok(Err(ShelfReadError::Damaged { expected, actual })) => {
+                let _ = out_tx.send(error_frame(
+                    Some(&req),
+                    ERR_DAMAGED,
+                    &format!(
+                        "shelf file '{file_id}' is damaged: expected {expected} bytes, found {actual}"
+                    ),
+                ));
+            }
+            Ok(Err(ShelfReadError::Io(message))) => {
+                let _ = out_tx.send(error_frame(
+                    Some(&req),
+                    ERR_INTERNAL,
+                    &format!("shelf read failed: {message}"),
                 ));
             }
             Err(_) => {

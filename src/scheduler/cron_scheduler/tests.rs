@@ -148,9 +148,17 @@ fn ready_fixture(session: &crate::sessions::HubSession) {
     session.set_last_output_at_for_test(Utc::now() - chrono::Duration::seconds(60));
 }
 
-/// A terminal session is never quiet by the readiness rule, so it is ready
-/// only once the bound since its start has passed: wait it out.
+/// A terminal session is never quiet by the readiness rule, so its delivery
+/// passes judge readiness at a fixed future instant (past the bound since
+/// the session's start) instead of sleeping out the 15-second bound on the
+/// wall clock, which flakes under load and clock adjustments.
 fn terminal_ready_fixture(session: &crate::sessions::HubSession) {
     ready_fixture(session);
-    std::thread::sleep(std::time::Duration::from_secs(16));
+}
+
+/// The fixed instant terminal-send passes are judged at: past the
+/// first-prompt bound counted from the session's start, so a drawn,
+/// question-free terminal screen reads ready without any wall-clock wait.
+fn terminal_ready_at(session: &crate::sessions::HubSession) -> chrono::DateTime<chrono::Utc> {
+    session.started_at + chrono::Duration::seconds(60)
 }

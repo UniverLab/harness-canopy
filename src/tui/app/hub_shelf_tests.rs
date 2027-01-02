@@ -29,6 +29,7 @@ fn item(file_id: &str, name: &str, from: &str, created_at: &str) -> ShelfItem {
         seen_at: None,
         comment_count: 0,
         decision: None,
+        damaged: None,
     }
 }
 
@@ -183,6 +184,7 @@ fn session_item(
         seen_at: None,
         comment_count: 0,
         decision: None,
+        damaged: None,
     }
 }
 

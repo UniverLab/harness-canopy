@@ -31,6 +31,7 @@ fn item(name: &str, from: &str, created_at: &str, caption: Option<&str>) -> Shel
         seen_at: None,
         comment_count: 0,
         decision: None,
+        damaged: None,
     }
 }
 

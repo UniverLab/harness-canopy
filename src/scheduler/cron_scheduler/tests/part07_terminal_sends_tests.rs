@@ -7,7 +7,7 @@ use std::time::{Duration, Instant};
 
 use crate::db::scheduled_prompts::ScheduledPromptProvenance;
 use crate::scheduler::cron_scheduler::held_sends::HeldTracker;
-use crate::scheduler::cron_scheduler::scheduled_prompts::deliver_due_scheduled_prompts_with_window;
+use crate::scheduler::cron_scheduler::scheduled_prompts::{deliver_due_at, DeliveryOptions};
 use crate::sessions::{SessionHub, SessionKind, SpawnRequest};
 
 fn test_db() -> (Arc<Database>, tempfile::TempDir) {
@@ -111,7 +111,16 @@ fn terminal_sends_deliver_raw_and_never_merge() {
         Some(&ScheduledPromptProvenance::agent("caller-1")),
     );
 
-    deliver_due_scheduled_prompts_with_window(&db, &hub, &mut HeldTracker::new(), 60, 600);
+    // Judge the pass past the readiness bound: terminal PTYs never go
+    // quiet, so the wall clock alone cannot make them ready deterministically.
+    let at = super::terminal_ready_at(&session);
+    let opts = DeliveryOptions {
+        window_s: 60,
+        max_hold_s: 600,
+        pre_escape_quiet_s: crate::domain::settings::default_int("scheduler.pre_escape_quiet_s")
+            as u64,
+    };
+    deliver_due_at(&db, &hub, &mut HeldTracker::new(), opts, at);
 
     assert!(due_ids(&db).is_empty(), "both terminal sends are consumed");
     wait_for_output(&session, "echo second");
@@ -141,8 +150,17 @@ fn terminal_send_stays_queued_while_composing_then_delivers() {
         Some(&ScheduledPromptProvenance::agent("caller-1")),
     );
 
+    // Both passes are judged past the readiness bound (see above): the hold
+    // below must come from composing, and the release from the cleared line.
+    let at = super::terminal_ready_at(&session);
+    let opts = || DeliveryOptions {
+        window_s: 60,
+        max_hold_s: 600,
+        pre_escape_quiet_s: crate::domain::settings::default_int("scheduler.pre_escape_quiet_s")
+            as u64,
+    };
     let mut held = HeldTracker::new();
-    deliver_due_scheduled_prompts_with_window(&db, &hub, &mut held, 60, 600);
+    deliver_due_at(&db, &hub, &mut held, opts(), at);
     assert_eq!(
         due_ids(&db),
         vec!["ss-term-held".to_string()],
@@ -151,7 +169,7 @@ fn terminal_send_stays_queued_while_composing_then_delivers() {
 
     session.write_to_pty(b"\x15").expect("ctrl-u clears");
     std::thread::sleep(Duration::from_millis(2200));
-    deliver_due_scheduled_prompts_with_window(&db, &hub, &mut held, 60, 600);
+    deliver_due_at(&db, &hub, &mut held, opts(), at);
 
     assert!(
         due_ids(&db).is_empty(),

@@ -99,6 +99,7 @@ pub const ERR_BUSY: &str = "busy";
 pub const ERR_REVOKED: &str = "revoked";
 pub const ERR_TOO_LARGE: &str = "too_large";
 pub const ERR_CHECKSUM_MISMATCH: &str = "checksum_mismatch";
+pub const ERR_DAMAGED: &str = "damaged";
 
 /// Push subscriptions belong to paired remote devices: the local socket
 /// refuses them with `error{code:"forbidden"}`, echoing `req`.
@@ -144,6 +145,8 @@ pub struct ShelfItem {
     pub comment_count: u32,
     #[serde(default)]
     pub decision: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub damaged: Option<bool>,
 }
 
 /// Global calendar reminder toast pushed by the daemon scheduler.

@@ -76,3 +76,43 @@ async fn stalled_shelf_get_sends_internal_error_and_frees_permit() {
     assert_eq!(frame["req"], "req-stall");
     assert_eq!(frame["code"], ERR_INTERNAL);
 }
+
+#[tokio::test]
+async fn damaged_shelf_get_sends_damaged_error() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let db = Arc::new(crate::db::Database::new(&dir.path().join("test.db")).expect("db"));
+    let hub = SessionHub::with_broadcast_capacity(Arc::clone(&db), "test-host".to_string(), 64);
+    let state = SessionsState::for_test(hub, "token".to_string());
+    let src = dir.path().join("sample.txt");
+    std::fs::write(&src, b"hello damaged shelf").expect("write source");
+    let item = state
+        .shelf
+        .insert(&src, None, None, "host")
+        .expect("insert shelf item");
+
+    let stored = state.shelf.dir().join(&item.file_id);
+    let mut bytes = std::fs::read(&stored).expect("read stored");
+    bytes.extend_from_slice(b"extra");
+    std::fs::write(&stored, &bytes).expect("damage the stored file");
+
+    let mut bridge = RemoteBridge::new(Arc::clone(&state));
+    bridge.set_owner(true);
+    let (out, mut rx) = outbound::channel();
+
+    bridge.handle_shelf_get("req-damaged".to_string(), item.file_id.clone(), None, &out);
+    let task = bridge.shelf_tasks.pop().expect("spawned shelf task");
+    task.await.expect("task joins cleanly");
+
+    let raw = rx.try_recv().expect("error frame emitted");
+    let frame: Value = serde_json::from_str(&raw).expect("valid JSON");
+    assert_eq!(frame["t"], "error");
+    assert_eq!(frame["req"], "req-damaged");
+    assert_eq!(frame["code"], "damaged");
+    assert!(
+        frame["message"]
+            .as_str()
+            .unwrap_or_default()
+            .contains("expected"),
+        "the error names the size gap: {frame}"
+    );
+}

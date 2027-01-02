@@ -205,7 +205,7 @@ impl TaskTriggerHandler {
                 let (seen_at, comment_count, decision) = db
                     .shelf_review_meta(&row.file_id)
                     .unwrap_or((None, 0, None));
-                serde_json::json!({
+                let mut item = serde_json::json!({
                     "file_id": row.file_id,
                     "name": row.name,
                     "size": row.size,
@@ -216,7 +216,11 @@ impl TaskTriggerHandler {
                     "seen_at": seen_at,
                     "comment_count": comment_count,
                     "decision": decision,
-                })
+                });
+                if self.shelf.size_damaged(&row.file_id, row.size) {
+                    item["damaged"] = serde_json::Value::Bool(true);
+                }
+                item
             })
             .collect();
         Ok(CallToolResult::success(vec![ContentBlock::text(
@@ -360,15 +364,30 @@ impl TaskTriggerHandler {
         };
         let shelf = Arc::clone(&self.shelf);
         let file_id = row.file_id.clone();
-        let bytes = tokio::task::spawn_blocking(move || shelf.read_file(&file_id))
+        let bytes = tokio::task::spawn_blocking(move || shelf.read_file_checked(&file_id))
             .await
-            .map_err(|e| McpError::internal_error(e.to_string(), None))?
-            .ok_or_else(|| {
-                McpError::internal_error(
+            .map_err(|e| McpError::internal_error(e.to_string(), None))?;
+        let bytes = match bytes {
+            Ok(bytes) => bytes,
+            Err(crate::sessions::shelf::review::ShelfReadError::Missing) => {
+                return Err(McpError::internal_error(
                     format!("shelf file '{}' has no bytes on disk", row.file_id),
                     None,
-                )
-            })?;
+                ));
+            }
+            Err(crate::sessions::shelf::review::ShelfReadError::Damaged { expected, actual }) => {
+                return Ok(error_result(&format!(
+                    "shelf file '{}' is damaged (code: damaged): expected {expected} bytes, found {actual}",
+                    row.file_id
+                )));
+            }
+            Err(crate::sessions::shelf::review::ShelfReadError::Io(message)) => {
+                return Err(McpError::internal_error(
+                    format!("shelf file '{}' read failed: {message}", row.file_id),
+                    None,
+                ));
+            }
+        };
         const CAP: usize = 1024 * 1024;
         let truncated = bytes.len() > CAP;
         // The encoding is decided by the whole file, not the capped prefix:

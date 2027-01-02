@@ -387,6 +387,7 @@ mod tests {
             seen_at: None,
             comment_count: 0,
             decision: None,
+            damaged: None,
         }
     }
 

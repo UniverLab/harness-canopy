@@ -325,11 +325,12 @@ impl ShelfStore {
     }
 
     /// A file's bytes, only ever from inside the shelf dir. `None` for an
-    /// unknown id, a malformed id, or a row whose file is gone.
+    /// unknown id, a malformed id, a row whose file is gone, or a row
+    /// whose bytes disagree with the recorded size. Tests only: production
+    /// reads go through [`Self::read_file_checked`] for the reason.
+    #[cfg(test)]
     pub fn read_file(&self, file_id: &str) -> Option<Vec<u8>> {
-        self.get(file_id)?;
-        let path = self.path_for(file_id)?;
-        std::fs::read(path).ok()
+        self.read_file_checked(file_id).ok()
     }
 
     /// One shelf's rows, newest first — the MCP `session_list_files` view

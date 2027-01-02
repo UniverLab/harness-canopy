@@ -11,7 +11,7 @@ use crate::db::scheduled_prompts::ScheduledPromptProvenance;
 use crate::db::Database;
 use crate::scheduler::cron_scheduler::held_sends::HeldTracker;
 use crate::scheduler::cron_scheduler::scheduled_prompts::{
-    deliver_due_scheduled_prompts_with_options, DeliveryOptions,
+    deliver_due_at, deliver_due_scheduled_prompts_with_options, DeliveryOptions,
 };
 use crate::sessions::{OutputReceiver, SessionHub, SessionKind, SpawnRequest};
 
@@ -296,6 +296,10 @@ fn composing_agent_held_then_forced_without_escape() {
     let (_snapshot, mut rx) = session.attach().expect("attach");
     session.write_to_pty(b"abc").expect("type abc");
     collect_until(&mut rx, b"abc", Duration::from_secs(10));
+    // The child's echo re-stamps the PTY clock on arrival, which makes the
+    // 2-second quiet threshold racy under load: pin it back so the hold below
+    // comes from composing alone.
+    session.set_last_output_at_for_test(whole_seconds_ago(60));
     due_send(
         &db,
         "ss-pre-held",
@@ -425,7 +429,15 @@ fn quiet_terminal_session_receives_no_escape() {
         None,
     );
 
-    deliver_due_scheduled_prompts_with_options(&db, &hub, &mut HeldTracker::new(), options(5, 600));
+    // Judge the pass past the readiness bound: terminal PTYs never go
+    // quiet, so the wall clock alone cannot make them ready deterministically.
+    deliver_due_at(
+        &db,
+        &hub,
+        &mut HeldTracker::new(),
+        options(5, 600),
+        super::terminal_ready_at(&session),
+    );
 
     assert!(due_ids(&db).is_empty(), "terminal send is consumed");
     let echoed = collect_until(&mut rx, b"terminal-prompt\r", Duration::from_secs(10));

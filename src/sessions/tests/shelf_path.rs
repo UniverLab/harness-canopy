@@ -9,8 +9,11 @@ use std::sync::Arc;
 use serde_json::Value;
 
 use super::test_db;
+use crate::sessions::shelf::review::ShelfReadError;
 use crate::sessions::shelf::ShelfStore;
-use crate::sessions::shelf_path::{list_values, safe_name, with_path};
+use crate::sessions::shelf_path::{
+    ensure_link, ensure_link_with, list_values, safe_name, with_path,
+};
 
 /// Bytes that sniff as PNG, so the shelf accepts them.
 fn png_bytes() -> Vec<u8> {
@@ -38,6 +41,36 @@ fn path_of(item: &Value) -> PathBuf {
 fn store() -> (Arc<ShelfStore>, tempfile::TempDir) {
     let (db, db_dir) = test_db();
     (ShelfStore::for_test(&db), db_dir)
+}
+
+/// The listed item for one inserted file: the record the link logic sees.
+fn listed_item(shelf: &ShelfStore, file_id: &str) -> crate::sessions::protocol::ShelfItem {
+    shelf
+        .list(None)
+        .into_iter()
+        .find(|item| item.file_id == file_id)
+        .expect("inserted file is listed")
+}
+
+/// No stray temporary link names survive in one file's link folder.
+fn assert_no_tmp_leftovers(shelf: &ShelfStore, file_id: &str) {
+    let folder = shelf.shelf_dir().join("paths").join(file_id);
+    if !folder.is_dir() {
+        return;
+    }
+    for entry in std::fs::read_dir(&folder).expect("read link folder") {
+        let name = entry.expect("dir entry").file_name();
+        assert!(
+            !name.to_string_lossy().starts_with(".tmp-"),
+            "temporary link left behind: {name:?}"
+        );
+    }
+}
+
+#[cfg(unix)]
+fn inode_of(path: &Path) -> u64 {
+    use std::os::unix::fs::MetadataExt as _;
+    std::fs::symlink_metadata(path).expect("stat link").ino()
 }
 
 #[test]
@@ -146,6 +179,132 @@ fn delete_removes_the_link_folder() {
 
     assert!(shelf.delete(&item.file_id));
     assert!(!folder.exists(), "the link folder went with the file");
+}
+
+#[test]
+fn concurrent_links_all_read_the_same_bytes() {
+    use std::sync::Barrier;
+    let (shelf, _db_dir) = store();
+    let src = tempfile::tempdir().expect("scratch");
+    let inserted = shelf
+        .insert(&write_src(src.path(), "a", "photo.png"), None, None, "host")
+        .expect("insert");
+    let item = listed_item(&shelf, &inserted.file_id);
+
+    let barrier = Arc::new(Barrier::new(16));
+    let handles: Vec<_> = (0..16)
+        .map(|_| {
+            let shelf = Arc::clone(&shelf);
+            let item = item.clone();
+            let barrier = Arc::clone(&barrier);
+            std::thread::spawn(move || {
+                barrier.wait();
+                ensure_link(shelf.shelf_dir(), &item)
+            })
+        })
+        .collect();
+    let mut paths = Vec::new();
+    for handle in handles {
+        let path = handle.join().expect("thread joins").expect("link made");
+        assert_eq!(std::fs::read(&path).expect("readable"), png_bytes());
+        paths.push(path);
+    }
+    assert_eq!(
+        std::fs::read(shelf.shelf_dir().join(&item.file_id)).expect("stored stays"),
+        png_bytes(),
+        "concurrent links must not truncate the stored file"
+    );
+    assert_no_tmp_leftovers(&shelf, &item.file_id);
+}
+
+#[test]
+fn copy_fallback_writes_only_a_new_name() {
+    let (shelf, _db_dir) = store();
+    let src = tempfile::tempdir().expect("scratch");
+    let inserted = shelf
+        .insert(&write_src(src.path(), "a", "photo.png"), None, None, "host")
+        .expect("insert");
+    let item = listed_item(&shelf, &inserted.file_id);
+
+    let failing = |_: &Path, _: &Path| -> std::io::Result<()> {
+        Err(std::io::Error::other("hard links unavailable"))
+    };
+    let dest = ensure_link_with(shelf.shelf_dir(), &item, &failing).expect("copy fallback");
+    assert_eq!(std::fs::read(&dest).expect("copy readable"), png_bytes());
+    assert_eq!(
+        std::fs::read(shelf.shelf_dir().join(&item.file_id)).expect("source intact"),
+        png_bytes()
+    );
+    #[cfg(unix)]
+    assert_ne!(
+        inode_of(&dest),
+        inode_of(&shelf.shelf_dir().join(&item.file_id)),
+        "the fallback is a copy, not another name of the stored file"
+    );
+    assert_no_tmp_leftovers(&shelf, &item.file_id);
+}
+
+#[test]
+fn existing_valid_link_is_reused() {
+    let (shelf, _db_dir) = store();
+    let src = tempfile::tempdir().expect("scratch");
+    let inserted = shelf
+        .insert(&write_src(src.path(), "a", "photo.png"), None, None, "host")
+        .expect("insert");
+    let item = listed_item(&shelf, &inserted.file_id);
+
+    let first = ensure_link(shelf.shelf_dir(), &item).expect("first link");
+    let second = ensure_link(shelf.shelf_dir(), &item).expect("second link");
+    assert_eq!(first, second, "a valid link is returned as-is");
+    #[cfg(unix)]
+    assert_eq!(inode_of(&first), inode_of(&second));
+    assert_eq!(std::fs::read(&second).expect("readable"), png_bytes());
+}
+
+#[test]
+fn size_mismatch_lists_damaged_without_a_path_and_reads_fail() {
+    let (shelf, _db_dir) = store();
+    let src = tempfile::tempdir().expect("scratch");
+    let inserted = shelf
+        .insert(&write_src(src.path(), "a", "photo.png"), None, None, "host")
+        .expect("insert");
+
+    let stored = shelf.shelf_dir().join(&inserted.file_id);
+    let mut bytes = std::fs::read(&stored).expect("read stored");
+    bytes.extend_from_slice(b"extra");
+    std::fs::write(&stored, &bytes).expect("damage the stored file");
+
+    let item = listed_item(&shelf, &inserted.file_id);
+    assert_eq!(item.damaged, Some(true), "the list marks the size gap");
+
+    let owner = list_values(&shelf, None, true);
+    assert_eq!(owner.len(), 1);
+    assert_eq!(owner[0]["damaged"], serde_json::Value::Bool(true));
+    assert!(
+        owner[0].get("path").is_none(),
+        "a damaged item carries no path"
+    );
+    let guest = list_values(&shelf, None, false);
+    assert_eq!(guest.len(), 1);
+    assert_eq!(guest[0]["damaged"], serde_json::Value::Bool(true));
+    assert!(guest[0].get("path").is_none());
+
+    assert!(
+        ensure_link(shelf.shelf_dir(), &item).is_none(),
+        "a damaged item gets no link"
+    );
+    match shelf.read_file_checked(&inserted.file_id) {
+        Err(ShelfReadError::Damaged { expected, actual }) => {
+            assert_eq!(expected, item.size);
+            assert_eq!(actual, bytes.len() as u64);
+        }
+        other => panic!("expected Damaged, got {}", other.is_ok()),
+    }
+    assert!(shelf.read_file(&inserted.file_id).is_none());
+    assert!(
+        shelf.delete(&inserted.file_id),
+        "a damaged file still deletes"
+    );
 }
 
 #[test]

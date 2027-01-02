@@ -185,6 +185,9 @@ fn raw_send_stays_queued_while_session_composes_then_delivers_when_idle() {
 
     session.write_to_pty(b"\x15").expect("ctrl-u clears");
     std::thread::sleep(Duration::from_millis(2200));
+    // The child's echoes re-stamp the PTY clock; pin it back so the release
+    // comes from the cleared line, not from outracing them.
+    session.set_last_output_at_for_test(chrono::Utc::now() - chrono::Duration::seconds(60));
     deliver_due_scheduled_prompts_with_window(&db, &hub, &mut held, 60, 600);
 
     assert!(due_ids(&db).is_empty(), "released raw send is consumed");
