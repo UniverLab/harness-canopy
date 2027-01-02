@@ -30,16 +30,24 @@ adapted bridge entry without dropping required data or lacks a valid required
 transport value, migration skips that harness without writing a backup and
 reports the field name.
 
-Cross-harness MCP sync, add, update, and setup normalize each server to a
-neutral shape (undoing `fields_mapping`, stripping `required_fields`,
-`server_extras`, and `type`/`transport` bookkeeping keys, and splitting merged
-`command` arrays), apply `required_field_defaults` per transport kind when
-configured, skip rather than write whenever a non-empty `url`, `command`,
-`args`, `headers`, or `env` would be dropped or neither `command` nor `url`
-remains (never printing header or env values), and preserve `//` and `/* */`
-comments, key order, and untouched keys when editing JSONC files such as
-`opencode.jsonc` (leaving unparsable files untouched with an error). See
-[CLI Reference](cli-reference.md) for the summary counts and table rules.
+Cross-harness MCP sync normalizes each server read from a harness to a neutral
+shape (undoing `fields_mapping`, stripping `required_fields`,
+`required_field_defaults` keys, `server_extras`, and `type`/`transport`
+bookkeeping keys, splitting merged `command` arrays, and keeping extra fields
+only when every target allows them); adding a server strips `type`/`transport`
+bookkeeping keys. Sync, add, setup, and legacy `canopy` migration share the same
+checked adapter: `required_field_defaults` overrides matching against
+`required_fields` (and skips rather than falling back to `required_fields` when
+the server's transport kind has no configured default); without defaults, canopy
+matches semantically by transport kind and skips if no valid value exists; and
+any target that would drop a non-empty `url`, `command`, `args`, `headers`, or
+`env` or leave neither `command` nor `url` is skipped rather than written
+(never printing header or env values). Editing JSON files that contain `//` or
+`/* */` comments outside strings (such as `opencode.jsonc`) splices only the
+touched entry so comments, key order, and untouched keys survive, leaving
+uneditable JSONC or unparsable JSON files untouched with an error. See
+[CLI Reference](cli-reference.md) for the summary counts, skip messages, and
+table rules.
 
 HTTP sessions are bounded: a session with no request for 30 minutes is closed,
 and at most 64 live sessions are kept — when a 65th client initializes, the
