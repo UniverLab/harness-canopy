@@ -34,6 +34,7 @@ pub mod shelf;
 pub mod shelf_confine;
 pub mod shelf_feedback;
 pub(crate) mod shelf_path;
+pub mod shelf_time;
 pub mod shelf_upload;
 pub(crate) mod snapshot_deflate;
 pub mod spawn;

@@ -556,12 +556,10 @@ fn draw_comment_footer(frame: &mut Frame, app: &mut App, theme: &Theme, footer_a
     }
 }
 
-/// `created_at` as `HH:MM`, falling back to the raw string when it does not
-/// parse as RFC3339. Shared with the Remote tab's device rows.
+/// `created_at` as local `HH:MM`, falling back to the raw string when it does
+/// not parse as RFC3339. Shared with the Remote tab's device rows.
 pub(super) fn shelf_time(created_at: &str) -> String {
-    chrono::DateTime::parse_from_rfc3339(created_at)
-        .map(|dt| dt.format("%H:%M").to_string())
-        .unwrap_or_else(|_| created_at.to_string())
+    crate::sessions::shelf_time::format_shelf_local(created_at, "%H:%M")
 }
 
 /// Bytes as `B` / `KiB` / `MiB`. Shared with the prompt builder's

@@ -563,7 +563,7 @@ override (unknown `model_ref`, malformed member) is refused at
 
 | Command | Description |
 |---|---|
-| `canopy shelf list [--json]` | List every shelf file (the host shelf plus every session's), newest first, through the daemon; `--json` prints the items with their file ids |
+| `canopy shelf list [--json]` | List every shelf file (the host shelf plus every session's), newest first, through the daemon; each line starts with the local arrival time (`HH:MM`); `--json` prints the items with their file ids |
 | `canopy shelf open <file_id>` | Open one shelf file with the system viewer, via the daemon; marks the file seen, unless run inside a Canopy session |
 | `canopy shelf delete <file_id>...` | Permanently delete one or more shelf files through the daemon, printing one line per id; never prompts, and a missing or invalid id does not stop the others |
 | `canopy shelf delete --all <session> [--yes]` | Permanently delete every shelf file of `<session>` (`host` for the host shelf) after confirmation; `--yes` skips the prompt and is required when there is no interactive terminal |

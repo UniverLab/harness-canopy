@@ -75,6 +75,22 @@ fn draw_full_hub(app: &mut App, width: u16, height: u16) -> String {
     text
 }
 
+fn local_hhmm(ts: &str) -> String {
+    chrono::DateTime::parse_from_rfc3339(ts)
+        .unwrap()
+        .with_timezone(&chrono::Local)
+        .format("%H:%M")
+        .to_string()
+}
+
+fn local_date(ts: &str) -> String {
+    chrono::DateTime::parse_from_rfc3339(ts)
+        .unwrap()
+        .with_timezone(&chrono::Local)
+        .format("%Y-%m-%d %H:%M")
+        .to_string()
+}
+
 #[test]
 fn shelf_tab_lists_items_newest_first_with_their_metadata() {
     let mut app = test_app();
@@ -89,7 +105,10 @@ fn shelf_tab_lists_items_newest_first_with_their_metadata() {
     ];
 
     let text = draw(&mut app, 110, 18);
-    assert!(text.contains("11:05"), "arrival time: {text}");
+    assert!(
+        text.contains(&local_hhmm("2026-01-01T11:05:00Z")),
+        "arrival time: {text}"
+    );
     assert!(text.contains("ada"), "sender label: {text}");
     assert!(text.contains("new.png"), "file name: {text}");
     assert!(text.contains("2.0 KiB"), "human size: {text}");
@@ -113,9 +132,11 @@ fn shelf_tab_marks_the_selected_row_and_shows_the_confirmation() {
     app.hub.shelf.sel = 1;
 
     let text = draw(&mut app, 100, 18);
+    let b_time = local_hhmm("2026-01-01T11:00:00Z");
+    let a_time = local_hhmm("2026-01-01T10:00:00Z");
     let b_line = text
         .lines()
-        .find(|line| line.contains("b.png") && line.contains("11:00"))
+        .find(|line| line.contains("b.png") && line.contains(&b_time))
         .expect("b.png renders");
     assert!(
         b_line.contains('▸'),
@@ -123,7 +144,7 @@ fn shelf_tab_marks_the_selected_row_and_shows_the_confirmation() {
     );
     let a_line = text
         .lines()
-        .find(|line| line.contains("a.png") && line.contains("10:00"))
+        .find(|line| line.contains("a.png") && line.contains(&a_time))
         .expect("a.png renders");
     assert!(!a_line.contains('▸'), "only the selected row: {text}");
 
@@ -155,8 +176,19 @@ fn human_size_scales_to_the_unit() {
 
 #[test]
 fn shelf_time_falls_back_to_the_raw_string() {
-    assert_eq!(shelf_time("2026-01-01T11:05:00Z"), "11:05");
+    assert_eq!(
+        shelf_time("2026-01-01T11:05:00Z"),
+        local_hhmm("2026-01-01T11:05:00Z")
+    );
     assert_eq!(shelf_time("not-a-date"), "not-a-date");
+}
+
+#[test]
+fn shelf_time_same_instant_matches_fixed_offset() {
+    assert_eq!(
+        shelf_time("2026-06-01T22:34:00Z"),
+        shelf_time("2026-06-01T17:34:00-05:00")
+    );
 }
 
 #[test]
@@ -172,13 +204,15 @@ fn shelf_tab_shows_check_mark_and_multi_delete_confirmation() {
     app.hub.shelf.delete_confirm = true;
 
     let text = draw(&mut app, 100, 18);
+    let a_time = local_hhmm("2026-01-01T11:00:00Z");
+    let b_time = local_hhmm("2026-01-01T10:00:00Z");
     let a_line = text
         .lines()
-        .find(|line| line.contains("a.png") && line.contains("11:00"))
+        .find(|line| line.contains("a.png") && line.contains(&a_time))
         .expect("a.png renders");
     let b_line = text
         .lines()
-        .find(|line| line.contains("b.png") && line.contains("10:00"))
+        .find(|line| line.contains("b.png") && line.contains(&b_time))
         .expect("b.png renders");
     assert!(a_line.contains('✓'), "marked row shows ✓: {text}");
     assert!(b_line.contains('✓'), "marked row shows ✓: {text}");
@@ -191,7 +225,7 @@ fn shelf_tab_shows_check_mark_and_multi_delete_confirmation() {
     let text = draw(&mut app, 100, 18);
     let b_line = text
         .lines()
-        .find(|line| line.contains("b.png") && line.contains("10:00"))
+        .find(|line| line.contains("b.png") && line.contains(&b_time))
         .expect("b.png renders");
     assert!(!b_line.contains('✓'), "unmarked row hides ✓: {text}");
     assert!(
@@ -218,9 +252,11 @@ fn shelf_tab_shows_unseen_comment_count_and_decision_badges() {
     app.hub.shelf.items = vec![unseen, approved];
 
     let text = draw(&mut app, 120, 18);
+    let unseen_time = local_hhmm("2026-01-01T12:00:00Z");
+    let ok_time = local_hhmm("2026-01-01T11:00:00Z");
     let unseen_line = text
         .lines()
-        .find(|l| l.contains("unseen.png") && l.contains("12:00"))
+        .find(|l| l.contains("unseen.png") && l.contains(&unseen_time))
         .expect("unseen row");
     assert!(unseen_line.contains('●'), "unseen marker: {unseen_line}");
     assert!(
@@ -234,7 +270,7 @@ fn shelf_tab_shows_unseen_comment_count_and_decision_badges() {
 
     let ok_line = text
         .lines()
-        .find(|l| l.contains("ok.png") && l.contains("11:00"))
+        .find(|l| l.contains("ok.png") && l.contains(&ok_time))
         .expect("approved row");
     assert!(!ok_line.contains('●'), "seen row has no dot: {ok_line}");
     assert!(
@@ -283,9 +319,15 @@ fn shelf_detail_lists_comments_oldest_first_with_dates_and_time_marks() {
     let first_at = text.find("First note").expect("first comment");
     let second_at = text.find("Second note").expect("second comment");
     assert!(first_at < second_at, "oldest first order: {text}");
-    assert!(text.contains("2026-01-02 09:15"), "first date: {text}");
+    assert!(
+        text.contains(&local_date("2026-01-02T09:15:00Z")),
+        "first date: {text}"
+    );
     assert!(text.contains("[1:05]"), "media timestamp: {text}");
-    assert!(text.contains("2026-01-03 14:30"), "second date: {text}");
+    assert!(
+        text.contains(&local_date("2026-01-03T14:30:00Z")),
+        "second date: {text}"
+    );
 }
 
 #[test]

@@ -15,7 +15,6 @@ use std::collections::HashSet;
 use std::io::IsTerminal;
 
 use anyhow::{bail, Context as _, Result};
-use chrono::{DateTime, Local};
 use clap::Subcommand;
 
 use crate::daemon::bridge::resolve_bridge_port;
@@ -344,9 +343,7 @@ fn render_shelf_item(item: &ShelfItem) -> String {
 /// The item's `created_at` as local `HH:MM`; the raw string when it is not
 /// an RFC 3339 instant.
 fn local_hhmm(created_at: &str) -> String {
-    DateTime::parse_from_rfc3339(created_at)
-        .map(|dt| dt.with_timezone(&Local).format("%H:%M").to_string())
-        .unwrap_or_else(|_| created_at.to_string())
+    crate::sessions::shelf_time::format_shelf_local(created_at, "%H:%M")
 }
 
 /// `123 B`, `1.4 KiB`, `3.2 MiB` — the shelf's 20 MiB per-file cap keeps

@@ -178,10 +178,26 @@ fn remote_tab_renders_each_row_state_at_both_sizes() {
             "{width}x{height}: {text}"
         );
         assert!(text.contains("live"), "{width}x{height}: {text}");
-        assert!(text.contains("last seen 10:00"), "{width}x{height}: {text}");
-        assert!(text.contains("paired 09:05"), "{width}x{height}: {text}");
+        let local_hhmm = |ts: &str| {
+            chrono::DateTime::parse_from_rfc3339(ts)
+                .unwrap()
+                .with_timezone(&chrono::Local)
+                .format("%H:%M")
+                .to_string()
+        };
+        assert!(
+            text.contains(&format!("last seen {}", local_hhmm("2026-10-01T10:00:00Z"))),
+            "{width}x{height}: {text}"
+        );
+        assert!(
+            text.contains(&format!("paired {}", local_hhmm("2026-09-30T09:05:00Z"))),
+            "{width}x{height}: {text}"
+        );
         assert!(text.contains("tablet"), "{width}x{height}: {text}");
-        assert!(text.contains("paired 08:30"), "{width}x{height}: {text}");
+        assert!(
+            text.contains(&format!("paired {}", local_hhmm("2026-09-15T08:30:00Z"))),
+            "{width}x{height}: {text}"
+        );
         assert!(text.contains("never"), "{width}x{height}: {text}");
 
         // Token rejected.

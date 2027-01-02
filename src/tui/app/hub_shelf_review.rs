@@ -149,12 +149,10 @@ pub(crate) fn shelf_tab_label(unseen_count: usize) -> String {
     }
 }
 
-/// Format a comment's RFC 3339 timestamp as `%Y-%m-%d %H:%M`, falling back
-/// to the raw string when unparseable.
+/// Format a comment's RFC 3339 timestamp as local `%Y-%m-%d %H:%M`, falling
+/// back to the raw string when unparseable.
 pub(crate) fn comment_date(created_at: &str) -> String {
-    chrono::DateTime::parse_from_rfc3339(created_at)
-        .map(|dt| dt.format("%Y-%m-%d %H:%M").to_string())
-        .unwrap_or_else(|_| created_at.to_string())
+    crate::sessions::shelf_time::format_shelf_local(created_at, "%Y-%m-%d %H:%M")
 }
 
 /// Sign and word for a review decision (never conveyed by colour alone).
@@ -209,8 +207,25 @@ mod tests {
 
     #[test]
     fn comment_date_formats_rfc3339_and_falls_back() {
-        assert_eq!(comment_date("2026-04-10T14:35:22Z"), "2026-04-10 14:35");
+        let expected = chrono::DateTime::parse_from_rfc3339("2026-04-10T14:35:22Z")
+            .unwrap()
+            .with_timezone(&chrono::Local)
+            .format("%Y-%m-%d %H:%M")
+            .to_string();
+        assert_eq!(comment_date("2026-04-10T14:35:22Z"), expected);
         assert_eq!(comment_date("raw-date"), "raw-date");
+    }
+
+    #[test]
+    fn comment_date_same_instant_matches_fixed_offset() {
+        assert_eq!(
+            comment_date("2026-06-01T22:34:00Z"),
+            comment_date("2026-06-01T17:34:00-05:00")
+        );
+        assert_eq!(
+            comment_date("2026-06-02T01:15:00Z"),
+            comment_date("2026-06-01T20:15:00-05:00")
+        );
     }
 
     #[test]

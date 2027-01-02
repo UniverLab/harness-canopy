@@ -510,8 +510,8 @@ text, even when the overlay shows it truncated, and a drag across it copies
 the same way. A link is underlined while the pointer is on it. The copy is
 confirmed by `Copiado` next to it for two seconds (`Copied` when your system
 language is not Spanish). While signed out, switched off, or not connected,
-the overlay shows the refusal and its fix instead of a code. Each device row shows its label, id, paired time,
-last seen time and `live` while a peer is open; `d` disconnects its live peer at once
+the overlay shows the refusal and its fix instead of a code. Each device row shows its label, id, local paired time (`HH:MM`),
+local last seen time (`HH:MM`) and `live` while a peer is open; `d` disconnects its live peer at once
 (the pairing stays), `r` revokes it behind a `y`/`n`
 confirmation (`Enter` also confirms, `Esc` cancels); both report success
 or the exact error inline. Each trusted row shows a guest login, whether
@@ -640,11 +640,11 @@ to cancel.
   empty is not sent. Deleting a file removes its review rows too.
 - **Listing** — the hub's **Shelf** tab (`F1`, then `4`) lists the files
   agents have sent — the host shelf plus one per session, merged newest
-  first — with arrival time, sender, name, size, caption, an unseen marker
+  first — with local arrival time (`HH:MM`), sender, name, size, caption, an unseen marker
   (`●`), comment count when non-zero, and decision sign+word (`✓ approved`
   or `✎ changes`). The tab title shows `Shelf (N)` while `N` files have not
   been seen yet. The detail pane below the list shows the selected file's
-  decision and its comments oldest first with dates (`%Y-%m-%d %H:%M`) and
+  decision and its comments oldest first with local dates (`%Y-%m-%d %H:%M`) and
   optional media timestamps (`m:ss` or `h:mm:ss`).
 - **Keys & mouse** — every action below is also clickable on the filter bar,
   row list (clicking an unselected row selects it; clicking the selected row
