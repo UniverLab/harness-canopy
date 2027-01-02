@@ -154,18 +154,24 @@ in this dialog.
   when other settings change, and is saved again later when the daemon was
   unreachable at the moment of the drag.
   While a paired device sizes the session narrower, the panel fills the freed
-  strip on its own and cannot be dragged; when the device lets go or
-  disconnects, the panel returns to the width you chose and the session
-  follows the pane again. A chosen width holds while graphs, sessions, and
+  strip on its own and cannot be dragged; when the device lets go
+  (`resize_release`), the panel returns to the width you chose and the session
+  follows the pane again at once; when it disconnects, both wait out the
+  5-second grace described below and then follow the pane again unless the
+  device reconnects. A chosen width holds while graphs, sessions, and
   panel faces change, and comes back once a too-narrow terminal grows again.
   A session shared
   by several TUIs at once takes the smallest attached terminal: attaching,
   typing, or resizing in any TUI hands the session back to the local side
   at that smallest size, while a resize from the owner's paired device hands
-  it to the device; when the device lets go or disconnects, another paired
-  device still holding the session takes it, or else the session goes back
-  to the smallest attached PC terminal at once. With no PC terminal attached,
-  the session keeps that size until you attach or type on the PC.
+  it to the device; when the device lets go (`resize_release`), another
+  paired device still holding the session takes it, or else the session
+  goes back to the smallest attached PC terminal at once. When the device
+  disconnects and no other paired device holds the session, the session
+  keeps its remote size for 5 seconds before going back to the smallest
+  attached PC terminal, so a brief reconnect does not jump the size. With
+  no PC terminal attached, the session keeps that size until you attach or
+  type on the PC.
   A panel larger than the
   session draws the session from the top-left corner and leaves the rest
   blank.

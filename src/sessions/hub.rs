@@ -34,6 +34,8 @@ mod session_io;
 mod size_table;
 
 use size_table::SizeTable;
+#[cfg(test)]
+pub(crate) use size_table::REMOTE_DISCONNECT_GRACE;
 
 /// Hub parser: vt100 with the unit no-op callbacks (the daemon forwards
 /// nothing to any clipboard; attached clients handle OSC 52 themselves).
@@ -612,15 +614,27 @@ impl SessionHub {
     }
 
     /// Drop one client everywhere it appears (its socket or device went
-    /// away): every touched session moves to its recomputed target when
-    /// that differs. A disconnected remote that owned a session hands it to
-    /// another remote still holding it, or else to the local window at
-    /// once; with no local window the session keeps its last size.
+    /// away). A disconnected active remote with no other remote holding the
+    /// session keeps its size for the grace period before handing it back.
     pub fn remove_client(&self, key: &str) {
-        for (id, target) in self.inner.sizes.remove_client(key) {
+        let outcome = self.inner.sizes.remove_client(key);
+        for (id, target) in outcome.immediate {
             if let Some(session) = self.get(&id) {
                 self.apply_size(&session, target);
             }
+        }
+        for (id, token) in outcome.graced {
+            size_table::spawn_grace_expiry(self.clone(), id, token);
+        }
+    }
+
+    /// Finish a disconnect grace period if its token is still current.
+    pub(crate) fn expire_remote_grace(&self, session_id: &str, token: u64) {
+        let Some(target) = self.inner.sizes.expire_grace(session_id, token) else {
+            return;
+        };
+        if let Some(session) = self.get(session_id) {
+            self.apply_size(&session, target);
         }
     }
 

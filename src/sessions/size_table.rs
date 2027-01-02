@@ -9,18 +9,43 @@
 //! size. A client that detaches or disconnects loses its entry, and when
 //! no local entry exists the session keeps its last size.
 //!
-//! When the remote device that owned the size leaves (it releases the
-//! session, or it disconnects), another remote device still holding the
-//! session takes it over. Otherwise a registered local window takes the
-//! size at once. With no local window either, the session enters
+//! When the remote device that owned the size leaves, another remote
+//! device still holding the session takes it over at once. Otherwise, on
+//! an explicit release (`release_remote`), a registered local window takes
+//! the size at once. On a disconnection (`remove_client`), the session
+//! keeps its remote size for [`REMOTE_DISCONNECT_GRACE`]; if the device
+//! returns within the grace nothing changes, and once the grace elapses
+//! the size passes to another remote still holding it or to the registered
+//! local window. With no local window either, the session enters
 //! `RemoteGone`: it keeps its last size, and only an action of the person
 //! at the PC (attach, or input: keys and mouse) makes the local side active
-//! again. A local resize while `RemoteGone` is recorded but never resizes
-//! the session. A remote device that sizes the session again takes it for
-//! the remote side.
+//! again. A local resize while `RemoteGone` or during the grace is
+//! recorded but never resizes the session. A remote device that sizes the
+//! session again takes it for the remote side.
 
 use std::collections::HashMap;
 use std::sync::Mutex;
+use std::time::Duration;
+
+/// How long a disconnected remote device's session keeps its size before
+/// handing it back to the local window (when no other remote holds it).
+pub(crate) const REMOTE_DISCONNECT_GRACE: Duration = Duration::from_secs(5);
+
+/// A pending disconnect grace period for a session whose active remote
+/// device disappeared with no other remote holding the session.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct PendingGrace {
+    size: (u16, u16),
+    token: u64,
+}
+
+/// What [`SizeTable::remove_client`] changed: immediate target updates to
+/// apply now, and `(session_id, token)` pairs that entered disconnect grace.
+#[derive(Debug, Default, PartialEq, Eq)]
+pub struct RemoveOutcome {
+    pub immediate: Vec<(String, Option<(u16, u16)>)>,
+    pub graced: Vec<(String, u64)>,
+}
 
 /// Which side of a session currently owns its size.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -45,6 +70,10 @@ struct PerSession {
     active_remote: Option<String>,
     /// Display label per remote owner device (bridge key), when it has one.
     remote_labels: HashMap<String, String>,
+    /// Active disconnect grace period holding the session's remote size.
+    grace: Option<PendingGrace>,
+    /// Monotonic token generator for disconnect grace timers.
+    grace_token: u64,
 }
 
 impl PerSession {
@@ -55,18 +84,24 @@ impl PerSession {
             active: Side::Local,
             active_remote: None,
             remote_labels: HashMap::new(),
+            grace: None,
+            grace_token: 0,
         }
     }
 
     /// The size the session should have now: the active remote device's
-    /// size, or the smallest columns and rows across the local entries.
-    /// `None` means no entry covers the active side, so the session keeps
-    /// its last size; that is always the case while `RemoteGone`.
+    /// size (or the pending grace size after a disconnect), or the smallest
+    /// columns and rows across the local entries. `None` means no entry
+    /// covers the active side, so the session keeps its last size; that is
+    /// always the case while `RemoteGone`.
     fn target(&self) -> Option<(u16, u16)> {
         if self.active == Side::RemoteGone {
             return None;
         }
         if self.active == Side::Remote {
+            if let Some(g) = self.grace {
+                return Some(g.size);
+            }
             if let Some(key) = self.active_remote.as_ref() {
                 if let Some(size) = self.remote.get(key) {
                     return Some(*size);
@@ -137,11 +172,12 @@ impl SizeTable {
             .or_insert_with(PerSession::new);
         if is_local {
             entry.local.insert(key.to_string(), (cols, rows));
-            if entry.active != Side::RemoteGone {
+            if entry.active != Side::RemoteGone && entry.grace.is_none() {
                 entry.active = Side::Local;
                 entry.active_remote = None;
             }
         } else {
+            entry.grace = None;
             entry.remote.insert(key.to_string(), (cols, rows));
             entry.active = Side::Remote;
             entry.active_remote = Some(key.to_string());
@@ -158,6 +194,7 @@ impl SizeTable {
         let entry = inner
             .entry(session_id.to_string())
             .or_insert_with(PerSession::new);
+        entry.grace = None;
         entry.active = Side::Local;
         entry.active_remote = None;
         entry.target()
@@ -176,34 +213,63 @@ impl SizeTable {
             return entry.target();
         }
         if entry.active == Side::Remote && entry.active_remote.as_deref() == Some(key) {
+            entry.grace = None;
             entry.let_go();
         }
         entry.target()
     }
 
     /// Drop one client everywhere it appears (a socket or device going
-    /// away), returning the recomputed target per session it touched. A
-    /// session whose active remote device left hands over to another
-    /// remote still holding it, else to a registered local window at
-    /// once; with neither it enters `RemoteGone` and keeps its size.
-    pub fn remove_client(&self, key: &str) -> Vec<(String, Option<(u16, u16)>)> {
+    /// away). A session whose active remote device left hands over at once
+    /// if another remote still holds it; otherwise it keeps its remote size
+    /// for [`REMOTE_DISCONNECT_GRACE`] and reports `(id, token)` in
+    /// `graced`.
+    pub fn remove_client(&self, key: &str) -> RemoveOutcome {
         let Ok(mut inner) = self.inner.lock() else {
-            return Vec::new();
+            return RemoveOutcome::default();
         };
-        let mut out = Vec::new();
+        let mut out = RemoveOutcome::default();
         for (id, entry) in inner.iter_mut() {
             let had_local = entry.local.remove(key).is_some();
-            let had_remote = entry.remote.remove(key).is_some();
+            let removed_remote = entry.remote.remove(key);
+            let had_remote = removed_remote.is_some();
             let was_active = entry.active_remote.as_deref() == Some(key);
             if !had_local && !had_remote && !was_active {
                 continue;
             }
             if entry.active == Side::Remote && was_active {
-                entry.let_go();
+                if !entry.remote.is_empty() {
+                    entry.grace = None;
+                    entry.let_go();
+                    out.immediate.push((id.clone(), entry.target()));
+                } else if let Some(size) = removed_remote {
+                    entry.grace_token = entry.grace_token.wrapping_add(1);
+                    let token = entry.grace_token;
+                    entry.grace = Some(PendingGrace { size, token });
+                    out.graced.push((id.clone(), token));
+                } else if entry.grace.is_none() {
+                    out.immediate.push((id.clone(), entry.target()));
+                }
+            } else if entry.grace.is_none() {
+                out.immediate.push((id.clone(), entry.target()));
             }
-            out.push((id.clone(), entry.target()));
         }
         out
+    }
+
+    /// Expire a disconnect grace period if `token` is still current.
+    /// Returns `Some(target)` when the grace elapsed and ownership moved,
+    /// or `None` when a newer event already ended or replaced it.
+    pub fn expire_grace(&self, session_id: &str, token: u64) -> Option<Option<(u16, u16)>> {
+        let mut inner = self.inner.lock().ok()?;
+        let entry = inner.get_mut(session_id)?;
+        if entry.grace.is_some_and(|g| g.token == token) {
+            entry.grace = None;
+            entry.let_go();
+            Some(entry.target())
+        } else {
+            None
+        }
     }
 
     /// The active remote device lets go of one session: another remote
@@ -215,6 +281,7 @@ impl SizeTable {
         let entry = inner.get_mut(session_id)?;
         entry.remote.remove(key);
         if entry.active == Side::Remote && entry.active_remote.as_deref() == Some(key) {
+            entry.grace = None;
             entry.let_go();
         }
         entry.target()
@@ -264,6 +331,18 @@ impl SizeTable {
         if let Ok(mut inner) = self.inner.lock() {
             inner.remove(session_id);
         }
+    }
+}
+
+/// Schedule expiry of a disconnect grace period on the current tokio
+/// runtime, if one is active.
+pub(crate) fn spawn_grace_expiry(hub: super::SessionHub, session_id: String, token: u64) {
+    let deadline = tokio::time::Instant::now() + REMOTE_DISCONNECT_GRACE;
+    if let Ok(handle) = tokio::runtime::Handle::try_current() {
+        handle.spawn(async move {
+            tokio::time::sleep_until(deadline).await;
+            hub.expire_remote_grace(&session_id, token);
+        });
     }
 }
 
@@ -330,15 +409,51 @@ mod tests {
         assert_eq!(sizes.release_remote("s", "dev"), Some((100, 30)));
     }
 
-    /// Disconnecting the active device hands the size to the remaining
-    /// local window at once.
+    /// Disconnecting the active device with no other remote holding the
+    /// session enters a grace period; once it expires, the local window
+    /// takes the size.
     #[test]
     fn removing_the_active_remote_falls_back_to_local() {
         let sizes = table();
         sizes.upsert("s", "a", true, 100, 30);
         sizes.upsert("s", "dev", false, 200, 50);
-        let touched = sizes.remove_client("dev");
-        assert_eq!(touched, vec![("s".to_string(), Some((100, 30)))]);
+        let outcome = sizes.remove_client("dev");
+        assert!(outcome.immediate.is_empty());
+        assert_eq!(outcome.graced.len(), 1);
+        let (id, token) = &outcome.graced[0];
+        assert_eq!(id, "s");
+        assert!(sizes.remote_active("s"));
+        assert_eq!(sizes.expire_grace("s", *token), Some(Some((100, 30))));
+        assert!(!sizes.remote_active("s"));
+    }
+
+    /// Disconnecting the active device while another remote still holds
+    /// the session switches to that remote immediately with no grace.
+    #[test]
+    fn removing_active_remote_with_another_holding_switches_immediately() {
+        let sizes = table();
+        sizes.upsert("s", "a", true, 100, 30);
+        sizes.upsert("s", "dev2", false, 150, 40);
+        sizes.upsert("s", "dev", false, 200, 50);
+        let outcome = sizes.remove_client("dev");
+        assert_eq!(outcome.immediate, vec![("s".to_string(), Some((150, 40)))]);
+        assert!(outcome.graced.is_empty());
+        assert!(sizes.remote_active("s"));
+    }
+
+    /// A local resize arriving during disconnect grace is recorded without
+    /// taking the size back until the grace expires.
+    #[test]
+    fn local_resize_during_grace_is_recorded_without_taking_over() {
+        let sizes = table();
+        sizes.upsert("s", "a", true, 100, 30);
+        sizes.upsert("s", "dev", false, 200, 50);
+        let outcome = sizes.remove_client("dev");
+        let (_, token) = outcome.graced[0];
+        assert_eq!(sizes.upsert("s", "a", true, 120, 35), Some((200, 50)));
+        assert!(sizes.remote_active("s"));
+        assert_eq!(sizes.expire_grace("s", token), Some(Some((120, 35))));
+        assert!(!sizes.remote_active("s"));
     }
 
     /// With no local window, the remote device leaving keeps the session at
@@ -388,7 +503,8 @@ mod tests {
         sizes.upsert("s", "dev", false, 60, 40);
         assert_eq!(sizes.release_remote("s", "dev"), Some((31, 50)));
         assert_eq!(sizes.release_remote("s", "dev2"), Some((31, 50)));
-        assert!(sizes.remove_client("dev2").is_empty());
+        let outcome = sizes.remove_client("dev2");
+        assert!(outcome.immediate.is_empty() && outcome.graced.is_empty());
         assert!(
             !sizes.remote_active("s"),
             "dev2 did not touch the local side"
@@ -406,7 +522,8 @@ mod tests {
             Some((100, 30)),
             "only a's size survives"
         );
-        assert!(sizes.remove_client("nobody").is_empty());
+        let outcome = sizes.remove_client("nobody");
+        assert!(outcome.immediate.is_empty() && outcome.graced.is_empty());
     }
 
     /// With no local entry the target is empty: the session keeps its
