@@ -32,6 +32,7 @@ pub(crate) fn graph_fixture() -> Result<(TempDir, Arc<Database>, GraphEngine, St
         archived: false,
         paused_by_reconciliation: false,
         allow_dirty_start: false,
+        approval_mode: crate::domain::graphs::ApprovalMode::Gate,
         infra_node_id: None,
         id: "wf-test".to_string(),
         name: "Graph".to_string(),
@@ -122,7 +123,7 @@ pub(crate) enum RecordedNotification {
     },
     GraphFinishedBlocked {
         graph_name: String,
-        summary: String,
+        node_name: Option<String>,
     },
     CompletionHookFailed {
         graph_name: String,
@@ -203,12 +204,14 @@ impl NotificationService for MockNotificationService {
             },
             GraphFinishOutcome::Failed { spec_name } => RecordedNotification::GraphFinishedFailed {
                 graph_name: graph_name.to_string(),
-                spec_name: spec_name.to_string(),
+                spec_name: spec_name.unwrap_or_default().to_string(),
             },
-            GraphFinishOutcome::Blocked { summary } => RecordedNotification::GraphFinishedBlocked {
-                graph_name: graph_name.to_string(),
-                summary: summary.to_string(),
-            },
+            GraphFinishOutcome::Blocked { node_name } => {
+                RecordedNotification::GraphFinishedBlocked {
+                    graph_name: graph_name.to_string(),
+                    node_name: node_name.map(str::to_string),
+                }
+            }
         };
         self.events.lock().unwrap().push(event);
     }
@@ -251,6 +254,7 @@ pub(crate) fn graph_fixture_with_mock() -> Result<MockGraphFixture> {
         archived: false,
         paused_by_reconciliation: false,
         allow_dirty_start: false,
+        approval_mode: crate::domain::graphs::ApprovalMode::Gate,
         infra_node_id: None,
         id: "wf-test".to_string(),
         name: "Graph".to_string(),
@@ -915,6 +919,7 @@ fn bare_graph_fixture() -> Result<(TempDir, Arc<Database>, GraphEngine, String)>
         archived: false,
         paused_by_reconciliation: false,
         allow_dirty_start: false,
+        approval_mode: crate::domain::graphs::ApprovalMode::Gate,
         infra_node_id: None,
         id: "wf-test".to_string(),
         name: "Graph".to_string(),
@@ -1205,7 +1210,6 @@ async fn run_retry_restart(db: &Database, engine: &GraphEngine, graph_id: &str) 
                 spec_id: spec.id.clone(),
                 node_arg: node.clone(),
             }),
-            None,
             None,
         )
         .await

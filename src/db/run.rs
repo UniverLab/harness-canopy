@@ -67,7 +67,7 @@ impl RunRepository for Database {
     fn list_runs(&self, background_agent_id: &str, limit: usize) -> Result<Vec<RunLog>> {
         let conn = self
             .conn
-            .lock()
+            .lock_read()
             .map_err(|e| anyhow::anyhow!("Lock poisoned: {}", e))?;
         let mut stmt = conn.prepare(
             "SELECT id, background_agent_id, status, trigger_type, summary, started_at, finished_at, exit_code, timeout_at, executed_platform, executed_model
@@ -100,7 +100,7 @@ impl RunRepository for Database {
     fn list_all_recent_runs(&self, limit: usize) -> Result<Vec<RunLog>> {
         let conn = self
             .conn
-            .lock()
+            .lock_read()
             .map_err(|e| anyhow::anyhow!("Lock poisoned: {}", e))?;
         let mut stmt = conn.prepare(
             "SELECT id, background_agent_id, status, trigger_type, summary, started_at, finished_at, exit_code, timeout_at, executed_platform, executed_model
@@ -133,7 +133,7 @@ impl RunRepository for Database {
     fn get_active_run(&self, background_agent_id: &str) -> Result<Option<RunLog>> {
         let conn = self
             .conn
-            .lock()
+            .lock_read()
             .map_err(|e| anyhow::anyhow!("Lock poisoned: {}", e))?;
         let mut stmt = conn.prepare(
             "SELECT id, background_agent_id, status, trigger_type, summary, started_at, finished_at, exit_code, timeout_at, executed_platform, executed_model
@@ -208,7 +208,7 @@ impl RunRepository for Database {
     fn get_run(&self, run_id: &str) -> Result<Option<RunLog>> {
         let conn = self
             .conn
-            .lock()
+            .lock_read()
             .map_err(|e| anyhow::anyhow!("Lock poisoned: {}", e))?;
         let mut stmt = conn.prepare(
             "SELECT id, background_agent_id, status, trigger_type, summary, started_at, finished_at, exit_code, timeout_at, executed_platform, executed_model
@@ -247,7 +247,7 @@ impl Database {
     pub fn list_active_runs(&self) -> Result<std::collections::HashMap<String, RunLog>> {
         let conn = self
             .conn
-            .lock()
+            .lock_read()
             .map_err(|e| anyhow::anyhow!("Lock poisoned: {}", e))?;
         let mut stmt = conn.prepare(
             "SELECT id, background_agent_id, status, trigger_type, summary, started_at, finished_at, exit_code, timeout_at, executed_platform, executed_model

@@ -213,68 +213,6 @@ impl HardCascadePlan {
     }
 }
 
-/// A sandbox worktree as input to [`plan_sandbox_cleanup`].
-#[derive(Debug, Clone)]
-#[allow(dead_code)]
-pub struct SandboxCandidate {
-    pub id: String,
-    pub path: PathBuf,
-    pub graph_id: String,
-    pub branch: String,
-    pub run_over: bool,
-    pub has_unique_commits: Option<bool>,
-}
-
-/// A sandbox worktree `canopy clean` will reclaim in bulk.
-#[derive(Debug, Clone)]
-pub struct SandboxCleanTarget {
-    pub id: String,
-    pub path: PathBuf,
-    pub branch: String,
-}
-
-/// Which sandboxes `canopy clean` may reclaim in bulk (CB42 req 3's rule
-/// with force=false): the run is over AND the branch provably holds no
-/// commits that exist nowhere else. `None` (uncertain) is excluded — keep.
-pub fn plan_sandbox_cleanup(candidates: &[SandboxCandidate]) -> Vec<SandboxCleanTarget> {
-    candidates
-        .iter()
-        .filter(|c| c.run_over && c.has_unique_commits == Some(false))
-        .map(|c| SandboxCleanTarget {
-            id: c.id.clone(),
-            path: c.path.clone(),
-            branch: c.branch.clone(),
-        })
-        .collect()
-}
-
-/// A worktree leaf dir with no `sandbox_runs` row, as input to
-/// [`plan_leaked_untracked`].
-#[derive(Debug, Clone)]
-pub struct UntrackedLeakCandidate {
-    pub path: PathBuf,
-    /// False when the leaf's `.git` file names a gitdir that no longer exists.
-    pub gitdir_exists: bool,
-    pub mtime: i64,
-}
-
-/// Max age of an untracked dir we still keep: 2 h. A live run's worktree is
-/// minutes old; the 693 leaked dirs are days old.
-pub const LEAK_MAX_AGE_SECS: i64 = 2 * 3600;
-
-/// Which untracked dirs `canopy clean` (soft mode) may delete: the `.git`
-/// pointer is dangling AND the dir is strictly older than 2 h (same strict
-/// `>` semantics as `cutoff_timestamp` consumers — exactly-2 h-old is kept).
-/// A dir whose gitdir exists stays untouched and keeps being reported.
-pub fn plan_leaked_untracked(candidates: &[UntrackedLeakCandidate], now_ts: i64) -> Vec<PathBuf> {
-    candidates
-        .iter()
-        .filter(|c| !c.gitdir_exists)
-        .filter(|c| c.mtime < now_ts - LEAK_MAX_AGE_SECS)
-        .map(|c| c.path.clone())
-        .collect()
-}
-
 /// Everything a `canopy clean` run decided to do (or, under `--dry-run`,
 /// decided it *would* do).
 #[derive(Debug, Clone, Default)]
@@ -284,14 +222,6 @@ pub struct CleanPlan {
     pub terminal_dirs: Vec<FileCandidate>,
     pub rag_residue_files: Vec<FileCandidate>,
     pub orphaned_projects: Vec<OrphanProjectReport>,
-    /// Sandbox worktrees to reclaim (bulk discard, never forced).
-    pub sandbox_removals: Vec<SandboxCleanTarget>,
-    /// Anonymous worktree directories with no run record. Reported as
-    /// skipped — never removed.
-    pub sandbox_untracked: Vec<PathBuf>,
-    /// Anonymous leaked dirs proven safe: dangling gitdir + older than 2 h —
-    /// deleted in soft mode.
-    pub untracked_leaks: Vec<PathBuf>,
     /// CM46: the graph event-log rows older than the graph-event retention window,
     /// for graphs that are not running.
     pub graph_event_deletions: usize,
@@ -325,15 +255,12 @@ impl CleanPlan {
     }
 
     /// Whether the plan deletes anything at all (orphaned-project *reports*
-    /// and untracked-sandbox *skips* don't count — soft mode never deletes
-    /// those).
+    /// don't count — soft mode never deletes those).
     pub fn is_empty(&self) -> bool {
         self.session_ids.is_empty()
             && self.log_files.is_empty()
             && self.terminal_dirs.is_empty()
             && self.rag_residue_files.is_empty()
-            && self.sandbox_removals.is_empty()
-            && self.untracked_leaks.is_empty()
             && self.graph_event_deletions == 0
     }
 }
@@ -791,9 +718,6 @@ mod tests {
                 size_bytes: 300,
             }],
             orphaned_projects: vec![],
-            sandbox_removals: vec![],
-            sandbox_untracked: vec![],
-            untracked_leaks: vec![],
             graph_event_deletions: 0,
             graph_event_cutoff: String::new(),
         };
@@ -813,9 +737,6 @@ mod tests {
                 missing_path: "/missing".to_string(),
                 dependents: ProjectDependentCounts::default(),
             }],
-            sandbox_removals: vec![],
-            sandbox_untracked: vec![],
-            untracked_leaks: vec![],
             graph_event_deletions: 0,
             graph_event_cutoff: String::new(),
         };
@@ -832,9 +753,6 @@ mod tests {
             terminal_dirs: vec![],
             rag_residue_files: vec![],
             orphaned_projects: vec![],
-            sandbox_removals: vec![],
-            sandbox_untracked: vec![],
-            untracked_leaks: vec![],
             graph_event_deletions: 0,
             graph_event_cutoff: String::new(),
         };
@@ -854,9 +772,6 @@ mod tests {
             terminal_dirs: vec![],
             rag_residue_files: vec![],
             orphaned_projects: vec![],
-            sandbox_removals: vec![],
-            sandbox_untracked: vec![],
-            untracked_leaks: vec![],
             graph_event_deletions: 0,
             graph_event_cutoff: String::new(),
         };
@@ -876,9 +791,6 @@ mod tests {
                 size_bytes: 5,
             }],
             orphaned_projects: vec![],
-            sandbox_removals: vec![],
-            sandbox_untracked: vec![],
-            untracked_leaks: vec![],
             graph_event_deletions: 0,
             graph_event_cutoff: String::new(),
         };
@@ -1283,9 +1195,6 @@ mod tests {
             terminal_dirs: vec![],
             rag_residue_files: vec![],
             orphaned_projects: vec![],
-            sandbox_removals: vec![],
-            sandbox_untracked: vec![],
-            untracked_leaks: vec![],
             graph_event_deletions: 0,
             graph_event_cutoff: String::new(),
         };
@@ -1311,73 +1220,5 @@ mod tests {
     #[test]
     fn is_rag_residue_name_false_for_no_extension() {
         assert!(!is_rag_residue_name(std::path::Path::new("/noext")));
-    }
-
-    // ── CB42: plan_sandbox_cleanup ─────────────────────────────────────
-
-    fn sandbox_candidate(
-        id: &str,
-        run_over: bool,
-        has_unique_commits: Option<bool>,
-    ) -> SandboxCandidate {
-        SandboxCandidate {
-            id: id.to_string(),
-            path: PathBuf::from(format!("/wt/{id}")),
-            graph_id: "graph-1".to_string(),
-            branch: format!("canopy/sandbox-{id}"),
-            run_over,
-            has_unique_commits,
-        }
-    }
-
-    #[test]
-    fn plan_sandbox_cleanup_keeps_unique_uncertain_and_live() {
-        let candidates = vec![
-            sandbox_candidate("clean-done", true, Some(false)),
-            sandbox_candidate("unique-done", true, Some(true)),
-            sandbox_candidate("uncertain-done", true, None),
-            sandbox_candidate("clean-live", false, Some(false)),
-            sandbox_candidate("unique-live", false, Some(true)),
-        ];
-        let plan = plan_sandbox_cleanup(&candidates);
-        // Only `run_over && Some(false)` is selected — anything else keeps.
-        assert_eq!(plan.len(), 1);
-        assert_eq!(plan[0].id, "clean-done");
-        assert_eq!(plan[0].branch, "canopy/sandbox-clean-done");
-    }
-
-    #[test]
-    fn plan_sandbox_cleanup_empty() {
-        let plan = plan_sandbox_cleanup(&[]);
-        assert!(plan.is_empty());
-    }
-
-    // ── CB92: plan_leaked_untracked ────────────────────────────────────
-
-    fn leak_candidate(path: &str, gitdir_exists: bool, mtime: i64) -> UntrackedLeakCandidate {
-        UntrackedLeakCandidate {
-            path: PathBuf::from(path),
-            gitdir_exists,
-            mtime,
-        }
-    }
-
-    #[test]
-    fn plan_leaked_untracked_removes_only_dangling_and_old() {
-        let now = 1_000_000_i64;
-        let three_hours_ago = now - 3 * 3600;
-        let candidates = vec![
-            leak_candidate("/wt/dangling-old", false, three_hours_ago),
-            leak_candidate("/wt/dangling-fresh", false, now - 3600),
-            leak_candidate("/wt/live-old", true, three_hours_ago),
-            // Exactly 2 h old: age == LEAK_MAX_AGE_SECS, must be kept
-            // (strict `>` semantics, same as cutoff_timestamp consumers).
-            leak_candidate("/wt/dangling-boundary", false, now - LEAK_MAX_AGE_SECS),
-        ];
-        let plan = plan_leaked_untracked(&candidates, now);
-        assert_eq!(plan, vec![PathBuf::from("/wt/dangling-old")]);
-
-        // Empty input → empty plan.
-        assert!(plan_leaked_untracked(&[], now).is_empty());
     }
 }

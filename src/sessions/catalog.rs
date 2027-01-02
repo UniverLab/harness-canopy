@@ -65,9 +65,18 @@ pub struct CatalogData {
     pub projects: Vec<CatalogProject>,
     pub presets: Vec<CatalogPreset>,
     pub skills: Vec<CatalogSkill>,
+    /// The owner has a `remote.transcribe_command`, so the Remote may offer
+    /// dictation. Shown only to the owner's devices.
+    pub stt: bool,
 }
 
 impl CatalogData {
+    /// The copy one peer may see: `stt` (dictation) is for the owner's devices only.
+    pub fn for_peer(mut self, owner: bool) -> Self {
+        self.stt &= owner;
+        self
+    }
+
     /// Load the catalog from the pickers' own sources: the New dialog's
     /// CLIs and model catalog, plus the domain prompt catalog for
     /// `db`/`workdir`/`canopy_dir`.
@@ -75,7 +84,9 @@ impl CatalogData {
         let catalog = PromptCatalog::load(db, workdir, canopy_dir)?;
         let config = crate::domain::canopy_config::CanopyConfig::load(canopy_dir);
         let model_catalog = models_db::load_catalog_nonblocking(config.models.catalog_ttl());
+        let stt = !config.remote.transcribe_command.is_empty();
         Ok(CatalogData {
+            stt,
             clis: load_cli_entries(model_catalog.as_ref()),
             projects: catalog
                 .projects
@@ -141,15 +152,21 @@ pub fn composed_frame(req: &str, text: &str) -> String {
     serde_json::json!({"t": "composed", "req": req, "text": text}).to_string()
 }
 
-/// `catalog{req,clis,projects,presets,skills}`: the answer to `catalog`.
-/// Each `clis` row carries `yolo`, true exactly when that harness's registry
-/// entry defines a `yolo_flag` — the switch the New dialog offers.
+/// `catalog{req,clis,projects,presets,skills,quick_prompts}`: the answer to
+/// `catalog`. Each `clis` row carries `yolo`, true exactly when that
+/// harness's registry entry defines a `yolo_flag` — the switch the New dialog
+/// offers. `quick_prompts: true` says the host serves named quick prompts
+/// (`quick_prompts` / `quick_prompt{name}`); a host without the field does not.
 pub fn catalog_frame(req: &str, data: &CatalogData) -> String {
-    serde_json::json!({
+    let mut frame = serde_json::json!({
         "t": "catalog", "req": req, "clis": data.clis,
         "projects": data.projects, "presets": data.presets, "skills": data.skills,
-    })
-    .to_string()
+        "quick_prompts": true,
+    });
+    if data.stt {
+        frame["stt"] = serde_json::Value::Bool(true);
+    }
+    frame.to_string()
 }
 
 /// Why a hub-side draft build or delivery failed: an unknown choice (the
@@ -180,8 +197,14 @@ pub fn handle_compose(state: &Arc<SessionsState>, out_tx: &OutTx, req: String, d
     serve_built_text(Arc::clone(state.hub.db()), out_tx, req, draft, None);
 }
 
-/// `catalog`: answer the builder catalog.
+/// `catalog`: answer the builder catalog to the local socket (always the owner).
 pub fn handle_catalog(state: &Arc<SessionsState>, out_tx: &OutTx, req: String) {
+    handle_catalog_for(state, out_tx, req, true);
+}
+
+/// `catalog` for one peer. `owner` gates the owner-only `stt` flag: a guest
+/// never learns whether the host has dictation.
+pub fn handle_catalog_for(state: &Arc<SessionsState>, out_tx: &OutTx, req: String, owner: bool) {
     let db = Arc::clone(state.hub.db());
     let out_tx = out_tx.clone();
     tokio::spawn(async move {
@@ -192,7 +215,7 @@ pub fn handle_catalog(state: &Arc<SessionsState>, out_tx: &OutTx, req: String) {
         .await;
         match loaded {
             Ok(Ok(data)) => {
-                let _ = out_tx.send(catalog_frame(&req, &data));
+                let _ = out_tx.send(catalog_frame(&req, &data.for_peer(owner)));
             }
             Ok(Err(_)) | Err(_) => {
                 let _ = out_tx.send(error_frame(Some(&req), ERR_INTERNAL, "catalog failed"));

@@ -38,6 +38,9 @@ pub(crate) struct SettingRow {
     pub default: String,
     /// "default" | "file" | "env"
     pub source: String,
+    /// Where an `internal_model.*` value comes from (`exception`, `default`,
+    /// `legacy:<key>` or `builtin`); empty for every other setting.
+    pub origin: String,
     /// "ok" | "invalid: …" | "pending_restart" | "unknown"
     pub status: String,
 }
@@ -160,6 +163,7 @@ fn parse_setting_row(item: &serde_json::Value) -> SettingRow {
         effective: field("effective"),
         default: field("default"),
         source: field("source"),
+        origin: field("origin"),
         status: field("status"),
     }
 }
@@ -348,11 +352,9 @@ impl App {
         if self.snapshot_worker.is_some() {
             return self.daemon_port.to_string();
         }
-        self.db
-            .get_state("port")
-            .ok()
-            .flatten()
-            .unwrap_or_else(|| crate::resolve_port(None).to_string())
+        self.db.get_state("port").ok().flatten().unwrap_or_else(|| {
+            crate::tui::app::daemon_fallback::fallback_port(crate::resolve_port(None)).to_string()
+        })
     }
 
     pub(crate) fn set_settings_message(&mut self, is_error: bool, text: impl Into<String>) {
@@ -488,7 +490,8 @@ impl App {
             | Kind::Duration { .. }
             | Kind::String
             | Kind::ChronoFormat
-            | Kind::PathList => self.open_setting_editor(),
+            | Kind::PathList
+            | Kind::StringList => self.open_setting_editor(),
         }
     }
 
@@ -518,6 +521,7 @@ impl App {
         };
         let key = row.key.clone();
         let current = display_value(&row.effective);
+        let effective_toml = row.effective.trim().to_string();
         let Some(def) = find(&key) else {
             return;
         };
@@ -534,6 +538,11 @@ impl App {
             | Kind::ChronoFormat => SettingsEditor::Text {
                 key,
                 buffer: current,
+            },
+            // A string list is edited as its TOML array text, which `config set` parses.
+            Kind::StringList => SettingsEditor::Text {
+                key,
+                buffer: effective_toml,
             },
             Kind::Bool | Kind::Enum { .. } | Kind::Structured => return,
         });
@@ -643,6 +652,10 @@ fn fetch_settings_rows(port: &str) -> Result<Vec<SettingRow>, String> {
 }
 
 #[cfg(test)]
+#[path = "hub_settings_list_tests.rs"]
+mod list_tests;
+
+#[cfg(test)]
 mod tests {
     use super::*;
     use crate::db::Database;
@@ -668,6 +681,7 @@ mod tests {
             effective: effective.to_string(),
             default: "\"classic\"".to_string(),
             source: "file".to_string(),
+            origin: String::new(),
             status: "ok".to_string(),
         }
     }

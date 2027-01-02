@@ -342,10 +342,30 @@ impl App {
         }
     }
 
+    /// Drop this TUI's size entry on every attached session other than the
+    /// currently shown session and this window's own session.
+    pub(crate) fn release_hidden_sizes(&mut self, shown_id: Option<&str>) {
+        let own_id = self.own_live_session_id().map(str::to_owned);
+        for agent in self
+            .interactive_agents
+            .iter()
+            .chain(self.terminal_agents.iter())
+        {
+            if Some(agent.id.as_str()) == shown_id || own_id.as_deref() == Some(agent.id.as_str()) {
+                continue;
+            }
+            agent.stream.release_size();
+        }
+    }
+
     pub(crate) fn resize_interactive_agents(&mut self) {
         // While the panel border is dragged the PTYs wait for the release:
         // resizing on every drag step would churn the child on each column.
         if self.activity_panel_dragging {
+            return;
+        }
+        if self.inside_own_session() {
+            self.resize_shown_session_only();
             return;
         }
         let (cols, rows) = self.last_panel_inner;
@@ -354,38 +374,47 @@ impl App {
         }
 
         for agent in &mut self.interactive_agents {
-            // A remote device owns this size: answering `resize` would fight it.
-            if agent.remote_size.is_some() {
-                continue;
-            }
-            if agent.last_pty_cols != cols || agent.last_pty_rows != rows {
-                agent.resize(cols, rows);
-            }
+            resize_interactive_if_needed(agent, cols, rows, false);
         }
         for agent in &mut self.terminal_agents {
-            // A remote device owns this size: answering `resize` would fight it.
-            if agent.remote_size.is_some() {
-                continue;
-            }
-            // Warp-mode terminals lose 1 row for the single-line input box.
-            // This must stay equal to `pty_area.height.saturating_sub(1)`
-            // where `pty_area` is what `draw_terminal_warp_mode` stores in
-            // `last_panel_inner` (panel inner minus input_height, no gap);
-            // a future warp-height change that drifts from it would silently
-            // reintroduce completion-timed shrinks (CT15).
-            // CT16: when the child holds the alternate screen it owns the
-            // full pane, so do not reserve the input-box rows. Keep the
-            // constant in sync with `panel/mod.rs::split_warp_areas`.
-            let effective_rows = if agent.warp_mode && !agent.in_alternate_screen() {
-                rows.saturating_sub(1)
-            } else {
-                rows
-            };
-            debug_assert!(effective_rows <= rows);
-            if agent.last_pty_cols != cols || agent.last_pty_rows != effective_rows {
-                agent.resize(cols, effective_rows);
-            }
+            resize_terminal_if_needed(agent, cols, rows, false);
         }
+    }
+
+    /// Inner-TUI resizing: size only the session currently shown in the
+    /// content panel, never the own session, and release hidden sessions when
+    /// switching away.
+    fn resize_shown_session_only(&mut self) {
+        let shown = self.shown_live_session_id().map(str::to_owned);
+        let switched = self.sized_session_id != shown;
+        if switched {
+            self.release_hidden_sizes(shown.as_deref());
+        }
+        let (cols, rows) = self.last_panel_inner;
+        let Some(shown_id) = shown else {
+            self.sized_session_id = None;
+            return;
+        };
+        if cols == 0 || rows == 0 {
+            self.sized_session_id = None;
+            return;
+        }
+        let sized = if let Some(agent) = self
+            .interactive_agents
+            .iter_mut()
+            .find(|agent| agent.id == shown_id)
+        {
+            resize_interactive_if_needed(agent, cols, rows, switched)
+        } else if let Some(agent) = self
+            .terminal_agents
+            .iter_mut()
+            .find(|agent| agent.id == shown_id)
+        {
+            resize_terminal_if_needed(agent, cols, rows, switched)
+        } else {
+            false
+        };
+        self.sized_session_id = sized.then_some(shown_id);
     }
 
     /// Poll terminal agent processes for exit status.
@@ -408,6 +437,7 @@ impl App {
     pub(super) fn poll_interactive_agents(&mut self) {
         self.mark_selected_interactive_viewed();
         poll_agents(&mut self.interactive_agents);
+        self.deliver_quick_refusals();
 
         let exited_indices = self.exited_interactive_indices();
         for &idx in &exited_indices {
@@ -432,10 +462,9 @@ impl App {
             AgentEntry::Interactive(_) | AgentEntry::Terminal(_) => Ok(()),
             _ => {
                 use crate::application::ports::StateRepository;
-                let port = self
-                    .db
-                    .get_state("port")?
-                    .unwrap_or_else(|| "7755".to_string());
+                let port = self.db.get_state("port")?.unwrap_or_else(|| {
+                    crate::tui::app::daemon_fallback::fallback_port(7755).to_string()
+                });
                 super::send_mcp_task_run(&port, agent.id(self))
             }
         }
@@ -452,6 +481,10 @@ impl App {
     }
 
     pub fn cleanup(&mut self) {
+        if self.inside_own_session() {
+            self.release_hidden_sizes(None);
+            self.sized_session_id = None;
+        }
         // A session closed but still inside its shadow-summary linger would
         // die with this process before its thread sent `kill`, letting the
         // closed session survive in the daemon and come back on the next
@@ -466,8 +499,9 @@ impl App {
         // Quitting the TUI only closes the hub WebSocket; every session keeps
         // running in the daemon and reattaches on the next start.
         self.close_session_hub();
-        // Clear any lingering toast notifications from the Windows Action Center
-        crate::domain::notification::clear_notifications_on_exit();
+        // Flush coalesced terminal-history and catalog writes so no recorded
+        // command is lost.
+        self.history_writer.flush();
     }
 }
 
@@ -481,6 +515,51 @@ mod session_reindex_tests;
 
 fn make_brain(rows: usize, cols: usize) -> super::super::brians_brain::BriansBrain {
     super::super::brians_brain::BriansBrain::new(rows, cols)
+}
+
+/// Resize an interactive agent when no remote device holds its size.
+/// Returns `true` when this TUI holds the size after the call.
+fn resize_interactive_if_needed(
+    agent: &mut InteractiveAgent,
+    cols: u16,
+    rows: u16,
+    force: bool,
+) -> bool {
+    if agent.remote_size.is_some() {
+        return false;
+    }
+    if force || agent.last_pty_cols != cols || agent.last_pty_rows != rows {
+        agent.resize(cols, rows);
+    }
+    true
+}
+
+/// Resize a terminal agent when no remote device holds its size, accounting
+/// for the warp-mode input row. Returns `true` when this TUI holds the size.
+fn resize_terminal_if_needed(
+    agent: &mut InteractiveAgent,
+    cols: u16,
+    rows: u16,
+    force: bool,
+) -> bool {
+    if agent.remote_size.is_some() {
+        return false;
+    }
+    // Warp-mode terminals lose 1 row for the single-line input box. This must
+    // stay equal to `pty_area.height.saturating_sub(1)` where `pty_area` is
+    // what `draw_terminal_warp_mode` stores in `last_panel_inner` (CT15).
+    // CT16: when the child holds the alternate screen it owns the full pane,
+    // so do not reserve the input-box rows.
+    let effective_rows = if agent.warp_mode && !agent.in_alternate_screen() {
+        rows.saturating_sub(1)
+    } else {
+        rows
+    };
+    debug_assert!(effective_rows <= rows);
+    if force || agent.last_pty_cols != cols || agent.last_pty_rows != effective_rows {
+        agent.resize(cols, effective_rows);
+    }
+    true
 }
 
 /// Whether `(x, y)` sits inside `rect` (half-open on the far edges).
@@ -819,50 +898,6 @@ mod handle_interactive_exit_tests {
             ratatui::style::Color::White,
         )
         .expect("spawn mock interactive")
-    }
-
-    /// sandbox_merge_run_status returns "merged" for CleanMerge
-    #[test]
-    fn sandbox_merge_run_status_clean_merge() {
-        let status =
-            App::sandbox_merge_run_status(&crate::domain::sandbox::MergeOutcome::CleanMerge);
-        assert_eq!(status, "merged");
-    }
-
-    /// sandbox_merge_run_status returns "merged" for ConflictResolution
-    #[test]
-    fn sandbox_merge_run_status_conflict_resolution() {
-        let status = App::sandbox_merge_run_status(
-            &crate::domain::sandbox::MergeOutcome::ConflictResolution,
-        );
-        assert_eq!(status, "merged");
-    }
-
-    /// sandbox_merge_run_status returns "failed" for MergeFailed
-    #[test]
-    fn sandbox_merge_run_status_merge_failed() {
-        let status = App::sandbox_merge_run_status(
-            &crate::domain::sandbox::MergeOutcome::MergeFailed("reason".into()),
-        );
-        assert_eq!(status, "failed");
-    }
-
-    /// merge_active_sandbox: no active sandbox is a no-op
-    #[test]
-    fn merge_active_sandbox_none() {
-        let db = test_db();
-        let data_dir = tempdir().expect("create data dir");
-        let mut app = App::new(
-            Arc::clone(&db),
-            data_dir.path(),
-            &crate::domain::canopy_config::CanopyConfig::default(),
-        )
-        .expect("create app");
-
-        app.active_sandbox = None;
-        // Should not panic
-        app.merge_active_sandbox();
-        assert!(app.active_sandbox.is_none());
     }
 
     /// announce_interactive_exit: code != 0 calls notify_failed_interactive_exit

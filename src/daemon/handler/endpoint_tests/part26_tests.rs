@@ -3,44 +3,12 @@
 //! and its return via `graph get`.
 use super::*;
 
-struct HomeGuard(Option<std::ffi::OsString>);
-
-impl HomeGuard {
-    fn set(path: &std::path::Path) -> Self {
-        let old = std::env::var_os("HOME");
-        unsafe { std::env::set_var("HOME", path) };
-        Self(old)
-    }
-}
-
-impl Drop for HomeGuard {
-    fn drop(&mut self) {
-        if let Some(value) = self.0.take() {
-            unsafe { std::env::set_var("HOME", value) };
-        } else {
-            unsafe { std::env::remove_var("HOME") };
-        }
-    }
-}
-
-/// Process-wide serialiser for the tests below that swap `HOME`.
-///
-/// `std::env::set_var` mutates global process state, so two such tests
-/// running on neighbouring threads would otherwise read each other's
-/// temp-home config. Hold the guard for the whole test body.
-static HOME_SERIAL: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
-
-/// Lock `HOME_SERIAL`, point `HOME` at a fresh temp dir, and hand back the
-/// temp dir plus both guards. Keep all three alive for the test body.
-async fn temp_home() -> (
-    tempfile::TempDir,
-    HomeGuard,
-    tokio::sync::MutexGuard<'static, ()>,
-) {
-    let serial = HOME_SERIAL.lock().await;
+/// Point `HOME` at a fresh temp dir and hand back the temp dir and the guard.
+/// Keep both alive for the test body.
+fn temp_home() -> (tempfile::TempDir, HomeEnvGuard) {
     let home = tempfile::tempdir().unwrap();
-    let guard = HomeGuard::set(home.path());
-    (home, guard, serial)
+    let guard = HomeEnvGuard::set(home.path());
+    (home, guard)
 }
 
 /// Write a canopy config (plus a stub platform entry) into a private HOME.
@@ -65,6 +33,7 @@ fn create_params(workdir: &str, name: &str, mode: Option<&str>) -> GraphCreatePa
         trigger_prompt: None,
         infra_node_id: None,
         allow_dirty_start: false,
+        approval_mode: None,
         require_spec_type: false,
         spec_review_mode: mode.map(str::to_string),
         enabled: true,
@@ -87,6 +56,7 @@ fn blank_update(graph_id: &str) -> GraphUpdateParams {
         allow_dirty_start: None,
         require_spec_type: None,
         spec_review_mode: None,
+        approval_mode: None,
         enabled: None,
         enable_at: None,
         expires_at: None,
@@ -162,7 +132,7 @@ async fn graph_create_enabled_mode_without_reviewer_is_rejected() {
 /// or intent, even while the global switch is on.
 #[tokio::test]
 async fn attach_on_disabled_graph_skips_review_while_global_on() {
-    let (home, _guard, _serial) = temp_home().await;
+    let (home, _guard) = temp_home();
     write_home_config(home.path(), true);
     let (dir, db, handler) = endpoint_test_handler();
     let workdir = dir.path().to_string_lossy().to_string();
@@ -209,7 +179,7 @@ async fn attach_on_disabled_graph_skips_review_while_global_on() {
 /// The same update on an `inherit` graph requires intent while global is on.
 #[tokio::test]
 async fn update_on_inherit_graph_requires_intent_while_global_on() {
-    let (home, _guard, _serial) = temp_home().await;
+    let (home, _guard) = temp_home();
     write_home_config(home.path(), true);
     let (dir, _db, handler) = endpoint_test_handler();
     let workdir = dir.path().to_string_lossy().to_string();
@@ -258,7 +228,7 @@ async fn update_on_inherit_graph_requires_intent_while_global_on() {
 async fn attach_on_enabled_graph_queues_review_while_global_off() {
     use crate::graph_engine::spec_review;
 
-    let (home, _guard, _serial) = temp_home().await;
+    let (home, _guard) = temp_home();
     write_home_config(home.path(), false);
     let (dir, db, handler) = endpoint_test_handler();
     let workdir = dir.path().to_string_lossy().to_string();
@@ -317,7 +287,7 @@ async fn attach_on_enabled_graph_queues_review_while_global_off() {
 /// Updating a graph to `disabled` approves its queued specs at once.
 #[tokio::test]
 async fn graph_update_to_disabled_approves_bound_pending_specs() {
-    let (home, _guard, _serial) = temp_home().await;
+    let (home, _guard) = temp_home();
     write_home_config(home.path(), true);
     let (dir, db, handler) = endpoint_test_handler();
     let workdir = dir.path().to_string_lossy().to_string();
@@ -367,7 +337,7 @@ async fn graph_update_to_disabled_approves_bound_pending_specs() {
 /// `graph get` reports the stored mode and the resolved effective state.
 #[tokio::test]
 async fn graph_get_reports_spec_review_mode_and_effective() {
-    let (home, _guard, _serial) = temp_home().await;
+    let (home, _guard) = temp_home();
     write_home_config(home.path(), false);
     let (dir, _db, handler) = endpoint_test_handler();
     let workdir = dir.path().to_string_lossy().to_string();

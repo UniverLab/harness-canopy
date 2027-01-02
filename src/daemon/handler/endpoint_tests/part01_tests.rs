@@ -167,7 +167,7 @@ fn daemon_start_instant_is_shared_by_every_handler() {
 #[tokio::test]
 async fn agent_status_includes_cpu_temperature_section() {
     let home = tempdir().unwrap();
-    let _home_guard = HomeVar::set(home.path());
+    let _home_guard = HomeEnvGuard::set(home.path());
     let (_dir, _db, handler) = endpoint_test_handler();
 
     let result = handler.agent_status_impl().await.unwrap();
@@ -181,7 +181,7 @@ async fn agent_status_includes_cpu_temperature_section() {
 #[tokio::test]
 async fn task_add_registers_a_cron_agent() {
     let home = tempdir().unwrap();
-    let _home_guard = HomeVar::set(home.path());
+    let _home_guard = HomeEnvGuard::set(home.path());
     let (_dir, db, handler) = endpoint_test_handler();
 
     let result = call_resource_action(
@@ -215,7 +215,7 @@ async fn task_add_registers_a_cron_agent() {
 #[tokio::test]
 async fn agent_add_send_action_does_not_require_cli() {
     let home = tempdir().unwrap();
-    let _home_guard = HomeVar::set(home.path());
+    let _home_guard = HomeEnvGuard::set(home.path());
     let (_dir, db, handler) = endpoint_test_handler();
 
     let result = call_resource_action(
@@ -250,7 +250,7 @@ async fn agent_add_send_action_does_not_require_cli() {
 #[tokio::test]
 async fn agent_watch_send_action_registers_watcher() {
     let home = tempdir().unwrap();
-    let _home_guard = HomeVar::set(home.path());
+    let _home_guard = HomeEnvGuard::set(home.path());
     let (dir, db, handler) = endpoint_test_handler();
 
     let result = call_resource_action(
@@ -286,7 +286,7 @@ async fn agent_watch_send_action_registers_watcher() {
 #[tokio::test]
 async fn agent_update_switching_to_headless_requires_cli() {
     let home = tempdir().unwrap();
-    let _home_guard = HomeVar::set(home.path());
+    let _home_guard = HomeEnvGuard::set(home.path());
     let (_dir, db, handler) = endpoint_test_handler();
 
     let created = call_resource_action(
@@ -387,7 +387,7 @@ fn agent_get_hides_cli_for_send_agents() {
 #[tokio::test]
 async fn agent_update_retargets_send_agent_without_repeating_action() {
     let home = tempdir().unwrap();
-    let _home_guard = HomeVar::set(home.path());
+    let _home_guard = HomeEnvGuard::set(home.path());
     let (_dir, db, handler) = endpoint_test_handler();
 
     let created = call_resource_action(
@@ -449,7 +449,7 @@ async fn agent_update_retargets_send_agent_without_repeating_action() {
 #[tokio::test]
 async fn agent_update_refuses_target_on_headless_agent() {
     let home = tempdir().unwrap();
-    let _home_guard = HomeVar::set(home.path());
+    let _home_guard = HomeEnvGuard::set(home.path());
     let (dir, db, handler) = endpoint_test_handler();
 
     let created = call_resource_action(
@@ -514,7 +514,7 @@ async fn agent_update_refuses_target_on_headless_agent() {
 #[tokio::test]
 async fn task_add_rejects_invalid_cron_expression() {
     let home = tempdir().unwrap();
-    let _home_guard = HomeVar::set(home.path());
+    let _home_guard = HomeEnvGuard::set(home.path());
     let (_dir, db, handler) = endpoint_test_handler();
 
     let result = call_resource_action(
@@ -547,7 +547,7 @@ async fn task_add_rejects_invalid_cron_expression() {
 #[tokio::test]
 async fn task_add_rejects_invalid_id() {
     let home = tempdir().unwrap();
-    let _home_guard = HomeVar::set(home.path());
+    let _home_guard = HomeEnvGuard::set(home.path());
     let (_dir, _db, handler) = endpoint_test_handler();
 
     let result = call_resource_action(
@@ -600,7 +600,7 @@ async fn task_add_rejects_platform_whose_binary_is_the_wrong_program() {
     }
     .save_for_tests(&canopy_dir)
     .unwrap();
-    let _home_guard = HomeVar::set(home.path());
+    let _home_guard = HomeEnvGuard::set(home.path());
 
     let (_dir, db, handler) = endpoint_test_handler();
     let result = call_resource_action(
@@ -640,7 +640,7 @@ async fn task_add_rejects_platform_whose_binary_is_the_wrong_program() {
 async fn task_add_rejects_interactive_only_platform() {
     let home = tempdir().unwrap();
     let marker = write_freebuff_config(home.path());
-    let _home_guard = HomeVar::set(home.path());
+    let _home_guard = HomeEnvGuard::set(home.path());
 
     let (_dir, db, handler) = endpoint_test_handler();
 
@@ -684,7 +684,7 @@ async fn task_add_rejects_interactive_only_platform() {
 #[tokio::test]
 async fn task_watch_registers_a_watcher() {
     let home = tempdir().unwrap();
-    let _home_guard = HomeVar::set(home.path());
+    let _home_guard = HomeEnvGuard::set(home.path());
     let (dir, db, handler) = endpoint_test_handler();
 
     let result = call_resource_action(
@@ -718,7 +718,7 @@ async fn task_watch_registers_a_watcher() {
 #[tokio::test]
 async fn task_watch_rejects_relative_path() {
     let home = tempdir().unwrap();
-    let _home_guard = HomeVar::set(home.path());
+    let _home_guard = HomeEnvGuard::set(home.path());
     let (_dir, db, handler) = endpoint_test_handler();
 
     let result = call_resource_action(
@@ -752,7 +752,7 @@ async fn task_watch_rejects_relative_path() {
 #[tokio::test]
 async fn task_watch_rejects_unknown_event_name() {
     let home = tempdir().unwrap();
-    let _home_guard = HomeVar::set(home.path());
+    let _home_guard = HomeEnvGuard::set(home.path());
     let (dir, _db, handler) = endpoint_test_handler();
 
     let result = call_resource_action(

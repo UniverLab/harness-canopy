@@ -42,7 +42,7 @@ fn test_state() -> Arc<SessionsState> {
 fn owner_bridge() -> (RemoteBridge, OutTx, ConnRx) {
     let (out, rx) = channel();
     let state = test_state();
-    let mut bridge = RemoteBridge::with_grant(Arc::clone(&state), Grant::All, true);
+    let mut bridge = RemoteBridge::with_grant(Arc::clone(&state), Grant::All { write: true }, true);
     bridge.set_owner(true);
     (bridge, out, rx)
 }
@@ -50,7 +50,7 @@ fn owner_bridge() -> (RemoteBridge, OutTx, ConnRx) {
 fn guest_bridge() -> (RemoteBridge, OutTx, ConnRx) {
     let (out, rx) = channel();
     let state = test_state();
-    let bridge = RemoteBridge::with_grant(Arc::clone(&state), Grant::All, true);
+    let bridge = RemoteBridge::with_grant(Arc::clone(&state), Grant::All { write: true }, true);
     (bridge, out, rx)
 }
 

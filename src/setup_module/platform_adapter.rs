@@ -57,7 +57,7 @@ fn clone_object_entries_except(obj: &JsonMap, excluded: &[&str]) -> JsonMap {
         .collect()
 }
 
-fn apply_command_format(obj: &JsonMap, command_format: &str) -> JsonMap {
+pub(super) fn apply_command_format(obj: &JsonMap, command_format: &str) -> JsonMap {
     if command_format != "merged" {
         return clone_object_entries(obj);
     }
@@ -78,7 +78,7 @@ fn apply_command_format(obj: &JsonMap, command_format: &str) -> JsonMap {
     adapted
 }
 
-fn rename_mapped_fields(
+pub(super) fn rename_mapped_fields(
     adapted: JsonMap,
     fields_mapping: &std::collections::HashMap<String, String>,
 ) -> JsonMap {
@@ -95,7 +95,7 @@ fn rename_mapped_fields(
 
 /// Transport kind inferred from the server config shape.
 #[derive(Clone, Copy, PartialEq, Debug)]
-enum ServerKind {
+pub(super) enum ServerKind {
     /// Remote server reached over HTTP/SSE (`url` field present).
     Url,
     /// Local subprocess spoken to over stdio (`command` field present).
@@ -103,7 +103,7 @@ enum ServerKind {
     Unknown,
 }
 
-fn infer_server_kind(config: &JsonMap) -> ServerKind {
+pub(super) fn infer_server_kind(config: &JsonMap) -> ServerKind {
     if config.contains_key("url") {
         return ServerKind::Url;
     }
@@ -114,13 +114,16 @@ fn infer_server_kind(config: &JsonMap) -> ServerKind {
 }
 
 /// Type names platforms use for url-based servers, in preference order.
-const URL_TYPE_VALUES: &[&str] = &["http", "sse", "remote", "streamable-http", "url"];
+pub(super) const URL_TYPE_VALUES: &[&str] = &["http", "sse", "remote", "streamable-http", "url"];
 /// Type names platforms use for command-based servers, in preference order.
 /// "local" is preferred when listed because platforms that use it (e.g.
 /// copilot) name their stdio transport that way; "stdio" is the generic name.
-const COMMAND_TYPE_VALUES: &[&str] = &["local", "stdio", "command"];
+pub(super) const COMMAND_TYPE_VALUES: &[&str] = &["local", "stdio", "command"];
 
-fn pick_allowed_value<'a>(allowed: &'a [String], candidates: &[&str]) -> Option<&'a str> {
+pub(super) fn pick_allowed_value<'a>(
+    allowed: &'a [String],
+    candidates: &[&str],
+) -> Option<&'a str> {
     candidates
         .iter()
         .find_map(|candidate| allowed.iter().find(|v| v == candidate))
@@ -133,6 +136,7 @@ fn pick_allowed_value<'a>(allowed: &'a [String], candidates: &[&str]) -> Option<
 /// "http"]`). The value is chosen by matching the server's transport kind
 /// against known type names — never by list position, since registry authors
 /// order these lists inconsistently. Returns `None` to leave the field as-is.
+#[cfg(test)]
 fn resolve_required_field_value(
     allowed: &[String],
     kind: ServerKind,
@@ -166,6 +170,7 @@ fn is_toml_platform(platform: &Platform) -> bool {
 
 // ── Adaptation ───────────────────────────────────────────────────────────────
 
+#[cfg(test)]
 fn apply_required_fields(
     adapted: &mut JsonMap,
     required_fields: &std::collections::HashMap<String, Vec<String>>,
@@ -186,7 +191,7 @@ fn merge_json_object(target: &mut JsonMap, source: &JsonMap) {
     }
 }
 
-fn merge_server_extras(adapted: &mut JsonMap, platform: &Platform, server_name: &str) {
+pub(super) fn merge_server_extras(adapted: &mut JsonMap, platform: &Platform, server_name: &str) {
     let Some(extras) = platform.server_extras.get(server_name) else {
         return;
     };
@@ -196,13 +201,17 @@ fn merge_server_extras(adapted: &mut JsonMap, platform: &Platform, server_name: 
     merge_json_object(adapted, extras_obj);
 }
 
-fn strip_unsupported_keys(adapted: &mut JsonMap, unsupported_keys: &[String]) {
+pub(super) fn strip_unsupported_keys(adapted: &mut JsonMap, unsupported_keys: &[String]) {
     for key in unsupported_keys {
         adapted.remove(key);
     }
 }
 
-fn enforce_canopy_bridge_transport(adapted: &mut JsonMap, platform: &Platform, server_name: &str) {
+pub(super) fn enforce_canopy_bridge_transport(
+    adapted: &mut JsonMap,
+    platform: &Platform,
+    server_name: &str,
+) {
     if server_name != "canopy" {
         return;
     }
@@ -249,6 +258,7 @@ fn enforce_canopy_bridge_transport(adapted: &mut JsonMap, platform: &Platform, s
 /// 4. `required_fields` — inject missing required fields with default values
 /// 5. `server_extras` — merge per-server platform-specific fields
 /// 6. `unsupported_keys` — strip fields the platform doesn't support
+#[cfg(test)]
 pub fn adapt_config(
     config: &serde_json::Value,
     platform: &Platform,
@@ -389,17 +399,35 @@ fn write_server_config(
     fs_dir: &str,
     server_name: &str,
     template: &serde_json::Value,
-) {
+) -> Option<(
+    String,
+    String,
+    crate::setup_module::adapt_checked::SkipReason,
+)> {
     let mut config = template.clone();
     substitute_placeholders(&mut config, home, fs_dir);
 
-    let adapted = adapt_config(&config, platform, server_name);
+    let adapted = match crate::setup_module::adapt_checked::adapt_config_checked(
+        &config,
+        platform,
+        server_name,
+    ) {
+        crate::setup_module::adapt_checked::AdaptOutcome::Ok(adapted) => adapted,
+        crate::setup_module::adapt_checked::AdaptOutcome::Skip(reason) => {
+            eprintln!(
+                " \x1b[33m–\x1b[0m Skipped {server_name} for {}: {reason}",
+                platform.name
+            );
+            return Some((platform.name.clone(), server_name.to_string(), reason));
+        }
+    };
     if let Err(error) = apply_upsert_to_platform(platform, config_path, server_name, &adapted) {
         eprintln!(
             " \x1b[33m⚠\x1b[0m Failed to write {server_name} for {}: {error}",
             platform.name
         );
     }
+    None
 }
 
 fn write_canonical_servers(
@@ -408,10 +436,20 @@ fn write_canonical_servers(
     canonical: &CanonicalServers,
     home: &str,
     fs_dir: &str,
-) {
+) -> Vec<(
+    String,
+    String,
+    crate::setup_module::adapt_checked::SkipReason,
+)> {
+    let mut skipped = Vec::new();
     for (server_name, template) in &canonical.servers {
-        write_server_config(platform, config_path, home, fs_dir, server_name, template);
+        if let Some(entry) =
+            write_server_config(platform, config_path, home, fs_dir, server_name, template)
+        {
+            skipped.push(entry);
+        }
     }
+    skipped
 }
 
 fn resolve_filesystem_root(home: &Path, canonical: &CanonicalServers) -> String {
@@ -439,27 +477,56 @@ pub(crate) fn run_install_our_servers(
     selected: &[&Platform],
     canonical: &CanonicalServers,
 ) -> Result<()> {
+    run_install_our_servers_report(home, selected, canonical).map(|_| ())
+}
+
+/// Install/update canonical servers and return any `(platform, server, reason)`
+/// entries skipped because the target harness cannot carry the full server.
+pub(crate) fn run_install_our_servers_report(
+    home: &Path,
+    selected: &[&Platform],
+    canonical: &CanonicalServers,
+) -> Result<
+    Vec<(
+        String,
+        String,
+        crate::setup_module::adapt_checked::SkipReason,
+    )>,
+> {
     let fs_dir = resolve_filesystem_root(home, canonical);
-    run_install_our_servers_with_fs_root(home, selected, canonical, &fs_dir)
+    run_install_our_servers_with_fs_root_report(home, selected, canonical, &fs_dir)
 }
 
 /// Install/update canonical MCP servers using a pre-selected filesystem root.
-pub(crate) fn run_install_our_servers_with_fs_root(
+pub(crate) fn run_install_our_servers_with_fs_root_report(
     home: &Path,
     selected: &[&Platform],
     canonical: &CanonicalServers,
     fs_dir: &str,
-) -> Result<()> {
+) -> Result<
+    Vec<(
+        String,
+        String,
+        crate::setup_module::adapt_checked::SkipReason,
+    )>,
+> {
     let home_str = home.to_string_lossy().to_string();
+    let mut skipped = Vec::new();
 
     for platform in selected {
         let config_path = resolve_config_path(home, &platform.config_path);
         ensure_platform_config_exists(&config_path, platform);
         remove_deprecated_platform_keys(&config_path, platform);
-        write_canonical_servers(platform, &config_path, canonical, &home_str, fs_dir);
+        skipped.extend(write_canonical_servers(
+            platform,
+            &config_path,
+            canonical,
+            &home_str,
+            fs_dir,
+        ));
     }
 
-    Ok(())
+    Ok(skipped)
 }
 
 #[cfg(test)]
@@ -479,6 +546,7 @@ mod tests {
             unsupported_keys: Vec::new(),
             fields_mapping: std::collections::HashMap::new(),
             required_fields: std::collections::HashMap::new(),
+            required_field_defaults: Default::default(),
             server_extras: std::collections::HashMap::new(),
             skills_dir: None,
             instruction_file: None,

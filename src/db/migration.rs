@@ -4,11 +4,19 @@ use rusqlite::{params, Connection, OptionalExtension};
 use super::{Database, SCHEMA_VERSION};
 
 mod approval_kinds_schema;
+mod approval_mode_schema;
 mod ensemble_kind_schema;
+mod ideas_parked_schema;
 mod ideas_schema;
 mod late;
+mod lifecycle_schema;
+mod maintenance_schema;
 mod mutex_schema;
+mod notifications_schema;
 mod pause_kinds_schema;
+mod project_health_schema;
+mod query_events_schema;
+mod shelf_files;
 mod spec_review_mode_schema;
 mod trigger_prompt_schema;
 
@@ -422,6 +430,36 @@ impl Database {
         Ok(())
     }
 
+    /// Replace a non-partial `idx_graph_runs_graph_completed` (development
+    /// builds created it before it became partial) with the partial one. The
+    /// base schema's `IF NOT EXISTS` leaves an existing index alone, so this
+    /// is the only path that changes it. A definition already carrying a
+    /// WHERE clause is left untouched, so the common case costs one lookup.
+    pub(super) fn migrate_graph_completed_index_partial(conn: &Connection) -> Result<()> {
+        let sql: Option<String> = conn
+            .query_row(
+                "SELECT sql FROM sqlite_master WHERE type='index' AND name='idx_graph_runs_graph_completed'",
+                [],
+                |row| row.get(0),
+            )
+            .optional()?
+            .flatten();
+        let Some(sql) = sql else {
+            return Ok(());
+        };
+        if sql.to_ascii_lowercase().contains("where") {
+            return Ok(());
+        }
+        let tx = conn.unchecked_transaction()?;
+        tx.execute_batch(
+            "DROP INDEX IF EXISTS idx_graph_runs_graph_completed;
+             CREATE INDEX idx_graph_runs_graph_completed
+                 ON graph_runs(graph_id, completed_at) WHERE completed_at IS NOT NULL;",
+        )?;
+        tx.commit()?;
+        Ok(())
+    }
+
     /// Drop the retired `idx_loop_*` indexes and create their `idx_graph_*`
     /// replacements.
     fn rebuild_loop_indexes(conn: &Connection) -> Result<()> {
@@ -568,29 +606,6 @@ impl Database {
         Ok(())
     }
 
-    /// The session shelf table on databases created before it existed:
-    /// the same batch as the base schema, a no-op once applied.
-    pub(super) fn migrate_shelf_files(conn: &Connection) -> Result<()> {
-        conn.execute_batch(super::shelf::SHELF_FILES_SCHEMA)
-            .map_err(|e| anyhow::anyhow!("shelf_files schema migration failed: {e}"))?;
-        // Bidirectional transfer: every pre-existing file was agent-sent.
-        let has_origin: bool = conn
-            .query_row(
-                "SELECT COUNT(*) FROM pragma_table_info('shelf_files') WHERE name = 'origin'",
-                [],
-                |row| Ok(row.get::<_, i32>(0)? > 0),
-            )
-            .unwrap_or(false);
-        if !has_origin {
-            conn.execute(
-                "ALTER TABLE shelf_files ADD COLUMN origin TEXT NOT NULL DEFAULT 'agent'",
-                [],
-            )
-            .map_err(|e| anyhow::anyhow!("shelf origin migration failed: {e}"))?;
-        }
-        Ok(())
-    }
-
     /// Fail the migration when any foreign-key violation remains, naming the
     /// step in the message (observable via `canopy doctor`).
     fn assert_no_foreign_key_violations(conn: &Connection, migration_label: &str) -> Result<()> {
@@ -619,6 +634,18 @@ impl Database {
     /// nothing hashes to a worktree path any more, so every later startup
     /// is a no-op for already-migrated rows.
     pub(super) fn migrate_sandbox_intelligence_attribution(conn: &Connection) -> Result<()> {
+        // Sandbox mode is removed and `migrate_drop_sandbox_runs` drops the
+        // table: when it is already gone there is nothing to re-attribute.
+        let table_exists: bool = conn
+            .query_row(
+                "SELECT COUNT(*) FROM sqlite_master WHERE type = 'table' AND name = 'sandbox_runs'",
+                [],
+                |row| Ok(row.get::<_, i64>(0)? > 0),
+            )
+            .unwrap_or(false);
+        if !table_exists {
+            return Ok(());
+        }
         let runs: Vec<(String, String)> = {
             let mut stmt =
                 conn.prepare("SELECT worktree_path, original_workdir FROM sandbox_runs")?;

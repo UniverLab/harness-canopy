@@ -186,6 +186,8 @@ fn navigate_child_through_ensemble_member_target() {
         current_node_status: None,
         current_node_started_at: None,
         current_node_iteration: None,
+        node_summaries: std::collections::HashMap::new(),
+        node_runs: Vec::new(),
     };
     app.graph_live_state = Some(state);
     app.graph_live_follow = false;
@@ -253,6 +255,7 @@ fn graph_live_enter_seeds_from_most_recent_run_on_finished_graph() {
         archived: false,
         paused_by_reconciliation: false,
         allow_dirty_start: false,
+        approval_mode: crate::domain::graphs::ApprovalMode::Gate,
         infra_node_id: None,
         id: "lp1".to_string(),
         name: "Nightly review".to_string(),
@@ -681,6 +684,8 @@ fn dfs_order_collapses_ensemble_members_to_first_member() {
         current_node_status: None,
         current_node_started_at: None,
         current_node_iteration: None,
+        node_summaries: std::collections::HashMap::new(),
+        node_runs: Vec::new(),
     };
     app.graph_live_state = Some(state);
 
@@ -780,6 +785,8 @@ fn collapse_nodes_skips_join_node_ids() {
         current_node_status: None,
         current_node_started_at: None,
         current_node_iteration: None,
+        node_summaries: std::collections::HashMap::new(),
+        node_runs: Vec::new(),
     };
 
     let collapsed = App::collapse_nodes(&state);

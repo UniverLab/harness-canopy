@@ -176,7 +176,7 @@ impl Database {
         if !ticket.is_empty() {
             // Fall back to graph/spec workdirs tagged with the ticket id.
             let workdir: Option<String> = {
-                let conn = self.conn.lock().ok()?;
+                let conn = self.conn.lock_read().ok()?;
                 let mut stmt = conn
                     .prepare(
                         "SELECT workdir FROM graph_specs WHERE name LIKE ?1 AND workdir IS NOT NULL LIMIT 1",

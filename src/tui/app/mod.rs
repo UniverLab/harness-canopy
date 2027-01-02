@@ -4,6 +4,7 @@ pub(crate) mod crews_calls;
 pub(crate) mod crews_dialog;
 pub(crate) mod crews_face;
 pub(crate) mod crews_logic;
+mod daemon_fallback;
 mod data;
 pub mod dialog;
 mod gamification;
@@ -11,11 +12,14 @@ pub(crate) mod graph_card_data;
 pub(crate) mod graph_live_nav;
 pub(crate) mod graph_live_state;
 pub(crate) mod hub;
+pub(crate) mod hub_approvals;
 pub(crate) mod hub_calendar;
 pub(crate) mod hub_remote;
+pub(crate) mod hub_remote_permissions;
 pub(crate) mod hub_remote_trust;
 pub(crate) mod hub_settings;
 pub(crate) mod hub_shelf;
+pub(crate) mod hub_shelf_review;
 mod init;
 pub(crate) mod panel_face;
 pub(crate) mod panel_width_save;
@@ -27,6 +31,7 @@ mod refresh;
 mod refresh_cadence;
 mod refresh_graph_whimsg;
 pub(crate) mod session_hub;
+pub(crate) mod session_hub_size;
 pub(crate) mod session_rename;
 mod sessions;
 mod sidebar_nav;
@@ -203,6 +208,9 @@ impl App {
     pub fn toggle_graph_archive_view(&mut self) {
         self.graph_view_archived = !self.graph_view_archived;
         let _ = self.refresh_graphs();
+        // The selection may now sit outside the wheel-scrolled window of the
+        // new list; slide the view back to it.
+        self.ensure_automation_graph_selection_visible();
     }
 
     pub fn delete_selected_knowledge(&mut self) -> Result<()> {
@@ -436,7 +444,7 @@ impl App {
             workdir: Some(dialog.working_dir.clone()),
             kind: Some(kind.to_string()),
             yolo: dialog.yolo_mode,
-            sandbox: dialog.sandbox_mode,
+            sandbox: false,
         };
         if matches!(
             dialog.task_type,
@@ -473,5 +481,12 @@ mod ct14_sidebar_tests;
 mod graph_card_data_tests;
 #[cfg(test)]
 mod panel_width_tests;
+#[cfg(test)]
+mod session_hub_size_tests;
+
+#[cfg(test)]
+mod hub_approvals_tests;
+#[cfg(test)]
+mod sidebar_nav_automation_tests;
 #[cfg(test)]
 mod snapshot_tests;

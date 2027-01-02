@@ -328,6 +328,7 @@ async fn dirty_start_check_ignores_other_graphs_overlapping_dirty_record() {
         paused_by_reconciliation: false,
         infra_node_id: None,
         allow_dirty_start: false,
+        approval_mode: crate::domain::graphs::ApprovalMode::Gate,
         require_spec_type: false,
         spec_review_mode: Default::default(),
         enabled: true,
@@ -477,7 +478,6 @@ async fn queue_run_completes_past_a_stale_standalone_dirty_record() {
             None,
             DispatchMode::fresh(),
             None,
-            None,
         )
         .await
         .unwrap();
@@ -603,7 +603,6 @@ async fn directed_run_reuses_spec_start_head_from_first_spec_started_event() {
                 spec_id: spec.id.clone(),
                 node_arg: "B".to_string(),
             }),
-            None,
             None,
         )
         .await

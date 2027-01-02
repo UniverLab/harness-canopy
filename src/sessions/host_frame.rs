@@ -9,8 +9,8 @@ use super::catalog::{
     CatalogCli, CatalogData, CatalogPreset, CatalogProject, CatalogSkill, ScheduledPromptItem,
 };
 use super::graphs::{GraphState, GraphSummary};
-use super::protocol::{SessionItem, ShelfItem, ToastNotification};
-use crate::domain::graph_transfer::GraphExportDocument;
+use super::protocol::{SessionItem, ShelfComment, ShelfItem, ToastNotification};
+use crate::sessions::graph_drawing::GraphDrawing;
 
 /// One frame sent by the hub, parsed by [`parse_host_frame`].
 #[derive(Debug)]
@@ -39,12 +39,22 @@ pub enum HostFrame {
         id: String,
         code: i32,
     },
-    /// `resized{id,cols,rows}`: another client changed the session's size.
-    /// The TUI tracks it as a remote-owned size (see `session_hub`).
+    /// `foreground{id,shell}`: the PTY's foreground group changed. `shell`
+    /// is true when the shell's own group holds it again.
+    Foreground {
+        id: String,
+        shell: bool,
+    },
+    /// `resized{id,cols,rows,remote?}`: the session's size changed. Only
+    /// `remote: true` marks a size a remote owner device holds (see
+    /// `session_hub`); the TUI never infers ownership from the sizes.
+    /// `remote_name` is that device's label, when it has one.
     Resized {
         id: String,
         cols: u16,
         rows: u16,
+        remote: bool,
+        remote_name: Option<String>,
     },
     /// `size_released{id}`: the sizing device let go (or vanished). The TUI
     /// clears the remote size and re-asserts its own pane size.
@@ -79,6 +89,12 @@ pub enum HostFrame {
         req: String,
         id: Option<String>,
         items: Vec<ShelfItem>,
+    },
+    /// `shelf_comments{req,file_id,comments}`: a file's review comments, oldest first.
+    ShelfComments {
+        req: String,
+        file_id: String,
+        comments: Vec<ShelfComment>,
     },
     /// `shelf_added{item}`: broadcast when any shelf gains a file.
     ShelfAdded {
@@ -149,7 +165,7 @@ pub enum HostFrame {
         #[allow(dead_code)]
         id: String,
         #[allow(dead_code)]
-        document: Box<GraphExportDocument>,
+        document: Box<GraphDrawing>,
         #[allow(dead_code)]
         state: Box<GraphState>,
     },
@@ -176,6 +192,7 @@ impl HostFrame {
             HostFrame::Sessions { req, .. }
             | HostFrame::Spawned { req, .. }
             | HostFrame::Shelf { req, .. }
+            | HostFrame::ShelfComments { req, .. }
             | HostFrame::File { req, .. }
             | HostFrame::Composed { req, .. }
             | HostFrame::Scheduled { req, .. }
@@ -219,10 +236,20 @@ enum HostFrameWire {
         id: String,
         code: i32,
     },
+    Foreground {
+        id: String,
+        shell: bool,
+    },
     Resized {
         id: String,
         cols: u16,
         rows: u16,
+        /// Absent on frames from older daemons: read as a local size.
+        #[serde(default)]
+        remote: bool,
+        /// Absent when the holding device has no label.
+        #[serde(default)]
+        remote_name: Option<String>,
     },
     SizeReleased {
         id: String,
@@ -254,6 +281,11 @@ enum HostFrameWire {
         #[serde(default)]
         id: Option<String>,
         items: Vec<ShelfItem>,
+    },
+    ShelfComments {
+        req: String,
+        file_id: String,
+        comments: Vec<ShelfComment>,
     },
     ShelfAdded {
         item: ShelfItem,
@@ -288,6 +320,8 @@ enum HostFrameWire {
         projects: Vec<CatalogProject>,
         presets: Vec<CatalogPreset>,
         skills: Vec<CatalogSkill>,
+        #[serde(default)]
+        stt: bool,
     },
     Graphs {
         req: String,
@@ -296,7 +330,7 @@ enum HostFrameWire {
     Graph {
         req: String,
         id: String,
-        document: Box<GraphExportDocument>,
+        document: Box<GraphDrawing>,
         state: Box<GraphState>,
     },
     GraphState {
@@ -341,7 +375,20 @@ pub fn parse_host_frame(text: &str) -> Result<HostFrame, String> {
         },
         HostFrameWire::Out { id, seq, data } => HostFrame::Out { id, seq, data },
         HostFrameWire::Exited { id, code } => HostFrame::Exited { id, code },
-        HostFrameWire::Resized { id, cols, rows } => HostFrame::Resized { id, cols, rows },
+        HostFrameWire::Foreground { id, shell } => HostFrame::Foreground { id, shell },
+        HostFrameWire::Resized {
+            id,
+            cols,
+            rows,
+            remote,
+            remote_name,
+        } => HostFrame::Resized {
+            id,
+            cols,
+            rows,
+            remote,
+            remote_name,
+        },
         HostFrameWire::SizeReleased { id } => HostFrame::SizeReleased { id },
         HostFrameWire::SessionAdded { item } => HostFrame::SessionAdded {
             item: Box::new(item),
@@ -352,6 +399,21 @@ pub fn parse_host_frame(text: &str) -> Result<HostFrame, String> {
         HostFrameWire::Ok { req } => HostFrame::Ok { req },
         HostFrameWire::Error { req, code, message } => HostFrame::Error { req, code, message },
         HostFrameWire::Shelf { req, id, items } => HostFrame::Shelf { req, id, items },
+        HostFrameWire::ShelfComments {
+            req,
+            file_id,
+            comments,
+        } => HostFrame::ShelfComments {
+            req,
+            file_id,
+            comments,
+        },
+        other => convert_host_frame_tail(other),
+    })
+}
+
+fn convert_host_frame_tail(wire: HostFrameWire) -> HostFrame {
+    match wire {
         HostFrameWire::ShelfAdded { item } => HostFrame::ShelfAdded {
             item: Box::new(item),
         },
@@ -394,6 +456,7 @@ pub fn parse_host_frame(text: &str) -> Result<HostFrame, String> {
             projects,
             presets,
             skills,
+            stt,
         } => HostFrame::Catalog {
             req,
             data: CatalogData {
@@ -401,8 +464,9 @@ pub fn parse_host_frame(text: &str) -> Result<HostFrame, String> {
                 projects,
                 presets,
                 skills,
+                stt,
             },
         },
-        HostFrameWire::Unknown => HostFrame::Unknown,
-    })
+        _ => HostFrame::Unknown,
+    }
 }

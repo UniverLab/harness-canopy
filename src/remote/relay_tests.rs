@@ -476,10 +476,10 @@ fn live_connections_survive_a_reconnect() {
 }
 
 #[test]
-fn backoff_starts_at_one_second_and_caps_at_thirty() {
+fn backoff_starts_at_one_second_and_caps_at_sixty() {
     for attempt in 0..8 {
         let delay = backoff_delay(attempt);
-        let base = (1u64 << attempt.min(6)).min(30) as f64;
+        let base = (1u64 << attempt.min(6)).min(60) as f64;
         let millis = delay.as_millis() as f64;
         assert!(
             millis >= base * 800.0 && millis <= base * 1200.0,
@@ -530,6 +530,27 @@ async fn connect_ws_classifies_401_separately_from_transient_failures() {
         .await
         .expect_err("the port is closed");
     assert!(matches!(refused, ConnectError::Transient(_)));
+}
+
+/// The relay may accept the socket and never answer the upgrade: the dial
+/// ends as transient, so the supervisor redials instead of waiting forever.
+#[tokio::test(start_paused = true)]
+async fn a_dial_the_relay_never_answers_ends_as_transient() {
+    let silent = tokio::net::TcpListener::bind("127.0.0.1:0")
+        .await
+        .expect("bind");
+    let addr = silent.local_addr().expect("addr");
+    let _open = tokio::spawn(async move {
+        let _socket = silent.accept().await;
+        std::future::pending::<()>().await;
+    });
+    let ended = tokio::time::timeout(
+        crate::remote::relay::DIAL_TIMEOUT * 2,
+        connect_ws(&websocket_url(&format!("http://{addr}")), &headers()),
+    )
+    .await
+    .expect("the dial must end on its own");
+    assert!(matches!(ended, Err(ConnectError::Transient(_))));
 }
 
 /// One offer body signed by `key` over the vector SDP, fresh at `ts`.
@@ -674,7 +695,7 @@ async fn ice_and_bye_are_routed_by_the_relay_connection() {
     });
     assert_eq!(runtime.route(&ice, now, "d:7", &signal), None);
     match inbox.try_recv() {
-        Ok(crate::remote::connection::Control::Ice(candidate)) => {
+        Ok(crate::remote::connection::Control::Ice(candidate, _)) => {
             assert!(
                 candidate.candidate.contains("candidate:1"),
                 "candidate: {}",
@@ -723,7 +744,7 @@ async fn ice_object_form_routes_with_its_mids() {
     });
     assert_eq!(runtime.route(&ice, now, "d:7", &signal), None);
     match inbox.try_recv() {
-        Ok(crate::remote::connection::Control::Ice(candidate)) => {
+        Ok(crate::remote::connection::Control::Ice(candidate, _)) => {
             assert_eq!(
                 candidate.candidate,
                 "candidate:1 1 UDP 1694498815 203.0.113.7 5000 typ host"
@@ -1506,4 +1527,69 @@ fn stored_invalid_relay_url_blocks_connect_and_records_error() {
         websocket_url("wss://relay.example.com/"),
         "wss://relay.example.com/ws/host"
     );
+}
+
+/// One dropped socket through `serve_dropped`; returns the redial delay.
+fn drop_delay(db: &Database, served: Duration, attempt: &mut u32) -> Duration {
+    let err = anyhow::anyhow!("dropped");
+    match serve_dropped(db, &err, served, attempt) {
+        After::Retry(delay) => delay,
+        _ => panic!("a dropped socket must retry"),
+    }
+}
+
+#[test]
+fn healthy_drop_resets_attempt_and_redials_from_floor() {
+    let db = test_db();
+    let mut attempt = 4;
+    let delay = drop_delay(&db, Duration::from_secs(11), &mut attempt);
+    assert_eq!(attempt, 0);
+    assert!(
+        (Duration::from_millis(800)..=Duration::from_millis(1200)).contains(&delay),
+        "delay was {delay:?}"
+    );
+}
+
+#[test]
+fn repeated_healthy_drops_never_back_off() {
+    let db = test_db();
+    let mut attempt = 0;
+    for _ in 0..20 {
+        let delay = drop_delay(&db, Duration::from_secs(11), &mut attempt);
+        assert!(delay <= Duration::from_millis(1200), "delay was {delay:?}");
+        attempt += 1;
+    }
+}
+
+#[test]
+fn instant_drops_back_off_to_the_cap() {
+    let db = test_db();
+    let mut attempt = 0;
+    let mut delays = Vec::new();
+    for _ in 0..20 {
+        delays.push(drop_delay(&db, Duration::ZERO, &mut attempt));
+        attempt += 1;
+    }
+    // The seventh drop is the first to see the capped 60 s base, ±20%.
+    assert!(
+        (Duration::from_secs(48)..=Duration::from_secs(72)).contains(&delays[6]),
+        "seventh delay was {:?}",
+        delays[6]
+    );
+    assert!(
+        delays.iter().all(|d| *d <= Duration::from_secs(72)),
+        "delays were {delays:?}"
+    );
+}
+
+#[test]
+fn drop_at_the_threshold_counts_as_healthy() {
+    let db = test_db();
+    let mut attempt = 3;
+    drop_delay(&db, HEALTHY_SERVE, &mut attempt);
+    assert_eq!(attempt, 0);
+
+    let mut attempt = 3;
+    drop_delay(&db, Duration::from_millis(4900), &mut attempt);
+    assert_eq!(attempt, 3);
 }

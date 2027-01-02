@@ -182,6 +182,7 @@ impl App {
                     self.sidebar_layer = SidebarLayer::Automation;
                     self.automation_kind = AutomationKind::Graph;
                     self.select_graph(&id);
+                    self.ensure_automation_graph_selection_visible();
                     true
                 }
                 None => false,

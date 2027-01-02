@@ -1,6 +1,6 @@
 //! Step-2 `ResumeChoice` rendering for the Ctrl+N create dialog.
 //!
-//! A clean summary header (chosen harness, yolo/sandbox flags, working
+//! A clean summary header (chosen harness, yolo flag, working
 //! directory) plus a scrollable single-focus choice list: `+ Start new
 //! session` at index `0`, then the filtered resumable sessions `1..=N`.
 
@@ -106,7 +106,6 @@ fn build_resume_with(
 fn append_resume_header(lines: &mut Vec<Line<'static>>, dialog: &NewAgentDialog, theme: &Theme) {
     let dim = Style::default().fg(theme.dim_text);
     let yolo = if dialog.yolo_mode { "[x]" } else { "[ ]" };
-    let sandbox = if dialog.sandbox_mode { "[x]" } else { "[ ]" };
     lines.push(Line::from(vec![
         Span::styled("  Resume in  ", dim),
         Span::styled(
@@ -116,7 +115,7 @@ fn append_resume_header(lines: &mut Vec<Line<'static>>, dialog: &NewAgentDialog,
                 .bg(theme.header_color)
                 .add_modifier(Modifier::BOLD),
         ),
-        Span::styled(format!("   Yolo {yolo}   Sandbox {sandbox}"), dim),
+        Span::styled(format!("   Yolo {yolo}"), dim),
     ]));
     lines.push(Line::from(vec![
         Span::styled("  Dir:   ", dim),

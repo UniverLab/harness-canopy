@@ -8,11 +8,11 @@ use crate::daemon::handler_preflight_report::{
     full_preflight_response, no_target_response, PreflightStaticReport, ProbeOutcomeReport,
 };
 use crate::daemon::handler_preflight_sections::{
-    commit_rights_holders, dirty_workdir_value, effort_warnings_for, fetch_graph_details_or_error,
-    interactive_only_warnings_for, min_pass_error, orphan_join_error, output_reference_error,
-    probe_value, spawn_requested_reviewer, spec_content_warnings, spec_quorum_warnings,
-    split_probe_targets, stale_name_warnings, structural_terminals_and_warnings,
-    unsafe_template_error,
+    commit_rights_holders, default_branch_value, dirty_workdir_value, effort_warnings_for,
+    fetch_graph_details_or_error, interactive_only_warnings_for, min_pass_error, orphan_join_error,
+    output_reference_error, probe_value, spawn_requested_reviewer, spec_content_warnings,
+    spec_quorum_warnings, split_probe_targets, stale_name_warnings,
+    structural_terminals_and_warnings, unsafe_template_error,
 };
 use crate::daemon::handler_run_exec::validate_graph_ensembles_for_run;
 use crate::daemon::helpers::error_result;
@@ -30,6 +30,7 @@ impl TaskTriggerHandler {
     ) -> Result<CallToolResult, McpError> {
         let details = or_early_return!(fetch_graph_details_or_error(&self.db, &params.graph_id));
         let dirty_workdir_warning = dirty_workdir_value(&details.lp.workdir).await;
+        let default_branch_warning = default_branch_value(&details.lp.workdir).await;
         let (terminal_list, mut graph_warnings) =
             or_early_return!(structural_terminals_and_warnings(&self.db, &details));
         graph_warnings.extend(or_early_return!(spec_quorum_warnings(
@@ -96,6 +97,7 @@ impl TaskTriggerHandler {
             missing_crews,
             crew_bindings,
             dirty_workdir_warning,
+            default_branch_warning,
             review: reviewer_out,
             terminals: terminal_list,
             commit_rights_holders,

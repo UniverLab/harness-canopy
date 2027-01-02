@@ -88,10 +88,11 @@ fn wait_for_output(session: &crate::sessions::HubSession, needle: &str) -> Strin
 }
 
 #[test]
-fn raw_send_delivers_alone_while_normal_sends_merge_without_it() {
+fn raw_send_is_written_alone_between_normal_sends_in_fire_at_order() {
     let (db, _dir) = test_db();
     let hub = test_hub(&db);
     let session = hub.spawn(&agent_spawn("cat")).expect("spawn cat session");
+    super::ready_fixture(&session);
 
     due_send(
         &db,
@@ -118,27 +119,43 @@ fn raw_send_delivers_alone_while_normal_sends_merge_without_it() {
         None,
     );
 
-    deliver_due_scheduled_prompts_with_window(&db, &hub, &mut HeldTracker::new(), 60, 600);
+    // Each write leaves `cat` echoing, so the session is busy until it
+    // settles: every pass is followed by a quiet reset, and the sends drain
+    // over a few passes in fire_at order.
+    let mut held = HeldTracker::new();
+    for _ in 0..4 {
+        deliver_due_scheduled_prompts_with_window(&db, &hub, &mut held, 60, 600);
+        if due_ids(&db).is_empty() {
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(150));
+        session.set_last_output_at_for_test(chrono::Utc::now() - chrono::Duration::seconds(60));
+    }
 
     assert!(due_ids(&db).is_empty(), "all three sends are consumed");
-    wait_for_output(&session, "--- delivery 2 of 2 ---");
-    let all = session.test_all_text().unwrap_or_default();
-    let compact_idx = all.find("/compact").expect("raw /compact echoed");
-    let merged_idx = all
-        .find("--- delivery 1 of 2 ---")
-        .expect("merged header echoed");
-    assert!(
-        compact_idx < merged_idx,
-        "raw send delivered separately before merged group: {all:?}"
+    let written = session.test_written_prompts();
+    assert_eq!(
+        written.len(),
+        2,
+        "raw send alone plus one merged block: {written:?}"
     );
+    assert_eq!(written[0], "/compact", "raw send is written alone first");
     assert!(
-        !all[merged_idx..].contains("/compact"),
-        "merged message must not contain /compact: {all:?}"
+        !written[1].contains("/compact"),
+        "raw send must not appear in merged block: {:?}",
+        written[1]
     );
-    assert!(all.contains("--- delivery 2 of 2 ---"), "{all:?}");
-    assert!(!all.contains("of 3 ---"), "{all:?}");
-    assert!(all.contains("normal-first-AAA"), "{all:?}");
-    assert!(all.contains("normal-second-BBB"), "{all:?}");
+    let first_idx = written[1]
+        .find("normal-first-AAA")
+        .expect("first normal in merged block");
+    let second_idx = written[1]
+        .find("normal-second-BBB")
+        .expect("second normal in merged block");
+    assert!(
+        first_idx < second_idx,
+        "normal sends stay in fire_at order: {:?}",
+        written[1]
+    );
     let _ = hub.kill(&session.id);
 }
 
@@ -147,6 +164,7 @@ fn raw_send_stays_queued_while_session_composes_then_delivers_when_idle() {
     let (db, _dir) = test_db();
     let hub = test_hub(&db);
     let session = hub.spawn(&agent_spawn("cat")).expect("spawn cat session");
+    super::ready_fixture(&session);
     session.write_to_pty(b"abc").expect("type abc");
     due_send(
         &db,
@@ -167,6 +185,9 @@ fn raw_send_stays_queued_while_session_composes_then_delivers_when_idle() {
 
     session.write_to_pty(b"\x15").expect("ctrl-u clears");
     std::thread::sleep(Duration::from_millis(2200));
+    // The child's echoes re-stamp the PTY clock; pin it back so the release
+    // comes from the cleared line, not from outracing them.
+    session.set_last_output_at_for_test(chrono::Utc::now() - chrono::Duration::seconds(60));
     deliver_due_scheduled_prompts_with_window(&db, &hub, &mut held, 60, 600);
 
     assert!(due_ids(&db).is_empty(), "released raw send is consumed");
@@ -213,6 +234,7 @@ fn raw_send_writes_no_paste_envelope_when_target_enabled_bracketed_paste() {
     let (db, _dir) = test_db();
     let hub = test_hub(&db);
     let session = hub.spawn(&agent_spawn("cat")).expect("spawn cat session");
+    super::ready_fixture(&session);
     // Emulate the child negotiating bracketed paste, as the reader thread does
     // when the CLI emits mode 2004.
     session.ingest_chunk(b"\x1b[?2004h");
@@ -231,6 +253,8 @@ fn raw_send_writes_no_paste_envelope_when_target_enabled_bracketed_paste() {
         "normal path must bracket-paste: {probe:?}"
     );
     drain_until_quiet(&mut rx);
+    // The probe's echo made the session busy: let it settle before the send.
+    session.set_last_output_at_for_test(chrono::Utc::now() - chrono::Duration::seconds(60));
 
     due_send(
         &db,
@@ -259,6 +283,7 @@ fn raw_send_does_not_wait_for_open_merge_window() {
     let (db, _dir) = test_db();
     let hub = test_hub(&db);
     let session = hub.spawn(&agent_spawn("cat")).expect("spawn cat session");
+    super::ready_fixture(&session);
 
     due_send(
         &db,

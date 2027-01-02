@@ -154,7 +154,7 @@ impl Database {
         &self,
         harness_id: &str,
     ) -> Result<Option<InteractiveSession>> {
-        let conn = self.conn.lock().map_err(|e| anyhow::anyhow!("{e}"))?;
+        let conn = self.conn.lock_read().map_err(|e| anyhow::anyhow!("{e}"))?;
         let mut stmt = conn.prepare(&format!(
             "SELECT {SESSION_COLUMNS} FROM interactive_sessions
              WHERE harness_conversation_id = ?1 AND session_type != 'bridge'
@@ -172,7 +172,7 @@ impl Database {
     /// row). Any status matches: a resume relaunches a finished session, and
     /// the caller — not this lookup — decides what the row's state means.
     pub fn get_interactive_session(&self, id: &str) -> Result<Option<InteractiveSession>> {
-        let conn = self.conn.lock().map_err(|e| anyhow::anyhow!("{e}"))?;
+        let conn = self.conn.lock_read().map_err(|e| anyhow::anyhow!("{e}"))?;
         let mut stmt = conn.prepare(&format!(
             "SELECT {SESSION_COLUMNS} FROM interactive_sessions WHERE id = ?1",
         ))?;
@@ -268,7 +268,7 @@ impl Database {
     /// Read a session row's exit code, if it finished (`None` while active or
     /// when the row is gone).
     pub fn get_session_exit_code(&self, session_id: &str) -> Result<Option<i32>> {
-        let conn = self.conn.lock().map_err(|e| anyhow::anyhow!("{e}"))?;
+        let conn = self.conn.lock_read().map_err(|e| anyhow::anyhow!("{e}"))?;
         let mut stmt = conn.prepare("SELECT exit_code FROM interactive_sessions WHERE id = ?1")?;
         let result = stmt.query_row(params![session_id], |row| row.get(0)).ok();
         Ok(result)
@@ -303,7 +303,7 @@ impl Database {
 
     /// Read a session row's failure detail, if any was recorded.
     pub fn get_session_exit_detail(&self, session_id: &str) -> Result<Option<String>> {
-        let conn = self.conn.lock().map_err(|e| anyhow::anyhow!("{e}"))?;
+        let conn = self.conn.lock_read().map_err(|e| anyhow::anyhow!("{e}"))?;
         let mut stmt =
             conn.prepare("SELECT exit_detail FROM interactive_sessions WHERE id = ?1")?;
         let result = stmt.query_row(params![session_id], |row| row.get(0)).ok();
@@ -375,7 +375,7 @@ impl Database {
 
     /// Get launch args for an interactive session by id.
     pub fn get_interactive_session_args(&self, session_id: &str) -> Result<Option<String>> {
-        let conn = self.conn.lock().map_err(|e| anyhow::anyhow!("{e}"))?;
+        let conn = self.conn.lock_read().map_err(|e| anyhow::anyhow!("{e}"))?;
         let mut stmt = conn.prepare("SELECT args FROM interactive_sessions WHERE id = ?1")?;
         let result = stmt.query_row(params![session_id], |row| row.get(0)).ok();
         Ok(result)
@@ -385,7 +385,7 @@ impl Database {
     /// Test-only inspection helper (B32) for asserting status transitions.
     #[cfg(test)]
     pub fn get_interactive_session_status(&self, session_id: &str) -> Result<Option<String>> {
-        let conn = self.conn.lock().map_err(|e| anyhow::anyhow!("{e}"))?;
+        let conn = self.conn.lock_read().map_err(|e| anyhow::anyhow!("{e}"))?;
         let mut stmt = conn.prepare("SELECT status FROM interactive_sessions WHERE id = ?1")?;
         let result = stmt.query_row(params![session_id], |row| row.get(0)).ok();
         Ok(result)
@@ -393,7 +393,7 @@ impl Database {
 
     /// Get the working directory for an interactive session by id.
     pub fn get_session_workdir(&self, session_id: &str) -> Result<Option<String>> {
-        let conn = self.conn.lock().map_err(|e| anyhow::anyhow!("{e}"))?;
+        let conn = self.conn.lock_read().map_err(|e| anyhow::anyhow!("{e}"))?;
         let mut stmt =
             conn.prepare("SELECT working_dir FROM interactive_sessions WHERE id = ?1")?;
         let result = stmt.query_row(params![session_id], |row| row.get(0)).ok();
@@ -418,7 +418,7 @@ impl Database {
     /// must never be handed to `auto_resume_sessions`, which would try to
     /// relaunch `canopy bridge` as if it were a chat session.
     pub fn get_active_sessions(&self) -> Result<Vec<InteractiveSession>> {
-        let conn = self.conn.lock().map_err(|e| anyhow::anyhow!("{e}"))?;
+        let conn = self.conn.lock_read().map_err(|e| anyhow::anyhow!("{e}"))?;
         let mut stmt = conn.prepare(&format!(
             "SELECT {SESSION_COLUMNS}
              FROM interactive_sessions WHERE status = 'active' AND session_type != 'bridge'
@@ -444,7 +444,7 @@ impl Database {
     /// attached, so such rows are legitimate targets and are listed with
     /// `hook_target: yes` by the `session_list` surface.
     pub fn list_hookable_sessions(&self, limit: i64) -> Result<Vec<InteractiveSession>> {
-        let conn = self.conn.lock().map_err(|e| anyhow::anyhow!("{e}"))?;
+        let conn = self.conn.lock_read().map_err(|e| anyhow::anyhow!("{e}"))?;
         let mut stmt = conn.prepare(&format!(
             "SELECT {SESSION_COLUMNS}
              FROM interactive_sessions WHERE status = 'active' AND session_type != 'bridge'
@@ -461,7 +461,7 @@ impl Database {
     /// `None` for unknown ids AND for bridge ids, letting the caller report a
     /// clear not-found. Read-only; touches no PTY and wakes no session.
     pub fn get_hookable_session(&self, id: &str) -> Result<Option<InteractiveSession>> {
-        let conn = self.conn.lock().map_err(|e| anyhow::anyhow!("{e}"))?;
+        let conn = self.conn.lock_read().map_err(|e| anyhow::anyhow!("{e}"))?;
         let mut stmt = conn.prepare(&format!(
             "SELECT {SESSION_COLUMNS}
              FROM interactive_sessions WHERE id = ?1 AND session_type != 'bridge'",
@@ -480,7 +480,7 @@ impl Database {
     /// manually revive or dismiss a session that couldn't be (or wasn't)
     /// auto-resumed at startup.
     pub fn get_orphaned_sessions(&self) -> Result<Vec<InteractiveSession>> {
-        let conn = self.conn.lock().map_err(|e| anyhow::anyhow!("{e}"))?;
+        let conn = self.conn.lock_read().map_err(|e| anyhow::anyhow!("{e}"))?;
         let mut stmt = conn.prepare(&format!(
             "SELECT {SESSION_COLUMNS}
              FROM interactive_sessions WHERE status = 'orphaned' AND session_type != 'bridge'
@@ -501,7 +501,7 @@ impl Database {
     /// at `limit` rows. This is a plain fetch: the Mode step narrows it to
     /// the form's harness and directory, keeping this order as-is.
     pub fn get_resumable_sessions(&self, limit: usize) -> Result<Vec<InteractiveSession>> {
-        let conn = self.conn.lock().map_err(|e| anyhow::anyhow!("{e}"))?;
+        let conn = self.conn.lock_read().map_err(|e| anyhow::anyhow!("{e}"))?;
         let mut stmt = conn.prepare(&format!(
             "SELECT {SESSION_COLUMNS}
              FROM interactive_sessions
@@ -524,7 +524,7 @@ impl Database {
         &self,
         session_type: &str,
     ) -> Result<Vec<InteractiveSession>> {
-        let conn = self.conn.lock().map_err(|e| anyhow::anyhow!("{e}"))?;
+        let conn = self.conn.lock_read().map_err(|e| anyhow::anyhow!("{e}"))?;
         let mut stmt = conn.prepare(&format!(
             "SELECT {SESSION_COLUMNS}
              FROM interactive_sessions WHERE status = 'active' AND session_type = ?1
@@ -674,7 +674,7 @@ impl Database {
 
     /// Get all terminal sessions that are still active (idle = was active when canopy last ran).
     pub fn get_active_terminal_sessions(&self) -> Result<Vec<TerminalSession>> {
-        let conn = self.conn.lock().map_err(|e| anyhow::anyhow!("{e}"))?;
+        let conn = self.conn.lock_read().map_err(|e| anyhow::anyhow!("{e}"))?;
         let mut stmt = conn.prepare(
             "SELECT id, name, shell, working_dir, created_at
              FROM terminal_sessions WHERE status = 'idle' ORDER BY created_at DESC",
@@ -717,7 +717,7 @@ impl Database {
     }
 
     pub fn count_interactive_sessions(&self) -> Result<i64> {
-        let conn = self.conn.lock().map_err(|e| anyhow::anyhow!("{e}"))?;
+        let conn = self.conn.lock_read().map_err(|e| anyhow::anyhow!("{e}"))?;
         let count: i64 =
             conn.query_row("SELECT COUNT(*) FROM interactive_sessions", [], |row| {
                 row.get(0)
@@ -726,7 +726,7 @@ impl Database {
     }
 
     pub fn count_terminal_sessions(&self) -> Result<i64> {
-        let conn = self.conn.lock().map_err(|e| anyhow::anyhow!("{e}"))?;
+        let conn = self.conn.lock_read().map_err(|e| anyhow::anyhow!("{e}"))?;
         let count: i64 = conn.query_row("SELECT COUNT(*) FROM terminal_sessions", [], |row| {
             row.get(0)
         })?;
@@ -734,13 +734,13 @@ impl Database {
     }
 
     pub fn count_background_agents(&self) -> Result<i64> {
-        let conn = self.conn.lock().map_err(|e| anyhow::anyhow!("{e}"))?;
+        let conn = self.conn.lock_read().map_err(|e| anyhow::anyhow!("{e}"))?;
         let count: i64 = conn.query_row("SELECT COUNT(*) FROM agents", [], |row| row.get(0))?;
         Ok(count)
     }
 
     pub fn count_runs(&self) -> Result<i64> {
-        let conn = self.conn.lock().map_err(|e| anyhow::anyhow!("{e}"))?;
+        let conn = self.conn.lock_read().map_err(|e| anyhow::anyhow!("{e}"))?;
         let count: i64 = conn.query_row("SELECT COUNT(*) FROM runs", [], |row| row.get(0))?;
         Ok(count)
     }

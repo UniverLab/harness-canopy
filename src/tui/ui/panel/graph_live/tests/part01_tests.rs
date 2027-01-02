@@ -17,6 +17,9 @@ fn running_graph_renders_header_queue_graph_and_footer_with_current_node_highlig
             frame,
             area,
             &LiveViewContext {
+                expanded_not_taken: &std::collections::HashSet::new(),
+                selected_not_taken: None,
+                hovered_key: None,
                 state: &state,
                 follow: true,
                 follow_anchor: None,
@@ -29,6 +32,8 @@ fn running_graph_renders_header_queue_graph_and_footer_with_current_node_highlig
                 selected_spec_id: None,
                 spec_scroll: 0,
                 scroll: 0,
+                narrow: false,
+                term_height: area.height,
 
                 running_node_id: None,
                 anim_tick: None,
@@ -39,11 +44,12 @@ fn running_graph_renders_header_queue_graph_and_footer_with_current_node_highlig
     // Header.
     assert!(text.contains("canopy-ux-notifications"), "{text}");
     assert!(text.contains("running"), "{text}");
-    assert!(text.contains("1/3 specs"), "{text}");
-    assert!(text.contains("harness-canopy"), "{text}");
+    assert!(text.contains("1/3 done"), "{text}");
+    assert!(text.contains("following"), "{text}");
+    assert!(!text.contains("Workdir:"), "{text}");
     // Queue.
     assert!(text.contains("U1b live view"), "{text}");
-    // Graph — all five team nodes present.
+    // Graph — all five team nodes present (Resilience off-path under Not taken).
     for name in [
         "Implement",
         "Cargo gates",
@@ -54,16 +60,15 @@ fn running_graph_renders_header_queue_graph_and_footer_with_current_node_highlig
         assert!(text.contains(name), "missing node {name} in:\n{text}");
     }
     assert!(
-        text.contains('│'),
-        "expected diagram connectors in:\n{text}"
+        text.contains("Not taken"),
+        "expected Resilience listed under Not taken in:\n{text}"
     );
     assert!(
-        text.contains('↺'),
-        "expected retry back-edge marker in:\n{text}"
+        text.contains('│'),
+        "expected main-path connectors in:\n{text}"
     );
-    // The auto-followed current node (Implement/n0) uses the solid
-    // follow marker.
-    assert!(text.contains("●"), "expected follow marker in:\n{text}");
+    // The auto-followed active node (Implement/n0) uses the running dot.
+    assert!(text.contains("●"), "expected running dot in:\n{text}");
     // Footer.
     assert!(text.contains("iter 2"), "{text}");
     assert!(text.contains("elapsed"), "{text}");
@@ -85,6 +90,9 @@ fn manual_selection_switches_footer_to_the_picked_node() {
             frame,
             area,
             &LiveViewContext {
+                expanded_not_taken: &std::collections::HashSet::new(),
+                selected_not_taken: None,
+                hovered_key: None,
                 state: &state,
                 follow: false,
                 follow_anchor: None,
@@ -97,6 +105,8 @@ fn manual_selection_switches_footer_to_the_picked_node() {
                 selected_spec_id: None,
                 spec_scroll: 0,
                 scroll: 0,
+                narrow: false,
+                term_height: area.height,
 
                 running_node_id: None,
                 anim_tick: None,
@@ -104,9 +114,10 @@ fn manual_selection_switches_footer_to_the_picked_node() {
         );
     });
 
+    assert!(text.contains("inspecting"), "{text}");
     assert!(text.contains("manual"), "{text}");
-    // Manual pick uses the `›` marker, not the follow `●`.
-    assert!(text.contains('›'), "expected manual marker in:\n{text}");
+    // Manual pick uses the `▸` marker.
+    assert!(text.contains('▸'), "expected manual marker in:\n{text}");
 }
 
 #[test]
@@ -133,6 +144,9 @@ fn spec_strip_shows_distinct_markers_and_selected_detail_with_failure_reason() {
             frame,
             area,
             &LiveViewContext {
+                expanded_not_taken: &std::collections::HashSet::new(),
+                selected_not_taken: None,
+                hovered_key: None,
                 state: &state,
                 follow: true,
                 follow_anchor: None,
@@ -145,6 +159,8 @@ fn spec_strip_shows_distinct_markers_and_selected_detail_with_failure_reason() {
                 selected_spec_id: Some("s3"),
                 spec_scroll: 0,
                 scroll: 0,
+                narrow: false,
+                term_height: area.height,
 
                 running_node_id: None,
                 anim_tick: None,
@@ -156,16 +172,14 @@ fn spec_strip_shows_distinct_markers_and_selected_detail_with_failure_reason() {
     assert!(text.contains('✓'), "{text}");
     assert!(text.contains('✗'), "{text}");
     assert!(text.contains('⊘'), "{text}");
-    // The selected marker (s3, failed) is bracketed, distinct from an
-    // unselected chip and from the graph's `●` follow marker.
+    // The selected marker (s3, failed) is rendered without brackets as bold amber.
     assert!(
-        text.contains("[✗]"),
-        "expected bracketed selection marker in:\n{text}"
+        !text.contains("[✗]"),
+        "expected unbracketed selection marker in:\n{text}"
     );
-    // Selecting a spec shows its name, status, and the recorded failure
-    // reason — not just the running spec's name shown pre-selection.
+    // Selecting a spec shows its title without the old `[failed]` status badge.
     assert!(text.contains("T1 theme"), "{text}");
-    assert!(text.contains("[failed]"), "{text}");
+    assert!(!text.contains("[failed]"), "{text}");
     assert!(
         text.contains("cargo test failed: 3 tests failing"),
         "{text}"
@@ -189,30 +203,15 @@ fn spec_strip_wraps_across_multiple_lines_when_many_specs_fit() {
     state.current_spec_id = None;
     state.total_count = 20;
 
-    let node_info = NodeRunInfo::default();
-    let text = render_to_text(40, 40, |frame, area| {
-        render_graph_live_view(
-            frame,
-            area,
-            &LiveViewContext {
-                state: &state,
-                follow: true,
-                follow_anchor: None,
-                highlighted_node_id: None,
-                node_info: &node_info,
-                blocked: false,
-                now: Utc::now(),
-                theme: &Theme::classic(),
-                time_format: "%H:%M",
-                selected_spec_id: None,
-                spec_scroll: 0,
-                scroll: 0,
-
-                running_node_id: None,
-                anim_tick: None,
-            },
-        );
-    });
+    // At width < 80 `render_graph_live_view` uses the 1-chip compact strip;
+    // test multi-line wrapping directly via `spec_strip_layout`.
+    let layout = spec_strip_layout(&state, None, 0, 40, 40, &Theme::classic(), false);
+    let text = layout
+        .lines
+        .iter()
+        .map(ToString::to_string)
+        .collect::<Vec<_>>()
+        .join("\n");
 
     assert!(
         !text.contains("of 20"),
@@ -243,60 +242,40 @@ fn spec_strip_wraps_21_specs_across_rows_and_click_map_tracks_row() {
     state.total_count = 21;
 
     let theme = Theme::classic();
-    // Direct layout check with narrow but tall area: 40 wide -> 10 per line, tall enough for all.
-    let layout = spec_strip_layout(&state, None, 0, 40, 40, &theme);
+    // Direct layout check with narrow but tall area: 40 wide -> 20 per line at width 2.
+    let layout = spec_strip_layout(&state, None, 0, 40, 40, &theme, false);
     assert_eq!(
         layout.click_map.len(),
         21,
         "all 21 chips must be present when height allows"
     );
     assert_eq!(
-        layout.chip_line_count, 3,
-        "21 chips at 10/line needs 3 lines"
+        layout.chip_line_count, 2,
+        "21 chips at 20/line needs 2 lines"
     );
-    // First 10 on row 0, next 10 on row 1, last on row 2.
-    for (i, entry) in layout.click_map.iter().enumerate().take(10) {
+    // First 20 on row 0, last on row 1.
+    for (i, entry) in layout.click_map.iter().enumerate().take(20) {
         assert_eq!(entry.1, 0, "spec s{i} should be on row 0");
     }
-    for (i, entry) in layout.click_map.iter().enumerate().take(20).skip(10) {
-        assert_eq!(entry.1, 1, "spec s{i} should be on row 1");
-    }
-    assert_eq!(layout.click_map[20].1, 2);
+    assert_eq!(layout.click_map[20].1, 1);
 
-    // Clicking spec at index 15 (row 1) returns correct spec id.
-    let (row, col) = (layout.click_map[15].1, layout.click_map[15].2);
+    // Clicking spec at index 20 (row 1) returns correct spec id.
+    let (row, col) = (layout.click_map[20].1, layout.click_map[20].2);
     let hit = layout
         .click_map
         .iter()
         .find(|(_, r, c0, c1)| *r == row && *c0 <= col && col < *c1)
         .map(|(id, _, _, _)| id.as_str());
-    assert_eq!(hit, Some("s15"));
+    assert_eq!(hit, Some("s20"));
 
-    // Also visible in rendered text with no range indicator.
-    let node_info = NodeRunInfo::default();
-    let text = render_to_text(40, 40, |frame, area| {
-        render_graph_live_view(
-            frame,
-            area,
-            &LiveViewContext {
-                state: &state,
-                follow: true,
-                follow_anchor: None,
-                highlighted_node_id: None,
-                node_info: &node_info,
-                blocked: false,
-                now: Utc::now(),
-                theme: &Theme::classic(),
-                time_format: "%H:%M",
-                selected_spec_id: None,
-                spec_scroll: 0,
-                scroll: 0,
-
-                running_node_id: None,
-                anim_tick: None,
-            },
-        );
-    });
+    // At width < 80 `render_graph_live_view` uses the 1-chip compact strip;
+    // verify the wrapped text directly from `layout.lines`.
+    let text = layout
+        .lines
+        .iter()
+        .map(ToString::to_string)
+        .collect::<Vec<_>>()
+        .join("\n");
     assert!(
         !text.contains("of 21"),
         "all chips visible so no range suffix:\n{text}"
@@ -325,8 +304,8 @@ fn spec_strip_falls_back_to_scroll_when_height_is_tight() {
     state.total_count = 21;
 
     let theme = Theme::classic();
-    // Height 10 -> max_chip_lines = 2, so only 2 lines fit -> truncated.
-    let layout = spec_strip_layout(&state, None, 0, 40, 10, &theme);
+    // Width 20 (10/line) and height 10 (max_chip_lines = 2) -> truncated.
+    let layout = spec_strip_layout(&state, None, 0, 20, 10, &theme, false);
     assert!(
         layout.capacity < 21,
         "capacity {} should be < 21 when height is tight",
@@ -334,30 +313,14 @@ fn spec_strip_falls_back_to_scroll_when_height_is_tight() {
     );
     assert_eq!(layout.chip_line_count, 2);
 
-    let node_info = NodeRunInfo::default();
-    let text = render_to_text(40, 10, |frame, area| {
-        render_graph_live_view(
-            frame,
-            area,
-            &LiveViewContext {
-                state: &state,
-                follow: true,
-                follow_anchor: None,
-                highlighted_node_id: None,
-                node_info: &node_info,
-                blocked: false,
-                now: Utc::now(),
-                theme: &Theme::classic(),
-                time_format: "%H:%M",
-                selected_spec_id: None,
-                spec_scroll: 0,
-                scroll: 0,
-
-                running_node_id: None,
-                anim_tick: None,
-            },
-        );
-    });
+    // At width < 80 `render_graph_live_view` switches to the 1-chip compact
+    // strip; assert the multi-line range suffix directly on `spec_strip_layout`.
+    let text = layout
+        .lines
+        .iter()
+        .map(ToString::to_string)
+        .collect::<Vec<_>>()
+        .join("\n");
     // The suffix "(1-17 of 21)" may wrap across two buffer rows when the
     // area is narrow; normalize whitespace so the assertion is not fragile
     // to buffer padding while still requiring the indicator to be present.
@@ -374,7 +337,7 @@ fn spec_strip_single_line_when_few_specs() {
     let state = running_state();
     // running_state has 3 specs.
     let theme = Theme::classic();
-    let layout = spec_strip_layout(&state, None, 0, 80, 40, &theme);
+    let layout = spec_strip_layout(&state, None, 0, 80, 40, &theme, false);
     assert_eq!(layout.chip_line_count, 1);
     assert!(
         !layout.lines.iter().any(|l| l.to_string().contains("of ")),
@@ -389,6 +352,9 @@ fn spec_strip_single_line_when_few_specs() {
             frame,
             area,
             &LiveViewContext {
+                expanded_not_taken: &std::collections::HashSet::new(),
+                selected_not_taken: None,
+                hovered_key: None,
                 state: &state,
                 follow: true,
                 follow_anchor: None,
@@ -401,6 +367,8 @@ fn spec_strip_single_line_when_few_specs() {
                 selected_spec_id: None,
                 spec_scroll: 0,
                 scroll: 0,
+                narrow: false,
+                term_height: area.height,
 
                 running_node_id: None,
                 anim_tick: None,
@@ -424,6 +392,9 @@ fn spec_strip_click_map_matches_rendered_chip_positions() {
                 frame,
                 area,
                 &LiveViewContext {
+                    expanded_not_taken: &std::collections::HashSet::new(),
+                    selected_not_taken: None,
+                    hovered_key: None,
                     state: &state,
                     follow: true,
                     follow_anchor: None,
@@ -436,6 +407,8 @@ fn spec_strip_click_map_matches_rendered_chip_positions() {
                     selected_spec_id: None,
                     spec_scroll: 0,
                     scroll: 0,
+                    narrow: false,
+                    term_height: area.height,
 
                     running_node_id: None,
                     anim_tick: None,
@@ -493,6 +466,9 @@ fn narrow_width_render_does_not_panic() {
     let state = running_state();
     let node_info = NodeRunInfo::default();
     let ctx = LiveViewContext {
+        expanded_not_taken: &std::collections::HashSet::new(),
+        selected_not_taken: None,
+        hovered_key: None,
         state: &state,
         follow: true,
         follow_anchor: None,
@@ -505,6 +481,8 @@ fn narrow_width_render_does_not_panic() {
         selected_spec_id: None,
         spec_scroll: 0,
         scroll: 0,
+        narrow: false,
+        term_height: 5,
 
         running_node_id: None,
         anim_tick: None,
@@ -522,6 +500,9 @@ fn completed_graph_renders_statically_with_completed_icon() {
     let mut state = running_state();
     state.graph_status = DomainGraphStatus::Completed;
     state.current_node_status = Some(GraphRunStatus::Pass);
+    for entry in &mut state.spec_queue {
+        entry.status = GraphSpecStatus::Completed;
+    }
     state.done_count = 3;
     state.current_spec_id = None;
 
@@ -538,6 +519,9 @@ fn completed_graph_renders_statically_with_completed_icon() {
             frame,
             area,
             &LiveViewContext {
+                expanded_not_taken: &std::collections::HashSet::new(),
+                selected_not_taken: None,
+                hovered_key: None,
                 state: &state,
                 follow: true,
                 follow_anchor: None,
@@ -550,6 +534,8 @@ fn completed_graph_renders_statically_with_completed_icon() {
                 selected_spec_id: None,
                 spec_scroll: 0,
                 scroll: 0,
+                narrow: false,
+                term_height: area.height,
 
                 running_node_id: None,
                 anim_tick: None,
@@ -557,281 +543,8 @@ fn completed_graph_renders_statically_with_completed_icon() {
         );
     });
 
-    assert!(text.contains("completed"), "{text}");
-    assert!(text.contains("3/3 specs"), "{text}");
-}
-
-#[test]
-fn ensemble_renders_as_one_collapsed_box_with_per_member_status() {
-    let mut state = running_state();
-    // kickoff -> {m1, m2, m3} -> join -> arbiter, replacing the plain
-    // team graph so the ensemble is the only thing on screen.
-    state.effective_nodes = vec![
-        GraphNode {
-            id: "kickoff".to_string(),
-            spec_id: Some("spec-1".to_string()),
-            graph_id: None,
-            name: "Kickoff".to_string(),
-            kind: GraphNodeKind::Agent,
-            config: json!({}),
-            position: 0,
-            created_at: Utc::now(),
-        },
-        GraphNode {
-            id: "m1".to_string(),
-            spec_id: Some("spec-1".to_string()),
-            graph_id: None,
-            name: "Proposers [1]".to_string(),
-            kind: GraphNodeKind::Agent,
-            config: json!({}),
-            position: 1,
-            created_at: Utc::now(),
-        },
-        GraphNode {
-            id: "m2".to_string(),
-            spec_id: Some("spec-1".to_string()),
-            graph_id: None,
-            name: "Proposers [2]".to_string(),
-            kind: GraphNodeKind::Agent,
-            config: json!({}),
-            position: 2,
-            created_at: Utc::now(),
-        },
-        GraphNode {
-            id: "m3".to_string(),
-            spec_id: Some("spec-1".to_string()),
-            graph_id: None,
-            name: "Proposers [3]".to_string(),
-            kind: GraphNodeKind::Agent,
-            config: json!({}),
-            position: 3,
-            created_at: Utc::now(),
-        },
-        GraphNode {
-            id: "join1".to_string(),
-            spec_id: Some("spec-1".to_string()),
-            graph_id: None,
-            name: "Proposers (quorum)".to_string(),
-            kind: GraphNodeKind::Join,
-            config: json!({}),
-            position: 4,
-            created_at: Utc::now(),
-        },
-        GraphNode {
-            id: "arbiter".to_string(),
-            spec_id: Some("spec-1".to_string()),
-            graph_id: None,
-            name: "Arbiter".to_string(),
-            kind: GraphNodeKind::Agent,
-            config: json!({}),
-            position: 5,
-            created_at: Utc::now(),
-        },
-    ];
-    state.effective_edges = vec![
-        ("kickoff", "m1", GraphEdgeCondition::Always),
-        ("kickoff", "m2", GraphEdgeCondition::Always),
-        ("kickoff", "m3", GraphEdgeCondition::Always),
-        ("m1", "join1", GraphEdgeCondition::Always),
-        ("m2", "join1", GraphEdgeCondition::Always),
-        ("m3", "join1", GraphEdgeCondition::Always),
-        ("join1", "arbiter", GraphEdgeCondition::Pass),
-    ]
-    .into_iter()
-    .enumerate()
-    .map(|(i, (from, to, condition))| GraphEdge {
-        id: format!("ee{i}"),
-        spec_id: Some("spec-1".to_string()),
-        graph_id: None,
-        from_node: from.to_string(),
-        to_node: to.to_string(),
-        condition,
-    })
-    .collect();
-    state.ensembles = vec![ensemble_live_fixture()];
-    state.current_node_id = Some("kickoff".to_string());
-
-    let text = graph_lines(
-        &state,
-        state.current_node_id.as_deref(),
-        true,
-        80,
-        &Theme::classic(),
-    )
-    .lines
-    .into_iter()
-    .map(|l| l.to_string())
-    .collect::<Vec<_>>()
-    .join("\n");
-
-    // Collapsed to one summary box, not three separate member boxes or a
-    // fourth box for the join.
-    assert!(text.contains("Proposers"), "{text}");
-    assert!(text.contains("[ensemble]"), "{text}");
-    assert!(text.contains("parallel · 3"), "{text}");
-    assert!(!text.contains("Proposers [1]"), "{text}");
-    assert!(!text.contains("Proposers [2]"), "{text}");
-    assert!(!text.contains("Proposers (quorum)"), "{text}");
-    // Only the active member earns a row: running shows, pass/pending stay
-    // hidden.
-    assert!(!text.contains("[pass]"), "{text}");
-    assert!(text.contains("[running]"), "{text}");
-    assert!(!text.contains("[pending]"), "{text}");
-    // The fan-out from kickoff collapses to one edge, and the join's own
-    // routing to the arbiter still renders.
-    assert!(text.contains("Kickoff"), "{text}");
-    assert!(text.contains("Arbiter"), "{text}");
-}
-
-#[test]
-fn ensemble_box_rows_share_one_width_with_a_trailing_blank_column() {
-    let long = "openrouter/very-long-model-name-that-will-not-fit-in-the-box";
-    let ensemble = ensemble_fixture_with_labels(&[long, long, long, long]);
-    let inner = 20;
-    let lines = ensemble_box_lines(&ensemble, false, false, inner, &Theme::classic(), 0);
-
-    // top border, header, summary, bottom border — idle members earn no rows
-    assert_eq!(lines.len(), 4);
-    let expected_width = lines[0].width();
-    for (i, line) in lines.iter().enumerate() {
-        assert_eq!(
-            line.width(),
-            expected_width,
-            "line {i} width mismatch: {line}"
-        );
-    }
-    // Every content row (not the pure border rows) has a space just before
-    // the closing │.
-    for (i, line) in lines.iter().enumerate().skip(1).take(2) {
-        let text = line.to_string();
-        let before_border = text.chars().rev().nth(1);
-        assert_eq!(
-            before_border,
-            Some(' '),
-            "line {i} touches border: {text:?}"
-        );
-    }
-}
-
-#[test]
-fn ensemble_box_rows_equal_width_with_wide_characters() {
-    let wide = "漢字漢字漢字漢字漢字漢字漢字漢字漢字漢字";
-    let ensemble = ensemble_fixture_with_labels(&[wide, wide, wide, wide]);
-    let inner = 20;
-    let lines = ensemble_box_lines(&ensemble, false, false, inner, &Theme::classic(), 0);
-    let expected_width = lines[0].width();
-    for (i, line) in lines.iter().enumerate() {
-        assert_eq!(
-            line.width(),
-            expected_width,
-            "line {i} width mismatch: {line}"
-        );
-    }
-}
-
-#[test]
-fn pending_cascade_ensemble_with_crew_renders_four_line_summary() {
-    let ensemble = EnsembleLiveInfo {
-        ensemble_id: "ens1".to_string(),
-        name: "Everyday".to_string(),
-        join_node_id: "join1".to_string(),
-        kind: crate::domain::graphs::EnsembleKind::Cascade,
-        crew_name: Some("social-everyday".to_string()),
-        straggler_timeout_minutes: None,
-        quorum_grace_minutes: None,
-        members: (0..11)
-            .map(
-                |i| crate::tui::app::graph_live_state::EnsembleMemberLiveInfo {
-                    node_id: format!("m{i}"),
-                    label: format!("model-{i}"),
-                    status: None,
-                },
-            )
-            .collect(),
-    };
-    let inner = 46;
-    let lines = ensemble_box_lines(&ensemble, false, false, inner, &Theme::classic(), 0);
-
-    // top border, header, summary, bottom border — no rows for pending members
-    assert_eq!(lines.len(), 4);
-    let text: Vec<String> = lines.iter().map(|l| l.to_string()).collect();
-    assert!(text[1].contains("Everyday"), "{}", text[1]);
-    assert!(text[1].contains("[ensemble]"), "{}", text[1]);
-    assert!(
-        text[2].contains("cascade · 11 · crew social-everyday"),
-        "{}",
-        text[2]
-    );
-    for (i, line) in text.iter().enumerate() {
-        assert!(
-            !line.contains("model-"),
-            "line {i} lists a pending member: {line:?}"
-        );
-    }
-}
-
-#[test]
-fn ensemble_with_one_running_member_shows_only_that_member() {
-    let mut ensemble = ensemble_fixture_with_labels(&["idle-a", "idle-b", "busy", "idle-c"]);
-    for member in &mut ensemble.members {
-        member.status = None;
-    }
-    ensemble.members[2].status = Some(GraphRunStatus::Running);
-    let inner = 30;
-    let lines = ensemble_box_lines(&ensemble, false, false, inner, &Theme::classic(), 0);
-
-    // top border, header, summary, the running member, bottom border
-    assert_eq!(lines.len(), 5);
-    let text: Vec<String> = lines.iter().map(|l| l.to_string()).collect();
-    assert!(text[3].contains("busy"), "{}", text[3]);
-    assert!(text[3].contains("[running]"), "{}", text[3]);
-    for idle in ["idle-a", "idle-b", "idle-c"] {
-        assert!(
-            !text.join("\n").contains(idle),
-            "idle member {idle} must stay hidden"
-        );
-    }
-}
-
-#[test]
-fn node_box_rows_share_one_width_with_a_trailing_blank_column() {
-    let node = node_fixture(
-        "A very long node name that will not fit in the box at all",
-        GraphNodeKind::Router,
-    );
-    let inner = 20;
-    let lines = node_box_lines(&node, false, false, inner, &Theme::classic(), 0);
-    assert_eq!(lines.len(), 3);
-    let expected_width = lines[0].width();
-    for (i, line) in lines.iter().enumerate() {
-        assert_eq!(
-            line.width(),
-            expected_width,
-            "line {i} width mismatch: {line}"
-        );
-    }
-    let text = lines[1].to_string();
-    let before_border = text.chars().rev().nth(1);
-    assert_eq!(
-        before_border,
-        Some(' '),
-        "name row touches border: {text:?}"
-    );
-}
-
-#[test]
-fn node_box_rows_equal_width_with_wide_characters() {
-    let node = node_fixture("漢字漢字漢字漢字漢字漢字漢字漢字", GraphNodeKind::Agent);
-    let inner = 20;
-    let lines = node_box_lines(&node, false, false, inner, &Theme::classic(), 0);
-    let expected_width = lines[0].width();
-    for (i, line) in lines.iter().enumerate() {
-        assert_eq!(
-            line.width(),
-            expected_width,
-            "line {i} width mismatch: {line}"
-        );
-    }
+    assert!(text.contains("✓ canopy-ux-notifications"), "{text}");
+    assert!(text.contains("3/3 done"), "{text}");
 }
 
 #[test]
@@ -937,6 +650,9 @@ fn router_diagram_renders_all_targets_and_shows_the_chosen_route() {
             frame,
             area,
             &LiveViewContext {
+                expanded_not_taken: &std::collections::HashSet::new(),
+                selected_not_taken: None,
+                hovered_key: None,
                 state: &state,
                 follow: true,
                 follow_anchor: None,
@@ -949,6 +665,8 @@ fn router_diagram_renders_all_targets_and_shows_the_chosen_route() {
                 selected_spec_id: None,
                 spec_scroll: 0,
                 scroll: 0,
+                narrow: false,
+                term_height: area.height,
 
                 running_node_id: None,
                 anim_tick: None,
@@ -956,17 +674,14 @@ fn router_diagram_renders_all_targets_and_shows_the_chosen_route() {
         );
     });
 
-    // Router carries its own kind tag alongside the agent boxes it
-    // routes to.
-    assert!(text.contains("[router]"), "{text}");
-    assert!(text.contains("[agent]"), "{text}");
-    // All four cards are present on the same rendered row, with titles
-    // shortened to fit their adaptive card widths.
-    for target in ["Billing sp…", "Technical …", "Sales spec…", "Human esca…"] {
+    assert!(text.contains("Classify request"), "{text}");
+    assert!(text.contains("Technical specialist"), "{text}");
+    assert!(text.contains("Not taken"), "{text}");
+    for target in ["Billing specialist", "Sales specialist", "Human escalation"] {
         assert!(text.contains(target), "missing {target:?} in:\n{text}");
     }
-    // The route the run took remains visible in the detail footer.
-    assert!(text.contains("route → technical"), "{text}");
+    // The route the run took remains visible in the detail card.
+    assert!(text.contains("route     technical"), "{text}");
 }
 
 #[test]
@@ -984,6 +699,9 @@ fn graph_taller_than_panel_is_clipped_with_indicators() {
             frame,
             area,
             &LiveViewContext {
+                expanded_not_taken: &std::collections::HashSet::new(),
+                selected_not_taken: None,
+                hovered_key: None,
                 state: &state,
                 follow: false,
                 follow_anchor: None,
@@ -996,6 +714,8 @@ fn graph_taller_than_panel_is_clipped_with_indicators() {
                 selected_spec_id: None,
                 spec_scroll: 0,
                 scroll: 0,
+                narrow: false,
+                term_height: area.height,
 
                 running_node_id: None,
                 anim_tick: None,
@@ -1017,6 +737,9 @@ fn graph_taller_than_panel_is_clipped_with_indicators() {
             frame,
             area,
             &LiveViewContext {
+                expanded_not_taken: &std::collections::HashSet::new(),
+                selected_not_taken: None,
+                hovered_key: None,
                 state: &state,
                 follow: false,
                 follow_anchor: None,
@@ -1029,6 +752,8 @@ fn graph_taller_than_panel_is_clipped_with_indicators() {
                 selected_spec_id: None,
                 spec_scroll: 0,
                 scroll: 10,
+                narrow: false,
+                term_height: area.height,
 
                 running_node_id: None,
                 anim_tick: None,
@@ -1054,6 +779,9 @@ fn graph_that_fits_has_no_indicators() {
             frame,
             area,
             &LiveViewContext {
+                expanded_not_taken: &std::collections::HashSet::new(),
+                selected_not_taken: None,
+                hovered_key: None,
                 state: &state,
                 follow: true,
                 follow_anchor: None,
@@ -1066,6 +794,8 @@ fn graph_that_fits_has_no_indicators() {
                 selected_spec_id: None,
                 spec_scroll: 0,
                 scroll: 0,
+                narrow: false,
+                term_height: area.height,
 
                 running_node_id: None,
                 anim_tick: None,
@@ -1098,6 +828,9 @@ fn scroll_clamped_to_valid_range() {
                 frame,
                 area,
                 &LiveViewContext {
+                    expanded_not_taken: &std::collections::HashSet::new(),
+                    selected_not_taken: None,
+                    hovered_key: None,
                     state: &state,
                     follow: false,
                     follow_anchor: None,
@@ -1110,6 +843,8 @@ fn scroll_clamped_to_valid_range() {
                     selected_spec_id: None,
                     spec_scroll: 0,
                     scroll: 1000,
+                    narrow: false,
+                    term_height: area.height,
 
                     running_node_id: None,
                     anim_tick: None,
@@ -1144,6 +879,9 @@ fn auto_follow_keeps_highlighted_node_visible() {
             frame,
             area,
             &LiveViewContext {
+                expanded_not_taken: &std::collections::HashSet::new(),
+                selected_not_taken: None,
+                hovered_key: None,
                 state: &state,
                 follow: true,
                 follow_anchor: None,
@@ -1156,6 +894,8 @@ fn auto_follow_keeps_highlighted_node_visible() {
                 selected_spec_id: None,
                 spec_scroll: 0,
                 scroll: 0,
+                narrow: false,
+                term_height: area.height,
 
                 running_node_id: None,
                 anim_tick: None,
@@ -1167,236 +907,6 @@ fn auto_follow_keeps_highlighted_node_visible() {
         "auto-follow must keep highlighted node visible, missing Node 14 in:\n{text}"
     );
 }
-#[test]
-fn dfs_layout_renders_children_immediately_after_edges() {
-    // A pass-> B pass-> C : DFS order should be A,B,C with B box immediately after A's edges
-    let mut state = running_state();
-    state.effective_nodes = vec![
-        GraphNode {
-            id: "a".to_string(),
-            spec_id: Some("spec-1".to_string()),
-            graph_id: None,
-            name: "A".to_string(),
-            kind: GraphNodeKind::Agent,
-            config: json!({}),
-            position: 0,
-            created_at: Utc::now(),
-        },
-        GraphNode {
-            id: "b".to_string(),
-            spec_id: Some("spec-1".to_string()),
-            graph_id: None,
-            name: "B".to_string(),
-            kind: GraphNodeKind::Agent,
-            config: json!({}),
-            position: 1,
-            created_at: Utc::now(),
-        },
-        GraphNode {
-            id: "c".to_string(),
-            spec_id: Some("spec-1".to_string()),
-            graph_id: None,
-            name: "C".to_string(),
-            kind: GraphNodeKind::Agent,
-            config: json!({}),
-            position: 2,
-            created_at: Utc::now(),
-        },
-    ];
-    state.effective_edges = vec![
-        GraphEdge {
-            id: "e0".to_string(),
-            spec_id: Some("spec-1".to_string()),
-            graph_id: None,
-            from_node: "a".to_string(),
-            to_node: "b".to_string(),
-            condition: GraphEdgeCondition::Pass,
-        },
-        GraphEdge {
-            id: "e1".to_string(),
-            spec_id: Some("spec-1".to_string()),
-            graph_id: None,
-            from_node: "b".to_string(),
-            to_node: "c".to_string(),
-            condition: GraphEdgeCondition::Pass,
-        },
-    ];
-    state.ensembles = Vec::new();
-    state.current_node_id = Some("a".to_string());
-    let text = graph_lines(
-        &state,
-        state.current_node_id.as_deref(),
-        true,
-        80,
-        &Theme::classic(),
-    )
-    .lines
-    .into_iter()
-    .map(|l| l.to_string())
-    .collect::<Vec<_>>()
-    .join("\n");
-    // Ensure B appears after A and C after B
-    // For robustness, just check order of node names in rendered text
-    let ai = text.find("A").unwrap();
-    let bi = text.find("B").unwrap();
-    let ci = text.find("C").unwrap();
-    assert!(
-        ai < bi,
-        "A should appear before B in DFS layout, got ai={ai} bi={bi} text:\n{text}"
-    );
-    assert!(
-        bi < ci,
-        "B should appear before C in DFS layout, got bi={bi} ci={ci} text:\n{text}"
-    );
-    // Also ensure B's box appears directly after A's edge lines (no other box between)
-    let pass_a = text.find("pass → B").unwrap();
-    assert!(
-        pass_a < bi,
-        "B box should appear after its incoming edge, pass_a={pass_a} bi={bi}"
-    );
-}
-
-#[test]
-fn dfs_layout_shows_back_reference_for_cycles() {
-    let mut state = running_state();
-    state.effective_nodes = vec![
-        GraphNode {
-            id: "a".to_string(),
-            spec_id: Some("spec-1".to_string()),
-            graph_id: None,
-            name: "A".to_string(),
-            kind: GraphNodeKind::Agent,
-            config: json!({}),
-            position: 0,
-            created_at: Utc::now(),
-        },
-        GraphNode {
-            id: "b".to_string(),
-            spec_id: Some("spec-1".to_string()),
-            graph_id: None,
-            name: "B".to_string(),
-            kind: GraphNodeKind::Agent,
-            config: json!({}),
-            position: 1,
-            created_at: Utc::now(),
-        },
-    ];
-    state.effective_edges = vec![
-        GraphEdge {
-            id: "e0".to_string(),
-            spec_id: Some("spec-1".to_string()),
-            graph_id: None,
-            from_node: "a".to_string(),
-            to_node: "b".to_string(),
-            condition: GraphEdgeCondition::Pass,
-        },
-        GraphEdge {
-            id: "e1".to_string(),
-            spec_id: Some("spec-1".to_string()),
-            graph_id: None,
-            from_node: "b".to_string(),
-            to_node: "a".to_string(),
-            condition: GraphEdgeCondition::Pass,
-        },
-    ];
-    state.ensembles = Vec::new();
-    state.current_node_id = Some("a".to_string());
-    let text = graph_lines(
-        &state,
-        state.current_node_id.as_deref(),
-        true,
-        80,
-        &Theme::classic(),
-    )
-    .lines
-    .into_iter()
-    .map(|l| l.to_string())
-    .collect::<Vec<_>>()
-    .join("\n");
-    assert!(
-        text.contains("↩"),
-        "cycle back-edge should render with ↩ marker, got:\n{text}"
-    );
-    // A's box should appear only once (the back-reference is a line, not a box)
-    let box_count = text.matches("┌").count();
-    assert_eq!(box_count, 2, "expected 2 boxes (A and B), back-reference should not add a third, got {box_count} in:\n{text}");
-}
-
-#[test]
-fn dfs_layout_pass_before_fail() {
-    let mut state = running_state();
-    state.effective_nodes = vec![
-        GraphNode {
-            id: "a".to_string(),
-            spec_id: Some("spec-1".to_string()),
-            graph_id: None,
-            name: "A".to_string(),
-            kind: GraphNodeKind::Agent,
-            config: json!({}),
-            position: 0,
-            created_at: Utc::now(),
-        },
-        GraphNode {
-            id: "b".to_string(),
-            spec_id: Some("spec-1".to_string()),
-            graph_id: None,
-            name: "B".to_string(),
-            kind: GraphNodeKind::Agent,
-            config: json!({}),
-            position: 1,
-            created_at: Utc::now(),
-        },
-        GraphNode {
-            id: "c".to_string(),
-            spec_id: Some("spec-1".to_string()),
-            graph_id: None,
-            name: "C".to_string(),
-            kind: GraphNodeKind::Agent,
-            config: json!({}),
-            position: 2,
-            created_at: Utc::now(),
-        },
-    ];
-    state.effective_edges = vec![
-        GraphEdge {
-            id: "e0".to_string(),
-            spec_id: Some("spec-1".to_string()),
-            graph_id: None,
-            from_node: "a".to_string(),
-            to_node: "c".to_string(),
-            condition: GraphEdgeCondition::Fail,
-        },
-        GraphEdge {
-            id: "e1".to_string(),
-            spec_id: Some("spec-1".to_string()),
-            graph_id: None,
-            from_node: "a".to_string(),
-            to_node: "b".to_string(),
-            condition: GraphEdgeCondition::Pass,
-        },
-    ];
-    state.ensembles = Vec::new();
-    state.current_node_id = Some("a".to_string());
-    let text = graph_lines(
-        &state,
-        state.current_node_id.as_deref(),
-        true,
-        80,
-        &Theme::classic(),
-    )
-    .lines
-    .into_iter()
-    .map(|l| l.to_string())
-    .collect::<Vec<_>>()
-    .join("\n");
-    let pass_idx = text.find("pass → B").expect("pass edge missing");
-    let fail_idx = text.find("fail → C").expect("fail edge missing");
-    assert!(
-        pass_idx < fail_idx,
-        "pass should appear before fail, pass={pass_idx} fail={fail_idx} text:\n{text}"
-    );
-}
-
 #[test]
 fn graph_canvas_sits_on_info_bg() {
     let state = running_state();
@@ -1417,6 +927,9 @@ fn graph_canvas_sits_on_info_bg() {
                 frame,
                 area,
                 &LiveViewContext {
+                    expanded_not_taken: &std::collections::HashSet::new(),
+                    selected_not_taken: None,
+                    hovered_key: None,
                     state: &state,
                     follow: true,
                     follow_anchor: None,
@@ -1429,6 +942,8 @@ fn graph_canvas_sits_on_info_bg() {
                     selected_spec_id: None,
                     spec_scroll: 0,
                     scroll: 0,
+                    narrow: false,
+                    term_height: area.height,
 
                     running_node_id: None,
                     anim_tick: None,

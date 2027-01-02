@@ -8,6 +8,7 @@ use tokio::process::Command;
 use tokio::sync::{Notify, Semaphore};
 
 use crate::application::notification_service::{GraphFinishOutcome, NotificationService};
+#[cfg(test)]
 use crate::daemon::process::KILL_GRACE;
 use crate::db::scheduled_prompts::ScheduledPromptProvenance;
 use crate::db::Database;
@@ -20,27 +21,30 @@ use crate::domain::graphs::{
     JoinOutputMode, JoinPolicy, ParallelBlock, RouterRoute, StructuredJoinConfig,
 };
 use crate::domain::models::Cli;
-use crate::domain::sandbox::Sandbox;
 use crate::domain::spec_type::{commit_message, SpecType};
 
 mod agent_exec;
 mod agent_legacy;
 mod agent_spawn;
 mod approval;
+mod approval_park;
 mod check;
 mod check_command;
 mod check_quote;
+mod check_reinterpret;
 mod check_render;
 mod cold_start;
 mod commit_guard;
 mod crew_resolve;
 mod decision;
+mod decision_rank;
 mod deliver;
 mod directed;
 mod dirty_commit;
 mod dispatch;
 mod dispatch_bound;
 mod dispatch_finish;
+mod dispatch_global;
 mod ensemble_attempt;
 mod ensemble_cascade;
 mod ensemble_exec;
@@ -58,17 +62,37 @@ mod hooks_render;
 mod idea_queue;
 mod idea_run;
 mod infra;
+pub mod internal_target;
 mod launch_check;
 mod lifecycle;
+mod parked_resume;
+pub(crate) use lifecycle::normalize_pause_reason;
 #[cfg(test)]
 mod lifecycle_tests;
+pub mod maintenance;
+#[cfg(test)]
+mod maintenance_batch_tests;
+mod maintenance_batches;
+#[cfg(test)]
+mod maintenance_proposal_tests;
+pub mod maintenance_proposals;
+pub mod maintenance_review;
+#[cfg(test)]
+mod maintenance_rollback_tests;
+pub mod maintenance_runner;
+#[cfg(test)]
+mod maintenance_tests;
+#[cfg(test)]
+mod maintenance_trigger_tests;
 mod mutex_gate;
 mod node_attempt;
+mod node_attempt_record;
 mod node_dispatch;
 mod node_progress;
 mod output_tee;
 mod parallel_block;
 mod parallel_branch;
+mod prerequisite_supersede;
 mod progress;
 mod prompts;
 mod read_only;
@@ -77,8 +101,10 @@ mod read_only_tests;
 mod roster_filter;
 mod router_subset;
 mod routing;
+mod run_generation;
 mod run_spec;
 mod run_spec_node;
+pub(crate) mod settled_resume;
 mod shell_utils;
 mod spawn_identity;
 mod spec_progress;
@@ -90,6 +116,7 @@ pub mod spec_review_drain;
 mod spec_step;
 mod value_router;
 mod verdict_shutdown;
+mod workdir_branch;
 
 pub(crate) use agent_exec::*;
 pub(crate) use agent_legacy::*;
@@ -145,6 +172,7 @@ pub(crate) use read_only::*;
 pub(crate) use roster_filter::*;
 pub(crate) use router_subset::*;
 pub(crate) use routing::*;
+pub(crate) use run_generation::RunGenerations;
 #[allow(unused_imports)]
 pub(crate) use run_spec::*;
 pub(crate) use shell_utils::*;
@@ -153,6 +181,7 @@ pub(crate) use spec_progress::*;
 #[allow(unused_imports)]
 pub(crate) use spec_step::*;
 pub(crate) use value_router::*;
+pub(crate) use workdir_branch::*;
 
 impl GraphEngine {
     pub fn new(db: Arc<Database>, notification_service: Arc<dyn NotificationService>) -> Self {
@@ -166,6 +195,7 @@ impl GraphEngine {
             spec_attempt_limit: crate::domain::settings::default_int("spec_attempt_limit") as usize,
             random_seed: None,
             shutdown: Arc::new(AtomicBool::new(false)),
+            runs: Arc::new(RunGenerations::default()),
             canopy_dir: crate::domain::prompts::canopy_dir(),
             scheduled_prompt_notify: Arc::new(Notify::new()),
             #[cfg(test)]
@@ -286,6 +316,8 @@ pub struct GraphEngine {
     /// `run_spec`/`spec_step`/ensemble loops check it before routing any edge
     /// so a shutdown kill never traverses a fail edge.
     shutdown: Arc<AtomicBool>,
+    /// Per-graph run generations and retry waits (see `run_generation`).
+    runs: Arc<RunGenerations>,
     /// Canopy home dir (`~/.canopy` parent) this engine reads
     /// `graphs.*` settings from at the point of use. A path, not a cached
     /// value, so `NextRun`/`Hot` settings stay live. Tests override it with
@@ -366,8 +398,11 @@ pub(crate) enum SpecExecutionOutcome {
     /// it via `graph_control approve`/`reject`. The dispatch exits cleanly
     /// without finalizing the graph — `handle_spec_outcome` maps this to
     /// `SpecOutcomeAction::Pause` so no `Completed`/`Failed`/`Paused`
-    /// transition or sandbox teardown runs.
+    /// transition runs.
     AwaitingApproval,
+    /// An `approval` node parked the item in `approval_mode = queue`: the
+    /// item is `parked`, the graph stays running and takes its next item.
+    Parked,
 }
 
 #[derive(Clone)]
@@ -432,6 +467,9 @@ fn build_nodes_by_id(nodes: &[GraphNode]) -> HashMap<&str, &GraphNode> {
 /// The idle rule keys on the run, so a spec bound mid-run cannot reset it.
 #[derive(Default)]
 pub(crate) struct RunActivity {
+    /// The graph's run generation this dispatch started under (see
+    /// `run_generation`). Zero until the dispatch sets it.
+    pub(crate) generation: u64,
     pub(crate) agent_ran: AtomicBool,
     pub(crate) fail_edge_routed: AtomicBool,
 }

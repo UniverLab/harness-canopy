@@ -83,8 +83,19 @@ pub fn deliver_due_scheduled_prompts_with_options(
     held: &mut HeldTracker,
     opts: DeliveryOptions,
 ) {
+    deliver_due_at(db, hub, held, opts, Utc::now());
+}
+
+/// One delivery pass judged at `now`. The clock is a parameter so tests can
+/// drive a pass at a fixed instant.
+pub(crate) fn deliver_due_at(
+    db: &Database,
+    hub: &SessionHub,
+    held: &mut HeldTracker,
+    opts: DeliveryOptions,
+    now: DateTime<Utc>,
+) {
     let window_s = opts.window_s.min(300);
-    let now = Utc::now();
     let due = match db.list_due_scheduled_prompts(now) {
         Ok(due) => due,
         Err(e) => {
@@ -117,6 +128,10 @@ pub fn deliver_due_scheduled_prompts_with_options(
         }
         return;
     }
+    // First prompts skip the merge window; the session's other sends wait
+    // behind them, so the rest of the pass sees only what is not held here.
+    let first = super::first_prompts::deliver_first_prompts(&ctx, &due, held);
+    let due = hold_behind_first_prompts(&ctx, due, &first, held);
     let to_agent = super::terminal::deliver_terminal_sends(&ctx, &due, held);
     let (raw, normal): (Vec<&ScheduledPrompt>, Vec<&ScheduledPrompt>) = to_agent
         .iter()
@@ -127,6 +142,29 @@ pub fn deliver_due_scheduled_prompts_with_options(
     if !normal.is_empty() {
         super::deliver_grouped_sends(&ctx, &normal, held, window_s);
     }
+}
+
+/// Drop the first prompts (already handled) and hold every other send to a
+/// session whose first prompt is pending this pass. Returns the sends that
+/// still take the ordinary path.
+fn hold_behind_first_prompts(
+    ctx: &super::GroupCtx<'_>,
+    due: Vec<ScheduledPrompt>,
+    first: &HashSet<String>,
+    held: &mut HeldTracker,
+) -> Vec<ScheduledPrompt> {
+    let mut rest = Vec::with_capacity(due.len());
+    for send in due {
+        if ScheduledPromptProvenance::is_first_prompt(&send) {
+            continue;
+        }
+        if first.contains(&send.target_session_id) {
+            super::hold_send(ctx.hub, &send, held, "first prompt pending");
+        } else {
+            rest.push(send);
+        }
+    }
+    rest
 }
 
 /// How long until the earliest still-open merge window closes, so the loop

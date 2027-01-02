@@ -59,6 +59,7 @@ fn graph_with_status(status: crate::domain::graphs::GraphStatus) -> crate::domai
         archived: false,
         paused_by_reconciliation: false,
         allow_dirty_start: false,
+        approval_mode: crate::domain::graphs::ApprovalMode::Gate,
         infra_node_id: None,
         id: "lp1".to_string(),
         name: "Nightly review".to_string(),
@@ -148,6 +149,8 @@ fn running_live_state() -> crate::tui::app::graph_live_state::GraphLiveState {
         current_node_status: None,
         current_node_started_at: None,
         current_node_iteration: None,
+        node_summaries: std::collections::HashMap::new(),
+        node_runs: Vec::new(),
     }
 }
 
@@ -187,6 +190,7 @@ fn seed_live_graph(db: &Database, node_ids: &[&str]) {
         archived: false,
         paused_by_reconciliation: false,
         allow_dirty_start: false,
+        approval_mode: crate::domain::graphs::ApprovalMode::Gate,
         infra_node_id: None,
         id: "lp1".to_string(),
         name: "Nightly review".to_string(),
@@ -289,6 +293,7 @@ fn seed_completed_graph_with_nodes(db: &Database) {
         archived: false,
         paused_by_reconciliation: false,
         allow_dirty_start: false,
+        approval_mode: crate::domain::graphs::ApprovalMode::Gate,
         infra_node_id: None,
         id: "lp1".to_string(),
         name: "Nightly review".to_string(),
@@ -426,4 +431,5 @@ fn app_with_two_claimed_interactive_sessions() -> App {
     app
 }
 
+mod narrow_tests;
 mod part01_tests;

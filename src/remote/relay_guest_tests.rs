@@ -1,11 +1,15 @@
 //! Route-level tests for the guest path: `device_identity` tracking, guest
 //! `pair_init` refusal, and guest offer routing through [`RelayRuntime`].
 
+use std::sync::Arc;
+use std::time::Duration;
+
 use base64::Engine as _;
 use serde_json::json;
 
 use super::{ConnectionRegistry, RelayRuntime, SignalTx};
 use crate::db::Database;
+use crate::remote::connection::DevicePeers;
 use crate::remote::guest::{attested_body, RELAY_FROM};
 use crate::remote::hostkey::HostKey;
 use crate::remote::pairing::PairingState;
@@ -246,14 +250,297 @@ fn guest_offer_with_grant_redeems_the_invite_before_failing_busy() {
     let (to, refusal) = inbox.try_recv().expect("the refusal");
     assert_eq!(to, "d:9");
     assert_eq!(refusal, json!({"t": "connect_fail", "reason": "busy"}));
-    // The first accepted offer already redeemed the invite: single-use.
-    assert!(
-        crate::remote::invite::live(&db, 1_800_000_000).is_empty(),
-        "the accepted offer burns the invite even when no peer spawns"
+    // Busy answers nothing, so the invite is neither bound nor spent: it
+    // stays live with its secret.
+    let row = &db.list_invites().expect("list")[0];
+    assert!(!row.used, "a busy refusal does not spend the invite");
+    assert!(!row.bound, "a busy refusal does not bind the invite");
+    assert!(row.secret.is_some(), "a busy refusal keeps the secret");
+    assert_eq!(
+        crate::remote::invite::live(&db, 1_800_000_000).len(),
+        1,
+        "the invite stays live after a busy refusal"
     );
-    assert!(
-        db.list_invites().expect("list")[0].used,
-        "the row stays, marked used"
+}
+
+/// Live sessions attached, so an accepted offer reaches its answer.
+fn runtime_with_sessions(db: &Database, dir: &tempfile::TempDir) -> RelayRuntime {
+    let mut runtime = runtime(db, dir);
+    let hub = crate::sessions::SessionHub::new(Arc::new(db.clone()), "test-host".to_string());
+    runtime.set_test_harness(
+        crate::sessions::ws::SessionsState::for_test(hub, "test-token".to_string()),
+        DevicePeers::default(),
+    );
+    runtime
+}
+
+/// A real SDP from a device-side offer; the device stays alive with it.
+async fn device_sdp() -> (String, crate::remote::peer::device_side::DeviceSide) {
+    Box::pin(crate::remote::peer::device_side::DeviceSide::offer())
+        .await
+        .expect("the device offer")
+}
+
+/// Route `body` on the tracked `d:9` and wait for its verdict: the answer
+/// when accepted, a `connect_fail` otherwise. The peer's own `ice`
+/// candidates share the channel and are skipped.
+async fn settle(
+    runtime: &RelayRuntime,
+    signal: &SignalTx,
+    inbox: &mut Inbox,
+    body: &serde_json::Value,
+    now: i64,
+) -> serde_json::Value {
+    assert_eq!(runtime.route(body, now, "d:9", signal), None);
+    loop {
+        let (to, reply) = tokio::time::timeout(Duration::from_secs(20), inbox.recv())
+            .await
+            .expect("a verdict in time")
+            .expect("a message");
+        assert_eq!(to, "d:9");
+        if reply["t"] != "ice" {
+            return reply;
+        }
+    }
+}
+
+/// The redeeming offer for `mallory` (uid 42) with the guest key, bound
+/// under `secret` over `sdp`.
+fn redeem(secret: &str, sdp: &str) -> serde_json::Value {
+    let host = host_id();
+    let key = guest_key();
+    with_bind(
+        signed_body(
+            &host,
+            "mallory",
+            42,
+            NOW_TS,
+            sdp,
+            &key,
+            Some(&key.spki_b64()),
+        ),
+        secret,
+        &host,
+        "mallory",
+        42,
+        NOW_TS,
+        sdp,
+    )
+}
+
+/// A keyed offer for `mallory` signed by the guest key at `ts`.
+fn keyed_at(sdp: &str, ts: i64) -> serde_json::Value {
+    signed_body(&host_id(), "mallory", 42, ts, sdp, &guest_key(), None)
+}
+
+#[tokio::test]
+async fn redeem_whose_answer_fails_leaves_the_invite_unbound() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let db = test_db();
+    db.upsert_trust("mallory", true).expect("trust");
+    let issued = crate::remote::invite::issue(&db, "mallory", 42, NOW_TS, 7).expect("issue");
+    let runtime = runtime_with_sessions(&db, &dir);
+    let (signal, mut inbox) = tokio::sync::mpsc::unbounded_channel();
+    track_guest(&runtime, &signal, "9", "mallory", 42);
+    // A bad SDP makes `answer_offer` fail after the offer was accepted.
+    let reply = settle(
+        &runtime,
+        &signal,
+        &mut inbox,
+        &redeem(&issued.secret, "v=0"),
+        NOW_TS,
+    )
+    .await;
+    assert_eq!(
+        reply,
+        json!({"t": "connect_fail", "reason": "bad_signature"})
+    );
+    let row = &db.list_invites().expect("list")[0];
+    assert!(!row.used && !row.bound, "a failed answer binds nothing");
+    assert!(row.secret.is_some(), "a failed answer keeps the secret");
+    // The same invite still redeems with a good answer afterwards.
+    let (sdp, _device) = device_sdp().await;
+    let reply = settle(
+        &runtime,
+        &signal,
+        &mut inbox,
+        &redeem(&issued.secret, &sdp),
+        NOW_TS,
+    )
+    .await;
+    assert_eq!(reply["t"], "answer", "a later redeem succeeds");
+    let row = &db.list_invites().expect("list")[0];
+    assert!(!row.used, "a bound invite is not spent");
+    assert!(row.bound, "the accepted redeem binds the invite");
+    assert!(row.secret.is_none(), "binding erases the secret");
+}
+
+/// One accepted redeem: a bound invite for `mallory` (uid 42) answered over
+/// live sessions. The device and its tempdir ride along so they outlive
+/// the test body.
+struct Bound {
+    _dir: tempfile::TempDir,
+    _device: crate::remote::peer::device_side::DeviceSide,
+    db: Database,
+    runtime: RelayRuntime,
+    signal: SignalTx,
+    inbox: Inbox,
+}
+
+async fn bound_invite() -> Bound {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let db = test_db();
+    db.upsert_trust("mallory", true).expect("trust");
+    let issued = crate::remote::invite::issue(&db, "mallory", 42, NOW_TS, 7).expect("issue");
+    let runtime = runtime_with_sessions(&db, &dir);
+    let (signal, mut inbox) = tokio::sync::mpsc::unbounded_channel();
+    track_guest(&runtime, &signal, "9", "mallory", 42);
+    let (sdp, device) = device_sdp().await;
+    let reply = settle(
+        &runtime,
+        &signal,
+        &mut inbox,
+        &redeem(&issued.secret, &sdp),
+        NOW_TS,
+    )
+    .await;
+    assert_eq!(reply["t"], "answer", "the redeeming offer answers");
+    Bound {
+        _dir: dir,
+        _device: device,
+        db,
+        runtime,
+        signal,
+        inbox,
+    }
+}
+
+#[tokio::test]
+async fn bound_invite_connects_the_same_device_again_and_again() {
+    let mut bound = bound_invite().await;
+    for _ in 0..3 {
+        let (sdp, _device) = device_sdp().await;
+        let reply = settle(
+            &bound.runtime,
+            &bound.signal,
+            &mut bound.inbox,
+            &keyed_at(&sdp, NOW_TS),
+            NOW_TS,
+        )
+        .await;
+        assert_eq!(
+            reply["t"], "answer",
+            "a keyed offer connects without a new invite"
+        );
+    }
+    let row = &bound.db.list_invites().expect("list")[0];
+    assert!(row.bound && !row.used, "the invite stays bound and live");
+}
+
+#[tokio::test]
+async fn bound_invite_refuses_another_key_and_an_unsigned_offer() {
+    let mut bound = bound_invite().await;
+    let before = bound.db.list_invites().expect("list");
+    let host = host_id();
+    let (sdp, _device) = device_sdp().await;
+    let rival = signed_body(&host, "mallory", 42, NOW_TS, &sdp, &other_key(), None);
+    let reply = settle(
+        &bound.runtime,
+        &bound.signal,
+        &mut bound.inbox,
+        &rival,
+        NOW_TS,
+    )
+    .await;
+    assert_eq!(
+        reply,
+        json!({"t": "connect_fail", "reason": "bad_signature"})
+    );
+    let mut unsigned = keyed_at(&sdp, NOW_TS);
+    unsigned.as_object_mut().expect("an object").remove("sig");
+    let reply = settle(
+        &bound.runtime,
+        &bound.signal,
+        &mut bound.inbox,
+        &unsigned,
+        NOW_TS,
+    )
+    .await;
+    assert_eq!(
+        reply,
+        json!({"t": "connect_fail", "reason": "bad_signature"})
+    );
+    assert_eq!(
+        bound.db.list_invites().expect("list"),
+        before,
+        "refused offers change no invite row"
+    );
+}
+
+#[tokio::test]
+async fn revoked_bound_invite_refuses_the_next_offer() {
+    let mut bound = bound_invite().await;
+    let hash = bound.db.list_invites().expect("list")[0].code_hash.clone();
+    assert!(bound.db.revoke_invite(&hash).expect("revoke"));
+    let (sdp, _device) = device_sdp().await;
+    let reply = settle(
+        &bound.runtime,
+        &bound.signal,
+        &mut bound.inbox,
+        &keyed_at(&sdp, NOW_TS),
+        NOW_TS,
+    )
+    .await;
+    assert_eq!(
+        reply,
+        json!({"t": "connect_fail", "reason": "bad_signature"})
+    );
+}
+
+#[tokio::test]
+async fn expired_bound_invite_refuses_the_next_offer() {
+    let mut bound = bound_invite().await;
+    // Seven days plus a minute: past the invite's `expires_at`.
+    let later = NOW_TS + 7 * 86_400 + 60;
+    let (sdp, _device) = device_sdp().await;
+    let reply = settle(
+        &bound.runtime,
+        &bound.signal,
+        &mut bound.inbox,
+        &keyed_at(&sdp, later),
+        later,
+    )
+    .await;
+    assert_eq!(
+        reply,
+        json!({"t": "connect_fail", "reason": "bad_signature"})
+    );
+}
+
+#[tokio::test]
+async fn binding_changes_the_allowlist_fingerprint() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let db = test_db();
+    db.upsert_trust("mallory", true).expect("trust");
+    let issued = crate::remote::invite::issue(&db, "mallory", 42, NOW_TS, 7).expect("issue");
+    let before = crate::remote::trust::allowlist_fingerprint(&db);
+    let runtime = runtime_with_sessions(&db, &dir);
+    let (signal, mut inbox) = tokio::sync::mpsc::unbounded_channel();
+    track_guest(&runtime, &signal, "9", "mallory", 42);
+    let (sdp, _device) = device_sdp().await;
+    let reply = settle(
+        &runtime,
+        &signal,
+        &mut inbox,
+        &redeem(&issued.secret, &sdp),
+        NOW_TS,
+    )
+    .await;
+    assert_eq!(reply["t"], "answer");
+    assert_ne!(
+        crate::remote::trust::allowlist_fingerprint(&db),
+        before,
+        "binding republishes the allowlist"
     );
 }
 
@@ -362,8 +649,9 @@ fn guest_notice_to_attested_offer_roundtrip() {
     assert_eq!(to, "d:c-1");
     assert_eq!(refusal, json!({"t": "connect_fail", "reason": "busy"}));
     assert!(
-        crate::remote::invite::live(&db, NOW).is_empty(),
-        "the verified offer burns the invite"
+        crate::remote::invite::live(&db, NOW).len() == 1
+            && !db.list_invites().expect("list")[0].bound,
+        "a busy verdict leaves the verified invite live and unbound"
     );
     // (b) the same offer from a connection the relay never announced: an
     // untracked `from` falls through to the device path and is refused.
@@ -395,8 +683,10 @@ fn guest_notice_to_attested_offer_roundtrip() {
     );
     // (d) a body claiming another login still verifies against the attested
     // one: the body's login/uid alone would forbid on the uid mismatch.
-    // The login is keyed now (bound in (a)), so a fresh signature under
-    // the bound key verifies; the relay still cannot widen it.
+    // A Busy redeem binds nothing, so bind the invite as an answered
+    // redeem would; then a fresh signature under the bound key verifies,
+    // and the relay still cannot widen it.
+    db.bind_invites_for_uid(42, NOW).expect("bind");
     assert_eq!(
         runtime.route(
             &json!({"t": "device_identity", "conn": "c-2", "role": "guest", "login": "mallory", "uid": 42}),
@@ -432,6 +722,8 @@ fn keyed_guest_signed_offer_verifies_and_replay_is_refused() {
     db.set_guest_pubkey("mallory", &key.spki_b64())
         .expect("key");
     crate::remote::invite::issue(&db, "mallory", 42, NOW_TS, 7).expect("issue");
+    // A keyed login opens the door only through a bound invite.
+    db.bind_invites_for_uid(42, NOW_TS).expect("bind");
     let runtime = runtime(&db, &dir);
     let (signal, mut inbox) = tokio::sync::mpsc::unbounded_channel();
     track_guest(&runtime, &signal, "9", "mallory", 42);
@@ -460,6 +752,8 @@ fn keyed_guest_forgeries_are_refused_and_burn_nothing() {
     db.set_guest_pubkey("mallory", &key.spki_b64())
         .expect("key");
     crate::remote::invite::issue(&db, "mallory", 42, NOW_TS, 7).expect("issue");
+    // A keyed login opens the door only through a bound invite.
+    db.bind_invites_for_uid(42, NOW_TS).expect("bind");
     let runtime = runtime(&db, &dir);
     let (signal, mut inbox) = tokio::sync::mpsc::unbounded_channel();
     track_guest(&runtime, &signal, "9", "mallory", 42);
@@ -573,7 +867,10 @@ fn valid_proof_on_redeeming_offer_registers_key() {
         Some(key.spki_b64()).as_deref(),
         "proof of possession binds the key"
     );
-    // Now keyed: an unsigned offer is refused, a fresh signed one passes.
+    // Now keyed: a Busy redeem binds nothing, so bind the invite as an
+    // answered redeem would. An unsigned offer is refused, a fresh signed
+    // one passes.
+    db.bind_invites_for_uid(42, NOW_TS).expect("bind");
     let unsigned = json!({"t": "offer", "login": "mallory", "uid": 42, "sdp": "v=1"});
     assert_eq!(
         offer(&runtime, &signal, &mut inbox, "d:9", &unsigned),
@@ -658,33 +955,42 @@ fn redeeming_offer_without_proof_is_refused_valid_proof_binds_later() {
 }
 
 #[test]
-fn registered_key_is_never_overwritten() {
+fn fresh_invite_rekeys_registered_guest() {
     let dir = tempfile::tempdir().expect("tempdir");
     let db = test_db();
     db.upsert_trust("mallory", true).expect("trust");
-    let bound = guest_key();
-    db.set_guest_pubkey("mallory", &bound.spki_b64())
+    let old = guest_key();
+    db.set_guest_pubkey("mallory", &old.spki_b64())
         .expect("key");
-    crate::remote::invite::issue(&db, "mallory", 42, NOW_TS, 7).expect("issue");
+    let issued = crate::remote::invite::issue(&db, "mallory", 42, NOW_TS, 7).expect("issue");
     let runtime = runtime(&db, &dir);
     let (signal, mut inbox) = tokio::sync::mpsc::unbounded_channel();
     track_guest(&runtime, &signal, "9", "mallory", 42);
     let host = host_id();
-    let rival = other_key();
-    // Signed by the bound key (so it verifies) but carrying a rival key:
-    // accepted, yet the stored key does not move.
-    let squat = signed_body(
+    // A second browser redeems a fresh invite: signed by its own key, with
+    // a valid binding MAC and possession proof for that key.
+    let fresh = other_key();
+    let redeeming = with_bind(
+        signed_body(
+            &host,
+            "mallory",
+            42,
+            NOW_TS,
+            "v=0",
+            &fresh,
+            Some(&fresh.spki_b64()),
+        ),
+        &issued.secret,
         &host,
         "mallory",
         42,
         NOW_TS,
         "v=0",
-        &bound,
-        Some(&rival.spki_b64()),
     );
     assert_eq!(
-        offer(&runtime, &signal, &mut inbox, "d:9", &squat),
-        json!({"t": "connect_fail", "reason": "busy"})
+        offer(&runtime, &signal, &mut inbox, "d:9", &redeeming),
+        json!({"t": "connect_fail", "reason": "busy"}),
+        "a second browser with a fresh invite is accepted"
     );
     assert_eq!(
         db.get_trust("mallory")
@@ -692,8 +998,143 @@ fn registered_key_is_never_overwritten() {
             .expect("trusted")
             .guest_pubkey
             .as_deref(),
-        Some(bound.spki_b64()).as_deref(),
-        "a registered key is never overwritten"
+        Some(fresh.spki_b64()).as_deref(),
+        "the fresh invite replaces the registered key"
+    );
+    // Busy answers nothing: the fresh invite stays live and unbound.
+    let row = &db.list_invites().expect("list")[0];
+    assert!(!row.bound, "a busy refusal does not bind the fresh invite");
+    assert_eq!(
+        crate::remote::invite::live(&db, NOW_TS).len(),
+        1,
+        "a busy refusal leaves the fresh invite live"
+    );
+}
+
+#[test]
+fn old_browser_key_after_rekey_is_refused() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let db = test_db();
+    db.upsert_trust("mallory", true).expect("trust");
+    let fresh = other_key();
+    db.set_guest_pubkey("mallory", &fresh.spki_b64())
+        .expect("key");
+    crate::remote::invite::issue(&db, "mallory", 42, NOW_TS, 7).expect("issue");
+    // A keyed login opens the door only through a bound invite.
+    db.bind_invites_for_uid(42, NOW_TS).expect("bind");
+    let runtime = runtime(&db, &dir);
+    let (signal, mut inbox) = tokio::sync::mpsc::unbounded_channel();
+    track_guest(&runtime, &signal, "9", "mallory", 42);
+    let host = host_id();
+    // The replaced browser signs under a key that is no longer registered,
+    // with no binding proof: refused, binds nothing, burns nothing.
+    let old = guest_key();
+    let stale_browser = signed_body(&host, "mallory", 42, NOW_TS, "v=0", &old, None);
+    assert_eq!(
+        offer(&runtime, &signal, &mut inbox, "d:9", &stale_browser),
+        json!({"t": "connect_fail", "reason": "bad_signature"}),
+        "the replaced browser is refused"
+    );
+    assert_eq!(
+        db.get_trust("mallory")
+            .expect("get")
+            .expect("trusted")
+            .guest_pubkey
+            .as_deref(),
+        Some(fresh.spki_b64()).as_deref(),
+        "a refused offer binds nothing"
+    );
+    assert_eq!(
+        crate::remote::invite::live(&db, NOW_TS).len(),
+        1,
+        "a refused offer burns nothing"
+    );
+}
+
+#[test]
+fn rival_key_without_bind_refused_and_used_invite_replay_refused() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let db = test_db();
+    db.upsert_trust("mallory", true).expect("trust");
+    let bound = guest_key();
+    db.set_guest_pubkey("mallory", &bound.spki_b64())
+        .expect("key");
+    let issued = crate::remote::invite::issue(&db, "mallory", 42, NOW_TS, 7).expect("issue");
+    let runtime = runtime(&db, &dir);
+    let (signal, mut inbox) = tokio::sync::mpsc::unbounded_channel();
+    track_guest(&runtime, &signal, "9", "mallory", 42);
+    let host = host_id();
+    let bad = json!({"t": "connect_fail", "reason": "bad_signature"});
+    // A rival key with a MAC under the wrong secret: the F-04 binding
+    // still holds, so the offer is refused and the invite stays live.
+    let rival = other_key();
+    let forged = with_bind(
+        signed_body(
+            &host,
+            "mallory",
+            42,
+            NOW_TS,
+            "v=9",
+            &rival,
+            Some(&rival.spki_b64()),
+        ),
+        "AAAAAAAAAAAAAAAAAAAAAAAAAA",
+        &host,
+        "mallory",
+        42,
+        NOW_TS,
+        "v=9",
+    );
+    assert_eq!(offer(&runtime, &signal, &mut inbox, "d:9", &forged), bad);
+    assert_eq!(
+        crate::remote::invite::live(&db, NOW_TS).len(),
+        1,
+        "a refused offer burns nothing"
+    );
+    // The real second browser redeems the still-live invite.
+    let redeeming = with_bind(
+        signed_body(
+            &host,
+            "mallory",
+            42,
+            NOW_TS,
+            "v=0",
+            &rival,
+            Some(&rival.spki_b64()),
+        ),
+        &issued.secret,
+        &host,
+        "mallory",
+        42,
+        NOW_TS,
+        "v=0",
+    );
+    assert_eq!(
+        offer(&runtime, &signal, &mut inbox, "d:9", &redeeming),
+        json!({"t": "connect_fail", "reason": "busy"}),
+        "the redeeming offer is accepted"
+    );
+    // Busy answers nothing, so the invite stays live and unbound.
+    assert_eq!(
+        crate::remote::invite::live(&db, NOW_TS).len(),
+        1,
+        "a busy refusal leaves the invite live"
+    );
+    assert!(!db.list_invites().expect("list")[0].bound);
+    // Replaying those exact bytes redeems nothing: the signature is spent.
+    assert_eq!(
+        offer(&runtime, &signal, &mut inbox, "d:9", &redeeming),
+        bad,
+        "a replayed redeeming signature is refused"
+    );
+    assert_eq!(
+        db.get_trust("mallory")
+            .expect("get")
+            .expect("trusted")
+            .guest_pubkey
+            .as_deref(),
+        Some(rival.spki_b64()).as_deref(),
+        "only the accepted redeeming offer binds"
     );
 }
 
@@ -704,7 +1145,7 @@ fn trust_add_keeps_key_and_remove_drops_it() {
     let key = guest_key();
     db.set_guest_pubkey("mallory", &key.spki_b64())
         .expect("key");
-    crate::remote::panel::trust_add(&db, "mallory", true, &[], false).expect("trust_add");
+    crate::remote::panel::trust_add(&db, "mallory", true, &[], false, None).expect("trust_add");
     assert_eq!(
         db.get_trust("mallory")
             .expect("get")
@@ -778,5 +1219,45 @@ fn migration_adds_guest_pubkey_column_to_old_databases() {
             .as_deref(),
         Some("a2V5"),
         "the migrated column stores keys"
+    );
+}
+
+#[test]
+fn migration_adds_bound_column_and_old_invites_read_unbound() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let path = dir.path().join("old-invites.db");
+    {
+        let conn = rusqlite::Connection::open(&path).expect("raw open");
+        conn.execute_batch(
+            "CREATE TABLE remote_trust_users (
+                 login TEXT PRIMARY KEY,
+                 all_sessions INTEGER NOT NULL DEFAULT 0
+             );
+             CREATE TABLE remote_trust_grants (
+                 login TEXT NOT NULL REFERENCES remote_trust_users(login) ON DELETE CASCADE,
+                 session_name TEXT NOT NULL,
+                 PRIMARY KEY (login, session_name)
+             );
+             CREATE TABLE remote_invites (
+                 code_hash TEXT PRIMARY KEY,
+                 login TEXT NOT NULL,
+                 uid INTEGER NOT NULL,
+                 expires_at INTEGER NOT NULL,
+                 used INTEGER NOT NULL DEFAULT 0,
+                 bind_secret TEXT
+             );
+             INSERT INTO remote_invites (code_hash, login, uid, expires_at, used, bind_secret)
+                 VALUES ('abc', 'mallory', 42, 1900000000, 0, 'SECRETSECRET');",
+        )
+        .expect("old schema");
+    }
+    let db = Database::new(&path).expect("open migrates");
+    let rows = db.list_invites().expect("list");
+    assert_eq!(rows.len(), 1);
+    assert!(!rows[0].bound, "an existing invite reads back unbound");
+    assert_eq!(
+        rows[0].secret.as_deref(),
+        Some("SECRETSECRET"),
+        "an existing unbound invite keeps its secret"
     );
 }

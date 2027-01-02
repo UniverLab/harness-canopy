@@ -250,6 +250,7 @@ fn import_v2_break_condition_is_error() {
     assert_eq!(document.edges[0].condition, GraphEdgeCondition::Error);
     let exported = serde_json::to_value(GraphExportDocument {
         format_version: GRAPH_EXPORT_FORMAT_VERSION,
+        approval_mode: Default::default(),
         ..document
     })
     .unwrap();
@@ -283,6 +284,7 @@ fn import_plan_rejects_edge_naming_nonexistent_node() {
         enable_at: None,
         expires_at: None,
         spec_review_mode: Default::default(),
+        approval_mode: Default::default(),
     };
     let err = build_import_plan(&doc, "new-graph").unwrap_err();
     assert!(err.contains("ghost"));
@@ -312,6 +314,7 @@ fn import_plan_accepts_edgeless_structured_join_node() {
         enable_at: None,
         expires_at: None,
         spec_review_mode: Default::default(),
+        approval_mode: Default::default(),
     };
     let plan = build_import_plan(&doc, "new-graph").unwrap();
     assert_eq!(plan.nodes.len(), 1);
@@ -343,6 +346,7 @@ fn import_plan_rejects_structured_join_with_bad_config() {
         enable_at: None,
         expires_at: None,
         spec_review_mode: Default::default(),
+        approval_mode: Default::default(),
     };
     let err = build_import_plan(&doc, "new-graph").unwrap_err();
     assert!(err.contains("min_pass"), "{err}");
@@ -411,6 +415,7 @@ fn agent_nodes_missing_platform_reports_unbound_v1_nodes() {
         enable_at: None,
         expires_at: None,
         spec_review_mode: Default::default(),
+        approval_mode: Default::default(),
     };
     let plan = build_import_plan(&doc, "graph-2").unwrap();
     let missing = agent_nodes_missing_platform(&plan);
@@ -812,6 +817,7 @@ fn import_refuses_duplicate_extra_entry_source() {
         enable_at: None,
         expires_at: None,
         spec_review_mode: Default::default(),
+        approval_mode: Default::default(),
     };
 
     let error = build_import_plan(&document, "graph-1").unwrap_err();
@@ -887,6 +893,7 @@ fn import_refuses_extra_entry_source_naming_unknown_node() {
         enable_at: None,
         expires_at: None,
         spec_review_mode: Default::default(),
+        approval_mode: Default::default(),
     };
 
     let error = build_import_plan(&document, "graph-1").unwrap_err();
@@ -1090,6 +1097,7 @@ fn import_rejects_unknown_ensemble_target() {
         enable_at: None,
         expires_at: None,
         spec_review_mode: Default::default(),
+        approval_mode: Default::default(),
     };
     let error = build_import_plan(&document, "graph-1").unwrap_err();
     assert!(error.contains("unknown ensemble") && error.contains("Ghost"));
@@ -1300,6 +1308,7 @@ fn import_v2_with_unconfigured_platform_succeeds() {
         enable_at: None,
         expires_at: None,
         spec_review_mode: Default::default(),
+        approval_mode: Default::default(),
     };
     let plan =
         build_import_plan(&doc, "new-graph").expect("unconfigured platform must import, not error");
@@ -1485,6 +1494,7 @@ fn import_plan_rejects_ensemble_with_too_few_members() {
         enable_at: None,
         expires_at: None,
         spec_review_mode: Default::default(),
+        approval_mode: Default::default(),
     };
     let err = build_import_plan(&doc, "new-graph").unwrap_err();
     assert!(err.contains("2-8 members"));

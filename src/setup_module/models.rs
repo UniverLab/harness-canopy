@@ -46,6 +46,12 @@ pub struct Platform {
     /// known type names — see `platform_adapter::resolve_required_field_value`.
     #[serde(default)]
     pub required_fields: std::collections::HashMap<String, Vec<String>>,
+    /// Optional per-transport default values for required fields.
+    /// e.g. `required_field_defaults.type = { stdio = "local", remote = "remote" }`.
+    /// When present for a field and transport kind, wins over semantic matching
+    /// against `required_fields`.
+    #[serde(default)]
+    pub required_field_defaults: std::collections::HashMap<String, RequiredFieldDefaults>,
     /// Per-server extra fields merged into the adapted config.
     /// e.g. `server_extras.canopy = { tools = ["*"] }`.
     #[serde(default)]
@@ -121,6 +127,16 @@ pub struct InstallCommand {
     pub source_url: String,
 }
 
+/// Optional per-transport defaults for a platform's required field.
+/// e.g. `required_field_defaults.type = { stdio = "local", remote = "remote" }`.
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
+pub struct RequiredFieldDefaults {
+    #[serde(default)]
+    pub stdio: Option<String>,
+    #[serde(default)]
+    pub remote: Option<String>,
+}
+
 fn default_command_format() -> String {
     "separate".to_string()
 }
@@ -164,14 +180,17 @@ impl Platform {
     }
 }
 
-/// Check if a platform is available by detecting its CLI binary, also
-/// probing the registry's `install_paths`. Shares
-/// [`crate::setup_module::harness_list::resolve_harness_binary`] with the
-/// harness list so detection can never disagree with it.
-pub fn is_platform_available(p: &Platform) -> bool {
+/// The platforms whose harness is available: the binary resolves (on `PATH`
+/// or under `install_paths`) and is that harness's own, not another
+/// registry harness's (FR2). Every setup detection site uses this, so they
+/// cannot disagree with the harness list.
+pub fn available_platforms(platforms: &[Platform]) -> Vec<&Platform> {
     let path_value = std::env::var("PATH").unwrap_or_default();
-    super::harness_list::resolve_harness_binary(p, dirs::home_dir().as_deref(), &path_value)
-        .is_some()
+    super::harness_list::available_flags(platforms, dirs::home_dir().as_deref(), &path_value)
+        .into_iter()
+        .zip(platforms)
+        .filter_map(|(available, p)| available.then_some(p))
+        .collect()
 }
 
 /// Resolve the actual config file path for a platform.
@@ -309,6 +328,7 @@ mod tests {
             unsupported_keys: vec![],
             fields_mapping: std::collections::HashMap::new(),
             required_fields: std::collections::HashMap::new(),
+            required_field_defaults: Default::default(),
             server_extras: std::collections::HashMap::new(),
             skills_dir: None,
             instruction_file: Some(".instructions/test.md".to_string()),
@@ -358,6 +378,7 @@ mod tests {
             unsupported_keys: vec![],
             fields_mapping: std::collections::HashMap::new(),
             required_fields: std::collections::HashMap::new(),
+            required_field_defaults: Default::default(),
             server_extras: std::collections::HashMap::new(),
             skills_dir: None,
             instruction_file: None,
@@ -397,6 +418,7 @@ mod tests {
             unsupported_keys: vec![],
             fields_mapping: std::collections::HashMap::new(),
             required_fields: std::collections::HashMap::new(),
+            required_field_defaults: Default::default(),
             server_extras: std::collections::HashMap::new(),
             skills_dir: None,
             instruction_file: None,
@@ -436,6 +458,7 @@ mod tests {
             unsupported_keys: vec![],
             fields_mapping: std::collections::HashMap::new(),
             required_fields: std::collections::HashMap::new(),
+            required_field_defaults: Default::default(),
             server_extras: std::collections::HashMap::new(),
             skills_dir: None,
             instruction_file: None,
@@ -465,7 +488,7 @@ mod tests {
     }
 
     #[test]
-    fn is_platform_available_true_for_ls() {
+    fn available_platforms_true_for_ls() {
         let platform = Platform {
             name: "test".to_string(),
             config_path: "test.json".to_string(),
@@ -477,6 +500,7 @@ mod tests {
             unsupported_keys: vec![],
             fields_mapping: std::collections::HashMap::new(),
             required_fields: std::collections::HashMap::new(),
+            required_field_defaults: Default::default(),
             server_extras: std::collections::HashMap::new(),
             skills_dir: None,
             instruction_file: None,
@@ -497,11 +521,11 @@ mod tests {
             login_check_command: None,
             login_checked_at: None,
         };
-        assert!(is_platform_available(&platform));
+        assert!(!available_platforms(std::slice::from_ref(&platform)).is_empty());
     }
 
     #[test]
-    fn is_platform_available_false_for_nonexistent_binary() {
+    fn available_platforms_false_for_nonexistent_binary() {
         let platform = Platform {
             name: "test".to_string(),
             config_path: "test.json".to_string(),
@@ -513,6 +537,7 @@ mod tests {
             unsupported_keys: vec![],
             fields_mapping: std::collections::HashMap::new(),
             required_fields: std::collections::HashMap::new(),
+            required_field_defaults: Default::default(),
             server_extras: std::collections::HashMap::new(),
             skills_dir: None,
             instruction_file: None,
@@ -533,11 +558,11 @@ mod tests {
             login_check_command: None,
             login_checked_at: None,
         };
-        assert!(!is_platform_available(&platform));
+        assert!(available_platforms(std::slice::from_ref(&platform)).is_empty());
     }
 
     #[test]
-    fn is_platform_available_false_when_no_cli() {
+    fn available_platforms_false_when_no_cli() {
         let platform = Platform {
             name: "test".to_string(),
             config_path: "test.json".to_string(),
@@ -549,6 +574,7 @@ mod tests {
             unsupported_keys: vec![],
             fields_mapping: std::collections::HashMap::new(),
             required_fields: std::collections::HashMap::new(),
+            required_field_defaults: Default::default(),
             server_extras: std::collections::HashMap::new(),
             skills_dir: None,
             instruction_file: None,
@@ -569,7 +595,7 @@ mod tests {
             login_check_command: None,
             login_checked_at: None,
         };
-        assert!(!is_platform_available(&platform));
+        assert!(available_platforms(std::slice::from_ref(&platform)).is_empty());
     }
 
     #[test]
@@ -676,6 +702,7 @@ mod tests {
             unsupported_keys: vec![],
             fields_mapping: std::collections::HashMap::new(),
             required_fields: std::collections::HashMap::new(),
+            required_field_defaults: Default::default(),
             server_extras: std::collections::HashMap::new(),
             skills_dir: None,
             instruction_file: None,

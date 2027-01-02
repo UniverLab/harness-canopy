@@ -81,7 +81,7 @@ impl TaskTriggerHandler {
                 row.id, current_graph.name
             )));
         }
-        Arc::clone(&self.graph_engine).start_background_run(graph_id, None, None, None, None, None);
+        Arc::clone(&self.graph_engine).start_background_run(graph_id, None, None, None, None);
         Ok(success_result(&format!(
             "Queued idea '{}' for graph '{}' (started: true).",
             row.id, current_graph.name
@@ -409,6 +409,7 @@ impl TaskTriggerHandler {
             archived: false,
             paused_by_reconciliation: false,
             allow_dirty_start: false,
+            approval_mode: crate::domain::graphs::ApprovalMode::Gate,
             infra_node_id: None,
             require_spec_type: false,
             spec_review_mode: Default::default(),

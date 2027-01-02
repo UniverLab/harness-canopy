@@ -4,6 +4,8 @@ use ratatui::crossterm::event::{KeyCode, KeyModifiers};
 use crate::tui::app::dialog::GraphApprovalDecision::{Approve, Reject};
 use crate::tui::app::types::{AgentEntry, App, Focus, GraphLiveFocus, ProjectTab, SidebarLayer};
 
+use project_relation_key::handle_project_relation_dialog_key;
+
 use super::project_filter::preview_project_filter_key;
 
 // ── Home: screensaver — arrows enter Preview ────────────────────────
@@ -97,6 +99,15 @@ pub fn handle_preview_key(app: &mut App, code: KeyCode, modifiers: KeyModifiers)
     if preview_esc_graph_key(app, code, on_graph) {
         return Ok(());
     }
+    if preview_narrow_close_graph(app, code, on_graph) {
+        return Ok(());
+    }
+    if preview_narrow_open_graph(app, code, on_graph) {
+        return Ok(());
+    }
+    if preview_narrow_graph_scroll_key(app, code, on_graph) {
+        return Ok(());
+    }
     if preview_enter_key(app, code, on_graph) {
         return Ok(());
     }
@@ -119,6 +130,10 @@ pub fn handle_preview_key(app: &mut App, code: KeyCode, modifiers: KeyModifiers)
         return Ok(());
     }
     if preview_graph_control_key(app, code, on_graph) {
+        return Ok(());
+    }
+    if !on_graph && code == KeyCode::Char('W') {
+        app.open_workspace_approval_dialog();
         return Ok(());
     }
     if app.open_session_rename_if_focused(code, modifiers) {
@@ -167,6 +182,10 @@ fn preview_modal_intercept(
     }
     if app.graph_approval_dialog.is_some() {
         app.handle_graph_approval_dialog_key(code, modifiers);
+        return Some(Ok(()));
+    }
+    if app.workspace_approval_dialog.is_some() {
+        app.handle_workspace_approval_key(code);
         return Some(Ok(()));
     }
     None
@@ -351,6 +370,74 @@ fn preview_esc_home_key(app: &mut App, code: KeyCode) -> bool {
     false
 }
 
+/// Whether the narrow single-pane layout is active.
+fn narrow_layout(app: &App) -> bool {
+    matches!(
+        crate::tui::ui::layout::layout_mode(app.term_width),
+        crate::tui::ui::layout::LayoutMode::Narrow
+    )
+}
+
+/// Narrow mode: Enter/`l` on a graph opens it in the full-width content
+/// pane, starting the diagram on the running or focused node.
+fn preview_narrow_open_graph(app: &mut App, code: KeyCode, on_graph: bool) -> bool {
+    if !on_graph || app.narrow_content_open || !narrow_layout(app) {
+        return false;
+    }
+    if !matches!(code, KeyCode::Enter | KeyCode::Char('l')) {
+        return false;
+    }
+    app.narrow_content_open = true;
+    app.graph_live_follow_anchor = None;
+    app.graph_live_view_scroll_x = 0;
+    true
+}
+
+/// Narrow mode: Esc on an open graph goes back to the sidebar list. It runs
+/// after the unwind keys above, so a pane close or follow reset wins first.
+fn preview_narrow_close_graph(app: &mut App, code: KeyCode, on_graph: bool) -> bool {
+    if !on_graph || !app.narrow_content_open || !narrow_layout(app) {
+        return false;
+    }
+    if code != KeyCode::Esc {
+        return false;
+    }
+    app.narrow_content_open = false;
+    true
+}
+
+/// Narrow mode with an open graph in auto-follow: plain arrows and `j`/`k`
+/// scroll the wide diagram (vertical ±3, horizontal ±4) instead of the
+/// sidebar list.
+fn preview_narrow_graph_scroll_key(app: &mut App, code: KeyCode, on_graph: bool) -> bool {
+    if !on_graph || !app.narrow_content_open || !narrow_layout(app) {
+        return false;
+    }
+    if !app.graph_live_follow {
+        return false;
+    }
+    match code {
+        KeyCode::Up | KeyCode::Char('k') => {
+            app.graph_live_view_scroll_step(-3);
+            app.graph_live_follow = false;
+        }
+        KeyCode::Down | KeyCode::Char('j') => {
+            app.graph_live_view_scroll_step(3);
+            app.graph_live_follow = false;
+        }
+        KeyCode::Left => {
+            app.graph_live_view_scroll_x_step(-4);
+            app.graph_live_follow = false;
+        }
+        KeyCode::Right => {
+            app.graph_live_view_scroll_x_step(4);
+            app.graph_live_follow = false;
+        }
+        _ => return false,
+    }
+    true
+}
+
 fn preview_enter_key(app: &mut App, code: KeyCode, on_graph: bool) -> bool {
     if code == KeyCode::Enter && on_graph {
         // CT28: Enter in follow mode enters manual mode (CT24). Enter in
@@ -358,6 +445,10 @@ fn preview_enter_key(app: &mut App, code: KeyCode, on_graph: bool) -> bool {
         // on the highlighted node.
         if app.graph_live_follow {
             app.graph_live_enter();
+        } else if let Some(group_key) = app.graph_live_selected_not_taken.clone() {
+            if !app.graph_expanded_not_taken.remove(&group_key) {
+                app.graph_expanded_not_taken.insert(group_key);
+            }
         } else if app.node_tail_dialog_active() {
             app.close_node_tail_dialog();
         } else {
@@ -536,6 +627,7 @@ fn preview_graph_control_key(app: &mut App, code: KeyCode, on_graph: bool) -> bo
         return false;
     }
     match code {
+        KeyCode::Char('f') => app.graph_live_reset_follow(),
         KeyCode::Char('r') => app.run_selected_graph(),
         KeyCode::Char('p') => app.pause_selected_graph(),
         KeyCode::Char('c') => app.continue_selected_graph_retry(),
@@ -641,7 +733,15 @@ fn preview_function_key(
                 let _ = app.delete_selected();
             }
         }
-        KeyCode::F(10) => app.focus = Focus::Home,
+        KeyCode::F(10) => {
+            // Narrow mode: F10 on an open graph goes back to the sidebar
+            // list instead of the home face.
+            if on_graph && app.narrow_content_open && narrow_layout(app) {
+                app.narrow_content_open = false;
+            } else {
+                app.focus = Focus::Home;
+            }
+        }
         KeyCode::F(1) => {
             crate::tui::hints::handle_f1(app);
         }
@@ -650,145 +750,12 @@ fn preview_function_key(
     true
 }
 
-pub(super) fn handle_playground_key(app: &mut App, code: KeyCode, modifiers: KeyModifiers) -> bool {
-    if !app.playground_active {
-        return false;
-    }
-
-    if app.playground_detail_mode {
-        match code {
-            KeyCode::Esc | KeyCode::F(10) => {
-                app.playground_detail_mode = false;
-                app.playground_scroll = 0;
-            }
-            KeyCode::Up if modifiers.contains(KeyModifiers::SHIFT) => {
-                app.deactivate_playground();
-                if app.focus == Focus::Agent {
-                    app.prev_interactive();
-                } else {
-                    app.select_prev();
-                }
-            }
-            KeyCode::Down if modifiers.contains(KeyModifiers::SHIFT) => {
-                app.deactivate_playground();
-                if app.focus == Focus::Agent {
-                    app.next_interactive();
-                } else {
-                    app.select_next();
-                }
-            }
-            KeyCode::Up => {
-                app.playground_scroll = app.playground_scroll.saturating_sub(3);
-            }
-            KeyCode::Down => {
-                app.playground_scroll = app.playground_scroll.saturating_add(3);
-            }
-            KeyCode::Char('t') if modifiers.contains(KeyModifiers::CONTROL) => {
-                app.open_rag_transfer_modal();
-            }
-            _ => {}
-        }
-        return true;
-    }
-
-    match code {
-        KeyCode::F(10) => {
-            app.deactivate_playground();
-            app.focus = Focus::Preview;
-        }
-        KeyCode::Up if modifiers.contains(KeyModifiers::SHIFT) => {
-            app.deactivate_playground();
-            if app.focus == Focus::Agent {
-                app.prev_interactive();
-            } else {
-                app.select_prev();
-            }
-        }
-        KeyCode::Down if modifiers.contains(KeyModifiers::SHIFT) => {
-            app.deactivate_playground();
-            if app.focus == Focus::Agent {
-                app.next_interactive();
-            } else {
-                app.select_next();
-            }
-        }
-        KeyCode::Up | KeyCode::Down if !app.playground_results.is_empty() => {
-            app.playground_selected = crate::tui::selection::move_index(
-                app.playground_selected,
-                app.playground_results.len(),
-                matches!(code, KeyCode::Down),
-            );
-        }
-        KeyCode::Enter | KeyCode::Char('l') => {
-            if app.playground_last_executed_query != app.playground_query.trim() {
-                app.playground_search_pending = true;
-                app.playground_last_search =
-                    std::time::Instant::now() - std::time::Duration::from_secs(1);
-            } else if !app.playground_results.is_empty() {
-                app.playground_detail_mode = true;
-                app.playground_scroll = 0;
-            }
-        }
-        KeyCode::Backspace => {
-            app.playground_query.pop();
-            if app.playground_query.is_empty() {
-                app.playground_results.clear();
-                app.playground_selected = 0;
-                app.playground_last_executed_query.clear();
-            }
-            // Deleting does not trigger auto-search.
-            app.playground_search_pending = false;
-            app.playground_last_search = std::time::Instant::now();
-        }
-        KeyCode::Char('t') if modifiers.contains(KeyModifiers::CONTROL) => {
-            app.open_rag_transfer_modal();
-        }
-        KeyCode::Char(c) if !modifiers.contains(KeyModifiers::CONTROL) => {
-            app.playground_query.push(c);
-            app.playground_last_search = std::time::Instant::now();
-            app.playground_search_pending = true;
-        }
-        _ => {}
-    }
-
-    true
-}
-
-// ── Project Relation Dialog ──────────────────────────────────────
-
-fn handle_project_relation_dialog_key(app: &mut App, code: KeyCode) -> bool {
-    if !matches!(app.focus, Focus::ProjectRelationDialog) {
-        return false;
-    }
-    let Some(dialog) = app.project_relation_dialog.as_mut() else {
-        return false;
-    };
-
-    match code {
-        KeyCode::Esc => {
-            app.close_project_relation_dialog();
-        }
-        KeyCode::Enter => {
-            let _ = app.confirm_project_relation();
-        }
-        KeyCode::Up | KeyCode::Char('k') => dialog.move_up(),
-        KeyCode::Down | KeyCode::Char('j') => dialog.move_down(),
-        KeyCode::Left | KeyCode::Char('h') => dialog.cycle_relation(false),
-        KeyCode::Right | KeyCode::Char('l') => dialog.cycle_relation(true),
-        KeyCode::Backspace => {
-            dialog.filter_buffer.pop();
-            dialog.rebuild_filtered();
-        }
-        KeyCode::Char(c) if c.is_alphanumeric() || c == ' ' || c == '-' || c == '_' => {
-            dialog.filter_buffer.push(c);
-            dialog.rebuild_filtered();
-        }
-        _ => return true,
-    }
-    true
-}
-
 // ── Focus: PTY interaction or log scroll ────────────────────────────
+
+mod playground_key;
+mod project_relation_key;
+
+pub(super) use playground_key::handle_playground_key;
 
 #[cfg(test)]
 mod playground_key_tests;
@@ -798,3 +765,5 @@ mod home_key_tests;
 
 #[cfg(test)]
 mod preview_key_tests;
+#[cfg(test)]
+mod workspace_approval_key_tests;

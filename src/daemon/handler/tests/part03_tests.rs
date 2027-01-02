@@ -224,6 +224,7 @@ fn graph_copy_node_auto_wires_error_edge_when_graph_has_infra_node() {
         archived: false,
         paused_by_reconciliation: false,
         allow_dirty_start: false,
+        approval_mode: crate::domain::graphs::ApprovalMode::Gate,
         require_spec_type: false,
         spec_review_mode: Default::default(),
         infra_node_id: Some("infra".to_string()),

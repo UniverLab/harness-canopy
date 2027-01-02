@@ -1,3 +1,4 @@
+use super::prerequisite_supersede::superseded_by_later_pass;
 use super::*;
 
 /// The workdir's current `git rev-parse HEAD`, or `None` if it isn't a git
@@ -343,7 +344,7 @@ pub(crate) fn ensemble_owning_node(node_id: &str, ensembles: &[EnsembleDetails])
 /// `graph_edit` rejects an empty name for every real, user-authored spec,
 /// so `""` can never collide with one. Never created for a no-idea launch —
 /// those are refused before reaching the dispatch body.
-pub(crate) fn no_spec_placeholder(graph_id: &str) -> GraphSpec {
+pub(crate) fn no_spec_placeholder(graph_id: &str, position: i64) -> GraphSpec {
     use crate::domain::graphs::SpecReviewState;
     GraphSpec {
         intent: None,
@@ -351,7 +352,7 @@ pub(crate) fn no_spec_placeholder(graph_id: &str) -> GraphSpec {
         graph_id: Some(graph_id.to_string()),
         name: String::new(),
         description: None,
-        position: 0,
+        position,
         parallelizable: false,
         status: GraphSpecStatus::Pending,
         started_at: None,
@@ -517,7 +518,7 @@ enum PrerequisiteJudge<'a> {
 /// later row was already stamped — the latest result is the one that
 /// completed last. Ties break by list position, mirroring the run list's
 /// `(started_at, iteration, rowid)` order.
-fn latest_run_for_node<'a>(
+pub(super) fn latest_run_for_node<'a>(
     runs: &'a [GraphNodeRun],
     node_id: &str,
     min_iteration: Option<i64>,
@@ -666,11 +667,13 @@ fn check_one_prerequisite(
                 );
             }
             if matches!(run.status, GraphRunStatus::Fail | GraphRunStatus::Error) {
-                if failure_routes_to_start(&node.id, run.status, edges, targets) {
+                if failure_routes_to_start(&node.id, run.status, edges, targets)
+                    || superseded_by_later_pass(&node.id, run, runs, edges)
+                {
                     return Ok(());
                 }
                 bail!(
-                    "Directed run refused: prerequisite node '{}' last run was {} ({}); no {} edge leads from it toward the start node '{}'. Re-run it first or start at an earlier node.",
+                    "Directed run refused: prerequisite node '{}' last run was {} ({}); no {} edge leads from it toward the start node '{}'. The failure is not superseded: no Pass or Always successor passed after it. Re-run it first or start at an earlier node.",
                     node.name,
                     run.status.as_str(),
                     run.id,
@@ -695,16 +698,14 @@ fn check_one_prerequisite(
                 );
             }
             if matches!(latest.status, GraphRunStatus::Fail | GraphRunStatus::Error) {
-                if failure_routes_to_start(
-                    &details.ensemble.join_node_id,
-                    latest.status,
-                    edges,
-                    targets,
-                ) {
+                let join = details.ensemble.join_node_id.as_str();
+                if failure_routes_to_start(join, latest.status, edges, targets)
+                    || superseded_by_later_pass(join, latest, runs, edges)
+                {
                     return Ok(());
                 }
                 bail!(
-                    "Directed run refused: prerequisite ensemble '{}' last run was {} ({}); no {} edge leads from it toward the start node '{}'. Re-run it first or start at an earlier node.",
+                    "Directed run refused: prerequisite ensemble '{}' last run was {} ({}); no {} edge leads from it toward the start node '{}'. The failure is not superseded: no Pass or Always successor passed after it. Re-run it first or start at an earlier node.",
                     details.ensemble.name,
                     latest.status.as_str(),
                     latest.id,

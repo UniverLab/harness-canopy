@@ -1,0 +1,15 @@
+{
+  "item": {
+    "body": "Graph finished: the body of the notification.",
+    "created_at": "2026-12-26T06:00:00Z",
+    "file_id": "file-1",
+    "graph_id": "graph-1",
+    "id": 7,
+    "kind": "graph_completed",
+    "read_at": "2026-12-26T07:00:00Z",
+    "session_id": "session-1",
+    "title": "Graph finished"
+  },
+  "t": "notification",
+  "unread": 1
+}

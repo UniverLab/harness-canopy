@@ -113,7 +113,7 @@ impl TaskTriggerHandler {
     /// [`graph_identity`] resolves) or when its MCP profile resolves to
     /// `node` — header first, then the environment, the same order
     /// `list_tools` uses. Run status is deliberately not consulted.
-    fn approve_review_request_is_node_bound(parts: Option<&Parts>) -> bool {
+    pub(crate) fn approve_review_request_is_node_bound(parts: Option<&Parts>) -> bool {
         if graph_identity(parts).is_some() {
             return true;
         }

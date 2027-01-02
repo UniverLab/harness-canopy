@@ -929,7 +929,7 @@ async fn graph_add_node_rejects_prompt_key_naming_prompt_template() {
 #[tokio::test]
 async fn graph_add_node_rejects_interactive_only_platform() {
     let (dir, db, handler) = endpoint_test_handler();
-    let _home = HomeVar::set(dir.path());
+    let _home = HomeEnvGuard::set(dir.path());
     crate::domain::canopy_config::CanopyConfig {
         clis: vec![crate::domain::cli_config::CliConfig {
             name: "freebuff".to_string(),
@@ -979,7 +979,7 @@ async fn graph_add_node_rejects_interactive_only_platform() {
 async fn graph_update_node_rejects_interactive_only_platform() {
     let home = tempdir().unwrap();
     write_freebuff_config(home.path());
-    let _home_guard = HomeVar::set(home.path());
+    let _home_guard = HomeEnvGuard::set(home.path());
 
     let (dir, db, handler) = endpoint_test_handler();
     let lp = insert_test_graph(&db, dir.path());

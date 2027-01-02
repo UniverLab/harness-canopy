@@ -20,25 +20,30 @@ use crate::remote::auth;
 use crate::remote::connection::{DevicePeers, GuestMeta};
 use crate::remote::devices::RemoteDevices;
 use crate::remote::relay::{
-    ConnectionRegistry, REMOTE_DISCONNECT_KEY, REMOTE_REVOKE_KEY, REMOTE_TRUST_REVOKE_KEY,
+    ConnectionRegistry, REMOTE_DISCONNECT_KEY, REMOTE_REVOKE_KEY, REMOTE_TRUST_RECHECK_KEY,
+    REMOTE_TRUST_REVOKE_KEY,
 };
-use crate::remote::trust;
+use crate::remote::removal_notice;
+use crate::remote::trust::{self, Grant};
 
 /// Drain the three revocation queues (`remote_revoke`, `remote_disconnect`,
 /// `remote_trust_revoke`), closing the live peers they name. A revoked peer
 /// hears `error{code:"revoked"}` before its close; a disconnected one just
-/// closes and may reconnect. Returns how many live peers closed.
+/// closes and may reconnect. Each drained revocation also queues a
+/// `device_removed` notice for the relay (see `removal_notice`), so a removal
+/// made while the socket is down goes out on the next join. Returns how many
+/// live peers closed.
 pub fn drain_queues(db: &Database, peers: &DevicePeers, connections: &ConnectionRegistry) -> usize {
     let live: HashSet<String> = peers.live_ids().into_iter().collect();
     let mut closed = 0;
-    for id in drain_queue(db, REMOTE_REVOKE_KEY, |id| {
+    let revoked = drain_queue(db, REMOTE_REVOKE_KEY, |id| {
         peers.close_revoked(id);
         connections.close(id);
-    }) {
-        if live.contains(&id) {
-            closed += 1;
-        }
+    });
+    for id in &revoked {
+        removal_notice::queue(db, id);
     }
+    closed += revoked.iter().filter(|id| live.contains(*id)).count();
     for id in drain_queue(db, REMOTE_DISCONNECT_KEY, |id| {
         connections.close(id);
         peers.close(id);
@@ -65,9 +70,11 @@ pub fn close_all(peers: &DevicePeers, connections: &ConnectionRegistry) -> usize
 }
 
 /// The reaper loop: one pass a second until the daemon exits. Queued
-/// revocations close at once; `remote off` and a missing identity close
-/// everything; every fifth pass closes owner peers whose device row is gone
-/// (a direct database change leaves no queue entry).
+/// revocations close at once, and guest logins whose trust changed are
+/// rechecked on the same pass; `remote off` and a missing identity close
+/// everything; every pass rechecks every live guest (an expiry lands within
+/// one second, like a revocation); every fifth pass closes owner peers whose
+/// device row is gone (a direct database change leaves no queue entry).
 pub async fn run(
     data_dir: PathBuf,
     db: Database,
@@ -82,10 +89,17 @@ pub async fn run(
         if queued > 0 {
             tracing::info!("remote: closed {queued} live peer(s): queued");
         }
+        let rechecked = drain_trust_rechecks(&data_dir, &db, &peers, &connections);
+        if rechecked > 0 {
+            tracing::info!("remote: closed {rechecked} live peer(s): trust changed");
+        }
         close_when_host_dark(&data_dir, &peers, &connections);
+        // Every pass rechecks every live guest: an expiry lands within one
+        // second, exactly like a revocation. Only the device-row sweep
+        // keeps its every-fifth-pass cadence.
+        recheck_all_guests_with_log(&data_dir, &db, &peers, &connections);
         if tick.is_multiple_of(5) {
             close_removed_with_log(&db, &peers, &connections);
-            close_stale_guests_with_log(&data_dir, &db, &peers, &connections);
         }
     }
 }
@@ -116,11 +130,8 @@ fn close_removed_with_log(db: &Database, peers: &DevicePeers, connections: &Conn
     }
 }
 
-/// Close stale guest peers whose stored grant no longer holds, logging the
-/// pass when it closes anything. A close is final: the guest reconnects
-/// and re-resolves its smaller grant; there is no per-frame refusal path
-/// and no partial restriction of a live peer.
-fn close_stale_guests_with_log(
+/// Recheck every live guest peer, logging the pass when it closes anything.
+fn recheck_all_guests_with_log(
     data_dir: &Path,
     db: &Database,
     peers: &DevicePeers,
@@ -128,16 +139,76 @@ fn close_stale_guests_with_log(
 ) {
     let n = close_stale_guests(data_dir, db, peers, connections);
     if n > 0 {
-        tracing::info!("remote: closed {n} live peer(s): trust narrowed");
+        tracing::info!("remote: closed {n} live peer(s): trust changed");
     }
 }
 
-/// Recheck every live guest peer against the trust store: close the peer
-/// when its login has no grant left, when the resolved grant is not a
-/// superset of the grant the peer opened with, or when the peer opened
-/// with upload and the resolved upload is now denied. Skips the pass
+/// What one recheck does with a live guest peer.
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) enum Recheck {
+    /// The stored grant and upload still hold.
+    Keep,
+    /// The peer closes: its login has no grant left, its session set
+    /// resolves to nothing, or its upload was withdrawn.
+    Close,
+    /// The resolved grant or upload changed: the live peer takes it over.
+    Update(Grant, bool),
+}
+
+/// Compare one guest peer's stored snapshot with the trust store. A grant
+/// that narrowed, widened or changed write permission is an update, not a
+/// close: the peer keeps its channel and takes the new grant. An expired
+/// grant closes, like a removed one.
+pub(crate) fn recheck(db: &Database, owner_login: &str, meta: &GuestMeta) -> Recheck {
+    let now = chrono::Utc::now().timestamp();
+    let Some(resolved) = trust::resolve_grant_at(db, owner_login, &meta.login, now) else {
+        return Recheck::Close;
+    };
+    let upload = trust::resolve_upload_at(db, owner_login, &meta.login, now);
+    let nothing_left = matches!(&resolved, Grant::Sessions(names) if names.is_empty());
+    if nothing_left || (meta.upload && !upload) {
+        return Recheck::Close;
+    }
+    if resolved == meta.grant && upload == meta.upload {
+        Recheck::Keep
+    } else {
+        Recheck::Update(resolved, upload)
+    }
+}
+
+/// Apply [`recheck`] to the live guest peers, all of them or only those of
+/// `login`: a changed grant is pushed to its peer, a closing one closes with
+/// a revoked farewell. Returns how many closed.
+fn recheck_guests(
+    owner_login: &str,
+    db: &Database,
+    peers: &DevicePeers,
+    connections: &ConnectionRegistry,
+    login: Option<&str>,
+) -> usize {
+    let mut closed = 0;
+    for (key, meta) in peers.guest_snapshot() {
+        if login.is_some_and(|login| login != meta.login) {
+            continue;
+        }
+        match recheck(db, owner_login, &meta) {
+            Recheck::Keep => {}
+            Recheck::Update(grant, upload) => {
+                peers.push_guest_grant(&key, grant, upload);
+            }
+            Recheck::Close => {
+                peers.close_revoked(&key);
+                connections.close(&key);
+                closed += 1;
+            }
+        }
+    }
+    closed
+}
+
+/// Recheck every live guest peer against the trust store. Skips the pass
 /// while signed out (the dark-host pass already closes everything then).
-fn close_stale_guests(
+pub(crate) fn close_stale_guests(
     data_dir: &Path,
     db: &Database,
     peers: &DevicePeers,
@@ -146,29 +217,26 @@ fn close_stale_guests(
     let Some(identity) = auth::load_identity(data_dir) else {
         return 0;
     };
-    let stale: Vec<(String, GuestMeta)> = peers
-        .guest_snapshot()
-        .into_iter()
-        .filter(
-            |(_, meta)| match trust::resolve(db, &identity.login, &meta.login) {
-                None => true,
-                Some(resolved) => {
-                    !resolved.covers(&meta.grant)
-                        || (meta.upload && !trust::resolve_upload(db, &identity.login, &meta.login))
-                }
-            },
-        )
-        .collect();
-    let mut closed = 0;
-    let mut done: HashSet<String> = HashSet::new();
-    for (key, meta) in &stale {
-        if done.insert(meta.login.clone()) {
-            peers.close_guests_of(&meta.login);
-        }
-        connections.close(key);
-        closed += 1;
-    }
-    closed
+    recheck_guests(&identity.login, db, peers, connections, None)
+}
+
+/// Recheck the live guest peers of every login queued by a trust change
+/// (`trust_add`, `trust_set_permission`, `trust_set_expiry`), so the change
+/// reaches a live peer within one pass. Returns how many closed.
+pub(crate) fn drain_trust_rechecks(
+    data_dir: &Path,
+    db: &Database,
+    peers: &DevicePeers,
+    connections: &ConnectionRegistry,
+) -> usize {
+    let logins = drain_queue(db, REMOTE_TRUST_RECHECK_KEY, |_| {});
+    let Some(identity) = auth::load_identity(data_dir) else {
+        return 0;
+    };
+    logins
+        .iter()
+        .map(|login| recheck_guests(&identity.login, db, peers, connections, Some(login)))
+        .sum()
 }
 
 /// Close every live peer paired under one login. A narrowed grant closes
@@ -235,7 +303,7 @@ fn close_removed_devices(
 
 /// Close every id queued under `key`, returning the drained ids. Ids that
 /// land while closing stay queued for the next tick.
-fn drain_queue(db: &Database, key: &str, mut close: impl FnMut(&str)) -> Vec<String> {
+pub(super) fn drain_queue(db: &Database, key: &str, mut close: impl FnMut(&str)) -> Vec<String> {
     let Ok(Some(value)) = db.get_state(key) else {
         return Vec::new();
     };
@@ -260,4 +328,4 @@ fn drain_queue(db: &Database, key: &str, mut close: impl FnMut(&str)) -> Vec<Str
 
 #[cfg(test)]
 #[path = "reaper_tests.rs"]
-mod tests;
+pub(super) mod tests;

@@ -43,6 +43,7 @@ pub(crate) use shared_layout::draw_scroll_indicators;
 pub(super) fn draw_sidebar(frame: &mut Frame, area: Rect, app: &mut App, theme: &Theme) {
     app.sidebar_click_map.clear();
     app.automation_graph_click_map.clear();
+    app.automation_graphs_rect = None;
     app.project_click_map.clear();
     app.sidebar_tab_click_map.clear();
     app.sidebar_visible_capacity = 0;

@@ -88,7 +88,7 @@ pub(super) fn draw_projects_list(frame: &mut Frame, area: Rect, app: &mut App, t
             let project = &app.projects[idx];
             (
                 idx,
-                project.name.clone(),
+                project_display_name(project),
                 project_meta_line(app, project),
                 last_two_segments(&project.path),
             )
@@ -116,6 +116,16 @@ pub(super) fn draw_projects_list(frame: &mut Frame, area: Rect, app: &mut App, t
     }
 
     draw_scroll_indicators(frame, area, scroll.has_up, scroll.has_down, theme);
+}
+
+/// Display title of a project row: the name plus a compact `[missing]`
+/// badge when the registry-health check considers it gone.
+pub(super) fn project_display_name(project: &Project) -> String {
+    if project.is_missing() {
+        format!("{} [missing]", project.name)
+    } else {
+        project.name.clone()
+    }
 }
 
 /// A project row's first meta line: how long ago the project was last active

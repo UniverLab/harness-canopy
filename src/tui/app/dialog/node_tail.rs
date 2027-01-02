@@ -530,6 +530,7 @@ mod tests {
             archived: false,
             paused_by_reconciliation: false,
             allow_dirty_start: false,
+            approval_mode: crate::domain::graphs::ApprovalMode::Gate,
             infra_node_id: None,
             id: "lp-tail".to_string(),
             name: "Graph lp-tail".to_string(),
@@ -690,6 +691,7 @@ mod tests {
             archived: false,
             paused_by_reconciliation: false,
             allow_dirty_start: false,
+            approval_mode: crate::domain::graphs::ApprovalMode::Gate,
             infra_node_id: None,
             id: "lp-pane".to_string(),
             name: "Pane graph".to_string(),
@@ -818,6 +820,8 @@ mod tests {
             current_node_status: None,
             current_node_started_at: None,
             current_node_iteration: None,
+            node_summaries: std::collections::HashMap::new(),
+            node_runs: Vec::new(),
         }
     }
 

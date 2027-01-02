@@ -61,7 +61,6 @@ async fn graph_engine_queue_run_settles_completed_when_all_done() {
             None,
             None,
             None,
-            None,
         )
         .await
         .unwrap();
@@ -112,14 +111,7 @@ async fn graph_engine_queue_run_picks_up_spec_appended_mid_run() {
     let run_graph_id = graph_id.clone();
     let handle = tokio::spawn(async move {
         run_engine
-            .run_graph(
-                run_graph_id,
-                Some("queue-1".to_string()),
-                None,
-                None,
-                None,
-                None,
-            )
+            .run_graph(run_graph_id, Some("queue-1".to_string()), None, None, None)
             .await
     });
 
@@ -179,14 +171,7 @@ async fn graph_engine_queue_run_reorder_changes_pick_order_mid_run() {
     let run_graph_id = graph_id.clone();
     let handle = tokio::spawn(async move {
         run_engine
-            .run_graph(
-                run_graph_id,
-                Some("queue-1".to_string()),
-                None,
-                None,
-                None,
-                None,
-            )
+            .run_graph(run_graph_id, Some("queue-1".to_string()), None, None, None)
             .await
     });
 
@@ -236,7 +221,6 @@ async fn graph_engine_queue_run_ends_when_no_pending_members_remain() {
         .run_graph(
             graph_id.clone(),
             Some("queue-1".to_string()),
-            None,
             None,
             None,
             None,
@@ -314,6 +298,7 @@ async fn e2big_resilience_path_elision_stdin_and_spawn_failure() {
         archived: false,
         paused_by_reconciliation: false,
         allow_dirty_start: false,
+        approval_mode: crate::domain::graphs::ApprovalMode::Gate,
         infra_node_id: None,
         id: "wf".to_string(),
         name: "Graph".to_string(),
@@ -504,7 +489,7 @@ async fn graph_engine_node_failure_routes_through_fail_edge_and_graph_continues(
     .unwrap();
 
     engine
-        .run_graph(graph_id.clone(), None, None, None, None, None)
+        .run_graph(graph_id.clone(), None, None, None, None)
         .await
         .unwrap();
 
@@ -599,7 +584,7 @@ async fn spec_notes_survive_a_fail_edge_bounce() {
     .unwrap();
 
     engine
-        .run_graph(graph_id.clone(), None, None, None, None, None)
+        .run_graph(graph_id.clone(), None, None, None, None)
         .await
         .unwrap();
 
@@ -678,11 +663,7 @@ async fn superseded_run_traverses_no_edge_and_creates_no_resilience_run() {
     let dispatch = {
         let engine = Arc::clone(&engine);
         let graph_id = graph_id.clone();
-        tokio::spawn(async move {
-            engine
-                .run_graph(graph_id, None, None, None, None, None)
-                .await
-        })
+        tokio::spawn(async move { engine.run_graph(graph_id, None, None, None, None).await })
     };
 
     // Once the implement run is live (has a pid), supersede it exactly as a
@@ -783,11 +764,7 @@ async fn run_terminated_for_any_out_of_band_reason_also_traverses_no_edge() {
     let dispatch = {
         let engine = Arc::clone(&engine);
         let graph_id = graph_id.clone();
-        tokio::spawn(async move {
-            engine
-                .run_graph(graph_id, None, None, None, None, None)
-                .await
-        })
+        tokio::spawn(async move { engine.run_graph(graph_id, None, None, None, None).await })
     };
 
     // Terminate the live run exactly as `Database::reset_graph` does when
@@ -853,7 +830,7 @@ async fn terminal_fail_node_with_no_outgoing_edge_records_a_derived_blocker() {
     // dead-ends right here.
 
     engine
-        .run_graph(graph_id, None, None, None, None, None)
+        .run_graph(graph_id, None, None, None, None)
         .await
         .unwrap();
 
@@ -897,7 +874,7 @@ async fn terminal_pass_node_with_no_outgoing_edge_records_no_blocker() {
     .unwrap();
 
     engine
-        .run_graph(graph_id, None, None, None, None, None)
+        .run_graph(graph_id, None, None, None, None)
         .await
         .unwrap();
 
@@ -948,7 +925,7 @@ async fn cross_run_attempt_budget_blocks_graph_after_three_failed_executions() {
     // Executions 1 and 2: ordinary Failed, not yet blocked.
     for expected_attempts in 1..=2 {
         engine
-            .run_graph(graph_id.clone(), None, None, None, None, None)
+            .run_graph(graph_id.clone(), None, None, None, None)
             .await
             .unwrap();
         let lp = db.get_graph(&graph_id).unwrap().unwrap();
@@ -966,7 +943,7 @@ async fn cross_run_attempt_budget_blocks_graph_after_three_failed_executions() {
 
     // Execution 3: the budget (default 3) is now exceeded — blocked.
     engine
-        .run_graph(graph_id.clone(), None, None, None, None, None)
+        .run_graph(graph_id.clone(), None, None, None, None)
         .await
         .unwrap();
     assert_eq!(db.get_graph_spec_cross_run_attempts(&spec_id).unwrap(), 3);
@@ -1060,7 +1037,7 @@ async fn explicit_spec_reset_clears_the_cross_run_attempt_count() {
     // Two genuine failures — one short of the default budget of 3.
     for _ in 0..2 {
         engine
-            .run_graph(graph_id.clone(), None, None, None, None, None)
+            .run_graph(graph_id.clone(), None, None, None, None)
             .await
             .unwrap();
     }
@@ -1086,7 +1063,7 @@ async fn explicit_spec_reset_clears_the_cross_run_attempt_count() {
     // The next execution starts fresh: one more genuine failure lands
     // at count 1, not 3 — still an ordinary Failed, not Blocked.
     engine
-        .run_graph(graph_id.clone(), None, None, None, None, None)
+        .run_graph(graph_id.clone(), None, None, None, None)
         .await
         .unwrap();
     assert_eq!(db.get_graph_spec_cross_run_attempts(&spec_id).unwrap(), 1);
@@ -1123,7 +1100,7 @@ async fn blanket_graph_reset_does_not_clear_the_cross_run_attempt_count() {
     .unwrap();
 
     engine
-        .run_graph(graph_id.clone(), None, None, None, None, None)
+        .run_graph(graph_id.clone(), None, None, None, None)
         .await
         .unwrap();
     assert_eq!(db.get_graph_spec_cross_run_attempts(&spec_id).unwrap(), 1);
@@ -1391,7 +1368,7 @@ async fn duplicate_launch_of_running_graph_is_a_noop() {
 
     // A second dispatch (autorun/resume racing the live one) must no-op.
     engine
-        .run_graph(graph_id.clone(), None, None, None, None, None)
+        .run_graph(graph_id.clone(), None, None, None, None)
         .await
         .unwrap();
 

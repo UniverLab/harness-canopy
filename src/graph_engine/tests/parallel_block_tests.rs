@@ -244,7 +244,11 @@ async fn run_block(
     let nodes_by_id: HashMap<&str, &GraphNode> =
         nodes.iter().map(|node| (node.id.as_str(), node)).collect();
     let all_node_names: Vec<String> = nodes.iter().map(|node| node.name.clone()).collect();
-    let activity = RunActivity::default();
+    // As a dispatch does: the block runs under the graph's current generation.
+    let activity = RunActivity {
+        generation: engine.run_generation(&lp.id),
+        ..RunActivity::default()
+    };
     let ctx = SpecStepCtx {
         lp,
         spec,
@@ -1461,3 +1465,47 @@ fn resolve_spec_start_ignores_finished_parallel_block() {
 
 #[path = "parallel_block_stochastic_tests.rs"]
 mod stochastic_integration;
+
+/// A block run after an accepted start (the graph is at generation 1) must
+/// run its branches: each branch inherits the dispatch's generation, so none
+/// of them is taken for a stale run.
+#[tokio::test]
+async fn parallel_branches_run_after_an_accepted_request() {
+    let (_dir, db, engine, graph_id, spec_id) = graph_fixture().unwrap();
+    let branches = [
+        ("a", check_node("a", &spec_id, 10, "printf ok")),
+        ("b", check_node("b", &spec_id, 11, "printf ok")),
+    ];
+    let owned: Vec<(&str, GraphNode)> = branches
+        .iter()
+        .map(|(route, node)| (*route, node.clone()))
+        .collect();
+    let (nodes, edges) = insert_block_graph(
+        &db,
+        &spec_id,
+        det_all_config(&[("a", "first"), ("b", "second")]),
+        serde_json::json!({ "policy": "all" }),
+        &owned,
+    );
+    engine.accept_run_request(&graph_id, "test");
+    let lp = db.get_graph(&graph_id).unwrap().unwrap();
+    let spec = db.get_graph_spec(&spec_id).unwrap().unwrap();
+    let (step, _state) = run_block(
+        &engine,
+        &lp,
+        &spec,
+        &nodes,
+        &edges,
+        &[],
+        Some(serde_json::json!({"ok": true})),
+    )
+    .await;
+    assert_eq!(joined_execution(&step).status, GraphRunStatus::Pass);
+    for node_id in ["a", "b"] {
+        assert_eq!(
+            runs_for(&db, &spec_id, node_id).len(),
+            1,
+            "{node_id} ran under the accepted generation"
+        );
+    }
+}

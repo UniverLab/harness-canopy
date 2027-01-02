@@ -1,14 +1,14 @@
 //! The grant matrix: who sees which sessions, and what revoking does.
 //!
 //! Untrusted logins resolve to nothing and offers from them are refused;
-//! the owner resolves to [`Grant::All`] with no trust row; a full grant
+//! the owner resolves to [`Grant::All { write: true }`] with no trust row; a full grant
 //! sees every agent session; a partial grant lists only its subset and
 //! meets `not_found` everywhere else; removing or narrowing a profile
 //! kicks live guest peers with a farewell. Each test breaks when its
 //! production check is skipped: the pairing bind, the bridge filter, or
 //! the kick.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
 use std::path::Path;
 use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::{Arc, Mutex};
@@ -22,7 +22,7 @@ use base64::Engine as _;
 use serde_json::{json, Value};
 
 use super::{
-    allowlist_fingerprint, guest_allow_body, normalize_login, resolve, resolve_upload, Grant,
+    allowlist_fingerprint, guest_allow_body, normalize_login, resolve_grant, resolve_upload, Grant,
 };
 use crate::application::ports::StateRepository as _;
 use crate::db::Database;
@@ -38,9 +38,9 @@ use crate::remote::signaling::{offer_message, verify_offer, Refusal};
 use sha2::{Digest as _, Sha256};
 
 use crate::sessions::protocol::{
-    attach_frame, list_frame, resize_frame, shelf_delete_frame, shelf_get_frame, shelf_list_frame,
-    shelf_put_begin_frame, shelf_put_end_frame, shelf_put_part_frame, ERR_BUSY, ERR_FORBIDDEN,
-    ERR_NOT_FOUND,
+    attach_frame, list_frame, resize_frame, shelf_delete_frame, shelf_get_frame,
+    shelf_get_from_frame, shelf_list_frame, shelf_put_begin_frame, shelf_put_end_frame,
+    shelf_put_part_frame, ERR_BUSY, ERR_FORBIDDEN, ERR_NOT_FOUND,
 };
 use crate::sessions::ws::SessionsState;
 use crate::sessions::{HubEvent, HubSession, SessionHub, SessionKind, SpawnRequest};
@@ -48,7 +48,7 @@ use crate::sessions::{HubEvent, HubSession, SessionHub, SessionKind, SpawnReques
 const OWNER: &str = "octocat";
 const GUEST: &str = "guest";
 
-fn test_db() -> (tempfile::TempDir, Database) {
+pub(super) fn test_db() -> (tempfile::TempDir, Database) {
     let dir = tempfile::tempdir().expect("tempdir");
     let db = Database::new(&dir.path().join("test.db")).expect("database");
     (dir, db)
@@ -61,8 +61,8 @@ fn b64(bytes: &[u8]) -> String {
 #[test]
 fn untrusted_login_resolves_to_none_and_refuses_with_forbidden() {
     let (_dir, db) = test_db();
-    assert_eq!(resolve(&db, OWNER, "mallory"), None);
-    assert_eq!(resolve(&db, OWNER, "  "), None);
+    assert_eq!(resolve_grant(&db, OWNER, "mallory"), None);
+    assert_eq!(resolve_grant(&db, OWNER, "  "), None);
     assert_eq!(Refusal::Forbidden.reason(), "forbidden");
     let fail = crate::remote::signaling::connect_fail(Refusal::Forbidden);
     assert_eq!(fail["t"], "connect_fail");
@@ -72,9 +72,18 @@ fn untrusted_login_resolves_to_none_and_refuses_with_forbidden() {
 #[test]
 fn owner_resolves_to_all_with_no_trust_row() {
     let (_dir, db) = test_db();
-    assert_eq!(resolve(&db, OWNER, OWNER), Some(Grant::All));
-    assert_eq!(resolve(&db, OWNER, "OctoCat"), Some(Grant::All));
-    assert_eq!(resolve(&db, "  octocat ", "OCTOCAT"), Some(Grant::All));
+    assert_eq!(
+        resolve_grant(&db, OWNER, OWNER),
+        Some(Grant::All { write: true })
+    );
+    assert_eq!(
+        resolve_grant(&db, OWNER, "OctoCat"),
+        Some(Grant::All { write: true })
+    );
+    assert_eq!(
+        resolve_grant(&db, "  octocat ", "OCTOCAT"),
+        Some(Grant::All { write: true })
+    );
     assert_eq!(normalize_login("  OctoCat "), "octocat");
 }
 
@@ -116,7 +125,7 @@ fn scoped_resolve_collects_the_stored_names() {
     db.upsert_trust(GUEST, false).expect("upsert");
     db.set_grants(GUEST, &["Alpha".to_string()])
         .expect("grants");
-    let grant = resolve(&db, OWNER, GUEST).expect("a grant");
+    let grant = resolve_grant(&db, OWNER, GUEST).expect("a grant");
     assert!(grant.allows("Alpha"));
     assert!(!grant.allows("alpha"), "session names keep their case");
     assert!(!grant.allows("beta"));
@@ -168,16 +177,16 @@ fn spawn_named(
 
 /// A hub with two named agent sessions plus one terminal, and the guards
 /// that keep them alive.
-struct GrantHub {
-    state: Arc<SessionsState>,
-    alpha: Arc<HubSession>,
-    beta: Arc<HubSession>,
-    shell: Arc<HubSession>,
+pub(super) struct GrantHub {
+    pub(super) state: Arc<SessionsState>,
+    pub(super) alpha: Arc<HubSession>,
+    pub(super) beta: Arc<HubSession>,
+    pub(super) shell: Arc<HubSession>,
     _kills: Vec<KillGuard>,
     _dir: tempfile::TempDir,
 }
 
-fn grant_hub() -> GrantHub {
+pub(super) fn grant_hub() -> GrantHub {
     let dir = tempfile::tempdir().expect("tempdir");
     let db = Arc::new(Database::new(&dir.path().join("test.db")).expect("test database"));
     let hub = SessionHub::with_broadcast_capacity(db, "test-host".to_string(), 256);
@@ -196,7 +205,7 @@ fn grant_hub() -> GrantHub {
     }
 }
 
-async fn recv_frame(rx: &mut crate::sessions::outbound::ConnRx) -> Value {
+pub(super) async fn recv_frame(rx: &mut crate::sessions::outbound::ConnRx) -> Value {
     let frame = tokio::time::timeout(Duration::from_secs(5), rx.recv())
         .await
         .expect("a frame arrives")
@@ -204,7 +213,7 @@ async fn recv_frame(rx: &mut crate::sessions::outbound::ConnRx) -> Value {
     serde_json::from_str(&frame).expect("frames are JSON")
 }
 
-fn session_names(list: &Value) -> Vec<String> {
+pub(super) fn session_names(list: &Value) -> Vec<String> {
     list["items"]
         .as_array()
         .expect("a sessions array")
@@ -218,8 +227,9 @@ async fn full_grant_lists_every_agent_session_and_attaches() {
     let hub = grant_hub();
     let (_dir, db) = test_db();
     db.upsert_trust(GUEST, true).expect("trust");
-    let grant = resolve(&db, OWNER, GUEST).expect("a grant");
-    assert_eq!(grant, Grant::All);
+    db.set_write_all(GUEST, true).expect("write");
+    let grant = resolve_grant(&db, OWNER, GUEST).expect("a grant");
+    assert_eq!(grant, Grant::All { write: true });
 
     let (out_tx, mut out_rx) = crate::sessions::outbound::channel();
     let mut bridge = RemoteBridge::with_grant(Arc::clone(&hub.state), grant, false);
@@ -262,7 +272,7 @@ async fn full_grant_lists_every_agent_session_and_attaches() {
 #[tokio::test]
 async fn partial_grant_lists_only_the_subset_and_hides_the_rest() {
     let hub = grant_hub();
-    let grant = Grant::Sessions(HashSet::from(["alpha".to_string()]));
+    let grant = Grant::Sessions(HashMap::from([("alpha".to_string(), true)]));
     let (out_tx, mut out_rx) = crate::sessions::outbound::channel();
     let mut bridge = RemoteBridge::with_grant(Arc::clone(&hub.state), grant, false);
 
@@ -325,7 +335,7 @@ async fn partial_grant_lists_only_the_subset_and_hides_the_rest() {
     bridge.abort();
 
     // Granted the shell by name, the guest lists and attaches it.
-    let grant = Grant::Sessions(HashSet::from(["shell".to_string()]));
+    let grant = Grant::Sessions(HashMap::from([("shell".to_string(), true)]));
     let (out_tx, mut out_rx) = crate::sessions::outbound::channel();
     let mut bridge = RemoteBridge::with_grant(Arc::clone(&hub.state), grant, false);
     bridge.handle_text(&list_frame("r6"), &out_tx).await;
@@ -343,7 +353,7 @@ async fn partial_grant_lists_only_the_subset_and_hides_the_rest() {
 #[test]
 fn partial_grant_filters_lifecycle_events_to_its_names() {
     let hub = grant_hub();
-    let grant = Grant::Sessions(HashSet::from(["alpha".to_string()]));
+    let grant = Grant::Sessions(HashMap::from([("alpha".to_string(), true)]));
     let (out_tx, mut out_rx) = crate::sessions::outbound::channel();
     let mut bridge = RemoteBridge::with_grant(Arc::clone(&hub.state), grant, false);
 
@@ -379,7 +389,8 @@ async fn natural_exit_removal_reaches_holders_not_ungranted() {
     // A full-grant holder that listed the session hears its natural-exit
     // removal; the attached-only `exited` stays silent for a list-holder.
     let (out_tx, mut out_rx) = crate::sessions::outbound::channel();
-    let mut bridge = RemoteBridge::with_grant(Arc::clone(&hub.state), Grant::All, false);
+    let mut bridge =
+        RemoteBridge::with_grant(Arc::clone(&hub.state), Grant::All { write: true }, false);
     bridge.handle_text(&list_frame("r1"), &out_tx).await;
     assert_eq!(recv_frame(&mut out_rx).await["t"], "sessions");
     bridge.handle_event(
@@ -404,7 +415,7 @@ async fn natural_exit_removal_reaches_holders_not_ungranted() {
 
     // A guest granted only beta listed its subset: alpha's natural exit
     // leaks nothing through either event.
-    let grant = Grant::Sessions(HashSet::from(["beta".to_string()]));
+    let grant = Grant::Sessions(HashMap::from([("beta".to_string(), true)]));
     let (out_tx, mut out_rx) = crate::sessions::outbound::channel();
     let mut bridge = RemoteBridge::with_grant(Arc::clone(&hub.state), grant, false);
     bridge.handle_text(&list_frame("r1"), &out_tx).await;
@@ -432,7 +443,7 @@ async fn natural_exit_removal_reaches_holders_not_ungranted() {
 #[tokio::test]
 async fn resized_reaches_attached_remote_peers_only() {
     let hub = grant_hub();
-    let grant = Grant::Sessions(HashSet::from(["beta".to_string()]));
+    let grant = Grant::Sessions(HashMap::from([("beta".to_string(), true)]));
     let (out_tx, mut out_rx) = crate::sessions::outbound::channel();
     let mut bridge = RemoteBridge::with_grant(Arc::clone(&hub.state), grant, false);
     bridge
@@ -452,6 +463,8 @@ async fn resized_reaches_attached_remote_peers_only() {
                 id: id.clone(),
                 cols: 132,
                 rows: 43,
+                remote: false,
+                remote_name: None,
             },
             &out_tx,
         );
@@ -466,6 +479,8 @@ async fn resized_reaches_attached_remote_peers_only() {
             id: hub.beta.id.clone(),
             cols: 132,
             rows: 43,
+            remote: false,
+            remote_name: None,
         },
         &out_tx,
     );
@@ -484,10 +499,12 @@ async fn owner_device_resize_applies_clamped_and_reaches_other_peers() {
     let hub = grant_hub();
     let mut events = hub.state.hub.subscribe_events();
     let (owner_tx, mut owner_rx) = crate::sessions::outbound::channel();
-    let mut owner = RemoteBridge::with_grant(Arc::clone(&hub.state), Grant::All, true);
+    let mut owner =
+        RemoteBridge::with_grant(Arc::clone(&hub.state), Grant::All { write: true }, true);
     owner.set_owner(true);
     let (other_tx, mut other_rx) = crate::sessions::outbound::channel();
-    let mut other = RemoteBridge::with_grant(Arc::clone(&hub.state), Grant::All, false);
+    let mut other =
+        RemoteBridge::with_grant(Arc::clone(&hub.state), Grant::All { write: true }, false);
     other
         .handle_text(&attach_frame(&hub.alpha.id), &other_tx)
         .await;
@@ -520,7 +537,7 @@ async fn owner_device_resize_applies_clamped_and_reaches_other_peers() {
     other.handle_event(event, &other_tx);
     assert_eq!(
         recv_frame(&mut other_rx).await,
-        json!({"t": "resized", "id": hub.alpha.id, "cols": 500, "rows": 5})
+        json!({"t": "resized", "id": hub.alpha.id, "cols": 500, "rows": 5, "remote": true})
     );
 
     tokio::time::sleep(Duration::from_millis(150)).await;
@@ -539,7 +556,8 @@ async fn owner_device_resize_applies_clamped_and_reaches_other_peers() {
 async fn owner_device_resizes_are_throttled_latest_wins() {
     let hub = grant_hub();
     let (out_tx, _out_rx) = crate::sessions::outbound::channel();
-    let mut owner = RemoteBridge::with_grant(Arc::clone(&hub.state), Grant::All, true);
+    let mut owner =
+        RemoteBridge::with_grant(Arc::clone(&hub.state), Grant::All { write: true }, true);
     owner.set_owner(true);
     for (cols, rows) in [(100, 30), (110, 31), (120, 32)] {
         owner
@@ -570,7 +588,7 @@ async fn guest_resize_is_refused() {
     let hub = grant_hub();
     let before = hub.alpha.item();
 
-    let narrow = Grant::Sessions(HashSet::from(["alpha".to_string()]));
+    let narrow = Grant::Sessions(HashMap::from([("alpha".to_string(), true)]));
     let (out_tx, mut out_rx) = crate::sessions::outbound::channel();
     let mut guest = RemoteBridge::with_grant(Arc::clone(&hub.state), narrow, true);
     guest
@@ -584,7 +602,8 @@ async fn guest_resize_is_refused() {
     guest.abort();
 
     let (out_tx, mut out_rx) = crate::sessions::outbound::channel();
-    let mut full_guest = RemoteBridge::with_grant(Arc::clone(&hub.state), Grant::All, true);
+    let mut full_guest =
+        RemoteBridge::with_grant(Arc::clone(&hub.state), Grant::All { write: true }, true);
     full_guest
         .handle_text(&resize_frame(&hub.alpha.id, 120, 40), &out_tx)
         .await;
@@ -748,47 +767,6 @@ fn removing_a_profile_kicks_its_live_guests_with_a_farewell() {
     );
 }
 
-#[test]
-fn narrowing_a_grant_kicks_but_widening_does_not() {
-    let (_dir, db) = test_db();
-    db.upsert_trust(GUEST, true).expect("trust");
-    db.set_grants(GUEST, &[]).expect("grants");
-
-    // All-to-scoped narrows: the login is queued for a kick.
-    panel::trust_add(&db, GUEST, false, &["alpha".to_string()], false).expect("narrow");
-    let queue = db
-        .get_state(REMOTE_TRUST_REVOKE_KEY)
-        .expect("queue read")
-        .unwrap_or_default();
-    assert!(queue.contains(GUEST), "a narrowed grant kicks: {queue}");
-
-    // Scoped-to-all widens: nothing is queued.
-    db.set_state(REMOTE_TRUST_REVOKE_KEY, "").expect("clear");
-    panel::trust_add(&db, GUEST, true, &[], false).expect("widen");
-    let queue = db
-        .get_state(REMOTE_TRUST_REVOKE_KEY)
-        .expect("queue read")
-        .unwrap_or_default();
-    assert!(queue.is_empty(), "a widened grant kicks nothing: {queue}");
-
-    // Dropping a name narrows; keeping the set does not.
-    panel::trust_add(
-        &db,
-        GUEST,
-        false,
-        &["alpha".to_string(), "beta".to_string()],
-        false,
-    )
-    .expect("scoped");
-    db.set_state(REMOTE_TRUST_REVOKE_KEY, "").expect("clear");
-    panel::trust_add(&db, GUEST, false, &["alpha".to_string()], false).expect("drop");
-    let queue = db
-        .get_state(REMOTE_TRUST_REVOKE_KEY)
-        .expect("queue read")
-        .unwrap_or_default();
-    assert!(queue.contains(GUEST), "dropping a name kicks: {queue}");
-}
-
 /// A file that sniffs as PNG: the 8-byte magic plus a tail (the sniffer
 /// only reads the head).
 fn png_bytes() -> Vec<u8> {
@@ -824,7 +802,7 @@ async fn scoped_grant_lists_only_its_shelf_files_and_hides_the_rest() {
     let host_file = shelve(&hub.state, "host.png", None);
     let orphan_file = shelve(&hub.state, "orphan.png", Some("no-such-session"));
 
-    let grant = Grant::Sessions(HashSet::from(["alpha".to_string()]));
+    let grant = Grant::Sessions(HashMap::from([("alpha".to_string(), true)]));
     let (out_tx, mut out_rx) = crate::sessions::outbound::channel();
     let mut bridge = RemoteBridge::with_grant(Arc::clone(&hub.state), grant, false);
 
@@ -886,6 +864,54 @@ async fn scoped_grant_lists_only_its_shelf_files_and_hides_the_rest() {
     bridge.abort();
 }
 
+/// A resume (`from_part`) runs the same grant checks as a full download: an
+/// ungranted file stays `not_found`, a terminal file stays `forbidden` for a
+/// full grant, and a granted out-of-range part falls back to part 0.
+#[tokio::test]
+async fn resume_from_part_keeps_the_grant_and_terminal_checks() {
+    let hub = grant_hub();
+    let alpha_file = shelve(&hub.state, "alpha.png", Some(&hub.alpha.id));
+    let beta_file = shelve(&hub.state, "beta.png", Some(&hub.beta.id));
+    let shell_file = shelve(&hub.state, "shell.png", Some(&hub.shell.id));
+
+    let grant = Grant::Sessions(HashMap::from([("alpha".to_string(), true)]));
+    let (out_tx, mut out_rx) = crate::sessions::outbound::channel();
+    let mut scoped = RemoteBridge::with_grant(Arc::clone(&hub.state), grant, false);
+
+    // Outside the grant, a resume looks like the file does not exist.
+    scoped
+        .handle_text(&shelf_get_from_frame("s1", &beta_file, Some(0)), &out_tx)
+        .await;
+    let denied = recv_frame(&mut out_rx).await;
+    assert_eq!(denied["t"], "error");
+    assert_eq!(denied["code"], ERR_NOT_FOUND, "{denied}");
+
+    // The granted file resumes: one tiny part, so part 999 falls back to 0.
+    scoped
+        .handle_text(&shelf_get_from_frame("s2", &alpha_file, Some(999)), &out_tx)
+        .await;
+    let file = recv_frame(&mut out_rx).await;
+    assert_eq!(file["t"], "file", "{file}");
+    assert_eq!(
+        file["part"].as_u64(),
+        Some(0),
+        "an unknown part falls back to part 0"
+    );
+    assert_eq!(file["last"], true);
+    scoped.abort();
+
+    // A live terminal file keeps its `forbidden` even as a resume.
+    let (full_tx, mut full_rx) = crate::sessions::outbound::channel();
+    let mut full =
+        RemoteBridge::with_grant(Arc::clone(&hub.state), Grant::All { write: true }, false);
+    full.handle_text(&shelf_get_from_frame("s3", &shell_file, Some(0)), &full_tx)
+        .await;
+    let refused = recv_frame(&mut full_rx).await;
+    assert_eq!(refused["t"], "error");
+    assert_eq!(refused["code"], ERR_FORBIDDEN, "{refused}");
+    full.abort();
+}
+
 /// Host-shelf arrivals and removals never reach a session-scoped guest —
 /// including the removal of a host file that predates its connection —
 /// while a full grant hears both.
@@ -894,11 +920,12 @@ async fn host_shelf_pushes_reach_full_grants_only() {
     let hub = grant_hub();
     let old_host = shelve(&hub.state, "old-host.png", None);
     let alpha_file = shelve(&hub.state, "alpha.png", Some(&hub.alpha.id));
-    let scoped = Grant::Sessions(HashSet::from(["alpha".to_string()]));
+    let scoped = Grant::Sessions(HashMap::from([("alpha".to_string(), true)]));
     let (scoped_tx, mut scoped_rx) = crate::sessions::outbound::channel();
     let mut scoped_bridge = RemoteBridge::with_grant(Arc::clone(&hub.state), scoped, false);
     let (full_tx, mut full_rx) = crate::sessions::outbound::channel();
-    let mut full_bridge = RemoteBridge::with_grant(Arc::clone(&hub.state), Grant::All, false);
+    let mut full_bridge =
+        RemoteBridge::with_grant(Arc::clone(&hub.state), Grant::All { write: true }, false);
 
     let host_item = hub
         .state
@@ -949,7 +976,8 @@ async fn full_grant_serves_every_shelf_and_keeps_the_terminal_rule() {
     let host_file = shelve(&hub.state, "host.png", None);
 
     let (out_tx, mut out_rx) = crate::sessions::outbound::channel();
-    let mut bridge = RemoteBridge::with_grant(Arc::clone(&hub.state), Grant::All, false);
+    let mut bridge =
+        RemoteBridge::with_grant(Arc::clone(&hub.state), Grant::All { write: true }, false);
 
     // A scoped list reaches its session's files.
     bridge
@@ -1209,7 +1237,7 @@ fn resolve_upload_is_owner_true_and_guest_default_deny() {
 async fn guest_without_upload_grant_is_forbidden_at_begin() {
     let hub = grant_hub();
     let (out, mut out_rx) = crate::sessions::outbound::channel();
-    let grant = Grant::Sessions(HashSet::from(["alpha".to_string()]));
+    let grant = Grant::Sessions(HashMap::from([("alpha".to_string(), true)]));
     let mut bridge = RemoteBridge::with_grant(Arc::clone(&hub.state), grant, false);
 
     let answer = put_begin(
@@ -1232,7 +1260,7 @@ async fn guest_without_upload_grant_is_forbidden_at_begin() {
 async fn guest_with_upload_is_allowed_only_into_the_granted_session() {
     let hub = grant_hub();
     let (out, mut out_rx) = crate::sessions::outbound::channel();
-    let grant = Grant::Sessions(HashSet::from(["alpha".to_string()]));
+    let grant = Grant::Sessions(HashMap::from([("alpha".to_string(), true)]));
     let mut bridge = RemoteBridge::with_grant(Arc::clone(&hub.state), grant, true);
     let bytes = b"user upload".to_vec();
 
@@ -1315,7 +1343,7 @@ async fn a_fourth_concurrent_upload_is_refused_busy() {
 async fn a_part_or_end_after_the_grant_vanishes_is_forbidden_and_drops_the_temp() {
     let hub = grant_hub();
     let (out, mut out_rx) = crate::sessions::outbound::channel();
-    let grant = Grant::Sessions(HashSet::from(["alpha".to_string()]));
+    let grant = Grant::Sessions(HashMap::from([("alpha".to_string(), true)]));
     let mut bridge = RemoteBridge::with_grant(Arc::clone(&hub.state), grant, true);
     let bytes = [1u8, 2u8];
 
@@ -1401,7 +1429,7 @@ async fn guest_without_grant_is_refused_on_all_three_schedule_frames() {
             None,
         )
         .expect("inserts");
-    let grant = Grant::Sessions(HashSet::from(["alpha".to_string()]));
+    let grant = Grant::Sessions(HashMap::from([("alpha".to_string(), true)]));
     let (out_tx, mut out_rx) = crate::sessions::outbound::channel();
     let mut bridge = RemoteBridge::with_grant(Arc::clone(&hub.state), grant, false);
 

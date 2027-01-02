@@ -23,6 +23,11 @@ impl super::HubSession {
             w.write_all(data)?;
             w.flush()?;
         }
+        // A line that starts a program changes the foreground group; the
+        // shell takes it back when the program exits.
+        if data.iter().any(|b| matches!(b, b'\r' | b'\n')) {
+            self.publish_foreground();
+        }
         Ok(())
     }
 
@@ -44,6 +49,8 @@ impl super::HubSession {
             .lock()
             .map_err(|_| anyhow::anyhow!("pty writer lock poisoned"))?;
         write_submitted_prompt(&mut *writer, text, bracketed, spec)?;
+        #[cfg(test)]
+        self.record_written_prompt(text);
         Ok(())
     }
 
@@ -77,6 +84,41 @@ impl super::HubSession {
             return Ok(Delivery::Held);
         }
         write_submitted_prompt(&mut *writer, text, bracketed, spec)?;
+        #[cfg(test)]
+        self.record_written_prompt(text);
+        Ok(Delivery::Delivered)
+    }
+
+    /// Submit a quick prompt as one message, unless the session holds input
+    /// the user has not sent: then nothing is written and the result is
+    /// [`Delivery::Held`]. The check and the write share the writer lock, so
+    /// a keystroke cannot land between them. Multi-line text is normalised
+    /// to `\n` and always sent bracketed, so it arrives as one paste. A plain
+    /// terminal session gets the paste without the submit key: it is
+    /// inserted, and the user sends it.
+    pub fn quick_prompt_if_clear(&self, text: &str) -> anyhow::Result<Delivery> {
+        let bracketed = self.bracketed_paste_enabled();
+        let spec = Cli::new(self.cli.as_str()).paste_submit_spec();
+        let mut writer = self
+            .writer
+            .lock()
+            .map_err(|_| anyhow::anyhow!("pty writer lock poisoned"))?;
+        let has_unsent = self
+            .compose
+            .lock()
+            .map(|state| state.has_unsent_input())
+            // A poisoned state cannot prove the line is clean: hold instead.
+            .unwrap_or(true);
+        if has_unsent {
+            return Ok(Delivery::Held);
+        }
+        let text = text.replace("\r\n", "\n");
+        let bracketed = bracketed || text.contains('\n');
+        if self.kind == super::SessionKind::Terminal {
+            write_inserted_text(&mut *writer, &text, bracketed)?;
+        } else {
+            write_submitted_prompt(&mut *writer, &text, bracketed, spec)?;
+        }
         Ok(Delivery::Delivered)
     }
 
@@ -121,6 +163,42 @@ impl super::HubSession {
             .unwrap_or(SessionStatus::Running)
     }
 
+    #[cfg(test)]
+    pub(super) fn record_written_prompt(&self, text: &str) {
+        if let Ok(mut guard) = self.written_prompts.lock() {
+            guard.push(text.to_string());
+        }
+    }
+
+    #[cfg(test)]
+    pub(crate) fn test_written_prompts(&self) -> Vec<String> {
+        self.written_prompts
+            .lock()
+            .ok()
+            .map(|guard| guard.clone())
+            .unwrap_or_default()
+    }
+
+    #[cfg(test)]
+    pub(crate) fn set_status_for_test(&self, status: SessionStatus) {
+        if let Ok(mut guard) = self.status.lock() {
+            *guard = status;
+        }
+    }
+
+    /// First non-empty line of the failure detail for a nonzero exit, from the
+    /// same in-memory screen source `finish_db_row` uses; `None` otherwise.
+    fn failure_line(&self, status: SessionStatus) -> Option<String> {
+        let SessionStatus::Exited(code) = status else {
+            return None;
+        };
+        if code == 0 {
+            return None;
+        }
+        let detail = self.exit_detail_text(code);
+        crate::sessions::hub_command::failure_first_line(&detail)
+    }
+
     /// The session's metadata row for `list` / `session_added` frames.
     pub fn item(&self) -> SessionItem {
         let (cols, rows, last_output_at) = self
@@ -129,6 +207,7 @@ impl super::HubSession {
             .map(|out| (out.cols, out.rows, out.last_output_at))
             .unwrap_or((DEFAULT_COLS, DEFAULT_ROWS, self.started_at));
         let status = self.status();
+        let error_detail = self.failure_line(status);
         SessionItem {
             id: self.id.clone(),
             name: self.name(),
@@ -143,6 +222,24 @@ impl super::HubSession {
             last_output_at: last_output_at.to_rfc3339(),
             status: status.as_str().to_string(),
             exit_code: status.exit_code(),
+            foreground_shell: self.foreground_shell.lock().ok().and_then(|f| *f),
+            error_detail,
         }
     }
+}
+
+/// Insert `text` into the child's input without a submit key: the paste
+/// brackets are added when the child enabled bracketed paste (or the text
+/// spans lines), so it arrives as one paste either way.
+fn write_inserted_text(
+    writer: &mut impl Write,
+    text: &str,
+    bracketed: bool,
+) -> std::io::Result<()> {
+    if bracketed {
+        writer.write_all(format!("\x1b[200~{text}\x1b[201~").as_bytes())?;
+    } else {
+        writer.write_all(text.as_bytes())?;
+    }
+    writer.flush()
 }

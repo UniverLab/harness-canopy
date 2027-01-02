@@ -147,7 +147,7 @@ impl Database {
     fn crew_versions_by_name(&self) -> Result<HashMap<String, i64>> {
         let conn = self
             .conn
-            .lock()
+            .lock_read()
             .map_err(|e| anyhow!("Lock poisoned: {}", e))?;
         let mut stmt = conn.prepare("SELECT name, version FROM crews")?;
         let pairs = stmt.query_map([], |row| {

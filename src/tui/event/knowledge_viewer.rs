@@ -76,6 +76,7 @@ mod tests {
             id: id.to_string(),
             kind: "pattern".to_string(),
             status: "noted".to_string(),
+            lifecycle: "active".to_string(),
             title: title.to_string(),
             body: format!("body of {title}"),
             metadata: None,

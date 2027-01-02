@@ -7,8 +7,8 @@ use crate::setup_module::Platform;
 use super::parse::{infer_display_type, parse_kv_map, parse_pasted_servers, split_command_line};
 use super::platform_config::{add_server_to_platforms, collect_all_platform_configs};
 use super::remove::collect_all_server_names;
-use super::{confirm, prompt_trimmed_text, show_updated_table, validate_required_input};
-use super::{AddInputMode, AddServerInput, ServerTransport};
+use super::{confirm, prompt_trimmed_text, show_updated_table_checked, validate_required_input};
+use super::{AddInputMode, AddServerInput, ServerTransport, UnifiedServers};
 
 /// Ask how the server is described, collect its entries, preview them,
 /// then inject each into every detected platform.
@@ -69,6 +69,7 @@ pub fn run_add(home: &Path, detected: &[&Platform]) -> Result<()> {
         return Ok(());
     }
 
+    let mut installed_unified: UnifiedServers<'_> = std::collections::BTreeMap::new();
     for (input, config) in &pending {
         let name = &input.name;
         println!();
@@ -76,16 +77,28 @@ pub fn run_add(home: &Path, detected: &[&Platform]) -> Result<()> {
             "  Installing \x1b[1m{name}\x1b[0m ({}) …",
             input.server_type
         );
-        let (ok, fail) = add_server_to_platforms(home, detected, name, config);
-        if fail == 0 {
-            println!("  \x1b[32m✓\x1b[0m '{name}' added to {ok} platform(s).");
+        let outcome = add_server_to_platforms(home, detected, name, config);
+        let skipped = outcome.skipped.len();
+        if skipped == 0 && outcome.fail == 0 {
+            println!(
+                "  \x1b[32m✓\x1b[0m '{name}' added to {} platform(s).",
+                outcome.ok
+            );
         } else {
-            println!("  \x1b[33m⚠\x1b[0m '{name}' added to {ok}, failed on {fail} platform(s).");
+            println!(
+                "  \x1b[33m⚠\x1b[0m '{name}' added to {}, skipped on {skipped}, failed on {} platform(s).",
+                outcome.ok, outcome.fail
+            );
+            for (platform, reason) in &outcome.skipped {
+                println!("    \x1b[33m–\x1b[0m {platform}/{name}: skipped ({reason})");
+            }
         }
+        let neutral = crate::setup_module::neutral_server::strip_bookkeeping_keys(config);
+        installed_unified.insert(name.clone(), (neutral, "add"));
     }
 
     println!();
-    show_updated_table(home, detected);
+    show_updated_table_checked(home, detected, &installed_unified);
     Ok(())
 }
 

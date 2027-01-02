@@ -149,7 +149,11 @@ pub(super) fn draw_sidebar_card(
     } else {
         theme.sidebar_bg
     };
-    let name = agent.id(app);
+    let name = if app.is_own_entry(agent) {
+        format!("{} (this window)", agent.id(app))
+    } else {
+        agent.id(app).to_string()
+    };
 
     let name_spans = vec![Span::styled(
         name,
@@ -219,19 +223,8 @@ fn error_detail_line(agent: &AgentEntry, app: &App) -> Option<String> {
     let first = session
         .exit_detail
         .as_deref()
-        .map(first_detail_line)
-        .filter(|line| !line.is_empty())?;
+        .and_then(crate::sessions::hub_command::failure_first_line)?;
     Some(format!("error · {first}"))
-}
-
-/// The card-visible head of a failure detail: its first non-empty line.
-fn first_detail_line(detail: &str) -> String {
-    detail
-        .lines()
-        .map(str::trim)
-        .find(|line| !line.is_empty())
-        .unwrap_or_default()
-        .to_string()
 }
 
 pub(super) fn agent_card_meta<'a>(

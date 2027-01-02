@@ -55,18 +55,19 @@ pub(super) fn draw_canopy_banner_animation(frame: &mut Frame, area: Rect, app: &
             break;
         }
 
-        let line_start_x = area.x + area.width / 2 - (line.chars().count() as u16 / 2);
+        let line_start_x =
+            area.x as i32 + (area.width / 2) as i32 - (line.chars().count() as i32 / 2);
 
         for (col_idx, ch) in line.chars().enumerate() {
-            let x = line_start_x + col_idx as u16;
-            if x >= area.x + area.width {
+            let x = line_start_x + col_idx as i32;
+            if x >= (area.x + area.width) as i32 {
                 break;
             }
-            if x < area.x {
+            if x < area.x as i32 {
                 continue;
             }
 
-            let buf_cell = &mut frame.buffer_mut()[(x, y)];
+            let buf_cell = &mut frame.buffer_mut()[(x as u16, y)];
             let symbol = match ch {
                 '█' => "█",
                 '░' => "░",

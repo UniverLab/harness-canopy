@@ -355,17 +355,28 @@ mod redraw_tests {
         // The hub streams startup output asynchronously, so a visible session
         // may legitimately dirty the next ticks. Quiesce first: a quiet
         // session must settle clean, rather than be clean on one fixed tick.
+        // The slow refresh stays throttled throughout so a one-second
+        // boundary under load cannot dirty an otherwise quiet tick.
+        app.last_slow_refresh = std::time::Instant::now();
         let mut quiet = false;
-        for _ in 0..30 {
+        let mut clean_streak = 0;
+        for _ in 0..100 {
             let (dirty, _) = tick(&mut app, &mut state, false).unwrap();
+            app.last_slow_refresh = std::time::Instant::now();
             if !dirty {
-                quiet = true;
-                break;
+                clean_streak += 1;
+                if clean_streak >= 2 {
+                    quiet = true;
+                    break;
+                }
+            } else {
+                clean_streak = 0;
             }
             std::thread::sleep(std::time::Duration::from_millis(20));
         }
         assert!(quiet, "quiet session must not draw");
 
+        app.last_slow_refresh = std::time::Instant::now();
         let seq = app.interactive_agents[0].output_seq();
         assert!(app.interactive_agents[0].apply_out_frame(seq + 1, b"hi"));
         let (dirty, _) = tick(&mut app, &mut state, false).unwrap();
@@ -373,6 +384,7 @@ mod redraw_tests {
 
         // The same output from an off-screen session must not draw.
         app.agents.clear();
+        app.last_slow_refresh = std::time::Instant::now();
         let seq = app.interactive_agents[0].output_seq();
         assert!(app.interactive_agents[0].apply_out_frame(seq + 1, b"hi"));
         let (dirty, _) = tick(&mut app, &mut state, false).unwrap();

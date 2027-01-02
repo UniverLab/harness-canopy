@@ -27,7 +27,8 @@ Graph
     the node form of a `send_to_session` background agent. Config is
     exactly one of `target_session_name`/`target_session_id` plus a
     non-empty `prompt_template` (router decision markers); no platform,
-    model or crew, no quota, and exactly one outgoing edge.
+    model or crew, no quota, and at most one outgoing edge besides an
+    `error` edge (which does not count); none ends the run there.
   - `router` — classifies and routes by token matching with fallback.
     With `"decision": true` in its config, a router instead asks the
     platform's decision model (a fast typed-choice classifier such as
@@ -114,7 +115,7 @@ Graph
 - [Execution](graphs-execution.md) — commit rights, the self-report
   requirement, the infra-retry budget, the execution limit, lifecycle,
   deterministic commits and spec notes.
-- [Isolation](graphs-isolation.md) — sandboxes, concurrency, and named mutexes.
+- [Isolation](graphs-isolation.md) — concurrency, named mutexes, and the removed sandbox mode.
 - [Hooks and Queues](graphs-hooks-and-queues.md) — event-keyed hooks, the
   standalone spec backlog, and spec queues.
 - [Sharing Graphs](graphs-sharing.md) — export and import, validate before you

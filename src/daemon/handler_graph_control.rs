@@ -6,9 +6,15 @@
 //! schemas, and behaviour unchanged.
 
 use crate::daemon::actions::{action_params, resource_action_object, ActionSpec, ToolSpec};
-use crate::daemon::handler::TaskTriggerHandler;
+use crate::daemon::handler::{OptionalExtension, TaskTriggerHandler};
+use crate::daemon::helpers::error_result;
 use crate::daemon::params::*;
 use crate::daemon::params_extract::Parameters;
+use crate::shared::sync_identity::{
+    graph_identity, header_str, CANOPY_GRAPH_ID_HEADER, CANOPY_NODE_ID_HEADER,
+    CANOPY_NODE_RUN_ID_HEADER,
+};
+use axum::http::request::Parts;
 use rmcp::model::CallToolResult;
 use rmcp::tool;
 use rmcp::tool_router;
@@ -25,7 +31,7 @@ pub(crate) static GRAPH_CONTROL: ToolSpec = ToolSpec {
         ActionSpec {
             name: "pause",
             required: &["graph_id"],
-            optional: &["interrupt"],
+            optional: &["interrupt", "reason"],
         },
         ActionSpec {
             name: "continue",
@@ -142,7 +148,7 @@ impl TaskTriggerHandler {
         description = "Run, pause, continue, reset, preflight, and schedule graphs. Pass `action` plus the parameters listed for it. \
         Actions (required params; optional params): \
         `run` (required: graph_id; optional: queue_id, workdir, idea, sandbox, start_node_id) — launch a graph run. The run's workdir is the `workdir` override when given, else the graph's stored workdir; it is persisted with the run and every continuation of that run keeps using it. \
-        `pause` (required: graph_id; optional: interrupt) — pause a running graph. \
+        `pause` (required: graph_id; optional: interrupt, reason) — pause a running graph. With `interrupt` it cancels the run in flight; the graph stays resumable with `continue`. `reason` (at most 500 characters) is recorded in the activity log and the interrupted run's summary. \
         `continue` (required: graph_id, mode; optional: node_id, spec_id, workdir) — continue a paused/failed graph (mode: retry_current_node, skip_next_spec, or run_from_node). Without `workdir` the continued run keeps the workdir it was launched with; an explicit `workdir` replaces it. \
         `approve` (required: graph_id; optional: comment) — approve a graph parked in `awaiting_approval`: settles the pending approval run Pass and resumes along the pass/always edge. \
         `reject` (required: graph_id; optional: comment) — reject a graph parked in `awaiting_approval`: settles the pending approval run Fail and resumes along the fail/always edge (or fails the spec when none matches). \
@@ -163,10 +169,14 @@ impl TaskTriggerHandler {
     pub(crate) async fn graph_control(
         &self,
         Parameters(params): Parameters<GraphControlObject>,
+        OptionalExtension(parts): OptionalExtension<Parts>,
     ) -> Result<CallToolResult, McpError> {
         let mut params = params.into_value();
         GraphControlObject::coerce(&mut params);
         let action = GRAPH_CONTROL.validate(&params)?;
+        if let Some(refusal) = node_action_refusal(parts.as_ref(), action) {
+            return Ok(refusal);
+        }
         let spec = GRAPH_CONTROL.action(action).expect("validated action");
         match action {
             "run" => self.graph_run_impl(action_params(&params, spec)?).await,
@@ -229,4 +239,34 @@ impl TaskTriggerHandler {
             _ => unreachable!("validated action"),
         }
     }
+}
+
+/// Graph nodes reach `graph_control` only for the idea-queue hand-off that
+/// `graph_enqueue_idea` used to offer: a call from a node run is refused for
+/// every other action, so a node cannot pause, approve, reset or re-run
+/// graphs through this tool.
+///
+/// A request counts as a node request when ANY one of the three identity
+/// headers arrives, or when the graph identity resolves from the environment
+/// (the stdio path, which carries no headers).
+fn node_action_refusal(parts: Option<&Parts>, action: &str) -> Option<CallToolResult> {
+    if action == "enqueue_idea" || !is_node_request(parts) {
+        return None;
+    }
+    Some(error_result(&format!(
+        "graph nodes may only use graph_control `enqueue_idea`; `{action}` is refused from inside a graph node run"
+    )))
+}
+
+pub(crate) fn is_node_request(parts: Option<&Parts>) -> bool {
+    let any_header = parts.is_some_and(|parts| {
+        [
+            CANOPY_GRAPH_ID_HEADER,
+            CANOPY_NODE_ID_HEADER,
+            CANOPY_NODE_RUN_ID_HEADER,
+        ]
+        .iter()
+        .any(|name| header_str(parts, name).is_some())
+    });
+    any_header || graph_identity(parts).is_some()
 }

@@ -24,7 +24,7 @@ impl Database {
     ) -> Result<Vec<GraphMetricsRunRow>> {
         let conn = self
             .conn
-            .lock()
+            .lock_read()
             .map_err(|e| anyhow!("Lock poisoned: {}", e))?;
         let map = |row: &rusqlite::Row<'_>| -> rusqlite::Result<GraphMetricsRunRow> {
             Ok(GraphMetricsRunRow {

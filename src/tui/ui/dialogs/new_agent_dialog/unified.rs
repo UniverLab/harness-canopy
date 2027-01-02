@@ -36,7 +36,6 @@ pub(crate) struct UnifiedHitMap {
     pub dir_rect_rows: Option<(usize, usize)>,
     pub harness_row: Option<usize>,
     pub yolo_row: Option<usize>,
-    pub sandbox_row: Option<usize>,
     pub shell_row: Option<usize>,
     pub resume_start_y: Option<usize>,
     pub resume_count: usize,
@@ -106,8 +105,6 @@ fn build_configure_with(
             lines.push(Line::from(""));
             hit.yolo_row = Some(lines.len());
             push_spaced_row(&mut lines, yolo_row(dialog, accent, theme));
-            hit.sandbox_row = Some(lines.len());
-            push_spaced_row(&mut lines, sandbox_row(dialog, accent, theme));
             append_configure_dir(
                 &mut lines,
                 &mut hit,
@@ -115,7 +112,7 @@ fn build_configure_with(
                     dialog,
                     accent,
                     theme,
-                    dir_field: 3,
+                    dir_field: 2,
                     dir_visible,
                 },
             );
@@ -254,24 +251,6 @@ fn yolo_row(dialog: &NewAgentDialog, accent: Color, theme: &Theme) -> Line<'stat
     Line::from(spans)
 }
 
-fn sandbox_row(dialog: &NewAgentDialog, accent: Color, theme: &Theme) -> Line<'static> {
-    let checkbox = if dialog.sandbox_mode { "[x]" } else { "[ ]" };
-    let mut spans = vec![
-        Span::styled("  Sandbox: ", Style::default().fg(theme.dim_text)),
-        Span::styled(
-            format!("{checkbox} Isolated worktree"),
-            focus_style(dialog.field, 2, accent),
-        ),
-    ];
-    if dialog.sandbox_mode {
-        spans.push(Span::styled(
-            "  no protocol file in repo",
-            Style::default().fg(Color::Cyan),
-        ));
-    }
-    Line::from(spans)
-}
-
 /// Inputs for [`append_configure_dir`] bundled so the helper stays small.
 struct ConfigureDirCtx<'a> {
     dialog: &'a NewAgentDialog,
@@ -369,9 +348,8 @@ mod tests {
 
         let harness = text.find("Harness:").expect("harness row");
         let yolo = text.find("Yolo:").expect("yolo row");
-        let sandbox = text.find("Sandbox:").expect("sandbox row");
         let dir = text.find("Dir:").expect("dir row");
-        assert!(harness < yolo && yolo < sandbox && sandbox < dir);
+        assert!(harness < yolo && yolo < dir);
 
         // The closed harness row is a single-line ◂ ▸ control; the footer
         // names the `Space` list instead of claiming `Space` selects.
@@ -381,7 +359,6 @@ mod tests {
         assert!(!text.contains("Space select"), "{text}");
         assert!(hit.harness_row.is_some());
         assert!(hit.yolo_row.is_some());
-        assert!(hit.sandbox_row.is_some());
         assert!(hit.shell_row.is_none());
         assert!(hit.tab_spans.len() == CreateTab::ALL.len());
     }

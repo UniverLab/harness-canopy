@@ -148,7 +148,7 @@ impl Database {
     ) -> Result<HashMap<String, Vec<(String, GraphEdgeCondition)>>> {
         let conn = self
             .conn
-            .lock()
+            .lock_read()
             .map_err(|e| anyhow!("Lock poisoned: {}", e))?;
         let mut stmt = conn.prepare(
             "SELECT p.ensemble_id, p.from_node, p.condition
@@ -179,8 +179,8 @@ impl Database {
 
 fn insert_graph_row_tx(tx: &Transaction, lp: &Graph, hooks_json: &Option<String>) -> Result<()> {
     tx.execute(
-        "INSERT INTO graphs (id, name, description, workdir, status, trigger_type, trigger_config, created_at, started_at, completed_at, autorun_at, active_run_queue_id, on_completed, auto_continue_at, auto_continue_action, archived, paused_by_reconciliation, infra_node_id, hooks)
-         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?19)",
+        "INSERT INTO graphs (id, name, description, workdir, status, trigger_type, trigger_config, created_at, started_at, completed_at, autorun_at, active_run_queue_id, on_completed, auto_continue_at, auto_continue_action, archived, paused_by_reconciliation, infra_node_id, hooks, approval_mode)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?19, ?20)",
         params![
             &lp.id,
             &lp.name,
@@ -201,6 +201,7 @@ fn insert_graph_row_tx(tx: &Transaction, lp: &Graph, hooks_json: &Option<String>
             lp.paused_by_reconciliation,
             &lp.infra_node_id,
             hooks_json,
+            lp.approval_mode.as_str(),
         ],
     )?;
     Ok(())
@@ -351,6 +352,7 @@ mod tests {
             archived: false,
             paused_by_reconciliation: false,
             allow_dirty_start: false,
+            approval_mode: crate::domain::graphs::ApprovalMode::Gate,
             infra_node_id: None,
             id: id.to_string(),
             name: name.to_string(),
@@ -408,6 +410,7 @@ mod tests {
             enable_at: None,
             expires_at: None,
             spec_review_mode: Default::default(),
+            approval_mode: Default::default(),
         }
     }
 
@@ -522,6 +525,7 @@ mod tests {
             enable_at: None,
             expires_at: None,
             spec_review_mode: Default::default(),
+            approval_mode: Default::default(),
         };
         let lp = draft_graph("graph-1", "ensemble-graph", "/tmp/project");
         let plan = build_import_plan(&document, &lp.id).unwrap();
@@ -617,6 +621,7 @@ mod tests {
             enable_at: None,
             expires_at: None,
             spec_review_mode: Default::default(),
+            approval_mode: Default::default(),
         };
         let lp = draft_graph("graph-1", "mutex-graph", "/tmp/project");
         let plan = build_import_plan(&document, &lp.id).unwrap();
@@ -672,6 +677,7 @@ mod tests {
             enable_at: None,
             expires_at: None,
             spec_review_mode: Default::default(),
+            approval_mode: Default::default(),
         };
         let mut lp = draft_graph("graph-1", "infra-graph", "/tmp/project");
         let plan = build_import_plan(&document, &lp.id).unwrap();
@@ -777,6 +783,7 @@ mod tests {
             enable_at: None,
             expires_at: None,
             spec_review_mode: Default::default(),
+            approval_mode: Default::default(),
         };
         let lp = draft_graph("graph-1", "kinds-graph", "/tmp/project");
         let plan = build_import_plan(&document, &lp.id).unwrap();
@@ -880,6 +887,7 @@ mod tests {
             enable_at: None,
             expires_at: None,
             spec_review_mode: Default::default(),
+            approval_mode: Default::default(),
         };
         let lp = draft_graph("graph-1", "cb71-committer", "/tmp/project");
         let plan = build_import_plan(&document, &lp.id).unwrap();
@@ -1066,6 +1074,7 @@ mod tests {
             enable_at: None,
             expires_at: None,
             spec_review_mode: Default::default(),
+            approval_mode: Default::default(),
         };
         let lp = draft_graph("graph-1", "cb62-full", "/tmp/project");
         let plan = build_import_plan(&doc, &lp.id).unwrap();
@@ -1237,6 +1246,7 @@ mod tests {
             enable_at: None,
             expires_at: None,
             spec_review_mode: Default::default(),
+            approval_mode: Default::default(),
         }
     }
 

@@ -22,10 +22,11 @@ use crate::daemon::handler_remote::{
     remote_tunnel_forward_impl, remote_tunnel_list_impl,
 };
 use crate::daemon::params::{
-    RemoteRevokeParams, RemoteSetEnabledParams, RemoteTrustAddParams, RemoteTunnelCloseParams,
-    RemoteTunnelForwardParams,
+    RemoteRevokeParams, RemoteSetEnabledParams, RemoteTrustAddParams,
+    RemoteTrustSetPermissionParams, RemoteTunnelCloseParams, RemoteTunnelForwardParams,
 };
 use crate::daemon::TaskTriggerHandler;
+use crate::remote::panel::WriteSpec;
 
 /// The `POST /admin/remote` method router, ungated: the caller wraps it
 /// with `mcp_auth::authed_mcp_route` (the bearer-token gate, 401 shape
@@ -60,6 +61,9 @@ struct AdminRemoteCall {
     all_sessions: Option<bool>,
     sessions: Vec<String>,
     upload: bool,
+    writes: Option<WriteSpec>,
+    session: Option<String>,
+    write: bool,
     port: Option<u16>,
 }
 
@@ -107,6 +111,7 @@ fn parse_call(body: &[u8]) -> Result<(AdminRemoteCall, bool), String> {
             | "set_enabled"
             | "revoke"
             | "trust_add"
+            | "trust_set_permission"
             | "tunnel_forward"
             | "tunnel_list"
             | "tunnel_close"
@@ -121,6 +126,9 @@ fn parse_call(body: &[u8]) -> Result<(AdminRemoteCall, bool), String> {
         all_sessions: None,
         sessions: Vec::new(),
         upload: false,
+        writes: None,
+        session: None,
+        write: false,
         port: None,
     };
     match action {
@@ -138,6 +146,16 @@ fn parse_call(body: &[u8]) -> Result<(AdminRemoteCall, bool), String> {
             call.all_sessions = Some(params.all_sessions);
             call.sessions = params.sessions.unwrap_or_default();
             call.upload = params.upload.unwrap_or(false);
+            call.writes = write_spec(params.write, params.write_sessions);
+        }
+        "trust_set_permission" => {
+            let params: RemoteTrustSetPermissionParams = typed_param(&value, action)?;
+            call.login = Some(params.login);
+            call.session = params
+                .session
+                .map(|name| name.trim().to_string())
+                .filter(|name| !name.is_empty());
+            call.write = params.write;
         }
         "tunnel_forward" => {
             let params: RemoteTunnelForwardParams = typed_param(&value, action)?;
@@ -154,6 +172,18 @@ fn parse_call(body: &[u8]) -> Result<(AdminRemoteCall, bool), String> {
         .and_then(Value::as_bool)
         .unwrap_or(false);
     Ok((call, confirm))
+}
+
+/// The write permissions a `trust_add` names: `None` when neither field is
+/// sent (the stored permissions stay), else the spec the panel applies.
+fn write_spec(write: Option<bool>, sessions: Option<Vec<String>>) -> Option<WriteSpec> {
+    if write.is_none() && sessions.is_none() {
+        return None;
+    }
+    Some(WriteSpec {
+        all: write.unwrap_or(false),
+        sessions: sessions.unwrap_or_default(),
+    })
 }
 
 /// Deserialize the action's params through its typed struct (`action` and
@@ -178,6 +208,14 @@ fn dispatch(deps: &HandlerDeps, call: &AdminRemoteCall) -> Result<CallToolResult
             let handler = TaskTriggerHandler::with_deps(deps.clone());
             handler.remote_revoke_impl(call.device_id.as_deref().unwrap_or_default().trim())
         }
+        "trust_set_permission" => {
+            let handler = TaskTriggerHandler::with_deps(deps.clone());
+            handler.remote_trust_set_permission_impl(
+                call.login.as_deref().unwrap_or_default().trim(),
+                call.session.as_deref(),
+                call.write,
+            )
+        }
         "trust_add" => {
             let handler = TaskTriggerHandler::with_deps(deps.clone());
             handler.remote_trust_add_impl(
@@ -185,6 +223,7 @@ fn dispatch(deps: &HandlerDeps, call: &AdminRemoteCall) -> Result<CallToolResult
                 call.all_sessions.unwrap_or(false),
                 &call.sessions,
                 call.upload,
+                call.writes.as_ref(),
             )
         }
         _ => unreachable!("parse_call only admits the admin actions"),
@@ -247,11 +286,7 @@ mod tests {
     use super::*;
     use std::sync::Arc;
 
-    /// Serializes the tests that point `$HOME` at a temp dir (pair and
-    /// set_enabled resolve their data dir from home, exactly like the
-    /// daemon's own impls do). Async-aware, so holding it across the
-    /// test's awaits is sound.
-    static HOME_LOCK: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+    use crate::test_support::HomeEnvGuard;
 
     const TEST_TOKEN: &str = "test-admin-token";
 
@@ -260,22 +295,11 @@ mod tests {
     /// temp dirs stay alive with the server.
     struct AdminServer {
         url: String,
-        _home_guard: tokio::sync::MutexGuard<'static, ()>,
+        _home_guard: HomeEnvGuard,
         home: tempfile::TempDir,
         _gate: tempfile::TempDir,
         _scratch: tempfile::TempDir,
         db: Arc<crate::db::Database>,
-        prev_home: Option<std::ffi::OsString>,
-    }
-
-    impl Drop for AdminServer {
-        fn drop(&mut self) {
-            if let Some(prev) = self.prev_home.take() {
-                std::env::set_var("HOME", prev);
-            } else {
-                std::env::remove_var("HOME");
-            }
-        }
     }
 
     fn test_deps(db: &Arc<crate::db::Database>, scratch: &std::path::Path) -> HandlerDeps {
@@ -324,10 +348,8 @@ mod tests {
     }
 
     async fn spawn_admin() -> AdminServer {
-        let home_guard = HOME_LOCK.lock().await;
         let home = tempfile::tempdir().expect("home dir");
-        let prev_home = std::env::var_os("HOME");
-        std::env::set_var("HOME", home.path());
+        let home_guard = HomeEnvGuard::set(home.path());
         let gate = tempfile::tempdir().expect("gate dir");
         std::fs::write(
             gate.path().join(crate::sessions::auth::TOKEN_FILE_NAME),
@@ -358,7 +380,6 @@ mod tests {
             _gate: gate,
             _scratch: scratch,
             db,
-            prev_home,
         }
     }
 
@@ -654,8 +675,8 @@ mod tests {
         );
 
         // A live peer reports `closed: 1` and is cancelled at once. This
-        // test holds `HOME_LOCK` for its whole life, so no other admin test
-        // can close the shared peers in between.
+        // This test holds the `HomeEnvGuard` lock for its whole life, so no other
+        // test that sets `HOME` can close the shared peers in between.
         let live_id = pair_device(&server.db, "live laptop");
         let live = crate::remote::live::shared();
         let token = std::sync::Arc::new(tokio_util::sync::CancellationToken::new());
@@ -732,5 +753,70 @@ mod tests {
         assert_eq!(response.status().as_u16(), 200);
         let body = response.json::<serde_json::Value>().await.expect("json");
         assert_eq!(body.get("login").and_then(Value::as_str), Some("octocat"));
+    }
+
+    #[test]
+    fn trust_set_permission_parses_write_text_and_a_blank_session() {
+        let (call, _) = parse_call(
+            br#"{"action":"trust_set_permission","login":"guest","session":"  ","write":"true"}"#,
+        )
+        .expect("parses");
+        assert_eq!(call.session, None, "a blank session means all sessions");
+        assert!(call.write);
+        let (call, _) = parse_call(
+            br#"{"action":"trust_set_permission","login":"guest","session":" beta ","write":false}"#,
+        )
+        .expect("parses");
+        assert_eq!(call.session.as_deref(), Some("beta"));
+        assert!(!call.write);
+        assert!(parse_call(
+            br#"{"action":"trust_set_permission","login":"guest","write":"maybe"}"#
+        )
+        .is_err());
+    }
+
+    #[tokio::test]
+    async fn trust_set_permission_stores_the_permission_and_the_listing_returns_it() {
+        let server = spawn_admin().await;
+        let added = post(
+            &server,
+            Some(TEST_TOKEN),
+            &serde_json::json!({
+                "action": "trust_add",
+                "login": "guest",
+                "all_sessions": false,
+                "sessions": ["alpha", "beta"],
+                "confirm": true,
+            }),
+        )
+        .await;
+        assert_eq!(added.status().as_u16(), 200);
+        let response = post(
+            &server,
+            Some(TEST_TOKEN),
+            &serde_json::json!({
+                "action": "trust_set_permission",
+                "login": "guest",
+                "session": "beta",
+                "write": "true",
+                "confirm": true,
+            }),
+        )
+        .await;
+        assert_eq!(response.status().as_u16(), 200);
+        let body = response.json::<serde_json::Value>().await.expect("json");
+        assert_eq!(
+            body["session_permissions"],
+            serde_json::json!([["alpha", false], ["beta", true]]),
+            "{body}"
+        );
+        let stored = server
+            .db
+            .get_trust("guest")
+            .expect("read")
+            .expect("trusted");
+        assert!(stored
+            .session_permissions
+            .contains(&("beta".to_string(), true)));
     }
 }

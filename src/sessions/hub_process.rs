@@ -23,6 +23,53 @@ pub(super) fn send_sighup_to_group(child: &mut dyn portable_pty::Child) {
     let _ = crate::daemon::process::send_signal_to_group(pid, libc::SIGHUP);
 }
 
+/// Poll `hub.list()` every 50 ms until every session is gone or `grace`
+/// elapses, returning the ids of the sessions still alive at the deadline.
+#[cfg(unix)]
+fn wait_for_sessions_or_grace(hub: &SessionHub, grace: Duration) -> Vec<String> {
+    const POLL: Duration = Duration::from_millis(50);
+    let deadline = std::time::Instant::now() + grace;
+    loop {
+        let remaining = hub.list();
+        if remaining.is_empty() {
+            return Vec::new();
+        }
+        let now = std::time::Instant::now();
+        if now >= deadline {
+            return remaining.into_iter().map(|s| s.id.clone()).collect();
+        }
+        std::thread::sleep(std::cmp::min(POLL, deadline - now));
+    }
+}
+
+/// Stop every live hub session gracefully at daemon shutdown: send `SIGHUP`
+/// to each session's process group up front, wait until all exit or `grace`
+/// elapses, and only then kill survivors through [`SessionHub::kill`].
+/// Callers must call [`SessionHub::set_shutting_down`] first so rows stay
+/// resumable. No-op on non-unix platforms.
+pub(crate) fn shutdown_sessions_with_grace(hub: &SessionHub, grace: Duration) {
+    #[cfg(unix)]
+    {
+        let sessions = hub.list();
+        if sessions.is_empty() {
+            return;
+        }
+        for session in &sessions {
+            if let Ok(mut child) = session.child.lock() {
+                send_sighup_to_group(child.as_mut());
+            }
+        }
+        let survivors = wait_for_sessions_or_grace(hub, grace);
+        for id in survivors {
+            let _ = hub.kill(&id);
+        }
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = (hub, grace);
+    }
+}
+
 /// The last `max_bytes` of `text`, cut on a char boundary.
 #[cfg(test)]
 pub(crate) fn tail_chars(text: &str, max_bytes: usize) -> String {
@@ -62,7 +109,10 @@ pub(super) fn spawn_reader_thread(
         loop {
             match reader.read(&mut tmp) {
                 Ok(0) | Err(_) => break,
-                Ok(n) => session.ingest_chunk(&tmp[..n]),
+                Ok(n) => {
+                    session.ingest_chunk(&tmp[..n]);
+                    session.publish_foreground();
+                }
             }
         }
         let code = loop {

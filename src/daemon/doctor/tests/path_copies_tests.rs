@@ -1,5 +1,7 @@
 //! Part 02 of `tests` (split from `src/daemon/doctor.rs`, pure move).
 use super::*;
+use crate::domain::graphs::GraphStatus;
+use crate::domain::validation::StaleNameHit;
 
 #[tokio::test]
 async fn gather_path_copies_report_two_dirs_different_versions_diverges_in_path_order() {
@@ -311,6 +313,7 @@ fn find_stale_2x_name_hits_lists_a_stale_graph_prompt_and_a_stale_agent_prompt()
         archived: false,
         paused_by_reconciliation: false,
         allow_dirty_start: false,
+        approval_mode: crate::domain::graphs::ApprovalMode::Gate,
         infra_node_id: None,
         id: graph_id.to_string(),
         name: "Resilience Graph".to_string(),
@@ -517,6 +520,7 @@ fn stale_name_report_groups_several_nodes_in_one_graph() {
         archived: false,
         paused_by_reconciliation: false,
         allow_dirty_start: false,
+        approval_mode: crate::domain::graphs::ApprovalMode::Gate,
         infra_node_id: None,
         id: graph_id.to_string(),
         name: "Many Nodes".to_string(),
@@ -663,7 +667,7 @@ async fn run_doctor_health_routine_never_completed_but_deferred() {
 #[ignore]
 async fn run_doctor_health_routine_ran_with_backup_and_deferral() {
     let (home, canopy_dir, db) = fresh_home_with_db();
-    let backup = canopy_dir.join("background_agents.db.backup");
+    let backup = canopy_dir.join("canopy.db.backup");
     std::fs::write(&backup, b"backup bytes").unwrap();
     crate::daemon::health_routine::save_status(
         &db,

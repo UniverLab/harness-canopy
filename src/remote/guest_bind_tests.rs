@@ -170,7 +170,7 @@ fn documented_worked_example_verifies_byte_for_byte() {
 }
 
 #[test]
-fn valid_mac_binds_and_burns() {
+fn valid_mac_binds_the_key_and_leaves_the_invite_live() {
     let dir = tempfile::tempdir().expect("tempdir");
     let db = test_db();
     db.upsert_trust("mallory", true).expect("trust");
@@ -203,14 +203,16 @@ fn valid_mac_binds_and_burns() {
         Some(key.spki_b64()).as_deref(),
         "the MAC binds the key"
     );
-    assert!(
-        crate::remote::invite::live(&db, NOW_TS).is_empty(),
-        "the accepted offer burns the invite"
+    // Busy answers nothing, so the invite is not bound: it stays live with
+    // its secret, and only a built answer binds it.
+    assert_eq!(
+        crate::remote::invite::live(&db, NOW_TS).len(),
+        1,
+        "a busy refusal leaves the invite live"
     );
-    assert!(
-        db.list_invites().expect("list")[0].secret.is_none(),
-        "burning forgets the secret"
-    );
+    let row = &db.list_invites().expect("list")[0];
+    assert!(!row.bound, "a busy refusal does not bind the invite");
+    assert!(row.secret.is_some(), "a busy refusal keeps the secret");
 }
 
 #[test]
@@ -369,6 +371,8 @@ fn keyed_login_path_is_unchanged() {
     db.set_guest_pubkey("mallory", &key.spki_b64())
         .expect("key");
     crate::remote::invite::issue(&db, "mallory", 42, NOW_TS, 7).expect("issue");
+    // A keyed login opens the door only through a bound invite.
+    db.bind_invites_for_uid(42, NOW_TS).expect("bind");
     let runtime = runtime(&db, &dir);
     let (signal, mut inbox) = tokio::sync::mpsc::unbounded_channel();
     track_guest(&runtime, &signal, "9", "mallory", 42);

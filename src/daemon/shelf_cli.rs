@@ -1,7 +1,7 @@
 //! CLI handlers for `canopy shelf` subcommands — the session shelf files
 //! agents send with `session_send_file`.
 //!
-//! Both subcommands go through the running daemon over the session-protocol
+//! All subcommands go through the running daemon over the session-protocol
 //! WebSocket (`sessions::client`), never by writing the shelf database or
 //! bytes themselves: the daemon is the only shelf writer, and the CLI stays
 //! a client of it — the same rule `cli_daemon` states for graph/spec.
@@ -10,10 +10,11 @@
 //! (read-only, via `Database::new_safe`) so it can ask the daemon for every
 //! session's shelf, not just the host shelf.
 
+use std::cell::RefCell;
 use std::collections::HashSet;
+use std::io::IsTerminal;
 
 use anyhow::{bail, Context as _, Result};
-use chrono::{DateTime, Local};
 use clap::Subcommand;
 
 use crate::daemon::bridge::resolve_bridge_port;
@@ -39,12 +40,32 @@ pub(crate) enum ShelfAction {
         /// `canopy shelf list --json`.
         file_id: String,
     },
+    /// Delete one or more shelf files permanently through the daemon.
+    Delete {
+        /// Delete every shelf file belonging to this session (use `host`
+        /// for the host shelf). Requires `--yes` when there is no
+        /// interactive terminal.
+        #[arg(long = "all", value_name = "SESSION", conflicts_with = "file_ids")]
+        all_session: Option<String>,
+        /// Skip the confirmation prompt for `--all`.
+        #[arg(long)]
+        yes: bool,
+        /// One or more shelf file ids (16 lowercase hex characters, as
+        /// listed by `canopy shelf list --json`).
+        #[arg(required_unless_present = "all_session")]
+        file_ids: Vec<String>,
+    },
 }
 
 pub async fn handle_shelf_action(action: ShelfAction, port_override: Option<u16>) -> Result<()> {
     match action {
         ShelfAction::List { json } => handle_list(port_override, json),
         ShelfAction::Open { file_id } => handle_open(port_override, &file_id),
+        ShelfAction::Delete {
+            all_session,
+            yes,
+            file_ids,
+        } => handle_delete(port_override, all_session.as_deref(), yes, &file_ids),
     }
 }
 
@@ -112,11 +133,42 @@ fn handle_open(port_override: Option<u16>, file_id: &str) -> Result<()> {
     let _bytes = client
         .shelf_get(file_id)
         .map_err(|err| open_request_error(err, file_id))?;
+    // The owner opened the file: mark it seen — unless this `open` runs
+    // inside a Canopy session (an agent's `read` and a guest's download
+    // never count). The CLI is the owner's terminal surface, so the only
+    // sessions it can run inside are the agent's own.
+    if !runs_inside_canopy_session() {
+        if let Err(err) = client.shelf_seen(file_id) {
+            tracing::debug!("canopy: shelf open seen mark failed: {err:#}");
+        }
+    }
     let path = shelf_file_path(file_id)
         .ok_or_else(|| anyhow::anyhow!("invalid shelf file id '{file_id}'"))?;
     crate::shared::open::open_path(&path)
         .with_context(|| format!("could not open shelf file {}", path.display()))?;
     Ok(())
+}
+
+/// Whether this CLI process runs inside a Canopy agent session (or graph
+/// node): any of the session identity variables the harness exports is set.
+fn runs_inside_canopy_session() -> bool {
+    session_identity_present(|key| std::env::var_os(key).map(|value| !value.is_empty()))
+}
+
+/// Pure predicate behind [`runs_inside_canopy_session`]: true when any
+/// session identity key resolves to a non-empty value. Split out so tests
+/// cover each origin and the empty-value refusal without touching the
+/// process environment (which is process-global and flaky under parallel
+/// tests). `lookup` returns `Some(non_empty)` per key.
+fn session_identity_present(lookup: impl Fn(&str) -> Option<bool>) -> bool {
+    [
+        "CANOPY_AGENT_ID",
+        "CANOPY_NODE_RUN_ID",
+        "CANOPY_GRAPH_ID",
+        "CANOPY_NODE_ID",
+    ]
+    .iter()
+    .any(|key| lookup(key).unwrap_or(false))
 }
 
 /// `not_found` from the hub is "no such shelf file"; every other failure
@@ -130,13 +182,116 @@ fn open_request_error(err: anyhow::Error, file_id: &str) -> anyhow::Error {
     }
 }
 
+fn handle_delete(
+    port_override: Option<u16>,
+    all_session: Option<&str>,
+    yes: bool,
+    file_ids: &[String],
+) -> Result<()> {
+    let lines = match all_session {
+        Some(session) => {
+            let is_tty = std::io::stdin().is_terminal() && std::io::stdout().is_terminal();
+            let client: RefCell<Option<HubClient>> = RefCell::new(None);
+            let list = |target: Option<&str>| -> Result<Vec<ShelfItem>> {
+                let c = connect(port_override)?;
+                let items = request_shelf(&c, target)?;
+                *client.borrow_mut() = Some(c);
+                Ok(items)
+            };
+            let del = |file_id: &str| -> Result<()> {
+                let borrow = client.borrow();
+                let c = borrow.as_ref().expect("connected during list");
+                c.shelf_delete(file_id)
+            };
+            run_delete_all(session, yes, is_tty, list, confirm_delete_all, del)?
+        }
+        None => {
+            let client = connect(port_override)?;
+            delete_each(file_ids, |file_id| client.shelf_delete(file_id))
+        }
+    };
+    for line in lines {
+        println!("{line}");
+    }
+    Ok(())
+}
+
+/// Delete each named file id, reporting one line per id and continuing past
+/// invalid or missing ids.
+fn delete_each<D>(ids: &[String], mut del: D) -> Vec<String>
+where
+    D: FnMut(&str) -> Result<()>,
+{
+    ids.iter()
+        .map(|raw| {
+            let id = raw.trim();
+            if !is_file_id(id) {
+                return format!("{id}: invalid file id");
+            }
+            match del(id) {
+                Ok(()) => format!("{id}: deleted"),
+                Err(err) if err.to_string().contains("not_found") => format!("{id}: not found"),
+                Err(err) => format!("{id}: error: {err}"),
+            }
+        })
+        .collect()
+}
+
+/// Delete every shelf file of `session` (`"host"` addresses the host shelf).
+/// Without `--yes`, a non-interactive run refuses before calling `list` or
+/// `del` and names `--yes`.
+fn run_delete_all<L, C, D>(
+    session: &str,
+    yes: bool,
+    is_tty: bool,
+    list: L,
+    confirm: C,
+    del: D,
+) -> Result<Vec<String>>
+where
+    L: FnOnce(Option<&str>) -> Result<Vec<ShelfItem>>,
+    C: FnOnce(usize, &str) -> Result<bool>,
+    D: FnMut(&str) -> Result<()>,
+{
+    if !yes && !is_tty {
+        bail!(
+            "refusing to delete all shelf files for '{session}' without an interactive terminal; re-run with --yes"
+        );
+    }
+    let target = (session != "host").then_some(session);
+    let items = list(target)?;
+    if items.is_empty() {
+        return Ok(vec![format!("No shelf files for '{session}'.")]);
+    }
+    if !yes && !confirm(items.len(), session)? {
+        return Ok(vec!["Cancelled.".to_string()]);
+    }
+    let ids: Vec<String> = items.into_iter().map(|item| item.file_id).collect();
+    Ok(delete_each(&ids, del))
+}
+
+/// Interactive confirmation for `shelf delete --all`, matching the
+/// `inquire::Confirm`-with-default-false pattern used by other destructive
+/// CLI commands.
+fn confirm_delete_all(count: usize, session: &str) -> Result<bool> {
+    use inquire::Confirm;
+    let noun = if count == 1 { "file" } else { "files" };
+    Confirm::new(&format!(
+        "Permanently delete {count} shelf {noun} for '{session}'?"
+    ))
+    .with_default(false)
+    .with_help_message("y: delete, n/Esc: abort")
+    .prompt()
+    .map_err(|err| anyhow::anyhow!("{err}"))
+}
+
 /// One shelf's items over the hub; `None` addresses the host shelf.
 fn request_shelf(client: &HubClient, session_id: Option<&str>) -> Result<Vec<ShelfItem>> {
     client.shelf_list(session_id)
 }
 
 /// Session ids the shelf may have files for, read from the local database
-/// without touching it (the same read-only open `sandbox list` uses): every
+/// without touching it (a read-only open): every
 /// live session (a live session can gain a file mid-run) plus every session
 /// named in a shelf row — a finished session keeps its files for 7 days
 /// after it drops out of the live set, and its id survives in its rows.
@@ -188,9 +343,7 @@ fn render_shelf_item(item: &ShelfItem) -> String {
 /// The item's `created_at` as local `HH:MM`; the raw string when it is not
 /// an RFC 3339 instant.
 fn local_hhmm(created_at: &str) -> String {
-    DateTime::parse_from_rfc3339(created_at)
-        .map(|dt| dt.with_timezone(&Local).format("%H:%M").to_string())
-        .unwrap_or_else(|_| created_at.to_string())
+    crate::sessions::shelf_time::format_shelf_local(created_at, "%H:%M")
 }
 
 /// `123 B`, `1.4 KiB`, `3.2 MiB` — the shelf's 20 MiB per-file cap keeps
@@ -227,6 +380,11 @@ mod tests {
             caption: Some("the flow".to_string()),
             from_label: "alice".to_string(),
             created_at: created_at.to_string(),
+            seen: false,
+            seen_at: None,
+            comment_count: 0,
+            decision: None,
+            damaged: None,
         }
     }
 
@@ -299,5 +457,210 @@ mod tests {
         assert_eq!(human_size(1023), "1023 B");
         assert_eq!(human_size(1536), "1.5 KiB");
         assert_eq!(human_size(20 * 1024 * 1024), "20.0 MiB");
+    }
+
+    #[test]
+    fn delete_parses_multiple_file_ids() {
+        let cli =
+            TestCli::try_parse_from(["test", "delete", "aaaaaaaaaaaaaaaa", "bbbbbbbbbbbbbbbb"])
+                .expect("should parse");
+        match cli.action {
+            ShelfAction::Delete {
+                all_session,
+                yes,
+                file_ids,
+            } => {
+                assert!(all_session.is_none());
+                assert!(!yes);
+                assert_eq!(file_ids, vec!["aaaaaaaaaaaaaaaa", "bbbbbbbbbbbbbbbb"]);
+            }
+            _ => panic!("expected Delete"),
+        }
+    }
+
+    #[test]
+    fn delete_parses_all_and_yes_and_rejects_invalid_combos() {
+        let cli = TestCli::try_parse_from(["test", "delete", "--all", "sess-a", "--yes"])
+            .expect("should parse");
+        match cli.action {
+            ShelfAction::Delete {
+                all_session,
+                yes,
+                file_ids,
+            } => {
+                assert_eq!(all_session.as_deref(), Some("sess-a"));
+                assert!(yes);
+                assert!(file_ids.is_empty());
+            }
+            _ => panic!("expected Delete"),
+        }
+        assert!(TestCli::try_parse_from(["test", "delete"]).is_err());
+        assert!(
+            TestCli::try_parse_from(["test", "delete", "--all", "sess-a", "aaaaaaaaaaaaaaaa"])
+                .is_err()
+        );
+    }
+
+    #[test]
+    fn delete_each_reports_deleted_not_found_invalid_and_continues() {
+        let ids = vec![
+            "aaaaaaaaaaaaaaaa".to_string(),
+            "not-an-id".to_string(),
+            "bbbbbbbbbbbbbbbb".to_string(),
+            " cccccccccccccccc ".to_string(),
+            "dddddddddddddddd".to_string(),
+        ];
+        let mut called = Vec::new();
+        let lines = delete_each(&ids, |id| {
+            called.push(id.to_string());
+            match id {
+                "bbbbbbbbbbbbbbbb" => bail!("not_found: no shelf file '{id}'"),
+                "dddddddddddddddd" => bail!("connection reset"),
+                _ => Ok(()),
+            }
+        });
+
+        assert_eq!(
+            called,
+            vec![
+                "aaaaaaaaaaaaaaaa",
+                "bbbbbbbbbbbbbbbb",
+                "cccccccccccccccc",
+                "dddddddddddddddd",
+            ]
+        );
+        assert_eq!(
+            lines,
+            vec![
+                "aaaaaaaaaaaaaaaa: deleted",
+                "not-an-id: invalid file id",
+                "bbbbbbbbbbbbbbbb: not found",
+                "cccccccccccccccc: deleted",
+                "dddddddddddddddd: error: connection reset",
+            ]
+        );
+    }
+
+    #[test]
+    fn run_delete_all_with_yes_deletes_session_and_host() {
+        let mut targets = Vec::new();
+        let mut deleted = Vec::new();
+        let lines = run_delete_all(
+            "sess-a",
+            true,
+            false,
+            |target| {
+                targets.push(target.map(str::to_string));
+                Ok(vec![
+                    item("aaaaaaaaaaaaaaaa", "2026-10-27T10:00:00Z"),
+                    item("bbbbbbbbbbbbbbbb", "2026-10-27T11:00:00Z"),
+                ])
+            },
+            |_, _| panic!("--yes must skip confirm"),
+            |id| {
+                deleted.push(id.to_string());
+                Ok(())
+            },
+        )
+        .expect("should succeed");
+        assert_eq!(targets, vec![Some("sess-a".to_string())]);
+        assert_eq!(deleted, vec!["aaaaaaaaaaaaaaaa", "bbbbbbbbbbbbbbbb"]);
+        assert_eq!(
+            lines,
+            vec!["aaaaaaaaaaaaaaaa: deleted", "bbbbbbbbbbbbbbbb: deleted"]
+        );
+
+        let mut host_target = None;
+        let host_lines = run_delete_all(
+            "host",
+            true,
+            false,
+            |target| {
+                host_target = Some(target.map(str::to_string));
+                Ok(vec![])
+            },
+            |_, _| panic!("empty list must skip confirm"),
+            |_| panic!("empty list must not delete"),
+        )
+        .expect("should succeed");
+        assert_eq!(host_target, Some(None));
+        assert_eq!(host_lines, vec!["No shelf files for 'host'."]);
+    }
+
+    #[test]
+    fn run_delete_all_without_yes_and_no_tty_refuses_and_deletes_nothing() {
+        let err = run_delete_all(
+            "sess-a",
+            false,
+            false,
+            |_| panic!("must not list when refusing"),
+            |_, _| panic!("must not confirm when refusing"),
+            |_| panic!("must not delete when refusing"),
+        )
+        .expect_err("must refuse without --yes on non-TTY");
+        assert!(
+            err.to_string().contains("--yes"),
+            "error must name --yes: {err}"
+        );
+    }
+
+    #[test]
+    fn run_delete_all_cancelled_confirm_deletes_nothing() {
+        let lines = run_delete_all(
+            "sess-a",
+            false,
+            true,
+            |_| Ok(vec![item("aaaaaaaaaaaaaaaa", "2026-10-27T10:00:00Z")]),
+            |count, session| {
+                assert_eq!(count, 1);
+                assert_eq!(session, "sess-a");
+                Ok(false)
+            },
+            |_| panic!("cancelled confirm must not delete"),
+        )
+        .expect("should return cancelled");
+        assert_eq!(lines, vec!["Cancelled."]);
+    }
+
+    #[test]
+    fn session_identity_outside_session_marks_seen() {
+        let none = |_: &str| None;
+        assert!(!session_identity_present(none));
+        let empty = |_: &str| Some(false);
+        assert!(!session_identity_present(empty));
+    }
+
+    #[test]
+    fn session_identity_each_origin_refuses_seen_mark() {
+        for key in [
+            "CANOPY_AGENT_ID",
+            "CANOPY_NODE_RUN_ID",
+            "CANOPY_GRAPH_ID",
+            "CANOPY_NODE_ID",
+        ] {
+            let present = |k: &str| {
+                if k == key {
+                    Some(true)
+                } else {
+                    None
+                }
+            };
+            assert!(
+                session_identity_present(present),
+                "{key} must count as inside a Canopy session"
+            );
+            // An empty value for the same key is the same as unset: outside.
+            let blank = |k: &str| {
+                if k == key {
+                    Some(false)
+                } else {
+                    None
+                }
+            };
+            assert!(
+                !session_identity_present(blank),
+                "empty {key} must not count as inside a session"
+            );
+        }
     }
 }

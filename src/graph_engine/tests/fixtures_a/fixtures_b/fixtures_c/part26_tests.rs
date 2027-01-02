@@ -3,6 +3,7 @@
 //! as its idea, an overlap skips, and a check that finds nothing to do
 //! completes idle instead of failing.
 use super::*;
+use crate::test_support::HomeEnvGuard;
 
 const TICK_PROMPT: &str = "PING-FROM-TICK sweep the inbox for news";
 
@@ -15,6 +16,7 @@ fn tick_graph(db: &Database, workdir: &str, prompt: &str) -> String {
         archived: false,
         paused_by_reconciliation: false,
         allow_dirty_start: false,
+        approval_mode: crate::domain::graphs::ApprovalMode::Gate,
         infra_node_id: None,
         id: graph_id.clone(),
         name: "tick-graph".to_string(),
@@ -132,7 +134,6 @@ async fn tick_failing_check_with_no_fail_edge_completes_idle() {
             None,
             None,
             Some(TICK_PROMPT.to_string()),
-            None,
             DispatchMode::tick(),
         )
         .await
@@ -168,7 +169,7 @@ async fn manual_run_of_same_graph_still_fails() {
     tick_check_node(&db, &graph_id, "exit 1", 1);
 
     engine
-        .run_graph(graph_id.clone(), None, None, None, None, None)
+        .run_graph(graph_id.clone(), None, None, None, None)
         .await
         .unwrap();
 
@@ -240,7 +241,6 @@ async fn tick_reaching_agent_is_worked_and_agent_receives_prompt() {
             None,
             None,
             Some(TICK_PROMPT.to_string()),
-            None,
             DispatchMode::tick(),
         )
         .await
@@ -311,7 +311,6 @@ async fn tick_failing_agent_is_still_failure() {
             None,
             None,
             Some(TICK_PROMPT.to_string()),
-            None,
             DispatchMode::tick(),
         )
         .await
@@ -461,7 +460,6 @@ async fn tick_ensemble_agent_run_blocks_idle_terminal() {
             None,
             None,
             Some(TICK_PROMPT.to_string()),
-            None,
             DispatchMode::tick(),
         )
         .await
@@ -534,7 +532,7 @@ async fn bound_specs_ignore_prompt_and_run_as_before() {
     .unwrap();
 
     engine
-        .run_graph(graph_id.clone(), None, None, None, None, None)
+        .run_graph(graph_id.clone(), None, None, None, None)
         .await
         .unwrap();
 
@@ -581,7 +579,6 @@ async fn tick_check_with_fail_edge_to_failing_node_still_fails() {
             None,
             None,
             Some(TICK_PROMPT.to_string()),
-            None,
             DispatchMode::tick(),
         )
         .await
@@ -603,8 +600,7 @@ async fn manual_run_of_disabled_trigger_graph_works_without_log_append() {
 
     let home = dir.path().join("home");
     std::fs::create_dir_all(&home).unwrap();
-    let prev_home = std::env::var_os("HOME");
-    std::env::set_var("HOME", &home);
+    let _home = HomeEnvGuard::set(&home);
 
     engine
         .run_graph(
@@ -612,7 +608,6 @@ async fn manual_run_of_disabled_trigger_graph_works_without_log_append() {
             None,
             None,
             Some(TICK_PROMPT.to_string()),
-            None,
             None,
         )
         .await
@@ -629,10 +624,4 @@ async fn manual_run_of_disabled_trigger_graph_works_without_log_append() {
         !std::path::Path::new(&log_path).exists(),
         "manual run/continue must never append to the per-graph log"
     );
-
-    if let Some(prev) = prev_home {
-        std::env::set_var("HOME", prev);
-    } else {
-        std::env::remove_var("HOME");
-    }
 }

@@ -17,6 +17,7 @@ pub(crate) mod node_tail_worker;
 pub mod prompt;
 pub mod quick_hover;
 pub mod quick_menu;
+pub mod workspace_approval;
 
 pub use at_picker::*;
 pub(crate) use graph_approval::*;

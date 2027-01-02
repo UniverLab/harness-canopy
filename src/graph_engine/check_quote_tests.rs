@@ -49,11 +49,11 @@ fn single_quoted_text_marker_is_refused() {
 fn nested_shell_single_quoted_marker_is_refused() {
     assert_eq!(
         quoted_marker_error("sh -c 'echo {{spec_name}}'"),
-        Some(expected_message(
-            "spec_name",
-            "single quotes",
-            Some("CANOPY_SPEC_NAME")
-        ))
+        Some(
+            "marker {{spec_name}} is handed to `sh -c`, which runs the value as shell text; \
+             read $CANOPY_SPEC_NAME as data instead"
+                .to_string()
+        )
     );
 }
 
@@ -295,6 +295,7 @@ fn import_refuses_with_node_name() {
         enable_at: None,
         expires_at: None,
         spec_review_mode: Default::default(),
+        approval_mode: Default::default(),
     };
     let err = crate::daemon::handler_transfer::check_import_node_configs(&document).unwrap_err();
     assert_eq!(
@@ -356,6 +357,7 @@ fn preflight_reports_spec_node_with_suffix() {
             archived: false,
             paused_by_reconciliation: false,
             allow_dirty_start: false,
+            approval_mode: crate::domain::graphs::ApprovalMode::Gate,
             infra_node_id: None,
             id: "g".to_string(),
             name: "Graph".to_string(),

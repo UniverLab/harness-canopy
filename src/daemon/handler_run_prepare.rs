@@ -14,8 +14,7 @@ use crate::daemon::handler_validate::validate_absolute_dir;
 use crate::daemon::helpers::EarlyReturn;
 use crate::daemon::params::*;
 use crate::db::Database;
-use crate::domain::graphs::{Graph, GraphNode, GraphNodeKind, GraphSpecStatus, GraphStatus};
-use crate::domain::sandbox::Sandbox;
+use crate::domain::graphs::{Graph, GraphSpecStatus, GraphStatus};
 use crate::graph_engine::{DirectedPlan, DirectedStart};
 
 /// A directed run is the operator's way into a completed/failed
@@ -274,59 +273,6 @@ pub(crate) struct DirectedStartOutcome {
     pub plan: Option<DirectedPlan>,
     pub limit_note: String,
     pub directed: Option<DirectedStart>,
-}
-
-pub(crate) async fn create_launch_sandbox(
-    db: &Database,
-    graph_id: &str,
-    workdir: Option<&str>,
-    lp_workdir: &str,
-) -> Result<Option<Sandbox>, EarlyReturn> {
-    // The instruction file is per-worktree and the worktree is shared
-    // across the graph's nodes, so it must carry the *first* agent
-    // node's platform filename (CLAUDE.md / GEMINI.md / …) — a
-    // hardcoded "opencode" would write AGENTS.md and leave a
-    // claude/gemini node with no protocol file at all.
-    let cli_name = sandbox_cli_name(db, graph_id);
-    let protocol = crate::domain::sandbox::canopy_protocol_block();
-    let effective_workdir = workdir.unwrap_or(lp_workdir);
-    match crate::domain::sandbox::create_sandbox(effective_workdir, &cli_name, protocol).await {
-        Ok(sb) => {
-            let _ = db.insert_sandbox_run(&sb, "graph", graph_id);
-            Ok(Some(sb))
-        }
-        Err(e) => Err(EarlyReturn::tool_error(&format!(
-            "Failed to create sandbox: {e}"
-        ))),
-    }
-}
-
-/// The platform filename target for a sandboxed run's instruction file: the
-/// first agent node's configured `platform`/`cli`, else `"opencode"`. The
-/// worktree is shared across the graph's nodes, so the *first* agent node
-/// decides — a hardcoded `"opencode"` would write AGENTS.md and leave a
-/// claude/gemini node with no protocol file at all.
-fn sandbox_cli_name(db: &Database, graph_id: &str) -> String {
-    let Some(details) = db.get_graph_details(graph_id).ok().flatten() else {
-        return "opencode".to_string();
-    };
-    let mut agents: Vec<&GraphNode> = details
-        .graph_nodes
-        .iter()
-        .chain(details.specs.iter().flat_map(|s| s.nodes.iter()))
-        .filter(|n| n.kind == GraphNodeKind::Agent)
-        .collect();
-    agents.sort_by_key(|n| n.position);
-    agents
-        .iter()
-        .find_map(|n| {
-            n.config
-                .get("platform")
-                .or_else(|| n.config.get("cli"))
-                .and_then(|v| v.as_str())
-                .map(str::to_string)
-        })
-        .unwrap_or_else(|| "opencode".to_string())
 }
 
 /// SPECCODE: `require_spec_type` support for `graph_control` — name every

@@ -4,12 +4,13 @@ use super::*;
 
 /// A `Running` graph with one `Running` check run under it — the state a
 /// wait-for-completion pause observes.
-fn insert_running_graph_with_node(db: &Database, id: &str, workdir: &str) {
+pub(super) fn insert_running_graph_with_node(db: &Database, id: &str, workdir: &str) {
     db.insert_graph(&Graph {
         trigger_prompt: None,
         archived: false,
         paused_by_reconciliation: false,
         allow_dirty_start: false,
+        approval_mode: crate::domain::graphs::ApprovalMode::Gate,
         require_spec_type: false,
         spec_review_mode: Default::default(),
         infra_node_id: None,
@@ -83,6 +84,7 @@ fn insert_bare_graph(db: &Database, id: &str, workdir: &str, status: GraphStatus
         archived: false,
         paused_by_reconciliation: false,
         allow_dirty_start: false,
+        approval_mode: crate::domain::graphs::ApprovalMode::Gate,
         require_spec_type: false,
         spec_review_mode: Default::default(),
         infra_node_id: None,
@@ -135,6 +137,7 @@ async fn second_pause_while_pending_answers_already_pending() {
         .graph_pause_impl(GraphPauseParams {
             graph_id: "graph-pp".to_string(),
             interrupt: None,
+            reason: None,
         })
         .await
         .unwrap();

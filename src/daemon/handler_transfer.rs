@@ -285,6 +285,7 @@ impl TaskTriggerHandler {
             hooks: std::collections::BTreeMap::new(),
             require_spec_type: false,
             spec_review_mode: document.spec_review_mode,
+            approval_mode: document.approval_mode,
             enabled: document.enabled,
             enable_at: document.enable_at,
             expires_at: document.expires_at,

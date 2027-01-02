@@ -109,6 +109,13 @@ impl TaskTriggerHandler {
                 Err(e) => return Ok(e),
             };
 
+        let approval_mode = match crate::daemon::handler_approval_mode::parse_approval_mode_param(
+            params.approval_mode.as_deref(),
+        ) {
+            Ok(mode) => mode.unwrap_or_default(),
+            Err(e) => return Ok(e),
+        };
+
         let lp = Graph {
             trigger_prompt,
             archived: false,
@@ -119,6 +126,7 @@ impl TaskTriggerHandler {
             allow_dirty_start: params.allow_dirty_start,
             require_spec_type: params.require_spec_type,
             spec_review_mode,
+            approval_mode,
             enabled: params.enabled,
             enable_at,
             expires_at,
@@ -208,6 +216,12 @@ impl TaskTriggerHandler {
                 Ok(mode) => mode,
                 Err(e) => return Ok(e),
             };
+        let approval_mode = match crate::daemon::handler_approval_mode::parse_approval_mode_param(
+            params.approval_mode.as_deref(),
+        ) {
+            Ok(mode) => mode,
+            Err(e) => return Ok(e),
+        };
 
         if let Err(e) = validate_at_least_one_bool(
             &[
@@ -222,6 +236,7 @@ impl TaskTriggerHandler {
                 params.allow_dirty_start.is_some(),
                 params.require_spec_type.is_some(),
                 spec_review_mode.is_some(),
+                approval_mode.is_some(),
                 parsed.enabled.is_some(),
                 parsed.enable_at.is_some(),
                 parsed.expires_at.is_some(),
@@ -229,6 +244,12 @@ impl TaskTriggerHandler {
             "graph_edit",
         ) {
             return Ok(error_result(&e));
+        }
+
+        if let Some(mode) = approval_mode {
+            if let Err(e) = self.db.update_graph_approval_mode(&graph_id, mode) {
+                return Ok(error_result(&e.to_string()));
+            }
         }
 
         self.write_graph_update(

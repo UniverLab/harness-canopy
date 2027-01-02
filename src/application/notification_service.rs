@@ -3,6 +3,16 @@
 //! Provides a clean abstraction for sending notifications from both
 //! daemon (background tasks) and TUI (interactive agents).
 
+/// The body of a failed, blocked or approval-required notification: the
+/// status word, then " · " and `name` when there is one. An empty name
+/// counts as absent, so a body never starts or ends with a separator.
+pub fn outcome_body(status: &str, name: Option<&str>) -> String {
+    match name.filter(|name| !name.is_empty()) {
+        Some(name) => format!("{status} · {name}"),
+        None => status.to_string(),
+    }
+}
+
 /// How a graph run reached a terminal state, for [`NotificationService::notify_graph_finished`].
 pub enum GraphFinishOutcome<'a> {
     /// Every spec in the run reached `completed`.
@@ -15,9 +25,12 @@ pub enum GraphFinishOutcome<'a> {
         hook_launched: bool,
     },
     /// A spec failed and the graph has no more retries/routes to take.
-    Failed { spec_name: &'a str },
+    /// `spec_name` is the spec name, else the node name, `None` if neither.
+    Failed { spec_name: Option<&'a str> },
     /// A node reported a blocker needing human intervention; the graph paused.
-    Blocked { summary: &'a str },
+    /// `node_name` is the blocked node's name, `None` if unknown. The blocker
+    /// text is not part of the notification; it stays in the activity log.
+    Blocked { node_name: Option<&'a str> },
 }
 
 /// Notification service for sending cross-platform desktop notifications.
@@ -174,11 +187,12 @@ impl NotificationService for DefaultNotificationService {
                 )
             }
             GraphFinishOutcome::Failed { spec_name } => {
-                (format!("Failed · {spec_name}"), NotificationLevel::Error)
+                (outcome_body("Failed", spec_name), NotificationLevel::Error)
             }
-            GraphFinishOutcome::Blocked { summary } => {
-                (format!("Blocked · {summary}"), NotificationLevel::Warning)
-            }
+            GraphFinishOutcome::Blocked { node_name } => (
+                outcome_body("Blocked", node_name),
+                NotificationLevel::Warning,
+            ),
         };
         send_notification(graph_name, &body, level);
     }

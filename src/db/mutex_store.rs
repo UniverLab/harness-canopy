@@ -294,7 +294,7 @@ impl Database {
     pub fn list_mutex_state(&self) -> Result<MutexState> {
         let conn = self
             .conn
-            .lock()
+            .lock_read()
             .map_err(|e| anyhow::anyhow!("Lock poisoned: {}", e))?;
         let mut lease_stmt = conn.prepare(
             "SELECT resource, holder_run_id, graph_id, node_name, acquired_at
@@ -348,7 +348,7 @@ impl Database {
     pub fn get_graph_run_waiting_for(&self, run_id: &str) -> Result<Vec<MutexWaitDetail>> {
         let conn = self
             .conn
-            .lock()
+            .lock_read()
             .map_err(|e| anyhow::anyhow!("Lock poisoned: {}", e))?;
         let waiter: Option<(String, String)> = conn
             .query_row(

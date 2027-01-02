@@ -48,7 +48,7 @@ async fn graph_engine_on_failed_fires_with_blocker_and_node() {
 
     let _home = HomeGuard::set(fake_home.path());
     engine
-        .run_graph(graph_id.clone(), None, None, None, None, None)
+        .run_graph(graph_id.clone(), None, None, None, None)
         .await
         .unwrap();
     drop(_home);
@@ -211,7 +211,7 @@ async fn graph_engine_two_hooks_run_in_order_despite_first_failing() {
 
     let _home = HomeGuard::set(fake_home.path());
     engine
-        .run_graph(graph_id.clone(), None, None, None, None, None)
+        .run_graph(graph_id.clone(), None, None, None, None)
         .await
         .unwrap();
     drop(_home);
@@ -253,7 +253,7 @@ async fn graph_engine_hook_registered_after_completion_does_not_fire() {
 
     // Complete first with no hooks configured.
     engine
-        .run_graph(graph_id.clone(), None, None, None, None, None)
+        .run_graph(graph_id.clone(), None, None, None, None)
         .await
         .unwrap();
     assert!(db
@@ -1005,7 +1005,7 @@ async fn command_hook_on_spec_completed_runs_once_per_spec() {
     db.update_graph_hooks(&graph_id, &hooks).unwrap();
 
     let result = engine
-        .run_graph(graph_id.clone(), None, None, None, None, None)
+        .run_graph(graph_id.clone(), None, None, None, None)
         .await;
     result.unwrap();
 
@@ -1078,7 +1078,7 @@ async fn command_hook_nonzero_exit_records_output_and_does_not_affect_graph() {
 
     let _home = HomeGuard::set(fake_home.path());
     let result = engine
-        .run_graph(graph_id.clone(), None, None, None, None, None)
+        .run_graph(graph_id.clone(), None, None, None, None)
         .await;
     drop(_home);
     drop(fake_home);
@@ -1153,7 +1153,7 @@ async fn command_hook_placeholder_substitution() {
     db.update_graph_hooks(&graph_id, &hooks).unwrap();
 
     let result = engine
-        .run_graph(graph_id.clone(), None, None, None, None, None)
+        .run_graph(graph_id.clone(), None, None, None, None)
         .await;
     result.unwrap();
 
@@ -1271,7 +1271,7 @@ async fn command_hook_env_var_preserves_shell_metacharacters() {
     db.update_graph_hooks(&graph_id, &hooks).unwrap();
 
     engine
-        .run_graph(graph_id.clone(), None, None, None, None, None)
+        .run_graph(graph_id.clone(), None, None, None, None)
         .await
         .unwrap();
 
@@ -1315,7 +1315,7 @@ async fn process_group_children_die_with_parent() {
     .unwrap();
 
     engine
-        .run_graph(graph_id.clone(), None, None, None, None, None)
+        .run_graph(graph_id.clone(), None, None, None, None)
         .await
         .unwrap();
 

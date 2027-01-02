@@ -50,11 +50,12 @@ pub(super) fn collect_outgoing_coverage(
             continue;
         }
         if node.kind == GraphNodeKind::Deliver {
-            // A deliver node routes exactly one step onward — one outgoing
-            // edge carrying its pass verdict. Zero or 2+ is a broken graph,
-            // not a terminal. `error` edges never carry a verdict, so the
-            // infra autowire does not count.
-            ensure_deliver_single_edge(node, &outgoing)?;
+            // A deliver node may step onward through at most one verdict
+            // edge; none ends the run there. More than one is a broken graph.
+            let count = deliver_verdict_edges(outgoing.get(node.id).into_iter().flatten().copied());
+            if let Some(message) = deliver_edge_error(node.id, count) {
+                return Err(message);
+            }
         }
         // Agent / Check / Gate / Deliver / Approval / structured Join —
         // missing pass or fail is a terminal, not an error.
@@ -199,28 +200,24 @@ fn ensure_router_route_coverage(
     Ok(())
 }
 
-/// A deliver node's single step onward: exactly one outgoing edge carrying
-/// a verdict (`error` edges never do, so the infra autowire does not
-/// count). Anything else is a broken graph — refused, like an uncovered
-/// router route, rather than reported as a terminal.
-fn ensure_deliver_single_edge(
-    node: &GraphNodeView<'_>,
-    outgoing: &HashMap<&str, Vec<&GraphEdgeCondition>>,
-) -> Result<(), String> {
-    let count = outgoing
-        .get(node.id)
-        .map(|conds| {
-            conds
-                .iter()
-                .filter(|c| ***c != GraphEdgeCondition::Error)
-                .count()
-        })
-        .unwrap_or(0);
-    if count == 1 {
-        return Ok(());
-    }
-    Err(format!(
-        "Deliver node '{}' must have exactly one outgoing edge, got {}.",
-        node.id, count
-    ))
+/// The number of a deliver node's outgoing edges that carry a verdict. `error`
+/// edges never do, so the infra autowire does not count. Shared by the
+/// engine's validator and the document validator so the rule has one
+/// definition.
+pub fn deliver_verdict_edges<'a>(conds: impl IntoIterator<Item = &'a GraphEdgeCondition>) -> usize {
+    conds
+        .into_iter()
+        .filter(|condition| **condition != GraphEdgeCondition::Error)
+        .count()
+}
+
+/// The deliver rule: a deliver node steps onward through at most one verdict
+/// edge, and none ends the run there. Returns the refusal message when it has
+/// more than one; `None` when the count is valid.
+pub fn deliver_edge_error(node_name: &str, verdict_edges: usize) -> Option<String> {
+    (verdict_edges > 1).then(|| {
+        format!(
+            "Deliver node '{node_name}' must have at most one outgoing edge, got {verdict_edges}."
+        )
+    })
 }

@@ -9,19 +9,23 @@ order: 2
 ## Requirements
 
 canopy orchestrates AI agent tools — it doesn't ship one. You need at
-least one supported **platform installed and authenticated** first (a
-terminal AI CLI like `claude`/`codex`/`gemini`, or an editor that ships
-one, like Cursor/Antigravity/Qoder). See the
-[Requirements section in the README](../README.md#requirements) for the
-full platform list and how to check a platform is usable.
+least one supported **platform installed and authenticated** first —
+some platforms are terminal commands, others are editors with a command
+of their own. See the
+[Supported platforms section in the README](../README.md#supported-platforms)
+for the list, and the
+[Requirements section](../README.md#requirements) for how to check a
+platform is usable.
 
 ## Quick install
 
 **Linux / macOS:**
 
 ```bash
-curl -fsSL https://raw.githubusercontent.com/UniverLab/harness-canopy/main/scripts/install.sh | sh
+curl -fsSL https://install.univerlab.org/canopy | sh
 ```
+
+The address redirects to the install script on GitHub. To go straight to GitHub, use `curl -fsSL https://github.com/UniverLab/harness-canopy/releases/latest/download/install.sh | sh`.
 
 When a terminal is attached (`/dev/tty` is readable and writable),
 `scripts/install.sh` runs `canopy setup` automatically after installing
@@ -32,7 +36,8 @@ non-interactive environments without a terminal, it skips it and prints
 ## Signature verification
 
 The install script verifies the download before installing it. Each release
-publishes `SHA256SUMS.txt` (one `<sha256>  <asset>` line per archive) plus a
+publishes `SHA256SUMS.txt` (one `<sha256>  <asset>` line per asset — the
+archives and `install.sh`) plus a
 detached minisign signature, `SHA256SUMS.txt.minisig`, whose trusted comment
 is `canopy <tag>`. The script checks the signature with
 [minisign](https://jedisct1.github.io/minisign/) against the release public
@@ -52,8 +57,8 @@ skip signature verification in the install script (not recommended), set
 `WARNING: CANOPY_ALLOW_UNSIGNED=1, skipping signature verification` and still
 verifies the checksum. `canopy update` has no such override.
 
-The Linux binary needs glibc 2.39 or newer: Ubuntu 24.04, Debian 13 or later.
-On an older system, use the cargo install below.
+The Linux binary needs glibc 2.35 or newer: Debian 12 (bookworm) or later,
+Ubuntu 22.04 or later. On an older system, use the cargo install below.
 
 ## Via cargo
 
@@ -104,18 +109,28 @@ canopy setup
 ```
 
 `canopy setup` is an interactive wizard and needs a terminal: it
-shows every registry harness with its install status and dated free-tier
-fact, pre-selects the installed ones to configure, and prompts for the
-temperature unit (plus RAG settings and skill sync), asks whether to receive
-UniverLab announcements (default no; stays off unless you say yes),
-then writes `~/.canopy/config.toml` (re-running `canopy setup` starts each
+shows every registry harness as a table (installed harnesses first, with
+their install state, free tier and sign-in state) and pre-selects the
+installed ones to configure. The table uses every row the terminal has
+and scrolls, with a `▲ N above · ▼ N below` count, only when the harnesses
+do not fit. A detail panel shows the harness under the cursor in full: its
+installed state, dated free-tier fact, how to sign in and install it, its
+documentation link and the keys that apply to it. On a wide terminal the
+panel sits beside the table; on a narrow one it sits below. When the panel
+is taller than its space, `PgUp` and `PgDn` scroll it.
+
+The wizard then prompts for the temperature unit (plus RAG settings and
+skill sync) and ends with a summary of what it will configure. UniverLab
+announcements are on by default and the wizard does not ask; turn them off
+in the F1 hub (Settings) or with `canopy config set announcements_enabled false`.
+It then writes `~/.canopy/config.toml` (re-running `canopy setup` starts each
 prompt from the values already saved there). At the end of an
 interactive run, the final summary states the harnesses that are
-ready, the ones that still need a sign-in (with the login commands),
-where the configuration was saved, and the next step: install a graph
-with `canopy graph install <slug>`, then open it with `canopy`.
-Long harness lists collapse to a count, and every line wraps to the
-terminal width.
+ready, the ones that still need a sign-in (with the `canopy setup --login` hint),
+the ones Canopy cannot verify (listed apart, never as not ready), where
+the configuration was saved, and the next step: install a graph with
+`canopy graph install <slug>`, then open it with `canopy`. Empty groups are
+left out. Every line wraps to the terminal width.
 After that it asks `Open canopy now? [Y/n]` to launch the TUI
 directly (answering no or pressing `Esc` prints `Run 'canopy' to open
 the TUI.` and exits `0`). The wizard runs as a full-screen interface
@@ -130,11 +145,20 @@ opens a directory browser to change the root it exposes (saved as
 `mcp_filesystem_root`). For installed harnesses with a vendor
 login command, `l` opens the login flow in a PTY (Esc cancels) and `r`
 retries a failed check. After the harnesses are configured, a sign-in
-step shows each chosen harness as `signed in`, `not signed in`, or
-`unknown` and offers to sign in to each one from there (Esc skips the
-rest); without a terminal it prints the statuses and the
+step shows one list of the chosen harnesses, each as `signed in`,
+`not signed in` or `cannot be checked`. Nothing is preselected: pick any
+number of harnesses with `Space` and start with `Enter`, or press `Enter`
+with none picked, or `Esc`, to move on. Harnesses already signed in and
+harnesses with no login command are listed but cannot be picked. A login
+command that is still waiting for registry approval is shown once, with
+the picked harnesses together, and asks for one approval: approving applies
+only those login commands and starts the sign-ins; declining starts none
+of them. The picked sign-ins then run one after another; each names its
+harness, shows the vendor's output and link, and ends with its state.
+Cancelling one moves on to the next. Without a terminal it prints the
+same states and summary and asks nothing; use the
 `canopy setup --login <name>` and `canopy setup --check-logins`
-commands to use later instead of asking anything. On an install that still holds the
+commands to sign in later. On an install that still holds the
 previous STUN fallback, setup prints `STUN fallback is set to the
 previous default (stun.l.google.com); change it with canopy config set
 remote.stun_fallback`. Its flags are `--local-registry` (use a
@@ -152,24 +176,35 @@ to `<skills_dir>/canopy/SKILL.md` for every configured harness whose
 skills directory exists (creating it), and refreshes it whenever the
 binary's version changes — the same refresh runs on `canopy skill
 install`, after `canopy update`, and on every daemon start (which only
-refreshes harnesses that already have the file). The other
-skills are read live with `canopy skill list` / `canopy skill get`; they
-are never copied into a skills directory. Setup removes the copies
-earlier versions installed — harness symlinks into `~/.agents/skills/`,
-skill directories there that still match the Essential Pack, and the old
-`~/.canopy/skills/` store entries — and keeps anything it cannot prove
+refreshes harnesses that already have the file). The skill is a short
+pointer naming `canopy skill list` and `canopy skill get`; the other
+skills are read live with those commands, and no skill is ever copied
+into a skills directory except the `canopy` pointer itself. Setup migrates
+the copies earlier versions installed in one pass — harness symlinks into
+`~/.agents/skills/`, skill directories there that still match the
+Essential Pack, the old `~/.canopy/skills/` store entries, and legacy
+copies named `canopy`, `canopy-capabilities`, `canopy-graph-design`,
+`canopy-intelligence` or `canopy-sync`: a copy
+whose name the skill store carries is deleted, any other harness copy
+becomes a redirect stub naming `canopy skill get <name>`, and a leftover
+copy without a redirect is reported as `legacy leftover: <path>` —
+and keeps anything it cannot prove
 canopy installed. That cleanup reports to canopy's log, never to the
 terminal. The same cleanup runs on `canopy skill install`, so
 `canopy update` runs it too. When canopy opens an interactive
-terminal session for a harness, it also adds a one-line pointer to the
-`canopy` skill (inside `<!-- canopy:skill:begin -->` / `<!-- canopy:skill:end -->`
-markers) to the user-level instruction file named for that harness in the
-platform registry, only when that file already exists on disk (it never
-creates the file or modifies repository instruction files). `canopy uninstall`
-removes that block from each user instruction file that contains it. It also rewrites legacy unauthenticated canopy MCP entries (the
+terminal session for a harness, it also writes one canopy block, inside
+`<!-- canopy:protocol:begin -->` / `<!-- canopy:protocol:end -->` markers, to the
+user-level instruction file named for that harness in the platform registry.
+The block points to the `canopy` skill and asks for canopy's tools only when
+the session has them and the work concerns canopy or a project canopy knows.
+It is written only when that file already exists on disk (canopy never creates
+the file or modifies repository instruction files). A file never holds more
+than one canopy block: older skill blocks are replaced. `canopy uninstall`
+removes the block, and any older one, from each user instruction file that
+contains it. It also rewrites legacy unauthenticated canopy MCP entries (the
 old URL form, with or without headers) to the stdio `canopy bridge`
-form, creating a one-time `<config>.canopy-bak` backup before the first
-rewrite of a file. Running `canopy` with no arguments triggers setup
+form, creating a `<config>.canopy-bak` backup of the pre-rewrite bytes on each
+rewrite of a file (only the latest backup is kept). Running `canopy` with no arguments triggers setup
 automatically if it has never run. Before or after setup,
 [Network and privacy](network-and-privacy.md) lists every outbound
 connection canopy makes and how to turn each one off.
@@ -220,11 +255,11 @@ until you approve it with `canopy registry apply` (or drop it with
 ### Logging in to a harness from setup
 
 In the harness picker, each installed harness checks its login status in
-the background (5 s timeout per check) and shows one of: `authenticated`,
-`not authenticated yet` (press `r` to retry the check),
-`login: not verifiable` (no check command in the registry), or
-`login: see <docs_url>` / `login: unknown` (no vendor login command in
-the registry).
+the background (5 s timeout per check). The table's sign-in column shows
+`✔ signed in`, `✘ not signed in` (press `r` to retry the check),
+`? not checked` while the check has not run, or `– can't check here`
+when the registry has no check command or no vendor login command. The
+detail panel spells out the same state in full, with the login command.
 
 Pressing `l` on an installed row with a vendor login command prints
 `A browser window opens; finish the sign-in there, then press Enter here`
@@ -288,6 +323,8 @@ no environment override for `canopy update` (the install script's
 
 The published Linux binary is `x86_64-unknown-linux-gnu` (glibc, not
 static musl — it loads the ONNX Runtime that local RAG embeddings need).
+It is built on Ubuntu 22.04, so it runs on glibc 2.35 or newer
+(Debian 12 or later, Ubuntu 22.04 or later).
 macOS builds are `aarch64-apple-darwin` and `x86_64-apple-darwin` (see
 `scripts/install.sh`); `release.yml` builds Linux directly and delegates
 the rest to the shared `UniverLab/workflows` release workflow.
@@ -347,14 +384,14 @@ rather than only pointing at the logs: an `ExecMainStatus` of `203` reports
 
 All state lives under `~/.canopy/` (on Unix, created and maintained with mode
 `0700` for `~/.canopy/` and `~/.canopy/logs/`, refusing if the state directory
-is a symlink; new `background_agents.db` and log files are created `0600`, and
+is a symlink; new `canopy.db` and log files are created `0600`, and
 daemon/TUI startup strips group and world permission bits recursively from
 existing non-symlink entries without altering the process umask):
 
 | Data | Location | Format |
 |------|----------|--------|
-| Structured data | `~/.canopy/background_agents.db` | SQLite (WAL mode) |
-| Database backup | `~/.canopy/background_agents.db.backup` | SQLite, written by the daily health routine |
+| Structured data | `~/.canopy/canopy.db` | SQLite (WAL mode, `synchronous=NORMAL`: after a power cut the latest commits may be lost, but the database is not damaged; an interrupted graph node is recovered as before) |
+| Database backup | `~/.canopy/canopy.db.backup` | SQLite, written by the daily health routine |
 | Vector embeddings | `~/.canopy/rag/vectors.lancedb` | LanceDB |
 | Terminal history | `~/.canopy/terminals/<name>/history.toml` | TOML |
 | Configuration | `~/.canopy/config.toml` | TOML |
@@ -362,6 +399,43 @@ existing non-symlink entries without altering the process umask):
 | TUI log | `~/.canopy/logs/tui.log` | Text (append-only) |
 | TUI panic log | `~/.canopy/logs/tui-panic.log` | Text (append-only) |
 | Daemon log (detached spawn / launchd) | `~/.canopy/daemon.log` | Text; the systemd unit logs to the user journal instead (`journalctl --user -u canopy.service`) |
+
+On first start this version migrates an existing `background_agents.db`
+to `canopy.db` automatically: it checkpoints the write-ahead log, takes a
+verified backup (`canopy.db.migration-<timestamp>`, kept next to the
+database), then renames the database and its `-wal`/`-shm` companions.
+The first start after the upgrade can take about a minute on a large
+database; do not interrupt it by deleting files. The daemon log records
+when the migration starts, with the size of the file, and when it ends, with
+the time it took.
+A populated `canopy.db` is never overwritten: an empty `canopy.db`
+(zero bytes, or a SQLite header with no tables left by an earlier
+version) is moved aside to `canopy.db.empty-<timestamp>-<pid>` — never
+deleted — and a `canopy.db` that holds non-canopy tables or cannot be
+read refuses to start with an error naming both files, or, while another
+engine instance may be running, starts on the legacy database and defers
+the migration instead. The old file is left untouched when the migration
+cannot run, and `canopy doctor` reports it while it lingers next to the
+live database. Openers coordinate through a `canopy-db.lock` file next to
+the database — the only file a waiting or refused open may create; no
+database file is ever created or changed by waiting. Status and port
+probes never wait: while a migration holds the lock they fall back
+instead of blocking. A command that waits says once that the database is
+being upgraded, and gives up after five minutes with a message to try
+again. When neither `canopy.db` nor `background_agents.db` exists but a
+`canopy.db.migration-*` backup does, start refuses rather than creating an
+empty database; `canopy doctor --restore --from <backup>` restores it.
+
+External clients must never read or write the database file directly —
+list, register and unregister projects through the `project` MCP tool
+instead. Going back to a version older than this one: stop the daemon,
+then either rename the migrated `canopy.db` (plus its `-wal`/`-shm`
+companions, when present) back to `background_agents.db`, or restore the
+verified `canopy.db.migration-<timestamp>` backup under the old name
+(`canopy doctor --restore` restores the daily `canopy.db.backup`, not the
+migration backup — copy that file by hand), then start the older version.
+An older version started without this step does not find
+`background_agents.db` and creates an empty database.
 
 Each `[[clis]]` entry in `~/.canopy/config.toml` may also carry the
 infra-retry budget for every agent node/member dispatched on that
@@ -397,8 +471,12 @@ An entry may declare `startup_question_patterns`, a list of screen-text
 substrings that mark a startup question the harness asks before it is ready
 for input (matched case-insensitively, never as regex). `antigravity` and
 `claude` match their folder-trust question; an entry with none gates the
-first prompt of `session_open` on the drawn-screen and quiet conditions
-only. See [MCP tools](mcp-tools.md).
+first prompt of `session` (action `open`) on the drawn-screen and quiet conditions
+only. Either way, once the screen is drawn and no question is showing, the
+first prompt goes out when output has been quiet for two seconds or fifteen
+seconds have passed since the session started, so an animated start screen
+cannot hold it. A startup question still holds it with no time limit. See
+[MCP tools](mcp-tools.md).
 
 An entry (other than `muse`) that sets both `session_id_set_flag` (for
 example `--session-id`) and `session_resume_cmd` (for example `--resume`)
@@ -427,9 +505,16 @@ previous backup. It runs only while the daemon is idle (no graph running, no TUI
 attached). Sessions whose process is already gone are reconciled shut first —
 at daemon startup and before each check — so stale rows never block it. A
 busy daemon defers it, and after 72 hours of deferral it runs
-anyway. `canopy doctor` reports the routine's last outcome, the backup and
-its age, and how many times it has been deferred, and warns when it has never
-completed. The same routine also prunes storage growth: graph run payloads
+anyway. `canopy doctor` reports the routine's last outcome and the backup and
+its age. The backup is named after the current database file
+(`canopy.db.backup`); a backup left under the old name by an earlier version
+is renamed to the new name on the next backup, and is removed only once the
+new backup has been verified. When the routine has not passed for more than
+48 hours, doctor warns with the time since the last pass and why the last
+attempt was deferred; the number of deferrals is shown only in that case. A
+routine that has never completed is measured from its first deferral.
+
+The same routine also prunes storage growth: graph run payloads
 older than `retention.graph_runs_days` (default 60) are stripped to metadata,
 then deleted past twice that age — runs of graphs that are running, pausing
 or paused, and of specs still running, pending or interrupted, are never

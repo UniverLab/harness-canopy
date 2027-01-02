@@ -106,7 +106,9 @@ impl App {
             .ok()
             .flatten()
             .and_then(|value| value.parse::<u16>().ok())
-            .unwrap_or_else(|| crate::resolve_port(None))
+            .unwrap_or_else(|| {
+                crate::tui::app::daemon_fallback::fallback_port(crate::resolve_port(None))
+            })
     }
 
     /// Core of [`App::connect_session_hub`] against an explicit endpoint
@@ -216,9 +218,30 @@ impl App {
             HostFrame::SessionRemoved { id } => self.remove_hub_session(&id),
             HostFrame::SessionRenamed { id, name } => self.rename_hub_session(&id, &name),
             HostFrame::Exited { id, code } => self.note_hub_session_exited(&id, code),
-            HostFrame::Resized { id, cols, rows } => self.note_remote_resized(&id, cols, rows),
+            HostFrame::Foreground { id, shell } => self.note_hub_session_foreground(&id, shell),
+            HostFrame::Resized {
+                id,
+                cols,
+                rows,
+                remote,
+                remote_name,
+            } => self.note_remote_resized(&id, cols, rows, remote, remote_name),
             HostFrame::SizeReleased { id } => self.note_remote_size_released(&id),
-            HostFrame::ShelfAdded { item } => self.note_shelf_added(*item),
+            HostFrame::ShelfAdded { item } => {
+                // The hub reuses `shelf_added` for review refreshes of a
+                // known file: replace it in place, without an arrival toast.
+                let known = self
+                    .hub
+                    .shelf
+                    .items
+                    .iter()
+                    .any(|existing| existing.file_id == item.file_id);
+                if known {
+                    self.note_shelf_review(*item);
+                } else {
+                    self.note_shelf_added(*item);
+                }
+            }
             HostFrame::ShelfRemoved { file_id } => self.note_shelf_removed(&file_id),
             HostFrame::Toast(toast) => {
                 self.record_recent_activity(format!("calendar reminder: {}", toast.title));
@@ -234,49 +257,6 @@ impl App {
                 self.relist_hub_sessions();
             }
             _ => {}
-        }
-    }
-
-    /// A `resized` frame from another device: when it differs from what the
-    /// TUI last set, the device owns the size now — track it and resize only
-    /// the local screen, without answering `resize` back. When it equals the
-    /// TUI's own size it is the echo of a TUI `resize` and is ignored. An
-    /// unknown id is ignored.
-    fn note_remote_resized(&mut self, id: &str, cols: u16, rows: u16) {
-        for agent in self
-            .interactive_agents
-            .iter_mut()
-            .chain(self.terminal_agents.iter_mut())
-        {
-            if agent.id == id {
-                if (cols, rows) == (agent.last_pty_cols, agent.last_pty_rows) {
-                    return;
-                }
-                agent.remote_size = Some((cols, rows));
-                agent.resize_vt_only(cols, rows);
-                return;
-            }
-        }
-    }
-
-    /// A `size_released` frame: the remote device let go (or vanished), so
-    /// the TUI owns the size again and re-asserts its own pane size, which
-    /// broadcasts `resized` to any remaining device. Unknown id is ignored.
-    fn note_remote_size_released(&mut self, id: &str) {
-        let mut known = false;
-        for agent in self
-            .interactive_agents
-            .iter_mut()
-            .chain(self.terminal_agents.iter_mut())
-        {
-            if agent.id == id {
-                agent.remote_size = None;
-                known = true;
-                break;
-            }
-        }
-        if known {
-            self.resize_interactive_agents();
         }
     }
 
@@ -354,12 +334,21 @@ impl App {
             return;
         };
         self.drop_gone_hub_sessions(&items);
+        let own_id = self.own_live_session_id().map(str::to_owned);
+        let inside_own =
+            own_id.is_some() || items.iter().any(|item| self.is_own_running_item(item));
+        let shown_id = self.shown_live_session_id().map(str::to_owned);
         for agent in self
             .interactive_agents
             .iter_mut()
             .chain(self.terminal_agents.iter_mut())
         {
-            if let Err(e) = agent.reattach() {
+            if own_id.as_deref() == Some(agent.id.as_str()) {
+                agent.note_connected();
+                continue;
+            }
+            let send_resize = !inside_own || shown_id.as_deref() == Some(agent.id.as_str());
+            if let Err(e) = agent.reattach_with_resize(send_resize) {
                 tracing::warn!("Cannot reattach to session '{}': {e}", agent.name);
                 if let Some(notice) = agent.proto_error.clone() {
                     self.hub_notice = Some(notice);
@@ -437,16 +426,23 @@ impl App {
     /// order the sidebar shows them: newest first — the `started_at DESC`
     /// order `get_active_sessions` resumed them in before this change, so a
     /// restart does not reorder the section (FR6).
-    fn attach_new_hub_sessions(&mut self, items: &[SessionItem]) {
+    pub(super) fn attach_new_hub_sessions(&mut self, items: &[SessionItem]) {
+        let inside_own =
+            self.inside_own_session() || items.iter().any(|item| self.is_own_running_item(item));
         let mut items: Vec<&SessionItem> = items.iter().collect();
         items.sort_by(|a, b| b.started_at.cmp(&a.started_at));
         for item in items {
-            self.attach_hub_item(item);
+            self.attach_hub_item_with_resize(item, !inside_own);
         }
     }
 
     /// Attach one hub session into its sidebar list, unless attached.
     fn attach_hub_item(&mut self, item: &SessionItem) {
+        let send_resize = !self.inside_own_session();
+        self.attach_hub_item_with_resize(item, send_resize);
+    }
+
+    fn attach_hub_item_with_resize(&mut self, item: &SessionItem, send_resize: bool) {
         if self.hub_session_attached(&item.id) {
             return;
         }
@@ -468,27 +464,37 @@ impl App {
             let config = crate::domain::canopy_config::CanopyConfig::load(&self.data_dir);
             Self::resume_session_accent(config.get_cli(cli.as_str()))
         };
+        if self.is_own_running_item(item) {
+            let agent = InteractiveAgent::own_session_placeholder(item, cli, accent);
+            self.push_hub_agent(agent, is_terminal);
+            let shown = self.shown_live_session_id().map(str::to_owned);
+            self.release_hidden_sizes(shown.as_deref());
+            self.sized_session_id = None;
+            return;
+        }
         let (cols, rows) = Self::session_panel_size();
-        match InteractiveAgent::attach_item(item, cli, accent, cols, rows) {
-            Ok(agent) => {
-                if is_terminal {
-                    // The snapshot already carries the scrollback; only the
-                    // command history needs its cache entry.
-                    let hist =
-                        crate::tui::terminal_history::load_history(&self.data_dir, &agent.name);
-                    self.terminal_histories.insert(agent.name.clone(), hist);
-                    self.terminal_agents.push(agent);
-                } else {
-                    self.interactive_agents.push(agent);
-                }
-                self.reindex_sessions();
-                self.slow_force = true;
-            }
+        match InteractiveAgent::attach_item_with_resize(item, cli, accent, cols, rows, send_resize)
+        {
+            Ok(agent) => self.push_hub_agent(agent, is_terminal),
             Err(e) => tracing::warn!("Cannot attach to hub session '{}': {e}", item.name),
         }
     }
 
-    fn hub_session_attached(&self, id: &str) -> bool {
+    fn push_hub_agent(&mut self, agent: InteractiveAgent, is_terminal: bool) {
+        if is_terminal {
+            // The snapshot already carries the scrollback; only the command
+            // history needs its cache entry.
+            let hist = crate::tui::terminal_history::load_history(&self.data_dir, &agent.name);
+            self.terminal_histories.insert(agent.name.clone(), hist);
+            self.terminal_agents.push(agent);
+        } else {
+            self.interactive_agents.push(agent);
+        }
+        self.reindex_sessions();
+        self.slow_force = true;
+    }
+
+    pub(super) fn hub_session_attached(&self, id: &str) -> bool {
         self.interactive_agents.iter().any(|a| a.id == id)
             || self.terminal_agents.iter().any(|a| a.id == id)
     }
@@ -577,6 +583,18 @@ impl App {
     /// loads the row's failure detail (the hub wrote the harness's head and
     /// tail there before emitting this frame) so the sidebar card shows
     /// *why* without opening logs.
+    /// A `foreground` frame: the session's PTY foreground group changed.
+    fn note_hub_session_foreground(&mut self, id: &str, shell: bool) {
+        for agent in self
+            .interactive_agents
+            .iter_mut()
+            .chain(self.terminal_agents.iter_mut())
+            .filter(|agent| agent.id == id)
+        {
+            agent.note_foreground(shell);
+        }
+    }
+
     fn note_hub_session_exited(&mut self, id: &str, code: i32) {
         let detail = if code == 0 {
             None
@@ -599,569 +617,4 @@ impl App {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-    use crate::db::Database;
-    use std::sync::Arc;
-
-    /// Serve one WebSocket that greets with `hello.proto = proto` and then
-    /// holds the connection open without answering anything.
-    fn serve_proto(proto: u32) -> String {
-        let (addr_tx, addr_rx) = std::sync::mpsc::channel();
-        std::thread::spawn(move || {
-            let rt = tokio::runtime::Builder::new_current_thread()
-                .enable_all()
-                .build()
-                .expect("fake hub runtime");
-            rt.block_on(async move {
-                let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
-                    .await
-                    .expect("bind fake hub");
-                addr_tx
-                    .send(listener.local_addr().expect("fake hub addr"))
-                    .expect("fake hub addr channel");
-                if let Ok((stream, _)) = listener.accept().await {
-                    if let Ok(mut ws) = tokio_tungstenite::accept_async(stream).await {
-                        use futures::{SinkExt as _, StreamExt as _};
-                        let hello = serde_json::json!({
-                            "t": "hello", "proto": proto, "host_label": "fake",
-                        })
-                        .to_string();
-                        let _ = ws
-                            .send(tokio_tungstenite::tungstenite::Message::Text(hello.into()))
-                            .await;
-                        while ws.next().await.is_some() {}
-                    }
-                }
-            });
-        });
-        let addr: std::net::SocketAddr = addr_rx.recv().expect("fake hub address");
-        format!("ws://{addr}/sessions/ws")
-    }
-
-    #[test]
-    fn proto_mismatch_sets_the_notice_and_attaches_nothing() {
-        let url = serve_proto(PROTO_VERSION + 1);
-        let data_dir = tempfile::tempdir().expect("data dir");
-        let db = Arc::new(Database::new(&data_dir.path().join("test.db")).expect("test database"));
-        let mut app = App::new(
-            db,
-            data_dir.path(),
-            &crate::domain::canopy_config::CanopyConfig::default(),
-        )
-        .expect("test app");
-
-        app.connect_session_hub_to(&url, "test-token");
-
-        let expected = proto_mismatch_message(PROTO_VERSION + 1);
-        assert_eq!(app.hub_notice.as_deref(), Some(expected.as_str()));
-        assert!(app.interactive_agents.is_empty());
-        assert!(app.terminal_agents.is_empty());
-        // The notice names a daemon restart, so the TUI keeps trying: the
-        // restart has to heal it, not a second TUI restart.
-        assert!(
-            app.session_hub.next_retry_at.is_some(),
-            "a protocol mismatch left no retry armed"
-        );
-        // Polling before the backoff is due attaches nothing and keeps the
-        // notice up.
-        app.poll_session_hub();
-        assert!(app.interactive_agents.is_empty());
-        assert!(app.terminal_agents.is_empty());
-        assert_eq!(app.hub_notice.as_deref(), Some(expected.as_str()));
-    }
-
-    #[test]
-    fn hub_port_prefers_the_recorded_daemon_port() {
-        // A daemon started with `--port` records it; the configured default
-        // would point the hub client at a socket nobody is listening on.
-        let data_dir = tempfile::tempdir().expect("data dir");
-        let db = Arc::new(Database::new(&data_dir.path().join("test.db")).expect("test database"));
-        db.set_state("port", "8123").expect("record the port");
-        let app = App::new(
-            Arc::clone(&db),
-            data_dir.path(),
-            &crate::domain::canopy_config::CanopyConfig::default(),
-        )
-        .expect("test app");
-
-        assert_eq!(app.hub_port(), 8123);
-
-        // A malformed value falls back to the configured port.
-        db.set_state("port", "not-a-port")
-            .expect("record a bad port");
-        assert_eq!(app.hub_port(), crate::resolve_port(None));
-    }
-
-    /// An exited session item — the hub drops it from the list, but one can
-    /// still arrive from a list taken before the removal — must not be
-    /// re-attached on a later start: attaching it replays its exit handling
-    /// (a failure notification, mission closing) for work that ended in an
-    /// earlier run, and puts a finished card back in the sidebar.
-    #[test]
-    fn list_attach_skips_sessions_that_already_exited() {
-        let hub = &crate::sessions::client::test_client().hub;
-        let agent = InteractiveAgent::spawn_terminal(
-            "cat",
-            "/tmp",
-            80,
-            24,
-            Some("exited-before-attach"),
-            &[],
-            ratatui::style::Color::White,
-        )
-        .expect("spawn cat on the test hub");
-        let session = hub.get(&agent.id).expect("the hub holds the spawn");
-        hub.record_natural_exit(&session, 7);
-        drop(agent);
-        let item = session.item();
-        assert_eq!(item.status, "exited");
-
-        let data_dir = tempfile::tempdir().expect("data dir");
-        let db = Arc::new(Database::new(&data_dir.path().join("test.db")).expect("test database"));
-        let mut app = App::new(
-            db,
-            data_dir.path(),
-            &crate::domain::canopy_config::CanopyConfig::default(),
-        )
-        .expect("test app");
-
-        app.attach_new_hub_sessions(&[item]);
-
-        assert!(app.interactive_agents.is_empty());
-        assert!(app.terminal_agents.is_empty());
-    }
-
-    /// FR6: start attaches the live sessions in the order the sidebar shows
-    /// them today — newest first, the `started_at DESC` order the pre-hub
-    /// `get_active_sessions` resume pushed them in — so restarting does not
-    /// reorder the section.
-    #[test]
-    fn start_attaches_sessions_newest_first_like_the_sidebar_today() {
-        let hub = &crate::sessions::client::test_client().hub;
-        let older = InteractiveAgent::spawn_terminal(
-            "cat",
-            "/tmp",
-            80,
-            24,
-            Some("order-older"),
-            &[],
-            ratatui::style::Color::White,
-        )
-        .expect("spawn the older cat session");
-        let older_item = hub.get(&older.id).expect("the hub holds the spawn").item();
-        let newer = InteractiveAgent::spawn_terminal(
-            "cat",
-            "/tmp",
-            80,
-            24,
-            Some("order-newer"),
-            &[],
-            ratatui::style::Color::White,
-        )
-        .expect("spawn the newer cat session");
-        let newer_item = hub.get(&newer.id).expect("the hub holds the spawn").item();
-        drop(older);
-        drop(newer);
-
-        let data_dir = tempfile::tempdir().expect("data dir");
-        let db = Arc::new(Database::new(&data_dir.path().join("test.db")).expect("test database"));
-        let mut app = App::new(
-            db,
-            data_dir.path(),
-            &crate::domain::canopy_config::CanopyConfig::default(),
-        )
-        .expect("test app");
-
-        // Deliberately oldest-first, as a `list` answer can arrive: the
-        // attach order must still come out newest-first.
-        app.attach_new_hub_sessions(&[older_item, newer_item]);
-
-        let order: Vec<&str> = app
-            .terminal_agents
-            .iter()
-            .map(|agent| agent.name.as_str())
-            .collect();
-        assert_eq!(
-            order,
-            vec!["order-newer", "order-older"],
-            "startup attach order differs from the sidebar's order today"
-        );
-        for agent in &mut app.terminal_agents {
-            agent.kill();
-        }
-    }
-
-    fn retention_app() -> (App, tempfile::TempDir) {
-        let data_dir = tempfile::tempdir().expect("data dir");
-        let db = Arc::new(Database::new(&data_dir.path().join("test.db")).expect("test database"));
-        let app = App::new(
-            db,
-            data_dir.path(),
-            &crate::domain::canopy_config::CanopyConfig::default(),
-        )
-        .expect("test app");
-        (app, data_dir)
-    }
-
-    fn push_running_interactive(app: &mut App, name: &str) -> String {
-        let agent = InteractiveAgent::spawn_terminal(
-            "cat",
-            "/tmp",
-            80,
-            24,
-            Some(name),
-            &[],
-            ratatui::style::Color::White,
-        )
-        .expect("spawn cat as a stand-in session");
-        let id = agent.id.clone();
-        app.interactive_agents.push(agent);
-        id
-    }
-
-    fn kill_test_hub_session(id: &str) {
-        crate::sessions::client::test_client().hub.kill(id);
-    }
-
-    /// A resumed session whose child dies in its first seconds keeps its
-    /// error card in the sidebar — name, exit code, first detail line —
-    /// instead of dropping as if the user had closed it. Goes through the
-    /// Resume-step `spawn_on_hub` path, whose follow-up `list` lands after
-    /// the child is already gone.
-    #[test]
-    fn fast_failing_resume_step_launch_keeps_its_error_card() {
-        use crate::tui::agent::hub_spawn_for_test;
-        let (mut app, _dir) = retention_app();
-        let workdir = tempfile::tempdir().expect("workdir");
-        let item = hub_spawn_for_test::spawn_fast_failing_agent(
-            &workdir.path().to_string_lossy(),
-            "fast-fail",
-        );
-        let id = item.id.clone();
-        let code = item.exit_code.expect("the failed row carries an exit code");
-        assert_ne!(code, 0);
-        let hub_db = crate::sessions::client::test_client().hub.db();
-        let detail = hub_db.get_session_exit_detail(&id).unwrap_or(None);
-        assert!(
-            detail
-                .as_deref()
-                .is_some_and(|detail| !detail.trim().is_empty())
-                || code != 0,
-            "a nonzero exit always carries a reason"
-        );
-
-        let agent = crate::tui::agent::InteractiveAgent::attach_item(
-            &item,
-            crate::domain::models::Cli::new(item.cli.as_str()),
-            ratatui::style::Color::White,
-            80,
-            24,
-        )
-        .expect("a fast failure still attaches its card");
-        let name = agent.name.clone();
-        app.interactive_agents.push(agent);
-
-        app.remove_hub_session(&id);
-
-        let kept = app
-            .interactive_agents
-            .iter()
-            .find(|agent| agent.id == id)
-            .expect("the fast failure must stay as its error card");
-        assert_eq!(kept.name, name);
-        assert!(
-            matches!(kept.status, crate::tui::agent::AgentStatus::Exited(c) if c == code),
-            "the card folds the exit code into its status"
-        );
-        if let Some(detail) = detail {
-            assert_eq!(kept.exit_detail.as_deref(), Some(detail.as_str()));
-            assert!(
-                !detail.lines().next().unwrap_or_default().trim().is_empty(),
-                "the card shows the first line of the detail"
-            );
-        }
-        assert!(
-            crate::sessions::client::test_client()
-                .hub
-                .get(&id)
-                .is_none(),
-            "the dead session left the hub"
-        );
-    }
-
-    #[test]
-    fn failed_interactive_session_stays_as_an_error_card() {
-        // The `exited` and `session_removed` frames land in the same tick:
-        // without retention the failure is never visible.
-        let (mut app, _dir) = retention_app();
-        let id = push_running_interactive(&mut app, "failed-keep");
-        let agent = app
-            .interactive_agents
-            .iter_mut()
-            .find(|agent| agent.id == id)
-            .expect("pushed agent");
-        agent.note_exited(1);
-        agent.exit_detail = Some("boom tail".to_string());
-
-        app.remove_hub_session(&id);
-
-        let kept = app
-            .interactive_agents
-            .iter()
-            .find(|agent| agent.id == id)
-            .expect("a failed session must stay as its error card");
-        assert!(
-            matches!(kept.status, crate::tui::agent::AgentStatus::Exited(1)),
-            "the retained card folds the exit into its status"
-        );
-        assert_eq!(kept.exit_detail.as_deref(), Some("boom tail"));
-        kill_test_hub_session(&id);
-    }
-
-    #[test]
-    fn clean_killed_and_running_sessions_drop() {
-        let (mut app, _dir) = retention_app();
-        // Clean exit: the poll reaps it anyway.
-        let clean = push_running_interactive(&mut app, "clean-drop");
-        // Killed (nonzero, but no detail — `kill` clears it): a user close,
-        // not a failure.
-        let killed = push_running_interactive(&mut app, "killed-drop");
-        // Still running: nothing failed.
-        let running = push_running_interactive(&mut app, "running-drop");
-        for (id, code) in [(&clean, 0), (&killed, 1)] {
-            app.interactive_agents
-                .iter()
-                .find(|agent| &agent.id == id)
-                .expect("pushed agent")
-                .note_exited(code);
-        }
-
-        for id in [&clean, &killed, &running] {
-            app.remove_hub_session(id);
-        }
-
-        assert!(
-            app.interactive_agents.is_empty(),
-            "only failed-with-detail sessions are retained"
-        );
-        for id in [&clean, &killed, &running] {
-            kill_test_hub_session(id);
-        }
-    }
-
-    #[test]
-    fn failed_terminal_still_drops() {
-        // Terminals always drop: their poll reaps every exited terminal, so
-        // retaining one here would only last until the next poll.
-        let (mut app, _dir) = retention_app();
-        let mut agent = InteractiveAgent::spawn_terminal(
-            "cat",
-            "/tmp",
-            80,
-            24,
-            Some("failed-term"),
-            &[],
-            ratatui::style::Color::White,
-        )
-        .expect("spawn cat as a stand-in terminal");
-        let id = agent.id.clone();
-        agent.note_exited(2);
-        agent.exit_detail = Some("term tail".to_string());
-        app.terminal_agents.push(agent);
-
-        app.remove_hub_session(&id);
-
-        assert!(
-            app.terminal_agents.is_empty(),
-            "a failed terminal still drops"
-        );
-        kill_test_hub_session(&id);
-    }
-
-    #[test]
-    fn gone_failed_session_is_revived_from_its_row() {
-        // A daemon restart can fail a resume while the TUI is away: no
-        // `exited` frame ever arrives, so the relist reloads the row's
-        // verdict instead of dropping the card silently.
-        let (mut app, _dir) = retention_app();
-        let id = push_running_interactive(&mut app, "gone-failed");
-        app.db
-            .insert_interactive_session(
-                &id,
-                "gone-failed",
-                "muse",
-                "/tmp",
-                None,
-                None,
-                "interactive",
-                None,
-            )
-            .expect("insert row");
-        app.db.finish_interactive_session(&id, 3).expect("fail row");
-        app.db
-            .set_session_exit_detail(&id, "resume tail")
-            .expect("record tail");
-
-        app.drop_gone_hub_sessions(&[]);
-
-        let kept = app
-            .interactive_agents
-            .iter()
-            .find(|agent| agent.id == id)
-            .expect("the recorded failure must keep its error card");
-        assert!(
-            matches!(kept.status, crate::tui::agent::AgentStatus::Exited(3)),
-            "the revived card carries the row's exit code"
-        );
-        assert_eq!(kept.exit_detail.as_deref(), Some("resume tail"));
-        kill_test_hub_session(&id);
-    }
-
-    #[test]
-    fn gone_clean_or_detail_less_sessions_drop() {
-        let (mut app, _dir) = retention_app();
-        let clean = push_running_interactive(&mut app, "gone-clean");
-        let bare = push_running_interactive(&mut app, "gone-bare");
-        let unknown = push_running_interactive(&mut app, "gone-unknown");
-        for (id, name) in [(&clean, "gone-clean"), (&bare, "gone-bare")] {
-            app.db
-                .insert_interactive_session(
-                    id,
-                    name,
-                    "muse",
-                    "/tmp",
-                    None,
-                    None,
-                    "interactive",
-                    None,
-                )
-                .expect("insert row");
-        }
-        app.db
-            .finish_interactive_session(&clean, 0)
-            .expect("complete row");
-        // An error row with no detail is a kill, not a failure.
-        app.db
-            .finish_interactive_session(&bare, 1)
-            .expect("fail row");
-
-        app.drop_gone_hub_sessions(&[]);
-
-        assert!(
-            app.interactive_agents.is_empty(),
-            "clean, detail-less and unknown rows all drop"
-        );
-        for id in [&clean, &bare, &unknown] {
-            kill_test_hub_session(id);
-        }
-    }
-
-    #[test]
-    fn own_resize_echo_is_ignored() {
-        let (mut app, _dir) = retention_app();
-        let id = push_running_interactive(&mut app, "echo-ignored");
-        app.handle_hub_frame(HostFrame::Resized {
-            id: id.clone(),
-            cols: 80,
-            rows: 24,
-        });
-        let agent = app
-            .interactive_agents
-            .iter()
-            .find(|agent| agent.id == id)
-            .expect("pushed agent");
-        assert!(
-            agent.remote_size.is_none(),
-            "the TUI's own echo must not mark the size remote"
-        );
-        assert_eq!((agent.last_pty_cols, agent.last_pty_rows), (80, 24));
-        kill_test_hub_session(&id);
-    }
-
-    #[test]
-    fn foreign_resize_sets_remote_and_skips_bulk_resize() {
-        let (mut app, _dir) = retention_app();
-        let id = push_running_interactive(&mut app, "remote-owned");
-        app.handle_hub_frame(HostFrame::Resized {
-            id: id.clone(),
-            cols: 60,
-            rows: 20,
-        });
-        let agent = app
-            .interactive_agents
-            .iter()
-            .find(|agent| agent.id == id)
-            .expect("pushed agent");
-        assert_eq!(agent.remote_size, Some((60, 20)));
-        assert_eq!((agent.last_pty_cols, agent.last_pty_rows), (60, 20));
-
-        // The bulk resizer must not fight the device that owns the size.
-        app.last_panel_inner = (80, 24);
-        app.resize_interactive_agents();
-        let agent = app
-            .interactive_agents
-            .iter()
-            .find(|agent| agent.id == id)
-            .expect("pushed agent");
-        assert_eq!(
-            (agent.last_pty_cols, agent.last_pty_rows),
-            (60, 20),
-            "bulk resize must skip a remotely-owned session"
-        );
-        kill_test_hub_session(&id);
-    }
-
-    #[test]
-    fn release_clears_remote_and_reasserts_pane_size() {
-        let (mut app, _dir) = retention_app();
-        let id = push_running_interactive(&mut app, "released-back");
-        app.handle_hub_frame(HostFrame::Resized {
-            id: id.clone(),
-            cols: 60,
-            rows: 20,
-        });
-        app.last_panel_inner = (80, 24);
-
-        app.handle_hub_frame(HostFrame::SizeReleased { id: id.clone() });
-
-        let agent = app
-            .interactive_agents
-            .iter()
-            .find(|agent| agent.id == id)
-            .expect("pushed agent");
-        assert!(
-            agent.remote_size.is_none(),
-            "a release hands the size back to the TUI"
-        );
-        assert_eq!(
-            (agent.last_pty_cols, agent.last_pty_rows),
-            (80, 24),
-            "a release re-asserts the pane size"
-        );
-        kill_test_hub_session(&id);
-    }
-
-    #[test]
-    fn frames_for_unknown_sessions_are_ignored() {
-        let (mut app, _dir) = retention_app();
-        let id = push_running_interactive(&mut app, "known-session");
-        app.handle_hub_frame(HostFrame::Resized {
-            id: "no-such-session".to_string(),
-            cols: 60,
-            rows: 20,
-        });
-        app.handle_hub_frame(HostFrame::SizeReleased {
-            id: "no-such-session".to_string(),
-        });
-        assert_eq!(app.interactive_agents.len(), 1);
-        let agent = app
-            .interactive_agents
-            .iter()
-            .find(|agent| agent.id == id)
-            .expect("pushed agent");
-        assert!(agent.remote_size.is_none());
-        assert_eq!((agent.last_pty_cols, agent.last_pty_rows), (80, 24));
-        kill_test_hub_session(&id);
-    }
-}
+mod tests;

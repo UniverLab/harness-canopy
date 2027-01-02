@@ -5,7 +5,7 @@ use crate::domain::graphs::{
 };
 use std::collections::BTreeMap;
 
-fn hook_fixture(platform: &str, prompt: &str) -> GraphCompletionHook {
+pub(super) fn hook_fixture(platform: &str, prompt: &str) -> GraphCompletionHook {
     GraphCompletionHook {
         platform: Some(platform.to_string()),
         model: Some("test-model".to_string()),
@@ -26,12 +26,16 @@ fn hook_fixture(platform: &str, prompt: &str) -> GraphCompletionHook {
     }
 }
 
-fn graph_with_hooks(id: &str, hooks: BTreeMap<GraphHookEvent, Vec<GraphCompletionHook>>) -> Graph {
+pub(super) fn graph_with_hooks(
+    id: &str,
+    hooks: BTreeMap<GraphHookEvent, Vec<GraphCompletionHook>>,
+) -> Graph {
     Graph {
         trigger_prompt: None,
         archived: false,
         paused_by_reconciliation: false,
         allow_dirty_start: false,
+        approval_mode: crate::domain::graphs::ApprovalMode::Gate,
         infra_node_id: None,
         require_spec_type: false,
         spec_review_mode: Default::default(),

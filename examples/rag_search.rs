@@ -150,6 +150,12 @@ mod daemon {
             None
         }
     }
+    pub mod db_runtime {
+        /// Example stub: no dedicated runtime here, so spawn on the current one.
+        pub fn handle() -> tokio::runtime::Handle {
+            tokio::runtime::Handle::current()
+        }
+    }
 }
 
 mod system {
@@ -191,6 +197,10 @@ mod dynamic_skills {
 mod skills_module {
     pub fn find_skill_instructions(_skill_dir: &std::path::Path) -> Option<std::path::PathBuf> {
         None
+    }
+
+    pub fn is_redirect_stub(_skill_dir: &std::path::Path) -> bool {
+        false
     }
 }
 

@@ -1,0 +1,8 @@
+{
+  "kinds": {
+    "file_received": false,
+    "graph_completed": true
+  },
+  "req": "req-2",
+  "t": "push_prefs"
+}

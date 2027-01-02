@@ -36,6 +36,10 @@ pub const MAX_DEVICE_PEERS: usize = 4;
 pub const SEEN_OFFER_TTL_SECS: i64 = 2 * MAX_CLOCK_SKEW_SECS;
 /// Upper bound of the replay registry; the oldest entry is evicted past it.
 pub const SEEN_OFFER_CAP: usize = 1024;
+/// Most ICE restarts the host answers on one connection before refusing.
+/// Past this the offer is answered with a failure the device can read, and
+/// the connection continues as it was.
+pub const MAX_ICE_RESTARTS: u8 = 3;
 
 /// Why an offer was not answered.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -50,6 +54,8 @@ pub enum Refusal {
     Busy,
     /// The device is paired but its login holds no grant.
     Forbidden,
+    /// An ICE restart past [`MAX_ICE_RESTARTS`] on one connection.
+    RestartLimit,
 }
 
 impl Refusal {
@@ -61,6 +67,7 @@ impl Refusal {
             Refusal::BadSignature => "bad_signature",
             Refusal::Busy => "busy",
             Refusal::Forbidden => "forbidden",
+            Refusal::RestartLimit => "restart_limit",
         }
     }
 }
@@ -114,6 +121,33 @@ pub fn guest_offer_message_text(
         "{GUEST_OFFER_PREFIX}{host_id}\n{}\n{uid}\n{ts}\n{sdp}",
         trust::normalize_login(login)
     )
+}
+
+/// The ICE username fragment and password of one SDP: the first non-empty
+/// `a=ice-ufrag:` and `a=ice-pwd:` lines. `None` when either is missing, so
+/// an SDP that carries no credentials never counts as a restart of another.
+pub fn ice_credentials(sdp: &str) -> Option<(String, String)> {
+    fn first_value(sdp: &str, prefix: &str) -> Option<String> {
+        sdp.lines().find_map(|line| {
+            let value = line.trim().strip_prefix(prefix)?.trim();
+            if value.is_empty() {
+                None
+            } else {
+                Some(value.to_string())
+            }
+        })
+    }
+    Some((
+        first_value(sdp, "a=ice-ufrag:")?,
+        first_value(sdp, "a=ice-pwd:")?,
+    ))
+}
+
+/// Whether `next` restarts `prev`: both halves differ. A re-offer of the
+/// same credentials is a reconnect, not a restart, and reads `false` — as
+/// does any re-offer that keeps one half, which the stack cannot restart on.
+pub fn is_ice_restart_creds(prev: &(String, String), next: &(String, String)) -> bool {
+    prev.0 != next.0 && prev.1 != next.1
 }
 
 /// The offer's timestamp: its signed text plus the value used for the clock
@@ -310,6 +344,55 @@ impl IceCandidate {
             sdp_mid: None,
             sdp_mline_index: None,
         }
+    }
+
+    /// A locally gathered candidate tagged with the data section it belongs
+    /// to, so the remote side can add it without guessing the section.
+    pub fn with_section(candidate: String, sdp_mid: String, sdp_mline_index: u16) -> Self {
+        Self {
+            candidate,
+            sdp_mid: Some(sdp_mid),
+            sdp_mline_index: Some(sdp_mline_index),
+        }
+    }
+}
+
+/// The data (`m=application`) section of an offer SDP: its `a=mid:` value and
+/// its zero-based `m=` index, for tagging trickled candidates.
+pub fn offer_data_section(sdp: &str) -> (String, u16) {
+    let mut section_index: u16 = 0;
+    let mut in_application = false;
+    let mut found_application = false;
+    let mut application_index: u16 = 0;
+    let mut mid: Option<String> = None;
+    for line in sdp.lines() {
+        let line = line.trim();
+        if let Some(rest) = line.strip_prefix("m=") {
+            if found_application && in_application {
+                break;
+            }
+            if rest.starts_with("application") {
+                found_application = true;
+                in_application = true;
+                application_index = section_index;
+            } else {
+                in_application = false;
+            }
+            section_index = section_index.saturating_add(1);
+            continue;
+        }
+        if in_application && mid.is_none() {
+            if let Some(value) = line.strip_prefix("a=mid:") {
+                mid = Some(value.trim().to_string());
+            }
+        }
+    }
+    if !found_application {
+        return ("0".to_string(), 0);
+    }
+    match mid {
+        Some(mid) if !mid.is_empty() => (mid, application_index),
+        _ => (application_index.to_string(), application_index),
     }
 }
 

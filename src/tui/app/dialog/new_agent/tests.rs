@@ -66,3 +66,26 @@ fn resumable_session(cli: &str, working_dir: &str, args: Option<&str>) -> Resuma
 
 mod part01_tests;
 mod part02_tests;
+
+#[cfg(unix)]
+#[test]
+fn new_dialog_does_not_offer_a_harness_whose_command_is_another_harness() {
+    use std::os::unix::fs::{symlink, PermissionsExt};
+    let dir = tempdir().unwrap();
+    let grok = dir.path().join("grok");
+    std::fs::write(&grok, "#!/bin/sh\necho grok 1.0\n").unwrap();
+    std::fs::set_permissions(&grok, std::fs::Permissions::from_mode(0o755)).unwrap();
+    let agent = dir.path().join("agent");
+    symlink(&grok, &agent).unwrap();
+    let cli = |name: &str, binary: &std::path::Path| -> crate::domain::cli_config::CliConfig {
+        serde_json::from_value(serde_json::json!({
+            "name": name,
+            "binary": binary.display().to_string(),
+        }))
+        .unwrap()
+    };
+    let clis = vec![cli("cursor", &agent), cli("grok", &grok)];
+    let pairs = NewAgentDialog::pairs_from_clis(&clis).expect("grok is installed");
+    let offered: Vec<&str> = pairs.iter().map(|(c, _)| c.as_str()).collect();
+    assert_eq!(offered, vec!["grok"]);
+}

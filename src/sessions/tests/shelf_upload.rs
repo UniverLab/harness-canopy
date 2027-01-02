@@ -452,3 +452,39 @@ fn temp_uploads(shelf: &ShelfStore) -> Vec<String> {
         .filter(|name| name.ends_with(".upload"))
         .collect()
 }
+
+/// A user's upload lands on the shelf and raises no `file_received` batch;
+/// a file an agent sends on the same shelf opens one.
+#[test]
+fn a_user_upload_opens_no_file_received_batch_but_an_agent_file_does() {
+    let (state, _dir) = state();
+    let bytes = b"uploaded by the user";
+    let file_id = state
+        .shelf
+        .begin_upload(
+            None,
+            "mine.txt",
+            bytes.len() as u64,
+            None,
+            &sha256_hex(bytes),
+        )
+        .unwrap();
+    state.shelf.upload_part(&file_id, 0, bytes).unwrap();
+    state.shelf.upload_end(&file_id).unwrap();
+    assert_eq!(
+        state.shelf.pending_file_batches(),
+        0,
+        "a user upload raises no notification"
+    );
+    state
+        .shelf
+        .insert_bytes(
+            b"sent by an agent",
+            "sent.txt".to_string(),
+            None,
+            None,
+            "agent",
+        )
+        .unwrap();
+    assert_eq!(state.shelf.pending_file_batches(), 1);
+}

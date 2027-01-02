@@ -4,7 +4,7 @@
 
 use super::types::App;
 
-/// The seven hub tabs, in the order the tab bar shows them.
+/// The eight hub tabs, in the order the tab bar shows them.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub(crate) enum HubTab {
     #[default]
@@ -14,16 +14,18 @@ pub(crate) enum HubTab {
     Shelf,
     Remote,
     Calendar,
+    Approvals,
     Help,
 }
 
-pub(crate) const HUB_TABS: [HubTab; 7] = [
+pub(crate) const HUB_TABS: [HubTab; 8] = [
     HubTab::Settings,
     HubTab::Keys,
     HubTab::Missions,
     HubTab::Shelf,
     HubTab::Remote,
     HubTab::Calendar,
+    HubTab::Approvals,
     HubTab::Help,
 ];
 
@@ -36,11 +38,12 @@ impl HubTab {
             HubTab::Shelf => "Shelf",
             HubTab::Remote => "Remote",
             HubTab::Calendar => "Calendar",
+            HubTab::Approvals => "Approvals",
             HubTab::Help => "Help",
         }
     }
 
-    /// The `1`..`7` shortcut for a tab, or `None`.
+    /// The `1`..`8` shortcut for a tab, or `None`.
     pub(crate) fn from_digit(c: char) -> Option<HubTab> {
         match c {
             '1' => Some(HubTab::Settings),
@@ -49,7 +52,8 @@ impl HubTab {
             '4' => Some(HubTab::Shelf),
             '5' => Some(HubTab::Remote),
             '6' => Some(HubTab::Calendar),
-            '7' => Some(HubTab::Help),
+            '7' => Some(HubTab::Approvals),
+            '8' => Some(HubTab::Help),
             _ => None,
         }
     }
@@ -82,6 +86,8 @@ pub(crate) struct HubState {
     pub remote: super::hub_remote::RemoteState,
     /// The Calendar tab's unified timeline, milestones, and inline add form.
     pub calendar: super::hub_calendar::HubCalendarState,
+    /// The Approvals tab's selection and last-rendered row rectangles.
+    pub approvals: super::hub_approvals::ApprovalsTabState,
     /// Last-rendered row of the Help tab's "Reset hints" action, for
     /// click hit-testing. Cleared at the start of every frame.
     pub help_reset_rect: Option<ratatui::layout::Rect>,
@@ -103,6 +109,8 @@ impl App {
             self.remote_request_refresh();
         } else if self.hub.tab == HubTab::Calendar {
             self.refresh_calendar();
+        } else if self.hub.tab == HubTab::Approvals {
+            self.refresh_approvals();
         } else {
             self.hub.settings.request_refresh();
         }
@@ -113,7 +121,8 @@ impl App {
     }
 
     /// Switch to `tab`, fetching what that tab shows: the Settings rows,
-    /// the shelf listings, the remote status, or the calendar timeline.
+    /// the shelf listings, the remote status, the calendar timeline, or the
+    /// pending approvals.
     /// Landing on Help dismisses the `hub_help` hint — the tab itself is
     /// the explanation the hint points at.
     pub(crate) fn set_hub_tab(&mut self, tab: HubTab) {
@@ -132,6 +141,9 @@ impl App {
         }
         if tab == HubTab::Calendar {
             self.refresh_calendar();
+        }
+        if tab == HubTab::Approvals {
+            self.refresh_approvals();
         }
     }
 
@@ -171,15 +183,16 @@ mod tests {
     use super::*;
 
     #[test]
-    fn hub_tab_digits_map_to_the_seven_tabs() {
+    fn hub_tab_digits_map_to_the_eight_tabs() {
         assert_eq!(HubTab::from_digit('1'), Some(HubTab::Settings));
         assert_eq!(HubTab::from_digit('2'), Some(HubTab::Keys));
         assert_eq!(HubTab::from_digit('3'), Some(HubTab::Missions));
         assert_eq!(HubTab::from_digit('4'), Some(HubTab::Shelf));
         assert_eq!(HubTab::from_digit('5'), Some(HubTab::Remote));
         assert_eq!(HubTab::from_digit('6'), Some(HubTab::Calendar));
-        assert_eq!(HubTab::from_digit('7'), Some(HubTab::Help));
-        assert_eq!(HubTab::from_digit('8'), None);
+        assert_eq!(HubTab::from_digit('7'), Some(HubTab::Approvals));
+        assert_eq!(HubTab::from_digit('8'), Some(HubTab::Help));
+        assert_eq!(HubTab::from_digit('9'), None);
     }
 
     #[test]
@@ -189,10 +202,12 @@ mod tests {
         assert_eq!(HubTab::Missions.next(true), HubTab::Shelf);
         assert_eq!(HubTab::Shelf.next(true), HubTab::Remote);
         assert_eq!(HubTab::Remote.next(true), HubTab::Calendar);
-        assert_eq!(HubTab::Calendar.next(true), HubTab::Help);
+        assert_eq!(HubTab::Calendar.next(true), HubTab::Approvals);
+        assert_eq!(HubTab::Approvals.next(true), HubTab::Help);
         assert_eq!(HubTab::Help.next(true), HubTab::Settings);
         assert_eq!(HubTab::Settings.next(false), HubTab::Help);
-        assert_eq!(HubTab::Help.next(false), HubTab::Calendar);
+        assert_eq!(HubTab::Help.next(false), HubTab::Approvals);
+        assert_eq!(HubTab::Approvals.next(false), HubTab::Calendar);
         assert_eq!(HubTab::Calendar.next(false), HubTab::Remote);
         assert_eq!(HubTab::Remote.next(false), HubTab::Shelf);
         assert_eq!(HubTab::Shelf.next(false), HubTab::Missions);

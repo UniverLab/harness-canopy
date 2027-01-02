@@ -2,10 +2,11 @@
 //!
 //! `t` on the Remote tab opens a blank form; `Enter` on a trusted row opens
 //! it prefilled for that login. The form edits a username plus a
-//! comma-separated session list, with an all-sessions toggle: `Tab` (or
-//! `↑`/`↓`) moves between the three stops, typing edits the text stops,
-//! `a` or `Space` flips the toggle, `Enter` submits through the daemon,
-//! `Esc` closes without saving.
+//! comma-separated session list, with all-sessions, upload and write
+//! toggles and a writable-names field: `Tab` (or `↑`/`↓`) moves between
+//! the six stops, typing edits the text stops, `a`/`u`/`w` or `Space`
+//! flips the focused toggle, `Enter` submits through the daemon, `Esc`
+//! closes without saving.
 
 use crate::remote::panel::TrustedView;
 
@@ -21,6 +22,10 @@ pub enum TrustField {
     All,
     /// The upload-permission toggle.
     Upload,
+    /// The write-everywhere toggle.
+    Write,
+    /// The comma-separated writable session names.
+    WriteSessions,
 }
 
 /// The add/edit form state, closed until opened.
@@ -36,6 +41,10 @@ pub struct TrustForm {
     pub all: bool,
     /// Whether the grant allows uploads into those sessions.
     pub upload: bool,
+    /// Whether the grant writes into every granted session.
+    pub write: bool,
+    /// The writable names as typed, comma-separated.
+    pub write_sessions: String,
     /// The stop under the cursor.
     pub focus: TrustField,
 }
@@ -51,12 +60,20 @@ impl TrustForm {
 
     /// Open the form prefilled with one profile's grant.
     pub fn open_edit(&mut self, profile: &TrustedView) {
+        let writable: Vec<String> = profile
+            .session_permissions
+            .iter()
+            .filter(|(_, write)| *write)
+            .map(|(name, _)| name.clone())
+            .collect();
         *self = Self {
             open: true,
             login: profile.login.clone(),
             sessions: profile.sessions.join(", "),
             all: profile.all_sessions,
             upload: profile.upload,
+            write: profile.write_all,
+            write_sessions: writable.join(", "),
             focus: TrustField::default(),
         };
     }
@@ -76,13 +93,20 @@ impl TrustForm {
         self.upload = !self.upload;
     }
 
-    /// Move the cursor between the four stops.
+    /// Flip the write-everywhere toggle.
+    pub fn toggle_write(&mut self) {
+        self.write = !self.write;
+    }
+
+    /// Move the cursor between the six stops.
     pub fn cycle_focus(&mut self, forward: bool) {
         let order = [
             TrustField::Login,
             TrustField::Sessions,
             TrustField::All,
             TrustField::Upload,
+            TrustField::Write,
+            TrustField::WriteSessions,
         ];
         let at = order
             .iter()
@@ -98,11 +122,12 @@ impl TrustForm {
 
     /// The granted names: trimmed, empties dropped, order kept.
     pub fn sessions_list(&self) -> Vec<String> {
-        self.sessions
-            .split(',')
-            .map(|name| name.trim().to_string())
-            .filter(|name| !name.is_empty())
-            .collect()
+        split_names(&self.sessions)
+    }
+
+    /// The writable names: trimmed, empties dropped, order kept.
+    pub fn write_sessions_list(&self) -> Vec<String> {
+        split_names(&self.write_sessions)
     }
 
     /// Type one character into the focused text stop (a no-op on the toggle).
@@ -110,7 +135,8 @@ impl TrustForm {
         match self.focus {
             TrustField::Login => self.login.push(c),
             TrustField::Sessions => self.sessions.push(c),
-            TrustField::All | TrustField::Upload => {}
+            TrustField::WriteSessions => self.write_sessions.push(c),
+            TrustField::All | TrustField::Upload | TrustField::Write => {}
         }
     }
 
@@ -123,9 +149,21 @@ impl TrustForm {
             TrustField::Sessions => {
                 self.sessions.pop();
             }
-            TrustField::All | TrustField::Upload => {}
+            TrustField::WriteSessions => {
+                self.write_sessions.pop();
+            }
+            TrustField::All | TrustField::Upload | TrustField::Write => {}
         }
     }
+}
+
+/// Split a comma-separated field: trimmed, empties dropped, order kept.
+fn split_names(field: &str) -> Vec<String> {
+    field
+        .split(',')
+        .map(|name| name.trim().to_string())
+        .filter(|name| !name.is_empty())
+        .collect()
 }
 
 #[cfg(test)]
@@ -142,16 +180,22 @@ mod tests {
 
         form.login = "stale".to_string();
         form.open_edit(&TrustedView {
+            write_all: false,
+            session_permissions: vec![("alpha".to_string(), false), ("beta".to_string(), true)],
             login: "guest".to_string(),
             all_sessions: false,
             sessions: vec!["alpha".to_string(), "beta".to_string()],
             upload: true,
+            connected: false,
         });
         assert!(form.open);
         assert_eq!(form.login, "guest");
         assert_eq!(form.sessions, "alpha, beta");
         assert!(!form.all);
         assert!(form.upload);
+        assert!(!form.write);
+        assert_eq!(form.write_sessions, "beta");
+        assert_eq!(form.write_sessions_list(), vec!["beta"]);
 
         form.close();
         assert!(!form.open);
@@ -167,7 +211,7 @@ mod tests {
     }
 
     #[test]
-    fn focus_cycles_through_all_four_stops() {
+    fn focus_cycles_through_all_six_stops() {
         let mut form = TrustForm::default();
         assert_eq!(form.focus, TrustField::Login);
         form.cycle_focus(true);
@@ -177,9 +221,13 @@ mod tests {
         form.cycle_focus(true);
         assert_eq!(form.focus, TrustField::Upload);
         form.cycle_focus(true);
+        assert_eq!(form.focus, TrustField::Write);
+        form.cycle_focus(true);
+        assert_eq!(form.focus, TrustField::WriteSessions);
+        form.cycle_focus(true);
         assert_eq!(form.focus, TrustField::Login);
         form.cycle_focus(false);
-        assert_eq!(form.focus, TrustField::Upload);
+        assert_eq!(form.focus, TrustField::WriteSessions);
     }
 
     #[test]

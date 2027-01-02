@@ -10,6 +10,7 @@
 //! refused here, when the node is saved and again before it runs, instead of
 //! running.
 
+use super::check_reinterpret::reinterpreting_construct;
 use super::check_render::CHECK_COMMAND_QUOTED_MARKERS;
 
 /// Quoted marker to the `CANOPY_*` environment variable carrying the same
@@ -28,7 +29,7 @@ pub(crate) const ENV_HINT: &[(&str, Option<&str>)] = &[
 
 /// One shell-quoting context of the scanner stack.
 #[derive(Clone, Copy, PartialEq, Eq)]
-enum Frame {
+pub(super) enum Frame {
     Normal,
     Single,
     Double,
@@ -49,6 +50,11 @@ enum Frame {
 /// markers are never reported, and neither is `$CANOPY_*`
 /// environment-variable use.
 pub(crate) fn quoted_marker_error(command: &str) -> Option<String> {
+    if let Some(name) = first_unescaped_marker(command) {
+        if let Some(construct) = reinterpreting_construct(command) {
+            return Some(reinterpreted_message(name, construct));
+        }
+    }
     if command.contains("<<") {
         if let Some(name) = first_unescaped_marker(command) {
             return Some(quoted_message(name, "heredoc"));
@@ -90,7 +96,7 @@ pub(crate) fn quoted_marker_error(command: &str) -> Option<String> {
 /// First quoted-vocabulary `{{name}}` in `command`, skipping `\`-escaped
 /// ones — the refuse-over-parse probe for heredoc bodies, where quoting
 /// context is not worth modelling.
-fn first_unescaped_marker(command: &str) -> Option<&str> {
+pub(super) fn first_unescaped_marker(command: &str) -> Option<&str> {
     let bytes = command.as_bytes();
     let mut index = 0;
     while index < bytes.len() {
@@ -130,7 +136,7 @@ fn marker_at(command: &str, index: usize) -> Option<&str> {
 }
 
 /// Consume `bytes[index]` outside single quotes; return the next index.
-fn step(bytes: &[u8], index: usize, stack: &mut Vec<Frame>) -> usize {
+pub(super) fn step(bytes: &[u8], index: usize, stack: &mut Vec<Frame>) -> usize {
     match bytes[index] {
         b'\\' => index + 2,
         // Inside double quotes a single quote is literal text (POSIX), so
@@ -194,14 +200,31 @@ fn quoted_message(name: &str, inside: &str) -> String {
         "marker {{{{{name}}}}} sits inside {inside}; markers expand to \
          single-quoted words, so write it bare as its own word"
     );
-    if let Some(var) = ENV_HINT
-        .iter()
-        .find(|(marker, _)| *marker == name)
-        .and_then(|(_, var)| *var)
-    {
+    if let Some(var) = env_hint(name) {
         message.push_str(&format!(" or read ${var} instead"));
     }
     message
+}
+
+/// Build the refusal for a quoted marker handed to a construct that runs its
+/// text as shell (`construct` as named by [`reinterpreting_construct`]).
+fn reinterpreted_message(name: &str, construct: &str) -> String {
+    let advice = match env_hint(name) {
+        Some(var) => format!("read ${var} as data instead"),
+        None => "the command already runs in the workdir".to_string(),
+    };
+    format!(
+        "marker {{{{{name}}}}} is handed to {construct}, which runs the value as \
+         shell text; {advice}"
+    )
+}
+
+/// The `CANOPY_*` variable carrying the value of marker `name`, if any.
+fn env_hint(name: &str) -> Option<&'static str> {
+    ENV_HINT
+        .iter()
+        .find(|(marker, _)| *marker == name)
+        .and_then(|(_, var)| *var)
 }
 
 #[cfg(test)]

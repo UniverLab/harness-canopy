@@ -4,7 +4,6 @@ use std::io::{Seek, SeekFrom, Write};
 use serde_json::Value;
 
 use super::*;
-use crate::daemon::process::KILL_GRACE;
 
 /// Default instructions when a router node has no `prompt_template`.
 pub(crate) const DECISION_DEFAULT_INSTRUCTIONS: &str = "Pick the route that fits.";
@@ -183,7 +182,6 @@ pub(crate) async fn run_decision_process(
     let mut cmd = tokio::process::Command::new(binary);
     #[cfg(unix)]
     cmd.process_group(0);
-    cmd.kill_on_drop(true);
     for (key, value) in &strategy.env_vars {
         cmd.env(key, value);
     }
@@ -206,35 +204,11 @@ pub(crate) async fn run_decision_process(
         cmd.arg(arg);
     }
 
-    let child = cmd.spawn().map_err(|error| SpawnError::from_io(&error))?;
-    let pid = child.id();
-    if let Some(pid) = pid {
+    let child = crate::daemon::process_tree::spawn_with_subreaper(&mut cmd)
+        .map_err(|error| SpawnError::from_io(&error))?;
+    if let Some(pid) = child.id() {
         let _ = db.set_graph_run_pid(run_id, pid as i64, crate::system::boot_id().as_deref());
     }
 
-    let timeout_result = tokio::time::timeout(
-        std::time::Duration::from_secs(timeout_minutes * 60),
-        child.wait_with_output(),
-    )
-    .await;
-
-    match timeout_result {
-        Ok(Ok(output)) => {
-            let exit_code = output.status.code().unwrap_or(-1);
-            let stdout = String::from_utf8_lossy(&output.stdout).trim().to_string();
-            let stderr = String::from_utf8_lossy(&output.stderr).trim().to_string();
-            Ok(CliProcessOutcome::Finished {
-                exit_code,
-                stdout,
-                stderr,
-            })
-        }
-        Ok(Err(error)) => Err(SpawnError::transient(error.to_string())),
-        Err(_elapsed) => {
-            if let Some(pid) = pid {
-                crate::daemon::process::terminate_process_group_async(pid as i64, KILL_GRACE);
-            }
-            Ok(CliProcessOutcome::TimedOut)
-        }
-    }
+    super::verdict_shutdown::wait_untracked(child, timeout_minutes).await
 }

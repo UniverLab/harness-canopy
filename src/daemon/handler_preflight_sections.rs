@@ -42,6 +42,16 @@ pub(crate) async fn dirty_workdir_value(workdir: &str) -> Option<serde_json::Val
     })
 }
 
+/// Default-branch warning for the workdir's checked-out branch, computed off
+/// the async runtime (git is a blocking call). `None` when there is no warning.
+pub(crate) async fn default_branch_value(workdir: &str) -> Option<serde_json::Value> {
+    let workdir = workdir.to_string();
+    tokio::task::spawn_blocking(move || crate::graph_engine::default_branch_warning(&workdir))
+        .await
+        .ok()
+        .flatten()
+}
+
 /// Graph-level structural validation (CB8) — same validate_graph
 /// used by graph_edit, before spending quota on platform probes.
 /// Returns the terminal list and the advisory graph warnings.

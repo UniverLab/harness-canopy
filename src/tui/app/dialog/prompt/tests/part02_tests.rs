@@ -713,6 +713,9 @@ fn format_project_block_required_fields() {
         description: None,
         tags: None,
         indexed_at: None,
+        health_status: "ok".to_string(),
+        last_checked_at: None,
+        remap_candidate: None,
         created_at: 0,
     };
     let result = SimplePromptDialog::format_project_block(&project);
@@ -734,6 +737,9 @@ fn format_project_block_with_description() {
         description: Some("a project".to_string()),
         tags: None,
         indexed_at: None,
+        health_status: "ok".to_string(),
+        last_checked_at: None,
+        remap_candidate: None,
         created_at: 0,
     };
     let result = SimplePromptDialog::format_project_block(&project);
@@ -750,6 +756,9 @@ fn format_project_block_with_tags() {
         description: None,
         tags: Some("rust,tui".to_string()),
         indexed_at: None,
+        health_status: "ok".to_string(),
+        last_checked_at: None,
+        remap_candidate: None,
         created_at: 0,
     };
     let result = SimplePromptDialog::format_project_block(&project);
@@ -767,6 +776,9 @@ fn format_project_block_with_indexed_at() {
         tags: None,
         indexed_at: Some(1700000000),
         created_at: 0,
+        health_status: "ok".to_string(),
+        last_checked_at: None,
+        remap_candidate: None,
     };
     let result = SimplePromptDialog::format_project_block(&project);
     assert!(result.contains("indexed_at:"));

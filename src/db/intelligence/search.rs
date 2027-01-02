@@ -1,5 +1,48 @@
 use super::*;
 
+/// SQL fragments for a term-scored node search: the per-term match count,
+/// the weighted score and the OR-of-fields filter, as `(match_count, score, or)`.
+/// Term `i` binds to placeholder `?{i + 2}`.
+fn term_sql_parts(term_count: usize) -> (String, String, String) {
+    let mut match_count_parts: Vec<String> = Vec::with_capacity(term_count);
+    let mut score_parts: Vec<String> = Vec::with_capacity(term_count * 5);
+    let mut or_clauses: Vec<String> = Vec::with_capacity(term_count * 5);
+    for i in 0..term_count {
+        let p = i + 2;
+        score_parts.push(format!(
+            "(CASE WHEN instr(lower(title), ?{p}) > 0 THEN 3 ELSE 0 END)"
+        ));
+        score_parts.push(format!(
+            "(CASE WHEN instr(lower(body), ?{p}) > 0 THEN 1 ELSE 0 END)"
+        ));
+        score_parts.push(format!(
+            "(CASE WHEN instr(lower(coalesce(metadata, '')), ?{p}) > 0 THEN 1 ELSE 0 END)"
+        ));
+        score_parts.push(format!(
+            "(CASE WHEN instr(lower(id), ?{p}) > 0 THEN 1 ELSE 0 END)"
+        ));
+        score_parts.push(format!(
+            "(CASE WHEN instr(lower(kind), ?{p}) > 0 THEN 1 ELSE 0 END)"
+        ));
+
+        let term_fields: Vec<String> = ["id", "kind", "title", "body", "coalesce(metadata, '')"]
+            .into_iter()
+            .map(|field| format!("instr(lower({field}), ?{p}) > 0"))
+            .collect();
+        match_count_parts.push(format!(
+            "(CASE WHEN {} THEN 1 ELSE 0 END)",
+            term_fields.join(" OR ")
+        ));
+        or_clauses.extend(term_fields);
+    }
+
+    (
+        match_count_parts.join(" + "),
+        score_parts.join(" + "),
+        or_clauses.join(" OR "),
+    )
+}
+
 impl Database {
     /// Write-time duplicate candidates for `node`, strongest signal first.
     ///
@@ -77,11 +120,24 @@ impl Database {
         }
     }
 
+    /// Ranked search over visible (active) nodes; see
+    /// [`Database::search_intelligence_nodes_with`] to include inactive ones.
     pub fn search_intelligence_nodes(
         &self,
         query: &str,
         kind: Option<&str>,
         limit: usize,
+    ) -> Result<IntelligenceSearchResult> {
+        self.search_intelligence_nodes_with(query, kind, limit, false)
+    }
+
+    /// Ranked search; `include_inactive` also returns archived and superseded nodes.
+    pub fn search_intelligence_nodes_with(
+        &self,
+        query: &str,
+        kind: Option<&str>,
+        limit: usize,
+        include_inactive: bool,
     ) -> Result<IntelligenceSearchResult> {
         let terms: Vec<String> = query.split_whitespace().map(str::to_lowercase).collect();
 
@@ -103,48 +159,14 @@ impl Database {
         // (SQL text is built before taking the mutex; the guard lives only in
         // the query scope below so the later bitácora search — which locks
         // again — cannot deadlock.)
-        let mut match_count_parts: Vec<String> = Vec::with_capacity(terms.len());
-        let mut score_parts: Vec<String> = Vec::with_capacity(terms.len() * 5);
-        let mut or_clauses: Vec<String> = Vec::with_capacity(terms.len() * 5);
-        for i in 0..terms.len() {
-            let p = i + 2;
-            score_parts.push(format!(
-                "(CASE WHEN instr(lower(title), ?{p}) > 0 THEN 3 ELSE 0 END)"
-            ));
-            score_parts.push(format!(
-                "(CASE WHEN instr(lower(body), ?{p}) > 0 THEN 1 ELSE 0 END)"
-            ));
-            score_parts.push(format!(
-                "(CASE WHEN instr(lower(coalesce(metadata, '')), ?{p}) > 0 THEN 1 ELSE 0 END)"
-            ));
-            score_parts.push(format!(
-                "(CASE WHEN instr(lower(id), ?{p}) > 0 THEN 1 ELSE 0 END)"
-            ));
-            score_parts.push(format!(
-                "(CASE WHEN instr(lower(kind), ?{p}) > 0 THEN 1 ELSE 0 END)"
-            ));
-
-            let term_fields: Vec<String> =
-                ["id", "kind", "title", "body", "coalesce(metadata, '')"]
-                    .into_iter()
-                    .map(|field| format!("instr(lower({field}), ?{p}) > 0"))
-                    .collect();
-            match_count_parts.push(format!(
-                "(CASE WHEN {} THEN 1 ELSE 0 END)",
-                term_fields.join(" OR ")
-            ));
-            or_clauses.extend(term_fields);
-        }
-
-        let match_count_expr = match_count_parts.join(" + ");
-        let score_expr = score_parts.join(" + ");
-        let or_clause = or_clauses.join(" OR ");
+        let (match_count_expr, score_expr, or_clause) = term_sql_parts(terms.len());
         let limit_placeholder = terms.len() + 2;
+        let lifecycle_clause = lifecycle_filter_sql(include_inactive);
         let sql = format!(
-            "SELECT id, kind, status, title, body, metadata, project_hash, session_id, created_at, updated_at, \
+            "SELECT id, kind, status, title, body, metadata, project_hash, session_id, created_at, updated_at, lifecycle, \
              ({match_count_expr}) AS match_count, ({score_expr}) AS score \
              FROM intelligence_nodes \
-             WHERE (?1 IS NULL OR kind = ?1) AND ({or_clause}) \
+             WHERE (?1 IS NULL OR kind = ?1) AND {lifecycle_clause} AND ({or_clause}) \
              ORDER BY match_count DESC, score DESC, updated_at DESC \
              LIMIT ?{limit_placeholder}"
         );
@@ -162,7 +184,7 @@ impl Database {
         let mut results: Vec<IntelligenceNodeRecord> = {
             let conn = self
                 .conn
-                .lock()
+                .lock_read()
                 .map_err(|e| anyhow!("Lock poisoned: {}", e))?;
             let mut stmt = conn.prepare(&sql)?;
             let rows = stmt.query_map(param_refs.as_slice(), Self::read_intelligence_node)?;
@@ -194,7 +216,7 @@ impl Database {
     fn count_intelligence_nodes_for_search(&self, kind: Option<&str>) -> Result<i64> {
         let conn = self
             .conn
-            .lock()
+            .lock_read()
             .map_err(|e| anyhow!("Lock poisoned: {}", e))?;
         let mut stmt = conn
             .prepare("SELECT COUNT(*) FROM intelligence_nodes WHERE (?1 IS NULL OR kind = ?1)")?;
@@ -207,7 +229,7 @@ impl Database {
     ) -> Result<Vec<IntelligenceEdgeRecord>> {
         let conn = self
             .conn
-            .lock()
+            .lock_read()
             .map_err(|e| anyhow!("Lock poisoned: {}", e))?;
         let mut stmt = conn.prepare(
             "SELECT id, from_node_id, to_node_id, relation, weight, created_at
@@ -222,12 +244,26 @@ impl Database {
     /// Scoped variant of [`Database::search_intelligence_nodes`]: same ranking
     /// SQL, plus `AND project_hash IN (...)`. Empty `hashes` yields an empty
     /// result (with the examined count). The unscoped original is untouched.
+    /// Scoped search over visible (active) nodes; see
+    /// [`Database::search_intelligence_nodes_scoped_with`].
     pub fn search_intelligence_nodes_scoped(
         &self,
         query: &str,
         kind: Option<&str>,
         limit: usize,
         hashes: &[String],
+    ) -> Result<IntelligenceSearchResult> {
+        self.search_intelligence_nodes_scoped_with(query, kind, limit, hashes, false)
+    }
+
+    /// Scoped search; `include_inactive` also returns archived and superseded nodes.
+    pub fn search_intelligence_nodes_scoped_with(
+        &self,
+        query: &str,
+        kind: Option<&str>,
+        limit: usize,
+        hashes: &[String],
+        include_inactive: bool,
     ) -> Result<IntelligenceSearchResult> {
         let terms: Vec<String> = query.split_whitespace().map(str::to_lowercase).collect();
         let examined_count = self.count_intelligence_nodes_for_search(kind)?;
@@ -242,54 +278,20 @@ impl Database {
         // (SQL text is built before taking the mutex; the guard lives only in
         // the query scope below so the later bitácora lookups — which lock
         // again — cannot deadlock.)
-        let mut match_count_parts: Vec<String> = Vec::with_capacity(terms.len());
-        let mut score_parts: Vec<String> = Vec::with_capacity(terms.len() * 5);
-        let mut or_clauses: Vec<String> = Vec::with_capacity(terms.len() * 5);
-        for i in 0..terms.len() {
-            let p = i + 2;
-            score_parts.push(format!(
-                "(CASE WHEN instr(lower(title), ?{p}) > 0 THEN 3 ELSE 0 END)"
-            ));
-            score_parts.push(format!(
-                "(CASE WHEN instr(lower(body), ?{p}) > 0 THEN 1 ELSE 0 END)"
-            ));
-            score_parts.push(format!(
-                "(CASE WHEN instr(lower(coalesce(metadata, '')), ?{p}) > 0 THEN 1 ELSE 0 END)"
-            ));
-            score_parts.push(format!(
-                "(CASE WHEN instr(lower(id), ?{p}) > 0 THEN 1 ELSE 0 END)"
-            ));
-            score_parts.push(format!(
-                "(CASE WHEN instr(lower(kind), ?{p}) > 0 THEN 1 ELSE 0 END)"
-            ));
-
-            let term_fields: Vec<String> =
-                ["id", "kind", "title", "body", "coalesce(metadata, '')"]
-                    .into_iter()
-                    .map(|field| format!("instr(lower({field}), ?{p}) > 0"))
-                    .collect();
-            match_count_parts.push(format!(
-                "(CASE WHEN {} THEN 1 ELSE 0 END)",
-                term_fields.join(" OR ")
-            ));
-            or_clauses.extend(term_fields);
-        }
-
-        let match_count_expr = match_count_parts.join(" + ");
-        let score_expr = score_parts.join(" + ");
-        let or_clause = or_clauses.join(" OR ");
+        let (match_count_expr, score_expr, or_clause) = term_sql_parts(terms.len());
         let limit_placeholder = terms.len() + 2;
         // project_hash placeholders shift with the term count.
         let hash_start = terms.len() + 3;
-        let hash_placeholders: Vec<String> = (0..hashes.len())
+        let hash_clause = (0..hashes.len())
             .map(|i| format!("?{}", hash_start + i))
-            .collect();
-        let hash_clause = hash_placeholders.join(", ");
+            .collect::<Vec<_>>()
+            .join(", ");
+        let lifecycle_clause = lifecycle_filter_sql(include_inactive);
         let sql = format!(
-            "SELECT id, kind, status, title, body, metadata, project_hash, session_id, created_at, updated_at, \
+            "SELECT id, kind, status, title, body, metadata, project_hash, session_id, created_at, updated_at, lifecycle, \
              ({match_count_expr}) AS match_count, ({score_expr}) AS score \
              FROM intelligence_nodes \
-             WHERE (?1 IS NULL OR kind = ?1) AND project_hash IN ({hash_clause}) AND ({or_clause}) \
+             WHERE (?1 IS NULL OR kind = ?1) AND {lifecycle_clause} AND project_hash IN ({hash_clause}) AND ({or_clause}) \
              ORDER BY match_count DESC, score DESC, updated_at DESC \
              LIMIT ?{limit_placeholder}"
         );
@@ -316,7 +318,7 @@ impl Database {
         let mut results: Vec<IntelligenceNodeRecord> = {
             let conn = self
                 .conn
-                .lock()
+                .lock_read()
                 .map_err(|e| anyhow!("Lock poisoned: {}", e))?;
             let mut stmt = conn.prepare(&sql)?;
             let rows = stmt.query_map(param_refs.as_slice(), Self::read_intelligence_node)?;
@@ -403,7 +405,7 @@ impl Database {
     pub fn get_operational_session(&self, id: &str) -> Result<Option<OperationalSessionRecord>> {
         let conn = self
             .conn
-            .lock()
+            .lock_read()
             .map_err(|e| anyhow!("Lock poisoned: {}", e))?;
         let mut stmt = conn.prepare(
             "SELECT id, title, body, metadata, project_hash, session_id, created_at, updated_at
@@ -420,7 +422,7 @@ impl Database {
     pub fn list_operational_sessions(&self, limit: usize) -> Result<Vec<OperationalSessionRecord>> {
         let conn = self
             .conn
-            .lock()
+            .lock_read()
             .map_err(|e| anyhow!("Lock poisoned: {}", e))?;
         let mut stmt = conn.prepare(
             "SELECT id, title, body, metadata, project_hash, session_id, created_at, updated_at
@@ -443,7 +445,7 @@ impl Database {
     ) -> Result<Vec<OperationalSessionRecord>> {
         let conn = self
             .conn
-            .lock()
+            .lock_read()
             .map_err(|e| anyhow!("Lock poisoned: {}", e))?;
         let mut stmt = conn.prepare(
             "SELECT id, title, body, metadata, project_hash, session_id, created_at, updated_at
@@ -470,7 +472,7 @@ impl Database {
         }
         let conn = self
             .conn
-            .lock()
+            .lock_read()
             .map_err(|e| anyhow!("Lock poisoned: {}", e))?;
 
         let mut match_count_parts: Vec<String> = Vec::with_capacity(terms.len());

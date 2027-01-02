@@ -1,12 +1,10 @@
 //! Flicker-free `ratatui` alternate-screen UI for `canopy setup`.
 
-use super::harnesses::{
-    format_picker_row, handle_install_selected, handle_login_selected, poll_login_checks,
-    VISIBLE_ROWS,
-};
+use super::harnesses::{handle_install_selected, handle_login_selected, poll_login_checks};
+use super::platform_view::render_platform_view;
 use super::rag::{local_embeddings_model_choices, RagStage};
 use super::state::{AppOutcome, KeyCode, Step, WizardApp};
-use super::{ANNOUNCEMENTS_PROMPT, THEME_OPTION_CLASSIC, THEME_OPTION_MODERN};
+use super::{THEME_OPTION_CLASSIC, THEME_OPTION_MODERN};
 use crate::domain::canopy_config::{TemperatureUnit, RAG_MAX_FILE_MB_CEILING};
 use crate::setup_module::dir_browser::DirBrowserState;
 use crate::setup_module::login::RawModeGuard;
@@ -150,6 +148,8 @@ fn map_key(code: CrosstermKey) -> KeyCode {
         CrosstermKey::Enter => KeyCode::Enter,
         CrosstermKey::Esc => KeyCode::Esc,
         CrosstermKey::Backspace => KeyCode::Backspace,
+        CrosstermKey::PageUp => KeyCode::PageUp,
+        CrosstermKey::PageDown => KeyCode::PageDown,
         CrosstermKey::Char(c) => KeyCode::Char(c),
         _ => KeyCode::Other,
     }
@@ -225,14 +225,6 @@ fn render_body(frame: &mut Frame, area: Rect, app: &WizardApp, theme: &Theme) {
             usize::from(app.temp == TemperatureUnit::Fahrenheit),
             theme,
         ),
-        Step::Announce => render_choice_list(
-            frame,
-            inner,
-            ANNOUNCEMENTS_PROMPT,
-            &["Yes, receive announcements", "No, keep announcements off"],
-            usize::from(!app.announce),
-            theme,
-        ),
         Step::Theme => render_choice_list(
             frame,
             inner,
@@ -242,7 +234,6 @@ fn render_body(frame: &mut Frame, area: Rect, app: &WizardApp, theme: &Theme) {
             theme,
         ),
         Step::Rag => render_rag(frame, inner, app, theme),
-        Step::McpSummary => render_mcp_summary(frame, inner, app, theme),
         Step::Confirm => render_confirm(frame, inner, app, theme),
     }
 }
@@ -290,9 +281,9 @@ fn render_choice_list(
 
 fn render_platforms(frame: &mut Frame, area: Rect, app: &WizardApp, theme: &Theme) {
     let [filter_area, list_area, status_area] = Layout::vertical([
-        Constraint::Length(2),
+        Constraint::Length(1),
         Constraint::Min(4),
-        Constraint::Length(2),
+        Constraint::Length(1),
     ])
     .areas(area);
     let p = &app.picker;
@@ -308,35 +299,9 @@ fn render_platforms(frame: &mut Frame, area: Rect, app: &WizardApp, theme: &Them
         filter_area,
     );
 
-    let rows = p.visible();
-    let home = dirs::home_dir();
-    let max_rows = (list_area.height as usize).clamp(1, VISIBLE_ROWS);
-    let scroll = if p.cursor >= max_rows {
-        p.cursor - max_rows + 1
-    } else {
-        0
-    };
-    let items: Vec<ListItem> = rows
-        .iter()
-        .enumerate()
-        .skip(scroll)
-        .take(max_rows)
-        .map(|(vis_idx, pos)| {
-            let line = format_picker_row(p, *pos, home.as_deref());
-            let active = vis_idx == p.cursor;
-            let style = if active {
-                Style::default()
-                    .bg(theme.selected_bg)
-                    .fg(theme.header_color)
-                    .add_modifier(Modifier::BOLD)
-            } else {
-                Style::default().fg(theme.text_primary)
-            };
-            ListItem::new(format!("{} {line}", if active { ">" } else { " " })).style(style)
-        })
-        .collect();
-    frame.render_widget(List::new(items), list_area);
+    render_platform_view(frame, list_area, p, theme);
 
+    let rows = p.visible();
     let summary = format!(
         "{}/{} shown, {} selected{}",
         rows.len(),
@@ -364,8 +329,8 @@ fn render_rag(frame: &mut Frame, area: Rect, app: &WizardApp, theme: &Theme) {
                 rag.rag_personal_dirs.join(", ")
             };
             let info = format!(
-                "Existing RAG: model={} | dirs={} | limit={} MB — Keep this configuration?",
-                rag.existing_model, dirs, rag.rag_max_file_mb
+                "Existing RAG configuration:\n  model: {}\n  directories: {dirs}\n  file size limit: {} MB\n\nKeep this configuration?",
+                rag.existing_model, rag.rag_max_file_mb
             );
             render_choice_list(
                 frame,
@@ -454,7 +419,7 @@ fn render_dir_browser(
     };
     frame.render_widget(
         Paragraph::new(format!(
-            "{title}\nPath: {}  |  Filter: {filter_hint}",
+            "{title}\nPath: {}\nFilter: {filter_hint}",
             browser.current.display()
         ))
         .style(Style::default().fg(theme.dim_text)),
@@ -512,7 +477,7 @@ fn render_dir_browser(
     );
 }
 
-fn render_mcp_summary(frame: &mut Frame, area: Rect, app: &WizardApp, theme: &Theme) {
+fn render_confirm(frame: &mut Frame, area: Rect, app: &WizardApp, theme: &Theme) {
     if app.browsing_mcp_root {
         render_dir_browser(
             frame,
@@ -525,6 +490,18 @@ fn render_mcp_summary(frame: &mut Frame, area: Rect, app: &WizardApp, theme: &Th
         );
         return;
     }
+    render_choice_list(
+        frame,
+        area,
+        &confirm_summary(app),
+        &["Yes, save and open canopy TUI", "No, save and exit"],
+        usize::from(!app.open_tui),
+        theme,
+    );
+}
+
+/// The final screen's summary: everything setup will write or configure.
+fn confirm_summary(app: &WizardApp) -> String {
     let mut names: Vec<&str> = app.checked.iter().map(String::as_str).collect();
     names.sort_unstable();
     let servers = if app.canonical_server_names.is_empty() {
@@ -540,23 +517,6 @@ fn render_mcp_summary(frame: &mut Frame, area: Rect, app: &WizardApp, theme: &Th
     } else {
         String::new()
     };
-    let text = format!(
-        "Ready to configure MCP servers, skills, and daemon:\n\n\
-         • Platforms ({}): {}\n• Canonical MCP servers: {servers}{fs_line}\n\
-         • Essential skills: install/refresh canopy skill & clean legacy copies\n\
-         • Daemon/service: restart daemon & ensure service is installed",
-        names.len(),
-        names.join(", ")
-    );
-    frame.render_widget(
-        Paragraph::new(text)
-            .style(Style::default().fg(theme.text_primary))
-            .wrap(Wrap { trim: true }),
-        area,
-    );
-}
-
-fn render_confirm(frame: &mut Frame, area: Rect, app: &WizardApp, theme: &Theme) {
     let rag_label = if app.rag.embeddings_model.is_empty() {
         "disabled".to_string()
     } else {
@@ -566,18 +526,17 @@ fn render_confirm(frame: &mut Frame, area: Rect, app: &WizardApp, theme: &Theme)
             app.rag.rag_personal_dirs.len()
         )
     };
-    let summary = format!(
-        "Summary: {} platform(s) | Temp: {:?} | Announcements: {} | Theme: {} | RAG: {rag_label}\n\nOpen canopy now?",
-        app.checked.len(), app.temp, if app.announce { "on" } else { "off" }, app.theme
-    );
-    render_choice_list(
-        frame,
-        area,
-        &summary,
-        &["Yes, save and open canopy TUI", "No, save and exit"],
-        usize::from(!app.open_tui),
-        theme,
-    );
+    format!(
+        "Summary:\n  Platforms: {}\n  MCP servers: {servers}{fs_line}\n  \
+         Skill: canopy (install or refresh, remove legacy copies)\n  \
+         Service: restart daemon and ensure the service is installed\n  \
+         Temperature: {:?}\n  Announcements: {}\n  Theme: {}\n  RAG: {rag_label}\n\n\
+         Open canopy now?",
+        names.join(", "),
+        app.temp,
+        if app.announce { "on" } else { "off" },
+        app.theme
+    )
 }
 
 fn render_footer(frame: &mut Frame, area: Rect, app: &WizardApp, theme: &Theme) {
@@ -585,14 +544,15 @@ fn render_footer(frame: &mut Frame, area: Rect, app: &WizardApp, theme: &Theme) 
         Step::Platforms => " ↑↓ move  Space toggle  i install  l/r login  f free-first  / filter  Enter next  Esc cancel",
         Step::Rag if app.rag.stage == RagStage::Dirs => " ↑↓ move  Space mark  → enter  ← up  type filter  Enter next  Esc back",
         Step::Rag if app.rag.stage == RagStage::MaxFileMb => " 0-9 edit  ↑↓ adjust  Enter next  Esc back",
-        Step::McpSummary if app.browsing_mcp_root => " ↑↓ move  → enter  ← up  type filter  Enter select  Esc cancel",
-        Step::McpSummary if app.has_filesystem_mcp => " b browse fs root  Enter next  Esc back",
-        Step::McpSummary => " Enter next  Esc back",
+        Step::Confirm if app.browsing_mcp_root => " ↑↓ move  → enter  ← up  type filter  Enter select  Esc cancel",
+        Step::Confirm if app.has_filesystem_mcp => " ↑↓ choose  b browse fs root  Enter finish  Esc back",
         Step::Confirm => " ↑↓ choose  Space toggle  Enter finish  Esc back",
         _ => " ↑↓ choose  Space toggle  Enter next  Esc back",
     };
     frame.render_widget(
-        Paragraph::new(hints).style(Style::default().fg(theme.dim_text).bg(theme.sidebar_bg)),
+        Paragraph::new(hints)
+            .style(Style::default().fg(theme.dim_text).bg(theme.sidebar_bg))
+            .wrap(Wrap { trim: true }),
         area,
     );
 }

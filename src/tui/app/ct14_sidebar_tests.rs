@@ -20,6 +20,9 @@ fn make_project(hash: &str, path: &str) -> crate::domain::project::Project {
         description: None,
         tags: None,
         indexed_at: None,
+        health_status: "ok".to_string(),
+        last_checked_at: None,
+        remap_candidate: None,
         created_at: 0,
     }
 }
@@ -30,6 +33,7 @@ fn make_graph(id: &str, name: &str) -> crate::domain::graphs::Graph {
         archived: false,
         paused_by_reconciliation: false,
         allow_dirty_start: false,
+        approval_mode: crate::domain::graphs::ApprovalMode::Gate,
         infra_node_id: None,
         id: id.to_string(),
         name: name.to_string(),

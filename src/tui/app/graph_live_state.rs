@@ -1,13 +1,10 @@
-use std::collections::{HashMap, HashSet};
-
-use super::types::App;
+use std::collections::HashMap;
 
 use chrono::{DateTime, Utc};
 
 use crate::db::Database;
 use crate::domain::graphs::{
-    EnsembleKind, GraphEdge, GraphEdgeCondition, GraphNode, GraphNodeKind, GraphRunStatus,
-    GraphSpecStatus, GraphStatus,
+    EnsembleKind, GraphEdge, GraphNode, GraphNodeKind, GraphRunStatus, GraphSpecStatus, GraphStatus,
 };
 use crate::graph_engine::{extract_chosen_route, resolve_effective_graph};
 
@@ -71,6 +68,56 @@ pub(crate) struct GraphLiveState {
     pub current_node_started_at: Option<DateTime<Utc>>,
     /// Iteration counter for the current node's latest run.
     pub current_node_iteration: Option<i64>,
+    /// Per-node aggregated run summaries for the current spec, keyed by
+    /// `node_id`.
+    pub node_summaries: HashMap<String, NodeRunSummary>,
+    /// Chronological run records for the current spec (oldest first), built in
+    /// the same single pass over `spec_runs` as `node_summaries`.
+    pub node_runs: Vec<NodeRunRecord>,
+}
+
+/// One node run record extracted from `list_graph_runs_for_spec` for the
+/// detail card's round history and the bottom event log.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct NodeRunRecord {
+    pub node_id: String,
+    pub status: GraphRunStatus,
+    pub iteration: i64,
+    pub started_at: DateTime<Utc>,
+    pub completed_at: Option<DateTime<Utc>>,
+    pub duration_secs: i64,
+    pub executed_model: Option<String>,
+    pub chosen_route: Option<String>,
+    pub error_line: Option<String>,
+}
+
+/// Extract the first non-empty line from `error`, `reason`, or `message` in a
+/// node run's JSON output.
+pub(crate) fn extract_error_first_line(output: &Option<serde_json::Value>) -> Option<String> {
+    let val = output.as_ref()?;
+    let raw = match val {
+        serde_json::Value::Object(map) => ["error", "reason", "message"]
+            .into_iter()
+            .find_map(|k| map.get(k).and_then(serde_json::Value::as_str)),
+        serde_json::Value::String(s) => Some(s.as_str()),
+        _ => None,
+    }?;
+    raw.lines()
+        .map(str::trim)
+        .find(|line| !line.is_empty())
+        .map(String::from)
+}
+
+/// Aggregated run history for one node within the current spec, computed in
+/// one pass over `list_graph_runs_for_spec`.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub(crate) struct NodeRunSummary {
+    pub status: Option<GraphRunStatus>,
+    pub rounds: usize,
+    pub duration_secs: i64,
+    pub started_at: Option<DateTime<Utc>>,
+    pub executed_model: Option<String>,
+    pub last_seq: usize,
 }
 
 #[derive(Debug, Clone)]
@@ -129,28 +176,17 @@ pub(crate) fn assemble_graph_live_state(
     let lp = &details.lp;
 
     // ── Spec queue ──────────────────────────────────────────────
-    let spec_queue = build_spec_queue(db, lp);
+    let queue_states = db
+        .graph_queue_spec_states(&lp.id, lp.active_run_queue_id.as_deref())
+        .unwrap_or_default();
+    let current_spec_id = select_current_spec_id(lp.status, &queue_states);
+    let spec_queue: Vec<SpecQueueEntry> = queue_states.into_iter().map(queue_state_entry).collect();
 
     let done_count = spec_queue
         .iter()
         .filter(|e| e.status == GraphSpecStatus::Completed)
         .count();
     let total_count = spec_queue.len();
-
-    // Current spec: first Running, else first Pending/Interrupted (equally
-    // runnable — see `Database::queue_next_pending_spec_id`).
-    let current_spec_id = spec_queue
-        .iter()
-        .find(|e| e.status == GraphSpecStatus::Running)
-        .or_else(|| {
-            spec_queue.iter().find(|e| {
-                matches!(
-                    e.status,
-                    GraphSpecStatus::Pending | GraphSpecStatus::Interrupted
-                )
-            })
-        })
-        .map(|e| e.spec_id.clone());
 
     // ── Effective graph ─────────────────────────────────────────
     let (effective_nodes, effective_edges) =
@@ -179,9 +215,15 @@ pub(crate) fn assemble_graph_live_state(
     );
     let router_taken_routes =
         resolve_router_taken_routes(db, &effective_nodes, current_spec_id.as_deref());
+    let spec_runs = current_spec_id
+        .as_deref()
+        .map(|spec_id| db.list_graph_runs_for_spec(spec_id).unwrap_or_default())
+        .unwrap_or_default();
+    let (node_summaries, node_runs) = build_node_summaries_and_runs(&spec_runs);
 
     // ── Current node + output tail ──────────────────────────────
-    let (current_node_id, current_node_info) = resolve_current_node(db, current_spec_id.as_deref());
+    let (current_node_id, current_node_info) =
+        resolve_current_node_from_runs(db, lp.status, current_spec_id.as_deref(), &spec_runs);
 
     // ── Pending pause ───────────────────────────────────────────
     let pause_waiting_for = if lp.status == GraphStatus::Pausing {
@@ -220,6 +262,8 @@ pub(crate) fn assemble_graph_live_state(
         current_node_status: current_node_info.status,
         current_node_started_at: current_node_info.started_at,
         current_node_iteration: current_node_info.iteration,
+        node_summaries,
+        node_runs,
     })
 }
 
@@ -372,6 +416,39 @@ pub(crate) fn resolve_node_run_info(db: &Database, spec_id: &str, node_id: &str)
 
 // ── Internal helpers ──────────────────────────────────────────────────
 
+/// Pick the spec followed by the live view. On a failed graph, follow the
+/// failed spec with the newest failure timestamp (ties / missing timestamps
+/// break toward the later queue position). Otherwise: first Running, else
+/// first Pending/Interrupted.
+pub(crate) fn select_current_spec_id(
+    graph_status: GraphStatus,
+    queue_states: &[crate::db::graphs::GraphSpecQueueState],
+) -> Option<String> {
+    if graph_status == GraphStatus::Failed {
+        if let Some(failed) = queue_states
+            .iter()
+            .enumerate()
+            .filter(|(_, e)| e.status == GraphSpecStatus::Failed)
+            .max_by_key(|(idx, e)| (e.latest_failed_at, *idx))
+            .map(|(_, e)| e.spec_id.clone())
+        {
+            return Some(failed);
+        }
+    }
+    queue_states
+        .iter()
+        .find(|e| e.status == GraphSpecStatus::Running)
+        .or_else(|| {
+            queue_states.iter().find(|e| {
+                matches!(
+                    e.status,
+                    GraphSpecStatus::Pending | GraphSpecStatus::Interrupted
+                )
+            })
+        })
+        .map(|e| e.spec_id.clone())
+}
+
 /// Build the ordered spec queue from either the active queue's members or
 /// the graph's bound specs. One `graph_queue_spec_states` query replaces the
 /// per-member `get_graph_spec` + `list_graph_runs_for_spec` fan-out, and never
@@ -440,17 +517,82 @@ fn spec_labels_with_status(
         .collect()
 }
 
+/// Aggregate all runs for the current spec into per-node summaries: sum
+/// completed run durations, count rounds, and keep the latest run's status,
+/// start time, model, and sequence index.
+#[cfg(test)]
+pub(crate) fn build_node_summaries(
+    runs: &[crate::domain::graphs::GraphNodeRun],
+) -> HashMap<String, NodeRunSummary> {
+    build_node_summaries_and_runs(runs).0
+}
+
+/// Single pass over `runs` producing both per-node summaries and the
+/// chronological [`NodeRunRecord`] list (oldest first).
+pub(crate) fn build_node_summaries_and_runs(
+    runs: &[crate::domain::graphs::GraphNodeRun],
+) -> (HashMap<String, NodeRunSummary>, Vec<NodeRunRecord>) {
+    let mut out: HashMap<String, NodeRunSummary> = HashMap::new();
+    let mut records = Vec::with_capacity(runs.len());
+    for (seq, run) in runs.iter().enumerate() {
+        let duration_secs = run.completed_at.map_or(0, |completed_at| {
+            (completed_at - run.started_at).num_seconds().max(0)
+        });
+        let entry = out.entry(run.node_id.clone()).or_default();
+        entry.rounds += 1;
+        entry.duration_secs += duration_secs;
+        entry.status = Some(run.status);
+        entry.started_at = Some(run.started_at);
+        entry.executed_model = run.executed_model.clone();
+        entry.last_seq = seq;
+
+        records.push(NodeRunRecord {
+            node_id: run.node_id.clone(),
+            status: run.status,
+            iteration: run.iteration,
+            started_at: run.started_at,
+            completed_at: run.completed_at,
+            duration_secs,
+            executed_model: run.executed_model.clone(),
+            chosen_route: extract_chosen_route(&run.output),
+            error_line: matches!(
+                run.status,
+                GraphRunStatus::Fail | GraphRunStatus::Error | GraphRunStatus::Interrupted
+            )
+            .then(|| extract_error_first_line(&run.output))
+            .flatten(),
+        });
+    }
+    (out, records)
+}
+
 /// Determine the current node: find the latest running run, or the most
 /// recent completed run for the current spec. Returns the node id alongside
 /// its full [`NodeRunInfo`] (status, timing, output tail) from that same
 /// run, so a completed node's output tail isn't lost.
-fn resolve_current_node(
+fn resolve_current_node_from_runs(
     db: &Database,
+    graph_status: GraphStatus,
     current_spec_id: Option<&str>,
+    runs: &[crate::domain::graphs::GraphNodeRun],
 ) -> (Option<String>, NodeRunInfo) {
     let Some(spec_id) = current_spec_id else {
         return (None, NodeRunInfo::default());
     };
+
+    if graph_status == GraphStatus::Failed {
+        if let Some(failed) = runs.iter().rev().find(|run| {
+            matches!(
+                run.status,
+                GraphRunStatus::Fail | GraphRunStatus::Error | GraphRunStatus::Interrupted
+            )
+        }) {
+            return (
+                Some(failed.node_id.clone()),
+                NodeRunInfo::from_run(db, failed),
+            );
+        }
+    }
 
     // Try active (running) run first.
     if let Ok(Some(run)) = db.get_active_graph_run_for_spec(spec_id) {
@@ -459,7 +601,6 @@ fn resolve_current_node(
     }
 
     // Fall back to most recent run for this spec.
-    let runs = db.list_graph_runs_for_spec(spec_id).unwrap_or_default();
     if let Some(run) = runs.last() {
         return (Some(run.node_id.clone()), NodeRunInfo::from_run(db, run));
     }
@@ -467,213 +608,7 @@ fn resolve_current_node(
     (None, NodeRunInfo::default())
 }
 
-impl App {
-    pub(super) fn edge_priority(
-        condition: &crate::domain::graphs::GraphEdgeCondition,
-    ) -> (u8, Option<String>) {
-        match condition {
-            crate::domain::graphs::GraphEdgeCondition::Pass => (0, None),
-            crate::domain::graphs::GraphEdgeCondition::Fail => (1, None),
-            crate::domain::graphs::GraphEdgeCondition::Always => (2, None),
-            crate::domain::graphs::GraphEdgeCondition::Route(label) => (3, Some(label.clone())),
-            crate::domain::graphs::GraphEdgeCondition::Error => (4, None),
-        }
-    }
-
-    /// Collapse join nodes and ensemble members into one key per ensemble
-    /// (`true` = ensemble), carrying each key's node position. Mirrors what
-    /// the graph view draws.
-    pub(super) fn collapse_nodes(state: &GraphLiveState) -> HashMap<String, (bool, i64)> {
-        let join_ids: HashSet<&str> = state
-            .ensembles
-            .iter()
-            .map(|e| e.join_node_id.as_str())
-            .collect();
-        let ensemble_by_member: HashMap<&str, &EnsembleLiveInfo> = state
-            .ensembles
-            .iter()
-            .flat_map(|e| e.members.iter().map(move |m| (m.node_id.as_str(), e)))
-            .collect();
-        let mut nodes: HashMap<String, (bool, i64)> = HashMap::new(); // true=ensemble
-        let mut seen_ens: HashSet<String> = HashSet::new();
-        for node in &state.effective_nodes {
-            if join_ids.contains(node.id.as_str()) {
-                continue;
-            }
-            let Some(ens) = ensemble_by_member.get(node.id.as_str()) else {
-                nodes.insert(node.id.clone(), (false, node.position));
-                continue;
-            };
-            if !seen_ens.insert(ens.ensemble_id.clone()) {
-                continue;
-            }
-            nodes.insert(ens.ensemble_id.clone(), (true, node.position));
-        }
-        nodes
-    }
-
-    /// member-id -> ensemble-id for every member of any ensemble that has a
-    /// member in the effective graph (matching `collapse_nodes`'s scope).
-    pub(super) fn member_to_ensemble(state: &GraphLiveState) -> HashMap<String, String> {
-        let ensemble_by_member: HashMap<&str, &EnsembleLiveInfo> = state
-            .ensembles
-            .iter()
-            .flat_map(|e| e.members.iter().map(move |m| (m.node_id.as_str(), e)))
-            .collect();
-        let mut member_to_ensemble: HashMap<String, String> = HashMap::new();
-        let mut seen_ens: HashSet<String> = HashSet::new();
-        for node in &state.effective_nodes {
-            let Some(ens) = ensemble_by_member.get(node.id.as_str()) else {
-                continue;
-            };
-            if !seen_ens.insert(ens.ensemble_id.clone()) {
-                continue;
-            }
-            member_to_ensemble.extend(
-                ens.members
-                    .iter()
-                    .map(|m| (m.node_id.clone(), ens.ensemble_id.clone())),
-            );
-        }
-        member_to_ensemble
-    }
-
-    /// Resolve one raw node id to its collapsed key: the ensemble it is the
-    /// join of, else its ensemble (as a member), else itself when collapsed.
-    pub(super) fn dfs_endpoint(
-        raw: &str,
-        by_join: &HashMap<&str, &EnsembleLiveInfo>,
-        member_to_ensemble: &HashMap<String, String>,
-        collapsed: &HashMap<String, (bool, i64)>,
-    ) -> Option<String> {
-        if let Some(ens) = by_join.get(raw) {
-            return Some(ens.ensemble_id.clone());
-        }
-        if let Some(ek) = member_to_ensemble.get(raw) {
-            return Some(ek.clone());
-        }
-        if collapsed.contains_key(raw) {
-            return Some(raw.to_string());
-        }
-        None
-    }
-
-    /// Build the collapsed-edge adjacency with member->join edges removed and
-    /// duplicates dropped, sorting each node's outgoing edges by priority.
-    pub(super) fn dfs_collapsed_edges(
-        state: &GraphLiveState,
-        collapsed: &HashMap<String, (bool, i64)>,
-        by_join: &HashMap<&str, &EnsembleLiveInfo>,
-        member_to_ensemble: &HashMap<String, String>,
-    ) -> HashMap<String, Vec<(String, GraphEdgeCondition)>> {
-        let by_member: HashMap<&str, &EnsembleLiveInfo> = state
-            .ensembles
-            .iter()
-            .flat_map(|e| e.members.iter().map(move |m| (m.node_id.as_str(), e)))
-            .collect();
-        let mut collapsed_edges: HashMap<String, Vec<(String, GraphEdgeCondition)>> =
-            HashMap::new();
-        for edge in &state.effective_edges {
-            let from_raw = edge.from_node.as_str();
-            let to_raw = edge.to_node.as_str();
-            if by_member
-                .get(from_raw)
-                .is_some_and(|e| e.join_node_id.as_str() == to_raw)
-            {
-                continue;
-            }
-            let from_key = Self::dfs_endpoint(from_raw, by_join, member_to_ensemble, collapsed);
-            let to_key = Self::dfs_endpoint(to_raw, by_join, member_to_ensemble, collapsed);
-            let (Some(fk), Some(tk)) = (from_key, to_key) else {
-                continue;
-            };
-            let entry = collapsed_edges.entry(fk).or_default();
-            if !entry
-                .iter()
-                .any(|(ek, ec)| ek == &tk && ec == &edge.condition)
-            {
-                entry.push((tk, edge.condition.clone()));
-            }
-        }
-        for edges in collapsed_edges.values_mut() {
-            edges.sort_by(|a, b| {
-                let (pa, la) = Self::edge_priority(&a.1);
-                let (pb, lb) = Self::edge_priority(&b.1);
-                pa.cmp(&pb).then_with(|| la.cmp(&lb))
-            });
-        }
-        collapsed_edges
-    }
-
-    /// The DFS entry key: the collapsed key with no incoming edge, else the
-    /// one at the lowest node position. The `unwrap` panics only on an empty
-    /// `collapsed`, which the caller guards.
-    pub(super) fn dfs_entry_key(
-        collapsed: &HashMap<String, (bool, i64)>,
-        collapsed_pos: &HashMap<String, i64>,
-        adjacency: &HashMap<String, Vec<(String, GraphEdgeCondition)>>,
-    ) -> String {
-        let mut incoming: HashSet<String> = HashSet::new();
-        for tos in adjacency.values() {
-            for (tk, _) in tos {
-                incoming.insert(tk.clone());
-            }
-        }
-        collapsed
-            .keys()
-            .find(|k| !incoming.contains(*k))
-            .cloned()
-            .or_else(|| {
-                collapsed
-                    .keys()
-                    .min_by_key(|k| collapsed_pos.get(*k).copied().unwrap_or(i64::MAX))
-                    .cloned()
-            })
-            .unwrap()
-    }
-
-    /// Depth-first walk of the collapsed adjacency, appending each key once to
-    /// `order`.
-    pub(super) fn dfs_rec(
-        key: &str,
-        adjacency: &HashMap<String, Vec<(String, GraphEdgeCondition)>>,
-        visited: &mut HashSet<String>,
-        order: &mut Vec<String>,
-    ) {
-        if visited.contains(key) {
-            return;
-        }
-        visited.insert(key.to_string());
-        order.push(key.to_string());
-        let Some(edges) = adjacency.get(key) else {
-            return;
-        };
-        for (tk, _) in edges {
-            if !visited.contains(tk.as_str()) {
-                Self::dfs_rec(tk, adjacency, visited, order);
-            }
-        }
-    }
-
-    /// Map collapsed keys back to concrete node ids for selection. For
-    /// ensembles, use the first member's node id (renderer highlights on any
-    /// member).
-    pub(super) fn dfs_concrete_ids(order: Vec<String>, state: &GraphLiveState) -> Vec<String> {
-        let mut ensemble_first_member: HashMap<String, String> = HashMap::new();
-        for ens in &state.ensembles {
-            if let Some(first) = ens.members.first() {
-                ensemble_first_member.insert(ens.ensemble_id.clone(), first.node_id.clone());
-            }
-        }
-        order
-            .into_iter()
-            .map(|ck| match ensemble_first_member.get(&ck) {
-                Some(mid) => mid.clone(),
-                None => ck,
-            })
-            .collect()
-    }
-}
+mod dfs;
 
 #[cfg(test)]
 mod tests;

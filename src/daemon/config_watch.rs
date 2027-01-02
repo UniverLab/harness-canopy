@@ -19,6 +19,13 @@ use crate::domain::settings::inspect;
 /// DB state row publishing "the settings changed": `<n>|<key1,key2>`.
 pub const SETTINGS_REVISION_KEY: &str = "settings_revision";
 
+/// Test-only count of config-touching events the watcher reacted to, per
+/// canopy dir, so a test can prove reads trigger nothing even though an
+/// unchanged file publishes no revision either way.
+#[cfg(test)]
+static CONFIG_EVENTS: Mutex<std::collections::BTreeMap<PathBuf, usize>> =
+    Mutex::new(std::collections::BTreeMap::new());
+
 /// Quiet period that must pass before a burst of file events is acted on.
 const DEBOUNCE: Duration = Duration::from_secs(1);
 
@@ -59,9 +66,11 @@ pub fn spawn(canopy_dir: PathBuf, db: Arc<Database>) {
         let _watcher: RecommendedWatcher = watcher;
         let prev = Mutex::new(CanopyConfig::load(&canopy_dir));
         while let Ok(event) = rx.recv() {
-            if !touches_config(&event, &canopy_dir) {
+            if !crate::domain::config_cache::touches_config(&event, &canopy_dir) {
                 continue;
             }
+            #[cfg(test)]
+            count_config_event(&canopy_dir);
             drain_until_quiet(&rx);
             apply_hand_edit(&canopy_dir, &db, &prev);
         }
@@ -79,14 +88,6 @@ fn watch_dir(mut watcher: RecommendedWatcher, canopy_dir: &Path) -> Option<Recom
     Some(watcher)
 }
 
-fn touches_config(event: &Result<notify::Event, notify::Error>, canopy_dir: &Path) -> bool {
-    let Ok(event) = event else {
-        return false;
-    };
-    let target = canopy_dir.join("config.toml");
-    event.paths.iter().any(|path| path == &target)
-}
-
 /// Wait out the burst of events an editor's save produces.
 fn drain_until_quiet(rx: &std::sync::mpsc::Receiver<Result<notify::Event, notify::Error>>) {
     let deadline = std::time::Instant::now() + DEBOUNCE;
@@ -98,6 +99,27 @@ fn drain_until_quiet(rx: &std::sync::mpsc::Receiver<Result<notify::Event, notify
             return;
         }
     }
+}
+
+/// Record one event the watcher accepted as a config change. Test-only.
+#[cfg(test)]
+fn count_config_event(canopy_dir: &Path) {
+    let mut counts = CONFIG_EVENTS
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    *counts.entry(canopy_dir.to_path_buf()).or_insert(0) += 1;
+}
+
+/// How many config-touching events the watcher reacted to for `canopy_dir`.
+/// Test-only.
+#[cfg(test)]
+fn config_events(canopy_dir: &Path) -> usize {
+    CONFIG_EVENTS
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .get(canopy_dir)
+        .copied()
+        .unwrap_or(0)
 }
 
 fn apply_hand_edit(canopy_dir: &Path, db: &Database, prev: &Mutex<CanopyConfig>) {
@@ -179,6 +201,80 @@ mod tests {
         assert_eq!(
             db.get_state(SETTINGS_REVISION_KEY).unwrap().as_deref(),
             Some("2|theme,pinned_panel_face")
+        );
+    }
+
+    /// A value the registry accepts that differs from its default, so the
+    /// hand edit is a real change.
+    const CHANGED_ATTEMPT_LIMIT: usize = 5;
+
+    /// Start the real watcher on a fresh dir and its state DB. `initial` is
+    /// written before the watcher starts, so its baseline already holds it.
+    fn watched_db(dir: &TempDir, initial: Option<&str>) -> (PathBuf, Arc<Database>) {
+        let canopy_dir = dir.path().join(".canopy");
+        std::fs::create_dir_all(&canopy_dir).unwrap();
+        if let Some(initial) = initial {
+            std::fs::write(canopy_dir.join("config.toml"), initial).unwrap();
+        }
+        let db = Arc::new(Database::new(&dir.path().join("state.db")).unwrap());
+        spawn(canopy_dir.clone(), Arc::clone(&db));
+        (canopy_dir, db)
+    }
+
+    /// Poll the settings revision until it is set, up to 10 s.
+    fn wait_for_revision(db: &Database) -> Option<String> {
+        let deadline = std::time::Instant::now() + Duration::from_secs(10);
+        loop {
+            let revision = db.get_state(SETTINGS_REVISION_KEY).unwrap();
+            if revision.is_some() || std::time::Instant::now() >= deadline {
+                return revision;
+            }
+            std::thread::sleep(Duration::from_millis(20));
+        }
+    }
+
+    #[test]
+    fn hand_edit_publishes_revision() {
+        let dir = TempDir::new().unwrap();
+        let (canopy_dir, db) = watched_db(&dir, None);
+        assert_ne!(
+            CHANGED_ATTEMPT_LIMIT as i64,
+            crate::domain::settings::default_int("spec_attempt_limit"),
+            "the edit must change the effective value"
+        );
+        // The watcher thread loads its baseline asynchronously after spawn;
+        // edit only once it has, or the edit would become the baseline.
+        std::thread::sleep(Duration::from_millis(500));
+        std::fs::write(
+            canopy_dir.join("config.toml"),
+            format!("spec_attempt_limit = {CHANGED_ATTEMPT_LIMIT}\n"),
+        )
+        .unwrap();
+
+        let revision =
+            wait_for_revision(&db).expect("a hand edit must publish a settings revision");
+        assert!(revision.starts_with("1|"), "got {revision}");
+        assert!(revision.contains("spec_attempt_limit"), "got {revision}");
+    }
+
+    #[test]
+    fn reads_of_config_toml_publish_nothing() {
+        let dir = TempDir::new().unwrap();
+        let (canopy_dir, db) = watched_db(&dir, Some("theme = \"modern\"\n"));
+
+        for _ in 0..5 {
+            std::fs::read_to_string(canopy_dir.join("config.toml")).unwrap();
+        }
+        std::thread::sleep(Duration::from_secs(2));
+        assert_eq!(
+            config_events(&canopy_dir),
+            0,
+            "reading config.toml must not even reach the hand-edit path"
+        );
+        assert_eq!(
+            db.get_state(SETTINGS_REVISION_KEY).unwrap(),
+            None,
+            "reading config.toml must publish no settings revision"
         );
     }
 }

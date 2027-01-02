@@ -13,11 +13,13 @@ pub mod graph_control;
 pub mod graph_editor;
 pub mod graph_form;
 pub mod hub;
+pub mod hub_approvals;
 pub mod hub_calendar;
 pub mod hub_help;
 pub mod hub_keys;
 pub mod hub_legend;
 pub mod hub_remote;
+pub mod hub_remote_permissions;
 pub mod hub_settings;
 pub mod hub_shelf;
 pub mod knowledge_dialog;
@@ -31,6 +33,7 @@ pub mod section_picker;
 pub mod simple_modals;
 pub mod simple_prompt;
 pub mod version_notice;
+pub mod workspace_approval;
 
 // Re-export public drawing functions
 pub use context_transfer::draw_context_transfer_modal;
@@ -52,6 +55,7 @@ pub use simple_modals::{
 };
 pub use simple_prompt::draw_simple_prompt_dialog;
 pub use version_notice::draw_version_notice_dialog;
+pub use workspace_approval::draw_workspace_approval_dialog;
 
 // Common imports shared with submodules
 pub(crate) use super::ERROR_COLOR;

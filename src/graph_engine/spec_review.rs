@@ -9,8 +9,14 @@ use serde::Deserialize;
 use tokio::sync::Notify;
 
 use crate::db::Database;
-use crate::domain::canopy_config::CanopyConfig;
+use crate::domain::canopy_config::{CanopyConfig, CAP_SPEC_REVIEW};
 use crate::domain::graphs::{SpecReviewFinding, SpecReviewState};
+use crate::domain::specs::SpecSection;
+use crate::graph_engine::decision_rank::{self, section_text, Selection};
+use crate::graph_engine::internal_target::{
+    join_verdicts, run_internal, InternalOutput, ParsedVerdict,
+};
+use crate::graph_engine::maintenance::MaintenanceRunner;
 
 pub const SPEC_REVIEW_PROMPT: &str = r#"You are an adversarial spec reviewer.
 
@@ -18,6 +24,7 @@ Review the spec below against its intent. Work in this order:
 (a) Check each functional requirement against the intent and name the first that contradicts or exceeds it. When the spec has no intent, the objective is the intent for this check.
 (b) Check that the spec decides everything and contains no "choose", "consider" or "if needed".
 (c) Check that no requirement asks the executor to measure, reproduce or report upstream.
+(d) Check the spec against the active project decisions listed below (if any) and reject any spec that contradicts one, citing its id and title in the finding text. A spec that explicitly proposes changing an earlier decision says so instead of contradicting it silently.
 
 Return exactly one JSON object and nothing else:
 {"verdict":"approved"|"rejected","findings":[{"severity":"high"|"medium"|"low","text":"..."}]}
@@ -68,7 +75,9 @@ pub fn start_worker(db: Arc<Database>, scheduled_prompt_notify: Arc<Notify>) {
     if STARTED.set(()).is_err() {
         return;
     }
-    tokio::spawn(async move {
+    // FR1: review bookkeeping is database work: run it on the database
+    // runtime, not on the threads that carry session output and input.
+    crate::daemon::db_runtime::handle().spawn(async move {
         let _ = db.requeue_in_review_specs();
         loop {
             if let Err(e) = run_pending_reviews(Arc::clone(&db)).await {
@@ -89,7 +98,12 @@ struct ReviewVerdict {
 pub(crate) async fn run_pending_reviews(db: Arc<Database>) -> Result<()> {
     loop {
         let cfg = current_config();
-        if cfg.spec_review.crew.trim().is_empty() && cfg.spec_review.platform.trim().is_empty() {
+        // The reviewer target resolves through `[internal_model]` with a
+        // legacy `[spec_review]` fallback; the gate stays on usability
+        // (a harness or a crew), exactly as before, so a globally
+        // disabled review still drains graphs that opt back in.
+        let resolved = cfg.resolve_internal_model(CAP_SPEC_REVIEW);
+        if resolved.harness.trim().is_empty() && resolved.crew.trim().is_empty() {
             break;
         }
         let max_parallel = (cfg.spec_review.max_parallel as usize).max(1);
@@ -102,7 +116,7 @@ pub(crate) async fn run_pending_reviews(db: Arc<Database>) -> Result<()> {
             break;
         };
         let db2 = Arc::clone(&db);
-        tokio::spawn(async move {
+        crate::daemon::db_runtime::handle().spawn(async move {
             let _ = review_one(db2, spec).await;
             wake_spec_review_worker();
         });
@@ -126,81 +140,124 @@ pub(crate) async fn review_one(
     // specs and operator-approved specs are untouched.
     let _ = db.mark_spec_in_review_if_unreviewed(&spec.id)?;
     let cfg = current_config();
-    let prompt = build_prompt(&spec);
+    let selection = decision_rank::select(&db, &spec).unwrap_or_else(|e| {
+        tracing::warn!("spec '{}' review sent no decisions: {e:#}", spec.id);
+        Selection::default()
+    });
+    let prompt = build_prompt(&spec, &selection);
     let session_id = spec.created_by_session.clone();
-    let crew = cfg.spec_review.crew.trim().to_string();
-    let mut last_err: Option<String> = None;
-    let mut after: Option<usize> = None;
-    for _ in 0..3 {
-        let runner = runner_override().read().unwrap().clone();
-        let out = if let Some(runner) = runner {
-            let (platform, model) = if crew.is_empty() {
-                (
-                    cfg.spec_review.platform.clone(),
-                    cfg.spec_review.model.clone(),
-                )
-            } else {
-                match db.resolve_crew_pair(&crew, after)? {
-                    Some((platform, model, index)) => {
-                        after = Some(index);
-                        (platform, model.unwrap_or_default())
-                    }
-                    None => {
-                        last_err =
-                            Some(format!("spec_review crew '{crew}' has no available member"));
-                        continue;
-                    }
-                }
-            };
-            runner(platform, model, prompt.clone()).await
-        } else if crew.is_empty() {
-            invoke_headless(&cfg, &prompt).await
-        } else {
-            match db.resolve_crew_pair(&crew, after)? {
-                Some((platform, model, index)) => {
-                    after = Some(index);
-                    invoke_with_pair(&cfg, &platform, model.as_deref(), &prompt).await
-                }
-                None => Err(anyhow!("spec_review crew '{crew}' has no available member")),
-            }
-        };
-        match out.and_then(|text| parse_verdict(&text)) {
-            Ok(v) => {
-                apply_verdict(&db, &spec.id, &v)?;
-                crate::graph_engine::spec_review_drain::drain_if_ready(
-                    &db,
-                    session_id.as_deref(),
-                    delivery_notify().as_ref(),
-                )?;
-                return Ok(());
-            }
-            Err(e) => last_err = Some(e.to_string()),
+    match run_review(&db, &cfg, &prompt).await {
+        Ok(verdict) => {
+            apply_verdict(&db, &spec.id, &to_review_verdict(verdict), &selection)?;
+            crate::graph_engine::spec_review_drain::drain_if_ready(
+                &db,
+                session_id.as_deref(),
+                delivery_notify().as_ref(),
+            )?;
+        }
+        Err(e) => {
+            let findings = vec![SpecReviewFinding {
+                severity: "high".to_string(),
+                text: e.to_string(),
+            }];
+            db.set_spec_review_result(&spec.id, SpecReviewState::ReviewError, Some(&findings))?;
+            crate::graph_engine::spec_review_drain::drain_if_ready(
+                &db,
+                session_id.as_deref(),
+                delivery_notify().as_ref(),
+            )?;
         }
     }
-    let cause = last_err.unwrap_or_else(|| "unknown error".to_string());
-    let findings = vec![SpecReviewFinding {
-        severity: "high".to_string(),
-        text: cause,
-    }];
-    db.set_spec_review_result(&spec.id, SpecReviewState::ReviewError, Some(&findings))?;
-    crate::graph_engine::spec_review_drain::drain_if_ready(
-        &db,
-        session_id.as_deref(),
-        delivery_notify().as_ref(),
-    )?;
     Ok(())
 }
 
-fn build_prompt(spec: &crate::domain::graphs::GraphSpec) -> String {
+/// Run the review on the spec review target. A rotating crew or an ensemble
+/// is one `run_internal` call; a single harness gets three attempts, as the
+/// review always had. The verdict parser is part of each call, so output
+/// that does not parse counts as a failed call and rotates on.
+async fn run_review(db: &Database, cfg: &CanopyConfig, prompt: &str) -> Result<ParsedVerdict> {
+    let resolved = cfg.resolve_internal_model(CAP_SPEC_REVIEW);
+    let attempts = if resolved.crew.trim().is_empty() {
+        3
+    } else {
+        1
+    };
+    let runner = review_runner(cfg);
+    let mut last_err = anyhow!("unknown error");
+    for _ in 0..attempts {
+        match run_internal(db, cfg, CAP_SPEC_REVIEW, prompt.to_string(), &runner).await {
+            Ok(InternalOutput::Single(text)) => return parse_verdict(&text),
+            Ok(InternalOutput::Opinions(opinions)) => {
+                return join_verdicts(&opinions, resolved.min_pass, parse_verdict);
+            }
+            Err(e) => last_err = e,
+        }
+    }
+    Err(last_err)
+}
+
+/// The call one review attempt makes: the test override, or the reviewer
+/// pair `run_internal` resolved. A reply that does not parse is an error.
+fn review_runner(cfg: &CanopyConfig) -> MaintenanceRunner {
+    let base: MaintenanceRunner = match runner_override().read().unwrap().clone() {
+        Some(runner) => runner,
+        None => {
+            let cfg = cfg.clone();
+            Arc::new(move |platform: String, model: String, prompt: String| {
+                let cfg = cfg.clone();
+                Box::pin(
+                    async move { invoke_with_pair(&cfg, &platform, Some(&model), &prompt).await },
+                ) as Pin<Box<dyn Future<Output = Result<String>> + Send>>
+            })
+        }
+    };
+    Arc::new(move |platform: String, model: String, prompt: String| {
+        let call = base(platform, model, prompt);
+        Box::pin(async move {
+            let text = call.await?;
+            parse_verdict(&text)?;
+            Ok(text)
+        }) as Pin<Box<dyn Future<Output = Result<String>> + Send>>
+    })
+}
+
+fn to_review_verdict(parsed: ParsedVerdict) -> ReviewVerdict {
+    ReviewVerdict {
+        verdict: if parsed.approved {
+            "approved"
+        } else {
+            "rejected"
+        }
+        .to_string(),
+        findings: parsed
+            .findings
+            .into_iter()
+            .map(|(severity, text)| SpecReviewFinding { severity, text })
+            .collect(),
+    }
+}
+
+fn build_prompt(spec: &crate::domain::graphs::GraphSpec, selection: &Selection) -> String {
     let intent = spec.intent.as_deref().unwrap_or("none");
     let objective = spec.description.as_deref().unwrap_or("");
+    let requirements = section_text(objective, SpecSection::FunctionalRequirements);
+    let decisions = if selection.sent.is_empty() {
+        "none".to_string()
+    } else {
+        selection
+            .sent
+            .iter()
+            .map(|(node, excerpt)| format!("- [{}] {}: {}", node.id, node.title, excerpt))
+            .collect::<Vec<_>>()
+            .join("\n")
+    };
     format!(
-        "{SPEC_REVIEW_PROMPT}\n\nSpec name: {}\nIntent: {}\nObjective: {}\nRequirements: {}\n",
-        spec.name, intent, objective, objective
+        "{SPEC_REVIEW_PROMPT}\n\nSpec name: {}\nIntent: {}\nObjective: {}\nRequirements: {}\nActive project decisions:\n{}\n",
+        spec.name, intent, objective, requirements, decisions
     )
 }
 
-fn parse_verdict(text: &str) -> Result<ReviewVerdict> {
+fn parse_verdict(text: &str) -> Result<ParsedVerdict> {
     let trimmed = text.trim();
     let verdict = serde_json::from_str::<ReviewVerdict>(trimmed)
         .ok()
@@ -215,10 +272,34 @@ fn parse_verdict(text: &str) -> Result<ReviewVerdict> {
     if !matches!(verdict.verdict.as_str(), "approved" | "rejected") {
         return Err(anyhow!("invalid verdict"));
     }
-    Ok(verdict)
+    Ok(ParsedVerdict {
+        approved: verdict.verdict == "approved",
+        findings: verdict
+            .findings
+            .into_iter()
+            .map(|finding| (finding.severity, finding.text))
+            .collect(),
+    })
 }
 
-fn apply_verdict(db: &Database, spec_id: &str, v: &ReviewVerdict) -> Result<()> {
+fn apply_verdict(
+    db: &Database,
+    spec_id: &str,
+    v: &ReviewVerdict,
+    selection: &Selection,
+) -> Result<()> {
+    // A finding may cite a decision the reviewer was not sent. The finding
+    // stays an ordinary finding and the verdict stands; only the id is logged.
+    let uncited = decision_rank::unsent_citations(
+        selection,
+        v.findings.iter().map(|finding| finding.text.as_str()),
+    );
+    if !uncited.is_empty() {
+        tracing::warn!(
+            "spec '{spec_id}' review cited decisions it was not sent: {}",
+            uncited.join(", ")
+        );
+    }
     let state = match v.verdict.as_str() {
         "approved" => SpecReviewState::Approved,
         "rejected" => SpecReviewState::Rejected,
@@ -259,23 +340,16 @@ pub(crate) fn enqueue_approved_spec(db: &Database, spec_id: &str, queue_id: &str
     Ok(true)
 }
 
-/// Seconds one spec review run may take. Clamped to at least 30 because the
-/// config cache parses `config.toml` without registry validation, so a
-/// hand-edited 0 must not mean "no timeout".
+/// Seconds one spec review run may take. Resolved through `[internal_model]`
+/// with the legacy `[spec_review]` fallback, then clamped to at least 30
+/// because a hand-edited 0 must not mean "no timeout".
 pub(crate) fn review_timeout_secs(cfg: &CanopyConfig) -> u64 {
-    cfg.spec_review.timeout_seconds.max(30)
+    cfg.resolve_internal_model(CAP_SPEC_REVIEW).timeout.max(30)
 }
 
 /// The error a timed-out review reports, naming the limit and the setting.
 pub(crate) fn timeout_error(secs: u64) -> String {
     format!("spec review timed out after {secs} s; raise spec_review.timeout_seconds")
-}
-
-async fn invoke_headless(cfg: &CanopyConfig, prompt: &str) -> Result<String> {
-    let platform = cfg.spec_review.platform.trim().to_string();
-    let model = cfg.spec_review.model.trim().to_string();
-    let model = (!model.is_empty()).then_some(model);
-    invoke_with_pair(cfg, &platform, model.as_deref(), prompt).await
 }
 
 /// Invoke one reviewer pair directly: the platform path passes its
@@ -296,13 +370,7 @@ async fn invoke_with_pair(
     cmd.stdout(std::process::Stdio::piped());
     cmd.stderr(std::process::Stdio::piped());
     let child = cmd.spawn()?;
-    let secs = review_timeout_secs(cfg);
-    let output = tokio::time::timeout(
-        std::time::Duration::from_secs(secs),
-        child.wait_with_output(),
-    )
-    .await
-    .map_err(|_| anyhow!(timeout_error(secs)))??;
+    let output = child.wait_with_output().await?;
     let stdout = String::from_utf8_lossy(&output.stdout).to_string();
     let stderr = String::from_utf8_lossy(&output.stderr).to_string();
     if !output.status.success() && stdout.trim().is_empty() {

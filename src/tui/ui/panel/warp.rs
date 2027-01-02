@@ -1,10 +1,12 @@
 use crate::tui::app::types::App;
 use crate::tui::terminal_history::SessionHistory;
+use ratatui::buffer::Buffer;
 use ratatui::layout::Rect;
 use ratatui::style::{Color, Modifier, Style};
 use ratatui::text::{Line, Span};
 use ratatui::widgets::Paragraph;
 use ratatui::Frame;
+use unicode_width::{UnicodeWidthChar, UnicodeWidthStr};
 
 fn ghost_for(
     histories: &std::collections::HashMap<String, SessionHistory>,
@@ -20,31 +22,44 @@ fn ghost_for(
 /// Hard cap so the input box never eats the whole panel.
 const MAX_HEIGHT: u16 = 8;
 
-/// Split `text` into visual rows at `width` columns. Breaks at explicit `\n`
-/// and hard-wraps whichever segment overflows `width`; byte ranges are exact
-/// slices of `text` so no content is rewritten (multi-space runs, etc. survive).
+/// Columns a character takes on screen. Combining marks, joiners and
+/// variation selectors take none; wide characters and emoji take two.
+fn char_columns(ch: char) -> usize {
+    UnicodeWidthChar::width(ch).unwrap_or(0)
+}
+
+/// Split `text` into visual rows at `width` display columns. Breaks at explicit
+/// `\n` and hard-wraps whichever segment overflows `width`. A character never
+/// starts a row unless it takes a column, and a wide character is never split
+/// between two rows. When the text ends exactly on the last column, one empty
+/// row follows so the cursor has a place to sit. Byte ranges are exact slices
+/// of `text`, so no content is rewritten.
 pub(crate) fn wrap_offsets(text: &str, width: usize) -> Vec<(usize, usize)> {
     let width = width.max(1);
     let mut lines = Vec::new();
     let mut seg_start = 0usize;
     let bytes_len = text.len();
+    let mut ends_full = false;
 
     for segment in text.split('\n') {
         let seg_len = segment.len();
+        ends_full = false;
         if segment.is_empty() {
             lines.push((seg_start, seg_start));
         } else {
             let mut line_start = seg_start;
             let mut col = 0usize;
-            for (i, _ch) in segment.char_indices() {
-                if col == width {
+            for (i, ch) in segment.char_indices() {
+                let cols = char_columns(ch);
+                if cols > 0 && col > 0 && col + cols > width {
                     lines.push((line_start, seg_start + i));
                     line_start = seg_start + i;
                     col = 0;
                 }
-                col += 1;
+                col += cols;
             }
             lines.push((line_start, seg_start + seg_len));
+            ends_full = col == width;
         }
         seg_start += seg_len;
         if seg_start < bytes_len {
@@ -52,18 +67,32 @@ pub(crate) fn wrap_offsets(text: &str, width: usize) -> Vec<(usize, usize)> {
         }
     }
 
+    if ends_full {
+        lines.push((bytes_len, bytes_len));
+    }
     lines
 }
 
-/// Height (rows) the warp input box needs to show `text` wrapped at `width`
-/// columns: one row per wrapped line, at least 1, capped at `MAX_HEIGHT`.
-pub(crate) fn input_height(text: &str, width: u16) -> u16 {
-    let total_lines = wrap_offsets(text, width.max(1) as usize).len() as u16;
+/// The text width left for the command once the prompt is drawn. This is the
+/// only wrap width: sizing and drawing both use it, so they always agree.
+pub(crate) fn content_width(box_width: u16, prompt: &str) -> usize {
+    (box_width as usize)
+        .saturating_sub(UnicodeWidthStr::width(prompt))
+        .max(1)
+}
+
+/// Height (rows) the warp input box needs to show `text` in a box `box_width`
+/// columns wide: one row per wrapped line, at least 1, capped at `MAX_HEIGHT`.
+pub(crate) fn box_height(text: &str, box_width: u16, cwd: &str) -> u16 {
+    let prompt = warp_prompt(cwd, box_width);
+    let width = content_width(box_width, &prompt);
+    let total_lines = wrap_offsets(text, width).len() as u16;
     total_lines.clamp(1, MAX_HEIGHT)
 }
 
-/// Map a byte cursor position to (wrapped line index, column) using the same
-/// offsets `wrap_offsets` produced, so rendering and cursor placement never disagree.
+/// Map a byte cursor position to (wrapped line index, display column) using the
+/// same offsets `wrap_offsets` produced, so rendering and cursor placement never
+/// disagree.
 fn cursor_line_col(offsets: &[(usize, usize)], text: &str, cursor_pos: usize) -> (usize, usize) {
     let mut best = 0;
     for (idx, &(start, _end)) in offsets.iter().enumerate() {
@@ -74,8 +103,29 @@ fn cursor_line_col(offsets: &[(usize, usize)], text: &str, cursor_pos: usize) ->
         }
     }
     let (start, _) = offsets[best];
-    let col = text[start..cursor_pos.max(start)].chars().count();
+    let col = UnicodeWidthStr::width(&text[start..cursor_pos.max(start)]);
     (best, col)
+}
+
+/// The prompt shown before the command: the compact cwd and a chevron. When
+/// the prompt would take more than half of the box, the path is shortened from
+/// the left to `…/<last folder>`, and then that folder loses characters from its
+/// left until the prompt fits.
+pub(crate) fn warp_prompt(cwd: &str, box_width: u16) -> String {
+    let limit = box_width as usize / 2;
+    let full = format!("{} ❯ ", compact_cwd(cwd));
+    if UnicodeWidthStr::width(full.as_str()) <= limit {
+        return full;
+    }
+    let last = cwd.trim_end_matches('/').rsplit('/').next().unwrap_or("");
+    let mut tail = last.to_string();
+    loop {
+        let prompt = format!("…/{tail} ❯ ");
+        if UnicodeWidthStr::width(prompt.as_str()) <= limit || tail.is_empty() {
+            return prompt;
+        }
+        tail = tail.chars().skip(1).collect();
+    }
 }
 
 pub fn draw_warp_input_box(frame: &mut Frame, area: Rect, app: &App, idx: usize) {
@@ -83,7 +133,6 @@ pub fn draw_warp_input_box(frame: &mut Frame, area: Rect, app: &App, idx: usize)
         return;
     };
 
-    let cwd = compact_cwd(&agent.working_dir);
     let raw_input_text = agent
         .input_buffer
         .lock()
@@ -98,20 +147,21 @@ pub fn draw_warp_input_box(frame: &mut Frame, area: Rect, app: &App, idx: usize)
     let cursor_pos = agent.warp_cursor.min(input_text.len());
 
     let accent = agent.accent_color;
-    // Borderless single line on the terminal's own background. The split
-    // layout reserves exactly the wrapped rows, so no fill or padding.
+    // Borderless: the box has the terminal's own background, like the output
+    // above it. The split layout reserves exactly the wrapped rows.
     let inner = area;
 
     if inner.height == 0 || inner.width < 4 {
         return;
     }
+    fill_box_background(frame.buffer_mut(), inner);
 
     // Prompt indicator: compact cwd + chevron. Continuation lines are
     // indented by the same width so wrapped/typed text stays aligned.
-    let prompt = format!("{} ❯ ", cwd);
-    let prompt_len = prompt.chars().count() as u16;
+    let prompt = warp_prompt(&agent.working_dir, inner.width);
+    let prompt_len = UnicodeWidthStr::width(prompt.as_str()) as u16;
     let indent = " ".repeat(prompt_len as usize);
-    let content_width = inner.width.saturating_sub(prompt_len).max(1) as usize;
+    let text_width = content_width(inner.width, &prompt);
 
     if sensitive_input {
         draw_warp_hidden_input(frame, inner, &prompt, prompt_len, accent);
@@ -123,7 +173,7 @@ pub fn draw_warp_input_box(frame: &mut Frame, area: Rect, app: &App, idx: usize)
         return;
     }
 
-    let offsets = wrap_offsets(&input_text, content_width);
+    let offsets = wrap_offsets(&input_text, text_width);
     let (cursor_line, cursor_col) = cursor_line_col(&offsets, &input_text, cursor_pos);
 
     // Vertical scroll: keep the cursor's row visible within inner.height rows.
@@ -161,6 +211,13 @@ pub fn draw_warp_input_box(frame: &mut Frame, area: Rect, app: &App, idx: usize)
             frame.set_cursor_position((cx, cy));
         }
     }
+}
+
+/// Paint the box with the background the output's cells use (the terminal's
+/// default, `Color::Reset`). Without it the box keeps whatever the frame holds
+/// under it, which is a different colour from the output above in some themes.
+pub(crate) fn fill_box_background(buf: &mut Buffer, area: Rect) {
+    buf.set_style(area, Style::default().bg(Color::Reset));
 }
 
 /// Text spans use the terminal's own background; only the foreground
@@ -308,9 +365,17 @@ fn warp_ghost_spans(
     } else {
         ctx.indent.chars().count()
     };
-    let used = used_prefix + text_slice.chars().count();
+    let used = used_prefix + UnicodeWidthStr::width(text_slice);
     let max_suffix = (ctx.inner_width as usize).saturating_sub(used);
-    let visible_suffix: String = suffix.chars().take(max_suffix).collect();
+    let mut visible_suffix = String::new();
+    let mut taken = 0usize;
+    for ch in suffix.chars() {
+        taken += char_columns(ch);
+        if taken > max_suffix {
+            break;
+        }
+        visible_suffix.push(ch);
+    }
     if visible_suffix.is_empty() {
         return Vec::new();
     }
@@ -400,7 +465,12 @@ pub fn compact_cwd(cwd: &str) -> String {
 
 #[cfg(test)]
 mod tests {
-    use super::{cursor_line_col, input_height, wrap_offsets};
+    use super::{
+        box_height, content_width, cursor_line_col, fill_box_background, warp_prompt, wrap_offsets,
+    };
+    use ratatui::buffer::Buffer;
+    use ratatui::layout::Rect;
+    use ratatui::style::Color;
 
     fn wrapped_text(text: &str, width: usize) -> Vec<&str> {
         wrap_offsets(text, width)
@@ -442,8 +512,107 @@ mod tests {
     #[test]
     fn input_height_matches_wrap_offsets_line_count() {
         let text = "a".repeat(200);
-        let height = input_height(&text, 40);
-        assert_eq!(wrap_offsets(&text, 40).len(), 5);
-        assert_eq!(height, 5); // one row per wrapped line, capped at MAX_HEIGHT
+        let width = content_width(40, " ❯ ");
+        let height = box_height(&text, 40, "");
+        assert_eq!(wrap_offsets(&text, width).len(), 6);
+        assert_eq!(height, 6); // one row per wrapped line, capped at MAX_HEIGHT
+    }
+
+    #[test]
+    fn text_one_before_the_edge_is_one_row() {
+        assert_eq!(wrapped_text(&"a".repeat(9), 10).len(), 1);
+    }
+
+    #[test]
+    fn text_exactly_at_the_edge_opens_an_empty_row_for_the_cursor() {
+        let text = "a".repeat(10);
+        assert_eq!(wrapped_text(&text, 10), vec!["a".repeat(10).as_str(), ""]);
+        let offsets = wrap_offsets(&text, 10);
+        assert_eq!(cursor_line_col(&offsets, &text, 10), (1, 0));
+    }
+
+    #[test]
+    fn text_one_past_the_edge_wraps_and_puts_the_cursor_on_row_two() {
+        let text = "a".repeat(11);
+        assert_eq!(wrapped_text(&text, 10), vec!["a".repeat(10).as_str(), "a"]);
+        let offsets = wrap_offsets(&text, 10);
+        assert_eq!(cursor_line_col(&offsets, &text, 11), (1, 1));
+    }
+
+    #[test]
+    fn two_full_rows_and_one_char_make_three_rows() {
+        let text = "a".repeat(21);
+        assert_eq!(wrap_offsets(&text, 10).len(), 3);
+    }
+
+    #[test]
+    fn wide_character_moves_to_the_next_row_when_one_column_is_left() {
+        assert_eq!(wrapped_text("abcd中", 5), vec!["abcd", "中"]);
+    }
+
+    #[test]
+    fn wide_characters_fill_rows_by_their_columns() {
+        assert_eq!(wrapped_text("ab中中", 5), vec!["ab中", "中"]);
+    }
+
+    #[test]
+    fn emoji_counts_two_columns_at_the_edge() {
+        assert_eq!(wrapped_text("abc👍", 4), vec!["abc", "👍"]);
+    }
+
+    #[test]
+    fn cursor_column_after_a_wide_character_counts_two() {
+        let text = "中ab";
+        let offsets = wrap_offsets(text, 10);
+        assert_eq!(cursor_line_col(&offsets, text, 3), (0, 2));
+    }
+
+    #[test]
+    fn combining_mark_stays_with_its_base_and_takes_no_column() {
+        let text = "e\u{301}xxxxx";
+        assert_eq!(wrapped_text(text, 4), vec!["e\u{301}xxx", "xx"]);
+    }
+
+    #[test]
+    fn content_width_leaves_the_columns_after_the_prompt() {
+        assert_eq!(content_width(40, " ❯ "), 37);
+        assert_eq!(content_width(2, "abc"), 1);
+    }
+
+    #[test]
+    fn short_cwd_keeps_the_whole_path_in_the_prompt() {
+        assert_eq!(warp_prompt("/tmp/x", 80), "/tmp/x ❯ ");
+    }
+
+    #[test]
+    fn long_cwd_is_shortened_from_the_left_to_half_the_box() {
+        let prompt = warp_prompt("/home/user/projects/deep/really-long-folder-name", 30);
+        assert!(prompt.starts_with("…/"), "{prompt}");
+        assert!(prompt.ends_with("name ❯ "), "{prompt}");
+        assert!(unicode_width::UnicodeWidthStr::width(prompt.as_str()) <= 15);
+    }
+
+    #[test]
+    fn box_height_grows_at_the_prompt_adjusted_edge() {
+        assert_eq!(box_height(&"a".repeat(36), 40, ""), 1);
+        assert_eq!(box_height(&"a".repeat(37), 40, ""), 2);
+    }
+
+    #[test]
+    fn box_background_matches_the_terminal_default_of_output_cells() {
+        let area = Rect::new(0, 0, 6, 2);
+        let mut buf = Buffer::empty(Rect::new(0, 0, 6, 3));
+        buf.set_style(
+            Rect::new(0, 0, 6, 3),
+            ratatui::style::Style::default().bg(Color::Rgb(1, 2, 3)),
+        );
+        fill_box_background(&mut buf, area);
+        assert_eq!(buf[(0, 0)].bg, Color::Reset);
+        assert_eq!(buf[(5, 1)].bg, Color::Reset);
+        assert_eq!(
+            buf[(0, 2)].bg,
+            Color::Rgb(1, 2, 3),
+            "rows outside the box keep their colour"
+        );
     }
 }

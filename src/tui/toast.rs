@@ -184,7 +184,9 @@ pub(crate) fn draw_toasts(frame: &mut Frame, app: &mut App, theme: &Theme) {
             let dismiss_w = (DISMISS_LABEL.len() as u16).min(inner.width);
             entry.dismiss_rect = Some(Rect::new(inner.x, btn_y, dismiss_w, 1));
             let snooze_x = inner.x.saturating_add(dismiss_w + 2);
-            if snooze_x < inner.x + inner.width {
+            // A toast with no snooze (`snooze_minutes` 0, e.g. approval
+            // toasts) shows no Snooze button.
+            if entry.notification.snooze_minutes > 0 && snooze_x < inner.x + inner.width {
                 let avail = (inner.x + inner.width).saturating_sub(snooze_x);
                 let snooze_w = (SNOOZE_LABEL.len() as u16).min(avail);
                 entry.snooze_rect = Some(Rect::new(snooze_x, btn_y, snooze_w, 1));
@@ -276,6 +278,7 @@ fn plain_toast_shortcut_allowed(app: &App) -> bool {
         || app.graph_reset_confirm
         || app.graph_autorun_dialog.is_some()
         || app.graph_approval_dialog.is_some()
+        || app.workspace_approval_dialog.is_some()
         || app.playground_active
     {
         return false;
@@ -298,7 +301,7 @@ fn trigger_toast_shortcut(
         dispatch_toast_action(app, ToastAction::Dismiss(event_id));
         return true;
     }
-    if snooze {
+    if snooze && snooze_minutes > 0 {
         dispatch_toast_action(
             app,
             ToastAction::Snooze {

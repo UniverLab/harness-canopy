@@ -23,6 +23,9 @@ pub(crate) struct DispatchMode {
     /// Only the scheduler's tick path sets this — a manual `graph_control`
     /// run of the same graph keeps failing exactly as today.
     pub(crate) tick: bool,
+    /// The run generation this dispatch must run under, when its request was
+    /// decided under one (an approval). `None` takes the graph's current one.
+    pub(crate) pinned_generation: Option<u64>,
     /// Daemon-initiated trigger source for per-graph run logging. `None` for
     /// manual launches (run/continue) which must never append a log block.
     pub(crate) daemon_trigger: Option<crate::graph_engine::graph_run_log::GraphRunTrigger>,
@@ -117,6 +120,13 @@ impl DispatchMode {
         trigger: crate::graph_engine::graph_run_log::GraphRunTrigger,
     ) -> Self {
         self.daemon_trigger = Some(trigger);
+        self
+    }
+    /// Pin the dispatch to the run generation its request was decided under
+    /// (an approval decision). A dispatch whose generation was replaced
+    /// starts nothing (see `run_generation`).
+    pub(crate) fn pinned_to_generation(mut self, generation: u64) -> Self {
+        self.pinned_generation = Some(generation);
         self
     }
 }

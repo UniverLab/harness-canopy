@@ -2,7 +2,9 @@
 //! control-frame survival, all in-process (no daemon, no transport).
 
 use super::{terminal_spawn, test_db, test_hub, KillGuard};
-use crate::sessions::outbound::{self, PushOut, SessionCoal, MAX_BYTES};
+use crate::sessions::outbound::{
+    self, PushOut, SessionCoal, BACKLOG_HOLD, HELD_MAX, MAX_BYTES, SHELF_BUDGET,
+};
 use crate::sessions::protocol::{error_frame, hello_frame, ok_frame, snapshot_frame, ERR_INTERNAL};
 use crate::sessions::ws::{flush_coal, forward_recv};
 
@@ -368,7 +370,7 @@ async fn a_shrinking_queue_shrinks_the_allowance() {
 
 /// While a snapshot is in flight, output is dropped only until the
 /// transport's own backlog falls below half the budget — the gauge is what
-/// the 250 ms refresh keeps honest.
+/// the serve loop's refresh keeps honest.
 #[test]
 fn dropped_output_resumes_once_the_gauge_falls() {
     let (tx, _rx) = outbound::channel();
@@ -384,7 +386,240 @@ fn dropped_output_resumes_once_the_gauge_falls() {
     tx.set_transport_backlog(0);
     assert_eq!(
         coal.push_out(&tx, 2, b"live"),
+        PushOut::NeedSnapshot,
+        "the dropped chunk left a hole: resync once the gauge falls, not live output"
+    );
+    // The resync snapshot goes out and nothing else was dropped after it:
+    // output queues behind it instead of asking for another snapshot.
+    coal.mark_snapshot_sent();
+    assert_eq!(
+        coal.push_out(&tx, 3, b"live"),
         PushOut::Buffered,
-        "once the gauge falls the in-flight snapshot stops muting output"
+        "after the resync no further snapshot is requested while draining"
+    );
+}
+
+/// A shelf-download waiter parks while the queue holds its budget and wakes
+/// on a single drain: backpressure without polling.
+#[tokio::test]
+async fn a_budget_waiter_parks_at_cap_and_wakes_on_one_recv() {
+    let (tx, mut rx) = outbound::channel();
+    assert!(tx.push_control("x".repeat(SHELF_BUDGET)));
+    assert!(tx.pending() >= SHELF_BUDGET);
+    let waiter = tokio::spawn({
+        let tx = tx.clone();
+        async move { tx.wait_for_budget(SHELF_BUDGET).await }
+    });
+    tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+    assert!(!waiter.is_finished(), "the waiter parks while over budget");
+    rx.recv().await.expect("one queued frame");
+    tokio::time::timeout(std::time::Duration::from_secs(5), waiter)
+        .await
+        .expect("the waiter wakes after one drain")
+        .expect("waiter panicked");
+    // Under budget the wait is a no-op.
+    tokio::time::timeout(
+        std::time::Duration::from_secs(5),
+        tx.wait_for_budget(SHELF_BUDGET),
+    )
+    .await
+    .expect("no wait under budget");
+    // A closed connection never parks, even over budget.
+    let (closed_tx, closed_rx) = outbound::channel();
+    assert!(closed_tx.push_control("y".repeat(SHELF_BUDGET)));
+    drop(closed_rx);
+    tokio::time::timeout(
+        std::time::Duration::from_secs(5),
+        closed_tx.wait_for_budget(SHELF_BUDGET),
+    )
+    .await
+    .expect("a closed connection never parks");
+}
+
+/// A falling transport gauge wakes the waiter too: that is the serve loop's
+/// refresh path, for links whose receiver never drains in-process.
+#[tokio::test]
+async fn a_falling_transport_gauge_wakes_the_waiter() {
+    let (tx, _rx) = outbound::channel();
+    assert!(tx.push_control("q".repeat(SHELF_BUDGET - 1024)));
+    tx.set_transport_backlog(2048);
+    assert!(tx.pending() >= SHELF_BUDGET);
+    let waiter = tokio::spawn({
+        let tx = tx.clone();
+        async move { tx.wait_for_budget(SHELF_BUDGET).await }
+    });
+    tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+    assert!(!waiter.is_finished(), "the gauge holds the waiter parked");
+    // A rising gauge wakes nobody: the budget only grew.
+    tx.set_transport_backlog(4096);
+    tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+    assert!(
+        !waiter.is_finished(),
+        "a rising gauge must not wake the waiter"
+    );
+    tx.set_transport_backlog(0);
+    tokio::time::timeout(std::time::Duration::from_secs(5), waiter)
+        .await
+        .expect("the falling gauge wakes the waiter")
+        .expect("waiter panicked");
+}
+
+/// A slow link holds remote output off-queue while the transport backlog tops
+/// the hold level: nothing is due, nothing flushes, nothing is even queued —
+/// a keystroke echo waits behind nothing. The moment the gauge drains, the
+/// next chunk releases the hold and everything leaves at once.
+#[test]
+fn slow_link_holds_remote_output_until_the_backlog_drains() {
+    let (tx, mut rx) = outbound::channel();
+    let mut coal = SessionCoal::remote();
+    tx.set_transport_backlog(2 * BACKLOG_HOLD);
+    assert_eq!(coal.push_out(&tx, 1, b"echo"), PushOut::Buffered);
+    assert_eq!(coal.next_deadline(), None, "held output has no deadline");
+    assert_eq!(coal.take_flush(), None, "held output never flushes");
+    assert!(
+        rx.try_recv().is_err(),
+        "held output queues nothing behind the backlog"
+    );
+
+    tx.set_transport_backlog(0);
+    assert_eq!(coal.push_out(&tx, 2, b"key"), PushOut::Buffered);
+    let deadline = coal.next_deadline().expect("released output is due");
+    assert!(
+        deadline <= std::time::Instant::now(),
+        "released output leaves at once, not after a window"
+    );
+    let (seq, data) = coal.take_flush().expect("released output flushes");
+    assert_eq!(seq, 2, "the hold tracks the latest seq");
+    assert_eq!(data, b"echokey".to_vec());
+}
+
+/// The local connection has no backlog gate: a high transport gauge never
+/// holds its output, so loopback behaves exactly as before.
+#[test]
+fn local_output_ignores_the_transport_backlog() {
+    let (tx, mut rx) = outbound::channel();
+    let mut coal = SessionCoal::local();
+    tx.set_transport_backlog(2 * BACKLOG_HOLD);
+    assert_eq!(coal.push_out(&tx, 1, b"echo"), PushOut::Buffered);
+    assert!(flush_coal("s", &tx, &mut coal));
+    assert_eq!(out_payloads(&mut rx), vec![b"echo".to_vec()]);
+}
+
+/// Held output past the cap is replaced by a snapshot, and a snapshot already
+/// in flight never draws a second one: more output holds until the drain.
+#[tokio::test]
+async fn held_output_past_the_cap_falls_back_to_a_snapshot() {
+    let (tx, _rx) = outbound::channel();
+    let mut coal = SessionCoal::remote();
+    tx.set_transport_backlog(2 * BACKLOG_HOLD);
+    let chunk = vec![b'x'; 8 * 1024];
+    for seq in 1..=(HELD_MAX / chunk.len()) as u64 {
+        assert_eq!(coal.push_out(&tx, seq, &chunk), PushOut::Buffered);
+    }
+    assert_eq!(
+        coal.push_out(&tx, 99, &chunk),
+        PushOut::NeedSnapshot,
+        "past {HELD_MAX} held bytes the client resyncs from a snapshot"
+    );
+
+    coal.mark_snapshot_sent();
+    assert_eq!(
+        coal.push_out(&tx, 100, b"more"),
+        PushOut::Buffered,
+        "no second snapshot on top of the one in flight"
+    );
+    assert_eq!(coal.next_deadline(), None);
+
+    tx.set_transport_backlog(0);
+    assert_eq!(coal.push_out(&tx, 101, b"live"), PushOut::Buffered);
+    let (seq, data) = coal.take_flush().expect("released output flushes");
+    assert_eq!(seq, 101);
+    assert_eq!(data, b"morelive".to_vec());
+}
+
+/// The remote pace follows the transport backlog: nothing on a clear link,
+/// ~200 ms with the whole budget still unsent, monotonic between.
+#[test]
+fn remote_pace_follows_the_transport_backlog() {
+    assert_eq!(
+        SessionCoal::remote_pace(0),
+        std::time::Duration::ZERO,
+        "a fast link sends at once"
+    );
+    assert_eq!(
+        SessionCoal::remote_pace(BACKLOG_HOLD),
+        std::time::Duration::ZERO
+    );
+    assert_eq!(
+        SessionCoal::remote_pace(MAX_BYTES),
+        std::time::Duration::from_millis(200)
+    );
+    let mid = SessionCoal::remote_pace(MAX_BYTES / 2);
+    assert!(
+        mid > std::time::Duration::ZERO && mid < std::time::Duration::from_millis(200),
+        "the pace scales with the backlog: {mid:?}"
+    );
+}
+
+/// On a fast link the second frame waits only for the coalescing window, not
+/// the old fixed 50 ms cap: it flushes well inside 50 ms of the first send.
+#[tokio::test]
+async fn fast_link_remote_output_waits_only_for_the_window() {
+    let (tx, mut rx) = outbound::channel();
+    let mut coal = SessionCoal::remote();
+    assert_eq!(coal.push_out(&tx, 1, b"x"), PushOut::Buffered);
+    assert!(flush_coal("s", &tx, &mut coal));
+    assert_eq!(coal.push_out(&tx, 2, b"y"), PushOut::Buffered);
+    assert!(flush_coal("s", &tx, &mut coal), "the window still batches");
+    tokio::time::sleep(std::time::Duration::from_millis(30)).await;
+    assert!(flush_coal("s", &tx, &mut coal));
+    assert_eq!(
+        out_payloads(&mut rx),
+        vec![b"x".to_vec(), b"y".to_vec()],
+        "no 50 ms cap on a fast link"
+    );
+}
+
+/// Output dropped while a snapshot drains leaves a hole the client can never
+/// fill from live frames: once the queue drains, the next chunk must ask for
+/// a fresh snapshot first — and while the connection stays slow, output stays
+/// dropped instead of asking for snapshots again and again.
+#[test]
+fn dropped_output_forces_snapshot_before_live() {
+    let (tx, mut rx) = outbound::channel();
+    let mut coal = SessionCoal::remote();
+    assert!(tx.push_control("s".repeat(1_024)));
+    tx.set_transport_backlog(578_916);
+    coal.mark_snapshot_sent();
+    assert_eq!(
+        coal.push_out(&tx, 1, b"lost"),
+        PushOut::Dropped,
+        "output arriving while the snapshot drains is dropped"
+    );
+
+    // The snapshot and the filler drain; the hole they leave behind must be
+    // closed by a snapshot before any live output.
+    tx.set_transport_backlog(0);
+    while rx.try_recv().is_ok() {}
+    assert_eq!(tx.pending(), 0);
+    assert_eq!(
+        coal.push_out(&tx, 2, b"live"),
+        PushOut::NeedSnapshot,
+        "after dropped output drained, the next chunk resyncs with a snapshot"
+    );
+
+    // The forwarder sends that snapshot and stays quiet while slow: dropped
+    // output, never a second snapshot on top of the one in flight.
+    coal.mark_snapshot_sent();
+    assert!(tx.push_control("s".repeat(MAX_BYTES)));
+    assert_eq!(
+        coal.push_out(&tx, 3, b"later"),
+        PushOut::Dropped,
+        "while the fresh snapshot is in flight output is dropped, not snapshotted"
+    );
+    assert_eq!(
+        coal.push_out(&tx, 4, b"later"),
+        PushOut::Dropped,
+        "no repeated snapshots while the connection stays slow"
     );
 }

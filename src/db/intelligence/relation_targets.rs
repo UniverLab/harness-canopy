@@ -85,4 +85,49 @@ impl Database {
         }
         Ok(out)
     }
+
+    /// Fetch a single relation (edge) by ID.
+    pub fn get_intelligence_edge(&self, edge_id: i64) -> Result<Option<IntelligenceEdgeRecord>> {
+        let conn = self
+            .conn
+            .lock_read()
+            .map_err(|e| anyhow!("Lock poisoned: {}", e))?;
+        let mut stmt = conn.prepare(
+            "SELECT id, from_node_id, to_node_id, relation, weight, created_at
+             FROM intelligence_edges WHERE id = ?1",
+        )?;
+        let mut rows = stmt.query(rusqlite::params![edge_id])?;
+        if let Some(row) = rows.next()? {
+            Ok(Some(Self::read_intelligence_edge(row)?))
+        } else {
+            Ok(None)
+        }
+    }
+
+    /// Remove a single relation (edge) without touching either endpoint
+    /// node. Returns `false` if no edge with `edge_id` exists.
+    pub fn delete_intelligence_edge(&self, edge_id: i64) -> Result<bool> {
+        let conn = self
+            .conn
+            .lock()
+            .map_err(|e| anyhow!("Lock poisoned: {}", e))?;
+        let rows_deleted = conn.execute(
+            "DELETE FROM intelligence_edges WHERE id = ?1",
+            rusqlite::params![edge_id],
+        )?;
+        Ok(rows_deleted > 0)
+    }
+
+    pub(super) fn read_intelligence_edge(
+        row: &rusqlite::Row<'_>,
+    ) -> rusqlite::Result<IntelligenceEdgeRecord> {
+        Ok(IntelligenceEdgeRecord {
+            id: row.get(0)?,
+            from_node_id: row.get(1)?,
+            to_node_id: row.get(2)?,
+            relation: row.get(3)?,
+            weight: row.get(4)?,
+            created_at: row.get(5)?,
+        })
+    }
 }

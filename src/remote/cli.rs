@@ -62,8 +62,9 @@ pub enum RemoteAction {
         /// Device id (first 16 hex chars of SHA-256 over the browser key).
         device_id: String,
     },
-    /// Issue a single-use guest invite code for a GitHub login (printed once,
-    /// stored as a hash only).
+    /// Issue a guest invite code for a GitHub login (printed once, stored as
+    /// a hash only); the first device to redeem it keeps access until the
+    /// invite expires or is revoked.
     Invite {
         /// GitHub login the invite is issued to.
         login: String,
@@ -82,6 +83,30 @@ pub enum RemoteAction {
         /// Invite code (`CNR-…`) or GitHub login.
         target: String,
     },
+    /// Trust a guest with sessions (view-only unless `--write` or
+    /// `--write-session` is passed).
+    TrustAdd {
+        /// GitHub login to trust.
+        login: String,
+        /// Grant every session instead of the named ones.
+        #[arg(long)]
+        all: bool,
+        /// Granted session name (repeatable).
+        #[arg(long = "session")]
+        sessions: Vec<String>,
+        /// Allow uploads into the granted sessions.
+        #[arg(long)]
+        upload: bool,
+        /// Grant write on every granted session.
+        #[arg(long)]
+        write: bool,
+        /// Grant write on one session (repeatable).
+        #[arg(long = "write-session")]
+        write_sessions: Vec<String>,
+        /// Skip the `Type 'yes' to confirm` prompt (for scripts).
+        #[arg(long)]
+        yes: bool,
+    },
     /// Forward a loopback port to the paired phone's tunnel.
     Forward {
         /// Loopback port to forward (1024..=65535, must listen now).
@@ -92,6 +117,11 @@ pub enum RemoteAction {
         /// Close one forwarded port.
         #[arg(long)]
         close: Option<u16>,
+    },
+    /// Remote MCP: scoped bearer tokens for `remote.univerlab.org`.
+    Mcp {
+        #[command(subcommand)]
+        action: super::mcp_token_cli::McpAction,
     },
 }
 
@@ -108,9 +138,19 @@ pub async fn handle_remote_action(action: RemoteAction) -> Result<()> {
         RemoteAction::Revoke { device_id, yes } => handle_revoke(&device_id, yes),
         RemoteAction::Disconnect { device_id } => handle_disconnect(&device_id),
         RemoteAction::Invite { login, days } => handle_invite(&login, days).await,
+        RemoteAction::TrustAdd {
+            login,
+            all,
+            sessions,
+            upload,
+            write,
+            write_sessions,
+            yes,
+        } => handle_trust_add(&login, all, &sessions, upload, write, &write_sessions, yes),
         RemoteAction::Invites { json } => handle_invites(json),
         RemoteAction::Uninvite { target } => handle_uninvite(&target),
         RemoteAction::Forward { port, list, close } => handle_forward(port, list, close),
+        RemoteAction::Mcp { action } => super::mcp_token_cli::handle_mcp_action(action),
     }
 }
 
@@ -474,7 +514,9 @@ async fn handle_invite(login: &str, days: i64) -> Result<()> {
     }
     println!("Expires: {}", format_unix(issued.expires_at));
     if link.is_ok() {
-        println!("Send {login} the link: it works once, after {login} signs in with GitHub.");
+        println!(
+            "Send {login} the link: the first device to redeem it keeps access until the invite expires or is revoked."
+        );
     }
     if !config.remote.enabled {
         println!("Note: remote is off; the guest cannot connect until `canopy remote on`.");
@@ -557,6 +599,58 @@ fn handle_uninvite(target: &str) -> Result<()> {
     Ok(())
 }
 
+/// The `/admin/remote` body for `trust_add`. With neither `--write` nor
+/// `--write-session` the write keys stay out, so a new guest is view-only
+/// and an existing guest keeps its stored permissions.
+fn trust_add_body(
+    login: &str,
+    all: bool,
+    sessions: &[String],
+    upload: bool,
+    write: bool,
+    write_sessions: &[String],
+) -> serde_json::Value {
+    let mut body = json!({
+        "action": "trust_add",
+        "login": login,
+        "all_sessions": all,
+        "sessions": sessions,
+        "upload": upload,
+        "confirm": true,
+    });
+    if write || !write_sessions.is_empty() {
+        body["write"] = json!(write);
+        body["write_sessions"] = json!(write_sessions);
+    }
+    body
+}
+
+fn handle_trust_add(
+    login: &str,
+    all: bool,
+    sessions: &[String],
+    upload: bool,
+    write: bool,
+    write_sessions: &[String],
+    yes: bool,
+) -> Result<()> {
+    confirm_privileged(yes, &format!("trust {login} with sessions"))?;
+    let body = admin_post(&trust_add_body(
+        login,
+        all,
+        sessions,
+        upload,
+        write,
+        write_sessions,
+    ))?;
+    let trusted = body
+        .get("login")
+        .and_then(|trusted| trusted.as_str())
+        .unwrap_or(login);
+    println!("trusted {trusted}");
+    Ok(())
+}
+
 /// One Unix timestamp as `YYYY-MM-DD HH:MM:SS UTC`, or the raw number when
 /// out of range.
 fn format_unix(timestamp: i64) -> String {
@@ -565,8 +659,11 @@ fn format_unix(timestamp: i64) -> String {
         .unwrap_or_else(|| timestamp.to_string())
 }
 
-fn open_db(data_dir: &std::path::Path) -> Result<Database> {
-    Database::new_safe(&crate::domain::db_paths::database_path(data_dir), data_dir)
+pub(crate) fn open_db(data_dir: &std::path::Path) -> Result<Database> {
+    Database::new_safe(
+        &crate::domain::db_paths::live_database_path(data_dir),
+        data_dir,
+    )
 }
 
 fn open_devices(data_dir: &std::path::Path) -> Result<RemoteDevices> {
@@ -658,6 +755,63 @@ mod tests {
             RemoteAction::Disconnect { device_id } => assert_eq!(device_id, "bfcba2b742a807bb"),
             _ => panic!("expected disconnect"),
         }
+    }
+
+    #[test]
+    fn trust_add_parses_write_flags_and_omits_them_by_default() {
+        let cli = TestCli::try_parse_from(["test", "trust-add", "octocat"]).expect("trust-add");
+        match cli.action {
+            RemoteAction::TrustAdd {
+                login,
+                all,
+                sessions,
+                upload,
+                write,
+                write_sessions,
+                yes,
+            } => {
+                assert_eq!(login, "octocat");
+                assert!(!all && sessions.is_empty() && !upload);
+                assert!(!write && write_sessions.is_empty() && !yes);
+            }
+            _ => panic!("expected trust-add"),
+        }
+        let cli = TestCli::try_parse_from([
+            "test",
+            "trust-add",
+            "octocat",
+            "--all",
+            "--session",
+            "alpha",
+            "--upload",
+            "--write",
+            "--write-session",
+            "alpha",
+            "--write-session",
+            "beta",
+            "--yes",
+        ])
+        .expect("trust-add with flags");
+        match cli.action {
+            RemoteAction::TrustAdd {
+                write,
+                write_sessions,
+                yes,
+                ..
+            } => {
+                assert!(write && yes);
+                assert_eq!(write_sessions, vec!["alpha", "beta"]);
+            }
+            _ => panic!("expected trust-add"),
+        }
+
+        let plain = trust_add_body("octocat", false, &[], false, false, &[]);
+        assert!(plain.get("write").is_none(), "{plain}");
+        assert!(plain.get("write_sessions").is_none(), "{plain}");
+        let beta = vec!["beta".to_string()];
+        let granted = trust_add_body("octocat", false, &beta, false, false, &beta);
+        assert_eq!(granted["write"], json!(false));
+        assert_eq!(granted["write_sessions"], json!(["beta"]));
     }
 
     #[test]

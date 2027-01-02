@@ -7,67 +7,18 @@ use crate::domain::models::{Agent, Cli, RunLog, RunStatus, TriggerType};
 use crate::executor::Executor;
 use crate::graph_engine::GraphEngine;
 use crate::rag::ingestion::IngestionManager;
+use crate::test_support::{isolate_process_home, HomeEnvGuard};
 use crate::watchers::WatcherEngine;
 use tempfile::tempdir;
 use tokio::sync::Notify;
-
-/// RAII guard: sets the real `$HOME` env var to `path` for the test
-/// body, restoring the previous value on drop. `make_log_path` /
-/// `data_dir()` read `dirs::home_dir()` directly (real `$HOME`, not the
-/// `CANOPY_HOME_OVERRIDE` some other subsystems honor), so any handler
-/// path that writes a log file needs this to avoid touching the real
-/// developer's `~/.canopy`. Safe under `cargo nextest` (one process per
-/// test) but would race under plain `cargo test`.
-struct HomeVar {
-    prev: Option<std::ffi::OsString>,
-}
-
-impl HomeVar {
-    fn set(path: &std::path::Path) -> Self {
-        let prev = std::env::var_os("HOME");
-        unsafe { std::env::set_var("HOME", path) };
-        HomeVar { prev }
-    }
-}
-
-impl Drop for HomeVar {
-    fn drop(&mut self) {
-        match &self.prev {
-            Some(v) => unsafe { std::env::set_var("HOME", v) },
-            None => unsafe { std::env::remove_var("HOME") },
-        }
-    }
-}
-
-/// Point the test process at a disposable `$HOME` when it is still the
-/// developer's real one. `data_dir()` reads `dirs::home_dir()` directly (not
-/// `CANOPY_HOME_OVERRIDE`), so without this a machine whose live
-/// `~/.canopy/config.toml` has `spec_review.enabled = true` turns every
-/// `spec_edit` `create` here into an "intent is required" refusal, and
-/// `make_log_path` writes into the developer's real logs. Tests that set
-/// their own temp `$HOME` first (the model-registry tests) are left alone:
-/// they already run under `temp_dir()`. Leaked on purpose — dropping the
-/// `TempDir` would restore the real `$HOME` before the test body runs. Safe
-/// under `cargo nextest` (one process per test), the runner the gate uses.
-fn isolate_home() {
-    use std::sync::OnceLock;
-    static HOME: OnceLock<tempfile::TempDir> = OnceLock::new();
-    let already_temp = std::env::var_os("HOME")
-        .map(|value| std::path::Path::new(&value).starts_with(std::env::temp_dir()))
-        .unwrap_or(false);
-    if already_temp {
-        return;
-    }
-    let dir = HOME.get_or_init(|| tempdir().expect("temp home"));
-    unsafe { std::env::set_var("HOME", dir.path()) };
-}
 
 fn endpoint_test_handler() -> (
     tempfile::TempDir,
     std::sync::Arc<Database>,
     TaskTriggerHandler,
 ) {
-    isolate_home();
+    isolate_process_home();
+    crate::shared::sync_identity::clear_identity_env_for_tests();
     let dir = tempdir().unwrap();
     let db = Arc::new(Database::new(&dir.path().join("test.db")).unwrap());
     let notif: Arc<dyn NotificationService> = Arc::new(DefaultNotificationService);
@@ -220,6 +171,7 @@ async fn build_simple_graph(
             trigger_prompt: None,
             infra_node_id: None,
             allow_dirty_start: false,
+            approval_mode: None,
             require_spec_type: false,
             spec_review_mode: Default::default(),
             enabled: true,
@@ -432,6 +384,7 @@ fn insert_test_graph(db: &Database, workdir: &std::path::Path) -> Graph {
         archived: false,
         paused_by_reconciliation: false,
         allow_dirty_start: false,
+        approval_mode: crate::domain::graphs::ApprovalMode::Gate,
         require_spec_type: false,
         spec_review_mode: Default::default(),
         infra_node_id: None,
@@ -1171,6 +1124,7 @@ async fn build_crew_ensemble(
             trigger_prompt: None,
             infra_node_id: None,
             allow_dirty_start: false,
+            approval_mode: None,
             require_spec_type: false,
             spec_review_mode: Default::default(),
             enabled: true,
@@ -1270,6 +1224,7 @@ async fn build_literal_ensemble(
             trigger_prompt: None,
             infra_node_id: None,
             allow_dirty_start: false,
+            approval_mode: None,
             require_spec_type: false,
             spec_review_mode: Default::default(),
             enabled: true,
@@ -1399,8 +1354,13 @@ fn ensemble_update_params(ensemble_id: &str) -> GraphUpdateEnsembleParams {
     }
 }
 
+mod approval_mode_tests;
+mod approval_queue_tests;
 mod approval_tests;
+mod default_branch_preflight_tests;
 mod ensemble_delete_tests;
+mod handoff_prompt_tests;
+mod maintenance_admin_tests;
 mod part01_tests;
 mod part02_tests;
 mod part03_tests;
@@ -1431,4 +1391,9 @@ mod part27_tests;
 mod part28_tests;
 mod part29_tests;
 mod part30_tests;
+mod part31_tests;
+mod part32_tests;
+mod part33_tests;
+mod part34_tests;
+mod settled_queue_continue_tests;
 mod structured_join_tests;

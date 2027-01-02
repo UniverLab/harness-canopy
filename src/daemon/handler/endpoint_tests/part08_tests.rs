@@ -558,7 +558,7 @@ async fn graph_preflight_rejects_unsafe_optional_model_token() {
         ..Default::default()
     };
     config.save_for_tests(&canopy_dir).unwrap();
-    let _home_guard = HomeVar::set(home.path());
+    let _home_guard = HomeEnvGuard::set(home.path());
 
     let (dir, db, handler) = endpoint_test_handler();
     let lp = insert_test_graph(&db, dir.path());
@@ -608,7 +608,7 @@ async fn graph_preflight_rejects_unsafe_optional_model_token() {
 async fn graph_preflight_flags_interactive_only_nodes() {
     let home = tempdir().unwrap();
     let marker = write_freebuff_config(home.path());
-    let _home_guard = HomeVar::set(home.path());
+    let _home_guard = HomeEnvGuard::set(home.path());
 
     let (dir, db, handler) = endpoint_test_handler();
     let lp = insert_test_graph(&db, dir.path());

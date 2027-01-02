@@ -24,6 +24,7 @@ fn skip_watch_graph(id: &str) -> Graph {
         archived: false,
         paused_by_reconciliation: false,
         allow_dirty_start: false,
+        approval_mode: crate::domain::graphs::ApprovalMode::Gate,
         infra_node_id: None,
         id: id.to_string(),
         name: format!("{id} name"),
@@ -59,7 +60,14 @@ fn skip_note_messages(db: &Database, graph_id: &str) -> Vec<String> {
 fn fire_once(db: &Arc<Database>, graph: &Graph, path: &str, evt: &str) -> bool {
     let engine = skip_test_engine(db);
     db.insert_graph(graph).unwrap();
-    fire_watch_graph(graph.id.clone(), db, engine, path, evt)
+    fire_watch_graph(
+        graph.id.clone(),
+        db,
+        engine,
+        &Arc::new(AtomicBool::new(false)),
+        path,
+        evt,
+    )
 }
 
 #[tokio::test]
@@ -100,7 +108,14 @@ async fn skip_reason_status_not_fireable() {
         graph.status = status;
         db.insert_graph(&graph).unwrap();
         assert!(
-            !fire_watch_graph(id.clone(), &db, Arc::clone(&engine), "/x/.listo", "modify"),
+            !fire_watch_graph(
+                id.clone(),
+                &db,
+                Arc::clone(&engine),
+                &Arc::new(AtomicBool::new(false)),
+                "/x/.listo",
+                "modify"
+            ),
             "{reason} must not launch"
         );
         assert_eq!(
@@ -180,6 +195,7 @@ async fn skip_reason_in_flight_run() {
         graph.id.clone(),
         &db,
         engine,
+        &Arc::new(AtomicBool::new(false)),
         "/tmp/c.md",
         "modify"
     ));
@@ -197,6 +213,7 @@ async fn skip_reason_missing_graph() {
         "missing-skip-graph".to_string(),
         &db,
         engine,
+        &Arc::new(AtomicBool::new(false)),
         "/tmp/watched.md",
         "modify",
     ));
@@ -225,6 +242,7 @@ async fn skip_reason_lookup_failed() {
         "lookup-failed-graph".to_string(),
         &db,
         engine,
+        &Arc::new(AtomicBool::new(false)),
         "/x/.listo",
         "modify",
     ));
@@ -260,6 +278,7 @@ async fn skip_reason_check_order_first_match_wins() {
         disabled_expired.id.clone(),
         &db,
         Arc::clone(&engine),
+        &Arc::new(AtomicBool::new(false)),
         "/tmp/o.md",
         "modify"
     ));
@@ -267,6 +286,7 @@ async fn skip_reason_check_order_first_match_wins() {
         expired_paused.id.clone(),
         &db,
         Arc::clone(&engine),
+        &Arc::new(AtomicBool::new(false)),
         "/tmp/o.md",
         "modify"
     ));
@@ -291,6 +311,7 @@ async fn accepted_launch_returns_true_and_writes_no_note() {
         graph.id.clone(),
         &db,
         engine,
+        &Arc::new(AtomicBool::new(false)),
         "/tmp/watched.md",
         "modify"
     ));
@@ -328,6 +349,7 @@ fn debounce_test_target(db: &Arc<Database>, graph_id: &str) -> FireTarget {
         graph_id: graph_id.to_string(),
         db: Arc::clone(db),
         graph_engine: skip_test_engine(db),
+        deferred_pending: Arc::new(AtomicBool::new(false)),
     }
 }
 

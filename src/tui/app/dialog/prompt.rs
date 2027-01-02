@@ -45,7 +45,7 @@ pub enum SectionPickerMode {
     SkillsPicker {
         selected: usize,
         scroll: usize,
-        /// `(display_label, raw_name, prefix)` — `prefix` is "skill" or "global"
+        /// `(display_label, raw_name, prefix)` — `prefix` is "canopy"
         entries: Vec<(String, String, String)>,
         /// `None` → create a new tools section on confirm; `Some(id)` → replace content of that section
         replace_id: Option<String>,
@@ -418,24 +418,29 @@ impl SimplePromptDialog {
     }
 
     /// Collect all available skills for the skills picker.
-    /// Returns `Vec<(display_label, raw_name, prefix)>`.
+    /// Returns `Vec<(display_label, raw_name, prefix)>`. The store is the
+    /// single source of truth: disk skills the store carries are skipped
+    /// and plain stale copies contribute nothing — only migration
+    /// redirect stubs surface, as `canopy:` rows alongside the store rows.
     pub fn collect_skills_for_picker(
         workdir: &std::path::Path,
         store: Option<&crate::dynamic_skills::SkillStore>,
     ) -> Vec<(String, String, String)> {
         let mut entries: Vec<(String, String, String)> = Vec::new();
+        let store_list: Vec<String> = store
+            .map(|s| s.list_local().into_iter().map(|skill| skill.name).collect())
+            .unwrap_or_default();
+        let store_names: std::collections::HashSet<String> = store_list.iter().cloned().collect();
         let project = workdir.join(".agents").join("skills");
-        add_skills_from_dir(&project, "skill", &mut entries);
+        add_skills_from_dir(&project, &store_names, &mut entries);
         if let Some(global) = dirs::home_dir().map(|h| h.join(".agents").join("skills")) {
             if global != project {
-                add_skills_from_dir(&global, "global", &mut entries);
+                add_skills_from_dir(&global, &store_names, &mut entries);
             }
         }
-        if let Some(s) = store {
-            for skill in s.list_local() {
-                let label = format!("canopy:{}", skill.name);
-                entries.push((label, skill.name, "canopy".to_string()));
-            }
+        for name in &store_list {
+            let label = format!("canopy:{name}");
+            entries.push((label, name.clone(), "canopy".to_string()));
         }
         entries
     }

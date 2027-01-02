@@ -37,6 +37,16 @@ pub(super) fn build_project_overview_lines<'a>(
         .as_deref()
         .unwrap_or("No description extracted yet.");
 
+    let missing_badge = if project.is_missing() {
+        Span::styled(
+            " [missing]",
+            Style::default()
+                .fg(theme.header_color)
+                .add_modifier(Modifier::BOLD),
+        )
+    } else {
+        Span::raw("")
+    };
     let mut lines = vec![
         Line::from(vec![
             Span::styled("Project ", Style::default().fg(theme.dim_text)),
@@ -46,6 +56,7 @@ pub(super) fn build_project_overview_lines<'a>(
                     .fg(theme.header_color)
                     .add_modifier(Modifier::BOLD),
             ),
+            missing_badge,
         ]),
         overview_meta_line("workdir_hash", &project.hash, theme),
         overview_meta_line("path", &project.path, theme),
@@ -129,6 +140,16 @@ pub(super) fn draw_project_preview_card(frame: &mut Frame, area: Rect, app: &App
     } else {
         Span::raw("")
     };
+    let missing_badge = if project.is_missing() {
+        Span::styled(
+            "  [missing]",
+            Style::default()
+                .fg(theme.header_color)
+                .add_modifier(Modifier::BOLD),
+        )
+    } else {
+        Span::raw("")
+    };
 
     let mut lines = vec![
         Line::from(vec![
@@ -139,6 +160,7 @@ pub(super) fn draw_project_preview_card(frame: &mut Frame, area: Rect, app: &App
                     .fg(theme.header_color)
                     .add_modifier(Modifier::BOLD),
             ),
+            missing_badge,
             running_badge,
         ]),
         Line::from(format!("path: {}", project.path)),
@@ -214,7 +236,12 @@ pub(super) fn draw_project_tabs_panel(frame: &mut Frame, area: Rect, app: &mut A
     let [tab_bar_area, content_area] =
         Layout::vertical([Constraint::Length(1), Constraint::Min(0)]).areas(area);
 
-    draw_project_tab_bar(frame, tab_bar_area, app, &project.name, active_tab, theme);
+    let tab_title = if project.is_missing() {
+        format!("{} [missing]", project.name)
+    } else {
+        project.name
+    };
+    draw_project_tab_bar(frame, tab_bar_area, app, &tab_title, active_tab, theme);
 
     match active_tab {
         ProjectTab::Overview => draw_project_overview(frame, content_area, app, theme),

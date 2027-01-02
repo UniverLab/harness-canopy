@@ -773,26 +773,21 @@ impl Database {
         Ok(())
     }
 
-    /// Drop the retired `blueprints` and `ensemble_blueprints` tables.
-    /// Guarded `DROP TABLE IF EXISTS` — a no-op on a fresh database (the
-    /// tables are gone from `BASE_SCHEMA_BATCHES`) and on an
-    /// already-migrated one, and the thing that removes them from a
-    /// database created before they were retired. Node configs are inline,
-    /// so nothing reads either table at run time.
-    pub(in crate::db) fn migrate_drop_blueprint_tables(conn: &Connection) -> Result<()> {
-        conn.execute_batch(
-            "DROP TABLE IF EXISTS blueprints;
-             DROP TABLE IF EXISTS ensemble_blueprints;",
-        )
-        .map_err(|e| anyhow::anyhow!("Migration failed: {e}"))?;
-        Ok(())
-    }
-
     /// Create the `remote_devices` table on databases that predate it.
     /// Guarded `CREATE TABLE IF NOT EXISTS` — a no-op on a fresh database
     /// (already in `BASE_SCHEMA_BATCHES`) and on an already-migrated one.
     pub(in crate::db) fn migrate_remote_devices(conn: &Connection) -> Result<()> {
         conn.execute_batch(super::remote_devices::REMOTE_DEVICES_SCHEMA)
+            .map_err(|e| anyhow::anyhow!("Migration failed: {e}"))?;
+        Ok(())
+    }
+
+    /// Create the `remote_mcp_tokens` table on databases that predate it.
+    /// Guarded `CREATE TABLE IF NOT EXISTS`, like `migrate_remote_devices`.
+    pub(in crate::db) fn migrate_remote_mcp_tokens(conn: &Connection) -> Result<()> {
+        conn.execute_batch(super::remote_mcp_tokens::REMOTE_MCP_TOKENS_SCHEMA)
+            .map_err(|e| anyhow::anyhow!("Migration failed: {e}"))?;
+        super::remote_mcp_tokens::add_origin_columns(conn)
             .map_err(|e| anyhow::anyhow!("Migration failed: {e}"))?;
         Ok(())
     }

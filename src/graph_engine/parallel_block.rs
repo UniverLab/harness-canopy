@@ -68,6 +68,7 @@ impl GraphEngine {
             spec_attempt_limit: self.spec_attempt_limit,
             random_seed: self.random_seed,
             shutdown: Arc::clone(&self.shutdown),
+            runs: Arc::clone(&self.runs),
             canopy_dir: self.canopy_dir.clone(),
             scheduled_prompt_notify: Arc::clone(&self.scheduled_prompt_notify),
             #[cfg(test)]
@@ -180,7 +181,10 @@ impl GraphEngine {
             join_config,
             iteration_value,
         } = request;
-        let join_run_id = self.open_join_run(ctx, router_node, join_node, iteration_value)?;
+        let Some(join_run_id) = self.open_join_run(ctx, router_node, join_node, iteration_value)?
+        else {
+            return Ok(ParallelBlockStep::Done(SpecExecutionOutcome::Superseded));
+        };
         activity::record(
             &self.db,
             activity::GraphEvent {
@@ -223,6 +227,7 @@ impl GraphEngine {
                 route: route.clone(),
                 entry,
                 join_id: block.join_id.clone(),
+                generation: ctx.run_activity.generation,
                 previous_output: current_previous_output(state),
                 node_outputs: state.node_outputs.clone(),
                 workdir: ctx.workdir.to_string(),
@@ -332,8 +337,8 @@ impl GraphEngine {
         set: &mut tokio::task::JoinSet<BranchOutcome>,
     ) -> Result<SpecExecutionOutcome> {
         cancel.cancel();
-        set.abort_all();
         self.interrupt_active_branches(active);
+        set.abort_all();
         if self.is_shutting_down() {
             return Ok(SpecExecutionOutcome::Superseded);
         }
@@ -367,8 +372,11 @@ impl GraphEngine {
         ) {
             return;
         }
-        if let Some(pid) = run.pid {
-            crate::daemon::process::terminate_process_group_async(pid, KILL_GRACE);
+        if let Some(pid) = run.pid.filter(|&pid| pid > 0) {
+            crate::daemon::process_tree::terminate_process_tree_blocking(
+                pid as u32,
+                crate::daemon::process_tree::NODE_KILL_GRACE,
+            );
         }
         let _ = self.db.update_graph_run_result(
             &run.id,
@@ -389,7 +397,7 @@ impl GraphEngine {
         router_node: &GraphNode,
         join_node: &GraphNode,
         iteration_value: usize,
-    ) -> Result<String> {
+    ) -> Result<Option<String>> {
         let runs = self.db.list_graph_runs_for_spec(&ctx.spec.id)?;
         let router_index = runs.iter().rposition(|run| run.node_id == router_node.id);
         if let Some(index) = router_index {
@@ -398,11 +406,11 @@ impl GraphEngine {
                 .rev()
                 .find(|run| run.node_id == join_node.id && run.completed_at.is_none())
             {
-                return Ok(open.id.clone());
+                return Ok(Some(open.id.clone()));
             }
         }
         let run_id = uuid::Uuid::new_v4().to_string();
-        self.db.insert_graph_run(&GraphNodeRun {
+        let row = GraphNodeRun {
             id: run_id.clone(),
             graph_id: ctx.lp.id.clone(),
             spec_id: ctx.spec.id.clone(),
@@ -418,8 +426,14 @@ impl GraphEngine {
             session_id: None,
             executed_platform: None,
             executed_model: None,
-        })?;
-        Ok(run_id)
+        };
+        // A replaced dispatch opens no join run.
+        let inserted =
+            self.runs
+                .insert_if_current(&ctx.lp.id, ctx.run_activity.generation, || {
+                    self.db.insert_graph_run(&row)
+                })?;
+        Ok(inserted.map(|()| run_id))
     }
 
     /// Finalize the join run row with the settled verdict and shaped output,

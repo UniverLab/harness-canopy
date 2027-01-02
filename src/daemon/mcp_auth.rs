@@ -329,6 +329,12 @@ mod tests {
             "src/daemon/server.rs",
             "src/daemon/mcp_auth.rs",
             "src/daemon/admin_remote.rs",
+            // Serves the HTTP stack (`bind_and_serve`,
+            // `serve_with_connection_grace`, moved here from `server.rs`):
+            // its `/mcp` mention is the startup log line and its only
+            // `TcpStream` hit is a test-only probe of `/slow`, never an
+            // `/mcp` caller.
+            "src/daemon/shutdown.rs",
         ];
         let mut offenders = Vec::new();
         let mut stack = vec![std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("src")];

@@ -254,6 +254,7 @@ async fn fire_watch_graph_missing_graph_is_ignored() {
         "missing-graph".to_string(),
         &db,
         graph_engine,
+        &Arc::new(AtomicBool::new(false)),
         "/tmp/watched.md",
         "modify",
     );
@@ -274,6 +275,7 @@ async fn fire_watch_graph_refuses_unfireable_graph() {
         archived: false,
         paused_by_reconciliation: false,
         allow_dirty_start: false,
+        approval_mode: crate::domain::graphs::ApprovalMode::Gate,
         infra_node_id: None,
         id: "paused-watch-graph".to_string(),
         name: "Paused watch graph".to_string(),
@@ -297,7 +299,14 @@ async fn fire_watch_graph_refuses_unfireable_graph() {
     };
     db.insert_graph(&paused).unwrap();
 
-    fire_watch_graph(paused.id, &db, graph_engine, "/tmp/watched.md", "modify");
+    fire_watch_graph(
+        paused.id,
+        &db,
+        graph_engine,
+        &Arc::new(AtomicBool::new(false)),
+        "/tmp/watched.md",
+        "modify",
+    );
 
     let after = db.get_graph("paused-watch-graph").unwrap().unwrap();
     assert_eq!(
@@ -313,6 +322,7 @@ fn watch_graph(id: &str) -> Graph {
         archived: false,
         paused_by_reconciliation: false,
         allow_dirty_start: false,
+        approval_mode: crate::domain::graphs::ApprovalMode::Gate,
         infra_node_id: None,
         id: id.to_string(),
         name: id.to_string(),
@@ -357,10 +367,18 @@ async fn fire_watch_graph_refuses_disabled_and_expired_graphs() {
         disabled.id.clone(),
         &db,
         Arc::clone(&graph_engine),
+        &Arc::new(AtomicBool::new(false)),
         "/tmp/a.md",
         "modify",
     );
-    fire_watch_graph(expired.id.clone(), &db, graph_engine, "/tmp/b.md", "modify");
+    fire_watch_graph(
+        expired.id.clone(),
+        &db,
+        graph_engine,
+        &Arc::new(AtomicBool::new(false)),
+        "/tmp/b.md",
+        "modify",
+    );
     // A removed guard would launch asynchronously: wait, then assert
     // nothing started.
     tokio::time::sleep(std::time::Duration::from_millis(300)).await;

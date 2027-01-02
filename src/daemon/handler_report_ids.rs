@@ -305,16 +305,16 @@ impl TaskTriggerHandler {
         self.db
             .update_graph_status(&run.graph_id, GraphStatus::Paused, None, None)
             .map_err(internal_error)?;
-        self.graph_engine
-            .notify_blocked(&run.graph_id, &params.description)
-            .map_err(internal_error)?;
         // Resolve the human-readable node name for {{node}} before firing,
         // falling back to the raw node id when the node row is gone.
-        let node_name = self
-            .db
-            .get_graph_node(&run.node_id)
-            .ok()
-            .flatten()
+        let graph_node = self.db.get_graph_node(&run.node_id).ok().flatten();
+        self.graph_engine
+            .notify_blocked(
+                &run.graph_id,
+                graph_node.as_ref().map(|node| node.name.as_str()),
+            )
+            .map_err(internal_error)?;
+        let node_name = graph_node
             .map(|node| node.name)
             .unwrap_or_else(|| run.node_id.clone());
         self.graph_engine

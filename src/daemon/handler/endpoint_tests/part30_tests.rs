@@ -15,7 +15,7 @@ use crate::shared::sync_identity::{
 /// tests inside a node run, so these are set in the test environment and
 /// must be cleared (or pinned) per test. Safe under `cargo nextest` (one
 /// process per test).
-struct CanopyEnv {
+pub(super) struct CanopyEnv {
     prev: Vec<(String, Option<std::ffi::OsString>)>,
 }
 
@@ -27,7 +27,7 @@ const ENV_VARS: [&str; 4] = [
 ];
 
 impl CanopyEnv {
-    fn apply(vars: &[(&str, &str)]) -> Self {
+    pub(super) fn apply(vars: &[(&str, &str)]) -> Self {
         let prev = ENV_VARS
             .iter()
             .map(|name| (name.to_string(), std::env::var_os(name)))
@@ -41,7 +41,7 @@ impl CanopyEnv {
         Self { prev }
     }
 
-    fn operator() -> Self {
+    pub(super) fn operator() -> Self {
         Self::apply(&[])
     }
 }
@@ -141,7 +141,7 @@ async fn approve_review_with_parts(
         .unwrap()
 }
 
-fn parts_with_headers(headers: &[(&str, &str)]) -> axum::http::request::Parts {
+pub(super) fn parts_with_headers(headers: &[(&str, &str)]) -> axum::http::request::Parts {
     let mut map = axum::http::HeaderMap::new();
     for (name, value) in headers {
         map.insert(

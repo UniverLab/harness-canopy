@@ -182,12 +182,10 @@ impl App {
             .map(|lp| lp.workdir.clone())
             .collect();
 
+        let backlog = self.db.count_backlog_by_workdir().unwrap_or_default();
         let mut cache = HashMap::new();
         for project in &self.projects {
-            let pending_backlog = self
-                .db
-                .count_specs(Some(project.path.as_str()), false)
-                .unwrap_or(0);
+            let pending_backlog = backlog.get(project.path.as_str()).copied().unwrap_or(0);
             let knowledge_entries = self.db.count_project_knowledge(&project.hash).unwrap_or(0);
             let last_activity = self
                 .db
@@ -351,8 +349,10 @@ impl App {
                     autorun_label,
                     done: fields.node_done,
                     total: fields.node_total,
+                    node_states: fields.node_states,
                     specs_done: fields.specs_done,
                     specs_total: fields.specs_total,
+                    parked_items: fields.parked_items,
                     current_spec_code: fields.code,
                     current_spec_intent: fields.intent,
                 },
@@ -392,6 +392,7 @@ impl App {
     }
 
     pub(crate) fn refresh_graphs_selection(&mut self) {
+        self.clamp_automation_graphs_offset();
         let visible = self.visible_graphs();
         if visible.is_empty() {
             self.selected_graph_id = None;
@@ -407,6 +408,9 @@ impl App {
             self.graph_spec_strip_selected = None;
             self.graph_spec_strip_scroll = 0;
             self.graph_live_view_scroll = 0;
+            self.graph_expanded_not_taken.clear();
+            self.graph_not_taken_rects.clear();
+            self.graph_live_selected_not_taken = None;
             return;
         }
 
@@ -439,6 +443,9 @@ impl App {
             self.graph_spec_strip_selected = None;
             self.graph_spec_strip_scroll = 0;
             self.graph_live_view_scroll = 0;
+            self.graph_expanded_not_taken.clear();
+            self.graph_not_taken_rects.clear();
+            self.graph_live_selected_not_taken = None;
         } else {
             self.clamp_graph_selection();
         }
@@ -553,14 +560,14 @@ impl App {
 
         self.term_width = tw;
         self.term_height = th;
-        let should_hide =
-            self.focus == Focus::Agent && self.selected_live_agent().is_some() && tw < 80;
-        let should_show = tw >= 80 && !self.sidebar_visible;
-        if should_hide {
-            self.sidebar_visible = false;
-        } else if should_show {
-            self.sidebar_visible = true;
-        }
+        // Narrow mode shows one pane at a time; the sidebar is visible while
+        // the person browses the list. Focus, selection, open panes and
+        // scroll offsets are left untouched so crossing the limit keeps them.
+        self.sidebar_visible = matches!(
+            crate::tui::ui::layout::layout_mode(tw),
+            crate::tui::ui::layout::LayoutMode::Wide
+        ) || crate::tui::ui::layout::narrow_pane(self)
+            == crate::tui::ui::layout::NarrowPane::Sidebar;
     }
 
     pub(crate) fn clamp_graph_selection(&mut self) {

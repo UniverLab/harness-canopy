@@ -2,6 +2,24 @@
 use super::*;
 
 impl GraphEngine {
+    /// Narrate one node start: the `NodeStarted` event for the attempt's run.
+    fn record_node_started(&self, ctx: &SpecStepCtx<'_>, node: &GraphNode, run_id: &str) {
+        activity::record(
+            &self.db,
+            activity::GraphEvent {
+                graph_id: &ctx.lp.id,
+                graph_name: &ctx.lp.name,
+                workdir: ctx.workdir,
+                spec_id: Some(&ctx.spec.id),
+                node_id: Some(&node.id),
+                run_id: Some(run_id),
+                kind: activity::GraphEventKind::NodeStarted,
+                message: format!("Node '{}' started.", node.name),
+                payload: None,
+            },
+        );
+    }
+
     pub(crate) async fn run_spec_node_step(
         &self,
         ctx: &SpecStepCtx<'_>,
@@ -18,7 +36,7 @@ impl GraphEngine {
         {
             return Ok(flow);
         }
-        let attempt_setup = self
+        let Some(attempt_setup) = self
             .prepare_node_attempt(
                 ctx,
                 &state.resumable_sessions,
@@ -26,22 +44,12 @@ impl GraphEngine {
                 previous_output,
                 iteration_value,
             )
-            .await?;
+            .await?
+        else {
+            return Ok(SpecStepFlow::Done(SpecExecutionOutcome::Superseded));
+        };
         let node = &attempt_setup.node;
-        activity::record(
-            &self.db,
-            activity::GraphEvent {
-                graph_id: &ctx.lp.id,
-                graph_name: &ctx.lp.name,
-                workdir: ctx.workdir,
-                spec_id: Some(&ctx.spec.id),
-                node_id: Some(&node.id),
-                run_id: Some(&attempt_setup.run_id),
-                kind: activity::GraphEventKind::NodeStarted,
-                message: format!("Node '{}' started.", node.name),
-                payload: None,
-            },
-        );
+        self.record_node_started(ctx, node, &attempt_setup.run_id);
         let mut retry = NodeRetryCtx {
             node,
             previous_output,

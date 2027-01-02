@@ -186,8 +186,7 @@ impl App {
         let persisted_sent = session_key
             .strip_prefix("interactive:")
             .is_some_and(|session_id| self.protocol_persisted(session_id));
-        let should_send_protocol =
-            !state.protocol_sent && !persisted_sent && self.active_sandbox.is_none();
+        let should_send_protocol = !state.protocol_sent && !persisted_sent;
 
         dialog.system_content = Some(self.build_turn_context_block());
         dialog.protocol_included = should_send_protocol;

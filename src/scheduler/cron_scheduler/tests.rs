@@ -84,6 +84,7 @@ fn sample_graph(
         archived: false,
         paused_by_reconciliation: false,
         allow_dirty_start: false,
+        approval_mode: crate::domain::graphs::ApprovalMode::Gate,
         infra_node_id: None,
         id: id.to_string(),
         name: "Autorun test graph".to_string(),
@@ -133,7 +134,31 @@ mod part02_tests;
 mod part03_tests;
 mod part04_delivery_merge_tests;
 mod part05_scheduled_prompts_tests;
+mod part06_first_prompt_gate_tests;
 mod part06_raw_sends_tests;
 mod part06_scheduled_runs_tests;
 mod part07_pre_escape_tests;
 mod part07_terminal_sends_tests;
+mod part08_settled_resume_tests;
+
+/// A drawn, quiet screen: an ordinary send waits for a ready session, so a
+/// delivery test's session is made ready before the pass runs.
+fn ready_fixture(session: &crate::sessions::HubSession) {
+    session.ingest_chunk(b"\x1b[2J\x1b[H$ \r\n");
+    session.set_last_output_at_for_test(Utc::now() - chrono::Duration::seconds(60));
+}
+
+/// A terminal session is never quiet by the readiness rule, so its delivery
+/// passes judge readiness at a fixed future instant (past the bound since
+/// the session's start) instead of sleeping out the 15-second bound on the
+/// wall clock, which flakes under load and clock adjustments.
+fn terminal_ready_fixture(session: &crate::sessions::HubSession) {
+    ready_fixture(session);
+}
+
+/// The fixed instant terminal-send passes are judged at: past the
+/// first-prompt bound counted from the session's start, so a drawn,
+/// question-free terminal screen reads ready without any wall-clock wait.
+fn terminal_ready_at(session: &crate::sessions::HubSession) -> chrono::DateTime<chrono::Utc> {
+    session.started_at + chrono::Duration::seconds(60)
+}

@@ -177,12 +177,9 @@ impl App {
         let registered_harnesses = registered_harness_names(&config);
         let harnesses_used_count = harnesses_used_count(&self.cli_usage, &registered_harnesses);
 
-        let mut languages = std::collections::HashSet::new();
-        for project in &self.projects {
-            if let Some(lang) = detect_project_language(Path::new(&project.path)) {
-                languages.insert(lang);
-            }
-        }
+        // Counted on the worker thread: statting marker files here would put
+        // filesystem reads back on the drawing thread every slow tick.
+        let distinct_languages = counters.distinct_project_languages;
 
         // The worker observed the current frequency (sent with the request)
         // and persisted the max; the UI only adopts it.
@@ -218,7 +215,7 @@ impl App {
             indexed_files: self.rag_info.indexed_files,
             rag_chunks: self.rag_info.total_chunks,
             project_count: self.projects.len() as i64,
-            distinct_project_languages: languages.len(),
+            distinct_project_languages: distinct_languages,
             gardener_edits: counters.gardener_edits,
             graph_node_count_max: counters.graph_node_count_max,
             completed_graph_runs: counters.completed_graph_runs,
@@ -377,7 +374,14 @@ impl App {
 
 fn registered_harness_names(config: &CanopyConfig) -> Vec<String> {
     if !config.clis.is_empty() {
-        return config.clis.iter().map(|c| c.name.clone()).collect();
+        // FR2: a configured harness whose command is another harness's does not count.
+        let installed = crate::domain::cli_strategy::ownership::installed_names(&config.clis);
+        return config
+            .clis
+            .iter()
+            .filter(|c| installed.contains(&c.name))
+            .map(|c| c.name.clone())
+            .collect();
     }
     crate::domain::models::Cli::detect_available()
         .iter()
@@ -468,5 +472,19 @@ mod tests {
 
         let registered = vec!["claude".to_string(), "gemini".to_string()];
         assert_eq!(harnesses_used_count(&usage, &registered), registered.len());
+    }
+
+    #[test]
+    fn mission_snapshot_from_counters_uses_worker_language_count() {
+        // The worker counted three languages off-thread; this app holds no
+        // projects with marker files, so statting here would count zero.
+        // The UI-side merge must use the worker's count and touch no files.
+        let mut app = test_app_with_gardener_projects(&[]);
+        let counters = crate::tui::app::snapshot::MissionDbCounters {
+            distinct_project_languages: 3,
+            ..Default::default()
+        };
+        let snapshot = app.build_mission_snapshot_from_counters(&counters);
+        assert_eq!(snapshot.distinct_project_languages, 3);
     }
 }

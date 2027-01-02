@@ -28,6 +28,9 @@ pub const DEVICE_CODE_URL: &str = "https://github.com/login/device/code";
 pub const ACCESS_TOKEN_URL: &str = "https://github.com/login/oauth/access_token";
 /// Default endpoint for resolving the signed-in user.
 pub const GITHUB_USER_URL: &str = "https://api.github.com/user";
+/// Longest one HTTP request to GitHub's device-flow endpoints may take
+/// (connect, response headers, and JSON body).
+pub const AUTH_REQUEST_TIMEOUT: Duration = Duration::from_secs(15);
 
 /// The three HTTP endpoints [`login`] talks to. Defaults to GitHub; tests
 /// point these at a local mock server.
@@ -201,7 +204,11 @@ pub fn save_identity(data_dir: &Path, identity: &GitHubIdentity) -> Result<()> {
 }
 
 /// Delete the stored identity. Idempotent: missing file is success.
+///
+/// Also discards the in-memory TURN credentials: they belonged to the
+/// signed-out identity and must never serve the next one.
 pub fn logout(data_dir: &Path) -> Result<()> {
+    super::peer_ice::invalidate_turn_cache();
     match std::fs::remove_file(identity_path(data_dir)) {
         Ok(()) => Ok(()),
         Err(err) if err.kind() == std::io::ErrorKind::NotFound => Ok(()),
@@ -222,6 +229,7 @@ pub async fn login(
     }
     let client = reqwest::Client::builder()
         .user_agent(concat!("canopy/", env!("CARGO_PKG_VERSION")))
+        .timeout(AUTH_REQUEST_TIMEOUT)
         .build()?;
     let (device_code, interval_secs, info) =
         request_device_code(&client, client_id, endpoints).await?;
@@ -257,16 +265,26 @@ async fn request_device_code(
     client_id: &str,
     endpoints: &RemoteEndpoints,
 ) -> Result<(String, u64, DeviceCodeInfo)> {
-    let response: DeviceCodeResponse = client
-        .post(&endpoints.device_code_url)
-        .header("Accept", "application/json")
-        .form(&[("client_id", client_id), ("scope", "")])
-        .send()
-        .await?
-        .error_for_status()?
-        .json()
+    let fetch = async {
+        client
+            .post(&endpoints.device_code_url)
+            .header("Accept", "application/json")
+            .form(&[("client_id", client_id), ("scope", "")])
+            .send()
+            .await?
+            .error_for_status()?
+            .json::<DeviceCodeResponse>()
+            .await
+            .context("unexpected response from the GitHub device endpoint")
+    };
+    let response = tokio::time::timeout(AUTH_REQUEST_TIMEOUT, fetch)
         .await
-        .context("unexpected response from the GitHub device endpoint")?;
+        .map_err(|_| {
+            anyhow::anyhow!(
+                "GitHub device endpoint timed out after {} s",
+                AUTH_REQUEST_TIMEOUT.as_secs()
+            )
+        })??;
     let info = DeviceCodeInfo {
         user_code: response.user_code,
         verification_uri_complete: response.verification_uri_complete,
@@ -316,19 +334,30 @@ async fn poll_for_token(
     let mut wait_secs = interval_secs;
     loop {
         tokio::time::sleep(Duration::from_secs(wait_secs)).await;
-        let body: Value = client
-            .post(&endpoints.access_token_url)
-            .header("Accept", "application/json")
-            .form(&[
-                ("client_id", client_id),
-                ("device_code", device_code),
-                ("grant_type", "urn:ietf:params:oauth:grant-type:device_code"),
-            ])
-            .send()
-            .await?
-            .error_for_status()?
-            .json()
-            .await?;
+        let fetch = async {
+            client
+                .post(&endpoints.access_token_url)
+                .header("Accept", "application/json")
+                .form(&[
+                    ("client_id", client_id),
+                    ("device_code", device_code),
+                    ("grant_type", "urn:ietf:params:oauth:grant-type:device_code"),
+                ])
+                .send()
+                .await?
+                .error_for_status()?
+                .json::<Value>()
+                .await
+                .map_err(anyhow::Error::from)
+        };
+        let body = tokio::time::timeout(AUTH_REQUEST_TIMEOUT, fetch)
+            .await
+            .map_err(|_| {
+                anyhow::anyhow!(
+                    "GitHub token endpoint timed out after {} s",
+                    AUTH_REQUEST_TIMEOUT.as_secs()
+                )
+            })??;
         match poll_decision(&body, wait_secs) {
             PollDecision::Retry(next) => wait_secs = next,
             PollDecision::Success => {
@@ -348,16 +377,26 @@ async fn fetch_user(
     token: &str,
     endpoints: &RemoteEndpoints,
 ) -> Result<(String, u64)> {
-    let user: GitHubUser = client
-        .get(&endpoints.user_url)
-        .header("Accept", "application/vnd.github+json")
-        .bearer_auth(token)
-        .send()
-        .await?
-        .error_for_status()?
-        .json()
+    let fetch = async {
+        client
+            .get(&endpoints.user_url)
+            .header("Accept", "application/vnd.github+json")
+            .bearer_auth(token)
+            .send()
+            .await?
+            .error_for_status()?
+            .json::<GitHubUser>()
+            .await
+            .context("unexpected response from the GitHub user endpoint")
+    };
+    let user = tokio::time::timeout(AUTH_REQUEST_TIMEOUT, fetch)
         .await
-        .context("unexpected response from the GitHub user endpoint")?;
+        .map_err(|_| {
+            anyhow::anyhow!(
+                "GitHub user endpoint timed out after {} s",
+                AUTH_REQUEST_TIMEOUT.as_secs()
+            )
+        })??;
     Ok((user.login, user.id))
 }
 

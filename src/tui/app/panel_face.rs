@@ -293,12 +293,9 @@ impl App {
     }
 
     fn save_config_setting(&mut self, key: &str, value: &serde_json::Value, unreachable_msg: &str) {
-        let port = self
-            .db
-            .get_state("port")
-            .ok()
-            .flatten()
-            .unwrap_or_else(|| crate::resolve_port(None).to_string());
+        let port = self.db.get_state("port").ok().flatten().unwrap_or_else(|| {
+            crate::tui::app::daemon_fallback::fallback_port(crate::resolve_port(None)).to_string()
+        });
         let outcome = crate::tui::mcp_client::call_daemon_tool(
             &port,
             "config",
@@ -461,6 +458,9 @@ mod tests {
             description: None,
             tags: None,
             indexed_at: None,
+            health_status: "ok".to_string(),
+            last_checked_at: None,
+            remap_candidate: None,
             created_at: Utc::now().timestamp(),
         }];
         app.panel_baselines_init = false;
@@ -508,6 +508,9 @@ mod tests {
             description: None,
             tags: None,
             indexed_at: None,
+            health_status: "ok".to_string(),
+            last_checked_at: None,
+            remap_candidate: None,
             created_at: Utc::now().timestamp(),
         }];
         app.panel_baselines_init = false;
@@ -543,6 +546,9 @@ mod tests {
             description: None,
             tags: None,
             indexed_at: None,
+            health_status: "ok".to_string(),
+            last_checked_at: None,
+            remap_candidate: None,
             created_at: Utc::now().timestamp(),
         }];
         app.panel_baselines_init = false;
@@ -605,6 +611,9 @@ mod tests {
             description: None,
             tags: None,
             indexed_at: None,
+            health_status: "ok".to_string(),
+            last_checked_at: None,
+            remap_candidate: None,
             created_at: Utc::now().timestamp(),
         }];
         app.panel_baselines_init = false;
@@ -675,6 +684,7 @@ mod tests {
             archived: false,
             paused_by_reconciliation: false,
             allow_dirty_start: false,
+            approval_mode: crate::domain::graphs::ApprovalMode::Gate,
             infra_node_id: None,
             require_spec_type: false,
             spec_review_mode: Default::default(),

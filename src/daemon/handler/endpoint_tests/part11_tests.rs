@@ -887,7 +887,7 @@ async fn graph_preflight_includes_spec_warnings_alongside_probes() {
 async fn agent_probe_result_names_the_product_beside_the_slug() {
     let home = tempdir().unwrap();
     write_cm32_config(home.path());
-    let _home_guard = HomeVar::set(home.path());
+    let _home_guard = HomeEnvGuard::set(home.path());
     let (_dir, _db, handler) = endpoint_test_handler();
 
     let result = call_resource_action(
@@ -931,7 +931,7 @@ async fn agent_probe_result_names_the_product_beside_the_slug() {
 async fn graph_preflight_probe_entries_name_the_product() {
     let home = tempdir().unwrap();
     write_cm32_config(home.path());
-    let _home_guard = HomeVar::set(home.path());
+    let _home_guard = HomeEnvGuard::set(home.path());
     let (dir, db, handler) = endpoint_test_handler();
     let lp = insert_test_graph(&db, dir.path());
     db.insert_graph_node(&GraphNode {
@@ -983,7 +983,7 @@ async fn graph_preflight_probe_entries_name_the_product() {
 async fn agent_probe_reports_interactive_only_without_spawning() {
     let home = tempdir().unwrap();
     let marker = write_freebuff_config(home.path());
-    let _home_guard = HomeVar::set(home.path());
+    let _home_guard = HomeEnvGuard::set(home.path());
 
     let (_dir, _db, handler) = endpoint_test_handler();
 
@@ -1330,6 +1330,9 @@ fn append_traversed_project_knowledge_reports_cap_full() {
         None,
         20,
         0,
+        crate::daemon::handler_sync::ProjectRead::Recent {
+            include_inactive: false,
+        },
     )
     .unwrap();
     assert!(!done, "total cap of zero stops traversal");
@@ -1362,6 +1365,9 @@ fn append_traversed_project_knowledge_appends_within_cap() {
         None,
         20,
         60,
+        crate::daemon::handler_sync::ProjectRead::Recent {
+            include_inactive: false,
+        },
     )
     .unwrap();
     assert!(more, "room remains under the total cap");

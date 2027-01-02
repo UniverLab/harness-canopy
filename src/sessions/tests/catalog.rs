@@ -178,6 +178,7 @@ fn compose_and_catalog_shapes_roundtrip() {
             name: "s".to_string(),
             label: "skill:s".to_string(),
         }],
+        stt: false,
     };
     match parse_host_frame(&catalog_frame("c2", &data)) {
         Ok(HostFrame::Catalog { req, data }) => {
@@ -203,6 +204,9 @@ fn catalog_lists_temp_dir_sources() {
         description: None,
         tags: None,
         indexed_at: None,
+        health_status: "ok".to_string(),
+        last_checked_at: None,
+        remap_candidate: None,
         created_at: 0,
     })
     .unwrap();
@@ -214,9 +218,10 @@ fn catalog_lists_temp_dir_sources() {
         .join("skills")
         .join("tempskill");
     std::fs::create_dir_all(&skill_dir).unwrap();
+    // A migrated redirect stub: plain stale copies never enter the catalog.
     std::fs::write(
         skill_dir.join("SKILL.md"),
-        "---\nname: tempskill\n---\n# tempskill\n",
+        crate::skills_module::redirect_stub("tempskill"),
     )
     .unwrap();
 
@@ -243,7 +248,7 @@ fn catalog_lists_temp_dir_sources() {
     assert!(
         data.skills
             .iter()
-            .any(|s| s.name == "tempskill" && s.label == "skill:tempskill"),
+            .any(|s| s.name == "tempskill" && s.label == "canopy:tempskill"),
         "skills must list the temp skill: {:?}",
         data.skills
     );
@@ -265,6 +270,9 @@ async fn catalog_over_hub_answers_wire_catalog() {
         description: None,
         tags: None,
         indexed_at: None,
+        health_status: "ok".to_string(),
+        last_checked_at: None,
+        remap_candidate: None,
         created_at: 0,
     })
     .unwrap();
@@ -346,4 +354,21 @@ async fn prompt_draft_delivered_to_live_session_answers_ok() {
     assert_eq!(ok["t"], "ok");
     assert_eq!(ok["req"], "p1");
     server.abort();
+}
+
+#[test]
+fn catalog_advertises_quick_prompts_support() {
+    let data = CatalogData {
+        clis: vec![],
+        projects: vec![],
+        presets: vec![],
+        skills: vec![],
+        stt: false,
+    };
+    let frame: serde_json::Value =
+        serde_json::from_str(&catalog_frame("c3", &data)).expect("catalog is JSON");
+    assert_eq!(
+        frame["quick_prompts"], true,
+        "the host serves named quick prompts"
+    );
 }

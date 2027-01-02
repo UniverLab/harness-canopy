@@ -26,9 +26,10 @@ use crate::daemon::bridge::resolve_bridge_port;
 use crate::daemon::handler_read::{active_graph_spec_context, ActiveGraphSpec};
 use crate::daemon::handler_specs_helpers::{build_spec_run_info, SpecRunInfo};
 use crate::db::Database;
-use crate::domain::graph_transfer::{build_export_document_with_pending, GraphExportDocument};
+use crate::domain::graph_transfer::build_export_document_with_pending;
 use crate::domain::graphs::{Graph, GraphRunStatus, GraphSpec, GraphSpecStatus, GraphStatus};
-use crate::graph_engine::{is_no_spec_placeholder, node_progress_for_graph};
+use crate::graph_engine::{is_no_spec_placeholder, node_bar_for_graph, NodeState};
+use crate::sessions::graph_drawing::{reduce_drawing, GraphDrawing};
 use crate::tui::mcp_client::call_daemon_tool;
 
 use super::protocol::{
@@ -76,6 +77,11 @@ pub struct GraphSummary {
     /// Length of the shown spec's expected path; `0` means no bar.
     #[serde(default)]
     pub node_total: i64,
+    /// One state per bar node in path order: `passed`, `current`,
+    /// `approval` or `pending`; `[]` when the bar is empty. Its length is
+    /// `node_total`.
+    #[serde(default)]
+    pub node_states: Vec<String>,
     pub blocked: bool,
     /// RFC3339 `MAX(created_at, started_at, completed_at, last run)`.
     pub updated_at: String,
@@ -132,12 +138,7 @@ pub fn graphs_frame(req: &str, graphs: &[GraphSummary]) -> String {
 }
 
 /// `graph{req,id,document,state}`: the first answer to `graph_watch`.
-pub fn graph_frame(
-    req: &str,
-    id: &str,
-    document: &GraphExportDocument,
-    state: &GraphState,
-) -> String {
+pub fn graph_frame(req: &str, id: &str, document: &GraphDrawing, state: &GraphState) -> String {
     serde_json::json!({
         "t": "graph", "req": req, "id": id, "document": document, "state": state,
     })
@@ -157,7 +158,7 @@ pub(crate) fn no_such_graph(id: &str) -> String {
 /// Why a watch could not start: the id is unknown or archived (the
 /// client's fault, answered `not_found`, no watch started), or the read
 /// failed (ours, answered `internal`).
-enum WatchError {
+pub(crate) enum WatchError {
     NotFound,
     Internal,
 }
@@ -400,7 +401,10 @@ fn live_graph(db: &Database, id: &str) -> Result<Graph, WatchError> {
 /// (the production shape — `build_export_document_with_pending` over the
 /// graph's own rows, `platform`/`model` in node configs kept so the plate
 /// can colour nodes by harness) plus the live state.
-fn build_watch(db: &Database, id: &str) -> Result<(GraphExportDocument, GraphState), WatchError> {
+pub(crate) fn build_watch(
+    db: &Database,
+    id: &str,
+) -> Result<(GraphDrawing, GraphState), WatchError> {
     let graph = live_graph(db, id)?;
     let nodes = db
         .list_graph_nodes_for_graph(id)
@@ -414,8 +418,9 @@ fn build_watch(db: &Database, id: &str) -> Result<(GraphExportDocument, GraphSta
     let pending = db
         .pending_entry_sources_for_graph(id)
         .map_err(|_| WatchError::Internal)?;
-    let document = build_export_document_with_pending(&graph, &nodes, &edges, &ensembles, &pending)
+    let export = build_export_document_with_pending(&graph, &nodes, &edges, &ensembles, &pending)
         .map_err(|_| WatchError::Internal)?;
+    let document = reduce_drawing(&export);
     let state = build_state(db, &graph).map_err(|_| WatchError::Internal)?;
     Ok((document, state))
 }
@@ -650,7 +655,12 @@ fn summarize(db: &Database, graph: Graph, updated: DateTime<Utc>) -> anyhow::Res
         .iter()
         .filter(|spec| spec.status == GraphSpecStatus::Completed)
         .count() as i64;
-    let (node_done, node_total) = node_progress_for_graph(db, &graph);
+    let bar = node_bar_for_graph(db, &graph);
+    let node_states = bar
+        .states
+        .iter()
+        .map(|state| node_state_label(*state).to_string())
+        .collect();
     Ok(GraphSummary {
         id: graph.id,
         name: graph.name,
@@ -660,11 +670,23 @@ fn summarize(db: &Database, graph: Graph, updated: DateTime<Utc>) -> anyhow::Res
         current_node,
         done,
         total,
-        node_done: node_done as i64,
-        node_total: node_total as i64,
+        node_done: bar.done as i64,
+        node_total: bar.total as i64,
+        node_states,
         blocked,
         updated_at: updated.to_rfc3339(),
     })
+}
+
+/// The wire name of one bar state. Exhaustive on purpose: a new
+/// [`NodeState`] variant must be named here before it compiles.
+fn node_state_label(state: NodeState) -> &'static str {
+    match state {
+        NodeState::Passed => "passed",
+        NodeState::Current => "current",
+        NodeState::Approval => "approval",
+        NodeState::Pending => "pending",
+    }
 }
 
 /// The workdir's last path component — the remote must never see the

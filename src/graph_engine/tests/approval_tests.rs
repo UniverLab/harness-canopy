@@ -93,7 +93,6 @@ async fn dispatch_fresh(engine: &GraphEngine, graph_id: &str) {
             None,
             DispatchMode::fresh(),
             None,
-            None,
         )
         .await
         .unwrap();
@@ -106,7 +105,6 @@ async fn dispatch_resume(engine: &GraphEngine, graph_id: &str) {
             None,
             None,
             DispatchMode::resume(),
-            None,
             None,
         )
         .await

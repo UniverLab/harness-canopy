@@ -1,8 +1,8 @@
 //! The session-start Canopy protocol block inside the Prompt Builder:
 //! when a send carries it (spec FR4/FR5).
 //!
-//! The text always comes from [`crate::domain::sandbox::canopy_protocol_block`]
-//! — never copied here — so this path can never drift from the sandbox's
+//! The text always comes from [`crate::domain::instruction_file::canopy_protocol_block`]
+//! — never copied here — so this path can never drift from the global
 //! instruction file.
 
 use super::*;
@@ -34,7 +34,7 @@ impl SimplePromptDialog {
         if !self.protocol_in_prompt() {
             return turn_context;
         }
-        let block = crate::domain::sandbox::canopy_protocol_block();
+        let block = crate::domain::instruction_file::canopy_protocol_block();
         if turn_context.is_empty() {
             return block.to_string();
         }

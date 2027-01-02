@@ -126,8 +126,8 @@ impl App {
         let port = self.daemon_port();
         let outcome = crate::tui::mcp_client::call_daemon_tool(
             &port,
-            "session_rename",
-            &serde_json::json!({ "target": target, "new_name": new_name }),
+            "session",
+            &serde_json::json!({ "action": "rename", "target": target, "new_name": new_name }),
         );
         match outcome {
             Ok(outcome) if !outcome.is_error => {
@@ -268,7 +268,8 @@ mod tests {
         assert_eq!(app.interactive_agent_names(), vec!["wollemia"]);
         let calls = fake.recorded_calls();
         assert_eq!(calls.len(), 1);
-        assert_eq!(calls[0]["name"], "session_rename");
+        assert_eq!(calls[0]["name"], "session");
+        assert_eq!(calls[0]["arguments"]["action"], "rename");
         assert_eq!(calls[0]["arguments"]["target"], session_id);
         assert_eq!(calls[0]["arguments"]["new_name"], "wollemia");
     }

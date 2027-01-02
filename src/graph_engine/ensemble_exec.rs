@@ -13,6 +13,9 @@ pub(crate) struct ParallelSpawnCtx<'a> {
     pub(crate) all_node_names: &'a [String],
     pub(crate) resumable_sessions: &'a HashMap<String, String>,
     pub(crate) straggler_minutes: u64,
+    /// The dispatch's run generation: a member is inserted only while it is
+    /// still current (see `run_generation`).
+    pub(crate) generation: u64,
     /// Whether the ensemble holds commit rights (CM28): a committing
     /// member never spawns on a malformed prebuilt message.
     pub(crate) may_commit: bool,
@@ -49,6 +52,7 @@ impl GraphEngine {
         all_node_names: &[String],
         resumable_sessions: &mut HashMap<String, String>,
         round_robin_pins: &mut HashMap<String, i64>,
+        generation: u64,
     ) -> Result<NodeExecution> {
         match details.ensemble.kind {
             EnsembleKind::Parallel => {
@@ -65,6 +69,7 @@ impl GraphEngine {
                         node_outputs,
                         all_node_names,
                         resumable_sessions,
+                        generation,
                     )
                     .await;
             }
@@ -87,6 +92,7 @@ impl GraphEngine {
                         node_outputs,
                         all_node_names,
                         resumable_sessions,
+                        generation,
                     )
                     .await;
             }
@@ -105,6 +111,7 @@ impl GraphEngine {
                         all_node_names,
                         resumable_sessions,
                         round_robin_pins,
+                        generation,
                     )
                     .await;
             }
@@ -127,6 +134,7 @@ impl GraphEngine {
                         all_node_names,
                         resumable_sessions,
                         &mut rng,
+                        generation,
                     )
                     .await;
             }
@@ -149,6 +157,7 @@ impl GraphEngine {
         node_outputs: &HashMap<String, Value>,
         all_node_names: &[String],
         resumable_sessions: &mut HashMap<String, String>,
+        generation: u64,
     ) -> Result<NodeExecution> {
         let ensemble = &details.ensemble;
         // CM48: the parallel quorum spawns only the available members.
@@ -185,6 +194,7 @@ impl GraphEngine {
             resumable_sessions,
             straggler_minutes,
             may_commit: details.ensemble.commit_rights,
+            generation,
         };
         let mut set = self.spawn_parallel_members(&spawn_ctx)?;
 
@@ -237,7 +247,16 @@ impl GraphEngine {
                 ensemble_id: &ctx.details.ensemble.id,
                 ensemble_mutex: &ctx.details.ensemble.mutex,
             };
-            let run_id = self.insert_ensemble_member_run(&run_spec)?;
+            // A stale dispatch spawns no further member: its generation was
+            // replaced, so the insert and the check happen under one lock.
+            let Some(run_id) = self
+                .runs
+                .insert_if_current(&ctx.lp.id, ctx.generation, || {
+                    self.insert_ensemble_member_run(&run_spec)
+                })?
+            else {
+                break;
+            };
             // CM46: parallel members record `node_started` here, so every
             // `node_finished` they later produce (normal finish, quorum kill,
             // straggler timeout) has its start in the log — the sequential
@@ -267,6 +286,8 @@ impl GraphEngine {
                 db: Arc::clone(&self.db),
                 lp: ctx.lp.clone(),
                 spec: ctx.spec.clone(),
+                runs: Arc::clone(&self.runs),
+                generation: ctx.generation,
                 node,
                 previous_output: ctx.previous_output.cloned(),
                 workdir: ctx.workdir.to_string(),

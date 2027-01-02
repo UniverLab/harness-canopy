@@ -241,3 +241,17 @@ fn spawn_without_cli_parses_to_an_empty_cli() {
         error.message
     );
 }
+
+#[test]
+fn refused_request_on_a_session_socket_reaches_the_stream_consumer() {
+    use super::{pump_session_text, SessionEvent};
+    let (tx, rx) = std::sync::mpsc::channel();
+    let mut snapshot_seen = true;
+    let refusal = r#"{"t":"error","req":"tui-1","code":"unsent_input","message":"finish or clear the current prompt first"}"#;
+    let closed = pump_session_text("s1", refusal, &mut snapshot_seen, &tx);
+    assert!(!closed, "a refusal keeps the socket open");
+    match rx.try_recv() {
+        Ok(SessionEvent::Refused { code }) => assert_eq!(code, "unsent_input"),
+        other => panic!("expected a Refused event, got {other:?}"),
+    }
+}

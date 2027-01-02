@@ -8,6 +8,7 @@ fn make_graph(name: &str) -> Graph {
         archived: false,
         paused_by_reconciliation: false,
         allow_dirty_start: false,
+        approval_mode: crate::domain::graphs::ApprovalMode::Gate,
         infra_node_id: None,
         id: "graph-1".to_string(),
         name: name.to_string(),
@@ -200,6 +201,7 @@ fn make_twelve_member_doc(kind: Option<&str>) -> GraphExportDocument {
         enable_at: None,
         expires_at: None,
         spec_review_mode: Default::default(),
+        approval_mode: Default::default(),
     }
 }
 
@@ -264,10 +266,12 @@ fn import_kind_fixture(kind: Option<&str>) -> GraphImportPlan {
         enable_at: None,
         expires_at: None,
         spec_review_mode: Default::default(),
+        approval_mode: Default::default(),
     };
     build_import_plan(&doc, "new-graph").unwrap()
 }
 
+mod deliver_edge_tests;
 mod part01_tests;
 mod part02_tests;
 mod part03_tests;

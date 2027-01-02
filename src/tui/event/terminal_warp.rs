@@ -51,14 +51,15 @@ pub fn sync_terminal_warp_buffer_from_pty(app: &mut App, idx: usize, wait_ms: u6
         return;
     }
 
-    let Some(input) = agent.sync_warp_input_from_pty(Duration::from_millis(wait_ms)) else {
+    let Some((input, cursor)) = agent.sync_warp_input_from_pty(Duration::from_millis(wait_ms))
+    else {
         return;
     };
     let Some(()) = replace_input_buffer(agent, &input) else {
         return;
     };
 
-    app.terminal_agents[idx].warp_cursor = input.len();
+    app.terminal_agents[idx].warp_cursor = cursor.min(input.len());
     app.terminal_agents[idx].warp_passthrough = true;
 }
 
@@ -143,7 +144,9 @@ pub fn handle_terminal_warp_key(
 }
 
 fn should_skip_warp_sync(agent: &InteractiveAgent) -> bool {
-    agent.in_alternate_screen() || agent.is_sensitive_input_active() || agent.warp_command_running
+    agent.in_alternate_screen()
+        || agent.is_sensitive_input_active()
+        || agent.foreground_app_active()
 }
 
 fn should_sync_direct_input(
@@ -293,7 +296,7 @@ fn submit_direct_passthrough(app: &mut App, idx: usize) {
     reset_warp_input(&mut app.terminal_agents[idx]);
     // Latch AFTER the reset (which must not clear it): the box stays
     // withdrawn and keys go straight to the PTY until the shell is idle.
-    app.terminal_agents[idx].warp_command_running = true;
+    app.terminal_agents[idx].latch_warp_command();
 }
 
 pub(super) fn submit_warp_input(app: &mut App, idx: usize) {
@@ -303,7 +306,7 @@ pub(super) fn submit_warp_input(app: &mut App, idx: usize) {
     reset_warp_input(&mut app.terminal_agents[idx]);
     // Latch AFTER the reset (which must not clear it): the box stays
     // withdrawn and keys go straight to the PTY until the shell is idle.
-    app.terminal_agents[idx].warp_command_running = true;
+    app.terminal_agents[idx].latch_warp_command();
 }
 
 fn write_line_to_pty(agent: &InteractiveAgent, captured: &str) {
@@ -559,13 +562,20 @@ pub fn record_terminal_command(app: &mut App, idx: usize, captured: &str) {
 
     let session_name = app.terminal_agents[idx].name.clone();
     let cwd = app.terminal_agents[idx].working_dir.clone();
-    let hist = app
-        .terminal_histories
-        .entry(session_name.clone())
-        .or_default();
-    hist.record(captured, &cwd);
-    crate::tui::terminal_history::save_history(&app.data_dir, &session_name, hist);
-    crate::tui::terminal_history::record_global_catalog(&app.data_dir, captured, &cwd);
+    let snapshot = {
+        let hist = app
+            .terminal_histories
+            .entry(session_name.clone())
+            .or_default();
+        hist.record(captured, &cwd);
+        hist.clone()
+    };
+    // The truncating rewrites run on the background writer so the interface
+    // thread never waits on the disk; a pending write flushes on TUI exit.
+    let data_dir = app.data_dir.clone();
+    app.history_writer
+        .queue_session(&data_dir, &session_name, &snapshot);
+    app.history_writer.queue_catalog(&data_dir, captured, &cwd);
 }
 
 /// Open the suggestion picker for a terminal agent.
@@ -1163,7 +1173,7 @@ mod warp_command_latch_tests {
             .expect("mid-command key");
         assert_eq!(buffer_text(&app), "");
 
-        feed(&app.terminal_agents[0], b"\r\nuser@host:~$ ");
+        app.terminal_agents[0].feed_output_for_test(b"\r\nuser@host:~$ ");
         app.terminal_agents[0].poll();
 
         assert!(!app.terminal_agents[0].warp_command_running);

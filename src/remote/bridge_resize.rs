@@ -55,6 +55,16 @@ fn apply(hub: &SessionHub, device_key: &str, id: &str, cols: u16, rows: u16) {
 }
 
 impl RemoteBridge {
+    /// The label of the paired device this peer is, shown to the local TUI
+    /// while this device holds a session's size, and recorded as the origin
+    /// of the shelf reviews it writes. `None` when unknown or blank.
+    pub(super) fn device_label(&self) -> Option<String> {
+        let device_id = self.push.as_ref()?.device_id.as_str();
+        let device = self.state.hub.db().get_remote_device(device_id).ok()??;
+        let label = device.label.trim();
+        (!label.is_empty()).then(|| label.to_string())
+    }
+
     /// `resize{id,cols,rows}`: the owner device sizes the PTY; anyone else is
     /// refused. No answer frame on success — `resized` is the confirmation.
     pub(crate) fn handle_resize(&mut self, id: &str, cols: u16, rows: u16, out: &OutTx) {
@@ -69,9 +79,14 @@ impl RemoteBridge {
             ));
             return;
         }
-        if self.state.hub.get(id).is_none() {
+        let Some(session) = self.state.hub.get(id) else {
             let _ = out.send(error_frame(None, ERR_NOT_FOUND, &no_such_session(id)));
             return;
+        };
+        if let Some(label) = self.device_label() {
+            self.state
+                .hub
+                .label_remote_device(&session, &self.resize_key, &label);
         }
         let (cols, rows) = clamp_size(cols, rows);
         let gate = Arc::clone(self.resize_gates.entry(id.to_string()).or_default());
@@ -141,9 +156,9 @@ impl RemoteBridge {
             return;
         }
         self.resize_gates.remove(id);
-        // This device lets go: the session falls back to the local side
-        // (or keeps its last size with no local entry), then every
-        // attached TUI re-asserts its own size on the release.
+        // This device lets go: the session keeps its last size until a
+        // local attach or input takes it back; the attached TUIs are told
+        // by the size_released event below.
         self.state.hub.release_remote(id, &self.resize_key);
         self.state
             .hub

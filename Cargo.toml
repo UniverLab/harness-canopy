@@ -1,6 +1,6 @@
 [package]
 name = "harness-canopy"
-version = "3.3.1"
+version = "3.4.0"
 edition = "2021"
 rust-version = "1.91"
 description = "A self-contained MCP server for AI agent task scheduling and file watching"
@@ -233,6 +233,12 @@ vt100 = { path = "vendor/vt100" }
 # number across errors and retries it (see vendor/rtc-turn/CANOPY-PATCH.md).
 # Remove this entry once rtc-turn ships the fix upstream.
 rtc-turn = { path = "vendor/rtc-turn" }
+# rtc-ice 0.21.1 only lets the controlled agent select a nominated pair while
+# none is selected, so a later USE-CANDIDATE renomination is acknowledged and
+# ignored and the host keeps sending through the old path. The vendored copy
+# selects the latest nominated pair (see vendor/rtc-ice/CANOPY-PATCH.md).
+# Remove this entry once rtc-ice ships the fix upstream.
+rtc-ice = { path = "vendor/rtc-ice" }
 
 [dev-dependencies]
 tokio-test = "0.4"
@@ -243,6 +249,9 @@ ctor = "0.2"
 crypto = { package = "rtc-crypto", version = "=0.21.1" }
 stun = { package = "rtc-stun", version = "=0.21.1" }
 rtc-turn = "0.21.1"
+# STUN attribute types for the ICE renomination loopback test, resolved to
+# the vendored copy through [patch.crates-io] above.
+rtc-ice = "0.21.1"
 
 [features]
 default = []

@@ -34,6 +34,8 @@ mod session_io;
 mod size_table;
 
 use size_table::SizeTable;
+#[cfg(test)]
+pub(crate) use size_table::REMOTE_DISCONNECT_GRACE;
 
 /// Hub parser: vt100 with the unit no-op callbacks (the daemon forwards
 /// nothing to any clipboard; attached clients handle OSC 52 themselves).
@@ -108,7 +110,7 @@ impl SessionStatus {
 /// file stays under the file-size cap; re-exported to keep the
 /// `crate::sessions::hub::HubEvent` path stable.
 pub use super::hub_event::HubEvent;
-pub use first_prompt::FirstPrompt;
+pub use first_prompt::{FirstPrompt, HARNESS_NOT_READY_REASON, STARTUP_QUESTION_REASON};
 
 /// Everything under the parser lock: the authoritative screen, the output
 /// sequence number, and the dimensions the screen was sized to. Snapshot and
@@ -140,9 +142,18 @@ pub struct HubSession {
     first_prompt: Mutex<FirstPrompt>,
     compose: Mutex<ComposeState>,
     writer: Mutex<Box<dyn Write + Send>>,
+    #[cfg(test)]
+    written_prompts: Mutex<Vec<String>>,
     child: Mutex<Box<dyn portable_pty::Child + Send>>,
-    master: Mutex<Box<dyn portable_pty::MasterPty + Send>>,
+    pub(crate) master: Mutex<Box<dyn portable_pty::MasterPty + Send>>,
     bcast: broadcast::Sender<(u64, Vec<u8>)>,
+    /// Last sampled foreground: `Some(true)` when the shell's own process
+    /// group holds the PTY, `Some(false)` when another group does, `None`
+    /// before the first successful sample. See `sessions::foreground`.
+    pub(crate) foreground_shell: Mutex<Option<bool>>,
+    /// Hub event bus, so a foreground change can be broadcast from the
+    /// session's own PTY I/O.
+    pub(crate) events: broadcast::Sender<HubEvent>,
 }
 
 /// A point-in-time screen capture plus the output sequence number it covers.
@@ -304,6 +315,7 @@ use snapshot::snapshot_locked;
 mod child;
 #[cfg(unix)]
 use child::send_sighup_to_group;
+pub(crate) use child::shutdown_sessions_with_grace;
 #[cfg(test)]
 use child::tail_chars;
 use child::{exit_detail_text, spawn_reader_thread, wait_for_exit_code};
@@ -447,7 +459,7 @@ impl SessionHub {
                 .map(std::path::PathBuf::from)
                 .or_else(dirs::home_dir);
             if let Some(home) = home {
-                crate::domain::instruction_file::ensure_skill_line(&req.cli, &home);
+                crate::domain::instruction_file::ensure_canopy_block(&req.cli, &home);
             }
         }
 
@@ -506,9 +518,13 @@ impl SessionHub {
             first_prompt: Mutex::new(FirstPrompt::Delivered),
             compose: Mutex::new(ComposeState::new()),
             writer: Mutex::new(writer),
+            #[cfg(test)]
+            written_prompts: Mutex::new(Vec::new()),
             child: Mutex::new(child),
             master: Mutex::new(master),
             bcast,
+            foreground_shell: Mutex::new(None),
+            events: self.inner.events.clone(),
         });
 
         if let Ok(mut map) = self.inner.sessions.lock() {
@@ -532,6 +548,7 @@ impl SessionHub {
             );
         }
         spawn_reader_thread(self.clone(), Arc::clone(&session), reader);
+        super::foreground::spawn_foreground_watch(&session);
         self.emit(HubEvent::SessionAdded(Box::new(session.item())));
 
         if let Some(prompt) = req.prompt.as_deref() {
@@ -541,6 +558,12 @@ impl SessionHub {
         Ok(session)
     }
 
+    /// Name the remote owner device `key` for the size table, so the
+    /// `resized` events that device causes carry its label.
+    pub fn label_remote_device(&self, session: &HubSession, key: &str, label: &str) {
+        self.inner.sizes.set_remote_label(&session.id, key, label);
+    }
+
     /// Record one client's size and make its side active — a local TUI's
     /// `resize` (or input, or attach) hands the session to the local side,
     /// an owner device's `resize` hands it to that device — then resize
@@ -548,8 +571,10 @@ impl SessionHub {
     /// tell every attached connection (`resized`). The one resize path
     /// for the local socket and the remote bridge alike. `key`
     /// identifies the client (socket id for a TUI, device key for a
-    /// remote); `is_local` tells which side it sizes for. Returns whether
-    /// the session's size changed.
+    /// remote); `is_local` tells which side it sizes for. A local resize
+    /// after a remote device left is recorded but never resizes the
+    /// session (only a local attach or input takes the size back). Returns
+    /// whether the session's size changed.
     pub fn resize_session(
         &self,
         session: &HubSession,
@@ -589,20 +614,35 @@ impl SessionHub {
     }
 
     /// Drop one client everywhere it appears (its socket or device went
-    /// away): every touched session moves to its recomputed target when
-    /// that differs. A disconnected remote that owned a session hands it
-    /// back to the local side this way.
+    /// away). A disconnected active remote with no other remote holding the
+    /// session keeps its size for the grace period before handing it back.
     pub fn remove_client(&self, key: &str) {
-        for (id, target) in self.inner.sizes.remove_client(key) {
+        let outcome = self.inner.sizes.remove_client(key);
+        for (id, target) in outcome.immediate {
             if let Some(session) = self.get(&id) {
                 self.apply_size(&session, target);
             }
         }
+        for (id, token) in outcome.graced {
+            size_table::spawn_grace_expiry(self.clone(), id, token);
+        }
     }
 
-    /// The active remote device lets go of one session (or vanishes): the
-    /// local side becomes active and the session moves to the local
-    /// minimum, or keeps its last size when no local entry exists.
+    /// Finish a disconnect grace period if its token is still current.
+    pub(crate) fn expire_remote_grace(&self, session_id: &str, token: u64) {
+        let Some(target) = self.inner.sizes.expire_grace(session_id, token) else {
+            return;
+        };
+        if let Some(session) = self.get(session_id) {
+            self.apply_size(&session, target);
+        }
+    }
+
+    /// The active remote device lets go of one session (or vanishes): another
+    /// remote still holding it takes it over, else a registered local window
+    /// takes it at once. With no local window the session keeps its last
+    /// size until a local attach or input (`note_local_attach`,
+    /// `note_local_input`); a local TUI resize in the meantime never resizes it.
     pub fn release_remote(&self, session_id: &str, key: &str) {
         let target = self.inner.sizes.release_remote(session_id, key);
         if let Some(session) = self.get(session_id) {
@@ -620,10 +660,14 @@ impl SessionHub {
         if !session.resize(cols, rows) {
             return false;
         }
+        let remote = self.inner.sizes.remote_active(&session.id);
+        let remote_name = self.inner.sizes.remote_label(&session.id);
         self.emit(HubEvent::Resized {
             id: session.id.clone(),
             cols,
             rows,
+            remote,
+            remote_name,
         });
         true
     }
@@ -705,7 +749,9 @@ impl SessionHub {
             // Already finished naturally (e.g. the reader thread won the
             // race): still treat this as an explicit close and drop any
             // failure tail so the row reads as closed, not failed.
-            let _ = self.inner.db.clear_session_exit_detail(id);
+            if !self.is_shutting_down() {
+                let _ = self.inner.db.clear_session_exit_detail(id);
+            }
             return None;
         };
         if let Ok(mut child) = session.child.lock() {
@@ -724,13 +770,19 @@ impl SessionHub {
         // detail — wins whenever it raced a natural exit. The wait above
         // stays outside the lock; the reader thread needs the lock to make
         // progress while this waits for the child.
+        // During a daemon stop the child is killed because the daemon is going
+        // away, not because the user closed the session: leave the row as it
+        // was so the next start resumes it (agent `active`, terminal `idle`).
+        let shutting_down = self.is_shutting_down();
         if let Ok(mut status) = session.status.lock() {
             if *status == SessionStatus::Running {
                 *status = SessionStatus::Exited(code);
             }
             let final_code = status.exit_code().unwrap_or(code);
-            session.finish_db_row_killed(&self.inner.db, final_code);
-        } else {
+            if !shutting_down {
+                session.finish_db_row_killed(&self.inner.db, final_code);
+            }
+        } else if !shutting_down {
             session.finish_db_row_killed(&self.inner.db, code);
         }
         self.emit(HubEvent::Exited {
@@ -745,65 +797,4 @@ impl SessionHub {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    fn test_db() -> (Arc<Database>, tempfile::TempDir) {
-        let dir = tempfile::tempdir().expect("tempdir");
-        let db = Database::new(&dir.path().join("test.db")).expect("test database");
-        (Arc::new(db), dir)
-    }
-
-    fn agent_spawn() -> SpawnRequest {
-        SpawnRequest {
-            kind: SessionKind::Agent,
-            cli: "cat".to_string(),
-            model: None,
-            workdir: "/tmp".to_string(),
-            name: None,
-            prompt: None,
-            interactive_args: None,
-            fallback_args: None,
-            model_flag: None,
-            id: None,
-            harness_conversation_id: None,
-            accent: None,
-            yolo: false,
-            preserve_args: false,
-        }
-    }
-
-    /// A keystroke parked behind the writer lock must already count as
-    /// composing: `prompt_if_idle` checks under that same lock, so observing
-    /// after writing would let a delivery slip through ahead of the parked
-    /// keystroke and mix with the user's line.
-    #[test]
-    fn parked_keystroke_counts_as_composing_before_reaching_the_pty() {
-        let (db, _dir) = test_db();
-        let hub =
-            SessionHub::with_broadcast_capacity(Arc::clone(&db), "test-host".to_string(), 256);
-        let session = hub.spawn(&agent_spawn()).expect("spawn cat session");
-        assert!(!session.user_is_composing());
-
-        // Hold the writer so a concurrent keystroke parks before writing.
-        let writer_guard = session.writer.lock().expect("writer lock");
-        let parked = Arc::clone(&session);
-        let handle = std::thread::spawn(move || parked.write_to_pty(b"x"));
-        // The parked keystroke is observed before it reaches the PTY.
-        let deadline = std::time::Instant::now() + Duration::from_secs(5);
-        while !session.user_is_composing() {
-            assert!(
-                std::time::Instant::now() < deadline,
-                "parked keystroke never marked the session composing"
-            );
-            std::thread::sleep(Duration::from_millis(5));
-        }
-        drop(writer_guard);
-        handle
-            .join()
-            .expect("keystroke thread")
-            .expect("write_to_pty");
-        assert!(session.user_is_composing());
-        let _ = hub.kill(&session.id);
-    }
-}
+mod tests;

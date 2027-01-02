@@ -65,7 +65,7 @@ impl Database {
 
     /// Every paired device, oldest pairing first.
     pub fn list_remote_devices(&self) -> Result<Vec<RemoteDevice>> {
-        let conn = self.conn.lock().map_err(|e| anyhow::anyhow!("{e}"))?;
+        let conn = self.conn.lock_read().map_err(|e| anyhow::anyhow!("{e}"))?;
         let mut stmt = conn.prepare(
             "SELECT id, spki, label, github_login, paired_at, last_seen
              FROM remote_devices ORDER BY paired_at ASC, id ASC",
@@ -97,7 +97,7 @@ impl Database {
     /// Whether a device id is still paired.
     #[allow(dead_code)]
     pub fn is_remote_device_paired(&self, id: &str) -> Result<bool> {
-        let conn = self.conn.lock().map_err(|e| anyhow::anyhow!("{e}"))?;
+        let conn = self.conn.lock_read().map_err(|e| anyhow::anyhow!("{e}"))?;
         let found: Option<i64> = conn
             .query_row("SELECT 1 FROM remote_devices WHERE id = ?1", [id], |row| {
                 row.get(0)
@@ -109,7 +109,7 @@ impl Database {
     /// One paired device by id, with the public key its signatures verify
     /// against.
     pub fn get_remote_device(&self, id: &str) -> Result<Option<RemoteDevice>> {
-        let conn = self.conn.lock().map_err(|e| anyhow::anyhow!("{e}"))?;
+        let conn = self.conn.lock_read().map_err(|e| anyhow::anyhow!("{e}"))?;
         let device = conn
             .query_row(
                 "SELECT id, spki, label, github_login, paired_at, last_seen

@@ -36,6 +36,17 @@ pub(super) enum HarnessState {
         resolved: PathBuf,
         step: ResolutionStep,
         version: Option<String>,
+        /// False when the binary fails its identity checks. Its own ✗ line
+        /// reports it, so it gets no `Harnesses:` row (FR3: each harness once,
+        /// and a row never names a binary that is not this harness's).
+        verified: bool,
+    },
+    /// The command resolves to a real executable that belongs to another
+    /// registry harness (`agent` linked into Grok's install), so this harness
+    /// is not installed. Not "missing from PATH": the command is there.
+    OwnedByPeer {
+        /// Where the command resolved to.
+        resolved: PathBuf,
     },
     /// The bare `binary` name does not resolve on `PATH`.
     MissingOnPath {
@@ -62,6 +73,9 @@ pub(super) fn inspect_harnesses(
     reference_labels: &HashMap<String, Vec<String>>,
 ) -> Vec<HarnessEntry> {
     let mut entries = Vec::new();
+    // FR2: a command that belongs to another registry harness is not this
+    // harness's install, so it never counts as installed here.
+    let installed = crate::domain::cli_strategy::ownership::installed_names(&config.clis);
     for cli in &config.clis {
         let label = doctor_cli_label(cli);
         let references = reference_labels
@@ -69,15 +83,31 @@ pub(super) fn inspect_harnesses(
             .cloned()
             .unwrap_or_default();
         match cli.resolve() {
-            Ok((resolved, step)) if binary_is_executable(&resolved) => {
+            Ok((resolved, step))
+                if binary_is_executable(&resolved) && installed.contains(&cli.name) =>
+            {
+                let verified = diagnose_cli_identity(cli, &resolved).is_none()
+                    && diagnose_binary_identity(cli, &resolved).is_none();
                 entries.push(HarnessEntry {
                     name: cli.name.clone(),
                     label,
                     state: HarnessState::Installed {
-                        version: binary_version(&resolved),
+                        version: verified.then(|| binary_version(&resolved)).flatten(),
                         resolved,
                         step,
+                        verified,
                     },
+                    references,
+                });
+            }
+            Ok((resolved, _)) if binary_is_executable(&resolved) => {
+                if references.is_empty() {
+                    continue;
+                }
+                entries.push(HarnessEntry {
+                    name: cli.name.clone(),
+                    label,
+                    state: HarnessState::OwnedByPeer { resolved },
                     references,
                 });
             }
@@ -141,23 +171,53 @@ pub(super) fn reference_labels_by_harness(
     map
 }
 
-/// The `Harnesses:` summary line: installed harnesses with their version,
-/// or `(none installed)`. Uninstalled harnesses never appear here.
-pub(super) fn installed_summary(entries: &[HarnessEntry]) -> String {
+/// The harnesses that are installed here but not on the daemon's `PATH`
+/// (`daemon_path` is the captured daemon PATH; none when it is unknown).
+pub(super) fn daemon_unreachable_names(
+    clis: &[crate::domain::cli_config::CliConfig],
+) -> HashSet<String> {
+    let Some(daemon_path) = crate::domain::cli_strategy::daemon_path() else {
+        return HashSet::new();
+    };
+    clis.iter()
+        .filter(|cli| cli.resolve_against(&daemon_path).is_err())
+        .map(|cli| cli.name.clone())
+        .collect()
+}
+
+/// The `Harnesses:` rows: one line per installed harness with its version
+/// (first line only, FR3), or a single `(none installed)` row. Uninstalled
+/// harnesses never appear here. Each harness is listed exactly once; one
+/// that is not on the daemon's PATH says so on its own row.
+pub(super) fn installed_rows(
+    entries: &[HarnessEntry],
+    daemon_unreachable: &HashSet<String>,
+) -> Vec<String> {
     let installed: Vec<String> = entries
         .iter()
         .filter_map(|entry| match &entry.state {
-            HarnessState::Installed { version, .. } => Some(match version {
-                Some(version) => format!("{} ({version})", entry.name),
-                None => entry.name.clone(),
-            }),
-            HarnessState::MissingOnPath { .. } | HarnessState::MissingFile { .. } => None,
+            HarnessState::Installed {
+                verified: false, ..
+            } => None,
+            HarnessState::Installed { version, .. } => {
+                let mut row = match version {
+                    Some(version) => format!("{} ({version})", entry.name),
+                    None => entry.name.clone(),
+                };
+                if daemon_unreachable.contains(&entry.name) {
+                    row.push_str(" — not on the daemon's PATH");
+                }
+                Some(row)
+            }
+            HarnessState::MissingOnPath { .. }
+            | HarnessState::MissingFile { .. }
+            | HarnessState::OwnedByPeer { .. } => None,
         })
         .collect();
     if installed.is_empty() {
-        "Harnesses: (none installed)".to_string()
+        vec!["(none installed)".to_string()]
     } else {
-        format!("Harnesses: {}", installed.join(", "))
+        installed
     }
 }
 
@@ -169,25 +229,40 @@ pub(super) fn installed_summary(entries: &[HarnessEntry]) -> String {
 /// The console line carries a `⚠`, never a `✗`; neither line ever carries
 /// the searched PATH unless `verbose` (`--verbose`) is set.
 fn missing_harness_report(entry: &HarnessEntry, verbose: bool) -> Option<(String, String)> {
+    if entry.references.is_empty() {
+        return None;
+    }
     match &entry.state {
-        HarnessState::Installed { .. }
-        | HarnessState::MissingOnPath { .. }
-        | HarnessState::MissingFile { .. }
-            if entry.references.is_empty() =>
-        {
-            None
-        }
         HarnessState::Installed { .. } => None,
+        HarnessState::OwnedByPeer { resolved } => {
+            let detail = if verbose {
+                format!(" (resolved to {})", resolved.display())
+            } else {
+                String::new()
+            };
+            Some((
+                format!(
+                    " \x1b[33m⚠\x1b[0m {}: its command is another harness's binary, used by {}{detail}",
+                    entry.label,
+                    entry.references.join(", "),
+                ),
+                format!(
+                    "'{}' is not installed: its command is another harness's binary. Reinstall it or remove the reference; it is used by {}.",
+                    entry.name,
+                    entry.references.join(", "),
+                ),
+            ))
+        }
         HarnessState::MissingOnPath { .. } | HarnessState::MissingFile { .. } => {
             let detail = if verbose {
                 match &entry.state {
-                    HarnessState::Installed { .. } => String::new(),
                     HarnessState::MissingOnPath { searched } => {
                         format!(" (searched PATH: {searched})")
                     }
                     HarnessState::MissingFile { resolved } => {
                         format!(" (resolved to {})", resolved.display())
                     }
+                    _ => String::new(),
                 }
             } else {
                 String::new()
@@ -276,23 +351,10 @@ fn report_one_harness(
     }
     // Only inspection-verified installs reach here: report what was
     // inspected rather than re-resolving (which could only disagree).
-    let HarnessState::Installed {
-        resolved,
-        step,
-        version,
-    } = &entry.state
-    else {
+    let HarnessState::Installed { resolved, step, .. } = &entry.state else {
         return;
     };
-    report_installed_harness(
-        entry,
-        cli_config,
-        resolved,
-        *step,
-        version,
-        daemon_path,
-        issues,
-    );
+    report_installed_harness(entry, cli_config, resolved, *step, daemon_path, issues);
 }
 
 /// The installed path: the race guard, the two identity checks, the
@@ -302,7 +364,6 @@ fn report_installed_harness(
     cli_config: &crate::domain::cli_config::CliConfig,
     resolved: &std::path::Path,
     step: crate::domain::cli_strategy::ResolutionStep,
-    version: &Option<String>,
     daemon_path: &Option<String>,
     issues: &mut Vec<String>,
 ) {
@@ -325,15 +386,7 @@ fn report_installed_harness(
     if report_identity_mismatch(entry, cli_config, resolved, step, issues) {
         return;
     }
-    report_daemon_reachability(
-        entry,
-        cli_config,
-        resolved,
-        step,
-        version,
-        daemon_path,
-        issues,
-    );
+    report_daemon_reachability(cli_config, daemon_path, issues);
 }
 
 /// The two identity checks (registry `identity_check`, then
@@ -384,37 +437,17 @@ fn report_identity_mismatch(
 /// The daemon-reachability check and the versioned success line: green only
 /// when the binary also resolves under the daemon's captured PATH.
 fn report_daemon_reachability(
-    _entry: &HarnessEntry,
     cli_config: &crate::domain::cli_config::CliConfig,
-    resolved: &std::path::Path,
-    step: crate::domain::cli_strategy::ResolutionStep,
-    version: &Option<String>,
     daemon_path: &Option<String>,
     issues: &mut Vec<String>,
 ) {
-    let label = doctor_cli_label(cli_config);
     let daemon_reachable = match &daemon_path {
         Some(dp) => cli_config.resolve_against(dp).is_ok(),
         None => true,
     };
-    if daemon_reachable {
-        let version = version
-            .as_deref()
-            .map(|version| format!(" — {version}"))
-            .unwrap_or_default();
-        super::success(format!(
-            "{} → {} (via {}){version}",
-            label,
-            resolved.display(),
-            step.label()
-        ));
-    } else {
-        println!(
-            " \x1b[33m⚠\x1b[0m {} → {} (via {} — reachable now but NOT from the daemon)",
-            label,
-            resolved.display(),
-            step.label()
-        );
+    // The harness's row in the configuration section says it is not on the
+    // daemon's PATH (FR3: one line per harness); only the fix is added here.
+    if !daemon_reachable {
         issues.push(format!(
             "'{}' is on your interactive PATH but not the daemon's. \
              Re-run `canopy daemon install` to update the daemon's PATH, \
@@ -448,6 +481,7 @@ mod tests {
                 resolved: PathBuf::from("/usr/bin/ls"),
                 step: ResolutionStep::Path,
                 version: Some("ls (GNU coreutils) 9.1".to_string()),
+                verified: true,
             },
             references: Vec::new(),
         }
@@ -527,16 +561,78 @@ mod tests {
             installed_entry("opencode"),
             missing_entry("qwen", Vec::new()),
         ];
-        let summary = installed_summary(&entries);
+        let rows = installed_rows(&entries, &HashSet::new());
+        assert_eq!(rows, vec!["opencode (ls (GNU coreutils) 9.1)".to_string()]);
         assert!(
-            summary.contains("opencode (ls (GNU coreutils) 9.1)"),
-            "{summary}"
+            !rows.iter().any(|row| row.contains("qwen")),
+            "uninstalled never listed: {rows:?}"
         );
-        assert!(
-            !summary.contains("qwen"),
-            "uninstalled never listed: {summary}"
+        assert_eq!(
+            installed_rows(&[], &HashSet::new()),
+            vec!["(none installed)".to_string()]
         );
-        assert!(installed_summary(&[]).contains("(none installed)"));
+        let unreachable = HashSet::from(["opencode".to_string()]);
+        assert_eq!(
+            installed_rows(&entries[..1], &unreachable),
+            vec!["opencode (ls (GNU coreutils) 9.1) — not on the daemon's PATH".to_string()]
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn command_owned_by_another_harness_is_not_called_missing_from_path() {
+        use std::os::unix::fs::symlink;
+        let dir = tempfile::tempdir().unwrap();
+        let grok = dir.path().join("grok");
+        std::fs::write(&grok, "#!/bin/sh\necho grok 1.0\n").unwrap();
+        std::fs::set_permissions(&grok, std::os::unix::fs::PermissionsExt::from_mode(0o755))
+            .unwrap();
+        let agent = dir.path().join("agent");
+        symlink(&grok, &agent).unwrap();
+        let config = crate::domain::canopy_config::CanopyConfig {
+            clis: vec![
+                CliConfig {
+                    name: "cursor".to_string(),
+                    binary: agent.display().to_string(),
+                    ..Default::default()
+                },
+                CliConfig {
+                    name: "grok".to_string(),
+                    binary: grok.display().to_string(),
+                    ..Default::default()
+                },
+            ],
+            ..Default::default()
+        };
+        let refs = HashMap::from([("cursor".to_string(), vec!["crew a member 1".to_string()])]);
+        let entries = inspect_harnesses(&config, &refs);
+        let cursor = entries
+            .iter()
+            .find(|e| e.name == "cursor")
+            .expect("referenced cursor is kept");
+        assert!(matches!(cursor.state, HarnessState::OwnedByPeer { .. }));
+        assert!(entries.iter().any(|e| e.name == "grok"));
+        let (line, issue) = missing_harness_report(cursor, false).expect("referenced warns");
+        assert!(!line.contains("not on PATH"), "{line}");
+        assert!(line.contains("another harness"), "{line}");
+        assert!(issue.contains("another harness"), "{issue}");
+        assert!(installed_rows(&entries, &HashSet::new())
+            .iter()
+            .all(|row| !row.starts_with("cursor")));
+    }
+
+    #[test]
+    fn unverified_install_gets_no_harnesses_row() {
+        // FR3: a binary that fails its identity check is reported by its own
+        // ✗ line, never as a row that names it as this harness.
+        let mut entry = installed_entry("cn");
+        if let HarnessState::Installed { verified, .. } = &mut entry.state {
+            *verified = false;
+        }
+        assert_eq!(
+            installed_rows(&[entry], &HashSet::new()),
+            vec!["(none installed)".to_string()]
+        );
     }
 
     #[test]

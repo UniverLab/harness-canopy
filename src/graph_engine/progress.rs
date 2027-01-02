@@ -7,20 +7,20 @@ impl GraphEngine {
     /// recording the blocker on the run) and by [`Self::block_graph`] (C19),
     /// so there is one notification path for every way a graph can end up
     /// blocked. Also fires `on_blocked` hooks if any are registered.
-    pub fn notify_blocked(&self, graph_id: &str, summary: &str) -> Result<()> {
+    pub fn notify_blocked(&self, graph_id: &str, node_name: Option<&str>) -> Result<()> {
         let graph_name = self
             .db
             .get_graph(graph_id)?
             .map(|lp| lp.name)
             .unwrap_or_else(|| graph_id.to_string());
         self.notification_service
-            .notify_graph_finished(&graph_name, GraphFinishOutcome::Blocked { summary });
+            .notify_graph_finished(&graph_name, GraphFinishOutcome::Blocked { node_name });
         crate::remote::push_notify::notify_graph(
             &self.db,
             &self.canopy_dir,
             crate::remote::push_notify::KIND_BLOCKED,
             &graph_name,
-            &format!("Blocked · {summary}"),
+            &crate::application::notification_service::outcome_body("Blocked", node_name),
             graph_id,
         );
         Ok(())

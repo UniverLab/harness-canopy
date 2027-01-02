@@ -121,7 +121,7 @@ impl GraphEngine {
         // parallel quorum, no-verdict join): while shutting down, stop
         // silently — never the `Error` edge in `apply_no_verdict_step`,
         // never any routed edge.
-        if self.is_shutting_down() {
+        if self.is_shutting_down() || self.is_run_stale(ctx) {
             return Ok(SpecLoopFlow::Done(SpecExecutionOutcome::Superseded));
         }
         if Self::is_no_verdict_execution(&step.execution) {
@@ -627,6 +627,14 @@ impl GraphEngine {
                 Err(error) => return Err(error),
             };
             if let Some(stale) = stale {
+                // A parked item's waiting approval run is not a stale attempt:
+                // a later item at the same approval node must not end it.
+                let parked = self.db.get_graph_spec(&stale.spec_id)?.is_some_and(|spec| {
+                    spec.status == crate::domain::graphs::GraphSpecStatus::Parked
+                });
+                if parked {
+                    continue;
+                }
                 self.terminate_run(&stale, SUPERSEDE_REASON);
             }
         }

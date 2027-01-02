@@ -128,6 +128,7 @@ async fn fire_due_autorun_graphs_resets_failed_graph_through_shared_path_and_res
         archived: false,
         paused_by_reconciliation: false,
         allow_dirty_start: false,
+        approval_mode: crate::domain::graphs::ApprovalMode::Gate,
         infra_node_id: None,
         id: graph_id.clone(),
         name: "Autorun test graph".to_string(),
@@ -247,6 +248,7 @@ async fn fire_due_autorun_graphs_preserves_admin_skipped_specs() {
         archived: false,
         paused_by_reconciliation: false,
         allow_dirty_start: false,
+        approval_mode: crate::domain::graphs::ApprovalMode::Gate,
         infra_node_id: None,
         id: graph_id.clone(),
         name: "Autorun admin-skip test".to_string(),
@@ -602,6 +604,7 @@ async fn fire_due_autorun_graphs_never_fires_a_c19_blocked_graph() {
         archived: false,
         paused_by_reconciliation: false,
         allow_dirty_start: false,
+        approval_mode: crate::domain::graphs::ApprovalMode::Gate,
         infra_node_id: None,
         id: graph_id.clone(),
         name: "C19 blocked autorun test".to_string(),
@@ -677,7 +680,7 @@ async fn fire_due_autorun_graphs_never_fires_a_c19_blocked_graph() {
     // exceed the attempt limit of 1 this fixture set up.
 
     graph_engine
-        .run_graph(graph_id.clone(), None, None, None, None, None)
+        .run_graph(graph_id.clone(), None, None, None, None)
         .await
         .unwrap();
     let lp = db.get_graph(&graph_id).unwrap().unwrap();
@@ -727,6 +730,7 @@ async fn fire_due_autorun_graphs_resumes_same_queue_after_failed_run() {
         archived: false,
         paused_by_reconciliation: false,
         allow_dirty_start: false,
+        approval_mode: crate::domain::graphs::ApprovalMode::Gate,
         infra_node_id: None,
         id: graph_id.clone(),
         name: "Autorun queue test graph".to_string(),
@@ -1075,6 +1079,7 @@ async fn fire_due_auto_continue_graphs_resumes_paused_graph_without_reset_or_rel
         archived: false,
         paused_by_reconciliation: false,
         allow_dirty_start: false,
+        approval_mode: crate::domain::graphs::ApprovalMode::Gate,
         infra_node_id: None,
         id: graph_id.clone(),
         name: "Auto-continue test graph".to_string(),
@@ -1205,6 +1210,7 @@ async fn fire_due_auto_continue_graphs_applies_skip_next_spec_action() {
         archived: false,
         paused_by_reconciliation: false,
         allow_dirty_start: false,
+        approval_mode: crate::domain::graphs::ApprovalMode::Gate,
         infra_node_id: None,
         id: graph_id.clone(),
         name: "Auto-continue skip test graph".to_string(),
@@ -1471,6 +1477,9 @@ async fn delivery_loop_delivers_due_send_while_fire_due_tasks_is_blocked() {
             preserve_args: false,
         })
         .expect("spawn cat session");
+    // A drawn, quiet screen: an ordinary send waits for a ready session.
+    session.ingest_chunk(b"$ ");
+    session.set_last_output_at_for_test(Utc::now() - chrono::Duration::seconds(60));
 
     let notify = Arc::new(tokio::sync::Notify::new());
     let cancel = tokio_util::sync::CancellationToken::new();

@@ -65,6 +65,11 @@ pub struct GraphCreateParams {
     /// (never review).
     #[serde(default)]
     pub spec_review_mode: Option<String>,
+    /// Approval-node behaviour: "gate" (default, parks the whole graph) or
+    /// "queue" (parks only the item and takes the next one). Omit to keep
+    /// the current value on update, or take the default on create.
+    #[serde(default)]
+    pub approval_mode: Option<String>,
 }
 
 fn default_graph_create_enabled() -> bool {
@@ -222,6 +227,11 @@ pub struct GraphUpdateParams {
     /// (never review). Omit to leave unchanged.
     #[serde(default)]
     pub spec_review_mode: Option<String>,
+    /// Approval-node behaviour: "gate" (default, parks the whole graph) or
+    /// "queue" (parks only the item and takes the next one). Omit to keep
+    /// the current value on update, or take the default on create.
+    #[serde(default)]
+    pub approval_mode: Option<String>,
 }
 
 #[derive(Debug, Serialize, Deserialize, schemars::JsonSchema)]

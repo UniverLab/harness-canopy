@@ -5,38 +5,11 @@
 use super::*;
 use crate::daemon::params::SpecCreateParams;
 
-struct HomeGuard(Option<std::ffi::OsString>);
-
-impl HomeGuard {
-    fn set(path: &std::path::Path) -> Self {
-        let old = std::env::var_os("HOME");
-        unsafe { std::env::set_var("HOME", path) };
-        Self(old)
-    }
-}
-
-impl Drop for HomeGuard {
-    fn drop(&mut self) {
-        if let Some(value) = self.0.take() {
-            unsafe { std::env::set_var("HOME", value) };
-        } else {
-            unsafe { std::env::remove_var("HOME") };
-        }
-    }
-}
-
-/// Process-wide serialiser for the tests below that swap `HOME`.
-static HOME_SERIAL: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
-
-async fn temp_home() -> (
-    tempfile::TempDir,
-    HomeGuard,
-    tokio::sync::MutexGuard<'static, ()>,
-) {
-    let serial = HOME_SERIAL.lock().await;
+/// Point `HOME` at a fresh temp dir and hand back the temp dir and the guard.
+fn temp_home() -> (tempfile::TempDir, HomeEnvGuard) {
     let home = tempfile::tempdir().unwrap();
-    let guard = HomeGuard::set(home.path());
-    (home, guard, serial)
+    let guard = HomeEnvGuard::set(home.path());
+    (home, guard)
 }
 
 /// Write a canopy config with the review on and a stub platform reviewer.
@@ -90,7 +63,7 @@ async fn create(
 /// `queue_id` appends the spec to the queue immediately.
 #[tokio::test]
 async fn create_with_queue_id_enqueues_immediately_while_review_inactive() {
-    let (_home, _guard, _serial) = temp_home().await;
+    let (_home, _guard) = temp_home();
     let (_dir, db, handler) = endpoint_test_handler();
     insert_test_queue(&db, "q1");
     let created = create(&handler, "Quiet Spec", Some("q1")).await;
@@ -107,7 +80,7 @@ async fn create_with_queue_id_enqueues_immediately_while_review_inactive() {
 async fn create_with_queue_id_enqueues_on_approval_while_review_active() {
     use crate::graph_engine::spec_review;
 
-    let (home, _guard, _serial) = temp_home().await;
+    let (home, _guard) = temp_home();
     write_active_config(home.path());
     let (_dir, db, handler) = endpoint_test_handler();
     insert_test_queue(&db, "q1");
@@ -147,7 +120,7 @@ async fn create_with_queue_id_enqueues_on_approval_while_review_active() {
 async fn create_with_queue_id_rejected_never_enqueues() {
     use crate::graph_engine::spec_review;
 
-    let (home, _guard, _serial) = temp_home().await;
+    let (home, _guard) = temp_home();
     write_active_config(home.path());
     let (_dir, db, handler) = endpoint_test_handler();
     insert_test_queue(&db, "q1");
@@ -179,7 +152,7 @@ async fn create_with_queue_id_rejected_never_enqueues() {
 /// error, and inserts nothing.
 #[tokio::test]
 async fn create_with_ambiguous_queue_prefix_is_refused() {
-    let (_home, _guard, _serial) = temp_home().await;
+    let (_home, _guard) = temp_home();
     let (_dir, db, handler) = endpoint_test_handler();
     insert_test_queue(&db, "q-aaaaaaaa-1111");
     insert_test_queue(&db, "q-aaaaaaaa-2222");
@@ -195,7 +168,7 @@ async fn create_with_ambiguous_queue_prefix_is_refused() {
 /// An unknown `queue_id` is refused at create time and inserts nothing.
 #[tokio::test]
 async fn create_with_unknown_queue_is_refused() {
-    let (_home, _guard, _serial) = temp_home().await;
+    let (_home, _guard) = temp_home();
     let (_dir, db, handler) = endpoint_test_handler();
     let created = create(&handler, "Lost Spec", Some("nope")).await;
     assert!(is_err(&created), "{}", text(&created));

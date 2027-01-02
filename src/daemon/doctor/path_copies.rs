@@ -1,3 +1,5 @@
+use std::collections::HashSet;
+
 use super::*;
 
 /// Every `canopy` executable found on `path_var`, in the order the shell

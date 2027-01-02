@@ -67,6 +67,9 @@ fn render_sidebar_text_with(
             description: None,
             tags: None,
             indexed_at: None,
+            health_status: "ok".to_string(),
+            last_checked_at: None,
+            remap_candidate: None,
             created_at: 0,
         })
         .unwrap();
@@ -76,6 +79,7 @@ fn render_sidebar_text_with(
         archived: false,
         paused_by_reconciliation: false,
         allow_dirty_start: false,
+        approval_mode: crate::domain::graphs::ApprovalMode::Gate,
         infra_node_id: None,
         id: "wf-probe".to_string(),
         name: "Probe Graph".to_string(),
@@ -198,6 +202,7 @@ fn bare_graph(id: &str, status: GraphStatus) -> Graph {
         archived: false,
         paused_by_reconciliation: false,
         allow_dirty_start: false,
+        approval_mode: crate::domain::graphs::ApprovalMode::Gate,
         infra_node_id: None,
         id: id.to_string(),
         name: format!("Graph {id}"),

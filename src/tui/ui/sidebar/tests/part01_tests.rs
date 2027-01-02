@@ -38,6 +38,7 @@ fn sidebar_brain_reaches_the_right_edge_of_its_area() {
         archived: false,
         paused_by_reconciliation: false,
         allow_dirty_start: false,
+        approval_mode: crate::domain::graphs::ApprovalMode::Gate,
         infra_node_id: None,
         id: "wf-probe".to_string(),
         name: "Probe Graph".to_string(),
@@ -507,6 +508,9 @@ fn drawing_the_knowledge_layer_populates_project_click_map() {
             description: None,
             tags: None,
             indexed_at: None,
+            health_status: "ok".to_string(),
+            last_checked_at: None,
+            remap_candidate: None,
             created_at: 0,
         })
         .unwrap();
@@ -1389,5 +1393,70 @@ fn failed_card_with_exit_detail_shows_error_and_tail() {
     assert!(
         !text.contains("second line"),
         "the card shows the first detail line only: {text}"
+    );
+    let shared = crate::sessions::hub_command::failure_first_line(
+        "retained session not found: no saved log\nsecond line",
+    )
+    .expect("shared first line");
+    assert!(
+        text.contains(&format!("error · {}", &shared[..20])),
+        "the card matches failure_first_line: {text}"
+    );
+}
+
+#[test]
+fn failed_card_line_matches_failure_first_line_for_two_line_detail() {
+    use crate::db::Database;
+    use crate::sessions::hub_command::failure_first_line;
+    use crate::tui::agent::InteractiveAgent;
+    use crate::tui::app::App;
+    use ratatui::backend::TestBackend;
+    use ratatui::Terminal;
+
+    let path = crate::test_support::temp_db_path();
+    let db = Arc::new(Database::new(&path).unwrap());
+    let data_dir = tempfile::tempdir().unwrap();
+    let mut app = App::new(
+        Arc::clone(&db),
+        data_dir.path(),
+        &crate::domain::canopy_config::CanopyConfig::default(),
+    )
+    .unwrap();
+
+    let detail = "  first failure line  \nsecond line";
+    let mut failed = InteractiveAgent::spawn_terminal(
+        "cat",
+        "/tmp",
+        80,
+        24,
+        Some("parity"),
+        &[],
+        ratatui::style::Color::White,
+    )
+    .expect("spawn parity agent");
+    failed.status = AgentStatus::Exited(1);
+    failed.exit_detail = Some(detail.to_string());
+    app.interactive_agents.push(failed);
+    app.agents.push(AgentEntry::Interactive(0));
+
+    let theme = Theme::classic();
+    let backend = TestBackend::new(60, 30);
+    let mut terminal = Terminal::new(backend).unwrap();
+    terminal
+        .draw(|frame| {
+            draw_sidebar(frame, frame.area(), &mut app, &theme);
+        })
+        .unwrap();
+    let text = buffer_to_text(&terminal.backend().buffer().clone());
+
+    let expected = failure_first_line(detail).expect("first line");
+    assert_eq!(expected, "first failure line");
+    assert!(
+        text.contains(&format!("error · {expected}")),
+        "card must render shared failure_first_line: {text}"
+    );
+    assert!(
+        !text.contains("second line"),
+        "card must not render second line: {text}"
     );
 }

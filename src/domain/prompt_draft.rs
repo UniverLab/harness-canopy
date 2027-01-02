@@ -60,8 +60,8 @@ pub struct PresetEntry {
 }
 
 /// A skill the builder can reference: the bare `name` and the `label` as
-/// stored in tools sections (`skill:…` for directory skills,
-/// `canopy:…` for store skills).
+/// stored in tools sections (`canopy:…` for store skills and migrated
+/// redirect stubs; plain stale directory copies never enter the catalog).
 #[derive(Debug, Clone, Default)]
 pub struct SkillEntry {
     pub name: String,
@@ -339,7 +339,7 @@ fn system_block(turn_context: Option<&str>, with_protocol: bool) -> String {
     let system = if !with_protocol {
         turn.to_string()
     } else {
-        let block = crate::domain::sandbox::canopy_protocol_block();
+        let block = crate::domain::instruction_file::canopy_protocol_block();
         if turn.is_empty() {
             block.to_string()
         } else {

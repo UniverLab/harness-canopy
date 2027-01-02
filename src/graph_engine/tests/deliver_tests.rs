@@ -624,24 +624,22 @@ fn deliver_validator_accepts_one_outgoing_edge() {
 }
 
 #[test]
-fn deliver_validator_rejects_zero_edges() {
-    let err = validate_deliver_graph(&[]).expect_err("zero edges must be refused");
-    assert!(err.contains("exactly one outgoing edge"), "got: {err}");
+fn deliver_validator_accepts_zero_edges() {
+    // A deliver node with no outgoing edge ends the run there.
+    assert!(validate_deliver_graph(&[]).is_ok());
 }
 
 #[test]
 fn deliver_validator_rejects_two_edges() {
     let err = validate_deliver_graph(&[GraphEdgeCondition::Pass, GraphEdgeCondition::Fail])
         .expect_err("two edges must be refused");
-    assert!(err.contains("exactly one outgoing edge"), "got: {err}");
+    assert!(err.contains("at most one outgoing edge"), "got: {err}");
 }
 
 #[test]
 fn deliver_validator_ignores_error_edge() {
     // An autowired infra `error` edge never carries a verdict: pass + error
-    // is still exactly one step onward, error alone is zero.
+    // is still exactly one step onward, and error alone is zero.
     assert!(validate_deliver_graph(&[GraphEdgeCondition::Pass, GraphEdgeCondition::Error]).is_ok());
-    let err = validate_deliver_graph(&[GraphEdgeCondition::Error])
-        .expect_err("error-only must be refused");
-    assert!(err.contains("exactly one outgoing edge"), "got: {err}");
+    assert!(validate_deliver_graph(&[GraphEdgeCondition::Error]).is_ok());
 }

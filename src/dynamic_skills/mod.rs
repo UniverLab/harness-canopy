@@ -94,6 +94,7 @@ type ClockFn = Box<dyn Fn() -> DateTime<Utc> + Send + Sync>;
 /// the lazy fetch/TTL-refresh dance shared by store listing and fetching.
 pub struct SkillStore {
     store_dir: PathBuf,
+    read_dir: PathBuf,
     sources: Vec<GitSource>,
     ttl: chrono::Duration,
     fetch_lock: Mutex<()>,
@@ -102,8 +103,10 @@ pub struct SkillStore {
 
 impl SkillStore {
     pub fn new(store_dir: PathBuf, sources: Vec<GitSource>, ttl_minutes: u64) -> Self {
+        let read_dir = store_dir.join(".read-cache");
         Self {
             store_dir,
+            read_dir,
             sources,
             ttl: chrono::Duration::minutes(ttl_minutes as i64),
             fetch_lock: Mutex::new(()),
@@ -138,8 +141,10 @@ impl SkillStore {
         ttl_minutes: u64,
         now: impl Fn() -> DateTime<Utc> + Send + Sync + 'static,
     ) -> Self {
+        let read_dir = store_dir.join(".read-cache");
         Self {
             store_dir,
+            read_dir,
             sources,
             ttl: chrono::Duration::minutes(ttl_minutes as i64),
             fetch_lock: Mutex::new(()),
@@ -149,6 +154,14 @@ impl SkillStore {
 
     fn skill_dir(&self, name: &str) -> PathBuf {
         self.store_dir.join(name)
+    }
+
+    /// Directory holding skills fetched for `canopy skill get` reads of
+    /// skills that were never installed. Kept apart from `store_dir` so a
+    /// read never shows up as installed in listings. `.read-cache` itself
+    /// carries no top-level `SKILL.md`, so store listings skip it.
+    fn read_skill_dir(&self, name: &str) -> PathBuf {
+        self.read_dir.join(name)
     }
 
     /// Union of store contents and configured sources' catalogs. Later
@@ -264,30 +277,43 @@ impl SkillStore {
         self.read_content(name, &dir)
     }
 
-    /// CLI fetch for `canopy skill get`: same lazy fetch/TTL-refresh dance
-    /// as [`Self::get`], but reports the outcome as a [`CliSkillFetch`]
-    /// (with an offline flag) or a [`CliSkillError`] instead of `SkillContent`.
+    /// CLI fetch for `canopy skill get`: installed skills are served from
+    /// the store (same lazy fetch/TTL-refresh dance as [`Self::get`]), while
+    /// skills that were never installed are fetched into the side read
+    /// cache so a read never shows up as installed. Reports the outcome as
+    /// a [`CliSkillFetch`] (with an offline flag) or a [`CliSkillError`].
     /// [`Self::get`] is unchanged for preflight review.
     pub fn fetch_for_cli(&self, name: &str) -> Result<CliSkillFetch, CliSkillError> {
         validate_skill_name(name).map_err(|_| CliSkillError::NotFound)?;
         let _guard = self.fetch_lock.lock().unwrap();
-        let dir = self.skill_dir(name);
         let now = (self.now)();
 
-        match SkillMetadata::load(&dir) {
+        let dir = self.skill_dir(name);
+        if let Some(meta) = SkillMetadata::load(&dir) {
+            let served_offline = self
+                .refresh_if_stale(name, &dir, meta, now)
+                .map_err(|e| CliSkillError::Unreachable(e.to_string()))?;
+            return Ok(CliSkillFetch {
+                skill_dir: dir,
+                served_offline,
+            });
+        }
+
+        let read_dir = self.read_skill_dir(name);
+        match SkillMetadata::load(&read_dir) {
             Some(meta) => {
                 let served_offline = self
-                    .refresh_if_stale(name, &dir, meta, now)
+                    .refresh_if_stale(name, &read_dir, meta, now)
                     .map_err(|e| CliSkillError::Unreachable(e.to_string()))?;
                 Ok(CliSkillFetch {
-                    skill_dir: dir,
+                    skill_dir: read_dir,
                     served_offline,
                 })
             }
             None => {
-                self.fetch_fresh_for_cli(name, &dir, now)?;
+                self.fetch_fresh_for_cli(name, &read_dir, now)?;
                 Ok(CliSkillFetch {
-                    skill_dir: dir,
+                    skill_dir: read_dir,
                     served_offline: false,
                 })
             }

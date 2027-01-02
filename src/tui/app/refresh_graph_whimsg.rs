@@ -97,7 +97,13 @@ impl App {
     /// Record each newly enqueued spec-review drain send once: the daemon
     /// enqueues one `spec_review`-provenance scheduled prompt per finished
     /// review batch, and delivery deletes it, so first sight is the event.
+    /// With a snapshot worker attached the rows arrive with the snapshot
+    /// (see `note_spec_review_sends_from_snapshot`); this sync query runs
+    /// only without one.
     fn note_spec_review_sends(&mut self) {
+        if self.snapshot_worker.is_some() {
+            return;
+        }
         let pending: Vec<(String, String)> = match self.db.list_all_pending_scheduled_prompts() {
             Ok(prompts) => prompts
                 .into_iter()
@@ -133,6 +139,22 @@ impl App {
             self.record_recent_activity(summary);
         }
         self.seen_spec_review_prompt_ids = pending.into_iter().map(|(id, _)| id).collect();
+    }
+
+    /// Snapshot-mode spec-review feed: the same exactly-once recording as
+    /// `note_spec_review_sends`, over rows the worker built. Called from
+    /// `apply_snapshot` — no database call on the calling thread.
+    pub(crate) fn note_spec_review_sends_from_snapshot(&mut self, pending: &[(String, String)]) {
+        let mut fresh = Vec::new();
+        for (id, first_line) in pending {
+            if !self.seen_spec_review_prompt_ids.contains(id) {
+                fresh.push(first_line.clone());
+            }
+        }
+        for summary in fresh {
+            self.record_recent_activity(summary);
+        }
+        self.seen_spec_review_prompt_ids = pending.iter().map(|(id, _)| id.clone()).collect();
     }
 
     /// The node a graph last ran, for a blocked/failed `{node}` template.

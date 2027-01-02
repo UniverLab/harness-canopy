@@ -16,76 +16,8 @@ use super::{cycle_sidebar_layer_and_normalize_focus, switch_sidebar_tab_and_norm
 use crate::tui::agent::InteractiveAgent;
 use crate::tui::app::types::{AgentEntry, App, Focus, ProjectTab, SidebarLayer, TerminalSelection};
 
-/// Drag the activity panel's left border to size it: a left press exactly on
-/// the panel's left border column starts the drag (ahead of panel focus and
-/// selection), `Drag` moves the width clamped between the panel minimum and
-/// the body minus 40 columns, and `Up` ends it with a single PTY resize —
-/// never one per drag step. A drag never starts while a remote device owns
-/// the selected session's size.
-pub(super) fn handle_panel_border_drag(app: &mut App, mouse: &MouseEvent) -> bool {
-    if app.activity_panel_dragging {
-        match mouse.kind {
-            MouseEventKind::Drag(MouseButton::Left) => {
-                if let Some(sync) = app.last_sync_area {
-                    let edge = sync.x.saturating_add(sync.width);
-                    let width = edge.saturating_sub(mouse.column);
-                    app.activity_panel_user_width = Some(app.clamp_activity_panel_drag(width));
-                }
-                return true;
-            }
-            MouseEventKind::Up(MouseButton::Left) => {
-                app.activity_panel_dragging = false;
-                app.apply_activity_panel_drag_size();
-                app.resize_interactive_agents();
-                if let Some(width) = app.activity_panel_user_width {
-                    app.activity_panel_width_unsaved = true;
-                    app.save_activity_panel_width(width);
-                }
-                return true;
-            }
-            _ => return false,
-        }
-    }
-    if !matches!(mouse.kind, MouseEventKind::Down(MouseButton::Left)) {
-        return false;
-    }
-    let Some(sync) = app.last_sync_area else {
-        return false;
-    };
-    if mouse.column != sync.x || !rect_contains_point(sync, mouse.column, mouse.row) {
-        return false;
-    }
-    if app.selected_remote_size().is_some() {
-        return false;
-    }
-    app.activity_panel_dragging = true;
-    true
-}
-
-/// A left-click inside the right panel claims its focus (automatic switches
-/// are dropped while focused); a left-click anywhere else releases it.
-pub(crate) fn handle_panel_mouse(app: &mut App, mouse: &MouseEvent) -> bool {
-    if !matches!(mouse.kind, MouseEventKind::Down(MouseButton::Left)) {
-        return false;
-    }
-    let Some(sync_area) = app.last_sync_area else {
-        if app.panel_focused {
-            app.on_panel_clicked(false);
-        }
-        return false;
-    };
-    if rect_contains_point(sync_area, mouse.column, mouse.row) {
-        if crate::tui::app::graph_card_data::graph_card_click(app, mouse.row) {
-            return true;
-        }
-        app.on_panel_clicked(true);
-        return true;
-    }
-    if app.panel_focused {
-        app.on_panel_clicked(false);
-    }
-    false
-}
+pub(crate) use super::mouse_panel::handle_panel_mouse;
+pub(super) use super::mouse_panel::{handle_graph_live_panel_mouse, handle_panel_border_drag};
 
 pub(super) fn handle_mouse(app: &mut App, mouse: MouseEvent) -> Result<()> {
     if crate::tui::toast::handle_toast_mouse(app, &mouse) {
@@ -116,9 +48,27 @@ pub(super) fn handle_mouse(app: &mut App, mouse: MouseEvent) -> Result<()> {
     {
         return Ok(());
     }
+    if app
+        .link_targets
+        .handle_mouse(&mouse, &crate::tui::clipboard::copy_text_in_background)
+    {
+        return Ok(());
+    }
     if app.hub_open
         && app.hub.tab == crate::tui::app::hub::HubTab::Calendar
         && super::hub_calendar::handle_hub_calendar_mouse(app, &mouse)
+    {
+        return Ok(());
+    }
+    if app.hub_open
+        && app.hub.tab == crate::tui::app::hub::HubTab::Approvals
+        && super::hub_approvals::handle_hub_approvals_mouse(app, &mouse)
+    {
+        return Ok(());
+    }
+    if app.hub_open
+        && app.hub.tab == crate::tui::app::hub::HubTab::Shelf
+        && super::hub_shelf::handle_hub_shelf_mouse(app, &mouse)
     {
         return Ok(());
     }
@@ -243,7 +193,7 @@ fn handle_prompt_dialog_mouse(app: &mut App, mouse: &MouseEvent) {
 /// row), scroll to page the active tab's list, and right-click as a
 /// shortcut for F2 (cycle tab). Returns `true` if the event was consumed
 /// and no further mouse handling should run.
-pub(super) fn handle_sidebar_mouse(app: &mut App, mouse: &MouseEvent) -> bool {
+pub(crate) fn handle_sidebar_mouse(app: &mut App, mouse: &MouseEvent) -> bool {
     let in_sidebar = app.sidebar_visible && mouse.column < sidebar_width(app);
 
     if !in_sidebar {
@@ -294,7 +244,18 @@ fn handle_sidebar_left_click(app: &mut App, row: u16, col: u16) {
         app.automation_kind = crate::tui::app::AutomationKind::Graph;
         app.select_graph(&graph_id);
         app.focus = Focus::Preview;
-        let _ = reselect;
+        // Narrow mode: clicking the already-selected graph opens it in the
+        // full-width content pane, starting on the running or focused node.
+        if reselect
+            && matches!(
+                crate::tui::ui::layout::layout_mode(app.term_width),
+                crate::tui::ui::layout::LayoutMode::Narrow
+            )
+        {
+            app.narrow_content_open = true;
+            app.graph_live_follow_anchor = None;
+            app.graph_live_view_scroll_x = 0;
+        }
         return;
     }
     if let Some(idx) = project_row_at(app, row) {
@@ -388,62 +349,6 @@ pub(super) fn handle_project_panel_mouse(app: &mut App, mouse: &MouseEvent) -> b
     }
 }
 
-/// Handle a mouse event landing on the live graph view's spec marker strip —
-/// reuses the click-map-populated-during-draw pattern from the sidebar and
-/// project panel rather than a second hit-testing mechanism. A left-click on
-/// a chip selects that spec (entering manual selection, same as arrow-key
-/// navigation); the scroll wheel over the chip row pages a truncated strip.
-/// Returns `true` if consumed.
-pub(super) fn handle_graph_live_panel_mouse(app: &mut App, mouse: &MouseEvent) -> bool {
-    if app.focus != Focus::Preview
-        || app.sidebar_layer != SidebarLayer::Automation
-        || app.automation_kind != crate::tui::app::AutomationKind::Graph
-    {
-        return false;
-    }
-    let (panel_w, panel_h) = app.last_panel_inner;
-    let panel_rect =
-        ratatui::layout::Rect::new(app.last_panel_x, app.last_panel_y, panel_w, panel_h);
-    if !rect_contains_point(panel_rect, mouse.column, mouse.row) {
-        return false;
-    }
-
-    match mouse.kind {
-        MouseEventKind::Down(MouseButton::Left) => {
-            match graph_spec_strip_at(app, mouse.row, mouse.column) {
-                Some(spec_id) => {
-                    app.graph_spec_strip_select(spec_id);
-                    true
-                }
-                None => false,
-            }
-        }
-        MouseEventKind::ScrollUp
-            if graph_spec_strip_row_range(app)
-                .is_some_and(|(lo, hi)| mouse.row >= lo && mouse.row <= hi) =>
-        {
-            scroll_graph_spec_strip(app, 1);
-            true
-        }
-        MouseEventKind::ScrollDown
-            if graph_spec_strip_row_range(app)
-                .is_some_and(|(lo, hi)| mouse.row >= lo && mouse.row <= hi) =>
-        {
-            scroll_graph_spec_strip(app, -1);
-            true
-        }
-        MouseEventKind::ScrollUp => {
-            app.graph_live_view_scroll_step(-3);
-            true
-        }
-        MouseEventKind::ScrollDown => {
-            app.graph_live_view_scroll_step(3);
-            true
-        }
-        _ => false,
-    }
-}
-
 /// A left-click on the central preview area enters focus on the previewed
 /// session (CT6) — the mouse equivalent of pressing Enter in Preview.
 /// Consumes the click so it never reaches PTY forwarding or
@@ -488,44 +393,6 @@ pub(super) fn handle_preview_focus_click(app: &mut App, mouse: &MouseEvent) -> b
     app.log_scroll = 0;
     app.focus = Focus::Agent;
     true
-}
-
-/// Map a graph-live-panel (row, col) to the spec id whose marker chip is
-/// rendered there, via the click map populated during draw.
-fn graph_spec_strip_at(app: &App, row: u16, col: u16) -> Option<String> {
-    app.graph_spec_strip_click_map
-        .iter()
-        .find(|&&(_, chip_row, start, end)| row == chip_row && col >= start && col < end)
-        .map(|(id, _, _, _)| id.clone())
-}
-
-/// The screen row range the marker strip's chips are rendered on, if any are
-/// currently visible (empty when there's no spec queue to show).
-fn graph_spec_strip_row_range(app: &App) -> Option<(u16, u16)> {
-    if app.graph_spec_strip_click_map.is_empty() {
-        return None;
-    }
-    let min_row = app
-        .graph_spec_strip_click_map
-        .iter()
-        .map(|&(_, r, _, _)| r)
-        .min()?;
-    let max_row = app
-        .graph_spec_strip_click_map
-        .iter()
-        .map(|&(_, r, _, _)| r)
-        .max()?;
-    Some((min_row, max_row))
-}
-
-fn scroll_graph_spec_strip(app: &mut App, dir: i32) {
-    let total = app
-        .graph_live_state
-        .as_ref()
-        .map_or(0, |state| state.spec_queue.len());
-    let capacity = app.graph_spec_strip_capacity.max(1);
-    app.graph_spec_strip_scroll =
-        clamp_sidebar_scroll(app.graph_spec_strip_scroll, total, capacity, dir);
 }
 
 /// Map a main-panel column (on the tab-bar row) to the `ProjectTab` rendered
@@ -744,6 +611,12 @@ fn try_forward_mouse_to_pty(app: &mut App, mouse: &MouseEvent) -> bool {
     let Some((pty_col, pty_row)) = mouse_pty_position(app, mouse) else {
         return false;
     };
+    if app
+        .selected_live_session_id()
+        .is_some_and(|id| app.is_own_session(id))
+    {
+        return false;
+    }
 
     with_selected_terminal_like_mut(app, |agent| {
         agent
@@ -773,11 +646,22 @@ pub(super) fn mouse_pty_position(app: &App, mouse: &MouseEvent) -> Option<(u16, 
     ))
 }
 
+/// Sidebar hit-test width: the narrow single-pane layout shows the sidebar
+/// full-width or not at all, so the mouse asks the layout mode first.
 fn sidebar_width(app: &App) -> u16 {
-    if app.sidebar_visible {
-        crate::tui::ui::SIDEBAR_WIDTH
-    } else {
-        0
+    use crate::tui::ui::layout::{LayoutMode, NarrowPane};
+    match crate::tui::ui::layout::layout_mode(app.term_width) {
+        LayoutMode::Narrow => match crate::tui::ui::layout::narrow_pane(app) {
+            NarrowPane::Sidebar => app.term_width,
+            NarrowPane::Content => 0,
+        },
+        LayoutMode::Wide => {
+            if app.sidebar_visible {
+                crate::tui::ui::SIDEBAR_WIDTH
+            } else {
+                0
+            }
+        }
     }
 }
 

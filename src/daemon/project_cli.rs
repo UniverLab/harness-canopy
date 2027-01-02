@@ -30,6 +30,10 @@ pub enum ProjectAction {
         #[arg(long)]
         force: bool,
     },
+    /// Re-check every registered project against the disk: directories that
+    /// still exist stay `ok`, ones that are gone become `missing_path` with
+    /// a remap candidate when exactly one is found. Never deletes anything.
+    CheckHealth,
 }
 
 pub async fn handle_project_action(action: ProjectAction) -> Result<()> {
@@ -40,7 +44,39 @@ pub async fn handle_project_action(action: ProjectAction) -> Result<()> {
             dry_run,
             force,
         } => handle_remap(&project_hash, &new_path, dry_run, force).await,
+        ProjectAction::CheckHealth => handle_check_health().await,
     }
+}
+
+async fn handle_check_health() -> Result<()> {
+    let data_dir = crate::ensure_data_dir()?;
+    let db = Database::new_safe(&database_path(&data_dir), &data_dir)?;
+    let scan_roots: Vec<std::path::PathBuf> =
+        crate::domain::canopy_config::CanopyConfig::load(&data_dir)
+            .project
+            .scan_roots
+            .iter()
+            .map(std::path::PathBuf::from)
+            .collect();
+
+    let transitions = db.check_project_health(&scan_roots)?;
+    let missing = db.missing_projects()?;
+    let total = db.list_projects()?.len();
+    println!(
+        "Checked {total} project(s): {} newly changed, {} currently missing.",
+        transitions.len(),
+        missing.len(),
+    );
+    for project in &missing {
+        match project.remap_candidate.as_deref() {
+            Some(candidate) => println!(
+                "MISSING {} {} (candidate: {candidate})",
+                project.hash, project.path,
+            ),
+            None => println!("MISSING {} {}", project.hash, project.path),
+        }
+    }
+    Ok(())
 }
 
 async fn handle_remap(

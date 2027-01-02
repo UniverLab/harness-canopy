@@ -66,6 +66,10 @@ async fn spawn_attach_echo_roundtrip() {
         );
         let frame = try_recv_json(&mut client, std::time::Duration::from_secs(10)).await;
         let frame = frame.expect("out frame");
+        // The hub also reports foreground-group changes as they happen.
+        if frame["t"] == "foreground" {
+            continue;
+        }
         assert_eq!(frame["t"], "out", "only out frames expected here: {frame}");
         assert_eq!(frame["id"], id);
         let seq = frame["seq"].as_u64().expect("out seq");

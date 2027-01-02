@@ -15,16 +15,25 @@ use crate::tui::app::types::App;
 /// Whether the hub is in a modal sub-state that owns every key: the open
 /// tip beside it must not steal `y`/`n`/`Esc` while an editor, filter,
 /// confirmation, pairing overlay, trust form, or calendar add form is up.
+fn shelf_modal_active(app: &App) -> bool {
+    app.hub.tab == HubTab::Shelf
+        && (app.hub.shelf.delete_confirm
+            || app.hub.shelf.approve_confirm
+            || app.hub.shelf.comment_box.is_some())
+}
+
 pub(super) fn hub_modal_active(app: &App) -> bool {
     app.hub.settings.dir_picker.is_some()
         || app.hub.settings.editor.is_some()
         || app.hub.settings.filter_mode
-        || (app.hub.tab == HubTab::Shelf && app.hub.shelf.delete_confirm)
+        || shelf_modal_active(app)
         || (app.hub.tab == HubTab::Remote && app.hub.remote.revoke_confirm.is_some())
         || (app.hub.tab == HubTab::Remote && app.hub.remote.trust_remove_confirm.is_some())
         || (app.hub.tab == HubTab::Remote && app.hub.remote.pair_open)
         || (app.hub.tab == HubTab::Remote && app.hub.remote.trust.open)
+        || (app.hub.tab == HubTab::Remote && app.hub.remote.permissions.is_some())
         || (app.hub.tab == HubTab::Calendar && app.hub.calendar.add_form.open)
+        || app.graph_approval_dialog.is_some()
 }
 
 /// Route one key to the open hub. Returns `false` when the hub is closed, so
@@ -46,6 +55,11 @@ pub(super) fn handle_hub_key(app: &mut App, code: KeyCode, modifiers: KeyModifie
     // Remember the tab: a switch drops a `hub_help` tip below, whose
     // HubHeader anchor just left the screen.
     let tab_before = app.hub.tab;
+    // A decision dialog opened from the Approvals tab owns every key.
+    if app.graph_approval_dialog.is_some() {
+        app.handle_graph_approval_dialog_key(code, modifiers);
+        return true;
+    }
     // The dir picker and the open editor take every key first.
     if app.hub.settings.dir_picker.is_some() {
         hub_dir_picker_key(app, code);
@@ -59,10 +73,9 @@ pub(super) fn handle_hub_key(app: &mut App, code: KeyCode, modifiers: KeyModifie
         hub_filter_key(app, code);
         return true;
     }
-    // An armed shelf delete owns every key: Esc cancels it instead of
-    // closing the hub, and no tab switch escapes mid-confirm.
-    if app.hub.tab == HubTab::Shelf && app.hub.shelf.delete_confirm {
-        hub_shelf_key(app, code);
+    // An armed shelf confirm or open comment box owns every key.
+    if shelf_modal_active(app) {
+        hub_shelf_key(app, code, modifiers);
         return true;
     }
     // An armed remote revoke owns every key the same way.
@@ -85,6 +98,12 @@ pub(super) fn handle_hub_key(app: &mut App, code: KeyCode, modifiers: KeyModifie
         app.hub_remote_key(code);
         return true;
     }
+    // The open permission list owns every key too, Esc included (it closes
+    // the list before any hub-level Esc).
+    if app.hub.tab == HubTab::Remote && app.hub.remote.permissions.is_some() {
+        app.hub_remote_key(code);
+        return true;
+    }
     // The open calendar add form owns every key too, including Tab/digits/Esc.
     if app.hub.tab == HubTab::Calendar && app.hub.calendar.add_form.open {
         super::hub_calendar::handle_hub_calendar_key(app, code);
@@ -104,10 +123,13 @@ pub(super) fn handle_hub_key(app: &mut App, code: KeyCode, modifiers: KeyModifie
         }
         _ if app.hub.tab == HubTab::Settings => hub_settings_key(app, code),
         _ if app.hub.tab == HubTab::Keys => hub_keys_key(app, code),
-        _ if app.hub.tab == HubTab::Shelf => hub_shelf_key(app, code),
+        _ if app.hub.tab == HubTab::Shelf => hub_shelf_key(app, code, modifiers),
         _ if app.hub.tab == HubTab::Remote => app.hub_remote_key(code),
         _ if app.hub.tab == HubTab::Calendar => {
             super::hub_calendar::handle_hub_calendar_key(app, code);
+        }
+        _ if app.hub.tab == HubTab::Approvals => {
+            super::hub_approvals::handle_hub_approvals_key(app, code);
         }
         _ if app.hub.tab == HubTab::Help => crate::tui::hints::handle_help_key(app, code),
         _ => hub_missions_key(app, code),
@@ -280,11 +302,24 @@ fn hub_keys_key(app: &mut App, code: KeyCode) {
     }
 }
 
-/// The Shelf tab: ↑↓/jk move, Enter/Space open, `d` deletes behind a `y`/`n`
-/// confirmation, `c` copies the path. While the confirmation is armed it
-/// owns every key — `handle_hub_key` routes them here before the tab/digit/
-/// `Esc` arms, so only `y`/Enter confirm and `n`/`Esc` cancel.
-fn hub_shelf_key(app: &mut App, code: KeyCode) {
+/// The Shelf tab: ↑↓/jk move, Enter/Space open, `f` cycles filter, `c` opens
+/// the comment box, `a` approves (or clears), `r` requests changes via the
+/// comment box (or clears), `m` toggles a mark, `A` marks every file of the
+/// selected file's session (moved from `a`), `d` deletes behind a `y`/`n`
+/// confirmation, and `Y` copies the path (moved from `c`).
+fn hub_shelf_key(app: &mut App, code: KeyCode, modifiers: KeyModifiers) {
+    if app.hub.shelf.comment_box.is_some() {
+        hub_shelf_comment_key(app, code, modifiers);
+        return;
+    }
+    if app.hub.shelf.approve_confirm {
+        match code {
+            KeyCode::Char('y') | KeyCode::Enter => app.confirm_shelf_approve(),
+            KeyCode::Char('n') | KeyCode::Esc => app.hub.shelf.approve_confirm = false,
+            _ => {}
+        }
+        return;
+    }
     if app.hub.shelf.delete_confirm {
         match code {
             KeyCode::Char('y') | KeyCode::Enter => app.delete_shelf_selection(),
@@ -297,12 +332,69 @@ fn hub_shelf_key(app: &mut App, code: KeyCode) {
         KeyCode::Down | KeyCode::Char('j') => app.move_shelf_selection(true),
         KeyCode::Up | KeyCode::Char('k') => app.move_shelf_selection(false),
         KeyCode::Enter | KeyCode::Char(' ') => app.open_shelf_selection(),
+        KeyCode::Char('f') => app.cycle_shelf_filter(),
+        KeyCode::Char('c') => app.open_shelf_comment_box(false),
+        KeyCode::Char('a') => app.press_shelf_approve(),
+        KeyCode::Char('r') => app.press_shelf_changes(),
+        KeyCode::Char('m') => app.toggle_shelf_mark(),
+        KeyCode::Char('A') => app.mark_shelf_session(),
         KeyCode::Char('d') => {
-            if !app.hub.shelf.items.is_empty() {
+            if app.selected_shelf_item().is_some() {
                 app.hub.shelf.delete_confirm = true;
             }
         }
-        KeyCode::Char('c') => app.copy_shelf_selection_path(),
+        KeyCode::Char('Y') => app.copy_shelf_selection_path(),
+        _ => {}
+    }
+}
+
+/// Keys inside the Shelf tab's multi-line comment box: Enter adds a newline
+/// (or moves from the optional media time field to the body), Tab toggles the
+/// media time field on audio/video files, Ctrl+S sends, and Esc cancels.
+fn hub_shelf_comment_key(app: &mut App, code: KeyCode, modifiers: KeyModifiers) {
+    let is_media = app
+        .selected_shelf_item()
+        .is_some_and(|item| crate::tui::app::hub_shelf_review::is_media_mime(&item.mime));
+    match code {
+        KeyCode::Esc => app.close_shelf_comment_box(),
+        KeyCode::Char('s') if modifiers.contains(KeyModifiers::CONTROL) => {
+            app.submit_shelf_comment();
+        }
+        KeyCode::Tab if is_media => {
+            if let Some(cbox) = app.hub.shelf.comment_box.as_mut() {
+                cbox.focus_time = !cbox.focus_time;
+            }
+        }
+        KeyCode::Enter => {
+            if let Some(cbox) = app.hub.shelf.comment_box.as_mut() {
+                if cbox.focus_time {
+                    cbox.focus_time = false;
+                } else {
+                    cbox.buf.push('\n');
+                    cbox.err = None;
+                }
+            }
+        }
+        KeyCode::Backspace => {
+            if let Some(cbox) = app.hub.shelf.comment_box.as_mut() {
+                if cbox.focus_time {
+                    cbox.media_time.pop();
+                } else {
+                    cbox.buf.pop();
+                }
+                cbox.err = None;
+            }
+        }
+        KeyCode::Char(c) if !modifiers.intersects(KeyModifiers::CONTROL | KeyModifiers::ALT) => {
+            if let Some(cbox) = app.hub.shelf.comment_box.as_mut() {
+                if cbox.focus_time {
+                    cbox.media_time.push(c);
+                } else {
+                    cbox.buf.push(c);
+                }
+                cbox.err = None;
+            }
+        }
         _ => {}
     }
 }
@@ -355,8 +447,13 @@ pub(super) fn handle_hub_scroll(app: &mut App, dir: i32) {
                     crate::tui::selection::move_index(app.legend_selected, mission_count, dir < 0);
             }
         }
-        HubTab::Shelf => app.move_shelf_selection(dir < 0),
+        HubTab::Shelf => {
+            if !shelf_modal_active(app) {
+                app.move_shelf_selection(dir < 0);
+            }
+        }
         HubTab::Calendar => app.move_calendar_selection(dir < 0),
+        HubTab::Approvals => app.move_approvals_selection(dir < 0),
         HubTab::Help => app.move_help_scroll(dir < 0),
         _ => {}
     }

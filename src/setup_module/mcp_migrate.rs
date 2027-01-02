@@ -12,8 +12,9 @@
 use std::path::{Path, PathBuf};
 
 use crate::config::McpConfigRegistry;
+use crate::setup_module::adapt_checked::{adapt_config_checked, AdaptOutcome};
 use crate::setup_module::models::{resolve_config_path, Platform};
-use crate::setup_module::platform_adapter::{adapt_config, apply_upsert_to_platform};
+use crate::setup_module::platform_adapter::apply_upsert_to_platform;
 
 /// Outcome of migrating one platform's config file.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -26,6 +27,8 @@ pub enum MigrationOutcome {
     NoEntry,
     /// The file exists but cannot be parsed: left byte-identical.
     Unparsable,
+    /// The platform cannot carry the adapted bridge entry without loss: left untouched.
+    Skipped,
 }
 
 /// Rewrite legacy `canopy` entries to the stdio bridge for every platform.
@@ -59,9 +62,22 @@ fn migrate_one_platform(home: &Path, platform: &Platform) -> MigrationOutcome {
     if is_current_bridge(&entry) {
         return MigrationOutcome::Current;
     }
-    backup_once(&path);
-    let adapted = adapt_config(&entry, platform, "canopy");
-    let _ = apply_upsert_to_platform(platform, &path, "canopy", &adapted);
+    let adapted = match adapt_config_checked(&entry, platform, "canopy") {
+        AdaptOutcome::Ok(adapted) => adapted,
+        AdaptOutcome::Skip(reason) => {
+            eprintln!("  {}: skipped migrating canopy ({reason})", platform.name);
+            return MigrationOutcome::Skipped;
+        }
+    };
+    backup_latest(&path);
+    if let Err(error) = apply_upsert_to_platform(platform, &path, "canopy", &adapted) {
+        eprintln!(
+            "  {}: needs attention: cannot write {}: {error}",
+            platform.name,
+            path.display()
+        );
+        return MigrationOutcome::Unparsable;
+    }
     MigrationOutcome::Legacy
 }
 
@@ -129,13 +145,12 @@ fn args_contain_bridge(args: Option<&serde_json::Value>) -> bool {
         .is_some_and(|items| items.iter().any(|item| item.as_str() == Some("bridge")))
 }
 
-/// Copy the file to `<file>.canopy-bak`, unless that backup already exists.
-fn backup_once(path: &Path) {
-    let backup = backup_path(path);
-    if backup.exists() {
-        return;
-    }
-    let _ = std::fs::copy(path, &backup);
+/// Copy the file to `<file>.canopy-bak`, always overwriting: the single
+/// pre-install backup is the latest one, never a pile and never a stale
+/// first-run copy. The live config file itself is the source, never the
+/// destination of a prune — only this one backup path is ever written.
+fn backup_latest(path: &Path) {
+    let _ = std::fs::copy(path, backup_path(path));
 }
 
 fn backup_path(path: &Path) -> PathBuf {
@@ -161,6 +176,7 @@ mod tests {
             unsupported_keys: Vec::new(),
             fields_mapping: std::collections::HashMap::new(),
             required_fields: std::collections::HashMap::new(),
+            required_field_defaults: Default::default(),
             server_extras: std::collections::HashMap::new(),
             skills_dir: None,
             instruction_file: None,
@@ -356,7 +372,7 @@ mod tests {
     }
 
     #[test]
-    fn backup_created_once_and_second_run_changes_no_byte() {
+    fn backup_holds_pre_rewrite_bytes_and_second_run_changes_no_byte() {
         let dir = tempfile::tempdir().unwrap();
         let platform = test_platform();
         let path = write_config(
@@ -368,6 +384,7 @@ mod tests {
         let first = migrate_canopy_entries(dir.path(), &[&platform]);
         assert_eq!(first, vec![MigrationOutcome::Legacy]);
         let backup_bytes = std::fs::read(backup_path(&path)).unwrap();
+        assert!(String::from_utf8_lossy(&backup_bytes).contains("localhost"));
         let migrated_bytes = std::fs::read(&path).unwrap();
 
         let second = migrate_canopy_entries(dir.path(), &[&platform]);
@@ -377,21 +394,18 @@ mod tests {
     }
 
     #[test]
-    fn pre_existing_backup_is_never_overwritten() {
+    fn pre_existing_backup_is_replaced_with_the_latest() {
         let dir = tempfile::tempdir().unwrap();
         let platform = test_platform();
-        let path = write_config(
-            dir.path(),
-            "config.json",
-            r#"{"mcpServers": {"canopy": {"url": "http://localhost:7755/mcp"}}}"#,
-        );
+        let legacy = r#"{"mcpServers": {"canopy": {"url": "http://localhost:7755/mcp"}}}"#;
+        let path = write_config(dir.path(), "config.json", legacy);
         let backup = backup_path(&path);
         std::fs::write(&backup, b"sentinel").unwrap();
 
         let outcomes = migrate_canopy_entries(dir.path(), &[&platform]);
 
         assert_eq!(outcomes, vec![MigrationOutcome::Legacy]);
-        assert_eq!(std::fs::read(&backup).unwrap(), b"sentinel");
+        assert_eq!(std::fs::read(&backup).unwrap(), legacy.as_bytes());
         assert_eq!(
             read_json(&path)["mcpServers"]["canopy"],
             serde_json::json!({"command": "canopy", "args": ["bridge"]})

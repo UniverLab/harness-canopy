@@ -135,6 +135,8 @@ fn running_state() -> GraphLiveState {
         current_node_status: Some(GraphRunStatus::Running),
         current_node_started_at: Some(Utc::now() - chrono::Duration::seconds(75)),
         current_node_iteration: Some(2),
+        node_summaries: HashMap::new(),
+        node_runs: Vec::new(),
     }
 }
 
@@ -190,19 +192,6 @@ fn ensemble_fixture_with_labels(labels: &[&str]) -> EnsembleLiveInfo {
     }
 }
 
-fn node_fixture(name: &str, kind: GraphNodeKind) -> GraphNode {
-    GraphNode {
-        id: "n1".to_string(),
-        spec_id: Some("spec-1".to_string()),
-        graph_id: None,
-        name: name.to_string(),
-        kind,
-        config: json!({}),
-        position: 0,
-        created_at: Utc::now(),
-    }
-}
-
 fn test_db_and_dir() -> (Arc<Database>, tempfile::TempDir) {
     let path = crate::test_support::temp_db_path();
     let db = Arc::new(Database::new(&path).unwrap());
@@ -217,18 +206,23 @@ fn idle_graph_has_no_animation_tick_or_draw() {
     state.current_node_status = Some(GraphRunStatus::Pass);
     let tick = super::live_animation_tick(None, true, 42);
     assert_eq!(tick, None);
-    let rendered = super::diagram::diagram_lines(
+    let theme = crate::tui::ui::theme::Theme::classic();
+    let rendered = super::draw::draw_graph_body(
         &state,
-        None,
-        true,
-        100,
-        &crate::tui::ui::theme::Theme::classic(),
-        &super::diagram::DiagramAnim {
+        &super::draw::DrawOptions {
+            expanded_not_taken: &std::collections::HashSet::new(),
+            selected_not_taken: None,
+            highlighted_node_id: None,
+            follow: true,
             running_node_id: None,
-            tick,
+            hovered_key: None,
+            anim_tick: tick,
+            now: Utc::now(),
+            area_width: 100,
+            theme: &theme,
+            show_off_path: true,
         },
-    )
-    .expect("idle graph diagram");
+    );
     assert!(!rendered.anim_drawn);
 }
 
@@ -240,6 +234,7 @@ fn seed_running_graph(db: &Database) {
         archived: false,
         paused_by_reconciliation: false,
         allow_dirty_start: false,
+        approval_mode: crate::domain::graphs::ApprovalMode::Gate,
         infra_node_id: None,
         id: "lp1".to_string(),
         name: "team graph".to_string(),

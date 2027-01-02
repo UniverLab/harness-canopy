@@ -1,5 +1,4 @@
 use super::{log_terminal_exit, recent_output_snippet, SessionTarget};
-use crate::domain::sandbox;
 use crate::tui::agent::AgentStatus;
 use crate::tui::app::types::App;
 use crate::tui::gamification::MissionEvent;
@@ -105,7 +104,6 @@ impl App {
         let cli = agent.cli.as_str().to_string();
         let output_snippet = recent_output_snippet(agent, 5);
         self.record_interactive_exit_in_db(&agent_id, &working_dir, code);
-        self.merge_active_sandbox();
         let _ = self
             .db
             .close_agent_missions(&agent_id, &agent_name, &working_dir);
@@ -124,41 +122,9 @@ impl App {
         let _ = self.db.finish_interactive_session(agent_id, code);
     }
 
-    pub(super) fn merge_active_sandbox(&mut self) {
-        let Some(sandbox) = self.active_sandbox.clone() else {
-            return;
-        };
-        let merge_result = tokio::task::block_in_place(|| {
-            tokio::runtime::Handle::current()
-                .block_on(async { crate::domain::sandbox::merge_sandbox(&sandbox).await })
-        });
-        match merge_result {
-            Ok(outcome) => {
-                let _ = self.db.update_sandbox_run_status(
-                    &sandbox.id,
-                    Self::sandbox_merge_run_status(&outcome),
-                );
-                if let crate::domain::sandbox::MergeOutcome::MergeFailed(ref reason) = outcome {
-                    tracing::error!("Sandbox merge failed: {reason}");
-                }
-            }
-            Err(e) => {
-                tracing::error!("Sandbox merge error: {e}");
-                let _ = self.db.update_sandbox_run_status(&sandbox.id, "failed");
-            }
-        }
-        self.active_sandbox = None;
-    }
-
-    pub(super) fn sandbox_merge_run_status(
-        outcome: &crate::domain::sandbox::MergeOutcome,
-    ) -> &'static str {
-        match outcome {
-            sandbox::MergeOutcome::CleanMerge => "merged",
-            sandbox::MergeOutcome::ConflictResolution => "merged",
-            sandbox::MergeOutcome::MergeFailed(_) => "failed",
-        }
-    }
+    // Sandbox mode is removed: interactive sessions always run in the
+    // dialog's working directory, so there is no worktree to merge back
+    // on exit.
 
     pub(super) fn announce_interactive_exit(
         &mut self,

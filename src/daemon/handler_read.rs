@@ -3,6 +3,7 @@
 
 use crate::daemon::handler::TaskTriggerHandler;
 use crate::daemon::handler_formatting::internal_error;
+use crate::daemon::handler_read_approval::{set_parked_items_json, set_spec_review_json};
 use crate::daemon::handler_read_pause::{set_pause_pending_json, visible_graph_status};
 use crate::daemon::handler_run_exec::{graph_run_blocker, graph_run_json};
 use crate::daemon::handler_specs_helpers::build_spec_run_info;
@@ -131,19 +132,6 @@ fn set_graph_lifecycle_json(
     out["last_run_ok"] = serde_json::json!(last_run.as_ref().map(|(_, ok)| *ok));
 }
 
-/// Surface the per-graph spec-review override: the stored `spec_review_mode`
-/// plus `spec_review_effective`, the mode resolved against the current
-/// global `spec_review.enabled`.
-fn set_spec_review_json(out: &mut serde_json::Value, lp: &Graph) {
-    out["spec_review_mode"] = serde_json::json!(lp.spec_review_mode.as_str());
-    let dir =
-        crate::daemon::helpers::data_dir().unwrap_or_else(|_| crate::domain::prompts::canopy_dir());
-    let global = crate::domain::canopy_config::CanopyConfig::load(&dir)
-        .spec_review
-        .is_active();
-    out["spec_review_effective"] = serde_json::json!(lp.spec_review_mode.resolves_enabled(global));
-}
-
 fn build_graph_summary_json_with_last_run(
     db: &Database,
     lp: &Graph,
@@ -187,6 +175,7 @@ fn build_graph_summary_json_with_last_run(
     out["pending_approval"] = pending_approval_json(db, &lp.id).map_err(internal_error)?;
     set_run_workdir_json(db, &mut out, &lp.id, &lp.workdir).map_err(internal_error)?;
     set_spec_review_json(&mut out, lp);
+    set_parked_items_json(db, &mut out, lp)?;
     // CB30: when the graph draws from a queue, say so and name it, so the
     // reader knows where the sequence comes from.
     if let Some(queue_id) = lp.active_run_queue_id.as_deref() {
@@ -483,14 +472,11 @@ fn finalize_graph_details_json(
     Ok(())
 }
 
-/// The sandbox holding this graph's newest run's work: `{id, status}` as the
-/// row records it, or `null` when the graph never ran sandboxed. Kept out of
-/// [`graph_details_json`] so that function stays within the size limit.
-fn graph_sandbox_json(db: &Database, graph_id: &str) -> anyhow::Result<serde_json::Value> {
-    Ok(match db.latest_sandbox_run_for_owner("graph", graph_id)? {
-        Some(row) => serde_json::json!({ "id": row.id, "status": row.status }),
-        None => serde_json::Value::Null,
-    })
+/// Sandbox mode is removed: graphs no longer run in worktrees, so this is
+/// always `null`. Kept out of [`graph_details_json`] so that function stays
+/// within the size limit.
+fn graph_sandbox_json(_db: &Database, _graph_id: &str) -> anyhow::Result<serde_json::Value> {
+    Ok(serde_json::Value::Null)
 }
 
 /// Serialize an ensemble (F1) as the one unit `graph`/`graph_ensemble`

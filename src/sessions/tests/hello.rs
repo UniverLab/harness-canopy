@@ -76,12 +76,12 @@ fn hello_owner_features_extend_the_guest_list() {
         serde_json::from_str(&hello_frame("test-host", &[], false)).expect("valid JSON");
     assert_eq!(
         guest["features"],
-        serde_json::json!(["shelf", "shelf_upload"])
+        serde_json::json!(["shelf", "shelf_upload", "snapshot_deflate"])
     );
 
     let owner: serde_json::Value =
         serde_json::from_str(&hello_frame("test-host", &[], true)).expect("valid JSON");
-    let mut expected: Vec<&str> = vec!["shelf", "shelf_upload"];
+    let mut expected: Vec<&str> = vec!["shelf", "shelf_upload", "snapshot_deflate"];
     expected.extend_from_slice(OWNER_FEATURES);
     assert_eq!(owner["features"], serde_json::json!(expected));
 }

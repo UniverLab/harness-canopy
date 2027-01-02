@@ -1,15 +1,17 @@
 //! Rendering and packing merged scheduled-send deliveries.
 //!
-//! Pure text logic only: ordering parts, origin lines, separators, and the
-//! size caps. The delivery task in `scheduled_prompts` resolves display
-//! names and performs the single paste-and-submit write.
+//! Pure text logic only: ordering parts, separators, and the size caps. The
+//! origin header of each part comes from `delivery_header`; the delivery task
+//! in `scheduled_prompts` resolves display names and performs the single
+//! paste-and-submit write.
 
+use super::delivery_header;
 use crate::db::scheduled_prompts::ScheduledPrompt;
 
 /// Most parts one merged message may hold (FR5).
 pub(crate) const MAX_PARTS_PER_MESSAGE: usize = 20;
-/// Most bytes one merged message may hold, separators and origin lines
-/// included (FR5).
+/// Most bytes one merged message may hold, separators and headers included
+/// (FR5).
 pub(crate) const MAX_MESSAGE_BYTES: usize = 64 * 1024;
 
 /// Registry default for `scheduler.delivery_merge_window_s`, read here so
@@ -24,6 +26,8 @@ pub(crate) fn default_merge_window_s() -> u64 {
 /// One due send plus the display names the delivery task resolved for it.
 pub(crate) struct ResolvedPart<'a> {
     pub send: &'a ScheduledPrompt,
+    /// Name of the session the send is delivered to (never its id).
+    pub destination_name: String,
     pub graph_name: Option<String>,
     pub session_name: Option<String>,
     pub agent_name: Option<String>,
@@ -41,81 +45,13 @@ pub(crate) fn sort_parts(parts: &mut [ResolvedPart<'_>]) {
     });
 }
 
-/// The origin line before a part's prompt, by provenance kind (FR3).
-/// Display names fall back to their ids; a send without provenance is a
-/// prompt-builder send and names its own `fire_at`.
-pub(crate) fn origin_line(part: &ResolvedPart<'_>) -> String {
-    let send = part.send;
-    match part.send.provenance.as_ref().map(|p| p.kind.as_str()) {
-        Some("hook") => {
-            let event = &send.provenance.as_ref().expect("matched Some").event;
-            let graph = graph_display(part.graph_name.as_deref(), &send_graph_id(send));
-            format!("from: graph hook {graph} ({event})")
-        }
-        Some("agent") => {
-            let session = part
-                .session_name
-                .as_deref()
-                .or(session_id_of(send))
-                .unwrap_or(&send.target_session_id);
-            format!("from: session {session}")
-        }
-        Some("agent_trigger") => {
-            let prov = send.provenance.as_ref().expect("matched Some");
-            let agent = part
-                .agent_name
-                .as_deref()
-                .or(prov.agent_id.as_deref())
-                .unwrap_or("");
-            let trigger = prov.trigger.as_deref().unwrap_or("trigger");
-            format!("from: background agent {agent} ({trigger})")
-        }
-        Some("spec_review") => {
-            let graph = graph_display(part.graph_name.as_deref(), &send_graph_id(send));
-            format!("from: spec review (graph {graph})")
-        }
-        Some("deliver") => {
-            let graph = graph_display(part.graph_name.as_deref(), &send_graph_id(send));
-            format!("from: deliver (graph {graph})")
-        }
-        _ => {
-            let fire_at = send
-                .fire_at
-                .to_rfc3339_opts(chrono::SecondsFormat::Secs, true);
-            format!("from: you (scheduled {fire_at})")
-        }
-    }
-}
-
-fn send_graph_id(send: &ScheduledPrompt) -> String {
-    send.provenance
-        .as_ref()
-        .map(|p| p.graph_id.clone())
-        .unwrap_or_default()
-}
-
-fn session_id_of(send: &ScheduledPrompt) -> Option<&str> {
-    send.provenance
-        .as_ref()
-        .and_then(|p| p.session_id.as_deref())
-}
-
-/// A resolved name, falling back to the id when unresolvable (FR3).
-fn graph_display(resolved: Option<&str>, id: &str) -> String {
-    resolved
-        .filter(|name| !name.is_empty())
-        .unwrap_or(id)
-        .to_string()
-}
-
-/// One part's block: separator, origin, then the prompt text unchanged.
+/// One part's block: separator, then the delivered text (header and body).
 pub(crate) fn render_block(index: usize, total: usize, part: &ResolvedPart<'_>) -> String {
     format!(
-        "--- delivery {} of {} ---\n{}\n{}",
+        "--- delivery {} of {} ---\n{}",
         index + 1,
         total,
-        origin_line(part),
-        part.send.prompt
+        delivery_header::delivered_text(part)
     )
 }
 
@@ -174,132 +110,11 @@ mod tests {
     fn part<'a>(send: &'a ScheduledPrompt) -> ResolvedPart<'a> {
         ResolvedPart {
             send,
+            destination_name: "worker".to_string(),
             graph_name: None,
             session_name: None,
             agent_name: None,
         }
-    }
-
-    #[test]
-    fn hook_origin_names_graph_and_event() {
-        use crate::db::scheduled_prompts::ScheduledPromptProvenance;
-        let mut owned = send("a", "hi");
-        owned.provenance = Some(ScheduledPromptProvenance::hook("g-1", "on_failed"));
-        let resolved = ResolvedPart {
-            send: &owned,
-            graph_name: Some("canopy-next".to_string()),
-            session_name: None,
-            agent_name: None,
-        };
-        assert_eq!(
-            origin_line(&resolved),
-            "from: graph hook canopy-next (on_failed)"
-        );
-    }
-
-    #[test]
-    fn graph_origin_falls_back_to_the_full_id() {
-        use crate::db::scheduled_prompts::ScheduledPromptProvenance;
-        let mut owned = send("a", "hi");
-        owned.provenance = Some(ScheduledPromptProvenance::hook(
-            "969ee102-0138-4054-95fd-2946ef237431",
-            "on_completed",
-        ));
-        let unresolved = part(&owned);
-        assert_eq!(
-            origin_line(&unresolved),
-            "from: graph hook 969ee102-0138-4054-95fd-2946ef237431 (on_completed)"
-        );
-    }
-
-    #[test]
-    fn agent_origin_names_the_calling_session() {
-        use crate::db::scheduled_prompts::ScheduledPromptProvenance;
-        let mut owned = send("a", "hi");
-        owned.provenance = Some(ScheduledPromptProvenance::agent("caller-id"));
-        let resolved = ResolvedPart {
-            send: &owned,
-            graph_name: None,
-            session_name: Some("work".to_string()),
-            agent_name: None,
-        };
-        assert_eq!(origin_line(&resolved), "from: session work");
-    }
-
-    #[test]
-    fn session_origin_falls_back_to_the_session_id() {
-        use crate::db::scheduled_prompts::ScheduledPromptProvenance;
-        let mut owned = send("a", "hi");
-        owned.provenance = Some(ScheduledPromptProvenance::agent("caller-id"));
-        let unresolved = part(&owned);
-        assert_eq!(origin_line(&unresolved), "from: session caller-id");
-    }
-
-    #[test]
-    fn trigger_origin_names_agent_and_trigger() {
-        use crate::db::scheduled_prompts::ScheduledPromptProvenance;
-        let mut owned = send("a", "hi");
-        owned.provenance = Some(ScheduledPromptProvenance::agent_trigger("nudger", "cron"));
-        let resolved = ResolvedPart {
-            send: &owned,
-            graph_name: None,
-            session_name: None,
-            agent_name: Some("nudger".to_string()),
-        };
-        assert_eq!(
-            origin_line(&resolved),
-            "from: background agent nudger (cron)"
-        );
-    }
-
-    #[test]
-    fn spec_review_and_deliver_origins_name_the_graph() {
-        use crate::db::scheduled_prompts::ScheduledPromptProvenance;
-        let mut review = send("a", "hi");
-        review.provenance = Some(ScheduledPromptProvenance {
-            kind: "spec_review".to_string(),
-            graph_id: "g-9".to_string(),
-            event: String::new(),
-            session_id: None,
-            agent_id: None,
-            trigger: None,
-            target_session_name: None,
-            node_id: None,
-            run_id: None,
-            raw: false,
-        });
-        let resolved = ResolvedPart {
-            send: &review,
-            graph_name: Some("review-graph".to_string()),
-            session_name: None,
-            agent_name: None,
-        };
-        assert_eq!(
-            origin_line(&resolved),
-            "from: spec review (graph review-graph)"
-        );
-
-        let mut deliver = send("b", "hi");
-        deliver.provenance = Some(ScheduledPromptProvenance::deliver("g-9", "n-1", "r-1"));
-        let resolved = ResolvedPart {
-            send: &deliver,
-            graph_name: Some("review-graph".to_string()),
-            session_name: None,
-            agent_name: None,
-        };
-        assert_eq!(origin_line(&resolved), "from: deliver (graph review-graph)");
-    }
-
-    #[test]
-    fn prompt_builder_origin_names_the_rows_fire_at() {
-        let mut owned = send("a", "hi");
-        let fire_at = chrono::DateTime::from_timestamp(1_800_000_000, 0).expect("valid");
-        owned.fire_at = fire_at;
-        let unresolved = part(&owned);
-        assert_eq!(
-            origin_line(&unresolved),
-            "from: you (scheduled 2027-01-15T08:00:00Z)"
-        );
     }
 
     #[test]
@@ -315,7 +130,7 @@ mod tests {
     }
 
     #[test]
-    fn blocks_carry_separators_and_unchanged_prompts() {
+    fn merged_message_has_one_header_per_block() {
         let a = send("a", "AAA");
         let b = send("b", "BBB");
         let parts = [part(&a), part(&b)];
@@ -327,8 +142,7 @@ mod tests {
         let message = render_message(&blocks);
         assert!(message.contains("--- delivery 1 of 2 ---"));
         assert!(message.contains("--- delivery 2 of 2 ---"));
-        assert!(message.contains("AAA"));
-        assert!(message.contains("BBB"));
+        assert_eq!(message.matches(" → worker\n").count(), 2);
         assert!(message.find("AAA").expect("first") < message.find("BBB").expect("second"));
     }
 

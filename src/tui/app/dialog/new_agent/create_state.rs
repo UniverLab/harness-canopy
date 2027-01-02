@@ -9,7 +9,7 @@
 /// Top-level pill tab of the Ctrl+N create dialog.
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
 pub enum CreateTab {
-    /// Harness → Yolo → Sandbox → Directory.
+    /// Harness → Yolo → Directory.
     #[default]
     Agent,
     /// Shell → Directory.

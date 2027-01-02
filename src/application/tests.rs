@@ -58,11 +58,16 @@ mod test {
                 hook_launched: false,
             },
         );
-        service.notify_graph_finished("R4 graph", GraphFinishOutcome::Failed { spec_name: "R4" });
+        service.notify_graph_finished(
+            "R4 graph",
+            GraphFinishOutcome::Failed {
+                spec_name: Some("R4"),
+            },
+        );
         service.notify_graph_finished(
             "R4 graph",
             GraphFinishOutcome::Blocked {
-                summary: "needs human review",
+                node_name: Some("Fin"),
             },
         );
 
@@ -71,5 +76,29 @@ mod test {
             "R4 graph",
             "on_completed hook exited with code 1.",
         );
+    }
+
+    #[test]
+    fn outcome_body_names_what_failed_and_never_leaves_a_separator() {
+        use crate::application::notification_service::outcome_body;
+
+        assert_eq!(outcome_body("Failed", Some("spec-x")), "Failed · spec-x");
+        assert_eq!(outcome_body("Failed", Some("Fin")), "Failed · Fin");
+        assert_eq!(outcome_body("Failed", None), "Failed");
+        assert_eq!(outcome_body("Failed", Some("")), "Failed");
+        assert_eq!(
+            outcome_body("Approval required", Some("review")),
+            "Approval required · review"
+        );
+        assert_eq!(outcome_body("Blocked", Some("")), "Blocked");
+        for body in [
+            outcome_body("Failed", None),
+            outcome_body("Failed", Some("")),
+            outcome_body("Blocked", Some("")),
+            outcome_body("Approval required", None),
+        ] {
+            assert!(!body.ends_with(" · "), "{body:?} ends with a separator");
+            assert!(!body.starts_with(" · "), "{body:?} starts with a separator");
+        }
     }
 }

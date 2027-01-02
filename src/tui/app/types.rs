@@ -20,10 +20,20 @@ use crate::tui::app::terminal_search::TerminalSearch;
 
 mod graph_editor;
 mod interaction;
+mod own_session;
+mod records;
 mod sidebar;
 
 pub(crate) use graph_editor::{GraphEditorDialog, GraphEditorMode, RouterField, RouterRouteDraft};
-pub(crate) use interaction::{ctrl_c_exits_clis, CtrlCState, TerminalSelection};
+pub use interaction::Focus;
+pub(crate) use interaction::{
+    ctrl_c_exits_clis, ContextTransferSource, CtrlCState, RagTransferModal, SyncPanelState,
+    TerminalSelection,
+};
+pub(crate) use own_session::parse_own_session_id;
+pub(crate) use records::{
+    ProjectGraphEdge, ProjectRelationDialog, RecentActivityEvent, SessionProtocolState,
+};
 pub use sidebar::{AgentSectionFocus, AutomationKind, PanelFace, ProjectTab, SidebarLayer};
 pub(crate) use sidebar::{
     GraphLiveFocus, GraphSidebarMeta, ProjectPreviewSummary, SidebarStepMemory,
@@ -57,42 +67,8 @@ impl AgentEntry {
     }
 }
 
-/// Which panel has focus.
-#[derive(Clone, Copy, PartialEq, Eq)]
-pub enum Focus {
-    Home,
-    Preview,
-    NewAgentDialog,
-    #[allow(dead_code)]
-    LaunchpadDialog,
-    KnowledgeDialog,
-    KnowledgeViewer,
-    Agent,
-    ContextTransfer,
-    RagTransfer,
-    PromptTemplateDialog,
-    GraphEditorDialog,
-    GraphFormDialog,
-    ProjectRelationDialog,
-}
-
-#[derive(Clone, Copy)]
-pub(crate) enum ContextTransferSource {
-    Interactive(usize),
-    Terminal(usize),
-}
-
-#[derive(Clone)]
-pub(crate) struct SyncPanelState;
-
-#[derive(Clone)]
-pub(crate) struct RagTransferModal {
-    pub picker_selected: usize,
-    pub query: String,
-    pub context_payload: String,
-    /// Focus before the modal opened; the panel behind keeps drawing it.
-    pub prev_focus: Option<Focus>,
-}
+// Focus, ContextTransferSource, SyncPanelState and RagTransferModal live in
+// `interaction` and are re-exported above.
 
 // ── App struct ──────────────────────────────────────────────────
 
@@ -117,6 +93,12 @@ pub struct App {
     pub(crate) orphaned_sessions: Vec<crate::db::session::InteractiveSession>,
     /// The daemon session hub connection plus reconnect state.
     pub(crate) session_hub: super::session_hub::SessionHubState,
+    /// `CANOPY_AGENT_ID` from this process's environment, trimmed and
+    /// non-empty, when Canopy was launched inside a session.
+    pub(crate) own_session_id: Option<String>,
+    /// While running inside a live Canopy session, the single other session
+    /// this TUI most recently sized (so switching away or closing releases it).
+    pub(crate) sized_session_id: Option<String>,
     /// Notice about the hub connection (e.g. protocol mismatch), if any.
     pub(crate) hub_notice: Option<String>,
     /// Blocking notice when the daemon's version disagrees with this TUI's.
@@ -163,6 +145,9 @@ pub struct App {
     /// Rendered as the project row's first meta line.
     pub(crate) project_last_activity: HashMap<String, i64>,
     pub(crate) log_content: String,
+    /// Worker mode: the selected agent's log tail as the snapshot worker read
+    /// it, keyed by agent id. `refresh_log` never reads the file itself then.
+    pub(crate) snapshot_log_tail: Option<(String, String)>,
     pub(crate) log_scroll: u16,
     /// Last live-session output sequence `refresh_log` copied. The log copy
     /// is skipped while the sequence is unchanged; `None` forces the next
@@ -237,6 +222,10 @@ pub struct App {
     /// of `selected` — the wheel moves the view, never the cursor.
     pub(crate) interactive_off: usize,
     pub(crate) terminal_off: usize,
+    /// Inner list rect of the Automation tab's Graphs section, from the last frame.
+    pub(crate) automation_graphs_rect: Option<ratatui::layout::Rect>,
+    /// Manual wheel-scroll offset (graph rows) for the Automation Graphs list.
+    pub(crate) automation_graphs_off: usize,
     pub(crate) projects: Vec<Project>,
     pub(crate) selected_project: usize,
     pub(crate) agent_section_focus: AgentSectionFocus,
@@ -326,6 +315,22 @@ pub struct App {
     /// Mouse hit-test cells for the marker strip, populated during draw:
     /// `(spec id, row, col_start, col_end)` — mirrors `sidebar_tab_click_map`.
     pub(crate) graph_spec_strip_click_map: Vec<(String, u16, u16, u16)>,
+    /// Screen cell under the mouse while the live graph diagram is in view,
+    /// for the hover preview of return edges. `None` off the graph view.
+    pub(crate) graph_hover_pos: Option<(u16, u16)>,
+    /// Collapse key of the diagram box under `graph_hover_pos`, as of the
+    /// last frame that drew the diagram.
+    pub(crate) graph_hover_key: Option<String>,
+    /// Screen rect of each diagram box on the last frame, keyed by its
+    /// collapse key (the hit-test table for `graph_hover_key`).
+    pub(crate) graph_box_rects: Vec<(String, ratatui::layout::Rect)>,
+    /// Expanded `Not taken` group keys (`from:exit_target:cond`). Persists
+    /// across live updates while the same graph is open; resets on graph switch.
+    pub(crate) graph_expanded_not_taken: std::collections::HashSet<String>,
+    /// Screen rects of rendered `Not taken` group header rows on the last frame.
+    pub(crate) graph_not_taken_rects: Vec<(String, ratatui::layout::Rect)>,
+    /// Selected `Not taken` group header key (`from:exit_target:cond`), if any.
+    pub(crate) graph_live_selected_not_taken: Option<String>,
     /// Vertical scroll offset (in text lines) for the live graph view's main
     /// content area. Clamped to `[0, total_lines - panel_height]` on every
     /// render. Reset to 0 whenever the selected graph changes.
@@ -333,6 +338,12 @@ pub struct App {
     /// Total number of content lines rendered on the last frame — used to
     /// clamp `graph_live_view_scroll`. Populated by `render_graph_live_view`.
     pub(crate) graph_live_view_total_lines: u16,
+    /// Horizontal scroll offset (columns) for the live graph view in narrow
+    /// mode, where the diagram lays out at least 80 columns wide.
+    pub(crate) graph_live_view_scroll_x: u16,
+    /// Widest diagram line minus the visible body width on the last frame —
+    /// the clamp for `graph_live_view_scroll_x`.
+    pub(crate) graph_live_view_max_scroll_x: u16,
     /// Last frame that drew an animated graph connector: (animation_tick,
     /// (tick/3, tick/8)). `None` when the view was not drawn or animation was off.
     pub(crate) graph_anim_seen: Option<(u32, (u32, u32))>,
@@ -344,6 +355,10 @@ pub struct App {
     /// `awaiting_approval` — `None` when not open. See
     /// [`crate::tui::app::dialog::GraphApprovalDialog`].
     pub(crate) graph_approval_dialog: Option<crate::tui::app::dialog::GraphApprovalDialog>,
+    /// Owner modal listing parked `workspace` exec requests (`W` on home) —
+    /// `None` when not open. See [`crate::tui::app::dialog::WorkspaceApprovalDialog`].
+    pub(crate) workspace_approval_dialog:
+        Option<crate::tui::app::dialog::workspace_approval::WorkspaceApprovalDialog>,
     /// CT3 live-tail viewer for a running check node. Diagnostic-only: all
     /// reads, so dismissing it can never affect execution. `Some` while
     /// open (including after the node finishes, showing the final banner).
@@ -397,6 +412,10 @@ pub struct App {
     /// `knowledge_filter`, which filters entries *inside* a project.
     pub(crate) project_filter: String,
     pub(crate) sidebar_visible: bool,
+    /// Narrow mode (`< 80` columns): `true` once the person opened an item
+    /// (graph live view) so the content pane replaces the sidebar list.
+    /// Sessions flip the pane via `Focus::Agent` instead and never set this.
+    pub(crate) narrow_content_open: bool,
     pub(crate) term_width: u16,
     pub(crate) term_height: u16,
     /// CT31: whether the F1 Canopy hub overlay is open.
@@ -407,6 +426,31 @@ pub struct App {
     pub(crate) hint_marker: Option<ratatui::layout::Rect>,
     /// Global non-blocking calendar reminder toast queue.
     pub(crate) toast: crate::tui::toast::ToastQueue,
+    /// Every pending approval of every graph (Hub Approvals tab, toasts).
+    pub(crate) approvals: Vec<crate::tui::app::hub_approvals::ApprovalItem>,
+    /// Why the last approvals list failed; `None` after a successful load.
+    pub(crate) approvals_error: Option<String>,
+    /// Approval ids already seen by this process (announced or present at start).
+    pub(crate) approvals_seen: HashSet<String>,
+    /// Whether the first approvals load has run (it marks every id seen).
+    pub(crate) approvals_seen_init: bool,
+    /// The in-flight approvals list fetch, if any.
+    pub(crate) approvals_rx: Option<
+        std::sync::mpsc::Receiver<
+            Result<Vec<crate::tui::app::hub_approvals::ApprovalItem>, String>,
+        >,
+    >,
+    /// A decision landed while a list fetch was in flight: list again when it ends.
+    pub(crate) approvals_stale: bool,
+    /// The in-flight `approval get` for the Approvals tab's dialog, if any.
+    pub(crate) approval_get_rx:
+        Option<std::sync::mpsc::Receiver<crate::tui::app::hub_approvals::ApprovalGet>>,
+    /// Counter for unique approval toast ids.
+    pub(crate) toast_seq: u64,
+    /// Announcements waiting for the person; the panel lists them until closed.
+    pub(crate) announcements: Vec<crate::domain::announcement_inbox::Announcement>,
+    /// Which announcement the panel shows, its scroll and the copied note.
+    pub(crate) announcement_view: crate::tui::announcement_panel::AnnouncementView,
     /// Last-rendered tip action rows, for click hit-testing.
     pub(crate) hint_tip_got_it: Option<ratatui::layout::Rect>,
     pub(crate) hint_tip_hide_all: Option<ratatui::layout::Rect>,
@@ -414,6 +458,8 @@ pub struct App {
     pub(crate) hint_tip_close: Option<ratatui::layout::Rect>,
     /// Cursor of the hub's `Missions & stats` tab.
     pub(crate) legend_selected: usize,
+    /// Click-to-copy targets registered by the dialogs drawn this frame.
+    pub(crate) link_targets: crate::tui::link_copy::LinkTargets,
     pub(crate) show_copied: bool,
     pub(crate) copied_at: std::time::Instant,
     /// CT26: the copy-reflex Ctrl+C guard's state.
@@ -517,6 +563,12 @@ pub struct App {
     pub(crate) overview_sessions_digest: u64,
     pub(crate) hub_counts_digest: (i64, i64, i64, i64),
     pub(crate) pending_sends_digest: u64,
+    /// Canopy uptime in seconds from the latest snapshot (worker mode), so
+    /// the hub legend draws without querying the database.
+    pub(crate) canopy_uptime_secs: u64,
+    /// Pending scheduled sends for the selected session from the latest
+    /// snapshot (worker mode), so the prompt dialog draws without a query.
+    pub(crate) pending_sends_cache: Vec<crate::db::scheduled_prompts::ScheduledPrompt>,
     /// Preferred unit for sysinfo temperature labels.
     pub(crate) temperature_unit: crate::domain::canopy_config::TemperatureUnit,
     /// Resolved TUI color theme (T6), read from config once at startup.
@@ -526,6 +578,9 @@ pub struct App {
     pub(crate) suggestion_picker: Option<crate::tui::terminal_history::SuggestionPicker>,
     /// Per-session terminal histories (loaded on demand, cached in memory).
     pub(crate) terminal_histories: HashMap<String, crate::tui::terminal_history::SessionHistory>,
+    /// Background writer for terminal history and the global command
+    /// catalog: the interface thread records in memory and enqueues here.
+    pub(crate) history_writer: crate::tui::terminal_history::HistoryWriter,
     /// Terminal scrollback search state (Ctrl+F).
     pub(crate) terminal_search: Option<TerminalSearch>,
     /// CLI launch usage counters (persisted to disk).
@@ -675,8 +730,6 @@ pub struct App {
     /// delivery state.
     pub(crate) session_protocol_state: HashMap<String, SessionProtocolState>,
 
-    pub(crate) active_sandbox: Option<crate::domain::sandbox::Sandbox>,
-
     // Project relation graph
     pub(crate) project_relation_dialog: Option<ProjectRelationDialog>,
     pub(crate) project_graph_edges: Vec<ProjectGraphEdge>,
@@ -714,58 +767,10 @@ pub struct App {
     pub(crate) uptime_anchor: Option<std::time::Instant>,
 }
 
-/// One recent Canopy event retained for the Activity panel.
-#[derive(Clone)]
-pub(crate) struct RecentActivityEvent {
-    pub at: chrono::DateTime<chrono::Utc>,
-    pub summary: String,
-}
-
-impl App {
-    /// Keep a bounded event history so rendering never needs database I/O.
-    pub(crate) fn record_recent_activity(&mut self, summary: impl Into<String>) {
-        self.recent_activity_events.insert(
-            0,
-            RecentActivityEvent {
-                at: chrono::Utc::now(),
-                summary: summary.into(),
-            },
-        );
-        self.recent_activity_events.truncate(50);
-    }
-}
-
-#[derive(Clone)]
-#[allow(dead_code)]
-pub(crate) struct ProjectGraphEdge {
-    pub from_name: String,
-    pub to_name: String,
-    pub from_hash: String,
-    pub to_hash: String,
-    pub relation: String,
-}
-
-#[derive(Clone)]
-pub(crate) struct ProjectRelationDialog {
-    pub from_hash: String,
-    pub from_name: String,
-    pub available: Vec<crate::db::intelligence::IntelligenceNodeRecord>,
-    pub filtered: Vec<usize>,
-    pub selected_idx: usize,
-    pub relation_idx: usize,
-    pub relation_types: Vec<String>,
-    pub filter_buffer: String,
-    pub error: Option<String>,
-}
-
-/// Tracks session-start protocol block delivery per session for idempotency.
-/// The block is the static "[CANOPY]" contract, not the
-/// per-turn workspace/intents context, which is sent every turn
-/// regardless of this state.
-#[derive(Clone, Default)]
-pub(crate) struct SessionProtocolState {
-    pub protocol_sent: bool,
-}
+// Own-session helpers live in `own_session`; `parse_own_session_id` is
+// re-exported above so `crate::tui::app::types::parse_own_session_id` keeps
+// working. Record types live in `records`; re-exported above so paths such as
+// `crate::tui::app::types::ProjectGraphEdge` keep working.
 
 #[cfg(test)]
 mod router_routes_dialog_tests {

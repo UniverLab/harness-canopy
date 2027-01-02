@@ -33,8 +33,15 @@ the pid file only when that pid is alive **and** listening on the daemon's
 port. A stale file is removed by `start` (`removed a stale pid file (pid N)`)
 and by a `stop` that finds nothing to signal (`Daemon is not running
 (removed a stale pid file, pid N)`); `stop` never signals an unbelieved pid.
+`canopy daemon stop` waits up to 30 seconds for the daemon to disappear and returns as soon as it is gone; when the daemon is still shutting down after those 30 seconds, `stop` keeps the pid file and says so instead of reporting a failure. Before exiting, on Unix the daemon sends `SIGHUP` to every running session's process group (agent or terminal) and waits up to 3 seconds for them to exit cleanly (killing any survivors after that grace), while leaving their rows resumable for the next start. For a daemon that is not managed by systemd or launchd, `canopy daemon restart` waits the same 30 seconds and, if the old daemon is still alive then, starts nothing and prints one line naming its pid.
 An `INCONSISTENT` `daemon status` adds a `Stale pid file` line naming the
-fix. `daemon start` prints `Daemon started on port N` only once something
+fix. `daemon start` prints `Daemon started on port N (managed by systemd)` (or
+`launchd` on macOS) when it started the installed unit through the service
+manager, and `Daemon started on port N (detached)` when no unit or manager
+owned the start and it spawned the daemon itself. It prints
+`Daemon already listening on port N` and starts nothing when something already
+listens on the port. A `degraded` user manager (for example a failed unrelated
+user service) still counts as managed. It prints a `Daemon started` line only once something
 listens on the port: a directly spawned daemon that dies during start fails
 with `daemon exited during start: <line>` plus the lines it wrote since the
 spawn, and one that never listens within 20 s fails with
@@ -104,13 +111,21 @@ for `canopy update`. See
 | `canopy mcp` | MCP wizard — sync/add/remove canopy's MCP entry across platforms |
 | `canopy mcp --local-registry <path>` | Run the MCP wizard against a local registry directory instead of GitHub (same flag as `canopy setup --local-registry`) |
 | `canopy mcp` → Add | Add a server via pasted README JSON, local stdio command (with args + env), or remote URL (with headers); previews entries, marks `(replaces existing)` overwrites, then asks `Install on N platform(s)?` |
-| `canopy uninstall --dry-run` | Preview removal: stop daemon, remove service unit + `canopy.service.d/` drop-ins, revert platform configs, remove installed `canopy` skill directories, remove user-instruction skill pointer blocks (changes nothing) |
+| `canopy uninstall --dry-run` | Preview removal: stop daemon, remove service unit + `canopy.service.d/` drop-ins, revert platform configs, remove installed `canopy` skill directories, remove canopy blocks from user instruction files (changes nothing) |
 | `canopy uninstall --keep-shared-servers` | Only remove canopy's own `canopy` server entry; leave shared `fetch`/`filesystem` entries in place |
-| `canopy doctor` | Full health diagnostics (installed harnesses list with versions; an uninstalled harness stays silent unless something still references it; one `Retention:` line with `graph_runs` / session row counts and the active retention settings; one `TUI perf log` line with the log path and whether `tui.perf_log` is enabled) |
+| `canopy doctor` | Full health diagnostics (one `Harnesses:` row per installed harness with its version; a harness counts as installed only when the command found is its own, so `agent` linked into Grok's install does not count for Cursor; an uninstalled harness stays silent unless something still references it; with no embeddings model, one neutral `RAG is off` line and no RAG checks; a warning when registry changes await approval, naming `canopy registry pending` and `canopy registry apply`; a warning when desktop notifications are on but cannot be sent, with the reason and the program it checked (on WSL, the PowerShell path the sender starts, so a PowerShell found through the Windows mount and absent from `PATH` raises no warning); a warning when the daily health routine has not passed for more than 48 hours, with its age and why the last attempt was deferred; one `Retention:` line with `graph_runs` / session row counts and the active retention settings; one `TUI perf log` line with the log path and whether `tui.perf_log` is enabled) |
 | `canopy doctor --verbose` | Same, plus the searched PATH for missing harnesses (hidden otherwise) |
 | `canopy doctor --restore [--from <file>]` | Restore the verified backup over a damaged database (the damaged file is kept as `<name>.damaged-<UTC>`), then verify the restored file; refuses while the daemon is running |
 
-Both `canopy setup` and `canopy mcp` also rewrite legacy unauthenticated canopy MCP entries (the old URL form, with or without headers) to the stdio `canopy bridge` form, so existing harness configs keep working with the authenticated daemon. Before the first rewrite of a file, canopy creates a one-time `<config>.canopy-bak` backup; already-current bridge entries, missing files and unparsable files are left untouched.
+Both `canopy setup` and `canopy mcp` also rewrite legacy unauthenticated canopy MCP entries (the old URL form, with or without headers) to the stdio `canopy bridge` form, so existing harness configs keep working with the authenticated daemon. Before each rewrite of a file, canopy refreshes the `<config>.canopy-bak` backup with the pre-rewrite bytes, keeping only the latest one; already-current bridge entries, missing files, unparsable files, and entries that cannot be adapted without losing required data are left untouched.
+
+When syncing MCP servers across harnesses, canopy converts each server read from a harness into a **neutral** shape before adapting it for any target: that harness's `server_extras`, `required_fields` and `required_field_defaults` keys, and bookkeeping keys (`type`, `transport`) are removed, `fields_mapping` renames are undone (for example `environment` back to `env`), merged `command` arrays are split back into `command` and `args`, and besides the core fields (`command`, `args`, `env`, `cwd` for stdio; `url`, `headers` for remote), extra fields are kept only when no target lists them in `unsupported_keys`, `deprecated_keys`, `required_fields`, `required_field_defaults`, or `fields_mapping` values. An empty entry (neither `command` nor `url`) never shadows a complete entry from another harness; a standalone empty entry is retained so sync skips and reports it. Adding a server strips `type`/`transport` bookkeeping keys before adapting for each target.
+
+The same checked adapter governs sync, add, setup, and legacy `canopy` migration. For target required fields, a platform entry may set `required_field_defaults` (for example `required_field_defaults.type = { stdio = "local", remote = "remote" }`), which overrides matching against `required_fields`; if a field is configured in `required_field_defaults` without a default for the server's transport kind, canopy skips the server naming that field rather than falling back to `required_fields`. Only when a field has no `required_field_defaults` entry does canopy match semantically against `required_fields` by transport kind, skipping the server if no valid value exists (it never falls back to the first allowed value). Any target that would drop a non-empty `url`, `command`, `args`, `headers`, or `env` (because its target key is in `unsupported_keys` or `deprecated_keys`), or would produce an entry with neither `command` nor `url`, is skipped rather than written. Bookkeeping keys (`type`, `transport`) never cause a skip, and for the `canopy` entry itself, legacy `url`/`headers` are replaced by stdio `canopy bridge` instead of skipping.
+
+Reports never print header or env values: sync prints `Sync complete — <N> server(s) synced.` or `Sync partial — <X> synced, <Y> skipped, <Z> failed.` with `<platform>/<server>: skipped (<reason>)` and `<platform>/<server>: <error>` lines; add prints `'<name>' added to <X> platform(s).` or `'<name>' added to <X>, skipped on <Y>, failed on <Z> platform(s).` with each skip reason; setup prints `– Skipped <server> for <platform>: <reason>` and finishes with `⚠ MCP servers updated (<N> skipped)` when any entry was skipped. The status table shows `✓` only for harnesses holding the complete adapted server (matching essential non-empty fields and required transport fields, with `command` or `url` present).
+
+When editing a JSON file that contains `//` or `/* */` comments outside strings (such as `opencode.jsonc`), canopy splices only the touched entry so comments, key order, and other keys survive. If a JSONC file cannot be edited in place cleanly, or a plain JSON file fails to parse, canopy leaves the file untouched and reports an error.
 
 ## Platform registry
 
@@ -157,7 +172,7 @@ grace-gated check on every startup (and reinstalls re-appear on their own).
 | `canopy graph list --workdir <path>` | Filter graphs by workdir |
 | `canopy graph list --json` | Print one JSON array on stdout (keys: `id`, `name`, `status`, `workdir`, `current_spec`, `current_node`, the last two null when absent) instead of the table |
 | `canopy graph list --running` | Only graphs whose status is `running` (combinable with `--workdir` and `--json`); prints a compact one-line JSON array unless combined with `--json` |
-| `canopy graph info <id-or-name>` | Detailed status for a single graph (specs, runs, hooks, plus an `Idea queue` counts line when the graph has queued ideas) |
+| `canopy graph info <id-or-name>` | Detailed status for a single graph (specs, runs, hooks, plus an `Idea queue` counts line when the graph has queued ideas and an `approval: <gate|queue>` line, with `, parked: N` when N items wait at an approval node) |
 | `canopy graph crew [id-or-name]` | List harness/model assignments — agent nodes outside ensembles, ensemble members and agent hooks, each with platform, model, timeout, crew and availability. A member row bound to a crew shows `crew <name> v<applied>`, or `crew <name> v<applied> -> v<current> (applies at next dispatch)` when a newer crew version is pending. Omit the graph for every graph |
 | `canopy graph crew --platform <p> --model <m>` | Filter by exact platform and case-insensitive model substring |
 | `canopy graph crew --all` | Include archived graphs |
@@ -182,7 +197,7 @@ prefix. Ambiguous references list the candidates.
 
 With `--json` or `--running` the command goes through the daemon instead of
 reading the database directly, so scripts can ask whether a graph is running
-without opening `background_agents.db`. An empty result prints `[]`. If the
+without opening `canopy.db`. An empty result prints `[]`. If the
 daemon is unreachable it prints `daemon not reachable` on stderr (nothing on
 stdout) and exits 3; it never starts the daemon.
 
@@ -209,19 +224,18 @@ a builtin of the same name.
 
 Read skills from the configured `[skills]` sources (default:
 `https://github.com/UniverLab/skills`). `list`/`get` print to stdout.
-`canopy` with no subcommand prints the embedded `canopy` skill — the
-protocol, the capability map, and the rule to list and load the other
-skills — which travels inside the binary and is never older than it.
+`canopy` with no subcommand prints the embedded `canopy` skill — a short
+pointer that names `canopy skill list` and `canopy skill get` — which
+travels inside the binary and is never older than it.
 `install` writes that skill as a regular file to
 `<skills_dir>/canopy/SKILL.md` for every registry harness whose skills
-directory exists; it rewrites only missing or outdated copies (tracked by
-the `canopy_version` frontmatter marker) and is refreshed automatically by
-`canopy setup`, after `canopy update`, and on every daemon start (which
-only refreshes harnesses that already have the file). Files
-without a `canopy_version` marker are hand-written and left untouched
-(`skipped: not managed by canopy`). The repository also publishes the
-same skill without the `canopy_version` marker at `skills/canopy/SKILL.md`
-so any agent can install it with `npx skills add UniverLab/harness-canopy`.
+directory exists; it rewrites missing, outdated, and unversioned copies
+alike (tracked by the `canopy_version` frontmatter marker) and is refreshed
+automatically by `canopy setup`, after `canopy update`, and on every daemon
+start (which only refreshes harnesses that already have the file). The
+repository also publishes the same skill without the `canopy_version`
+marker at `skills/canopy/SKILL.md` so any agent can install it with
+`npx skills add UniverLab/harness-canopy`.
 The other skills are read live with `canopy skill list` / `canopy skill get <name>`
 and never copied into a skills directory.
 
@@ -231,13 +245,25 @@ and never copied into a skills directory.
 | `canopy skill list` | List skills, one `<name> - <description>` per line |
 | `canopy skill list --json` | Print the same list as a JSON array of `{name, description, source_url}` objects |
 | `canopy skill get <name>` | Print a skill's `SKILL.md` followed by every file under its `references/` directory, each headed `=== references/<path> ===` |
-| `canopy skill install` | Write the embedded `canopy` skill into every harness skills directory and clean up legacy skill copies (`~/.agents/skills/` symlinks and matching directories, and `~/.canopy/skills/` store entries); prints one line per harness (`installed`, `updated from <old>`, `current`, `skipped: not managed by canopy`) plus cleanup summaries |
+| `canopy skill install` | Write the embedded `canopy` skill into every harness skills directory and migrate legacy skill copies in one pass (store-carried names are deleted, other harness copies become redirect stubs naming `canopy skill get <name>`, legacy `canopy*` copies are removed, plus `~/.agents/skills/` symlinks, matching Essential Pack directories, and old `~/.canopy/skills/` store entries); an unknown skill fails with the install command, and any leftover copy without a redirect is reported as `legacy leftover: <path>`; prints one line per harness (`installed`, `updated from <old>`, `current`) plus cleanup summaries |
 
 ```sh
 canopy skill list
 canopy skill get code-review
 canopy skill install
 ```
+
+## Approval queue
+
+`canopy approval` lists and decides pending human approvals across every graph, through the
+`approval` tool. An id can be the full approval ID or a unique prefix.
+
+- `canopy approval list [--graph <id-or-name>] [--all]` — approvals waiting for a decision, oldest first. `--graph` takes a graph id, an unambiguous id prefix or an exact name. `--all` lists every status.
+- `canopy approval show <approval-id>` — one approval with its full prompt and artifacts.
+- `canopy approval approve <approval-id> [--comment <text>]` — approve it: the run settles Pass and its graph resumes along the pass edge (a parked queue item of a running graph resumes at its next item boundary).
+- `canopy approval reject <approval-id> [--comment <text>]` — reject it: the run settles Fail and its graph resumes along the fail edge (a parked queue item resumes the same way).
+
+See [graph execution](graphs-execution.md#approval-queue).
 
 ## Graph control
 
@@ -265,7 +291,7 @@ missing.
 | `canopy graph edit-idea <id-or-name> <idea-id> [--idea <text>] [--title <text>]` | Edit a pending idea's text and/or title before it starts |
 | `canopy graph approve <id-or-name> [--comment <text>]` | Approve a graph parked in `awaiting_approval` at an `approval` node: settles the pending run `pass` and resumes along the `pass`/`always` edge (an optional comment is recorded on the decision and reaches downstream nodes as `{{previous_output}}`/`{{previous_feedback}}`) |
 | `canopy graph reject <id-or-name> [--comment <text>]` | Reject a graph parked in `awaiting_approval`: settles the pending run `fail` and resumes along the `fail`/`always` edge — or fails the spec when no fail edge matches |
-| `canopy graph pause <id-or-name>` | Pause a running graph after the current node finishes |
+| `canopy graph pause <id-or-name> [--interrupt] [--reason <text>]` | Pause a running graph after the current node finishes; with `--interrupt` cancel the node in flight now instead (the graph stays resumable with `continue`). `--reason` (at most 500 characters) is recorded in the activity log and, with `--interrupt`, in the interrupted run's summary as `operator requested interrupt: <reason>` |
 | `canopy graph continue <id-or-name> --retry-current-node` | Resume a paused or failed graph by retrying the current node (or the owning ensemble when the current node is an ensemble member or join) (also resumes a paused graph whose current spec is pending with a recorded node; clears that spec's execution count and the reply says so). On an idea-driven graph (one run with `--idea`), it resumes that idea run; an idea graph that has never run is refused, naming `graph run --idea` as the way to start one |
 | `canopy graph continue <id-or-name> --skip-next-spec` | Resume a paused or failed graph by skipping to the next spec |
 | `canopy graph continue <id-or-name> --from <node> [--spec <spec>]` | Start a spec at a chosen node, reusing the recorded outputs of upstream nodes (refused, naming the node, if one failed, errored or was interrupted; defaults to the graph's current spec: a running/interrupted member, else a failed one, else the next pending one). On an idea-driven graph it resumes that idea run with the stored idea as `{{spec_content}}` and no `--spec` to give |
@@ -292,11 +318,9 @@ pauses at the next node boundary; meanwhile a second `pause` is a no-op
 answering `pause already pending`, and `continue`/`run` cancel the pending
 pause instead — see [Pending pauses](graphs-operations.md#pending-pauses).
 
-A `continue` on a sandboxed graph resumes inside that run's sandbox worktree;
-when the worktree is gone the continue is refused, naming the sandbox id,
-rather than running the graph against the original workdir. A failed
-sandboxed graph always keeps its worktree — see
-[Sandboxes](graphs-isolation.md#sandboxes).
+A `continue` resumes against the graph's stored workdir (or an explicit
+`workdir` override). Sandbox mode is removed — see
+[Sandbox removal](graphs-isolation.md#sandbox-removal).
 
 ## Agents
 
@@ -307,6 +331,87 @@ Read-only inspection of registered agents, served from the local database
 |---|---|
 | `canopy agent show <id>` | Show one agent's full stored definition, prompt last and untruncated |
 | `canopy agent show <id> --json` | Print the same definition as JSON (identical to the `agent` `get` action's output) |
+
+## Gardener
+
+Retired. The gardener's own pass, its duplicate and merge proposals and its
+confirm are gone; [Intelligence maintenance](#intelligence-maintenance) is
+the one pipeline that proposes and applies on confirmation. Served from the
+local database — no daemon required.
+
+| Command | Description |
+|---|---|
+| `canopy gardener run` | Run the maintenance pass now for every project with active nodes, regardless of the trigger and of any setting; prints each run as `intelligence maintain` does |
+| `canopy gardener run --force` | Accepted and ignored: a manual run always fires |
+| `canopy gardener confirm <id>` | Exits with an error: the gardener's proposals never applied anything. List maintenance proposals with `canopy intelligence proposals --project <hash>` and confirm one with `canopy intelligence confirm <run_id>`. Legacy ids are not mapped |
+
+The automatic pass follows `maintenance.enabled`. Once it is written in
+`config.toml` it decides alone and `gardener.enabled` is ignored. While it is
+not written, `gardener.enabled = false` keeps the automatic pass off, so an
+upgrade does not switch it on.
+
+## Intelligence maintenance
+
+`canopy intelligence maintain --project <hash>` runs the maintenance pipeline for
+one project now: a planner proposes compaction, supersession, archiving and
+relation changes; an adversarial reviewer must approve the whole batch; a dry-run
+checks every referenced node and the supersede chains. An approved batch is saved as
+a **proposed** run: `maintain` changes no node until you confirm it. Every run, proposed,
+applied, dismissed or rejected, is recorded in the run log.
+Nothing is ever permanently deleted. Served from the local database; no daemon
+required. A project too large for one planner prompt is planned in batches, one run per
+batch, printed as one `maintenance run <run_id>: <status>` line each; an approved batch
+prints `proposed: <run_id>, <n> operation(s); confirm with canopy intelligence confirm <run_id>`; a project with no
+active node prints `no active nodes for project <hash>`. A node body longer than 4 000
+characters reaches the model cut and marked `…[clipped]`, and the model may not compact
+it or supersede it as the old node; the stored node is never changed.
+
+`canopy intelligence proposals --project <hash>` lists the proposed runs of a project:
+each run id, its date (UTC), and for every operation its kind, the titles of the nodes it
+names and its rationale. Nothing is applied by listing.
+
+`canopy intelligence confirm <run_id>` applies a proposed run. The stored plan is
+dry-run against the live graph in the same transaction that applies it, and the run is
+marked `applied`. It refuses, changing nothing, when the run is not `proposed` (for
+example a second confirm), and when a node the plan names is no longer active or was
+edited after the review; such a run is then recorded as `rejected_dry_run`.
+
+`canopy intelligence dismiss <run_id>` drops a proposed run without applying it; the
+run reads `dismissed` in the log. It refuses any run that is not `proposed`.
+
+`canopy intelligence maintenance-log --project <hash>` lists the runs of a project
+with their status (`proposed`, `dismissed`, `applied`, `rejected_review`,
+`rejected_dry_run` or `rolled_back`), the number of changes, and, for a rolled-back run,
+the time of the rollback.
+
+`canopy intelligence rollback <run_id>` undoes one applied run completely: every
+lifecycle it changed goes back to its recorded value, the edges it inserted are
+removed, and the nodes it created are deleted, all in one transaction. The run then
+reads `rolled_back` in the log. It refuses, changing nothing, when the run is
+unknown, already rolled back, or not `applied`. It also refuses, naming the later
+run, when a later applied run of the same project touched a node or edge this run
+touched; roll that later run back first. A later run on other nodes does not block it.
+
+`intelligence_get_context` at scope `light` returns knowledge in a pinned order: the
+top 20 active facts and the top 20 active patterns of the project, ranked by hits in
+the last 30 days, then most recent update, then id. The order is stored when it is
+first needed and again after each applied maintenance run, and is otherwise kept as
+stored, so new queries do not reshuffle it and the prompt cache stays warm. A pinned
+node that is no longer active is skipped; the rest keep their order.
+
+`canopy intelligence refresh-light-cache --project <hash>` recomputes that order now.
+It is the only other way to re-rank it.
+
+The pipeline also starts on its own when at least `maintenance.volume_threshold`
+(default 50) nodes of a project changed since its last run, or when one node
+changed and seven days passed since that run. A project that has never run starts
+on the volume alone. Automatic runs need both the `gardener` (planner) and the
+`gardener_review` (reviewer) capabilities to resolve to a configured harness or
+crew, and the automatic pass switched on (`[maintenance].enabled`, or, while that key
+is not written, `gardener.enabled` not set to false; see [Gardener](#gardener)); without
+them no automatic run starts and nothing is recorded. Set
+`maintenance.enabled = false` in `config.toml` to stop automatic runs; the manual
+command still runs.
 
 ## Missions
 
@@ -434,6 +539,7 @@ agent node or hook — it never edits a graph.
 | `canopy crew model set <name> <platform> [<model>]` | Create or replace a named model entry; every crew member tracking it is rewritten to the entry's pair |
 | `canopy crew model list` | List every named model entry with the crews referencing it |
 | `canopy crew model delete <name>` | Delete a named model entry (refused while any crew references it) |
+| `canopy crew resolve --consumer <spec_review\|help\|gardener\|gardener_review>` | Show what one internal capability effectively runs. `spec_review` and `gardener` first print their crew's base plus the consumer's override, every value labelled `base`, `override` or `default`; all four then print an `internal_model:` block with `harness`, `model`, `crew`, `mode`, `min_pass`, `timeout_secs` and `enabled`, each with its source |
 
 A crew is a named, ordered member list ensembles and agent nodes/hooks bind
 to; member editing is MCP/TUI only (see
@@ -444,7 +550,15 @@ usual version sync, every bound ensemble. A crew can also include other
 crews by name (composition is managed through the MCP `crew` tool's
 `includes` field; `get`/`show` report the effective `members` with `from`
 plus `own_members` and `includes`), and `delete` is additionally refused
-while another crew includes the crew.
+while another crew includes the crew. Each consumer (`spec_review`,
+`gardener`) can specialize its crew without copying it through
+`[spec_review.crew_override]` / `[gardener.crew_override]` in
+`config.toml`: `model` swaps every member's model, `timeout_minutes` and
+the `infra_*` keys override per-member budgets (`0` means keep the base),
+and `[[...crew_override.add_members]]` tables append extra members
+(hand-edit only); `crew resolve` shows the effective result. An invalid
+override (unknown `model_ref`, malformed member) is refused at
+`config set` time, never at execution.
 
 ## Sessions
 
@@ -457,10 +571,12 @@ while another crew includes the crew.
 
 | Command | Description |
 |---|---|
-| `canopy shelf list [--json]` | List every shelf file (the host shelf plus every session's), newest first, through the daemon; `--json` prints the items with their file ids |
-| `canopy shelf open <file_id>` | Open one shelf file with the system viewer, via the daemon |
+| `canopy shelf list [--json]` | List every shelf file (the host shelf plus every session's), newest first, through the daemon; each line starts with the local arrival time (`HH:MM`); `--json` prints the items with their file ids |
+| `canopy shelf open <file_id>` | Open one shelf file with the system viewer, via the daemon; marks the file seen, unless run inside a Canopy session |
+| `canopy shelf delete <file_id>...` | Permanently delete one or more shelf files through the daemon, printing one line per id; never prompts, and a missing or invalid id does not stop the others |
+| `canopy shelf delete --all <session> [--yes]` | Permanently delete every shelf file of `<session>` (`host` for the host shelf) after confirmation; `--yes` skips the prompt and is required when there is no interactive terminal |
 
-Both subcommands go through the running daemon over the session-protocol
+All subcommands go through the running daemon over the session-protocol
 WebSocket — the CLI never writes the shelf itself. `file_id` is the
 16-lowercase-hex id printed by `canopy shelf list --json`.
 
@@ -476,10 +592,20 @@ WebSocket — the CLI never writes the shelf itself. `file_id` is the
 | `canopy remote devices [--json]` | List paired browsers (`id`, `label`, `paired_at`, `last_seen`) |
 | `canopy remote revoke <device_id> [--yes]` | Delete a paired browser and close its live connection at once, deleting its push subscription too. Asks `Type 'yes' to confirm` unless `--yes` is passed |
 | `canopy remote disconnect <device_id>` | Close a paired browser's live connection at once, keeping the pairing so it may reconnect |
-| `canopy remote invite <login> [--days N]` | Issue a single-use guest invite code for a GitHub login, printed once with its guest link and expiry (default 7 days; stored as a hash only) |
+| `canopy remote invite <login> [--days N]` | Issue a guest invite code for a GitHub login, printed once with its guest link and expiry (default 7 days; stored as a hash only). The first device to redeem it is bound to the invite and can reconnect with it until it expires or is revoked |
 | `canopy remote invites [--json]` | List guest invites (`login`, expiry, `live`/`used`/`expired`) |
 | `canopy remote uninvite <code-or-login>` | Revoke one invite by code, or every live invite by login |
+| `canopy remote trust-add <login> [--all] [--session <name>]... [--upload] [--write] [--write-session <name>]... [--yes]` | Trust a guest with every session (`--all`) or the named `--session` ones; `--upload` allows uploads into them. Without a write flag the guest is view-only (an existing guest keeps its stored permissions); `--write` grants write on every granted session and each `--write-session` on one. Asks `Type 'yes' to confirm` unless `--yes` is passed |
 | `canopy remote forward <port> \| --list \| --close <port>` | Enter a host-local port (`127.0.0.1`) into the phone tunnel forward list (`<port>` must be 1024..=65535 and listen on `127.0.0.1` now, same allow rules as `tunnel_open` (at most four per host) via the daemon); `--list` shows the union of CLI and session forwards, `--close` drops one from both. Owner-only; the daemon holds CLI forwards in memory (never persisted) and idle ones close with `tunnel_closed` after 15 minutes |
+| `canopy remote mcp token create --label <name> --scopes read[,orchestrate][,workspace] [--ttl <duration>] [--allow-workspace-risk]` | Create a scoped Remote MCP bearer token (256-bit secret, printed once). `workspace` lets a cloud agent run shell commands, read and edit files in one registered project, unsandboxed under your account; it requires `--allow-workspace-risk`, which prints a risk banner, and is never granted by default. Tokens with only `read` or `orchestrate` get `scope_denied` on the `workspace` tool. `--ttl` takes `30m`, `2h`, `24h` or `30d` (default `30d`; minimum `5m`, maximum `90d`); a token of 24 hours or less prints a short-lived hint. `--ttl-days N` is a hidden alias for `--ttl Nd`. Refuses while signed out (``not signed in: run `canopy remote login` first, then create the token again``) and when 100 tokens are already active. Only the SHA-256 hash, the `token_id`, the scopes and the expiry are stored. `orchestrate` lets the caller make your local agents work: treat it like access to the machine |
+| `canopy remote mcp token list` | List Remote MCP tokens with their `token_id`, `origin` (`cli` or `oauth`), label or client, scopes, `expires_at` and status (`active`, `expired` or `revoked`); never shows a secret |
+| `canopy remote mcp token revoke <token_id>` | Revoke a token. This host refuses it at once; the running daemon sends `mcp_token_revoke` to the relay within about a second while remote is on and connected |
+| `canopy remote mcp token revoke --all` | Revoke every active token of both origins (`cli` and `oauth`). This host refuses them at once; the running daemon sends each `mcp_token_revoke` to the relay within about a second |
+| `canopy remote mcp workspace approve <approval_id>` / `reject <approval_id>` | Decide one parked `workspace` `exec` by the `approval_id` the tool returned as `pending_approval`. An approval runs its command once, when the token retries. Logged in the project's activity log |
+| `canopy remote mcp workspace trust <token_id> --project <path> --minutes N` | Turn trust mode on for one token in one registered project: its `exec` runs without asking until the window ends. At most 240 minutes, and never past the token's expiry. Logged |
+| `canopy remote mcp workspace untrust <token_id> --project <path>` | End trust mode early for that token and project. Logged |
+| `canopy remote mcp autoconnect on\|off\|status` | Set `remote.mcp_autoconnect` (default off). When on, the daemon keeps the relay connection (`/ws/host`) open for Remote MCP without a QR session, reconnecting with backoff from 1 s to 60 s and re-sending the token set on each reconnect. Still needs a stored sign-in; `status` says `waiting for sign-in` until then. While it is on, `canopy remote off` does not drop the relay socket: turn autoconnect off too |
+| `canopy remote mcp oauth off\|status\|<scopes>` | Set `remote.mcp_oauth`, the scopes an OAuth grant from the relay may use on this computer: a comma-separated list of `read` and `orchestrate` (for example `read,orchestrate`). Off by default: with it off, every OAuth call is refused with status 403 and a JSON-RPC error that names this command. A grant uses only the scopes it holds that this list also has. An unknown scope is refused, naming `read` and `orchestrate`. `status` prints the valid scopes of the setting, then each live OAuth grant with the scopes that really apply to it. Tokens created on this computer are not affected. See `docs/network-and-privacy.md` |
 
 The same actions live in the TUI: `F1`, then `5` opens the hub's **Remote**
 tab — GitHub sign-in with the device flow, the relay switch and phase,
@@ -528,7 +654,11 @@ or as a JSON array; `no paired devices` when there are none. `canopy
 remote revoke <device_id>` deletes the device and closes its live
 connection at once, printing `revoked <device_id>` followed by `closed 1
 live connection` (`no live connection` when nothing was live), and refuses
-an unknown id with `no paired device with id <device_id>`. `canopy
+an unknown id with `no paired device with id <device_id>`. The relay is
+told the device was removed (see [What the relay
+receives](network-and-privacy.md)), so it can revoke that device's TURN
+credentials; while the relay link is down the notice waits for the next
+connection. `canopy
 remote disconnect <device_id>` closes the live connection the same way
 but keeps the pairing, printing `disconnected <device_id>` and refusing
 an unknown id the same way. `pair`, `on` and `revoke` ask
@@ -553,8 +683,9 @@ over their own key.
 A guest has no paired device, so it cannot pair: the host hands it an
 invite code instead. The code has two parts joined by a dot: the door,
 `CNR-` plus 16 Crockford base32 characters (80-bit random), and a binding
-secret of 26 Crockford symbols (130-bit random). The code works once and
-lives 7 days unless `--days N` says otherwise (at least 1 day).
+secret of 26 Crockford symbols (130-bit random). The first device to
+redeem the code is bound to the invite, which lives 7 days unless
+`--days N` says otherwise (at least 1 day).
 `canopy remote invite <login>` needs a signed-in host, resolves the login
 to its GitHub uid, stores only the door's SHA256 hash plus the secret, and
 prints the code once with the guest link and its expiry:
@@ -563,7 +694,7 @@ prints the code once with the guest link and its expiry:
 Invite code for octocat: CNR-7K3Q-HM9P-2XAB-CDEF.ABCDABCDABCDABCDABCDABCDAB
 Guest link: https://remote.univerlab.org/g/1001/76805a63a6980c18#invite=CNR-7K3Q-HM9P-2XAB-CDEF.ABCDABCDABCDABCDABCDABCDAB
 Expires: 2026-11-11 15:04:05 UTC
-Send octocat the link: it works once, after octocat signs in with GitHub.
+Send octocat the link: the first device to redeem it keeps access until the invite expires or is revoked.
 ```
 
 The link is `<relay_url>/g/<owner_uid>/<host_id>#invite=<code>`: the
@@ -582,13 +713,16 @@ and invite again. A note follows when remote is off, or when the login
 holds no trust grant: the code alone does not admit the guest, the login
 must also hold one (add it from the TUI Remote tab with `t`),
 or its offer is refused. The host publishes
-only door hashes to the room, and the first accepted guest offer burns every
-live invite for that login and forgets its secret, so a shared code opens
-nothing afterwards —
-nor does it reopen the door for the same guest: once that guest's relay
-socket closes (a reload, a dropped connection), it needs a fresh invite.
-Guests invited before this binding existed have no key on file: their next
-offer is refused, and they need a fresh invite after upgrading.
+only door hashes to the room. The first accepted guest offer binds every
+live invite for that login to the redeeming device and forgets its secret, so
+a shared code cannot bind a second device. The bound invite stays live: the
+same device reconnects after a reload or a dropped connection without a fresh
+invite, until the invite expires or you revoke it, and then the next offer is
+refused.
+Guests from before guest keys existed have no key on file: their next
+offer is refused, and they need a fresh invite after upgrading. An invite
+already redeemed before bound invites existed stays spent, so that guest
+needs a fresh invite as well.
 `canopy remote invites [--json]` lists each invite's login, expiry and
 `live`/`used`/`expired` state (`no invites` when there are none), and
 `canopy remote uninvite <code-or-login>` revokes one code or every live
@@ -613,15 +747,22 @@ of that login with a valid binding proof (see below). Trusting a login
 from before key binding existed leaves it keyless, so its next offer is
 refused until it redeems a fresh invite. A guest that registered a key at
 invite redemption is verified by signature on every offer — ECDSA P-256
-over SHA-256, the same crypto as the device path — and the relay cannot
+over SHA-256, the same crypto as the device path — and only while one of
+that login's invites stays bound and live: expiry or revocation refuses
+the next offer even though the key stays on file. The relay cannot
 impersonate it: a missing, malformed or invalid signature refuses the
 offer as `bad_signature`, and an offer timestamp more than 120 seconds
-off refuses as `stale`. Registration binds the key only when the redeeming
+off refuses as `stale`. This signature check is skipped only for a
+redeeming offer that carries a valid binding proof for a fresh live
+invite (see below), which replaces the stored key — so a guest joining
+from a new browser needs one fresh invite from the owner, not a
+remove-and-re-trust. Registration binds the key only when the redeeming
 offer proves it holds the invite's binding secret (a MAC the relay cannot
 forge, since the secret never reaches the relay) plus a signature proving
 possession of the matching private key; a public key without a valid
-binding MAC binds nothing, and the host stores the key only then. The key
-is never overwritten afterwards. Forgetting the login (from the
+binding MAC binds nothing, and the host stores the key only then. The
+replaced browser's key, and any unknown key without a fresh invite, stay
+refused as `bad_signature`. Forgetting the login (from the
 Remote tab) deletes the trust row and the key with it, so re-trusting a
 login starts keyless again.
 
@@ -650,7 +791,9 @@ Worked example: secret `ABCDABCDABCDABCDABCDABCDAB`, host
 MACs to `+oZj1BxazuIcAEQ5iXFlw5dGbAmxpbkGYfzrIrNxTZo=`. The host test
 asserts this byte for byte, so the guest page can reproduce it exactly.
 A `pubkey` without a valid `bind` binds nothing: the offer is refused as
-`bad_signature` and burns no invite.
+`bad_signature` and binds no invite. A `pubkey` with a valid `bind` for a
+fresh live invite replaces any stored key for that login, so the new
+browser binds and the previous browser's key stops verifying.
 
 ### The relay connection
 
@@ -665,7 +808,8 @@ sends a protocol Ping every 20 seconds and declares the socket dead when
 nothing comes back — no Pong, no frame — for 45 seconds, so a dead relay
 link is noticed within a minute instead of leaving the relay listing the
 host as online. A dropped socket is retried after one second, doubling to
-thirty seconds, with jitter.
+sixty seconds, with jitter; a socket that stayed up for five seconds or
+more counts as healthy, so its drop restarts the delay at one second.
 `canopy remote off` closes the socket and every live connection within a
 second, and `on` reconnects within a second — neither needs a daemon
 restart. If the relay answers HTTP 401, the
@@ -692,7 +836,15 @@ exact host, a domain suffix with or without a leading dot, an IP literal or
 CIDR range, or `*` for everything. It authenticates with the proxy URL's
 userinfo when present; without any of them the dial is direct. A proxy URL
 it cannot parse is a retryable relay error in `remote status`, never a
-silent direct dial.
+silent direct dial. Every wait on a silent relay, proxy, or handshake is
+bounded and abandoned instead of hanging: the overall dial gives up after
+20 seconds; through a proxy, TCP connect gives up after 10 seconds, the
+`CONNECT` write after 5 seconds, reading the `CONNECT` status after 10
+seconds, and the TLS/WebSocket upgrade after 15 seconds; sending an
+outbound relay frame gives up after 15 seconds. Each timeout is treated
+as a transient failure and retried with the same exponential backoff (1
+second doubling to 60 seconds with jitter). A healthy idle session socket
+stays open as long as pings are answered.
 
 Remote control is owner-only: the relay admits only hosts signed in with
 the same GitHub account. `login` prints the device URL and the code to
@@ -700,7 +852,8 @@ enter (`Open https://github.com/login/device and enter <user_code>`, plus
 the full verification URL when GitHub returns one), then polls GitHub at
 the interval it asks for — `slow_down` adds five seconds, an expired or
 denied code stops with a one-line message — and ends with `Signed in to
-GitHub as <login>.` It stores `{token, login, id}` in
+GitHub as <login>.` Each HTTP request to GitHub (device code, token poll,
+and user lookup) times out after 15 seconds if the server stays silent. It stores `{token, login, id}` in
 `~/.canopy/remote/github.json` (mode 0600, directory 0700); the token never
 appears in logs, errors, or status output. `logout` deletes that file and
 succeeds when it is already gone, printing `live connections close within
@@ -720,17 +873,26 @@ off), `bad_signature` or `forbidden` (paired, but its login holds no
 grant), then answers with a signature of its own. Both
 signatures cover the SDP, so the DTLS fingerprints are pinned end to end
 and neither the relay nor a TURN server can read or impersonate the
-session. Nothing but those signaling bodies reaches the relay.
+session. Nothing but those signaling bodies reaches the relay. If a peer
+stays silent during WebRTC negotiation or a channel/ICE operation, that
+wait fails after 10 seconds rather than stalling the host. Local tunnel
+connects fail after 5 seconds and stalled tunnel writes or reads after
+30 seconds; a stalled shelf download fails after 30 seconds with an
+internal error and releases its transfer slot.
 
 After the answer, each side trickles ICE candidates through the relay in
-the object form, and the host sends the minimal object because its local
-candidates carry no mids:
+the object form, and the host tags every trickled candidate — to an owner
+device or a guest, on both initial offers and ICE restarts — with the
+offer's `m=application` data-section `sdpMid` and `sdpMLineIndex` (falling
+back to the decimal string of `sdpMLineIndex` when `a=mid:` is absent, or
+`"0"` and `0` when no `m=application` section is present):
 
 ```json
 {"t": "ice", "candidate": {"candidate": "candidate:1 1 UDP 1694498815 203.0.113.7 5000 typ host", "sdpMid": "0", "sdpMLineIndex": 0}}
 ```
 
-`sdpMid` and `sdpMLineIndex` are present only when the sender knows them.
+For incoming candidates, `sdpMid` and `sdpMLineIndex` are present only when
+the sender knows them.
 The host still accepts the legacy bare string
 `{"t": "ice", "candidate": "<candidate-attribute>"}` from older browsers,
 and reads the mids into the peer connection when an object names them, so
@@ -738,29 +900,147 @@ a browser behind NAT, TURN or a mobile network connects like one on the
 LAN. A body with no candidate — the key missing, `null`, or another
 shape — is logged and ignored, and the connection stays up.
 
+The host binds only the wildcard UDP socket (`0.0.0.0:0`) and never sends
+local candidates on `127.0.0.0/8`, `::1`, link-local (`169.254.0.0/16`,
+`fe80::/10`), WSL2's internal `10.255.255.254`, or their IPv4-mapped IPv6
+forms: they are stripped from answer and ICE-restart SDPs and dropped before
+trickling. LAN host, server-reflexive, relay, and non-literal candidates
+(such as mDNS) are still sent.
+
+Before answering an offer or an ICE restart, the host waits up to 2 seconds
+for ICE candidates instead of a fixed delay: it answers as soon as at least
+one usable (non-excluded) `srflx` candidate is gathered — plus at least one
+usable `relay` candidate when a UDP `turn:` server is configured (omitted
+`transport=` or `transport=udp`, excluding `turns:` and `transport=tcp`) —
+or when ICE gathering completes, or when the 2-second cap (including ICE DNS
+resolution time on the initial answer) expires, whichever comes first.
+Candidates arriving after the answer SDP is read continue to trickle as
+`ice` frames carrying `sdpMid` and `sdpMLineIndex`.
+
+When building the peer connection for an offer, non-TLS `stun:` and `turn:`
+hostnames are resolved concurrently up front with a 1-second timeout per
+lookup and rewritten to IP literals (preserving scheme, port, and query
+parameters; `stun:` emits one IPv4 and one bracketed IPv6 literal when
+available, and `turn:` prefers IPv4 while passing IPv6-only hostnames
+through untouched). Already-literal IPs and `stuns:`/`turns:` URLs pass
+through untouched. A hostname that fails to resolve within 1 second is
+dropped (along with any server left with no URLs) so it cannot stall
+negotiation on reachable servers. Late TURN servers merged into an
+already-live connection are resolved the same way before deduplicating and
+merging.
+
+For TURN, the host caches a credential with a positive stated lifetime in
+memory and renews it in the background at two thirds of that lifetime
+(retrying failed renewals from 1 second up to 1 minute, and stopping on
+logout, remote off, or a relay URL or identity change). An offer waits at
+most 3 seconds for a fresh credential and shares one `/turn` request with
+any concurrent offer; on timeout or failure, it answers with the last
+cached credential (even if expired) plus `remote.stun_fallback`, or
+`remote.stun_fallback` alone (or direct candidates when empty). A fetch
+that finishes after the answer is stored for the next offers and added to
+the live connection unless the link is already down.
+
+If an attempt closes before its data channel opens, the daemon writes one
+info-level summary line to its existing log (`canopy daemon logs`) — no new
+log file or setting is added:
+
+```text
+remote: attempt failed offer_to_answer_ms=<ms|none> answer_to_close_ms=<ms|none> local=host(v4=<n>,v6=<n>),srflx(v4=<n>,v6=<n>),relay(v4=<n>,v6=<n>),other=<n> remote=host(v4=<n>,v6=<n>),srflx(v4=<n>,v6=<n>),relay(v4=<n>,v6=<n>),other=<n> local_sent=<n> local_dropped=<n> remote_failed=<n> pairs_tried=<n> pair_changes=<n> pair_selected=<local/remote|none> remote_early_kept=<n> remote_early_lost=<n> remote_after_close=<n> local_in_grace=<n> local_after_grace=<n> in_answer=host(<n>),srflx(<n>),relay(<n>) trickled=host(<n>),srflx(<n>),relay(<n>) last_local_ms=<ms|none> reason="<ended>"
+```
+
+The line never contains IP addresses, ports, ICE ufrags or passwords, TURN
+credentials, or device ids: candidates appear only as type and address-family
+counts (`other` sums unrecognized types and candidates without a literal IPv4
+or IPv6 address), and `pair_selected` contains only sanitized type tokens
+(`host`, `srflx`, `prflx`, `relay`, `other`) as `<local>/<remote>` or `none`.
+Attempts whose data channel opened emit none of this line and keep the
+existing `remote: device <device_id> disconnected: <reason>` line instead,
+with `pair_changes=<n> pair_selected=<local/remote|none>` appended.
+
+- `offer_to_answer_ms` / `answer_to_close_ms`: milliseconds from offer
+  verification to sending the answer, and from sending the answer to close
+  (`none` when either timestamp is missing, such as when sending the answer
+  failed).
+- `local` / `remote`: local candidates created and remote candidates received,
+  by type and family.
+- `local_sent` / `local_dropped`: usable local candidates delivered to the device
+  (both answer-SDP candidates when the answer sends successfully and trickled
+  candidates) and local candidates dropped (excluded unreachable addresses —
+  `127.0.0.0/8`, `::1`, link-local `169.254.0.0/16` and `fe80::/10`, WSL2's
+  internal `10.255.255.254`, and their IPv4-mapped IPv6 forms — unsignallable
+  candidates, a full or closed event queue, a failed trickle send, or usable
+  candidates in an answer whose send failed).
+- `remote_failed`: remote candidates refused, rejected, or timed out by the
+  stack.
+- `pairs_tried` / `pair_selected`: candidate pairs with connectivity-check
+  activity (nominated, request sent, or response received) and the selected
+  pair types from the ICE transport (the pair actually in use), falling back
+  to the nominated stats entry from the peer connection's `get_stats`
+  report when the transport has none yet (bounded to 2 seconds; reports
+  `0` and `none` on timeout).
+- `pair_changes`: how many times the selected pair changed while the attempt
+  ran, sampled five times a second from the ICE transport with one last
+  sample at disconnect (the first selection from `none` sets the pair
+  without counting; a repeat changes nothing). Pairs compare by candidate
+  identity, so a move between two pairs of the same types still counts.
+  Reported on the failed-attempt line and appended to the
+  `remote: device <device_id> disconnected: <reason>` line.
+- `remote_early_kept` / `remote_early_lost`: remote candidates that arrived
+  at the relay before `set_remote_description` completed, split between
+  those later added and those lost (either rejected or arriving before any
+  live peer existed; unrouted pre-peer keys are tracked up to 64 distinct
+  connections and never buffered).
+- `remote_after_close`: remote candidates arriving after the attempt closed
+  or entered a terminal link state.
+- `local_in_grace` / `local_after_grace`: local candidates created before the
+  answer SDP was read (carried in the answer) and after it was read or sent
+  (sent as separate trickle messages).
+- `in_answer` / `trickled`: usable local candidates in the sent answer SDP
+  versus sent afterwards as trickled `ice` frames, each broken down by type
+  (`host`, `srflx`, `relay`); excluded unreachable addresses and
+  unrecognized types count in neither.
+- `last_local_ms`: signed milliseconds after the answer was sent at which the
+  last local candidate was created (`none` if there was no local candidate or
+  no sent answer).
+
 Once the data channel is open, the browser speaks the same protocol v2 as
 `/sessions/ws`, with owner-only frames: `spawn`, `kill`, `graphs`,
 `graph_watch`, `graph_control`, `catalog`, `compose`, `resumable_list`,
 `session_resume`, `dir_list`, `resize`,
 `resize_release`, `host.metrics`, `host.metrics.watch`, `push_key`,
-`push_subscribe`, `push_unsubscribe`, `tunnel_ports`, `tunnel_open`,
-`tunnel_close`, `http_req` and `http_cancel` answer only the
-host owner's own paired device. A guest
+`push_subscribe`, `push_unsubscribe`, `push_prefs`, `push_prefs_set`,
+`tunnel_ports`, `tunnel_open`,
+`tunnel_close`, `http_req`, `http_cancel`, `notifications_list` and
+`notifications_read` answer only the host owner's own paired device. A guest
 inside its grant answers `error{code:"forbidden"}` naming the frame —
 `spawn is only available to the host owner's devices`, and so on — `kill`
 outside its grant stays `not_found`, and `graph_unwatch` stays a silent
 no-op. `resize` is clamped to 20–500 columns and 5–200 rows, at most one
 resize per session every 100 ms, the latest winning; a resize from the
 owner's device hands the session to that device until `resize_release`
-or disconnect hands it back to the smallest attached TUI (or keeps its
-size with none attached). The browser otherwise
+or disconnect. On `resize_release`, another owner device still holding the
+session takes it, or else the session goes back to the smallest attached
+TUI at once. On session-hub disconnect, if another owner device still
+holds the session it takes over at once; otherwise the session keeps its
+remote size for 5 seconds before returning to the smallest attached TUI
+(a local resize during that window is recorded without taking over until
+the grace elapses), so a brief reconnect at the same size emits no resize.
+A dropped WebRTC peer currently still releases its sessions immediately
+instead of waiting out the grace. With no local TUI attached, the
+session keeps that size until a local TUI attaches or types. The browser otherwise
 renders the host's size scaled, following `resized`. Terminal sessions
 are first-class for the owner, as on the local socket: they list, attach,
 and spawn — a terminal
 `spawn` may omit `cli` (or send `null`) to open the host user's default
 shell. A browser paired as a trusted guest login
 sees only its granted sessions — every other session answers `not_found`,
-as if it did not exist — while the owner keeps the full view. A session
+as if it did not exist — while the owner keeps the full view. Each item in a
+`sessions` or `session_added` frame sent to the host owner's paired devices
+also carries an optional `error_detail`: the first non-empty line of a failed
+session's failure detail, matching the TUI session card. It is absent when the
+session has not failed, and it is owner only: guest frames never carry
+`error_detail`, for any grant. A client that does not know the field can ignore
+it. A session
 whose process ends leaves the list for owner and guest alike, as if
 closed; attaching it afterwards answers `not_found`. A `spawn` names a directory (`workdir`)
 rather than a project. `workdir` may be absolute or start with `~/` (`~` and
@@ -788,29 +1068,119 @@ with no `yolo_flag` refuses it
 with `spawn: harness '<cli>' has no yolo mode`, and a `terminal` spawn with
 `spawn: field 'yolo' is not allowed for kind 'terminal'`. Each `catalog` CLI
 row carries `yolo: true|false`, so the browser only offers the switch where
-the host can honor it. Output and snapshot frames are chunked to stay under
+the host can honor it.
+
+Quick prompts reach a phone as they do in the terminal. A host that serves
+them says so with `quick_prompts: true` in its `catalog` reply; a host
+without the field does not. `{"t": "quick_prompts", "req": …}` answers
+`{"t": "quick_prompts", "req": …, "items": [{"name": …, "description": …}]}`:
+the built-in prompts and the user's own files, in the F5 menu's order, read
+at the time of the request. Bodies never leave the host. `{"t":
+"quick_prompt", "req": …, "id": <session>, "name": …}` delivers that prompt:
+`ok` once sent; `error{code:"not_found"}` for an unknown name, a missing
+session or a session outside the grant; `error{code:"forbidden"}` for an
+exited session; and `error{code:"composing"}` while the session holds input
+the user has not sent, with nothing written. In a harness session the prompt
+is submitted as one message; in a plain terminal session it is inserted and
+not submitted. The `text` form of `quick_prompt` stays refused on the remote
+bridge with `error{code:"forbidden"}`.
+
+A host that has `[remote] transcribe_command` set says so with `stt: true` in
+its `catalog` reply, for the owner's devices only; guests and a host with the
+setting empty get no `stt` field. `{"t": "transcribe", "req": …, "mime": …,
+"part": n, "parts": N, "data_b64": …}` sends a recording (`mime` is
+`audio/webm` or `audio/mp4`, and anything after a `;` such as `codecs=opus` is
+ignored) in parts from `0`, each within the data channel's
+frame size. Once every part has arrived the host answers
+`{"t": "transcribed", "req": …, "text": …}`, or an `error` with that `req`:
+`forbidden` for a guest, `bad_request` for a part, size or type outside the
+limits, and `busy` while another transcription runs on the device. The
+command's own failures come back as `error` too (see
+[network-and-privacy](network-and-privacy.md#dictation-transcription)).
+`{"t": "transcribe_cancel", "req": …}` drops the parts received and stops the
+command; it is sent without an answer.
+
+The notification centre works the same way. `hello.features` includes
+`notifications` for the owner's devices. A notification is raised when a graph
+completes, fails, blocks or asks for approval, and when an agent sends a file
+onto a session shelf (`file_received`; files reaching the same shelf within 10
+seconds form one notification, and a file a user uploads raises none). Each one
+is kept for 30 days. Owner devices only (`forbidden` for guests):
+`{"t": "notifications_list", "req": …, "before": id?}` answers
+`{"t": "notifications", "req": …, "items": [...], "unread": n, "more": bool}`,
+50 items per page, newest first; `before` is the id of the last item received,
+and the first page has no `before`. Each item is
+`{id, kind, title, body, graph_id, session_id, file_id, created_at, read_at}`,
+with `null` where a field does not apply. `body` is kept at most 300 characters
+long (the first 300, nothing appended; the push payload is not cut). `{"t": "notifications_read", "req": …,
+"id": n}` or `{"t": "notifications_read", "req": …, "all": true}` marks one or
+all read and answers `ok`; an unknown id answers `not_found`. When a
+notification is raised the host sends `{"t": "notification", "item": {...},
+"unread": n}`, and when notifications are marked read it sends
+`{"t": "notifications_state", "ids": [...], "all": bool, "unread": n}`, both to
+every connected owner browser. A `file_received` item carries no path and no
+file content: open the file from the session's shelf.
+
+A remote peer can ask for a compressed snapshot. The `hello` frame lists
+`snapshot_deflate` in `features` for every peer, and a client that reads it
+sends `{"t": "attach", "id": …, "accept": ["deflate"]}`. The host then
+compresses the whole snapshot once with raw deflate (RFC 1951, no zlib or
+gzip header) and sends the compressed bytes in the same `snapshot` and
+`snapshot_more` parts, each carrying `"enc": "deflate"`. The client joins the
+parts, base64-decodes them and inflates the result to get the raw snapshot
+bytes. A snapshot that does not shrink is sent raw, with no `enc` field, and
+an `attach` without `accept` (or one that does not list `deflate`) gets the
+raw parts it always did. The local socket never asks for compression.
+
+Output and snapshot frames are chunked to stay under
 16 KiB; a snapshot's first part carries `cols`/`rows`, the
 rest travels as `snapshot_more`, and the final `snapshot_more` carries
 `last: true` (an empty one when the snapshot fit the first part). A
 snapshot taken while a full-screen app runs switches the client to its
 alternate screen (`?1049h`) after the main buffer, and when any client
 resizes a session every connection attached to it receives
-`resized{id,cols,rows}` (only when the size actually changes). The host
-coalesces terminal output into larger `out` frames: the first output
+`resized{id,cols,rows}` (only when the size actually changes). The frame
+carries `remote:true` only when a remote owner device holds the size; it
+is absent otherwise. When that device has a label, the frame also carries
+`remote_name` with the label; it is absent otherwise.
+
+When the PTY's foreground process group changes, every connection attached to
+the session receives `{"t": "foreground", "id": …, "shell": bool}`: `shell`
+is `true` when the shell's own group holds the terminal again and `false` while
+another program does (the TUI then takes the command box away). It is sent only
+on a change, and not when a client attaches, so a client that connects mid-run
+learns the state at the next change. A host that cannot read the foreground
+sends nothing, and clients keep their screen-based rule. The host coalesces terminal output into larger `out` frames: the first output
 after a quiet spell is sent at once (a keystroke echo never waits), and
 what follows within 25 ms of a sent frame is batched and sent once 12 KiB
-has accumulated or the 25 ms have passed. The data channel sends that
-coalesced output at most 20 times per second per attached session, and
-the first frame after a 50 ms lull still leaves immediately. A
+has accumulated or the 25 ms have passed. The data channel paces that
+coalesced output by the transport's own unsent backlog instead of a fixed
+rate: nothing extra on a clear link, up to about 200 ms between frames when
+the whole budget is still in flight. While that backlog tops 16 KiB the
+output is held off-queue entirely, so a keystroke echo never queues behind
+data the link has not sent yet, and a hold past 64 KiB is replaced by a
+fresh `snapshot`. A
 client that falls more than 512 KiB or half a second behind gets a fresh
 `snapshot` in place of the backlog, so it always catches up to the current
 screen; `/sessions/ws` clients (the TUI) obey the same 512 KiB and
-half-second rule with a 4 ms batching window and without the 20-a-second
-cap, and control frames (`hello`,
+half-second rule with a 4 ms batching window and no backlog gate, and control frames (`hello`,
 `list`, `ok`, errors, `shelf`, `metrics`) are never dropped for a slow
 client. The shelf rides the same channel: `shelf_list` and `shelf_get`
 answer `shelf` and `file` frames, and `shelf_added` / `shelf_removed` push
-arrivals and removals. Files from
+arrivals and removals. Each item in a `shelf` or `shelf_added` frame sent to
+the host owner's paired devices also carries an optional `path`: the absolute
+host path of a readable copy or link of the file under
+`~/.canopy/shelf/paths/<file_id>/`, ending in the file's real name (extension
+included), so an agent CLI can open it. Links are reused when they already
+point at the stored file and replaced atomically through a temporary name in
+the same folder so concurrent listings cannot truncate the stored bytes. It is
+owner only: guest frames never
+carry `path`, and a client that does not know the field can ignore it. An item
+whose bytes on disk no longer match its recorded size carries an optional
+`damaged: true` (omitted when intact) on both owner and guest frames, carries
+no `path`, answers `error{code:"damaged"}` on `shelf_get` with the expected
+and found byte counts instead of empty or mismatched content, and can still be
+deleted. Files from
 terminal sessions stay hidden from lists and pushes and answer
 `error{code:"forbidden"}` on fetch. Host-shelf files (tied to no session)
 are visible to the owner and to guests with an all-sessions grant only. A
@@ -820,13 +1190,36 @@ host-shelf file while its grant names specific sessions, hears
 files never appear in its lists or pushes. `file`
 frames stay under 16 KiB, at most two downloads run at once — a third
 answers `error{code:"busy"}` — and their parts interleave with terminal
-output so a large image never stalls it. A host serves at most four device
+output so a large image never stalls it. A `shelf_get` may carry `from_part`
+to resume a dropped download: the host resends that part and the following
+ones with their real part numbers, or the whole file from part 0 when the
+field is absent or names no real part. A host serves at most four device
 connections at once — a fifth is told `busy` — each success refreshes the
 device's `last_seen`, and `canopy remote revoke` (or `disconnect`, keeping
 the pairing) closes a live connection within a second. A revoked device hears `error{code:"revoked"}` before its
 channel closes, so its app can say the device was removed; answers larger
 than the peer's negotiated frame cap are refused with
 `error{code:"frame_too_large"}` instead of being sent halfway.
+
+Each granted session carries its own write permission. A guest with write
+may type into the session, send prompts and quick prompts, and upload files
+into it. A view-only guest still lists, attaches, reads output and downloads,
+but its input, prompts, prompt drafts and uploads into that session are
+refused with `error{code:"forbidden"}` and the message
+`this session is view-only for you`. A new grant is view-only; a grant that
+predates the permission keeps writing, so no existing guest changes. The
+owner's own devices always write.
+
+A change to a connected guest's grant or write permission applies within
+about a second, without a reconnect. The guest hears `session_added` for each
+session the grant now includes (with its list entry) and `session_removed` for
+each session it no longer includes; an open attachment to a removed session
+closes, and any later frame about it answers `error{code:"not_found"}`. The
+guest's `catalog` is sent again with the write permission: `write: false` when
+it may write in none of its sessions, and `write_sessions`, a list of the ids
+it may write, when only some are writable. A catalog with neither field means
+every granted session is writable. A grant left with no session, or a login
+whose trust was removed, closes the guest's connection.
 
 Uploads travel the other way, and only for a trusted guest with the
 `upload` grant: `shelf_put_begin{req,id?,name,size,mime?,sha256}` answers
@@ -852,13 +1245,13 @@ and at most three uploads run per device — a fourth `begin` answers
 `error{code:"busy"}`. Uploads are stored with origin `user`, and a live
 target session receives one automatic `📎 the user attached NAME (N.N MB) →
 SHELF_PATH` line. `hello` carries `proto: 2` and
-`features: ["shelf", "shelf_upload"]` — plus `"graph_control"`,
-`"session_resume"`, `"dir_list"` and `"push"` for the host owner's own paired device; a client offers
+`features: ["shelf", "shelf_upload", "snapshot_deflate"]` — plus `"graph_control"`,
+`"session_resume"`, `"dir_list"`, `"push"`, `"push_kinds"` and `"notifications"` for the host owner's own paired device; a client offers
 upload only when `shelf_upload` is listed, so an older host without it
 stays usable.
 
-Push notifications let a paired owner device hear about graphs without
-keeping the remote open. `push_key{req}` answers `push_key{req,key}` with
+Push notifications let a paired owner device hear about graphs and shelf
+files without keeping the remote open. `push_key{req}` answers `push_key{req,key}` with
 the host's VAPID public key; `push_subscribe{req,endpoint,p256dh,auth}`
 stores that device's subscription (replacing a previous one), answers
 `ok{req}`, and sends the device one `push_enabled` confirmation;
@@ -871,6 +1264,22 @@ frame, or any push frame on the local socket, answers
 `error{code:"forbidden"}` naming the frame. What the host sends on these
 subscriptions, and what the push service learns, is described under
 [Web Push notifications](network-and-privacy.md#web-push-notifications-to-paired-phones).
+
+Each owner device chooses which kinds of push it gets. The kinds are
+`graph_completed`, `graph_failed`, `graph_blocked`, `graph_approval` and
+`file_received`, and all five are on until a device turns one off. The
+`push_kinds` feature in `hello` says the host supports this.
+`push_prefs{req}` answers `push_prefs{req,kinds}`, where `kinds` maps each
+of the five kinds to a boolean for that device. `push_prefs_set{req,kinds}`
+changes only the kinds it names (one or more, each with a boolean), answers
+the full `push_prefs{req,kinds}`, and stores nothing when any entry is
+refused: an empty object, an unknown kind or a value that is not a boolean
+answers `error{code:"bad_request"}`. Both frames work whether or not the
+device is subscribed. A kind turned off stops only that device's pushes; the
+notification is still stored, listed, counted as unread and sent live to open
+pages. The choice survives a restart, a new `push_subscribe` and a
+`push_unsubscribe`, and only revoking the device deletes it. A guest gets
+`error{code:"forbidden"}` for both frames, as for the other push frames.
 
 The phone tunnel lets an owner session on the data channel open a
 port the owner forwarded and fetch HTTP from `127.0.0.1` through it — for example
@@ -910,7 +1319,9 @@ spec's name), `current_node` (the node's *name*, never its id),
 `done`/`total` over the graph's queue or specs, `node_done`/`node_total`
 (the running spec's passed path nodes over its expected path — the same
 rule as the TUI card bar; `0`/`0` when there is nothing to show),
-`blocked` and `updated_at`:
+`node_states` (one string per bar node in path order: `passed`,
+`current`, `approval` or `pending`; its length is `node_total`, and it is
+`[]` when there is no bar), `blocked` and `updated_at`:
 
 ```json
 {"t": "graphs", "req": "g1"}
@@ -921,8 +1332,14 @@ skip — instead of failing the whole list, so one corrupt row never
 blanks the answer.
 
 `graph_watch{req,id}` first answers `graph{req,id,document,state}` — the
-graph's export document, exactly what `canopy graph export` writes, plus
-its live `state` — and then pushes `graph_state{id,state}` only when
+graph's `document` is the reduced drawing the plate draws: `format_version`,
+`name`, `nodes` (each with `name`, `kind`, `position` and a `config` holding
+only `platform`, `model`, `commit_rights` and the routes' labels), `edges`,
+`ensembles` and `infra_node` when the graph has one. The `document` carries
+no prompt, command, instruction, template, hook, preset or description
+(`canopy graph export` still writes the full document). The answer also
+carries the graph's live `state`, and then
+pushes `graph_state{id,state}` only when
 that state differs from the last one sent on the connection, re-read
 every 2 seconds. `state` carries `status`, `blocked`/`blocker`,
 `current_spec_id`, the `current_node` name, the `nodes` map of the
@@ -1001,6 +1418,46 @@ conversation UUID) and a launch that starts no process answers
 {"t": "session_resume", "req": "r2", "id": "7c1e4b2a-9d3f-4a6e-8b5c-2f0d1e3a4b6c"}
 ```
 
+The owner manages guests from a paired phone too. These five frames are
+owner-only on the remote bridge (a guest or any other non-owner peer answers
+`error{code:"forbidden"}` and nothing changes); the local socket answers
+`error{code:"bad_request"}`:
+
+- `guests{req}` answers `guests_list{req,guests}`, one entry per trusted
+  login in login order — plus every invited login that accepted no invitation
+  yet. Each entry carries `login`, `connected` (a live guest peer of that login
+  exists), `all_sessions`, `write_all`, `upload`, `sessions` (a list of
+  `{name,write}` for the named grants), `entered` (false for an invited login
+  that accepted nothing yet), and `expires_at` (the grant's RFC 3339 time
+  limit, absent when the grant has none).
+- `guest_permission{req,login,session,write,expires_at?}` sets one named
+  session's write permission, or the all-sessions grant's when `session` is
+  empty or absent, and answers `guest_permission_ok{req,login,session,write}`.
+  An unknown login, or a session outside the guest's grant, answers
+  `error{code:"not_found"}` with `no such grant`.
+- `guest_sessions{req,login,all,sessions,expires_at?}` replaces the guest's
+  grant: `all` true grants every session; otherwise the named `sessions` (each
+  `{name,write}`, view-only unless `write` is true) are granted. A name the
+  host no longer has may still be granted. Answers `guest_sessions_ok{req,login}`;
+  an unknown login answers `not_found` and creates nothing.
+- `guest_expiry{req,login,expires_at?}` sets only the guest's time limit and
+  answers `guest_expiry_ok{req,login}`. An unknown login answers `not_found`.
+- `guest_remove{req,login}` forgets the grant (or the pending invitation),
+  closes every live connection of that login, and answers
+  `guest_remove_ok{req,login}`. An unknown login answers `not_found`.
+
+`expires_at` is empty or null (clear), or an RFC 3339
+timestamp (set); on `guest_permission` and `guest_sessions` an absent
+`expires_at` keeps the stored limit, while on `guest_expiry` an absent
+`expires_at` clears it (no limit). A grant with write permission in any session always carries
+an expiry within seven days: any set or change that would leave a writable
+grant with none — or one further out — answers `error{code:"invalid_expiry"}`
+and changes nothing, so giving write to a view-only grant needs a valid
+`expires_at` in the same frame. A view-only grant may carry no expiry.
+
+A connected guest follows a change at once, without reconnecting: the answer
+is sent after the reaper has queued the change, and the next `guests` shows it.
+
 Host metrics ride the same channel, read-only, owner-only (guests get `forbidden`). `host.metrics{req}`
 answers `host.metrics{req,metrics}` with one sample — `cpu_usage`,
 `cpu_temperature_c`, `cpu_temp_source`, `memory_used_mb`,
@@ -1022,9 +1479,12 @@ The `[remote]` table in `~/.canopy/config.toml` carries `enabled` (default
 UniverLab's "Canopy Remote" OAuth App — no configuration needed),
 `host_label` (empty means the hostname), and `shelf_max_file_mb` (default
 `20`, clamped to at least 1) — the largest file a remote upload may send
-onto a session shelf; the TUI- and MCP-side `session_send_file` cap stays
+onto a session shelf; the TUI- and MCP-side `shelf` (action `send`) cap stays
 at 20 MiB. The value is read when the daemon starts, so changing it takes
-a restart. Overriding `github_client_id`
+a restart. `transcribe_command` (default empty, a list of the program and its
+arguments) is the transcriber for browser dictation; it is read at each
+request, so a change needs no restart. See
+[network-and-privacy](network-and-privacy.md#dictation-transcription). Overriding `github_client_id`
 with an empty string makes `login` stop before any request:
 `remote.github_client_id is not set in ~/.canopy/config.toml`.
 
@@ -1042,12 +1502,15 @@ all use.
 | `canopy config reset <key>` | Write the setting's default back |
 | `canopy config path` | Print the path of `config.toml` |
 
+A list setting (a string list such as `remote.mcp_oauth` or `remote.transcribe_command`) shows its effective value as a TOML array of strings, for example `["read", "orchestrate"]` or `[]`, in `config get`, the answer of `config set`, and each `config list` row. The Settings tab of the TUI edits it in the same form.
+
 Only the daemon writes `config.toml`, and it edits the file with `toml_edit`,
 so hand-written comments, key order and unknown keys survive every change.
 `canopy config set` reports what the user must do for the value to take
 effect: `applied`, `applies on next run`, `restart the daemon`, or `restart
 the TUI`. A hand edit is picked up by the daemon's file watcher without a
-restart, and an invalid value keeps the previous effective value — it is
+restart, and an open TUI picks it up within about two seconds, also without a
+restart. An invalid value keeps the previous effective value — it is
 reported by `canopy config list` and as a `canopy doctor` warning rather than
 being applied. `pending_restart` marks a restart-only setting whose value on
 disk differs from the one the running daemon loaded, including a key the file
@@ -1078,25 +1541,15 @@ hand.
 | `canopy rag purge [--yes]` | Delete the entire vector store and reset all RAG state; asks for confirmation unless `--yes` (`-y`) is given |
 | `canopy rag model retry` | Clear a failed local embedding-model download so the daemon retries it in the background, without re-running setup |
 
-## Sandboxes
+## Sandbox removal
 
-Sandboxed graph runs (`graph_control` `run` with `sandbox: true`) leave their worktree
-behind whenever it holds work; see [Sandboxes](graphs-isolation.md#sandboxes). These
-commands — or the [`sandbox` MCP tool](mcp-tools.md), which shares their
-implementation and refusals — are how you deal with them, and none of them
-guesses.
-
-| Command | Description |
-|---|---|
-| `canopy sandbox list` | Read-only: every sandbox worktree canopy created — id, path, graph/run that made it, branch, whether the branch holds commits that exist nowhere else, how far behind its base it is, and its status (`active`, `kept`, `cleaned`, `cleanup_failed`, `merged`, `discarded`). Directories under canopy's worktrees root with no sandbox row are listed as `untracked` and never touched |
-| `canopy sandbox list --json` | The same list as JSON |
-| `canopy sandbox land <id-or-prefix>` | Merge one sandbox's branch onto its base branch; refuses rather than forcing when the workdir is on another branch, has uncommitted changes, or the merge conflicts (naming the conflicting paths), and leaves the sandbox in place. On success it removes the worktree, deletes the branch and marks the sandbox `merged` |
-| `canopy sandbox discard <id-or-prefix>` | Remove one sandbox's worktree and delete its branch; refuses when the branch holds commits that exist nowhere else (or when that is uncertain) |
-| `canopy sandbox discard <id-or-prefix> --discard-unique-commits` | Explicit consent to delete commits that exist only in this sandbox, in that same call |
-
-`canopy clean` also reclaims sandboxes it considers finished once their branch
-holds no commits that exist nowhere else — it does not look at uncommitted
-files. Land or discard a `kept` sandbox you care about before running it.
+Sandbox mode is removed: `canopy sandbox ...` and `graph_control` `run` with
+`sandbox: true` now fail with a redirect (the `sandbox` MCP tool is gone; a call
+to it fails as an unknown tool, see [MCP tools](mcp-tools.md)) — `sandbox mode removed; protocol
+is now injected into your harness global instruction file (see
+docs/global-harness-pil.md)`. The protocol lives in each harness global
+instruction file and is never written into repos or worktrees; see
+[Sandbox removal](graphs-isolation.md#sandbox-removal).
 
 ## Clean
 
@@ -1142,7 +1595,7 @@ it came from. **Apply** says when a change takes effect: `applied` (at once),
 | `notifications.enabled` | `true` | bool | applied | Desktop notifications |
 | `update.check_enabled` | `true` | bool | applied | Automatic update checks |
 | `update.check_interval_hours` | 24 | 1–720 | applied | Hours between automatic update checks |
-| `announcements_enabled` | `false` | bool | next run | Upgrade and tip announcements (asked at setup; hourly HTTPS read of https://announcements.univerlab.org) |
+| `announcements_enabled` | `true` | bool | applied | Upgrade and tip announcements, on by default (hourly HTTPS read of https://announcements.univerlab.org); turn off with `canopy config set announcements_enabled false` or in the hub's Settings |
 | `embeddings_model` | empty | — | restart the daemon | Embedding model used by the knowledge layer |
 | `embeddings_idle_unload_secs` | 600 | 1–86400 s | restart the daemon | Idle time before the embedding model is unloaded |
 | `similarity_threshold` | 0.25 | 0.0–1.0 | next run | Lexical-cohesion threshold for semantic chunk merging |
@@ -1158,7 +1611,7 @@ it came from. **Apply** says when a change takes effect: `applied` (at once),
 | `scheduler.retry_delay_minutes` | 60 | 1–1440 | next run | Wait before a scheduled run is retried |
 | `scheduler.retry_max` | 3 | 0–20 | next run | Retries of a failed scheduled run |
 | `scheduler.delivery_merge_window_s` | 60 | 0–300 s | next run | Seconds a due scheduled send waits for later sends to the same session so they arrive as one message (`0` disables merging) |
-| `scheduler.max_hold_s` | 600 | 0–86400 s | next run | Seconds a held send may wait from the session's last keystroke before it is delivered anyway; a fresh keystroke restarts the count (`0` disables the cap). A session's waiting first prompt is exempt and holds until its harness is ready |
+| `scheduler.max_hold_s` | 600 | 0–86400 s | next run | Seconds a held send may wait from the session's last keystroke before it is delivered anyway; a fresh keystroke restarts the count (`0` disables the cap). A send held because the session's CLI is not ready (no drawn screen, output still settling, or a startup question on screen) is exempt from the cap: it holds until the session is ready, or after ten minutes is kept in the failed-sends list for recall instead of being delivered |
 | `scheduler.pre_escape_quiet_s` | 5 | 0–300 s | next run | Seconds an agent session's PTY must be quiet (no output) before a scheduled send writes Escape to dismiss idle overlays before delivering the prompt (`0` disables pre-escape; `CANOPY_PRE_ESCAPE_QUIET_S` overrides) |
 | `spec_attempt_limit` | 3 | 1–20 | restart the daemon | Separate graph executions a spec may fail with a verdict before it is blocked |
 | `spec_review.enabled` | `true` | bool | next run | Switch on the built-in adversarial spec review; while active, `spec_edit` requires a non-empty `intent` (`CANOPY_SPEC_REVIEW_ENABLED=true/false`) |
@@ -1167,6 +1620,36 @@ it came from. **Apply** says when a change takes effect: `applied` (at once),
 | `spec_review.model` | empty | — | next run | Model the spec review uses; empty takes the platform-wide roster entry |
 | `spec_review.max_parallel` | 2 | 1–8 | next run | Spec reviews that may run at once |
 | `spec_review.timeout_seconds` | 300 | 30-1800 s | next run | Seconds a spec review run may take; bounds one review, not a probe |
+| `spec_review.crew_override.model` | empty | — | next run | Model every spec review crew member runs with; empty keeps each member's own model |
+| `spec_review.crew_override.timeout_minutes` | 0 | 0–480 | next run | Per-member timeout override in minutes for the spec review crew; 0 keeps each member's own timeout |
+| `spec_review.crew_override.infra_retry_limit` | 0 | 0–10 | next run | Infra retry budget override for the spec review crew; 0 keeps each member's own budget |
+| `spec_review.crew_override.infra_crash_max_seconds` | 0 | 0–600 | next run | Infra crash window override in seconds for the spec review crew; 0 keeps each member's own window |
+| `spec_review.crew_override.infra_backoff_seconds` | 0 | 0–600 | next run | Infra backoff override in seconds for the spec review crew; 0 keeps each member's own backoff |
+| `internal_model.default.harness` | empty | — | next run | Shared harness every internal capability (`spec_review`, `help`, `gardener`, `gardener_review`) runs on unless its `[internal_model.overrides.<capability>]` names another; empty falls back to the legacy `[spec_review]` keys (and `[gardener]` for `gardener`), and leaves a capability inactive when none is set. The old names `adversarial_reviewer` and `intelligence_pruner` stay accepted as overrides aliases |
+| `internal_model.default.model` | empty | — | next run | Shared model every internal agent runs with; empty takes the platform-wide roster entry |
+| `internal_model.default.crew` | empty | — | next run | Shared crew every internal agent runs on; takes precedence over the harness (which is then ignored) |
+| `internal_model.default.timeout_secs` | 60 | 1–600 s | next run | Seconds a shared internal-model run may take; per-capability `[internal_model.overrides.<capability>]` timeouts win over it |
+| `internal_model.default.mode` | empty | `rotate`, `ensemble` | next run | How a shared crew runs: `rotate` (one member per run, the next one after a failed call) or `ensemble` (needs a crew; every member is asked, one model call each). `ensemble` applies to `spec_review` and `gardener_review` only, whose member verdicts are joined by `min_pass` (default: a majority); `help` and `gardener` rotate. Empty means `rotate` |
+| `internal_model.default.min_pass` | unset (majority) | 0 (unset), 1–16 | next run | Members that must pass for an ensemble run; 0 or a reset leaves it unset, which means a majority (`members / 2 + 1`); a value above the crew's member count is clamped to it when verdicts are joined |
+| `internal_model.<cap>.harness` / `.model` / `.crew` | empty | — | next run | This capability's own target, for `<cap>` = `spec_review`, `help`, `gardener` or `gardener_review`; empty inherits. Stored under `[internal_model.overrides.<cap>]`. A crew wins over harness and model |
+| `internal_model.<cap>.mode` | empty | `rotate`, `ensemble` | next run | How this capability's crew runs; empty inherits. `ensemble` needs an effective crew |
+| `internal_model.<cap>.min_pass` | 0 | 0 (inherit), 1–16 | next run | Members that must pass for an ensemble run; refused above the effective crew's member count, and clamped by the consumer if the crew later shrinks |
+| `internal_model.<cap>.timeout_secs` | 0 | 0 (inherit), 1–600 s | next run | Seconds this capability's run may take; 0 inherits the shared default or the built-in timeout |
+| `internal_model.<cap>.enabled` | `true` | bool | next run | Whether this capability runs; a reset returns it to `true` |
+| `gardener.enabled` | `true` | bool | next run | Retired: while maintenance.enabled is not written in config.toml, false keeps the automatic maintenance pass off; set maintenance.enabled instead. |
+| `gardener.threshold` | 20 | 1–1000 | next run | Retired: use maintenance.volume_threshold. |
+| `gardener.interval_days` | 7 | 1–365 days | next run | Retired: none; a project with a change runs after seven days. |
+| `gardener.crew` | empty | — | next run | Retired: use internal_model.gardener.crew. |
+| `gardener.platform` | empty | — | next run | Retired: use internal_model.gardener.harness. |
+| `gardener.model` | empty | — | next run | Retired: use internal_model.gardener.model. |
+| `gardener.timeout_seconds` | 300 | 30-1800 s | next run | Retired: use internal_model.gardener.timeout_secs. |
+| `maintenance.enabled` | `true` | bool | next run | Run Intelligence maintenance automatically when a project has enough changed nodes since its last run; `canopy intelligence maintain` always runs |
+| `maintenance.volume_threshold` | 50 | 1–10000 | next run | Nodes of one project changed since its last maintenance run that trigger a run; a project with at least one change runs anyway after seven days |
+| `gardener.crew_override.model` | empty | — | next run | Retired: none; edit the crew's own members. |
+| `gardener.crew_override.timeout_minutes` | 0 | 0–480 | next run | Retired: none; edit the crew's own members. |
+| `gardener.crew_override.infra_retry_limit` | 0 | 0–10 | next run | Retired: none; edit the crew's own members. |
+| `gardener.crew_override.infra_crash_max_seconds` | 0 | 0–600 | next run | Retired: none; edit the crew's own members. |
+| `gardener.crew_override.infra_backoff_seconds` | 0 | 0–600 | next run | Retired: none; edit the crew's own members. |
 | `ensemble_concurrency_cap` | 4 | 1–64 | restart the daemon | Ensemble members that run at once across every graph |
 | `graphs.*` | see [Tuning the engine](graphs-operations.md#tuning-the-engine) | see there | see there | Graph engine retry budgets, ensemble member caps, check output, and the graph catalogue URL |
 | `clean.retention_days` | 7 | 1–3650 days | next run | Days kept before `canopy clean` removes sessions and files |
@@ -1175,13 +1658,21 @@ it came from. **Apply** says when a change takes effect: `applied` (at once),
 | `graph_event_retention_days` | 90 | 1–3650 days | next run | Days a graph's event log is kept before `canopy clean` prunes it |
 | `clean.reclaim_min_deleted_rows` | 50 | 0–100000 | applied | Deleted rows that trigger VACUUM during `canopy clean` and the daemon health routine's prune pass |
 | `activity.retention_per_workdir` | 500 | 50–100000 | applied | Activity-log entries kept per workdir |
+| `project.scan_roots` | `[]` | list of paths | next run | Extra roots whose direct children are searched (non-recursively) for a same-basename `.git` directory when a registered project goes missing |
+| `shelf.feedback_notice` | `true` | bool | applied | Whether comments and decisions on a session's shelf files reach the sending session as one batched message; when off, the review is kept and readable with `shelf` `feedback` all the same |
 | `remote.enabled` | `false` | bool | applied | Whether this host accepts owner-only remote control via the relay |
 | `remote.relay_url` | `https://remote.univerlab.org` | — | next run | Relay URL for owner-only remote control; `https://`/`wss://`, or plain `http://`/`ws://` only for localhost, 127.x, or ::1 |
 | `remote.github_client_id` | `Ov23liVCfE58kUb3ssDy` | — | next run | Public Client ID of UniverLab's "Canopy Remote" OAuth App (identity only; empty disables `remote login`) |
 | `remote.host_label` | empty | — | next run | Label shown for this host; empty means the hostname |
-| `remote.stun_fallback` | empty | `stun:`/`stuns:` URL | applied | STUN fallback server used when the relay returns no ICE servers; empty means no fallback |
+| `remote.stun_fallback` | empty | `stun:`/`stuns:` URL | applied | STUN fallback server used when the relay returns no ICE servers, fails, or does not answer within 3 seconds for an offer; empty means no fallback |
+| `remote.mcp_autoconnect` | `false` | bool | next run | Keep the daemon dialing `/ws/host` for Remote MCP without a QR session, reconnecting with backoff (1 s to 60 s); needs a stored sign-in. Set with `canopy remote mcp autoconnect on\|off` |
+| `remote.mcp_oauth` | `[]` | string list | applied | Scopes an OAuth grant from the Remote relay may use on this computer (`read`, `orchestrate`). Empty, the default, refuses every OAuth call; so does a list with no `read` or `orchestrate` in it, and any other entry is ignored. Set with `canopy remote mcp oauth read,orchestrate` or `off` |
 | `daemon.cpu_quota_percent` | half the host's logical CPUs | 0–25600 | applied | CPU cap for every agent and gate the daemon spawns, in percent of one core (600 = 6 cores); `0` disables the cap ([CPU quota cap](graphs-isolation.md#cpu-quota-cap)) |
 | `calendar.feeds` | `[]` | list of tables | restart the daemon | Read-only external `.ics` feeds as `[[calendar.feeds]]` entries with `name`, `source` (HTTP(S) URL or local path), and `refresh_minutes` (default 15); edit by hand |
+
+The four capabilities take one of three target kinds: a model, a crew, or an ensemble (`mode = ensemble` over a crew, whose members are all asked and joined by `min_pass`). A crew wins over harness and model.
+
+Every `internal_model.<cap>.*` write is checked against the effective target after the change: a crew that does not exist, a harness not in the platform registry, `mode = ensemble` with no crew, or a `min_pass` above the crew's member count is refused and nothing is written. `config list` and `config get` show the source of each value: `exception` (the capability's own key), `default` (`internal_model.default.*`), `legacy:<dotted key>` (a legacy key such as `spec_review.platform` is in effect) or `builtin`. The legacy keys `spec_review.crew`, `spec_review.platform`, `spec_review.model` and `spec_review.timeout_seconds` keep working as the legacy layer.
 
 `scheduler.retry_*`, `spec_attempt_limit` and `spec_review.*` are not in
 `graphs.*`, which is why they are listed here.
@@ -1193,16 +1684,25 @@ seconds of each other, the session receives one message gathering them in
 when the session's first pending send becomes due and closes that many
 seconds later; a lone send is delivered when its window closes, and `0`
 restores one-message-per-send. Each part keeps its prompt text unchanged,
-preceded by `--- delivery <n> of <total> ---` and one origin line (`from:
-graph hook <graph> (<event>)`, `from: session <name>`, `from: background
-agent <agent> (<trigger>)`, `from: spec review (graph <graph>)`, `from:
-deliver (graph <graph>)`, or `from: you (scheduled <fire_at>)`). One merged
+preceded by `--- delivery <n> of <total> ---` and one header line
+`<origin> → <destination>`. The origin is `graph <graph>` for a graph hook
+or deliver node, `spec review` for a spec review notice, the sending
+session's name, `background agent <agent>` for an agent trigger, or `you`
+for a prompt built by hand; the destination is the target session's name.
+A session without a name shows as `unnamed session`, never by its id. The
+header is stamped once by the engine and the body follows unchanged. One merged
 message holds at most 20 parts and 64 KiB; the rest follows in consecutive
 messages, and a single part over 64 KiB goes alone, never split. A send
-created through `scheduled_prompts` with `raw: true` is exempt: it is
-written to the session exactly as typed — no paste envelope, no separator,
-no origin line — and never merged, so a slash command such as `/compact`
-runs (single line only; see `scheduled_prompts`). A send
+created through `scheduled_prompts` with `raw: true`, and any send to a live
+terminal session, is exempt: it is written exactly as typed — no paste
+envelope, no separator, no header — and never merged, so a slash command such as `/compact`
+runs (single line only; see `scheduled_prompts`). A session's waiting first
+prompt — the spawn prompt of `session open` queued until the harness is
+ready — is exempt from the window as well: it goes out in the first pass
+once the harness has drawn its screen and shows no startup question, and
+its output has been quiet for two seconds or fifteen seconds have passed
+since the session started; the session's other sends wait behind it instead
+of merging with it. A send
 whose target session is being typed in stays held until the line is
 submitted or cleared; `scheduler.max_hold_s` caps that hold from the
 session's last keystroke, and `scheduled_prompts list` shows a held send
@@ -1229,7 +1729,21 @@ is on does not block writes to other settings. When the review is active, each
 spec carries `review_state` (`unreviewed`, `in_review`, `approved`,
 `rejected`, `review_error`) and `review_findings` (`[{severity, text}]`).
 The reviewer is a universal quality gate and reports only an approval verdict
-and findings. Only approved specs can run; value routers can read `spec_type`,
+and findings. It also contrasts each spec against the project's active
+`decision` nodes from Intelligence (superseded and deprecated ones excluded)
+and rejects a spec that contradicts one, citing its id and title in the
+finding; a spec that intends to change an earlier decision must say so
+explicitly instead of contradicting it silently. The decisions it is shown
+come from the spec's project and from every project that contains it (its
+parent, and so on up to the root). Only decisions that share a term with the
+spec's name, intent, objective or functional requirements are shown, the
+best-matching first (ties go to the more recent), at most 20; a term shared
+by most candidates does not count, and stop words are ignored. A long
+decision is shown as a stretch of at most 500 characters with the most of the
+spec's terms. When nothing relates, the reviewer is shown no decisions. A
+finding that cites a decision id the reviewer was not shown is kept as an
+ordinary finding, and the dropped id is written to the log at warn level.
+Only approved specs can run; value routers can read `spec_type`,
 `spec_scope` or `previous_output`. `spec_edit` `create` accepts an optional
 `queue_id`: while the review is active the spec is appended to that queue
 once its review turns `approved` (never on `rejected` or `review_error`),
@@ -1248,6 +1762,52 @@ set via `graph_edit` `create`/`update`; `graph` `get`/`list` report
 `canopy graph info` prints `Spec review: <mode> (effective: on|off)` for a
 non-`inherit` graph. The `CANOPY_SPEC_REVIEW_ENABLED` environment variable
 overrides the global `spec_review.enabled` switch.
+
+The shared `[internal_model]` section sets one default target for the
+internal capabilities (`spec_review`, `help`, `gardener`, `gardener_review`),
+with per-capability partial overrides. The old names `adversarial_reviewer`
+(now `spec_review`) and `intelligence_pruner` (now `gardener`) are still accepted
+as override names; using an alias and its capability name together is refused. Only the `internal_model.default.*`
+keys are registry settings (`config set`/`list`); overrides are edited
+by hand in `config.toml`:
+
+```toml
+[internal_model.default]
+harness = "claude"
+model = ""
+crew = ""
+timeout_secs = 60
+
+[internal_model.overrides.help]
+timeout_secs = 20
+enabled = false
+```
+
+Each `[internal_model.overrides.<capability>]` table holds `harness`, `model`,
+`crew`, `timeout_secs`, `enabled`, `mode` and `min_pass`. Each field merges in
+order: the capability's override, then `[internal_model.default]`, then the legacy
+keys, then the built-in. A field empty in one layer falls to the next. A capability
+runs only while its own switch is on, its override is not `enabled = false`, and it
+has a harness or a crew. The switch is `[spec_review].enabled` for `spec_review`,
+`[maintenance].enabled` for `gardener_review`; `gardener` (the planner) follows
+the automatic pass switch described under [Gardener](#gardener); none for `help`.
+
+The legacy keys still apply until the shared target sets the field. `spec_review`,
+`gardener_review` and `help` read `[spec_review]` (`platform`, `model`, `crew`,
+`crew_override`); `gardener` reads `[gardener]` and then `[spec_review]`. A legacy
+key in effect logs a deprecation warning once per process. Timeouts do not inherit
+across capabilities: each takes its override, then the default, then its own legacy
+timeout (`spec_review.timeout_seconds` or `gardener.timeout_seconds`; none for
+`help` and `gardener_review`), then the built-in: 20 s for `help`, 60 s for
+`spec_review` and `gardener_review`, 120 s for `gardener`.
+
+`mode` is `rotate` (the default) or `ensemble`; `ensemble` needs a crew. `min_pass`
+is 1 to 16; when an ensemble's verdicts are joined it is clamped into 1 to the
+crew's member count, and when unset a majority of the members must approve. A timeout of zero
+or above 600 s, a `mode` other than `rotate`, `ensemble` or empty, and an override
+name that is not a capability or alias are refused with the offending key named — on `config set`
+nothing is written, and a hand-edited fault keeps the last valid config
+live while it is reported.
 
 ## Spec queues
 

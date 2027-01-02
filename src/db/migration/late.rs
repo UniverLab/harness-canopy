@@ -9,21 +9,6 @@ use crate::db::Database;
 // and is unchanged.
 
 impl Database {
-    /// CB42: add `sandbox_runs.cleanup_error` if missing.
-    pub(in crate::db) fn migrate_sandbox_cleanup_error_column(conn: &Connection) -> Result<()> {
-        // CB42: record cleanup failures on the sandbox run (req 6). A fresh DB
-        // gets the column above; an existing one is migrated idempotently here
-        // using the same pragma-guard pattern as every other ALTER in this file.
-        let has_cleanup_error: bool = conn.query_row(
-            "SELECT COUNT(*) FROM pragma_table_info('sandbox_runs') WHERE name = 'cleanup_error'",
-            [], |row| Ok(row.get::<_, i32>(0)? > 0)).unwrap_or(false);
-        if !has_cleanup_error {
-            conn.execute("ALTER TABLE sandbox_runs ADD COLUMN cleanup_error TEXT", [])
-                .map_err(|e| anyhow::anyhow!("Migration failed: {e}"))?;
-        }
-        Ok(())
-    }
-
     /// CM8: move `run:`/`sync:`/`launchpad:` rows out of `intelligence_nodes`.
     pub(in crate::db) fn migrate_operational_sessions_from_intelligence(
         conn: &Connection,
@@ -71,6 +56,12 @@ impl Database {
             )
             .map_err(|e| anyhow::anyhow!("Migration failed: {e}"))?;
         }
+        // Lifecycle sits beside status: the same call site brings both columns up.
+        Self::migrate_intelligence_nodes_lifecycle_column(conn)?;
+        // Schema version 13: the maintenance run log, see maintenance_schema.rs.
+        Self::migrate_intelligence_maintenance_runs(conn)?;
+        // Schema version 14: query telemetry and the light snapshot, see query_events_schema.rs.
+        Self::migrate_intelligence_query_events(conn)?;
         Ok(())
     }
 
@@ -780,6 +771,28 @@ impl Database {
             .unwrap_or(false);
         if !has_active_run_workdir {
             conn.execute("ALTER TABLE graphs ADD COLUMN active_run_workdir TEXT", [])
+                .map_err(|e| anyhow::anyhow!("Migration failed: {e}"))?;
+        }
+        Ok(())
+    }
+
+    /// Add graph `active_run_branch`: the branch the run's working copy was
+    /// on when the run started (a branch name, or `detached@<sha>` for a
+    /// detached HEAD), persisted so every continuation of the run can refuse
+    /// to dispatch when the working copy has since moved to another branch.
+    /// `NULL` on pre-existing rows (legacy runs fall back to no check) and
+    /// on non-git workdirs. Lives here rather than in `schema.rs` so that
+    /// file stays under the 800-line gate.
+    pub(in crate::db) fn migrate_graph_active_run_branch(conn: &Connection) -> Result<()> {
+        let has_active_run_branch: bool = conn
+            .query_row(
+                "SELECT COUNT(*) FROM pragma_table_info('graphs') WHERE name = 'active_run_branch'",
+                [],
+                |row| Ok(row.get::<_, i32>(0)? > 0),
+            )
+            .unwrap_or(false);
+        if !has_active_run_branch {
+            conn.execute("ALTER TABLE graphs ADD COLUMN active_run_branch TEXT", [])
                 .map_err(|e| anyhow::anyhow!("Migration failed: {e}"))?;
         }
         Ok(())

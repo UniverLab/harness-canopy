@@ -65,9 +65,150 @@ pub fn hold<T: 'static>(value: T) {
     HELD_TEMPS.with(|cell| cell.borrow_mut().push(Box::new(value)));
 }
 
+thread_local! {
+    static HOME_GUARD_DEPTH: std::cell::Cell<u32> = const { std::cell::Cell::new(0) };
+}
+
+/// Crate-wide lock for the process-wide `HOME` variable. Every test that
+/// sets or removes `HOME` does it through [`HomeEnvGuard`], so no two tests
+/// can change `HOME` under each other.
+static HOME_ENV_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+fn lock_home_env() -> std::sync::MutexGuard<'static, ()> {
+    HOME_ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner())
+}
+
+/// Points `HOME` at a directory for the life of the guard and restores the
+/// previous value on drop (removing the variable when there was none). It
+/// holds the crate-wide `HOME` lock the whole time. The lock is not
+/// reentrant: a test never holds two guards at once.
+pub struct HomeEnvGuard {
+    prev: Option<std::ffi::OsString>,
+    _lock: std::sync::MutexGuard<'static, ()>,
+}
+
+impl HomeEnvGuard {
+    pub fn set(path: &std::path::Path) -> HomeEnvGuard {
+        let lock = lock_home_env();
+        let prev = std::env::var_os("HOME");
+        std::env::set_var("HOME", path);
+        HOME_GUARD_DEPTH.with(|depth| depth.set(depth.get() + 1));
+        HomeEnvGuard { prev, _lock: lock }
+    }
+}
+
+impl Drop for HomeEnvGuard {
+    fn drop(&mut self) {
+        match self.prev.take() {
+            Some(value) => std::env::set_var("HOME", value),
+            None => std::env::remove_var("HOME"),
+        }
+        HOME_GUARD_DEPTH.with(|depth| depth.set(depth.get() - 1));
+    }
+}
+
+/// Point the test process at a disposable `$HOME` when it is still the
+/// developer's real one. `data_dir()` reads `dirs::home_dir()` directly (not
+/// `CANOPY_HOME_OVERRIDE`), so without this a machine whose live
+/// `~/.canopy/config.toml` enables spec review turns every `spec_edit`
+/// `create` into an "intent is required" refusal, and `make_log_path` writes
+/// into the developer's real logs. A thread already holding a
+/// [`HomeEnvGuard`] returns at once — its `HOME` is the guard's temp dir and
+/// the lock is not reentrant. Any other caller takes the lock first, so a
+/// temp `HOME` observed here can only be the leaked dir below (or a restored
+/// previous temp value), never another test's guard that could flip back to
+/// the real home mid-test. Leaked on purpose: dropping the `TempDir` would
+/// restore the real `$HOME` before the test body runs.
+pub fn isolate_process_home() {
+    use std::sync::OnceLock;
+    static HOME: OnceLock<tempfile::TempDir> = OnceLock::new();
+    if HOME_GUARD_DEPTH.with(|depth| depth.get() > 0) {
+        return;
+    }
+    let _lock = lock_home_env();
+    let already_temp = std::env::var_os("HOME")
+        .map(|value| std::path::Path::new(&value).starts_with(std::env::temp_dir()))
+        .unwrap_or(false);
+    if already_temp {
+        return;
+    }
+    let dir = HOME.get_or_init(|| tempfile::tempdir().expect("temp home"));
+    std::env::set_var("HOME", dir.path());
+}
+
+/// Ports a test bound itself (its own fake daemon or admin listener). Only
+/// these may be reached while the daemon guard is active.
+#[cfg(test)]
+static OWNED_PORTS: std::sync::Mutex<Vec<u16>> = std::sync::Mutex::new(Vec::new());
+
+/// Record that this test bound `port` itself, so the daemon guard lets
+/// requests reach it.
+#[cfg(test)]
+pub fn own_port(port: u16) {
+    OWNED_PORTS
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .push(port);
+}
+
+/// Whether a request to `port` would reach the developer's live daemon: the
+/// default port 7755, or the port named by `CANOPY_PORT`, unless the test
+/// opened that port itself.
+#[cfg(test)]
+pub fn is_refused(port: u16, env: Option<&str>, owned: &[u16]) -> bool {
+    if owned.contains(&port) {
+        return false;
+    }
+    port == 7755 || env.and_then(|value| value.parse::<u16>().ok()) == Some(port)
+}
+
+/// Panic when a test is about to send `op` to a live daemon port.
+#[cfg(test)]
+pub fn refuse_unowned_daemon_port(op: &str, port: &str) {
+    let Ok(number) = port.parse::<u16>() else {
+        return;
+    };
+    let env = std::env::var("CANOPY_PORT").ok();
+    let owned = OWNED_PORTS
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .clone();
+    if is_refused(number, env.as_deref(), &owned) {
+        panic!("test reached live daemon port {port} from {op}");
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use std::path::{Path, PathBuf};
+
+    use super::{is_refused, refuse_unowned_daemon_port};
+
+    #[test]
+    fn guard_refuses_the_default_and_env_ports_unless_owned() {
+        assert!(is_refused(7755, None, &[]));
+        assert!(is_refused(4000, Some("4000"), &[]));
+        assert!(!is_refused(4000, Some("4001"), &[]));
+        assert!(!is_refused(4000, None, &[]));
+        assert!(!is_refused(4000, Some("4000"), &[4000]));
+        assert!(!is_refused(7755, None, &[7755]));
+    }
+
+    #[test]
+    #[should_panic(expected = "trust_add")]
+    fn admin_post_to_the_default_port_panics_naming_the_operation() {
+        refuse_unowned_daemon_port("trust_add", "7755");
+    }
+
+    #[test]
+    #[should_panic(expected = "test reached live daemon port 7755 from trust_add")]
+    fn admin_remote_post_to_the_default_port_is_refused_before_connecting() {
+        let _ = crate::remote::admin_client::admin_remote_post(
+            "7755",
+            &serde_json::json!({ "action": "trust_add" }),
+        );
+    }
+
     use std::process::{Command, Stdio};
 
     #[test]

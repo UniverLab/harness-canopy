@@ -1,7 +1,5 @@
 use crate::domain::cli_config::PasteSubmitSpec;
-use crate::tui::agent::sanitize::{
-    command_after_shell_prompt, line_looks_sensitive_prompt, strip_shell_prompt_prefix,
-};
+use crate::tui::agent::sanitize::{command_after_shell_prompt, line_looks_sensitive_prompt};
 use crate::tui::agent::{
     AgentStatus, InteractiveAgent, PromptEntry, ACTIVITY_IDLE_THRESHOLD_MS, MAX_PROMPT_HISTORY,
 };
@@ -140,16 +138,6 @@ impl InteractiveAgent {
             .is_some_and(|text| line_looks_sensitive_prompt(&text))
     }
 
-    /// True when an interactive child (wizard, editor, running command)
-    /// owns the terminal, so input must go straight to the session instead
-    /// of the warp buffer. The session protocol v1 exposes no foreground
-    /// process group, so this is the submit-set `warp_command_running`
-    /// latch: set on warp submit, cleared once the shell is back at an
-    /// idle prompt (see `refresh_warp_command_state`).
-    pub fn foreground_app_active(&self) -> bool {
-        self.warp_command_running
-    }
-
     /// True when the shell owns the cursor line and is idle at a fresh
     /// prompt: no alternate screen, and the cursor line carries a
     /// shell-prompt marker with an empty command after it.
@@ -169,7 +157,7 @@ impl InteractiveAgent {
     /// for agent (non-terminal) sessions and while no command is latched
     /// as running.
     pub fn refresh_warp_command_state(&mut self) {
-        if !self.is_terminal || !self.warp_command_running {
+        if !self.is_terminal || !self.warp_command_running || self.echo_pending() {
             return;
         }
         if self.status != AgentStatus::Running || self.shell_at_idle_prompt() {
@@ -221,13 +209,14 @@ impl InteractiveAgent {
         Ok(())
     }
 
-    pub fn sync_warp_input_from_pty(&self, wait: Duration) -> Option<String> {
+    /// The command the shell is editing and the cursor's byte offset in it,
+    /// read after `wait` so the shell has had time to redraw the line.
+    pub fn sync_warp_input_from_pty(&self, wait: Duration) -> Option<(String, usize)> {
         if wait > Duration::ZERO {
             std::thread::sleep(wait);
         }
 
-        self.current_visible_line_text()
-            .map(|line| strip_shell_prompt_prefix(&line))
+        self.current_command_text()
     }
 
     /// Whether the child process is using alternate screen mode.

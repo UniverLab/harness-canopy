@@ -19,6 +19,7 @@ fn make_graph(id: &str, status: GraphStatus) -> Graph {
         archived: false,
         paused_by_reconciliation: false,
         allow_dirty_start: false,
+        approval_mode: crate::domain::graphs::ApprovalMode::Gate,
         infra_node_id: None,
         id: id.to_string(),
         name: format!("Graph {id}"),
@@ -944,4 +945,28 @@ fn assemble_populates_pending_approval_only_when_awaiting_approval() {
     paused_details.lp = paused_lp;
     let paused_state = assemble_graph_live_state(&db, &paused_details).unwrap();
     assert!(paused_state.pending_approval.is_none());
+}
+
+#[test]
+fn failed_graph_resolves_most_recent_failed_node() {
+    let db = test_db();
+    let lp = make_graph("lp_fail", GraphStatus::Failed);
+    db.insert_graph(&lp).unwrap();
+    db.insert_graph_spec(&make_spec("s1", "lp_fail", GraphSpecStatus::Failed, 1))
+        .unwrap();
+    db.insert_graph_node(&make_node("n1", "s1", GraphNodeKind::Agent, 1))
+        .unwrap();
+    db.insert_graph_node(&make_node("n2", "s1", GraphNodeKind::Agent, 2))
+        .unwrap();
+    db.insert_graph_node(&make_node("n3", "s1", GraphNodeKind::Agent, 3))
+        .unwrap();
+    let runs = vec![
+        make_run("lp_fail", "s1", "n1", GraphRunStatus::Fail, 1, None),
+        make_run("lp_fail", "s1", "n2", GraphRunStatus::Error, 1, None),
+        make_run("lp_fail", "s1", "n3", GraphRunStatus::Pass, 1, None),
+    ];
+    let (node_id, info) =
+        resolve_current_node_from_runs(&db, GraphStatus::Failed, Some("s1"), &runs);
+    assert_eq!(node_id.as_deref(), Some("n2"));
+    assert_eq!(info.status, Some(GraphRunStatus::Error));
 }

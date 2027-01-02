@@ -12,6 +12,7 @@ use anyhow::{Context, Result};
 
 mod binary_identity;
 mod identity;
+pub mod ownership;
 mod template;
 
 use template::TemplateArgs;

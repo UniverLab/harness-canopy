@@ -3,6 +3,9 @@
 //! carries. Split from `protocol.rs` for the file-size gate and re-exported
 //! there, so every existing `protocol::…` import keeps working.
 
+#[path = "protocol_frames/parse.rs"]
+pub mod parse;
+
 use std::path::Path;
 
 use serde_json::Value;
@@ -41,16 +44,24 @@ pub(crate) fn harnesses_in(canopy_dir: &Path) -> Vec<String> {
 
 /// Features only the host owner's own devices are offered, on top of the
 /// guest list.
-pub const OWNER_FEATURES: &[&str] = &["graph_control", "session_resume", "dir_list", "push"];
+pub const OWNER_FEATURES: &[&str] = &[
+    "graph_control",
+    "session_resume",
+    "dir_list",
+    "push",
+    "push_kinds",
+    "notifications",
+];
 
 /// `hello{proto,host_label,features,harnesses}`, sent on connect. `features`
-/// advertises the optional extensions this host speaks — `shelf` plus
-/// `shelf_upload` for every peer, followed by [`OWNER_FEATURES`] for the host
-/// owner's own devices — so a client can tell an older host from a newer one
-/// without probing. `harnesses` lists the installed harness names (see
-/// [`installed_harnesses`]) so the New dialog knows what to offer.
+/// advertises the optional extensions this host speaks — `shelf`,
+/// `shelf_upload` and `snapshot_deflate` for every peer, followed by
+/// [`OWNER_FEATURES`] for the host owner's own devices — so a client can tell
+/// an older host from a newer one without probing. `harnesses` lists the
+/// installed harness names (see [`installed_harnesses`]) so the New dialog
+/// knows what to offer.
 pub fn hello_frame(host_label: &str, harnesses: &[String], owner: bool) -> String {
-    let mut features: Vec<&str> = vec!["shelf", "shelf_upload"];
+    let mut features: Vec<&str> = vec!["shelf", "shelf_upload", "snapshot_deflate"];
     if owner {
         features.extend_from_slice(OWNER_FEATURES);
     }
@@ -68,10 +79,26 @@ pub fn sessions_frame(req: &str, items: &[SessionItem]) -> String {
 
 /// `snapshot{id,cols,rows,seq,data}`, sent on `attach` (and on lag resync).
 pub fn snapshot_frame(id: &str, cols: u16, rows: u16, seq: u64, data: &[u8]) -> String {
-    serde_json::json!({
+    snapshot_frame_enc(id, cols, rows, seq, data, None)
+}
+
+/// [`snapshot_frame`] with an optional `enc` field naming the encoding of
+/// `data` (`"deflate"`). `None` leaves the frame byte for byte as before.
+pub fn snapshot_frame_enc(
+    id: &str,
+    cols: u16,
+    rows: u16,
+    seq: u64,
+    data: &[u8],
+    enc: Option<&str>,
+) -> String {
+    let mut frame = serde_json::json!({
         "t": "snapshot", "id": id, "cols": cols, "rows": rows, "seq": seq, "data": encode_b64(data),
-    })
-    .to_string()
+    });
+    if let Some(enc) = enc {
+        frame["enc"] = Value::from(enc);
+    }
+    frame.to_string()
 }
 
 /// `out{id,seq,data}`: one output chunk after the snapshot's `seq`.
@@ -81,12 +108,16 @@ pub fn out_frame(id: &str, seq: u64, chunk: &[u8]) -> String {
 
 /// `snapshot_more{id,data,last}`: one continuation part of a snapshot whose
 /// first part travelled in the `snapshot` frame. Remote peers use it because
-/// a data-channel frame is size-bounded.
-pub fn snapshot_more_frame(id: &str, data: &[u8], last: bool) -> String {
-    serde_json::json!({
+/// a data-channel frame is size-bounded. `enc` (`"deflate"`) names the
+/// encoding of `data` as on [`snapshot_frame_enc`]; `None` adds no field.
+pub fn snapshot_more_frame_enc(id: &str, data: &[u8], last: bool, enc: Option<&str>) -> String {
+    let mut frame = serde_json::json!({
         "t": "snapshot_more", "id": id, "data": encode_b64(data), "last": last,
-    })
-    .to_string()
+    });
+    if let Some(enc) = enc {
+        frame["enc"] = Value::from(enc);
+    }
+    frame.to_string()
 }
 
 /// `exited{id,code}`.
@@ -94,11 +125,32 @@ pub fn exited_frame(id: &str, code: i32) -> String {
     serde_json::json!({"t": "exited", "id": id, "code": code}).to_string()
 }
 
-/// `resized{id,cols,rows}`: the session's PTY size changed (some client
-/// resized it). Sent to every connection attached to the session, only when
-/// the size actually changes.
-pub fn resized_frame(id: &str, cols: u16, rows: u16) -> String {
-    serde_json::json!({"t": "resized", "id": id, "cols": cols, "rows": rows}).to_string()
+/// `foreground{id,shell}`: the PTY's foreground process group changed.
+/// `shell` is true when the shell's own group holds it again.
+pub fn foreground_frame(id: &str, shell: bool) -> String {
+    serde_json::json!({"t": "foreground", "id": id, "shell": shell}).to_string()
+}
+
+/// `resized{id,cols,rows,remote?,remote_name?}`: the session's PTY size
+/// changed (some client resized it). Sent to every connection attached to
+/// the session, only when the size actually changes. `remote: true` is added
+/// only when a remote owner device holds the size, so older clients see the
+/// same frame; `remote_name` is added only when that device has a label.
+pub fn resized_frame(
+    id: &str,
+    cols: u16,
+    rows: u16,
+    remote: bool,
+    remote_name: Option<&str>,
+) -> String {
+    let mut frame = serde_json::json!({"t": "resized", "id": id, "cols": cols, "rows": rows});
+    if remote {
+        frame["remote"] = serde_json::Value::Bool(true);
+    }
+    if let Some(name) = remote_name {
+        frame["remote_name"] = serde_json::Value::String(name.to_string());
+    }
+    frame.to_string()
 }
 
 /// `size_released{id}`: the device that sized the session let go (or
@@ -153,6 +205,18 @@ pub fn shelf_added_frame(item: &ShelfItem) -> String {
     serde_json::json!({"t": "shelf_added", "item": item}).to_string()
 }
 
+/// `shelf{req,id?,items}` built from already-serialised items, so an owner's
+/// items can carry the host `path` ([`super::shelf_path`]).
+pub fn shelf_frame_values(req: &str, id: Option<&str>, items: &[Value]) -> String {
+    serde_json::json!({"t": "shelf", "req": req, "id": id, "items": items}).to_string()
+}
+
+/// `shelf_added{item}` from an already-serialised item (see
+/// [`shelf_frame_values`]).
+pub fn shelf_added_value_frame(item: &Value) -> String {
+    serde_json::json!({"t": "shelf_added", "item": item}).to_string()
+}
+
 /// `shelf_removed{file_id}`, broadcast to every connection when a shelf
 /// loses a file (delete, prune, retention or orphan sweep).
 pub fn shelf_removed_frame(file_id: &str) -> String {
@@ -194,6 +258,13 @@ pub fn attach_frame(id: &str) -> String {
     serde_json::json!({"t": "attach", "id": id}).to_string()
 }
 
+/// `attach{id,accept}`: a client that can read the listed encodings (for
+/// example `["deflate"]`) asks for them.
+#[cfg(test)]
+pub fn attach_frame_accept(id: &str, accept: &[&str]) -> String {
+    serde_json::json!({"t": "attach", "id": id, "accept": accept}).to_string()
+}
+
 /// `detach{id}`: drop one session subscription.
 pub fn detach_frame(id: &str) -> String {
     serde_json::json!({"t": "detach", "id": id}).to_string()
@@ -209,9 +280,21 @@ pub fn prompt_frame(req: &str, id: &str, text: &str) -> String {
     serde_json::json!({"t": "prompt", "req": req, "id": id, "text": text}).to_string()
 }
 
+/// `quick_prompt{req,id,text}`: one quick prompt, held hub-side while the
+/// session holds unsent input.
+pub fn quick_prompt_frame(req: &str, id: &str, text: &str) -> String {
+    serde_json::json!({"t": "quick_prompt", "req": req, "id": id, "text": text}).to_string()
+}
+
 /// `resize{id,cols,rows}`: resize one session's PTY and parser.
 pub fn resize_frame(id: &str, cols: u16, rows: u16) -> String {
     serde_json::json!({"t": "resize", "id": id, "cols": cols, "rows": rows}).to_string()
+}
+
+/// `resize_release{id}`: stop sizing one session's PTY so other clients
+/// keep the size they give it.
+pub fn resize_release_frame(id: &str) -> String {
+    serde_json::json!({"t": "resize_release", "id": id}).to_string()
 }
 
 /// `spawn{req,kind,cli?,model?,workdir,name?,prompt?,interactive_args?,fallback_args?,model_flag?,id??,accent?,harness_conversation_id?,yolo?,preserve_args?}`:
@@ -286,12 +369,87 @@ pub fn shelf_list_frame(req: &str, id: Option<&str>) -> String {
 
 /// `shelf_get{req,file_id}`: ask for one file's bytes as `file` parts.
 pub fn shelf_get_frame(req: &str, file_id: &str) -> String {
-    serde_json::json!({"t": "shelf_get", "req": req, "file_id": file_id}).to_string()
+    shelf_get_from_frame(req, file_id, None)
+}
+
+/// `shelf_get{req,file_id,from_part?}`: ask for one file's bytes starting at
+/// `from_part`; `None` sends the whole file from the start.
+pub fn shelf_get_from_frame(req: &str, file_id: &str, from_part: Option<u32>) -> String {
+    match from_part {
+        Some(part) => {
+            serde_json::json!({"t": "shelf_get", "req": req, "file_id": file_id, "from_part": part})
+                .to_string()
+        }
+        None => serde_json::json!({"t": "shelf_get", "req": req, "file_id": file_id}).to_string(),
+    }
 }
 
 /// `shelf_delete{req,file_id}`: ask the host to remove one shelf file.
 pub fn shelf_delete_frame(req: &str, file_id: &str) -> String {
     serde_json::json!({"t": "shelf_delete", "req": req, "file_id": file_id}).to_string()
+}
+
+/// `shelf_seen{req,file_id}`: mark one shelf file seen.
+pub fn shelf_seen_frame(req: &str, file_id: &str) -> String {
+    serde_json::json!({"t": "shelf_seen", "req": req, "file_id": file_id}).to_string()
+}
+
+/// `shelf_comment{req,file_id,body,media_sec?}`: add an owner review comment.
+pub fn shelf_comment_frame(req: &str, file_id: &str, body: &str, media_sec: Option<i64>) -> String {
+    serde_json::json!({
+        "t": "shelf_comment",
+        "req": req,
+        "file_id": file_id,
+        "body": body,
+        "media_sec": media_sec,
+    })
+    .to_string()
+}
+
+/// `shelf_comment_delete{req,file_id,comment_id}`: delete one of the
+/// owner's review comments. Test-only: the hub socket parses it, but only
+/// paired owner devices send it (see `bridge_shelf_review`).
+#[cfg(test)]
+pub fn shelf_comment_delete_frame(req: &str, file_id: &str, comment_id: i64) -> String {
+    serde_json::json!({
+        "t": "shelf_comment_delete",
+        "req": req,
+        "file_id": file_id,
+        "comment_id": comment_id,
+    })
+    .to_string()
+}
+
+/// `shelf_comments{req,file_id}`: list a shelf file's comments oldest first.
+pub fn shelf_comments_frame(req: &str, file_id: &str) -> String {
+    serde_json::json!({"t": "shelf_comments", "req": req, "file_id": file_id}).to_string()
+}
+
+/// `shelf_comments{req,file_id,comments}`: answer with a file's comments.
+pub fn shelf_comments_answer_frame(
+    req: &str,
+    file_id: &str,
+    comments: &[crate::db::shelf::ShelfComment],
+) -> String {
+    serde_json::json!({
+        "t": "shelf_comments",
+        "req": req,
+        "file_id": file_id,
+        "comments": comments,
+    })
+    .to_string()
+}
+
+/// `shelf_decide{req,file_id,decision?}`: set (`"approved"`/
+/// `"changes_requested"`) or clear (`None`) a file's decision.
+pub fn shelf_decide_frame(req: &str, file_id: &str, decision: Option<&str>) -> String {
+    serde_json::json!({
+        "t": "shelf_decide",
+        "req": req,
+        "file_id": file_id,
+        "decision": decision,
+    })
+    .to_string()
 }
 
 /// `resumable_list{req}`: ask for the resumable recorded conversations.
@@ -325,6 +483,12 @@ pub fn toast_frame(toast: &ToastNotification) -> String {
 /// `toast_dismiss{req,event_id}`: dismiss a calendar reminder toast.
 pub fn toast_dismiss_frame(req: &str, event_id: &str) -> String {
     serde_json::json!({"t": "toast_dismiss", "req": req, "event_id": event_id}).to_string()
+}
+
+/// `push_prefs{req,kinds}`: the answer to `push_prefs` and `push_prefs_set`,
+/// the device's switch per push kind, keyed by kind (`true` = on).
+pub fn push_prefs_frame(req: &str, kinds: &std::collections::BTreeMap<String, bool>) -> String {
+    serde_json::json!({"t": "push_prefs", "req": req, "kinds": kinds}).to_string()
 }
 
 /// `push_key{req,key}`: the answer to `push_key`, carrying the host's

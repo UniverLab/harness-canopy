@@ -562,3 +562,73 @@ fn status_shows_effective_config_when_toml_broken() {
         "the marker must carry the parse reason: {fault}"
     );
 }
+
+/// Bind a loopback HTTP listener that accepts a connection, reads the request
+/// bytes, and stays silent forever.
+async fn spawn_silent_server() -> (String, tokio::task::JoinHandle<()>) {
+    use tokio::io::AsyncReadExt as _;
+
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+        .await
+        .expect("bind");
+    let base = format!("http://{}", listener.local_addr().expect("addr"));
+    let task = tokio::spawn(async move {
+        let (mut stream, _) = listener.accept().await.expect("accept");
+        let mut buf = [0u8; 1024];
+        let _ = stream.read(&mut buf).await;
+        std::future::pending::<()>().await;
+    });
+    (base, task)
+}
+
+#[tokio::test(start_paused = true)]
+async fn request_device_code_times_out_on_silent_server() {
+    assert_eq!(AUTH_REQUEST_TIMEOUT, Duration::from_secs(15));
+    let (base, server) = spawn_silent_server().await;
+    let started = tokio::time::Instant::now();
+    let err = request_device_code(&reqwest::Client::new(), "cid", &endpoints_for(&base))
+        .await
+        .expect_err("silent device endpoint must time out");
+    assert!(started.elapsed() >= AUTH_REQUEST_TIMEOUT);
+    assert!(
+        err.to_string().contains("timed out"),
+        "unexpected error: {err}"
+    );
+    server.abort();
+}
+
+#[tokio::test(start_paused = true)]
+async fn poll_for_token_times_out_on_silent_server() {
+    let (base, server) = spawn_silent_server().await;
+    let started = tokio::time::Instant::now();
+    let err = poll_for_token(
+        &reqwest::Client::new(),
+        "cid",
+        "dev",
+        0,
+        &endpoints_for(&base),
+    )
+    .await
+    .expect_err("silent token endpoint must time out");
+    assert!(started.elapsed() >= AUTH_REQUEST_TIMEOUT);
+    assert!(
+        err.to_string().contains("timed out"),
+        "unexpected error: {err}"
+    );
+    server.abort();
+}
+
+#[tokio::test(start_paused = true)]
+async fn fetch_user_times_out_on_silent_server() {
+    let (base, server) = spawn_silent_server().await;
+    let started = tokio::time::Instant::now();
+    let err = fetch_user(&reqwest::Client::new(), "tok", &endpoints_for(&base))
+        .await
+        .expect_err("silent user endpoint must time out");
+    assert!(started.elapsed() >= AUTH_REQUEST_TIMEOUT);
+    assert!(
+        err.to_string().contains("timed out"),
+        "unexpected error: {err}"
+    );
+    server.abort();
+}

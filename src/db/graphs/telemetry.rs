@@ -15,7 +15,7 @@ impl Database {
     ) -> Result<Vec<RecentModelUsage>> {
         let conn = self
             .conn
-            .lock()
+            .lock_read()
             .map_err(|e| anyhow!("Lock poisoned: {}", e))?;
 
         let since_epoch = since.timestamp();
@@ -129,7 +129,7 @@ impl Database {
     ) -> Result<Vec<RecentPairSource>> {
         let conn = self
             .conn
-            .lock()
+            .lock_read()
             .map_err(|e| anyhow!("Lock poisoned: {}", e))?;
         let since_epoch = since.timestamp();
         let mut out = Vec::new();
@@ -322,7 +322,7 @@ impl Database {
     pub fn list_graph_last_run_times(&self) -> Result<HashMap<String, DateTime<Utc>>> {
         let conn = self
             .conn
-            .lock()
+            .lock_read()
             .map_err(|e| anyhow!("Lock poisoned: {}", e))?;
         let mut stmt =
             conn.prepare("SELECT graph_id, MAX(started_at) FROM graph_runs GROUP BY graph_id")?;

@@ -127,7 +127,7 @@ impl GraphEngine {
             }
             if self
                 .db
-                .resolve_crew_pair(crew, None)
+                .resolve_crew_pair(crew, None, &crate::domain::crews::CrewOverride::default())
                 .ok()
                 .flatten()
                 .is_none()

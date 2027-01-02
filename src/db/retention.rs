@@ -99,7 +99,7 @@ impl Database {
     /// already gone are stale and do not count.
     pub fn live_interactive_session_ids(&self) -> Result<HashSet<String>> {
         let current_boot_id = crate::system::boot_id();
-        let conn = self.conn.lock().map_err(|e| anyhow::anyhow!("{e}"))?;
+        let conn = self.conn.lock_read().map_err(|e| anyhow::anyhow!("{e}"))?;
         let mut stmt = conn.prepare(
             "SELECT id, pid, boot_id FROM interactive_sessions
              WHERE status IN ('active', 'resumed')",
@@ -162,7 +162,7 @@ impl Database {
 
     /// Row counts for the three tables the retention pass manages.
     pub fn table_row_counts(&self) -> Result<TableRowCounts> {
-        let conn = self.conn.lock().map_err(|e| anyhow::anyhow!("{e}"))?;
+        let conn = self.conn.lock_read().map_err(|e| anyhow::anyhow!("{e}"))?;
         let graph_runs: i64 =
             conn.query_row("SELECT COUNT(*) FROM graph_runs", [], |row| row.get(0))?;
         let interactive_sessions: i64 =

@@ -52,6 +52,7 @@ pub(super) fn handle_graph_info(db: &Database, id_or_name: &str) -> Result<()> {
     let lp = resolve_graph(&graphs, id_or_name)?;
 
     print_graph_info_header(lp);
+    print_graph_info_approval(db, lp)?;
     print_graph_info_pending_approval(db, lp)?;
     print_graph_info_legacy_completion_hook(lp);
     print_graph_info_event_hooks(lp);
@@ -111,6 +112,19 @@ pub(super) fn print_graph_info_header(lp: &Graph) {
             lp.spec_review_mode.as_str()
         );
     }
+}
+
+/// Section: the approval mode (`gate` or `queue`) and, when any item is
+/// parked at an approval node, how many.
+pub(super) fn print_graph_info_approval(db: &Database, lp: &Graph) -> Result<()> {
+    let parked = db.count_parked_items(&lp.id)?;
+    let mode = lp.approval_mode.as_str();
+    if parked == 0 {
+        println!(" approval: {mode}");
+    } else {
+        println!(" approval: {mode}, parked: {parked}");
+    }
+    Ok(())
 }
 
 /// Section: the pending human approval gate (FEAT-98). Shown only while the
@@ -545,6 +559,55 @@ mod tests {
             )),
             "{out}"
         );
+    }
+
+    #[test]
+    fn handle_graph_info_reports_approval_mode_and_parked_count() {
+        let _stdout_guard = lock_test_stdout();
+        let dir = tempfile::tempdir().unwrap();
+        let db = Database::new(&dir.path().join("t.db")).unwrap();
+        let mut lp = make_graph("queue-1234", "queue-graph", GraphStatus::Running);
+        lp.approval_mode = crate::domain::graphs::ApprovalMode::Queue;
+        db.insert_graph(&lp).unwrap();
+
+        let cap = StdoutCapture::start();
+        handle_graph_info(&db, "queue-graph").expect("info must print");
+        let out = cap.stop();
+        assert!(out.contains(" approval: queue\n"), "{out}");
+
+        db.insert_graph_spec(&GraphSpec {
+            intent: None,
+            id: "spec-parked-info".to_string(),
+            graph_id: Some(lp.id),
+            name: "parked-info".to_string(),
+            description: None,
+            position: 1,
+            parallelizable: false,
+            status: GraphSpecStatus::Parked,
+            started_at: None,
+            completed_at: None,
+            spec_start_head: None,
+            spec_start_dirty: None,
+            spec_end_dirty: None,
+            spec_end_dirty_paths: None,
+            spec_committed_head: None,
+            workdir: None,
+            completed_via: None,
+            completed_via_reason: None,
+            completed_via_at: None,
+            spec_code: None,
+            spec_scope: None,
+            spec_type: None,
+            review_state: SpecReviewState::Approved,
+            review_findings: None,
+            created_by_session: None,
+        })
+        .unwrap();
+
+        let cap = StdoutCapture::start();
+        handle_graph_info(&db, "queue-graph").expect("info must print");
+        let out = cap.stop();
+        assert!(out.contains(" approval: queue, parked: 1"), "{out}");
     }
 
     #[test]

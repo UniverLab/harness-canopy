@@ -39,6 +39,14 @@ pub(crate) struct DaemonUnreachable {
     source: std::io::Error,
 }
 
+#[cfg(test)]
+impl DaemonUnreachable {
+    /// Build the error for tests that need an unreachable daemon.
+    pub(crate) fn new(addr: String, source: std::io::Error) -> Self {
+        Self { addr, source }
+    }
+}
+
 impl std::fmt::Display for DaemonUnreachable {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         write!(f, "daemon not reachable at {}: {}", self.addr, self.source)
@@ -72,6 +80,8 @@ pub(crate) fn call_daemon_tool(
     tool: &str,
     arguments: &serde_json::Value,
 ) -> Result<McpToolOutcome> {
+    #[cfg(test)]
+    crate::test_support::refuse_unowned_daemon_port(tool, port);
     let mut cached = sessions()
         .lock()
         .unwrap_or_else(|poisoned| poisoned.into_inner());
@@ -142,6 +152,8 @@ fn tools_call(
 
 /// Fire `agent_edit run` for `agent_id` via the daemon MCP endpoint.
 pub(crate) fn send_mcp_task_run(port: &str, agent_id: &str) -> Result<()> {
+    #[cfg(test)]
+    crate::test_support::refuse_unowned_daemon_port("send_mcp_task_run", port);
     let outcome = call_daemon_tool(
         port,
         "agent_edit",
@@ -431,6 +443,7 @@ pub(crate) mod test_support {
         rpc_error: Option<(i64, String)>,
     ) -> FakeDaemon {
         let listener = TcpListener::bind("127.0.0.1:0").expect("bind fake daemon");
+        crate::test_support::own_port(listener.local_addr().unwrap().port());
         let port = listener.local_addr().unwrap().port().to_string();
         let calls: CallLog = Arc::default();
         let requests = Arc::new(Mutex::new(0));
@@ -677,6 +690,12 @@ mod tests {
 
         assert!(outcome.is_error);
         assert!(outcome.text.contains("Invalid cron expression"));
+    }
+
+    #[test]
+    #[should_panic(expected = "test reached live daemon port 7755 from remote")]
+    fn call_daemon_tool_to_the_default_port_panics_naming_the_tool() {
+        let _ = call_daemon_tool("7755", "remote", &serde_json::json!({ "action": "status" }));
     }
 
     #[test]

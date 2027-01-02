@@ -5,6 +5,7 @@
 
 use serde::{Deserialize, Serialize};
 
+use crate::domain::crews::CrewOverride;
 use crate::domain::settings;
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
@@ -21,6 +22,10 @@ pub struct SpecReviewConfig {
     pub max_parallel: u32,
     #[serde(default = "default_spec_review_timeout_seconds")]
     pub timeout_seconds: u64,
+    /// Partial specialization of the review crew: model swap, added members
+    /// and timeout tweaks without copying the crew. Empty = the base crew.
+    #[serde(default)]
+    pub crew_override: CrewOverride,
 }
 
 impl SpecReviewConfig {
@@ -41,6 +46,7 @@ impl Default for SpecReviewConfig {
             model: default_spec_review_model(),
             max_parallel: default_spec_review_max_parallel(),
             timeout_seconds: default_spec_review_timeout_seconds(),
+            crew_override: CrewOverride::default(),
         }
     }
 }

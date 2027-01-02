@@ -5,7 +5,6 @@
 //! status view (sign-in, the relay switch, the relay phase, the live and
 //! paired devices), pairing-code creation, the on/off switch and revokes.
 
-use std::collections::HashSet;
 use std::path::Path;
 
 use anyhow::Result;
@@ -43,6 +42,26 @@ pub struct TrustedView {
     /// Whether the profile may upload files into its granted sessions.
     #[serde(default)]
     pub upload: bool,
+    /// Whether the all-sessions grant may write (`false` is view-only).
+    #[serde(default)]
+    pub write_all: bool,
+    /// Each granted session name with its write permission, ascending.
+    #[serde(default)]
+    pub session_permissions: Vec<(String, bool)>,
+    /// Whether the login has a live guest peer right now.
+    #[serde(default)]
+    pub connected: bool,
+}
+
+/// Which write permissions a `trust_add` sets: `all` gives every granted
+/// session (and the all-sessions grant) write; `sessions` gives write to
+/// the named sessions only. Absent, the stored permissions stay.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct WriteSpec {
+    /// Write into every granted session.
+    pub all: bool,
+    /// Write into these named sessions.
+    pub sessions: Vec<String>,
 }
 
 /// Everything the Remote tab shows.
@@ -110,14 +129,18 @@ pub fn status_view(data_dir: &Path, db: &Database, live: &RemoteLive) -> Result<
             last_seen: device.last_seen,
         })
         .collect();
+    let guests = live.peers().guest_snapshot();
     let trusted = db
         .list_trust()?
         .into_iter()
         .map(|profile| TrustedView {
+            connected: guests.iter().any(|(_, meta)| meta.login == profile.login),
             login: profile.login,
             all_sessions: profile.all_sessions,
             sessions: profile.sessions,
             upload: profile.upload,
+            write_all: profile.write_all,
+            session_permissions: profile.session_permissions,
         })
         .collect();
     Ok(RemoteView {
@@ -205,68 +228,127 @@ pub fn disconnect(db: &Database, device_id: &str) -> Result<bool> {
     Ok(true)
 }
 
-/// Trust a GitHub profile with every session or a named set. A narrowed
-/// grant kicks the login's live guest peers at once (they reconnect and
-/// re-resolve); a widened or fresh grant kicks nothing. Returns the stored
-/// profile.
+/// Trust a GitHub profile with every session or a named set. The login's
+/// live guest peers are queued for a recheck: the reaper's next pass
+/// shrinks, grows or closes each one to the stored grant. `writes` sets the
+/// write permissions; `None` keeps the stored ones (a new name is
+/// view-only). Returns the stored profile.
 pub fn trust_add(
     db: &Database,
     login: &str,
     all_sessions: bool,
     sessions: &[String],
     upload: bool,
+    writes: Option<&WriteSpec>,
 ) -> Result<TrustedView> {
     let login = trust::normalize_login(login);
     anyhow::ensure!(!login.is_empty(), "login must not be empty");
     let previous = db.get_trust(&login)?;
     db.upsert_trust(&login, all_sessions)?;
-    if all_sessions {
-        db.set_grants(&login, &[])?;
-    } else {
-        db.set_grants(&login, sessions)?;
-    }
+    let names: &[String] = if all_sessions { &[] } else { sessions };
+    let (write_all, named) = permissions(previous.as_ref(), names, writes);
+    db.set_grants_with_write(&login, &named)?;
+    db.set_write_all(&login, write_all)?;
     db.set_upload(&login, upload)?;
-    if narrowed(&previous, all_sessions, sessions, upload) {
-        super::relay::queue_trust_revocation(db, &login);
-    }
-    let stored = db
+    super::relay::queue_trust_recheck(db, &login);
+    stored_view(db, &login)
+}
+
+/// Change one write permission of a trusted profile without touching the
+/// rest: `target` `None` sets the all-sessions grant's permission, `Some`
+/// sets one granted session's. Errors when the login is untrusted or the
+/// session is not in its grant. The login's live guest peers are queued for
+/// the reaper's next pass, which applies it to them at once.
+pub fn trust_set_permission(
+    db: &Database,
+    login: &str,
+    target: Option<&str>,
+    write: bool,
+) -> Result<TrustedView> {
+    let login = trust::normalize_login(login);
+    let profile = db
         .get_trust(&login)?
+        .ok_or_else(|| anyhow::anyhow!("{login} is not trusted"))?;
+    match target {
+        None => db.set_write_all(&login, write)?,
+        Some(name) => {
+            let name = name.trim();
+            anyhow::ensure!(
+                profile.session_permissions.iter().any(|(n, _)| n == name),
+                "{login} has no grant for session '{name}'"
+            );
+            let next: Vec<(String, bool)> = profile
+                .session_permissions
+                .into_iter()
+                .map(|(n, w)| if n == name { (n, write) } else { (n, w) })
+                .collect();
+            db.set_grants_with_write(&login, &next)?;
+        }
+    }
+    super::relay::queue_trust_recheck(db, &login);
+    stored_view(db, &login)
+}
+
+/// The stored profile as the panel shows it.
+fn stored_view(db: &Database, login: &str) -> Result<TrustedView> {
+    let stored = db
+        .get_trust(login)?
         .ok_or_else(|| anyhow::anyhow!("trust row vanished after its own write"))?;
     Ok(TrustedView {
         login: stored.login,
         all_sessions: stored.all_sessions,
         sessions: stored.sessions,
         upload: stored.upload,
+        write_all: stored.write_all,
+        session_permissions: stored.session_permissions,
+        connected: false,
     })
 }
 
-/// Whether a rewrite shrinks what `previous` granted: all-to-scoped, or a
-/// scoped set that drops a name (compared trimmed, like the store keeps
-/// them). Fresh and widened grants never narrow.
-fn narrowed(
-    previous: &Option<crate::db::remote_trust::TrustedProfile>,
-    all_sessions: bool,
+/// The `(write_all, named permissions)` a rewrite stores. With `writes` the
+/// spec decides; without, a kept name keeps its stored permission and a new
+/// name is view-only, and the all-sessions permission stays as it was.
+fn permissions(
+    previous: Option<&crate::db::remote_trust::TrustedProfile>,
     sessions: &[String],
-    upload: bool,
-) -> bool {
-    let Some(previous) = previous else {
-        return false;
-    };
-    if previous.upload && !upload {
-        return true;
-    }
-    if previous.all_sessions {
-        return !all_sessions;
-    }
-    if all_sessions {
-        return false;
-    }
-    let next: HashSet<String> = sessions
+    writes: Option<&WriteSpec>,
+) -> (bool, Vec<(String, bool)>) {
+    let names: Vec<String> = sessions
         .iter()
         .map(|name| name.trim().to_string())
         .filter(|name| !name.is_empty())
         .collect();
-    previous.sessions.iter().any(|name| !next.contains(name))
+    match writes {
+        Some(spec) => {
+            let named = names
+                .into_iter()
+                .map(|name| {
+                    let write = spec.all || spec.sessions.iter().any(|w| w.trim() == name);
+                    (name, write)
+                })
+                .collect();
+            (spec.all, named)
+        }
+        None => {
+            let stored = |name: &str| {
+                previous.and_then(|profile| {
+                    profile
+                        .session_permissions
+                        .iter()
+                        .find(|(n, _)| n == name)
+                        .map(|(_, w)| *w)
+                })
+            };
+            let named = names
+                .into_iter()
+                .map(|name| {
+                    let write = stored(&name).unwrap_or(false);
+                    (name, write)
+                })
+                .collect();
+            (previous.is_some_and(|profile| profile.write_all), named)
+        }
+    }
 }
 
 /// Forget a GitHub profile and kick its live guest peers at once. Returns
@@ -275,6 +357,39 @@ pub fn trust_remove(db: &Database, login: &str) -> Result<bool> {
     let removed = db.remove_trust(login)?;
     if removed {
         super::relay::queue_trust_revocation(db, login);
+    }
+    Ok(removed)
+}
+
+/// Set one trusted login's grant expiry (Unix seconds), or clear it with
+/// `None`. Errors when the login is untrusted. The login's live guest
+/// peers are queued for the reaper's next pass, which closes them when the
+/// new expiry already passed. The caller validates the write rule; this
+/// only stores.
+pub fn trust_set_expiry(
+    db: &Database,
+    login: &str,
+    expires_at: Option<i64>,
+) -> Result<TrustedView> {
+    let login = trust::normalize_login(login);
+    anyhow::ensure!(db.get_trust(&login)?.is_some(), "{login} is not trusted");
+    db.set_expires_at(&login, expires_at)?;
+    super::relay::queue_trust_recheck(db, &login);
+    stored_view(db, &login)
+}
+
+/// Forget a login's grant and revoke its live invites at once, so the guest
+/// cannot reconnect on an invite after the owner stops sharing. Returns
+/// whether anything was removed: a trust row or at least one live invite.
+/// The caller closes the live peers; this only queues the revocation.
+pub fn trust_remove_grant_or_invite(db: &Database, login: &str, now: i64) -> Result<bool> {
+    let login = trust::normalize_login(login);
+    anyhow::ensure!(!login.is_empty(), "login must not be empty");
+    let removed_trust = db.remove_trust(&login)?;
+    let revoked = db.revoke_invites_for_login(&login, now)?;
+    let removed = removed_trust || revoked > 0;
+    if removed {
+        super::relay::queue_trust_revocation(db, &login);
     }
     Ok(removed)
 }

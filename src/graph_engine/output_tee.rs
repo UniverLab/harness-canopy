@@ -11,7 +11,7 @@ use std::sync::{Arc, Mutex};
 
 use super::agent_spawn::{CliProcessOutcome, SpawnError};
 use super::shell_utils::truncate_check_output;
-use super::KILL_GRACE;
+use crate::daemon::process_tree::{SubreaperChild, NODE_KILL_GRACE};
 
 /// CT28: when `Some`, the child's stdout/stderr are streamed live to
 /// `graph_run_output` (via `spawn_output_reader`) while the process runs,
@@ -21,12 +21,11 @@ pub(crate) struct OutputTee {
     pub(crate) run_id: String,
 }
 
-/// CT28: wait on a child whose output is being streamed, snapshot the tails,
-/// delete the chunks, and build the [`CliProcessOutcome`].
-#[expect(clippy::too_many_arguments)]
+/// CT28: wait on a child whose output is being streamed, reap its process
+/// tree before finishing, snapshot the tails, delete the chunks, and build
+/// the [`CliProcessOutcome`].
 pub(crate) async fn spawn_and_wait_tee(
-    mut child: tokio::process::Child,
-    pid: Option<u32>,
+    mut child: SubreaperChild,
     stdout_reader: tokio::task::JoinHandle<()>,
     stderr_reader: tokio::task::JoinHandle<()>,
     stdout_buf: &Arc<Mutex<String>>,
@@ -40,10 +39,18 @@ pub(crate) async fn spawn_and_wait_tee(
     )
     .await;
 
+    // Terminate surviving descendants (including detached ones holding stdio
+    // pipes open) and release the subreaper shim on every outcome before
+    // draining readers or returning.
+    child.cleanup_and_reap(NODE_KILL_GRACE).await;
+
     match timeout_result {
         Ok(Ok(status)) => {
-            let _ = stdout_reader.await;
-            let _ = stderr_reader.await;
+            let _ = tokio::time::timeout(std::time::Duration::from_secs(2), async {
+                let _ = stdout_reader.await;
+                let _ = stderr_reader.await;
+            })
+            .await;
             let (stdout, stderr) = read_buffers(stdout_buf, stderr_buf);
             let _ = snapshot_and_delete(&tee, &stdout, &stderr);
             Ok(CliProcessOutcome::Finished {
@@ -52,12 +59,12 @@ pub(crate) async fn spawn_and_wait_tee(
                 stderr,
             })
         }
-        Ok(Err(error)) => Err(SpawnError::transient(error.to_string())),
+        Ok(Err(error)) => {
+            stdout_reader.abort();
+            stderr_reader.abort();
+            Err(SpawnError::transient(error.to_string()))
+        }
         Err(_elapsed) => {
-            if let Some(pid) = pid {
-                crate::daemon::process::terminate_process_group_async(pid as i64, KILL_GRACE);
-            }
-            // Best-effort: the readers end when the pipes close.
             let _ = tokio::time::timeout(std::time::Duration::from_secs(2), async {
                 let _ = stdout_reader.await;
                 let _ = stderr_reader.await;

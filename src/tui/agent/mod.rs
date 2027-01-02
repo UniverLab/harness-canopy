@@ -9,7 +9,7 @@
 use anyhow::Result;
 use chrono::{DateTime, Utc};
 use std::collections::VecDeque;
-use std::sync::atomic::{AtomicBool, AtomicI32, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicI32, AtomicU64, AtomicU8, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -24,12 +24,16 @@ use crate::sessions::{format_accent_rgb, preserve_rows_on_shrink, VT_SCROLLBACK_
 
 use hub_spawn::{spawn_on_hub, spawn_on_hub_terminal, HubSpawnArgs};
 
+pub mod command_rows;
+pub mod foreground_state;
 pub mod input;
 pub mod naming;
 pub mod pty;
 pub mod sanitize;
 pub mod screen;
+pub mod selection_clean;
 
+mod attach;
 mod hub_spawn;
 
 #[cfg(test)]
@@ -133,6 +137,8 @@ pub struct InteractiveAgent {
     stream_gen: Arc<AtomicU64>,
     /// Exit code from the `exited` frame; `EXIT_UNKNOWN` while running.
     exit_code: Arc<AtomicI32>,
+    /// Hub refusal codes (`SessionEvent::Refused`) not yet shown by the app.
+    pub(crate) refusals: Arc<std::sync::Mutex<Vec<String>>>,
     /// False once the stream drops; the session keeps running in the hub.
     connected: Arc<AtomicBool>,
     /// Protocol mismatch observed while attaching, if any.
@@ -146,6 +152,9 @@ pub struct InteractiveAgent {
     /// the TUI pane: the activity panel fills the freed strip instead of
     /// leaving it empty. `None` while the TUI owns the size.
     pub remote_size: Option<(u16, u16)>,
+    /// Label of the remote device holding `remote_size`, when it has one;
+    /// the Focus panel names it while the size is remote.
+    pub remote_name: Option<String>,
     /// Ring buffer of recent user prompts and their responses.
     pub prompt_history: Arc<Mutex<VecDeque<PromptEntry>>>,
     /// Current accumulated input (characters since last Enter).
@@ -180,6 +189,12 @@ pub struct InteractiveAgent {
     /// terminal submit paths, cleared by `refresh_warp_command_state` and
     /// by the manual ctrl+w toggle. Only used for terminal sessions.
     pub warp_command_running: bool,
+    /// Output sequence at the last warp submit, while the echo of that
+    /// command has not arrived yet. The latch cannot release before it: an
+    /// unknown-foreground host still shows the old prompt until then.
+    pub(crate) warp_echo_pending: Option<u64>,
+    /// Foreground group reported by the hub (see `foreground_state`).
+    pub(crate) foreground: Arc<AtomicU8>,
     /// Flags from the most recent Kitty keyboard protocol "push" the child
     /// sent (`CSI > flags u`), if any — `None` until one is observed.
     /// Populated by a raw scan of PTY output in the reader thread (vt100
@@ -281,19 +296,7 @@ impl InteractiveAgent {
         cols: u16,
         rows: u16,
     ) -> Result<Self> {
-        let endpoint = with_active(|active| (active.url.clone(), active.token.clone()));
-        if item.status == "exited" {
-            return Self::attach_failed_item(item, cli, accent_color);
-        }
-        let endpoint =
-            endpoint.ok_or_else(|| anyhow::anyhow!("not connected to the session hub"))?;
-        let (stream, rx) = SessionStream::open(&endpoint.0, &endpoint.1, &item.id)
-            .map_err(|e| anyhow::anyhow!("cannot attach to session '{}': {e}", item.id))?;
-        let mut agent = Self::from_item(item, cli, accent_color, stream);
-        agent.wait_for_snapshot(&rx)?;
-        agent.spawn_stream_reader(rx);
-        agent.resize(cols, rows);
-        Ok(agent)
+        Self::attach_item_with_resize(item, cli, accent_color, cols, rows, true)
     }
 
     /// Attach a session that already exited before the post-spawn `list`:
@@ -319,9 +322,9 @@ impl InteractiveAgent {
         Ok(agent)
     }
 
-    /// Reopen the stream after a hub reconnect: a fresh snapshot rebuilds the
-    /// parser, a new reader continues from its `seq`, and writes flow again.
-    pub(crate) fn reattach(&mut self) -> Result<()> {
+    /// Reopen the stream after a hub reconnect, optionally skipping the
+    /// size re-assertion when this session is hidden inside an inner TUI.
+    pub(crate) fn reattach_with_resize(&mut self, send_resize: bool) -> Result<()> {
         let endpoint = with_active(|active| (active.url.clone(), active.token.clone()))
             .ok_or_else(|| anyhow::anyhow!("not connected to the session hub"))?;
         let opened = SessionStream::open(&endpoint.0, &endpoint.1, &self.id);
@@ -343,9 +346,11 @@ impl InteractiveAgent {
         self.connected.store(true, Ordering::Relaxed);
         self.proto_error = None;
         self.spawn_stream_reader(rx);
-        // Reassert our size: the hub kept its own while we were gone.
-        let (cols, rows) = (self.last_pty_cols, self.last_pty_rows);
-        self.resize(cols, rows);
+        if send_resize {
+            // Reassert our size: the hub kept its own while we were gone.
+            let (cols, rows) = (self.last_pty_cols, self.last_pty_rows);
+            self.resize(cols, rows);
+        }
         Ok(())
     }
 
@@ -382,12 +387,14 @@ impl InteractiveAgent {
             last_seq: Arc::new(AtomicU64::new(0)),
             stream_gen: Arc::new(AtomicU64::new(0)),
             exit_code: Arc::new(AtomicI32::new(EXIT_UNKNOWN)),
+            refusals: Arc::new(std::sync::Mutex::new(Vec::new())),
             connected: Arc::new(AtomicBool::new(true)),
             proto_error: None,
             scroll_offset: 0,
             last_pty_cols: item.cols,
             last_pty_rows: item.rows,
             remote_size: None,
+            remote_name: None,
             prompt_history: Arc::new(Mutex::new(VecDeque::with_capacity(MAX_PROMPT_HISTORY))),
             input_buffer: Arc::new(Mutex::new(String::new())),
             last_output_at: Arc::new(Mutex::new(parse_hub_time(&item.last_output_at))),
@@ -400,6 +407,10 @@ impl InteractiveAgent {
             history_index: None,
             warp_passthrough: false,
             warp_command_running: false,
+            warp_echo_pending: None,
+            foreground: Arc::new(AtomicU8::new(foreground_state::foreground_code(
+                item.foreground_shell,
+            ))),
             kitty_keyboard_flags: Arc::new(Mutex::new(None)),
             #[cfg(test)]
             test_sink: None,
@@ -538,6 +549,13 @@ impl InteractiveAgent {
         }
     }
 
+    /// Record a hub refusal for the app to show on its next frame.
+    fn push_refusal(refusals: &std::sync::Mutex<Vec<String>>, code: String) {
+        if let Ok(mut pending) = refusals.lock() {
+            pending.push(code);
+        }
+    }
+
     /// Spawn the background stream reader: `out` frames newer than the
     /// last applied go through [`Self::process_pty_chunk`], a lag-resync
     /// snapshot rebuilds the parser, `exited` records the code for
@@ -549,6 +567,7 @@ impl InteractiveAgent {
         let activity_suppressed_until = Arc::clone(&self.activity_suppressed_until);
         let last_seq = Arc::clone(&self.last_seq);
         let exit_code = Arc::clone(&self.exit_code);
+        let refusals = Arc::clone(&self.refusals);
         let connected = Arc::clone(&self.connected);
         let stream_gen = Arc::clone(&self.stream_gen);
         let my_gen = stream_gen.load(Ordering::SeqCst);
@@ -588,6 +607,7 @@ impl InteractiveAgent {
                     SessionEvent::Exited { code } => {
                         exit_code.store(code, Ordering::Relaxed);
                     }
+                    SessionEvent::Refused { code } => Self::push_refusal(&refusals, code),
                     SessionEvent::Closed => {
                         mark_disconnected(&stream_gen, my_gen, &connected);
                         return;
@@ -637,6 +657,7 @@ impl InteractiveAgent {
         if code != EXIT_UNKNOWN {
             self.status = AgentStatus::Exited(code);
         }
+        self.settle_warp_echo();
         // Per-tick return of the warp box once the shell is idle again.
         // No-op for agent (non-terminal) sessions.
         self.refresh_warp_command_state();
@@ -677,6 +698,12 @@ impl InteractiveAgent {
     /// Mark the stream dropped (hub restart); cleared by `reattach`.
     pub(crate) fn note_disconnected(&self) {
         self.connected.store(false, Ordering::Relaxed);
+    }
+
+    /// Mark the hub control entry live again without opening a stream (used
+    /// for the non-attached own-session placeholder after reconnect).
+    pub(crate) fn note_connected(&self) {
+        self.connected.store(true, Ordering::Relaxed);
     }
 
     /// Resize the hub session and the virtual terminal (e.g. on window resize).
@@ -739,411 +766,5 @@ pub use pty::key_to_bytes;
 pub use screen::ScreenSnapshot;
 
 #[cfg(test)]
-mod tests {
-    use super::{
-        decode_osc52_payload, preserve_rows_on_shrink, ClipboardForwarder, InteractiveAgent,
-        VT_SCROLLBACK_LINES,
-    };
-    use base64::Engine as _;
-    use chrono::Utc;
-
-    /// A parser wired the way `InteractiveAgent` builds its `vt` (see the
-    /// `new_with_callbacks` call in `InteractiveAgent::new`).
-    fn agent_parser(rows: u16) -> vt100::Parser<ClipboardForwarder> {
-        vt100::Parser::new_with_callbacks(rows, 80, super::VT_SCROLLBACK_LINES, ClipboardForwarder)
-    }
-
-    /// Number of rows currently held in the parser's scrollback deque.
-    /// `Screen::scrollback()` reports the *scroll position*, so read it back at
-    /// its clamped maximum, then restore the live view.
-    fn scrollback_len(parser: &mut vt100::Parser<ClipboardForwarder>) -> usize {
-        parser.screen_mut().set_scrollback(usize::MAX);
-        let len = parser.screen().scrollback();
-        parser.screen_mut().set_scrollback(0);
-        len
-    }
-
-    #[test]
-    fn decodes_padded_osc52_payload() {
-        let encoded = base64::engine::general_purpose::STANDARD.encode("hello world");
-        assert_eq!(
-            decode_osc52_payload(encoded.as_bytes()).as_deref(),
-            Some("hello world")
-        );
-    }
-
-    #[test]
-    fn decodes_unpadded_osc52_payload() {
-        // Some emitters strip the `=` padding; we must still decode it.
-        let unpadded = base64::engine::general_purpose::STANDARD_NO_PAD.encode("multi\nline");
-        assert!(!unpadded.ends_with('='));
-        assert_eq!(
-            decode_osc52_payload(unpadded.as_bytes()).as_deref(),
-            Some("multi\nline")
-        );
-    }
-
-    #[test]
-    fn rejects_non_base64_payload() {
-        assert_eq!(decode_osc52_payload(b"!!! not base64 !!!"), None);
-    }
-
-    // T1: shrinking the virtual screen must move the rows that fall off into
-    // scrollback instead of letting `set_size` truncate them.
-    #[test]
-    fn shrink_preserves_content_in_scrollback() {
-        let mut parser = agent_parser(10);
-        for i in 0..10 {
-            parser.process(format!("line{i}\r\n").as_bytes());
-        }
-        // Writing the 10th line's newline already pushed `line0` back.
-        assert_eq!(scrollback_len(&mut parser), 1);
-
-        // The shrink routine, then the resize it guards.
-        preserve_rows_on_shrink(&mut parser, 10, 7);
-        parser.screen_mut().set_size(7, 80);
-
-        // The 3 rows that left the visible screen joined `line0` in scrollback
-        // rather than being lost: 1 + 3 = 4.
-        assert_eq!(scrollback_len(&mut parser), 4);
-        parser.screen_mut().set_scrollback(usize::MAX);
-        let scrolled_back = parser.screen().contents();
-        for line in ["line1", "line2", "line3"] {
-            assert!(
-                scrolled_back.contains(line),
-                "{line} was dropped instead of scrolled back: {scrolled_back:?}"
-            );
-        }
-        // The newest line was at the bottom of the screen and must survive.
-        parser.screen_mut().set_scrollback(0);
-        assert!(parser.screen().contents().contains("line9"));
-    }
-
-    // T2: the reported case — a shrink then a regrow (input box grows, then
-    // collapses on submit). The last line written before the shrink must still
-    // be on screen and the pushed-off rows must stay reachable by scrolling.
-    #[test]
-    fn shrink_then_regrow_preserves_last_line() {
-        let mut parser = agent_parser(10);
-        for i in 0..10 {
-            parser.process(format!("line{i}\r\n").as_bytes());
-        }
-
-        preserve_rows_on_shrink(&mut parser, 10, 7);
-        parser.screen_mut().set_size(7, 80);
-        preserve_rows_on_shrink(&mut parser, 7, 10); // regrow: no-op
-        parser.screen_mut().set_size(10, 80);
-
-        let contents = parser.screen().contents();
-        assert!(
-            contents.contains("line9"),
-            "last pre-shrink line was destroyed by the shrink: {contents:?}"
-        );
-        assert!(
-            contents
-                .lines()
-                .next_back()
-                .is_some_and(|l| !l.trim().is_empty()),
-            "screen bottom collapsed to a band of blanks: {contents:?}"
-        );
-        // The rows the shrink pushed off are still in scrollback.
-        parser.screen_mut().set_scrollback(usize::MAX);
-        assert!(parser.screen().contents().contains("line1"));
-    }
-
-    // T3: a grow-only resize must not feed any scroll sequence to the parser.
-    #[test]
-    fn grow_only_resize_emits_no_scroll() {
-        let mut parser = agent_parser(10);
-        for i in 0..10 {
-            parser.process(format!("line{i}\r\n").as_bytes());
-        }
-        let before = scrollback_len(&mut parser);
-
-        preserve_rows_on_shrink(&mut parser, 10, 15);
-        parser.screen_mut().set_size(15, 80);
-
-        assert_eq!(
-            scrollback_len(&mut parser),
-            before,
-            "a grow moved rows into scrollback"
-        );
-    }
-
-    #[test]
-    fn ct15_ordinary_lines_survive_el_then_exit() {
-        let mut parser = agent_parser(24);
-        for i in 1..=5 {
-            parser.process(format!("ordinary line {i}\r\n").as_bytes());
-        }
-        // The installer's progress bar: every frame carriage-returns,
-        // erases the previous frame with ESC[K, and writes the new one with
-        // no newline. Frame 2's EL erases frame 1 — a legitimate request
-        // that must keep working. The final frame stays on screen, exactly
-        // as in a system terminal (only a later EL could remove it).
-        parser.process(b"\r\x1b[K  progress 10%\r");
-        parser.process(b"\x1b[K  progress 42%\r\n");
-        parser.process(b"error: boom\r\nexit status 1\r\n$ ");
-
-        let contents = parser.screen().contents();
-        for line in [
-            "ordinary line 1",
-            "ordinary line 2",
-            "ordinary line 3",
-            "ordinary line 4",
-            "ordinary line 5",
-            "error: boom",
-            "exit status 1",
-        ] {
-            assert!(
-                contents.contains(line),
-                "output was lost: {line:?}: {contents:?}"
-            );
-        }
-        // The program deliberately erased frame 1 — it stays erased. The
-        // fix restores what canopy destroyed, never what the program
-        // deliberately overwrote. The final frame remains, as it would in
-        // a system terminal.
-        assert!(
-            !contents.contains("progress 10%"),
-            "ESC[K must keep erasing what the program overwrote: {contents:?}"
-        );
-        assert!(
-            contents.contains("progress 42%"),
-            "the final progress frame must stay visible like in a system terminal: {contents:?}"
-        );
-    }
-
-    #[test]
-    fn ct15_shrink_of_mostly_blank_screen_preserves_newest() {
-        let mut parser = agent_parser(21);
-        for i in 0..10 {
-            parser.process(format!("real line {i}\r\n").as_bytes());
-        }
-        parser.process(b"$ ");
-        preserve_rows_on_shrink(&mut parser, 21, 8);
-        parser.screen_mut().set_size(8, 80);
-
-        assert!(parser.screen().contents().contains("real line 9"));
-        parser.screen_mut().set_scrollback(usize::MAX);
-        assert!(parser.screen().contents().contains("real line 0"));
-    }
-
-    #[test]
-    fn ct15_shrink_that_still_fits_scrolls_nothing() {
-        let mut parser = agent_parser(21);
-        for i in 0..10 {
-            parser.process(format!("real line {i}\r\n").as_bytes());
-        }
-        parser.process(b"$ ");
-        preserve_rows_on_shrink(&mut parser, 21, 16);
-        parser.screen_mut().set_size(16, 80);
-        assert_eq!(scrollback_len(&mut parser), 0);
-        let live = parser.screen().contents();
-        assert!(live.contains("real line 9") && live.contains("real line 0"));
-    }
-
-    // ── process_pty_chunk tests ────────────────────────────────────────
-    // The function is private but has three distinct branches that must be
-    // covered: (1) kitty keyboard push detection, (2) activity suppression
-    // window (output inside window does not update last_output_at),
-    // (3) normal activity stamping (output outside window updates last_output_at).
-
-    #[test]
-    fn process_pty_chunk_feeds_vt_parser() {
-        use crate::tui::agent::ClipboardForwarder;
-        use std::sync::{Arc, Mutex};
-        use vt100::Parser;
-
-        let vt = Arc::new(Mutex::new(Parser::new_with_callbacks(
-            24,
-            80,
-            VT_SCROLLBACK_LINES,
-            ClipboardForwarder,
-        )));
-        let kitty_flags = Arc::new(Mutex::new(None));
-        let last_output = Arc::new(Mutex::new(Utc::now()));
-        let suppressed_until = Arc::new(Mutex::new(Utc::now()));
-
-        // Feed some plain text - should go to parser
-        InteractiveAgent::process_pty_chunk(
-            b"hello\r\n",
-            &vt,
-            &kitty_flags,
-            &last_output,
-            &suppressed_until,
-        );
-
-        let parser = vt.lock().unwrap();
-        let contents = parser.screen().contents();
-        assert!(contents.contains("hello"));
-    }
-
-    #[test]
-    fn process_pty_chunk_detects_kitty_keyboard_push() {
-        use crate::tui::agent::ClipboardForwarder;
-        use std::sync::{Arc, Mutex};
-        use vt100::Parser;
-
-        let vt = Arc::new(Mutex::new(Parser::new_with_callbacks(
-            24,
-            80,
-            VT_SCROLLBACK_LINES,
-            ClipboardForwarder,
-        )));
-        let kitty_flags = Arc::new(Mutex::new(None));
-        let last_output = Arc::new(Mutex::new(Utc::now()));
-        let suppressed_until = Arc::new(Mutex::new(Utc::now()));
-
-        // CSI > 1 u  — Kitty keyboard protocol push with flags=1
-        InteractiveAgent::process_pty_chunk(
-            b"\x1b[>1u",
-            &vt,
-            &kitty_flags,
-            &last_output,
-            &suppressed_until,
-        );
-
-        let flags = kitty_flags.lock().unwrap();
-        assert_eq!(*flags, Some(1));
-    }
-
-    #[test]
-    fn process_pty_chunk_respects_activity_suppression() {
-        use crate::tui::agent::ClipboardForwarder;
-        use chrono::Utc;
-        use std::sync::{Arc, Mutex};
-        use vt100::Parser;
-
-        let vt = Arc::new(Mutex::new(Parser::new_with_callbacks(
-            24,
-            80,
-            VT_SCROLLBACK_LINES,
-            ClipboardForwarder,
-        )));
-        let kitty_flags = Arc::new(Mutex::new(None));
-        let last_output = Arc::new(Mutex::new(Utc::now()));
-        // Suppression window in the future — output now should be suppressed
-        let suppressed_until = Arc::new(Mutex::new(Utc::now() + chrono::Duration::seconds(10)));
-
-        let before = *last_output.lock().unwrap();
-        InteractiveAgent::process_pty_chunk(
-            b"output\r\n",
-            &vt,
-            &kitty_flags,
-            &last_output,
-            &suppressed_until,
-        );
-
-        // last_output_at should NOT be updated because we're inside the suppression window
-        let after = *last_output.lock().unwrap();
-        assert_eq!(after, before);
-    }
-
-    #[test]
-    fn process_pty_chunk_updates_last_output_when_not_suppressed() {
-        use crate::tui::agent::ClipboardForwarder;
-        use chrono::Utc;
-        use std::sync::{Arc, Mutex};
-        use vt100::Parser;
-
-        let vt = Arc::new(Mutex::new(Parser::new_with_callbacks(
-            24,
-            80,
-            VT_SCROLLBACK_LINES,
-            ClipboardForwarder,
-        )));
-        let kitty_flags = Arc::new(Mutex::new(None));
-        let last_output = Arc::new(Mutex::new(Utc::now()));
-        // Suppression window in the past — output now should update last_output_at
-        let suppressed_until = Arc::new(Mutex::new(Utc::now() - chrono::Duration::seconds(10)));
-
-        let before = *last_output.lock().unwrap();
-        std::thread::sleep(std::time::Duration::from_millis(10));
-        InteractiveAgent::process_pty_chunk(
-            b"output\r\n",
-            &vt,
-            &kitty_flags,
-            &last_output,
-            &suppressed_until,
-        );
-
-        let after = *last_output.lock().unwrap();
-        assert!(after > before);
-    }
-
-    // ── inline-TUI scroll-region scrollback ─────────────────────────────
-    // Reproduces Muse Code's pattern: pin an input box at the bottom with
-    // a top-anchored scroll region (1..N-2), write a numbered line at the
-    // region's bottom, newline, reset the region, repeat.
-
-    /// Byte stream mimicking an inline TUI: per line, set region
-    /// `top..=bottom` (1-based, as the terminal sees them), move to the
-    /// region's bottom row, write `line {i}`, newline, reset the region.
-    fn muse_stream(rows: u16, count: usize, top: u16, bottom: u16) -> Vec<u8> {
-        let mut stream = Vec::new();
-        for i in 1..=count {
-            stream.extend_from_slice(format!("\x1b[{top};{bottom}r").as_bytes());
-            stream.extend_from_slice(format!("\x1b[{bottom};1H").as_bytes());
-            stream.extend_from_slice(format!("line {i}").as_bytes());
-            stream.extend_from_slice(b"\r\n");
-            stream.extend_from_slice(b"\x1b[r");
-        }
-        let _ = rows;
-        stream
-    }
-
-    /// Every numbered line must be reachable by paging from the newest row
-    /// back to the oldest. Pre-patch the region scrolls saved nothing.
-    #[test]
-    fn inline_tui_region_top_saves_every_line() {
-        use std::collections::HashSet;
-        let rows = 10u16;
-        let count = 3 * rows as usize;
-        let mut parser = agent_parser(rows);
-        parser.process(&muse_stream(rows, count, 1, rows - 2));
-        let max = scrollback_len(&mut parser);
-        assert!(max > 0, "top-anchored region scroll saved nothing");
-        let mut found = HashSet::new();
-        let mut s = max;
-        loop {
-            parser.screen_mut().set_scrollback(s);
-            for line in parser.screen().contents().lines() {
-                found.insert(line.trim().to_string());
-            }
-            if s == 0 {
-                break;
-            }
-            s = s.saturating_sub(rows as usize);
-        }
-        parser.screen_mut().set_scrollback(0);
-        for i in 1..=count {
-            assert!(
-                found.contains(&format!("line {i}")),
-                "line {i} unreachable by scrolling (checked {max} back)"
-            );
-        }
-    }
-
-    /// A region whose top is not row 0 keeps upstream behaviour: nothing
-    /// is saved, matching xterm.
-    #[test]
-    fn region_not_top_anchored_saves_nothing() {
-        let rows = 10u16;
-        let mut parser = agent_parser(rows);
-        parser.process(&muse_stream(rows, 3 * rows as usize, 2, rows - 2));
-        assert_eq!(scrollback_len(&mut parser), 0);
-    }
-
-    /// A full-screen scroll with no region still saves as before.
-    #[test]
-    fn plain_scroll_no_region_still_saves() {
-        let rows = 10u16;
-        let count = 3 * rows as usize;
-        let mut parser = agent_parser(rows);
-        for i in 1..=count {
-            parser.process(format!("line {i}\r\n").as_bytes());
-        }
-        assert_eq!(scrollback_len(&mut parser), count - rows as usize + 1);
-    }
-}
+#[path = "mod_tests.rs"]
+mod tests;

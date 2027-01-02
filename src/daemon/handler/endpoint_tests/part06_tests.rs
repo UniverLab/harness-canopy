@@ -373,7 +373,7 @@ async fn graph_add_ensemble_refuses_read_only_with_commit_rights() {
 async fn graph_add_ensemble_rejects_interactive_only_member() {
     let home = tempdir().unwrap();
     write_freebuff_config(home.path());
-    let _home_guard = HomeVar::set(home.path());
+    let _home_guard = HomeEnvGuard::set(home.path());
 
     let (dir, db, handler) = endpoint_test_handler();
     let lp = insert_test_graph(&db, dir.path());
@@ -1097,6 +1097,7 @@ async fn graph_pause_rejects_non_running_graph() {
         params_id(GraphPauseParams {
             graph_id: lp.id.clone(),
             interrupt: None,
+            reason: None,
         }),
     )
     .await

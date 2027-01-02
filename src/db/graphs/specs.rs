@@ -65,7 +65,7 @@ impl Database {
     pub fn get_graph_spec_cross_run_attempts(&self, spec_id: &str) -> Result<i64> {
         let conn = self
             .conn
-            .lock()
+            .lock_read()
             .map_err(|e| anyhow!("Lock poisoned: {}", e))?;
         conn.query_row(
             "SELECT cross_run_attempts FROM graph_specs WHERE id = ?1",
@@ -198,6 +198,9 @@ impl Database {
         if lp.status == GraphStatus::AwaitingApproval {
             self.interrupt_pending_approval_runs(graph_id)?;
         }
+        // Parked items wait on `waiting` approval runs the guard below would
+        // read as live work; finalize them first, as an operator reset does.
+        self.end_parked_items_for_reset(graph_id)?;
 
         // Ground truth for "is this graph actually busy right now" is the
         // `graph_runs` table, not `lp.status` — a sibling node's
@@ -357,7 +360,7 @@ impl Database {
     pub fn list_graph_specs(&self, graph_id: &str) -> Result<Vec<GraphSpec>> {
         let conn = self
             .conn
-            .lock()
+            .lock_read()
             .map_err(|e| anyhow!("Lock poisoned: {}", e))?;
         let mut stmt = conn.prepare(
             "SELECT id, graph_id, name, description, position, parallelizable, status, started_at, completed_at, spec_start_head, spec_start_dirty, workdir, completed_via, completed_via_reason, completed_via_at, spec_committed_head, spec_end_dirty, spec_end_dirty_paths, spec_type, spec_scope, spec_code, intent, review_state, review_findings, created_by_session
@@ -372,7 +375,7 @@ impl Database {
     pub fn get_graph_spec(&self, spec_id: &str) -> Result<Option<GraphSpec>> {
         let conn = self
             .conn
-            .lock()
+            .lock_read()
             .map_err(|e| anyhow!("Lock poisoned: {}", e))?;
         let mut stmt = conn.prepare(
             "SELECT id, graph_id, name, description, position, parallelizable, status, started_at, completed_at, spec_start_head, spec_start_dirty, workdir, completed_via, completed_via_reason, completed_via_at, spec_committed_head, spec_end_dirty, spec_end_dirty_paths, spec_type, spec_scope, spec_code, intent, review_state, review_findings, created_by_session
@@ -393,7 +396,7 @@ impl Database {
     ) -> Result<Option<String>> {
         let conn = self
             .conn
-            .lock()
+            .lock_read()
             .map_err(|e| anyhow!("Lock poisoned: {}", e))?;
         conn.query_row(
             "SELECT id FROM graph_specs WHERE graph_id = ?1 AND name = ?2 LIMIT 1",
@@ -419,11 +422,13 @@ impl Database {
 
     /// Count standalone specs matching the [`Self::list_specs`] filters, for
     /// the preview cache: replaces `list_specs(...).len()`, which loads every
-    /// description.
+    /// description. Test-only since the preview cache moved to
+    /// [`Self::count_backlog_by_workdir`]; kept as the per-project reference.
+    #[cfg(test)]
     pub fn count_specs(&self, workdir: Option<&str>, pending_only: bool) -> Result<usize> {
         let conn = self
             .conn
-            .lock()
+            .lock_read()
             .map_err(|e| anyhow!("Lock poisoned: {}", e))?;
         let count: i64 = conn.query_row(
             "SELECT COUNT(*) FROM graph_specs
@@ -434,6 +439,31 @@ impl Database {
             |row| row.get(0),
         )?;
         Ok(count.max(0) as usize)
+    }
+
+    /// Backlog size of every project in one query: for each `workdir`, the
+    /// number of standalone specs (`graph_id IS NULL`) of any status. Equals
+    /// `count_specs(Some(path), false)` for each `path`; a workdir with no
+    /// backlog is absent from the map, so callers default to 0.
+    pub fn count_backlog_by_workdir(&self) -> Result<std::collections::HashMap<String, usize>> {
+        let conn = self
+            .conn
+            .lock_read()
+            .map_err(|e| anyhow!("Lock poisoned: {}", e))?;
+        let mut stmt = conn.prepare(
+            "SELECT workdir, COUNT(*) FROM graph_specs
+              WHERE graph_id IS NULL AND workdir IS NOT NULL
+              GROUP BY workdir",
+        )?;
+        let rows = stmt.query_map([], |row| {
+            Ok((row.get::<_, String>(0)?, row.get::<_, i64>(1)?))
+        })?;
+        let mut counts = std::collections::HashMap::new();
+        for row in rows {
+            let (workdir, count) = row?;
+            counts.insert(workdir, count.max(0) as usize);
+        }
+        Ok(counts)
     }
 
     /// Standalone specs, i.e. the backlog: specs not (yet) assigned to any
@@ -449,7 +479,7 @@ impl Database {
     ) -> Result<Vec<GraphSpec>> {
         let conn = self
             .conn
-            .lock()
+            .lock_read()
             .map_err(|e| anyhow!("Lock poisoned: {}", e))?;
         let mut stmt = conn.prepare(
             "SELECT id, graph_id, name, description, position, parallelizable, status, started_at, completed_at, spec_start_head, spec_start_dirty, workdir, completed_via, completed_via_reason, completed_via_at, spec_committed_head, spec_end_dirty, spec_end_dirty_paths, spec_type, spec_scope, spec_code, intent, review_state, review_findings, created_by_session
@@ -480,7 +510,7 @@ impl Database {
     pub fn max_backlog_updated_at(&self, workdir: Option<&str>) -> Result<Option<i64>> {
         let conn = self
             .conn
-            .lock()
+            .lock_read()
             .map_err(|e| anyhow!("Lock poisoned: {}", e))?;
         conn.query_row(
             "SELECT MAX(updated_at) FROM graph_specs
@@ -547,7 +577,7 @@ impl Database {
     pub fn list_all_specs_for_conversion(&self) -> Result<Vec<GraphSpec>> {
         let conn = self
             .conn
-            .lock()
+            .lock_read()
             .map_err(|e| anyhow!("Lock poisoned: {}", e))?;
         let mut stmt = conn.prepare(
             "SELECT id, graph_id, name, description, position, parallelizable, status, started_at, completed_at, spec_start_head, spec_start_dirty, workdir, completed_via, completed_via_reason, completed_via_at, spec_committed_head, spec_end_dirty, spec_end_dirty_paths, spec_type, spec_scope, spec_code, intent, review_state, review_findings, created_by_session

@@ -114,7 +114,6 @@ impl CronScheduler {
             run.workdir.clone(),
             run.idea.clone(),
             None,
-            None,
         );
         let fired_at = now_utc.to_rfc3339();
         self.db

@@ -24,6 +24,10 @@ pub const BODY_CHUNK_BYTES: usize = 12 * 1024;
 pub const BACKPRESSURE_BYTES: usize = 256 * 1024;
 /// A forward with no request this long is closed with `tunnel_closed`.
 pub const IDLE_TIMEOUT: Duration = Duration::from_secs(15 * 60);
+/// Liveness probe timeout when checking whether a loopback port listens.
+pub const PROBE_TIMEOUT: Duration = Duration::from_millis(200);
+/// Longest a tunnel pump may wait to connect to `127.0.0.1:<port>`.
+pub const CONNECT_TIMEOUT: Duration = Duration::from_secs(5);
 /// A request that receives no byte this long ends with `timeout`.
 pub const NO_BYTE_TIMEOUT: Duration = Duration::from_secs(30);
 
@@ -185,13 +189,13 @@ pub fn is_allowed_method(method: &str) -> bool {
 }
 
 /// Does something listen on `127.0.0.1:<port>` right now? A short blocking
-/// dial with a 200 ms timeout; called from a blocking task.
+/// dial bounded by [`PROBE_TIMEOUT`]; called from a blocking task.
 pub fn loopback_listening(port: u16) -> bool {
     let addr = format!("127.0.0.1:{port}");
     let Ok(parsed) = addr.parse::<std::net::SocketAddr>() else {
         return false;
     };
-    std::net::TcpStream::connect_timeout(&parsed, Duration::from_millis(200)).is_ok()
+    std::net::TcpStream::connect_timeout(&parsed, PROBE_TIMEOUT).is_ok()
 }
 
 /// `true` when the sender must pause: more than [`BACKPRESSURE_BYTES`]

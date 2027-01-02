@@ -16,6 +16,7 @@ fn specless_graph(db: &Database, workdir: &str, tag: &str, command: &str) -> Str
         archived: false,
         paused_by_reconciliation: false,
         allow_dirty_start: false,
+        approval_mode: crate::domain::graphs::ApprovalMode::Gate,
         infra_node_id: None,
         require_spec_type: false,
         spec_review_mode: Default::default(),
@@ -101,7 +102,7 @@ async fn three_plain_ideas_drain_fifo_to_completed() {
         assert_eq!(row.status, GraphIdeaStatus::Pending);
     }
     engine
-        .run_graph(graph_id.clone(), None, None, None, None, None)
+        .run_graph(graph_id.clone(), None, None, None, None)
         .await
         .unwrap();
     let ideas = completed_ideas(&db, &graph_id);
@@ -141,7 +142,6 @@ async fn explicit_idea_runs_first_then_queue_drains() {
             None,
             Some("legacy manual idea".to_string()),
             None,
-            None,
         )
         .await
         .unwrap();
@@ -167,7 +167,7 @@ async fn enqueue_while_running_drains_without_double_run() {
     let runner = Arc::clone(&engine);
     let run_id = graph_id.clone();
     let handle =
-        tokio::spawn(async move { runner.run_graph(run_id, None, None, None, None, None).await });
+        tokio::spawn(async move { runner.run_graph(run_id, None, None, None, None).await });
     tokio::time::sleep(Duration::from_millis(500)).await;
     let live = db.get_graph(&graph_id).unwrap().unwrap();
     assert_eq!(live.status, GraphStatus::Running);
@@ -190,7 +190,7 @@ async fn failed_idea_fails_graph_and_leaves_pending_untouched() {
     let first = db.insert_graph_idea(&graph_id, "doomed", None).unwrap();
     let second = db.insert_graph_idea(&graph_id, "later", None).unwrap();
     engine
-        .run_graph(graph_id.clone(), None, None, None, None, None)
+        .run_graph(graph_id.clone(), None, None, None, None)
         .await
         .unwrap();
     let failed = db.get_graph_idea(&first.id).unwrap().unwrap();
@@ -210,7 +210,7 @@ async fn completed_graph_with_pending_drains_without_reset() {
     let graph_id = specless_graph(&db, &workdir, "again", &marker_command(&markers));
     db.insert_graph_idea(&graph_id, "round one", None).unwrap();
     engine
-        .run_graph(graph_id.clone(), None, None, None, None, None)
+        .run_graph(graph_id.clone(), None, None, None, None)
         .await
         .unwrap();
     assert_eq!(
@@ -219,7 +219,7 @@ async fn completed_graph_with_pending_drains_without_reset() {
     );
     db.insert_graph_idea(&graph_id, "round two", None).unwrap();
     engine
-        .run_graph(graph_id.clone(), None, None, None, None, None)
+        .run_graph(graph_id.clone(), None, None, None, None)
         .await
         .unwrap();
     assert_eq!(marker_lines(&markers), vec!["round one", "round two"]);
@@ -242,7 +242,7 @@ async fn running_row_without_live_spec_is_picked_up() {
     )
     .unwrap();
     engine
-        .run_graph(graph_id.clone(), None, None, None, None, None)
+        .run_graph(graph_id.clone(), None, None, None, None)
         .await
         .unwrap();
     let done = db.get_graph_idea(&row.id).unwrap().unwrap();
@@ -268,14 +268,14 @@ async fn running_row_with_completed_placeholder_is_reconciled_without_rerun() {
     )
     .unwrap();
     let completed_at = chrono::Utc::now();
-    let mut placeholder = no_spec_placeholder(&graph_id);
+    let mut placeholder = no_spec_placeholder(&graph_id, 0);
     placeholder.description = Some(idea.idea.clone());
     placeholder.status = GraphSpecStatus::Completed;
     placeholder.completed_at = Some(completed_at);
     db.insert_graph_spec(&placeholder).unwrap();
 
     engine
-        .run_graph(graph_id.clone(), None, None, None, None, None)
+        .run_graph(graph_id.clone(), None, None, None, None)
         .await
         .unwrap();
 
@@ -294,7 +294,7 @@ async fn running_row_ignores_an_old_placeholder_for_another_idea() {
     let graph_id = specless_graph(&db, &workdir, "stale", &marker_command(&markers));
     db.insert_graph_idea(&graph_id, "first", None).unwrap();
     engine
-        .run_graph(graph_id.clone(), None, None, None, None, None)
+        .run_graph(graph_id.clone(), None, None, None, None)
         .await
         .unwrap();
     let next = db.insert_graph_idea(&graph_id, "second", None).unwrap();
@@ -308,7 +308,7 @@ async fn running_row_ignores_an_old_placeholder_for_another_idea() {
     .unwrap();
 
     engine
-        .run_graph(graph_id.clone(), None, None, None, None, None)
+        .run_graph(graph_id.clone(), None, None, None, None)
         .await
         .unwrap();
 
@@ -337,7 +337,7 @@ async fn pause_holds_running_idea_for_resume() {
     let runner = Arc::clone(&engine);
     let run_id = graph_id.clone();
     let handle =
-        tokio::spawn(async move { runner.run_graph(run_id, None, None, None, None, None).await });
+        tokio::spawn(async move { runner.run_graph(run_id, None, None, None, None).await });
     tokio::time::sleep(Duration::from_millis(500)).await;
     assert!(engine.request_pause(&graph_id, false).unwrap());
     handle.await.unwrap().unwrap();

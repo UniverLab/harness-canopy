@@ -164,35 +164,6 @@ impl GraphEngine {
     /// unwound out of `run_graph_dispatch`'s scope) — decision-4's broadened
     /// `run_was_terminated_out_of_band` check is what keeps a stale run's
     /// completion from reaching either of those paths in the first place.
-    /// CB42: tear down a sandboxed run's worktree/branch after its final
-    /// status is written. Only the completed path uses it — a failed graph
-    /// keeps its sandbox for the operator (see `fail_graph`). Takes
-    /// `Option`; `None` is a no-op. A teardown failure never changes the
-    /// graph's status — it is recorded on the sandbox row by
-    /// `teardown_sandbox_at_end`, never silent.
-    pub(crate) async fn teardown_sandbox_after_final_status(
-        &self,
-        sandbox: Option<Sandbox>,
-        reason: String,
-    ) {
-        let Some(sb) = sandbox else { return };
-        let row = match self.db.get_sandbox_run(&sb.id) {
-            Ok(Some(row)) => row,
-            Ok(None) => {
-                tracing::warn!(
-                    "Sandbox '{}' has no sandbox_runs row; leaving its worktree in place",
-                    sb.id
-                );
-                return;
-            }
-            Err(e) => {
-                tracing::warn!("Could not load sandbox run '{}': {e:#}", sb.id);
-                return;
-            }
-        };
-        crate::domain::sandbox::teardown_sandbox_at_end(&self.db, &row, &reason).await;
-    }
-
     pub(crate) async fn fail_graph(&self, graph_id: &str, failure: GraphFailure<'_>) -> Result<()> {
         if let Some(expected) = failure.dispatch_started_at {
             if self.dispatch_is_stale(graph_id, expected)? {
@@ -218,6 +189,12 @@ impl GraphEngine {
         // Resolve the human-readable ending node name BEFORE sweeping the
         // running runs below — afterwards there is nothing left to resolve.
         let ending_node = self.ending_node_name(graph_id, failure.spec_name);
+        // The name the failure notifications carry: the spec's, else the
+        // ending node's; an empty string counts as absent.
+        let failed_name = failure
+            .spec_name
+            .filter(|name| !name.is_empty())
+            .or(ending_node.as_deref().filter(|name| !name.is_empty()));
         // B12 catch-all: whatever hard-error path got us here (a node
         // timeout already kills its own process before bubbling up, but a
         // DB error or any other error class reaching this point wouldn't
@@ -261,7 +238,7 @@ impl GraphEngine {
         self.notification_service.notify_graph_finished(
             &graph_name,
             GraphFinishOutcome::Failed {
-                spec_name: failure.spec_name.unwrap_or(failure.summary),
+                spec_name: failed_name,
             },
         );
         crate::remote::push_notify::notify_graph(
@@ -269,24 +246,9 @@ impl GraphEngine {
             &self.canopy_dir,
             crate::remote::push_notify::KIND_FAILED,
             &graph_name,
-            &format!("Failed · {}", failure.spec_name.unwrap_or(failure.summary)),
+            &crate::application::notification_service::outcome_body("Failed", failed_name),
             graph_id,
         );
-        // A failed graph never tears down its sandbox automatically,
-        // whatever its contents: the operator lands, continues or discards
-        // it explicitly. Mark the row `kept` (the worktree and branch stay
-        // in place) so a later `graph_control` resumes inside it.
-        if let Ok(Some(sb)) = self.db.get_active_sandbox_for_owner("graph", graph_id) {
-            let _ = self.db.update_sandbox_run_status(&sb.id, "kept");
-            let _ = self.db.set_sandbox_cleanup_error(
-                &sb.id,
-                &format!(
-                    "{}: failed: {}: kept for the operator",
-                    sb.worktree_path.display(),
-                    failure.summary
-                ),
-            );
-        }
         Ok(())
     }
 
@@ -484,7 +446,7 @@ impl GraphEngine {
         {
             self.terminate_run(&run, "spec exceeded cross-run attempt budget");
         }
-        self.notify_blocked(graph_id, blocker)?;
+        self.notify_blocked(graph_id, ending_node.as_deref())?;
         self.fire_on_blocked_hooks(graph_id, blocker, ending_node.as_deref())
             .await;
         Ok(())

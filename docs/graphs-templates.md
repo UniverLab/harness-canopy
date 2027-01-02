@@ -58,7 +58,7 @@ from the agent-prompt table above — a check command cannot use
 | Marker | Expands to | Quoting |
 |---|---|---|
 | `{{graph_name}}` | The graph's name | shell-quoted — safe for values with spaces or quotes |
-| `{{workdir}}` | The directory the command runs in (the graph's workdir, or the run's sandbox worktree / `workdir_override` when one applies) | shell-quoted |
+| `{{workdir}}` | The directory the command runs in (the graph's workdir, or the run's `workdir_override` when one applies) | shell-quoted |
 | `{{spec_id}}` | The spec's unique ID | shell-quoted |
 | `{{spec_name}}` | The spec's name (empty on an idea run) | shell-quoted |
 | `{{spec_start_head}}` | The git HEAD commit at the start of the spec run, empty when the workdir is not a Git repository or on a legacy run | raw — a hex SHA |
@@ -84,6 +84,16 @@ like `<<'EOF'`) is refused when the node is saved and again before it
 runs: markers expand to single-quoted words, so such a placement would
 let the shell expand `$(...)` and backticks coming from the value
 itself.
+
+A quoted marker is also refused when the command hands it to a construct that
+reads the value again as shell text: `sh -c` (also `bash -lc` and the other
+shells' `-c` flag), `eval`, `ssh`, or a shell fed by a pipe
+(`printf %s {{spec_name}} | sh`). Such a command is refused at save and at run,
+with the message `marker {{spec_name}} is handed to ...` and the matching
+`CANOPY_*` variable to read as data instead, for example
+`echo "$CANOPY_SPEC_NAME"`. Other interpreters given a value as program text
+(`python -c`, `node -e`, `awk`) are outside this protection: write the value as
+data and read it from its `CANOPY_*` variable inside the program.
 
 Any other `{{…}}` marker fails the check node before the command runs: the
 run records `unknown marker {{x}} in check command` and nothing reaches
@@ -156,7 +166,7 @@ instead of telling you to set a flag. When it blocks, the message says
 `allow_dirty_start: true` via `graph_edit` `update` to downgrade a refusal to a
 warning. `graph_control` `preflight` separately reports a dirty workdir as a warning
 unconditionally, with no "previous spec" logic — call it before `graph_control` `run` to
-see this regardless of history. A queue run applies the same guard between
+see this regardless of history. `preflight` also warns when the workdir's checked-out branch is the default branch (the remote's default, or `main`/`master` when the remote is unknown), because commit nodes push to it; the warning is returned as `default_branch_warning` (with `branch` and `workdir`) in both preflight responses, never blocks a run, and is `null` on a feature branch, a detached HEAD or a non-git directory. A queue run applies the same guard between
 its specs, not only at launch — see [Spec queues](graphs-hooks-and-queues.md#spec-queues).
 
 ```bash

@@ -6,45 +6,46 @@
 //! the trust store — the hub holds no GitHub verifier, so the login plus the
 //! local trust rows are the whole check.
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 
 use serde_json::{json, Value};
 
 use super::invite::PublishedInvite;
 use crate::db::Database;
-use crate::sessions::protocol::{error_frame, ERR_NOT_FOUND};
+use crate::sessions::protocol::{error_frame, ERR_FORBIDDEN, ERR_NOT_FOUND};
 use crate::sessions::shelf::ShelfStore;
 use crate::sessions::ws::{no_such_session, OutTx};
 use crate::sessions::SessionHub;
 
-/// The sessions one remote party may interact with.
+/// The sessions one remote party may interact with, and whether it may
+/// write into them. Every grant is view-or-write per session: `write`
+/// `false` lets the party list, attach and download but not type.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Grant {
     /// Every session, present and future (the owner, or a full grant).
-    All,
-    /// Only the sessions with these names.
-    Sessions(HashSet<String>),
+    /// `write` is the permission shared by all of them.
+    All { write: bool },
+    /// Only the sessions with these names, each mapped to its write
+    /// permission.
+    Sessions(HashMap<String, bool>),
 }
 
 impl Grant {
     /// Whether a session with this name is inside the grant.
     pub fn allows(&self, session_name: &str) -> bool {
         match self {
-            Grant::All => true,
-            Grant::Sessions(names) => names.contains(session_name),
+            Grant::All { .. } => true,
+            Grant::Sessions(names) => names.contains_key(session_name),
         }
     }
 
-    /// Whether this grant covers `other`: `All` covers anything,
-    /// `Sessions(a)` covers `Sessions(b)` exactly when `b` is a subset of
-    /// `a`, and `Sessions` never covers `All`.
-    pub fn covers(&self, other: &Grant) -> bool {
-        match (self, other) {
-            (Grant::All, _) => true,
-            (Grant::Sessions(_), Grant::All) => false,
-            (Grant::Sessions(names), Grant::Sessions(wanted)) => {
-                wanted.iter().all(|name| names.contains(name))
-            }
+    /// Whether this grant may write into the session with this name: the
+    /// shared permission for [`Grant::All`], the session's own permission
+    /// for [`Grant::Sessions`], and never for a session outside the grant.
+    pub fn can_write(&self, session_name: &str) -> bool {
+        match self {
+            Grant::All { write } => *write,
+            Grant::Sessions(names) => names.get(session_name).copied().unwrap_or(false),
         }
     }
 }
@@ -54,22 +55,51 @@ pub fn normalize_login(login: &str) -> String {
     login.trim().to_lowercase()
 }
 
-/// Resolve a party's grant: the owner is always [`Grant::All`] with no trust
-/// row needed, a trusted login resolves to its stored grant, anything else
-/// (unknown, blank, or unreadable store) resolves to nothing — fail closed.
-pub fn resolve(db: &Database, owner_login: &str, guest_login: &str) -> Option<Grant> {
+/// The longest a writable grant's expiry may lie ahead of the moment it is
+/// set: seven days. The owner pairs a time limit with every write grant, so
+/// a forgotten grant stops opening the door on its own.
+pub const MAX_WRITE_EXPIRY_SECS: i64 = 7 * 86400;
+
+/// Whether a grant expiry has passed: `Some` at or before `now` is spent.
+/// `None` (no limit) never expires.
+pub fn is_expired(expires_at: Option<i64>, now: i64) -> bool {
+    expires_at.is_some_and(|at| at <= now)
+}
+
+/// Resolve a party's grant at the current time. Test shorthand: production
+/// paths carry their own clock through [`resolve_grant_at`].
+#[cfg(test)]
+pub fn resolve_grant(db: &Database, owner_login: &str, guest_login: &str) -> Option<Grant> {
+    resolve_grant_at(db, owner_login, guest_login, chrono::Utc::now().timestamp())
+}
+
+/// [`resolve_grant`] at an explicit `now`, so the offer path and the reaper
+/// share one expiry check against their own clock.
+pub fn resolve_grant_at(
+    db: &Database,
+    owner_login: &str,
+    guest_login: &str,
+    now: i64,
+) -> Option<Grant> {
     let guest = normalize_login(guest_login);
     if guest.is_empty() {
         return None;
     }
     if guest == normalize_login(owner_login) {
-        return Some(Grant::All);
+        return Some(Grant::All { write: true });
     }
     let profile = db.get_trust(&guest).ok()??;
-    if profile.all_sessions {
-        return Some(Grant::All);
+    if is_expired(profile.expires_at, now) {
+        return None;
     }
-    Some(Grant::Sessions(profile.sessions.into_iter().collect()))
+    if profile.all_sessions {
+        return Some(Grant::All {
+            write: profile.write_all,
+        });
+    }
+    Some(Grant::Sessions(
+        profile.session_permissions.into_iter().collect(),
+    ))
 }
 
 /// Whether `login` is the host owner's login (trimmed, case-insensitive).
@@ -79,10 +109,17 @@ pub fn is_owner_login(owner_login: &str, login: &str) -> bool {
     !login.is_empty() && login == normalize_login(owner_login)
 }
 
-/// Resolve a party's upload permission: the owner may always upload, a
-/// trusted login gets exactly its stored `upload` flag (default deny), and
-/// anything else (unknown, blank, unreadable store) is refused.
+/// Resolve a party's upload permission at the current time. Test
+/// shorthand: production paths carry their own clock through
+/// [`resolve_upload_at`].
+#[cfg(test)]
 pub fn resolve_upload(db: &Database, owner_login: &str, guest_login: &str) -> bool {
+    resolve_upload_at(db, owner_login, guest_login, chrono::Utc::now().timestamp())
+}
+
+/// [`resolve_upload`] at an explicit `now`: an expired grant uploads
+/// nothing, the same fail-closed rule as the grant itself.
+pub fn resolve_upload_at(db: &Database, owner_login: &str, guest_login: &str, now: i64) -> bool {
     let guest = normalize_login(guest_login);
     if guest.is_empty() {
         return false;
@@ -93,7 +130,7 @@ pub fn resolve_upload(db: &Database, owner_login: &str, guest_login: &str) -> bo
     db.get_trust(&guest)
         .ok()
         .flatten()
-        .is_some_and(|profile| profile.upload)
+        .is_some_and(|profile| !is_expired(profile.expires_at, now) && profile.upload)
 }
 
 /// Build the room's `guest_allow` body for these uids and live invites:
@@ -123,8 +160,8 @@ pub fn guest_allow_body(uids: &[u64], invites: &[PublishedInvite]) -> Value {
 /// Fingerprint the trust allowlist for change detection: the trusted logins
 /// in store order, joined with `,`; `"error"` when the store is unreadable,
 /// so a failure still publishes (deny-all) exactly once. While any invite
-/// row exists, `|<hash>:<used>,…` (store order) follows, so issuing,
-/// redeeming or revoking an invite republishes the room's allowlist.
+/// row exists, `|<hash>:<bound>,…` (store order) follows, so issuing,
+/// binding or revoking an invite republishes the room's allowlist.
 pub fn allowlist_fingerprint(db: &Database) -> String {
     let trust = match db.list_trust() {
         Ok(profiles) => profiles
@@ -139,7 +176,7 @@ pub fn allowlist_fingerprint(db: &Database) -> String {
         Ok(rows) => format!(
             "{trust}|{}",
             rows.iter()
-                .map(|row| format!("{}:{}", row.code_hash, i64::from(row.used)))
+                .map(|row| format!("{}:{}", row.code_hash, i64::from(row.bound)))
                 .collect::<Vec<_>>()
                 .join(",")
         ),
@@ -169,11 +206,32 @@ impl GrantScope {
         }
     }
 
-    /// Scope a peer to everything (the owner, or a full grant).
+    /// Scope a peer to everything (the owner, or a full grant), writing.
     pub fn all() -> Self {
-        let mut scope = Self::new(Grant::All);
+        let mut scope = Self::new(Grant::All { write: true });
         scope.can_upload = true;
         scope
+    }
+
+    /// The grant this peer is scoped to.
+    pub fn grant(&self) -> &Grant {
+        &self.grant
+    }
+
+    /// Replace the grant of a live peer. The owner flag, the visible-session
+    /// bookkeeping and the upload flag stay as they are.
+    pub fn set_grant(&mut self, grant: Grant) {
+        self.grant = grant;
+    }
+
+    /// The ids of the sessions this peer has listed or been announced.
+    pub fn visible_ids(&self) -> Vec<String> {
+        self.visible.iter().cloned().collect()
+    }
+
+    /// Forget a listed session (it left the grant); whether it was listed.
+    pub fn unlist(&mut self, id: &str) -> bool {
+        self.visible.remove(id)
     }
 
     /// Record whether this peer holds the `upload` grant.
@@ -199,7 +257,7 @@ impl GrantScope {
 
     /// Whether the grant covers every session (the owner, or a full grant).
     pub fn is_all(&self) -> bool {
-        matches!(self.grant, Grant::All)
+        matches!(self.grant, Grant::All { .. })
     }
 
     /// Whether a session name is inside the grant.
@@ -212,11 +270,42 @@ impl GrantScope {
     /// like before grants), else a live session with a granted name.
     pub fn allows_id(&self, hub: &SessionHub, id: &str) -> bool {
         match self.grant {
-            Grant::All => true,
+            Grant::All { .. } => true,
             Grant::Sessions(_) => hub
                 .get(id)
                 .is_some_and(|session| self.allows(&session.name())),
         }
+    }
+
+    /// Whether this peer may write into session `id`: always for the
+    /// owner's own device, the grant's shared permission for a full grant,
+    /// the session's own permission for a named grant, and never for a
+    /// session outside the grant (or one that no longer exists).
+    pub fn can_write(&self, hub: &SessionHub, session_id: &str) -> bool {
+        if self.owner {
+            return true;
+        }
+        match &self.grant {
+            Grant::All { write } => *write,
+            Grant::Sessions(_) => hub
+                .get(session_id)
+                .is_some_and(|session| self.grant.can_write(&session.name())),
+        }
+    }
+
+    /// Pass when this peer may write into session `id`; otherwise answer
+    /// `forbidden` and write nothing. Runs after [`granted`](Self::granted),
+    /// so a session outside the grant still answers `not_found` first.
+    pub fn writable(&self, hub: &SessionHub, req: Option<&str>, id: &str, out: &OutTx) -> bool {
+        if self.can_write(hub, id) {
+            return true;
+        }
+        let _ = out.send(error_frame(
+            req,
+            ERR_FORBIDDEN,
+            "this session is view-only for you",
+        ));
+        false
     }
 
     /// A file hidden from a scoped peer: it belongs to a session outside
@@ -264,14 +353,14 @@ impl GrantScope {
     /// a session the peer saw or attached to.
     pub fn removed_forwards(&mut self, id: &str, was_attached: bool) -> bool {
         let was_visible = self.visible.remove(id);
-        matches!(self.grant, Grant::All) || was_attached || was_visible
+        matches!(self.grant, Grant::All { .. }) || was_attached || was_visible
     }
 
     /// Whether an exit forwards: a broadcast or an attachment for
     /// [`Grant::All`], else only for a session the peer saw or attached to.
     pub fn exited_forwards(&self, id: &str, to_all: bool, attached: bool) -> bool {
         match self.grant {
-            Grant::All => to_all || attached,
+            Grant::All { .. } => to_all || attached,
             Grant::Sessions(_) => attached || self.visible.contains(id),
         }
     }
@@ -284,3 +373,11 @@ mod tests;
 #[cfg(test)]
 #[path = "owner_gate_tests.rs"]
 mod owner_gate_tests;
+
+#[cfg(test)]
+#[path = "write_grant_tests.rs"]
+mod write_grant_tests;
+
+#[cfg(test)]
+#[path = "grant_push_tests.rs"]
+mod grant_push_tests;

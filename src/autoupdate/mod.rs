@@ -635,7 +635,7 @@ pub fn replace_binary(staged: &Path, current_exe: &Path) -> Result<()> {
 }
 
 fn daemon_has_running_graph(data_dir: &Path) -> bool {
-    let db_path = crate::domain::db_paths::database_path(data_dir);
+    let db_path = crate::domain::db_paths::live_database_path(data_dir);
     if !db_path.exists() {
         return false;
     }

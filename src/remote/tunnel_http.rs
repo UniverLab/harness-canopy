@@ -15,7 +15,7 @@ use std::time::Instant;
 
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
-use super::tunnel::{should_pause, timed_out, BODY_CHUNK_BYTES, NO_BYTE_TIMEOUT};
+use super::tunnel::{should_pause, timed_out, BODY_CHUNK_BYTES, CONNECT_TIMEOUT, NO_BYTE_TIMEOUT};
 use crate::sessions::ws::OutTx;
 
 /// One response header: its name and value, in arrival order.
@@ -193,17 +193,15 @@ pub async fn pump_to_channel(
 ) -> Result<(u16, usize), PumpError> {
     use crate::sessions::protocol::{http_body_frame, http_res_frame};
 
-    let mut stream = tokio::net::TcpStream::connect(format!("127.0.0.1:{port}"))
-        .await
-        .map_err(|_| PumpError::Unreachable)?;
-    stream
-        .write_all(head)
-        .await
-        .map_err(|_| PumpError::Unreachable)?;
-    stream
-        .write_all(body)
-        .await
-        .map_err(|_| PumpError::Unreachable)?;
+    let mut stream = tokio::time::timeout(
+        CONNECT_TIMEOUT,
+        tokio::net::TcpStream::connect(format!("127.0.0.1:{port}")),
+    )
+    .await
+    .map_err(|_| PumpError::Timeout)?
+    .map_err(|_| PumpError::Unreachable)?;
+    write_all_bounded(&mut stream, head).await?;
+    write_all_bounded(&mut stream, body).await?;
     let mut buf = Vec::with_capacity(8 * 1024);
     let mut tmp = [0u8; 8192];
     let mut last_byte = Instant::now();
@@ -277,6 +275,21 @@ pub async fn pump_to_channel(
         relay_chunks(out, id, &pending);
         Ok((status, out_len))
     }
+}
+
+/// Write `bytes` to `stream` within [`NO_BYTE_TIMEOUT`], reporting a stalled
+/// loopback write as [`PumpError::Timeout`].
+async fn write_all_bounded(
+    stream: &mut tokio::net::TcpStream,
+    bytes: &[u8],
+) -> Result<(), PumpError> {
+    if bytes.is_empty() {
+        return Ok(());
+    }
+    tokio::time::timeout(NO_BYTE_TIMEOUT, stream.write_all(bytes))
+        .await
+        .map_err(|_| PumpError::Timeout)?
+        .map_err(|_| PumpError::Unreachable)
 }
 
 async fn read_one(stream: &mut tokio::net::TcpStream, tmp: &mut [u8]) -> Result<usize, PumpError> {

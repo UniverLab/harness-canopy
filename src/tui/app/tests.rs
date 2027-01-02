@@ -30,6 +30,9 @@ fn make_project(hash: &str, path: &str) -> crate::domain::project::Project {
         description: None,
         tags: None,
         indexed_at: None,
+        health_status: "ok".to_string(),
+        last_checked_at: None,
+        remap_candidate: None,
         created_at: 0,
     }
 }
@@ -44,6 +47,7 @@ fn make_graph(
         archived: false,
         paused_by_reconciliation: false,
         allow_dirty_start: false,
+        approval_mode: crate::domain::graphs::ApprovalMode::Gate,
         infra_node_id: None,
         id: id.to_string(),
         name: name.to_string(),
@@ -171,6 +175,8 @@ fn app_with_spec_queue(ids: &[&str]) -> App {
         current_node_status: None,
         current_node_started_at: None,
         current_node_iteration: None,
+        node_summaries: std::collections::HashMap::new(),
+        node_runs: Vec::new(),
     });
     app
 }
@@ -192,6 +198,7 @@ fn seed_plain_edge_graph(db: &Database) {
         archived: false,
         paused_by_reconciliation: false,
         allow_dirty_start: false,
+        approval_mode: crate::domain::graphs::ApprovalMode::Gate,
         infra_node_id: None,
         id: "plp1".to_string(),
         name: "plain graph".to_string(),
@@ -295,6 +302,7 @@ fn seed_router_graph(db: &Database) {
         archived: false,
         paused_by_reconciliation: false,
         allow_dirty_start: false,
+        approval_mode: crate::domain::graphs::ApprovalMode::Gate,
         infra_node_id: None,
         id: "rlp1".to_string(),
         name: "router graph".to_string(),
@@ -469,6 +477,8 @@ fn graph_state(
         current_node_status: None,
         current_node_started_at: None,
         current_node_iteration: None,
+        node_summaries: std::collections::HashMap::new(),
+        node_runs: Vec::new(),
     }
 }
 

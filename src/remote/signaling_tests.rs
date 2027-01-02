@@ -9,8 +9,8 @@ use crate::remote::devices::RemoteDevices;
 use crate::remote::hostkey::{verify_p1363, HostKey};
 use crate::remote::signaling::{
     answer_body, answer_message, connect_fail, guest_answer_body, guest_offer_message_text,
-    ice_body, ice_candidate, offer_message, verify_offer, verify_offer_seen, IceCandidate, Refusal,
-    SeenOffers, MAX_CLOCK_SKEW_SECS, SEEN_OFFER_CAP,
+    ice_body, ice_candidate, offer_data_section, offer_message, verify_offer, verify_offer_seen,
+    IceCandidate, Refusal, SeenOffers, MAX_CLOCK_SKEW_SECS, SEEN_OFFER_CAP,
 };
 
 #[test]
@@ -434,9 +434,10 @@ async fn trickle_round_trip_reaches_the_peer_connection() {
         crate::remote::peer::Peer::offer(Vec::new(), crate::remote::peer::CHANNEL_LABEL)
             .await
             .expect("the device offer");
-    let (_answer_sdp, host) = crate::remote::peer::Peer::answer_offer(Vec::new(), &offer_sdp)
-        .await
-        .expect("the host answer");
+    let (_answer_sdp, host) =
+        crate::remote::peer::Peer::answer_offer_for_loopback_tests(Vec::new(), &offer_sdp)
+            .await
+            .expect("the host answer");
     let body = json!({
         "t": "ice",
         "candidate": {
@@ -446,7 +447,56 @@ async fn trickle_round_trip_reaches_the_peer_connection() {
         },
     });
     let parsed = ice_candidate(&body).expect("V1 parses");
-    host.add_remote_candidate(&parsed)
+    host.add_remote_candidate(&parsed, std::time::Instant::now())
         .await
         .expect("the browser-shaped candidate reaches the peer");
+}
+
+/// A datachannel-only offer names its application section: the mid and the
+/// zero-based section index tag every trickled candidate.
+#[test]
+fn offer_data_section_reads_the_application_mid_and_index() {
+    let sdp = [
+        "v=0",
+        "m=audio 9 UDP/TLS/RTP/SAVPF 111",
+        "a=mid:audio",
+        "m=application 9 UDP/DTLS/SCTP webrtc-datachannel",
+        "a=mid:data",
+    ]
+    .join("\r\n");
+    assert_eq!(offer_data_section(&sdp), ("data".to_string(), 1));
+}
+
+/// Without an `a=mid:` line the decimal section index stands in; without an
+/// application section the answer falls back to section zero.
+#[test]
+fn offer_data_section_falls_back_without_mid_or_application() {
+    let no_mid = ["v=0", "m=application 9 UDP/DTLS/SCTP webrtc-datachannel"].join("\r\n");
+    assert_eq!(offer_data_section(&no_mid), ("0".to_string(), 0));
+    let second = [
+        "v=0",
+        "m=audio 9 UDP/TLS/RTP/SAVPF 111",
+        "m=application 9 UDP/DTLS/SCTP webrtc-datachannel",
+    ]
+    .join("\r\n");
+    assert_eq!(offer_data_section(&second), ("1".to_string(), 1));
+    assert_eq!(offer_data_section("v=0\r\ns=-\r\n"), ("0".to_string(), 0));
+}
+
+/// A tagged candidate keeps its section through the `ice` envelope, so the
+/// remote side can add it without guessing.
+#[test]
+fn with_section_candidate_emits_both_mids_in_the_envelope() {
+    let body = ice_body(&IceCandidate::with_section(
+        VECTOR_CANDIDATE.to_string(),
+        "data".to_string(),
+        1,
+    ));
+    assert_eq!(body["t"], "ice");
+    assert_eq!(body["candidate"]["candidate"], VECTOR_CANDIDATE);
+    assert_eq!(body["candidate"]["sdpMid"], "data");
+    assert_eq!(body["candidate"]["sdpMLineIndex"], 1);
+    let parsed = ice_candidate(&body).expect("the tagged form parses back");
+    assert_eq!(parsed.sdp_mid.as_deref(), Some("data"));
+    assert_eq!(parsed.sdp_mline_index, Some(1));
 }

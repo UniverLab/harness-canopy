@@ -21,7 +21,7 @@ pub fn draw_graph_form_dialog(frame: &mut Frame, app: &App, theme: &Theme) {
     };
 
     let has_error = dialog.error.is_some();
-    let height = 12 + if has_error { 2 } else { 0 };
+    let height = 13 + if has_error { 2 } else { 0 };
     let area = centered_rect(64, height, frame.area());
     frame.render_widget(Clear, area);
 
@@ -87,6 +87,7 @@ pub fn draw_graph_form_dialog(frame: &mut Frame, app: &App, theme: &Theme) {
             ]));
         }
     }
+    lines.push(approval_mode_line(dialog, theme));
     lines.push(Line::from(""));
     lines.push(Line::from(Span::styled(
         "Tab/↑↓ field · ←→ trigger · Enter save · Esc cancel",
@@ -163,4 +164,33 @@ fn trigger_kind_line<'a>(dialog: &'a GraphFormDialog, theme: &Theme) -> Line<'a>
         ),
     ];
     Line::from(spans)
+}
+
+fn approval_mode_line<'a>(dialog: &'a GraphFormDialog, theme: &Theme) -> Line<'a> {
+    let focused = dialog.field == dialog.approval_field();
+    let marker = if focused { "▸ " } else { "  " };
+    let label_style = if focused {
+        Style::default()
+            .fg(theme.header_color)
+            .add_modifier(Modifier::BOLD)
+    } else {
+        Style::default().fg(theme.dim_text)
+    };
+    Line::from(vec![
+        Span::styled(format!("{marker}{:<12}", "Approval"), label_style),
+        Span::styled(
+            if focused { "◂ " } else { "  " },
+            Style::default().fg(theme.header_color),
+        ),
+        Span::styled(
+            dialog.approval_mode.as_str(),
+            Style::default()
+                .fg(Color::White)
+                .add_modifier(Modifier::BOLD),
+        ),
+        Span::styled(
+            if focused { " ▸" } else { "  " },
+            Style::default().fg(theme.header_color),
+        ),
+    ])
 }

@@ -652,7 +652,7 @@ async fn bounce_resumes_second_visit_after_cold_first_visit() {
 
     let guard = HomeGuard::set(home.path());
     engine
-        .run_graph(graph_id.clone(), None, None, None, None, None)
+        .run_graph(graph_id.clone(), None, None, None, None)
         .await
         .unwrap();
     drop(guard);
@@ -808,7 +808,6 @@ async fn grouped_spec_resume_across_boundary_shows_new_spec_not_old() {
             None,
             None,
             None,
-            None,
         )
         .await
         .unwrap();
@@ -909,7 +908,6 @@ async fn grouped_reviewer_resume_across_boundary_gets_new_spec_not_stuck() {
         .run_graph(
             graph_id.clone(),
             Some("queue-1".to_string()),
-            None,
             None,
             None,
             None,

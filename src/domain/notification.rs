@@ -14,7 +14,12 @@
 //!   `Registry::HKEY_CURRENT_USER\Software\Classes\AppUserModelId\Canopy`
 //! with `DisplayName` and optional `IconUri`.
 
-use std::process::Command;
+use std::collections::HashSet;
+use std::ffi::{OsStr, OsString};
+use std::path::Path;
+use std::sync::{Mutex, OnceLock};
+
+use crate::domain::background_process::background_command;
 
 /// Canonical AppUserModelId for Canopy toast notifications.
 /// Must match exactly between registry key name and `CreateToastNotifier()` calls.
@@ -136,7 +141,7 @@ pub fn register_aumid() {
             ),
             APP_ID, APP_ID, icon_uri,
         );
-        let _ = Command::new("powershell.exe")
+        let _ = background_command(crate::domain::wsl_powershell::powershell_program())
             .arg("-NoProfile")
             .arg("-NonInteractive")
             .arg("-Command")
@@ -149,20 +154,47 @@ pub fn register_aumid() {
 
 // ── Platform senders ─────────────────────────────────────────────────
 
+/// Causes already logged by [`log_send_failure_once`], as `program: kind`.
+fn logged_causes() -> &'static Mutex<HashSet<String>> {
+    static LOGGED: OnceLock<Mutex<HashSet<String>>> = OnceLock::new();
+    LOGGED.get_or_init(|| Mutex::new(HashSet::new()))
+}
+
+/// Record `cause` and report whether it is new. A poisoned lock counts as
+/// already logged, so a broken logger never floods the log.
+fn first_time(cause: String) -> bool {
+    logged_causes()
+        .lock()
+        .is_ok_and(|mut causes| causes.insert(cause))
+}
+
+/// Log why a desktop notification could not be started, once per cause (the
+/// program and the kind of failure). Without this a daemon that cannot reach
+/// PowerShell would log the same line for every notification it sends.
+fn log_send_failure_once(program: &OsStr, error: &std::io::Error) {
+    let program = program.to_string_lossy();
+    if first_time(format!("{program}: {:?}", error.kind())) {
+        tracing::warn!("desktop notification via {program} failed: {error}");
+    }
+}
+
 fn send_linux(title: &str, body: &str, level: NotificationLevel) {
-    let mut cmd = Command::new("notify-send");
+    let mut cmd = background_command("notify-send");
     cmd.arg("--app-name=Canopy")
         .arg(format!("--icon={}", level.icon_name()));
     if level.is_critical() {
         // Critical alerts stay on screen until dismissed on most daemons.
         cmd.arg("--urgency=critical");
     }
-    let _ = cmd
+    if let Err(error) = cmd
         .arg(title)
         .arg(body)
         .stdout(std::process::Stdio::null())
         .stderr(std::process::Stdio::null())
-        .spawn();
+        .spawn()
+    {
+        log_send_failure_once(OsStr::new("notify-send"), &error);
+    }
 }
 
 fn send_macos(title: &str, body: &str) {
@@ -171,12 +203,15 @@ fn send_macos(title: &str, body: &str) {
         applescript_escape(body),
         applescript_escape(title),
     );
-    let _ = Command::new("osascript")
+    if let Err(error) = background_command("osascript")
         .arg("-e")
         .arg(&script)
         .stdout(std::process::Stdio::null())
         .stderr(std::process::Stdio::null())
-        .spawn();
+        .spawn()
+    {
+        log_send_failure_once(OsStr::new("osascript"), &error);
+    }
 }
 
 fn send_wsl(title: &str, body: &str, tag: &str) {
@@ -219,14 +254,18 @@ fn send_wsl(title: &str, body: &str, tag: &str) {
         ps_escape(APP_ID),
         ps_escape(APP_ID),
     );
-    let _ = Command::new("powershell.exe")
+    let program = crate::domain::wsl_powershell::powershell_program();
+    if let Err(error) = background_command(&program)
         .arg("-NoProfile")
         .arg("-NonInteractive")
         .arg("-Command")
         .arg(&ps_script)
         .stdout(std::process::Stdio::null())
         .stderr(std::process::Stdio::null())
-        .spawn();
+        .spawn()
+    {
+        log_send_failure_once(program.as_os_str(), &error);
+    }
 }
 
 // ── Public API ───────────────────────────────────────────────────────
@@ -259,7 +298,7 @@ pub fn clear_stale_notifications() {
              catch {{ Write-Error $_.Exception.Message; exit 1 }}",
             ps_escape(APP_ID),
         );
-        let result = Command::new("powershell.exe")
+        let result = background_command(crate::domain::wsl_powershell::powershell_program())
             .arg("-NoProfile")
             .arg("-NonInteractive")
             .arg("-Command")
@@ -296,21 +335,123 @@ pub fn clear_notifications_on_exit() {
     if detect_platform() != Platform::Wsl {
         return;
     }
-    let clear_script = format!(
+    let _ = background_command(crate::domain::wsl_powershell::powershell_program())
+        .arg("-NoProfile")
+        .arg("-NonInteractive")
+        .arg("-Command")
+        .arg(clear_script())
+        .status();
+}
+
+/// Start the same Action Center cleanup as [`clear_notifications_on_exit`]
+/// without waiting for it, for the TUI's quit path: the terminal is handed
+/// back to the shell first, and the cleanup finishes in the background.
+/// Only runs on WSL; no-op on other platforms.
+pub fn clear_notifications_detached() {
+    if detect_platform() != Platform::Wsl {
+        return;
+    }
+    // The child is dropped unwaited on purpose: it runs on after Canopy exits.
+    let _ = background_command(crate::domain::wsl_powershell::powershell_program())
+        .arg("-NoProfile")
+        .arg("-NonInteractive")
+        .arg("-Command")
+        .arg(clear_script())
+        .spawn();
+}
+
+/// PowerShell that clears Canopy's Action Center entries. Shared by the
+/// blocking exit cleanup and the detached TUI quit cleanup.
+fn clear_script() -> String {
+    format!(
         "[Windows.UI.Notifications.ToastNotificationManager, Windows.UI.Notifications, \
          ContentType = WindowsRuntime] > $null; \
          try {{ [Windows.UI.Notifications.ToastNotificationManager]::\
          CreateToastNotifier('{}').Clear() }} catch {{}}",
         ps_escape(APP_ID),
+    )
+}
+
+/// Whether this process can deliver a desktop notification (FR5): the
+/// program the platform's sender starts must be runnable — a bare name on
+/// the daemon's `PATH` (or this process's when the daemon's is unknown), an
+/// absolute path (the WSL mount lookup) when the file exists. `Err` names
+/// the missing program.
+pub fn sender_available() -> Result<(), String> {
+    sender_available_for_platform(
+        detect_platform(),
+        crate::domain::cli_strategy::daemon_path().as_deref(),
+        &std::env::var("PATH").unwrap_or_default(),
+        Path::is_file,
+        |path| crate::domain::wsl_powershell::powershell_program_for_path(OsStr::new(path)),
+    )
+}
+
+/// FR5 over the daemon's PATH: the daemon is the process that sends, so its
+/// captured PATH decides. Doctor's own PATH is used only when the daemon's is
+/// unknown (no systemd unit declares one). The same PATH picks the WSL
+/// PowerShell program, so doctor checks the choice the daemon would make.
+fn sender_available_for_platform(
+    platform: Platform,
+    daemon_path: Option<&str>,
+    own_path: &str,
+    exists: impl Fn(&Path) -> bool,
+    powershell_program: impl FnOnce(&str) -> OsString,
+) -> Result<(), String> {
+    let program = sender_program_for(
+        platform,
+        daemon_path.unwrap_or(own_path),
+        powershell_program,
     );
-    let _ = Command::new("powershell.exe")
-        .arg("-NoProfile")
-        .arg("-NonInteractive")
-        .arg("-Command")
-        .arg(&clear_script)
-        .stdout(std::process::Stdio::null())
-        .stderr(std::process::Stdio::null())
-        .status();
+    sender_available_for(&program, daemon_path, own_path, exists)
+}
+
+/// FR5 over the daemon's PATH: the daemon is the process that sends, so its
+/// captured PATH decides. Doctor's own PATH is used only when the daemon's is
+/// unknown (no systemd unit declares one). An absolute `program` (the WSL
+/// mount lookup) counts as available when `exists` finds it; a bare name must
+/// resolve on the PATH.
+fn sender_available_for(
+    program: &OsStr,
+    daemon_path: Option<&str>,
+    own_path: &str,
+    exists: impl Fn(&Path) -> bool,
+) -> Result<(), String> {
+    let name = program.to_string_lossy();
+    if Path::new(program).is_absolute() {
+        return if exists(Path::new(program)) {
+            Ok(())
+        } else {
+            Err(format!("{name} does not exist"))
+        };
+    }
+    let path = daemon_path.unwrap_or(own_path);
+    crate::domain::cli_strategy::resolve_binary_in(&name, path)
+        .map(|_| ())
+        .map_err(|_| format!("{name} is not on PATH"))
+}
+
+/// The program the platform's sender starts: on WSL the one the PowerShell
+/// resolver returns for `lookup_path` (a mounted full path or the bare
+/// name), otherwise the bare name.
+fn sender_program_for(
+    platform: Platform,
+    lookup_path: &str,
+    powershell_program: impl FnOnce(&str) -> OsString,
+) -> OsString {
+    match platform {
+        Platform::Wsl => powershell_program(lookup_path),
+        other => sender_program(other).into(),
+    }
+}
+
+/// The bare program name the platform's sender starts.
+fn sender_program(platform: Platform) -> &'static str {
+    match platform {
+        Platform::Wsl => "powershell.exe",
+        Platform::MacOs => "osascript",
+        Platform::Linux => "notify-send",
+    }
 }
 
 /// Whether desktop notifications are enabled (`notifications.enabled`).
@@ -456,5 +597,173 @@ mod tests {
         // CanopyConfig::load expects the canopy dir itself (containing config.toml),
         // not its parent: pass dir/.canopy.
         assert!(!super::notifications_enabled_in(&dir.join(".canopy")));
+    }
+
+    #[test]
+    fn a_send_failure_cause_is_reported_once() {
+        let cause = "test-program: NotFound".to_string();
+        assert!(first_time(cause.clone()));
+        assert!(!first_time(cause));
+        assert!(first_time("test-program: PermissionDenied".to_string()));
+    }
+
+    #[cfg(unix)]
+    fn fake_sender_dir(program: &str) -> tempfile::TempDir {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = tempfile::TempDir::new().unwrap();
+        let file = dir.path().join(program);
+        std::fs::write(&file, "#!/bin/sh\n").unwrap();
+        std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o755)).unwrap();
+        dir
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn sender_in_daemon_path_only_counts_as_available() {
+        let program = sender_program(detect_platform());
+        let daemon = fake_sender_dir(program);
+        let doctor = tempfile::TempDir::new().unwrap();
+        let daemon_str = daemon.path().display().to_string();
+        let doctor_str = doctor.path().display().to_string();
+        assert!(sender_available_for(
+            OsStr::new(program),
+            Some(&daemon_str),
+            &doctor_str,
+            Path::is_file
+        )
+        .is_ok());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn sender_only_in_doctor_path_does_not_count_when_daemon_path_is_known() {
+        let program = sender_program(detect_platform());
+        let doctor = fake_sender_dir(program);
+        let daemon = tempfile::TempDir::new().unwrap();
+        let daemon_str = daemon.path().display().to_string();
+        let doctor_str = doctor.path().display().to_string();
+        let err = sender_available_for(
+            OsStr::new(program),
+            Some(&daemon_str),
+            &doctor_str,
+            Path::is_file,
+        )
+        .unwrap_err();
+        assert!(err.contains(program), "{err}");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn doctor_path_is_used_only_when_daemon_path_is_unknown() {
+        let program = sender_program(detect_platform());
+        let doctor = fake_sender_dir(program);
+        let doctor_str = doctor.path().display().to_string();
+        assert!(
+            sender_available_for(OsStr::new(program), None, &doctor_str, Path::is_file).is_ok()
+        );
+    }
+
+    #[test]
+    fn sender_programs_outside_wsl_are_the_bare_names() {
+        assert_eq!(
+            sender_program_for(Platform::MacOs, "", |_| OsString::new()),
+            OsString::from("osascript")
+        );
+        assert_eq!(
+            sender_program_for(Platform::Linux, "", |_| OsString::new()),
+            OsString::from("notify-send")
+        );
+        assert_eq!(sender_program(Platform::MacOs), "osascript");
+        assert_eq!(sender_program(Platform::Linux), "notify-send");
+    }
+
+    #[cfg(unix)]
+    const WSL_D_PROGRAM: &str = "/mnt/d/Windows/System32/WindowsPowerShell/v1.0/powershell.exe";
+    #[cfg(unix)]
+    const WSL_D_MOUNTS: &str = "D:\\ /mnt/d drvfs rw 0 0\n";
+
+    /// The WSL choice `powershell_program_for_path` makes for `path`, with
+    /// the mount lookup and file probe injected the way its own tests do.
+    #[cfg(unix)]
+    fn wsl_program(path: &str, mounts: &str) -> OsString {
+        let on_path =
+            crate::domain::cli_strategy::resolve_binary_in("powershell.exe", path).is_ok();
+        crate::domain::wsl_powershell::resolve_program_with(true, on_path, mounts, |_| true)
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn wsl_powershell_mounted_but_not_on_daemon_path_shows_no_warning() {
+        let daemon = tempfile::TempDir::new().unwrap();
+        let doctor = fake_sender_dir("powershell.exe");
+        let daemon_str = daemon.path().display().to_string();
+        let doctor_str = doctor.path().display().to_string();
+        let result = sender_available_for_platform(
+            Platform::Wsl,
+            Some(&daemon_str),
+            &doctor_str,
+            |_| true,
+            |path| {
+                assert_eq!(path, daemon_str);
+                wsl_program(path, WSL_D_MOUNTS)
+            },
+        );
+        assert!(result.is_ok(), "{result:?}");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn wsl_powershell_on_daemon_path_shows_no_warning() {
+        let daemon = fake_sender_dir("powershell.exe");
+        let doctor = tempfile::TempDir::new().unwrap();
+        let daemon_str = daemon.path().display().to_string();
+        let doctor_str = doctor.path().display().to_string();
+        let result = sender_available_for_platform(
+            Platform::Wsl,
+            Some(&daemon_str),
+            &doctor_str,
+            Path::is_file,
+            |path| {
+                assert_eq!(path, daemon_str);
+                wsl_program(path, "")
+            },
+        );
+        assert!(result.is_ok(), "{result:?}");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn wsl_powershell_nothing_reachable_warns_naming_the_bare_name() {
+        let daemon = tempfile::TempDir::new().unwrap();
+        let doctor = tempfile::TempDir::new().unwrap();
+        let daemon_str = daemon.path().display().to_string();
+        let doctor_str = doctor.path().display().to_string();
+        let err = sender_available_for_platform(
+            Platform::Wsl,
+            Some(&daemon_str),
+            &doctor_str,
+            Path::is_file,
+            |path| wsl_program(path, ""),
+        )
+        .unwrap_err();
+        assert!(err.contains("powershell.exe"), "{err}");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn wsl_mount_lookup_with_missing_file_warns_naming_the_full_path() {
+        let daemon = tempfile::TempDir::new().unwrap();
+        let doctor = tempfile::TempDir::new().unwrap();
+        let daemon_str = daemon.path().display().to_string();
+        let doctor_str = doctor.path().display().to_string();
+        let err = sender_available_for_platform(
+            Platform::Wsl,
+            Some(&daemon_str),
+            &doctor_str,
+            |_| false,
+            |path| wsl_program(path, WSL_D_MOUNTS),
+        )
+        .unwrap_err();
+        assert!(err.contains(WSL_D_PROGRAM), "{err}");
     }
 }

@@ -11,7 +11,7 @@ impl GraphEngine {
             Some(trigger) => DispatchMode::fresh().with_daemon_trigger(trigger),
             None => DispatchMode::fresh(),
         };
-        self.spawn_dispatch(graph_id, None, None, None, None, mode);
+        self.spawn_dispatch(graph_id, None, None, None, mode);
     }
 
     /// Same as [`Self::start_background`], but optionally drives the graph's
@@ -33,14 +33,13 @@ impl GraphEngine {
         queue_id: Option<String>,
         workdir_override: Option<String>,
         idea: Option<String>,
-        sandbox: Option<Sandbox>,
         directed: Option<DirectedStart>,
     ) {
         let mode = match directed {
             Some(directed) => DispatchMode::fresh_from(directed),
             None => DispatchMode::fresh(),
         };
-        self.spawn_dispatch(graph_id, queue_id, workdir_override, idea, sandbox, mode);
+        self.spawn_dispatch(graph_id, queue_id, workdir_override, idea, mode);
     }
 
     /// FR3/FR5: a cron tick launches a spec-less graph with its
@@ -48,7 +47,7 @@ impl GraphEngine {
     /// every other launch. The tick flag is what enables the idle carve-out —
     /// an operator's own `graph_control run` of the same graph never sets it.
     pub(crate) fn start_background_tick(self: Arc<Self>, graph_id: String, idea: String) {
-        self.spawn_dispatch(graph_id, None, None, Some(idea), None, DispatchMode::tick());
+        self.spawn_dispatch(graph_id, None, None, Some(idea), DispatchMode::tick());
     }
 
     /// Spawn a fire-and-forget dispatch in `mode`, translating a launch
@@ -60,20 +59,12 @@ impl GraphEngine {
         queue_id: Option<String>,
         workdir_override: Option<String>,
         idea: Option<String>,
-        sandbox: Option<Sandbox>,
         mode: DispatchMode,
     ) {
         let trigger = mode.daemon_trigger;
         tokio::spawn(async move {
             if let Err(error) = self
-                .run_graph_mode(
-                    graph_id.clone(),
-                    queue_id,
-                    workdir_override,
-                    idea,
-                    sandbox,
-                    mode,
-                )
+                .run_graph_mode(graph_id.clone(), queue_id, workdir_override, idea, mode)
                 .await
             {
                 self.report_launch_outcome(&graph_id, trigger, &error).await;
@@ -158,25 +149,43 @@ impl GraphEngine {
     /// Returns true if the pause was accepted (graph was running or pausing),
     /// false if the graph is not running or does not exist.
     pub fn request_pause(&self, graph_id: &str, interrupt: bool) -> Result<bool> {
+        self.request_pause_with_reason(graph_id, interrupt, None)
+    }
+
+    /// [`Self::request_pause`] carrying the operator's optional `reason`, which
+    /// is already normalised (see [`normalize_pause_reason`]). With `interrupt`
+    /// the reason is written into each interrupted run's summary and the
+    /// activity entry; without it the reason joins the pause narration.
+    pub fn request_pause_with_reason(
+        &self,
+        graph_id: &str,
+        interrupt: bool,
+        reason: Option<&str>,
+    ) -> Result<bool> {
         let Some(lp) = self.db.get_graph(graph_id)? else {
             return Ok(false);
         };
+        let interrupt_reason = interrupt_text(reason);
 
         match lp.status {
             GraphStatus::Running => {
                 if interrupt {
-                    // Immediate termination mode: mark paused and interrupt running nodes
+                    // Immediate termination mode: mark paused and interrupt running nodes.
+                    // The accepted pause also replaces this graph's runs: waiting
+                    // ones settle at once, and stale ones start nothing more.
+                    self.accept_run_request(graph_id, &interrupt_reason);
                     let result = self.record_paused_if_accepted(
                         self.db
                             .update_graph_status(graph_id, GraphStatus::Paused, None, None),
                         &lp,
+                        reason,
                     );
                     for run in self
                         .db
                         .list_running_graph_runs(graph_id)
                         .unwrap_or_default()
                     {
-                        self.interrupt_run(&run, "operator requested interrupt");
+                        self.interrupt_run(&run, &interrupt_reason);
                     }
                     result
                 } else if self
@@ -191,32 +200,54 @@ impl GraphEngine {
                         self.db
                             .update_graph_status(graph_id, GraphStatus::Paused, None, None),
                         &lp,
+                        reason,
                     )
                 } else {
                     // Wait-for-completion mode: a node is running. Record the
                     // pending pause; the engine transitions the graph to
                     // `Paused` once that node finishes on its own.
-                    self.request_pause_wait_for_completion(&lp)
+                    self.request_pause_wait_for_completion(&lp, reason)
                 }
             }
             GraphStatus::Pausing => {
                 if interrupt {
                     // Already pausing, but interrupt requested: terminate now
+                    self.accept_run_request(graph_id, &interrupt_reason);
                     for run in self
                         .db
                         .list_running_graph_runs(graph_id)
                         .unwrap_or_default()
                     {
-                        self.interrupt_run(&run, "operator requested interrupt");
+                        self.interrupt_run(&run, &interrupt_reason);
                     }
                     self.record_paused_if_accepted(
                         self.db
                             .update_graph_status(graph_id, GraphStatus::Paused, None, None),
                         &lp,
+                        reason,
                     )
                 } else {
                     Ok(true) // Already pausing, nothing to do
                 }
+            }
+            GraphStatus::AwaitingApproval if interrupt => {
+                // A parked approval is closed without a decision, and the
+                // graph's run is replaced: the late decision starts nothing.
+                self.accept_run_request(graph_id, &interrupt_reason);
+                let _ = self.db.interrupt_pending_approval_runs(graph_id);
+                self.record_paused_if_accepted(
+                    self.db
+                        .update_graph_status(graph_id, GraphStatus::Paused, None, None),
+                    &lp,
+                    reason,
+                )
+            }
+            GraphStatus::Paused if interrupt => {
+                // Nothing runs on a paused graph, but a resume dispatch (an
+                // approval decision) may not have claimed it yet: the
+                // interrupt replaces that run too.
+                self.accept_run_request(graph_id, &interrupt_reason);
+                Ok(true)
             }
             GraphStatus::Paused => Ok(true), // Already paused
             _ => Ok(false),                  // Not running
@@ -225,8 +256,13 @@ impl GraphEngine {
 
     /// Record `graph_paused` for an accepted immediate pause, passing the
     /// status-write result through — one helper so the three immediate-pause
-    /// branches narrate identically.
-    fn record_paused_if_accepted(&self, result: Result<bool>, lp: &Graph) -> Result<bool> {
+    /// branches narrate identically. `reason` is appended when present.
+    fn record_paused_if_accepted(
+        &self,
+        result: Result<bool>,
+        lp: &Graph,
+        reason: Option<&str>,
+    ) -> Result<bool> {
         if matches!(result, Ok(true)) {
             activity::record(
                 &self.db,
@@ -238,7 +274,7 @@ impl GraphEngine {
                     node_id: None,
                     run_id: None,
                     kind: activity::GraphEventKind::GraphPaused,
-                    message: "Paused.".to_string(),
+                    message: paused_message(reason),
                     payload: None,
                 },
             );
@@ -249,10 +285,10 @@ impl GraphEngine {
     /// The wait-for-completion leg of [`Self::request_pause`]: record the
     /// pending pause and narrate it, once the caller has established a node
     /// is running.
-    fn request_pause_wait_for_completion(&self, lp: &Graph) -> Result<bool> {
+    fn request_pause_wait_for_completion(&self, lp: &Graph, reason: Option<&str>) -> Result<bool> {
         match self.db.request_pause_pending(&lp.id) {
             Ok(true) => {
-                self.record_pause_requested(lp);
+                self.record_pause_requested(lp, reason);
                 Ok(true)
             }
             // A lost compare-and-set raced a concurrent transition — the
@@ -269,7 +305,7 @@ impl GraphEngine {
     /// event naming every node run the pause is waiting for, so the request
     /// is visible from the moment it is made instead of only as `graph_paused`
     /// minutes later.
-    fn record_pause_requested(&self, lp: &Graph) {
+    fn record_pause_requested(&self, lp: &Graph, reason: Option<&str>) {
         let names = self.db.pause_waiting_node_names(&lp.id).unwrap_or_default();
         let quoted = names
             .iter()
@@ -277,9 +313,12 @@ impl GraphEngine {
             .collect::<Vec<_>>()
             .join(", ");
         let message = if quoted.is_empty() {
-            "Pause requested.".to_string()
+            with_reason("Pause requested.".to_string(), reason)
         } else {
-            format!("Pause requested; waiting for {quoted} to finish.")
+            with_reason(
+                format!("Pause requested; waiting for {quoted} to finish."),
+                reason,
+            )
         };
         activity::record(
             &self.db,
@@ -305,9 +344,12 @@ impl GraphEngine {
             reason,
             "node run interrupted by operator"
         );
-        // Kill the process
-        if let Some(pid) = run.pid {
-            crate::daemon::process::terminate_process_group_async(pid, KILL_GRACE);
+        // Kill the process tree before marking interrupted in the DB.
+        if let Some(pid) = run.pid.filter(|&pid| pid > 0) {
+            crate::daemon::process_tree::terminate_process_tree_blocking(
+                pid as u32,
+                crate::daemon::process_tree::NODE_KILL_GRACE,
+            );
         }
         // Mark as interrupted (not fail)
         let _ = self.db.interrupt_graph_run(&run.id, reason);
@@ -357,14 +399,13 @@ impl GraphEngine {
         queue_id: Option<String>,
         workdir_override: Option<String>,
         idea: Option<String>,
-        sandbox: Option<Sandbox>,
         directed: Option<DirectedStart>,
     ) -> Result<()> {
         let mode = match directed {
             Some(d) => DispatchMode::fresh_from(d),
             None => DispatchMode::fresh(),
         };
-        self.run_graph_mode(graph_id, queue_id, workdir_override, idea, sandbox, mode)
+        self.run_graph_mode(graph_id, queue_id, workdir_override, idea, mode)
             .await
     }
 
@@ -376,7 +417,6 @@ impl GraphEngine {
         queue_id: Option<String>,
         workdir_override: Option<String>,
         idea: Option<String>,
-        sandbox: Option<Sandbox>,
         mode: DispatchMode,
     ) -> Result<()> {
         let trigger = mode.daemon_trigger;
@@ -384,14 +424,7 @@ impl GraphEngine {
         let dispatch_graph_id = graph_id.clone();
         let result = run_guarded(async move {
             engine
-                .run_graph_dispatch(
-                    dispatch_graph_id,
-                    queue_id,
-                    workdir_override,
-                    mode,
-                    idea,
-                    sandbox,
-                )
+                .run_graph_dispatch(dispatch_graph_id, queue_id, workdir_override, mode, idea)
                 .await
         })
         .await;
@@ -424,29 +457,28 @@ impl GraphEngine {
         lp: &Graph,
         workdir_override: Option<String>,
         is_resume: bool,
-        sandbox: &Option<Sandbox>,
     ) -> Result<String> {
         let workdir_override = if is_resume && workdir_override.is_none() {
             self.db.graph_active_run_workdir(graph_id)?
         } else {
             workdir_override
         };
-        let workdir = Self::resolve_dispatch_workdir(lp, workdir_override, sandbox);
+        let workdir = Self::resolve_dispatch_workdir(lp, workdir_override);
         self.db
             .set_graph_active_run_workdir(graph_id, Some(&workdir))?;
+        // A fresh run records the branch its working copy is on; a resume
+        // never overwrites it, so the branch gate in `run_graph_dispatch`
+        // always compares against the branch the run started on.
+        if !is_resume {
+            let branch = capture_workdir_branch(&workdir);
+            self.db
+                .set_graph_active_run_branch(graph_id, branch.as_deref())?;
+        }
         Ok(workdir)
     }
 
-    pub(crate) fn resolve_dispatch_workdir(
-        lp: &Graph,
-        workdir_override: Option<String>,
-        sandbox: &Option<Sandbox>,
-    ) -> String {
-        sandbox
-            .as_ref()
-            .map(|s| s.worktree_path.to_string_lossy().to_string())
-            .or(workdir_override)
-            .unwrap_or_else(|| lp.workdir.clone())
+    pub(crate) fn resolve_dispatch_workdir(lp: &Graph, workdir_override: Option<String>) -> String {
+        workdir_override.unwrap_or_else(|| lp.workdir.clone())
     }
 
     pub fn resume_background(self: Arc<Self>, graph_id: String, directed: Option<DirectedStart>) {
@@ -461,39 +493,6 @@ impl GraphEngine {
         directed: Option<DirectedStart>,
         trigger: Option<GraphRunTrigger>,
     ) {
-        let queue_id = self
-            .db
-            .get_graph(&graph_id)
-            .ok()
-            .flatten()
-            .and_then(|lp| lp.active_run_queue_id);
-        // A sandboxed graph that was paused (daemon restart, `graph_control`)
-        // or failed must resume inside its worktree and still merge back on
-        // completion — otherwise the remaining nodes run against the user's
-        // real repo and the sandbox is stranded. A resume that cannot find
-        // its sandbox refuses outright instead of falling back.
-        let sandbox = match resolve_resume_sandbox(&self.db, &graph_id) {
-            Ok(sandbox) => sandbox,
-            Err(msg) => {
-                tokio::spawn(async move {
-                    tracing::error!("Graph '{graph_id}' resume refused: {msg}");
-                    let _ = self
-                        .fail_graph(
-                            &graph_id,
-                            GraphFailure {
-                                dispatch_started_at: None,
-                                spec_name: None,
-                                spec_id: None,
-                                summary: &msg,
-                                completed_specs: &[],
-                                daemon_trigger: trigger,
-                            },
-                        )
-                        .await;
-                });
-                return;
-            }
-        };
         let mut mode = match directed {
             Some(d) => DispatchMode::resume_from(d),
             None => DispatchMode::resume(),
@@ -501,12 +500,35 @@ impl GraphEngine {
         if let Some(trigger) = trigger {
             mode = mode.with_daemon_trigger(trigger);
         }
+        self.spawn_resume(graph_id, mode, trigger);
+    }
+
+    /// Resume a graph as the dispatch of an approval decided under
+    /// `generation`: if a pause or newer request replaced that generation
+    /// before the dispatch claims the graph, the resume starts nothing.
+    pub(crate) fn resume_background_pinned(self: Arc<Self>, graph_id: String, generation: u64) {
+        let mode = DispatchMode::resume().pinned_to_generation(generation);
+        self.spawn_resume(graph_id, mode, None);
+    }
+
+    fn spawn_resume(
+        self: Arc<Self>,
+        graph_id: String,
+        mode: DispatchMode,
+        trigger: Option<GraphRunTrigger>,
+    ) {
+        let queue_id = self
+            .db
+            .get_graph(&graph_id)
+            .ok()
+            .flatten()
+            .and_then(|lp| lp.active_run_queue_id);
         tokio::spawn(async move {
             let engine = Arc::clone(&self);
             let dispatch_graph_id = graph_id.clone();
             let result = run_guarded(async move {
                 engine
-                    .run_graph_dispatch(dispatch_graph_id, queue_id, None, mode, None, sandbox)
+                    .run_graph_dispatch(dispatch_graph_id, queue_id, None, mode, None)
                     .await
             })
             .await;
@@ -592,28 +614,42 @@ pub(crate) fn lost_pause_race_accepted(status: Option<GraphStatus>) -> bool {
     matches!(status, Some(GraphStatus::Pausing | GraphStatus::Paused))
 }
 
-/// The sandbox a resumed graph must run inside: the `active` — or
-/// operator-`kept` — row whose worktree still exists. `Ok(None)` when the
-/// graph was never sandboxed. `Err`, naming the sandbox id, when the row
-/// exists but its worktree is gone (or the lookup itself failed), so the
-/// resume refuses instead of silently running against the user's real
-/// checkout.
-pub(crate) fn resolve_resume_sandbox(
-    db: &Database,
-    graph_id: &str,
-) -> Result<Option<Sandbox>, String> {
-    let row = db
-        .get_active_sandbox_for_owner("graph", graph_id)
-        .map_err(|e| format!("could not look up the sandbox for graph '{graph_id}': {e:#}"))?;
-    let Some(sandbox) = row else {
+/// Longest operator `reason` a pause accepts, in characters.
+pub(crate) const PAUSE_REASON_MAX_CHARS: usize = 500;
+
+/// Normalise the optional `reason` of a pause: surrounding whitespace is
+/// trimmed, a blank reason counts as absent, and one longer than
+/// [`PAUSE_REASON_MAX_CHARS`] is refused.
+pub(crate) fn normalize_pause_reason(
+    raw: Option<&str>,
+) -> std::result::Result<Option<String>, &'static str> {
+    let Some(trimmed) = raw.map(str::trim).filter(|text| !text.is_empty()) else {
         return Ok(None);
     };
-    if sandbox.worktree_path.is_dir() {
-        return Ok(Some(sandbox));
+    if trimmed.chars().count() > PAUSE_REASON_MAX_CHARS {
+        return Err("reason must be at most 500 characters.");
     }
-    Err(format!(
-        "sandbox '{}' for graph '{graph_id}' has no worktree at '{}'; refusing to resume against the original workdir",
-        sandbox.id,
-        sandbox.worktree_path.display()
-    ))
+    Ok(Some(trimmed.to_string()))
+}
+
+/// The text an interrupted run carries: the fixed `operator requested
+/// interrupt`, extended with the operator's reason when one was given.
+pub(crate) fn interrupt_text(reason: Option<&str>) -> String {
+    match reason {
+        Some(reason) => format!("operator requested interrupt: {reason}"),
+        None => "operator requested interrupt".to_string(),
+    }
+}
+
+/// Append ` Reason: <reason>` to a narration message when a reason was given.
+fn with_reason(message: String, reason: Option<&str>) -> String {
+    match reason {
+        Some(reason) => format!("{message} Reason: {reason}"),
+        None => message,
+    }
+}
+
+/// The `graph_paused` message of an accepted immediate pause.
+fn paused_message(reason: Option<&str>) -> String {
+    with_reason("Paused.".to_string(), reason)
 }

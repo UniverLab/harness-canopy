@@ -767,7 +767,7 @@ async fn harness_roster_round_trip() {
 #[tokio::test]
 async fn config_round_trip() {
     let home = tempdir().unwrap();
-    let _home_guard = HomeVar::set(home.path());
+    let _home_guard = HomeEnvGuard::set(home.path());
     let (_dir, _db, handler) = endpoint_test_handler();
 
     let set = call_resource_action(
@@ -953,7 +953,7 @@ fn created_spec_id(db: &Database, name: &str) -> String {
 #[tokio::test]
 async fn spec_intent_is_optional_while_review_is_off() {
     let (home, db, handler) = endpoint_test_handler();
-    let _home = HomeVar::set(home.path());
+    let _home = HomeEnvGuard::set(home.path());
 
     let without = create_spec(&handler, reviewed_spec("Reviewed backlog item", None)).await;
     assert!(!is_err(&without), "{}", text(&without));
@@ -1027,7 +1027,7 @@ async fn spec_intent_is_optional_while_review_is_off() {
 #[tokio::test]
 async fn spec_review_on_requires_intent_on_create_and_update() {
     let (home, db, handler) = endpoint_test_handler();
-    let _home = HomeVar::set(home.path());
+    let _home = HomeEnvGuard::set(home.path());
     write_review_config(home.path(), true);
 
     let refused = create_spec(&handler, reviewed_spec("Reviewed backlog item", None)).await;
@@ -1109,7 +1109,7 @@ async fn spec_review_on_requires_intent_on_create_and_update() {
 #[tokio::test]
 async fn spec_review_on_refuses_updating_a_spec_without_intent() {
     let (home, db, handler) = endpoint_test_handler();
-    let _home = HomeVar::set(home.path());
+    let _home = HomeEnvGuard::set(home.path());
 
     let created = create_spec(&handler, reviewed_spec("Reviewed backlog item", None)).await;
     assert!(!is_err(&created), "{}", text(&created));
@@ -1143,7 +1143,7 @@ async fn spec_review_on_refuses_updating_a_spec_without_intent() {
 #[tokio::test]
 async fn spec_intent_over_five_hundred_characters_is_refused() {
     let (home, _db, handler) = endpoint_test_handler();
-    let _home = HomeVar::set(home.path());
+    let _home = HomeEnvGuard::set(home.path());
 
     let long = "a".repeat(501);
     let refused = create_spec(
@@ -1158,7 +1158,7 @@ async fn spec_intent_over_five_hundred_characters_is_refused() {
 #[tokio::test]
 async fn queue_listing_returns_spec_intent() {
     let (home, db, handler) = endpoint_test_handler();
-    let _home = HomeVar::set(home.path());
+    let _home = HomeEnvGuard::set(home.path());
 
     let created = create_spec(
         &handler,
@@ -1251,7 +1251,7 @@ async fn call_spec_edit_note_write(
 #[tokio::test]
 async fn spec_edit_note_write_spec_id_refused_for_running_node_run_caller() {
     let (home, db, handler) = endpoint_test_handler();
-    let _home = HomeVar::set(home.path());
+    let _home = HomeEnvGuard::set(home.path());
 
     let created = create_spec(
         &handler,
@@ -1296,7 +1296,7 @@ async fn spec_edit_note_write_spec_id_refused_for_running_node_run_caller() {
 #[tokio::test]
 async fn spec_edit_note_write_spec_id_succeeds_for_operator_caller() {
     let (home, db, handler) = endpoint_test_handler();
-    let _home = HomeVar::set(home.path());
+    let _home = HomeEnvGuard::set(home.path());
 
     let created = create_spec(&handler, reviewed_spec("Operator spec ok", Some("intent"))).await;
     assert!(!is_err(&created), "{}", text(&created));
@@ -1318,7 +1318,7 @@ async fn spec_edit_note_write_spec_id_succeeds_for_operator_caller() {
 #[tokio::test]
 async fn spec_edit_note_write_run_id_succeeds_for_running_node_run_caller() {
     let (home, db, handler) = endpoint_test_handler();
-    let _home = HomeVar::set(home.path());
+    let _home = HomeEnvGuard::set(home.path());
 
     let lp = insert_test_graph(&db, home.path());
     let run = insert_running_node_run(&db, &lp.id);
@@ -1345,7 +1345,7 @@ async fn spec_edit_note_write_run_id_succeeds_for_running_node_run_caller() {
 #[tokio::test]
 async fn spec_edit_note_write_tolerates_empty_undeclared_strings() {
     let (home, db, handler) = endpoint_test_handler();
-    let _home = HomeVar::set(home.path());
+    let _home = HomeEnvGuard::set(home.path());
 
     let created = create_spec(&handler, reviewed_spec("Strict client", Some("intent"))).await;
     assert!(!is_err(&created), "{}", text(&created));

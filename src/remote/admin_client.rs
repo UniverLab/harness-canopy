@@ -14,7 +14,11 @@ use std::time::Duration;
 
 use crate::sessions::auth::{daemon_auth_header, token_path};
 
+/// Maximum time to open the local TCP connection to the daemon.
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(3);
+/// Maximum time writing the admin request may block on a silent daemon socket.
+const WRITE_TIMEOUT: Duration = Duration::from_secs(10);
+/// Maximum time reading the admin response may block on a silent daemon socket.
 const READ_TIMEOUT: Duration = Duration::from_secs(10);
 
 /// The daemon is not reachable at all: the CLI prints this and exits
@@ -42,6 +46,13 @@ pub fn admin_remote_post(
     port: &str,
     body: &serde_json::Value,
 ) -> Result<serde_json::Value, String> {
+    #[cfg(test)]
+    crate::test_support::refuse_unowned_daemon_port(
+        body.get("action")
+            .and_then(serde_json::Value::as_str)
+            .unwrap_or("admin_remote"),
+        port,
+    );
     let payload = serde_json::to_string(body)
         .map_err(|error| format!("cannot encode admin request: {error}"))?;
     let (status, response_body) = post_admin(port, &payload, daemon_token().as_deref())?;
@@ -57,6 +68,19 @@ pub fn admin_remote_post(
 /// [`admin_remote_post`], which supplies [`daemon_token`]. A `None` token
 /// sends no header — best-effort, never a fabricated credential.
 fn post_admin(port: &str, payload: &str, token: Option<&str>) -> Result<(u16, String), String> {
+    post_admin_with_timeouts(port, payload, token, WRITE_TIMEOUT, READ_TIMEOUT)
+}
+
+/// Same as [`post_admin`] with explicit bounds: the seam the silent-peer
+/// timeout tests drive with a short test clock so the suite does not sleep
+/// through the full [`WRITE_TIMEOUT`] / [`READ_TIMEOUT`] production bounds.
+fn post_admin_with_timeouts(
+    port: &str,
+    payload: &str,
+    token: Option<&str>,
+    write_timeout: Duration,
+    read_timeout: Duration,
+) -> Result<(u16, String), String> {
     let auth_header = token
         .map(|token| {
             let (name, value) = daemon_auth_header(token);
@@ -81,7 +105,10 @@ fn post_admin(port: &str, payload: &str, token: Option<&str>) -> Result<(u16, St
     )
     .map_err(|_| DAEMON_DOWN_MESSAGE.to_string())?;
     stream
-        .set_read_timeout(Some(READ_TIMEOUT))
+        .set_write_timeout(Some(write_timeout))
+        .map_err(|error| format!("admin request failed: {error}"))?;
+    stream
+        .set_read_timeout(Some(read_timeout))
         .map_err(|error| format!("admin request failed: {error}"))?;
     stream
         .write_all(request.as_bytes())
@@ -169,7 +196,9 @@ pub(crate) mod test_support {
     /// Answer every admin POST with `status` and `body`.
     pub(crate) fn spawn_fake_admin(status: u16, body: &str) -> FakeAdmin {
         let listener = TcpListener::bind("127.0.0.1:0").expect("bind fake admin");
-        let port = listener.local_addr().expect("port").port().to_string();
+        let bound = listener.local_addr().expect("port").port();
+        crate::test_support::own_port(bound);
+        let port = bound.to_string();
         let requests: Arc<Mutex<Vec<RecordedAdminRequest>>> = Arc::default();
         let canned = body.to_string();
         let recorded = Arc::clone(&requests);
@@ -246,7 +275,7 @@ pub(crate) mod test_support {
 #[cfg(test)]
 mod tests {
     use super::test_support::{spawn_fake_admin, unused_port};
-    use super::{admin_remote_post, post_admin, DAEMON_DOWN_MESSAGE};
+    use super::{admin_remote_post, post_admin, post_admin_with_timeouts, DAEMON_DOWN_MESSAGE};
 
     #[test]
     fn ok_returns_the_unwrapped_value() {
@@ -316,5 +345,77 @@ mod tests {
         let requests = fake.recorded();
         assert_eq!(requests.len(), 1, "{requests:?}");
         assert_eq!(requests[0].authorization, None);
+    }
+
+    /// A loopback daemon socket that accepts and stays silent: it never
+    /// reads and never replies.
+    fn spawn_silent_daemon() -> String {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("bind silent");
+        let port = listener.local_addr().expect("port").port().to_string();
+        std::thread::spawn(move || {
+            let Ok((stream, _)) = listener.accept() else {
+                return;
+            };
+            // Accepted and stays silent: never reads, never replies.
+            let _hold = stream;
+            loop {
+                std::thread::park();
+            }
+        });
+        port
+    }
+
+    #[test]
+    fn write_to_silent_daemon_times_out_at_write_bound() {
+        // Short test clock: the same `post_admin` path with a 500ms bound
+        // so the suite does not sleep through the 10s production
+        // `WRITE_TIMEOUT`.
+        let bound = std::time::Duration::from_millis(500);
+        let port = spawn_silent_daemon();
+        // Far beyond any socket buffer, so the write must stall on the
+        // daemon that never drains it.
+        let payload = "x".repeat(16 * 1024 * 1024);
+        let started = std::time::Instant::now();
+        let err =
+            post_admin_with_timeouts(&port, &payload, Some("client-test-token"), bound, bound)
+                .expect_err("silent daemon must time out the write");
+        let elapsed = started.elapsed();
+        assert!(err.contains("admin request failed"), "got: {err}");
+        assert!(
+            elapsed >= bound,
+            "timed out too early: {elapsed:?} < {bound:?}"
+        );
+        assert!(
+            elapsed < bound + std::time::Duration::from_secs(5),
+            "timed out too late: {elapsed:?} >> {bound:?}"
+        );
+    }
+
+    #[test]
+    fn read_from_silent_daemon_times_out_at_read_bound() {
+        // Short test clock: the same `post_admin` path with a 500ms bound
+        // so the suite does not sleep through the 10s production
+        // `READ_TIMEOUT`.
+        let bound = std::time::Duration::from_millis(500);
+        let port = spawn_silent_daemon();
+        let started = std::time::Instant::now();
+        let err = post_admin_with_timeouts(
+            &port,
+            r#"{"confirm":true}"#,
+            Some("client-test-token"),
+            bound,
+            bound,
+        )
+        .expect_err("silent daemon must time out the read");
+        let elapsed = started.elapsed();
+        assert!(!err.is_empty(), "a silent read must fail");
+        assert!(
+            elapsed >= bound,
+            "timed out too early: {elapsed:?} < {bound:?}"
+        );
+        assert!(
+            elapsed < bound + std::time::Duration::from_secs(5),
+            "timed out too late: {elapsed:?} >> {bound:?}"
+        );
     }
 }

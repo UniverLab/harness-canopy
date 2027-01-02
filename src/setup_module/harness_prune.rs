@@ -47,9 +47,10 @@ pub fn prune_absent(
     now: SystemTime,
 ) -> Vec<String> {
     let referenced = referenced_harnesses(db);
+    let installed = crate::domain::cli_strategy::ownership::installed_names(&config.clis);
     let mut pruned = Vec::new();
     config.clis.retain(|cli| {
-        if cli.is_installed() {
+        if installed.contains(&cli.name) {
             let _ = db.set_state(&absent_key(&cli.name), "");
             return true;
         }
@@ -140,8 +141,9 @@ fn readd_baseline_installed(config: &mut CanopyConfig, data_dir: &Path) {
         return;
     };
     let known: HashSet<String> = config.clis.iter().map(|c| c.name.clone()).collect();
+    let installed = crate::domain::cli_strategy::ownership::installed_names(&baseline.clis);
     for cli in &baseline.clis {
-        if !known.contains(cli.name.as_str()) && cli.is_installed() {
+        if !known.contains(cli.name.as_str()) && installed.contains(&cli.name) {
             config.clis.push(cli.clone());
         }
     }
@@ -151,7 +153,7 @@ fn readd_baseline_installed(config: &mut CanopyConfig, data_dir: &Path) {
 /// scheduled agent. Empty when the database is absent or unreadable —
 // harnesses must never be kept-or-dropped on a DB error beyond "keep".
 pub fn harness_references(data_dir: &Path) -> HashSet<String> {
-    let db_path = crate::domain::db_paths::database_path(data_dir);
+    let db_path = crate::domain::db_paths::live_database_path(data_dir);
     if !db_path.exists() {
         return HashSet::new();
     }
@@ -365,6 +367,7 @@ mod tests {
             paused_by_reconciliation: false,
             infra_node_id: None,
             allow_dirty_start: false,
+            approval_mode: crate::domain::graphs::ApprovalMode::Gate,
             require_spec_type: false,
             spec_review_mode: Default::default(),
             enabled: true,
@@ -444,6 +447,7 @@ mod tests {
             paused_by_reconciliation: false,
             infra_node_id: None,
             allow_dirty_start: false,
+            approval_mode: crate::domain::graphs::ApprovalMode::Gate,
             require_spec_type: false,
             spec_review_mode: Default::default(),
             enabled: true,

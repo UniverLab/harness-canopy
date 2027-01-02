@@ -7,16 +7,22 @@ mod badframe;
 mod catalog;
 mod dir_list;
 mod graph_control;
+mod graph_drawing;
 mod graphs;
 mod hello;
+#[path = "../../../tests/support/muse_double.rs"]
+mod muse_double;
+mod muse_double_tests;
 mod muse_resume;
 mod outbound;
+mod quick_prompt;
 mod resize_kill;
 mod resume;
 mod resume_protocol;
 mod roundtrip;
 mod scheduled;
 mod shelf;
+mod shelf_path;
 mod shelf_upload;
 mod shutdown;
 mod size_resolution;
@@ -125,12 +131,18 @@ async fn recv_json(stream: &mut WsStream, what: &str) -> serde_json::Value {
 }
 
 /// Receive the next JSON text frame within `within`, or `None` on timeout.
+/// `foreground` frames are skipped: the hub samples the terminal on its own
+/// clock, so one can land between any two frames a test expects.
 async fn try_recv_json(stream: &mut WsStream, within: Duration) -> Option<serde_json::Value> {
     tokio::time::timeout(within, async {
         loop {
             match stream.next().await {
                 Some(Ok(tokio_tungstenite::tungstenite::Message::Text(text))) => {
-                    return serde_json::from_str(&text).expect("valid JSON frame");
+                    let frame: serde_json::Value =
+                        serde_json::from_str(&text).expect("valid JSON frame");
+                    if frame["t"] != "foreground" {
+                        return frame;
+                    }
                 }
                 Some(Ok(_)) => continue,
                 Some(Err(e)) => panic!("ws error: {e}"),
@@ -171,6 +183,7 @@ impl SessionsState {
             hub,
             shelf,
             scheduled_prompt_notify,
+            canopy_dir: std::env::temp_dir(),
             token,
             live_graph_watches: std::sync::atomic::AtomicUsize::new(0),
         })

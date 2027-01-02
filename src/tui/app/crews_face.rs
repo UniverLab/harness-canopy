@@ -299,7 +299,7 @@ impl App {
             .get_state("port")
             .ok()
             .flatten()
-            .unwrap_or_else(|| "7755".to_string())
+            .unwrap_or_else(|| crate::tui::app::daemon_fallback::fallback_port(7755).to_string())
     }
 
     /// Set the face's status line (D14: same message shape and TTL as the

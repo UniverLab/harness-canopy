@@ -99,7 +99,24 @@ pub fn open_path(path: &Path) -> anyhow::Result<()> {
     } else {
         path.into()
     };
+    spawn_detached(&opener, arg, &path)
+}
 
+/// Open `url` in the default browser, detached like [`open_path`]. The URL is
+/// passed as it is, so no WSL path translation applies. Callers pass only
+/// `https://` links.
+pub fn open_url(url: &str) -> anyhow::Result<()> {
+    let opener = select_opener(std::env::consts::OS, is_wsl(), wslview_available());
+    spawn_detached(&opener, OsString::from(url), &url)
+}
+
+/// Start `opener` on `arg` with null stdio in its own session. `shown` is
+/// the name used in error messages.
+fn spawn_detached(
+    opener: &Opener,
+    arg: OsString,
+    shown: &dyn std::fmt::Debug,
+) -> anyhow::Result<()> {
     let mut cmd = Command::new(opener.command());
     cmd.arg(arg)
         .stdin(Stdio::null())
@@ -120,10 +137,10 @@ pub fn open_path(path: &Path) -> anyhow::Result<()> {
     match cmd.spawn() {
         Ok(_) => Ok(()),
         Err(err) if err.kind() == std::io::ErrorKind::NotFound => {
-            Err(anyhow::anyhow!("no system opener found for {path:?}"))
+            Err(anyhow::anyhow!("no system opener found for {shown:?}"))
         }
         Err(err) => Err(anyhow::anyhow!(
-            "failed to open {path:?} with {}: {err}",
+            "failed to open {shown:?} with {}: {err}",
             opener.command()
         )),
     }

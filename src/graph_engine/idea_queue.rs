@@ -33,7 +33,8 @@ pub(crate) fn is_idea_queue_dispatch(
     if engine.db.running_graph_idea(graph_id)?.is_some() {
         return Ok(true);
     }
-    Ok(false)
+    // A decided parked idea alone still needs the drain to resume it.
+    Ok(engine.db.next_resumable_parked_item(graph_id)?.is_some())
 }
 
 impl GraphEngine {
@@ -46,7 +47,6 @@ impl GraphEngine {
         ctx: &DispatchCtx<'_>,
         graph_id: &str,
         idea: Option<String>,
-        sandbox: Option<Sandbox>,
         completed_specs: &mut Vec<(String, String)>,
     ) -> Result<()> {
         let mut idle = false;
@@ -69,7 +69,7 @@ impl GraphEngine {
         if drained.flow == DispatchFlow::Stop {
             return Ok(());
         }
-        self.finish_dispatch(ctx, None, sandbox, completed_specs, idle, agent_ran)
+        self.finish_dispatch(ctx, None, completed_specs, idle, agent_ran)
             .await?;
         self.relaunch_if_ideas_arrived(graph_id);
         Ok(())
@@ -101,11 +101,25 @@ impl GraphEngine {
                     agent_ran,
                 });
             }
+            // A decided parked idea resumes before the next pending one.
+            if let Some(resumed) = self.resume_next_parked(ctx, completed_specs).await? {
+                idle |= resumed.idle;
+                agent_ran |= resumed.agent_ran;
+                if resumed.flow == DispatchFlow::Stop {
+                    return Ok(BoundLoopResult {
+                        flow: DispatchFlow::Stop,
+                        idle,
+                        agent_ran,
+                    });
+                }
+                continue;
+            }
             let Some(next) = self.db.next_pending_graph_idea(graph_id)? else {
                 break;
             };
             self.purge_terminal_placeholder_specs(graph_id)?;
-            let mut placeholder = no_spec_placeholder(graph_id);
+            let position = self.next_placeholder_position(graph_id)?;
+            let mut placeholder = no_spec_placeholder(graph_id, position);
             placeholder.description = Some(next.idea.clone());
             // The placeholder goes in before the idea is marked `running`:
             // a failed insert (e.g. the (graph_id, position) unique index
@@ -248,7 +262,7 @@ impl GraphEngine {
     /// bookkeeping, hooks, fail/block) and adding the row bookkeeping:
     /// `Completed`/`Idle` complete the row, `Failed` fails it, and any
     /// waiting hold leaves it `Running` so resume continues the same item.
-    async fn settle_queued_idea(
+    pub(crate) async fn settle_queued_idea(
         &self,
         outcome: SpecExecutionOutcome,
         spec: &GraphSpec,
@@ -291,6 +305,8 @@ impl GraphEngine {
                     SpecOutcomeAction::Pause => DispatchFlow::Stop,
                 })
             }
+            // A parked idea keeps its `parked` row; the drain takes the next one.
+            SpecExecutionOutcome::Parked => Ok(DispatchFlow::Continue),
             SpecExecutionOutcome::Paused
             | SpecExecutionOutcome::Superseded
             | SpecExecutionOutcome::AwaitingApproval
@@ -325,10 +341,7 @@ impl GraphEngine {
         let engine = self.clone();
         let graph_id = graph_id.to_string();
         tokio::spawn(async move {
-            if let Err(error) = engine
-                .run_graph(graph_id, None, None, None, None, None)
-                .await
-            {
+            if let Err(error) = engine.run_graph(graph_id, None, None, None, None).await {
                 tracing::error!("Failed to relaunch idea queue drain: {error:#}");
             }
         });

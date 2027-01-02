@@ -21,7 +21,7 @@ jobs:
 
   release:
     needs: ci
-    uses: UniverLab/workflows/.github/workflows/rust-release-manual.yml@00d844d828a9bb76c0a6cd22f0c0123c2f9b8b5c # main
+    uses: UniverLab/workflows/.github/workflows/rust-release-manual.yml@df7118726454f49e135bbbaa0341322440b5ce25 # main
     permissions:
       contents: write
       id-token: write
@@ -33,12 +33,88 @@ jobs:
       # The published Linux binary is glibc, not static musl: it loads the
       # ONNX Runtime that local RAG embeddings need.
       linux-target: x86_64-unknown-linux-gnu
+      # glibc 2.35 floor: a glibc binary needs at least its builder's
+      # glibc, so building on ubuntu-22.04 supports Debian 12 and
+      # Ubuntu 22.04 and newer.
+      linux-runner: ubuntu-22.04
+      # Fails the release before anything is packaged when the binary
+      # needs a newer glibc or does not run under Debian 12 (bookworm).
+      linux-verify-script: scripts/check-linux-glibc.sh
       features: local-embeddings
       include-windows: false
 
-  mcp-registry:
+  linux-glibc-smoke:
     needs: release
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Download Linux release archive
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          version=$(awk -F'"' '/^\[package\]/{in_pkg=1; next} /^\[/{in_pkg=0} in_pkg && /^version[[:space:]]*=/{print $2; exit}' Cargo.toml)
+          tag="v${version}"
+          mkdir -p "$RUNNER_TEMP/glibc-smoke"
+          gh release download "$tag" \
+            --pattern "canopy-${tag}-x86_64-unknown-linux-gnu.tar.gz" \
+            --dir "$RUNNER_TEMP/glibc-smoke" \
+            --clobber
+
+      - name: Check glibc floor and bookworm smoke
+        run: |
+          mkdir -p "$RUNNER_TEMP/glibc-smoke/pkg"
+          tar -xzf "$RUNNER_TEMP/glibc-smoke"/canopy-*.tar.gz -C "$RUNNER_TEMP/glibc-smoke/pkg"
+          bash scripts/check-linux-glibc.sh "$RUNNER_TEMP/glibc-smoke/pkg/canopy"
+
+  mcp-registry:
+    needs: [release, linux-glibc-smoke]
     uses: ./.github/workflows/mcp-registry.yml
     permissions:
       contents: write
       id-token: write
+
+  # Audit F-11: the install script users pipe into a shell must come from an
+  # immutable release asset, not the mutable main branch. The shared
+  # rust-release-manual workflow has no extra-asset input, so this job
+  # attaches scripts/install.sh after the release: it downloads the signed
+  # SHA256SUMS.txt, appends the script's checksum, re-signs with the same
+  # minisign key the shared workflow uses, and uploads everything back with
+  # --clobber so the signature covers script and checksums atomically.
+  attach-installer:
+    needs: release
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Attach install.sh to the release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          MINISIGN_SECRET_KEY: ${{ secrets.MINISIGN_SECRET_KEY }}
+        run: |
+          version=$(awk -F'"' '/^\[package\]/{in_pkg=1; next} /^\[/{in_pkg=0} in_pkg && /^version[[:space:]]*=/{print $2; exit}' Cargo.toml)
+          tag="v${version}"
+          work="$RUNNER_TEMP/attach-installer"
+          mkdir -p "$work"
+          cp scripts/install.sh "$work/install.sh"
+          (cd "$work" && gh release download "$tag" \
+            --pattern "SHA256SUMS.txt" \
+            --clobber)
+          (cd "$work" && grep -v ' install\.sh$' SHA256SUMS.txt > SHA256SUMS.tmp && mv SHA256SUMS.tmp SHA256SUMS.txt || true)
+          (cd "$work" && sha256sum install.sh >> SHA256SUMS.txt)
+          cat "$work/SHA256SUMS.txt"
+          if [ -z "$MINISIGN_SECRET_KEY" ]; then
+            echo "::error::MINISIGN_SECRET_KEY is not available: refusing to upload an unsigned SHA256SUMS.txt"
+            exit 1
+          fi
+          sudo apt-get update -qq && sudo apt-get install -y -qq minisign
+          key="$RUNNER_TEMP/minisign.key"
+          ( umask 077; printf '%s\n' "$MINISIGN_SECRET_KEY" > "$key" )
+          (cd "$work" && minisign -S -s "$key" -m SHA256SUMS.txt -t "canopy $tag")
+          rm -f "$key"
+          (cd "$work" && minisign -V -P RWRDOZx1ameWKtWCHDVp3YmIsBiJszM2U4SJbCMkZ8/iSkW9Pi1yWzDD -m SHA256SUMS.txt)
+          (cd "$work" && gh release upload "$tag" install.sh SHA256SUMS.txt SHA256SUMS.txt.minisig --clobber)

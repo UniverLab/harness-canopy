@@ -2,7 +2,7 @@ use std::path::Path;
 use std::sync::Mutex;
 
 use super::{agent_spawn, terminal_spawn, test_db, test_hub, KillGuard};
-use crate::domain::instruction_file::{SKILL_BEGIN, SKILL_LINE};
+use crate::domain::instruction_file::{canopy_protocol_block, PROTOCOL_BEGIN};
 use crate::domain::registry_baseline::RegistryBaseline;
 use crate::setup_module::models::Platform;
 
@@ -41,6 +41,7 @@ fn seed_test_platform(home: &Path, cli: &str, user_instruction_file: &str) {
         unsupported_keys: vec![],
         fields_mapping: std::collections::HashMap::new(),
         required_fields: std::collections::HashMap::new(),
+        required_field_defaults: Default::default(),
         server_extras: std::collections::HashMap::new(),
         skills_dir: None,
         instruction_file: None,
@@ -130,8 +131,9 @@ async fn spawn_agent_leaves_repo_claude_md_byte_identical() {
 
     assert_eq!(std::fs::read(&repo_claude).unwrap(), repo_original);
     let user_content = std::fs::read_to_string(&user_file).unwrap();
-    assert!(user_content.contains(SKILL_BEGIN));
-    assert!(user_content.contains(SKILL_LINE));
+    assert!(user_content.contains(PROTOCOL_BEGIN));
+    assert!(user_content.contains(canopy_protocol_block()));
+    assert!(!user_content.contains("coordinated by Canopy"));
 }
 
 #[tokio::test]

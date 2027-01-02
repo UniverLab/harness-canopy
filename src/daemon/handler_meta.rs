@@ -2,6 +2,7 @@
 //! Moved verbatim; tool names, schemas, and behaviour unchanged.
 
 use crate::application::ports::StateRepository;
+use crate::daemon::default_crew::resolve_default_platform;
 use crate::daemon::handler::{OptionalExtension, TaskTriggerHandler};
 use crate::daemon::handler_formatting::internal_error;
 use crate::daemon::handler_helpers::resolve_effective_project_hash;
@@ -16,6 +17,10 @@ use rmcp::tool_router;
 use rmcp::ErrorData as McpError;
 use std::sync::Arc;
 
+pub(crate) use super::handler_meta_tools::{
+    async_spawn_json, blocking_spawn_json, build_get_tools_response, rag_result_json,
+};
+
 #[tool_router(router = tool_router_meta, vis = "pub(crate)")]
 impl TaskTriggerHandler {
     /// Returns the recommended tools and step-by-step protocol for a given action scope.
@@ -25,7 +30,8 @@ impl TaskTriggerHandler {
         description = "Return the right tools and action protocol for the requested scope. \
         Scopes: session_start (what to do first), file_write (read before modifying), \
         test_run (run and report), close_session (wrap up + summary), \
-        multi_agent (session coordination). Call this before acting — it tells you exactly what to use."
+        multi_agent (session coordination). Call this before acting — it tells you exactly what to use. \
+        Protocol and schema discovery only: for how Canopy works or judgment questions, call the help tool."
     )]
     pub(crate) async fn get_tools(
         &self,
@@ -63,7 +69,7 @@ impl TaskTriggerHandler {
                     obj.insert(
                         "session_hint".to_string(),
                         serde_json::json!(format!(
-                            "Your interactive session id is '{}'. It is the exact string an interactive graph hook's 'target_session_id' accepts. Call session_list to see every live session.",
+                            "Your interactive session id is '{}'. It is the exact string an interactive graph hook's 'target_session_id' accepts. Call `session` with action `list` to see every live session.",
                             session_id
                         )),
                     );
@@ -192,6 +198,155 @@ impl TaskTriggerHandler {
             }
             Err(e) => Ok(error_result(&e.to_string())),
         }
+    }
+
+    /// List every registered project, ordered by name then hash.
+    pub(crate) async fn project_list_impl(
+        &self,
+        _params: ProjectListParams,
+    ) -> Result<CallToolResult, McpError> {
+        let mut projects = self
+            .db
+            .list_projects()
+            .map_err(|e| McpError::internal_error(e.to_string(), None))?;
+        projects.sort_by(|a, b| a.name.cmp(&b.name).then_with(|| a.hash.cmp(&b.hash)));
+
+        let out: Vec<serde_json::Value> = projects
+            .iter()
+            .map(|p| {
+                serde_json::json!({
+                    "hash": p.hash,
+                    "path": p.path,
+                    "name": p.name,
+                    "description": p.description,
+                    "tags": p.tags,
+                    "created_at": p.created_at,
+                    "indexed_at": p.indexed_at,
+                })
+            })
+            .collect();
+        let count = out.len();
+        let body = serde_json::json!({
+            "projects": out,
+            "count": count,
+        });
+        Ok(CallToolResult::success(vec![ContentBlock::text(
+            serde_json::to_string_pretty(&body).unwrap_or_default(),
+        )]))
+    }
+
+    /// Remove a project from the registry by hash or by path (exactly one).
+    pub(crate) async fn project_unregister_impl(
+        &self,
+        params: ProjectUnregisterParams,
+    ) -> Result<CallToolResult, McpError> {
+        let hash = params
+            .project_hash
+            .as_deref()
+            .map(str::trim)
+            .filter(|h| !h.is_empty());
+        let path = params
+            .path
+            .as_deref()
+            .map(str::trim)
+            .filter(|p| !p.is_empty());
+        let project = match (hash, path) {
+            (Some(hash), None) => match self
+                .db
+                .get_project(hash)
+                .map_err(|e| McpError::internal_error(e.to_string(), None))?
+            {
+                Some(project) => project,
+                None => {
+                    return Ok(error_result(&format!(
+                        "No project registered with hash '{hash}'"
+                    )))
+                }
+            },
+            (None, Some(path)) => {
+                let raw = std::path::Path::new(path);
+                let Ok(canonical) = std::fs::canonicalize(raw) else {
+                    return Ok(error_result(&format!(
+                        "No project registered at path '{path}'"
+                    )));
+                };
+                match self
+                    .db
+                    .get_project_by_path(&canonical)
+                    .map_err(|e| McpError::internal_error(e.to_string(), None))?
+                {
+                    Some(project) => project,
+                    None => {
+                        return Ok(error_result(&format!(
+                            "No project registered at path '{path}'"
+                        )))
+                    }
+                }
+            }
+            _ => {
+                return Ok(error_result(
+                    "Provide exactly one of `project_hash` or `path` to unregister a project.",
+                ))
+            }
+        };
+
+        self.db
+            .delete_project(&project.hash)
+            .map_err(|e| McpError::internal_error(e.to_string(), None))?;
+        let out = serde_json::json!({
+            "unregistered": true,
+            "hash": project.hash,
+            "path": project.path,
+        });
+        Ok(CallToolResult::success(vec![ContentBlock::text(
+            serde_json::to_string_pretty(&out).unwrap_or_default(),
+        )]))
+    }
+
+    /// Re-check every registered project against the disk and report the
+    /// ones currently missing. Never deletes a project or its history; a
+    /// missing project gains a remap candidate when exactly one is found.
+    pub(crate) async fn project_check_health_impl(&self) -> Result<CallToolResult, McpError> {
+        let data_dir = data_dir().map_err(internal_error)?;
+        let config = crate::domain::canopy_config::CanopyConfig::load(&data_dir);
+        let scan_roots: Vec<std::path::PathBuf> = config
+            .project
+            .scan_roots
+            .iter()
+            .map(std::path::PathBuf::from)
+            .collect();
+        let transitions = self
+            .db
+            .check_project_health(&scan_roots)
+            .map_err(|e| McpError::internal_error(e.to_string(), None))?;
+        let missing = self
+            .db
+            .missing_projects()
+            .map_err(|e| McpError::internal_error(e.to_string(), None))?;
+        let total = self
+            .db
+            .list_projects()
+            .map_err(|e| McpError::internal_error(e.to_string(), None))?
+            .len();
+        let out = serde_json::json!({
+            "checked": total,
+            "newly_changed": transitions.iter().map(|t| serde_json::json!({
+                "project_hash": t.hash,
+                "path": t.path,
+                "previous_status": t.previous_status,
+                "new_status": t.new_status,
+                "remap_candidate": t.remap_candidate,
+            })).collect::<Vec<_>>(),
+            "missing": missing.iter().map(|p| serde_json::json!({
+                "project_hash": p.hash,
+                "path": p.path,
+                "status": p.health_status,
+                "remap_candidate": p.remap_candidate,
+            })).collect::<Vec<_>>(),
+        });
+        Ok(CallToolResult::success(vec![ContentBlock::text(
+            serde_json::to_string_pretty(&out).unwrap_or_default(),
+        )]))
     }
 
     /// Explicitly register a project directory (no marker file required).
@@ -328,7 +483,7 @@ impl TaskTriggerHandler {
     ) -> Result<CallToolResult, McpError> {
         self.record_harness_id(parts);
 
-        let platform = params.cli.as_deref().unwrap_or("opencode");
+        let db = Arc::clone(&self.db);
         let workdir = self.resolve_spawn_workdir(params.workdir.as_deref(), parts);
 
         let mcp_servers = params.mcp_servers.unwrap_or_default();
@@ -336,7 +491,6 @@ impl TaskTriggerHandler {
         let ttl_minutes = params.ttl_minutes.unwrap_or(60);
         let blocking = params.blocking.unwrap_or(false);
 
-        let db = Arc::clone(&self.db);
         let prompt = params.prompt.clone();
         let model = params.model.clone();
         let effort = params.effort.clone();
@@ -359,13 +513,33 @@ impl TaskTriggerHandler {
             Err(message) => return Ok(error_result(&message)),
         };
 
+        // The workdir refusal stays ahead of engine resolution: a missing
+        // directory fails naming the path even when no explicit engine was
+        // given and the default crew is missing or exhausted.
+        if let Err(e) = crate::daemon::subagent::validate_workdir(&workdir) {
+            return Ok(error_result(&e.to_string()));
+        }
+
+        // No explicit engine: cascade through the default crew and use the
+        // first available member. A crew miss or an exhausted crew fails here,
+        // before anything spawns — never a silent fallback to another engine.
+        // An explicit engine (even an empty one) flows through exactly as
+        // today and is resolved by the spawn itself.
+        let platform = match params.cli.as_deref() {
+            Some(name) => name.to_string(),
+            None => match resolve_default_platform(&db) {
+                Ok(resolved) => resolved,
+                Err(message) => return Ok(error_result(&message)),
+            },
+        };
+
         // CM18: blocking stays opt-in; absent/false is today's async path,
         // unchanged. The blocking wait holds no DB guard across its await
         // (see `spawn_subagent_blocking`), so other MCP work progresses.
         if blocking {
             match crate::daemon::subagent::spawn_subagent_blocking(
                 &db,
-                platform,
+                platform.as_str(),
                 &prompt,
                 model.as_deref(),
                 &workdir_clone,
@@ -387,7 +561,7 @@ impl TaskTriggerHandler {
         } else {
             match crate::daemon::subagent::spawn_subagent(
                 &db,
-                platform,
+                platform.as_str(),
                 &prompt,
                 model.as_deref(),
                 &workdir_clone,
@@ -454,55 +628,6 @@ impl TaskTriggerHandler {
     }
 }
 
-/// Async spawn response body: the running handle plus `"notify"` — the
-/// notified session's name, or `"none"` when nobody is notified (FR6).
-/// `notify_name` is the `prepare_spawn_notify` name resolved above.
-pub(crate) fn async_spawn_json(
-    id: &str,
-    notify_name: Option<&str>,
-    effort_not_applied: Option<&str>,
-) -> serde_json::Value {
-    let mut json = serde_json::json!({
-        "id": id,
-        "status": "running",
-        "handle": id,
-    });
-    json["notify"] = match notify_name {
-        Some(name) => serde_json::json!(name),
-        None => serde_json::json!("none"),
-    };
-    if let Some(reason) = effort_not_applied {
-        json["effort_not_applied"] = serde_json::json!(reason);
-    }
-    json
-}
-
-/// Blocking spawn response body: identical shape to `subagent` `collect`
-/// (guideline), plus the wait accounting FR3 requires on timeouts.
-fn blocking_spawn_json(
-    blocking_result: crate::daemon::subagent::BlockingSpawnResult,
-    timeout_minutes: u64,
-) -> serde_json::Value {
-    let result = blocking_result.result;
-    let mut json = serde_json::json!({
-        "id": result.id,
-        "status": result.status,
-        "exit_code": result.exit_code,
-        "stdout": result.stdout,
-        "stderr": result.stderr,
-        "mcp_surface": result.mcp_surface,
-        "platform": result.platform,
-        "model": result.model,
-        "waited_secs": blocking_result.waited_secs,
-        "waited_minutes": timeout_minutes,
-        "timed_out": blocking_result.timed_out,
-    });
-    if let Some(reason) = blocking_result.effort_not_applied {
-        json["effort_not_applied"] = serde_json::json!(reason);
-    }
-    json
-}
-
 impl TaskTriggerHandler {
     pub(crate) async fn check_rag_rate_limit(
         &self,
@@ -540,131 +665,14 @@ impl TaskTriggerHandler {
     }
 }
 
-/// The 40-tool map every `get_tools` scope serves: one line per tool,
-/// each naming the tool, its actions, and what it is for. Alphabetical by
-/// tool name, matching the canonical listing. The sync protocol is retired,
-/// so every scope carries the same map — the scopes differ only in their
-/// protocol steps.
-fn tool_map_entries() -> Vec<&'static str> {
-    vec![
-        "agent — list, get, logs, status; read background agents, logs, and daemon health",
-        "agent_edit — add, watch, update, remove, enable, disable, schedule, run; manage background agents",
-        "agent_report — report a run's execution status (the only way to report a run)",
-        "calendar — list_events, create_event, update_event, delete_event, list_milestones, create_milestone, update_milestone, delete_milestone; manage personal calendar events and project milestones",
-        "catalogue — search; search the community graphs catalogue before building your own",
-        "config — get, list, set, reset; read and change canopy settings",
-        "crew — list, get, create, update, delete, assignments; manage crews and read harness/model assignments",
-        "get_tools — this map: the right tools and protocol per scope",
-        "graph — list, get, export, validate, audit, events, node_runs, node_run, metrics; read graphs, specs, runs, events, metrics",
-        "graph_complete_node — complete an active graph node",
-        "graph_control — run, pause, continue, reset, preflight, schedule_continue, schedule_autorun, schedule_run, list_scheduled_runs, cancel_scheduled_run, run_scheduled_run; run and manage graph execution",
-        "graph_edge — add, update, delete; wire graph nodes",
-        "graph_edit — create, update, archive, restore, import, install, attach_spec, detach_spec, update_spec; author graphs and specs",
-        "graph_enqueue_idea — queue one plain-text idea into another spec-less graph by id, which drains it by itself",
-        "graph_ensemble — add, update, delete, copy; author multi-member ensembles",
-        "graph_node — add, update, delete, copy; author graph nodes",
-        "graph_report_blocker — report a blocker for an active graph node",
-        "harness — models, probe, probe_recent, refresh_registry, roster_list, roster_set, roster_clear, roster_check; inspect catalogs, probe liveness, manage the roster",
-        "intelligence_admin — delete_node, delete_relation, walk, list_projects, link_projects; prune the knowledge graph and link projects",
-        "intelligence_get_context — curated project context for session start",
-        "intelligence_search — full-text search across intelligence nodes",
-        "intelligence_upsert — persist a fact, pattern, or session summary",
-        "node — list, get, install, remove; manage shareable node documents",
-        "project — register, remap, search, update; manage the project registry",
-        "queue — create, list, add_spec, remove_spec, reorder, set_group; author ordered spec queues",
-        "rag — search, compact; semantic search over indexed content and vector-store maintenance",
-        "remote — status, disconnect, trust_remove; remote control of this hub from the browser",
-        "sandbox — list, get, land, discard; deal with the worktrees sandboxed graph runs leave behind",
-        "scheduled_prompts — create, list, cancel; schedule a prompt for future delivery, list and cancel pending scheduled sends",
-        "session_list — list live interactive sessions",
-        "session_list_files — list one session's shelf files with their origin",
-        "session_open — open an interactive agent session with a harness, workdir, and optional first prompt",
-        "session_read_file — read one shelf file (text or base64, capped at 1 MiB)",
-        "session_rename — rename a live interactive session by id or name",
-        "session_screen — read the current terminal screen of one live interactive session as plain text",
-        "session_send_file — copy any file type onto a session's shelf for the user to see",
-        "session_set_conversation — set the harness conversation id of a stored interactive session by id or name",
-        "spec — list, get, section, notes; read specs, sections, and notes",
-        "spec_edit — create, update, delete, set_status, note_write; author and transition specs",
-        "subagent — spawn, collect; launch ephemeral subagents and collect their results",
-    ]
-}
-
-pub(crate) fn build_get_tools_response(scope: &str) -> serde_json::Value {
-    let mut out = match scope {
-        "session_start" => serde_json::json!({
-            "scope": "session_start",
-            "risk": "low",
-            "protocol": [
-                "1. Call intelligence_get_context(scope=\"light\") to load workspace brief.",
-                "2. If this workdir is new here, call project register to register it.",
-                "3. Use intelligence_search to find prior art before starting.",
-                "4. Respond to the user with context in hand."
-            ],
-        }),
-        "file_write" => serde_json::json!({
-            "scope": "file_write",
-            "risk": "high",
-            "protocol": [
-                "1. Read the file (or the surrounding code) before modifying it.",
-                "2. Modify the file.",
-                "3. Run the smallest check that covers the change."
-            ],
-        }),
-        "test_run" => serde_json::json!({
-            "scope": "test_run",
-            "risk": "medium",
-            "protocol": [
-                "1. Note which suite or command you are running.",
-                "2. Run the tests.",
-                "3. On failure, fix or report the failure before moving on."
-            ],
-        }),
-        "close_session" => serde_json::json!({
-            "scope": "close_session",
-            "risk": "low",
-            "protocol": [
-                "1. Call intelligence_upsert(kind=\"fact\", title=\"Session summary: <mission>\", body=\"<what was done>\", \
-                   metadata={\"type\": \"session_summary\", workdir, summary, ...}) — store the session summary in project context.",
-                "2. Do NOT manually call any close/shutdown tool — daemon handles it."
-            ],
-        }),
-        "multi_agent" => serde_json::json!({
-            "scope": "multi_agent",
-            "risk": "varies",
-            "protocol": [
-                "1. Call session_list to see every live session before addressing one.",
-                "2. Use scheduled_prompts to wake another session (or your future self) instead of polling.",
-                "3. Persist shared findings with intelligence_upsert so other agents find them via intelligence_search."
-            ],
-        }),
-        _ => unreachable!(),
-    };
-    if let Some(obj) = out.as_object_mut() {
-        obj.insert(
-            "tools".to_string(),
-            serde_json::Value::Array(
-                tool_map_entries()
-                    .into_iter()
-                    .map(|entry| serde_json::Value::String(entry.to_string()))
-                    .collect(),
-            ),
-        );
-    }
-    out
-}
-
-pub(crate) fn rag_result_json(r: &crate::rag::vector_store::SearchResult) -> serde_json::Value {
-    serde_json::json!({
-        "source": r.file_path,
-        "content": r.content,
-        "distance": r.distance,
-    })
-}
-
 #[cfg(test)]
 mod tests {
     use super::{async_spawn_json, build_get_tools_response};
+    use crate::daemon::handler::TaskTriggerHandler;
+    use crate::daemon::params::SubagentSpawnParams;
+    use crate::db::Database;
+    use rmcp::model::CallToolResult;
+    use std::sync::Arc;
 
     /// FR6: the async spawn response carries the notified session's name —
     /// this is the `"notify"` contract `subagent_spawn_impl` serves, pinned
@@ -700,6 +708,151 @@ mod tests {
     /// string must be accepted by the same validation `intelligence_upsert`
     /// runs, so the protocol text and the intelligence schema can never drift
     /// apart again. Kinds are pulled from the serialized protocol JSON by regex.
+    fn test_handler() -> (tempfile::TempDir, Arc<Database>, TaskTriggerHandler) {
+        use crate::application::notification_service::{
+            DefaultNotificationService, NotificationService,
+        };
+        use crate::daemon::handler::HandlerDeps;
+        use crate::executor::Executor;
+        use crate::graph_engine::GraphEngine;
+        use crate::rag::ingestion::IngestionManager;
+        use crate::watchers::WatcherEngine;
+
+        let dir = tempfile::tempdir().unwrap();
+        let db = Arc::new(Database::new(&dir.path().join("test.db")).unwrap());
+        let notif: Arc<dyn NotificationService> = Arc::new(DefaultNotificationService);
+        let executor = Arc::new(Executor::new(Arc::clone(&db), Arc::clone(&notif)));
+        let graph_engine = Arc::new(GraphEngine::new(Arc::clone(&db), Arc::clone(&notif)));
+        let watcher_engine = Arc::new(WatcherEngine::new(
+            Arc::clone(&db),
+            Arc::clone(&executor),
+            Arc::clone(&graph_engine),
+        ));
+        let notify = Arc::new(tokio::sync::Notify::new());
+        let handler = TaskTriggerHandler::with_deps(HandlerDeps {
+            db: Arc::clone(&db),
+            executor,
+            watcher_engine,
+            scheduler_notify: Arc::clone(&notify),
+            scheduled_prompt_notify: notify,
+            graph_engine,
+            notification_service: notif,
+            ingestion: Arc::new(IngestionManager::new(
+                Arc::clone(&db),
+                dir.path().to_path_buf(),
+            )),
+            dynamic_skills: Arc::new(crate::dynamic_skills::SkillStore::new(
+                dir.path().join("skills"),
+                Vec::new(),
+                15,
+            )),
+            shelf: crate::sessions::shelf::ShelfStore::for_test(&db),
+            hub: None,
+            held_sends: None,
+            start_time: std::time::Instant::now(),
+            port: 0,
+        });
+        (dir, db, handler)
+    }
+
+    fn spawn_params(cli: Option<&str>, workdir: &str) -> SubagentSpawnParams {
+        SubagentSpawnParams {
+            prompt: "do work".to_string(),
+            cli: cli.map(str::to_string),
+            workdir: Some(workdir.to_string()),
+            model: None,
+            effort: None,
+            mcp_servers: None,
+            timeout_minutes: None,
+            ttl_minutes: None,
+            blocking: None,
+            notify_session: None,
+        }
+    }
+
+    fn result_text(result: &CallToolResult) -> String {
+        result
+            .content
+            .first()
+            .and_then(|c| c.as_text())
+            .map(|t| t.text.clone())
+            .unwrap_or_default()
+    }
+
+    /// Without an explicit engine and an exhausted default crew, the spawn
+    /// fails loudly naming the crew — before anything spawns, so no
+    /// `subagent_runs` row is inserted.
+    #[tokio::test]
+    async fn spawn_without_cli_and_exhausted_crew_fails_without_spawning() {
+        use crate::daemon::default_crew::DEFAULT_CREW;
+        use crate::db::roster_entries::{NewRosterEntry, RosterState};
+        use crate::domain::crews::CrewMember;
+
+        let (dir, db, handler) = test_handler();
+        let member = |platform: &str| CrewMember {
+            position: 0,
+            platform: platform.to_string(),
+            model: None,
+            model_ref: None,
+            timeout_minutes: None,
+            infra_retry_limit: None,
+            infra_crash_max_seconds: None,
+            infra_backoff_seconds: None,
+        };
+        db.crew_create(
+            DEFAULT_CREW,
+            None,
+            &[member("antigravity"), member("muse")],
+            &[],
+        )
+        .unwrap();
+        for platform in ["antigravity", "muse"] {
+            db.roster_upsert(NewRosterEntry {
+                platform,
+                model_pattern: None,
+                state: RosterState::Unavailable,
+                reason: Some("quota"),
+                until: None,
+            })
+            .unwrap();
+        }
+
+        let params = spawn_params(None, &dir.path().to_string_lossy());
+        let result = handler.subagent_spawn_impl(params, None).await.unwrap();
+        assert_eq!(result.is_error, Some(true));
+        let text = result_text(&result);
+        assert!(
+            text.contains(DEFAULT_CREW),
+            "failure must name the crew: {text}"
+        );
+        assert!(
+            db.list_subagent_runs_for_panel().unwrap().is_empty(),
+            "an exhausted crew must spawn nothing"
+        );
+    }
+
+    /// An explicit engine ignores the default crew entirely: with no crew in
+    /// the database the spawn proceeds past engine resolution (failing here
+    /// only on the bogus workdir, before any binary runs) and inserts no row.
+    #[tokio::test]
+    async fn spawn_with_explicit_cli_ignores_default_crew() {
+        use crate::daemon::default_crew::DEFAULT_CREW;
+
+        let (_dir, db, handler) = test_handler();
+        let params = spawn_params(Some("opencode"), "/nonexistent-canopy-test-workdir");
+        let result = handler.subagent_spawn_impl(params, None).await.unwrap();
+        assert_eq!(result.is_error, Some(true));
+        let text = result_text(&result);
+        assert!(
+            !text.contains(DEFAULT_CREW),
+            "an explicit engine must not consult the crew: {text}"
+        );
+        assert!(
+            db.list_subagent_runs_for_panel().unwrap().is_empty(),
+            "a refused spawn must insert no row"
+        );
+    }
+
     #[test]
     fn every_protocol_intelligence_kind_is_accepted_by_upsert_validation() {
         let scopes = [

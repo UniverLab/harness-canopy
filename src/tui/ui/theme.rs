@@ -5,6 +5,59 @@
 use super::brand::{self, rgb};
 use ratatui::style::Color;
 
+/// Terminal color capability tier used by the live graph view.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ColorMode {
+    TrueColor,
+    Ansi16,
+    NoColor,
+}
+
+impl ColorMode {
+    /// Detect color mode from standard environment variables: `NO_COLOR`,
+    /// `COLORTERM`, and `TERM`.
+    pub fn detect() -> Self {
+        Self::from_env(
+            std::env::var_os("NO_COLOR").is_some(),
+            std::env::var("COLORTERM").ok().as_deref(),
+            std::env::var("TERM").ok().as_deref(),
+        )
+    }
+
+    pub fn from_env(no_color: bool, colorterm: Option<&str>, term: Option<&str>) -> Self {
+        if no_color || term == Some("dumb") {
+            return Self::NoColor;
+        }
+        if matches!(colorterm, Some("truecolor") | Some("24bit")) {
+            return Self::TrueColor;
+        }
+        if term.is_some_and(|t| t.contains("256color") || t.contains("truecolor")) {
+            return Self::TrueColor;
+        }
+        Self::Ansi16
+    }
+}
+
+fn channel_linear(channel: u8) -> f64 {
+    let v = channel as f64 / 255.0;
+    if v <= 0.04045 {
+        v / 12.92
+    } else {
+        ((v + 0.055) / 1.055).powf(2.4)
+    }
+}
+
+fn color_is_light(color: Color) -> bool {
+    match color {
+        Color::Rgb(r, g, b) => {
+            0.2126 * channel_linear(r) + 0.7152 * channel_linear(g) + 0.0722 * channel_linear(b)
+                >= 0.5
+        }
+        Color::White | Color::Gray => true,
+        _ => false,
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Theme {
     pub border_color: Color,
@@ -54,6 +107,27 @@ pub struct Theme {
     pub warn_bg: Color,
     pub error_bg: Color,
     pub stage_bg: Color,
+    /// Graph-card bar segment of a node that has passed: the essence
+    /// turquoise, muted.
+    pub progress_passed: Color,
+    /// Graph-card bar segment of a node still to run: a dim grey, fainter
+    /// than `progress_passed`.
+    pub progress_pending: Color,
+    /// Live graph drawing tokens (classic/modern truecolor, Ansi16, NoColor).
+    pub graph_faint: Color,
+    pub graph_line: Color,
+    pub graph_pending_edge: Color,
+    pub graph_red: Color,
+    pub graph_edge_check: Color,
+    pub graph_edge_agent: Color,
+    pub graph_edge_router: Color,
+    pub graph_edge_approval: Color,
+    pub graph_bg_check: Color,
+    pub graph_bg_agent: Color,
+    pub graph_bg_router: Color,
+    pub graph_bg_approval: Color,
+    pub graph_bg_pending: Color,
+    pub graph_bg_active: Color,
 }
 
 impl Theme {
@@ -88,6 +162,22 @@ impl Theme {
             warn_bg: rgb(brand::TINT_WARN),
             error_bg: rgb(brand::TINT_ERROR),
             stage_bg: rgb(brand::STAGE),
+            progress_passed: Color::Rgb(0, 108, 102),
+            progress_pending: Color::Rgb(58, 74, 73),
+            graph_faint: Color::Rgb(110, 130, 130),
+            graph_line: Color::Rgb(26, 80, 78),
+            graph_pending_edge: Color::Rgb(70, 92, 92),
+            graph_red: Color::Rgb(239, 83, 80),
+            graph_edge_check: Color::Rgb(96, 140, 175),
+            graph_edge_agent: Color::Rgb(0, 169, 160),
+            graph_edge_router: Color::Rgb(186, 104, 200),
+            graph_edge_approval: Color::Rgb(255, 179, 0),
+            graph_bg_check: Color::Rgb(29, 42, 52),
+            graph_bg_agent: Color::Rgb(0, 51, 48),
+            graph_bg_router: Color::Rgb(56, 31, 60),
+            graph_bg_approval: Color::Rgb(60, 44, 8),
+            graph_bg_pending: Color::Rgb(20, 40, 43),
+            graph_bg_active: Color::Rgb(0, 55, 52),
         }
     }
 
@@ -120,9 +210,25 @@ impl Theme {
             kind_router: Color::Rgb(171, 71, 188),
             info_bg: Color::Rgb(16, 20, 34),
             ok_bg: Color::Rgb(14, 28, 24),
-            warn_bg: Color::Rgb(30, 18, 28),
+            warn_bg: Color::Rgb(30, 22, 4),
             error_bg: Color::Rgb(30, 16, 20),
             stage_bg: Color::Rgb(10, 10, 16),
+            progress_passed: Color::Rgb(0, 108, 102),
+            progress_pending: Color::Rgb(62, 62, 74),
+            graph_faint: Color::Rgb(110, 130, 130),
+            graph_line: Color::Rgb(26, 80, 78),
+            graph_pending_edge: Color::Rgb(70, 92, 92),
+            graph_red: Color::Rgb(239, 83, 80),
+            graph_edge_check: Color::Rgb(96, 140, 175),
+            graph_edge_agent: Color::Rgb(0, 169, 160),
+            graph_edge_router: Color::Rgb(186, 104, 200),
+            graph_edge_approval: Color::Rgb(255, 179, 0),
+            graph_bg_check: Color::Rgb(34, 40, 56),
+            graph_bg_agent: Color::Rgb(24, 48, 54),
+            graph_bg_router: Color::Rgb(52, 32, 62),
+            graph_bg_approval: Color::Rgb(54, 42, 20),
+            graph_bg_pending: Color::Rgb(28, 30, 40),
+            graph_bg_active: Color::Rgb(34, 54, 62),
         }
     }
 
@@ -138,6 +244,154 @@ impl Theme {
                 tracing::warn!(theme = other, "unknown theme in config, using classic");
                 Self::classic()
             }
+        }
+    }
+
+    /// True when the theme's primary surface background is light.
+    pub fn is_light(&self) -> bool {
+        color_is_light(self.panel_bg)
+    }
+
+    /// Return a copy of this theme adapted to `mode`.
+    /// - `TrueColor`: unchanged.
+    /// - `Ansi16`: drops tinted/surface backgrounds to `Color::Reset` and maps
+    ///   foreground roles to basic 16-color ANSI values.
+    /// - `NoColor`: sets every color field to `Color::Reset` so widgets rely on
+    ///   marks and modifiers (`▸` + `REVERSED`).
+    pub fn apply_color_mode(self, mode: ColorMode) -> Self {
+        match mode {
+            ColorMode::TrueColor => self,
+            ColorMode::Ansi16 => self.ansi16_theme(),
+            ColorMode::NoColor => self.no_color_theme(),
+        }
+    }
+
+    fn ansi16_theme(self) -> Self {
+        let (fg, dim, muted, header, running, ok, warn, router) = if self.is_light() {
+            (
+                Color::Black,
+                Color::DarkGray,
+                Color::DarkGray,
+                Color::Blue,
+                Color::Blue,
+                Color::Blue,
+                Color::Magenta,
+                Color::Magenta,
+            )
+        } else {
+            (
+                Color::White,
+                Color::Gray,
+                Color::DarkGray,
+                Color::Cyan,
+                Color::Cyan,
+                Color::Blue,
+                Color::Yellow,
+                Color::Magenta,
+            )
+        };
+        let success = if self.is_light() {
+            Color::Blue
+        } else {
+            Color::Green
+        };
+        let (agent_edge, approval_edge) = if self.is_light() {
+            (Color::Blue, Color::Magenta)
+        } else {
+            (Color::Cyan, Color::Yellow)
+        };
+        Self {
+            border_color: Color::DarkGray,
+            panel_bg: Color::Reset,
+            sidebar_bg: Color::Reset,
+            selected_bg: Color::Reset,
+            header_color: header,
+            dim_text: dim,
+            show_borders: self.show_borders,
+            dialog_bg: Color::Reset,
+            text_primary: fg,
+            accent_fg: Color::Reset,
+            muted_text: muted,
+            warning: warn,
+            error: Color::Red,
+            success,
+            field_bg: Color::Reset,
+            field_bg_focused: Color::Reset,
+            status_running: running,
+            status_ok: ok,
+            status_fail: Color::Red,
+            status_disabled: Color::DarkGray,
+            status_interrupted: warn,
+            kind_router: router,
+            info_bg: Color::Reset,
+            ok_bg: Color::Reset,
+            warn_bg: Color::Reset,
+            error_bg: Color::Reset,
+            stage_bg: Color::Reset,
+            progress_passed: success,
+            progress_pending: Color::DarkGray,
+            graph_faint: Color::DarkGray,
+            graph_line: Color::DarkGray,
+            graph_pending_edge: Color::DarkGray,
+            graph_red: Color::Red,
+            graph_edge_check: Color::Blue,
+            graph_edge_agent: agent_edge,
+            graph_edge_router: Color::Magenta,
+            graph_edge_approval: approval_edge,
+            graph_bg_check: Color::Reset,
+            graph_bg_agent: Color::Reset,
+            graph_bg_router: Color::Reset,
+            graph_bg_approval: Color::Reset,
+            graph_bg_pending: Color::Reset,
+            graph_bg_active: Color::Reset,
+        }
+    }
+
+    fn no_color_theme(self) -> Self {
+        Self {
+            border_color: Color::Reset,
+            panel_bg: Color::Reset,
+            sidebar_bg: Color::Reset,
+            selected_bg: Color::Reset,
+            header_color: Color::Reset,
+            dim_text: Color::Reset,
+            show_borders: self.show_borders,
+            dialog_bg: Color::Reset,
+            text_primary: Color::Reset,
+            accent_fg: Color::Reset,
+            muted_text: Color::Reset,
+            warning: Color::Reset,
+            error: Color::Reset,
+            success: Color::Reset,
+            field_bg: Color::Reset,
+            field_bg_focused: Color::Reset,
+            status_running: Color::Reset,
+            status_ok: Color::Reset,
+            status_fail: Color::Reset,
+            status_disabled: Color::Reset,
+            status_interrupted: Color::Reset,
+            kind_router: Color::Reset,
+            info_bg: Color::Reset,
+            ok_bg: Color::Reset,
+            warn_bg: Color::Reset,
+            error_bg: Color::Reset,
+            stage_bg: Color::Reset,
+            progress_passed: Color::Reset,
+            progress_pending: Color::Reset,
+            graph_faint: Color::Reset,
+            graph_line: Color::Reset,
+            graph_pending_edge: Color::Reset,
+            graph_red: Color::Reset,
+            graph_edge_check: Color::Reset,
+            graph_edge_agent: Color::Reset,
+            graph_edge_router: Color::Reset,
+            graph_edge_approval: Color::Reset,
+            graph_bg_check: Color::Reset,
+            graph_bg_agent: Color::Reset,
+            graph_bg_router: Color::Reset,
+            graph_bg_approval: Color::Reset,
+            graph_bg_pending: Color::Reset,
+            graph_bg_active: Color::Reset,
         }
     }
 }
@@ -232,7 +486,7 @@ mod tests {
         assert_eq!(theme.field_bg_focused, Color::Rgb(48, 48, 64));
         assert_eq!(theme.info_bg, Color::Rgb(16, 20, 34));
         assert_eq!(theme.ok_bg, Color::Rgb(14, 28, 24));
-        assert_eq!(theme.warn_bg, Color::Rgb(30, 18, 28));
+        assert_eq!(theme.warn_bg, Color::Rgb(30, 22, 4));
         assert_eq!(theme.error_bg, Color::Rgb(30, 16, 20));
         assert_eq!(theme.stage_bg, Color::Rgb(10, 10, 16));
     }
@@ -405,6 +659,51 @@ mod tests {
         assert_ne!(classic.warn_bg, modern.warn_bg);
         assert_ne!(classic.error_bg, modern.error_bg);
         assert_ne!(classic.stage_bg, modern.stage_bg);
+        assert_ne!(classic.progress_pending, modern.progress_pending);
+        assert_ne!(classic.graph_bg_check, modern.graph_bg_check);
+        assert_ne!(classic.graph_bg_agent, modern.graph_bg_agent);
+        assert_ne!(classic.graph_bg_router, modern.graph_bg_router);
+        assert_ne!(classic.graph_bg_approval, modern.graph_bg_approval);
+        assert_ne!(classic.graph_bg_pending, modern.graph_bg_pending);
+        assert_ne!(classic.graph_bg_active, modern.graph_bg_active);
+    }
+
+    #[test]
+    fn graph_grounds_are_distinct_per_theme() {
+        for theme in [Theme::classic(), Theme::modern()] {
+            let grounds = [
+                theme.graph_bg_check,
+                theme.graph_bg_agent,
+                theme.graph_bg_router,
+                theme.graph_bg_approval,
+                theme.graph_bg_pending,
+                theme.graph_bg_active,
+            ];
+            for (i, a) in grounds.iter().enumerate() {
+                for b in &grounds[i + 1..] {
+                    assert_ne!(a, b, "two graph grounds are equal");
+                }
+            }
+        }
+    }
+
+    /// The graph-card bar's three segment colours are told apart in each
+    /// theme, and none of them vanishes into the panel ground.
+    #[test]
+    fn progress_bar_colors_are_distinct_per_theme() {
+        for theme in [Theme::classic(), Theme::modern()] {
+            let colors = [
+                theme.header_color,
+                theme.progress_passed,
+                theme.progress_pending,
+            ];
+            for (i, a) in colors.iter().enumerate() {
+                assert_ne!(*a, theme.panel_bg, "segment matches panel ground");
+                for b in &colors[i + 1..] {
+                    assert_ne!(a, b, "two bar colours are equal");
+                }
+            }
+        }
     }
 
     #[test]

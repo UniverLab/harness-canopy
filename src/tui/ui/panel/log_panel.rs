@@ -55,7 +55,7 @@ const MAX_DIALOG_FOCUS_HOPS: usize = 8;
 /// itself. Dialogs can stack (Ctrl+N is global and opens the new-agent
 /// dialog over the prompt builder), so the chain of stored `prev_focus`s is
 /// followed until a panel-bearing focus is reached.
-pub(super) fn panel_background_focus(app: &App) -> Focus {
+pub(crate) fn panel_background_focus(app: &App) -> Focus {
     let mut focus = app.focus;
     for _ in 0..MAX_DIALOG_FOCUS_HOPS {
         let Some(prev) = overlay_prev_focus(app, focus) else {
@@ -126,6 +126,16 @@ pub(super) fn draw_preview_panel(
     draw_selected_preview(frame, area, app, selected, theme)
 }
 
+pub(super) const OWN_SESSION_NOTICE: &str = "This is the terminal Canopy runs in";
+
+fn draw_own_session_notice(frame: &mut Frame, area: Rect) -> bool {
+    if area.width == 0 || area.height == 0 {
+        return true;
+    }
+    frame.render_widget(Paragraph::new(OWN_SESSION_NOTICE), area);
+    true
+}
+
 pub(super) fn draw_agent_panel(
     frame: &mut Frame,
     area: Rect,
@@ -141,10 +151,11 @@ pub(super) fn draw_agent_panel(
         return false;
     };
 
+    let is_own = app.is_own_entry(selected);
     let is_session = matches!(
         selected,
         AgentEntry::Interactive(_) | AgentEntry::Terminal(_)
-    );
+    ) && !is_own;
     let shown = match selected {
         AgentEntry::Interactive(idx) => draw_focused_interactive_panel(frame, area, app, *idx),
         AgentEntry::Terminal(idx) => draw_focused_terminal_panel(frame, area, app, *idx),
@@ -196,6 +207,9 @@ pub(super) fn draw_interactive_preview(
     let Some(agent) = app.interactive_agents.get(idx) else {
         return false;
     };
+    if app.is_own_session(&agent.id) {
+        return draw_own_session_notice(frame, area);
+    }
     let Some(snap) = agent.screen_snapshot() else {
         return false;
     };
@@ -208,6 +222,9 @@ pub(super) fn draw_terminal_preview(frame: &mut Frame, area: Rect, app: &App, id
     let Some(agent) = app.terminal_agents.get(idx) else {
         return false;
     };
+    if app.is_own_session(&agent.id) {
+        return draw_own_session_notice(frame, area);
+    }
     let Some(snap) = agent.screen_snapshot() else {
         return false;
     };
@@ -226,9 +243,20 @@ pub(super) fn draw_focused_interactive_panel(
     let Some(agent) = app.interactive_agents.get(idx) else {
         return false;
     };
+    if app.is_own_session(&agent.id) {
+        return draw_own_session_notice(frame, area);
+    }
     let Some(snap) = agent.screen_snapshot() else {
         return false;
     };
+    if agent.remote_size.is_some() {
+        // A Copilot session draws its own in-band cursor: follow the same
+        // cell the local path would, so the window tracks the real cursor.
+        let mut held = snap;
+        held.cursor_col = adjusted_interactive_cursor_col(agent.cli.as_str(), &held);
+        draw_remote_held(frame, area, &held, agent.remote_name.as_deref(), app, true);
+        return true;
+    }
 
     render_snapshot(
         frame,
@@ -252,6 +280,9 @@ pub(super) fn draw_focused_terminal_panel(
     let Some(agent) = app.terminal_agents.get(idx) else {
         return false;
     };
+    if app.is_own_session(&agent.id) {
+        return draw_own_session_notice(frame, area);
+    }
 
     // CT16: the alternate screen must always be full-pane. `last_panel_inner`
     // is left at the full `inner` size on this path (only
@@ -285,6 +316,10 @@ pub(super) fn draw_focused_terminal_panel(
         let Some(snap) = snap else {
             return false;
         };
+        if let Some(name) = held_by_remote(app, idx) {
+            draw_remote_held(frame, area, &snap, name.as_deref(), app, true);
+            return true;
+        }
         render_snapshot(
             frame,
             area,
@@ -299,6 +334,15 @@ pub(super) fn draw_focused_terminal_panel(
 
     draw_terminal_warp_mode(frame, area, app, idx, snap.as_ref(), sensitive);
     true
+}
+
+/// `Some(holder label)` when a remote device holds terminal `idx`'s size.
+fn held_by_remote(app: &App, idx: usize) -> Option<Option<String>> {
+    let agent = app.terminal_agents.get(idx)?;
+    agent
+        .remote_size
+        .is_some()
+        .then(|| agent.remote_name.clone())
 }
 
 pub(super) fn draw_selected_preview(
@@ -342,17 +386,24 @@ pub(super) fn draw_terminal_warp_mode(
     snap: Option<&crate::tui::agent::ScreenSnapshot>,
     _sensitive: bool,
 ) {
-    let (pty_area, input_area) = split_warp_areas(area, &warp_input_text(app, idx));
+    let cwd = app
+        .terminal_agents
+        .get(idx)
+        .map_or("", |agent| agent.working_dir.as_str());
+    let (pty_area, input_area) = split_warp_areas(area, &warp_input_text(app, idx), cwd);
     if let Some(snap) = snap {
-        render_snapshot(
-            frame,
-            pty_area,
-            snap,
-            app,
-            false,
-            false,
-            pane_selection(app, true, idx),
-        );
+        match held_by_remote(app, idx) {
+            Some(name) => draw_remote_held(frame, pty_area, snap, name.as_deref(), app, false),
+            None => render_snapshot(
+                frame,
+                pty_area,
+                snap,
+                app,
+                false,
+                false,
+                pane_selection(app, true, idx),
+            ),
+        }
     }
     draw_warp_input_box(frame, input_area, app, idx);
     app.warp_input_rect = Some(input_area);

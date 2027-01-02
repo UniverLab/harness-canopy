@@ -138,7 +138,7 @@ impl Database {
 
     #[allow(dead_code)]
     pub fn get_subagent_run(&self, id: &str) -> Result<Option<SubagentRunRecord>> {
-        let conn = self.conn.lock().unwrap();
+        let conn = self.conn.lock_read().unwrap();
         conn.query_row(
             "SELECT id, platform, model, prompt, workdir, mcp_surface, status, exit_code, stdout, stderr, started_at, finished_at, collected_at, expires_at
              FROM subagent_runs WHERE id = ?1",
@@ -213,7 +213,7 @@ impl Database {
     /// background spawn whose result is never collected stays until
     /// `expires_at`. No new retention logic.
     pub fn list_subagent_runs_for_panel(&self) -> Result<Vec<SubagentCardInfo>> {
-        let conn = self.conn.lock().unwrap();
+        let conn = self.conn.lock_read().unwrap();
         let now = chrono::Utc::now().to_rfc3339();
         let mut stmt = conn.prepare(
             "SELECT id, platform, model, prompt, workdir, status, started_at, finished_at
@@ -276,7 +276,7 @@ impl Database {
     /// CM18: true if `id` was delivered by a blocking spawn (and its
     /// tombstone has not yet expired).
     pub fn is_delivered_tombstone(&self, id: &str) -> Result<bool> {
-        let conn = self.conn.lock().unwrap();
+        let conn = self.conn.lock_read().unwrap();
         let count: i64 = conn.query_row(
             "SELECT COUNT(*) FROM subagent_delivered_tombstones WHERE id = ?1",
             [id],

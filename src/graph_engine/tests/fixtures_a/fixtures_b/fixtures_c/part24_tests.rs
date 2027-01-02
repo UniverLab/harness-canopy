@@ -42,7 +42,6 @@ async fn resume_keeps_run_workdir() {
             Some(override_path.clone()),
             None,
             None,
-            None,
         )
         .await
         .unwrap();
@@ -67,14 +66,7 @@ async fn resume_keeps_run_workdir() {
         .unwrap();
     std::fs::remove_file(&marker).unwrap();
     engine
-        .run_graph_dispatch(
-            graph_id.clone(),
-            None,
-            None,
-            DispatchMode::resume(),
-            None,
-            None,
-        )
+        .run_graph_dispatch(graph_id.clone(), None, None, DispatchMode::resume(), None)
         .await
         .unwrap();
 

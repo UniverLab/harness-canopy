@@ -75,11 +75,12 @@ pub(crate) fn merge_cli_registry_into_config(
         .iter()
         .filter_map(|p| p.cli.as_ref().map(|c| c.name.clone()))
         .collect();
+    let installed = crate::domain::cli_strategy::ownership::installed_names(&config.clis);
     config.clis.retain(|c| {
         if !known_names.contains(&c.name) || referenced.contains(c.name.as_str()) {
             return true;
         }
-        c.is_installed()
+        installed.contains(&c.name)
     });
 
     // Add newly detected CLIs that aren't already in config.

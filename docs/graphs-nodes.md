@@ -36,7 +36,8 @@ back to a name lookup)
 and a non-empty `prompt_template` rendered with the router decision
 markers (`previous_feedback`, `previous_output`, `spec_content`,
 `spec_name`). A deliver node holds no platform, model or crew, counts for
-no quota, and must have exactly one outgoing edge. An `approval` document
+no quota, and may have at most one outgoing edge besides an `error` edge
+(which does not count); none ends the run there. An `approval` document
 is a human gate: its config is an optional `prompt_template` (rendered with
 the router decision markers — `previous_feedback`, `previous_output`,
 `spec_content`, `spec_name` — plus `{{output:<Name>}}` references) and an

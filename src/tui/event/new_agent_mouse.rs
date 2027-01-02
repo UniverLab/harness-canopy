@@ -84,7 +84,7 @@ fn click_tab(dialog: &mut NewAgentDialog, hit: &UnifiedHitMap, rel_x: usize) -> 
 
 fn click_configure(dialog: &mut NewAgentDialog, hit: &UnifiedHitMap, rel_y: usize) -> ClickAction {
     let dir_field = match dialog.tab {
-        CreateTab::Agent => 3,
+        CreateTab::Agent => 2,
         CreateTab::Terminal => 1,
     };
     if hit.dir_row == Some(rel_y) {
@@ -113,11 +113,6 @@ fn click_configure(dialog: &mut NewAgentDialog, hit: &UnifiedHitMap, rel_y: usiz
         if dialog.selected_yolo_flag().is_some() {
             dialog.yolo_mode = !dialog.yolo_mode;
         }
-        return ClickAction::None;
-    }
-    if hit.sandbox_row == Some(rel_y) {
-        dialog.field = 2;
-        dialog.sandbox_mode = !dialog.sandbox_mode;
         return ClickAction::None;
     }
     if hit.shell_row == Some(rel_y) {
@@ -309,11 +304,6 @@ mod tests {
         let d = two_cli_dialog("/tmp/proj");
         let mut app = app_with_drawn_dialog(d);
         let inner = app.last_new_agent_inner_rect.unwrap();
-
-        // Click Sandbox row in Agent tab
-        let sandbox_y = inner.y + app.new_agent_hit_map.sandbox_row.unwrap() as u16;
-        handle_new_agent_dialog_mouse(&mut app, &left_click(inner.x + 5, sandbox_y));
-        assert!(app.new_agent_dialog.as_ref().unwrap().sandbox_mode);
 
         // Click Terminal tab pill
         let tab_y = inner.y + app.new_agent_hit_map.tab_row.unwrap() as u16;

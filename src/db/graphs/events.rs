@@ -107,7 +107,7 @@ impl Database {
     ) -> Result<Vec<GraphEventRow>> {
         let conn = self
             .conn
-            .lock()
+            .lock_read()
             .map_err(|e| anyhow::anyhow!("Lock poisoned: {}", e))?;
         let capped = limit.clamp(1, MAX_LIST_LIMIT);
         let mut sql = String::from(
@@ -149,7 +149,7 @@ impl Database {
     ) -> Result<Option<i64>> {
         let conn = self
             .conn
-            .lock()
+            .lock_read()
             .map_err(|e| anyhow::anyhow!("Lock poisoned: {}", e))?;
         conn.query_row(
             "SELECT id FROM graph_events
@@ -177,7 +177,7 @@ impl Database {
 
         let conn = self
             .conn
-            .lock()
+            .lock_read()
             .map_err(|e| anyhow::anyhow!("Lock poisoned: {}", e))?;
         let payload: Option<String> = conn
             .query_row(
@@ -222,7 +222,7 @@ impl Database {
     ) -> Result<usize> {
         let conn = self
             .conn
-            .lock()
+            .lock_read()
             .map_err(|e| anyhow::anyhow!("Lock poisoned: {}", e))?;
         let (where_sql, bound) = age_prune_predicate(cutoff, running_graph_ids);
         let sql = format!("SELECT COUNT(*) FROM graph_events{where_sql}");

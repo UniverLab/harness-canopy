@@ -254,12 +254,46 @@ async fn ws_detach_returns_the_size_to_the_remaining_client() {
 #[test]
 fn resized_frame_parses_as_a_host_frame() {
     use crate::sessions::protocol::{parse_host_frame, resized_frame, HostFrame};
-    match parse_host_frame(&resized_frame("s1", 120, 40)) {
-        Ok(HostFrame::Resized { id, cols, rows }) => {
-            assert_eq!((id.as_str(), cols, rows), ("s1", 120, 40));
+    match parse_host_frame(&resized_frame("s1", 120, 40, false, None)) {
+        Ok(HostFrame::Resized {
+            id,
+            cols,
+            rows,
+            remote,
+            ..
+        }) => {
+            assert_eq!((id.as_str(), cols, rows, remote), ("s1", 120, 40, false));
         }
         other => panic!("unexpected parse: {other:?}"),
     }
+}
+
+/// `resized` carries `remote` only when a remote owner holds the size, so
+/// local frames stay byte-identical for older clients.
+#[test]
+fn resized_frame_marks_remote_only_when_remote() {
+    use crate::sessions::protocol::resized_frame;
+    let local: serde_json::Value =
+        serde_json::from_str(&resized_frame("s1", 120, 40, false, None)).expect("json");
+    assert_eq!(
+        local,
+        serde_json::json!({"t": "resized", "id": "s1", "cols": 120, "rows": 40})
+    );
+    let remote: serde_json::Value =
+        serde_json::from_str(&resized_frame("s1", 120, 40, true, None)).expect("json");
+    assert_eq!(remote["remote"], serde_json::Value::Bool(true));
+}
+
+/// `resized` names the holding device only when it has a label.
+#[test]
+fn resized_frame_names_the_holder_only_when_labelled() {
+    use crate::sessions::protocol::resized_frame;
+    let named: serde_json::Value =
+        serde_json::from_str(&resized_frame("s1", 120, 40, true, Some("laptop"))).expect("json");
+    assert_eq!(named["remote_name"], serde_json::json!("laptop"));
+    let unnamed: serde_json::Value =
+        serde_json::from_str(&resized_frame("s1", 120, 40, true, None)).expect("json");
+    assert!(unnamed.get("remote_name").is_none());
 }
 
 /// `size_released` parses as a host frame.

@@ -37,6 +37,7 @@ async fn shutdown_round_robin_starts_no_members() {
             &all_node_names,
             &mut resumable_sessions,
             &mut round_robin_pins,
+            0,
         )
         .await
         .unwrap();

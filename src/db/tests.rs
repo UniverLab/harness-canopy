@@ -145,6 +145,7 @@ fn sample_graph(id: &str) -> Graph {
         archived: false,
         paused_by_reconciliation: false,
         allow_dirty_start: false,
+        approval_mode: crate::domain::graphs::ApprovalMode::Gate,
         infra_node_id: None,
         require_spec_type: false,
         spec_review_mode: Default::default(),
@@ -340,6 +341,9 @@ fn cm9_register_at(db: &Database, path: &std::path::Path) -> String {
         description: None,
         tags: None,
         indexed_at: None,
+        health_status: "ok".to_string(),
+        last_checked_at: None,
+        remap_candidate: None,
         created_at: chrono::Utc::now().timestamp(),
     })
     .unwrap();
@@ -467,6 +471,8 @@ mod crew_includes_tests;
 mod graph_crew_tests;
 mod graph_crew_unbound_tests;
 #[cfg(test)]
+mod graph_hook_transfer_tests;
+#[cfg(test)]
 mod hooks_tests;
 mod mutex_tests;
 mod part01_tests;
@@ -480,3 +486,4 @@ mod snapshot_query_tests;
 mod spec_intent_tests;
 mod spec_name_repair_tests;
 mod spec_review_mode_tests;
+mod verdict_tests;

@@ -25,12 +25,16 @@ mod platform_config;
 mod remove;
 mod render;
 mod sync;
+#[cfg(test)]
+mod sync_tests;
 
 // Re-exports used by this module's remaining flow functions.
 use add::run_add;
 use platform_config::collect_all_platform_configs;
 use remove::run_remove;
-use render::{clear_screen, print_mcp_banner, print_mcp_table, registry_source_label};
+use render::{
+    clear_screen, print_mcp_banner, print_mcp_table, print_mcp_table_checked, registry_source_label,
+};
 use sync::run_sync;
 
 // ── Public entry point ─────────────────────────────────────────────────────
@@ -118,10 +122,7 @@ fn fetch_registry() -> Result<(crate::setup_module::models::RegistryRaw, String)
 }
 
 fn detect_available_platforms(platforms: &[Platform]) -> Vec<&Platform> {
-    platforms
-        .iter()
-        .filter(|platform| setup::is_platform_available(platform))
-        .collect()
+    setup::available_platforms(platforms)
 }
 
 fn print_no_supported_platforms(platforms: &[Platform]) {
@@ -149,6 +150,10 @@ fn report_migration_results(home: &Path, detected: &[&Platform]) {
                 "  {}: needs attention: cannot parse {}",
                 platform.name,
                 path.display()
+            ),
+            crate::setup_module::mcp_migrate::MigrationOutcome::Skipped => println!(
+                "  {}: skipped migrating canopy (see message above)",
+                platform.name
             ),
             crate::setup_module::mcp_migrate::MigrationOutcome::Current
             | crate::setup_module::mcp_migrate::MigrationOutcome::NoEntry => {}
@@ -224,6 +229,12 @@ fn show_updated_table(home: &Path, detected: &[&Platform]) {
     print_mcp_table(detected, &post_configs);
 }
 
+/// Show the updated MCP matrix marking `✓` only for complete server entries.
+fn show_updated_table_checked(home: &Path, detected: &[&Platform], unified: &UnifiedServers<'_>) {
+    let post_configs = collect_all_platform_configs(home, detected);
+    print_mcp_table_checked(detected, &post_configs, unified);
+}
+
 // ── Test-only re-exports ──────────────────────────────────────────────────
 
 #[cfg(test)]
@@ -275,6 +286,7 @@ mod tests {
             unsupported_keys: Vec::new(),
             fields_mapping: std::collections::HashMap::new(),
             required_fields: std::collections::HashMap::new(),
+            required_field_defaults: Default::default(),
             server_extras: std::collections::HashMap::new(),
             skills_dir: None,
             instruction_file: None,

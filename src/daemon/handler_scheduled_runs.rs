@@ -214,7 +214,6 @@ impl TaskTriggerHandler {
             run.workdir.clone(),
             run.idea.clone(),
             None,
-            None,
         );
         let fired_at = Utc::now().to_rfc3339();
         self.db
@@ -308,6 +307,7 @@ mod tests {
             archived: false,
             paused_by_reconciliation: false,
             allow_dirty_start: false,
+            approval_mode: crate::domain::graphs::ApprovalMode::Gate,
             require_spec_type: false,
             spec_review_mode: Default::default(),
             infra_node_id: None,

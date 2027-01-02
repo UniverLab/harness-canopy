@@ -26,7 +26,7 @@ pub const SCHEDULE_BODY: &str = "Schedule a follow-up. If I gave a time, use it;
 pub const GRAPH_BODY: &str = "Turn the workflow we just repeated into a Canopy graph. Read the graph-design skill first. Deliver a design: the nodes (deterministic checks first, agents only where judgement is needed), the edges with their conditions, the crews and the hooks. Wait for my OK before creating anything.";
 pub const TUTOR_BODY: &str = "Teach me one topic in at most eight short turns. Read the tutor skill first. Ask me which topic if I have not said it, and place my level with at most three questions. Teach one idea per turn, each ending in one question I answer. Then deliver a three-question check on the topic, grade my answers right or wrong with the correct answer for each, and close with two lists: what I can now explain, and what to learn next.";
 pub const RECAP_BODY: &str = "Deliver a recap of this session for someone reading on a phone, in the language we are speaking: what is done (with ids, links or paths), what is running, what is blocked and why, and the decisions waiting for me. Problems first, then the rest. Short bullets, no preamble.";
-pub const HANDOFF_BODY: &str = "Write a handoff so another session can continue without asking me anything: the goal, the current state with exact ids, branches and paths, what is running and how it reports back, the rules in force, and the next three steps in order. Deliver it as a file where the next session will read it (the handoff file the project uses, or Intelligence) and tell me its path or id.";
+pub const HANDOFF_BODY: &str = "Hand this work to another session with canopy's handoff. Write it so the receiving session can continue without asking me anything: the goal, the current state with exact ids, branches and paths, what is running and how it reports back, the rules in force, and the next three steps in order. If canopy's tools are here, save it with `session` (action `handoff_save`: goal, state, running_work, report_back, rules, steps as exactly three strings, in_seconds 0 so it delivers now). If I have not named the receiving session, list the live sessions with `session` (action `list`), ask me once which one receives it, and wait; then pass target_session_name. If canopy's tools are not available, write the handoff to a file the next session will read and say its path. End by stating the handoff id or file path and the session that received it.";
 
 fn builtin_slots() -> Vec<(&'static str, &'static str, &'static str)> {
     vec![
@@ -184,6 +184,14 @@ pub fn load(canopy_dir: &Path) -> Vec<QuickItem> {
     items
 }
 
+/// The item named `name` in the current set (the same order and rules as
+/// [`load`]), or `None` for an unknown name.
+pub fn find(canopy_dir: &Path, name: &str) -> Option<QuickItem> {
+    load(canopy_dir)
+        .into_iter()
+        .find(|item| item.name() == name)
+}
+
 fn read_quick_dir(dir: &Path) -> HashMap<String, (String, String)> {
     let Ok(entries) = std::fs::read_dir(dir) else {
         return HashMap::new();
@@ -264,6 +272,10 @@ mod tests {
         assert!(TUTOR_BODY.contains("Read the tutor skill first"));
         assert!(RECAP_BODY.contains("reading on a phone"));
         assert!(HANDOFF_BODY.contains("next three steps in order"));
+        assert!(HANDOFF_BODY.contains("`session` (action `handoff_save`"));
+        assert!(HANDOFF_BODY.contains("`session` (action `list`)"));
+        assert!(HANDOFF_BODY.contains("target_session_name"));
+        assert!(HANDOFF_BODY.contains("ask me once"));
     }
 
     #[test]

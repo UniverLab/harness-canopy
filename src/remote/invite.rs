@@ -1,4 +1,4 @@
-//! Guest invite codes: host-issued, single-use, hash-only at rest.
+//! Guest invite codes: host-issued, bound on redeem, hash-only at rest.
 //!
 //! A guest has no paired device, so it cannot `pair_init` and owns no device
 //! row. The host instead issues it an invite code in two parts joined by a
@@ -10,10 +10,13 @@
 //! proves its device key with a MAC under the secret (see
 //! [`super::guest_bind`]), which the relay cannot forge.
 //!
-//! Invites are single-use: the first accepted guest offer burns every live
-//! invite for that uid ([`crate::db::Database::consume_invites_for_uid`]),
-//! so a shared code opens nothing afterwards. A bare door part from an old
-//! link cannot bind a key: without the secret no MAC verifies.
+//! An invite is bound, not burnt: the first accepted guest offer binds
+//! every live invite for that uid to the redeeming device
+//! ([`crate::db::Database::bind_invites_for_uid`]) once its answer is built.
+//! The binding forgets the secret, so nothing can bind a second key, but the
+//! invite stays live: it keeps opening the door for that device after a cut
+//! or a reload, until it expires or the owner revokes it. A bare door part
+//! from an old link cannot bind a key: without the secret no MAC verifies.
 
 use anyhow::{bail, Result};
 use rand::{rngs::SysRng, TryRng as _};

@@ -26,11 +26,24 @@ pub(crate) struct EnsembleMemberContext {
     /// Mutex set this member run acquires ahead of every attempt: its node's
     /// own plus the ensemble's.
     pub(crate) mutex_resources: Vec<String>,
+    /// Run generation the member started under (see `run_generation`); its
+    /// infra retries are refused once the graph's generation moves past it.
+    pub(crate) runs: Arc<RunGenerations>,
+    pub(crate) generation: u64,
     /// Read-only enforcement watch for this member run.
     pub(crate) read_only_watch: Option<crate::graph_engine::read_only::ReadOnlyWatch>,
     /// A read-only member running in a non-git workdir runs unenforced and
     /// must report that in its output.
     pub(crate) read_only_unenforced_non_git: bool,
+}
+
+/// The outcome of a member whose run was replaced before it could start or
+/// retry: interrupted, with no verdict. Its row is settled by the replacement.
+pub(crate) fn stale_member_outcome(name: &str) -> (NodeExecution, bool) {
+    let execution = interrupted_execution(format!(
+        "Ensemble member '{name}' interrupted: a newer run replaced it."
+    ));
+    (execution, false)
 }
 
 /// Record one member's `node_started` event (CM46: one per member
@@ -149,6 +162,7 @@ impl GraphEngine {
         ensemble_mutex: &[String],
         may_commit: bool,
         read_only_enforced: bool,
+        generation: u64,
     ) -> Result<(NodeExecution, bool)> {
         let bound_minutes = member_timeout_minutes
             .map(|minutes| minutes.max(0) as u64)
@@ -166,23 +180,30 @@ impl GraphEngine {
         } else {
             GraphRunStatus::Waiting
         };
-        self.db.insert_graph_run(&GraphNodeRun {
-            id: run_id.clone(),
-            graph_id: lp.id.clone(),
-            spec_id: spec.id.clone(),
-            node_id: node.id.clone(),
-            status: initial_status,
-            input: previous_output.cloned(),
-            output: None,
-            started_at: chrono::Utc::now(),
-            completed_at: None,
-            iteration: iteration as i64,
-            pid: None,
-            boot_id: crate::system::boot_id(),
-            session_id: None,
-            executed_platform,
-            executed_model,
+        // The member's generation is the dispatch's, passed in: a stale member
+        // (replaced before it starts) inserts nothing.
+        let inserted = self.runs.insert_if_current(&lp.id, generation, || {
+            self.db.insert_graph_run(&GraphNodeRun {
+                id: run_id.clone(),
+                graph_id: lp.id.clone(),
+                spec_id: spec.id.clone(),
+                node_id: node.id.clone(),
+                status: initial_status,
+                input: previous_output.cloned(),
+                output: None,
+                started_at: chrono::Utc::now(),
+                completed_at: None,
+                iteration: iteration as i64,
+                pid: None,
+                boot_id: crate::system::boot_id(),
+                session_id: None,
+                executed_platform,
+                executed_model,
+            })
         })?;
+        if inserted.is_none() {
+            return Ok(stale_member_outcome(&node.name));
+        }
 
         let member_run_id = run_id.clone();
         begin_ensemble_member_run(&self.db, lp, spec, node, workdir, &member_run_id);
@@ -190,6 +211,8 @@ impl GraphEngine {
             crate::graph_engine::read_only::begin_for_run(read_only_enforced, node, workdir)
                 .await?;
         let ctx = EnsembleMemberContext {
+            runs: Arc::clone(&self.runs),
+            generation,
             db: Arc::clone(&self.db),
             lp: lp.clone(),
             spec: spec.clone(),
@@ -349,8 +372,10 @@ impl GraphEngine {
                         );
                     }
                     resume_candidate = run.session_id.clone();
-                    member_run_id = begin_infra_retry(
+                    let next = begin_infra_retry(
                         &ctx.db,
+                        &ctx.runs,
+                        ctx.generation,
                         &ctx.lp,
                         &ctx.spec,
                         &ctx.node,
@@ -363,6 +388,10 @@ impl GraphEngine {
                         &ctx.mutex_resources,
                     )
                     .await?;
+                    let Some(next) = next else {
+                        break stale_member_outcome(&ctx.node.name);
+                    };
+                    member_run_id = next;
                     chain.advance(kind);
                     continue;
                 }
@@ -385,6 +414,7 @@ impl GraphEngine {
         node_outputs: &HashMap<String, Value>,
         all_node_names: &[String],
         resumable_sessions: &mut HashMap<String, String>,
+        generation: u64,
     ) -> Result<NodeExecution> {
         let ensemble = &details.ensemble;
         let ensemble_timeout_minutes = ensemble.timeout_minutes.max(0) as u64;
@@ -418,7 +448,7 @@ impl GraphEngine {
                 ));
             }
             if let Some(stop) =
-                self.ensemble_paused_stop(lp, &member.node_id, &ensemble.name, "cascade")?
+                self.ensemble_walk_stop(lp, details, member, generation, "cascade")?
             {
                 return Ok(stop);
             }
@@ -446,6 +476,7 @@ impl GraphEngine {
                     &ensemble.mutex,
                     details.ensemble.commit_rights,
                     crate::graph_engine::read_only::member_is_read_only(details, &node),
+                    generation,
                 )
                 .await?;
             let resumed_start_failed = cascade_is_resumed_start_failed(
@@ -502,6 +533,7 @@ impl GraphEngine {
         all_node_names: &[String],
         resumable_sessions: &mut HashMap<String, String>,
         round_robin_pins: &mut HashMap<String, i64>,
+        generation: u64,
     ) -> Result<NodeExecution> {
         let setup = self
             .prepare_round_robin(
@@ -545,7 +577,7 @@ impl GraphEngine {
                 return Ok(self.shutdown_member_interruption(ensemble, member));
             }
             if let Some(stop) =
-                self.ensemble_paused_stop(lp, &member.node_id, &ensemble.name, "round-robin")?
+                self.ensemble_walk_stop(lp, details, member, generation, "round-robin")?
             {
                 return Ok(stop);
             }
@@ -571,6 +603,7 @@ impl GraphEngine {
                     &ensemble.mutex,
                     details.ensemble.commit_rights,
                     crate::graph_engine::read_only::member_is_read_only(details, &node),
+                    generation,
                 )
                 .await?;
             if member_had_no_verdict {
@@ -714,50 +747,6 @@ impl GraphEngine {
             },
         );
         Ok(join_run_id)
-    }
-
-    /// CB82 loop-head guard shared by the cascade/round-robin walks: settle
-    /// the member's active run as interrupted if it has one, and build the
-    /// interrupted execution — no join row is written, no advance happens.
-    pub(crate) fn shutdown_interrupted_member_execution(
-        &self,
-        node_id: &str,
-        summary: String,
-    ) -> NodeExecution {
-        if let Ok(Some(active)) = self.db.get_active_graph_run_for_node(node_id) {
-            let _ = self.db.update_graph_run_result(
-                &active.id,
-                GraphRunStatus::Fail,
-                Some(&shutdown_interrupted_output()),
-                Some(chrono::Utc::now()),
-            );
-        }
-        interrupted_execution(summary)
-    }
-
-    /// CB82: stamp the latest join row for `details` as interrupted (it was
-    /// written by the ensemble walk just before the shutdown flag was seen).
-    /// Member rows need no marker: the ensemble resume cursor is the join.
-    pub(crate) fn stamp_ensemble_join_interrupted(
-        &self,
-        spec: &GraphSpec,
-        details: &EnsembleDetails,
-    ) -> Result<()> {
-        let join_id = details.ensemble.join_node_id.as_str();
-        let join = self
-            .db
-            .list_graph_runs_for_spec(&spec.id)?
-            .into_iter()
-            .rfind(|run| run.node_id == join_id);
-        if let Some(join) = join {
-            let _ = self.db.update_graph_run_result(
-                &join.id,
-                GraphRunStatus::Fail,
-                Some(&shutdown_interrupted_output()),
-                Some(chrono::Utc::now()),
-            );
-        }
-        Ok(())
     }
 }
 

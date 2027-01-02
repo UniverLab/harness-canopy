@@ -73,6 +73,8 @@ fn tab_and_digits_switch_tabs() {
     handle_hub_key(&mut app, KeyCode::Tab, KeyModifiers::NONE);
     assert_eq!(app.hub.tab, HubTab::Calendar, "Tab reaches Calendar");
     handle_hub_key(&mut app, KeyCode::Tab, KeyModifiers::NONE);
+    assert_eq!(app.hub.tab, HubTab::Approvals, "Tab reaches Approvals");
+    handle_hub_key(&mut app, KeyCode::Tab, KeyModifiers::NONE);
     assert_eq!(app.hub.tab, HubTab::Help, "Tab reaches the Help tab");
     handle_hub_key(&mut app, KeyCode::Tab, KeyModifiers::NONE);
     assert_eq!(app.hub.tab, HubTab::Settings, "Tab wraps forward");
@@ -85,7 +87,9 @@ fn tab_and_digits_switch_tabs() {
     handle_hub_key(&mut app, KeyCode::Char('6'), KeyModifiers::NONE);
     assert_eq!(app.hub.tab, HubTab::Calendar, "digit 6 opens Calendar");
     handle_hub_key(&mut app, KeyCode::Char('7'), KeyModifiers::NONE);
-    assert_eq!(app.hub.tab, HubTab::Help, "digit 7 opens Help");
+    assert_eq!(app.hub.tab, HubTab::Approvals, "digit 7 opens Approvals");
+    handle_hub_key(&mut app, KeyCode::Char('8'), KeyModifiers::NONE);
+    assert_eq!(app.hub.tab, HubTab::Help, "digit 8 opens Help");
     handle_hub_key(&mut app, KeyCode::Char('2'), KeyModifiers::NONE);
     assert_eq!(app.hub.tab, HubTab::Keys);
 
@@ -122,6 +126,11 @@ fn shelf_tab_moves_and_deletes_behind_a_confirmation() {
         caption: None,
         from_label: "host".to_string(),
         created_at: "2026-01-01T10:00:00Z".to_string(),
+        seen: true,
+        seen_at: None,
+        comment_count: 0,
+        decision: None,
+        damaged: None,
     };
     app.open_hub();
     app.set_hub_tab(HubTab::Shelf);
@@ -170,6 +179,420 @@ fn shelf_tab_moves_and_deletes_behind_a_confirmation() {
 }
 
 #[test]
+fn shelf_tab_marks_and_deletes_multiple_items_with_m_a_d_y() {
+    use crate::sessions::protocol::ShelfItem;
+
+    let mut app = test_app();
+    let item = |file_id: &str, session_id: Option<&str>, name: &str| ShelfItem {
+        file_id: file_id.to_string(),
+        session_id: session_id.map(str::to_string),
+        name: name.to_string(),
+        mime: "image/png".to_string(),
+        size: 1024,
+        caption: None,
+        from_label: session_id.unwrap_or("host").to_string(),
+        created_at: "2026-01-01T10:00:00Z".to_string(),
+        seen: true,
+        seen_at: None,
+        comment_count: 0,
+        decision: None,
+        damaged: None,
+    };
+    app.open_hub();
+    app.set_hub_tab(HubTab::Shelf);
+    app.hub.shelf.items = vec![
+        item("0000000000000001", Some("sess-a"), "a1.png"),
+        item("0000000000000002", Some("sess-b"), "b1.png"),
+        item("0000000000000003", Some("sess-a"), "a2.png"),
+    ];
+
+    // `m` toggles the mark on the selected row.
+    handle_hub_key(&mut app, KeyCode::Char('m'), KeyModifiers::NONE);
+    assert!(app.hub.shelf.marked.contains("0000000000000001"));
+    handle_hub_key(&mut app, KeyCode::Char('m'), KeyModifiers::NONE);
+    assert!(!app.hub.shelf.marked.contains("0000000000000001"));
+
+    // `A` marks every file of the selected file's session (sess-a).
+    handle_hub_key(&mut app, KeyCode::Char('A'), KeyModifiers::SHIFT);
+    assert_eq!(app.hub.shelf.marked.len(), 2);
+    assert!(app.hub.shelf.marked.contains("0000000000000001"));
+    assert!(app.hub.shelf.marked.contains("0000000000000003"));
+
+    // `d` then `y` deletes both marked files and leaves sess-b's file.
+    handle_hub_key(&mut app, KeyCode::Char('d'), KeyModifiers::NONE);
+    assert!(app.hub.shelf.delete_confirm);
+    handle_hub_key(&mut app, KeyCode::Char('y'), KeyModifiers::NONE);
+    assert!(!app.hub.shelf.delete_confirm);
+    assert!(app.hub.shelf.marked.is_empty());
+    let names: Vec<&str> = app
+        .hub
+        .shelf
+        .items
+        .iter()
+        .map(|i| i.name.as_str())
+        .collect();
+    assert_eq!(names, vec!["b1.png"]);
+}
+
+fn shelf_test_item(
+    file_id: &str,
+    name: &str,
+    mime: &str,
+    created_at: &str,
+    seen: bool,
+) -> crate::sessions::protocol::ShelfItem {
+    crate::sessions::protocol::ShelfItem {
+        file_id: file_id.to_string(),
+        session_id: None,
+        name: name.to_string(),
+        mime: mime.to_string(),
+        size: 1024,
+        caption: None,
+        from_label: "host".to_string(),
+        created_at: created_at.to_string(),
+        seen,
+        seen_at: None,
+        comment_count: 0,
+        decision: None,
+        damaged: None,
+    }
+}
+
+#[test]
+fn shelf_tab_review_keys_filter_comment_approve_changes_and_copy() {
+    use crate::tui::app::hub_shelf_review::ShelfFilter;
+
+    let mut app = test_app();
+    app.open_hub();
+    app.set_hub_tab(HubTab::Shelf);
+    app.hub.shelf.items = vec![
+        shelf_test_item(
+            "0000000000000001",
+            "clip.mp4",
+            "video/mp4",
+            "2026-01-01T11:00:00Z",
+            false,
+        ),
+        shelf_test_item(
+            "0000000000000002",
+            "doc.md",
+            "text/markdown",
+            "2026-01-01T10:00:00Z",
+            true,
+        ),
+    ];
+
+    handle_hub_key(&mut app, KeyCode::Char('f'), KeyModifiers::NONE);
+    assert_eq!(app.hub.shelf.filter, ShelfFilter::Unseen);
+    handle_hub_key(&mut app, KeyCode::Char('f'), KeyModifiers::NONE);
+    assert_eq!(app.hub.shelf.filter, ShelfFilter::Changes);
+    handle_hub_key(&mut app, KeyCode::Char('f'), KeyModifiers::NONE);
+    assert_eq!(app.hub.shelf.filter, ShelfFilter::All);
+
+    handle_hub_key(&mut app, KeyCode::Char('c'), KeyModifiers::NONE);
+    assert!(app.hub.shelf.comment_box.is_some());
+    handle_hub_key(&mut app, KeyCode::Esc, KeyModifiers::NONE);
+    assert!(app.hub.shelf.comment_box.is_none());
+    assert!(app.hub_open, "Esc closes box before hub");
+
+    handle_hub_key(&mut app, KeyCode::Char('r'), KeyModifiers::NONE);
+    for ch in "Fix cut".chars() {
+        handle_hub_key(&mut app, KeyCode::Char(ch), KeyModifiers::NONE);
+    }
+    handle_hub_key(&mut app, KeyCode::Enter, KeyModifiers::NONE);
+    for ch in "line2".chars() {
+        handle_hub_key(&mut app, KeyCode::Char(ch), KeyModifiers::NONE);
+    }
+    handle_hub_key(&mut app, KeyCode::Tab, KeyModifiers::NONE);
+    for ch in "1:02".chars() {
+        handle_hub_key(&mut app, KeyCode::Char(ch), KeyModifiers::NONE);
+    }
+    handle_hub_key(&mut app, KeyCode::Char('s'), KeyModifiers::CONTROL);
+    assert!(app.hub.shelf.comment_box.is_none());
+    assert_eq!(
+        app.hub.shelf.items[0].decision.as_deref(),
+        Some("changes_requested")
+    );
+    assert_eq!(app.hub.shelf.items[0].comment_count, 1);
+    assert_eq!(app.selected_shelf_comments()[0].body, "Fix cut\nline2");
+    assert_eq!(app.selected_shelf_comments()[0].media_sec, Some(62));
+
+    handle_hub_key(&mut app, KeyCode::Char('r'), KeyModifiers::NONE);
+    assert_eq!(app.hub.shelf.items[0].decision, None);
+
+    handle_hub_key(&mut app, KeyCode::Char('a'), KeyModifiers::NONE);
+    assert!(app.hub.shelf.approve_confirm);
+    handle_hub_key(&mut app, KeyCode::Char('n'), KeyModifiers::NONE);
+    assert!(!app.hub.shelf.approve_confirm);
+    handle_hub_key(&mut app, KeyCode::Char('a'), KeyModifiers::NONE);
+    handle_hub_key(&mut app, KeyCode::Char('y'), KeyModifiers::NONE);
+    assert_eq!(app.hub.shelf.items[0].decision.as_deref(), Some("approved"));
+    handle_hub_key(&mut app, KeyCode::Char('a'), KeyModifiers::NONE);
+    assert_eq!(app.hub.shelf.items[0].decision, None);
+
+    app.show_copied = false;
+    handle_hub_key(&mut app, KeyCode::Char('Y'), KeyModifiers::SHIFT);
+    assert!(app.show_copied, "Y triggers copy-path feedback");
+}
+
+#[test]
+fn shelf_tab_mouse_reaches_filter_row_and_actions() {
+    use crate::tui::app::hub_shelf_review::{ShelfFilter, ShelfMouseAction};
+    use ratatui::crossterm::event::{MouseButton, MouseEvent, MouseEventKind};
+
+    let mut app = test_app();
+    app.open_hub();
+    app.set_hub_tab(HubTab::Shelf);
+    app.hub.shelf.items = vec![
+        shelf_test_item(
+            "0000000000000001",
+            "a.png",
+            "image/png",
+            "2026-01-01T11:00:00Z",
+            false,
+        ),
+        shelf_test_item(
+            "0000000000000002",
+            "b.png",
+            "image/png",
+            "2026-01-01T10:00:00Z",
+            true,
+        ),
+    ];
+    let _ = draw_hub_text(&mut app, 120, 26);
+
+    let click = |app: &mut App, rect: ratatui::layout::Rect| {
+        let ev = MouseEvent {
+            kind: MouseEventKind::Down(MouseButton::Left),
+            column: rect.x,
+            row: rect.y,
+            modifiers: KeyModifiers::NONE,
+        };
+        assert!(crate::tui::event::hub_shelf::handle_hub_shelf_mouse(
+            app, &ev
+        ));
+    };
+
+    let row1 = app
+        .hub
+        .shelf
+        .row_rects
+        .iter()
+        .find(|(i, _)| *i == 1)
+        .unwrap()
+        .1;
+    click(&mut app, row1);
+    assert_eq!(app.hub.shelf.sel, 1);
+
+    let unseen = app
+        .hub
+        .shelf
+        .filter_rects
+        .iter()
+        .find(|(f, _)| *f == ShelfFilter::Unseen)
+        .unwrap()
+        .1;
+    click(&mut app, unseen);
+    assert_eq!(app.hub.shelf.filter, ShelfFilter::Unseen);
+
+    let approve = app
+        .hub
+        .shelf
+        .action_rects
+        .iter()
+        .find(|(a, _)| *a == ShelfMouseAction::Approve)
+        .unwrap()
+        .1;
+    click(&mut app, approve);
+    assert!(app.hub.shelf.approve_confirm);
+    let _ = draw_hub_text(&mut app, 120, 26);
+    let yes = app
+        .hub
+        .shelf
+        .action_rects
+        .iter()
+        .find(|(a, _)| *a == ShelfMouseAction::ConfirmYes)
+        .unwrap()
+        .1;
+    click(&mut app, yes);
+    assert_eq!(app.hub.shelf.items[0].decision.as_deref(), Some("approved"));
+
+    let comment = app
+        .hub
+        .shelf
+        .action_rects
+        .iter()
+        .find(|(a, _)| *a == ShelfMouseAction::Comment)
+        .unwrap()
+        .1;
+    click(&mut app, comment);
+    assert!(app.hub.shelf.comment_box.is_some());
+    let _ = draw_hub_text(&mut app, 120, 26);
+    let cancel = app
+        .hub
+        .shelf
+        .action_rects
+        .iter()
+        .find(|(a, _)| *a == ShelfMouseAction::CommentCancel)
+        .unwrap()
+        .1;
+    click(&mut app, cancel);
+    assert!(app.hub.shelf.comment_box.is_none());
+}
+
+#[test]
+fn shelf_tab_mouse_reaches_remaining_actions_and_comment_box() {
+    use crate::tui::app::hub_shelf_review::ShelfMouseAction;
+    use ratatui::crossterm::event::{MouseButton, MouseEvent, MouseEventKind};
+
+    let mut app = test_app();
+    app.open_hub();
+    app.set_hub_tab(HubTab::Shelf);
+    app.hub.shelf.items = vec![
+        shelf_test_item(
+            "0000000000000001",
+            "a.mp4",
+            "video/mp4",
+            "2026-01-01T11:00:00Z",
+            false,
+        ),
+        shelf_test_item(
+            "0000000000000002",
+            "b.png",
+            "image/png",
+            "2026-01-01T10:00:00Z",
+            true,
+        ),
+    ];
+    let _ = draw_hub_text(&mut app, 120, 26);
+
+    let click = |app: &mut App, target: ShelfMouseAction| {
+        let rect = app
+            .hub
+            .shelf
+            .action_rects
+            .iter()
+            .find(|(a, _)| *a == target)
+            .unwrap()
+            .1;
+        let ev = MouseEvent {
+            kind: MouseEventKind::Down(MouseButton::Left),
+            column: rect.x,
+            row: rect.y,
+            modifiers: KeyModifiers::NONE,
+        };
+        assert!(crate::tui::event::hub_shelf::handle_hub_shelf_mouse(
+            app, &ev
+        ));
+    };
+
+    click(&mut app, ShelfMouseAction::Mark);
+    assert!(app.hub.shelf.marked.contains("0000000000000001"));
+    click(&mut app, ShelfMouseAction::MarkSession);
+    assert_eq!(app.hub.shelf.marked.len(), 2);
+    app.hub.shelf.marked.clear();
+    app.show_copied = false;
+    click(&mut app, ShelfMouseAction::CopyPath);
+    assert!(app.show_copied);
+
+    click(&mut app, ShelfMouseAction::Changes);
+    assert!(app.hub.shelf.comment_box.as_ref().unwrap().decide_on_send);
+    let _ = draw_hub_text(&mut app, 120, 26);
+    click(&mut app, ShelfMouseAction::CommentTime);
+    assert!(app.hub.shelf.comment_box.as_ref().unwrap().focus_time);
+    handle_hub_key(&mut app, KeyCode::Char('9'), KeyModifiers::NONE);
+    click(&mut app, ShelfMouseAction::CommentBody);
+    assert!(!app.hub.shelf.comment_box.as_ref().unwrap().focus_time);
+    for ch in "trim".chars() {
+        handle_hub_key(&mut app, KeyCode::Char(ch), KeyModifiers::NONE);
+    }
+    click(&mut app, ShelfMouseAction::CommentSend);
+    assert!(app.hub.shelf.comment_box.is_none());
+    assert_eq!(
+        app.hub.shelf.items[0].decision.as_deref(),
+        Some("changes_requested")
+    );
+    assert_eq!(app.selected_shelf_comments()[0].media_sec, Some(9));
+
+    let _ = draw_hub_text(&mut app, 120, 26);
+    click(&mut app, ShelfMouseAction::Delete);
+    assert!(app.hub.shelf.delete_confirm);
+}
+
+#[test]
+fn shelf_tab_scroll_is_ignored_while_modal_active() {
+    let mut app = test_app();
+    app.open_hub();
+    app.set_hub_tab(HubTab::Shelf);
+    app.hub.shelf.items = vec![
+        shelf_test_item(
+            "0000000000000001",
+            "a.png",
+            "image/png",
+            "2026-01-01T11:00:00Z",
+            true,
+        ),
+        shelf_test_item(
+            "0000000000000002",
+            "b.png",
+            "image/png",
+            "2026-01-01T10:00:00Z",
+            true,
+        ),
+    ];
+    app.hub.shelf.approve_confirm = true;
+    handle_hub_scroll(&mut app, -1);
+    assert_eq!(
+        app.hub.shelf.sel, 0,
+        "scroll must not shift under approve confirm"
+    );
+
+    app.hub.shelf.approve_confirm = false;
+    app.open_shelf_comment_box(false);
+    handle_hub_scroll(&mut app, -1);
+    assert_eq!(
+        app.hub.shelf.sel, 0,
+        "scroll must not shift under comment box"
+    );
+
+    app.close_shelf_comment_box();
+    handle_hub_scroll(&mut app, -1);
+    assert_eq!(app.hub.shelf.sel, 1, "scroll moves when no modal is open");
+}
+
+#[test]
+fn shelf_tab_space_and_enter_mark_unseen_file_seen() {
+    use crate::tui::app::hub_shelf_review::ShelfFilter;
+
+    let mut app = test_app();
+    app.open_hub();
+    app.set_hub_tab(HubTab::Shelf);
+    app.hub.shelf.items = vec![
+        shelf_test_item(
+            "0000000000000001",
+            "a.png",
+            "image/png",
+            "2026-01-01T11:00:00Z",
+            false,
+        ),
+        shelf_test_item(
+            "0000000000000002",
+            "b.png",
+            "image/png",
+            "2026-01-01T10:00:00Z",
+            false,
+        ),
+    ];
+    app.set_shelf_filter(ShelfFilter::Unseen);
+    handle_hub_key(&mut app, KeyCode::Char(' '), KeyModifiers::NONE);
+    assert!(app.hub.shelf.items[0].seen);
+    assert_eq!(app.unseen_shelf_count(), 1);
+    handle_hub_key(&mut app, KeyCode::Enter, KeyModifiers::NONE);
+    assert!(app.hub.shelf.items[1].seen);
+    assert_eq!(app.unseen_shelf_count(), 0);
+}
+
+#[test]
 fn missions_tab_keeps_the_selection_keys() {
     use crate::domain::gamification::MISSIONS;
     use crate::tui::gamification::{MissionEvent, MissionSnapshot};
@@ -208,6 +631,7 @@ fn enum_row() -> SettingRow {
         effective: "\"classic\"".to_string(),
         default: "\"classic\"".to_string(),
         source: "file".to_string(),
+        origin: String::new(),
         status: "ok".to_string(),
     }
 }
@@ -220,6 +644,7 @@ fn bool_row() -> SettingRow {
         effective: "true".to_string(),
         default: "true".to_string(),
         source: "file".to_string(),
+        origin: String::new(),
         status: "ok".to_string(),
     }
 }
@@ -415,6 +840,8 @@ fn the_pair_overlay_swallows_every_key_but_esc() {
     handle_hub_key(&mut app, KeyCode::Tab, KeyModifiers::NONE);
     assert_eq!(app.hub.tab, HubTab::Calendar, "keys work again after");
     handle_hub_key(&mut app, KeyCode::Tab, KeyModifiers::NONE);
+    assert_eq!(app.hub.tab, HubTab::Approvals, "Tab advances to Approvals");
+    handle_hub_key(&mut app, KeyCode::Tab, KeyModifiers::NONE);
     assert_eq!(app.hub.tab, HubTab::Help, "Tab advances to Help");
     handle_hub_key(&mut app, KeyCode::Tab, KeyModifiers::NONE);
     assert_eq!(app.hub.tab, HubTab::Settings, "Tab wraps past Help");
@@ -563,7 +990,11 @@ fn calendar_arrows_switch_sub_views_not_tabs() {
     );
 
     handle_hub_key(&mut app, KeyCode::Right, KeyModifiers::SHIFT);
-    assert_eq!(app.hub.tab, HubTab::Help, "Shift+→ must change the Hub tab");
+    assert_eq!(
+        app.hub.tab,
+        HubTab::Approvals,
+        "Shift+→ must change the Hub tab"
+    );
     app.set_hub_tab(HubTab::Calendar);
     handle_hub_key(&mut app, KeyCode::Left, KeyModifiers::SHIFT);
     assert_eq!(
@@ -591,11 +1022,13 @@ fn narrow_help_reachable_via_digit_and_tab() {
     assert_eq!(app.hub.tab, HubTab::Settings);
 
     handle_hub_key(&mut app, KeyCode::Char('7'), KeyModifiers::NONE);
-    assert_eq!(app.hub.tab, HubTab::Help, "digit 7 opens Help");
+    assert_eq!(app.hub.tab, HubTab::Approvals, "digit 7 opens Approvals");
+    handle_hub_key(&mut app, KeyCode::Char('8'), KeyModifiers::NONE);
+    assert_eq!(app.hub.tab, HubTab::Help, "digit 8 opens Help");
     let text = draw_hub_text(&mut app, 60, 24);
     assert!(text.contains("Help"), "narrow title names the tab: {text}");
     assert!(
-        text.contains("(1-7)"),
+        text.contains("(1-8)"),
         "narrow title teaches the digits: {text}"
     );
     assert!(

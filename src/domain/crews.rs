@@ -11,6 +11,8 @@
 //! node or hook takes the first member in position order that the roster
 //! (CM48 `effective_state`) reports available.
 
+use serde::{Deserialize, Serialize};
+
 /// A crew holds at least one member. (Ensembles need two — that bound is
 /// enforced at bind time, because a crew is kind-agnostic.)
 pub const CREW_MIN_MEMBERS: usize = 1;
@@ -56,7 +58,7 @@ pub struct CrewMember {
 /// `model_ref` (track a named entry) must be present. Resolution against
 /// the entry table happens inside the member-write transaction; this type
 /// carries the unresolved form across that boundary.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct UnresolvedCrewMember {
     pub platform: Option<String>,
     pub model: Option<String>,
@@ -163,6 +165,254 @@ pub fn validate_crew_members(members: &[CrewMember], max: usize) -> Result<(), S
         }
     }
     Ok(())
+}
+
+/// One consumer's partial specialization of a crew: the base lives once in
+/// the crew table, each consumer (`spec_review`, `gardener`) keeps one of
+/// these inline in its config section. `model` (empty = keep) replaces the
+/// model of every resolved member, `add_members` appends extra members, and
+/// the numeric fields (each `None` — or `0` from a hand edit — means keep
+/// the base value) override every member's own setting.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CrewOverride {
+    /// Model every resolved member runs with; empty keeps each member's own.
+    #[serde(default)]
+    pub model: String,
+    /// Extra members appended after the base crew, resolved like any other
+    /// member (a `model_ref` entry must exist). Skipped when empty so the
+    /// default config carries no unregistered leaf key.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub add_members: Vec<UnresolvedCrewMember>,
+    /// Per-member timeout override in minutes; `None` (or `0`) keeps base.
+    #[serde(default)]
+    pub timeout_minutes: Option<i64>,
+    /// Infra retry budget override; `None` (or `0`) keeps base.
+    #[serde(default)]
+    pub infra_retry_limit: Option<i64>,
+    /// Infra crash window override in seconds; `None` (or `0`) keeps base.
+    #[serde(default)]
+    pub infra_crash_max_seconds: Option<i64>,
+    /// Infra backoff override in seconds; `None` (or `0`) keeps base.
+    #[serde(default)]
+    pub infra_backoff_seconds: Option<i64>,
+}
+
+/// Where one resolved value came from: the crew's base, the consumer's
+/// override, or neither (the platform default at runtime).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ValueSource {
+    Base,
+    Override,
+    Default,
+}
+
+impl ValueSource {
+    /// The `base`/`override`/`default` label the inspect output prints.
+    pub fn as_str(self) -> &'static str {
+        match self {
+            ValueSource::Base => "base",
+            ValueSource::Override => "override",
+            ValueSource::Default => "default",
+        }
+    }
+}
+
+/// One effective member: the base row plus the consumer's override, with
+/// the provenance of every value the inspect command prints.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ResolvedCrewMember {
+    pub member: CrewMember,
+    pub platform_source: ValueSource,
+    pub model_source: ValueSource,
+    pub timeout_minutes_source: ValueSource,
+    pub infra_retry_limit_source: ValueSource,
+    pub infra_crash_max_seconds_source: ValueSource,
+    pub infra_backoff_seconds_source: ValueSource,
+    /// True for members the override appended (every value is override).
+    pub added_by_override: bool,
+}
+
+/// A numeric override counts only when positive: `None` — or a hand-edited
+/// `0`, which `config set` never writes (it removes the key instead) — keeps
+/// the base value.
+fn override_or_none(value: Option<i64>) -> Option<i64> {
+    value.filter(|v| *v > 0)
+}
+
+/// Check an override before it is ever used: non-negative scalars, every
+/// added member resolvable (unknown `model_ref`, empty platform) and the
+/// total within the crew cap. Errors name the field (`add_members[i]`, the
+/// scalar name); the caller prefixes the consumer.
+pub fn validate_crew_override(
+    ov: &CrewOverride,
+    base_len: usize,
+    max_members: usize,
+    lookup: CrewModelLookup<'_>,
+) -> Result<(), String> {
+    for (label, value) in [
+        ("timeout_minutes", ov.timeout_minutes),
+        ("infra_retry_limit", ov.infra_retry_limit),
+        ("infra_crash_max_seconds", ov.infra_crash_max_seconds),
+        ("infra_backoff_seconds", ov.infra_backoff_seconds),
+    ] {
+        if value.is_some_and(|v| v < 0) {
+            return Err(format!("{label} must be a non-negative integer"));
+        }
+    }
+    if ov.add_members.is_empty() {
+        return Ok(());
+    }
+    let mut resolved = Vec::with_capacity(ov.add_members.len());
+    for (index, member) in ov.add_members.iter().enumerate() {
+        resolved.push(
+            member
+                .resolve(index, lookup)
+                .map_err(|e| format!("add_members[{index}]: {e}"))?,
+        );
+    }
+    validate_crew_members(&resolved, max_members).map_err(|e| format!("add_members: {e}"))?;
+    if base_len + resolved.len() > max_members {
+        return Err(format!(
+            "add_members adds {} member(s) to a crew of {base_len}: at most {max_members} members",
+            resolved.len()
+        ));
+    }
+    Ok(())
+}
+
+/// The effective crew for one consumer: base members with the override
+/// applied, then the override's added members. Validates first, so an
+/// invalid override fails here — before anything runs with it.
+pub fn resolve_crew_override(
+    base: &[CrewMember],
+    ov: &CrewOverride,
+    lookup: CrewModelLookup<'_>,
+) -> Result<Vec<ResolvedCrewMember>, String> {
+    let max =
+        crate::domain::settings::default_int("graphs.ensemble_max_members_sequential") as usize;
+    validate_crew_override(ov, base.len(), max, lookup)?;
+    let swap_model = !ov.model.trim().is_empty();
+    let timeout_minutes = override_or_none(ov.timeout_minutes);
+    let infra_retry_limit = override_or_none(ov.infra_retry_limit);
+    let infra_crash_max_seconds = override_or_none(ov.infra_crash_max_seconds);
+    let infra_backoff_seconds = override_or_none(ov.infra_backoff_seconds);
+    let mut out = Vec::with_capacity(base.len() + ov.add_members.len());
+    for member in base {
+        out.push(apply_to_base(
+            member.clone(),
+            swap_model.then(|| ov.model.trim().to_string()),
+            timeout_minutes,
+            infra_retry_limit,
+            infra_crash_max_seconds,
+            infra_backoff_seconds,
+            false,
+        ));
+    }
+    for (index, member) in ov.add_members.iter().enumerate() {
+        let mut resolved = member
+            .resolve(index, lookup)
+            .map_err(|e| format!("add_members[{index}]: {e}"))?;
+        resolved.position = (base.len() + index) as i64;
+        // The model swap is consumer-wide; the scalar overrides fill in
+        // only what the added member leaves unset.
+        if swap_model {
+            resolved.model = Some(ov.model.trim().to_string());
+        }
+        resolved.timeout_minutes = override_or_none(resolved.timeout_minutes).or(timeout_minutes);
+        resolved.infra_retry_limit =
+            override_or_none(resolved.infra_retry_limit).or(infra_retry_limit);
+        resolved.infra_crash_max_seconds =
+            override_or_none(resolved.infra_crash_max_seconds).or(infra_crash_max_seconds);
+        resolved.infra_backoff_seconds =
+            override_or_none(resolved.infra_backoff_seconds).or(infra_backoff_seconds);
+        out.push(apply_to_base(
+            resolved,
+            None,
+            timeout_minutes,
+            infra_retry_limit,
+            infra_crash_max_seconds,
+            infra_backoff_seconds,
+            true,
+        ));
+    }
+    Ok(out)
+}
+
+/// Wrap one member with the provenance of each value. `swap_model` carries
+/// the consumer-wide replacement for base members; added members already
+/// carry it in `member`, so they pass `None` and read override provenance
+/// from their own fields.
+fn apply_to_base(
+    member: CrewMember,
+    swap_model: Option<String>,
+    timeout_minutes: Option<i64>,
+    infra_retry_limit: Option<i64>,
+    infra_crash_max_seconds: Option<i64>,
+    infra_backoff_seconds: Option<i64>,
+    added_by_override: bool,
+) -> ResolvedCrewMember {
+    let (model, model_source) = match (swap_model, &member.model) {
+        (Some(model), _) => (Some(model), ValueSource::Override),
+        (None, Some(model)) if added_by_override => (Some(model.clone()), ValueSource::Override),
+        (None, Some(model)) => (Some(model.clone()), ValueSource::Base),
+        (None, None) => (None, ValueSource::Default),
+    };
+    let (timeout_minutes, timeout_source) =
+        pick_override(member.timeout_minutes, timeout_minutes, added_by_override);
+    let (infra_retry_limit, retry_source) = pick_override(
+        member.infra_retry_limit,
+        infra_retry_limit,
+        added_by_override,
+    );
+    let (infra_crash_max_seconds, crash_source) = pick_override(
+        member.infra_crash_max_seconds,
+        infra_crash_max_seconds,
+        added_by_override,
+    );
+    let (infra_backoff_seconds, backoff_source) = pick_override(
+        member.infra_backoff_seconds,
+        infra_backoff_seconds,
+        added_by_override,
+    );
+    ResolvedCrewMember {
+        member: CrewMember {
+            model,
+            timeout_minutes,
+            infra_retry_limit,
+            infra_crash_max_seconds,
+            infra_backoff_seconds,
+            ..member
+        },
+        platform_source: if added_by_override {
+            ValueSource::Override
+        } else {
+            ValueSource::Base
+        },
+        model_source,
+        timeout_minutes_source: timeout_source,
+        infra_retry_limit_source: retry_source,
+        infra_crash_max_seconds_source: crash_source,
+        infra_backoff_seconds_source: backoff_source,
+        added_by_override,
+    }
+}
+
+/// One scalar with provenance: the consumer override wins when set,
+/// otherwise the member's own value (base for crew rows, override for
+/// added rows) or the runtime default when both are unset.
+fn pick_override(
+    member_value: Option<i64>,
+    override_value: Option<i64>,
+    added_by_override: bool,
+) -> (Option<i64>, ValueSource) {
+    if let Some(value) = override_or_none(override_value) {
+        return (Some(value), ValueSource::Override);
+    }
+    match override_or_none(member_value) {
+        Some(value) if added_by_override => (Some(value), ValueSource::Override),
+        Some(value) => (Some(value), ValueSource::Base),
+        None => (None, ValueSource::Default),
+    }
 }
 
 #[cfg(test)]
@@ -289,6 +539,146 @@ mod tests {
         };
         let err = unknown.resolve(0, &table).unwrap_err();
         assert!(err.contains("unknown model_ref 'nope'"), "{err}");
+    }
+
+    fn base_member(platform: &str, model: Option<&str>) -> CrewMember {
+        CrewMember {
+            position: 0,
+            platform: platform.to_string(),
+            model: model.map(str::to_string),
+            model_ref: None,
+            timeout_minutes: Some(7),
+            infra_retry_limit: None,
+            infra_crash_max_seconds: None,
+            infra_backoff_seconds: None,
+        }
+    }
+
+    fn no_lookup(_: &str) -> Result<Option<(String, Option<String>)>, String> {
+        Ok(None)
+    }
+
+    #[test]
+    fn override_model_swap_resolves_with_provenance() {
+        let base = vec![
+            base_member("opencode", Some("weak")),
+            base_member("claude", None),
+        ];
+        let ov = CrewOverride {
+            model: "strong".to_string(),
+            ..CrewOverride::default()
+        };
+        let resolved = resolve_crew_override(&base, &ov, &no_lookup).unwrap();
+        assert_eq!(resolved.len(), 2);
+        for row in &resolved {
+            assert_eq!(row.member.model.as_deref(), Some("strong"));
+            assert_eq!(row.model_source, ValueSource::Override);
+            assert_eq!(row.platform_source, ValueSource::Base);
+            assert!(!row.added_by_override);
+        }
+        // The base timeout survives; an unset scalar reports default.
+        assert_eq!(resolved[0].member.timeout_minutes, Some(7));
+        assert_eq!(resolved[0].timeout_minutes_source, ValueSource::Base);
+        assert_eq!(resolved[0].infra_retry_limit_source, ValueSource::Default);
+    }
+
+    #[test]
+    fn override_empty_means_base_unchanged() {
+        let base = vec![base_member("opencode", Some("weak"))];
+        let resolved = resolve_crew_override(&base, &CrewOverride::default(), &no_lookup).unwrap();
+        assert_eq!(resolved.len(), 1);
+        assert_eq!(resolved[0].member.model.as_deref(), Some("weak"));
+        assert_eq!(resolved[0].model_source, ValueSource::Base);
+        assert_eq!(resolved[0].platform_source, ValueSource::Base);
+    }
+
+    #[test]
+    fn override_add_member_appends_with_override_provenance() {
+        let base = vec![base_member("opencode", Some("weak"))];
+        let ov = CrewOverride {
+            timeout_minutes: Some(30),
+            add_members: vec![UnresolvedCrewMember {
+                platform: Some("antigravity".to_string()),
+                model: Some("gen".to_string()),
+                model_ref: None,
+                timeout_minutes: None,
+                infra_retry_limit: None,
+                infra_crash_max_seconds: None,
+                infra_backoff_seconds: None,
+            }],
+            ..CrewOverride::default()
+        };
+        let resolved = resolve_crew_override(&base, &ov, &no_lookup).unwrap();
+        assert_eq!(resolved.len(), 2);
+        let added = &resolved[1];
+        assert!(added.added_by_override);
+        assert_eq!(added.member.platform, "antigravity");
+        assert_eq!(added.platform_source, ValueSource::Override);
+        assert_eq!(added.member.model.as_deref(), Some("gen"));
+        assert_eq!(added.model_source, ValueSource::Override);
+        // The consumer-wide timeout fills the added member's unset field.
+        assert_eq!(added.member.timeout_minutes, Some(30));
+        assert_eq!(added.timeout_minutes_source, ValueSource::Override);
+        // ... and overrides the base member too.
+        assert_eq!(resolved[0].member.timeout_minutes, Some(30));
+        assert_eq!(resolved[0].timeout_minutes_source, ValueSource::Override);
+    }
+
+    #[test]
+    fn override_unknown_model_ref_is_rejected() {
+        let base = vec![base_member("opencode", None)];
+        let ov = CrewOverride {
+            add_members: vec![UnresolvedCrewMember {
+                platform: None,
+                model: None,
+                model_ref: Some("nope".to_string()),
+                timeout_minutes: None,
+                infra_retry_limit: None,
+                infra_crash_max_seconds: None,
+                infra_backoff_seconds: None,
+            }],
+            ..CrewOverride::default()
+        };
+        let err = resolve_crew_override(&base, &ov, &no_lookup).unwrap_err();
+        assert!(err.contains("add_members[0]"), "{err}");
+        assert!(err.contains("unknown model_ref 'nope'"), "{err}");
+    }
+
+    #[test]
+    fn override_empty_platform_and_negative_timeout_are_rejected() {
+        let base = vec![base_member("opencode", None)];
+        let blank = CrewOverride {
+            add_members: vec![UnresolvedCrewMember {
+                platform: Some("   ".to_string()),
+                model: None,
+                model_ref: None,
+                timeout_minutes: None,
+                infra_retry_limit: None,
+                infra_crash_max_seconds: None,
+                infra_backoff_seconds: None,
+            }],
+            ..CrewOverride::default()
+        };
+        let err = resolve_crew_override(&base, &blank, &no_lookup).unwrap_err();
+        assert!(err.contains("platform must not be empty"), "{err}");
+        let negative = CrewOverride {
+            timeout_minutes: Some(-1),
+            ..CrewOverride::default()
+        };
+        let err = resolve_crew_override(&base, &negative, &no_lookup).unwrap_err();
+        assert!(err.contains("timeout_minutes"), "{err}");
+    }
+
+    #[test]
+    fn override_zero_numeric_keeps_base() {
+        let base = vec![base_member("opencode", Some("weak"))];
+        let ov = CrewOverride {
+            timeout_minutes: Some(0),
+            ..CrewOverride::default()
+        };
+        let resolved = resolve_crew_override(&base, &ov, &no_lookup).unwrap();
+        assert_eq!(resolved[0].member.timeout_minutes, Some(7));
+        assert_eq!(resolved[0].timeout_minutes_source, ValueSource::Base);
     }
 
     #[test]

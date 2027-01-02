@@ -252,7 +252,7 @@ async fn connect_loopback_device(
     let (offer_sdp, device) = peer::device_side::DeviceSide::offer()
         .await
         .expect("the device offer");
-    let (answer_sdp, host_peer) = peer::Peer::answer_offer(servers, &offer_sdp)
+    let (answer_sdp, host_peer) = peer::Peer::answer_offer_for_loopback_tests(servers, &offer_sdp)
         .await
         .expect("the host answer");
     let device = Arc::new(device);
@@ -280,7 +280,7 @@ async fn connect_loopback_device(
                     peer::device_side::DeviceEvent::Candidate(candidate) => {
                         let _ = peers.route(
                             &from,
-                            Control::Ice(signaling::IceCandidate::bare(candidate)),
+                            Control::Ice(signaling::IceCandidate::bare(candidate), Instant::now()),
                         );
                     }
                     peer::device_side::DeviceEvent::Frame(bytes) => {
@@ -307,6 +307,7 @@ async fn connect_loopback_device(
         })
     };
 
+    let stats = host_peer.attempt_stats();
     spawn(PeerSession {
         peer: host_peer,
         device_id: id.clone(),
@@ -318,12 +319,13 @@ async fn connect_loopback_device(
         signal: signal_tx,
         from: from_owned,
         max_frame,
-        grant: crate::remote::trust::Grant::All,
+        grant: crate::remote::trust::Grant::All { write: true },
         can_upload: true,
         // These loopback peers drive the owner-only frames (spawn, kill,
         // catalog), so they are the owner's own paired device.
         owner: true,
         data_dir: std::path::PathBuf::from("/nonexistent-test-canopy-dir"),
+        stats,
     });
 
     (device, events_rx, vec![demux, trickle], id)
@@ -407,16 +409,23 @@ impl Loopback {
     }
 
     /// The next inbound frame, failing the test when the peer ends first.
+    /// `foreground` frames are skipped: the hub sends them on its own clock,
+    /// so one can land between any two frames a test expects.
     async fn recv(&mut self, what: &str) -> Frame {
         if let Some(frame) = self.pending.take() {
             return frame;
         }
-        let next = tokio::time::timeout(FRAME_TIMEOUT, self.events.recv()).await;
-        match next {
-            Ok(Some(DeviceEvent::Frame(frame))) => frame,
-            Ok(Some(DeviceEvent::Closed)) => panic!("the channel closed while waiting for {what}"),
-            Ok(None) => panic!("the device peer ended while waiting for {what}"),
-            Err(_) => panic!("timed out waiting for {what}"),
+        loop {
+            let next = tokio::time::timeout(FRAME_TIMEOUT, self.events.recv()).await;
+            match next {
+                Ok(Some(DeviceEvent::Frame(frame))) if frame.json["t"] == "foreground" => {}
+                Ok(Some(DeviceEvent::Frame(frame))) => return frame,
+                Ok(Some(DeviceEvent::Closed)) => {
+                    panic!("the channel closed while waiting for {what}")
+                }
+                Ok(None) => panic!("the device peer ended while waiting for {what}"),
+                Err(_) => panic!("timed out waiting for {what}"),
+            }
         }
     }
 
@@ -455,6 +464,9 @@ impl Loopback {
                 }
                 Err(_) => return seq,
             };
+            if next.json["t"] == "foreground" {
+                continue;
+            }
             if next.json["t"] != "snapshot_more" {
                 self.pending = Some(next);
                 return seq;
@@ -523,6 +535,9 @@ async fn echo_roundtrip(loopback: &mut Loopback, snapshot_seq: u64) {
         .any(|window| window == ECHO_NEEDLE)
     {
         let frame = loopback.recv("the echoed input").await;
+        if frame.json["t"] == "foreground" {
+            continue;
+        }
         last_seq = assert_echo_out(&frame, &id, last_seq);
         seen.extend(decode(&frame.json));
     }
@@ -530,6 +545,9 @@ async fn echo_roundtrip(loopback: &mut Loopback, snapshot_seq: u64) {
         let next = tokio::time::timeout(ECHO_DRAIN_TIMEOUT, loopback.events.recv()).await;
         match next {
             Ok(Some(DeviceEvent::Frame(frame))) => {
+                if frame.json["t"] == "foreground" {
+                    continue;
+                }
                 last_seq = assert_echo_out(&frame, &id, last_seq);
             }
             Ok(Some(DeviceEvent::Closed)) => {
@@ -670,6 +688,9 @@ async fn assert_hundred_kib_intact(loopback: &mut Loopback) {
     let mut payload_seq: Option<u64> = None;
     while frames < expected_frames {
         let frame = loopback.recv("a payload chunk").await;
+        if frame.json["t"] == "foreground" {
+            continue;
+        }
         assert_eq!(
             frame.json["t"], "out",
             "only out frames expected here: {}",
@@ -812,10 +833,13 @@ async fn a_paired_device_gets_the_session_hub_over_a_webrtc_data_channel() {
         json!([
             "shelf",
             "shelf_upload",
+            "snapshot_deflate",
             "graph_control",
             "session_resume",
             "dir_list",
-            "push"
+            "push",
+            "push_kinds",
+            "notifications"
         ]),
         "the data channel advertises the shelf: {}",
         hello.raw
@@ -877,10 +901,13 @@ async fn assert_hello(peer: &mut Loopback, what: &str) {
         json!([
             "shelf",
             "shelf_upload",
+            "snapshot_deflate",
             "graph_control",
             "session_resume",
             "dir_list",
-            "push"
+            "push",
+            "push_kinds",
+            "notifications"
         ]),
         "the data channel advertises the shelf: {}",
         hello.raw
@@ -1140,7 +1167,9 @@ async fn a_small_cap_peer_gets_frame_too_large_for_a_desktop_sized_list() {
 /// A 3 MiB host-shelf PNG fetched over the data channel reassembles to the
 /// same sha256, no frame exceeds the wire cap, and terminal output sent
 /// mid-transfer arrives between the file's first and last part instead of
-/// stalling behind it.
+/// stalling behind it. A burst past the hold cap resyncs the client with a
+/// snapshot instead of replaying the backlog: that counts as the output
+/// arriving too.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_remote_client_fetches_a_3mib_shelf_png_intact_while_output_interleaves() {
     let mut loopback = connected_loopback().await;
@@ -1180,6 +1209,7 @@ async fn a_remote_client_fetches_a_3mib_shelf_png_intact_while_output_interleave
     let mut reassembled = Vec::new();
     let mut parts = 0u32;
     let mut out_frames = 0usize;
+    let mut snapshots = 0usize;
     let mut output_sent = false;
     loop {
         let frame = loopback.recv("a file part or interleaved out").await;
@@ -1193,9 +1223,15 @@ async fn a_remote_client_fetches_a_3mib_shelf_png_intact_while_output_interleave
             out_frames += 1;
             continue;
         }
+        if frame.json["t"] == "snapshot" || frame.json["t"] == "snapshot_more" {
+            // The interleaved burst outgrew the hold cap, so the client
+            // resyncs from the visible screen instead of replaying it.
+            snapshots += 1;
+            continue;
+        }
         assert_eq!(
             frame.json["t"], "file",
-            "only file parts and out frames expected here: {}",
+            "only file parts, out frames and snapshots expected here: {}",
             frame.raw
         );
         assert_eq!(frame.json["req"], "g1");
@@ -1216,8 +1252,8 @@ async fn a_remote_client_fetches_a_3mib_shelf_png_intact_while_output_interleave
         }
     }
     assert!(
-        out_frames >= 1,
-        "terminal output must arrive between the first and last file part"
+        out_frames >= 1 || snapshots >= 1,
+        "terminal output must arrive between the first and last file part, as out frames or a resync snapshot"
     );
     assert_eq!(reassembled.len(), source.len());
     assert_eq!(
@@ -1378,11 +1414,17 @@ fn the_fifth_concurrent_peer_is_refused_busy() {
     // `ice` bodies carry no device id: they route by their relay connection.
     assert!(peers.route(
         "d:0",
-        Control::Ice(signaling::IceCandidate::bare("candidate".to_string()))
+        Control::Ice(
+            signaling::IceCandidate::bare("candidate".to_string()),
+            Instant::now()
+        )
     ));
     assert!(!peers.route(
         "d:5",
-        Control::Ice(signaling::IceCandidate::bare("candidate".to_string()))
+        Control::Ice(
+            signaling::IceCandidate::bare("candidate".to_string()),
+            Instant::now()
+        )
     ));
     // A revoke frees the slot for the next device.
     peers.close("device-0");
@@ -1420,7 +1462,10 @@ fn a_reconnected_device_keeps_its_new_slot_when_the_old_peer_cleans_up() {
     assert!(
         peers.route(
             "d:new",
-            Control::Ice(signaling::IceCandidate::bare("candidate".to_string()))
+            Control::Ice(
+                signaling::IceCandidate::bare("candidate".to_string()),
+                Instant::now()
+            )
         ),
         "the reconnected peer still answers on its own connection"
     );
@@ -1435,7 +1480,7 @@ async fn a_frame_before_the_channel_opens_is_not_fatal() {
     let (offer, device) = peer::device_side::DeviceSide::offer()
         .await
         .expect("the device offer");
-    let (_answer, host) = peer::Peer::answer_offer(Vec::new(), &offer)
+    let (_answer, host) = peer::Peer::answer_offer_for_loopback_tests(Vec::new(), &offer)
         .await
         .expect("the host answer");
     // The device has not accepted the answer, so the host has no channel yet.
@@ -1455,7 +1500,7 @@ async fn assert_channel_refused(label: &str, ordered: bool) {
     let (offer, device) = peer::device_side::DeviceSide::offer_channel(label, ordered)
         .await
         .expect("the device offer");
-    let (answer, host) = peer::Peer::answer_offer(Vec::new(), &offer)
+    let (answer, host) = peer::Peer::answer_offer_for_loopback_tests(Vec::new(), &offer)
         .await
         .expect("the host answer");
     device.accept(&answer).await.expect("the device accepts");

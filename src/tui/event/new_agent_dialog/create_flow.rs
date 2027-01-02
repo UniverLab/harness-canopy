@@ -221,8 +221,8 @@ fn other_tab(tab: CreateTab) -> CreateTab {
 
 fn field_count(tab: CreateTab) -> usize {
     match tab {
-        // 0 Harness · 1 Yolo · 2 Sandbox · 3 Directory.
-        CreateTab::Agent => 4,
+        // 0 Harness · 1 Yolo · 2 Directory (sandbox mode is removed).
+        CreateTab::Agent => 3,
         // 0 Shell · 1 Directory.
         CreateTab::Terminal => 2,
     }
@@ -239,14 +239,14 @@ fn advance_field(dialog: &mut NewAgentDialog, forward: bool) {
 
 fn is_dir_field(dialog: &NewAgentDialog) -> bool {
     match dialog.tab {
-        CreateTab::Agent => dialog.field == 3,
+        CreateTab::Agent => dialog.field == 2,
         CreateTab::Terminal => dialog.field == 1,
     }
 }
 
 fn dir_above_field(tab: CreateTab) -> usize {
     match tab {
-        CreateTab::Agent => 2,
+        CreateTab::Agent => 1,
         CreateTab::Terminal => 0,
     }
 }
@@ -278,15 +278,12 @@ fn handle_compact_key(dialog: &mut NewAgentDialog, code: KeyCode) {
 }
 
 /// `Left`/`Right` cycles the Harness or Shell selector and toggles the
-/// Yolo/Sandbox checkboxes; it never opens a dropdown list.
+/// Yolo checkbox; it never opens a dropdown list.
 fn cycle_or_toggle(dialog: &mut NewAgentDialog, forward: bool) {
     match dialog.tab {
         CreateTab::Agent => match dialog.field {
             0 => step_cli_selection(dialog, forward),
             1 => toggle_yolo(dialog),
-            2 => {
-                dialog.sandbox_mode = !dialog.sandbox_mode;
-            }
             _ => {}
         },
         CreateTab::Terminal => {
@@ -298,15 +295,8 @@ fn cycle_or_toggle(dialog: &mut NewAgentDialog, forward: bool) {
 }
 
 fn toggle_focused(dialog: &mut NewAgentDialog) {
-    match dialog.tab {
-        CreateTab::Agent => match dialog.field {
-            1 => toggle_yolo(dialog),
-            2 => {
-                dialog.sandbox_mode = !dialog.sandbox_mode;
-            }
-            _ => {}
-        },
-        CreateTab::Terminal => {}
+    if dialog.tab == CreateTab::Agent && dialog.field == 1 {
+        toggle_yolo(dialog);
     }
 }
 
@@ -403,7 +393,7 @@ mod tests {
     #[test]
     fn shift_arrows_switch_tabs_preserving_directory() {
         let mut d = agent_dialog("/tmp/shared");
-        d.field = 3;
+        d.field = 2;
         assert_eq!(
             configure_key(&mut d, KeyCode::Right, SHIFT),
             ConfigureAction::None
@@ -424,7 +414,7 @@ mod tests {
     #[test]
     fn tab_cycles_agent_fields_in_order_and_wraps() {
         let mut d = agent_dialog("/tmp");
-        for expected in [1, 2, 3, 0] {
+        for expected in [1, 2, 0] {
             assert_eq!(
                 configure_key(&mut d, KeyCode::Tab, NONE),
                 ConfigureAction::None
@@ -435,7 +425,7 @@ mod tests {
             configure_key(&mut d, KeyCode::BackTab, NONE),
             ConfigureAction::None
         );
-        assert_eq!(d.field, 3);
+        assert_eq!(d.field, 2);
     }
 
     #[test]
@@ -457,14 +447,14 @@ mod tests {
     #[test]
     fn down_up_walk_compact_fields_without_wrapping_past_ends() {
         let mut d = agent_dialog("/tmp");
-        for expected in [1, 2, 3] {
+        for expected in [1, 2] {
             assert_eq!(
                 configure_key(&mut d, KeyCode::Down, NONE),
                 ConfigureAction::None
             );
             assert_eq!(d.field, expected);
         }
-        for expected in [2, 1, 0, 0] {
+        for expected in [1, 0, 0] {
             assert_eq!(
                 configure_key(&mut d, KeyCode::Up, NONE),
                 ConfigureAction::None
@@ -612,7 +602,7 @@ mod tests {
     }
 
     #[test]
-    fn space_toggles_yolo_and_sandbox() {
+    fn space_toggles_yolo() {
         let mut d = yolo_dialog();
         d.field = 1;
         assert_eq!(
@@ -620,12 +610,6 @@ mod tests {
             ConfigureAction::None
         );
         assert!(d.yolo_mode);
-        d.field = 2;
-        assert_eq!(
-            configure_key(&mut d, KeyCode::Char(' '), NONE),
-            ConfigureAction::None
-        );
-        assert!(d.sandbox_mode);
     }
 
     #[test]
@@ -640,19 +624,19 @@ mod tests {
     }
 
     #[test]
-    fn up_at_dir_top_returns_to_sandbox_or_shell() {
+    fn up_at_dir_top_returns_to_yolo_or_shell() {
         let root = tempfile::tempdir().unwrap();
         std::fs::create_dir(root.path().join("alpha")).unwrap();
         let workdir = root.path().to_string_lossy().to_string();
 
         let mut d = agent_dialog(&workdir);
-        d.field = 3;
+        d.field = 2;
         d.dir_selected = 0;
         assert_eq!(
             configure_key(&mut d, KeyCode::Up, NONE),
             ConfigureAction::None
         );
-        assert_eq!(d.field, 2);
+        assert_eq!(d.field, 1);
 
         d.set_tab(CreateTab::Terminal);
         d.field = 1;
@@ -668,12 +652,12 @@ mod tests {
     fn up_with_empty_dir_list_returns_to_field_above() {
         let mut d = agent_dialog("/tmp/does-not-exist-xyz");
         d.dir_entries.clear();
-        d.field = 3;
+        d.field = 2;
         assert_eq!(
             configure_key(&mut d, KeyCode::Up, NONE),
             ConfigureAction::None
         );
-        assert_eq!(d.field, 2);
+        assert_eq!(d.field, 1);
     }
 
     #[test]
@@ -682,14 +666,14 @@ mod tests {
         std::fs::create_dir(root.path().join("alpha")).unwrap();
         let workdir = root.path().to_string_lossy().to_string();
         let mut d = agent_dialog(&workdir);
-        d.field = 3;
+        d.field = 2;
 
         assert_eq!(
             configure_key(&mut d, KeyCode::Char('z'), NONE),
             ConfigureAction::None
         );
         assert_eq!(d.dir_filter, "z");
-        assert_eq!(d.field, 3);
+        assert_eq!(d.field, 2);
         assert_eq!(
             configure_key(&mut d, KeyCode::Backspace, NONE),
             ConfigureAction::None

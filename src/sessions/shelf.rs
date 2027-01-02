@@ -23,9 +23,11 @@ use tokio::sync::broadcast;
 
 use crate::db::shelf::ShelfRow;
 use crate::db::Database;
+use crate::remote::file_notify::FileBatcher;
 
 use super::hub::HubEvent;
 use super::protocol::ShelfItem;
+use super::shelf_path::{remove_link, sweep_links};
 use super::shelf_upload::{UploadState, TEMP_SUFFIX};
 
 /// Largest file the shelf accepts (20 MiB), checked on the resolved path.
@@ -250,6 +252,8 @@ pub struct ShelfStore {
     cap_bytes: u64,
     gate: Mutex<()>,
     bus: Mutex<Option<broadcast::Sender<HubEvent>>>,
+    /// Raises the `file_received` notification of agent-sent files.
+    files: Arc<FileBatcher>,
     /// In-flight uploads, keyed by their reserved `file_id`.
     uploads: Mutex<HashMap<String, UploadState>>,
     /// Largest file an upload may declare (`[remote] shelf_max_file_mb`).
@@ -260,12 +264,14 @@ impl ShelfStore {
     /// Open (and create, mode 0700) the shelf at `dir`.
     pub fn new(db: Arc<Database>, dir: PathBuf) -> anyhow::Result<Arc<Self>> {
         create_shelf_dir(&dir)?;
+        let files = FileBatcher::new(Arc::clone(&db), crate::domain::prompts::canopy_dir());
         Ok(Arc::new(Self {
             db,
             dir,
             cap_bytes: CAP_BYTES,
             gate: Mutex::new(()),
             bus: Mutex::new(None),
+            files,
             uploads: Mutex::new(HashMap::new()),
             max_file_bytes: AtomicU64::new(MAX_FILE_BYTES),
         }))
@@ -291,6 +297,7 @@ impl ShelfStore {
     /// clients see `shelf_added` / `shelf_removed`. Daemon wiring calls this
     /// once, after the hub exists.
     pub fn attach_bus(&self, sender: broadcast::Sender<HubEvent>) {
+        crate::remote::file_notify::attach_events(sender.clone());
         *self.bus.lock().unwrap_or_else(|e| e.into_inner()) = Some(sender);
     }
 
@@ -307,14 +314,9 @@ impl ShelfStore {
         is_file_id(file_id).then(|| self.dir.join(file_id))
     }
 
-    /// One shelf's items, newest first (`None` = host shelf).
-    pub fn list(&self, session_id: Option<&str>) -> Vec<ShelfItem> {
-        self.db
-            .list_shelf_files(session_id)
-            .unwrap_or_default()
-            .iter()
-            .map(ShelfItem::from)
-            .collect()
+    /// The shelf directory, for the owner's host-path links (`shelf_path`).
+    pub(crate) fn shelf_dir(&self) -> &Path {
+        &self.dir
     }
 
     /// One file's row, searched across every shelf.
@@ -323,11 +325,12 @@ impl ShelfStore {
     }
 
     /// A file's bytes, only ever from inside the shelf dir. `None` for an
-    /// unknown id, a malformed id, or a row whose file is gone.
+    /// unknown id, a malformed id, a row whose file is gone, or a row
+    /// whose bytes disagree with the recorded size. Tests only: production
+    /// reads go through [`Self::read_file_checked`] for the reason.
+    #[cfg(test)]
     pub fn read_file(&self, file_id: &str) -> Option<Vec<u8>> {
-        self.get(file_id)?;
-        let path = self.path_for(file_id)?;
-        std::fs::read(path).ok()
+        self.read_file_checked(file_id).ok()
     }
 
     /// One shelf's rows, newest first — the MCP `session_list_files` view
@@ -373,6 +376,7 @@ impl ShelfStore {
         let removed_file = self
             .path_for(file_id)
             .is_some_and(|path| std::fs::remove_file(path).is_ok());
+        remove_link(&self.dir, file_id);
         if removed_row {
             self.emit(HubEvent::ShelfRemoved {
                 file_id: file_id.to_string(),
@@ -509,11 +513,28 @@ impl ShelfStore {
 
         let item = ShelfItem::from(&row);
         self.emit(HubEvent::ShelfAdded(Box::new(item.clone())));
+        // Only agent-sent files notify; a user's upload never reaches here.
+        if row.origin == "agent" {
+            self.files
+                .add(row.session_id.as_deref(), &row.name, &row.file_id);
+        }
         // Retention, cap and orphan checks run after every insert (FR4).
         for file_id in self.maintenance_locked() {
             self.emit(HubEvent::ShelfRemoved { file_id });
         }
         Ok(item)
+    }
+
+    /// Raise the `file_received` batches a previous daemon left open. Called
+    /// once at daemon start, after the bus is attached.
+    pub fn raise_pending_file_batches(&self) {
+        self.files.raise_pending();
+    }
+
+    /// Open `file_received` batches (for tests).
+    #[cfg(test)]
+    pub fn pending_file_batches(&self) -> usize {
+        self.files.pending()
     }
 
     /// Run the lifecycle checks now: 7-day retention for removed sessions,
@@ -573,6 +594,7 @@ impl ShelfStore {
             .filter(|row| {
                 let has_file = self.path_for(&row.file_id).is_some_and(|p| p.is_file());
                 if !has_file {
+                    remove_link(&self.dir, &row.file_id);
                     removed.push(row.file_id.clone());
                     if let Err(e) = self.db.delete_shelf_file(&row.file_id) {
                         tracing::warn!("shelf orphan row {} not removed: {e}", row.file_id);
@@ -592,6 +614,7 @@ impl ShelfStore {
             total = total.saturating_sub(row.size.max(0) as u64);
         }
 
+        sweep_links(&self.dir, &surviving);
         self.sweep_stray_files(&surviving);
         removed
     }
@@ -605,6 +628,7 @@ impl ShelfStore {
         if let Some(path) = self.path_for(&row.file_id) {
             let _ = std::fs::remove_file(path);
         }
+        remove_link(&self.dir, &row.file_id);
         removed.push(row.file_id.clone());
     }
 
@@ -669,8 +693,11 @@ impl ShelfStore {
 #[path = "shelf_upload_ops.rs"]
 mod upload_ops;
 
+#[path = "shelf_review.rs"]
+pub(crate) mod review;
+
 /// Create the shelf directory with mode 0700 (files get 0600 on create).
-fn create_shelf_dir(dir: &Path) -> anyhow::Result<()> {
+pub(crate) fn create_shelf_dir(dir: &Path) -> anyhow::Result<()> {
     std::fs::create_dir_all(dir)?;
     restrict_shelf_dir(dir)?;
     Ok(())
@@ -748,19 +775,4 @@ fn parse_created(created_at: &str) -> Option<DateTime<Utc>> {
     DateTime::parse_from_rfc3339(created_at)
         .ok()
         .map(|dt| dt.with_timezone(&Utc))
-}
-
-impl From<&ShelfRow> for ShelfItem {
-    fn from(row: &ShelfRow) -> Self {
-        Self {
-            file_id: row.file_id.clone(),
-            session_id: row.session_id.clone(),
-            name: row.name.clone(),
-            mime: row.mime.clone(),
-            size: row.size,
-            caption: row.caption.clone(),
-            from_label: row.from_label.clone(),
-            created_at: row.created_at.clone(),
-        }
-    }
 }

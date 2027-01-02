@@ -12,9 +12,7 @@ use super::{
 };
 use crate::application::ports::AgentRepository;
 use crate::tui::app::dialog::launchpad::{LaunchpadChoice, LaunchpadDialog};
-use crate::tui::app::dialog::new_agent::{
-    BackgroundTrigger, NewAgentDialog, NewTaskMode, NewTaskType,
-};
+use crate::tui::app::dialog::new_agent::{BackgroundTrigger, NewAgentDialog, NewTaskType};
 use crate::tui::app::types::App;
 
 impl App {
@@ -290,24 +288,7 @@ impl App {
         let cli = dialog.selected_cli();
         self.record_cli_usage(cli.as_str());
 
-        let dir = if dialog.sandbox_mode && !matches!(dialog.task_mode, NewTaskMode::Resume) {
-            let protocol = crate::domain::sandbox::canopy_protocol_block();
-            let workdir = dialog.working_dir.clone();
-            let cli_name = cli.as_str().to_string();
-            let sb = tokio::task::block_in_place(|| {
-                tokio::runtime::Handle::current().block_on(async {
-                    crate::domain::sandbox::create_sandbox(&workdir, &cli_name, protocol).await
-                })
-            })?;
-            let agent_id_placeholder = format!("interactive-{}", &sb.id[..8]);
-            let _ = self
-                .db
-                .insert_sandbox_run(&sb, "interactive", &agent_id_placeholder);
-            self.active_sandbox = Some(sb.clone());
-            sb.worktree_path.to_string_lossy().to_string()
-        } else {
-            dialog.working_dir.clone()
-        };
+        let dir = dialog.working_dir.clone();
 
         let args = yolo_launch_args(dialog);
         let fallback = dialog.selected_fallback_args();
@@ -672,6 +653,7 @@ fn yolo_launch_args(dialog: &NewAgentDialog) -> Option<String> {
 mod tests {
     use super::*;
     use crate::domain::models::Cli;
+    use crate::test_support::HomeEnvGuard;
     use crate::tui::app::dialog::new_agent::NewAgentDialog;
     use crate::tui::app::session_resume::ResumableSession;
     use crate::tui::app::types::AgentEntry;
@@ -1005,32 +987,6 @@ mod tests {
         (app, db, path, data_dir)
     }
 
-    /// Point `$HOME` at `path` for the test body. A launch persists CLI
-    /// usage stats under the real home (`App::record_cli_usage`), and a test
-    /// must never touch the developer's `~/.canopy`. Same guard as
-    /// `daemon::handler::endpoint_tests`: safe under nextest's one process
-    /// per test, which is how the gates run.
-    struct HomeVar {
-        prev: Option<std::ffi::OsString>,
-    }
-
-    impl HomeVar {
-        fn set(path: &std::path::Path) -> Self {
-            let prev = std::env::var_os("HOME");
-            unsafe { std::env::set_var("HOME", path) };
-            HomeVar { prev }
-        }
-    }
-
-    impl Drop for HomeVar {
-        fn drop(&mut self) {
-            match &self.prev {
-                Some(value) => unsafe { std::env::set_var("HOME", value) },
-                None => unsafe { std::env::remove_var("HOME") },
-            }
-        }
-    }
-
     /// A scratch database plus the launchpad already open on a new mission
     /// named `mission` — index 0 (`New mission`) is the confirmable row, and
     /// `cat` is a CLI that always spawns. The returned path is the file a
@@ -1098,7 +1054,7 @@ mod tests {
     #[test]
     fn confirm_records_the_mission_when_the_write_succeeds() {
         let (mut app, db, _path, data_dir) = app_with_open_launchpad("quiet mission");
-        let _home = HomeVar::set(data_dir.path());
+        let _home = HomeEnvGuard::set(data_dir.path());
 
         app.confirm_launchpad_dialog()
             .expect("the session opens when the write succeeds");
@@ -1120,7 +1076,7 @@ mod tests {
     #[test]
     fn confirm_opens_the_session_when_the_bookkeeping_write_is_busy() {
         let (mut app, db, path, data_dir) = app_with_open_launchpad("busy mission");
-        let _home = HomeVar::set(data_dir.path());
+        let _home = HomeEnvGuard::set(data_dir.path());
 
         let (held_rx, holder) =
             spawn_write_holder(path, crate::db::DB_BUSY_TIMEOUT + Duration::from_secs(2));

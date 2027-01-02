@@ -21,11 +21,18 @@ use tokio_tungstenite::tungstenite::client::IntoClientRequest as _;
 use tokio_tungstenite::tungstenite::http::HeaderValue;
 use tokio_tungstenite::{MaybeTlsStream, WebSocketStream};
 
+pub(super) use super::relay_queue::queue_device_id;
+pub use super::relay_queue::{
+    queue_disconnect, queue_revocation, queue_trust_recheck, queue_trust_revocation,
+    record_reconnect, record_token_rejected, REMOTE_DISCONNECT_KEY, REMOTE_ERROR_KEY,
+    REMOTE_RECONNECT_KEY, REMOTE_REMOVED_KEY, REMOTE_REVOKE_KEY, REMOTE_TRUST_RECHECK_KEY,
+    REMOTE_TRUST_REVOKE_KEY,
+};
 use crate::application::ports::StateRepository as _;
 use crate::db::Database;
 use crate::domain::canopy_config::CanopyConfig;
 use crate::remote::auth;
-use crate::remote::connection::{Control, DevicePeers};
+use crate::remote::connection::DevicePeers;
 use crate::remote::devices::RemoteDevices;
 use crate::remote::guest::GuestConns;
 use crate::remote::hostkey::HostKey;
@@ -36,20 +43,16 @@ use crate::remote::signaling;
 use crate::remote::trust;
 use crate::sessions::ws::SessionsState;
 
-/// `daemon_state` key carrying the last terminal relay error.
-pub const REMOTE_ERROR_KEY: &str = "remote_error";
-/// `daemon_state` key holding device ids revoked by another process.
-pub const REMOTE_REVOKE_KEY: &str = "remote_revoke";
-/// `daemon_state` key holding device ids disconnected by another process.
-pub const REMOTE_DISCONNECT_KEY: &str = "remote_disconnect";
-/// `daemon_state` key holding guest logins whose trust narrowed or ended.
-pub const REMOTE_TRUST_REVOKE_KEY: &str = "remote_trust_revoke";
-/// `daemon_state` key holding the instant of the last successful reconnect.
-pub const REMOTE_RECONNECT_KEY: &str = "remote_reconnect";
 /// Shortest reconnect delay; attempts double from here.
 pub const MIN_BACKOFF: Duration = Duration::from_secs(1);
 /// Longest reconnect delay.
-pub const MAX_BACKOFF: Duration = Duration::from_secs(30);
+pub const MAX_BACKOFF: Duration = Duration::from_secs(60);
+/// Time a socket must have been served for its drop to count as news, not as a failing relay.
+pub const HEALTHY_SERVE: Duration = Duration::from_secs(5);
+/// Longest one dial may take, handshake included. A relay can accept the
+/// socket and never answer the upgrade; without this bound the supervisor
+/// waits on that dial forever and the host stays unreachable.
+pub const DIAL_TIMEOUT: Duration = Duration::from_secs(20);
 
 /// A connected relay socket.
 pub type WsStream = WebSocketStream<MaybeTlsStream<TcpStream>>;
@@ -112,7 +115,7 @@ pub fn websocket_url(relay_url: &str) -> String {
     }
 }
 
-/// Reconnect delay for `attempt` (0-based): 1 s doubling to 30 s, ±20%.
+/// Reconnect delay for `attempt` (0-based): 1 s doubling to 60 s, ±20%.
 pub fn backoff_delay(attempt: u32) -> Duration {
     let exponent = attempt.min(6);
     let base = (MIN_BACKOFF.as_secs() << exponent).min(MAX_BACKOFF.as_secs());
@@ -169,8 +172,24 @@ pub async fn connect_ws(url: &str, headers: &HostHeaders) -> Result<WsStream, Co
 
 /// Connect once, via `proxy` when set, `None` for the direct dial. An
 /// unparseable proxy URL is transient, never a silent direct bypass: the
-/// bypass would leak traffic past the proxy.
+/// bypass would leak traffic past the proxy. A dial past [`DIAL_TIMEOUT`]
+/// is transient too, so the supervisor retries it.
 pub async fn connect_ws_with_proxy(
+    url: &str,
+    headers: &HostHeaders,
+    proxy: Option<&str>,
+) -> Result<WsStream, ConnectError> {
+    tokio::time::timeout(DIAL_TIMEOUT, dial(url, headers, proxy))
+        .await
+        .unwrap_or_else(|_| {
+            Err(ConnectError::Transient(format!(
+                "no answer from the relay in {} s",
+                DIAL_TIMEOUT.as_secs()
+            )))
+        })
+}
+
+async fn dial(
     url: &str,
     headers: &HostHeaders,
     proxy: Option<&str>,
@@ -273,7 +292,7 @@ impl RelayRuntime {
                     Some(candidate) => {
                         // The contract's `ice{candidate}` carries no device id;
                         // the relay envelope's `from` is the connection.
-                        self.peers.route(from, Control::Ice(candidate));
+                        self.peers.route_ice(from, candidate);
                     }
                     None => {
                         tracing::warn!("remote: ignoring an ice body without a candidate");
@@ -381,50 +400,6 @@ fn pair_fail(reason: &str) -> Value {
     json!({"t": "pair_fail", "reason": reason})
 }
 
-/// Record the 401 message; the same token keeps retrying slowly.
-pub fn record_token_rejected(db: &Database) {
-    let message = "github token rejected: run canopy remote login";
-    let _ = db.set_state(REMOTE_ERROR_KEY, message);
-    tracing::error!("{message}");
-}
-
-/// Record a successful reconnect and clear the last relay error, so `remote
-/// status` shows the reconnect instant without a stale error.
-pub fn record_reconnect(db: &Database) {
-    let _ = db.set_state(REMOTE_RECONNECT_KEY, &chrono::Utc::now().to_rfc3339());
-    let _ = db.set_state(REMOTE_ERROR_KEY, "");
-}
-
-/// Append a revoked device id for the daemon to pick up.
-pub fn queue_revocation(db: &Database, device_id: &str) {
-    queue_device_id(db, REMOTE_REVOKE_KEY, device_id);
-}
-
-/// Append a disconnected device id for the daemon to pick up.
-pub fn queue_disconnect(db: &Database, device_id: &str) {
-    queue_device_id(db, REMOTE_DISCONNECT_KEY, device_id);
-}
-
-/// Append a guest login for the daemon to kick out of its live peers.
-pub fn queue_trust_revocation(db: &Database, login: &str) {
-    queue_device_id(db, REMOTE_TRUST_REVOKE_KEY, &trust::normalize_login(login));
-}
-
-/// Append a device id to one daemon queue, once.
-fn queue_device_id(db: &Database, key: &str, device_id: &str) {
-    let existing = db.get_state(key).ok().flatten();
-    let mut ids: Vec<&str> = existing
-        .as_deref()
-        .unwrap_or_default()
-        .split(',')
-        .filter(|id| !id.is_empty())
-        .collect();
-    if !ids.contains(&device_id) {
-        ids.push(device_id);
-    }
-    let _ = db.set_state(key, &ids.join(","));
-}
-
 /// Spawn the relay supervisor and the peer reaper for the life of the
 /// daemon. The supervisor re-reads config and identity on every iteration,
 /// so `canopy remote on|off` takes effect without a restart; the reaper
@@ -519,13 +494,19 @@ pub(crate) fn next_action(decision: &Decision<'_>) -> Next {
         return Next::Wait(Wait::SignedOut);
     };
     let config = CanopyConfig::load(data_dir);
-    if !config.remote.enabled {
+    // `remote.mcp_autoconnect` keeps the relay dialing for Remote MCP without
+    // a QR session, so it counts as enabled. Sign-in is still required above.
+    if !config.remote.enabled && !config.remote.mcp_autoconnect {
+        // Remote off: the TURN credential and its renewal go with it.
+        super::peer_ice::invalidate_turn_cache();
         return Next::Wait(Wait::Disabled);
     }
     if let Err(msg) = crate::domain::remote_config::validate_relay_url(&config.remote.relay_url) {
         let _ = db.set_state(REMOTE_ERROR_KEY, &msg);
         return Next::Wait(Wait::InvalidRelayUrl);
     }
+    // A relay URL or identity change stops the old credential's renewal.
+    super::peer_ice::bind_identity(&config.remote.relay_url, &identity.token);
     let label = host_label(&config);
     if rejected_label == Some(label.as_str()) {
         return Next::Wait(Wait::LabelRejected);
@@ -619,8 +600,8 @@ async fn connect_and_serve(
 }
 
 /// Record a dropped socket for `remote status` instead of leaving it only
-/// in the daemon log. A socket that served a while was healthy: the drop
-/// is news, not a flapping relay, so redial from the floor.
+/// in the daemon log. A socket that served at least 5 s (`HEALTHY_SERVE`) was
+/// healthy: the drop is news, not a flapping relay, so redial from the floor.
 fn serve_dropped(
     db: &Database,
     error: &anyhow::Error,
@@ -629,7 +610,7 @@ fn serve_dropped(
 ) -> After {
     let _ = db.set_state(REMOTE_ERROR_KEY, &format!("{error:#}"));
     tracing::warn!("remote: relay connection ended: {error:#}");
-    if served >= crate::remote::relay_socket::RELAY_IDLE_TIMEOUT {
+    if served >= HEALTHY_SERVE {
         *attempt = 0;
     }
     After::Retry(backoff_delay(*attempt))

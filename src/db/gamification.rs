@@ -9,16 +9,29 @@ use crate::db::Database;
 /// description or tags were changed (The Gardener mission).
 pub const GARDENER_PROJECTS_KEY: &str = "gamification:gardener_projects";
 
+/// Starts from the parallel ensembles' members and looks up their runs through
+/// `idx_graph_runs_node_iteration`, so it never scans `graph_runs`. `CROSS
+/// JOIN` fixes the loop order (ensembles, then members, then runs) and the
+/// index hint pins the run lookup, both without `ANALYZE` statistics; if the
+/// index were missing the query would fail, which the plan test catches.
+const PARALLEL_MEMBER_RUNS_SQL: &str = "SELECT EXISTS(
+    SELECT 1
+    FROM ensembles e
+    CROSS JOIN ensemble_members em ON em.ensemble_id = e.id
+    CROSS JOIN graph_runs wr INDEXED BY idx_graph_runs_node_iteration ON wr.node_id = em.node_id
+    WHERE e.kind = 'parallel' AND wr.status = 'success'
+)";
+
 impl Database {
     pub fn count_intelligence_nodes(&self) -> Result<i64> {
-        let conn = self.conn.lock().map_err(|e| anyhow::anyhow!("{e}"))?;
+        let conn = self.conn.lock_read().map_err(|e| anyhow::anyhow!("{e}"))?;
         let count: i64 =
             conn.query_row("SELECT COUNT(*) FROM intelligence_nodes", [], |r| r.get(0))?;
         Ok(count)
     }
 
     pub fn count_cross_project_intelligence_links(&self) -> Result<i64> {
-        let conn = self.conn.lock().map_err(|e| anyhow::anyhow!("{e}"))?;
+        let conn = self.conn.lock_read().map_err(|e| anyhow::anyhow!("{e}"))?;
         let count: i64 = conn.query_row(
             "SELECT COUNT(*)
              FROM intelligence_edges e
@@ -34,13 +47,13 @@ impl Database {
     }
 
     pub fn count_graph_node_runs(&self) -> Result<i64> {
-        let conn = self.conn.lock().map_err(|e| anyhow::anyhow!("{e}"))?;
+        let conn = self.conn.lock_read().map_err(|e| anyhow::anyhow!("{e}"))?;
         let count: i64 = conn.query_row("SELECT COUNT(*) FROM graph_runs", [], |r| r.get(0))?;
         Ok(count)
     }
 
     pub fn count_completed_graphs(&self) -> Result<i64> {
-        let conn = self.conn.lock().map_err(|e| anyhow::anyhow!("{e}"))?;
+        let conn = self.conn.lock_read().map_err(|e| anyhow::anyhow!("{e}"))?;
         let count: i64 = conn.query_row(
             "SELECT COUNT(*) FROM graphs WHERE status = 'completed'",
             [],
@@ -50,7 +63,7 @@ impl Database {
     }
 
     pub fn max_graph_nodes_in_any_graph(&self) -> Result<usize> {
-        let conn = self.conn.lock().map_err(|e| anyhow::anyhow!("{e}"))?;
+        let conn = self.conn.lock_read().map_err(|e| anyhow::anyhow!("{e}"))?;
         let max: i64 = conn.query_row(
             "SELECT COALESCE(MAX(node_count), 0) FROM (
                 SELECT ws.graph_id, COUNT(wn.id) AS node_count
@@ -68,17 +81,9 @@ impl Database {
     /// `parallel` ensemble. The `parallelizable` spec flag alone does not
     /// count — the engine never acts on it.
     pub fn has_parallel_graph_run(&self) -> Result<bool> {
-        let conn = self.conn.lock().map_err(|e| anyhow::anyhow!("{e}"))?;
-        let count: i64 = conn.query_row(
-            "SELECT COUNT(*)
-             FROM graph_runs wr
-             JOIN ensemble_members em ON em.node_id = wr.node_id
-             JOIN ensembles e ON e.id = em.ensemble_id
-             WHERE e.kind = 'parallel' AND wr.status = 'success'",
-            [],
-            |r| r.get(0),
-        )?;
-        Ok(count > 0)
+        let conn = self.conn.lock_read().map_err(|e| anyhow::anyhow!("{e}"))?;
+        conn.query_row(PARALLEL_MEMBER_RUNS_SQL, [], |r| r.get::<_, bool>(0))
+            .map_err(Into::into)
     }
 
     /// Record one Gardener project: add `project_hash` to the deduplicated
@@ -440,5 +445,33 @@ mod tests {
         let db = test_db();
         seed_ensemble_run(&db, "cascade");
         assert!(!db.has_parallel_graph_run().unwrap());
+    }
+
+    /// The plan must reach `graph_runs` through its node index and never scan
+    /// the table, on a fresh database with no `sqlite_stat1` statistics.
+    #[test]
+    fn parallel_check_plan_has_no_graph_runs_scan() {
+        let db = test_db();
+        let conn = db.conn.lock().unwrap();
+        let mut stmt = conn
+            .prepare(&format!("EXPLAIN QUERY PLAN {PARALLEL_MEMBER_RUNS_SQL}"))
+            .unwrap();
+        let details: Vec<String> = stmt
+            .query_map([], |row| row.get::<_, String>(3))
+            .unwrap()
+            .map(Result::unwrap)
+            .collect();
+        assert!(
+            details
+                .iter()
+                .any(|d| d.contains("idx_graph_runs_node_iteration")),
+            "plan does not use the node index: {details:?}"
+        );
+        assert!(
+            !details
+                .iter()
+                .any(|d| d.starts_with("SCAN wr") || d.starts_with("SCAN graph_runs")),
+            "plan scans graph_runs: {details:?}"
+        );
     }
 }
