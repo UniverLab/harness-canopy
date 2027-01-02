@@ -377,28 +377,32 @@ in this dialog.
   colored red for fail/error (and the router color for route edges), dimming
   its matching right-side text, and clipped at the viewport edge with `↑`/`↓`
   and the off-screen node's name when its other end is off screen. A self-edge
-  renders beside the node as `<condition> ↺`. When the terminal is at least 100
-  columns wide, a detail card sits on the right showing the focused node (the
-  selected one while inspecting, the active one while following, or the first
-  node on a never-run graph): its kind, each round with result, duration and
-  local time, ensemble members with state, what the node waits for, any pending
-  approval prompt/artifacts, and its exits by condition; it skips repeating the
-  active card's header, and `Not taken`/`Unreachable` sit under it. At the
+  renders beside the node as `<condition> ↺`. When the graph panel is at least
+  100 columns wide, a detail card sits on the right (32–38 columns) showing the
+  focused node (the selected one while inspecting, the active one while
+  following — falling back to the pending gate when awaiting approval — or the
+  first node on a never-run graph): its kind (`quorum` for an ensemble join),
+  each round with result, duration and local time, ensemble members with state,
+  what the node waits for, any chosen `route →`, any pending approval
+  prompt/artifacts for that node, and its exits by condition; it skips repeating
+  the active card's header, and `Not taken`/`Unreachable` sit under it. At the
   bottom, an event log lists the latest node runs of the current spec oldest
   first (local time, node, result, and short detail): 5 rows at 40 terminal rows
-  or more, 3 rows from 24 to 39 rows, and none below 24; a graph with no runs
-  shows `no runs yet`. Under 80 columns — and whenever the path area is narrower
-  than 80 because the output pane is open — nodes stack on consecutive rows with
-  a left rail carrying the travelling dot (while running only), inline return
-  text (such as `fail ↩ Implementer`), duration keeping its place on the right
-  with the name truncated first, indented tracks for parallel branches, and 2–3
+  or more, 3 rows from 24 to 39 rows, and none below 24 (using the graph panel
+  height when the output pane is stacked below 140 columns); a graph with no
+  runs shows `no runs yet`. Whenever the path area is under 80 columns — on
+  narrow terminals, when the output pane narrows the graph, or beside the right
+  card below 120 panel columns — nodes stack on consecutive rows with a left
+  rail carrying the travelling dot (while running only), inline return text
+  (such as `fail ↩ Implementer`), duration keeping its place on the right with
+  the name truncated first, indented tracks for parallel branches, and 2–3
   inline detail lines under the selected node when inspecting without room for
   the right card. The compact spec strip keeps the active or selected spec in
   view, and the narrow footer keeps `f follow` when inspecting (alongside wide
   `Esc auto`). State and kind never depend on colour alone: with 16 colours
   tinted backgrounds are dropped while marks stay (and light themes switch to
-  high-contrast tokens), and with `NO_COLOR` colors reset while selection uses
-  `▸` plus reverse video. The pinned header shows the state, graph name,
+  high-contrast tokens), and with `NO_COLOR` (or `TERM=dumb`) colors reset while
+  selection uses `▸` plus reverse video. The pinned header shows the state, graph name,
   non-zero progress counts (such as `31/42 done · 2 skipped`), the
   `following`/`inspecting` badge, the workdir (in wide mode), the spec strip,
   and the `Graph` heading with the node-kind legend when it fits. Hidden nodes
