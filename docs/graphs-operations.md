@@ -113,7 +113,8 @@ A `pause` with `interrupt=true` settles at once any run of the graph that is
 only waiting: a retry wait (a cascade member's or a plain node's) ends and the
 run is recorded `interrupted`, and a parked approval is closed without a
 decision. The run starts no further node. A node that is executing when the
-interrupt arrives is interrupted as before. An accepted newer start, `continue`
+interrupt arrives is interrupted as before (its process tree is terminated before the run is
+recorded interrupted — see [Lifecycle](graphs-execution.md#lifecycle)). An accepted newer start, `continue`
 or reset does the same to waiting runs. A request is still refused while a node
 of the graph is executing, and a refused request changes nothing.
 

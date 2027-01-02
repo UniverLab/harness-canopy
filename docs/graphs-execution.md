@@ -193,6 +193,17 @@ retry_current_node` re-runs the interrupted node itself with the same input it h
 a check node, the same `previous_feedback` for an ensemble member) — not whichever node an edge would
 have led to.
 
+When a node ends for any reason — normal completion, failure, timeout, operator interrupt
+(`pause --interrupt`), parallel-block cancellation, or termination — canopy terminates every surviving
+process descended from that node's process before recording the run as finished or starting the next
+node: `SIGTERM` first, then `SIGKILL` after a 3-second grace for anything still alive (during daemon
+shutdown, active node process trees share the 10-second shutdown grace). On Linux, each node command
+runs under a per-node subreaper and descendants are discovered by process ancestry, so processes
+detached with `setsid`, `setpgid`, or a double fork are included; on other Unix platforms, canopy falls
+back to signaling the node's process group. Only the ending node's own descendants are touched — never
+another node, another graph, the daemon, or a user session. A node that exits normally with no
+descendants alive pays no extra wait.
+
 When a node is terminated, canopy also ends the harness session that node started, for platforms that
 declare how to end a session (opencode does). Without that, a terminated opencode session could be
 resumed by the platform's background service after a restart and edit the repo beside the next attempt.
@@ -203,8 +214,7 @@ found"` (no id on the run and no title match), or `"failed: <reason>"` — reada
 
 A node that filed its verdict must not keep running: after a grace period
 (`graphs.verdict_grace_seconds`, default 15; 0 disables it) canopy terminates its process tree
-(including detached descendants, escalating from `SIGTERM` to `SIGKILL` after a 3-second grace) and
-ends its harness session as above. The next node, member or join starts only after that process is
+and ends its harness session as above. The next node, member or join starts only after that process is
 gone (parallel members are ended independently). Termination never changes the verdict. The output
 records `ended_after_verdict` (`"exited"`/`"terminated"`), readable via `graph` `node_run`.
 
