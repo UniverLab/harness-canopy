@@ -387,8 +387,9 @@ in this dialog.
   through `Error` edges is treated as a recovery node regardless of any other
   incoming conditions: its `Error` exits are omitted beside each node (and in
   compact-rail inline details) and listed once on the `on error → <names>` line
-  above the event log, while exits to it by any other condition stay beside the
-  node that has them. At most one dotted return arc is drawn on the left side —
+  above the event log (red only when an `Error` edge to a recovery node was
+  taken in the current run, else dim), while exits to it by any other condition
+  stay beside the node that has them. At most one dotted return arc is drawn on the left side —
   for the selected node while inspecting, else the hovered node, else the active
   node while following — carrying its condition label when space allows, and
   clipped at the viewport edge with `↑`/`↓` and the off-screen node's name when
@@ -397,8 +398,9 @@ in this dialog.
   other exit and arc is dim. A self-edge renders beside the node as
   `<condition> ↺`. Exits, the detail card, and the event log name an ensemble
   by its ensemble name (once per exit condition); member events in the log name
-  the ensemble and model, and the quorum event is shown only when its result
-  differs from the member that finished last. When at least 80 columns remain
+  the ensemble and model, and the quorum event is shown (as
+  `decision  <status>`) only when its result differs from the member that
+  finished last. When at least 80 columns remain
   for the path (a panel width of 120 columns or more), a detail card sits on the
   right (32–38 columns) showing the focused node (the selected one while
   inspecting, the active one while following — falling back to the pending gate
@@ -446,8 +448,9 @@ in this dialog.
   streams the highlighted node's stdout/stderr as the engine writes it (agent
   nodes and check nodes alike). In `following` mode the pane retargets node by
   node as the graph advances; in `inspecting` mode it shows whichever node you
-  select. `Enter` in `inspecting` mode toggles the pane on the selected node
-  (in `following` mode `Enter` enters `inspecting` mode). The layout tiles at
+  select. `Enter` in `inspecting` mode toggles the pane on the selected node, or
+  opens and closes a selected `Not taken` group row (in `following` mode `Enter`
+  enters `inspecting` mode). The layout tiles at
   140 columns or wider (graph left, pane right) and stacks below that.
   `PageUp`/`PageDown` scroll by half a screen, `End` returns to the live
   edge, and `,`/`.` step through an ensemble's members. Opening, closing or
