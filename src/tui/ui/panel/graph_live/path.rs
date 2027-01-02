@@ -12,8 +12,9 @@ use crate::domain::graphs::GraphEdgeCondition;
 use crate::tui::app::graph_live_state::GraphLiveState;
 
 pub(super) use super::path_collapse::{
-    build_runtime_map, collapse_edges, collapse_nodes, condition_label, edge_condition_priority,
-    ensemble_index, find_entry_key, is_collapsed_highlighted, Collapsed, KeyRuntime,
+    build_runtime_map, collapse_edges, collapse_key, collapse_nodes, condition_label,
+    edge_condition_priority, ensemble_index, find_entry_key, is_collapsed_highlighted, taken_edges,
+    Collapsed, KeyRuntime,
 };
 
 /// One element along the top-to-bottom main path.
@@ -62,8 +63,16 @@ pub(super) struct GraphPath {
     pub(super) exits: HashMap<String, Vec<ExitEdge>>,
     pub(super) not_taken: Vec<NotTakenGroup>,
     pub(super) unreachable: Vec<String>,
-    /// Nodes reached by >=2 distinct sources solely through `Error` edges.
+    /// Nodes outside the main path reached by >=2 distinct non-self sources
+    /// through `Error` edges (regardless of other incoming conditions).
     pub(super) recovery_nodes: Vec<String>,
+    /// Collapsed `(from, to, condition)` edges actually taken in `state.node_runs`.
+    pub(super) taken_edges: HashSet<(String, String, GraphEdgeCondition)>,
+}
+
+pub(super) fn not_taken_group_key(group: &NotTakenGroup) -> String {
+    let cond = condition_label(&group.condition).unwrap_or_else(|| "pass".to_string());
+    format!("{}:{}:{cond}", group.from, group.exit_target)
 }
 
 fn main_path_edge_rank(condition: &GraphEdgeCondition) -> u8 {
@@ -113,13 +122,14 @@ pub(super) fn build_graph_path(state: &GraphLiveState) -> GraphPath {
             not_taken: Vec::new(),
             unreachable: Vec::new(),
             recovery_nodes: Vec::new(),
+            taken_edges: HashSet::new(),
         };
     }
 
     let edges = collapse_edges(state, &index, &collapsed);
     let runtime = build_runtime_map(state, &collapsed);
-    let recovery_nodes = detect_recovery_nodes(&collapsed, &edges, &positions);
-    let recovery_set: HashSet<String> = recovery_nodes.iter().cloned().collect();
+    let candidate_recovery = detect_recovery_nodes(&collapsed, &edges, &positions);
+    let candidate_set: HashSet<String> = candidate_recovery.iter().cloned().collect();
     let entry = find_entry_key(&collapsed, &edges, &positions);
 
     let ctx = WalkCtx {
@@ -127,7 +137,7 @@ pub(super) fn build_graph_path(state: &GraphLiveState) -> GraphPath {
         positions: &positions,
         runtime: &runtime,
         taken_routes: &state.router_taken_routes,
-        recovery_set: &recovery_set,
+        recovery_set: &candidate_set,
     };
 
     let mut visited: HashSet<String> = HashSet::new();
@@ -143,6 +153,13 @@ pub(super) fn build_graph_path(state: &GraphLiveState) -> GraphPath {
         &mut steps,
         &mut primary_edges,
     );
+
+    let recovery_nodes: Vec<String> = candidate_recovery
+        .into_iter()
+        .filter(|k| !path_index.contains_key(k.as_str()))
+        .collect();
+    let recovery_set: HashSet<String> = recovery_nodes.iter().cloned().collect();
+    let taken = taken_edges(state, &index, &collapsed, &edges);
 
     let (returns, exits) = classify_edges(
         &edges,
@@ -162,6 +179,7 @@ pub(super) fn build_graph_path(state: &GraphLiveState) -> GraphPath {
         not_taken,
         unreachable,
         recovery_nodes,
+        taken_edges: taken,
     }
 }
 
@@ -500,27 +518,26 @@ fn detect_recovery_nodes(
     edges: &HashMap<String, Vec<(String, GraphEdgeCondition)>>,
     positions: &HashMap<String, i64>,
 ) -> Vec<String> {
-    let mut incoming: HashMap<&str, (HashSet<&str>, bool)> = HashMap::new();
+    let mut error_sources: HashMap<&str, HashSet<&str>> = HashMap::new();
     for (from, outgoing) in edges {
         for (to, cond) in outgoing {
             if from == to {
                 continue;
             }
-            let entry = incoming
-                .entry(to.as_str())
-                .or_insert_with(|| (HashSet::new(), true));
-            entry.0.insert(from.as_str());
-            if !matches!(cond, GraphEdgeCondition::Error) {
-                entry.1 = false;
+            if matches!(cond, GraphEdgeCondition::Error) {
+                error_sources
+                    .entry(to.as_str())
+                    .or_default()
+                    .insert(from.as_str());
             }
         }
     }
     let mut recovery: Vec<String> = collapsed
         .keys()
         .filter(|k| {
-            incoming
+            error_sources
                 .get(k.as_str())
-                .is_some_and(|(sources, all_error)| *all_error && sources.len() >= 2)
+                .is_some_and(|sources| sources.len() >= 2)
         })
         .cloned()
         .collect();

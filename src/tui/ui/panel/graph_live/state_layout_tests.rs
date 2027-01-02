@@ -12,7 +12,7 @@ use ratatui::style::Modifier;
 use ratatui::Terminal;
 use serde_json::json;
 
-use super::detail::{event_log_lines, log_row_count, recovery_line};
+use super::log::{event_log_lines, log_row_count, recovery_line};
 use super::path::build_graph_path;
 use super::render::render_graph_live_view;
 use super::LiveViewContext;
@@ -124,6 +124,8 @@ pub(super) fn render_to_text_and_buf(
                 frame,
                 area,
                 &LiveViewContext {
+                    expanded_not_taken: &std::collections::HashSet::new(),
+                    selected_not_taken: None,
                     state,
                     follow,
                     follow_anchor: None,
@@ -310,7 +312,7 @@ fn never_run_graph_marks_all_pending_and_logs_no_runs_yet() {
     let state = base_state(GraphStatus::Draft);
     let (text, buf) = render_to_text_and_buf(
         &state,
-        105,
+        120,
         30,
         true,
         None,
@@ -576,7 +578,7 @@ fn size_matrix_renders_all_states_and_layout_thresholds() {
     ];
     for status in states {
         let (state, hl, info) = state_for_matrix(status);
-        for width in [40u16, 60, 80, 105, 160] {
+        for width in [40u16, 60, 79, 80, 99, 100, 105, 119, 120, 160] {
             for height in [20u16, 26, 46] {
                 let (text, _) =
                     render_to_text_and_buf(&state, width, height, true, hl, &info, &theme);
@@ -584,20 +586,31 @@ fn size_matrix_renders_all_states_and_layout_thresholds() {
                     !text.trim().is_empty(),
                     "empty render for {status:?} at {width}x{height}"
                 );
+                let has_rail = text
+                    .lines()
+                    .any(|l| l.starts_with("│ ") || l.starts_with("● "));
                 if width < 80 {
                     assert!(
-                        text.contains("│ "),
+                        has_rail,
                         "expected rail at {width}x{height} ({status:?}):\n{text}"
                     );
-                } else if width >= 100 {
+                } else if width >= 120 {
                     assert!(
                         text.contains("kind:"),
                         "expected right card at {width}x{height} ({status:?}):\n{text}"
+                    );
+                    assert!(
+                        !has_rail,
+                        "unexpected rail at {width}x{height} ({status:?}):\n{text}"
                     );
                 } else {
                     assert!(
                         !text.contains("kind:"),
                         "no right card at {width}x{height} ({status:?}):\n{text}"
+                    );
+                    assert!(
+                        !has_rail,
+                        "unexpected rail at {width}x{height} ({status:?}):\n{text}"
                     );
                 }
                 if status == GraphStatus::Running && width >= 105 {

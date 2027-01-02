@@ -3,6 +3,7 @@ use crate::db::Database;
 use crate::domain::graphs::{GraphSpecStatus, GraphStatus};
 use crate::tui::app::graph_live_state::{GraphLiveState, SpecQueueEntry};
 use crate::tui::app::{AutomationKind, GraphLiveFocus};
+use ratatui::crossterm::event::KeyCode;
 use std::collections::HashMap;
 use std::sync::Arc;
 use tempfile::tempdir;
@@ -217,4 +218,93 @@ fn clicking_an_ensemble_box_selects_its_first_member() {
     assert!(handle_graph_live_panel_mouse(&mut app, &mouse));
     assert_eq!(app.graph_live_selected_node.as_deref(), Some("m1"));
     assert!(!app.graph_live_follow);
+}
+
+#[test]
+fn clicking_not_taken_header_toggles_and_selection_move_does_not() {
+    let mut app = app_on_graph_live_view();
+    app.graph_live_state
+        .as_mut()
+        .unwrap()
+        .effective_nodes
+        .push(crate::domain::graphs::GraphNode {
+            id: "n2".to_string(),
+            spec_id: Some("s1".to_string()),
+            graph_id: None,
+            name: "Build".to_string(),
+            kind: crate::domain::graphs::GraphNodeKind::Agent,
+            config: serde_json::json!({}),
+            position: 0,
+            created_at: chrono::Utc::now(),
+        });
+    app.last_panel_x = 0;
+    app.last_panel_y = 0;
+    app.last_panel_inner = (100, 30);
+    let key = "n2:alt1:alt".to_string();
+    app.graph_not_taken_rects = vec![(key.clone(), ratatui::layout::Rect::new(10, 12, 30, 1))];
+    let click = MouseEvent {
+        kind: MouseEventKind::Down(MouseButton::Left),
+        column: 14,
+        row: 12,
+        modifiers: KeyModifiers::NONE,
+    };
+    assert!(handle_graph_live_panel_mouse(&mut app, &click));
+    assert!(app.graph_expanded_not_taken.contains(&key));
+    assert_eq!(
+        app.graph_live_selected_not_taken.as_deref(),
+        Some(key.as_str())
+    );
+    app.graph_live_navigate_sibling(true);
+    assert!(
+        app.graph_expanded_not_taken.contains(&key),
+        "moving selection must not toggle folded state"
+    );
+    assert_eq!(app.graph_live_selected_not_taken, None);
+    assert!(handle_graph_live_panel_mouse(&mut app, &click));
+    assert!(!app.graph_expanded_not_taken.contains(&key));
+}
+
+#[test]
+fn keyboard_nav_selects_not_taken_group_and_enter_toggles_it() {
+    let mut app = app_on_graph_live_view();
+    app.graph_live_state
+        .as_mut()
+        .unwrap()
+        .effective_nodes
+        .push(crate::domain::graphs::GraphNode {
+            id: "n2".to_string(),
+            spec_id: Some("s1".to_string()),
+            graph_id: None,
+            name: "Build".to_string(),
+            kind: crate::domain::graphs::GraphNodeKind::Agent,
+            config: serde_json::json!({}),
+            position: 0,
+            created_at: chrono::Utc::now(),
+        });
+    let key = "n2:alt1:alt".to_string();
+    app.graph_not_taken_rects = vec![(key.clone(), ratatui::layout::Rect::new(10, 12, 30, 1))];
+    app.graph_live_follow = false;
+    app.graph_live_selected_node = Some("n2".to_string());
+    app.graph_live_focus = crate::tui::app::types::GraphLiveFocus::Graph;
+
+    // Moving down onto the group row selects it without expanding it.
+    app.graph_live_navigate_sibling(true);
+    assert_eq!(
+        app.graph_live_selected_not_taken.as_deref(),
+        Some(key.as_str())
+    );
+    assert!(!app.graph_expanded_not_taken.contains(&key));
+
+    // Enter toggles the selected group row open and then closed.
+    super::home_preview::handle_preview_key(&mut app, KeyCode::Enter, KeyModifiers::NONE)
+        .expect("enter opens not-taken group");
+    assert!(app.graph_expanded_not_taken.contains(&key));
+    super::home_preview::handle_preview_key(&mut app, KeyCode::Enter, KeyModifiers::NONE)
+        .expect("enter closes not-taken group");
+    assert!(!app.graph_expanded_not_taken.contains(&key));
+
+    // Moving away leaves it closed and clears the group selection.
+    app.graph_live_navigate_sibling(true);
+    assert_eq!(app.graph_live_selected_not_taken, None);
+    assert!(!app.graph_expanded_not_taken.contains(&key));
 }

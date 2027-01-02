@@ -116,11 +116,19 @@ fn anchor_row(bounds: (usize, usize)) -> usize {
     }
 }
 
-fn arc_color(condition: &GraphEdgeCondition, theme: &Theme) -> ratatui::style::Color {
-    match condition {
-        GraphEdgeCondition::Fail | GraphEdgeCondition::Error => theme.status_fail,
-        GraphEdgeCondition::Route(_) => theme.kind_router,
-        _ => theme.dim_text,
+fn arc_color(ret: &ReturnEdge, draw: &GraphDrawResult, theme: &Theme) -> ratatui::style::Color {
+    let taken =
+        draw.taken_edges
+            .contains(&(ret.from.clone(), ret.to.clone(), ret.condition.clone()));
+    if taken
+        && matches!(
+            ret.condition,
+            GraphEdgeCondition::Fail | GraphEdgeCondition::Error
+        )
+    {
+        theme.status_fail
+    } else {
+        theme.dim_text
     }
 }
 
@@ -147,7 +155,7 @@ pub(super) fn overlay_return_arc(
     };
     let from_y = anchor_row(from_bounds);
     let to_y = anchor_row(to_bounds);
-    let style = Style::default().fg(arc_color(&ret.condition, theme));
+    let style = Style::default().fg(arc_color(ret, draw, theme));
 
     if ret.from == ret.to {
         draw_self_loop(lines, draw, ret, from_y, vis_start, vis_end, style);

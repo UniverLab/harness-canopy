@@ -445,6 +445,10 @@ fn preview_enter_key(app: &mut App, code: KeyCode, on_graph: bool) -> bool {
         // on the highlighted node.
         if app.graph_live_follow {
             app.graph_live_enter();
+        } else if let Some(group_key) = app.graph_live_selected_not_taken.clone() {
+            if !app.graph_expanded_not_taken.remove(&group_key) {
+                app.graph_expanded_not_taken.insert(group_key);
+            }
         } else if app.node_tail_dialog_active() {
             app.close_node_tail_dialog();
         } else {

@@ -23,6 +23,7 @@ mod draw;
 mod draw_arc;
 mod draw_cards;
 mod draw_fork;
+mod log;
 mod path;
 mod path_collapse;
 mod rail;
@@ -114,6 +115,8 @@ pub(crate) fn draw_graph_live_view(frame: &mut Frame, area: Rect, app: &mut App,
         running_node_id,
         anim_tick,
         hovered_key: hovered_key.as_deref(),
+        expanded_not_taken: &app.graph_expanded_not_taken,
+        selected_not_taken: app.graph_live_selected_not_taken.as_deref(),
     };
     let mut result = render_graph_live_view(frame, graph_area, &ctx);
     // FR3: the box under the mouse is looked up against this frame's rects.
@@ -128,6 +131,7 @@ pub(crate) fn draw_graph_live_view(frame: &mut Frame, area: Rect, app: &mut App,
     }
     app.graph_hover_key = hovered_after;
     app.graph_box_rects = result.box_rects;
+    app.graph_not_taken_rects = result.not_taken_rects;
 
     app.graph_spec_strip_click_map = result.click_map;
     app.graph_spec_strip_capacity = result.capacity;
@@ -152,6 +156,7 @@ pub(crate) fn draw_graph_live_view(frame: &mut Frame, area: Rect, app: &mut App,
 fn clear_graph_hit_state(app: &mut App) {
     app.graph_spec_strip_click_map.clear();
     app.graph_box_rects.clear();
+    app.graph_not_taken_rects.clear();
     app.graph_hover_key = None;
 }
 
@@ -211,6 +216,10 @@ struct LiveViewContext<'a> {
     /// Collapse key of the box under the mouse, drawn with the hover
     /// preview (`None` when nothing is hovered).
     hovered_key: Option<&'a str>,
+    /// Expanded `Not taken` group keys (`from:exit_target:cond`).
+    expanded_not_taken: &'a std::collections::HashSet<String>,
+    /// Currently selected `Not taken` group header key, if any.
+    selected_not_taken: Option<&'a str>,
 }
 
 /// What [`render_graph_live_view`] hands back to its `App`-owning caller:
@@ -232,6 +241,8 @@ struct LiveViewRenderResult {
     anim_drawn: bool,
     /// Where each diagram box landed on screen, for the hover hit-test.
     box_rects: Vec<(String, Rect)>,
+    /// Where each `Not taken` group header row landed on screen.
+    not_taken_rects: Vec<(String, Rect)>,
 }
 
 #[cfg(test)]
@@ -257,3 +268,6 @@ mod state_layout_tests;
 
 #[cfg(test)]
 mod state_layout_color_tests;
+
+#[cfg(test)]
+mod requirements_tests;

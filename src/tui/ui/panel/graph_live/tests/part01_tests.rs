@@ -17,6 +17,8 @@ fn running_graph_renders_header_queue_graph_and_footer_with_current_node_highlig
             frame,
             area,
             &LiveViewContext {
+                expanded_not_taken: &std::collections::HashSet::new(),
+                selected_not_taken: None,
                 hovered_key: None,
                 state: &state,
                 follow: true,
@@ -88,6 +90,8 @@ fn manual_selection_switches_footer_to_the_picked_node() {
             frame,
             area,
             &LiveViewContext {
+                expanded_not_taken: &std::collections::HashSet::new(),
+                selected_not_taken: None,
                 hovered_key: None,
                 state: &state,
                 follow: false,
@@ -140,6 +144,8 @@ fn spec_strip_shows_distinct_markers_and_selected_detail_with_failure_reason() {
             frame,
             area,
             &LiveViewContext {
+                expanded_not_taken: &std::collections::HashSet::new(),
+                selected_not_taken: None,
                 hovered_key: None,
                 state: &state,
                 follow: true,
@@ -351,6 +357,8 @@ fn spec_strip_single_line_when_few_specs() {
             frame,
             area,
             &LiveViewContext {
+                expanded_not_taken: &std::collections::HashSet::new(),
+                selected_not_taken: None,
                 hovered_key: None,
                 state: &state,
                 follow: true,
@@ -389,6 +397,8 @@ fn spec_strip_click_map_matches_rendered_chip_positions() {
                 frame,
                 area,
                 &LiveViewContext {
+                    expanded_not_taken: &std::collections::HashSet::new(),
+                    selected_not_taken: None,
                     hovered_key: None,
                     state: &state,
                     follow: true,
@@ -461,6 +471,8 @@ fn narrow_width_render_does_not_panic() {
     let state = running_state();
     let node_info = NodeRunInfo::default();
     let ctx = LiveViewContext {
+        expanded_not_taken: &std::collections::HashSet::new(),
+        selected_not_taken: None,
         hovered_key: None,
         state: &state,
         follow: true,
@@ -512,6 +524,8 @@ fn completed_graph_renders_statically_with_completed_icon() {
             frame,
             area,
             &LiveViewContext {
+                expanded_not_taken: &std::collections::HashSet::new(),
+                selected_not_taken: None,
                 hovered_key: None,
                 state: &state,
                 follow: true,
@@ -641,6 +655,8 @@ fn router_diagram_renders_all_targets_and_shows_the_chosen_route() {
             frame,
             area,
             &LiveViewContext {
+                expanded_not_taken: &std::collections::HashSet::new(),
+                selected_not_taken: None,
                 hovered_key: None,
                 state: &state,
                 follow: true,
@@ -688,6 +704,8 @@ fn graph_taller_than_panel_is_clipped_with_indicators() {
             frame,
             area,
             &LiveViewContext {
+                expanded_not_taken: &std::collections::HashSet::new(),
+                selected_not_taken: None,
                 hovered_key: None,
                 state: &state,
                 follow: false,
@@ -724,6 +742,8 @@ fn graph_taller_than_panel_is_clipped_with_indicators() {
             frame,
             area,
             &LiveViewContext {
+                expanded_not_taken: &std::collections::HashSet::new(),
+                selected_not_taken: None,
                 hovered_key: None,
                 state: &state,
                 follow: false,
@@ -764,6 +784,8 @@ fn graph_that_fits_has_no_indicators() {
             frame,
             area,
             &LiveViewContext {
+                expanded_not_taken: &std::collections::HashSet::new(),
+                selected_not_taken: None,
                 hovered_key: None,
                 state: &state,
                 follow: true,
@@ -811,6 +833,8 @@ fn scroll_clamped_to_valid_range() {
                 frame,
                 area,
                 &LiveViewContext {
+                    expanded_not_taken: &std::collections::HashSet::new(),
+                    selected_not_taken: None,
                     hovered_key: None,
                     state: &state,
                     follow: false,
@@ -860,6 +884,8 @@ fn auto_follow_keeps_highlighted_node_visible() {
             frame,
             area,
             &LiveViewContext {
+                expanded_not_taken: &std::collections::HashSet::new(),
+                selected_not_taken: None,
                 hovered_key: None,
                 state: &state,
                 follow: true,
@@ -906,6 +932,8 @@ fn graph_canvas_sits_on_info_bg() {
                 frame,
                 area,
                 &LiveViewContext {
+                    expanded_not_taken: &std::collections::HashSet::new(),
+                    selected_not_taken: None,
                     hovered_key: None,
                     state: &state,
                     follow: true,

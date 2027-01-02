@@ -44,7 +44,7 @@ pub const PHOSPHOR: (u8, u8, u8) = (253, 233, 255);
 /// views stand on.
 pub const TINT_INFO: (u8, u8, u8) = (1, 29, 38);
 pub const TINT_OK: (u8, u8, u8) = (1, 38, 25);
-pub const TINT_WARN: (u8, u8, u8) = (38, 1, 14);
+pub const TINT_WARN: (u8, u8, u8) = (38, 26, 1);
 pub const TINT_ERROR: (u8, u8, u8) = (38, 1, 3);
 pub const STAGE: (u8, u8, u8) = (5, 5, 5);
 
@@ -94,7 +94,7 @@ mod tests {
     fn meaning_tints_keep_their_web_kit_values() {
         assert_eq!(TINT_INFO, (1, 29, 38)); // #011D26
         assert_eq!(TINT_OK, (1, 38, 25)); // #012619
-        assert_eq!(TINT_WARN, (38, 1, 14)); // #26010E
+        assert_eq!(TINT_WARN, (38, 26, 1)); // #261A01
         assert_eq!(TINT_ERROR, (38, 1, 3)); // #260103
         assert_eq!(STAGE, (5, 5, 5)); // #050505
     }

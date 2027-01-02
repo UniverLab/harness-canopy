@@ -4,24 +4,16 @@ use ratatui::style::{Color, Modifier, Style};
 use ratatui::text::{Line, Span};
 use unicode_width::UnicodeWidthStr;
 
-use crate::domain::graphs::GraphSpecStatus;
+use crate::domain::graphs::{GraphSpecStatus, GraphStatus};
 use crate::tui::app::graph_live_state::{GraphLiveState, SpecQueueEntry};
 use crate::tui::ui::theme::Theme;
 use crate::tui::ui::truncate_str;
 
-/// Chip glyph for a queue entry: the current spec always shows `▶`
-/// regardless of its underlying status (running or the next pending one —
-/// see `assemble_graph_live_state`'s `current_spec_id` rule); otherwise the
-/// glyph reflects the terminal status directly, since that's exactly the
-/// case a user goes looking for (which spec failed vs. was skipped).
-fn spec_chip(
-    entry: &SpecQueueEntry,
-    current_spec_id: Option<&str>,
-    theme: &Theme,
-) -> (&'static str, Color) {
-    if Some(entry.spec_id.as_str()) == current_spec_id {
-        return ("▶", theme.status_running);
-    }
+/// Chip glyph for a queue entry: reflects the entry's own status directly
+/// (a pending spec never carries `▶`, and every failed spec carries `✗` in
+/// red). Callers bold the chip being shown (`selected`, or `current_spec_id`
+/// when nothing is manually selected).
+fn spec_chip(entry: &SpecQueueEntry, theme: &Theme) -> (&'static str, Color) {
     match entry.status {
         GraphSpecStatus::Pending => ("○", theme.dim_text),
         GraphSpecStatus::Running => ("▶", theme.status_running),
@@ -61,6 +53,49 @@ pub(super) struct SpecStripLayout {
 /// running/next-pending spec when nothing is manually selected. While
 /// `narrow` the strip is a single chip (the active spec stays visible) plus
 /// one truncated detail row.
+fn wide_strip_window(
+    state: &GraphLiveState,
+    selected_spec_id: Option<&str>,
+    scroll: usize,
+    area_width: u16,
+    area_height: u16,
+) -> (usize, usize, usize, bool) {
+    let total = state.spec_queue.len();
+    let chips_per_line = (area_width / SPEC_CHIP_WIDTH).max(1) as usize;
+    let lines_needed = total.div_ceil(chips_per_line);
+    const RESERVED_NON_CHIP_LINES: u16 = 8;
+    let max_chip_lines = area_height.saturating_sub(RESERVED_NON_CHIP_LINES).max(1) as usize;
+    let chip_lines = lines_needed.min(max_chip_lines);
+    let truncated = total > chip_lines * chips_per_line;
+    let capacity = if truncated {
+        let last_line_reserved = SPEC_STRIP_RANGE_SUFFIX_WIDTH
+            .div_ceil(SPEC_CHIP_WIDTH)
+            .max(1) as usize;
+        chip_lines.saturating_sub(1) * chips_per_line
+            + chips_per_line.saturating_sub(last_line_reserved)
+    } else {
+        chip_lines * chips_per_line
+    }
+    .max(1);
+    let shown_id = selected_spec_id.or(state.current_spec_id.as_deref());
+    let shown_idx = shown_id
+        .and_then(|id| state.spec_queue.iter().position(|e| e.spec_id == id))
+        .unwrap_or(0);
+    let start = if truncated
+        && scroll == 0
+        && state.graph_status == GraphStatus::Failed
+        && shown_idx >= capacity
+    {
+        shown_idx
+            .saturating_sub(capacity / 2)
+            .min(total.saturating_sub(capacity))
+    } else {
+        scroll.min(total.saturating_sub(capacity))
+    };
+    let end = (start + capacity).min(total);
+    (start, end, capacity, truncated)
+}
+
 pub(super) fn spec_strip_layout(
     state: &GraphLiveState,
     selected_spec_id: Option<&str>,
@@ -82,31 +117,13 @@ pub(super) fn spec_strip_layout(
         };
     }
 
-    let total = state.spec_queue.len();
     if narrow {
         return narrow_spec_strip_layout(state, selected_spec_id, area_width, theme);
     }
-    let chips_per_line = (area_width / SPEC_CHIP_WIDTH).max(1) as usize;
-    let lines_needed = total.div_ceil(chips_per_line);
-    const RESERVED_NON_CHIP_LINES: u16 = 8;
-    let max_chip_lines = area_height.saturating_sub(RESERVED_NON_CHIP_LINES).max(1) as usize;
-    let chip_lines = lines_needed.min(max_chip_lines);
-    let truncated = total > chip_lines * chips_per_line;
-    let capacity = if truncated {
-        // Round up: reserving 3 whole chips (12 cols) for a 14-col suffix
-        // leaves the "(a-b of N)" text spilling past the line and soft-wrapping
-        // onto an extra visual row. Reserve the ceiling so it fits.
-        let last_line_reserved = SPEC_STRIP_RANGE_SUFFIX_WIDTH
-            .div_ceil(SPEC_CHIP_WIDTH)
-            .max(1) as usize;
-        chip_lines.saturating_sub(1) * chips_per_line
-            + chips_per_line.saturating_sub(last_line_reserved)
-    } else {
-        chip_lines * chips_per_line
-    };
-    let capacity = capacity.max(1);
-    let start = scroll.min(total.saturating_sub(capacity));
-    let end = (start + capacity).min(total);
+    let total = state.spec_queue.len();
+    let (start, end, capacity, truncated) =
+        wide_strip_window(state, selected_spec_id, scroll, area_width, area_height);
+    let shown_id = selected_spec_id.or(state.current_spec_id.as_deref());
 
     let mut chip_lines_vec: Vec<Line<'static>> = Vec::new();
     let mut click_map: Vec<(String, u16, u16, u16)> = Vec::new();
@@ -120,14 +137,15 @@ pub(super) fn spec_strip_layout(
             row_offset += 1;
             col = 0;
         }
-        let (icon, color) = spec_chip(entry, state.current_spec_id.as_deref(), theme);
+        let (icon, color) = spec_chip(entry, theme);
         let selected = Some(entry.spec_id.as_str()) == selected_spec_id;
-        let core = if selected {
+        let is_shown = Some(entry.spec_id.as_str()) == shown_id;
+        let core = if is_shown {
             format!("[{icon}]")
         } else {
             format!(" {icon} ")
         };
-        let style = if selected {
+        let style = if selected || is_shown {
             Style::default().fg(color).add_modifier(Modifier::BOLD)
         } else {
             Style::default().fg(color)
@@ -181,7 +199,7 @@ fn spec_detail_lines(
         return Vec::new();
     };
 
-    let (_, color) = spec_chip(entry, state.current_spec_id.as_deref(), theme);
+    let (_, color) = spec_chip(entry, theme);
     let mut lines = Vec::new();
 
     // SPECCODE: Show code badge before name, then dimmed type/scope
@@ -234,9 +252,25 @@ fn spec_detail_lines(
     lines
 }
 
-/// Narrow single-pane strip: one chip for the active spec (the running
-/// spec, else the manual selection, else the first) plus a single detail
-/// row truncated to the available width.
+/// Width in columns of a narrow chip window `[start, end)` inside `total`:
+/// each chip is `"<icon> "` (2 cols, trailing space omitted at the right end),
+/// plus 1 column per side that hides specs behind `…`.
+fn narrow_window_width(start: usize, end: usize, total: usize) -> usize {
+    let chips = end - start;
+    let left_ell = usize::from(start > 0);
+    let right_ell = usize::from(end < total);
+    let chips_w = if right_ell == 0 {
+        (chips * 2).saturating_sub(1)
+    } else {
+        chips * 2
+    };
+    left_ell + chips_w + right_ell
+}
+
+/// Narrow single-pane strip (`< 80` cols): one row of mark chips centered on
+/// the shown spec, expanding right first (odd free place goes to the right)
+/// and spilling at either end, with `…` on any side that hides specs, plus
+/// one truncated detail row.
 fn narrow_spec_strip_layout(
     state: &GraphLiveState,
     selected_spec_id: Option<&str>,
@@ -244,27 +278,67 @@ fn narrow_spec_strip_layout(
     theme: &Theme,
 ) -> SpecStripLayout {
     let total = state.spec_queue.len();
-    let active = state
-        .current_spec_id
-        .as_deref()
+    let active = selected_spec_id
         .and_then(|id| state.spec_queue.iter().position(|e| e.spec_id == id))
         .or_else(|| {
-            selected_spec_id.and_then(|id| state.spec_queue.iter().position(|e| e.spec_id == id))
+            state
+                .current_spec_id
+                .as_deref()
+                .and_then(|id| state.spec_queue.iter().position(|e| e.spec_id == id))
         })
         .unwrap_or(0)
         .min(total.saturating_sub(1));
-    let entry = &state.spec_queue[active];
-    let (icon, color) = spec_chip(entry, state.current_spec_id.as_deref(), theme);
-    let line = Line::from(vec![
-        Span::styled(
-            format!("[{icon}]"),
-            Style::default().fg(color).add_modifier(Modifier::BOLD),
-        ),
-        Span::raw(" "),
-    ]);
-    let click_map = vec![(entry.spec_id.clone(), 0, 0, 3)];
-    let mut lines = vec![line];
-    let detail_id = Some(entry.spec_id.as_str());
+    let max_w = area_width as usize;
+    let mut start = active;
+    let mut end = active + 1;
+    loop {
+        let mut grew = false;
+        if end < total && narrow_window_width(start, end + 1, total) <= max_w {
+            end += 1;
+            grew = true;
+        }
+        if start > 0 && narrow_window_width(start - 1, end, total) <= max_w {
+            start -= 1;
+            grew = true;
+        }
+        if !grew {
+            break;
+        }
+    }
+
+    let dim = Style::default().fg(theme.dim_text);
+    let mut spans: Vec<Span<'static>> = Vec::new();
+    let mut click_map: Vec<(String, u16, u16, u16)> = Vec::new();
+    let mut col: u16 = 0;
+    if start > 0 {
+        spans.push(Span::styled("…", dim));
+        col += 1;
+    }
+    for (idx, entry) in state.spec_queue[start..end].iter().enumerate() {
+        let abs = start + idx;
+        let (icon, color) = spec_chip(entry, theme);
+        let style = if abs == active {
+            Style::default().fg(color).add_modifier(Modifier::BOLD)
+        } else {
+            Style::default().fg(color)
+        };
+        let is_last = abs + 1 == end && end == total;
+        let chip_text = if is_last {
+            icon.to_string()
+        } else {
+            format!("{icon} ")
+        };
+        let chip_w = UnicodeWidthStr::width(chip_text.as_str()) as u16;
+        click_map.push((entry.spec_id.clone(), 0, col, col + 1));
+        spans.push(Span::styled(chip_text, style));
+        col += chip_w;
+    }
+    if end < total {
+        spans.push(Span::styled("…", dim));
+    }
+
+    let mut lines = vec![Line::from(spans)];
+    let detail_id = Some(state.spec_queue[active].spec_id.as_str());
     if let Some(mut detail) = spec_detail_lines(state, detail_id, theme)
         .into_iter()
         .next()
@@ -275,7 +349,7 @@ fn narrow_spec_strip_layout(
     SpecStripLayout {
         lines,
         click_map,
-        capacity: 1,
+        capacity: end - start,
         chip_line_count: 1,
     }
 }

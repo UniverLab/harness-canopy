@@ -174,21 +174,40 @@ impl App {
         Self::dfs_concrete_ids(order, state)
     }
 
-    /// Move to the next/previous node in DFS visual order (Up/Down).
+    /// Move to the next/previous item in DFS visual order (Up/Down), including
+    /// rendered `Not taken` group rows so `Enter` can open/close them by keyboard.
     pub fn graph_live_navigate_sibling(&mut self, forward: bool) {
-        let ids = self.dfs_order();
-        if ids.is_empty() {
+        let mut items: Vec<(bool, String)> =
+            self.dfs_order().into_iter().map(|id| (false, id)).collect();
+        for (group_key, _) in &self.graph_not_taken_rects {
+            if !items.iter().any(|(is_g, k)| *is_g && k == group_key) {
+                items.push((true, group_key.clone()));
+            }
+        }
+        if items.is_empty() {
             return;
         }
-        let current = self.graph_live_highlighted_node_id().map(str::to_string);
-        // Map current concrete id to its collapsed representation for index lookup
-        // dfs_order already returns concrete ids (ensemble first member), so direct lookup works
-        let idx = current
-            .as_deref()
-            .and_then(|id| ids.iter().position(|n| n == id))
-            .unwrap_or(0);
-        let next_idx = crate::tui::selection::move_index(idx, ids.len(), forward);
-        self.graph_live_selected_node = Some(ids[next_idx].clone());
+        let idx = if let Some(group_key) = self.graph_live_selected_not_taken.as_deref() {
+            items
+                .iter()
+                .position(|(is_g, k)| *is_g && k == group_key)
+                .unwrap_or(0)
+        } else {
+            let current = self.graph_live_highlighted_node_id().map(str::to_string);
+            current
+                .as_deref()
+                .and_then(|id| items.iter().position(|(is_g, k)| !*is_g && k == id))
+                .unwrap_or(0)
+        };
+        let next_idx = crate::tui::selection::move_index(idx, items.len(), forward);
+        let (is_group, key) = items[next_idx].clone();
+        if is_group {
+            self.graph_live_selected_not_taken = Some(key);
+            self.graph_live_selected_node = None;
+        } else {
+            self.graph_live_selected_node = Some(key);
+            self.graph_live_selected_not_taken = None;
+        }
         self.graph_live_follow = false;
     }
 
@@ -233,6 +252,7 @@ impl App {
         let target_id = Self::nav_ensemble_first_member(state, &target_key)
             .unwrap_or_else(|| target_key.clone());
         self.graph_live_selected_node = Some(target_id);
+        self.graph_live_selected_not_taken = None;
         self.graph_live_follow = false;
     }
 
@@ -255,6 +275,7 @@ impl App {
         let parent_id = Self::nav_ensemble_first_member(state, &parent_key)
             .unwrap_or_else(|| parent_key.clone());
         self.graph_live_selected_node = Some(parent_id);
+        self.graph_live_selected_not_taken = None;
         self.graph_live_follow = false;
     }
 
@@ -333,6 +354,7 @@ impl App {
     pub fn graph_live_reset_follow(&mut self) {
         self.graph_live_follow = true;
         self.graph_live_selected_node = None;
+        self.graph_live_selected_not_taken = None;
         self.graph_live_follow_anchor = None;
     }
 

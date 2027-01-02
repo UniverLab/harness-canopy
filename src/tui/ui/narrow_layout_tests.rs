@@ -286,10 +286,19 @@ fn open_graph_draw_shows_name_state_progress_and_a_two_row_strip() {
                 "{width}: narrow open graph must hide sidebar hit state"
             );
             assert_eq!(app.last_sync_area, None, "{width}: sync panel hidden");
-            assert_eq!(app.graph_spec_strip_click_map.len(), 1, "{width}: one chip");
-            assert_eq!(app.graph_spec_strip_capacity, 1, "{width}: capacity 1");
             assert_eq!(
-                app.graph_spec_strip_click_map[0].0, "s1",
+                app.graph_spec_strip_click_map.len(),
+                5,
+                "{width}: all 5 chips fit in one narrow row"
+            );
+            assert_eq!(
+                app.graph_spec_strip_capacity, 5,
+                "{width}: capacity fits all 5 specs"
+            );
+            assert!(
+                app.graph_spec_strip_click_map
+                    .iter()
+                    .any(|(id, _, _, _)| id == "s1"),
                 "{width}: current spec stays visible even when s3 is selected"
             );
             let buf = terminal.backend().buffer();

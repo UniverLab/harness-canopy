@@ -16,8 +16,8 @@ use super::{cycle_sidebar_layer_and_normalize_focus, switch_sidebar_tab_and_norm
 use crate::tui::agent::InteractiveAgent;
 use crate::tui::app::types::{AgentEntry, App, Focus, ProjectTab, SidebarLayer, TerminalSelection};
 
-pub(super) use super::mouse_panel::handle_panel_border_drag;
 pub(crate) use super::mouse_panel::handle_panel_mouse;
+pub(super) use super::mouse_panel::{handle_graph_live_panel_mouse, handle_panel_border_drag};
 
 pub(super) fn handle_mouse(app: &mut App, mouse: MouseEvent) -> Result<()> {
     if crate::tui::toast::handle_toast_mouse(app, &mouse) {
@@ -349,81 +349,6 @@ pub(super) fn handle_project_panel_mouse(app: &mut App, mouse: &MouseEvent) -> b
     }
 }
 
-/// Handle a mouse event landing on the live graph view's spec marker strip —
-/// reuses the click-map-populated-during-draw pattern from the sidebar and
-/// project panel rather than a second hit-testing mechanism. A left-click on
-/// a chip selects that spec (entering manual selection, same as arrow-key
-/// navigation); the scroll wheel over the chip row pages a truncated strip.
-/// Returns `true` if consumed.
-pub(super) fn handle_graph_live_panel_mouse(app: &mut App, mouse: &MouseEvent) -> bool {
-    if app.focus != Focus::Preview
-        || app.sidebar_layer != SidebarLayer::Automation
-        || app.automation_kind != crate::tui::app::AutomationKind::Graph
-    {
-        return false;
-    }
-    let (panel_w, panel_h) = app.last_panel_inner;
-    let panel_rect =
-        ratatui::layout::Rect::new(app.last_panel_x, app.last_panel_y, panel_w, panel_h);
-    if !rect_contains_point(panel_rect, mouse.column, mouse.row) {
-        return false;
-    }
-
-    match mouse.kind {
-        MouseEventKind::Down(MouseButton::Left) => {
-            if let Some(spec_id) = graph_spec_strip_at(app, mouse.row, mouse.column) {
-                app.graph_spec_strip_select(spec_id);
-                return true;
-            }
-            let Some(key) = super::graph_live_hover::graph_box_key_at(
-                &app.graph_box_rects,
-                Some((mouse.column, mouse.row)),
-            ) else {
-                return false;
-            };
-            let node_id = app
-                .graph_live_state
-                .as_ref()
-                .and_then(|s| {
-                    s.ensembles
-                        .iter()
-                        .find(|e| e.ensemble_id == key)
-                        .and_then(|e| e.members.first().map(|m| m.node_id.clone()))
-                })
-                .unwrap_or(key);
-            app.graph_live_selected_node = Some(node_id);
-            app.graph_live_follow = false;
-            app.graph_live_focus = crate::tui::app::types::GraphLiveFocus::Graph;
-            true
-        }
-        MouseEventKind::ScrollUp
-            if graph_spec_strip_row_range(app)
-                .is_some_and(|(lo, hi)| mouse.row >= lo && mouse.row <= hi) =>
-        {
-            scroll_graph_spec_strip(app, 1);
-            true
-        }
-        MouseEventKind::ScrollDown
-            if graph_spec_strip_row_range(app)
-                .is_some_and(|(lo, hi)| mouse.row >= lo && mouse.row <= hi) =>
-        {
-            scroll_graph_spec_strip(app, -1);
-            true
-        }
-        MouseEventKind::ScrollUp => {
-            app.graph_live_view_scroll_step(-3);
-            app.graph_live_follow = false;
-            true
-        }
-        MouseEventKind::ScrollDown => {
-            app.graph_live_view_scroll_step(3);
-            app.graph_live_follow = false;
-            true
-        }
-        _ => false,
-    }
-}
-
 /// A left-click on the central preview area enters focus on the previewed
 /// session (CT6) — the mouse equivalent of pressing Enter in Preview.
 /// Consumes the click so it never reaches PTY forwarding or
@@ -468,44 +393,6 @@ pub(super) fn handle_preview_focus_click(app: &mut App, mouse: &MouseEvent) -> b
     app.log_scroll = 0;
     app.focus = Focus::Agent;
     true
-}
-
-/// Map a graph-live-panel (row, col) to the spec id whose marker chip is
-/// rendered there, via the click map populated during draw.
-fn graph_spec_strip_at(app: &App, row: u16, col: u16) -> Option<String> {
-    app.graph_spec_strip_click_map
-        .iter()
-        .find(|&&(_, chip_row, start, end)| row == chip_row && col >= start && col < end)
-        .map(|(id, _, _, _)| id.clone())
-}
-
-/// The screen row range the marker strip's chips are rendered on, if any are
-/// currently visible (empty when there's no spec queue to show).
-fn graph_spec_strip_row_range(app: &App) -> Option<(u16, u16)> {
-    if app.graph_spec_strip_click_map.is_empty() {
-        return None;
-    }
-    let min_row = app
-        .graph_spec_strip_click_map
-        .iter()
-        .map(|&(_, r, _, _)| r)
-        .min()?;
-    let max_row = app
-        .graph_spec_strip_click_map
-        .iter()
-        .map(|&(_, r, _, _)| r)
-        .max()?;
-    Some((min_row, max_row))
-}
-
-fn scroll_graph_spec_strip(app: &mut App, dir: i32) {
-    let total = app
-        .graph_live_state
-        .as_ref()
-        .map_or(0, |state| state.spec_queue.len());
-    let capacity = app.graph_spec_strip_capacity.max(1);
-    app.graph_spec_strip_scroll =
-        clamp_sidebar_scroll(app.graph_spec_strip_scroll, total, capacity, dir);
 }
 
 /// Map a main-panel column (on the tab-bar row) to the `ProjectTab` rendered

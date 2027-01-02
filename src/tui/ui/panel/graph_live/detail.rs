@@ -1,167 +1,29 @@
-//! Right-hand detail card, recovery summary line, and bottom event log
-//! for the live graph view. Reads exclusively from `GraphLiveState`'s
-//! `node_runs` and `GraphPath` — no second event store.
+//! Right-hand detail card and compact inline detail lines for the live graph
+//! view. Reads exclusively from `GraphLiveState` and `GraphPath` — no second
+//! event store.
+
+use std::collections::{HashMap, HashSet};
 
 use chrono::Local;
 use ratatui::style::{Color, Modifier, Style};
 use ratatui::text::{Line, Span};
-use unicode_width::UnicodeWidthStr;
 
-use super::chrome::{run_status_span, waiting_for_text};
-use super::draw::{format_duration, truncate_str_width};
-use super::path::{condition_label, Collapsed, GraphPath};
+use super::chrome::waiting_for_text;
+use super::draw::{format_duration, truncate_str_width, BoxRect};
+use super::log::{display_name_for_key, ensemble_for_node, short_status_word};
+use super::path::{
+    collapse_key, collapse_nodes, condition_label, ensemble_index, not_taken_group_key, Collapsed,
+    GraphPath,
+};
 use crate::domain::graphs::{GraphEdgeCondition, GraphNodeKind, GraphRunStatus};
 use crate::tui::app::graph_live_state::{GraphLiveState, NodeRunInfo, NodeRunRecord};
 use crate::tui::ui::theme::Theme;
 
-/// Width reserved for the right detail card when the panel is wide enough
-/// (`w >= 100`). Returns `None` below 100 columns.
+/// Width reserved for the right detail card when at least 80 columns remain
+/// for the graph path after subtracting the card (32..=38) and a 2-column gap.
 pub(super) fn right_card_width(area_width: u16) -> Option<u16> {
-    (area_width >= 100).then(|| (area_width / 3).clamp(32, 38))
-}
-
-/// Number of log rows to display at the bottom of the live graph view:
-/// 5 at 40+ terminal rows, 3 at 24..40, and 0 below 24.
-pub(super) fn log_row_count(area_height: u16) -> usize {
-    if area_height >= 40 {
-        5
-    } else if area_height >= 24 {
-        3
-    } else {
-        0
-    }
-}
-
-/// Single `on error → <names>` line placed above the log when the graph has
-/// one or more recovery nodes.
-pub(super) fn recovery_line(
-    path: &GraphPath,
-    state: &GraphLiveState,
-    width: usize,
-    theme: &Theme,
-) -> Option<Line<'static>> {
-    if path.recovery_nodes.is_empty() || width == 0 {
-        return None;
-    }
-    let names: Vec<String> = path
-        .recovery_nodes
-        .iter()
-        .map(|key| display_name_for_key(state, key))
-        .collect();
-    let label = truncate_str_width(&format!("on error → {}", names.join(", ")), width);
-    Some(Line::from(Span::styled(
-        label,
-        Style::default().fg(theme.status_fail),
-    )))
-}
-
-/// Bottom event log showing the latest `rows` runs of the current spec,
-/// oldest first: `<local time> <node> <result> <detail>`.
-pub(super) fn event_log_lines(
-    state: &GraphLiveState,
-    rows: usize,
-    width: usize,
-    time_format: &str,
-    theme: &Theme,
-) -> Vec<Line<'static>> {
-    if rows == 0 || width == 0 {
-        return Vec::new();
-    }
-    if state.node_runs.is_empty() {
-        return vec![Line::from(Span::styled(
-            truncate_str_width("no runs yet", width),
-            Style::default().fg(theme.dim_text),
-        ))];
-    }
-    let start = state.node_runs.len().saturating_sub(rows);
-    state.node_runs[start..]
-        .iter()
-        .map(|rec| format_log_row(state, rec, width, time_format, theme))
-        .collect()
-}
-
-fn format_log_row(
-    state: &GraphLiveState,
-    rec: &NodeRunRecord,
-    width: usize,
-    time_format: &str,
-    theme: &Theme,
-) -> Line<'static> {
-    let time_s = rec
-        .started_at
-        .with_timezone(&Local)
-        .format(time_format)
-        .to_string();
-    let node_name = state
-        .effective_nodes
-        .iter()
-        .find(|n| n.id == rec.node_id)
-        .map(|n| n.name.as_str())
-        .unwrap_or(rec.node_id.as_str());
-    let status_span = run_status_span(Some(rec.status), theme);
-    let status_text = short_status_word(rec.status);
-    let detail = log_record_detail(rec);
-
-    let prefix = format!("{time_s} ");
-    let suffix = if detail.is_empty() {
-        String::new()
-    } else {
-        format!(" {detail}")
-    };
-    let fixed_w = UnicodeWidthStr::width(prefix.as_str())
-        + UnicodeWidthStr::width(status_text)
-        + 1
-        + UnicodeWidthStr::width(suffix.as_str());
-    let name_budget = width.saturating_sub(fixed_w).max(4);
-    let short_name = truncate_str_width(node_name, name_budget);
-
-    let mut spans = vec![
-        Span::styled(prefix, Style::default().fg(theme.dim_text)),
-        Span::styled(short_name, Style::default().fg(theme.text_primary)),
-        Span::raw(" "),
-        Span::styled(status_text.to_string(), status_span.style),
-    ];
-    if !detail.is_empty() {
-        let rem = width.saturating_sub(
-            spans
-                .iter()
-                .map(|s| UnicodeWidthStr::width(s.content.as_ref()))
-                .sum::<usize>()
-                + 1,
-        );
-        if rem > 0 {
-            spans.push(Span::raw(" "));
-            spans.push(Span::styled(
-                truncate_str_width(&detail, rem),
-                Style::default().fg(theme.dim_text),
-            ));
-        }
-    }
-    Line::from(spans)
-}
-
-fn short_status_word(status: GraphRunStatus) -> &'static str {
-    match status {
-        GraphRunStatus::Running => "running",
-        GraphRunStatus::Waiting => "waiting",
-        GraphRunStatus::Pass => "pass",
-        GraphRunStatus::Fail => "fail",
-        GraphRunStatus::Error => "error",
-        GraphRunStatus::Interrupted => "interrupted",
-    }
-}
-
-fn log_record_detail(rec: &NodeRunRecord) -> String {
-    if let Some(err) = rec.error_line.as_deref() {
-        return err.to_string();
-    }
-    if let Some(route) = rec.chosen_route.as_deref() {
-        return format!("→ {route}");
-    }
-    if rec.duration_secs > 0 {
-        return format_duration(rec.duration_secs);
-    }
-    rec.executed_model.clone().unwrap_or_default()
+    let cw = (area_width / 3).clamp(32, 38);
+    (area_width.saturating_sub(cw + 2) >= 80).then_some(cw)
 }
 
 /// Resolve which node the detail card should focus: selected when inspecting,
@@ -194,18 +56,21 @@ pub(super) fn focused_node_id(
 pub(super) struct CardArgs<'a> {
     pub(super) state: &'a GraphLiveState,
     pub(super) path: &'a GraphPath,
-    pub(super) nodes: &'a std::collections::HashMap<String, Collapsed<'a>>,
+    pub(super) nodes: &'a HashMap<String, Collapsed<'a>>,
     pub(super) focused_id: Option<&'a str>,
     pub(super) node_info: &'a NodeRunInfo,
     pub(super) card_w: usize,
     pub(super) time_format: &'a str,
     pub(super) theme: &'a Theme,
     pub(super) skip_active_header: bool,
+    pub(super) expanded_not_taken: &'a HashSet<String>,
+    pub(super) selected_not_taken: Option<&'a str>,
 }
 
 /// Render the right-hand detail card for `args.focused_id` plus `Not taken` and
-/// `Unreachable` directly below it.
-pub(super) fn right_card_lines(args: &CardArgs<'_>) -> Vec<Line<'static>> {
+/// `Unreachable` directly below it, returning `(lines, not_taken_rects)` in
+/// card-local coordinates.
+pub(super) fn right_card_lines(args: &CardArgs<'_>) -> (Vec<Line<'static>>, Vec<BoxRect>) {
     let inner_w = args.card_w.saturating_sub(4).max(1);
     let mut content: Vec<Line<'static>> = Vec::new();
     match args.focused_id {
@@ -217,8 +82,9 @@ pub(super) fn right_card_lines(args: &CardArgs<'_>) -> Vec<Line<'static>> {
     }
 
     let mut out = wrap_in_card_box(content, args.card_w, args.theme);
-    push_off_path_below_card(args.path, args.nodes, args.card_w, args.theme, &mut out);
-    out
+    let mut not_taken_rects = Vec::new();
+    push_off_path_below_card(args, &mut out, &mut not_taken_rects);
+    (out, not_taken_rects)
 }
 
 fn push_focused_card_body(
@@ -236,10 +102,8 @@ fn push_focused_card_body(
         )));
         return;
     };
-    let ensemble = state
-        .ensembles
-        .iter()
-        .find(|e| e.join_node_id == node_id || e.members.iter().any(|m| m.node_id == node_id));
+    let ensemble = ensemble_for_node(state, node_id);
+    let display_name = ensemble.map_or(node.name.as_str(), |e| e.name.as_str());
     let kind_label = if node.kind == GraphNodeKind::Join && ensemble.is_some() {
         "quorum"
     } else {
@@ -248,7 +112,7 @@ fn push_focused_card_body(
 
     if !args.skip_active_header {
         out.push(Line::from(Span::styled(
-            truncate_str_width(&node.name, inner_w),
+            truncate_str_width(display_name, inner_w),
             Style::default()
                 .fg(theme.header_color)
                 .add_modifier(Modifier::BOLD),
@@ -421,17 +285,29 @@ fn push_exits_section(
     theme: &Theme,
     out: &mut Vec<Line<'static>>,
 ) {
-    let recovery: std::collections::HashSet<&str> =
-        path.recovery_nodes.iter().map(String::as_str).collect();
-    let exits: Vec<_> = state
-        .effective_edges
-        .iter()
-        .filter(|e| e.from_node == node_id)
-        .filter(|e| {
-            !(matches!(e.condition, GraphEdgeCondition::Error)
-                && recovery.contains(e.to_node.as_str()))
-        })
-        .collect();
+    let index = ensemble_index(state);
+    let (collapsed, _) = collapse_nodes(state, &index);
+    let from_key = collapse_key(node_id, &index, &collapsed).unwrap_or_else(|| node_id.to_string());
+    let recovery: HashSet<&str> = path.recovery_nodes.iter().map(String::as_str).collect();
+    let mut seen: HashSet<(GraphEdgeCondition, String)> = HashSet::new();
+    let mut exits: Vec<(String, GraphEdgeCondition, String)> = Vec::new();
+    for edge in &state.effective_edges {
+        if edge.from_node != node_id {
+            continue;
+        }
+        let target_key =
+            collapse_key(&edge.to_node, &index, &collapsed).unwrap_or_else(|| edge.to_node.clone());
+        if matches!(edge.condition, GraphEdgeCondition::Error)
+            && recovery.contains(target_key.as_str())
+        {
+            continue;
+        }
+        if !seen.insert((edge.condition.clone(), target_key.clone())) {
+            continue;
+        }
+        let target_name = display_name_for_key(state, &target_key);
+        exits.push((target_key, edge.condition.clone(), target_name));
+    }
     if exits.is_empty() {
         return;
     }
@@ -441,21 +317,11 @@ fn push_exits_section(
             .fg(theme.dim_text)
             .add_modifier(Modifier::BOLD),
     )));
-    for edge in exits {
-        let cond = condition_label(&edge.condition).unwrap_or_else(|| "pass".to_string());
-        let target = state
-            .effective_nodes
-            .iter()
-            .find(|n| n.id == edge.to_node)
-            .map(|n| n.name.as_str())
-            .unwrap_or(edge.to_node.as_str());
-        let color = match edge.condition {
-            GraphEdgeCondition::Fail | GraphEdgeCondition::Error => theme.status_fail,
-            GraphEdgeCondition::Route(_) => theme.kind_router,
-            _ => theme.dim_text,
-        };
+    for (target_key, cond_val, target_name) in exits {
+        let cond = condition_label(&cond_val).unwrap_or_else(|| "pass".to_string());
+        let color = exit_line_color(path, &from_key, &target_key, &cond_val, theme);
         out.push(Line::from(Span::styled(
-            truncate_str_width(&format!("if {cond} → {target}"), inner_w),
+            truncate_str_width(&format!("if {cond} → {target_name}"), inner_w),
             Style::default().fg(color),
         )));
     }
@@ -496,51 +362,68 @@ fn wrap_in_card_box(
 }
 
 fn push_off_path_below_card(
-    path: &GraphPath,
-    nodes: &std::collections::HashMap<String, Collapsed<'_>>,
-    card_w: usize,
-    theme: &Theme,
+    args: &CardArgs<'_>,
     out: &mut Vec<Line<'static>>,
+    not_taken_rects: &mut Vec<BoxRect>,
 ) {
-    let dim = Style::default().fg(theme.dim_text);
-    if !path.not_taken.is_empty() {
+    let dim = Style::default().fg(args.theme.dim_text);
+    if !args.path.not_taken.is_empty() {
         out.push(Line::from(""));
         out.push(Line::from(Span::styled("Not taken", dim)));
-        for group in &path.not_taken {
+        for group in &args.path.not_taken {
+            let group_key = not_taken_group_key(group);
+            let expanded = args.expanded_not_taken.contains(&group_key);
+            let selected = args.selected_not_taken == Some(group_key.as_str());
             let cond = condition_label(&group.condition).unwrap_or_else(|| "pass".to_string());
-            let target = collapsed_name(nodes, &group.exit_target);
+            let target = collapsed_name(args.nodes, &group.exit_target);
+            let arrow = if expanded { "▾" } else { "▸" };
+            let style = if selected {
+                dim.add_modifier(Modifier::REVERSED)
+            } else {
+                dim
+            };
+            let y = out.len();
             out.push(Line::from(Span::styled(
                 truncate_str_width(
-                    &format!("▸ {cond} → {target} ({})", group.nodes.len()),
-                    card_w,
+                    &format!("{arrow} {cond} → {target} ({})", group.nodes.len()),
+                    args.card_w,
                 ),
-                dim,
+                style,
             )));
-            for key in &group.nodes {
-                out.push(Line::from(Span::styled(
-                    truncate_str_width(&format!("  · {}", collapsed_name(nodes, key)), card_w),
-                    Style::default().fg(theme.status_disabled),
-                )));
+            not_taken_rects.push((group_key, 0, y, args.card_w, 1));
+            if expanded {
+                for key in &group.nodes {
+                    out.push(Line::from(Span::styled(
+                        truncate_str_width(
+                            &format!("  · {}", collapsed_name(args.nodes, key)),
+                            args.card_w,
+                        ),
+                        Style::default().fg(args.theme.status_disabled),
+                    )));
+                }
             }
         }
     }
-    if !path.unreachable.is_empty() {
+    if !args.path.unreachable.is_empty() {
         out.push(Line::from(""));
         out.push(Line::from(Span::styled(
-            format!("Unreachable ({})", path.unreachable.len()),
+            format!("Unreachable ({})", args.path.unreachable.len()),
             dim,
         )));
-        for key in &path.unreachable {
+        for key in &args.path.unreachable {
             out.push(Line::from(Span::styled(
-                truncate_str_width(&format!("  · {}", collapsed_name(nodes, key)), card_w),
-                Style::default().fg(theme.status_disabled),
+                truncate_str_width(
+                    &format!("  · {}", collapsed_name(args.nodes, key)),
+                    args.card_w,
+                ),
+                Style::default().fg(args.theme.status_disabled),
             )));
         }
     }
 }
 
 /// 2–3 compact inline detail lines rendered directly under the selected row
-/// when inspecting without room for the right detail card (`w < 100`).
+/// when inspecting without room for the right detail card (`w < 120`).
 pub(super) fn inline_detail_lines(
     state: &GraphLiveState,
     node_id: &str,
@@ -617,49 +500,61 @@ pub(super) fn inline_detail_lines(
                 )));
             }
         }
-    } else if let Some(edge) = state
-        .effective_edges
-        .iter()
-        .find(|e| e.from_node == node_id)
-    {
-        let cond = condition_label(&edge.condition).unwrap_or_else(|| "pass".to_string());
-        let target = state
-            .effective_nodes
+    } else {
+        let path = super::path::build_graph_path(state);
+        let index = ensemble_index(state);
+        let (collapsed, _) = collapse_nodes(state, &index);
+        let recovery: HashSet<&str> = path.recovery_nodes.iter().map(String::as_str).collect();
+        let fk = collapse_key(node_id, &index, &collapsed).unwrap_or_else(|| node_id.to_string());
+        if let Some((edge, tk)) = state
+            .effective_edges
             .iter()
-            .find(|n| n.id == edge.to_node)
-            .map(|n| n.name.as_str())
-            .unwrap_or(edge.to_node.as_str());
-        lines.push(Line::from(Span::styled(
-            truncate_str_width(&format!("if {cond} → {target}"), width),
-            Style::default().fg(exit_line_color(&edge.condition, theme)),
-        )));
+            .filter(|e| e.from_node == node_id)
+            .find_map(|e| {
+                let tk = collapse_key(&e.to_node, &index, &collapsed)
+                    .unwrap_or_else(|| e.to_node.clone());
+                if matches!(e.condition, GraphEdgeCondition::Error)
+                    && recovery.contains(tk.as_str())
+                {
+                    None
+                } else {
+                    Some((e, tk))
+                }
+            })
+        {
+            let cond = condition_label(&edge.condition).unwrap_or_else(|| "pass".to_string());
+            let target = display_name_for_key(state, &tk);
+            lines.push(Line::from(Span::styled(
+                truncate_str_width(&format!("if {cond} → {target}"), width),
+                Style::default().fg(exit_line_color(&path, &fk, &tk, &edge.condition, theme)),
+            )));
+        }
     }
     lines.truncate(3);
     lines
 }
 
-fn exit_line_color(cond: &GraphEdgeCondition, theme: &Theme) -> Color {
-    match cond {
-        GraphEdgeCondition::Fail | GraphEdgeCondition::Error => theme.status_fail,
-        GraphEdgeCondition::Route(_) => theme.kind_router,
-        _ => theme.dim_text,
+fn exit_line_color(
+    path: &GraphPath,
+    from_key: &str,
+    target_key: &str,
+    cond: &GraphEdgeCondition,
+    theme: &Theme,
+) -> Color {
+    let taken =
+        path.taken_edges
+            .contains(&(from_key.to_string(), target_key.to_string(), cond.clone()));
+    if taken && matches!(cond, GraphEdgeCondition::Fail | GraphEdgeCondition::Error) {
+        theme.status_fail
+    } else {
+        theme.dim_text
     }
 }
 
-fn collapsed_name(nodes: &std::collections::HashMap<String, Collapsed<'_>>, key: &str) -> String {
+fn collapsed_name(nodes: &HashMap<String, Collapsed<'_>>, key: &str) -> String {
     match nodes.get(key) {
         Some(Collapsed::Node(n)) => n.name.clone(),
         Some(Collapsed::Ensemble(e)) => e.name.clone(),
         None => key.to_string(),
     }
-}
-
-fn display_name_for_key(state: &GraphLiveState, key: &str) -> String {
-    if let Some(n) = state.effective_nodes.iter().find(|n| n.id == key) {
-        return n.name.clone();
-    }
-    if let Some(e) = state.ensembles.iter().find(|e| e.ensemble_id == key) {
-        return e.name.clone();
-    }
-    key.to_string()
 }

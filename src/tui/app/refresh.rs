@@ -408,6 +408,9 @@ impl App {
             self.graph_spec_strip_selected = None;
             self.graph_spec_strip_scroll = 0;
             self.graph_live_view_scroll = 0;
+            self.graph_expanded_not_taken.clear();
+            self.graph_not_taken_rects.clear();
+            self.graph_live_selected_not_taken = None;
             return;
         }
 
@@ -440,6 +443,9 @@ impl App {
             self.graph_spec_strip_selected = None;
             self.graph_spec_strip_scroll = 0;
             self.graph_live_view_scroll = 0;
+            self.graph_expanded_not_taken.clear();
+            self.graph_not_taken_rects.clear();
+            self.graph_live_selected_not_taken = None;
         } else {
             self.clamp_graph_selection();
         }

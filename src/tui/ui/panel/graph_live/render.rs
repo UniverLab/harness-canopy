@@ -9,13 +9,11 @@ use ratatui::widgets::{Paragraph, Wrap};
 use ratatui::Frame;
 
 use super::chrome::{footer_lines, header_lines, spec_counts_label, status_icon_and_label};
-use super::detail::{
-    event_log_lines, focused_node_id, log_row_count, recovery_line, right_card_lines,
-    right_card_width, CardArgs,
-};
+use super::detail::{focused_node_id, right_card_lines, right_card_width, CardArgs};
 use super::draw::{
     draw_graph_body, legend_line, overlay_return_arc, truncate_str_width, BoxRect, DrawOptions,
 };
+use super::log::{event_log_lines, log_row_count, recovery_line};
 use super::path::{build_graph_path, collapse_nodes, ensemble_index};
 use super::rail::{draw_rail_body, RailOptions};
 pub(super) use super::spec_strip::spec_strip_layout;
@@ -178,10 +176,23 @@ fn effective_highlighted<'a>(
     None
 }
 
+/// Decide right detail card width, remaining path width, and whether to use
+/// the compact rail from one place so card/path/rail never disagree.
+/// - `>= 120`: drawing with right detail card (`path_w >= 80`)
+/// - `80..=119`: drawing with footer (`card_w = None`, `path_w >= 80`)
+/// - `< 80`: compact rail (`card_w = None`, `use_rail = true`)
+pub(super) fn body_layout(area_width: u16, has_nodes: bool) -> (Option<u16>, u16, bool) {
+    let card_w = right_card_width(area_width).filter(|_| has_nodes);
+    let path_w = card_w.map_or(area_width, |cw| area_width.saturating_sub(cw + 2));
+    let use_rail = has_nodes && path_w < 80;
+    (card_w, path_w, use_rail)
+}
+
 fn build_body_lines(
     state: &GraphLiveState,
     ctx: &LiveViewContext,
     area_width: u16,
+    use_rail: bool,
     show_off_path: bool,
     include_footer: bool,
     highlighted: Option<&str>,
@@ -193,7 +204,7 @@ fn build_body_lines(
             Style::default().fg(ctx.theme.dim_text),
         )));
         None
-    } else if area_width < 80 {
+    } else if use_rail {
         let rail_opts = RailOptions {
             highlighted_node_id: highlighted,
             follow: ctx.follow,
@@ -202,10 +213,13 @@ fn build_body_lines(
             node_info: ctx.node_info,
             now: ctx.now,
             area_width,
+            term_height: ctx.term_height,
             time_format: ctx.time_format,
             theme: ctx.theme,
             show_inline_details: show_off_path,
             show_off_path,
+            expanded_not_taken: ctx.expanded_not_taken,
+            selected_not_taken: ctx.selected_not_taken,
         };
         let result = draw_rail_body(state, &rail_opts);
         body_lines.extend(result.lines.iter().cloned());
@@ -221,6 +235,8 @@ fn build_body_lines(
             area_width,
             theme: ctx.theme,
             show_off_path,
+            expanded_not_taken: ctx.expanded_not_taken,
+            selected_not_taken: ctx.selected_not_taken,
         };
         let result = draw_graph_body(state, &opts);
         body_lines.extend(result.lines.iter().cloned());
@@ -247,8 +263,8 @@ pub(super) fn render_graph_live_view(
 ) -> LiveViewRenderResult {
     let top = render_top_block(frame, area, ctx);
     let highlighted = effective_highlighted(ctx.state, ctx.highlighted_node_id);
-    let card_w = right_card_width(area.width).filter(|_| !ctx.state.effective_nodes.is_empty());
-    let path_area_w = card_w.map_or(area.width, |cw| area.width.saturating_sub(cw + 2));
+    let (card_w, path_area_w, use_rail) =
+        body_layout(area.width, !ctx.state.effective_nodes.is_empty());
 
     let path = build_graph_path(ctx.state);
     let log_rows = log_row_count(ctx.term_height);
@@ -262,24 +278,27 @@ pub(super) fn render_graph_live_view(
         bottom_h.min(top.body_h),
     );
 
-    let include_footer = card_w.is_none() && (area.width >= 80 || log_rows == 0);
+    let include_footer = card_w.is_none() && (!use_rail || log_rows == 0);
     let (mut body_lines, draw) = build_body_lines(
         ctx.state,
         ctx,
         path_area_w,
+        use_rail,
         card_w.is_none(),
         include_footer,
         highlighted,
     );
-    let (graph_offset, graph_span, anim_drawn, box_rects) =
-        draw.as_ref().map_or((None, None, false, Vec::new()), |d| {
-            (
-                d.highlighted_offset,
-                d.highlighted_span,
-                d.anim_drawn,
-                d.box_rects.clone(),
-            )
-        });
+    let (graph_offset, graph_span, anim_drawn, box_rects, not_taken_rects) =
+        draw.as_ref()
+            .map_or((None, None, false, Vec::new(), Vec::new()), |d| {
+                (
+                    d.highlighted_offset,
+                    d.highlighted_span,
+                    d.anim_drawn,
+                    d.box_rects.clone(),
+                    d.not_taken_rects.clone(),
+                )
+            });
 
     let body_line_count = body_lines.len() as u16;
     let max_scroll = body_line_count.saturating_sub(body_h);
@@ -309,24 +328,18 @@ pub(super) fn render_graph_live_view(
         )
     });
 
+    let mut card_not_taken_rects = Vec::new();
     if body_h > 0 {
         let has_up = clamped_scroll > 0;
         let has_down = body_line_count > body_h && clamped_scroll < max_scroll;
-        let body_para = Paragraph::new(body_lines)
-            .scroll((clamped_scroll, 0))
-            .style(Style::default().bg(ctx.theme.info_bg));
-        frame.render_widget(body_para, body_area);
-        if has_up || has_down {
-            draw_edge_counts(
-                frame,
-                body_area,
-                above_nodes,
-                below_nodes,
-                has_up,
-                has_down,
-                ctx.theme,
-            );
-        }
+        render_body_frame(
+            frame,
+            body_area,
+            body_lines,
+            clamped_scroll,
+            (use_rail, has_up, has_down, above_nodes, below_nodes),
+            ctx.theme,
+        );
         if let Some(cw) = card_w {
             let card_area = Rect::new(
                 top.body_area.x + path_area_w + 2,
@@ -334,19 +347,66 @@ pub(super) fn render_graph_live_view(
                 cw,
                 body_h,
             );
-            render_right_card(frame, card_area, ctx, &path, highlighted);
+            card_not_taken_rects =
+                render_right_card_rects(frame, card_area, ctx, &path, highlighted);
         }
     }
     render_bottom_strip(frame, bottom_area, bottom_lines, ctx.theme);
-    build_render_result(
+    let mut result = build_render_result(
         top,
         area,
         body_area,
         body_line_count,
         clamped_scroll,
         next_follow_anchor,
-        (anim_drawn, &box_rects),
-    )
+        (anim_drawn, &box_rects, &not_taken_rects),
+    );
+    result.not_taken_rects.extend(card_not_taken_rects);
+    result
+}
+
+fn render_right_card_rects(
+    frame: &mut Frame,
+    card_area: Rect,
+    ctx: &LiveViewContext,
+    path: &super::path::GraphPath,
+    highlighted: Option<&str>,
+) -> Vec<(String, Rect)> {
+    render_right_card(frame, card_area, ctx, path, highlighted)
+        .into_iter()
+        .filter_map(|rect| {
+            screen_box_rect(&rect, card_area, 0, 0, 0).map(|screen| (rect.0, screen))
+        })
+        .collect()
+}
+
+fn render_body_frame(
+    frame: &mut Frame,
+    body_area: Rect,
+    body_lines: Vec<Line<'static>>,
+    clamped_scroll: u16,
+    (use_rail, has_up, has_down, above_nodes, below_nodes): (bool, bool, bool, usize, usize),
+    theme: &Theme,
+) {
+    let body_para = Paragraph::new(body_lines)
+        .scroll((clamped_scroll, 0))
+        .style(Style::default().bg(theme.info_bg));
+    frame.render_widget(body_para, body_area);
+    if has_up || has_down {
+        if use_rail {
+            draw_rail_scroll_marks(frame, body_area, has_up, has_down, theme);
+        } else {
+            draw_edge_counts(
+                frame,
+                body_area,
+                above_nodes,
+                below_nodes,
+                has_up,
+                has_down,
+                theme,
+            );
+        }
+    }
 }
 
 fn build_render_result(
@@ -356,7 +416,7 @@ fn build_render_result(
     body_line_count: u16,
     clamped_scroll: u16,
     follow_anchor: Option<String>,
-    (anim_drawn, raw_boxes): (bool, &[BoxRect]),
+    (anim_drawn, raw_boxes, raw_not_taken): (bool, &[BoxRect], &[BoxRect]),
 ) -> LiveViewRenderResult {
     let click_map = top
         .strip_click_map
@@ -377,6 +437,13 @@ fn build_render_result(
                 .map(|screen| (rect.0.clone(), screen))
         })
         .collect();
+    let not_taken_rects = raw_not_taken
+        .iter()
+        .filter_map(|rect| {
+            screen_box_rect(rect, body_area, 0, clamped_scroll, 0)
+                .map(|screen| (rect.0.clone(), screen))
+        })
+        .collect();
     LiveViewRenderResult {
         click_map,
         capacity: top.strip_capacity,
@@ -387,6 +454,7 @@ fn build_render_result(
         scroll_x: 0,
         max_scroll_x: 0,
         box_rects,
+        not_taken_rects,
     }
 }
 
@@ -396,14 +464,14 @@ fn render_right_card(
     ctx: &LiveViewContext,
     path: &super::path::GraphPath,
     highlighted: Option<&str>,
-) {
+) -> Vec<BoxRect> {
     let index = ensemble_index(ctx.state);
     let (nodes, _) = collapse_nodes(ctx.state, &index);
     let focused = focused_node_id(ctx.state, highlighted, ctx.follow);
     let skip_active_header = ctx.follow
         && ctx.state.graph_status == GraphStatus::Running
         && focused.as_deref() == ctx.running_node_id;
-    let card_lines = right_card_lines(&CardArgs {
+    let (card_lines, not_taken_rects) = right_card_lines(&CardArgs {
         state: ctx.state,
         path,
         nodes: &nodes,
@@ -413,11 +481,14 @@ fn render_right_card(
         time_format: ctx.time_format,
         theme: ctx.theme,
         skip_active_header,
+        expanded_not_taken: ctx.expanded_not_taken,
+        selected_not_taken: ctx.selected_not_taken,
     });
     frame.render_widget(
         Paragraph::new(card_lines).style(Style::default().bg(ctx.theme.info_bg)),
         card_area,
     );
+    not_taken_rects
 }
 
 fn prepare_bottom_strip(
@@ -454,6 +525,29 @@ fn render_bottom_strip(
         Paragraph::new(bottom_lines).style(Style::default().bg(theme.info_bg)),
         bottom_area,
     );
+}
+
+/// In compact rail mode, draw `▲` / `▼` in the reserved last column so they
+/// never cover row text.
+fn draw_rail_scroll_marks(
+    frame: &mut Frame,
+    area: Rect,
+    has_up: bool,
+    has_down: bool,
+    theme: &Theme,
+) {
+    if area.width == 0 || area.height == 0 {
+        return;
+    }
+    let style = Style::default().fg(theme.dim_text).bg(theme.info_bg);
+    let x = area.x + area.width - 1;
+    if has_up {
+        frame.render_widget(Paragraph::new("▲").style(style), Rect::new(x, area.y, 1, 1));
+    }
+    if has_down {
+        let y = (area.y + area.height).saturating_sub(1);
+        frame.render_widget(Paragraph::new("▼").style(style), Rect::new(x, y, 1, 1));
+    }
 }
 
 /// Draw `▲N` / `▼N` hidden-node counters at the top/bottom right edges of

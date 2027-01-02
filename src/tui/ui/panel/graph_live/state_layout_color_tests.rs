@@ -207,11 +207,37 @@ fn width_105_with_rail_and_right_card_renders_not_taken_once() {
     assert_eq!(
         text.matches("Not taken").count(),
         1,
-        "Not taken must not be duplicated between rail and right card at w=105:\n{text}"
+        "Not taken must not be duplicated at w=105:\n{text}"
     );
     assert!(
-        text.contains("FallbackNode"),
-        "expected off-path node under right card:\n{text}"
+        !text.contains("kind:"),
+        "w=105 must not show the right card:\n{text}"
+    );
+    assert!(
+        text.contains("▸ alt → FallbackNode (1)"),
+        "expected folded Not taken header:\n{text}"
+    );
+    assert!(
+        !text.contains("· FallbackNode"),
+        "Not taken groups start folded:\n{text}"
+    );
+    let (wide_text, _) = render_to_text_and_buf(
+        &state,
+        120,
+        30,
+        false,
+        Some("n2"),
+        &NodeRunInfo::default(),
+        &Theme::classic(),
+    );
+    assert_eq!(
+        wide_text.matches("Not taken").count(),
+        1,
+        "Not taken must not be duplicated under right card at w=120:\n{wide_text}"
+    );
+    assert!(
+        wide_text.contains("kind:"),
+        "w=120 must show the right card:\n{wide_text}"
     );
 }
 
@@ -440,6 +466,8 @@ fn panel_term_height_sets_log_rows() {
                     frame,
                     Rect::new(0, 0, 120, panel_h),
                     &LiveViewContext {
+                        expanded_not_taken: &std::collections::HashSet::new(),
+                        selected_not_taken: None,
                         state: &state,
                         follow: true,
                         follow_anchor: None,

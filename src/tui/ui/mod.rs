@@ -198,6 +198,7 @@ fn draw_panel_and_sync(
             app.last_panel_inner = (0, 0);
             app.graph_spec_strip_click_map.clear();
             app.graph_box_rects.clear();
+            app.graph_not_taken_rects.clear();
             app.graph_hover_key = None;
         }
         return body_area;

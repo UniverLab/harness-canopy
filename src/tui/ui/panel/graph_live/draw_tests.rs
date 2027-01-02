@@ -95,6 +95,8 @@ fn render_buf(
                 frame,
                 area,
                 &LiveViewContext {
+                    expanded_not_taken: &std::collections::HashSet::new(),
+                    selected_not_taken: None,
                     state,
                     follow,
                     follow_anchor: hl,
@@ -208,6 +210,8 @@ fn finished_pending_selected_rows_and_truncation_preserve_duration() {
     let draw = draw_graph_body(
         &state,
         &DrawOptions {
+            expanded_not_taken: &std::collections::HashSet::new(),
+            selected_not_taken: None,
             highlighted_node_id: Some("a"),
             follow: false,
             running_node_id: None,
@@ -307,6 +311,8 @@ fn active_card_has_two_lines_no_overlap_and_travelling_amber_dot() {
     let d0 = draw_graph_body(
         &state,
         &DrawOptions {
+            expanded_not_taken: &std::collections::HashSet::new(),
+            selected_not_taken: None,
             highlighted_node_id: Some("m1"),
             follow: true,
             running_node_id: Some("m1"),
@@ -321,6 +327,8 @@ fn active_card_has_two_lines_no_overlap_and_travelling_amber_dot() {
     let d1 = draw_graph_body(
         &state,
         &DrawOptions {
+            expanded_not_taken: &std::collections::HashSet::new(),
+            selected_not_taken: None,
             highlighted_node_id: Some("m1"),
             follow: true,
             running_node_id: Some("m1"),
@@ -365,6 +373,8 @@ fn fork_renders_columns_when_wide_and_indented_when_narrow() {
     let wide = draw_graph_body(
         &state,
         &DrawOptions {
+            expanded_not_taken: &std::collections::HashSet::new(),
+            selected_not_taken: None,
             highlighted_node_id: None,
             follow: true,
             running_node_id: None,
@@ -387,6 +397,8 @@ fn fork_renders_columns_when_wide_and_indented_when_narrow() {
     let narrow = draw_graph_body(
         &state,
         &DrawOptions {
+            expanded_not_taken: &std::collections::HashSet::new(),
+            selected_not_taken: None,
             highlighted_node_id: None,
             follow: true,
             running_node_id: None,
@@ -426,6 +438,31 @@ fn return_arc_is_red_dims_right_exit_and_clips_when_offscreen() {
     edges.push(edge("ret", "s11", "impl", GraphEdgeCondition::Fail));
     state.effective_nodes = nodes;
     state.effective_edges = edges;
+    let now = Utc::now();
+    state.node_runs = vec![
+        crate::tui::app::graph_live_state::NodeRunRecord {
+            node_id: "s11".to_string(),
+            status: GraphRunStatus::Fail,
+            iteration: 1,
+            started_at: now - chrono::Duration::seconds(20),
+            completed_at: Some(now - chrono::Duration::seconds(10)),
+            duration_secs: 10,
+            executed_model: None,
+            chosen_route: None,
+            error_line: Some("boom".to_string()),
+        },
+        crate::tui::app::graph_live_state::NodeRunRecord {
+            node_id: "impl".to_string(),
+            status: GraphRunStatus::Running,
+            iteration: 2,
+            started_at: now - chrono::Duration::seconds(5),
+            completed_at: None,
+            duration_secs: 0,
+            executed_model: None,
+            chosen_route: None,
+            error_line: None,
+        },
+    ];
 
     // Inspecting s11 while scrolled to the bottom clips `impl` above the edge.
     let theme = Theme::classic();
@@ -564,6 +601,8 @@ fn multiple_non_main_exits_and_fork_exits_render_on_the_right() {
     let draw = draw_graph_body(
         &state,
         &DrawOptions {
+            expanded_not_taken: &std::collections::HashSet::new(),
+            selected_not_taken: None,
             highlighted_node_id: None,
             follow: true,
             running_node_id: None,
@@ -600,6 +639,8 @@ fn multiple_non_main_exits_and_fork_exits_render_on_the_right() {
     let wide = draw_graph_body(
         &fstate,
         &DrawOptions {
+            expanded_not_taken: &std::collections::HashSet::new(),
+            selected_not_taken: None,
             highlighted_node_id: None,
             follow: true,
             running_node_id: None,
@@ -625,6 +666,8 @@ fn multiple_non_main_exits_and_fork_exits_render_on_the_right() {
     let narrow = draw_graph_body(
         &fstate,
         &DrawOptions {
+            expanded_not_taken: &std::collections::HashSet::new(),
+            selected_not_taken: None,
             highlighted_node_id: None,
             follow: true,
             running_node_id: None,
@@ -670,6 +713,8 @@ fn selected_active_card_shows_triangle_marker_and_reversed_border() {
     let selected = draw_graph_body(
         &state,
         &DrawOptions {
+            expanded_not_taken: &std::collections::HashSet::new(),
+            selected_not_taken: None,
             highlighted_node_id: Some("a"),
             follow: false,
             running_node_id: Some("a"),
@@ -697,6 +742,8 @@ fn selected_active_card_shows_triangle_marker_and_reversed_border() {
     let following = draw_graph_body(
         &state,
         &DrawOptions {
+            expanded_not_taken: &std::collections::HashSet::new(),
+            selected_not_taken: None,
             highlighted_node_id: Some("a"),
             follow: true,
             running_node_id: Some("a"),
@@ -748,6 +795,8 @@ fn hover_highlights_node_and_triggers_return_arc() {
     let hovered = draw_graph_body(
         &state,
         &DrawOptions {
+            expanded_not_taken: &std::collections::HashSet::new(),
+            selected_not_taken: None,
             highlighted_node_id: Some("a"),
             follow: true,
             running_node_id: Some("a"),
@@ -777,6 +826,8 @@ fn hover_highlights_node_and_triggers_return_arc() {
     let sel_hovered = draw_graph_body(
         &state,
         &DrawOptions {
+            expanded_not_taken: &std::collections::HashSet::new(),
+            selected_not_taken: None,
             highlighted_node_id: Some("c"),
             follow: false,
             running_node_id: Some("a"),
@@ -800,6 +851,8 @@ fn hover_highlights_node_and_triggers_return_arc() {
     let card_hover = draw_graph_body(
         &state,
         &DrawOptions {
+            expanded_not_taken: &std::collections::HashSet::new(),
+            selected_not_taken: None,
             highlighted_node_id: Some("c"),
             follow: false,
             running_node_id: Some("a"),
@@ -876,6 +929,31 @@ fn graph_colors_come_from_custom_theme_tokens() {
         .insert("rn".into(), test_summary(GraphRunStatus::Running, 0, 2));
     state.current_node_id = Some("rn".into());
     state.current_node_status = Some(GraphRunStatus::Running);
+    let now = Utc::now();
+    state.node_runs = vec![
+        crate::tui::app::graph_live_state::NodeRunRecord {
+            node_id: "ck".to_string(),
+            status: GraphRunStatus::Fail,
+            iteration: 1,
+            started_at: now - chrono::Duration::seconds(20),
+            completed_at: Some(now - chrono::Duration::seconds(10)),
+            duration_secs: 10,
+            executed_model: None,
+            chosen_route: None,
+            error_line: Some("boom".to_string()),
+        },
+        crate::tui::app::graph_live_state::NodeRunRecord {
+            node_id: "ag".to_string(),
+            status: GraphRunStatus::Running,
+            iteration: 2,
+            started_at: now - chrono::Duration::seconds(5),
+            completed_at: None,
+            duration_secs: 0,
+            executed_model: None,
+            chosen_route: None,
+            error_line: None,
+        },
+    ];
 
     let info = NodeRunInfo::default();
     let mut terminal = Terminal::new(TestBackend::new(100, 24)).unwrap();
@@ -885,6 +963,8 @@ fn graph_colors_come_from_custom_theme_tokens() {
                 frame,
                 frame.area(),
                 &LiveViewContext {
+                    expanded_not_taken: &std::collections::HashSet::new(),
+                    selected_not_taken: None,
                     state: &state,
                     follow: false,
                     follow_anchor: Some("ck"),
@@ -921,13 +1001,49 @@ fn graph_colors_come_from_custom_theme_tokens() {
     ] {
         assert!(has_fg(c), "rendered buffer must use theme.{name}");
     }
-    for (name, c) in [
-        ("ok_bg", theme.ok_bg),
-        ("error_bg", theme.error_bg),
-        ("warn_bg", theme.warn_bg),
-    ] {
+    for (name, c) in [("ok_bg", theme.ok_bg), ("error_bg", theme.error_bg)] {
         assert!(has_bg(c), "rendered buffer must use theme.{name}");
     }
+    let mut waiting_state = state.clone();
+    waiting_state.graph_status = GraphStatus::AwaitingApproval;
+    waiting_state.current_node_id = Some("ap".into());
+    waiting_state.current_node_status = Some(GraphRunStatus::Waiting);
+    let mut wait_term = Terminal::new(TestBackend::new(100, 24)).unwrap();
+    wait_term
+        .draw(|frame| {
+            render_graph_live_view(
+                frame,
+                frame.area(),
+                &LiveViewContext {
+                    expanded_not_taken: &std::collections::HashSet::new(),
+                    selected_not_taken: None,
+                    state: &waiting_state,
+                    follow: true,
+                    follow_anchor: Some("ap"),
+                    highlighted_node_id: Some("ap"),
+                    node_info: &info,
+                    blocked: false,
+                    now: Utc::now(),
+                    theme: &theme,
+                    time_format: "%H:%M",
+                    selected_spec_id: None,
+                    spec_scroll: 0,
+                    scroll: 0,
+                    narrow: false,
+                    term_height: 24,
+                    running_node_id: None,
+                    anim_tick: None,
+                    hovered_key: None,
+                },
+            );
+        })
+        .unwrap();
+    let wbuf = wait_term.backend().buffer();
+    assert!(
+        (0..wbuf.area.height)
+            .any(|y| (0..wbuf.area.width).any(|x| wbuf[(x, y)].bg == theme.warn_bg)),
+        "approval card must use theme.warn_bg"
+    );
 }
 
 #[test]
@@ -965,6 +1081,8 @@ fn active_node_in_fork_renders_card_and_travelling_dot() {
         let res = draw_graph_body(
             &state,
             &DrawOptions {
+                expanded_not_taken: &std::collections::HashSet::new(),
+                selected_not_taken: None,
                 highlighted_node_id: Some("b1"),
                 follow: true,
                 running_node_id: Some("b1"),
@@ -1034,6 +1152,8 @@ fn non_running_content_avoids_amber_and_interrupted_is_tinted() {
     let res = draw_graph_body(
         &state,
         &DrawOptions {
+            expanded_not_taken: &std::collections::HashSet::new(),
+            selected_not_taken: None,
             highlighted_node_id: None,
             follow: false,
             running_node_id: None,
@@ -1099,6 +1219,8 @@ fn fork_column_row_counts_every_hidden_node() {
     let res = draw_graph_body(
         &state,
         &DrawOptions {
+            expanded_not_taken: &std::collections::HashSet::new(),
+            selected_not_taken: None,
             highlighted_node_id: None,
             follow: false,
             running_node_id: None,

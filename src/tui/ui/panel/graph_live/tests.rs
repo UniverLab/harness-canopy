@@ -210,6 +210,8 @@ fn idle_graph_has_no_animation_tick_or_draw() {
     let rendered = super::draw::draw_graph_body(
         &state,
         &super::draw::DrawOptions {
+            expanded_not_taken: &std::collections::HashSet::new(),
+            selected_not_taken: None,
             highlighted_node_id: None,
             follow: true,
             running_node_id: None,

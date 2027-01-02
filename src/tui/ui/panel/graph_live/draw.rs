@@ -38,11 +38,14 @@ pub(super) struct GraphDrawResult {
     pub(super) anim_drawn: bool,
     pub(super) box_rects: Vec<BoxRect>,
     pub(super) active_return: Option<ReturnEdge>,
+    pub(super) taken_edges: std::collections::HashSet<(String, String, GraphEdgeCondition)>,
     pub(super) node_rows: HashMap<String, (usize, usize)>,
     pub(super) node_names: HashMap<String, String>,
     pub(super) left_pad: usize,
     /// Indices into `lines` that contain a node row (for edge counters).
     pub(super) node_line_indices: Vec<usize>,
+    /// Body-local hit-test rects for `Not taken` group header rows.
+    pub(super) not_taken_rects: Vec<BoxRect>,
 }
 
 /// Inputs for rendering the graph body.
@@ -58,6 +61,8 @@ pub(super) struct DrawOptions<'a> {
     /// When false, `Not taken` / `Unreachable` are omitted here (rendered
     /// under the right detail card instead).
     pub(super) show_off_path: bool,
+    pub(super) expanded_not_taken: &'a std::collections::HashSet<String>,
+    pub(super) selected_not_taken: Option<&'a str>,
 }
 
 /// Node-kind legend shown in the pinned header when it fits.
@@ -145,11 +150,21 @@ fn finished_bg(status: Option<GraphRunStatus>, theme: &Theme) -> Option<Color> {
     }
 }
 
-fn exit_color(condition: &GraphEdgeCondition, theme: &Theme) -> Color {
-    match condition {
-        GraphEdgeCondition::Fail | GraphEdgeCondition::Error => theme.status_fail,
-        GraphEdgeCondition::Route(_) => theme.kind_router,
-        GraphEdgeCondition::Always | GraphEdgeCondition::Pass => theme.dim_text,
+fn exit_color(
+    exit: &ExitEdge,
+    taken_edges: &std::collections::HashSet<(String, String, GraphEdgeCondition)>,
+    theme: &Theme,
+) -> Color {
+    let taken = taken_edges.contains(&(exit.from.clone(), exit.to.clone(), exit.condition.clone()));
+    if taken
+        && matches!(
+            exit.condition,
+            GraphEdgeCondition::Fail | GraphEdgeCondition::Error
+        )
+    {
+        theme.status_fail
+    } else {
+        theme.dim_text
     }
 }
 
@@ -221,10 +236,12 @@ pub(super) fn draw_graph_body(state: &GraphLiveState, opts: &DrawOptions<'_>) ->
             anim_drawn: false,
             box_rects: Vec::new(),
             active_return: None,
+            taken_edges: std::collections::HashSet::new(),
             node_rows: HashMap::new(),
             node_names: HashMap::new(),
             left_pad: 0,
             node_line_indices: Vec::new(),
+            not_taken_rects: Vec::new(),
         };
     }
 
@@ -285,10 +302,12 @@ pub(super) fn draw_graph_body(state: &GraphLiveState, opts: &DrawOptions<'_>) ->
         anim_drawn: false,
         box_rects: Vec::new(),
         active_return: None,
+        taken_edges: path.taken_edges.clone(),
         node_rows: HashMap::new(),
         node_names: HashMap::new(),
         left_pad,
         node_line_indices: Vec::new(),
+        not_taken_rects: Vec::new(),
     };
 
     draw_main_steps(&ctx, &mut out);
@@ -698,7 +717,7 @@ fn format_exit_parts(exits: &[ExitEdge], ctx: &RenderCtx<'_>) -> Vec<(String, Co
             let color = if dimmed {
                 ctx.opts.theme.dim_text
             } else {
-                exit_color(&exit.condition, ctx.opts.theme)
+                exit_color(exit, &ctx.path.taken_edges, ctx.opts.theme)
             };
             (format!("{cond} → {target}"), color)
         })

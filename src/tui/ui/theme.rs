@@ -181,7 +181,7 @@ impl Theme {
             kind_router: Color::Rgb(171, 71, 188),
             info_bg: Color::Rgb(16, 20, 34),
             ok_bg: Color::Rgb(14, 28, 24),
-            warn_bg: Color::Rgb(30, 18, 28),
+            warn_bg: Color::Rgb(30, 22, 4),
             error_bg: Color::Rgb(30, 16, 20),
             stage_bg: Color::Rgb(10, 10, 16),
             progress_passed: Color::Rgb(0, 108, 102),
@@ -404,7 +404,7 @@ mod tests {
         assert_eq!(theme.field_bg_focused, Color::Rgb(48, 48, 64));
         assert_eq!(theme.info_bg, Color::Rgb(16, 20, 34));
         assert_eq!(theme.ok_bg, Color::Rgb(14, 28, 24));
-        assert_eq!(theme.warn_bg, Color::Rgb(30, 18, 28));
+        assert_eq!(theme.warn_bg, Color::Rgb(30, 22, 4));
         assert_eq!(theme.error_bg, Color::Rgb(30, 16, 20));
         assert_eq!(theme.stage_bg, Color::Rgb(10, 10, 16));
     }

@@ -25,6 +25,8 @@ fn ct8_auto_follow_user_scroll_survives_when_current_node_unchanged() {
                 frame,
                 area,
                 &LiveViewContext {
+                    expanded_not_taken: &std::collections::HashSet::new(),
+                    selected_not_taken: None,
                     hovered_key: None,
                     state: &state,
                     follow: true,
@@ -63,6 +65,8 @@ fn ct8_auto_follow_user_scroll_survives_when_current_node_unchanged() {
                 frame,
                 area,
                 &LiveViewContext {
+                    expanded_not_taken: &std::collections::HashSet::new(),
+                    selected_not_taken: None,
                     hovered_key: None,
                     state: &state,
                     follow: true,
@@ -110,6 +114,8 @@ fn ct8_auto_follow_recentres_when_current_node_changes() {
             frame,
             area,
             &LiveViewContext {
+                expanded_not_taken: &std::collections::HashSet::new(),
+                selected_not_taken: None,
                 hovered_key: None,
                 state: &state,
                 follow: true,
@@ -242,6 +248,8 @@ fn ct27_auto_follow_centres_a_tall_ensemble_box_in_the_panel() {
             frame,
             area,
             &LiveViewContext {
+                expanded_not_taken: &std::collections::HashSet::new(),
+                selected_not_taken: None,
                 hovered_key: None,
                 state: &state,
                 follow: true,
@@ -314,6 +322,8 @@ fn ct8_auto_follow_ignores_status_or_elapsed_change_for_same_node() {
                 frame,
                 area,
                 &LiveViewContext {
+                    expanded_not_taken: &std::collections::HashSet::new(),
+                    selected_not_taken: None,
                     hovered_key: None,
                     state: &state,
                     follow: true,
@@ -352,6 +362,8 @@ fn ct8_auto_follow_ignores_status_or_elapsed_change_for_same_node() {
                 frame,
                 area,
                 &LiveViewContext {
+                    expanded_not_taken: &std::collections::HashSet::new(),
+                    selected_not_taken: None,
                     hovered_key: None,
                     state: &state,
                     follow: true,
@@ -397,6 +409,8 @@ fn ct8_manual_navigation_keeps_selection_below_viewport_on_screen() {
             frame,
             area,
             &LiveViewContext {
+                expanded_not_taken: &std::collections::HashSet::new(),
+                selected_not_taken: None,
                 hovered_key: None,
                 state: &state,
                 follow: false,
@@ -440,6 +454,8 @@ fn ct8_manual_navigation_keeps_selection_above_viewport_on_screen() {
             frame,
             area,
             &LiveViewContext {
+                expanded_not_taken: &std::collections::HashSet::new(),
+                selected_not_taken: None,
                 hovered_key: None,
                 state: &state,
                 follow: false,
@@ -478,6 +494,8 @@ fn strip_absent_after_ct11() {
             frame,
             area,
             &LiveViewContext {
+                expanded_not_taken: &std::collections::HashSet::new(),
+                selected_not_taken: None,
                 hovered_key: None,
                 state: &state,
                 follow: true,
@@ -509,6 +527,8 @@ fn strip_absent_after_ct11() {
             frame,
             area,
             &LiveViewContext {
+                expanded_not_taken: &std::collections::HashSet::new(),
+                selected_not_taken: None,
                 hovered_key: None,
                 state: &state,
                 follow: false,
@@ -549,6 +569,8 @@ fn header_shows_single_width_glyphs_for_paused_pausing_and_blocked() {
                 frame,
                 area,
                 &LiveViewContext {
+                    expanded_not_taken: &std::collections::HashSet::new(),
+                    selected_not_taken: None,
                     hovered_key: None,
                     state: &state,
                     follow: true,
@@ -623,6 +645,8 @@ fn pausing_header_names_the_nodes_it_waits_for() {
             frame,
             area,
             &LiveViewContext {
+                expanded_not_taken: &std::collections::HashSet::new(),
+                selected_not_taken: None,
                 hovered_key: None,
                 state: &state,
                 follow: true,
@@ -668,6 +692,8 @@ fn header_shows_single_width_glyph_for_autorun() {
             frame,
             area,
             &LiveViewContext {
+                expanded_not_taken: &std::collections::HashSet::new(),
+                selected_not_taken: None,
                 hovered_key: None,
                 state: &state,
                 follow: true,
@@ -724,6 +750,8 @@ fn awaiting_approval_renders_warning_icon_prompt_and_artifacts() {
             frame,
             area,
             &LiveViewContext {
+                expanded_not_taken: &std::collections::HashSet::new(),
+                selected_not_taken: None,
                 hovered_key: None,
                 state: &state,
                 follow: true,

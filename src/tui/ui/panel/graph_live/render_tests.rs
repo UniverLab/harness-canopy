@@ -47,7 +47,11 @@ fn scroll_ctx<'a>(
     follow_anchor: Option<&'a str>,
     scroll: u16,
 ) -> LiveViewContext<'a> {
+    static EMPTY: std::sync::LazyLock<std::collections::HashSet<String>> =
+        std::sync::LazyLock::new(std::collections::HashSet::new);
     LiveViewContext {
+        expanded_not_taken: &EMPTY,
+        selected_not_taken: None,
         hovered_key: None,
         state,
         follow,

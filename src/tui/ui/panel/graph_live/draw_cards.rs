@@ -9,6 +9,37 @@ use super::draw_arc::fit_two_halves;
 use super::path::{is_collapsed_highlighted, Collapsed, KeyRuntime};
 use crate::domain::graphs::{GraphNodeKind, GraphRunStatus};
 
+fn card_mark_row_line(
+    left_pad_s: &str,
+    border: Style,
+    bg_space: Style,
+    mark: (String, Style),
+    name: (String, Style),
+    pad: usize,
+    right: (String, Style),
+) -> Line<'static> {
+    Line::from(vec![
+        Span::raw(left_pad_s.to_string()),
+        Span::styled("│", border),
+        Span::styled(" ", bg_space),
+        Span::styled(mark.0, mark.1),
+        Span::styled(name.0, name.1),
+        Span::styled(" ".repeat(pad), bg_space),
+        Span::styled(right.0, right.1),
+        Span::styled(" ", bg_space),
+        Span::styled("│", border),
+    ])
+}
+
+/// Split `left` into leading mark glyph and remaining name text when non-empty.
+fn split_leading_mark(left: String, mark: &str) -> (String, String) {
+    if let Some(rest) = left.strip_prefix(mark) {
+        (mark.to_string(), rest.to_string())
+    } else {
+        (String::new(), left)
+    }
+}
+
 fn card_row_line(
     left_pad_s: &str,
     border: Style,
@@ -150,11 +181,15 @@ pub(super) fn build_approval_card(
             Span::raw(left_pad_s.clone()),
             Span::styled(format!("┌{}┐", "─".repeat(inner)), border),
         ]),
-        card_row_line(
+        card_mark_row_line(
             &left_pad_s,
             border,
             bg_space,
-            (l1, name_style),
+            (
+                split_leading_mark(l1.clone(), shown_mark).0,
+                state_style.add_modifier(Modifier::BOLD),
+            ),
+            (split_leading_mark(l1, shown_mark).1, name_style),
             pad1,
             (r1, state_style),
         ),
@@ -206,7 +241,7 @@ pub(super) fn build_active_card(
 ) -> Vec<Line<'static>> {
     let theme = ctx.opts.theme;
     let amber = theme.status_interrupted;
-    let bg = theme.warn_bg;
+    let bg = theme.ok_bg;
     let left_pad_s = " ".repeat(left_pad);
     let inner = width.saturating_sub(2);
     let content_w = inner.saturating_sub(2);
@@ -260,6 +295,7 @@ pub(super) fn build_active_card(
         None => format!("round {round_num}"),
     };
     let (l2, r2, pad2) = fit_two_halves(&format!("  {model}"), &right2, content_w);
+    let (mark_s, rest_s) = split_leading_mark(l1, shown_mark);
 
     let name_style = Style::default()
         .fg(theme.text_primary)
@@ -274,11 +310,12 @@ pub(super) fn build_active_card(
             Span::raw(left_pad_s.clone()),
             Span::styled(format!("┌{}┐", "─".repeat(inner)), border),
         ]),
-        card_row_line(
+        card_mark_row_line(
             &left_pad_s,
             border,
             bg_space,
-            (l1, name_style),
+            (mark_s, state_style.add_modifier(Modifier::BOLD)),
+            (rest_s, name_style),
             pad1,
             (r1, state_style),
         ),

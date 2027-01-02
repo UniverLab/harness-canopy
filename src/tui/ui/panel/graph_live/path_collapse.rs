@@ -105,8 +105,8 @@ pub(super) fn collapse_nodes<'a>(
 }
 
 /// Rewrite edges onto collapsed keys, dropping ensemble-internal member→join
-/// edges and deduplicating by `(from, to)` (preferring non-`Pass` labels),
-/// sorting each adjacency list by condition priority then target key.
+/// edges and deduplicating by `(from, to, condition)`, sorting each adjacency
+/// list by condition priority then target key.
 pub(super) fn collapse_edges<'a>(
     state: &'a GraphLiveState,
     index: &EnsembleIndex<'a>,
@@ -125,15 +125,11 @@ pub(super) fn collapse_edges<'a>(
         let to_key = collapse_key(to_raw, index, collapsed_nodes);
         if let (Some(fk), Some(tk)) = (from_key, to_key) {
             let entry = collapsed_edges.entry(fk).or_default();
-            match entry.iter().position(|(ek, _)| ek == &tk) {
-                None => entry.push((tk, edge.condition.clone())),
-                Some(pos) => {
-                    let existing_is_pass = matches!(entry[pos].1, GraphEdgeCondition::Pass);
-                    let incoming_is_pass = matches!(edge.condition, GraphEdgeCondition::Pass);
-                    if existing_is_pass && !incoming_is_pass {
-                        entry[pos].1 = edge.condition.clone();
-                    }
-                }
+            if !entry
+                .iter()
+                .any(|(ek, ec)| ek == &tk && ec == &edge.condition)
+            {
+                entry.push((tk, edge.condition.clone()));
             }
         }
     }
@@ -147,6 +143,93 @@ pub(super) fn collapse_edges<'a>(
         });
     }
     collapsed_edges
+}
+
+fn run_matches_condition(
+    rec: &crate::tui::app::graph_live_state::NodeRunRecord,
+    cond: &GraphEdgeCondition,
+) -> bool {
+    match cond {
+        GraphEdgeCondition::Always => matches!(
+            rec.status,
+            GraphRunStatus::Pass | GraphRunStatus::Fail | GraphRunStatus::Error
+        ),
+        GraphEdgeCondition::Pass => rec.status == GraphRunStatus::Pass,
+        GraphEdgeCondition::Fail => rec.status == GraphRunStatus::Fail,
+        GraphEdgeCondition::Error => rec.status == GraphRunStatus::Error,
+        GraphEdgeCondition::Route(label) => {
+            rec.status == GraphRunStatus::Pass
+                && rec.chosen_route.as_deref() == Some(label.as_str())
+        }
+    }
+}
+
+fn is_done_run(status: GraphRunStatus) -> bool {
+    matches!(
+        status,
+        GraphRunStatus::Pass
+            | GraphRunStatus::Fail
+            | GraphRunStatus::Error
+            | GraphRunStatus::Interrupted
+    )
+}
+
+/// Collapsed edges actually taken in the current spec's chronological run log:
+/// a run at `from` matches `cond` and a later run hits `to` before the next
+/// completed run of `from`.
+pub(super) fn taken_edges<'a>(
+    state: &'a GraphLiveState,
+    index: &EnsembleIndex<'a>,
+    collapsed: &HashMap<String, Collapsed<'a>>,
+    edges: &HashMap<String, Vec<(String, GraphEdgeCondition)>>,
+) -> HashSet<(String, String, GraphEdgeCondition)> {
+    let run_keys: Vec<Option<String>> = state
+        .node_runs
+        .iter()
+        .map(|rec| collapse_key(&rec.node_id, index, collapsed))
+        .collect();
+    let mut taken = HashSet::new();
+    for (i, rec) in state.node_runs.iter().enumerate() {
+        let Some(from) = run_keys[i].as_deref() else {
+            continue;
+        };
+        let Some(outgoing) = edges.get(from) else {
+            continue;
+        };
+        for (to, cond) in outgoing {
+            if !run_matches_condition(rec, cond) {
+                continue;
+            }
+            let key = (from.to_string(), to.clone(), cond.clone());
+            if !taken.contains(&key)
+                && edge_followed_by_target(&state.node_runs, &run_keys, i, from, to)
+            {
+                taken.insert(key);
+            }
+        }
+    }
+    taken
+}
+
+fn edge_followed_by_target(
+    runs: &[crate::tui::app::graph_live_state::NodeRunRecord],
+    run_keys: &[Option<String>],
+    start: usize,
+    from: &str,
+    to: &str,
+) -> bool {
+    for (j, next_rec) in runs.iter().enumerate().skip(start + 1) {
+        let Some(next_key) = run_keys[j].as_deref() else {
+            continue;
+        };
+        if next_key == to {
+            return true;
+        }
+        if next_key == from && is_done_run(next_rec.status) {
+            return false;
+        }
+    }
+    false
 }
 
 /// Map a raw node id onto the collapsed key that represents it.

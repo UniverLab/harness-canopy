@@ -10,7 +10,7 @@ use super::draw::{
     is_highlighted, is_selected, push_active_connector_at, GraphDrawResult, RenderCtx,
 };
 use super::draw_arc::truncate_str_width;
-use super::path::{condition_label, ExitEdge};
+use super::path::{condition_label, not_taken_group_key, ExitEdge};
 
 fn fork_has_exits(ctx: &RenderCtx<'_>, branches: &[Vec<String>]) -> bool {
     branches.iter().flatten().any(|key| {
@@ -428,22 +428,36 @@ pub(super) fn draw_off_path(ctx: &RenderCtx<'_>, out: &mut GraphDrawResult) {
             Span::styled("Not taken", dim),
         ]));
         for group in &ctx.path.not_taken {
+            let group_key = not_taken_group_key(group);
+            let expanded = ctx.opts.expanded_not_taken.contains(&group_key);
+            let selected = ctx.opts.selected_not_taken == Some(group_key.as_str());
             let cond = condition_label(&group.condition).unwrap_or_else(|| "pass".to_string());
             let target = ctx
                 .node_names
                 .get(group.exit_target.as_str())
                 .map(String::as_str)
                 .unwrap_or(group.exit_target.as_str());
+            let arrow = if expanded { "▾" } else { "▸" };
             let header = truncate_str_width(
-                &format!("▸ {cond} → {target} ({})", group.nodes.len()),
+                &format!("{arrow} {cond} → {target} ({})", group.nodes.len()),
                 ctx.geom.col_w,
             );
+            let header_style = if selected {
+                dim.add_modifier(Modifier::REVERSED)
+            } else {
+                dim
+            };
+            let y = out.lines.len();
             out.lines.push(Line::from(vec![
                 Span::raw(pad.clone()),
-                Span::styled(header, dim),
+                Span::styled(header, header_style),
             ]));
-            for key in &group.nodes {
-                push_listed_node(ctx, key, 2, out);
+            out.not_taken_rects
+                .push((group_key, ctx.geom.left_pad, y, ctx.geom.col_w, 1));
+            if expanded {
+                for key in &group.nodes {
+                    push_listed_node(ctx, key, 2, out);
+                }
             }
         }
     }

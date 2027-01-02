@@ -93,6 +93,7 @@ pub struct GraphSpecQueueState {
     pub status: GraphSpecStatus,
     pub latest_run_status: Option<GraphRunStatus>,
     pub latest_run_started_at: Option<i64>,
+    pub latest_failed_at: Option<i64>,
     pub spec_code: Option<String>,
     pub spec_type: Option<crate::domain::spec_type::SpecType>,
     pub spec_scope: Option<String>,
@@ -105,7 +106,10 @@ pub struct GraphSpecQueueState {
 const LATEST_RUN_COLUMNS: &str = "(SELECT status FROM graph_runs WHERE spec_id = s.id
              ORDER BY started_at DESC, iteration DESC, rowid DESC LIMIT 1),
          (SELECT started_at FROM graph_runs WHERE spec_id = s.id
-             ORDER BY started_at DESC, iteration DESC, rowid DESC LIMIT 1)";
+             ORDER BY started_at DESC, iteration DESC, rowid DESC LIMIT 1),
+         (SELECT COALESCE(completed_at, started_at) FROM graph_runs
+             WHERE spec_id = s.id AND status IN ('fail', 'error', 'interrupted')
+             ORDER BY COALESCE(completed_at, started_at) DESC, started_at DESC, iteration DESC, rowid DESC LIMIT 1)";
 
 fn query_queue_member_rows(
     conn: &rusqlite::Connection,
@@ -148,12 +152,14 @@ fn query_bound_spec_rows(
 fn map_graph_spec_queue_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<GraphSpecQueueState> {
     let latest_status: Option<String> = row.get(7)?;
     let latest_started_at: Option<i64> = row.get(8)?;
+    let latest_failed_at: Option<i64> = row.get(9)?;
     Ok(GraphSpecQueueState {
         spec_id: row.get(0)?,
         spec_name: row.get(1)?,
         status: GraphSpecStatus::from_str(&row.get::<_, String>(2)?),
         latest_run_status: latest_status.map(|s| GraphRunStatus::from_str(&s)),
         latest_run_started_at: latest_started_at,
+        latest_failed_at,
         spec_code: row.get(3)?,
         spec_type: row
             .get::<_, Option<String>>(4)?

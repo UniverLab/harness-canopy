@@ -25,7 +25,11 @@ mod records;
 mod sidebar;
 
 pub(crate) use graph_editor::{GraphEditorDialog, GraphEditorMode, RouterField, RouterRouteDraft};
-pub(crate) use interaction::{ctrl_c_exits_clis, CtrlCState, TerminalSelection};
+pub use interaction::Focus;
+pub(crate) use interaction::{
+    ctrl_c_exits_clis, ContextTransferSource, CtrlCState, RagTransferModal, SyncPanelState,
+    TerminalSelection,
+};
 pub(crate) use own_session::parse_own_session_id;
 pub(crate) use records::{
     ProjectGraphEdge, ProjectRelationDialog, RecentActivityEvent, SessionProtocolState,
@@ -63,42 +67,8 @@ impl AgentEntry {
     }
 }
 
-/// Which panel has focus.
-#[derive(Clone, Copy, PartialEq, Eq)]
-pub enum Focus {
-    Home,
-    Preview,
-    NewAgentDialog,
-    #[allow(dead_code)]
-    LaunchpadDialog,
-    KnowledgeDialog,
-    KnowledgeViewer,
-    Agent,
-    ContextTransfer,
-    RagTransfer,
-    PromptTemplateDialog,
-    GraphEditorDialog,
-    GraphFormDialog,
-    ProjectRelationDialog,
-}
-
-#[derive(Clone, Copy)]
-pub(crate) enum ContextTransferSource {
-    Interactive(usize),
-    Terminal(usize),
-}
-
-#[derive(Clone)]
-pub(crate) struct SyncPanelState;
-
-#[derive(Clone)]
-pub(crate) struct RagTransferModal {
-    pub picker_selected: usize,
-    pub query: String,
-    pub context_payload: String,
-    /// Focus before the modal opened; the panel behind keeps drawing it.
-    pub prev_focus: Option<Focus>,
-}
+// Focus, ContextTransferSource, SyncPanelState and RagTransferModal live in
+// `interaction` and are re-exported above.
 
 // ── App struct ──────────────────────────────────────────────────
 
@@ -354,6 +324,13 @@ pub struct App {
     /// Screen rect of each diagram box on the last frame, keyed by its
     /// collapse key (the hit-test table for `graph_hover_key`).
     pub(crate) graph_box_rects: Vec<(String, ratatui::layout::Rect)>,
+    /// Expanded `Not taken` group keys (`from:exit_target:cond`). Persists
+    /// across live updates while the same graph is open; resets on graph switch.
+    pub(crate) graph_expanded_not_taken: std::collections::HashSet<String>,
+    /// Screen rects of rendered `Not taken` group header rows on the last frame.
+    pub(crate) graph_not_taken_rects: Vec<(String, ratatui::layout::Rect)>,
+    /// Selected `Not taken` group header key (`from:exit_target:cond`), if any.
+    pub(crate) graph_live_selected_not_taken: Option<String>,
     /// Vertical scroll offset (in text lines) for the live graph view's main
     /// content area. Clamped to `[0, total_lines - panel_height]` on every
     /// render. Reset to 0 whenever the selected graph changes.

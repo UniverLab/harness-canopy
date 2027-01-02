@@ -96,3 +96,40 @@ pub(crate) fn ctrl_c_exits_clis(
         .map(|cli| cli.name.clone())
         .collect()
 }
+
+/// Which panel has focus.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum Focus {
+    Home,
+    Preview,
+    NewAgentDialog,
+    #[allow(dead_code)]
+    LaunchpadDialog,
+    KnowledgeDialog,
+    KnowledgeViewer,
+    Agent,
+    ContextTransfer,
+    RagTransfer,
+    PromptTemplateDialog,
+    GraphEditorDialog,
+    GraphFormDialog,
+    ProjectRelationDialog,
+}
+
+#[derive(Clone, Copy)]
+pub(crate) enum ContextTransferSource {
+    Interactive(usize),
+    Terminal(usize),
+}
+
+#[derive(Clone)]
+pub(crate) struct SyncPanelState;
+
+#[derive(Clone)]
+pub(crate) struct RagTransferModal {
+    pub picker_selected: usize,
+    pub query: String,
+    pub context_payload: String,
+    /// Focus before the modal opened; the panel behind keeps drawing it.
+    pub prev_focus: Option<Focus>,
+}
