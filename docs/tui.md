@@ -130,11 +130,11 @@ in this dialog.
   While the sidebar is shown, `Shift+←`/`Shift+→` keeps switching its tabs;
   from 40 columns all three tab labels fit whole. Mouse hit areas follow
   whichever pane is on screen, and session terminals are sized to the full
-  content pane. An open graph shows a single-row header (name, state, progress,
-  and the `following`/`inspecting` badge when it fits), a spec strip capped at
-  two rows that keeps the current spec in view, and the vertical main-path
-  graph view starting on the running or focused node, cutting text with `…` to
-  fit the width without horizontal scrolling.
+  content pane. An open graph shows a single-row header (mark, name, progress,
+  and attention status plus the `following`/`inspecting` badge when they fit), a
+  spec strip capped at two rows that keeps the current spec in view, and the
+  vertical main-path graph view starting on the running or focused node,
+  cutting text with `…` to fit the width without horizontal scrolling.
   The footer shows only whole hints in priority order (leading with
   `Enter open` on the sidebar or `F10 back`/`Esc back` on the content),
   dropping the version before dropping hints and keeping any hub or update
@@ -359,86 +359,111 @@ in this dialog.
   split and a merge (or indented tracks one under the other when columns do
   not fit), and the path resumes at the merge. Nodes outside the path are
   listed below as `Not taken` (grouped under the exit that leads to them with
-  a count) or `Unreachable (N)`. Each node takes one row: a bar colored by
-  kind, a state mark, the name (cut with `…` before the duration when space is
-  short), the round count as `×N` when more than one, and the duration.
-  Finished nodes have a tinted background and pending nodes are gray. The
-  active card uses the same background as a finished node of its kind, with its
-  mark, border, and running time in amber; the error background is reserved for
-  failed nodes, and a node waiting for the person uses a dark amber/brown
-  background. While inspecting, the selected node shows `▸` and a reversed
-  row. On a graph that has never run, every node is pending (`○`) with the first
-  node selected. The active node renders as a two-line card (name with state
-  and elapsed time; model with round and ensemble member) with two connector
-  rows and a travelling `●` dot leading into it (both on the main path and
-  inside fork branches). A failed run shows `failed` in the header and renders
-  the stopping node as a red card with `✗`, its round, the first line of its
-  error, and the `t output` hint; when following a failed graph, the strip
+  a count) or `Unreachable (N)`. Each node takes one full-width bar colored by
+  kind: a node that has run has a kind-tinted ground (check/gate,
+  agent/join/ensemble, router/deliver, approval) with a bold name and a
+  kind-colored left `▌` edge; a node that has not run shares a neutral ground
+  with muted name, mark, and left edge. Each bar shows the state mark, the name
+  (cut with `…` before the duration when space is short), the round count as
+  `×N` when more than one (amber at 3 or more rounds), and the duration. The
+  connector between two nodes that have run is a heavy teal `┃`; any other
+  connector is a thin muted `│`. The active node renders as a rounded two-line
+  card (two columns wider than the bars on each side), with a teal border on a
+  ground tinted slightly apart from finished agent nodes, its mark and running
+  time in amber, bold name, dim model, and faint round. The muted `│` connector
+  entering it carries the travelling amber `●` dot and ends at an amber `▼` on
+  the card's top border. The error background and red border are reserved for
+  failed nodes, and a waiting node uses the warning ground with an amber border
+  and mark. While inspecting, the selected node shows `▸` and a reversed row.
+  On a graph that has never run, every node is pending (`○`) with the first node
+  selected. The active card works both on the main path and inside fork
+  branches. A failed run shows `failed` in the header and renders the stopping
+  node as a red rounded card with bold red `✗`, its round, the first line of
+  its error, and the `t output` hint; when following a failed graph, the strip
   selects the spec that failed most recently with its failed node in view,
   every failed spec shows `✗`, the shown failed spec uses the current-spec
   style, and pending specs never show `▶`. Waiting for approval shows
-  `waiting for you` in the header and renders the gate as a card with `?`, the
-  waiting time, and `a approve · R reject` (with the prompt and artifacts in the
-  detail card and no travelling dot). Paused and pausing runs show `paused · c
-  retry · C skip` or `pausing` (naming the nodes waited for) with no travelling
-  dot. Exits other than the main one appear as text to the right of the node
-  (truncated with `…` when space is short, and omitted when the pane is very
-  narrow). A node outside the main path reached by two or more distinct sources
-  through `Error` edges is treated as a recovery node regardless of any other
-  incoming conditions: its `Error` exits are omitted beside each node (and in
-  compact-rail inline details) and listed once on the `on error → <names>` line
-  above the event log (red only when an `Error` edge to a recovery node was
-  taken in the current run, else dim), while exits to it by any other condition
-  stay beside the node that has them. At most one dotted return arc is drawn on the left side —
-  for the selected node while inspecting, else the hovered node, else the active
-  node while following — carrying its condition label when space allows, and
-  clipped at the viewport edge with `↑`/`↓` and the off-screen node's name when
-  its other end is off screen. An exit or return arc is red only when that edge
-  was taken in the current run and its condition is `Fail` or `Error`; every
-  other exit and arc is dim. A self-edge renders beside the node as
-  `<condition> ↺`. Exits, the detail card, and the event log name an ensemble
-  by its ensemble name (once per exit condition); member events in the log name
-  the ensemble and model, and the quorum event is shown (as
-  `decision  <status>`) only when its result differs from the member that
-  finished last. When at least 80 columns remain
-  for the path (a panel width of 120 columns or more), a detail card sits on the
-  right (32–38 columns) showing the focused node (the selected one while
-  inspecting, the active one while following — falling back to the pending gate
-  when awaiting approval — or the first node on a never-run graph): its kind
-  (`quorum` for an ensemble join), each round with result, duration and local
-  time, ensemble members with state, what the node waits for, any chosen
-  `route →`, any pending approval prompt/artifacts for that node, and its exits
-  by condition; it skips repeating the active card's header, and `Not taken` /
-  `Unreachable` sit under it. Between 80 and 119 panel columns, the path keeps
-  its connector drawing with the detail footer below. `Not taken` groups start
-  folded as one row per group with its count; `Enter` or a click on the group
-  row opens and closes it, while moving the selection does not. At the bottom,
-  an event log lists the latest node runs of the current spec oldest first
-  (local time, node, result, and short detail): 5 rows at 40 terminal rows or
-  more, 3 rows from 24 to 39 rows, and none below 24 (using the graph panel
-  height when the output pane is stacked below 140 columns); a graph with no
-  runs shows `no runs yet`. Whenever the graph panel is under 80 columns — on
-  narrow terminals or when the output pane narrows the graph — nodes stack on
-  consecutive rows with a left rail carrying the travelling dot (while running
-  only), inline return text (such as `fail ↩ Implementer`), round count (such
-  as `×3`) before the duration on every row with the name truncated first,
-  indented tracks for parallel branches, 2–3 inline detail lines under the
-  selected node when inspecting without room for the right card, and the last
-  column reserved for scroll marks `▲`/`▼` so they never cover row text. At 24
-  terminal rows or more, the active node in the rail is a bordered two-row card
-  (name and running time, then model and return) with the travelling dot
-  entering it from the rail; below 24 rows it is a single borderless row (name,
-  return, and running time). Under 80 columns the spec strip is one row
-  centered on the current spec with as many neighbours on each side as fit
-  (free room spills to the other side at either end) and `…` marking hidden
-  specs on each side, and the narrow footer keeps `f follow` when inspecting
-  (alongside wide `Esc auto`). State and kind never depend on colour alone: with
-  16 colours tinted backgrounds are dropped while marks stay (and light themes
-  switch to high-contrast tokens), and with `NO_COLOR` (or `TERM=dumb`) colors
-  reset while selection uses `▸` plus reverse video. The pinned header shows
-  the state, graph name, non-zero progress counts (such as `31/42 done · 2
-  skipped`), the `following`/`inspecting` badge, the workdir (in wide mode), the
-  spec strip, and the `Graph` heading with the node-kind legend when it fits.
+  `waiting for you` in the header and renders the gate as a rounded card with
+  `?`, the waiting time, and `a approve · R reject` (with the prompt and
+  artifacts in the detail card and no travelling dot). Paused and pausing runs
+  show `paused · c retry · C skip` or `pausing` (naming the nodes waited for)
+  with no travelling dot. Exits other than the main one appear as text to the
+  right of the node (truncated with `…` when space is short, and omitted when
+  the pane is very narrow). A node outside the main path reached by two or more
+  distinct sources through `Error` edges is treated as a recovery node
+  regardless of any other incoming conditions: its `Error` exits are omitted
+  beside each node (and in compact-rail inline details) and listed once on the
+  `on error → <names>` line above the event log (faint until an `Error` edge to
+  a recovery node is taken in the current run, when it turns red), while exits
+  to it by any other condition stay beside the node that has them. At most one
+  taken return arc is drawn on the left side — for the selected node while
+  inspecting, else the hovered node, else the active node while following — as
+  `╭╌╌▶`, `┆`, `╰╌╌` with its condition label in bold to the left of the
+  vertical line at its middle row when space allows (red for `fail`/`error`,
+  turquoise for any other taken return), and clipped at the viewport edge with
+  `↑`/`↓` and the off-screen node's name when its other end is off screen.
+  Untaken return arcs are not drawn; they appear only as exits. In a taken
+  exit, only the word `fail` or `error` is red and the target is in normal ink;
+  other taken exits are in normal ink. Untaken exits are dim for nodes that
+  have run and faint for nodes that have not run. A self-edge renders beside
+  the node as `<condition> ↺`. Exits, the detail card, and the event log name
+  an ensemble by its ensemble name (once per exit condition); member events in
+  the log name the ensemble and model, and the quorum event is shown (as
+  `decision` in the detail column) only when its result differs from the member
+  that finished last. From 100 columns of panel width upward, a rounded-border
+  detail card sits on the right (34–44 columns, leaving at least 64 columns
+  for the drawing plus a 2-column gap) showing the focused node (the selected
+  one while inspecting, the active one while following — falling back to the
+  pending gate when awaiting approval — or the first node on a never-run
+  graph): it carries the node name in the border, has no background tint of its
+  own, keeps 1 column of side padding and a blank row top and bottom, and uses
+  faint 10-column labels — `started` (time, optionally `by <crew>`) and
+  `members` (numbered, model, state) when running, or `kind` (`quorum` for an
+  ensemble join), optional `crew`, and `rounds` (numbered, result, duration,
+  local time) when finished or selected — followed by any `waiting`, `route`,
+  pending approval prompt/artifacts, and `if pass`/`if fail`/`if error` exits
+  with targets (cut with `…` when they do not fit). `Not taken` (in faint ink,
+  with one blank row above it) and `Unreachable` sit under the card when shown,
+  or under the drawing when there is no card. Between 64 and 99 panel columns,
+  the path keeps its connector drawing with no card and the detail footer
+  below. `Not taken` groups start folded as one row per group with its count;
+  `Enter` or a click on the group row opens and closes it, while moving the
+  selection does not. At the bottom, a `── log ───` rule opens the event log
+  listing the latest node runs of the current spec oldest first in aligned
+  columns (time faint, node up to 12 columns in primary ink cut with `…`,
+  result — `pass` blue, `fail`/`error` red, `started`/`waiting`/`interrupted`
+  amber — and dim detail): 5 rows at 40 terminal rows or more, 3 rows from 24
+  to 39 rows, and none below 24 (using the graph panel height when the output
+  pane is stacked below 140 columns); a graph with no runs shows `no runs yet`.
+  Whenever the graph panel is under 64 columns — on narrow terminals or when
+  the output pane narrows the graph — nodes stack on consecutive rows with a
+  left rail using the same grounds, edges, and line colors, carrying the
+  travelling dot (while running only), inline return text (such as `fail ↩
+  Implementer`), round count (such as `×3`) before the duration on every row
+  with the name truncated first, indented tracks for parallel branches, 2–3
+  inline detail lines under the selected node when inspecting without room for
+  the right card, and the last column reserved for scroll marks `▲`/`▼` so
+  they never cover row text. At 24 terminal rows or more, the active node in
+  the rail is a rounded bordered two-row card (name and running time, then
+  model and return) with the travelling dot entering it from the rail; below 24
+  rows it is a single borderless row (name, return, and running time). Under 80
+  columns the spec strip is one row centered on the current spec with as many
+  neighbours on each side as fit (free room spills to the other side at either
+  end) and `…` marking hidden specs on each side, and the narrow footer keeps
+  `f follow` when inspecting (alongside wide `Esc auto`). State and kind never
+  depend on colour alone: with 16 colours tinted backgrounds are dropped while
+  marks stay (and light themes switch to high-contrast tokens), and with
+  `NO_COLOR` (or `TERM=dumb`) colors reset while selection uses `▸` plus
+  reverse video. The pinned header has the state mark, graph name, non-zero
+  progress counts (such as `31/42 done · 2 skipped`), any attention status
+  (`autorun`, `blocked`, `paused`, `pausing`, or `waiting for you` — plain
+  `running` is omitted), and the `following`/`inspecting` badge, followed by
+  the spec strip (one mark and one space per spec, with the shown spec as a
+  bold amber mark without brackets) and one row showing the spec code in bold
+  (without brackets) and its title cut with `…`, plus the 4-kind legend
+  (`agent`, `check`, `router`, `approval`) right-aligned at 100 columns or
+  wider (omitted under 100 columns). The `Workdir:` row, blank row, and `Graph`
+  heading are omitted from this view.
   Hidden nodes above and below the viewport are counted at the edges (`▲N`/`▼N`).
   Mouse hover, click (selecting the first member for an ensemble) and `Enter`
   work on every node, including those in columns and off-path lists. When
@@ -973,9 +998,9 @@ retries), `r` rejects it and `Esc` closes. The modal closes when none are left;
 with nothing pending, `W` shows a one-line notice instead.
 
 Wherever a spec is named — the live graph view and the node-tail waiting
-line — a spec with a type shows its code first
-(`[FIX-7] name`), like the Backlog badge above. The graph-face card
-shows the same code without brackets (`FIX-7 name`). Legacy specs
+line — a spec with a type shows its code first. The live graph view and the
+graph-face card show the code without brackets (`FIX-7 name`); the node-tail
+waiting line and the Backlog badge use brackets (`[FIX-7] name`). Legacy specs
 without a type show the name alone.
 
 ## Notifications
@@ -1084,8 +1109,11 @@ on.
   on the new grounds stays at 4.5:1 contrast or better. The Normal / Raw
   tab strip paints the selected tab as the accent pill (dark ink on the
   theme's accent colour, bold) with the other tab dimmed.
-- **Graph view** — the canvas sits on the same info tint. Nodes and edges
-  keep their status colours, which stay at 3:1 or better against it.
+- **Graph view** — the canvas sits on the same info tint. Each node bar carries
+  its own kind-tinted ground once it has run (and a shared neutral ground
+  before), with `classic` and `modern` supplying separate ground sets at the
+  same contrast while sharing edge, line, and text colours. With 16 colours or
+  `NO_COLOR`, the grounds are dropped and the marks carry state.
 - **Alert dialogs** — confirmations of destructive actions are tinted for
   warning: deleting a project, permanently deleting a graph, and resetting a
   graph. A failed graph action is reported on the error tint. Every dialog
